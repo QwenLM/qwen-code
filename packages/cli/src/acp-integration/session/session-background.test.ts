@@ -2521,6 +2521,7 @@ describe('Session', () => {
           ),
           completion: 'sent',
           name: expect.stringMatching(/^Review PRs · \d{2}-\d{2} \d{2}:\d{2}$/),
+          approvalMode: 'auto',
           sourceType: 'default',
           sourceId: 'scheduled_task_run:task-1',
           model: 'qwen-max(openai)',

@@ -2761,6 +2761,7 @@ export class BridgeClient implements Client {
     }
     const model = params['model'];
     const groupId = params['groupId'];
+    const approvalMode = params['approvalMode'];
     if (model !== undefined && !isValidCronTaskRoutingId(model)) {
       throw RequestError.invalidParams(
         undefined,
@@ -2858,6 +2859,16 @@ export class BridgeClient implements Client {
         `\`dependsOnSessionIds\` plus \`baseSessionId\` exceeds the ${MAX_SUB_SESSION_DEPENDENCIES}-dependency limit after deduplication`,
       );
     }
+    if (
+      approvalMode !== undefined &&
+      (typeof approvalMode !== 'string' ||
+        !KNOWN_APPROVAL_MODES.has(approvalMode))
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        '`approvalMode` must be a known approval mode when provided',
+      );
+    }
     const result = await this.onCreateSubSession({
       prompt,
       ...(isolation === 'worktree' ? { isolation } : {}),
@@ -2867,6 +2878,7 @@ export class BridgeClient implements Client {
       completion,
       ...(typeof model === 'string' ? { model } : {}),
       ...(typeof groupId === 'string' ? { groupId } : {}),
+      ...(typeof approvalMode === 'string' ? { approvalMode } : {}),
       ...(typeof name === 'string' && name.length > 0 ? { name } : {}),
       ...(typeof workspace === 'string' &&
       typeof workspaceGeneration === 'string'

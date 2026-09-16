@@ -2577,6 +2577,10 @@ export function createSubSessionLauncher(
             ...(inheritedAutomaticMemory
               ? { automaticMemory: inheritedAutomaticMemory }
               : {}),
+            ...(info.approvalMode
+              ? { approvalMode: info.approvalMode as ApprovalMode }
+              : {}),
+              : {}),
           },
           info.prompt,
         );
@@ -2838,6 +2842,7 @@ export function createSubSessionLauncher(
           ...(inheritedAutomaticMemory
             ? { automaticMemory: inheritedAutomaticMemory }
             : {}),
+          ...(info.approvalMode ? { approvalMode: info.approvalMode } : {}),
         });
         sub = await spawning.catch(async (error: unknown) => {
           if (isSessionStartupConfigError(error) && error.sessionId) {
