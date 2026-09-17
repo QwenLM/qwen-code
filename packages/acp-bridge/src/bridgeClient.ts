@@ -20,7 +20,10 @@ import type {
   WriteTextFileResponse,
 } from '@agentclientprotocol/sdk';
 import { RequestError } from '@agentclientprotocol/sdk';
-import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import {
+  APPROVAL_MODES,
+  type ApprovalMode,
+} from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { MAX_CRON_GATE_CHARS } from '@qwen-code/qwen-code-core/services/cron-gate.js';
 import {
   isValidCronTaskRoutingId,
@@ -2878,7 +2881,9 @@ export class BridgeClient implements Client {
       completion,
       ...(typeof model === 'string' ? { model } : {}),
       ...(typeof groupId === 'string' ? { groupId } : {}),
-      ...(typeof approvalMode === 'string' ? { approvalMode } : {}),
+      ...(typeof approvalMode === 'string'
+        ? { approvalMode: approvalMode as ApprovalMode }
+        : {}),
       ...(typeof name === 'string' && name.length > 0 ? { name } : {}),
       ...(typeof workspace === 'string' &&
       typeof workspaceGeneration === 'string'

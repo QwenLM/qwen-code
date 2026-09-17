@@ -1153,12 +1153,8 @@ describe('Session', () => {
     });
 
     describe('approval mode session/request_permission', () => {
-      function mockWriteFileTool(
-        execute: ReturnType<typeof vi.fn>,
-        onConfirm: ReturnType<typeof vi.fn> = vi
-          .fn()
-          .mockResolvedValue(undefined),
-      ) {
+      function mockWriteFileTool(execute: ReturnType<typeof vi.fn>) {
+        const onConfirm = vi.fn().mockResolvedValue(undefined);
         return {
           name: core.ToolNames.WRITE_FILE,
           kind: core.Kind.Edit,
@@ -1182,12 +1178,8 @@ describe('Session', () => {
         };
       }
 
-      function mockShellTool(
-        execute: ReturnType<typeof vi.fn>,
-        onConfirm: ReturnType<typeof vi.fn> = vi
-          .fn()
-          .mockResolvedValue(undefined),
-      ) {
+      function mockShellTool(execute: ReturnType<typeof vi.fn>) {
+        const onConfirm = vi.fn().mockResolvedValue(undefined);
         return {
           name: core.ToolNames.SHELL,
           kind: core.Kind.Execute,

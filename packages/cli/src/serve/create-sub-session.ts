@@ -2577,10 +2577,7 @@ export function createSubSessionLauncher(
             ...(inheritedAutomaticMemory
               ? { automaticMemory: inheritedAutomaticMemory }
               : {}),
-            ...(info.approvalMode
-              ? { approvalMode: info.approvalMode as ApprovalMode }
-              : {}),
-              : {}),
+            ...(info.approvalMode ? { approvalMode: info.approvalMode } : {}),
           },
           info.prompt,
         );

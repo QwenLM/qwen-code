@@ -7196,8 +7196,9 @@ describe('resolveSubagentApprovalMode', () => {
     'should allow agent-declared mode to override plan parent': [
       [PLAN, 'auto-edit', true, P.AutoEdit],
     ],
-    'should default to auto-edit when parent is default and folder is trusted':
-      [[DEFAULT, undefined, true, P.AutoEdit]],
+    'should default to auto when parent is default and folder is trusted': [
+      [DEFAULT, undefined, true, P.Auto],
+    ],
     'should default to parent mode when parent is default and folder is untrusted':
       [[DEFAULT, undefined, false, P.Default]],
     // `bubble` needs confirmation like `default`, so it is Default in any
