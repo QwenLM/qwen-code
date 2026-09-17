@@ -4443,9 +4443,8 @@ describe('AgentTool', () => {
       expect(mockHookSystem.fireSubagentStartEvent).toHaveBeenCalledWith(
         expect.stringContaining('file-search-'),
         'file-search',
-        PermissionMode.AutoEdit,
-        // The composed foreground signal, not the caller's.
-        expect.any(AbortSignal),
+        PermissionMode.Auto,
+        // The composed foreground signal, not the caller's.        expect.any(AbortSignal),
       );
     });
 
@@ -4510,15 +4509,14 @@ describe('AgentTool', () => {
       '/test/transcript',
       'Task completed successfully',
       stopHookActive,
-      PermissionMode.AutoEdit,
+      PermissionMode.Auto,
       expect.any(AbortSignal),
     ];
 
     it('should call fireSubagentStopEvent after execution', async () => {
       await runFg();
       expect(mockHookSystem.fireSubagentStopEvent).toHaveBeenCalledWith(
-        ...stopArgs(false),
-      );
+        ...stopArgs(false),      );
     });
 
     it('reports a blocking Stop hook without rerunning a one-shot executor', async () => {
@@ -4546,8 +4544,7 @@ describe('AgentTool', () => {
       expect(mockHookSystem.fireSubagentStopEvent).toHaveBeenCalledTimes(2);
       expect(mockHookSystem.fireSubagentStopEvent).toHaveBeenNthCalledWith(
         2,
-        ...stopArgs(true),
-      );
+        ...stopArgs(true),      );
     });
 
     it('lets the subagent stop when the stop hook returns continue: false without a block', async () => {
@@ -5360,8 +5357,8 @@ describe('AgentTool', () => {
       ['codex', AUTO, 'yolo', YOLO],
       ['codex', AUTO, 'default', DEFAULT],
       ['codex', YOLO, 'default', YOLO],
-      ['acp', DEFAULT, undefined, AUTO_EDIT],
-      [undefined, DEFAULT, undefined, AUTO_EDIT],
+      ['acp', DEFAULT, undefined, AUTO],
+      [undefined, DEFAULT, undefined, AUTO],
     ] as const)(
       'resolves %s parent=%s override=%s to %s at the child runtime',
       async (kind, parentMode, approvalMode, expectedMode) => {
@@ -6003,7 +6000,7 @@ describe('AgentTool', () => {
         ),
         'Monitor done',
         false,
-        PermissionMode.AutoEdit,
+        PermissionMode.Auto,
         undefined,
       );
       expect(mockAgent.execute).not.toHaveBeenCalled();
@@ -6103,7 +6100,7 @@ describe('AgentTool', () => {
           ),
           'Monitor done',
           false,
-          PermissionMode.AutoEdit,
+          PermissionMode.Auto,
           expect.any(AbortSignal),
         );
       });

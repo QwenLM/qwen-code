@@ -373,7 +373,10 @@ import {
   scheduledTaskRunSourceId,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
 } from '../../runtime/scheduled-task-run.js';
-import { resolveUnattendedAcpChildApprovalMode } from '../../runtime/unattended-acp-child-approval-mode.js';
+import {
+  hasExplicitApprovalModeCliArg,
+  resolveUnattendedAcpChildApprovalMode,
+} from '../../runtime/unattended-acp-child-approval-mode.js';
 // Single source of truth shared with the daemon-side answerer (BridgeClient),
 // so a rename can't desync caller and answerer into a silent -32601 latch.
 import {
@@ -4005,7 +4008,23 @@ export class Session implements SessionContext {
       async (req) => {
         const resp = await request(
           SERVE_CONTROL_EXT_METHODS.createSubSession,
-          subSessionCreateParams(req),
+          {
+            ...subSessionCreateParams(req),
+            // Unattended model-facing create_sub_session has nobody attached
+            // to answer session/request_permission. Same honor-pin / elevate-
+            // implicit-DEFAULT policy as scheduled-task fires (R1-3).
+            approvalMode: resolveUnattendedAcpChildApprovalMode(
+              this.config.getApprovalMode(),
+              this.getSettings().merged.tools?.approvalMode,
+              this.config.isSafeMode?.() === true ||
+                this.config.getBareMode?.() === true,
+              {
+                explicitlyChosen:
+                  (this.config.getApprovalModeRevision?.() ?? 0) > 0 ||
+                  hasExplicitApprovalModeCliArg(),
+              },
+            ),
+          },
         );
         if (typeof resp['sessionId'] !== 'string' || !resp['sessionId']) {
           throw new Error(
@@ -10911,6 +10930,11 @@ export class Session implements SessionContext {
             this.getSettings().merged.tools?.approvalMode,
             this.config.isSafeMode?.() === true ||
               this.config.getBareMode?.() === true,
+            {
+              explicitlyChosen:
+                (this.config.getApprovalModeRevision?.() ?? 0) > 0 ||
+                hasExplicitApprovalModeCliArg(),
+            },
           ),
           ...(job.id
             ? {
