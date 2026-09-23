@@ -14,6 +14,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import type { Application, Request, RequestHandler, Response } from 'express';
 import {
+  isConflictingTranscriptAnchorCombination,
   parseReplayMode,
   parseTranscriptCursorQuery,
   parseTranscriptDirectionQuery,
@@ -667,20 +668,13 @@ export function registerStandaloneSessionRoutes(
       const snapshot = parseTranscriptSnapshotQuery(req.query['snapshot'], res);
       if (snapshot === null) return;
       if (
-        (direction !== undefined &&
-          (cursor !== undefined ||
-            beforeRecordId !== undefined ||
-            atRecordId !== undefined ||
-            snapshot !== undefined)) ||
-        (cursor !== undefined &&
-          (beforeRecordId !== undefined ||
-            atRecordId !== undefined ||
-            snapshot !== undefined)) ||
-        (atRecordId !== undefined &&
-          (beforeRecordId !== undefined || snapshot === undefined)) ||
-        (snapshot !== undefined &&
-          atRecordId === undefined &&
-          beforeRecordId === undefined)
+        isConflictingTranscriptAnchorCombination({
+          direction,
+          cursor,
+          beforeRecordId,
+          atRecordId,
+          snapshot,
+        })
       ) {
         res.status(400).json({
           error: 'Invalid transcript cursor and anchor combination',
