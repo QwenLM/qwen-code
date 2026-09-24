@@ -111,6 +111,7 @@ import express, {
 } from 'express';
 import {
   WORKSPACE_TRANSCRIPT_CURSOR_MAX_BYTES,
+  TRANSCRIPT_CURSOR_TOO_LARGE_REPLAY_ERROR,
   isConflictingTranscriptAnchorCombination,
   parseReplayMode,
   parseTranscriptCursorQuery,
@@ -460,8 +461,6 @@ interface RegisterSessionRoutesDeps {
   >;
 }
 
-const TRANSCRIPT_CURSOR_TOO_LARGE_REPLAY_ERROR =
-  'Transcript pagination state exceeds the safe limit';
 const ARTIFACT_LIBRARY_CONCURRENCY = 4;
 // Media blocks are resolved into inline bytes at dispatch, so an unbounded
 // content array lets one small request fan out into gigabytes of heap (a
