@@ -1252,6 +1252,7 @@ const EN: Messages = {
   'assistant.copyPlainText': 'Copy plain text',
   'assistant.copyMarkdown': 'Copy Markdown',
   'assistant.copyMarkdownSource': 'Copy Markdown source',
+  'assistant.quoteToComposer': 'Quote to composer',
   'assistant.dissatisfied': 'Not satisfied',
   'assistant.satisfied': 'Satisfied',
   // A workspace agent's reply in a chat session. These render in exported

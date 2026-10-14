@@ -41,6 +41,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { isSafeImageSrc } from './Markdown';
 import { LinkifiedText } from './LinkifiedText';
+import { SelectionCopyMenu } from './SelectionCopyMenu';
 import { useWebShellCustomization } from '../../customization';
 import type {
   ComposerTagClickHandler,
@@ -360,7 +361,8 @@ export const UserMessage = memo(function UserMessage({
   sentTo,
 }: UserMessageProps) {
   const { t } = useI18n();
-  const documentMode = useTranscriptRenderMode() === 'document';
+  const transcriptRenderMode = useTranscriptRenderMode();
+  const documentMode = transcriptRenderMode === 'document';
   const documentExpanded = useTranscriptDocumentExpanded();
   const {
     parseUserMessageContent,
@@ -792,7 +794,17 @@ export const UserMessage = memo(function UserMessage({
                   }`}
                   hidden={editing}
                 >
-                  {bodyContent}
+                  <SelectionCopyMenu
+                    className=""
+                    content={content}
+                    enabled={
+                      transcriptRenderMode === 'interactive' &&
+                      !editing &&
+                      !submittingEdit
+                    }
+                  >
+                    {bodyContent}
+                  </SelectionCopyMenu>
                 </div>
                 {editing && (
                   <div className={styles.editArea}>
