@@ -3894,8 +3894,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Another goal control is still running. Try again once it finishes.',
   'memory.add': 'Add',
   'memory.add.desc': 'Write a durable memory',
-  'memory.autoContentUnavailable':
-    'Content is not available for this entry.',
+  'memory.autoContentUnavailable': 'Content is not available for this entry.',
   'memory.autoEmpty': 'No auto-memory entries yet.',
   'memory.autoMemoryTab': 'Auto memory',
   'memory.autoNotInitialized':
