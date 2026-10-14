@@ -9,6 +9,7 @@ import {
   splitInsightSegments,
   type ParsedInsight,
 } from '@qwen-code/qwen-code-core/utils/insight-segments.js';
+import { BACKGROUND_NOTIFICATION_RESPONSE } from '../utils/shellCompletionAck.js';
 import { isAskUserQuestionToolName } from '../constants/toolNames.js';
 import {
   isTaskExecutionMode,

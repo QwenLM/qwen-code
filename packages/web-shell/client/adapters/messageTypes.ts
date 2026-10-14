@@ -172,7 +172,13 @@ export interface DaemonAssistantMessage extends DaemonMessageMeta {
   role: 'assistant';
   content: string;
   isStreaming?: boolean;
-  /** The block's `meta.source`, such as `slash_command` for command output. */
+  /**
+   * The block's `meta.source` (such as `slash_command` for command output),
+   * or the daemon's `_meta.source` tag — present on the model's reply to a
+   * background notification (`background_notification_response`); the
+   * turn-collapse ack fold and /copy use it to tell a bookkeeping ack from
+   * a substantive reply.
+   */
   source?: string;
   /** Identifies subagent output rendered without its parent tool card. */
   parentToolCallId?: string;
