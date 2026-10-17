@@ -183,6 +183,10 @@ export function createVoiceModelSource(
   const registry = new ModelRegistry(
     settings.merged.modelProviders,
     settings.merged.providerProtocol,
+    // Managed endpoint allowlist (issue #12805): voice models resolve
+    // through the same registry, so the same policy governs them.
+    // undefined = no policy; never coerce to [].
+    settings.merged.model?.allowedBaseUrls,
   );
   if (scenes !== undefined) registry.setSubscriptionScenes(scenes);
   const ids = new Set(scenes?.voice?.map(({ id }) => id));
