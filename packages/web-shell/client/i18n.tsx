@@ -3475,6 +3475,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'rename.empty':
     'Please enter a session name, for example /rename project debugging, or use /rename --auto.',
   'rename.success': (v) => `Session renamed to ${v?.name ?? ''}`,
+  'sessionTitle.rename': 'Rename',
   'local.reset': 'Reset current conversation',
   'local.resume': 'Resume a previous session',
   'local.skills': 'View available skills',
