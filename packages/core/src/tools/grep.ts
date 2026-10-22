@@ -33,6 +33,7 @@ import {
   type CodeModeMatch,
   getCurrentToolCallSource,
 } from '../code-mode/tool-call-runtime.js';
+import { selectPathsDeniedByPermissionRules } from '../core/permission-helpers.js';
 
 const debugLogger = createDebugLogger('GREP');
 
@@ -341,16 +342,37 @@ class GrepToolInvocation extends BaseToolInvocation<
         });
       }
 
+      // Drop matches from files a path-scoped deny rule claims. The
+      // input-side check only sees the search root, which can never match a
+      // rule that targets an individual result file (#15129).
+      const deniedPaths = await selectPathsDeniedByPermissionRules(
+        this.config.getPermissionManager?.(),
+        ToolNames.GREP,
+        this.config.getTargetDir(),
+        Array.from(new Set(rawMatches.map((match) => match.absoluteFilePath))),
+      );
+      const omittedFileCount = deniedPaths.size;
+      if (omittedFileCount > 0) {
+        rawMatches = rawMatches.filter(
+          (match) => !deniedPaths.has(match.absoluteFilePath),
+        );
+      }
+
       const filterDescription = this.params.glob
         ? ` (filter: "${this.params.glob}")`
         : '';
+
+      const omittedFilesNote =
+        omittedFileCount > 0
+          ? ` [${omittedFileCount} ${omittedFileCount === 1 ? 'file' : 'files'} omitted by permission rules]`
+          : '';
 
       // Check if we have any matches
       const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
       if (rawMatches.length === 0) {
         const noMatchMsg = `No matches found for pattern "${this.params.pattern}" ${searchLocationDescription}${filterDescription}.`;
         return {
-          llmContent: noMatchMsg,
+          llmContent: noMatchMsg + omittedFilesNote,
           returnDisplay: `No matches found`,
           ...(codeMode && {
             codeModeData: { matches: [], truncated: searchIncomplete },
@@ -450,6 +472,7 @@ class GrepToolInvocation extends BaseToolInvocation<
         const omittedMatches = totalMatches - includedLines;
         llmContent += ` [${omittedMatches} ${omittedMatches === 1 ? 'line' : 'lines'} truncated] ...`;
       }
+      llmContent += omittedFilesNote;
 
       // Build display message
       let displayMessage = `Found ${totalMatches} ${matchTerm}`;
