@@ -63,6 +63,16 @@ import {
   estimatePromptTokens,
 } from './tokenEstimation.js';
 import {
+  buildChunkedSnapshotHistory,
+  buildChunkNotesDirective,
+  buildChunkNotesSystemPrompt,
+  CHUNK_NOTES_MAX_OUTPUT_TOKENS,
+  MIN_COMPACTION_CHUNK_TOKENS,
+  splitHistoryIntoChunks,
+  splitVerbatimTail,
+  verbatimTailTokens,
+} from './chunked-compaction.js';
+import {
   buildStateReminderParts,
   composePostCompactHistory,
   countToolResponseImages,
@@ -604,6 +614,24 @@ function supportsCompressionCacheSharing(config: Config): boolean {
   return supportsOpenAIPrefixCaching(provider);
 }
 
+/** A notes pass of chunked compaction produced nothing usable. */
+class ChunkedCompactionStageError extends Error {
+  constructor(
+    readonly reason: 'empty' | 'truncated',
+    chunkIndex: number,
+  ) {
+    super(
+      `chunked compaction: notes for chunk ${chunkIndex + 1} ` +
+        (reason === 'truncated'
+          ? `reached the ${CHUNK_NOTES_MAX_OUTPUT_TOKENS}-token cap`
+          : 'were empty') +
+        '; history left unchanged. This counts as a compression failure ' +
+        'for the per-chat circuit breaker.',
+    );
+    this.name = 'ChunkedCompactionStageError';
+  }
+}
+
 function hasStateSnapshot(summary: string): boolean {
   const stripped = stripAnalysisBlock(summary);
   const startTag = '<state_snapshot>';
@@ -1105,6 +1133,65 @@ export class ChatCompressionService {
     // side-query (issue #7960). Left unset when the side-query runs on the
     // main model, whose window `budgetWindow` then comes from below.
     let compactionModelWindow: number | undefined;
+    // Chunked compaction plan (chatCompression.chunkTokens): the slimmed
+    // side-query history split into a small verbatim tail of recent turns
+    // and consecutive chunks before it (oldest first), each condensed to
+    // notes. Only built for a distinct compaction model, when the history is
+    // larger than one chunk and every request of the plan fits that model's
+    // window.
+    let compactionChunkPlan:
+      | { chunks: Content[][]; tail: Content[] }
+      | undefined;
+    const planChunkedCompaction = (window: number | undefined) => {
+      const chunkTokens = tuning.chunkTokens;
+      if (chunkTokens < MIN_COMPACTION_CHUNK_TOKENS) return undefined;
+      if (getColdInputEstimate() <= chunkTokens) return undefined;
+      const { head, tail } = splitVerbatimTail(
+        getColdInput().slimmedHistory,
+        verbatimTailTokens(chunkTokens),
+        slimmingConfig.imageTokenEstimate,
+      );
+      const chunks = splitHistoryIntoChunks(
+        head,
+        chunkTokens,
+        slimmingConfig.imageTokenEstimate,
+      );
+      if (chunks.length === 0) return undefined;
+      if (window && window > 0) {
+        const notesSystemTokens = Math.ceil(
+          buildChunkNotesSystemPrompt(
+            opts.customInstructions,
+            hookExtraInstructions,
+          ).length / CHARS_PER_TOKEN,
+        );
+        const chunkTokenCounts = chunks.map((chunk) =>
+          estimateContentTokens(chunk, slimmingConfig.imageTokenEstimate),
+        );
+        const notesFit = chunkTokenCounts.every(
+          (tokens) =>
+            notesSystemTokens +
+              tokens +
+              CHUNK_NOTES_MAX_OUTPUT_TOKENS +
+              COMPACTION_BUDGET_SAFETY_MARGIN <=
+            window,
+        );
+        const snapshotFits =
+          Math.ceil(systemInstruction.length / CHARS_PER_TOKEN) +
+            chunks.length * CHUNK_NOTES_MAX_OUTPUT_TOKENS +
+            estimateContentTokens(tail, slimmingConfig.imageTokenEstimate) +
+            COMPACT_MAX_OUTPUT_TOKENS <=
+          window;
+        if (!notesFit || !snapshotFits) {
+          debugLogger.debug(
+            `[compaction] chunked compaction skipped: a request does not fit ` +
+              `the compaction model window (${window}); chunk estimates ` +
+              `${chunkTokenCounts.join(', ')}`,
+          );
+          return undefined;
+        }
+      }
+      return { chunks, tail };
+    };
     // Which route a selector is actually sent on — the same predicate
     // `resolveForModel`'s early return applies on the send layer.
     const onMainRoute = (selector: string) =>
@@ -1138,7 +1225,22 @@ export class ChatCompressionService {
         // prompt + max_tokens <= window, so all three terms count.
         const slimmedTokenEstimate =
           getColdInputEstimate() + COMPACT_MAX_OUTPUT_TOKENS;
-        if (window && window > 0 && slimmedTokenEstimate > window) {
+        compactionChunkPlan = planChunkedCompaction(window);
+        if (compactionChunkPlan) {
+          // Chunking keeps the compaction model even when the whole history
+          // would not fit its window: that is what it is for.
+          compactionModelWindow = window && window > 0 ? window : undefined;
+          config
+            .getDebugLogger()
+            .debug(
+              `[chat-compression] chunked compaction: ` +
+                `${compactionChunkPlan.chunks.length} chunks of <= ` +
+                `${tuning.chunkTokens} tokens + ${compactionChunkPlan.tail.length} ` +
+                `verbatim tail turn(s) ` +
+                `(history ~${getColdInputEstimate()} tokens) on ` +
+                `"${resolved.modelId}"`,
+            );
+        } else if (window && window > 0 && slimmedTokenEstimate > window) {
           compactionWarning =
             `Compaction model "${resolved.modelId}" context window ` +
             `(${window.toLocaleString()} tokens) is too small for the current ` +
@@ -1358,6 +1460,103 @@ export class ChatCompressionService {
         abortSignal,
         promptId,
       });
+    };
+
+    // Chunked compaction (chatCompression.chunkTokens): notes for every chunk,
+    // one side-query each and in order, then the usual state snapshot from
+    // those notes plus the small verbatim tail of recent turns. Nothing is
+    // applied until the snapshot passes the same checks as a cold summary, so
+    // a failed or cancelled stage leaves the history untouched.
+    let usedChunkedCompaction = false;
+    const runChunkedCompression = async ({
+      chunks,
+      tail,
+    }: {
+      chunks: Content[][];
+      tail: Content[];
+    }) => {
+      const notesSystemInstruction = buildChunkNotesSystemPrompt(
+        opts.customInstructions,
+        hookExtraInstructions,
+      );
+      const notes: string[] = [];
+      let notesInputTokens = 0;
+      for (let i = 0; i < chunks.length; i++) {
+        abortSignal.throwIfAborted();
+        const started = Date.now();
+        const result = await runSideQuery(config, {
+          purpose: 'chat-compression',
+          skipOutputLanguagePreference: true,
+          model: effectiveCompactionModel,
+          stream: true,
+          promptCacheSystemOnly: true,
+          maxAttempts: 1,
+          boundedRetries: true,
+          systemInstruction: notesSystemInstruction,
+          contents: [
+            ...chunks[i],
+            {
+              role: 'user',
+              parts: [{ text: buildChunkNotesDirective(i, chunks.length) }],
+            },
+          ],
+          config: {
+            thinkingConfig: { includeThoughts: false },
+            maxOutputTokens: CHUNK_NOTES_MAX_OUTPUT_TOKENS,
+          },
+          abortSignal,
+          promptId,
+        });
+        const text = stripAnalysisBlock(result.text).trim();
+        if (!text) throw new ChunkedCompactionStageError('empty', i);
+        const outputTokens =
+          result.usage?.candidatesTokenCount ??
+          estimateSummaryOutputTokens(text, slimmingConfig.imageTokenEstimate);
+        if (outputTokens >= CHUNK_NOTES_MAX_OUTPUT_TOKENS) {
+          throw new ChunkedCompactionStageError('truncated', i);
+        }
+        notes.push(text);
+        notesInputTokens += result.usage?.promptTokenCount ?? 0;
+        config
+          .getDebugLogger()
+          .debug(
+            `[chat-compression] chunk ${i + 1}/${chunks.length} notes: ` +
+              `${result.usage?.promptTokenCount ?? '?'} in, ${outputTokens} out, ` +
+              `${Date.now() - started} ms`,
+          );
+      }
+      abortSignal.throwIfAborted();
+      const snapshotHistory = buildChunkedSnapshotHistory(notes, tail);
+      coldOutputBudget = coldBudgetFor(snapshotHistory);
+      coldWindow = initialSizing.window;
+      const snapshot = await runSideQuery(config, {
+        purpose: 'chat-compression',
+        skipOutputLanguagePreference: true,
+        model: effectiveCompactionModel,
+        stream: true,
+        promptCacheSystemOnly: true,
+        maxAttempts: compactionMaxAttempts,
+        boundedRetries: true,
+        systemInstruction,
+        contents: [
+          ...snapshotHistory,
+          { role: 'user', parts: [{ text: COMPRESSION_REQUEST_DIRECTIVE }] },
+        ],
+        config: {
+          thinkingConfig: { includeThoughts: false },
+          maxOutputTokens: coldOutputBudget,
+        },
+        abortSignal,
+        promptId,
+      });
+      config
+        .getDebugLogger()
+        .debug(
+          `[chat-compression] chunked compaction: ${chunks.length} notes ` +
+            `passes (${notesInputTokens} input tokens) + snapshot ` +
+            `(${snapshot.usage?.promptTokenCount ?? '?'} input tokens)`,
+        );
+      return snapshot;
     };
 
     let summaryResult: GenerateTextResult | undefined;
@@ -1594,6 +1793,47 @@ export class ChatCompressionService {
       return undefined;
     };
 
+    if (!summaryResult && compactionChunkPlan) {
+      abortSignal.throwIfAborted();
+      try {
+        summaryResult = await runChunkedCompression(compactionChunkPlan);
+        usedChunkedCompaction = true;
+      } catch (error) {
+        if (abortSignal.aborted) throw error;
+        if (error instanceof ChunkedCompactionStageError) {
+          config.getDebugLogger().warn(`[chat-compression] ${error.message}`);
+          return {
+            newHistory: null,
+            info: {
+              originalTokenCount: originalHistoryTokenCount,
+              newTokenCount: originalHistoryTokenCount,
+              compressionStatus:
+                error.reason === 'truncated'
+                  ? CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED
+                  : CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY,
+            },
+          };
+        }
+        const apiErrorDetail = formatCompressionApiErrorDetail(
+          error,
+          compactionErrorContext,
+        );
+        config
+          .getDebugLogger()
+          .warn(
+            `[chat-compression] chunked compaction side-query failed: ${String(error)}`,
+          );
+        return {
+          newHistory: null,
+          info: {
+            originalTokenCount: originalHistoryTokenCount,
+            newTokenCount: originalHistoryTokenCount,
+            compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+            ...(apiErrorDetail !== undefined ? { apiErrorDetail } : {}),
+          },
+        };
+      }
+    }
     if (!summaryResult) {
       abortSignal.throwIfAborted();
       const slim = getColdInput();
@@ -2145,8 +2385,11 @@ export class ChatCompressionService {
       // real cost in newHistory is slightly lower than this count
       // suggests. We accept that inaccuracy in favor of avoiding local
       // token estimation.
+      // A chunked snapshot's input is notes + a small verbatim tail, not the whole
+      // history, so its usage cannot measure what was removed: estimate.
       if (
         !usedCacheSharing &&
+        !usedChunkedCompaction &&
         !opts.requestPayloadTooLarge &&
         !opts.repetitiveToolCalls &&
         !opts.prepareRetry &&
@@ -2229,9 +2472,11 @@ export class ChatCompressionService {
               `[chat-compression] ${
                 usedCacheSharing
                   ? 'cache-sharing token accounting'
-                  : coldInputReduced
-                    ? 'reduced compression request'
-                    : 'usage metadata missing'
+                  : usedChunkedCompaction
+                    ? 'chunked compaction token accounting'
+                    : coldInputReduced
+                      ? 'reduced compression request'
+                      : 'usage metadata missing'
               }; estimated ` +
                 `post-compression token count by preserving the ` +
                 `API-reported non-visible remainder ` +

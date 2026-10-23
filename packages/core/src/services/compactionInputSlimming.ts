@@ -125,6 +125,8 @@ export const DEFAULT_MAX_RECENT_IMAGES = 3;
 export const DEFAULT_SCREENSHOT_TRIGGER_ENABLED = true;
 export const DEFAULT_SCREENSHOT_TRIGGER_THRESHOLD = 20;
 export const DEFAULT_IMAGE_PAYLOAD_THRESHOLD = 20;
+/** Chunked compaction is off unless configured. */
+export const DEFAULT_COMPACTION_CHUNK_TOKENS = 0;
 
 export interface ResolvedCompactionTuning {
   /** Recent files restored after compaction (0 = restore none). */
@@ -141,6 +143,11 @@ export interface ResolvedCompactionTuning {
    * reattached. Below this threshold images stay in-place untouched.
    */
   imagePayloadThreshold: number;
+  /**
+   * Chunk size for chunked compaction with a distinct compaction model
+   * (0 = disabled). See `ChatCompressionSettings.chunkTokens`.
+   */
+  chunkTokens: number;
 }
 
 /**
@@ -188,6 +195,12 @@ export function resolveCompactionTuning(
       settings?.imagePayloadThreshold,
       DEFAULT_IMAGE_PAYLOAD_THRESHOLD,
       { integer: true, minInclusive: 1 },
+    ),
+    chunkTokens: resolveNumber(
+      process.env['QWEN_COMPACT_CHUNK_TOKENS'],
+      settings?.chunkTokens,
+      DEFAULT_COMPACTION_CHUNK_TOKENS,
+      { integer: true, minInclusive: 0 },
     ),
   };
 }
