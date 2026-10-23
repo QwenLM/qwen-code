@@ -2031,6 +2031,9 @@ describe('llm.tsx main function', () => {
       // projectHooksApprovalProvider: live settings for the YOLO-exit re-gate
       expect.any(Function),
       minimalSettings.user.path,
+      // allowedBaseUrlsWorkspaceOnly: the bare stub carries no allowlist
+      // (and no trust), so the workspace-only exemption is false
+      false,
     );
   });
 

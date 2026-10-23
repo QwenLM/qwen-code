@@ -775,6 +775,8 @@ export async function main() {
             : {}),
         },
         buildEnabledSkillNamesProvider(settings),
+        undefined,
+        undefined,
         isAllowedBaseUrlsWorkspaceOnly(settings),
       );
 
