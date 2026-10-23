@@ -25,6 +25,7 @@ import {
   checkAdvisorModelAvailability,
   isAdvisorModelEligible,
 } from '../../config/advisor-model.js';
+import { buildAdvisorAllowlistHint } from '../../config/config.js';
 import {
   BTW_MAX_INPUT_LENGTH,
   buildBtwCacheSafeParams,
@@ -135,6 +136,7 @@ function formatAdvisorError(error: unknown): string {
 function unavailableModelMessage(
   modelName: string,
   availableModelIds: string[],
+  allowlistHint?: string,
 ): string {
   const configured =
     availableModelIds.length > 0
@@ -142,11 +144,17 @@ function unavailableModelMessage(
           models: availableModelIds.join(', '),
         })
       : t('No models are configured.');
-  return [
-    `Advisor model '${modelName}' is not configured.`,
-    configured,
+  const lines = [`Advisor model '${modelName}' is not configured.`, configured];
+  // The managed allowlist is the actual cause when it dropped the model —
+  // name it here, like the startup validation path does (issue #12805),
+  // instead of pointing at modelProviders/env for a policy exclusion.
+  if (allowlistHint) {
+    lines.push(allowlistHint);
+  }
+  lines.push(
     'Configure models in settings.modelProviders, or run /advisor without arguments to choose a model.',
-  ].join('\n');
+  );
+  return lines.join('\n');
 }
 
 async function setAdvisorModel(
@@ -176,7 +184,11 @@ async function setAdvisorModel(
       return {
         type: 'message',
         messageType: 'error',
-        content: unavailableModelMessage(model, availability.availableModelIds),
+        content: unavailableModelMessage(
+          model,
+          availability.availableModelIds,
+          buildAdvisorAllowlistHint(config, model),
+        ),
       };
     }
   }

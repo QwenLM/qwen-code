@@ -64,6 +64,7 @@ import {
   createMinimalSettings,
   getSettingsWarnings,
   getOperatorTrustSettings,
+  isAllowedBaseUrlsWorkspaceOnly,
   loadSettings,
   preResolveHomeEnvOverrides,
 } from './config/settings.js';
@@ -774,6 +775,7 @@ export async function main() {
             : {}),
         },
         buildEnabledSkillNamesProvider(settings),
+        isAllowedBaseUrlsWorkspaceOnly(settings),
       );
 
       if (!settings.merged.security?.auth?.useExternal) {
@@ -1156,6 +1158,7 @@ export async function main() {
       // blocks a `/hooks` reload replaced, not the startup snapshot.
       () => getProjectHooksForApproval(settings),
       settings.user.path,
+      isAllowedBaseUrlsWorkspaceOnly(settings),
     );
     markAcpStartup('configConstructionEnd');
     profileCheckpoint('after_load_cli_config');
