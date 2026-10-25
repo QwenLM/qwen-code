@@ -572,6 +572,7 @@ import {
   type AvailableModel,
   type ResolvedModelConfig,
   type RuntimeModelSnapshot,
+  type AllowlistDroppedModel,
 } from '../models/index.js';
 import type { ModelSwitchOptions } from '../models/modelsConfig.js';
 import { resolveModelId } from '../utils/modelId.js';
@@ -8485,7 +8486,7 @@ export class Config {
    * the resolved baseUrl each was judged against. Read-only diagnostics view;
    * empty when no policy dropped anything.
    */
-  getAllowlistDroppedModels(): Array<{ id: string; baseUrl: string }> {
+  getAllowlistDroppedModels(): AllowlistDroppedModel[] {
     return this.modelsConfig.getAllowlistDroppedModels();
   }
 
