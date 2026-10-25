@@ -1181,7 +1181,19 @@ export function createMinimalSettings(): LoadedSettings {
     ...(operator.privacy ? { privacy: operator.privacy } : {}),
     // Bare mode must keep the operator's model controls in force — the
     // managed allowlist and the Qwen OAuth builtins disable (issue #12805).
-    ...(operator.model ? { model: operator.model } : {}),
+    // The catalog refresh resolves across scopes and stays in the System
+    // slot, where the normal merge then sees it.
+    ...(operator.modelByScope.system === undefined &&
+    operator.catalogRefresh === undefined
+      ? {}
+      : {
+          model: {
+            ...(operator.modelByScope.system ?? {}),
+            ...(operator.catalogRefresh === undefined
+              ? {}
+              : { catalogRefresh: operator.catalogRefresh }),
+          },
+        }),
   };
   const emptySettingsFile: SettingsFile = {
     path: '',
@@ -1189,14 +1201,26 @@ export function createMinimalSettings(): LoadedSettings {
     originalSettings: {},
     rawJson: '{}',
   };
+  // The User and SystemDefaults model controls go into their own slots, so
+  // the normal merge decides precedence and scope attribution stays true.
+  const modelScopeFile = (
+    model: Settings['model'] | undefined,
+  ): SettingsFile =>
+    model
+      ? {
+          ...emptySettingsFile,
+          settings: { model },
+          originalSettings: { model },
+        }
+      : emptySettingsFile;
   return new LoadedSettings(
     {
       ...emptySettingsFile,
       settings: operatorSettings,
       originalSettings: operatorSettings,
     },
-    emptySettingsFile,
-    emptySettingsFile,
+    modelScopeFile(operator.modelByScope.systemDefaults),
+    modelScopeFile(operator.modelByScope.user),
     emptySettingsFile,
     false,
     new Set(),

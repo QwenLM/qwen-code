@@ -124,20 +124,32 @@ export function readOperatorSandboxSettings(): SandboxSettingsInput {
   return sandboxSettingsFromScopes(readOperatorSettingsScopes());
 }
 
+/** The bare-mode model controls of one operator scope (issue #12805). */
+export interface BareModeModelControls {
+  allowedBaseUrls?: string[];
+  qwenOAuthBuiltinsDisabled?: boolean;
+}
+
 /**
  * The operator settings bare mode keeps: sandbox confinement, the
  * usage-statistics choice so `--bare` cannot turn a privacy opt-out back on,
  * the models.dev refresh choice, and the model controls (managed endpoint
  * allowlist, Qwen OAuth builtins disable) so `--bare` cannot escape an
  * operator lockdown (issue #12805).
- * Scopes resolve like a normal load (system over user over system defaults).
+ * Sandbox, privacy and the catalog refresh resolve here like a normal load
+ * (system over user over system defaults). The model controls are returned
+ * PER SCOPE, unmerged: the caller places each scope's controls in that
+ * scope's settings slot so the normal merge decides precedence and every
+ * scope-aware consumer (the disable warning's attribution, the
+ * workspace-only exemption) sees the scope a value came from.
  */
 export function readBareModeOperatorSettings(): SandboxSettingsInput & {
   privacy?: { usageStatisticsEnabled: boolean };
-  model?: {
-    catalogRefresh?: boolean;
-    allowedBaseUrls?: string[];
-    qwenOAuthBuiltinsDisabled?: boolean;
+  catalogRefresh?: boolean;
+  modelByScope: {
+    systemDefaults?: BareModeModelControls;
+    user?: BareModeModelControls;
+    system?: BareModeModelControls;
   };
 } {
   const scopes = readOperatorSettingsScopes();
@@ -156,50 +168,43 @@ export function readBareModeOperatorSettings(): SandboxSettingsInput & {
     undefined,
   );
   const catalogRefresh = selectOperatorCatalogRefresh(...scopes);
-  // Last scope that defines a control wins, per control — the same
-  // precedence as the merge (system over user over system defaults).
   // Values pass through raw: the config layer applies the same
   // interpretation a normal load would (strict `=== true`, non-array
   // allowedBaseUrls is a startup error), so bare mode cannot diverge.
-  const model = scopes.reduce<
-    | { allowedBaseUrls?: string[]; qwenOAuthBuiltinsDisabled?: boolean }
-    | undefined
-  >((current, scope) => {
+  const modelControls = (
+    scope: OperatorSettingsScope,
+  ): BareModeModelControls | undefined => {
     const scopeModel = scope.model;
     if (
       scopeModel?.allowedBaseUrls === undefined &&
       scopeModel?.qwenOAuthBuiltinsDisabled === undefined
     ) {
-      return current;
+      return undefined;
     }
     return {
-      ...current,
-      ...(scopeModel?.allowedBaseUrls !== undefined
+      ...(scopeModel.allowedBaseUrls !== undefined
         ? { allowedBaseUrls: scopeModel.allowedBaseUrls as string[] }
         : {}),
-      ...(scopeModel?.qwenOAuthBuiltinsDisabled !== undefined
+      ...(scopeModel.qwenOAuthBuiltinsDisabled !== undefined
         ? {
             qwenOAuthBuiltinsDisabled:
               scopeModel.qwenOAuthBuiltinsDisabled as boolean,
           }
         : {}),
     };
-  }, undefined);
+  };
+  const [systemDefaultsScope, userScope, systemScope] = scopes;
   return {
     ...sandboxSettingsFromScopes(scopes),
     ...(usageStatisticsEnabled === undefined
       ? {}
       : { privacy: { usageStatisticsEnabled } }),
-    ...(
-      catalogRefresh === undefined && model === undefined
-        ? {}
-        : {
-            model: {
-              ...(model ?? {}),
-              ...(catalogRefresh === undefined ? {} : { catalogRefresh }),
-            },
-          }
-    ),
+    ...(catalogRefresh === undefined ? {} : { catalogRefresh }),
+    modelByScope: {
+      systemDefaults: modelControls(systemDefaultsScope),
+      user: modelControls(userScope),
+      system: modelControls(systemScope),
+    },
   };
 }
 
