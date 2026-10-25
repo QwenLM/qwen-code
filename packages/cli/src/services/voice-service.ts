@@ -14,7 +14,11 @@ import {
 } from '../config/subscription-model-persistence.js';
 import { getPersistScopeForModelSelection } from '../config/modelProvidersScope.js';
 import { publicProviderBaseUrl } from '../utils/acpModelUtils.js';
-import { SettingScope, type LoadedSettings } from '../config/settings.js';
+import {
+  SettingScope,
+  readModelPolicyOptions,
+  type LoadedSettings,
+} from '../config/settings.js';
 import {
   isSelectableVoiceModel,
   assertVoiceModelSignedIn,
@@ -180,13 +184,16 @@ export function createVoiceModelSource(
   scenes?: SubscriptionSceneCatalog,
   onlyDiscovered = false,
 ): VoiceModelSource {
+  // Managed model policy (issue #12805): voice models resolve through
+  // the same registry, so the same policy governs them — the allowlist
+  // with its workspace-only exemption and the operator builtins disable.
+  const modelPolicy = readModelPolicyOptions(settings);
   const registry = new ModelRegistry(
     settings.merged.modelProviders,
     settings.merged.providerProtocol,
-    // Managed endpoint allowlist (issue #12805): voice models resolve
-    // through the same registry, so the same policy governs them.
-    // undefined = no policy; never coerce to [].
-    settings.merged.model?.allowedBaseUrls,
+    modelPolicy.allowedModelBaseUrls,
+    modelPolicy.qwenOAuthBuiltinsDisabled,
+    modelPolicy.allowedBaseUrlsWorkspaceOnly,
   );
   if (scenes !== undefined) registry.setSubscriptionScenes(scenes);
   const ids = new Set(scenes?.voice?.map(({ id }) => id));
