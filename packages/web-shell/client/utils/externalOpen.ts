@@ -24,7 +24,7 @@ export function tauriInvoke(): TauriInvoke | undefined {
 
 /** True when the Web Shell runs inside the packaged Tauri desktop window. */
 export function isDesktopShell(): boolean {
-  return tauriInvoke() !== undefined;
+  return invokeDesktop() !== undefined;
 }
 
 export function isExternalOpenUrl(url: string | undefined): boolean {
@@ -36,7 +36,7 @@ export function isExternalOpenUrl(url: string | undefined): boolean {
  * callers can surface a visible error instead of swallowing the click.
  */
 export async function openExternalUrl(url: string): Promise<void> {
-  const invoke = tauriInvoke();
+  const invoke = invokeDesktop();
   if (!invoke) throw new Error('The desktop URL opener is unavailable.');
   if (!isExternalOpenUrl(url)) {
     throw new Error('Only http, https, and mailto URLs can be opened.');

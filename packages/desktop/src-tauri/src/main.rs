@@ -642,6 +642,36 @@ fn change_zoom(
     Ok(())
 }
 
+// Reachable from the daemon-served Web Shell, which owns the saved-connection
+// and workspace-host catalogs. That page's origin changes every launch because
+// the runtime binds an ephemeral loopback port, so browser storage cannot carry
+// the catalogs across restarts. The capability already restricts this command
+// to `http://127.0.0.1:*`; `require_runtime_origin` then pins it to the origin
+// this launch actually recorded.
+#[tauri::command]
+fn shell_state_read(
+    webview: WebviewWindow,
+    state: State<'_, ApplicationState>,
+    key: String,
+) -> Result<Option<String>, String> {
+    require_runtime_origin(&webview, state.inner())?;
+    if !is_shell_state_key_allowed(&key) {
+        return Err(format!("Unsupported desktop shell state key: {key}"));
+    }
+    Ok(state.settings.shell_state(&key))
+}
+
+#[tauri::command]
+fn shell_state_write(
+    webview: WebviewWindow,
+    state: State<'_, ApplicationState>,
+    key: String,
+    value: String,
+) -> Result<(), String> {
+    require_runtime_origin(&webview, state.inner())?;
+    state.settings.set_shell_state(&key, &value)
+}
+
 #[tauri::command]
 async fn choose_workspace(
     webview: WebviewWindow,
@@ -2347,6 +2377,27 @@ mod tests {
         assert!(!is_same_origin(
             &Url::parse("https://example.com/").expect("external"),
             &origin,
+        ));
+    }
+
+    #[test]
+    fn shell_state_commands_accept_only_the_runtime_origin() {
+        let origin = Url::parse("http://127.0.0.1:49152/").expect("origin");
+        assert!(is_runtime_origin(
+            &Url::parse("http://127.0.0.1:49152/session/123").expect("same origin"),
+            Some(&origin),
+        ));
+        assert!(!is_runtime_origin(
+            &Url::parse("http://127.0.0.1:49153/").expect("different port"),
+            Some(&origin),
+        ));
+        assert!(!is_runtime_origin(
+            &Url::parse(BOOTSTRAP_URL).expect("bootstrap"),
+            Some(&origin),
+        ));
+        assert!(!is_runtime_origin(
+            &Url::parse("http://127.0.0.1:49152/").expect("runtime"),
+            None,
         ));
     }
 
