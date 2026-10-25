@@ -3894,12 +3894,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Another goal control is still running. Try again once it finishes.',
   'memory.add': 'Add',
   'memory.add.desc': 'Write a durable memory',
+  'memory.autoContentChanged':
+    'This entry changed while it was being read. Select it again to retry.',
   'memory.autoContentUnavailable': 'Content is not available for this entry.',
   'memory.autoEmpty': 'No auto-memory entries yet.',
   'memory.autoMemoryTab': 'Auto memory',
   'memory.autoNotInitialized':
     'No auto-memory directories have been created yet.',
   'memory.autoProjectScope': 'Project memory',
+  'memory.autoToggleManaged':
+    'Set by a higher-priority configuration; it cannot be changed here.',
   'memory.autoTruncated':
     'Content is truncated (the file is larger than the read limit).',
   'memory.autoUserScope': 'User memory',
