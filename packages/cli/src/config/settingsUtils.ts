@@ -299,6 +299,9 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   // A repository must not spend daemon-wide gh budget or inject prompts into
   // sessions across workspaces; the trust-gated channel alias is its path.
   { section: 'serve', key: 'sessionPrWatch' },
+  // A cloned repository must not make the daemon delete the user's
+  // completed sub-session transcripts: retention is the operator's call.
+  { section: 'serve', key: 'subSessionCompletionTtlHours' },
   { section: 'ui', key: 'allowedApprovalModes' },
 ] as const satisfies ReadonlyArray<{
   readonly section: keyof Settings;
