@@ -22,6 +22,7 @@ import './components/StandaloneAuth';
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const testState = vi.hoisted(() => ({
+  bootEvents: [] as string[],
   containers: [] as Array<Element | null>,
   rendered: [] as Array<ReactNode>,
   resolveToken: undefined as ((token: string) => void) | undefined,
@@ -37,6 +38,7 @@ vi.mock('react-dom/client', async (importOriginal) => ({
       return {
         render: vi.fn((element: ReactNode) => {
           testState.rendered.push(element);
+          testState.bootEvents.push('render');
         }),
       };
     },
@@ -78,6 +80,7 @@ vi.mock('./config/daemon', async (importOriginal) => {
 
 describe('web shell boot', () => {
   beforeEach(() => {
+    testState.bootEvents = [];
     testState.containers = [];
     testState.rendered = [];
     testState.resolveToken = undefined;
@@ -328,6 +331,7 @@ describe('web shell boot', () => {
     // on screen when the token finally arrives.
     expect(root.querySelector('[data-boot-fallback]')).not.toBeNull();
 
+    await vi.waitFor(() => expect(testState.resolveToken).toBeDefined());
     testState.resolveToken?.('token');
     await vi.waitFor(() => expect(testState.containers).toHaveLength(1));
 
@@ -520,6 +524,7 @@ describe('web shell boot', () => {
     const root = document.getElementById('root') as HTMLElement;
 
     await import('./main');
+    await vi.waitFor(() => expect(testState.resolveToken).toBeDefined());
     testState.resolveToken?.('token');
     await vi.waitFor(() => expect(testState.containers).toHaveLength(1));
 

@@ -3206,6 +3206,17 @@ function testBootstrapBridgeConfiguration() {
     'allow-reset-conversations-dir',
     'allow-restart-runtime',
   ]);
+  const webShellCapability = JSON.parse(
+    fs.readFileSync(
+      path.join(
+        packageDir,
+        'src-tauri',
+        'capabilities',
+        'web-shell-external-url.json',
+      ),
+      'utf8',
+    ),
+  );
 
   // Declaring an app ACL manifest makes every app command opt-in, so one that
   // is registered but missing from build.rs is denied at runtime with no build
