@@ -8,7 +8,6 @@ import {
   QWEN_SUBSCRIPTION_BASE_URL,
 } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 import { loadSettings, SettingScope } from '../config/settings.js';
-import { trustedSystemSettingsDirs } from '../test-utils/trusted-system-settings.js';
 import {
   getModelConfigurationKey,
   isImageModelConfiguration,
@@ -19,30 +18,6 @@ import {
   listModelConfigurations,
   updateModelContextWindow,
 } from './model-configuration.js';
-
-// The system settings overrides are only honored for a root-owned file,
-// which a non-root test host cannot arrange for its temp fixtures; the
-// fixtures stand in for administrator-created system files.
-vi.mock('node:fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs')>();
-  const { trustedSystemSettingsLstat } = await import(
-    '../test-utils/trusted-system-settings.js'
-  );
-  return {
-    ...actual,
-    lstatSync: trustedSystemSettingsLstat(actual.lstatSync.bind(actual)),
-  };
-});
-vi.mock('fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('fs')>();
-  const { trustedSystemSettingsLstat } = await import(
-    '../test-utils/trusted-system-settings.js'
-  );
-  return {
-    ...actual,
-    lstatSync: trustedSystemSettingsLstat(actual.lstatSync.bind(actual)),
-  };
-});
 
 let temp: string;
 let previousHome: string | undefined;
@@ -83,7 +58,6 @@ function read() {
 }
 beforeEach(() => {
   temp = fs.mkdtempSync(path.join(os.tmpdir(), 'model-config-'));
-  trustedSystemSettingsDirs.add(temp);
   previousHome = process.env['QWEN_HOME'];
   process.env['QWEN_HOME'] = temp;
   fs.writeFileSync(
@@ -97,7 +71,6 @@ beforeEach(() => {
 afterEach(() => {
   if (previousHome === undefined) delete process.env['QWEN_HOME'];
   else process.env['QWEN_HOME'] = previousHome;
-  trustedSystemSettingsDirs.delete(temp);
   fs.rmSync(temp, { recursive: true, force: true });
 });
 describe('persisted model configuration', () => {
