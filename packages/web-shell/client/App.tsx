@@ -249,7 +249,7 @@ import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-statu
 import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
 import { QuoteToComposerContext } from './components/messages/quoteToComposerContext';
-import { buildQuoteReferenceTag } from './utils/quoteReference';
+import { insertQuoteIntoComposer } from './utils/quoteReference';
 import {
   mapRestoredInputAnnotationsAfterTextChange,
   type ComposerSubmitCommit,
@@ -10592,11 +10592,7 @@ export function App({
     editorRef.current?.focus();
   }, []);
   const handleQuoteSelection = useCallback((text: string) => {
-    const tag = buildQuoteReferenceTag(text);
-    const editor = editorRef.current;
-    if (!tag || !editor) return;
-    editor.focus();
-    editor.addTags([tag], { placement: 'inline', position: 'end' });
+    insertQuoteIntoComposer(editorRef.current, text);
   }, []);
   const notifiedComposerReadyRef = useRef<WeakSet<EditorHandle> | null>(null);
   const publicComposerApiRef = useRef<WebShellComposerApi>(emptyComposerApi);
@@ -29988,7 +29984,11 @@ export function App({
                         }
                         transcriptContent={
                           <QuoteToComposerContext.Provider
-                            value={handleQuoteSelection}
+                            value={
+                              approvalOverlayActive
+                                ? null
+                                : handleQuoteSelection
+                            }
                           >
                             <TodoContextsProvider
                               timeline={todoTimeline}

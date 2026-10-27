@@ -7,7 +7,8 @@
 
 import * as messageDeletion from '../utils/message-deletion';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, forwardRef, useImperativeHandle } from 'react';
+import { act, forwardRef, useContext, useImperativeHandle } from 'react';
+import { QuoteToComposerContext } from './messages/quoteToComposerContext';
 import { createRoot, type Root } from 'react-dom/client';
 import { DAEMON_APPROVAL_MODES } from '../test/sidebarHarness';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './composer/daemon-composer-integrations';
@@ -99,6 +100,10 @@ let sendPromptAdmit: (() => void) | undefined;
 const clearFollowup = vi.fn();
 const insertText = vi.fn();
 const editorFocus = vi.fn();
+const insertQuote = vi.fn(
+  (_tag: { kind?: string; serialized?: string }) => true,
+);
+let latestPaneQuoteToComposer: ((text: string) => void) | null | undefined;
 const transcriptDispatch = vi.fn();
 const appendLocalUserMessage = vi.fn();
 const sendPrompt = vi.fn(async () => ({}) as any);
@@ -316,6 +321,7 @@ vi.mock('./TranscriptViewport', () => ({
   ) {
     latestTranscriptViewportProps = props;
     latestDaemonStatusCards = useDaemonStatusCards();
+    latestPaneQuoteToComposer = useContext(QuoteToComposerContext);
     useImperativeHandle(ref, () => ({
       scrollToBottom: transcriptScrollToBottom,
     }));
@@ -484,6 +490,7 @@ vi.mock('./ChatEditor', () => ({
           ) as HTMLElement | null
         )?.focus();
       },
+      insertQuote,
     }));
     if (renderRealChatEditor) {
       return <RealChatEditor {...props} visibleToolbarActions={[]} />;
@@ -693,6 +700,8 @@ beforeEach(() => {
   clearFollowup.mockClear();
   insertText.mockClear();
   editorFocus.mockClear();
+  insertQuote.mockClear();
+  latestPaneQuoteToComposer = undefined;
   submitPermission.mockClear();
   respondToPermission.mockClear();
   cancel.mockClear();
@@ -2099,6 +2108,46 @@ describe('ChatPane', () => {
       container!.querySelector('[data-web-shell-composer]')?.parentElement
         ?.className,
     ).not.toContain('composerHidden');
+  });
+
+  it("quotes into this pane's own composer, not an outer chat's", () => {
+    const mainQuote = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() =>
+      root!.render(
+        <QuoteToComposerContext.Provider value={mainQuote}>
+          <WebShellCustomizationProvider value={EMPTY_CUSTOMIZATION}>
+            <I18nProvider language="en">
+              <ChatPane />
+            </I18nProvider>
+          </WebShellCustomizationProvider>
+        </QuoteToComposerContext.Provider>,
+      ),
+    );
+    expect(latestPaneQuoteToComposer).toBeTypeOf('function');
+    expect(latestPaneQuoteToComposer).not.toBe(mainQuote);
+
+    act(() => latestPaneQuoteToComposer!('quoted\ntext'));
+
+    expect(insertQuote).toHaveBeenCalledTimes(1);
+    expect(insertQuote.mock.calls[0]![0]).toMatchObject({
+      kind: 'quote',
+      serialized: '> quoted text',
+    });
+    expect(mainQuote).not.toHaveBeenCalled();
+  });
+
+  it('offers no Quote action while an approval owns the pane composer', () => {
+    pendingPermission = { id: 'perm-1', toolName: 'write_file', rawInput: {} };
+    render();
+    expect(testid('pane-approval')).not.toBeNull();
+    expect(latestPaneQuoteToComposer).toBeNull();
+
+    pendingPermission = null;
+    rerender();
+    expect(latestPaneQuoteToComposer).toBeTypeOf('function');
   });
 
   it('adds no composer footer DOM when omitted or returning null', () => {

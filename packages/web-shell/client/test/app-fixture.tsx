@@ -95,6 +95,9 @@ vi.mock('../hooks/useApprovalModes', async () => {
 });
 
 const editorAddTags = vi.hoisted(() => vi.fn());
+const editorInsertQuote = vi.hoisted(() =>
+  vi.fn((_tag: { kind?: string; serialized?: string }) => true),
+);
 
 vi.mock('../components/managed/ManagedSessionsPage', async () => {
   const React = await import('react');
@@ -463,6 +466,7 @@ type ChatEditorTestProps = {
 type MockComposerHandle = {
   clear: () => void;
   addTags: (tags: unknown, options?: unknown) => void;
+  insertQuote: (tag: { kind?: string; serialized?: string }) => boolean;
   hasAttachments: () => boolean;
   hasInput: () => boolean;
   insertText: (text: string) => void;
@@ -1066,6 +1070,10 @@ const {
       capturedHostOwnsArtifactPreview: undefined as boolean | undefined,
       capturedAssistantFeedback: undefined as
         | WebShellAssistantFeedbackOptions
+        | undefined,
+      latestQuoteToComposer: undefined as
+        | ((text: string) => void)
+        | null
         | undefined,
       latestMessageListProps: null as {
         sessionViewportComponent?: unknown;
@@ -1761,6 +1769,7 @@ vi.mock('../components/ChatEditor', async () => {
               ),
             hasInput: () => testState.prompt.trim().length > 0,
             addTags: editorAddTags,
+            insertQuote: editorInsertQuote,
             insertText: editorInsertText,
             getText: () => testState.prompt,
             setText: (text) => {
@@ -1871,6 +1880,9 @@ vi.mock('../components/TranscriptViewport', async () => {
   const { useInteractionBlocker } = await import('../interactionBlockContext');
   const { useSubagentDetails } = await import('../subagentDetailsContext');
   const { useOpenTurnCalls } = await import('../turnCallsContext');
+  const { QuoteToComposerContext } = await import(
+    '../components/messages/quoteToComposerContext'
+  );
   const { useDaemonStatusCards } = await import(
     '../components/messages/daemon-status-cards-context'
   );
@@ -1924,6 +1936,9 @@ vi.mock('../components/TranscriptViewport', async () => {
       ref: React.ForwardedRef<{ scrollToBottom: () => void }>,
     ) {
       testState.latestMessageListProps = props;
+      testState.latestQuoteToComposer = React.useContext(
+        QuoteToComposerContext,
+      );
       testState.backgroundDetails = useSubagentDetails()?.onOpenBackground;
       testState.openTurnCalls = useOpenTurnCalls();
       testState.daemonStatusCards = useDaemonStatusCards();
@@ -4229,6 +4244,7 @@ beforeEach(() => {
   testState.latestTaskChipsOnExplainTask = null;
   testState.latestTaskChipsOnReturnToInput = null;
   testState.latestMessageListProps = null;
+  testState.latestQuoteToComposer = undefined;
   testState.backgroundDetails = undefined;
   testState.openTurnCalls = undefined;
   testState.daemonStatusCards = undefined;
@@ -4290,6 +4306,7 @@ beforeEach(() => {
   editorRestoreFiles.mockClear();
   editorRestoreInputAnnotations.mockClear();
   editorInsertText.mockClear();
+  editorInsertQuote.mockClear();
   mockStore.appendLocalUserMessage.mockReset();
   settingsReload.mockClear();
   settingsReload.mockResolvedValue(undefined);
@@ -4640,6 +4657,7 @@ export {
   editorCommit,
   editorFocus,
   editorInsertText,
+  editorInsertQuote,
   editorRestoreImages,
   editorRestoreFiles,
   editorRestoreInputAnnotations,

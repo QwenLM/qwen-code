@@ -14,6 +14,7 @@ import {
   editorClear,
   editorCommit,
   editorFocus,
+  editorInsertQuote,
   sessionCatalogController,
   mentionApiSpy,
   renderApp,
@@ -3588,6 +3589,43 @@ describe('App session callbacks', () => {
       document.querySelector('[data-testid="approval-overlay"]'),
     ).not.toBeNull();
     expect(testState.latestToolApprovalKeyboardActive).toBe(true);
+  });
+
+  it('quotes a transcript selection into the main composer', async () => {
+    renderApp();
+    await flush();
+    expect(testState.latestQuoteToComposer).toBeTypeOf('function');
+
+    act(() => testState.latestQuoteToComposer!('quoted\ntext'));
+
+    expect(editorInsertQuote).toHaveBeenCalledTimes(1);
+    expect(editorInsertQuote.mock.calls[0]![0]).toMatchObject({
+      kind: 'quote',
+      serialized: '> quoted text',
+    });
+  });
+
+  it('offers no Quote action while a tool approval overlay owns the composer', async () => {
+    const { rerender } = renderApp();
+    await flush();
+    expect(testState.latestQuoteToComposer).toBeTypeOf('function');
+
+    await act(async () => {
+      testState.blocks = [makePendingPermissionBlock()];
+      rerender();
+      await Promise.resolve();
+    });
+    expect(
+      document.querySelector('[data-testid="approval-overlay"]'),
+    ).not.toBeNull();
+    expect(testState.latestQuoteToComposer).toBeNull();
+
+    await act(async () => {
+      testState.blocks = [];
+      rerender();
+      await Promise.resolve();
+    });
+    expect(testState.latestQuoteToComposer).toBeTypeOf('function');
   });
 
   it('hides the composer while a tool approval overlay is pending and restores it after resolution', async () => {
