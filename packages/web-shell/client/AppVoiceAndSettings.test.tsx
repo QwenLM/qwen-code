@@ -1966,6 +1966,11 @@ describe('App session callbacks', () => {
     expect(testState.latestChatEditorProps?.sessionName).toBe(
       'Standalone title',
     );
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="sidebar"]')
+        ?.getAttribute('data-standalone-rename-refresh'),
+    ).toBe('1');
   });
 
   it('reconciles a header title rename with the daemon-stored name', async () => {
