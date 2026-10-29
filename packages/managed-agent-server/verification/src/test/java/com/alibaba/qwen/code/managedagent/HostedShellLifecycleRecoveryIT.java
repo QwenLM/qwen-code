@@ -744,9 +744,7 @@ class HostedShellLifecycleRecoveryIT {
             environment.put("QWEN_MANAGED_HARNESS_WORK_URL", control.uri().toString());
             environment.put("QWEN_HOSTED_LIFECYCLE_V2_PROFILES", "hosted-workspace-shell/1");
             environment.put("TMPDIR", root.toString());
-            for (String name : List.of("QWEN_CODE_SYSTEM_SETTINGS_PATH", "QWEN_CODE_SYSTEM_DEFAULTS_PATH", "QWEN_CODE_TRUSTED_FOLDERS_PATH")) {
-                environment.put(name, root.resolve(name + ".json").toString());
-            }
+            environment.put("QWEN_CODE_TRUSTED_FOLDERS_PATH", root.resolve("QWEN_CODE_TRUSTED_FOLDERS_PATH.json").toString());
             harness = builder.start();
             HostedGateTestSupport.awaitHarnessHealth(harness, healthFile, harnessLog);
             awaitSpringHealth();

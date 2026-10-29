@@ -1203,10 +1203,6 @@ public class EventTransportMultiNodeGate {
             environment.put("QWEN_MANAGED_HARNESS_WORK_URL",
                     "http://127.0.0.1:" + springPort);
             environment.put("TMPDIR", temporary.toString());
-            environment.put("QWEN_CODE_SYSTEM_SETTINGS_PATH",
-                    root.resolve("system-settings.json").toString());
-            environment.put("QWEN_CODE_SYSTEM_DEFAULTS_PATH",
-                    root.resolve("system-defaults.json").toString());
             environment.put("QWEN_CODE_TRUSTED_FOLDERS_PATH",
                     root.resolve("trusted-folders.json").toString());
             harness = builder.start();
