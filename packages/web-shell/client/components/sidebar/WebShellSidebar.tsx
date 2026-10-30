@@ -10749,6 +10749,7 @@ export function WebShellSidebar({
                 ) : primaryNavItems.has('newTask') ? (
                   <button
                     className={styles.newChatButton}
+                    data-web-shell-new-task-button
                     type="button"
                     title={t('sidebar.newTask')}
                     aria-label={t('sidebar.newTask')}
