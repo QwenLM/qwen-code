@@ -2381,6 +2381,27 @@ mod tests {
     }
 
     #[test]
+    fn fanout_origins_cover_saved_hosts_and_skip_the_page_origin() {
+        let connections = Some(
+            r#"["https://remote.example","http://127.0.0.1:49152/","https://remote.example/ws","not a url"]"#,
+        );
+        let hosts = Some(
+            r#"[{"origin":"https://remote.example","workspaces":[]},{"origin":"http://10.0.0.2:4170","workspaces":[]}]"#,
+        );
+        assert_eq!(
+            fanout_origins_from_catalogs(connections, hosts, "http://127.0.0.1:49152"),
+            ["https://remote.example", "http://10.0.0.2:4170"]
+        );
+    }
+
+    #[test]
+    fn fanout_keys_stay_allowlisted() {
+        for key in [REMOTE_CONNECTIONS_KEY, WORKSPACE_HOSTS_KEY] {
+            assert!(is_shell_state_key_allowed(key), "{key}");
+        }
+    }
+
+    #[test]
     fn shell_state_commands_accept_only_the_runtime_origin() {
         let origin = Url::parse("http://127.0.0.1:49152/").expect("origin");
         assert!(is_runtime_origin(

@@ -1,6 +1,7 @@
 #[cfg(unix)]
 use command_group::{CommandGroup, GroupChild, Signal, UnixChildExt};
 use rand::RngCore;
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -1031,6 +1032,56 @@ mod tests {
             runtime.authenticated_session_url("sess-1", None).as_str(),
             "http://127.0.0.1:49152/session/sess-1#token=secret-token"
         );
+    }
+
+    #[test]
+    fn boot_url_names_each_saved_origin_once_and_keeps_the_token_in_the_fragment() {
+        let runtime = DesktopRuntime {
+            id: 1,
+            base_url: Url::parse("http://127.0.0.1:49152/").expect("base URL"),
+            token: "secret-token".to_string(),
+            child: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            stopping: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let url = runtime.authenticated_web_url_with_fanout(&[
+            "https://remote.example".to_string(),
+            "http://10.0.0.2:4170".to_string(),
+            "https://remote.example".to_string(),
+        ]);
+        let parsed = Url::parse(url.as_str()).expect("boot URL");
+        assert_eq!(parsed.fragment(), Some("token=secret-token"));
+        let fanout: Vec<_> = parsed
+            .query_pairs()
+            .filter(|(name, _)| name == "fanout")
+            .map(|(_, value)| value.into_owned())
+            .collect();
+        assert_eq!(fanout, ["https://remote.example", "http://10.0.0.2:4170"]);
+    }
+
+    #[test]
+    fn fanout_origin_keeps_only_bare_http_origins_the_daemon_accepts() {
+        assert_eq!(
+            fanout_origin("https://remote.example"),
+            Some("https://remote.example".to_string())
+        );
+        assert_eq!(
+            fanout_origin("https://remote.example/"),
+            Some("https://remote.example".to_string())
+        );
+        assert_eq!(
+            fanout_origin("http://10.0.0.2:4170"),
+            Some("http://10.0.0.2:4170".to_string())
+        );
+        for rejected in [
+            "https://remote.example/workspace",
+            "https://remote.example/?daemon=https://other.example",
+            "https://remote.example/#token=leak",
+            "https://user:pass@remote.example",
+            "ftp://remote.example",
+            "not a url",
+        ] {
+            assert_eq!(fanout_origin(rejected), None, "{rejected}");
+        }
     }
 
     #[test]
