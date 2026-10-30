@@ -314,7 +314,7 @@ const SESSION_MENU_PORTAL_STYLE: CSSProperties = {
 const GROUP_MENU_MARGIN = 8;
 const CUSTOM_GROUP_COLOR_OPTION = '__custom__';
 const DEFAULT_CUSTOM_GROUP_COLOR: DaemonSessionGroupHexColor = '#416ef5';
-type SidebarSessionSource = 'default' | 'channel';
+type SidebarSessionSource = 'default' | 'channel' | 'scheduled_task';
 
 function SelectableSessionRow({
   session,
@@ -2483,7 +2483,7 @@ export function WebShellSidebar({
   // restored expansions.
   const awaitingInitialSessionCatalogBySourceRef = useRef<
     Record<SidebarSessionSource, boolean>
-  >({ default: true, channel: true });
+  >({ default: true, channel: true, scheduled_task: true });
   const [groupsCatalogReady, setGroupsCatalogReady] =
     useState(!organizationEnabled);
   // organizationEnabled can flip true mid-session (capabilities can land after
@@ -2756,10 +2756,10 @@ export function WebShellSidebar({
   );
   const previousRunningBySourceRef = useRef<
     Record<SidebarSessionSource, Map<string, boolean> | null>
-  >({ default: null, channel: null });
+  >({ default: null, channel: null, scheduled_task: null });
   const previousSecondaryRunningBySourceRef = useRef<
     Record<SidebarSessionSource, Map<string, boolean> | null>
-  >({ default: null, channel: null });
+  >({ default: null, channel: null, scheduled_task: null });
   const lastTrackedSessionSourceRef = useRef(sessionSource);
   const autoOpenedContextRef = useRef<string | null>(null);
   const resizeTeardownRef = useRef<((updateState: boolean) => void) | null>(
@@ -10933,6 +10933,12 @@ export function WebShellSidebar({
                         <MessageCircleIcon />
                         <span className="min-w-0 truncate">
                           {t('sidebar.sessionSource.channels')}
+                        </span>
+                      </TabsTrigger>
+                      <TabsTrigger value="scheduled_task" className="min-w-0">
+                        <CalendarClockIcon />
+                        <span className="min-w-0 truncate">
+                          {t('sidebar.sessionSource.scheduledTasks')}
                         </span>
                       </TabsTrigger>
                     </TabsList>
