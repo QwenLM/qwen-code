@@ -6,11 +6,13 @@ export function SidebarSectionHeader({
   expanded,
   onToggle,
   action,
+  dataAttribute,
 }: {
   label: string;
   expanded?: boolean;
   onToggle?: () => void;
   action?: ReactNode;
+  dataAttribute?: string;
 }) {
   return (
     <div className={`relative ${styles.projectsHeader}`}>
@@ -19,6 +21,7 @@ export function SidebarSectionHeader({
           className={styles.projectsHeaderToggle}
           type="button"
           aria-expanded={expanded}
+          {...(dataAttribute ? { [dataAttribute]: '' } : {})}
           onClick={onToggle}
         >
           <span>{label}</span>
