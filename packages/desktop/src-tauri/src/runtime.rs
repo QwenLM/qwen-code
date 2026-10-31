@@ -1078,6 +1078,7 @@ mod tests {
             "https://remote.example/#token=leak",
             "https://user:pass@remote.example",
             "ftp://remote.example",
+            "http://[::1]:4170",
             "not a url",
         ] {
             assert_eq!(fanout_origin(rejected), None, "{rejected}");

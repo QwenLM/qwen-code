@@ -2394,6 +2394,67 @@ mod tests {
         );
     }
 
+    /// A store backed by a real settings file — the same file the IPC writes.
+    fn settings_with_shell_state(shell_state: serde_json::Value) -> (PathBuf, SettingsStore) {
+        let root = std::env::temp_dir().join(format!(
+            "qwen-desktop-launch-fanout-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).expect("temp dir");
+        let path = root.join("desktop-state.json");
+        let contents = serde_json::json!({ "shellState": shell_state });
+        std::fs::write(&path, contents.to_string()).expect("settings");
+        let store = SettingsStore::load_from_path(path).expect("store");
+        (root, store)
+    }
+
+    #[test]
+    fn launch_fanout_origins_reads_the_persisted_catalogs() {
+        let shell_state = serde_json::json!({
+            "qwen-remote-connections": serde_json::Value::Array(vec![
+                "https://only-in-connections.example/".into(),
+                "http://127.0.0.1:49152".into(),
+            ])
+            .to_string(),
+            "qwen-workspace-hosts": serde_json::Value::Array(vec![
+                serde_json::json!({ "origin": "https://remote.example" }),
+                serde_json::json!({ "origin": "http://10.0.0.2:4170" }),
+            ])
+            .to_string(),
+        });
+        let (root, store) = settings_with_shell_state(shell_state);
+        assert_eq!(
+            launch_fanout_origins(&store, "http://127.0.0.1:49152"),
+            [
+                "https://only-in-connections.example",
+                "https://remote.example",
+                "http://10.0.0.2:4170",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn launch_fanout_origins_caps_the_boot_url() {
+        let shell_state = serde_json::json!({
+            "qwen-remote-connections": serde_json::Value::Array(
+                (0..MAX_LAUNCH_FANOUT_ORIGINS + 8)
+                    .map(|index| format!("http://10.0.0.{}:4170", index + 1).into())
+                    .collect(),
+            )
+            .to_string(),
+        });
+        let (root, store) = settings_with_shell_state(shell_state);
+        let origins = launch_fanout_origins(&store, "http://127.0.0.1:49152");
+        assert_eq!(origins.len(), MAX_LAUNCH_FANOUT_ORIGINS);
+        assert_eq!(origins.first().map(String::as_str), Some("http://10.0.0.1:4170"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn fanout_keys_stay_allowlisted() {
         for key in [REMOTE_CONNECTIONS_KEY, WORKSPACE_HOSTS_KEY] {
