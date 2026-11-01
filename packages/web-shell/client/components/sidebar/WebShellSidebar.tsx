@@ -11024,7 +11024,7 @@ export function WebShellSidebar({
                     label={t('sidebar.pinnedSessions')}
                     expanded={pinnedExpanded}
                     onToggle={() => setPinnedExpanded((expanded) => !expanded)}
-                    dataAttribute="data-web-shell-pinned-header"
+                    buttonProps={{ 'data-web-shell-pinned-header': '' }}
                   />
                   {pinnedExpanded && (
                     <div className={styles.pinnedSessionList}>

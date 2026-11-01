@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import styles from './WebShellSidebar.module.css';
 
 export function SidebarSectionHeader({
@@ -6,13 +6,14 @@ export function SidebarSectionHeader({
   expanded,
   onToggle,
   action,
-  dataAttribute,
+  buttonProps,
 }: {
   label: string;
   expanded?: boolean;
   onToggle?: () => void;
   action?: ReactNode;
-  dataAttribute?: string;
+  buttonProps?: ButtonHTMLAttributes<HTMLButtonElement> &
+    Record<`data-${string}`, string | undefined>;
 }) {
   return (
     <div className={`relative ${styles.projectsHeader}`}>
@@ -21,8 +22,8 @@ export function SidebarSectionHeader({
           className={styles.projectsHeaderToggle}
           type="button"
           aria-expanded={expanded}
-          {...(dataAttribute ? { [dataAttribute]: '' } : {})}
           onClick={onToggle}
+          {...buttonProps}
         >
           <span>{label}</span>
           <svg viewBox="0 0 24 24" aria-hidden="true">
