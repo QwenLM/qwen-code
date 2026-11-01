@@ -2383,26 +2383,36 @@ mod tests {
     #[test]
     fn fanout_origins_cover_saved_hosts_and_skip_the_page_origin() {
         let connections = Some(
-            r#"["https://remote.example","http://127.0.0.1:49152/","https://remote.example/ws","not a url"]"#,
+            r#"["https://remote.example","https://other.example","http://127.0.0.1:49152/","https://remote.example/ws","not a url"]"#,
         );
         let hosts = Some(
             r#"[{"origin":"https://remote.example","workspaces":[]},{"origin":"http://10.0.0.2:4170","workspaces":[]}]"#,
         );
+        // The page origin as `start_runtime` passes it, with a trailing slash.
+        // `https://remote.example` sits in both catalogs with a different origin
+        // between its two entries, so after the page origin is skipped its
+        // duplicates are still not adjacent — the shape a `Vec::dedup` misses.
+        // One fixture, both properties.
         assert_eq!(
-            fanout_origins_from_catalogs(connections, hosts, "http://127.0.0.1:49152"),
-            ["https://remote.example", "http://10.0.0.2:4170"]
+            fanout_origins_from_catalogs(connections, hosts, "http://127.0.0.1:49152/"),
+            [
+                "https://remote.example",
+                "https://other.example",
+                "http://10.0.0.2:4170",
+            ]
         );
     }
 
     /// A store backed by a real settings file — the same file the IPC writes.
     fn settings_with_shell_state(shell_state: serde_json::Value) -> (PathBuf, SettingsStore) {
+        // Callers run in parallel and the Windows clock ticks coarsely, so a
+        // timestamp alone let two of them share one directory — each then read
+        // the other's catalog.
+        static NEXT_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let root = std::env::temp_dir().join(format!(
             "qwen-desktop-launch-fanout-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
+            NEXT_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&root).expect("temp dir");
         let path = root.join("desktop-state.json");
@@ -2428,7 +2438,7 @@ mod tests {
         });
         let (root, store) = settings_with_shell_state(shell_state);
         assert_eq!(
-            launch_fanout_origins(&store, "http://127.0.0.1:49152"),
+            launch_fanout_origins(&store, "http://127.0.0.1:49152/"),
             [
                 "https://only-in-connections.example",
                 "https://remote.example",
@@ -2449,7 +2459,7 @@ mod tests {
             .to_string(),
         });
         let (root, store) = settings_with_shell_state(shell_state);
-        let origins = launch_fanout_origins(&store, "http://127.0.0.1:49152");
+        let origins = launch_fanout_origins(&store, "http://127.0.0.1:49152/");
         assert_eq!(origins.len(), MAX_LAUNCH_FANOUT_ORIGINS);
         assert_eq!(origins.first().map(String::as_str), Some("http://10.0.0.1:4170"));
         let _ = std::fs::remove_dir_all(root);
