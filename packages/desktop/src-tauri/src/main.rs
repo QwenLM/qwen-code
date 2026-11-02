@@ -437,6 +437,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     let _ = fs::write(&log_path, b"");
     let origin = Arc::new(Mutex::new(None));
+    let shell_nonce = Arc::new(Mutex::new(None));
     let navigation_origin = Arc::clone(&origin);
     let preview_origins = Arc::new(Mutex::new(HashMap::new()));
     let navigation_preview_origins = Arc::clone(&preview_origins);
@@ -653,8 +654,10 @@ fn shell_state_read(
     webview: WebviewWindow,
     state: State<'_, ApplicationState>,
     key: String,
+    nonce: String,
 ) -> Result<Option<String>, String> {
     require_runtime_origin(&webview, state.inner())?;
+    require_shell_nonce(state.inner(), &nonce)?;
     if !is_shell_state_key_allowed(&key) {
         return Err(format!("Unsupported desktop shell state key: {key}"));
     }
@@ -667,8 +670,10 @@ fn shell_state_write(
     state: State<'_, ApplicationState>,
     key: String,
     value: String,
+    nonce: String,
 ) -> Result<(), String> {
     require_runtime_origin(&webview, state.inner())?;
+    require_shell_nonce(state.inner(), &nonce)?;
     state.settings.set_shell_state(&key, &value)
 }
 
@@ -1154,6 +1159,7 @@ pub(crate) fn start_runtime_async(
                     eprintln!("Failed to enable desktop UI preferences: {error}");
                 }
                 *lock(&state.origin) = Some(origin);
+                *lock(&state.shell_nonce) = Some(shell_nonce);
                 let Some(window) = app.get_webview_window("main") else {
                     *lock(&state.origin) = None;
                     lock(&state.preview_origins).clear();
@@ -2491,6 +2497,16 @@ mod tests {
             &Url::parse("http://127.0.0.1:49152/").expect("runtime"),
             None,
         ));
+    }
+
+    #[test]
+    fn shell_state_commands_require_the_launch_nonce() {
+        assert!(is_shell_nonce(Some("launch-nonce"), "launch-nonce"));
+        assert!(!is_shell_nonce(Some("launch-nonce"), "other-nonce"));
+        assert!(!is_shell_nonce(Some("launch-nonce"), ""));
+        assert!(!is_shell_nonce(None, "launch-nonce"));
+        // A launch that never recorded one must not authorise anyone.
+        assert!(!is_shell_nonce(Some(""), ""));
     }
 
     #[test]
