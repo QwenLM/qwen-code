@@ -2015,8 +2015,8 @@ describe('llm.tsx main function', () => {
     expect(loadCliConfig).toHaveBeenCalledWith(
       {},
       expect.objectContaining({ bare: true }),
-      process.cwd(),
       undefined,
+      [],
       {
         userHooks: undefined,
         projectHooks: undefined,
