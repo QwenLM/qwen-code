@@ -2015,8 +2015,8 @@ describe('llm.tsx main function', () => {
     expect(loadCliConfig).toHaveBeenCalledWith(
       {},
       expect.objectContaining({ bare: true }),
+      process.cwd(),
       undefined,
-      [],
       {
         userHooks: undefined,
         projectHooks: undefined,
@@ -2031,8 +2031,8 @@ describe('llm.tsx main function', () => {
       // projectHooksApprovalProvider: live settings for the YOLO-exit re-gate
       expect.any(Function),
       minimalSettings.user.path,
-      // allowedBaseUrlsWorkspaceOnly: the bare stub carries no allowlist
-      // (and no trust), so the workspace-only exemption is false
+      // allowedBaseUrlsWorkspaceOnly: the bare stub carries no workspace-scope
+      // allowlist, so the workspace-only exemption is false
       false,
     );
   });
