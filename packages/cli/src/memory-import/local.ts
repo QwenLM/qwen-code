@@ -40,6 +40,7 @@ export async function createLocalMemoryImportService(): Promise<MemoryImportServ
     // workspace-only allowlist must not drop the Qwen OAuth built-ins.
     undefined,
     undefined,
+    undefined,
     isAllowedBaseUrlsWorkspaceOnly(settings),
   );
   if (!config.isTrustedFolder() || !config.isManagedMemoryAvailable())
