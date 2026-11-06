@@ -101,6 +101,7 @@ import {
   getCoreSystemPrompt,
   getCustomSystemPrompt,
   getPlanModeSystemReminder,
+  isTodoWriteToolAvailable,
   loadCoreSystemPromptSource,
   resolveInteractionMode,
   resolveMainSessionOutputStyle,
@@ -5368,7 +5369,7 @@ export class LlmClient {
               shouldUsePlanOnlyReminderInSubagentContext() ||
                 this.config.getSdkMode(),
               this.config.isSessionWorkflowTodoContextActive?.() === true,
-              this.config.isTodoWriteEnabled?.() === true,
+              isTodoWriteToolAvailable(this.config),
             ),
           );
         }

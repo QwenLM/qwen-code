@@ -286,6 +286,7 @@ import {
   startToolExecutionSpan,
   endToolExecutionSpan,
   isShellProgressData,
+  isTodoWriteToolAvailable,
   logConversationFinishedEvent,
   ConversationFinishedEvent,
   canonicalToolName,
@@ -17602,7 +17603,7 @@ export class Session implements SessionContext {
         text: getPlanModeSystemReminder(
           this.config.getSdkMode?.(),
           this.config.isSessionWorkflowTodoContextActive?.() === true,
-          this.config.isTodoWriteEnabled?.() === true,
+          isTodoWriteToolAvailable(this.config),
         ),
       });
     }
