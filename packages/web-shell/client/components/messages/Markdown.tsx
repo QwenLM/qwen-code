@@ -62,6 +62,13 @@ interface MarkdownProps {
    */
   isStreaming?: boolean;
   tableMode?: MarkdownTableMode;
+  /**
+   * Renders the document inert: links become non-interactive labels and
+   * images are dropped in favour of their alt text. Use for model-supplied
+   * Markdown on render-only surfaces (approval dialogs) where a link or
+   * image must not fire navigation or a network request.
+   */
+  inert?: boolean;
 }
 
 // Keep the cost of repeatedly parsing a growing stream bounded. Short streams
@@ -793,6 +800,9 @@ const MarkdownSourceContext = createContext<MarkdownContentSource | undefined>(
   undefined,
 );
 const MarkdownDocumentContext = createContext<string | undefined>(undefined);
+// Inert rendering (approval dialogs): links render as labels, images as alt
+// text, so model-supplied Markdown cannot trigger navigation or requests.
+const MarkdownInertContext = createContext(false);
 
 interface PositionedCodeNode {
   readonly position?: {
@@ -953,6 +963,10 @@ function MarkdownLink({
 }: ComponentProps<'a'> & ExtraProps) {
   const renderMode = useTranscriptRenderMode();
   const openExternalLink = useExternalLinkOpener();
+  const inert = useContext(MarkdownInertContext);
+  if (inert) {
+    return <span className={styles.link}>{children}</span>;
+  }
   const footnote =
     node?.properties.dataFootnoteRef !== undefined ||
     node?.properties.dataFootnoteBackref !== undefined;
@@ -972,8 +986,7 @@ function MarkdownLink({
         }
         onClick={(event) => {
           const root = event.currentTarget.getRootNode() as
-            | Document
-            | ShadowRoot;
+            Document | ShadowRoot;
           const target = root.getElementById(href.slice(1));
           if (!target) return;
           event.preventDefault();
@@ -1045,10 +1058,14 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const renderMode = useTranscriptRenderMode();
   const { t } = useI18n();
   const [failedSrc, setFailedSrc] = useState<string>();
+  const inert = useContext(MarkdownInertContext);
   const documentMode = renderMode === 'document';
   const localPath = isLocalFilePath(src);
   const safeSrc =
     !localPath && isSafeImageSrc(src, documentMode) ? src : undefined;
+  if (inert) {
+    return alt ? <span>{alt}</span> : null;
+  }
   if (localPath || !safeSrc || failedSrc === src) {
     // The export builder rewrites remote images upstream, but urlTransform
     // passes https through and hidden copy sources render raw markdown in
@@ -1242,6 +1259,7 @@ export const Markdown = memo(function Markdown({
   source,
   isStreaming,
   tableMode,
+  inert,
 }: MarkdownProps) {
   const { markdown, markdownTableMode } = useWebShellCustomization();
   const theme = useTheme();
@@ -1436,13 +1454,15 @@ export const Markdown = memo(function Markdown({
       data-markdown-source={source}
       dir="auto"
     >
-      <IsStreamingContext.Provider value={!!isStreaming}>
-        <MarkdownSourceContext.Provider value={source}>
-          <MarkdownDocumentContext.Provider value={renderedContent}>
-            {chartAwareMarkdown}
-          </MarkdownDocumentContext.Provider>
-        </MarkdownSourceContext.Provider>
-      </IsStreamingContext.Provider>
+      <MarkdownInertContext.Provider value={!!inert}>
+        <IsStreamingContext.Provider value={!!isStreaming}>
+          <MarkdownSourceContext.Provider value={source}>
+            <MarkdownDocumentContext.Provider value={renderedContent}>
+              {chartAwareMarkdown}
+            </MarkdownDocumentContext.Provider>
+          </MarkdownSourceContext.Provider>
+        </IsStreamingContext.Provider>
+      </MarkdownInertContext.Provider>
     </div>
   );
 });

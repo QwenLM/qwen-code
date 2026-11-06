@@ -4284,6 +4284,53 @@ describe('Session', () => {
         );
         expect(hasPlanReminder).toBe(false);
       });
+
+      it('uses the Todo-capture reminder variant when both plan gates are on', async () => {
+        mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
+        (
+          mockConfig.isSessionWorkflowTodoContextActive as ReturnType<
+            typeof vi.fn
+          >
+        ).mockReturnValue(true);
+        (
+          mockConfig.isTodoWriteEnabled as ReturnType<typeof vi.fn>
+        ).mockReturnValue(true);
+        const capture = captureFirstTurnMessage();
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'research this' }],
+        });
+
+        const reminderPart = capture.parts.find(
+          (p) => p.text && p.text.includes('Plan mode is active'),
+        );
+        expect(reminderPart).toBeTruthy();
+        expect(reminderPart!.text).toContain(
+          'Before converging, capture the plan as a structured Todo list',
+        );
+      });
+
+      it('keeps the Todo sentence out when todo_write is disabled', async () => {
+        mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
+        (
+          mockConfig.isSessionWorkflowTodoContextActive as ReturnType<
+            typeof vi.fn
+          >
+        ).mockReturnValue(true);
+        const capture = captureFirstTurnMessage();
+
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'research this' }],
+        });
+
+        const reminderPart = capture.parts.find(
+          (p) => p.text && p.text.includes('Plan mode is active'),
+        );
+        expect(reminderPart).toBeTruthy();
+        expect(reminderPart!.text).not.toContain('todo_write');
+      });
     });
 
     describe('ask_user_question cancellation turn stop', () => {
