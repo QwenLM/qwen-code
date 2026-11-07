@@ -13,6 +13,8 @@
     "allow-install-update",
     "allow-open-download-page",
     "allow-open-logs",
-    "allow-restart-runtime"
+    "allow-request-turn-notification-authorization",
+    "allow-restart-runtime",
+    "allow-show-turn-notification"
   ]
 }
