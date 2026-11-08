@@ -123,6 +123,7 @@ let lastSessionMock:
       noteExternalWorkflowDeletion: ReturnType<typeof vi.fn>;
       isIdle: ReturnType<typeof vi.fn>;
       isTurnIdle: ReturnType<typeof vi.fn>;
+      hasActiveTurn: ReturnType<typeof vi.fn>;
       getCreatedAt: ReturnType<typeof vi.fn>;
       getTurnCount: ReturnType<typeof vi.fn>;
     }
@@ -711,6 +712,7 @@ async function setupSessionMocks(sessionId: string) {
         releaseTodoStopGuardQueuedPromptWait: vi.fn().mockReturnValue(true),
         isIdle: vi.fn().mockReturnValue(true),
         isTurnIdle: vi.fn().mockReturnValue(true),
+        hasActiveTurn: vi.fn().mockReturnValue(false),
         getCreatedAt: vi.fn().mockReturnValue(1_700_000_000_000),
         getTurnCount: vi.fn().mockReturnValue(3),
         usageHistory: new UsageHistory(createdConfig, createdSessionId),
