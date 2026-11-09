@@ -1437,7 +1437,7 @@ function validDraftReferences(
       start >= 0 &&
       end > start &&
       end <= draft.text.length &&
-      (tag.kind === 'file' ? allowFiles : allowCustom) &&
+      (tag.kind === 'file' ? allowFiles : tag.kind === 'quote' || allowCustom) &&
       draft.text.slice(start, end) === getComposerTagSerialized(tag),
   );
 }
@@ -3079,8 +3079,10 @@ export function useComposerCore(
   ): Omit<StoredComposerReferenceDraft, 'text'> | undefined {
     const persistFiles = persistFileReferencesRef.current;
     const persistCustom = view && parseUserMessageContentRef.current;
-    if (!persistFiles && !persistCustom) return undefined;
     const inlineTags = view ? getInlineComposerTagPlacements(view) : [];
+    const quotePlacements = inlineTags.filter(({ tag }) => tag.kind === 'quote');
+    if (!persistFiles && !persistCustom && quotePlacements.length === 0)
+      return undefined;
     const pending =
       sharedDraftRef.current?.session.content.pendingCustomReferences;
     const pendingText = pending?.changes
@@ -3088,8 +3090,10 @@ export function useComposerCore(
       : '';
     return {
       inlineTags: persistFiles
-        ? inlineTags.filter(({ tag }) => tag.kind === 'file')
-        : [],
+        ? inlineTags.filter(
+            ({ tag }) => tag.kind === 'file' || tag.kind === 'quote',
+          )
+        : quotePlacements,
       tags: persistFiles
         ? composerTagsRef.current.filter((tag) => tag.kind === 'file')
         : [],
@@ -3097,7 +3101,9 @@ export function useComposerCore(
         persistCustom && (!pending || pending.draft.customInlineRanges)
           ? [
               ...inlineTags
-                .filter(({ tag }) => tag.kind !== 'file')
+                .filter(
+                  ({ tag }) => tag.kind !== 'file' && tag.kind !== 'quote',
+                )
                 .map(({ start, end }) => ({ start, end })),
               ...(pending?.draft.customInlineRanges?.flatMap((range) =>
                 mapPendingDraftRange(range, pending, pendingText),
