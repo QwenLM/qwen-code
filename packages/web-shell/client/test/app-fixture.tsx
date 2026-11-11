@@ -1075,6 +1075,10 @@ const {
         | ((text: string) => void)
         | null
         | undefined,
+      latestAskInSideTask: undefined as
+        | ((text: string) => void)
+        | null
+        | undefined,
       latestMessageListProps: null as {
         sessionViewportComponent?: unknown;
         onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
@@ -1883,6 +1887,9 @@ vi.mock('../components/TranscriptViewport', async () => {
   const { QuoteToComposerContext } = await import(
     '../components/messages/quoteToComposerContext'
   );
+  const { AskInSideTaskContext } = await import(
+    '../components/messages/askInSideTaskContext'
+  );
   const { useDaemonStatusCards } = await import(
     '../components/messages/daemon-status-cards-context'
   );
@@ -1939,6 +1946,7 @@ vi.mock('../components/TranscriptViewport', async () => {
       testState.latestQuoteToComposer = React.useContext(
         QuoteToComposerContext,
       );
+      testState.latestAskInSideTask = React.useContext(AskInSideTaskContext);
       testState.backgroundDetails = useSubagentDetails()?.onOpenBackground;
       testState.openTurnCalls = useOpenTurnCalls();
       testState.daemonStatusCards = useDaemonStatusCards();
@@ -4245,6 +4253,7 @@ beforeEach(() => {
   testState.latestTaskChipsOnReturnToInput = null;
   testState.latestMessageListProps = null;
   testState.latestQuoteToComposer = undefined;
+  testState.latestAskInSideTask = undefined;
   testState.backgroundDetails = undefined;
   testState.openTurnCalls = undefined;
   testState.daemonStatusCards = undefined;

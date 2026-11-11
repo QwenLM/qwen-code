@@ -5151,6 +5151,47 @@ describe('App session callbacks', () => {
     },
   );
 
+  it('asks a new side task seeded with the selection as a composer quote', async () => {
+    mockConnection.capabilities.features = ['session_side_task'];
+    mockWorkspace.client.createSideTaskSession.mockResolvedValueOnce({
+      sessionId: 'ask-side-task-1',
+      clientId: 'ask-side-client',
+    });
+    renderApp();
+    await flush();
+    expect(testState.latestAskInSideTask).toBeTypeOf('function');
+
+    act(() => testState.latestAskInSideTask!('quoted\ntext'));
+    await flush();
+
+    expect(
+      mockWorkspace.client.createSideTaskSession,
+    ).toHaveBeenCalledExactlyOnceWith(
+      'session-1',
+      { name: 'Side task' },
+      'client-1',
+    );
+    expect(testState.latestArtifactPanelProps?.tabs).toEqual([
+      expect.objectContaining({
+        kind: 'side_task',
+        sessionId: 'ask-side-task-1',
+        parentSessionId: 'session-1',
+        nameFromFirstPrompt: true,
+        initialQuote: 'quoted\ntext',
+      }),
+    ]);
+    // The quote only seeds the composer; the user writes and sends the prompt.
+    expect(mockSessionActions.btwSessionStream).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('exposes no ask-in-side-task action while side tasks are unavailable', async () => {
+    renderApp();
+    await flush();
+    expect(testState.latestAskInSideTask).toBeNull();
+  });
+
+
   it('refuses a host-disabled model setup side task before provisioning', async () => {
     mockConnection.capabilities.features = ['session_side_task'];
     const onToast = vi.fn();

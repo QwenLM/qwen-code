@@ -248,6 +248,7 @@ import { DaemonStatusCardsContext } from './components/messages/daemon-status-ca
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
 import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
+import { AskInSideTaskContext } from './components/messages/askInSideTaskContext';
 import { QuoteToComposerContext } from './components/messages/quoteToComposerContext';
 import { insertQuoteIntoComposer } from './utils/quoteReference';
 import {
@@ -6562,6 +6563,7 @@ export function App({
       initialPrompt?: string,
       detailsRequestId?: string,
       existingChildSessionId?: string,
+      initialQuote?: string,
     ) => {
       const parentSessionId = connection.sessionId;
       if (!parentSessionId || !sideTasksAvailable) return false;
@@ -6632,6 +6634,11 @@ export function App({
               ...(initialPrompt?.trim()
                 ? { initialPrompt: initialPrompt.trim() }
                 : {}),
+              // New children only: the pane seeds this into the composer as
+              // a quote chip (never sent) once the child settles empty.
+              ...(initialQuote?.trim()
+                ? { initialQuote: initialQuote.trim() }
+                : {}),
             }),
       };
       setArtifactPanelTabs((tabs) => {
@@ -6664,6 +6671,14 @@ export function App({
     }
     pushToast('error', t('sideTask.createFailed'));
   }, [createSideTask, pushToast, t]);
+  // Selection-menu entry: the quote lands in the new side task's composer as
+  // a chip; the user writes the prompt (no auto-send).
+  const askInSideTaskFromSelection = useCallback(
+    (text: string) => {
+      createSideTask(undefined, undefined, undefined, text);
+    },
+    [createSideTask],
+  );
   const openWebPreviewTab = useCallback(() => {
     const id = `web-preview:${randomUUID()}`;
     setArtifactPanelTabs((tabs) => [
@@ -27369,6 +27384,9 @@ export function App({
       {/* prettier-ignore */}
       <BrandProvider value={resolvedBrand}>
       <I18nProvider language={selectedLanguage}>
+        <AskInSideTaskContext.Provider
+          value={sideTasksAvailable ? askInSideTaskFromSelection : null}
+        >
         <McpAppMessagesContext.Provider value={mcpAppMessages.context}>
         <McpAppModelContextContext.Provider value={mcpAppModelContext}>
         <McpAppHostContext.Provider value={workspace.baseUrl}>
@@ -31450,6 +31468,7 @@ export function App({
         </McpAppHostContext.Provider>
         </McpAppModelContextContext.Provider>
         </McpAppMessagesContext.Provider>
+        </AskInSideTaskContext.Provider>
       </I18nProvider>
       </BrandProvider>
     </ThemeProvider>

@@ -1280,6 +1280,7 @@ export const ZH: Messages = {
   'assistant.copyPlainText': '复制纯文本',
   'assistant.copyMarkdown': '复制 Markdown',
   'assistant.quoteToComposer': '引用到输入框',
+  'assistant.askInSideTask': '问这个侧边任务',
   'composer.quote.shellMode': '请先退出 Shell 模式再引用到输入框',
   'composer.quote.blocksShellMode': '请先移除草稿中的引用再使用 Shell 模式',
   'assistant.copyMarkdownSource': '复制 Markdown 源文',

@@ -1253,6 +1253,7 @@ const EN: Messages = {
   'assistant.copyMarkdown': 'Copy Markdown',
   'assistant.copyMarkdownSource': 'Copy Markdown source',
   'assistant.quoteToComposer': 'Quote to composer',
+  'assistant.askInSideTask': 'Ask in side task',
   'composer.quote.shellMode': 'Leave shell mode to quote into the composer',
   'composer.quote.blocksShellMode':
     'Remove the quote from the draft to use shell mode',
