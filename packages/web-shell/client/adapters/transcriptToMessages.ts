@@ -870,7 +870,16 @@ export function transcriptBlocksToDaemonMessages(
           break;
         }
         const meta = getRecord(textBlock.meta);
-        const source = getString(meta, 'source');
+        // A restored transcript keeps the turn's `backgroundTurn` envelope
+        // but drops `_meta.source`, so re-derive the daemon's
+        // background-notification tag from it. Other `_meta.source` values
+        // stay as provenance (the slash-command fold guard reads them).
+        const daemonSource = getString(meta, 'source');
+        const source =
+          daemonSource === BACKGROUND_NOTIFICATION_RESPONSE ||
+          (daemonSource === undefined && backgroundTurn)
+            ? BACKGROUND_NOTIFICATION_RESPONSE
+            : daemonSource;
         const reportedArtifacts = readReportedArtifacts(meta ?? undefined);
         if (notice?.source === 'vision_bridge_notice') {
           messages.push({
