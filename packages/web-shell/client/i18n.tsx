@@ -2676,6 +2676,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.standalonePinUnavailable':
     'Pinning no-workspace sessions is not supported yet.',
   'sidebar.workspaceSelectLabel': 'Workspace',
+  'sidebar.filterWorkspaces': 'Filter workspaces…',
+  'sidebar.noWorkspacesMatch': 'No workspaces match',
   'sidebar.noWorkspace': 'No workspace',
   'sidebar.liveSessions': 'Live sessions',
   'sidebar.noWorkspaceSessions': 'No-workspace sessions',

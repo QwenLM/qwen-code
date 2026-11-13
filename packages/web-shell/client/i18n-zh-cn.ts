@@ -2592,6 +2592,8 @@ export const ZH: Messages = {
   'sidebar.recentSessions': '最近',
   'sidebar.standalonePinUnavailable': '暂不支持置顶无工作区会话。',
   'sidebar.workspaceSelectLabel': '工作区',
+  'sidebar.filterWorkspaces': '筛选工作区…',
+  'sidebar.noWorkspacesMatch': '没有匹配的工作区',
   'sidebar.noWorkspace': '无工作区',
   'sidebar.liveSessions': 'Live 会话',
   'sidebar.noWorkspaceSessions': '无工作区会话',

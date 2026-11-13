@@ -28,6 +28,7 @@ import {
   TooltipTrigger,
 } from './ui/tooltip';
 import { HostLabel } from './workspaces/HostLabel';
+import { matchesWorkspaceQuery } from '../utils/workspaceFilter';
 
 export interface WorkspaceSelectorOption {
   id: string;
@@ -131,6 +132,7 @@ export function WorkspaceSelector({
       subMountSettledRef.current = false;
     };
   }, []);
+  const [filterQuery, setFilterQuery] = useState('');
   const menuOpenRef = useRef(menuOpen);
   menuOpenRef.current = menuOpen;
   const suppressTooltipRef = useRef(false);
@@ -159,6 +161,7 @@ export function WorkspaceSelector({
     typeof window === 'undefined' ? '' : window.location.origin;
   const groups: { hostOrigin: string; items: WorkspaceSelectorOption[] }[] = [];
   for (const workspace of workspaces) {
+    if (!matchesWorkspaceQuery([workspace.label], filterQuery)) continue;
     const hostOrigin = workspace.hostOrigin ?? pageOrigin;
     const group = groups.find((entry) => entry.hostOrigin === hostOrigin);
     if (group) {
@@ -168,6 +171,7 @@ export function WorkspaceSelector({
     }
   }
   const groupedByHost = groups.length > 1;
+  const noWorkspaceMatches = filterQuery.trim() !== '' && groups.length === 0;
   const triggerLabel = selectedStandalone
     ? t('sidebar.noWorkspace')
     : (selected?.label ?? t('sidebar.workspaceSelectLabel'));
@@ -177,7 +181,11 @@ export function WorkspaceSelector({
       <DropdownMenu
         open={menuOpen}
         onOpenChange={(open) => {
-          if (open) pointerDismissedRef.current = false;
+          if (open) {
+            pointerDismissedRef.current = false;
+          } else {
+            setFilterQuery('');
+          }
           menuOpenRef.current = open;
           setMenuOpen(open);
           if (!open) setNewWorkspaceOpen(false);
@@ -245,6 +253,26 @@ export function WorkspaceSelector({
             pointerDismissedRef.current = false;
           }}
         >
+          <div data-web-shell-ws-filter className="p-1.5">
+            <input
+              type="text"
+              value={filterQuery}
+              onChange={(event) => setFilterQuery(event.target.value)}
+              onPointerDown={(event) => event.stopPropagation()}
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape') event.stopPropagation();
+              }}
+              placeholder={t('sidebar.filterWorkspaces')}
+              aria-label={t('sidebar.filterWorkspaces')}
+              autoFocus
+              className="w-full rounded-md border border-input bg-transparent px-2 py-1 text-sm outline-none"
+            />
+          </div>
+          {noWorkspaceMatches && (
+            <div className="px-2 py-1.5 text-xs text-muted-foreground">
+              {t('sidebar.noWorkspacesMatch')}
+            </div>
+          )}
           <DropdownMenuRadioGroup
             value={selectedStandalone ? STANDALONE_OPTION_ID : selected?.id}
             onValueChange={(id) => {
