@@ -8110,6 +8110,7 @@ export function WebShellSidebar({
       buildAutofixMenuActions,
       language,
       t,
+      loopWakeups,
     ],
   );
 
