@@ -1441,7 +1441,9 @@ function validDraftReferences(
       start >= 0 &&
       end > start &&
       end <= draft.text.length &&
-      (tag.kind === 'file' ? allowFiles : tag.kind === 'quote' || allowCustom) &&
+      (tag.kind === 'file'
+        ? allowFiles
+        : tag.kind === 'quote' || allowCustom) &&
       draft.text.slice(start, end) === getComposerTagSerialized(tag),
   );
 }
@@ -3084,7 +3086,9 @@ export function useComposerCore(
     const persistFiles = persistFileReferencesRef.current;
     const persistCustom = view && parseUserMessageContentRef.current;
     const inlineTags = view ? getInlineComposerTagPlacements(view) : [];
-    const quotePlacements = inlineTags.filter(({ tag }) => tag.kind === 'quote');
+    const quotePlacements = inlineTags.filter(
+      ({ tag }) => tag.kind === 'quote',
+    );
     if (!persistFiles && !persistCustom && quotePlacements.length === 0)
       return undefined;
     const pending =
@@ -3098,8 +3102,12 @@ export function useComposerCore(
             ({ tag }) => tag.kind === 'file' || tag.kind === 'quote',
           )
         : quotePlacements,
+      // The textarea backend has no inline chips, so a quote chip lives only
+      // as a top tag and must ride this list to survive a reload.
       tags: persistFiles
-        ? composerTagsRef.current.filter((tag) => tag.kind === 'file')
+        ? composerTagsRef.current.filter(
+            (tag) => tag.kind === 'file' || tag.kind === 'quote',
+          )
         : [],
       customInlineRanges:
         persistCustom && (!pending || pending.draft.customInlineRanges)
