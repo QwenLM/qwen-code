@@ -870,16 +870,23 @@ export function transcriptBlocksToDaemonMessages(
           break;
         }
         const meta = getRecord(textBlock.meta);
-        // A restored transcript keeps the turn's `backgroundTurn` envelope
-        // but drops `_meta.source`, so re-derive the daemon's
-        // background-notification tag from it. Other `_meta.source` values
-        // stay as provenance (the slash-command fold guard reads them).
+        // The daemon tags the model's reply to a background notification
+        // with `_meta.source`; the ack fold and /copy read it to tell a
+        // bookkeeping ack from a real reply. A restored transcript drops
+        // the tag but keeps the turn's `backgroundTurn` envelope, so the
+        // tag is re-derived from it. Inside a background turn the envelope
+        // never overrides an explicit `_meta.source` (a guard notice keeps
+        // its non-ack identity); outside one the raw value stays as
+        // provenance (the slash-command fold guard reads it).
         const daemonSource = getString(meta, 'source');
         const source =
-          daemonSource === BACKGROUND_NOTIFICATION_RESPONSE ||
-          (daemonSource === undefined && backgroundTurn)
+          daemonSource === BACKGROUND_NOTIFICATION_RESPONSE
             ? BACKGROUND_NOTIFICATION_RESPONSE
-            : daemonSource;
+            : backgroundTurn
+              ? daemonSource === undefined
+                ? BACKGROUND_NOTIFICATION_RESPONSE
+                : undefined
+              : daemonSource;
         const reportedArtifacts = readReportedArtifacts(meta ?? undefined);
         if (notice?.source === 'vision_bridge_notice') {
           messages.push({
