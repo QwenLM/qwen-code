@@ -247,7 +247,7 @@ import {
   DAEMON_ACP_NDJSON_LIMITS,
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
-import { readPromptLedgerRecords } from '@qwen-code/acp-bridge/promptLedger';
+import { createPromptLedgerWitness } from './session/prompt-ledger-witness.js';
 import { createAcpOutput } from './acp-output.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
@@ -18923,25 +18923,13 @@ class QwenAgent implements Agent {
             });
           }
         : undefined,
-      // Recovery classification witness: the newest prompt-terminal-ledger
-      // record, so a turn that settled `end_turn` on a closed tool pair is
-      // not reported as an interrupted tool-result submission. The ledger
-      // is advisory evidence — any read failure maps to "no marker" and the
-      // classification stays conservative.
-      () => {
-        try {
-          const ledgerPath = config
-            .getSessionService()
-            .getPromptLedgerPath(sessionId);
-          // 256 KiB holds the trailing window for any realistic session
-          // (records are ~150 bytes); matches the load-response tail.
-          return readPromptLedgerRecords(ledgerPath, {
-            tailBytes: 256 * 1024,
-          }).at(-1);
-        } catch {
-          return undefined;
-        }
-      },
+      // Recovery classification witness: the bounded tail of this
+      // session's prompt terminal ledger, so a turn that settled `end_turn`
+      // on a closed tool pair — or a tail inherited from a forked source
+      // session — is not reported as an interruption of this session. The
+      // ledger is advisory evidence — any read failure maps to "no
+      // evidence" and the classification stays conservative.
+      createPromptLedgerWitness(config, sessionId),
     );
     if (options.deferAutomaticWorkUntilCwdRestore) {
       session.deferAutomaticWorkUntilCwdRestore();
