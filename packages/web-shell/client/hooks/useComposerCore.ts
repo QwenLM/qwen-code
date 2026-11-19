@@ -1582,7 +1582,8 @@ function loadComposerDraftData(
         const draft: StoredComposerReferenceDraft = {
           ...saved,
           inlineTags: saved.inlineTags.filter(
-            ({ tag }: InlineTagPlacement) => tag.kind === 'file',
+            ({ tag }: InlineTagPlacement) =>
+              tag.kind === 'file' || tag.kind === 'quote',
           ),
         };
         return moveInlineToTop ? hoistInlineDraftReferences(draft) : draft;
@@ -3052,11 +3053,14 @@ export function useComposerCore(
     };
   }, [resetImageIngestion]);
   const [composerTags, setComposerTagsState] = useState<WebShellComposerTag[]>(
-    () =>
-      persistFileReferences
-        ? (loadComposerDraftData(composerDraftStorageKey, isTouchComposer)
-            ?.tags ?? [])
-        : [],
+    () => {
+      // Without persistFileReferences only quote chips round-trip: file
+      // references are never stored in the draft.
+      const stored =
+        loadComposerDraftData(composerDraftStorageKey, isTouchComposer)?.tags ??
+        [];
+      return persistFileReferences ? stored : stored.filter(isQuoteComposerTag);
+    },
   );
   const composerTagsRef = useRef<WebShellComposerTag[]>([]);
   composerTagsRef.current = composerTags;
@@ -3097,7 +3101,13 @@ export function useComposerCore(
     const quotePlacements = inlineTags.filter(
       ({ tag }) => tag.kind === 'quote',
     );
-    if (!persistFiles && !persistCustom && quotePlacements.length === 0)
+    const topQuoteTags = composerTagsRef.current.filter(isQuoteComposerTag);
+    if (
+      !persistFiles &&
+      !persistCustom &&
+      quotePlacements.length === 0 &&
+      topQuoteTags.length === 0
+    )
       return undefined;
     const pending =
       sharedDraftRef.current?.session.content.pendingCustomReferences;
@@ -3111,12 +3121,13 @@ export function useComposerCore(
           )
         : quotePlacements,
       // The textarea backend has no inline chips, so a quote chip lives only
-      // as a top tag and must ride this list to survive a reload.
+      // as a top tag; carry quote top tags through so the quote still
+      // round-trips a draft even when file references are not persisted.
       tags: persistFiles
         ? composerTagsRef.current.filter(
             (tag) => tag.kind === 'file' || tag.kind === 'quote',
           )
-        : [],
+        : composerTagsRef.current.filter(isQuoteComposerTag),
       customInlineRanges:
         persistCustom && (!pending || pending.draft.customInlineRanges)
           ? [
@@ -5887,10 +5898,12 @@ export function useComposerCore(
         storedReferenceDraft ?? { text: '', inlineTags: [], tags: [] },
       );
     } else {
-      const nextTags =
-        persistFileReferencesRef.current && !adoptUnscopedInMemoryDraft
-          ? (storedReferenceDraft?.tags ?? [])
-          : [];
+      const storedTags = storedReferenceDraft?.tags ?? [];
+      const nextTags = adoptUnscopedInMemoryDraft
+        ? []
+        : persistFileReferencesRef.current
+          ? storedTags
+          : storedTags.filter(isQuoteComposerTag);
       setComposerTags(nextTags);
       if (view && !adoptUnscopedInMemoryDraft) {
         view.dispatch({
