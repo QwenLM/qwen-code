@@ -1,6 +1,14 @@
 package com.alibaba.qwen.code.runtimebroker.spi;
 
+import com.alibaba.qwen.code.runtimebroker.JsonCodec;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Read-only view over the durable EXTERNAL storage registrations an operator
@@ -25,10 +33,10 @@ public interface ExternalStorageRegistry {
 
     /** Decodes the persisted identity/alias document, never provider-supplied evidence. */
     static RegisteredExternalStorage decodeRegistration(String encoded) {
-        var root = com.alibaba.qwen.code.runtimebroker.JsonCodec.parseObject(
-                encoded.getBytes(java.nio.charset.StandardCharsets.UTF_8), "External registration");
+        var root = JsonCodec.parseObject(
+                encoded.getBytes(StandardCharsets.UTF_8), "External registration");
         if ("ephemeral".equals(root.get("kind"))) {
-            if (!root.keySet().equals(java.util.Set.of("kind", "tenantId", "providerId", "workspaceId",
+            if (!root.keySet().equals(Set.of("kind", "tenantId", "providerId", "workspaceId",
                     "mountRoot", "registrationRevision"))
                     || !(root.get("registrationRevision") instanceof Number revision)
                     || !(revision instanceof Long || revision instanceof Integer)) {
@@ -38,11 +46,11 @@ public interface ExternalStorageRegistry {
                     revision.longValue(), (String) root.get("workspaceId"), (String) root.get("mountRoot"),
                     (String) root.get("mountRoot"), (String) root.get("tenantId"));
         }
-        if (!root.keySet().equals(java.util.Set.of("identity", "alias"))
-                || !(root.get("identity") instanceof java.util.Map<?, ?> identity)
-                || !(root.get("alias") instanceof java.util.Map<?, ?> alias)
-                || !identity.keySet().equals(java.util.Set.of("providerId", "physicalKey", "registrationRevision"))
-                || !alias.keySet().equals(java.util.Set.of("tenantWorkspaceId", "aliasPath", "mountRoot"))
+        if (!root.keySet().equals(Set.of("identity", "alias"))
+                || !(root.get("identity") instanceof Map<?, ?> identity)
+                || !(root.get("alias") instanceof Map<?, ?> alias)
+                || !identity.keySet().equals(Set.of("providerId", "physicalKey", "registrationRevision"))
+                || !alias.keySet().equals(Set.of("tenantWorkspaceId", "aliasPath", "mountRoot"))
                 || !(identity.get("registrationRevision") instanceof Number revision)
                 || !(revision instanceof Long || revision instanceof Integer)) {
             throw new IllegalArgumentException("Invalid external storage registration.");
@@ -90,15 +98,14 @@ public interface ExternalStorageRegistry {
             return ephemeral() ? "EPHEMERAL" : "EXTERNAL";
         }
 
-        public java.util.Map<String, Object> bootStorage(
-                com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed seed) {
+        public Map<String, Object> bootStorage(RuntimeProvisionSeed seed) {
             if (ephemeral()) {
-                return java.util.Map.of("kind", "ephemeral", "workspaceId", tenantWorkspaceId,
+                return Map.of("kind", "ephemeral", "workspaceId", tenantWorkspaceId,
                         "mountRoot", mountRoot, "registrationRevision", registrationRevision,
                         "provisionRequestId", seed.getProvisionRequestId(),
                         "runtimeIncarnation", seed.getGatewayIncarnation());
             }
-            return java.util.Map.of("kind", "external", "physicalKey", physicalKey,
+            return Map.of("kind", "external", "physicalKey", physicalKey,
                     "aliasPath", aliasPath, "mountRoot", mountRoot,
                     "registrationRevision", registrationRevision);
         }
@@ -107,18 +114,18 @@ public interface ExternalStorageRegistry {
             if (ephemeral()) {
                 // Ephemeral workspaces share the canonical physical-ref encoding
                 // used for the physical_id column, not the former hashed-key form.
-                return com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.ref(
-                        com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.PHYSICAL_REF_BYTES,
+                return ManagedIdentityRefs.ref(
+                        ManagedIdentityRefs.PHYSICAL_REF_BYTES,
                         "ephemeral-workspace/1", providerId, ephemeralTenantId, tenantWorkspaceId);
             }
-            return com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.ref(
-                    com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.PHYSICAL_REF_BYTES,
+            return ManagedIdentityRefs.ref(
+                    ManagedIdentityRefs.PHYSICAL_REF_BYTES,
                     "external-storage/1", providerId, physicalKey);
         }
 
         private static boolean registeredPath(String value) {
             return value != null && value.length() <= 2048 && value.startsWith("/")
-                    && !value.equals("/") && java.util.Arrays.stream(value.substring(1).split("/", -1))
+                    && !value.equals("/") && Arrays.stream(value.substring(1).split("/", -1))
                             .allMatch(part -> part.matches("[A-Za-z0-9._-]+")
                                     && !part.equals(".") && !part.equals(".."));
         }
