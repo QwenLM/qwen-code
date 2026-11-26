@@ -2993,4 +2993,26 @@ export default {
     'نصيحة: استخدم ‎/btw لطرح سؤال جانبي سريع دون مقاطعة العمل الحالي',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '(حاول النموذج استدعاء {{tool}} بدلاً من الإجابة مباشرة. جرّب إعادة الصياغة أو اطرح السؤال في المحادثة الرئيسية.)',
+
+  // ============================================================================
+  // Goal budget stop-reason
+  // ============================================================================
+  'goal.reason.token_budget':
+    'نفدت ميزانية التوكن المستقلة للهدف ({{count}} {{unit}}). استأنف الهدف للسماح بنافذة ميزانية جديدة، أو امسح الميزانية.',
+  'goal.reason.turn_budget':
+    'نفدت ميزانية الأدوار للهدف ({{count}} {{unit}}). استأنف الهدف للسماح بنافذة أدوار جديدة، أو امسح الميزانية.',
+  'goal.reason.time_budget':
+    'نفدت ميزانية الوقت النشط للهدف ({{count}} {{unit}}). استأنف الهدف للسماح بنافذة وقت جديدة، أو امسح الميزانية.',
+  'goal.reason.unit.token.one': 'توكن',
+  'goal.reason.unit.token.few': 'توكنات',
+  'goal.reason.unit.token.many': 'توكنات',
+  'goal.reason.unit.turn.one': 'جولة',
+  'goal.reason.unit.turn.few': 'جولات',
+  'goal.reason.unit.turn.many': 'جولات',
+  'goal.reason.unit.minute.one': 'دقيقة',
+  'goal.reason.unit.minute.few': 'دقائق',
+  'goal.reason.unit.minute.many': 'دقائق',
+  'goal.reason.unit.second.one': 'ثانية',
+  'goal.reason.unit.second.few': 'ثوانٍ',
+  'goal.reason.unit.second.many': 'ثوانٍ',
 };
