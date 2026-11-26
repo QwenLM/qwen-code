@@ -52,8 +52,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { lstatSync, realpathSync } from 'node:fs';
-import fs from 'node:fs';
+import fs, { lstatSync, realpathSync } from 'node:fs';
 import { basename } from 'node:path';
 import {
   createDebugLogger,
@@ -2012,6 +2011,26 @@ export function createSubSessionLauncher(
             : ' If it lives in another workspace, also pass that `workspace`.'),
       );
     }
+    // A preceding turn can create or replace the sidecar without updating
+    // the bridge. Recheck its identity at the guarded write.
+    const sidecarVersion = (sidecarPath: string) => {
+      const stat = lstatSync(sidecarPath, {
+        bigint: true,
+        throwIfNoEntry: false,
+      });
+      return stat && `${stat.dev}:${stat.ino}:${stat.ctimeNs}`;
+    };
+    const sidecars = [...new Set([sessionId, storedId ?? sessionId])].map(
+      (id) => {
+        const path = service.getWorktreeSessionPath(id);
+        return { path, version: sidecarVersion(path) };
+      },
+    );
+    const worktrees = await Promise.all(
+      sidecars.map(({ path }) => readWorktreeSessionStrict(path)),
+    );
+    const sidecarsUnchanged = () =>
+      sidecars.every(({ path, version }) => sidecarVersion(path) === version);
     if (
       !sidecarsUnchanged() ||
       worktrees.some(
