@@ -4772,23 +4772,31 @@ export const ChatEditor = memo(
                 />
               )}
             {showMobileStopButton && (
-              <button
-                type="button"
-                className={`${styles.sendBtn} ${styles.sendBtnRunning}`}
-                disabled={cancelPreparing || !onCancel}
-                data-web-shell-composer-stop
-                {...touchDownGuard}
-                aria-label={t('composerMobile.stop')}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onCancel?.();
-                }}
-              >
-                <StopIcon />
-              </button>
-            )}
+                <button
+                  type="button"
+                  className={`${styles.sendBtn} ${styles.sendBtnRunning}`}
+                  disabled={cancelPreparing || !onCancel}
+                  data-web-shell-composer-stop
+                  {...touchDownGuard}
+                  aria-label={t('composerMobile.stop')}
+                  onKeyDown={(event) => {
+                    if (
+                      event.repeat &&
+                      (event.key === 'Enter' || event.key === ' ')
+                    ) {
+                      event.preventDefault();
+                    }
+                  }}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (event.detail > 1) return;
+                    onCancel?.();
+                  }}
+                >
+                  <StopIcon />
+                </button>
+              )}
             <button
-              key={stopAffordance ? 'stop' : 'send'}
               className={
                 submitLoading || stopAffordance
                   ? `${styles.sendBtn} ${styles.sendBtnRunning}${
