@@ -426,7 +426,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         var options = store.workspaceSessionOptions(tenantId, agentId);
         if (externalFilesConfiguration) {
             return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
-                    false, false, false, "qwen-code".equals(agentId)
+                    false, false, harness.supportsSessionSkills(),
+                    "qwen-code".equals(agentId)
                             && (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
                             && !store.modelOptions().isEmpty() && harness.supportsModelSelection());
         }
