@@ -16,12 +16,14 @@ import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeReso
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -102,12 +104,15 @@ public class RuntimeBrokerConfiguration {
             @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager,
             SshWorkspaceService ssh,
+            ObjectProvider<ExternalRuntimeClient> externalRuntime,
+            ObjectProvider<WorkspacePhysicalTransport> externalRuntimeTransport,
             ManagedExtensionPackageService extensions,
             ManagedExtensionCommandVerifier extensionCommands) {
         var broker = new EmbeddedRuntimeBroker(store, properties,
                 bindingRepository, sessionRepository, executionRepository,
                 workspaceExecutionStore, publications.getIfAvailable(),
-                publicationData.getIfAvailable(), jdbc, manager, ssh);
+                publicationData.getIfAvailable(), jdbc, manager, ssh, externalRuntime.getIfAvailable(),
+                externalRuntimeTransport.getIfAvailable());
         broker.configureExtensions(extensions);
         broker.service().configureExtensionCommandVerifier(extensionCommands);
         return broker;

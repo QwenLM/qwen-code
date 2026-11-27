@@ -95,22 +95,22 @@ remain closed to execution; startup does not re-register or repair them.
 
 ## Maven modules and Java packages
 
-| Module             | Responsibility                                                                          | Internal dependencies                          |
-| ------------------ | --------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| `contracts`        | Service and repository interfaces, shared values, settings views and protocol rules     | None                                           |
-| `control-plane`    | Session, Workspace, catalog, lifecycle, Channel, automation and extension orchestration | `contracts`                                    |
-| `runtime-broker`   | Runtime execution, routing, binding, leases, cancellation and recovery coordination     | `contracts`                                    |
-| `persistence`      | JDBC/memory repositories, schema and atomic database operations                         | `contracts`                                    |
-| `runtime-http`     | Shared Runtime HTTP transport                                                           | `contracts`                                    |
-| `runtime-host`     | Native identity, bounded host processes and private state files                         | `contracts`                                    |
-| `runtime-local`    | Local process provider and factory                                                      | `contracts`, `runtime-http`, `runtime-host`    |
-| `runtime-external` | External scratch/workspace providers and factory                                        | `contracts`, `runtime-http`                    |
-| `runtime-ssh`      | SSH provider, connection manager and factory                                            | `contracts`, `runtime-http`, `runtime-host`    |
-| `runtime-static`   | Pre-attested static Runtime provider and factory                                        | `contracts`                                    |
-| `adapters`         | Harness SDK, OSS, MQ, Git and filesystem operations                                     | `contracts`, `runtime-http`, `runtime-host`    |
-| `server`           | HTTP endpoints, Spring assembly, startup and maintenance entry points                   | Shared modules; optional runtime provider JARs |
-| `qwen-managed-agent-spring-boot-starter` | Conditional auto-configuration for an embedded host                 | `server`                                       |
-| `verification`     | Unit, integration, architecture and packaging tests; not published                      | All production modules                         |
+| Module                                   | Responsibility                                                                          | Internal dependencies                          |
+| ---------------------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `contracts`                              | Service and repository interfaces, shared values, settings views and protocol rules     | None                                           |
+| `control-plane`                          | Session, Workspace, catalog, lifecycle, Channel, automation and extension orchestration | `contracts`                                    |
+| `runtime-broker`                         | Runtime execution, routing, binding, leases, cancellation and recovery coordination     | `contracts`                                    |
+| `persistence`                            | JDBC/memory repositories, schema and atomic database operations                         | `contracts`                                    |
+| `runtime-http`                           | Shared Runtime HTTP transport                                                           | `contracts`                                    |
+| `runtime-host`                           | Native identity, bounded host processes and private state files                         | `contracts`                                    |
+| `runtime-local`                          | Local process provider and factory                                                      | `contracts`, `runtime-http`, `runtime-host`    |
+| `runtime-external`                       | External scratch/workspace providers and factory                                        | `contracts`, `runtime-http`                    |
+| `runtime-ssh`                            | SSH provider, connection manager and factory                                            | `contracts`, `runtime-http`, `runtime-host`    |
+| `runtime-static`                         | Pre-attested static Runtime provider and factory                                        | `contracts`                                    |
+| `adapters`                               | Harness SDK, OSS, MQ, Git and filesystem operations                                     | `contracts`, `runtime-http`, `runtime-host`    |
+| `server`                                 | HTTP endpoints, Spring assembly, startup and maintenance entry points                   | Shared modules; optional runtime provider JARs |
+| `qwen-managed-agent-spring-boot-starter` | Conditional auto-configuration for an embedded host                                     | `server`                                       |
+| `verification`                           | Unit, integration, architecture and packaging tests; not published                      | All production modules                         |
 
 The parent coordinate is `com.alibaba:qwen-managed-agent-parent`. All modules share its version; the server keeps `com.alibaba:qwen-managed-agent-server`. Each production Java package belongs to one module. Orchestration and persistence collaborate through contracts; provider implementations share the narrow HTTP and host-I/O modules. The server compiles without any backend implementation classes. Backend modules do not depend on each other; routing stays in `runtime-broker`. SQL helpers sharing a connection remain in `managedagent.persistence` or `runtimebroker.persistence`. The Broker service lives in `runtimebroker.service`; physical clients and providers live in their owning adapter or provider modules. Maintenance applications retain their separate component scan.
 
@@ -123,7 +123,9 @@ mvn -f server/pom.xml spring-boot:run
 
 For ordinary Spring Boot embedding, add `qwen-managed-agent-spring-boot-starter` and set `qwen.managed-agent.enabled=true`; no `@Import` or Qwen package scan is needed. Its default is disabled, so adding the dependency alone creates no Managed resources or controllers. `ManagedAgentConfiguration` remains available for explicit import; internal callbacks additionally import `ManagedAgentInternalConfiguration`. The standalone application also enables the public web configuration. Maven resolves the shared modules transitively. All four backend providers are optional runtime dependencies: an embedding host must explicitly add its chosen `com.alibaba:qwen-managed-agent-runtime-{local,ssh,external,static}` coordinates at the same version. Maven still resolves all four when building the standalone server, but does not propagate them to library consumers. The verification module is never installed or deployed. The standalone application YAML is excluded from the ordinary library JAR.
 
-Set `qwen.managed-agent.schema.initialize-enabled=false` to validate an existing deployment-managed catalog without executing DDL. Missing, partial and foreign catalogs still fail startup. Explicit imports and standalone deployments retain initialization by default. The embedded host can supply a `managedAgentDataSource` bean or configure `qwen.managed-agent.datasource.*`. The starter deliberately mounts neither the public/WebShell surface nor the internal callbacks. See the [starter design](../../docs/design/2026-11-25-managed-agent-spring-boot-starter.md) ([简体中文](../../docs/design/2026-11-25-managed-agent-spring-boot-starter.zh-CN.md)).
+Set `qwen.managed-agent.schema.initialize-enabled=false` to validate an existing deployment-managed catalog without executing DDL. Missing, partial and foreign catalogs still fail Managed initialization. Explicit imports and standalone deployments retain initialization by default. The embedded host can supply a `managedAgentDataSource` bean or configure `qwen.managed-agent.datasource.*`. The starter deliberately mounts neither the public/WebShell surface nor the internal callbacks. See the [starter design](../../docs/design/2026-11-25-managed-agent-spring-boot-starter.md) ([简体中文](../../docs/design/2026-11-25-managed-agent-spring-boot-starter.zh-CN.md)).
+For external-family providers, an embedded host can supply one `ExternalRuntimeClient` for same-process placement and one `WorkspacePhysicalTransport` through `RuntimeProviderDependencies`. They reach Workspace execution, publication and drain rather than only the provisioner's attestation calls. The transport is not selected by local-process, static or SSH providers, which retain their existing routing. Neither addition authorizes Workspace access, replaces a durable binding, or silently selects another provider.
+
 Runtime factories are discovered through `META-INF/services/com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderFactory`. The default executable and operator artifacts include all four backend JARs. A library host can omit all backends when its Broker is disabled, or select a single provider. `runtime-broker.provisioner` supports `local-process`, `ssh-process`, `external-scratch`, `external-workspace` and `static`; existing built-in settings and persisted identities are unchanged. Only the selected factory validates its configuration and creates resources. Missing providers and duplicate kinds fail explicitly.
 
 Backend selection for embedding is ordinary Maven dependency selection. For example, a host using External Workspace adds `qwen-managed-agent-server` and `qwen-managed-agent-runtime-external` at the same version; no exclusions for Local, SSH or Static are needed. A host using Local+SSH adds both corresponding backend artifacts. Packaged availability and enabled configuration are separate: only the configured backend is initialized, with Local+SSH as the supported routing combination. The default standalone and operator artifacts continue to contain every backend. Selective standalone builds and archives are outside this change.
@@ -345,6 +347,12 @@ or connection-mode changes. The application does not change the server's global
 SQL mode. MariaDB CHECK enforcement still requires both global and session
 settings to be enabled.
 
+### Embedded startup failure isolation
+
+The starter exposes `ManagedAgentService`, `ManagedAgentDefinitionPreparation` and `ManagedAgentBootstrapPreparation` under their existing Spring bean names. These are factory-produced proxies to real services in an isolated Spring child context, initialized after the host's ordinary singletons have been created and its BeanPostProcessors have been registered. Factory products do not receive the Session service's field-level injection a second time in the host. The Managed datasource, JDBC template, schedulers, executors and internal helpers remain inside that context instead of being exported to the host. Host-provided `managedAgentDataSource` and other supported SPI beans remain visible to the child through its parent.
+
+If initialization fails, the starter closes the child, logs the original exception, and makes calls through those public services throw `IllegalStateException` with the preserved cause. A missing datasource configuration, malformed profile, partial catalog or unavailable database does not stop unrelated host paths. `EmbeddedManagedAgentBootstrap.isAvailable()` reports only Managed availability. Calls after a normal host shutdown also reject with `IllegalStateException`, rather than leaking a raw closed-container lookup error; the preserved initialization cause applies when initialization actually failed. This does not turn an unsupported catalog into a supported schema, bypass the next database access, declare Managed Agent ready, or redirect execution to another provider. Direct `ManagedAgentConfiguration` imports and standalone deployments retain their existing lifecycle and startup-failure behavior; direct component scanning does not use this isolation boundary.
+
 Run the packaged CLI with `qwen serve --profile hosted-harness` as a separate
 process (the credentialed launch is spelled out in the Full WebShell
 dual-path development entry below). It supports durable no-tool Sessions and
@@ -400,6 +408,53 @@ The returned `id` is an RFC UUID and is the canonical identity used by
 the public API, Hosted Harness transcript, and Runtime Broker. The server does
 not maintain a separate public-to-Harness Session mapping.
 
+### Private service connections
+
+A Hosted Harness running in its own Pod can listen directly on a Service's
+target port. For a private network where the operator accepts plaintext HTTP
+between workloads, the following container arguments allow the Harness to
+receive requests on port 4170 and call the Runtime Broker over HTTP:
+
+```yaml
+command: ['qwen']
+args:
+  - serve
+  - --profile=hosted-harness
+  - --no-web
+  - --hostname=0.0.0.0
+  - --port=4170
+  - --hosted-harness-require-loopback=false
+  - --managed-runtime-broker-url=http://runtime-broker:4182
+  - --managed-runtime-broker-require-tls=false
+```
+
+Supply `QWEN_SERVER_TOKEN`, `QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST` and
+`QWEN_MANAGED_RUNTIME_BROKER_TOKEN` through the deployment's usual secret
+configuration. Both transport arguments default to `true`. The first permits
+the chosen listen address, which can also be a Pod IP. The second permits
+HTTP only for the configured Broker origin.
+
+The embedded Runtime Broker has its own listen address. For a Broker reached
+directly through a Service, set `qwen.managed-agent.runtime-broker.host` to
+its Pod IP or wildcard and `qwen.managed-agent.runtime-broker.allow-non-loopback=true`.
+Restrict access to the intended workloads. Callers with its bearer can use
+the Broker across tenants.
+
+If the Service exposes port 4171 and targets port 4170, pass these application
+arguments to the Managed Agent JVM:
+
+```text
+--qwen.managed-agent.harness.base-url=http://harness:4171
+--qwen.managed-agent.harness.require-remote-tls=false
+```
+
+The Java setting defaults to `true` and applies to both single and pooled
+Harness endpoints. HTTPS endpoints still verify certificates. Remote HTTPS
+pool members require mutual TLS. With a single Harness, a Session Store
+reached via remote HTTP needs its own `session-store.base-url` and
+`session-store.allow-insecure-http=true`. Pool mode requires a Session Store
+with secure writer transport. [Configuration reference](../../docs/users/managed-agent-configuration-reference.md#qwenmanaged-agentsession-store)
+
 ## Personal memory (opt-in)
 
 Personal memory is disabled by default. Enable it only after qualifying a
@@ -441,6 +496,17 @@ delete; the WebShell adapter offers the same routes. The public control plane
 owns lifecycle state and tenant/idempotency checks, the public SQL row is the
 Session title's display authority, and the Runtime Broker owns execution
 bindings.
+
+For embedded Java callers, `SessionLifecycleService.getPublicCloseProof(principal,
+sessionId, operationId)` reads the authorized original operation and, once a close
+or delete has completed, returns its matching `RuntimeDrainReceipt` items. For
+session-isolated bindings, every binding must be RELEASED and every receipt must
+match its original binding; it never selects a latest binding and a
+`hasStoppedWriters()` flag alone is not sufficient. Pending or incomplete proof
+is not a stopped proof. A caller that permits exactly one binding must assert one
+matching receipt and reject every other count; a caller with multiple permitted
+bindings must reconcile all of them against the original operation. This Java
+read does not add an HTTP route or expose boot credentials.
 
 Turn input and cancellation are recorded in the same table as `submit_input`
 and `cancel` operations. Each is saved with its command, the same route reads

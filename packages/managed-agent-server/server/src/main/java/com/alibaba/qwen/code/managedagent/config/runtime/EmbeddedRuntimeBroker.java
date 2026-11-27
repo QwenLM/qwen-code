@@ -30,12 +30,15 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.http.RuntimeBrokerHttpServer;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.routing.RoutingRuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceAcquisitionVerifier;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeBackendSelection;
@@ -59,6 +62,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -110,7 +114,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
             ToolPublicationStore publications,
             ToolPublicationDataStore publicationData) {
         this(store, properties, bindingRepository, sessionRepository, executionRepository,
-                workspaceExecutionStore, publications, publicationData, null, null, null);
+                workspaceExecutionStore, publications, publicationData, null, null, null, null);
     }
 
     public EmbeddedRuntimeBroker(SessionQueryStore store,
@@ -123,7 +127,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
             ToolPublicationDataStore publicationData,
             SshWorkspaceService ssh) {
         this(store, properties, bindingRepository, sessionRepository, executionRepository,
-                workspaceExecutionStore, publications, publicationData, null, null, ssh);
+                workspaceExecutionStore, publications, publicationData, null, null, ssh, null);
     }
 
     public EmbeddedRuntimeBroker(SessionQueryStore store, ManagedAgentProperties properties,
@@ -133,7 +137,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
             JdbcTemplate jdbc,
             PlatformTransactionManager manager) {
         this(store, properties, bindingRepository, sessionRepository, executionRepository,
-                workspaceExecutionStore, publications, publicationData, jdbc, manager, null);
+                workspaceExecutionStore, publications, publicationData, jdbc, manager, null, null);
     }
 
     public EmbeddedRuntimeBroker(SessionQueryStore store, ManagedAgentProperties properties,
@@ -141,7 +145,20 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
             ToolExecutionRepository executionRepository, JdbcWorkspaceExecutionStore workspaceExecutionStore,
             ToolPublicationStore publications, ToolPublicationDataStore publicationData,
             JdbcTemplate jdbc,
-            PlatformTransactionManager manager, SshWorkspaceService ssh) {
+            PlatformTransactionManager manager, SshWorkspaceService ssh,
+            ExternalRuntimeClient externalRuntime) {
+        this(store, properties, bindingRepository, sessionRepository, executionRepository, workspaceExecutionStore,
+                publications, publicationData, jdbc, manager, ssh, externalRuntime, null);
+    }
+
+    public EmbeddedRuntimeBroker(SessionQueryStore store, ManagedAgentProperties properties,
+            RuntimeBindingRepository bindingRepository, RuntimeSessionRepository sessionRepository,
+            ToolExecutionRepository executionRepository, JdbcWorkspaceExecutionStore workspaceExecutionStore,
+            ToolPublicationStore publications, ToolPublicationDataStore publicationData,
+            JdbcTemplate jdbc,
+            PlatformTransactionManager manager, SshWorkspaceService ssh,
+            ExternalRuntimeClient externalRuntime,
+            WorkspacePhysicalTransport externalRuntimeTransport) {
         ManagedAgentProperties.RuntimeBroker broker =
                 properties.getRuntimeBroker();
         require(broker.getToken(), "Runtime Broker token");
@@ -165,7 +182,6 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                 "Hosted Harness capability digest");
         var selection = RuntimeBackendSelection.from(properties);
         var registry = new RuntimeProviderRegistry();
-        registry.validateSelected(properties);
         boolean remote = selection.includes(RuntimeProviderKinds.SSH_PROCESS);
         if (remote && (ssh == null || !ssh.configured() || workspaceExecutionStore == null)) {
             throw new IllegalStateException("SSH Runtime requires configured Workspace services");
@@ -192,6 +208,16 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
 
             @Override
             public RuntimeBindingRepository bindings() { return bindingRepository; }
+
+            @Override
+            public Optional<ExternalRuntimeClient> externalRuntime() {
+                return Optional.ofNullable(externalRuntime);
+            }
+
+            @Override
+            public Optional<WorkspacePhysicalTransport> externalRuntimeTransport() {
+                return Optional.ofNullable(externalRuntimeTransport);
+            }
 
             @Override
             public ExternalStorageRegistry externalStorage() {
@@ -241,8 +267,12 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                 primaryProvisioner instanceof ExternalWorkspaceAcquisitionVerifier verifier ? verifier
                         : ignored -> CompletableFuture.failedFuture(
                                 WorkspaceExecutionStore.unavailable());
-        RuntimeTransport transport = workspaces == null ? http
-                : new WorkspaceRuntimeTransport(http, workspaces, workspaceExecutionStore,
+        WorkspacePhysicalTransport workerTransport =
+                ExternalRuntimeKinds.isExternal(broker.getProvisioner())
+                        ? dependencies.externalRuntimeTransport().orElse(http)
+                        : http;
+        RuntimeTransport transport = workspaces == null ? workerTransport
+                : new WorkspaceRuntimeTransport(workerTransport, workspaces, workspaceExecutionStore,
                         bindingRepository, sessionRepository, workspaceVerifier::verifyAcquisition);
         RuntimeProvisioner provisioner = workspaces == null ? baseProvisioner
                 : new WorkspaceRuntimeProvisioner(
@@ -256,8 +286,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         this.externalShellProducer = publicationData == null || externalRegistrations == null
                 || !RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(broker.getProvisioner())
                         ? null
-                        : new ExternalShellPublicationProducer(
-                                new HttpRuntimeTransport(), publicationData, externalRegistrations);
+                        : new ExternalShellPublicationProducer(workerTransport, publicationData, externalRegistrations);
         com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication externalShell =
                 externalShellProducer;
         RuntimePublicationVerifier verifier = publications == null || publicationData == null

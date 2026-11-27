@@ -19,11 +19,15 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelDeliveryReposit
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelRouteRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelSegmentRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcPrWatchInjectionRepository;
+import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.host.WorkspaceFileProcess;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.provisioning.NativeStorageIdentityReader;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeBackendSelection;
+import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies;
 import com.alibaba.qwen.code.runtimebroker.spi.SshConnections;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.AutoConfigurationExcludeFilter;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -37,6 +41,7 @@ import org.springframework.context.annotation.FilterType;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.type.AnnotationMetadata;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.lang.Nullable;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.stereotype.Controller;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
@@ -44,6 +49,7 @@ import org.springframework.web.bind.annotation.ControllerAdvice;
 
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Optional;
 
 /**
  * Explicitly imports the control plane into the caller's application context, without servlet
@@ -135,15 +141,36 @@ public class ManagedAgentConfiguration {
         return new WorkspaceFileProcess();
     }
 
-    @Bean(destroyMethod = "close")
     public SshConnections managedSshConnections(ManagedAgentProperties properties) {
+        return managedSshConnections(properties, null);
+    }
+
+    @Bean(destroyMethod = "close")
+    public SshConnections managedSshConnections(ManagedAgentProperties properties,
+            @Nullable ExternalRuntimeClient externalRuntime) {
         if (!RuntimeBackendSelection.from(properties)
                 .includes(RuntimeProviderKinds.SSH_PROCESS)) {
             return null;
         }
         var registry = new RuntimeProviderRegistry();
-        registry.validateSelected(properties);
+        registry.validateSelected(properties, externalDependencies(externalRuntime, null));
         return registry.ssh().createConnections(URI.create(properties.getToolPublication().getServiceBaseUrl()));
+    }
+
+    private static RuntimeProviderDependencies externalDependencies(
+            ExternalRuntimeClient externalRuntime,
+            WorkspacePhysicalTransport externalRuntimeTransport) {
+        return new RuntimeProviderDependencies() {
+            @Override
+            public Optional<ExternalRuntimeClient> externalRuntime() {
+                return Optional.ofNullable(externalRuntime);
+            }
+
+            @Override
+            public Optional<WorkspacePhysicalTransport> externalRuntimeTransport() {
+                return Optional.ofNullable(externalRuntimeTransport);
+            }
+        };
     }
 
     @Bean
@@ -182,7 +209,19 @@ public class ManagedAgentConfiguration {
     }
 
     public ManagedAgentConfiguration(ManagedAgentProperties properties) {
-        properties.validateRuntimeProvider();
+        this(properties, null);
+    }
+
+    public ManagedAgentConfiguration(ManagedAgentProperties properties,
+            @Nullable ExternalRuntimeClient externalRuntime) {
+        this(properties, externalRuntime, null);
+    }
+
+    @Autowired
+    public ManagedAgentConfiguration(ManagedAgentProperties properties,
+            @Nullable ExternalRuntimeClient externalRuntime,
+            @Nullable WorkspacePhysicalTransport externalRuntimeTransport) {
+        properties.validateRuntimeProvider(externalDependencies(externalRuntime, externalRuntimeTransport));
         BrokerSecurity.checkPublicationTransport(properties, new ArrayList<>());
     }
 

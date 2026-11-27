@@ -860,7 +860,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         requireMemoryConfiguration(memoryStoreId);
         requireModelConfiguration(modelConfig);
         if (externalFilesConfiguration && !workspaces.externalFilesAvailable()
-                && !(WorkspaceToolProfiles.EXTERNAL_SHELL.equals(requestedToolProfile)
+                && !((!"qwen-code".equals(agentId) || WorkspaceToolProfiles.EXTERNAL_SHELL.equals(requestedToolProfile))
                         && workspaces.externalShellAvailable())) {
             throw new ManagedAgentException(409, "workspace_unavailable", "External Workspace creation is unavailable.");
         }
@@ -1840,6 +1840,26 @@ public class ManagedAgentService implements UserMessagePolicy {
         SessionRecord session = requireReadableSession(tenantId, actorId,
                 sessionId);
         return publicTurnOf(session, turnId);
+    }
+
+    public Optional<PublicTurn> findPublicTurnByIdempotencyKey(SessionPrincipal principal,
+            String sessionId, String idempotencyKey) {
+        if (principal == null) {
+            throw new ManagedAgentException(401, "actor_required",
+                    "A trusted actor is required");
+        }
+        validateIdempotencyKey(idempotencyKey);
+        SessionRecord session = requireReadableSession(principal, sessionId);
+        StoreModels.CommandRecord command = store.findCommand(principal.tenantId(), SUBMIT,
+                idempotencyKey).orElse(null);
+        if (command == null) {
+            return Optional.empty();
+        }
+        requireReplayGrant(command, session, principal, principal.userId());
+        if (command.turnId() == null) {
+            return Optional.empty();
+        }
+        return Optional.of(publicTurnOf(session, command.turnId()));
     }
 
     public PublicTurn getPublicTurn(SessionPrincipal principal,

@@ -146,9 +146,8 @@ final class JournalLifecycleAuthorization {
                 || ("qwen-code".equals(row.get("agent_id"))
                         ? row.get("agent_definition_digest") != null : row.get("agent_definition_digest") == null)
                 || !(WorkspaceToolProfiles.isExternal(profile)
-                        ? "qwen-code".equals(row.get("agent_id")) && row.get("agent_definition_digest") == null
-                                && row.get("parent_session_id") == null
-                                && (publicChildAgentsVersion == 0 || publicChildAgentsVersion == 1)
+                        ? row.get("parent_session_id") == null
+                                && (publicChildAgentsVersion == 0 || publicChildAgentsVersion == 1 && "qwen-code".equals(row.get("agent_id")))
                         : WorkspaceToolProfiles.FILES.equals(profile)
                         || WorkspaceToolProfiles.FILES_V3.equals(profile)
                         || WorkspaceToolProfiles.FILES_V4.equals(profile)

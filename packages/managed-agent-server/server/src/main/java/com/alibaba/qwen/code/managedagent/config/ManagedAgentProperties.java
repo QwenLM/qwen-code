@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies;
 import jakarta.annotation.PostConstruct;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -564,7 +565,7 @@ public class ManagedAgentProperties
         }
     }
 
-    /** Static configuration eligibility, never negotiated readiness or worker proof. */
+    /** Static Workspace profile eligibility. Provider transport is validated at assembly or preflight. */
     public boolean isExternalWorkspaceFilesConfigured() {
         if (!ExternalRuntimeKinds.isWorkspace(runtimeBroker.getProvisioner())
                 || !harness.isWorkspaceFilesEnabled() || !harness.isEnabled()
@@ -574,7 +575,7 @@ public class ManagedAgentProperties
         try {
             new RuntimeProviderRegistry()
                     .require(runtimeBroker.getProvisioner())
-                    .validate(this);
+                    .validateProfile(this);
             return harness.getApprovalMode() != null
                     && Set.of("yolo", "default", "auto-edit").contains(harness.getApprovalMode().toLowerCase(Locale.ROOT));
         } catch (IllegalStateException | IllegalArgumentException invalid) {
@@ -600,9 +601,13 @@ public class ManagedAgentProperties
     }
 
     public void validateRuntimeProvider() {
+        validateRuntimeProvider(RuntimeProviderDependencies.NONE);
+    }
+
+    public void validateRuntimeProvider(RuntimeProviderDependencies dependencies) {
         if (runtimeBroker.isEnabled()) {
             new RuntimeProviderRegistry()
-                    .validateSelected(this);
+                    .validateSelected(this, dependencies);
         }
     }
 
@@ -741,6 +746,7 @@ public class ManagedAgentProperties
         private boolean externalWorkspaceShellEnabled;
         private boolean workspaceChildAgentsEnabled = true;
         private String baseUrl = "http://127.0.0.1:4170";
+        private boolean requireRemoteTls = true;
         private String token = "";
         private String capabilityDigest = "";
         private String credentialsFile = "";

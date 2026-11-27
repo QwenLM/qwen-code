@@ -19,6 +19,12 @@ public interface RuntimeBrokerOperations {
 
     public CompletionStage<Void> drainHarnessSession(String tenantId, String harnessSessionId);
 
+    /** Read-only receipts of this session-isolated binding family, never a latest binding fallback. */
+    public default CompletionStage<List<RuntimeDrainReceipt>> drainHarnessReceipts(String tenantId, String harnessSessionId) {
+        return CompletableFuture.failedFuture(new RuntimeBrokerException(501,
+                "runtime_drain_receipt_unsupported", "Drain receipts are unavailable", false));
+    }
+
     public CompletionStage<Void> drainHarnessResources(String tenantId, String harnessSessionId,
             RuntimeLifecycleAuthority authority, boolean stoppedOnly);
 
