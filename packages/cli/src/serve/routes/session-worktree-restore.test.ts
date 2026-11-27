@@ -422,6 +422,27 @@ describe('POST /session/:id/worktree-restore', () => {
     expect(fixture.loadSession).not.toHaveBeenCalled();
   });
 
+  it('rejects unknown and unrelated workspaces before restoring a secondary session', async () => {
+    const fixture = makeFixture({ primary: false });
+    const id = randomUUID();
+    await fixture.seed(id);
+
+    const endpoint = `/session/${id}/worktree-restore`;
+    const unknown = await request(fixture.app)
+      .post(endpoint)
+      .send({ cwd: fixture.worktreeDir });
+    expect(unknown.status).toBe(404);
+    expect(unknown.body.code).toBe('workspace_not_found');
+
+    const unrelated = await request(fixture.app)
+      .post(endpoint)
+      .send({ cwd: path.join(realpathSync(root), 'primary-workspace') });
+    expect(unrelated.status).toBe(404);
+    expect(unrelated.body.code).toBe('session_not_found');
+    expect(restoreMocks.restore).not.toHaveBeenCalled();
+    expect(fixture.loadSession).not.toHaveBeenCalled();
+  });
+
   it('maps an unavailable selected snapshot pair to a typed 409', async () => {
     const fixture = makeFixture({ primary: false });
     const id = randomUUID();

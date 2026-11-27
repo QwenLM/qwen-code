@@ -23,6 +23,7 @@ import {
   toSessionPrInfo,
   type SessionArchiveState,
   type SessionGroupPresetColor,
+  type SessionListItem,
   type SessionPr,
 } from '@qwen-code/qwen-code-core';
 import {
@@ -896,22 +897,14 @@ async function enrichPromptContinuation(
   }
 }
 
-function toSummary(item: {
-  sessionId: string;
-  cwd: string;
-  startTime: string;
-  mtime: number;
-  prompt: string;
-  customTitle?: string;
-  titleSource?: 'manual' | 'auto';
-  parentSessionId?: string;
-  sourceType?: string;
-  sourceId?: string;
-  isArchived?: boolean;
-}): BridgeSessionSummary {
+function toSummary(
+  item: SessionListItem,
+  workspaceCwd: string,
+): BridgeSessionSummary {
   return {
     sessionId: item.sessionId,
-    workspaceCwd: item.cwd,
+    // The transcript cwd can be a worktree checkout that retention removes.
+    workspaceCwd,
     createdAt: item.startTime,
     updatedAt: new Date(item.mtime).toISOString(),
     displayName: item.customTitle || item.prompt,
@@ -1319,6 +1312,7 @@ async function loadAllPersistedSummaries(
   signal: AbortSignal,
 ): Promise<PersistedSessionListSnapshot> {
   const scanStartedAt = performance.now();
+  const workspaceCwd = sessionService.getProjectRoot();
   signal.throwIfAborted();
   // Organized view needs global pin/group ordering before pagination; v1 keeps
   // the storage API unchanged and performs that merge in memory.
@@ -1340,7 +1334,11 @@ async function loadAllPersistedSummaries(
     signal.throwIfAborted();
     catalogReadFallbacks += page.catalogReadFallbacks ?? 0;
     const remaining = MAX_ORGANIZED_SESSIONS - sessions.length;
-    sessions.push(...page.items.slice(0, remaining).map(toSummary));
+    sessions.push(
+      ...page.items
+        .slice(0, remaining)
+        .map((item) => toSummary(item, workspaceCwd)),
+    );
     cursor = page.nextCursor;
     if (page.items.length === 0) {
       break;
@@ -2252,7 +2250,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
   const bySessionId = new Map<string, BridgeSessionSummary>();
 
   for (const item of persisted.items) {
-    bySessionId.set(item.sessionId, toSummary(item));
+    bySessionId.set(item.sessionId, toSummary(item, workspaceCwd));
   }
 
   await enrichWorktreeSidecars(
@@ -2449,7 +2447,7 @@ export async function searchWorkspaceSessionsForResponse(
         bySessionId.set(
           hit.sessionId,
           applyOrganization(
-            toSummary(item),
+            toSummary(item, workspaceCwd),
             organizationSnapshot.sessions.get(hit.sessionId),
           ),
         );
