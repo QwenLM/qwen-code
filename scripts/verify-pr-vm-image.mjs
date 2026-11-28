@@ -53,7 +53,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { arch as osArch, tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntryPoint } from './lib/entry-point.js';
@@ -66,6 +66,7 @@ import { isPathWithinApprovedRoots } from './verify-pr-vm-lifecycle.mjs';
 
 const HASH_CHUNK_BYTES = 256 * 1024;
 const SHA256_RE = /^[0-9a-f]{64}$/;
+const DEFAULT_GOLDEN_IMAGE_SIZE_MIB = 3072;
 const MIN_IMAGE_SIZE_MIB = 32;
 const MAX_IMAGE_SIZE_MIB = 16 * 1024;
 const TOOL_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
@@ -76,6 +77,43 @@ const EXT4_FEATURE_INCOMPAT_64BIT = 0x80;
 const DEBUGFS_BANNER_LINE = /^debugfs \d/;
 const SPACE_ERR_RE =
   /No space left|ENOSPC|Could not allocate|EXT2_ET_BLOCK_ALLOC_FAIL|no space/i;
+export const GOLDEN_MANIFEST_SCHEMA = 'verify-pr-golden-image-v1';
+const DOCKER_IMAGE_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,255}$/;
+const ROOTFS_TOOL_SEARCH_DIRS = [
+  '/usr/local/sbin',
+  '/usr/local/bin',
+  '/usr/sbin',
+  '/usr/bin',
+  '/sbin',
+  '/bin',
+  '/opt/python/bin',
+];
+const PROFILE_REQUIRED_TOOLS = {
+  standard: {
+    allOf: ['node', 'git', 'python3', 'qwen', 'ip'],
+    anyOfGroups: [['poweroff', 'busybox']],
+  },
+  minimal: {
+    allOf: ['python3'],
+    anyOfGroups: [['poweroff', 'busybox']],
+  },
+};
+const D8_SCRUB_PATHS = [
+  '/etc/machine-id',
+  '/var/lib/dbus/machine-id',
+  '/var/lib/systemd/random-seed',
+  '/var/lib/urandom/random-seed',
+  '/.dockerenv',
+  '/run/.containerenv',
+  '/root/.qwen',
+  '/root/.ssh',
+  '/root/.npmrc',
+  '/root/.gitconfig',
+  '/home/node/.qwen',
+  '/home/node/.ssh',
+  '/home/node/.npmrc',
+  '/home/node/.gitconfig',
+];
 
 const DEFAULT_GUEST_VSOCK_SRC = fileURLToPath(
   new URL('./verify-pr-vm-guest-vsock.py', import.meta.url),
@@ -85,6 +123,9 @@ const DEFAULT_GUEST_RUNNER_SRC = fileURLToPath(
 );
 const DEFAULT_GUEST_INIT_SRC = fileURLToPath(
   new URL('./verify-pr-vm-guest-init.sh', import.meta.url),
+);
+const DEFAULT_GUEST_WORKLOAD_SRC = fileURLToPath(
+  new URL('./verify-pr-vm-guest-workload.py', import.meta.url),
 );
 
 function withinDir(root, target) {
@@ -1207,7 +1248,1021 @@ export function deriveExt4GuestImage({
   }
 }
 
-function parseCliArgs(argv) {
+function normalizeVirtualGuestSegments(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.startsWith('/')) {
+    return null;
+  }
+  const out = [];
+  for (const part of rawPath.split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      if (out.length === 0) return null;
+      out.pop();
+    } else {
+      out.push(part);
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolves a guest path inside `extractTree` using rootfs/chroot symlink
+ * semantics (absolute symlink targets resolve relative to `extractTree`, never
+ * the host filesystem) and returns the host path + lstat of the resolved leaf.
+ */
+function resolveInsideRootfs(extractTree, guestPath, maxDepth = 16) {
+  const realTree = realpathSync(extractTree);
+  let segments = normalizeVirtualGuestSegments(guestPath);
+  if (!segments || segments.length === 0) return null;
+
+  let hops = 0;
+  let i = 0;
+  while (i < segments.length) {
+    const partial = join(realTree, ...segments.slice(0, i + 1));
+    let st;
+    try {
+      st = lstatSync(partial);
+    } catch {
+      return null;
+    }
+    if (st.isSymbolicLink()) {
+      hops += 1;
+      if (hops > maxDepth) return null;
+      const target = readlinkSync(partial);
+      const rest = segments.slice(i + 1);
+      const nextRaw = target.startsWith('/')
+        ? `/${target}/${rest.join('/')}`
+        : `/${[...segments.slice(0, i), ...target.split('/'), ...rest].join('/')}`;
+      segments = normalizeVirtualGuestSegments(nextRaw);
+      if (!segments || segments.length === 0) return null;
+      i = 0;
+      continue;
+    }
+    if (i < segments.length - 1 && !st.isDirectory()) {
+      return null;
+    }
+    i += 1;
+  }
+
+  const finalPath = join(realTree, ...segments);
+  if (!withinDir(realTree, finalPath)) return null;
+  try {
+    const st = lstatSync(finalPath);
+    return { guestPath: `/${segments.join('/')}`, hostPath: finalPath, st };
+  } catch {
+    return null;
+  }
+}
+
+function walkNoSymlinkPath(realTree, guestPath) {
+  const segments = guestPath.split('/').filter(Boolean);
+  if (segments.length === 0) return null;
+  let cursor = realTree;
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i];
+    if (seg === '.' || seg === '..') return null;
+    cursor = join(cursor, seg);
+    let st;
+    try {
+      st = lstatSync(cursor);
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+    if (i < segments.length - 1) {
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        return null;
+      }
+    } else {
+      return { hostPath: cursor, st };
+    }
+  }
+  return null;
+}
+
+/**
+ * Scrubs persistent identity, container markers, and credential/cache residue
+ * from an unpacked rootfs tree per D8 without ever following symlinks outside
+ * `extractTree`. Ensures standard mountpoints and BusyBox poweroff/reboot links.
+ */
+export function sanitizeGoldenRootfsTree(extractTree) {
+  const realTree = realpathSync(extractTree);
+  const sanitizedPaths = [];
+
+  for (const guestPath of D8_SCRUB_PATHS) {
+    const found = walkNoSymlinkPath(realTree, guestPath);
+    if (!found) continue;
+    if (found.st.isDirectory() && !found.st.isSymbolicLink()) {
+      rmSync(found.hostPath, { recursive: true, force: true });
+    } else {
+      unlinkSync(found.hostPath);
+    }
+    sanitizedPaths.push(guestPath);
+  }
+
+  const etcSsh = walkNoSymlinkPath(realTree, '/etc/ssh');
+  if (etcSsh && etcSsh.st.isDirectory() && !etcSsh.st.isSymbolicLink()) {
+    for (const entry of readdirSync(etcSsh.hostPath, { withFileTypes: true })) {
+      if (!entry.name.startsWith('ssh_host_')) continue;
+      const full = join(etcSsh.hostPath, entry.name);
+      const st = lstatSync(full);
+      if (st.isDirectory() && !st.isSymbolicLink()) {
+        rmSync(full, { recursive: true, force: true });
+      } else {
+        unlinkSync(full);
+      }
+      sanitizedPaths.push(`/etc/ssh/${entry.name}`);
+    }
+  }
+
+  for (const tmpGuest of ['/tmp', '/var/tmp']) {
+    const found = walkNoSymlinkPath(realTree, tmpGuest);
+    if (!found || found.st.isSymbolicLink() || !found.st.isDirectory()) {
+      continue;
+    }
+    let cleared = false;
+    for (const entry of readdirSync(found.hostPath)) {
+      rmSync(join(found.hostPath, entry), { recursive: true, force: true });
+      cleared = true;
+    }
+    chmodSync(found.hostPath, 0o1777);
+    if (cleared) sanitizedPaths.push(`${tmpGuest}/*`);
+  }
+
+  const ensuredDirs = [];
+  for (const [dirName, mode] of [
+    ['proc', 0o755],
+    ['sys', 0o755],
+    ['dev', 0o755],
+    ['run', 0o755],
+    ['work', 0o700],
+  ]) {
+    const hostDir = join(realTree, dirName);
+    let st = null;
+    try {
+      st = lstatSync(hostDir);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (st === null) {
+      mkdirSync(hostDir, { mode });
+      ensuredDirs.push(`/${dirName}`);
+    } else if (!st.isSymbolicLink() && st.isDirectory() && dirName === 'work') {
+      chmodSync(hostDir, 0o700);
+    }
+  }
+
+  const linkedBusyboxHelpers = [];
+  const busyboxResolved = resolveInsideRootfs(realTree, '/bin/busybox');
+  if (
+    busyboxResolved &&
+    busyboxResolved.st.isFile() &&
+    (busyboxResolved.st.mode & 0o111) !== 0
+  ) {
+    // Support both classic /sbin and Debian usrmerge (/sbin -> usr/sbin).
+    const sbinInfo = walkNoSymlinkPath(realTree, '/sbin');
+    let targetSbinHost = null;
+    let targetSbinGuest = null;
+    if (
+      sbinInfo &&
+      sbinInfo.st.isDirectory() &&
+      !sbinInfo.st.isSymbolicLink()
+    ) {
+      targetSbinHost = sbinInfo.hostPath;
+      targetSbinGuest = '/sbin';
+    } else {
+      const usrSbinInfo = walkNoSymlinkPath(realTree, '/usr/sbin');
+      if (
+        usrSbinInfo &&
+        usrSbinInfo.st.isDirectory() &&
+        !usrSbinInfo.st.isSymbolicLink()
+      ) {
+        targetSbinHost = usrSbinInfo.hostPath;
+        targetSbinGuest = '/usr/sbin';
+      }
+    }
+    if (targetSbinHost) {
+      for (const helper of ['poweroff', 'reboot']) {
+        const existing =
+          resolveInsideRootfs(realTree, `/sbin/${helper}`) ??
+          resolveInsideRootfs(realTree, `/usr/sbin/${helper}`);
+        if (existing) continue;
+        const linkPath = join(targetSbinHost, helper);
+        try {
+          lstatSync(linkPath);
+        } catch (error) {
+          if (error.code === 'ENOENT') {
+            symlinkSync('/bin/busybox', linkPath);
+            linkedBusyboxHelpers.push(`${targetSbinGuest}/${helper}`);
+          } else {
+            throw error;
+          }
+        }
+      }
+    }
+  }
+
+  return { sanitizedPaths, ensuredDirs, linkedBusyboxHelpers };
+}
+
+/**
+ * Verifies required executables exist inside `extractTree` using rootfs-scoped
+ * symlink resolution. Throws fail-closed if any required tool is missing.
+ */
+export function verifyGoldenRootfsTools(
+  extractTree,
+  { profile = 'standard', requiredTools = null } = {},
+) {
+  const spec =
+    requiredTools !== null
+      ? { allOf: requiredTools, anyOfGroups: [] }
+      : PROFILE_REQUIRED_TOOLS[profile];
+  if (!spec) {
+    throw new Error(
+      `unknown golden rootfs profile ${JSON.stringify(profile)} (expected ${Object.keys(PROFILE_REQUIRED_TOOLS).join(' | ')})`,
+    );
+  }
+
+  const findTool = (name) => {
+    for (const dir of ROOTFS_TOOL_SEARCH_DIRS) {
+      const candidate = resolveInsideRootfs(extractTree, `${dir}/${name}`);
+      if (
+        candidate &&
+        candidate.st.isFile() &&
+        (candidate.st.mode & 0o111) !== 0
+      ) {
+        return `${dir}/${name}`;
+      }
+    }
+    return null;
+  };
+
+  const verifiedTools = {};
+  const missing = [];
+  for (const name of spec.allOf) {
+    const found = findTool(name);
+    if (found) {
+      verifiedTools[name] = found;
+    } else {
+      missing.push(name);
+    }
+  }
+  for (const group of spec.anyOfGroups) {
+    let matched = false;
+    for (const name of group) {
+      const found = findTool(name);
+      if (found) {
+        verifiedTools[name] = found;
+        matched = true;
+      }
+    }
+    if (!matched) {
+      missing.push(group.join('|'));
+    }
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `golden rootfs (${profile}) is missing required executables: ${missing.join(', ')}`,
+    );
+  }
+  return verifiedTools;
+}
+
+function parseTarSize(buf, offset, length) {
+  if ((buf[offset] & 0x80) !== 0) {
+    if ((buf[offset] & 0x40) !== 0) {
+      throw new Error('tar archive contains negative base-256 entry size');
+    }
+    let value = 0n;
+    for (let i = 1; i < length; i += 1) {
+      value = (value << 8n) | BigInt(buf[offset + i]);
+    }
+    const num = Number(value);
+    if (!Number.isSafeInteger(num) || num < 0) {
+      throw new Error('tar archive base-256 entry size exceeds safe integer');
+    }
+    return num;
+  }
+  const raw = buf
+    .subarray(offset, offset + length)
+    .toString('ascii')
+    .replace(/\0.*$/, '')
+    .trim();
+  if (raw === '') return 0;
+  const parsed = Number.parseInt(raw, 8);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new Error(`invalid tar entry size: ${JSON.stringify(raw)}`);
+  }
+  return parsed;
+}
+
+function readTarString(buf, offset, length) {
+  const slice = buf.subarray(offset, offset + length);
+  const nul = slice.indexOf(0);
+  return (nul === -1 ? slice : slice.subarray(0, nul)).toString('utf8');
+}
+
+function parsePaxRecords(data) {
+  const out = {};
+  let pos = 0;
+  while (pos < data.length) {
+    const sp = data.indexOf(0x20, pos);
+    if (sp === -1) break;
+    const len = Number.parseInt(data.subarray(pos, sp).toString('ascii'), 10);
+    if (!Number.isSafeInteger(len) || len <= 0 || pos + len > data.length) {
+      break;
+    }
+    const record = data
+      .subarray(sp + 1, pos + len)
+      .toString('utf8')
+      .replace(/\n$/, '');
+    const eq = record.indexOf('=');
+    if (eq > 0) {
+      out[record.slice(0, eq)] = record.slice(eq + 1);
+    }
+    pos += len;
+  }
+  return out;
+}
+
+function normalizeTarMemberPath(rawPath, label) {
+  if (typeof rawPath !== 'string' || rawPath.length === 0) {
+    throw new Error(`tar archive contains empty ${label}`);
+  }
+  if (/[\0\r\n\\]/.test(rawPath)) {
+    throw new Error(
+      `tar archive contains invalid characters in ${label}: ${JSON.stringify(rawPath)}`,
+    );
+  }
+  if (rawPath.startsWith('/')) {
+    throw new Error(
+      `tar archive contains absolute ${label}: ${JSON.stringify(rawPath)}`,
+    );
+  }
+  const parts = rawPath.split('/').filter((seg) => seg !== '' && seg !== '.');
+  for (const seg of parts) {
+    if (seg === '..') {
+      throw new Error(
+        `tar archive contains path traversal in ${label}: ${JSON.stringify(rawPath)}`,
+      );
+    }
+  }
+  return parts;
+}
+
+/**
+ * Streams through POSIX ustar / PAX / GNU tar headers without reading file
+ * payloads into memory, rejecting device nodes, FIFOs, absolute paths, `..`
+ * traversals, escaping hardlinks, and symlink-then-write parent escapes.
+ */
+export function validateRootfsTarArchive(tarPath) {
+  const fd = openSync(
+    tarPath,
+    fsConstants.O_RDONLY |
+      fsConstants.O_NOFOLLOW |
+      (fsConstants.O_NONBLOCK ?? 0),
+  );
+  const header = Buffer.allocUnsafe(512);
+  let offset = 0;
+  let entryCount = 0;
+  let paxNext = null;
+  let gnuLongName = null;
+  let gnuLongLink = null;
+  const symlinkPaths = new Set();
+
+  try {
+    const fileSize = fstatSync(fd).size;
+    while (offset + 512 <= fileSize) {
+      const n = readSync(fd, header, 0, 512, offset);
+      if (n < 512) break;
+      offset += 512;
+
+      let allZero = true;
+      for (let i = 0; i < 512; i += 1) {
+        if (header[i] !== 0) {
+          allZero = false;
+          break;
+        }
+      }
+      if (allZero) break;
+
+      const typeflag = String.fromCharCode(header[156]);
+      let size = parseTarSize(header, 124, 12);
+      if (paxNext && paxNext.size !== undefined) {
+        const paxSize = Number(paxNext.size);
+        if (Number.isSafeInteger(paxSize) && paxSize >= 0) {
+          size = paxSize;
+        }
+      }
+      const paddedSize = Math.ceil(size / 512) * 512;
+      if (offset + paddedSize > fileSize) {
+        throw new Error('truncated tar archive entry payload');
+      }
+
+      if (typeflag === 'x' || typeflag === 'g') {
+        if (size > 1024 * 1024) {
+          throw new Error('tar archive PAX header exceeds 1 MiB limit');
+        }
+        const paxBuf = Buffer.allocUnsafe(size);
+        if (size > 0) {
+          const got = readSync(fd, paxBuf, 0, size, offset);
+          if (got < size) {
+            throw new Error('truncated tar archive PAX header');
+          }
+        }
+        if (typeflag === 'x') {
+          paxNext = parsePaxRecords(paxBuf);
+        }
+        offset += paddedSize;
+        continue;
+      }
+
+      if (typeflag === 'L' || typeflag === 'K') {
+        if (size > 1024 * 1024) {
+          throw new Error('tar archive GNU long path exceeds 1 MiB limit');
+        }
+        const longBuf = Buffer.allocUnsafe(size);
+        if (size > 0) {
+          const got = readSync(fd, longBuf, 0, size, offset);
+          if (got < size) {
+            throw new Error('truncated tar archive GNU long path');
+          }
+        }
+        const text = longBuf.toString('utf8').replace(/\0+$/, '');
+        if (typeflag === 'L') gnuLongName = text;
+        else gnuLongLink = text;
+        offset += paddedSize;
+        continue;
+      }
+
+      const rawName = readTarString(header, 0, 100);
+      const prefix = readTarString(header, 345, 155);
+      const rawLink = readTarString(header, 157, 100);
+      const name =
+        paxNext?.path ??
+        gnuLongName ??
+        (prefix ? `${prefix}/${rawName}` : rawName);
+      const linkname = paxNext?.linkpath ?? gnuLongLink ?? rawLink;
+      paxNext = null;
+      gnuLongName = null;
+      gnuLongLink = null;
+
+      if (typeflag === '3' || typeflag === '4' || typeflag === '6') {
+        throw new Error(
+          `tar archive contains disallowed special entry (${typeflag}): ${name}`,
+        );
+      }
+
+      const parts = normalizeTarMemberPath(name, 'entry path');
+      if (parts.length > 0) {
+        for (let i = 1; i < parts.length; i += 1) {
+          const ancestor = parts.slice(0, i).join('/');
+          if (symlinkPaths.has(ancestor)) {
+            throw new Error(
+              `tar archive entry traverses symlink ancestor ${JSON.stringify(ancestor)}: ${name}`,
+            );
+          }
+        }
+        const normPath = parts.join('/');
+        if (typeflag === '1') {
+          const linkParts = normalizeTarMemberPath(linkname, 'hardlink target');
+          for (let i = 1; i < linkParts.length; i += 1) {
+            const linkAncestor = linkParts.slice(0, i).join('/');
+            if (symlinkPaths.has(linkAncestor)) {
+              throw new Error(
+                `tar archive hardlink target traverses symlink ancestor ${JSON.stringify(linkAncestor)}: ${linkname}`,
+              );
+            }
+          }
+        } else if (typeflag === '2') {
+          symlinkPaths.add(normPath);
+        }
+        entryCount += 1;
+      }
+      offset += paddedSize;
+    }
+  } finally {
+    closeSync(fd);
+  }
+
+  if (entryCount === 0) {
+    throw new Error('tar archive contains no entries');
+  }
+  return { entryCount, symlinkCount: symlinkPaths.size };
+}
+
+function validateApprovedOutputTarget(
+  filePath,
+  label,
+  normalizedRoots,
+  realVault,
+) {
+  if (typeof filePath !== 'string' || filePath.trim() === '') {
+    throw new Error(`${label} is required`);
+  }
+  const absOut = resolve(filePath);
+  const canonicalOut = canonicalizePreservingLeaf(absOut);
+  if (!isPathWithinApprovedRoots(absOut, normalizedRoots)) {
+    throw new Error(`${label} ${absOut} is outside approvedRoots`);
+  }
+  if (
+    realVault &&
+    (withinDir(realVault, absOut) || withinDir(realVault, canonicalOut))
+  ) {
+    throw new Error(`${label} ${canonicalOut} must not reside inside vaultDir`);
+  }
+  try {
+    lstatSync(absOut);
+    throw new Error(`refusing to overwrite existing ${label}: ${absOut}`);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const outParent = dirname(absOut);
+  const outParentCanonical = canonicalizePreservingLeaf(outParent);
+  const outParentInApproved =
+    normalizedRoots.includes(outParentCanonical) ||
+    isPathWithinApprovedRoots(outParent, normalizedRoots);
+  if (!outParentInApproved) {
+    throw new Error(`${label} parent ${outParent} is outside approvedRoots`);
+  }
+  mkdirSync(outParent, { recursive: true, mode: 0o750 });
+  const realOutParent = realpathSync(outParent);
+  const safeOut = join(realOutParent, basename(absOut));
+  if (!isPathWithinApprovedRoots(safeOut, normalizedRoots)) {
+    throw new Error(`${label} parent escaped approvedRoots: ${realOutParent}`);
+  }
+  if (realVault && withinDir(realVault, safeOut)) {
+    throw new Error(`${label} ${safeOut} must not reside inside vaultDir`);
+  }
+  return { safeOut, realOutParent };
+}
+
+/**
+ * Builds an independent, D8-sanitized read-only golden ext4 image from a
+ * rootfs tar archive (or non-executing `docker export`), verifies required
+ * guest tools, injects audited guest scripts, and optionally emits a
+ * `verify-pr-golden-image-v1` manifest JSON.
+ */
+/**
+ * Walks every path component beneath `extractTree` before any `mkdirSync` or
+ * writes so a symlink unpacked from an untrusted rootfs tar can never cause
+ * host-side directory creation or writes outside `extractTree`.
+ */
+function ensureSafeExtractPath(
+  extractTree,
+  guestTargetPath,
+  { createParents = false, checkLeafAsDir = false } = {},
+) {
+  const realTree = realpathSync(extractTree);
+  const normalized = normalizeImageTargetPath(guestTargetPath);
+  const segments = normalized.split('/').filter(Boolean);
+  const dirSegments = checkLeafAsDir ? segments : segments.slice(0, -1);
+  let cursor = realTree;
+  for (const seg of dirSegments) {
+    cursor = join(cursor, seg);
+    let st = null;
+    try {
+      st = lstatSync(cursor);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (st !== null) {
+      if (st.isSymbolicLink()) {
+        throw new Error(
+          `injected path parent escaped extract tree via symlink: ${guestTargetPath}`,
+        );
+      }
+      if (!st.isDirectory()) {
+        throw new Error(
+          `cannot traverse non-directory inside image: ${guestTargetPath}`,
+        );
+      }
+    } else if (createParents) {
+      mkdirSync(cursor, { mode: 0o755 });
+    }
+  }
+  if (createParents || existsSync(cursor)) {
+    const realParent = realpathSync(cursor);
+    if (!withinDir(realTree, realParent)) {
+      throw new Error(
+        `injected path parent escaped extract tree via symlink: ${guestTargetPath}`,
+      );
+    }
+  }
+  return checkLeafAsDir ? cursor : join(cursor, segments[segments.length - 1]);
+}
+
+export function buildGoldenExt4Image({
+  sourceTarPath = null,
+  dockerImage = null,
+  expectedSourceSha256 = null,
+  outputImagePath,
+  manifestOutputPath = null,
+  approvedRoots = [],
+  vaultDir = null,
+  profile = 'standard',
+  requiredTools = null,
+  includeWorkload = true,
+  guestVsockPath = DEFAULT_GUEST_VSOCK_SRC,
+  guestRunnerPath = DEFAULT_GUEST_RUNNER_SRC,
+  guestInitPath = DEFAULT_GUEST_INIT_SRC,
+  guestWorkloadPath = DEFAULT_GUEST_WORKLOAD_SRC,
+  extraFiles = [],
+  imageSizeMib = DEFAULT_GOLDEN_IMAGE_SIZE_MIB,
+  tarBin = null,
+  dockerBin = null,
+  mkfsExt4Bin = null,
+  tempParentDir = tmpdir(),
+} = {}) {
+  if (!Array.isArray(approvedRoots) || approvedRoots.length === 0) {
+    throw new Error('buildGoldenExt4Image requires non-empty approvedRoots');
+  }
+  if (
+    !Number.isSafeInteger(imageSizeMib) ||
+    imageSizeMib < MIN_IMAGE_SIZE_MIB ||
+    imageSizeMib > MAX_IMAGE_SIZE_MIB
+  ) {
+    throw new Error(
+      `imageSizeMib must be an integer in ${MIN_IMAGE_SIZE_MIB}..${MAX_IMAGE_SIZE_MIB}`,
+    );
+  }
+  if (expectedSourceSha256 !== null && !SHA256_RE.test(expectedSourceSha256)) {
+    throw new Error(
+      'expectedSourceSha256 must be a 64-char lowercase hex digest',
+    );
+  }
+  const hasTar =
+    typeof sourceTarPath === 'string' && sourceTarPath.trim() !== '';
+  const hasDocker =
+    typeof dockerImage === 'string' && dockerImage.trim() !== '';
+  if (hasTar === hasDocker) {
+    throw new Error(
+      'buildGoldenExt4Image requires exactly one of sourceTarPath or dockerImage',
+    );
+  }
+  if (hasDocker && !DOCKER_IMAGE_REF_RE.test(dockerImage)) {
+    throw new Error(
+      `invalid dockerImage reference: ${JSON.stringify(dockerImage)}`,
+    );
+  }
+  if (requiredTools === null && !PROFILE_REQUIRED_TOOLS[profile]) {
+    throw new Error(`unknown golden rootfs profile ${JSON.stringify(profile)}`);
+  }
+
+  const normalizedRoots = normalizeApprovedRoots(approvedRoots);
+  const realVault = canonicalizeVaultDir(vaultDir);
+  const { safeOut, realOutParent } = validateApprovedOutputTarget(
+    outputImagePath,
+    'outputImagePath',
+    normalizedRoots,
+    realVault,
+  );
+  let manifestTarget = null;
+  if (manifestOutputPath !== null && manifestOutputPath !== undefined) {
+    manifestTarget = validateApprovedOutputTarget(
+      manifestOutputPath,
+      'manifestOutputPath',
+      normalizedRoots,
+      realVault,
+    );
+    if (manifestTarget.safeOut === safeOut) {
+      throw new Error('manifestOutputPath must differ from outputImagePath');
+    }
+  }
+
+  const injectPlan = [
+    {
+      label: 'guestVsockPath',
+      srcPath: guestVsockPath,
+      target: '/opt/qwen/guest-vsock.py',
+      mode: 0o755,
+    },
+    {
+      label: 'guestRunnerPath',
+      srcPath: guestRunnerPath,
+      target: '/opt/qwen/guest-runner.py',
+      mode: 0o755,
+    },
+    {
+      label: 'guestInitPath',
+      srcPath: guestInitPath,
+      target: '/opt/poc/init',
+      mode: 0o755,
+    },
+  ];
+  if (includeWorkload) {
+    injectPlan.push({
+      label: 'guestWorkloadPath',
+      srcPath: guestWorkloadPath,
+      target: '/opt/qwen/guest-workload.py',
+      mode: 0o755,
+    });
+  }
+  for (let i = 0; i < extraFiles.length; i += 1) {
+    const entry = extraFiles[i];
+    if (!entry || typeof entry !== 'object') {
+      throw new Error(`extraFiles[${i}] must be an object`);
+    }
+    const target = normalizeImageTargetPath(entry.target);
+    const mode = entry.mode ?? 0o644;
+    if (!Number.isInteger(mode) || mode < 0 || mode > 0o777) {
+      throw new Error(`extraFiles[${i}].mode must be a valid octal mode`);
+    }
+    injectPlan.push({
+      label: `extraFiles[${i}]`,
+      srcPath: entry.srcPath,
+      target,
+      mode,
+    });
+  }
+  const verifiedInjects = injectPlan.map((item) => {
+    const target = normalizeImageTargetPath(item.target);
+    const info = sha256SingleLinkRegularFile(
+      item.srcPath,
+      item.label,
+      realVault,
+    );
+    return { ...item, target, srcReal: info.path, sha256: info.sha256 };
+  });
+
+  const resolvedTar = findExecutable(tarBin, ['tar']);
+  if (!resolvedTar) {
+    throw new Error('tar executable not found');
+  }
+  const resolvedMkfs = findExecutable(mkfsExt4Bin, ['mkfs.ext4', 'mke2fs']);
+  if (!resolvedMkfs) {
+    throw new Error('mkfs.ext4 executable not found (e2fsprogs required)');
+  }
+  let resolvedDocker = null;
+  if (hasDocker) {
+    resolvedDocker = findExecutable(dockerBin, ['docker']);
+    if (!resolvedDocker) {
+      throw new Error('docker executable not found');
+    }
+  }
+
+  let sourceInfo = null;
+  if (hasTar) {
+    sourceInfo = sha256SingleLinkRegularFile(
+      sourceTarPath,
+      'sourceTarPath',
+      realVault,
+    );
+    if (
+      expectedSourceSha256 !== null &&
+      sourceInfo.sha256 !== expectedSourceSha256
+    ) {
+      throw new Error(
+        `sourceTarPath SHA-256 mismatch: got ${sourceInfo.sha256}, expected ${expectedSourceSha256}`,
+      );
+    }
+  }
+
+  const workDir = realpathSync(
+    mkdtempSync(join(tempParentDir, 'qc-vm-golden-')),
+  );
+  chmodSync(workDir, 0o700);
+  const extractTree = join(workDir, 'rootfs');
+  mkdirSync(extractTree, { mode: 0o755 });
+  const tmpOut = join(
+    realOutParent,
+    `.golden.${process.pid}.${Date.now()}.tmp`,
+  );
+  const tmpManifest = manifestTarget
+    ? join(
+        manifestTarget.realOutParent,
+        `.golden-manifest.${process.pid}.${Date.now()}.tmp`,
+      )
+    : null;
+  let promotedImage = false;
+  let promotedManifest = false;
+  let createdContainerId = null;
+
+  try {
+    let activeTarPath;
+    let sourceMeta;
+    if (hasDocker) {
+      const imageId = runTool(
+        resolvedDocker,
+        ['image', 'inspect', '--format', '{{.Id}}', dockerImage],
+        { timeoutMs: 60_000 },
+      ).trim();
+      createdContainerId = runTool(
+        resolvedDocker,
+        ['create', '--entrypoint', '/bin/true', dockerImage],
+        { timeoutMs: 60_000 },
+      ).trim();
+      if (!createdContainerId) {
+        throw new Error('docker create returned an empty container ID');
+      }
+      activeTarPath = join(workDir, 'exported-rootfs.tar');
+      runTool(
+        resolvedDocker,
+        ['export', '-o', activeTarPath, createdContainerId],
+        { timeoutMs: 300_000 },
+      );
+      const exportedInfo = sha256SingleLinkRegularFile(
+        activeTarPath,
+        'exportedTar',
+        realVault,
+      );
+      if (
+        expectedSourceSha256 !== null &&
+        exportedInfo.sha256 !== expectedSourceSha256
+      ) {
+        throw new Error(
+          `exported docker tar SHA-256 mismatch: got ${exportedInfo.sha256}, expected ${expectedSourceSha256}`,
+        );
+      }
+      sourceMeta = {
+        kind: 'docker-image',
+        ref: dockerImage,
+        imageId,
+        tarSha256: exportedInfo.sha256,
+        tarBytes: exportedInfo.bytes,
+      };
+    } else {
+      activeTarPath = sourceInfo.path;
+      sourceMeta = {
+        kind: 'rootfs-tar',
+        path: sourceInfo.path,
+        tarSha256: sourceInfo.sha256,
+        tarBytes: sourceInfo.bytes,
+      };
+    }
+
+    const tarStats = validateRootfsTarArchive(activeTarPath);
+    const tarExtractArgs =
+      process.platform === 'linux'
+        ? [
+            '--no-same-owner',
+            '--no-overwrite-dir',
+            '-xf',
+            activeTarPath,
+            '-C',
+            extractTree,
+          ]
+        : ['--no-same-owner', '-xf', activeTarPath, '-C', extractTree];
+    runTool(resolvedTar, tarExtractArgs, { timeoutMs: 300_000 });
+
+    if (readdirSync(extractTree).length === 0) {
+      throw new Error('tar extraction produced an empty rootfs tree');
+    }
+
+    const hygiene = sanitizeGoldenRootfsTree(extractTree);
+    const verifiedTools = verifyGoldenRootfsTools(extractTree, {
+      profile,
+      requiredTools,
+    });
+
+    for (const item of verifiedInjects) {
+      const safeDest = ensureSafeExtractPath(extractTree, item.target, {
+        createParents: true,
+        checkLeafAsDir: false,
+      });
+      try {
+        const existing = lstatSync(safeDest);
+        if (existing.isSymbolicLink() || existing.isFile()) {
+          unlinkSync(safeDest);
+        } else {
+          throw new Error(
+            `cannot overwrite non-file path inside image: ${item.target}`,
+          );
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+      copyFileSync(item.srcReal, safeDest);
+      chmodSync(safeDest, item.mode);
+      const writtenInfo = sha256SingleLinkRegularFile(
+        safeDest,
+        item.label,
+        realVault,
+      );
+      if (writtenInfo.sha256 !== item.sha256) {
+        throw new Error(
+          `${item.label} changed content between pre-hash and copy`,
+        );
+      }
+    }
+
+    const tmpFd = openSync(
+      tmpOut,
+      fsConstants.O_WRONLY |
+        fsConstants.O_CREAT |
+        fsConstants.O_EXCL |
+        fsConstants.O_NOFOLLOW,
+      0o600,
+    );
+    closeSync(tmpFd);
+    truncateSync(tmpOut, imageSizeMib * 1024 * 1024);
+
+    const mkfsArgs =
+      basename(resolvedMkfs) === 'mke2fs'
+        ? [
+            '-t',
+            'ext4',
+            '-F',
+            '-b',
+            '4096',
+            '-U',
+            'random',
+            '-d',
+            extractTree,
+            tmpOut,
+          ]
+        : ['-F', '-b', '4096', '-U', 'random', '-d', extractTree, tmpOut];
+    runTool(resolvedMkfs, mkfsArgs, { timeoutMs: 300_000 });
+    chmodSync(tmpOut, 0o644);
+
+    try {
+      linkSync(tmpOut, safeOut);
+    } catch (error) {
+      if (error.code === 'EEXIST') {
+        throw new Error(`outputImagePath already exists: ${safeOut}`);
+      }
+      throw error;
+    }
+    unlinkSync(tmpOut);
+    promotedImage = true;
+
+    const outInfo = sha256SingleLinkRegularFile(
+      safeOut,
+      'outputImagePath',
+      realVault,
+    );
+
+    const result = {
+      schemaVersion: GOLDEN_MANIFEST_SCHEMA,
+      profile,
+      arch: osArch(),
+      outputImagePath: safeOut,
+      imageSha256: outInfo.sha256,
+      imageBytes: outInfo.bytes,
+      source: sourceMeta,
+      tarEntries: tarStats.entryCount,
+      sanitizedPaths: hygiene.sanitizedPaths,
+      ensuredDirs: hygiene.ensuredDirs,
+      linkedBusyboxHelpers: hygiene.linkedBusyboxHelpers,
+      verifiedTools,
+      injectedFiles: verifiedInjects.map(({ target, sha256, mode }) => ({
+        target,
+        sha256,
+        mode: mode.toString(8),
+      })),
+    };
+
+    if (manifestTarget && tmpManifest) {
+      writeFileSync(tmpManifest, `${JSON.stringify(result, null, 2)}\n`, {
+        mode: 0o644,
+        flag: 'wx',
+      });
+      try {
+        linkSync(tmpManifest, manifestTarget.safeOut);
+      } catch (error) {
+        if (error.code === 'EEXIST') {
+          throw new Error(
+            `manifestOutputPath already exists: ${manifestTarget.safeOut}`,
+          );
+        }
+        throw error;
+      }
+      unlinkSync(tmpManifest);
+      promotedManifest = true;
+      result.manifestOutputPath = manifestTarget.safeOut;
+    }
+
+    return result;
+  } finally {
+    if (createdContainerId && resolvedDocker) {
+      try {
+        spawnSync(resolvedDocker, ['rm', '-f', createdContainerId], {
+          stdio: 'ignore',
+          timeout: 30_000,
+        });
+      } catch {
+        // Best-effort container cleanup.
+      }
+    }
+    rmSync(workDir, { recursive: true, force: true });
+    if (!promotedImage) {
+      try {
+        unlinkSync(tmpOut);
+      } catch {
+        // Ignore temp cleanup error.
+      }
+    }
+    if (tmpManifest && !promotedManifest) {
+      try {
+        unlinkSync(tmpManifest);
+      } catch {
+        // Ignore temp cleanup error.
+      }
+    }
+  }
+}
+
+function parseDeriveCliArgs(argv) {
   const opts = {
     baseImagePath: null,
     expectedBaseSha256: null,
@@ -1215,6 +2270,7 @@ function parseCliArgs(argv) {
     approvedRoots: [],
     vaultDir: null,
     workloadPath: null,
+    includeStandardWorkload: false,
     imageSizeMib: null,
     debugfsBin: null,
     resize2fsBin: null,
@@ -1262,6 +2318,8 @@ function parseCliArgs(argv) {
       if (v === null) break;
       opts.workloadPath = v;
       i += 1;
+    } else if (arg === '--include-standard-workload') {
+      opts.includeStandardWorkload = true;
     } else if (arg === '--size-mib') {
       const v = take(arg, i);
       if (v === null) break;
@@ -1296,19 +2354,178 @@ function parseCliArgs(argv) {
   return opts;
 }
 
+function parseBuildGoldenCliArgs(argv) {
+  const opts = {
+    sourceTarPath: null,
+    dockerImage: null,
+    expectedSourceSha256: null,
+    outputImagePath: null,
+    manifestOutputPath: null,
+    approvedRoots: [],
+    vaultDir: null,
+    profile: 'standard',
+    includeWorkload: true,
+    workloadPath: null,
+    imageSizeMib: DEFAULT_GOLDEN_IMAGE_SIZE_MIB,
+    tarBin: null,
+    dockerBin: null,
+    mkfsExt4Bin: null,
+    error: null,
+  };
+  const take = (flag, idx) => {
+    const val = argv[idx + 1];
+    if (val === undefined || val.trim() === '' || val.startsWith('--')) {
+      opts.error = `missing value for ${flag}`;
+      return null;
+    }
+    return val;
+  };
+  for (let i = 1; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--from-tar') {
+      const v = take(arg, i);
+      if (v === null) break;
+      opts.sourceTarPath = v;
+      i += 1;
+    } else if (arg === '--from-docker-image') {
+      const v = take(arg, i);
+      if (v === null) break;
+      opts.dockerImage = v;
+      i += 1;
+    } else if (arg === '--expected-source-sha256') {
+      const v = take(arg, i);
+      if (v === null) break;
+      opts.expectedSourceSha256 = v;
+      i += 1;
+    } else if (arg === '--out') {
+      const v = take(arg, i);
+      if (v === null) break;
+      opts.outputImagePath = v;
+      i += 1;
+    } else if (arg === '--manifest-out') {
+      const v = take(arg, i);
+      if (v === null) break;
+      opts.manifestOutputPath = v;
+      i += 1;
+    } else if (arg === '--approved-root') {
+      const v = take(arg, i);
+      if (v === null) break;
+      opts.approvedRoots.push(v);
+      i += 1;
+    } else if (arg === '--vault-dir') {
+      const v = take(arg, i);
+      if (v === null) break;
+      opts.vaultDir = v;
+      i += 1;
+    } else if (arg === '--profile') {
+      const v = take(arg, i);
+      if (v === null) break;
+      opts.profile = v;
+      i += 1;
+    } else if (arg === '--no-workload') {
+      opts.includeWorkload = false;
+    } else if (arg === '--workload') {
+      const v = take(arg, i);
+      if (v === null) break;
+      opts.workloadPath = v;
+      i += 1;
+    } else if (arg === '--size-mib') {
+      const v = take(arg, i);
+      if (v === null) break;
+      if (!/^[1-9]\d*$/.test(v)) {
+        opts.error = '--size-mib must be a positive integer';
+        break;
+      }
+      opts.imageSizeMib = Number(v);
+      i += 1;
+    } else if (arg === '--tar-bin') {
+      const v = take(arg, i);
+      if (v === null) break;
+      opts.tarBin = v;
+      i += 1;
+    } else if (arg === '--docker-bin') {
+      const v = take(arg, i);
+      if (v === null) break;
+      opts.dockerBin = v;
+      i += 1;
+    } else if (arg === '--mkfs-ext4-bin') {
+      const v = take(arg, i);
+      if (v === null) break;
+      opts.mkfsExt4Bin = v;
+      i += 1;
+    } else {
+      opts.error = `unknown option ${arg}`;
+      break;
+    }
+  }
+  return opts;
+}
+
 function main(argv) {
   if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) {
     process.stdout.write(
       'Usage:\n' +
-        '  node scripts/verify-pr-vm-image.mjs derive --base <golden.ext4> --out <derived.ext4> --approved-root <dir> [--expected-base-sha256 <hex>] [--vault-dir <dir>] [--workload <script>] [--size-mib <n>] [--debugfs-bin <path>] [--resize2fs-bin <path>] [--tune2fs-bin <path>] [--bundle-host-python]\n',
+        '  node scripts/verify-pr-vm-image.mjs derive --base <golden.ext4> --out <derived.ext4> --approved-root <dir> [--expected-base-sha256 <hex>] [--vault-dir <dir>] [--workload <script>] [--include-standard-workload] [--size-mib <n>] [--debugfs-bin <path>] [--resize2fs-bin <path>] [--tune2fs-bin <path>] [--bundle-host-python]\n' +
+        '  node scripts/verify-pr-vm-image.mjs build-golden (--from-tar <rootfs.tar> | --from-docker-image <ref>) --out <golden.ext4> --approved-root <dir> [--manifest-out <manifest.json>] [--expected-source-sha256 <hex>] [--vault-dir <dir>] [--profile standard|minimal] [--no-workload] [--workload <script>] [--size-mib <n>] [--tar-bin <path>] [--docker-bin <path>] [--mkfs-ext4-bin <path>]\n',
     );
     return 0;
+  }
+  if (argv[0] === 'build-golden') {
+    const opts = parseBuildGoldenCliArgs(argv);
+    if (opts.error) {
+      process.stderr.write(`verify-pr vm-image build-golden: ${opts.error}\n`);
+      return 2;
+    }
+    if (
+      Boolean(opts.sourceTarPath) === Boolean(opts.dockerImage) ||
+      !opts.outputImagePath ||
+      opts.approvedRoots.length === 0
+    ) {
+      process.stderr.write(
+        'verify-pr vm-image build-golden: exactly one of --from-tar or --from-docker-image, plus --out and at least one --approved-root are required\n',
+      );
+      return 2;
+    }
+    try {
+      const extraFiles = opts.workloadPath
+        ? [
+            {
+              srcPath: opts.workloadPath,
+              target: '/opt/qwen/workload.sh',
+              mode: 0o755,
+            },
+          ]
+        : [];
+      const result = buildGoldenExt4Image({
+        sourceTarPath: opts.sourceTarPath,
+        dockerImage: opts.dockerImage,
+        expectedSourceSha256: opts.expectedSourceSha256,
+        outputImagePath: opts.outputImagePath,
+        manifestOutputPath: opts.manifestOutputPath,
+        approvedRoots: opts.approvedRoots,
+        vaultDir: opts.vaultDir,
+        profile: opts.profile,
+        includeWorkload: opts.includeWorkload,
+        extraFiles,
+        imageSizeMib: opts.imageSizeMib,
+        tarBin: opts.tarBin,
+        dockerBin: opts.dockerBin,
+        mkfsExt4Bin: opts.mkfsExt4Bin,
+      });
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      return 0;
+    } catch (error) {
+      process.stderr.write(
+        `verify-pr vm-image build-golden: ${error.message}\n`,
+      );
+      return 1;
+    }
   }
   if (argv[0] !== 'derive') {
     process.stderr.write(`verify-pr vm-image: unknown subcommand ${argv[0]}\n`);
     return 2;
   }
-  const opts = parseCliArgs(argv);
+  const opts = parseDeriveCliArgs(argv);
   if (opts.error) {
     process.stderr.write(`verify-pr vm-image derive: ${opts.error}\n`);
     return 2;
@@ -1324,15 +2541,21 @@ function main(argv) {
     return 2;
   }
   try {
-    const extraFiles = opts.workloadPath
-      ? [
-          {
-            srcPath: opts.workloadPath,
-            target: '/opt/qwen/workload.sh',
-            mode: 0o755,
-          },
-        ]
-      : [];
+    const extraFiles = [];
+    if (opts.includeStandardWorkload) {
+      extraFiles.push({
+        srcPath: DEFAULT_GUEST_WORKLOAD_SRC,
+        target: '/opt/qwen/guest-workload.py',
+        mode: 0o755,
+      });
+    }
+    if (opts.workloadPath) {
+      extraFiles.push({
+        srcPath: opts.workloadPath,
+        target: '/opt/qwen/workload.sh',
+        mode: 0o755,
+      });
+    }
     const result = deriveExt4GuestImage({
       baseImagePath: opts.baseImagePath,
       expectedBaseSha256: opts.expectedBaseSha256,

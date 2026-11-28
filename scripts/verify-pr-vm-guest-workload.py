@@ -1,0 +1,1213 @@
+#!/usr/bin/env python3
+# Copyright 2026 Qwen Team
+# SPDX-License-Identifier: Apache-2.0
+"""Standard `qwen` CLI guest workload for NIC-less `/verify-pr` microVMs.
+
+Launched inside the microVM by `verify-pr-vm-guest-runner.py` after the
+manifest, bundle, entropy, isolation checks, git workspace materialization,
+and loopback `model-bridge` have already succeeded.
+
+Responsibilities (all fail-closed):
+  1. Read manifest + environment, validate loopback model coordinates and CLI.
+  2. Write read-only `$QWEN_VERIFY_CONTEXT` (`pr.json` + optional
+     `previous-report.md`) from whitelisted `manifest.prContext`.
+  3. Base-pin `.qwen/` inside the workspace from `baseRefOid` via hardened
+     `git archive` (removing any PR-branch `.qwen/` even when base has none).
+  4. Prepare fresh `agent-home/.qwen/settings.json` + `scratch/` and drop guest
+     root privileges to `node` when running as UID 0 (keeping `inputs/`,
+     `artifacts/`, `verify-context/`, and `.qwen/` protected from PR code).
+  5. Run the released `qwen` CLI against the loopback model proxy in a stripped
+     credential-free environment under a bounded process-group timeout.
+  6. Filter and sanitize produced artifacts against the bounded host collector
+     allowlist (`report.md`, `verdict.txt`, `assertions.json`, `mutations.json`,
+     `comment.md`, valid PNG `evidence/<NN>-<kebab>.png`, `logs/<flat>.*`),
+     validate triad invariants, and fall back to a `verify-pr-check`-compliant
+     `inconclusive` report on agent failure or malformed output.
+"""
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tarfile
+import time
+
+SCHEMA_VERSION = "verify-pr-guest-workload-v1"
+MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,199}$")
+OID_RE = re.compile(r"^[0-9a-f]{40}$")
+TOP_LEVEL_ALLOWED = frozenset(
+    {"report.md", "verdict.txt", "assertions.json", "mutations.json", "comment.md"}
+)
+AUTHORITY_FILENAMES = frozenset(
+    {"boundary.json", "boundary-gate.json", "execution-record.json"}
+)
+EVIDENCE_PNG_RE = re.compile(r"^[0-9]{2}-[a-z0-9][a-z0-9-]{0,61}\.png$")
+LOG_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}\.(?:log|txt|json)$")
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+VALID_VERDICTS = frozenset({"merge-ready", "findings", "blocked", "inconclusive"})
+VALID_ATTRIBUTIONS = frozenset({"pr", "environment", "harness"})
+
+DEFAULT_AGENT_TIMEOUT_SECONDS = 540
+DEFAULT_MAX_COLLECTOR_FILES = 32
+DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024
+DEFAULT_MAX_TOTAL_BYTES = 20 * 1024 * 1024
+DEFAULT_MAX_AGENT_LOG_BYTES = 256 * 1024
+
+ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+ANSI_SINGLE_RE = re.compile(r"\x1b[@-Z\\-_]")
+HARDENED_GIT_FLAGS = (
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "core.excludesFile=",
+    "-c",
+    "protocol.file.allow=never",
+    "-c",
+    "filter.lfs.process=",
+    "-c",
+    "filter.lfs.smudge=",
+    "-c",
+    "filter.lfs.clean=",
+)
+
+
+def sanitize_collector_text(text):
+    """Strips ANSI escape sequences and collector-disallowed control bytes.
+
+    Matches `hasDisallowedControlByte` in `scripts/verify-pr-vm-collector.mjs`:
+    keeps TAB (9), LF (10), CR (13), and printable/UTF-8 bytes >= 32 excluding
+    DEL (127).
+    """
+    cleaned = ANSI_OSC_RE.sub("", text)
+    cleaned = ANSI_CSI_RE.sub("", cleaned)
+    cleaned = ANSI_SINGLE_RE.sub("", cleaned)
+    chars = []
+    for ch in cleaned:
+        code = ord(ch)
+        if code == 127 or (code < 32 and code not in (9, 10, 13)):
+            continue
+        chars.append(ch)
+    result = "".join(chars)
+    return result, (result != text)
+
+
+def _git_env(home_dir):
+    return {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": str(home_dir),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_TERMINAL_PROMPT": "0",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+
+
+def _safe_remove_path(path):
+    """Removes a file, symlink, or directory tree without following symlinks."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return
+    if stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode):
+        shutil.rmtree(path)
+    else:
+        os.unlink(path)
+
+
+def pin_base_qwen_dir(repo_dir, base_oid, home_dir):
+    """Replaces `<repo>/.qwen` with the `base_oid` copy via `git archive`.
+
+    If `base_oid` has no `.qwen` tree, any PR-branch `.qwen` is still removed
+    so a PR cannot inject custom skills or hooks.
+    """
+    if not OID_RE.fullmatch(base_oid):
+        raise RuntimeError("base_oid must be a 40-char lowercase hex commit OID")
+    repo_path = Path(repo_dir).resolve()
+    qwen_target = repo_path / ".qwen"
+    _safe_remove_path(qwen_target)
+
+    env = _git_env(home_dir)
+    probe = subprocess.run(
+        ["git", *HARDENED_GIT_FLAGS, "-C", str(repo_path), "cat-file", "-e", f"{base_oid}:.qwen"],
+        env=env,
+        capture_output=True,
+        timeout=30,
+    )
+    if probe.returncode != 0:
+        return {"pinned": False, "baseQwenPresent": False, "skillSha256": None}
+
+    archive = subprocess.run(
+        [
+            "git",
+            *HARDENED_GIT_FLAGS,
+            "-C",
+            str(repo_path),
+            "archive",
+            "--format=tar",
+            base_oid,
+            "--",
+            ".qwen",
+        ],
+        env=env,
+        capture_output=True,
+        timeout=60,
+    )
+    if archive.returncode != 0:
+        raise RuntimeError(
+            f"git archive base .qwen failed (rc={archive.returncode}): "
+            f"{archive.stderr.decode('utf-8', errors='replace').strip()}"
+        )
+
+    qwen_root_resolved = (repo_path / ".qwen").resolve()
+    with tarfile.open(fileobj=io.BytesIO(archive.stdout), mode="r:") as tf:
+        for member in tf.getmembers():
+            raw_name = member.name
+            while raw_name.startswith("./"):
+                raw_name = raw_name[2:]
+            if raw_name == "":
+                continue
+            parts = Path(raw_name).parts
+            if (
+                not parts
+                or parts[0] != ".qwen"
+                or any(p in ("", ".", "..") for p in parts)
+                or raw_name.startswith("/")
+            ):
+                raise RuntimeError(f"unsafe path in base .qwen archive: {member.name!r}")
+            dest = (repo_path / Path(*parts)).resolve()
+            if dest != qwen_root_resolved and qwen_root_resolved not in dest.parents:
+                raise RuntimeError(f"archive member escaped .qwen root: {member.name!r}")
+            if member.isdir():
+                dest.mkdir(parents=True, exist_ok=True)
+            elif member.isfile():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                extracted = tf.extractfile(member)
+                if extracted is None:
+                    raise RuntimeError(f"failed to extract file {member.name!r}")
+                with extracted:
+                    data = extracted.read()
+                dest.write_bytes(data)
+                os.chmod(dest, 0o755 if (member.mode & 0o111) else 0o644)
+            elif member.issym():
+                link_target = member.linkname
+                if os.path.isabs(link_target):
+                    raise RuntimeError(f"absolute symlink rejected in .qwen: {member.name!r}")
+                resolved_link = (dest.parent / link_target).resolve()
+                if (
+                    resolved_link != qwen_root_resolved
+                    and qwen_root_resolved not in resolved_link.parents
+                ):
+                    raise RuntimeError(f"escaping symlink rejected in .qwen: {member.name!r}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(link_target, dest)
+            else:
+                raise RuntimeError(
+                    f"unsupported tar entry type in base .qwen archive: {member.name!r}"
+                )
+
+    skill_sha = None
+    skill_path = repo_path / ".qwen" / "skills" / "verify-pr" / "SKILL.md"
+    try:
+        st = os.lstat(skill_path)
+        if stat.S_ISREG(st.st_mode):
+            skill_sha = hashlib.sha256(skill_path.read_bytes()).hexdigest()[:12]
+    except FileNotFoundError:
+        skill_sha = None
+
+    return {"pinned": True, "baseQwenPresent": True, "skillSha256": skill_sha}
+
+
+def write_verify_context_files(context_dir, manifest):
+    """Writes read-only `pr.json` and optional `previous-report.md`."""
+    ctx_dir = Path(context_dir)
+    ctx_dir.mkdir(parents=True, exist_ok=True)
+    pr_ctx = manifest.get("prContext")
+    if not isinstance(pr_ctx, dict):
+        pr_ctx = {}
+
+    payload = {
+        "repo": manifest.get("repo") or "",
+        "number": pr_ctx.get("number", manifest.get("prNumber")),
+        "baseRefOid": manifest["baseRefOid"],
+        "headRefOid": manifest["headRefOid"],
+    }
+    for key in ("title", "body", "author", "commits"):
+        if key in pr_ctx:
+            payload[key] = pr_ctx[key]
+
+    pr_json_path = ctx_dir / "pr.json"
+    pr_json_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+    prev_path = None
+    prev_report = pr_ctx.get("previousReport")
+    if isinstance(prev_report, str) and prev_report.strip():
+        prev_path = ctx_dir / "previous-report.md"
+        prev_path.write_text(prev_report, encoding="utf-8")
+
+    return pr_json_path, prev_path
+
+
+def write_agent_settings(agent_home, *, model, base_url):
+    """Writes isolated `$QWEN_HOME/settings.json` pointing at the loopback proxy."""
+    qwen_home = Path(agent_home) / ".qwen"
+    qwen_home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    settings = {
+        "security": {"auth": {"selectedType": "openai"}},
+        "model": {"name": model},
+        "modelProviders": {
+            "openai": [
+                {
+                    "id": model,
+                    "envKey": "OPENAI_API_KEY",
+                    "baseUrl": base_url,
+                }
+            ]
+        },
+    }
+    settings_path = qwen_home / "settings.json"
+    settings_path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    return qwen_home, settings_path
+
+
+def _chown_tree(root_path, uid, gid, *, skip_paths=()):
+    skip_real = {os.path.realpath(str(p)) for p in skip_paths}
+    root_str = str(root_path)
+    if os.path.realpath(root_str) in skip_real:
+        return
+    os.lchown(root_str, uid, gid)
+    for dirpath, dirnames, filenames in os.walk(root_str, followlinks=False):
+        kept_dirs = []
+        for d in dirnames:
+            full = os.path.join(dirpath, d)
+            if os.path.realpath(full) in skip_real:
+                continue
+            os.lchown(full, uid, gid)
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+        for f in filenames:
+            os.lchown(os.path.join(dirpath, f), uid, gid)
+
+
+def _chmod_readonly_tree(root_path):
+    if not os.path.exists(root_path):
+        return
+    for dirpath, dirnames, filenames in os.walk(str(root_path), followlinks=False):
+        os.chmod(dirpath, 0o555)
+        for f in filenames:
+            full = os.path.join(dirpath, f)
+            st = os.lstat(full)
+            if stat.S_ISREG(st.st_mode):
+                os.chmod(full, 0o555 if (st.st_mode & 0o111) else 0o444)
+
+
+def ensure_traverse_ancestors(target_dir):
+    """Adds execute-only (`o+x`, never read/write) on `target_dir` and any
+    restrictive ancestor directories up to `/` so a dropped-privilege non-root
+    agent can traverse into its chowned subdirectories under `0700 /work`.
+    """
+    cur = Path(target_dir).resolve()
+    while True:
+        try:
+            st = os.stat(cur)
+        except OSError:
+            break
+        if (st.st_mode & 0o001) == 0:
+            os.chmod(cur, stat.S_IMODE(st.st_mode) | 0o001)
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+
+
+def resolve_drop_user():
+    """Returns `(pw_name, uid, gid)` when running as guest root with a non-root user."""
+    if os.geteuid() != 0:
+        return None
+    if os.environ.get("QWEN_VERIFY_KEEP_ROOT") == "1":
+        return None
+    username = os.environ.get("QWEN_VERIFY_AGENT_USER", "node").strip()
+    if not username:
+        return None
+    try:
+        pw = pwd.getpwnam(username)
+    except KeyError:
+        return None
+    if pw.pw_uid == 0:
+        return None
+    return (pw.pw_name, pw.pw_uid, pw.pw_gid)
+
+
+def _is_regular_file_nofollow(path):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode)
+
+
+def _read_regular_bytes_nofollow(path, max_bytes):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(path), flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, "non-regular"
+        if st.st_size > max_bytes:
+            return None, f"too-large:{st.st_size}>{max_bytes}"
+        with os.fdopen(fd, "rb") as fp:
+            fd = -1
+            data = fp.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                return None, f"too-large:>{max_bytes}"
+            return data, None
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def find_agent_round_dir(repo_dir, output_dir=None):
+    """Finds the newest non-symlink `<repo>/tmp/*-verify-*` dir carrying results."""
+    candidates = []
+    tmp_dir = Path(repo_dir) / "tmp"
+    try:
+        tmp_st = os.lstat(tmp_dir)
+    except FileNotFoundError:
+        tmp_st = None
+    if tmp_st is not None and stat.S_ISDIR(tmp_st.st_mode):
+        for entry in os.scandir(tmp_dir):
+            if "-verify-" not in entry.name:
+                continue
+            try:
+                est = os.lstat(entry.path)
+            except OSError:
+                continue
+            if not stat.S_ISDIR(est.st_mode) or stat.S_ISLNK(est.st_mode):
+                continue
+            p = Path(entry.path)
+            if _is_regular_file_nofollow(p / "verdict.txt") or _is_regular_file_nofollow(
+                p / "report.md"
+            ):
+                candidates.append((est.st_mtime_ns, p))
+    if candidates:
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates[0][1]
+
+    if output_dir is not None:
+        out_p = Path(output_dir)
+        try:
+            ost = os.lstat(out_p)
+        except OSError:
+            ost = None
+        if ost is not None and stat.S_ISDIR(ost.st_mode) and not stat.S_ISLNK(ost.st_mode):
+            if _is_regular_file_nofollow(out_p / "verdict.txt") or _is_regular_file_nofollow(
+                out_p / "report.md"
+            ):
+                return out_p
+    return None
+
+
+def validate_collected_triad(artifacts_dir):
+    """Validates `report.md`, `verdict.txt`, and `assertions.json` against
+    `scripts/verify-pr-check.mjs` structural invariants.
+    """
+    art = Path(artifacts_dir)
+    errors = []
+
+    report_path = art / "report.md"
+    verdict_path = art / "verdict.txt"
+    assertions_path = art / "assertions.json"
+
+    for name, path in (
+        ("report.md", report_path),
+        ("verdict.txt", verdict_path),
+        ("assertions.json", assertions_path),
+    ):
+        if not _is_regular_file_nofollow(path):
+            errors.append(f"{name} is missing")
+        elif path.read_text(encoding="utf-8", errors="replace").strip() == "":
+            errors.append(f"{name} is empty")
+
+    verdict = None
+    if _is_regular_file_nofollow(verdict_path):
+        raw_v = verdict_path.read_text(encoding="utf-8", errors="replace").strip()
+        if raw_v in VALID_VERDICTS:
+            verdict = raw_v
+        elif raw_v:
+            errors.append(f"invalid verdict.txt value: {raw_v!r}")
+
+    if _is_regular_file_nofollow(assertions_path):
+        raw_a = assertions_path.read_text(encoding="utf-8", errors="replace").strip()
+        if raw_a:
+            try:
+                parsed = json.loads(raw_a)
+            except json.JSONDecodeError:
+                errors.append("assertions.json is not valid JSON")
+                parsed = None
+            if parsed is not None:
+                if not isinstance(parsed, dict):
+                    errors.append("assertions.json must be a JSON object")
+                else:
+                    def is_nonneg_int(val):
+                        return isinstance(val, int) and not isinstance(val, bool) and val >= 0
+
+                    p_val = parsed.get("pass")
+                    f_val = parsed.get("fail")
+                    t_val = parsed.get("total")
+                    if not (
+                        is_nonneg_int(p_val)
+                        and is_nonneg_int(f_val)
+                        and is_nonneg_int(t_val)
+                    ):
+                        errors.append(
+                            "assertions.json pass/fail/total must be non-negative integers"
+                        )
+                    elif t_val == 0:
+                        errors.append("assertions.json total must be > 0")
+                    elif t_val != p_val + f_val:
+                        errors.append(
+                            f"assertions.json total {t_val} != pass {p_val} + fail {f_val}"
+                        )
+                    else:
+                        if verdict == "merge-ready" and f_val > 0:
+                            errors.append(
+                                f"merge-ready contradicts fail={f_val}"
+                            )
+                        failures = parsed.get("failures")
+                        if failures is not None:
+                            if not isinstance(failures, list):
+                                errors.append("assertions.json failures must be a list")
+                            elif len(failures) != f_val:
+                                errors.append(
+                                    f"assertions.json failures len {len(failures)} != fail {f_val}"
+                                )
+                            else:
+                                attrs = []
+                                for entry in failures:
+                                    if (
+                                        not isinstance(entry, dict)
+                                        or not isinstance(entry.get("id"), str)
+                                        or not entry["id"].strip()
+                                        or entry.get("attribution") not in VALID_ATTRIBUTIONS
+                                    ):
+                                        errors.append(
+                                            "assertions.json failures entry missing valid id/attribution"
+                                        )
+                                        attrs = None
+                                        break
+                                    attrs.append(entry["attribution"])
+                                if (
+                                    attrs is not None
+                                    and f_val > 0
+                                    and verdict in ("findings", "blocked")
+                                    and "pr" not in attrs
+                                ):
+                                    errors.append(
+                                        f"{verdict} has no PR-attributed failure"
+                                    )
+    mutations_path = art / "mutations.json"
+    if _is_regular_file_nofollow(mutations_path):
+        raw_m = mutations_path.read_text(encoding="utf-8", errors="replace").strip()
+        if not raw_m:
+            errors.append("mutations.json is empty")
+        else:
+            try:
+                parsed_m = json.loads(raw_m)
+            except json.JSONDecodeError:
+                errors.append("mutations.json is not valid JSON")
+                parsed_m = None
+            if parsed_m is not None and not isinstance(parsed_m, dict):
+                errors.append("mutations.json must be a JSON object")
+    return errors
+
+
+def _read_tail_sanitized(file_path, max_bytes):
+    if not file_path or not _is_regular_file_nofollow(file_path):
+        return None
+    size = os.lstat(file_path).st_size
+    if size == 0:
+        return None
+    with open(file_path, "rb") as fp:
+        truncated = size > max_bytes
+        if truncated:
+            fp.seek(size - max_bytes)
+        raw = fp.read(max_bytes)
+    text = raw.decode("utf-8", errors="replace")
+    cleaned, _ = sanitize_collector_text(text)
+    if truncated:
+        prefix = f"[truncated to last {max_bytes} bytes of {size} bytes]\n"
+        budget = max_bytes - len(prefix.encode("utf-8"))
+        encoded = cleaned.encode("utf-8")
+        if len(encoded) > budget:
+            cleaned = encoded[-budget:].decode("utf-8", errors="ignore")
+        cleaned = prefix + cleaned
+    return cleaned
+
+
+def collect_and_sanitize_artifacts(
+    source_dir,
+    artifacts_dir,
+    *,
+    reserved_log_slots=2,
+    max_files=DEFAULT_MAX_COLLECTOR_FILES,
+    max_file_bytes=DEFAULT_MAX_FILE_BYTES,
+    max_total_bytes=DEFAULT_MAX_TOTAL_BYTES,
+):
+    """Copies collector-allowed regular files from `source_dir` into
+    `artifacts_dir`, stripping ANSI/control bytes and refusing symlinks or
+    host authority filenames.
+    """
+    art = Path(artifacts_dir)
+    art.mkdir(mode=0o700, parents=True, exist_ok=True)
+    collected = []
+    dropped = []
+    sanitized = []
+
+    if source_dir is None:
+        return {"collected": collected, "dropped": dropped, "sanitized": sanitized}
+
+    src = Path(source_dir)
+    existing_count = 0
+    existing_bytes = 0
+    for root, _, fnames in os.walk(art, followlinks=False):
+        for fn in fnames:
+            fp = Path(root) / fn
+            try:
+                st = os.lstat(fp)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode):
+                existing_count += 1
+                existing_bytes += st.st_size
+
+    file_budget = max(0, max_files - existing_count - reserved_log_slots)
+    byte_budget = max(0, max_total_bytes - existing_bytes)
+
+    def try_stage(rel_name, src_file, kind):
+        nonlocal file_budget, byte_budget
+        if file_budget <= 0:
+            dropped.append(f"{rel_name}:file-budget-exceeded")
+            return
+        data, err = _read_regular_bytes_nofollow(src_file, max_file_bytes)
+        if err is not None:
+            dropped.append(f"{rel_name}:{err}")
+            return
+        assert data is not None
+        if kind == "image":
+            if not data.startswith(PNG_MAGIC):
+                dropped.append(f"{rel_name}:invalid-png-magic")
+                return
+            out_bytes = data
+        else:
+            text = data.decode("utf-8", errors="replace")
+            cleaned, changed = sanitize_collector_text(text)
+            if changed:
+                sanitized.append(rel_name)
+            out_bytes = cleaned.encode("utf-8")
+            if len(out_bytes) > max_file_bytes:
+                dropped.append(f"{rel_name}:too-large-after-sanitize")
+                return
+        if len(out_bytes) > byte_budget:
+            dropped.append(f"{rel_name}:total-byte-budget-exceeded")
+            return
+        dest = art / rel_name
+        dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        dest.write_bytes(out_bytes)
+        file_budget -= 1
+        byte_budget -= len(out_bytes)
+        collected.append(rel_name)
+
+    # 1. Top-level contracted files first (highest priority)
+    top_entries = sorted(os.scandir(src), key=lambda e: e.name)
+    for entry in top_entries:
+        name = entry.name
+        try:
+            st = os.lstat(entry.path)
+        except OSError:
+            dropped.append(f"{name}:stat-failed")
+            continue
+        if stat.S_ISLNK(st.st_mode):
+            dropped.append(f"{name}:symlink")
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            if name not in ("evidence", "logs"):
+                dropped.append(f"{name}/:disallowed-dir")
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            dropped.append(f"{name}:non-regular")
+            continue
+        if name.lower() in AUTHORITY_FILENAMES:
+            dropped.append(f"{name}:authority-file")
+            continue
+        if name not in TOP_LEVEL_ALLOWED:
+            dropped.append(f"{name}:disallowed-filename")
+            continue
+        try_stage(name, Path(entry.path), "text")
+
+    # 2. evidence/<NN>-<kebab>.png
+    ev_dir = src / "evidence"
+    try:
+        ev_st = os.lstat(ev_dir)
+    except FileNotFoundError:
+        ev_st = None
+    if ev_st is not None and stat.S_ISDIR(ev_st.st_mode) and not stat.S_ISLNK(ev_st.st_mode):
+        for entry in sorted(os.scandir(ev_dir), key=lambda e: e.name):
+            rel = f"evidence/{entry.name}"
+            try:
+                est = os.lstat(entry.path)
+            except OSError:
+                dropped.append(f"{rel}:stat-failed")
+                continue
+            if stat.S_ISLNK(est.st_mode) or not stat.S_ISREG(est.st_mode):
+                dropped.append(f"{rel}:non-regular")
+                continue
+            if EVIDENCE_PNG_RE.fullmatch(entry.name) is None:
+                dropped.append(f"{rel}:invalid-evidence-name")
+                continue
+            try_stage(rel, Path(entry.path), "image")
+
+    # 3. logs/<flat>.{log,txt,json}
+    logs_dir = src / "logs"
+    try:
+        logs_st = os.lstat(logs_dir)
+    except FileNotFoundError:
+        logs_st = None
+    if logs_st is not None and stat.S_ISDIR(logs_st.st_mode) and not stat.S_ISLNK(logs_st.st_mode):
+        for entry in sorted(os.scandir(logs_dir), key=lambda e: e.name):
+            rel = f"logs/{entry.name}"
+            try:
+                lst = os.lstat(entry.path)
+            except OSError:
+                dropped.append(f"{rel}:stat-failed")
+                continue
+            if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
+                dropped.append(f"{rel}:non-regular")
+                continue
+            if entry.name.lower() in AUTHORITY_FILENAMES:
+                dropped.append(f"{rel}:authority-file")
+                continue
+            if entry.name in ("guest-runtime.json", "workload-summary.json"):
+                dropped.append(f"{rel}:reserved-runtime-log")
+                continue
+            if LOG_FILE_RE.fullmatch(entry.name) is None:
+                dropped.append(f"{rel}:invalid-log-name")
+                continue
+            try_stage(rel, Path(entry.path), "log")
+
+    return {"collected": collected, "dropped": dropped, "sanitized": sanitized}
+
+
+def write_fallback_inconclusive(
+    artifacts_dir,
+    *,
+    manifest,
+    reason,
+    cli_version="unknown",
+    skill_sha="000000000000",
+    model="",
+):
+    """Writes a `verify-pr-check`-compliant `inconclusive` fallback triad.
+
+    Clears any previously staged agent files (while preserving host-runner
+    `logs/guest-runtime.json`) so malformed agent outputs (such as an invalid
+    `mutations.json` or quota-filling evidence files) cannot break collector
+    limits or `verify-pr-check.mjs`.
+    """
+    art = Path(artifacts_dir)
+    art.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for entry in list(os.scandir(art)):
+        if entry.name == "logs":
+            logs_path = Path(entry.path)
+            if logs_path.is_dir() and not logs_path.is_symlink():
+                for log_entry in list(os.scandir(logs_path)):
+                    if log_entry.name != "guest-runtime.json":
+                        _safe_remove_path(log_entry.path)
+            else:
+                _safe_remove_path(entry.path)
+        else:
+            _safe_remove_path(entry.path)
+    clean_reason, _ = sanitize_collector_text(str(reason))
+    head_oid = manifest["headRefOid"]
+    base_oid = manifest["baseRefOid"]
+    run_id = manifest["runId"]
+
+    (art / "verdict.txt").write_text("inconclusive\n", encoding="utf-8")
+    (art / "assertions.json").write_text(
+        json.dumps(
+            {
+                "pass": 0,
+                "fail": 1,
+                "total": 1,
+                "failures": [
+                    {
+                        "id": "guest-workload-execution",
+                        "attribution": "harness",
+                        "reason": clean_reason,
+                    }
+                ],
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    report_lines = [
+        f"inconclusive · 0 passed · 1 failed · 1 total · {head_oid}",
+        "",
+        "## Methodology",
+        "",
+        "**Boundary.** Hardware-isolated microVM executed by verify-pr-vm-guest-workload (no host credentials, loopback model proxy over vsock).",
+        "",
+        f"- Run ID: `{run_id}`",
+        f"- Base OID: `{base_oid}`",
+        f"- Head OID: `{head_oid}`",
+        f"- Model: `{model or 'unset'}`",
+        f"- Reason: `{clean_reason}`",
+        "",
+    ]
+    (art / "report.md").write_text("\n".join(report_lines), encoding="utf-8")
+    clean_ver, _ = sanitize_collector_text(cli_version or "unknown")
+    clean_ver = clean_ver.strip() or "0.0.0"
+    ver_match = re.search(r"(\d+\.\d+\.\d+[A-Za-z0-9.-]*)", clean_ver)
+    ver_tag = f"v{ver_match.group(1)}" if ver_match else (
+        clean_ver if clean_ver.startswith("v") else f"v{clean_ver}"
+    )
+    skill_tag = skill_sha or "000000000000"
+    comment = (
+        f"inconclusive · 0 passed · 1 failed · 1 total · `{head_oid}`\n\n"
+        "## Methodology\n\n"
+        "**Boundary.** Hardware-isolated microVM executed by verify-pr-vm-guest-workload "
+        "(no host credentials, loopback model proxy over vsock).\n\n"
+        f"- Reason: `{clean_reason}`\n\n"
+        f"_— {model or 'verify-pr-guest-workload'} via Qwen Code /verify-pr ({ver_tag}; skill {skill_tag})_\n"
+    )
+    (art / "comment.md").write_text(comment, encoding="utf-8")
+
+
+def build_agent_prompts(
+    *,
+    manifest,
+    workspace_dir,
+    scratch_dir,
+    output_dir,
+    prev_report_path,
+    dep_gateway_routes=None,
+):
+    pr_number = manifest.get("prNumber")
+    repo = manifest.get("repo") or ""
+    base_oid = manifest["baseRefOid"]
+    head_oid = manifest["headRefOid"]
+
+    if pr_number and repo:
+        prompt = f"/verify-pr {pr_number} --repo {repo}"
+    elif pr_number:
+        prompt = f"/verify-pr {pr_number}"
+    else:
+        prompt = (
+            f"Deeply verify the changes between base {base_oid} and head {head_oid} "
+            f"in {workspace_dir} following .qwen/skills/verify-pr/SKILL.md."
+        )
+
+    guidance_parts = [
+        "You are running inside a NIC-less hardware-isolated microVM with no GitHub token or direct internet access.",
+        f"The workspace {workspace_dir} is checked out at headRefOid {head_oid}, and baseRefOid {base_oid} is present in the local git object store.",
+        "PR metadata is provided read-only at $QWEN_VERIFY_CONTEXT.",
+        f"Store all temporary verification clones, A/B worktrees, and scratch files under TMPDIR={scratch_dir}.",
+        f"Write final verification artifacts (report.md, verdict.txt, assertions.json, optional mutations.json, comment.md, evidence/<NN>-<kebab>.png, logs/<flat>.log|txt|json) into {workspace_dir}/tmp/pr{pr_number or '0'}-verify-<ts>/ (or {output_dir}).",
+        "Do NOT write boundary.json, boundary-gate.json, or execution-record.json; the host launcher records boundary authority after VM teardown and the collector rejects them.",
+        "Keep report.md, verdict.txt, assertions.json, comment.md, and logs free of ANSI escape sequences and control characters.",
+        "In report.md under ## Methodology, document **Boundary.** as a hardware-isolated microVM with host-mediated vsock model proxy and no host credentials.",
+    ]
+    if dep_gateway_routes:
+        guidance_parts.append(
+            f"A host-mediated read-only allowlist dependency gateway is active at $QWEN_VERIFY_DEP_GATEWAY_URL (routes: {', '.join(dep_gateway_routes)}); approved package mirrors are pre-configured via npm_config_registry / PLAYWRIGHT_DOWNLOAD_HOST, and any unapproved external host is blocked outside the VM and must be reported under Not covered."
+        )
+    if prev_report_path is not None:
+        guidance_parts.append(
+            f"A prior verification report is available at {prev_report_path}; treat this as a follow-up verification round."
+        )
+    return prompt, " ".join(guidance_parts)
+
+
+def detect_cli_version(cli_bin, env, popen_user_kwargs=None):
+    try:
+        res = subprocess.run(
+            [cli_bin, "--version"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            **(popen_user_kwargs or {}),
+        )
+        raw = (res.stdout or res.stderr or "").strip().splitlines()
+        if raw:
+            cleaned, _ = sanitize_collector_text(raw[0].strip())
+            return cleaned[:128] or "unknown"
+    except Exception:
+        pass
+    return "unknown"
+
+
+def _write_summary_and_logs(
+    artifacts_dir,
+    *,
+    summary,
+    stdout_log_path=None,
+    stderr_log_path=None,
+    max_files=DEFAULT_MAX_COLLECTOR_FILES,
+    max_total_bytes=DEFAULT_MAX_TOTAL_BYTES,
+):
+    art = Path(artifacts_dir)
+    logs_dir = art / "logs"
+    logs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    summary_bytes = (json.dumps(summary, indent=2) + "\n").encode("utf-8")
+    (logs_dir / "workload-summary.json").write_bytes(summary_bytes)
+
+    def current_usage():
+        count = 0
+        total = 0
+        for root, _, fnames in os.walk(art, followlinks=False):
+            for fn in fnames:
+                try:
+                    st = os.lstat(os.path.join(root, fn))
+                except OSError:
+                    continue
+                if stat.S_ISREG(st.st_mode):
+                    count += 1
+                    total += st.st_size
+        return count, total
+
+    for dest_name, src_path in (
+        ("agent-stderr.log", stderr_log_path),
+        ("agent-stdout.log", stdout_log_path),
+    ):
+        text = _read_tail_sanitized(src_path, DEFAULT_MAX_AGENT_LOG_BYTES)
+        if not text:
+            continue
+        encoded = text.encode("utf-8")
+        cur_count, cur_bytes = current_usage()
+        if cur_count >= max_files:
+            continue
+        if cur_bytes + len(encoded) > max_total_bytes:
+            continue
+        (logs_dir / dest_name).write_bytes(encoded)
+
+
+def run_workload():
+    workspace_env = os.environ.get("QWEN_VERIFY_WORKSPACE")
+    inputs_env = os.environ.get("QWEN_VERIFY_INPUTS_DIR")
+    artifacts_env = os.environ.get("QWEN_VERIFY_ARTIFACTS_DIR")
+    if not workspace_env or not inputs_env or not artifacts_env:
+        sys.stderr.write(
+            "verify-pr guest-workload: QWEN_VERIFY_WORKSPACE, QWEN_VERIFY_INPUTS_DIR, "
+            "and QWEN_VERIFY_ARTIFACTS_DIR are required\n"
+        )
+        return 1
+
+    workspace_dir = Path(workspace_env).resolve()
+    inputs_dir = Path(inputs_env).resolve()
+    artifacts_dir = Path(artifacts_env).resolve()
+    work_root = Path(os.environ.get("HOME") or workspace_dir.parent).resolve()
+
+    manifest = json.loads((inputs_dir / "manifest.json").read_text(encoding="utf-8"))
+    proxy = manifest.get("modelProxy") if isinstance(manifest.get("modelProxy"), dict) else {}
+
+    model = (
+        proxy.get("model")
+        or os.environ.get("OPENAI_MODEL")
+        or os.environ.get("QWEN_VERIFY_MODEL")
+        or ""
+    ).strip()
+    base_url = (os.environ.get("OPENAI_BASE_URL") or "").strip()
+    api_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
+
+    cli_bin = os.environ.get("QWEN_VERIFY_CLI_BIN") or shutil.which("qwen") or ""
+    raw_timeout = os.environ.get(
+        "QWEN_VERIFY_AGENT_TIMEOUT", str(DEFAULT_AGENT_TIMEOUT_SECONDS)
+    ).strip()
+    try:
+        agent_timeout = int(raw_timeout)
+        if agent_timeout <= 0:
+            raise ValueError("must be positive")
+    except ValueError:
+        agent_timeout = DEFAULT_AGENT_TIMEOUT_SECONDS
+
+    summary = {
+        "schemaVersion": SCHEMA_VERSION,
+        "runId": manifest["runId"],
+        "repo": manifest.get("repo") or "",
+        "prNumber": manifest.get("prNumber"),
+        "baseRefOid": manifest["baseRefOid"],
+        "headRefOid": manifest["headRefOid"],
+        "model": model,
+        "cliBin": cli_bin,
+        "cliVersion": "unknown",
+        "baseQwenPinned": False,
+        "skillSha256": None,
+        "droppedRootToUser": None,
+        "agentExitCode": None,
+        "agentTimedOut": False,
+        "elapsedSec": 0.0,
+        "sourceArtifactDir": None,
+        "usedFallback": False,
+        "fallbackReason": None,
+        "collectedFiles": [],
+        "droppedFiles": [],
+        "sanitizedFiles": [],
+    }
+
+    def fail_closed(reason, *, stdout_log=None, stderr_log=None):
+        summary["usedFallback"] = True
+        summary["fallbackReason"] = reason
+        write_fallback_inconclusive(
+            artifacts_dir,
+            manifest=manifest,
+            reason=reason,
+            cli_version=summary["cliVersion"],
+            skill_sha=summary["skillSha256"] or "000000000000",
+            model=model,
+        )
+        _write_summary_and_logs(
+            artifacts_dir,
+            summary=summary,
+            stdout_log_path=stdout_log,
+            stderr_log_path=stderr_log,
+        )
+        return 1
+
+    if not base_url.startswith("http://127.0.0.1:") or not api_key:
+        return fail_closed(
+            "missing or non-loopback model proxy coordinates (OPENAI_BASE_URL/OPENAI_API_KEY)"
+        )
+    if not model or MODEL_ID_RE.fullmatch(model) is None:
+        return fail_closed(
+            "missing or invalid model identifier (set manifest.modelProxy.model or OPENAI_MODEL)"
+        )
+    if not cli_bin or not os.path.isfile(cli_bin) or not os.access(cli_bin, os.X_OK):
+        return fail_closed(f"qwen CLI executable not found: {cli_bin or 'qwen'}")
+
+    context_dir = work_root / "verify-context"
+    agent_home = work_root / "agent-home"
+    agent_logs_dir = work_root / "agent-logs"
+    scratch_dir = work_root / "scratch"
+    output_dir = scratch_dir / "round-output"
+    agent_logs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    scratch_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    # 1. Render read-only PR metadata context
+    pr_json_path, prev_report_path = write_verify_context_files(context_dir, manifest)
+
+    # 2. Base-pin `.qwen/` from baseRefOid
+    try:
+        pin_info = pin_base_qwen_dir(workspace_dir, manifest["baseRefOid"], work_root)
+    except Exception as exc:
+        return fail_closed(f"failed to pin base .qwen: {exc}")
+    summary["baseQwenPinned"] = pin_info["pinned"]
+    summary["skillSha256"] = pin_info["skillSha256"]
+
+    # 3. Write clean agent-home settings.json and drop guest root when available
+    qwen_home, _ = write_agent_settings(agent_home, model=model, base_url=base_url)
+    drop_user = resolve_drop_user()
+    popen_user_kwargs = {}
+    agent_user_name = os.environ.get("USER", "root")
+    if drop_user is not None:
+        uname, uid, gid = drop_user
+        summary["droppedRootToUser"] = uname
+        agent_user_name = uname
+        # Allow the non-root agent to traverse work_root (and its 0700 /work
+        # parent) without listing or writing them, while keeping inputs/ and
+        # artifacts/ strictly 0700 root:root and context/.qwen read-only.
+        ensure_traverse_ancestors(work_root)
+        os.chmod(inputs_dir, 0o700)
+        os.chmod(artifacts_dir, 0o700)
+        os.chmod(agent_logs_dir, 0o700)
+        _chmod_readonly_tree(context_dir)
+        qwen_dir = workspace_dir / ".qwen"
+        if qwen_dir.exists():
+            _chmod_readonly_tree(qwen_dir)
+        _chown_tree(agent_home, uid, gid)
+        _chown_tree(scratch_dir, uid, gid)
+        _chown_tree(workspace_dir, uid, gid, skip_paths=[qwen_dir])
+        popen_user_kwargs = {"user": uid, "group": gid, "extra_groups": []}
+
+    # 4. Build stripped agent environment and detect CLI version
+    agent_env = {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": str(agent_home),
+        "QWEN_HOME": str(qwen_home),
+        "USER": agent_user_name,
+        "TMPDIR": str(scratch_dir),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "CI": "true",
+        "NO_PROXY": "127.0.0.1,localhost",
+        "no_proxy": "127.0.0.1,localhost",
+        "GITHUB_TOKEN": "",
+        "GH_TOKEN": "",
+        "OPENAI_API_KEY": api_key,
+        "OPENAI_BASE_URL": base_url,
+        "OPENAI_MODEL": model,
+        "QWEN_VERIFY_CONTEXT": str(pr_json_path),
+        "QWEN_VERIFY_RUN_ID": manifest["runId"],
+        "QWEN_VERIFY_REPO": manifest.get("repo") or "",
+        "QWEN_VERIFY_BASE_OID": manifest["baseRefOid"],
+        "QWEN_VERIFY_HEAD_OID": manifest["headRefOid"],
+        "QWEN_VERIFY_WORKSPACE": str(workspace_dir),
+        "QWEN_VERIFY_OUTPUT_DIR": str(output_dir),
+    }
+    if manifest.get("prNumber") is not None:
+        agent_env["QWEN_VERIFY_PR_NUMBER"] = str(manifest["prNumber"])
+    dep_gw_url = (os.environ.get("QWEN_VERIFY_DEP_GATEWAY_URL") or "").strip()
+    dep_gw_routes = [
+        r.strip()
+        for r in (os.environ.get("QWEN_VERIFY_DEP_GATEWAY_ROUTES") or "").split(",")
+        if r.strip()
+    ]
+    if dep_gw_url.startswith("http://127.0.0.1:"):
+        base_dep = dep_gw_url.rstrip("/")
+        agent_env["QWEN_VERIFY_DEP_GATEWAY_URL"] = base_dep
+        agent_env["QWEN_VERIFY_DEP_GATEWAY_ROUTES"] = ",".join(dep_gw_routes)
+        if "npm" in dep_gw_routes:
+            agent_env["npm_config_registry"] = f"{base_dep}/npm"
+            agent_env["npm_config_replace_registry_host"] = "always"
+        elif "npmmirror" in dep_gw_routes:
+            agent_env["npm_config_registry"] = f"{base_dep}/npmmirror"
+            agent_env["npm_config_replace_registry_host"] = "always"
+        if "browser" in dep_gw_routes:
+            agent_env["PLAYWRIGHT_DOWNLOAD_HOST"] = f"{base_dep}/browser"
+    if os.environ.get("LD_LIBRARY_PATH"):
+        agent_env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
+
+    summary["cliVersion"] = detect_cli_version(
+        cli_bin, agent_env, popen_user_kwargs=popen_user_kwargs
+    )
+
+    # 5. Launch released qwen CLI in its own session under bounded timeout
+    prompt, system_prompt = build_agent_prompts(
+        manifest=manifest,
+        workspace_dir=workspace_dir,
+        scratch_dir=scratch_dir,
+        output_dir=output_dir,
+        prev_report_path=prev_report_path,
+        dep_gateway_routes=dep_gw_routes if dep_gw_url.startswith("http://127.0.0.1:") else None,
+    )
+    cmd = [
+        cli_bin,
+        "--auth-type",
+        "openai",
+        "--approval-mode",
+        "yolo",
+        "--model",
+        model,
+        "--prompt",
+        prompt,
+        "--append-system-prompt",
+        system_prompt,
+        "--output-format",
+        "stream-json",
+    ]
+    stdout_log_path = agent_logs_dir / "agent-stdout.jsonl"
+    stderr_log_path = agent_logs_dir / "agent-stderr.log"
+
+    started = time.monotonic()
+    timed_out = False
+    agent_rc = -1
+    with open(stdout_log_path, "wb") as out_fp, open(stderr_log_path, "wb") as err_fp:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(workspace_dir),
+            env=agent_env,
+            stdin=subprocess.DEVNULL,
+            stdout=out_fp,
+            stderr=err_fp,
+            start_new_session=True,
+            **popen_user_kwargs,
+        )
+        try:
+            agent_rc = proc.wait(timeout=agent_timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                pass
+            agent_rc = 124
+
+    summary["elapsedSec"] = round(time.monotonic() - started, 3)
+    summary["agentExitCode"] = agent_rc
+    summary["agentTimedOut"] = timed_out
+
+    # 6. Collect, sanitize, and validate artifacts fail-closed
+    source_dir = find_agent_round_dir(workspace_dir, output_dir=output_dir)
+    if source_dir is not None:
+        summary["sourceArtifactDir"] = str(source_dir)
+
+    stage_info = collect_and_sanitize_artifacts(
+        source_dir,
+        artifacts_dir,
+        reserved_log_slots=3,  # workload-summary.json + stdout + stderr
+    )
+    summary["collectedFiles"] = stage_info["collected"]
+    summary["droppedFiles"] = stage_info["dropped"]
+    summary["sanitizedFiles"] = stage_info["sanitized"]
+
+    triad_errors = validate_collected_triad(artifacts_dir)
+    if timed_out:
+        return fail_closed(
+            f"qwen agent timed out after {agent_timeout}s",
+            stdout_log=stdout_log_path,
+            stderr_log=stderr_log_path,
+        )
+    if triad_errors:
+        return fail_closed(
+            f"agent exited {agent_rc} without valid triad: {'; '.join(triad_errors)}",
+            stdout_log=stdout_log_path,
+            stderr_log=stderr_log_path,
+        )
+    if agent_rc != 0:
+        return fail_closed(
+            f"qwen agent exited non-zero ({agent_rc})",
+            stdout_log=stdout_log_path,
+            stderr_log=stderr_log_path,
+        )
+
+    _write_summary_and_logs(
+        artifacts_dir,
+        summary=summary,
+        stdout_log_path=stdout_log_path,
+        stderr_log_path=stderr_log_path,
+    )
+    return 0
+
+
+def main():
+    try:
+        return run_workload()
+    except Exception as exc:
+        sys.stderr.write(f"verify-pr guest-workload: fatal error: {exc}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

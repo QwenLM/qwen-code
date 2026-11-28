@@ -164,6 +164,8 @@ def validate_input_manifest(manifest, max_bundle_bytes=MAX_BUNDLE_BYTES):
         "bundleBytes",
         "entropyHex",
         "modelProxy",
+        "depGateway",
+        "prContext",
     }
     if set(manifest) - allowed:
         invalid("unknown-field")
@@ -203,7 +205,13 @@ def validate_input_manifest(manifest, max_bundle_bytes=MAX_BUNDLE_BYTES):
         invalid("modelProxy")
     proxy = manifest["modelProxy"]
     if proxy is not None:
-        if not isinstance(proxy, dict) or set(proxy) - {"port", "basePath", "token", "nonce"}:
+        if not isinstance(proxy, dict) or set(proxy) - {
+            "port",
+            "basePath",
+            "token",
+            "nonce",
+            "model",
+        }:
             invalid("modelProxy")
         port = proxy.get("port")
         if not positive_safe_integer(port):
@@ -219,6 +227,85 @@ def validate_input_manifest(manifest, max_bundle_bytes=MAX_BUNDLE_BYTES):
         base_path = proxy.get("basePath")
         if base_path is not None and not isinstance(base_path, str):
             invalid("modelProxy.basePath")
+        if "model" in proxy:
+            model = proxy["model"]
+            if (
+                not isinstance(model, str)
+                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:@/-]{0,199}", model)
+                is None
+            ):
+                invalid("modelProxy.model")
+
+    if "depGateway" in manifest:
+        dep_gw = manifest["depGateway"]
+        if not isinstance(dep_gw, dict) or set(dep_gw) != {
+            "port",
+            "token",
+            "nonce",
+            "routes",
+        }:
+            invalid("depGateway")
+        dep_port = dep_gw.get("port")
+        if not positive_safe_integer(dep_port) or dep_port > 65535:
+            invalid("depGateway.port")
+        dep_gw["port"] = int(dep_port)
+        for key in ("token", "nonce"):
+            if (
+                not isinstance(dep_gw.get(key), str)
+                or not dep_gw[key]
+                or all(c.isspace() or c == "\ufeff" for c in dep_gw[key])
+            ):
+                invalid(f"depGateway.{key}")
+        routes = dep_gw.get("routes")
+        if not isinstance(routes, list) or not (1 <= len(routes) <= 16):
+            invalid("depGateway.routes")
+        for r in routes:
+            if not isinstance(r, str) or re.fullmatch(r"[a-z][a-z0-9-]{0,31}", r) is None:
+                invalid("depGateway.routes")
+
+    if "prContext" in manifest:
+        pr_ctx = manifest["prContext"]
+        allowed_ctx_keys = {
+            "number",
+            "title",
+            "body",
+            "author",
+            "commits",
+            "previousReport",
+        }
+        if not isinstance(pr_ctx, dict) or (set(pr_ctx) - allowed_ctx_keys):
+            invalid("prContext")
+        if "number" in pr_ctx:
+            if not positive_safe_integer(pr_ctx["number"]):
+                invalid("prContext.number")
+            pr_ctx["number"] = int(pr_ctx["number"])
+        for str_key in ("title", "body", "previousReport"):
+            if str_key in pr_ctx and not isinstance(pr_ctx[str_key], str):
+                invalid(f"prContext.{str_key}")
+        if "author" in pr_ctx:
+            author = pr_ctx["author"]
+            if isinstance(author, str):
+                pass
+            elif (
+                isinstance(author, dict)
+                and set(author) == {"login"}
+                and isinstance(author["login"], str)
+            ):
+                pass
+            else:
+                invalid("prContext.author")
+        if "commits" in pr_ctx:
+            commits = pr_ctx["commits"]
+            if not isinstance(commits, list) or len(commits) > 100:
+                invalid("prContext.commits")
+            for entry in commits:
+                if (
+                    not isinstance(entry, dict)
+                    or set(entry) != {"oid", "messageHeadline"}
+                    or not isinstance(entry["oid"], str)
+                    or not isinstance(entry["messageHeadline"], str)
+                ):
+                    invalid("prContext.commits")
 
 
 def cmd_fetch_inputs(args):

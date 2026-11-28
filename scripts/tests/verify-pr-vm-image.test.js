@@ -25,8 +25,13 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  GOLDEN_MANIFEST_SCHEMA,
+  buildGoldenExt4Image,
   deriveExt4GuestImage,
   normalizeImageTargetPath,
+  sanitizeGoldenRootfsTree,
+  validateRootfsTarArchive,
+  verifyGoldenRootfsTools,
 } from '../verify-pr-vm-image.mjs';
 
 const IMAGE_CLI = fileURLToPath(
@@ -1374,5 +1379,319 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       expect(existsSync(swapOut)).toBe(false);
     },
     15_000,
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'builds a D8-sanitized golden ext4 image from a rootfs tar, enforces tar safety & tool requirements, and emits a golden manifest',
+    () => {
+      const root = makeTempDir('vimg-gold-');
+      const approved = join(root, 'approved');
+      const vault = join(approved, 'vault');
+      const outside = join(root, 'outside');
+      const stage = join(root, 'stage-rootfs');
+      mkdirSync(approved, { mode: 0o700 });
+      mkdirSync(vault, { mode: 0o700 });
+      mkdirSync(outside, { mode: 0o700 });
+
+      // Simulate a Debian Bookworm usrmerge rootfs (/bin -> usr/bin, /sbin -> usr/sbin)
+      mkdirSync(join(stage, 'usr', 'local', 'bin'), { recursive: true });
+      mkdirSync(join(stage, 'usr', 'local', 'lib', 'qwen'), {
+        recursive: true,
+      });
+      mkdirSync(join(stage, 'usr', 'bin'), { recursive: true });
+      mkdirSync(join(stage, 'usr', 'sbin'), { recursive: true });
+      mkdirSync(join(stage, 'etc', 'ssh'), { recursive: true });
+      mkdirSync(join(stage, 'var', 'lib', 'dbus'), { recursive: true });
+      mkdirSync(join(stage, 'var', 'lib', 'systemd'), { recursive: true });
+      mkdirSync(join(stage, 'run'), { recursive: true });
+      mkdirSync(join(stage, 'root', '.qwen'), { recursive: true });
+      mkdirSync(join(stage, 'home', 'node', '.ssh'), { recursive: true });
+      mkdirSync(join(stage, 'tmp'), { recursive: true });
+      symlinkSync('usr/bin', join(stage, 'bin'));
+      symlinkSync('usr/sbin', join(stage, 'sbin'));
+
+      writeExecutable(
+        join(stage, 'usr', 'local', 'bin', 'node'),
+        '#!/bin/sh\n',
+      );
+      writeExecutable(
+        join(stage, 'usr', 'local', 'lib', 'qwen', 'cli.js'),
+        '#!/usr/bin/env node\n',
+      );
+      symlinkSync(
+        '../lib/qwen/cli.js',
+        join(stage, 'usr', 'local', 'bin', 'qwen'),
+      );
+      writeExecutable(join(stage, 'usr', 'bin', 'git'), '#!/bin/sh\n');
+      writeExecutable(join(stage, 'usr', 'bin', 'python3'), '#!/bin/sh\n');
+      writeExecutable(join(stage, 'usr', 'bin', 'busybox'), '#!/bin/sh\n');
+      writeExecutable(join(stage, 'usr', 'sbin', 'ip'), '#!/bin/sh\n');
+
+      // Plant D8 identity & credential artifacts that must be scrubbed
+      writeFileSync(join(stage, 'etc', 'machine-id'), 'stale-machine-id\n');
+      writeFileSync(
+        join(stage, 'var', 'lib', 'dbus', 'machine-id'),
+        'dbus-id\n',
+      );
+      writeFileSync(
+        join(stage, 'etc', 'ssh', 'ssh_host_ed25519_key'),
+        'PRIVATE\n',
+      );
+      writeFileSync(
+        join(stage, 'var', 'lib', 'systemd', 'random-seed'),
+        'stale-seed\n',
+      );
+      writeFileSync(join(stage, '.dockerenv'), '');
+      writeFileSync(join(stage, 'run', '.containerenv'), '');
+      writeFileSync(
+        join(stage, 'root', '.qwen', 'settings.json'),
+        '{"apiKey":"leak"}\n',
+      );
+      writeFileSync(join(stage, 'home', 'node', '.ssh', 'id_rsa'), 'PRIVATE\n');
+      writeFileSync(join(stage, 'tmp', 'leftover.tmp'), 'junk\n');
+
+      const rootfsTar = join(root, 'golden-rootfs.tar');
+      const tarRes = spawnSync('tar', ['-cf', rootfsTar, '-C', stage, '.'], {
+        encoding: 'utf8',
+      });
+      expect(tarRes.status, tarRes.stderr).toBe(0);
+      const tarSha = sha256File(rootfsTar);
+
+      const inspectedManifest = join(root, 'golden-mkfs-seen.txt');
+      const fakeMkfs = join(root, 'fake-mkfs-golden');
+      writeExecutable(
+        fakeMkfs,
+        [
+          '#!/bin/sh',
+          'set -eu',
+          'TREE=""',
+          'OUT=""',
+          'while [ $# -gt 0 ]; do',
+          '  if [ "$1" = "-d" ]; then shift; TREE="$1"; else OUT="$1"; fi',
+          '  shift',
+          'done',
+          `find "$TREE" -mindepth 1 | sort | sed "s|^$TREE||" > "${inspectedManifest}"`,
+          'printf "golden-ext4-image-bytes\\n" > "$OUT"',
+        ].join('\n') + '\n',
+      );
+
+      const outImg = join(approved, 'golden-node22.ext4');
+      const manifestOut = join(approved, 'golden-node22.manifest.json');
+      const result = buildGoldenExt4Image({
+        sourceTarPath: rootfsTar,
+        expectedSourceSha256: tarSha,
+        outputImagePath: outImg,
+        manifestOutputPath: manifestOut,
+        approvedRoots: [approved],
+        vaultDir: vault,
+        imageSizeMib: 128,
+        mkfsExt4Bin: fakeMkfs,
+        tempParentDir: root,
+      });
+
+      expect(result.schemaVersion).toBe(GOLDEN_MANIFEST_SCHEMA);
+      expect(result.profile).toBe('standard');
+      expect(result.outputImagePath).toBe(outImg);
+      expect(result.manifestOutputPath).toBe(manifestOut);
+      expect(existsSync(outImg)).toBe(true);
+      expect(existsSync(manifestOut)).toBe(true);
+      expect(result.linkedBusyboxHelpers).toEqual([
+        '/usr/sbin/poweroff',
+        '/usr/sbin/reboot',
+      ]);
+      expect(result.verifiedTools.node).toBe('/usr/local/bin/node');
+      expect(result.verifiedTools.qwen).toBe('/usr/local/bin/qwen');
+      expect(result.verifiedTools.git).toBe('/usr/bin/git');
+      expect(result.verifiedTools.python3).toBe('/usr/bin/python3');
+      expect(result.verifiedTools.ip).toBe('/usr/sbin/ip');
+      expect(result.verifiedTools.poweroff).toBe('/usr/sbin/poweroff');
+      expect(result.injectedFiles.map((f) => f.target)).toEqual([
+        '/opt/qwen/guest-vsock.py',
+        '/opt/qwen/guest-runner.py',
+        '/opt/poc/init',
+        '/opt/qwen/guest-workload.py',
+      ]);
+
+      const seen = readFileSync(inspectedManifest, 'utf8').trim().split('\n');
+      expect(seen).toContain('/opt/qwen/guest-workload.py');
+      expect(seen).toContain('/opt/poc/init');
+      expect(seen).toContain('/work');
+      expect(seen).toContain('/usr/sbin/poweroff');
+      expect(seen).not.toContain('/etc/machine-id');
+      expect(seen).not.toContain('/var/lib/dbus/machine-id');
+      expect(seen).not.toContain('/etc/ssh/ssh_host_ed25519_key');
+      expect(seen).not.toContain('/var/lib/systemd/random-seed');
+      expect(seen).not.toContain('/.dockerenv');
+      expect(seen).not.toContain('/run/.containerenv');
+      expect(seen).not.toContain('/root/.qwen');
+      expect(seen).not.toContain('/home/node/.ssh');
+      expect(seen).not.toContain('/tmp/leftover.tmp');
+
+      const writtenManifest = JSON.parse(readFileSync(manifestOut, 'utf8'));
+      expect(writtenManifest.imageSha256).toBe(result.imageSha256);
+
+      // Missing required tool fails closed
+      const incompleteStage = join(root, 'incomplete-rootfs');
+      mkdirSync(join(incompleteStage, 'usr', 'bin'), { recursive: true });
+      writeExecutable(
+        join(incompleteStage, 'usr', 'bin', 'python3'),
+        '#!/bin/sh\n',
+      );
+      const incompleteTar = join(root, 'incomplete.tar');
+      spawnSync('tar', ['-cf', incompleteTar, '-C', incompleteStage, '.']);
+      expect(() =>
+        buildGoldenExt4Image({
+          sourceTarPath: incompleteTar,
+          outputImagePath: join(approved, 'should-fail.ext4'),
+          approvedRoots: [approved],
+          imageSizeMib: 64,
+          mkfsExt4Bin: fakeMkfs,
+          tempParentDir: root,
+        }),
+      ).toThrow(/missing required executables:.*node.*qwen/);
+      expect(existsSync(join(approved, 'should-fail.ext4'))).toBe(false);
+
+      // Hostile tar entries (.., absolute path, device node, symlink-then-write) fail closed
+      function writeSyntheticTar(targetPath, entries) {
+        const blocks = [];
+        for (const entry of entries) {
+          const hdr = Buffer.alloc(512, 0);
+          hdr.write(entry.name, 0, 100, 'utf8');
+          hdr.write('0000755\0', 100, 8, 'ascii');
+          hdr.write('0000000\0', 108, 8, 'ascii');
+          hdr.write('0000000\0', 116, 8, 'ascii');
+          const data = entry.data ? Buffer.from(entry.data) : Buffer.alloc(0);
+          hdr.write(
+            `${data.length.toString(8).padStart(11, '0')}\0`,
+            124,
+            12,
+            'ascii',
+          );
+          hdr.write('00000000000\0', 136, 12, 'ascii');
+          hdr.fill(0x20, 148, 156);
+          hdr[156] = (entry.typeflag ?? '0').charCodeAt(0);
+          if (entry.linkname) {
+            hdr.write(entry.linkname, 157, 100, 'utf8');
+          }
+          hdr.write('ustar\0', 257, 6, 'ascii');
+          hdr.write('00', 263, 2, 'ascii');
+          let sum = 0;
+          for (let i = 0; i < 512; i += 1) sum += hdr[i];
+          hdr.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+          blocks.push(hdr);
+          if (data.length > 0) {
+            const pad = Buffer.alloc(Math.ceil(data.length / 512) * 512, 0);
+            data.copy(pad);
+            blocks.push(pad);
+          }
+        }
+        blocks.push(Buffer.alloc(1024, 0));
+        writeFileSync(targetPath, Buffer.concat(blocks));
+      }
+
+      const travTar = join(root, 'trav.tar');
+      writeSyntheticTar(travTar, [{ name: '../escape.txt', data: 'bad' }]);
+      expect(() => validateRootfsTarArchive(travTar)).toThrow(/path traversal/);
+
+      const absTar = join(root, 'abs.tar');
+      writeSyntheticTar(absTar, [{ name: '/etc/evil', data: 'bad' }]);
+      expect(() => validateRootfsTarArchive(absTar)).toThrow(/absolute/);
+
+      const devTar = join(root, 'dev.tar');
+      writeSyntheticTar(devTar, [{ name: 'dev/null', typeflag: '3' }]);
+      expect(() => validateRootfsTarArchive(devTar)).toThrow(
+        /disallowed special entry/,
+      );
+
+      const symWriteTar = join(root, 'symwrite.tar');
+      writeSyntheticTar(symWriteTar, [
+        { name: 'opt', typeflag: '2', linkname: outside },
+        { name: 'opt/pwned', typeflag: '0', data: 'bad' },
+      ]);
+      expect(() => validateRootfsTarArchive(symWriteTar)).toThrow(
+        /traverses symlink ancestor/,
+      );
+
+      const symHardlinkTar = join(root, 'symhardlink.tar');
+      writeSyntheticTar(symHardlinkTar, [
+        { name: 'opt', typeflag: '2', linkname: outside },
+        { name: 'alias', typeflag: '1', linkname: 'opt/target' },
+      ]);
+      expect(() => validateRootfsTarArchive(symHardlinkTar)).toThrow(
+        /hardlink target traverses symlink ancestor/,
+      );
+
+      const truncTar = join(root, 'trunc.tar');
+      const truncHdr = Buffer.alloc(512, 0);
+      truncHdr.write('truncated.bin', 0, 100, 'utf8');
+      truncHdr.write('0000644\0', 100, 8, 'ascii');
+      truncHdr.write('00000002000\0', 124, 12, 'ascii'); // 1024 bytes declared, 0 present
+      truncHdr[156] = '0'.charCodeAt(0);
+      writeFileSync(truncTar, truncHdr);
+      expect(() => validateRootfsTarArchive(truncTar)).toThrow(
+        /truncated tar archive entry payload/,
+      );
+
+      // Symlink inside rootfs pointing outside extractTree must never be followed during D8 scrub or tool verification
+      const escapeHostFile = join(outside, 'precious-host-file');
+      writeFileSync(escapeHostFile, 'keep-me');
+      const symlinkTree = join(root, 'symlink-tree');
+      mkdirSync(join(symlinkTree, 'usr', 'bin'), { recursive: true });
+      symlinkSync(outside, join(symlinkTree, 'etc'));
+      symlinkSync(escapeHostFile, join(symlinkTree, 'usr', 'bin', 'python3'));
+      sanitizeGoldenRootfsTree(symlinkTree);
+      expect(readFileSync(escapeHostFile, 'utf8')).toBe('keep-me');
+      expect(() =>
+        verifyGoldenRootfsTools(symlinkTree, { profile: 'minimal' }),
+      ).toThrow(/missing required executables/);
+
+      // CLI build-golden happy path and strict arg validation
+      const cliOut = join(approved, 'cli-golden.ext4');
+      const cliManifest = join(approved, 'cli-golden.json');
+      const cliRes = spawnSync(
+        process.execPath,
+        [
+          IMAGE_CLI,
+          'build-golden',
+          '--from-tar',
+          rootfsTar,
+          '--out',
+          cliOut,
+          '--manifest-out',
+          cliManifest,
+          '--approved-root',
+          approved,
+          '--size-mib',
+          '128',
+          '--mkfs-ext4-bin',
+          fakeMkfs,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(cliRes.status, cliRes.stderr).toBe(0);
+      const parsedCli = JSON.parse(cliRes.stdout);
+      expect(parsedCli.schemaVersion).toBe(GOLDEN_MANIFEST_SCHEMA);
+      expect(existsSync(cliOut)).toBe(true);
+      expect(existsSync(cliManifest)).toBe(true);
+
+      const badCli = spawnSync(
+        process.execPath,
+        [
+          IMAGE_CLI,
+          'build-golden',
+          '--from-tar',
+          rootfsTar,
+          '--from-docker-image',
+          'node:22-bookworm',
+          '--out',
+          join(approved, 'dup.ext4'),
+          '--approved-root',
+          approved,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(badCli.status).toBe(2);
+    },
+    20_000,
   );
 });
