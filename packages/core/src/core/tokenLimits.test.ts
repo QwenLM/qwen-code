@@ -509,7 +509,8 @@ describe('variant-tagged model ids', () => {
   });
 
   it('only strips a quantization tag at the end of the id', () => {
-    // A tag-like word that is not the final segment is part of the name.
+    // A tag-like word that is not at the end of the id is left alone, so the
+    // colon split keeps the right half exactly as it did before.
     expect(normalize('hf.co/user/model-GGUF:Q4_K_M-extra')).toBe(
       'q4_k_m-extra',
     );
