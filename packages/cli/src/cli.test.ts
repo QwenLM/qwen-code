@@ -191,6 +191,27 @@ describe('resolveBootstrapRoute', () => {
         '--version=2.0.0',
       ]),
     ).toBe('default');
+    // yargs accepts the option around the positional, so the exemption cannot
+    // be pinned to fixed argv positions.
+    expect(
+      resolveBootstrapRoute([
+        'extensions',
+        'uninstall',
+        '--version',
+        '2.0.0',
+        'demo',
+      ]),
+    ).toBe('default');
+    expect(
+      resolveBootstrapRoute([
+        'extensions',
+        'uninstall',
+        'demo',
+        '--debug',
+        '--version',
+        '2.0.0',
+      ]),
+    ).toBe('default');
     expect(resolveBootstrapRoute(['serve', '--help'])).toBe('serve');
     expect(resolveBootstrapRoute(['mcp', '--help'])).toBe('mcp');
     expect(resolveBootstrapRoute(['managed-runtime-worker'])).toBe(

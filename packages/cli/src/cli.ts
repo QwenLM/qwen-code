@@ -283,6 +283,39 @@ function hasVersionToken(argv: readonly string[]): boolean {
   return false;
 }
 
+/**
+ * `extensions uninstall` registers its own value-taking `--version` (which
+ * installed version to remove), so a `--version` inside that path is not the
+ * CLI's version flag. Decide by the path and the grammar rather than by fixed
+ * argv positions: yargs accepts the option before, between or after the
+ * positional, and a positional check pinned to argv[2] would print the CLI
+ * version for `extensions uninstall --version 2.0.0 foo` — silently doing
+ * nothing. `-v` is still the CLI flag here, and a bare `--version` with no
+ * target keeps the old behaviour.
+ */
+function isVersionedExtensionUninstall(argv: readonly string[]): boolean {
+  if (argv[0] !== 'extensions' || argv[1] !== 'uninstall') return false;
+  let selectsVersion = false;
+  let hasTarget = false;
+  for (let index = 2; index < argv.length; index++) {
+    const arg = argv[index]!;
+    if (arg === '--') break;
+    if (arg === '--version') {
+      selectsVersion = true;
+      const value = argv[index + 1];
+      if (value !== undefined && !value.startsWith('-')) index++;
+      continue;
+    }
+    if (arg.startsWith('--version=')) {
+      selectsVersion = true;
+      continue;
+    }
+    if (arg.startsWith('-')) continue;
+    hasTarget = true;
+  }
+  return selectsVersion && hasTarget;
+}
+
 async function buildTopLevelHelpParser() {
   const { default: yargs } = await import('yargs');
   const parser = yargs([])
@@ -380,13 +413,7 @@ export function resolveBootstrapRoute(
   // name cmd -- -v`, which the mcp fast path persists verbatim),
   // `=`-form tokens (`--model=-v` is one token, not an exact match), and
   // version tokens sitting in a BASE_VALUE_FLAGS value slot.
-  const isVersionedExtensionUninstall =
-    argv[0] === 'extensions' &&
-    argv[1] === 'uninstall' &&
-    argv[2] !== undefined &&
-    (argv[3]?.startsWith('--version=') ||
-      (argv[3] === '--version' && argv[4] !== undefined));
-  if (hasVersionToken(argv) && !isVersionedExtensionUninstall) {
+  if (hasVersionToken(argv) && !isVersionedExtensionUninstall(argv)) {
     return 'version';
   }
 

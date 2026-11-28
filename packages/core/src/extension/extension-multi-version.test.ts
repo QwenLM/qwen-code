@@ -8,7 +8,7 @@ import * as fs from 'node:fs/promises';
 import * as fsSync from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExtensionManager, SettingScope } from './extensionManager.js';
 import { ExtensionStore } from './extension-store.js';
 import {
@@ -16,6 +16,21 @@ import {
   getScopedEnvContents,
   updateSetting,
 } from './extensionSettings.js';
+
+// User-scope activation is recorded as a recursive rule rooted at the home
+// directory, so a workspace that happens to live under $HOME inherits it. The
+// fixtures below live in `os.tmpdir()`, which on GitHub's Linux runners is
+// `/home/runner/work/_temp` — inside `$HOME` — so without this pin the
+// user-scope cases would disable a workspace they never meant to touch. Pin
+// `homedir()` to a sibling of the fixtures, outside their tree, and keep the
+// real `tmpdir()`.
+vi.mock('os', async (importOriginal) => {
+  const actual = await importOriginal<typeof os>();
+  return {
+    ...actual,
+    homedir: () => path.join(actual.tmpdir(), 'qwen-mv-pinned-home'),
+  };
+});
 
 const tempDirs: string[] = [];
 

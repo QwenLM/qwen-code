@@ -636,6 +636,11 @@ export class ExtensionStore {
       normalizeRulePath(canonicalizeWorkspacePath(workspacePath)),
     ];
     let selected: [string, ExtensionPolicy] | undefined;
+    // Exclusivity writes `disabled` onto the sibling a workspace is leaving, so
+    // "has an override here" cannot mean "is the version this workspace runs":
+    // the newest policy often carries the disable. Rank the effective ones
+    // first and keep the old last-match rule only as a fallback.
+    let enabled: [string, ExtensionPolicy] | undefined;
     for (const entry of Object.entries(snapshot.extensions)) {
       const [id, policy] = entry;
       if (
@@ -644,18 +649,25 @@ export class ExtensionStore {
       ) {
         continue;
       }
+      const activation = this.getActivation(
+        snapshot,
+        id,
+        policy.name,
+        workspacePath,
+      );
       const hasOverride =
-        this.getActivation(snapshot, id, policy.name, workspacePath)
-          .workspace !== 'inherit' ||
+        activation.workspace !== 'inherit' ||
         (policy.legacyPathRules ?? []).some((rule) => {
           const override = Override.fromFileRule(rule);
           return legacyCandidates.some((candidate) =>
             override.matchesPath(candidate),
           );
         });
-      if (hasOverride) selected = entry;
+      if (!hasOverride) continue;
+      selected = entry;
+      if (activation.effective === 'enabled') enabled = entry;
     }
-    return selected?.[0];
+    return (enabled ?? selected)?.[0];
   }
 
   workspaceEnvFilePath(extensionId: string, workspacePath: string): string {
@@ -1352,8 +1364,13 @@ export class ExtensionStore {
           extensionId !== input.identity.id &&
           policy.name.toLowerCase() === input.identity.name.toLowerCase(),
       );
+      // A plain copy and a versioned sibling are the shape this store exists
+      // to hold, so either side may arrive first or be updated in place.
+      // Anything else with a duplicate name is still a conflict.
       const allowCoexistence =
-        input.operation === 'install' && input.versionSlot !== undefined;
+        input.operation !== 'uninstall' &&
+        (input.versionSlot !== undefined ||
+          nameConflict?.[1].versionSlot !== undefined);
       const currentPolicyIsAdoptable =
         input.operation === 'install' &&
         !!currentPolicy &&
@@ -1754,6 +1771,10 @@ export class ExtensionStore {
             otherPolicy.workspaceOverrides[wsPath] = 'disabled';
           }
         }
+        // `getActivation` applies legacy path rules after the default and lets
+        // them win, so a sibling whose enablement lives in an include rule
+        // stays enabled — and both versions register — unless the rules go too.
+        delete otherPolicy.legacyPathRules;
       }
     }
   }
@@ -1865,11 +1886,19 @@ export class ExtensionStore {
       } else if (!options.identity) {
         for (const policy of Object.values(targetSnapshot.extensions)) {
           if (!policy.versionSlot) continue;
+          // A `disabled` override on a policy that is enabled by default is
+          // live state: dropping it re-enables the extension in a workspace the
+          // user turned it off in, and can remove the last workspace reference
+          // so the artifact is reclaimed — a disable turning into an uninstall.
+          // Only a default-disabled policy keeps the same effective activation
+          // without the override, which is what the reclaim relies on.
+          if (policy.defaultActivation !== 'disabled') continue;
           for (const [wsPath, activation] of Object.entries(
             policy.workspaceOverrides,
           )) {
             if (activation === 'disabled' && workspaceExists(wsPath)) {
               delete policy.workspaceOverrides[wsPath];
+              removedWorkspaceRefs += 1;
             }
           }
         }
@@ -2014,8 +2043,15 @@ export class ExtensionStore {
     scopePath: string,
     activation: ExtensionActivation,
   ): Promise<ExtensionStoreSnapshot> {
-    return await this.mutate(identity, (policy) => {
+    return await this.mutate(identity, (policy, snapshot) => {
       setLegacyPathActivation(policy, scopePath, activation);
+      // A user-scope enable is a standing "this version is the one that runs",
+      // so the sibling loses its rules here as well as on the default path.
+      if (activation === 'enabled') {
+        this.enforceSameNameExclusivity(snapshot, identity.id, identity.name, {
+          scope: 'user',
+        });
+      }
     });
   }
 
@@ -3036,15 +3072,12 @@ export class ExtensionStore {
     journal: ExtensionTransactionJournal,
     journalPath: string,
   ): void {
-    const extensionsRoot = path.resolve(this.extensionsDir);
     const rollbackRoot = path.resolve(this.storeDir, 'rollback');
     const stagingRoot = path.resolve(this.storeDir, 'staging');
     const transactionsRoot = path.resolve(this.storeDir, 'transactions');
     if (
       path.dirname(path.resolve(journalPath)) !== transactionsRoot ||
       path.basename(journalPath) !== `${journal.transactionId}.json` ||
-      path.dirname(path.resolve(journal.destinationDirectory)) !==
-        extensionsRoot ||
       path.dirname(path.resolve(journal.backupDirectory)) !== rollbackRoot ||
       (journal.stagingDirectory !== undefined &&
         path.dirname(path.resolve(journal.stagingDirectory)) !== stagingRoot) ||
@@ -3052,6 +3085,16 @@ export class ExtensionStore {
         journal.stagingDirectory !== undefined) ||
       (journal.operation !== 'uninstall' && !journal.stagingDirectory)
     ) {
+      throw new UnsafeRecoveredJournalError(
+        `Extension transaction ${journal.transactionId} contains unsafe paths.`,
+      );
+    }
+    // The forward path accepts a primary child or a versioned slot, so recovery
+    // has to accept the same destinations — a versioned install that is
+    // interrupted must be replayed, not quarantined as a corrupt journal.
+    try {
+      this.assertArtifactDestination(journal.destinationDirectory);
+    } catch {
       throw new UnsafeRecoveredJournalError(
         `Extension transaction ${journal.transactionId} contains unsafe paths.`,
       );

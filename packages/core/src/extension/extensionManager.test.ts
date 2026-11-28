@@ -2154,6 +2154,22 @@ describe('extension tests', () => {
       expect(events).toEqual(lifecycle('uninstallExtension'));
     });
 
+    it('uninstalls by the source path the CLI documents', async () => {
+      const { manager } = await readyInstalled();
+
+      await expect(
+        manager.uninstallExtension(tempWorkspaceDir, false),
+      ).resolves.toBeDefined();
+    });
+
+    it('uninstalls by a differently cased name', async () => {
+      const { manager } = await readyInstalled();
+
+      await expect(
+        manager.uninstallExtension('My-Extension', false),
+      ).resolves.toBeDefined();
+    });
+
     it('uninstalls a committed extension by id when it cannot be loaded', async () => {
       const identity = { id: 'a9'.repeat(32), name: 'broken-extension' };
       const extensionStore = storeAt(userExtensionsDir);

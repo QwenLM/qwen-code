@@ -1302,6 +1302,43 @@ export class ExtensionManager {
     return extension;
   }
 
+  /**
+   * `uninstall` takes a name or a source path, both case-insensitively (see
+   * `uninstall.ts`), and a name can be installed more than once once versioned
+   * siblings exist. Match the documented identifier first, then narrow among
+   * the matches with the same workspace rule every other mutation uses.
+   */
+  private resolveUninstallIdentifier(
+    extensionIdentifier: string,
+  ): Extension | undefined {
+    const identifier = extensionIdentifier.toLowerCase();
+    const matches = this.getAllLoadedExtensions().filter(
+      (installed) =>
+        installed.config.name.toLowerCase() === identifier ||
+        installed.installMetadata?.source.toLowerCase() === identifier,
+    );
+    if (matches.length === 0) {
+      return this.findExtensionForMutation(
+        extensionIdentifier,
+        SettingScope.Workspace,
+      );
+    }
+    if (matches.length === 1) return matches[0];
+    const name = matches[0]!.name;
+    const selectedId = this.storeSnapshot
+      ? this.extensionStore.getWorkspaceExtensionId(
+          this.storeSnapshot,
+          name,
+          this.workspaceDir,
+        )
+      : undefined;
+    return (
+      matches.find((installed) => installed.id === selectedId) ??
+      this.findExtensionForMutation(name, SettingScope.Workspace) ??
+      matches[0]
+    );
+  }
+
   private findExtensionForMutation(
     name: string,
     scope: SettingScope,
@@ -3832,10 +3869,7 @@ export class ExtensionManager {
               installed.installMetadata?.source.toLowerCase() ===
                 extensionIdentifier.toLowerCase(),
           )
-        : this.findExtensionForMutation(
-            extensionIdentifier,
-            SettingScope.Workspace,
-          );
+        : this.resolveUninstallIdentifier(extensionIdentifier);
       const policy = extension
         ? (await this.extensionStore.readSnapshot()).extensions[extension.id]
         : undefined;
