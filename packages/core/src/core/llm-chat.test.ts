@@ -5141,8 +5141,10 @@ describe('LlmChat', async () => {
     it.each([
       ['tool result', 'cache-sharing'],
       ['tool result', 'cold'],
+      ['tool result', 'cold without usage'],
       ['text', 'cache-sharing'],
       ['text', 'cold'],
+      ['text', 'cold without usage'],
     ] as const)(
       'does not count a pending %s twice after a hard-tier compaction (%s accounting, #15486)',
       async (pendingKind, route) => {
@@ -5154,7 +5156,9 @@ describe('LlmChat', async () => {
         // 42K and stopped the turn with "Context is too large". Gemini takes
         // the cache-sharing request (estimated accounting); OpenAI without
         // cache control takes the cold side query, whose usage drives the
-        // provider-count accounting.
+        // provider-count accounting. A cold reply that reports no usage
+        // takes the estimated accounting too, where a pending message left
+        // in the baseline would pass into the non-visible remainder.
         mockGeneratorConfig(
           route === 'cache-sharing'
             ? { contextWindowSize: 64_000 }
@@ -5198,11 +5202,14 @@ describe('LlmChat', async () => {
         const compressionPromptTokens = isToolResult ? 41_000 : 21_000;
         const reply = {
           text: '<state_snapshot>compressed</state_snapshot>',
-          usage: {
-            promptTokenCount: compressionPromptTokens,
-            candidatesTokenCount: 1_500,
-            totalTokenCount: compressionPromptTokens + 1_500,
-          },
+          usage:
+            route === 'cold without usage'
+              ? undefined
+              : {
+                  promptTokenCount: compressionPromptTokens,
+                  candidatesTokenCount: 1_500,
+                  totalTokenCount: compressionPromptTokens + 1_500,
+                },
         };
         const coldSpy = vi
           .spyOn(sideQueryModule, 'runSideQuery')
@@ -5459,6 +5466,62 @@ describe('LlmChat', async () => {
       expect(events[1]?.type).toBe(StreamEventType.RETRY);
       expect(events[1]).not.toHaveProperty('retryInfo');
       expect(hasChunkText(events, 'answer after compact')).toBe(true);
+    });
+
+    describe('compression records that have no pending message to add (#15486)', () => {
+      // Only an auto compaction ahead of a send leaves the pending message out
+      // of its counts and adds it back to the record. A reactive pass runs
+      // after the message is already in history, and a manual /compress has
+      // none, so both record the counts the service returned.
+      function chatRecordingCompressions() {
+        const recordChatCompression = vi.fn();
+        const target = newChat({
+          recorder: { recordAssistantTurn: vi.fn(), recordChatCompression },
+        });
+        return { target, recordChatCompression };
+      }
+
+      it('keeps the provider count of a reactive compaction', async () => {
+        const compressedHistory = [
+          userText('summary'),
+          modelText('ack'),
+          userText('latest'),
+        ];
+        const { target, recordChatCompression } = chatRecordingCompressions();
+        const compressSpy = reactiveCompaction(135_000, compressedHistory);
+        mockRequests(
+          new Error(
+            "This model's maximum context length is 128000 tokens. However, your messages resulted in 135000 tokens.",
+          ),
+          textStream('answer after compact'),
+        );
+
+        await sendCollect('latest', 'prompt-15486-reactive-record', target);
+
+        expect(compressSpy.mock.calls[1][1].pendingUserMessage).toBeUndefined();
+        expect(recordChatCompression).toHaveBeenCalledTimes(1);
+        const payload = recordChatCompression.mock.calls[0][0];
+        expect(payload.info.originalTokenCount).toBe(135_000);
+        expect(payload.info.newTokenCount).toBe(40_000);
+        expect(payload.compressedHistory).toEqual(compressedHistory);
+      });
+
+      it('keeps the count of a manual compaction', async () => {
+        const { target, recordChatCompression } = chatRecordingCompressions();
+        target.setHistory([userText('history'), modelText('ok')]);
+        target.setLastPromptTokenCount(150_000);
+        const compressSpy = mockCompressOnce(compressed(150_000, 30_000));
+
+        await target.tryCompress('prompt-15486-manual-record', true);
+
+        expect(compressSpy.mock.calls[0][1].originalTokenCount).toBe(150_000);
+        expect(compressSpy.mock.calls[0][1].pendingUserMessage).toBeUndefined();
+        expect(recordChatCompression).toHaveBeenCalledTimes(1);
+        const payload = recordChatCompression.mock.calls[0][0];
+        expect(payload.info.originalTokenCount).toBe(150_000);
+        expect(payload.info.newTokenCount).toBe(30_000);
+        expect(payload.compressedHistory).toEqual(summaryAck());
+      });
     });
 
     it('reactively compresses and retries once after a Kimi longer-than-context-length error', async () => {
@@ -6297,6 +6360,8 @@ describe('LlmChat', async () => {
       (_tier, seed, message) => {
         const isSnapshot = (part: Part) =>
           part.partMetadata?.['qwen-code:memory-catalog-snapshot'] === true;
+        const isPermissionSnapshot = (part: Part) =>
+          typeof part.partMetadata?.[PERMISSION_CONTEXT_METADATA] === 'string';
 
         /**
          * Sends `pending` through a compaction and returns the record payload
@@ -6304,15 +6369,21 @@ describe('LlmChat', async () => {
          * turn and seeds its count from the record, so the record must add
          * back exactly what the request carried.
          */
-        async function compactAndSend(history: Content[], pending: Part[]) {
+        async function compactAndSend(
+          history: Content[],
+          pending: Part[],
+          { permissionContext = false } = {},
+        ) {
           const recordChatCompression = vi.fn();
           const target = newChat({
             recorder: {
               recordAssistantTurn: vi.fn(),
               recordChatCompression,
               recordMemoryCatalogSnapshot: vi.fn(),
+              recordPermissionContextSnapshot: vi.fn(),
             },
           });
+          if (permissionContext) target.enablePermissionContext();
           target.setHistory(history);
           target.setLastPromptTokenCount(seed);
           mockCompressOnce(compressed(seed, 20_000));
@@ -6373,6 +6444,20 @@ describe('LlmChat', async () => {
           // The count is corrected, not the replay: the record still stores
           // the turn as it was replayed.
           expect(payload.compressedHistory.at(-1)?.parts).toContain(replayed);
+        });
+
+        it('adds the permission snapshot the request attaches to the pending message', async () => {
+          // History holds no approval mode, so the send after compaction
+          // attaches the current one to the pending message (#18257).
+          const { payload, sentTurn, sentTokens } = await compactAndSend(
+            [userText('history'), modelText('ok')],
+            [{ text: message }],
+            { permissionContext: true },
+          );
+
+          expect(sentTurn.parts?.some(isPermissionSnapshot)).toBe(true);
+          expect(payload.info.newTokenCount).toBe(20_000 + sentTokens);
+          expect(payload.info.originalTokenCount).toBe(seed + sentTokens);
         });
       },
     );
@@ -17651,6 +17736,42 @@ describe('LlmChat', async () => {
         pendingUserMessage: pending,
         trigger: 'auto',
       });
+
+      expect(compressSpy.mock.calls[0][1].originalTokenCount).toBe(
+        6200 - turnTokens,
+      );
+    });
+
+    it('takes a permission snapshot out with the pending message when only the effective count is passed (#15486)', async () => {
+      // With no approval mode in history the request attaches the current
+      // one to the message (#18257), so the turn subtracted from the
+      // effective count carries that snapshot too.
+      const compressSpy = mockCompressionService('compressed');
+      const history = [userText('a'), modelText('b')];
+      chat.setHistory(history);
+      chat.enablePermissionContext();
+      chat.seedResumeTokenCounts(5000, 0, false);
+      const pending = userText('next');
+      const snapshot = getPermissionContextSnapshot(
+        [...history, pending],
+        mockConfig.getApprovalMode(),
+      );
+      expect(snapshot).toBeDefined();
+      const turnTokens = estimateContentTokens([
+        { ...pending, parts: [...(pending.parts ?? []), snapshot!] },
+      ]);
+      expect(turnTokens).toBeGreaterThan(estimateContentTokens([pending]));
+
+      await chat.tryCompress(
+        'p-fallback-permission-snapshot',
+        true,
+        undefined,
+        {
+          precomputedEffectiveTokens: 6200,
+          pendingUserMessage: pending,
+          trigger: 'auto',
+        },
+      );
 
       expect(compressSpy.mock.calls[0][1].originalTokenCount).toBe(
         6200 - turnTokens,
