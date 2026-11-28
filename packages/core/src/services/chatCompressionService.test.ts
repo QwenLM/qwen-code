@@ -4777,6 +4777,27 @@ describe('issue #9455: compression requests fit the receiving window', () => {
       expect(plain.keptSends[0]!.maxOutputTokens).toBe(20_000);
     });
 
+    it('keeps no more than leaves the summary its minimum when that is above half the plain budget', async () => {
+      // Plain cut here leaves 6,459 tokens, so half of it (3,230) is below
+      // the 4,096-token minimum and the minimum decides: 6,393 characters
+      // keep 2,363 more and leave the summary exactly the minimum.
+      const extra = (typed: string) => typed.length - plainCut(typed).length;
+      const atMinimum = 'a'.repeat(6_393);
+      const pastMinimum = 'a'.repeat(6_394);
+      expect(extra(atMinimum)).toBe(6_459 - MIN_COMPACTION_OUTPUT_TOKENS);
+
+      const kept = await compare(atMinimum, 54, 5_200);
+      expect(kept.plainSends[0]!.maxOutputTokens).toBe(6_459);
+      expect(requestText(kept.keptSends[0]!)).toBe(atMinimum);
+      expect(kept.keptSends[0]!.maxOutputTokens).toBe(
+        MIN_COMPACTION_OUTPUT_TOKENS,
+      );
+
+      const plain = await compare(pastMinimum, 54, 5_200);
+      expect(requestText(plain.keptSends[0]!)).toBe(plainCut(pastMinimum));
+      expect(plain.keptSends[0]!.maxOutputTokens).toBe(6_459);
+    });
+
     it('keeps dense CJK text without the request being rejected', async () => {
       const typed = CJK.repeat(600);
       const { kept, keptSends } = await compare(typed, 12, 20_000, {
