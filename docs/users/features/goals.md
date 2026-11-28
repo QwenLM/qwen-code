@@ -30,7 +30,7 @@ Goals no longer compress recorded evidence into checkpoint claims between turns:
 
 Cancelling a Goal turn pauses the Goal. Press Esc while the model is answering or while its tools are still running, and the turn stops, the Goal moves to `paused`, and the card and `/goal` both say why it stopped. Nothing continues until you run `/goal resume`.
 
-Typing a message while a Goal is active does not pause it. Your message runs as the next Goal turn, so use it to steer the work; use `/goal pause` or `/goal clear` to stop it.
+In the Ink terminal, press Enter to steer an active Goal. The current turn finishes first, then your message takes the next available Goal turn ahead of an automatic continuation. A wind-down turn already scheduled for a spent budget keeps its place. Press Ctrl+Q to hold your message until the Goal leaves its active state. Use `/goal pause` or `/goal clear` to stop automatic work.
 
 Every pause states its reason: that you interrupted it, that you ran `/goal pause`, that the session token limit blocked the next model request, that the turn failed, that the verifier could not judge a proposal (it timed out, its model call failed, or the objective left it no room for evidence), or that three turns in a row recorded nothing the verifier could judge and no proposal — Goal bookkeeping reads (`get_goal`, `update_goal`) do not count as progress. A Goal stopped by a limit keeps the reason for that limit instead.
 

@@ -2930,6 +2930,65 @@ describe('AppContainer State Management', () => {
       }
     });
 
+    it('restores a refused Goal steering entry with its original queue key', async () => {
+      vi.spyOn(mockConfig, 'getGoalRuntime').mockReturnValue({
+        getSnapshot: () => ({ goal: { status: 'active' } }),
+        subscribe: () => vi.fn(),
+      } as unknown as ReturnType<Config['getGoalRuntime']>);
+      const goalSteeringMessage = {
+        key: 'message-queue:steer',
+        text: 'steer the Goal',
+        deferUntilIdle: false,
+      };
+      const popNextSubmission = vi
+        .fn()
+        .mockReturnValue(null)
+        .mockReturnValueOnce({
+          kind: 'user',
+          modelText: goalSteeringMessage.text,
+          turnKey: goalSteeringMessage.key,
+          goalSteeringMessage,
+        });
+      const restoreMessages = vi.fn();
+      const submitQuery = vi.fn(async (...args: unknown[]) => {
+        const metadata = args[3] as
+          | { onAdmissionFailed?: () => void }
+          | undefined;
+        metadata?.onAdmissionFailed?.();
+      });
+
+      renderHook(() =>
+        useQueuedSubmissionDrain({
+          config: mockConfig,
+          isConfigInitialized: true,
+          streamingState: StreamingState.Idle,
+          isProcessing: false,
+          dialogsVisible: false,
+          pendingSubmissionCount: 1,
+          getPendingSubmissionCount: () => 1,
+          popNextSubmission,
+          enqueueGoalTurn: vi.fn(),
+          restoreMessages,
+          restorePeerMessage: vi.fn(),
+          addHistoryItem: vi.fn(),
+          submitQuery,
+          submissionInFlightRef: { current: false },
+          submissionSettledRevision: 0,
+        }),
+      );
+
+      await vi.waitFor(() => expect(restoreMessages).toHaveBeenCalledOnce());
+      expect(restoreMessages.mock.calls[0]?.[0]?.[0]).toBe(goalSteeringMessage);
+      expect(submitQuery).toHaveBeenCalledWith(
+        goalSteeringMessage.text,
+        SendMessageType.UserQuery,
+        undefined,
+        expect.objectContaining({
+          userAdmission: { turnKey: goalSteeringMessage.key },
+        }),
+      );
+    });
+
     it('does not hot-loop a queued submission whose admission keeps failing', async () => {
       const goalRuntime = {
         getSnapshot: () => ({ goal: { status: 'active' } }),

@@ -463,23 +463,37 @@ describe('useMessageQueue', () => {
     });
   });
 
-  it('hides the plain-user batch key from an active Goal turn reservation', () => {
+  it('reserves the same eligible user entry it drains at a Goal boundary', () => {
     const { result } = renderHook(() => useMessageQueue());
     act(() => {
-      result.current.addMessage('queued user');
+      result.current.addMessage('deferred', true);
+      result.current.addPeerMessage('peer text', 'peer display');
+      result.current.addMessage('shell command', false, undefined, true);
+      result.current.addMessage('/help');
+      result.current.addMessage('steer');
     });
-    const queue = result.current as typeof result.current & {
-      peekNextUserBatchKey?: (goalTurnActive?: boolean) => string | undefined;
-    };
 
-    // Idle boundary: the plain message is deliverable, so it is reservable.
-    expect(queue.peekNextUserBatchKey!()).toEqual(expect.any(String));
-    // Active Goal turn: the two-lane drain gate holds plain messages, so no
-    // key is reported and the Goal loop continues instead of reserving a turn
-    // the queue will never release.
-    expect(queue.peekNextUserBatchKey!(true)).toBeUndefined();
-    expect(result.current.messageQueue).toEqual(['queued user']);
-    expect(queue.peekNextUserBatchKey!()).toEqual(expect.any(String));
+    const turnKey = result.current.peekNextUserBatchKey(true);
+    expect(turnKey).toEqual(expect.any(String));
+    expect(result.current.drainQueue(false, true)).toEqual([]);
+
+    let submission: ReturnType<typeof result.current.popNextSubmission>;
+    act(() => {
+      submission = result.current.popNextSubmission('priority');
+    });
+    expect(submission!).toMatchObject({
+      kind: 'user',
+      modelText: 'steer',
+      turnKey,
+    });
+    expect(result.current.peekNextUserBatchKey(true)).toBeUndefined();
+    expect(result.current.popNextSubmission('priority')).toBeNull();
+    expect(result.current.messageQueue).toEqual([
+      'deferred',
+      'peer text',
+      'shell command',
+      '/help',
+    ]);
   });
 
   it('keeps a Goal permit hidden until plain user preprocessing succeeds', () => {
@@ -1020,6 +1034,8 @@ describe('useMessageQueue', () => {
       result.current.addMessage('/goal pause');
     });
 
+    expect(result.current.peekNextUserBatchKey(true)).toBeUndefined();
+
     let goalControl: ReturnType<typeof result.current.popNextSubmission>;
     act(() => {
       goalControl = result.current.popNextSubmission('priority');
@@ -1032,20 +1048,25 @@ describe('useMessageQueue', () => {
     expect(result.current.messageQueue).toEqual(['queued user']);
   });
 
-  it('keeps ordinary input queued while an active Goal has no continuation ready', () => {
+  it('takes eligible input even before an automatic Goal continuation is ready', () => {
     const { result } = renderHook(() => useMessageQueue());
     act(() => {
       result.current.addMessage('queued user');
     });
 
-    expect(result.current.popNextSubmission('priority')).toBeNull();
-    expect(result.current.messageQueue).toEqual(['queued user']);
+    act(() => {
+      expect(result.current.popNextSubmission('priority')).toMatchObject({
+        kind: 'user',
+        modelText: 'queued user',
+      });
+    });
+    expect(result.current.messageQueue).toEqual([]);
   });
 
-  it('drains a hidden Goal continuation before ordinary queued input', () => {
+  it('drains a hidden Goal continuation before explicitly deferred input', () => {
     const { result } = renderHook(() => useMessageQueue());
     act(() => {
-      result.current.addMessage('queued user');
+      result.current.addMessage('queued user', true);
       result.current.enqueueGoalTurn({
         permit: {
           goalId: 'goal-1',
@@ -1066,6 +1087,39 @@ describe('useMessageQueue', () => {
       turnKey: 'goal-runtime:goal-turn-1',
     });
     expect(result.current.messageQueue).toEqual(['queued user']);
+    expect(result.current.popNextSubmission('priority')).toBeNull();
+  });
+
+  it('keeps an already scheduled Goal wind-down ahead of queued Enter input', () => {
+    const { result } = renderHook(() => useMessageQueue());
+    act(() => {
+      result.current.addMessage('steer');
+      result.current.enqueueGoalTurn({
+        permit: { goalId: 'goal-1', revision: 1, turnId: 'wind-down' },
+        continuationContext: 'hand off the Goal',
+        windDown: true,
+      });
+    });
+
+    expect(result.current.peekNextUserBatchKey(true)).toBeUndefined();
+    act(() => {
+      expect(result.current.popNextSubmission('priority')).toMatchObject({
+        kind: 'goal',
+        turnKey: 'goal-runtime:wind-down',
+        windDown: true,
+      });
+    });
+    expect(result.current.messageQueue).toEqual(['steer']);
+
+    const turnKey = result.current.peekNextUserBatchKey(true);
+    expect(turnKey).toEqual(expect.any(String));
+    act(() => {
+      expect(result.current.popNextSubmission('priority')).toMatchObject({
+        kind: 'user',
+        turnKey,
+        modelText: 'steer',
+      });
+    });
     expect(result.current.popNextSubmission('priority')).toBeNull();
   });
 

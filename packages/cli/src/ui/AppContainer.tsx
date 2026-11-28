@@ -487,10 +487,8 @@ export function useQueuedSubmissionDrain({
     let goalControlMode: Parameters<typeof popNextSubmission>[0] = 'normal';
     try {
       const status = config.getGoalRuntime().getSnapshot().goal?.status;
-      // Only an actively-running Goal holds ordinary input: while a Goal turn
-      // is in flight the message can't be delivered, so it queues (criterion
-      // #2). In paused/blocked/usage_limited nothing is running, so the queue
-      // drains normally — holding input there stranded it until /goal clear.
+      // A live Goal gives its controls and next-turn steering priority.
+      // A paused or stopped Goal leaves ordinary input on the regular path.
       if (status === 'active') {
         goalControlMode = 'priority';
       }
@@ -601,6 +599,11 @@ export function useQueuedSubmissionDrain({
             ? {}
             : { shellMode: submission.shellMode }),
           onAdmissionFailed: () => {
+            if (submission.goalSteeringMessage) {
+              restoreMessages([submission.goalSteeringMessage]);
+              markAdmissionFailed();
+              return;
+            }
             // Deferred until idle, the same recovery the direct /btw
             // path uses: admission failed because a turn is active.
             restoreMessages(
@@ -2870,7 +2873,7 @@ export const AppContainer = (props: AppContainerProps) => {
     if (goalTurnKeys.length > 0) {
       releaseQueuedGoalReservations(goalTurnKeys);
     }
-    const submission = popAllMessages();
+    const submission = popAllMessages(releaseQueuedGoalReservations);
     if (submission === null) return null;
     const hasUnknownInput =
       submission.hasUnknownInput ||
@@ -3793,7 +3796,7 @@ export const AppContainer = (props: AppContainerProps) => {
       if (goalTurnKeys.length > 0) {
         releaseQueuedGoalReservations(goalTurnKeys);
       }
-      const popped = popAllMessages();
+      const popped = popAllMessages(releaseQueuedGoalReservations);
       if (popped) {
         const hasUnknownInput =
           popped.hasUnknownInput ||
