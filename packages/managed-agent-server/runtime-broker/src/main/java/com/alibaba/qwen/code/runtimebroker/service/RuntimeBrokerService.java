@@ -1060,13 +1060,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                     && !"run_shell_command".equals(toolName) && !"monitor".equals(toolName)) {
                             throw invalid("runtime_payload_invalid", "Tool payload is invalid");
                         }
-                        if (WorkspaceExecutionProfile.isConfined(context.session().getScope().getCapabilityDigest())
-                                && !WorkspaceExecutionProfile.allowsConfinedShell(toolName, payload.get("input"))) {
-                            executionRepository.settlePrepared(record, Map.of("executionStatus", "not_started",
-                                    "responseParts", List.of(), "error", Map.of("type", WorkspaceExecutionProfile.CONFINEMENT_DENIED,
-                                            "message", "The selected Runtime admits only confined foreground Shell.")), clock.instant());
-                            throw WorkspaceExecutionProfile.confinementDenied();
-                        }
+                        executionState.requireConfinedShellForDispatch(
+                                context.session().getScope(), record, toolName, payload.get("input"));
                         if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest())
                                 && !WorkspaceExecutionProfile.isExternalShellRequest(context.binding().getRequest())
                                 && (v3 || record.getReference().containsKey("runtimeProtocol")

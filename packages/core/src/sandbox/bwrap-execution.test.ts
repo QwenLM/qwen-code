@@ -18,6 +18,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import * as fs from 'node:fs';
+import { mkdtemp } from 'node:fs/promises';
 import * as runnerPaths from './landlock-runner-path.js';
 import os from 'node:os';
 import * as runtimeInfo from '../utils/runtime-info.js';
@@ -28,6 +29,10 @@ import type {
 } from '../services/shellExecutionService.js';
 import { ShellExecutionService } from '../services/shellExecutionService.js';
 import { executeBwrap, type BwrapPolicy } from './bwrap-execution.js';
+import {
+  executePrivateRootBwrap,
+  PrivateRootPreparationError,
+} from './private-root-bwrap.js';
 
 const mockDebugWarn = vi.hoisted(() => vi.fn());
 
@@ -51,6 +56,11 @@ vi.mock('node:fs', async (importOriginal) => {
         ? actual.realpathSync(process.execPath)
         : actual.realpathSync(value),
   };
+});
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, mkdtemp: vi.fn(actual.mkdtemp) };
 });
 
 // The suite fakes Linux (platform is mocked below) but still assumes POSIX
@@ -372,6 +382,45 @@ describe.skipIf(process.platform === 'win32')('bwrap execution adapter', () => {
     );
     expect(launch).not.toHaveBeenCalled();
     expect(readdirSync(state)).toEqual([]);
+  });
+
+  const runPrivateRoot = () => {
+    const unixProcess = process as Required<
+      Pick<NodeJS.Process, 'getuid' | 'geteuid'>
+    >;
+    vi.spyOn(unixProcess, 'getuid').mockReturnValue(1000);
+    vi.spyOn(unixProcess, 'geteuid').mockReturnValue(1000);
+    chmodSync(bwrap, 0o700);
+    const rootfs = path.join(root, 'image');
+    for (const mount of ['workspace', 'tmp', 'dev']) {
+      mkdirSync(path.join(rootfs, mount), { recursive: true });
+    }
+    return executePrivateRootBwrap(
+      { ...policy(), rootfs },
+      payload(),
+      () => {},
+      new AbortController().signal,
+    );
+  };
+
+  it('identifies a private-root relay preparation failure before launch', async () => {
+    const cause = Object.assign(new Error('No space left'), { code: 'ENOSPC' });
+    vi.mocked(mkdtemp).mockRejectedValueOnce(cause);
+    const launch = vi.spyOn(ShellExecutionService, 'executeLaunch');
+    const startup = runPrivateRoot();
+    await expect(startup).rejects.toBeInstanceOf(PrivateRootPreparationError);
+    await expect(startup).rejects.toMatchObject({ code: 'ENOSPC', cause });
+    expect(launch).not.toHaveBeenCalled();
+    expect(readdirSync(state)).toEqual([]);
+  });
+
+  it('leaves a private-root relay launch rejection unclassified', async () => {
+    const error = Object.assign(new Error('No space left'), { code: 'ENOSPC' });
+    const launch = vi
+      .spyOn(ShellExecutionService, 'executeLaunch')
+      .mockRejectedValueOnce(error);
+    await expect(runPrivateRoot()).rejects.toBe(error);
+    expect(launch).toHaveBeenCalledOnce();
   });
 
   it('allows a temporary root that contains disjoint sandbox roots', async () => {

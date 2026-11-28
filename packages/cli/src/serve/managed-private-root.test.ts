@@ -5,17 +5,30 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { executePrivateRootBwrap } from '@qwen-code/qwen-code-core/sandbox/private-root-bwrap.js';
+import {
+  executePrivateRootBwrap,
+  PrivateRootPreparationError,
+} from '@qwen-code/qwen-code-core/sandbox/private-root-bwrap.js';
 import type { SandboxStatus } from '@qwen-code/qwen-code-core/sandbox/sandbox-status.js';
-import { runPrivateRootShell } from './managed-private-root.js';
+import {
+  CONFINEMENT_UNAVAILABLE,
+  runPrivateRootShell,
+} from './managed-private-root.js';
 
-vi.mock('node:fs/promises', () => ({
+vi.mock('node:fs/promises', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:fs/promises')>()),
   realpath: async (file: string) => file,
   stat: async () => ({ dev: 1n, ino: 2n }),
 }));
-vi.mock('@qwen-code/qwen-code-core/sandbox/private-root-bwrap.js', () => ({
-  executePrivateRootBwrap: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/qwen-code-core/sandbox/private-root-bwrap.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/sandbox/private-root-bwrap.js')
+    >()),
+    executePrivateRootBwrap: vi.fn(),
+  }),
+);
 
 const launch = vi.mocked(executePrivateRootBwrap);
 const recipe = {
@@ -28,6 +41,40 @@ const recipe = {
 describe('runPrivateRootShell', () => {
   beforeEach(() => {
     launch.mockReset();
+  });
+
+  it('settles a proven preparation failure as not started', async () => {
+    const cause = Object.assign(new Error('No space left'), { code: 'ENOSPC' });
+    const error = new PrivateRootPreparationError(cause);
+    expect(error).toMatchObject({ code: 'ENOSPC', cause });
+    launch.mockRejectedValue(error);
+    await expect(run()).resolves.toEqual({
+      executionStatus: 'not_started',
+      responseParts: [],
+      error: {
+        type: CONFINEMENT_UNAVAILABLE,
+        message: 'Private-root confinement is unavailable.',
+      },
+    });
+  });
+
+  it('keeps an unclassified launch rejection unknown', async () => {
+    launch.mockRejectedValue(
+      Object.assign(new Error('No space left'), { code: 'ENOSPC' }),
+    );
+    await expect(run()).resolves.toBeUndefined();
+  });
+
+  it('keeps a rejected result unknown even when the error has a preparation type', async () => {
+    const error = new PrivateRootPreparationError(new Error('Result lost'));
+    launch.mockResolvedValue({
+      pid: 123,
+      settled: Promise.resolve({ state: 'unconfirmed' }),
+      get result() {
+        return Promise.reject(error);
+      },
+    });
+    await expect(run()).resolves.toBeUndefined();
   });
 
   it('settles an attested failure before execution', async () => {

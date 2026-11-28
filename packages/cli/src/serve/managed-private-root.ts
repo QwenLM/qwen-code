@@ -97,23 +97,31 @@ export async function runPrivateRootShell(
     },
   };
   if (!available) return unavailable;
+  const launcher = await import(
+    '@qwen-code/qwen-code-core/sandbox/private-root-bwrap.js'
+  ).catch(() => undefined);
+  if (!launcher) return unavailable;
   try {
-    const { executePrivateRootBwrap } = await import(
-      '@qwen-code/qwen-code-core/sandbox/private-root-bwrap.js'
-    );
-    const handle = await executePrivateRootBwrap(
-      {
-        rootfs: recipe.rootfs,
-        bwrapPath: BWRAP,
-        workspace,
-        installation: path.dirname(process.argv[1]!),
-        state: process.cwd(),
-        filesystem: 'workspace-write',
-      },
-      { executable: '/bin/sh', args: ['-c', command] },
-      () => {},
-      signal,
-    );
+    const handle = await launcher
+      .executePrivateRootBwrap(
+        {
+          rootfs: recipe.rootfs,
+          bwrapPath: BWRAP,
+          workspace,
+          installation: path.dirname(process.argv[1]!),
+          state: process.cwd(),
+          filesystem: 'workspace-write',
+        },
+        { executable: '/bin/sh', args: ['-c', command] },
+        () => {},
+        signal,
+      )
+      .catch((error: unknown) => {
+        if (error instanceof launcher.PrivateRootPreparationError)
+          return undefined;
+        throw error;
+      });
+    if (!handle) return unavailable;
     const result = await handle.result;
     const status = result.sandboxStatus;
     if (

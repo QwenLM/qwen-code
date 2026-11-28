@@ -122,7 +122,7 @@ export async function executeSandboxRelay(
   signal: AbortSignal,
   usePty = false,
   config: ShellExecutionConfig = {},
-  options: ShellExecuteOptions = {},
+  options: ShellExecuteOptions & { onLaunchAttempt?: () => void } = {},
 ): Promise<SandboxExecutionHandle> {
   if (process.platform !== 'linux')
     throw new Error('Tool execution sandbox requires Linux.');
@@ -352,6 +352,8 @@ export async function executeSandboxRelay(
       stdin,
       inheritStdin,
     });
+    const { onLaunchAttempt, ...executionOptions } = options;
+    onLaunchAttempt?.();
     const handle = await ShellExecutionService.executeLaunch(
       launch,
       onOutput,
@@ -359,7 +361,7 @@ export async function executeSandboxRelay(
       usePty,
       config,
       {
-        ...options,
+        ...executionOptions,
         postPromote: {
           onData: options.postPromote?.onData,
           onSettle: (info: ShellPostPromoteSettleInfo) => {

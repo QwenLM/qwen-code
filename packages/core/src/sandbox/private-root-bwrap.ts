@@ -32,11 +32,51 @@ type PrivateRootPolicy = Pick<
   'workspace' | 'installation' | 'state' | 'filesystem' | 'bwrapPath'
 > & { rootfs: string };
 
+export class PrivateRootPreparationError extends Error {
+  readonly code?: string;
+
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = 'PrivateRootPreparationError';
+    if (
+      cause instanceof Error &&
+      'code' in cause &&
+      typeof cause.code === 'string'
+    ) {
+      this.code = cause.code;
+    }
+  }
+}
+
 export async function executePrivateRootBwrap(
   policy: PrivateRootPolicy,
   payload: Pick<ProcessLaunch, 'executable' | 'args' | 'stdin'>,
   onOutput: (event: ShellOutputEvent) => void,
   signal: AbortSignal,
+): Promise<SandboxExecutionHandle> {
+  let launchAttempted = false;
+  try {
+    return await launchPrivateRootBwrap(
+      policy,
+      payload,
+      onOutput,
+      signal,
+      () => {
+        launchAttempted = true;
+      },
+    );
+  } catch (error) {
+    if (launchAttempted) throw error;
+    throw new PrivateRootPreparationError(error);
+  }
+}
+
+async function launchPrivateRootBwrap(
+  policy: PrivateRootPolicy,
+  payload: Pick<ProcessLaunch, 'executable' | 'args' | 'stdin'>,
+  onOutput: (event: ShellOutputEvent) => void,
+  signal: AbortSignal,
+  onLaunchAttempt: () => void,
 ): Promise<SandboxExecutionHandle> {
   if (
     process.platform !== 'linux' ||
@@ -179,6 +219,7 @@ export async function executePrivateRootBwrap(
       cancel.signal,
       false,
       { maxBufferedOutputBytes: 64 * 1024 },
+      { onLaunchAttempt },
     );
     return {
       ...handle,
