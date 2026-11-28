@@ -559,6 +559,9 @@ describe('tokenLimit with output type', () => {
       expect(tokenLimit('claude-3-5-haiku', 'output')).toBe(8_192);
       expect(tokenLimit('claude-3-haiku', 'output')).toBe(4_096);
       expect(tokenLimit('claude-3-opus', 'output')).toBe(4_096);
+      expect(tokenLimit('claude-3-sonnet', 'output')).toBe(4_096);
+      expect(tokenLimit('claude-3.5-sonnet', 'output')).toBe(8_192);
+      expect(tokenLimit('anthropic/claude-3.5-haiku', 'output')).toBe(8_192);
       expect(tokenLimit('claude-instant', 'output')).toBe(4_096);
     });
   });
