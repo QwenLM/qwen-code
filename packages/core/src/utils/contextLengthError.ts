@@ -82,8 +82,10 @@ function parseTokenCounts(text: string): {
   // SGLang says "maximum context length of N tokens. You requested a total of
   // M tokens: K tokens from the input messages and ...". SGLang's total also
   // counts the completion budget, so its input count is the better anchor.
+  // The count must follow in the same fragment: fields are joined by newlines,
+  // and a count from a sibling field belongs to a different request.
   const openAiMatch = text.match(
-    /maximum context length (?:is|of)\s*(\d[\d,]{0,31})\s*tokens?[\s\S]*?(?:resulted in|requested(?: a total of)?|used)\s*(\d[\d,]{0,31})\s*tokens?(?::\s*(\d[\d,]{0,31})\s*tokens? from the input messages)?/i,
+    /maximum context length (?:is|of)\s*(\d[\d,]{0,31})\s*tokens?[^\n]*?(?:resulted in|requested(?: a total of)?|used)\s*(\d[\d,]{0,31})\s*tokens?(?::\s*(\d[\d,]{0,31})\s*tokens? from the input messages)?/i,
   );
   if (openAiMatch) {
     return {
