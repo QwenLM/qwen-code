@@ -510,6 +510,14 @@ describe('tokenLimit with output type', () => {
       expect(tokenLimit('gemini-2.5-flash', 'output')).toBe(65536);
       expect(tokenLimit('gemini-2.5-flash-lite', 'output')).toBe(65536);
       expect(tokenLimit('models/gemini-2.5-pro', 'output')).toBe(65536);
+      expect(tokenLimit('gemini-2-5-pro', 'output')).toBe(65536);
+      expect(defaultOutputCeiling('gemini-2.5-pro')).toBe(64000);
+    });
+
+    it('should keep Gemini 2.5 Computer Use at its 64,000 output limit', () => {
+      expect(
+        tokenLimit('gemini-2.5-computer-use-preview-10-2025', 'output'),
+      ).toBe(64000);
     });
 
     it('should return correct output limits for Claude Opus 4.6 through 4.8', () => {

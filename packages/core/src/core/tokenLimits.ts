@@ -351,7 +351,8 @@ const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   // Google Gemini
   [/^gemini-4/, LIMITS['64k']], // Gemini 4.x: 64K
   [/^gemini-3/, LIMITS['64k']], // Gemini 3.x: 64K
-  [/^gemini-2\.5/, LIMITS['64k']], // Gemini 2.5 (Pro, Flash, Flash-Lite): 64K
+  [/^gemini-2[.-]5-computer-use/, 64_000 as TokenCount], // Gemini 2.5 Computer Use: 64,000
+  [/^gemini-2[.-]5/, LIMITS['64k']], // Gemini 2.5 (Pro, Flash, Flash-Lite): 64K
   [/^gemini-/, LIMITS['8k']], // Gemini fallback (1.5, 2.0): 8K
 
   // OpenAI
