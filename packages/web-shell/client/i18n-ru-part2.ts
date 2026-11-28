@@ -656,6 +656,7 @@ export const RU_PART2: Record<
   'contextUsage.accessibleUsage': (v) =>
     `Использовано ${v?.used} из ${v?.total} ${ruPlural(v?.total, 'токена', 'токенов', 'токенов')}`,
   'contextUsage.viewDetails': 'Подробности',
+  'contextUsage.compactionSettings': 'Настройки сжатия',
   'contextUsage.viewInConversation':
     'Нажмите, чтобы открыть разбивку в разговоре.',
   'daemon.title': 'Статус daemon',

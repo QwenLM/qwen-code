@@ -64,6 +64,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(Modified in ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Also modified in ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Invalid number',
+  'settings.autoCompactThreshold.reset': 'Reset',
+  'settings.autoCompactThreshold.invalid':
+    'Enter a percentage between 1 and 100.',
   'settings.requiresRestart': 'This change requires a restart to take effect.',
   'settings.localControl.title': 'Local Control',
   'settings.localControl.description':
@@ -172,6 +175,8 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `（已在${v?.scope ?? ''}中修改）`,
   'settings.alsoModifiedIn': (v) => `（同时在${v?.scope ?? ''}中修改）`,
   'settings.invalidNumber': '无效数字',
+  'settings.autoCompactThreshold.reset': '重置',
+  'settings.autoCompactThreshold.invalid': '请输入 1 到 100 之间的百分比。',
   'settings.requiresRestart': '此更改需要重启后才能生效。',
   'settings.localControl.title': '本地控制',
   'settings.localControl.description':
@@ -565,6 +570,8 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.modifiedIn': (v) => `(Изменено в ${v?.scope ?? ''})`,
   'settings.alsoModifiedIn': (v) => `(Также изменено в ${v?.scope ?? ''})`,
   'settings.invalidNumber': 'Некорректное число',
+  'settings.autoCompactThreshold.reset': 'Сбросить',
+  'settings.autoCompactThreshold.invalid': 'Введите процент от 1 до 100.',
   'settings.requiresRestart': 'Это изменение вступит в силу после перезапуска.',
   'settings.localControl.title': 'Local Control',
   'settings.localControl.description':

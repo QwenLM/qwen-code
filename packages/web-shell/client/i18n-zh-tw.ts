@@ -1501,6 +1501,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.used': '已用',
   'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
   'contextUsage.viewDetails': '檢視明細',
+  'contextUsage.compactionSettings': '壓縮設定',
   'contextUsage.viewInConversation': '點選在對話中檢視上下文組成。',
   'daemon.title': 'Daemon 狀態',
   'daemon.connection.title': '遠端連線',
@@ -5854,6 +5855,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.modifiedIn': (v) => `（已在${v?.scope ?? ''}中修改）`,
   'settings.alsoModifiedIn': (v) => `（同時在${v?.scope ?? ''}中修改）`,
   'settings.invalidNumber': '無效數字',
+  'settings.autoCompactThreshold.reset': '重設',
+  'settings.autoCompactThreshold.invalid': '請輸入 1 到 100 之間的百分比。',
   'settings.requiresRestart': '此更改需要重啟後才能生效。',
   'settings.localControl.title': '本地控制',
   'settings.localControl.description':

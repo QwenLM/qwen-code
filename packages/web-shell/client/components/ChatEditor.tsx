@@ -353,6 +353,8 @@ interface ChatEditorProps {
   /** Show the context-usage breakdown, exactly like typing /context. */
   onShowContextUsage?: () => void;
   onOpenContextUsage?: () => void;
+  /** Open Settings → Context so the auto-compaction threshold can be edited. */
+  onOpenCompactionSettings?: () => void;
   contextUsageControls?: ContextCompressionControls;
   modelRefresh?: ModelRefreshState;
   modelPickerScope?: Pick<
@@ -2042,6 +2044,7 @@ export const ChatEditor = memo(
       contextUsageKnown,
       onShowContextUsage,
       onOpenContextUsage,
+      onOpenCompactionSettings,
       contextUsageControls,
       modelRefresh,
       modelPickerScope,
@@ -4365,6 +4368,7 @@ export const ChatEditor = memo(
               known={contextUsageKnown}
               controls={contextUsageControls}
               onOpenDetails={onOpenContextUsage}
+              onOpenCompactionSettings={onOpenCompactionSettings}
               showSnapshotHint={contextRingHint}
             >
               <button

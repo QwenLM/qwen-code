@@ -12967,6 +12967,10 @@ export function App({
     setSettingsInitialCategory('Daemon');
     openPanel('settings');
   }, [openPanel]);
+  const handleOpenCompactionSettings = useCallback(() => {
+    setSettingsInitialCategory('Context');
+    openPanel('settings');
+  }, [openPanel]);
   // Built-in pane actions follow the same opt-ins as the chat header.
   // Hosts can override via `renderPaneHeaderActions` to replace or extend it.
   const defaultPaneHeaderActions = useCallback<PaneHeaderActionsRenderer>(
@@ -29423,6 +29427,7 @@ export function App({
                           onOpenContextUsage: contextUsageAvailable
                             ? openCurrentContextUsagePanel
                             : undefined,
+                          onOpenCompactionSettings: handleOpenCompactionSettings,
                           modelRefresh,
                           availableModels,
                           modelPickerScope,
