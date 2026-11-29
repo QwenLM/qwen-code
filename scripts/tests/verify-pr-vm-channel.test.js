@@ -1170,6 +1170,29 @@ describe('verify-pr-vm-channel input server, revocation, replacement protection,
       expect(JSON.parse(exactOk.stdout).bundleSha256).toBe(
         created.bundleSha256,
       );
+
+      // A command split across writes, followed by a client half-close, must
+      // be accepted once the newline arrives; the end listener must not reject
+      // a command the data handler already started serving.
+      const split = await new Promise((resolve, reject) => {
+        const sock = net.createConnection({ path: inSock });
+        const chunks = [];
+        sock.on('data', (c) => chunks.push(c));
+        sock.once('error', reject);
+        sock.once('end', () => resolve(Buffer.concat(chunks)));
+        sock.on('connect', () => {
+          sock.write('GET ');
+          setTimeout(() => {
+            sock.write('manifest\n');
+            sock.end();
+          }, 25);
+        });
+      });
+      const splitNl = split.indexOf(0x0a);
+      expect(split.subarray(0, splitNl).toString('utf8')).toMatch(/^OK \d+$/);
+      expect(
+        JSON.parse(split.subarray(splitNl + 1).toString('utf8')).runId,
+      ).toBe('vz-full-close');
     },
   );
   // Node uses Windows named pipes, not the AF_UNIX peer required here.
