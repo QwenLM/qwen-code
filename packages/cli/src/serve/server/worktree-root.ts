@@ -117,6 +117,24 @@ export function tryReadRuntimeWorktreeRoot(
 }
 
 /**
+ * Route-facing reader: when the runtime carries no `effectiveEnv` (embedder
+ * default or test fixture), treat it as an unconfigured default-root workspace
+ * instead of failing the whole route. A genuinely corrupt `worktree.root`
+ * setting still throws {@link InvalidWorktreeRootError} so routes map it to
+ * HTTP 400 `invalid_worktree_root`.
+ */
+export function readRuntimeWorktreeRootForRoute(
+  runtime: Pick<WorkspaceRuntime, 'workspaceCwd' | 'trusted'> & {
+    env?: WorkspaceRuntime['env'];
+  },
+): ParsedWorktreeRoot {
+  if (!runtime.env?.effectiveEnv) {
+    return parseWorktreeRoot(undefined);
+  }
+  return readRuntimeWorktreeRoot(runtime);
+}
+
+/**
  * Sentinel returned by {@link resolveRuntimeWorktreeRootSetting} and
  * {@link resolveWorkspaceWorktreeRootSetting} when `worktree.root` settings
  * are invalid or unreadable. Passing this into `preclassifyWorktreeCleanup` or

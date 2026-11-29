@@ -197,7 +197,7 @@ import {
 import {
   assertAnyManagedRootContained,
   isWorktreePathInManagedRoots,
-  readRuntimeWorktreeRoot,
+  readRuntimeWorktreeRootForRoute,
   resolveRuntimeWorktreeRootSetting,
 } from '../server/worktree-root.js';
 import { WorkspaceArtifactCache } from '../server/workspace-artifact-cache.js';
@@ -3723,7 +3723,7 @@ export function registerSessionRoutes(
         }
         const wtReq = rawWorktree as Record<string, unknown>;
         try {
-          worktreeRootParsed = readRuntimeWorktreeRoot(runtime);
+          worktreeRootParsed = readRuntimeWorktreeRootForRoute(runtime);
         } catch (error) {
           res.status(400).json({
             error:
@@ -4116,7 +4116,7 @@ export function registerSessionRoutes(
       if (worktreeMeta) {
         try {
           const parsedRoot =
-            worktreeRootParsed ?? readRuntimeWorktreeRoot(runtime);
+            worktreeRootParsed ?? readRuntimeWorktreeRootForRoute(runtime);
           const canonicalizeAllowedRoot = (candidate: string): string => {
             try {
               return fs.realpathSync(candidate);
@@ -4670,7 +4670,7 @@ export function registerSessionRoutes(
     // Let InvalidWorktreeRootError propagate so sendBridgeError maps it to
     // HTTP 400 `invalid_worktree_root` instead of misblaming the sidecar with
     // 409 `worktree_reset_invalid_state`.
-    const parsedWorktreeRoot = readRuntimeWorktreeRoot(runtime);
+    const parsedWorktreeRoot = readRuntimeWorktreeRootForRoute(runtime);
     assertAnyManagedRootContained(workspaceRoots, parsedWorktreeRoot);
     const candidateRoots = workspaceRoots.map((root) => {
       const candidate = path.join(root, ...parsedWorktreeRoot.segments);
@@ -4750,7 +4750,7 @@ export function registerSessionRoutes(
           // `invalid_worktree_root` instead of hiding the session behind 404.
           assertAnyManagedRootContained(
             [runtime.workspaceCwd],
-            readRuntimeWorktreeRoot(runtime),
+            readRuntimeWorktreeRootForRoute(runtime),
           );
           const sessionService = createWorkspaceRuntimeSessionService(runtime);
           // The session record must exist (this resolver also normalizes
@@ -5584,7 +5584,7 @@ export function registerSessionRoutes(
         archiveCoordinator.runSharedMany([sessionId], async () => {
           assertAnyManagedRootContained(
             [runtime.workspaceCwd],
-            readRuntimeWorktreeRoot(runtime),
+            readRuntimeWorktreeRootForRoute(runtime),
           );
           const sessionService = createWorkspaceRuntimeSessionService(runtime);
           let storageSessionId = await resolveSessionIdForRestore(
@@ -5782,7 +5782,7 @@ export function registerSessionRoutes(
         archiveCoordinator.runSharedMany([sessionId], async () => {
           assertAnyManagedRootContained(
             [runtime.workspaceCwd],
-            readRuntimeWorktreeRoot(runtime),
+            readRuntimeWorktreeRootForRoute(runtime),
           );
           const sessionService = createWorkspaceRuntimeSessionService(runtime);
           let storageSessionId = await resolveSessionIdForRestore(
@@ -5976,7 +5976,7 @@ export function registerSessionRoutes(
               }
               let localHandoffRoot: ParsedWorktreeRoot;
               try {
-                localHandoffRoot = readRuntimeWorktreeRoot(runtime);
+                localHandoffRoot = readRuntimeWorktreeRootForRoute(runtime);
               } catch (error) {
                 res.status(400).json({
                   error:
@@ -6530,7 +6530,7 @@ export function registerSessionRoutes(
             }
             let handoffWorktreeRoot: ParsedWorktreeRoot;
             try {
-              handoffWorktreeRoot = readRuntimeWorktreeRoot(runtime);
+              handoffWorktreeRoot = readRuntimeWorktreeRootForRoute(runtime);
             } catch (error) {
               res.status(400).json({
                 error:
@@ -6917,7 +6917,7 @@ export function registerSessionRoutes(
 
           let branchWorktreeRoot: ParsedWorktreeRoot;
           try {
-            branchWorktreeRoot = readRuntimeWorktreeRoot(runtime);
+            branchWorktreeRoot = readRuntimeWorktreeRootForRoute(runtime);
           } catch (error) {
             res.status(400).json({
               error:

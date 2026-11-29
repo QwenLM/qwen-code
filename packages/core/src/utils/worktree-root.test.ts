@@ -116,6 +116,13 @@ describe('worktree-root validation and parsing', () => {
     expect(validateWorktreeRoot('../outside')).toContain('".."');
     expect(validateWorktreeRoot('a/../../outside')).toContain('".."');
   });
+
+  it('accepts a root at exactly WORKTREE_ROOT_MAX_LENGTH and rejects one char over', () => {
+    const atBound = 'a'.repeat(WORKTREE_ROOT_MAX_LENGTH);
+    expect(validateWorktreeRoot(atBound)).toBeUndefined();
+    expect(parseWorktreeRoot(atBound).normalized).toBe(atBound);
+    expect(validateWorktreeRoot(atBound + 'a')).toBeTypeOf('string');
+  });
 });
 
 describe('worktree-root path helpers', () => {

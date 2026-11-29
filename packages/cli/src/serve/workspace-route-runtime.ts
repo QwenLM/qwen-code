@@ -12,7 +12,10 @@ import { promisify } from 'node:util';
 import type { Request, Response } from 'express';
 import { WORKTREE_SESSION_FILE } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
-import { assertWorktreeRootContainment } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
+import {
+  assertWorktreeRootContainment,
+  parseWorktreeRoot,
+} from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { isWithinRoot } from '../config/path-comparison.js';
 import { canonicalizeWorkspace } from './acp-session-bridge.js';
 import { parseCallerSuppliedSessionId } from '../config/session-id.js';
@@ -719,26 +722,22 @@ export async function resolveSessionManagedGitCwd(
   const repoTop = await fsPromises.realpath(stdout.trim()).catch(() => null);
   if (repoTop === null) return null;
   if (requested === workspace) return requested;
-  const parsedWorktreeRoot = tryReadRuntimeWorktreeRoot(runtime);
-  let managedRoot: string | null = null;
-  if (parsedWorktreeRoot !== undefined) {
-    const candidateManagedRoot = path.join(
-      repoTop,
-      ...parsedWorktreeRoot.segments,
-    );
-    const contained = await assertWorktreeRootContainment(
-      repoTop,
-      candidateManagedRoot,
-      parsedWorktreeRoot,
-      path.join(repoTop, '.git'),
-    ).then(
-      () => true,
-      () => false,
-    );
-    if (contained) {
-      managedRoot = candidateManagedRoot;
-    }
-  }
+  const parsedWorktreeRoot =
+    tryReadRuntimeWorktreeRoot(runtime) ?? parseWorktreeRoot(undefined);
+  const candidateManagedRoot = path.join(
+    repoTop,
+    ...parsedWorktreeRoot.segments,
+  );
+  const contained = await assertWorktreeRootContainment(
+    repoTop,
+    candidateManagedRoot,
+    parsedWorktreeRoot,
+    path.join(repoTop, '.git'),
+  ).then(
+    () => true,
+    () => false,
+  );
+  const managedRoot: string | null = contained ? candidateManagedRoot : null;
   if (
     isWithinRoot(requested, workspace) &&
     (managedRoot === null || !isWithinRoot(requested, managedRoot))

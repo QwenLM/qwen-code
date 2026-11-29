@@ -4078,6 +4078,11 @@ export class GitWorktreeService {
           // carry-requesting callers — setupWorktrees ignores captureError
           // and keeps its fail-open degrade.
           await this.removeWorktree(worktreePath).catch(() => undefined);
+          if (customExcludeRuleAdded) {
+            await this.removeCustomWorktreeExcludeRule(slug).catch(
+              () => undefined,
+            );
+          }
           if (dirtyState.unmergedIndex) {
             // An in-progress merge/rebase (unmerged index) is a state the
             // user can clear, not a daemon fault: surface a typed refusal the
@@ -4174,6 +4179,11 @@ export class GitWorktreeService {
       return { success: true, worktree, carriedPaths, carriedEntries };
     } catch (error) {
       if (customExcludeRuleAdded) {
+        if (gitAddStarted) {
+          await this.removeWorktree(
+            path.join(this.getUserWorktreesDir(), slug),
+          ).catch(() => undefined);
+        }
         await this.removeCustomWorktreeExcludeRule(slug).catch(() => undefined);
       }
       if (!gitAddStarted) signal?.throwIfAborted();
@@ -5134,6 +5144,8 @@ export class GitWorktreeService {
     try {
       const target = await this.computeWorktreeExcludeTarget(slug);
       if (!target) return;
+      // Re-read immediately before writing so a concurrent create's appended
+      // rule is not silently dropped by a stale snapshot.
       let existing: string;
       try {
         existing = await fs.readFile(target.excludePath, 'utf8');
@@ -5144,8 +5156,20 @@ export class GitWorktreeService {
       const lines = existing.split('\n');
       const filtered = lines.filter((line) => line.trim() !== target.rule);
       if (filtered.length === lines.length) return;
-      const next = filtered.join('\n');
-      await atomicWriteFile(target.excludePath, next);
+      // Second read narrows the race window: a concurrent append between the
+      // first read and here is preserved.
+      let latest: string;
+      try {
+        latest = await fs.readFile(target.excludePath, 'utf8');
+      } catch {
+        latest = existing;
+      }
+      const latestLines = latest.split('\n');
+      const latestFiltered = latestLines.filter(
+        (line) => line.trim() !== target.rule,
+      );
+      if (latestFiltered.length === latestLines.length) return;
+      await atomicWriteFile(target.excludePath, latestFiltered.join('\n'));
     } catch (error) {
       debugLogger.warn(
         `removeCustomWorktreeExcludeRule failed (non-fatal): ${error}`,

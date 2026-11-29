@@ -1772,6 +1772,7 @@ export function createServeApp(
         env: primaryRuntimeEnvMetadata ?? {
           mode: 'parent-process',
           overlayKeys: [],
+          effectiveEnv: daemonEnv,
         },
         bridge,
         workspaceService: workspace,

@@ -7339,7 +7339,7 @@ async function runQwenServeImpl(
         getWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(
             workspaceInput.cwd,
-            secondaryEnv.effectiveEnv ?? runtimeEffectiveEnv,
+            secondaryEnv.effectiveEnv,
             secondaryTrusted,
           ),
       });
@@ -7363,7 +7363,7 @@ async function runQwenServeImpl(
         resolveWorktreeRoot: () =>
           loadOptionalWorkspaceWorktreeRoot(
             workspaceInput.cwd,
-            secondaryEnv.effectiveEnv ?? runtimeEffectiveEnv,
+            secondaryEnv.effectiveEnv,
             secondaryTrusted,
           ),
         sessionAttachmentsRoot: secondaryAttachmentsRoots.root,
@@ -7470,7 +7470,7 @@ async function runQwenServeImpl(
                 getWorktreeRoot: () =>
                   loadOptionalWorkspaceWorktreeRoot(
                     workspaceInput.cwd,
-                    secondaryEnv.effectiveEnv ?? runtimeEffectiveEnv,
+                    secondaryEnv.effectiveEnv,
                     secondaryTrusted,
                   ),
               }),
@@ -8368,11 +8368,7 @@ async function runQwenServeImpl(
         getBridge: () => wsBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
         getWorktreeRoot: () =>
-          loadOptionalWorkspaceWorktreeRoot(
-            cwd,
-            wsEnv.effectiveEnv ?? runtimeEffectiveEnv,
-            trusted,
-          ),
+          loadOptionalWorkspaceWorktreeRoot(cwd, wsEnv.effectiveEnv, trusted),
         boundWorkspace: cwd,
         runtimeBaseDir: wsEnv.sessionRuntimeBaseDir,
         ...(provenance === 'live-conversation'
@@ -8420,11 +8416,7 @@ async function runQwenServeImpl(
           ),
           artifactSnapshotRuntimeBaseDir: wsEnv.sessionRuntimeBaseDir,
           resolveWorktreeRoot: () =>
-            loadOptionalWorkspaceWorktreeRoot(
-              cwd,
-              wsEnv.effectiveEnv ?? runtimeEffectiveEnv,
-              trusted,
-            ),
+            loadOptionalWorkspaceWorktreeRoot(cwd, wsEnv.effectiveEnv, trusted),
           sessionAttachmentsRoot: wsAttachmentsRoots.root,
           sessionAttachmentsFallbackRoot: wsAttachmentsRoots.fallback,
           clientMcpSender: wsClientMcpRegistry.lookup,
@@ -8546,7 +8538,7 @@ async function runQwenServeImpl(
                   getWorktreeRoot: () =>
                     loadOptionalWorkspaceWorktreeRoot(
                       cwd,
-                      wsEnv.effectiveEnv ?? runtimeEffectiveEnv,
+                      wsEnv.effectiveEnv,
                       trusted,
                     ),
                 }),

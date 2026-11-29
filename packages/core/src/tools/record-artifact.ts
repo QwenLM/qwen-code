@@ -177,9 +177,8 @@ class RecordArtifactInvocation extends BaseToolInvocation<
     locator: WorkspaceLocatorSuccess,
   ): Promise<ToolResult> {
     const worktreeRoot = this.config.getWorktreeRoot?.();
-    const cwd = this.config.getTargetDir();
-    const inWorktree =
-      resolveBoundWorkspaceRoot(cwd, worktreeRoot) !== path.resolve(cwd);
+    const resolvedCwd = await resolveExistingDir(this.config.getTargetDir());
+    const inWorktree = locator.workspaceRoot !== resolvedCwd;
     if (
       pathHasSkippedDirectoryComponent(
         locator.workspacePath,

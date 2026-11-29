@@ -752,7 +752,8 @@ type RetainedCheckoutRemovalOutcome =
   | 'removed'
   | 'skipped'
   | 'disabled'
-  | 'limit-changed';
+  | 'limit-changed'
+  | 'root-changed';
 
 async function removeRetainedCheckout(
   runtime: WorkspaceRuntime,
@@ -789,10 +790,10 @@ async function removeRetainedCheckout(
       if (locked.limit === 0) {
         return 'disabled';
       }
-      if (
-        locked.limit !== expectedLimit ||
-        locked.worktreeRoot.normalized !== expectedWorktreeRoot
-      ) {
+      if (locked.worktreeRoot.normalized !== expectedWorktreeRoot) {
+        return 'root-changed';
+      }
+      if (locked.limit !== expectedLimit) {
         return 'limit-changed';
       }
       let attemptSnapshot: WorktreeSnapshotPaths | undefined;
@@ -1102,9 +1103,12 @@ async function sweepWorktreeRetentionOnceInStorage(
         break;
       }
       if (
-        sweepSettings.limit !== scope.limit ||
         sweepSettings.worktreeRoot.normalized !== scope.worktreeRoot.normalized
       ) {
+        report.skipped.push('worktree.root retargeted during sweep');
+        break;
+      }
+      if (sweepSettings.limit !== scope.limit) {
         report.skipped.push('retention limit changed during sweep');
         break;
       }
@@ -1127,6 +1131,9 @@ async function sweepWorktreeRetentionOnceInStorage(
           report.removed.push(plan.sessionId);
         } else if (outcome === 'disabled') {
           report.skipped.push('retention disabled during sweep');
+          break;
+        } else if (outcome === 'root-changed') {
+          report.skipped.push('worktree.root retargeted during sweep');
           break;
         } else if (outcome === 'limit-changed') {
           report.skipped.push('retention limit changed during sweep');

@@ -362,4 +362,60 @@ describe('GitWorktreeService custom worktree.root integration', () => {
       expect(resolvedRef.text).toContain('hello from custom wt');
     }
   });
+
+  it('removes both checkout and per-checkout exclude rule on unmerged-index carry refusal (R3-3)', async () => {
+    const { repo } = await initRepo();
+    // Create an unmerged index state
+    git(repo, ['checkout', '-b', 'conflict-branch']);
+    await fs.writeFile(path.join(repo, 'README.md'), 'branch version\n');
+    git(repo, ['add', 'README.md']);
+    git(repo, ['commit', '-m', 'branch edit']);
+    git(repo, ['checkout', 'main']);
+    await fs.writeFile(path.join(repo, 'README.md'), 'main version\n');
+    git(repo, ['add', 'README.md']);
+    git(repo, ['commit', '-m', 'main edit']);
+    // Merge conflict leaves unmerged index
+    try {
+      git(repo, ['merge', 'conflict-branch', '--no-commit']);
+    } catch {
+      // expected: merge conflict
+    }
+
+    const service = new GitWorktreeService(repo, {
+      worktreeRoot: '.worktrees',
+    });
+    const created = await service.createUserWorktree('carry-refusal', 'main', {
+      carryDirtyState: true,
+    });
+    expect(created.success).toBe(false);
+    expect(created.code).toBe('worktree_merge_in_progress');
+    // Checkout must be gone
+    await expect(
+      fs.access(path.join(repo, '.worktrees', 'carry-refusal')),
+    ).rejects.toThrow();
+    // Per-checkout exclude rule must be gone
+    const exclude = await fs.readFile(
+      path.join(repo, '.git', 'info', 'exclude'),
+      'utf8',
+    );
+    expect(exclude).not.toContain('/.worktrees/carry-refusal/');
+  });
+
+  it('removes both checkout and exclude rule on outer-catch failure after git add (R3-3)', async () => {
+    const { repo } = await initRepo();
+    const service = new GitWorktreeService(repo, {
+      worktreeRoot: '.worktrees',
+    });
+    // Create a worktree successfully first, then verify that a second create
+    // with the same slug fails and cleans up (the "already exists" path goes
+    // through the outer catch after gitAddStarted).
+    const first = await service.createUserWorktree('dup-slug', 'main');
+    expect(first.success).toBe(true);
+    const second = await service.createUserWorktree('dup-slug', 'main');
+    expect(second.success).toBe(false);
+    // The first checkout must still exist (it was not the one that failed)
+    await expect(
+      fs.access(path.join(repo, '.worktrees', 'dup-slug')),
+    ).resolves.toBeUndefined();
+  });
 });

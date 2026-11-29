@@ -2375,7 +2375,6 @@ export async function listLiveWorkspaceSessionsForResponse(
   options?: Pick<ListWorkspaceSessionsOptions, 'cursor' | 'size'>,
   readOptions: {
     runtimeBaseDir?: string;
-    worktreeRoot?: string;
     signal?: AbortSignal;
   } = {},
 ): Promise<ListWorkspaceSessionsResult> {
@@ -2421,11 +2420,7 @@ export async function listLiveWorkspaceSessionsForResponse(
     // flush, and a bridge entry re-created after a restart/close/reload
     // carries no `prs`, so every live-only row must read the sidecar like
     // the sibling live-only paths do — unconditionally.
-    const sessionService = new SessionService(workspaceCwd, {
-      ...(readOptions.worktreeRoot !== undefined
-        ? { worktreeRoot: readOptions.worktreeRoot }
-        : {}),
-    });
+    const sessionService = new SessionService(workspaceCwd);
     const enriched = await Promise.all(
       page.map((summary) =>
         liveOnlySummary(summary, sessionService, readOptions.signal),
@@ -2467,11 +2462,7 @@ export async function searchWorkspaceSessionsForResponse(
     readOptions.runtimeBaseDir,
   ).getRuntimeBaseDir();
   return Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, async () => {
-    const sessionService = new SessionService(workspaceCwd, {
-      ...(readOptions.worktreeRoot !== undefined
-        ? { worktreeRoot: readOptions.worktreeRoot }
-        : {}),
-    });
+    const sessionService = new SessionService(workspaceCwd);
     const hits = await sessionService.searchSessionContent(query, {
       ...(options.maxResults !== undefined
         ? { maxResults: options.maxResults }
