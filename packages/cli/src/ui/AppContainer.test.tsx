@@ -2796,7 +2796,7 @@ describe('AppContainer State Management', () => {
       expect(unbind).toHaveBeenCalledTimes(1);
     });
 
-    it('holds ordinary input while the Goal is active and drains it once paused', async () => {
+    it('selects priority drain while a Goal is active and normal drain once paused', async () => {
       let goalStatus: 'active' | 'paused' = 'active';
       let goalListener: (() => void) | undefined;
       const unsubscribe = vi.fn();
@@ -2814,8 +2814,6 @@ describe('AppContainer State Management', () => {
       const submitQuery = vi.fn().mockResolvedValue(undefined);
       let userPopped = false;
       const popNextSubmission = vi.fn((mode = 'normal') => {
-        // 'priority' (active Goal) holds the plain user batch; 'normal'
-        // (paused) drains it.
         if (mode !== 'normal' || userPopped) return null;
         userPopped = true;
         return {
@@ -2844,15 +2842,11 @@ describe('AppContainer State Management', () => {
         }),
       );
 
-      // While the Goal is active the drain selects 'priority' and the plain
-      // user batch stays held (criterion #2).
       await vi.waitFor(() => {
         expect(popNextSubmission).toHaveBeenCalledWith('priority');
       });
       expect(submitQuery).not.toHaveBeenCalled();
 
-      // Pausing the Goal releases the held input: the drain switches to
-      // 'normal' and the user work is delivered.
       goalStatus = 'paused';
       act(() => {
         goalListener?.();
@@ -2930,7 +2924,7 @@ describe('AppContainer State Management', () => {
       }
     });
 
-    it('restores a refused Goal steering entry with its original queue key', async () => {
+    it('restores a refused Goal steering entry with its original key and retries after settlement', async () => {
       vi.spyOn(mockConfig, 'getGoalRuntime').mockReturnValue({
         getSnapshot: () => ({ goal: { status: 'active' } }),
         subscribe: () => vi.fn(),
@@ -2940,24 +2934,31 @@ describe('AppContainer State Management', () => {
         text: 'steer the Goal',
         deferUntilIdle: false,
       };
-      const popNextSubmission = vi
-        .fn()
-        .mockReturnValue(null)
-        .mockReturnValueOnce({
-          kind: 'user',
-          modelText: goalSteeringMessage.text,
-          turnKey: goalSteeringMessage.key,
-          goalSteeringMessage,
-        });
+      let admitted = false;
+      const popNextSubmission = vi.fn(() =>
+        admitted
+          ? null
+          : {
+              kind: 'user' as const,
+              modelText: goalSteeringMessage.text,
+              turnKey: goalSteeringMessage.key,
+              goalSteeringMessage,
+            },
+      );
       const restoreMessages = vi.fn();
       const submitQuery = vi.fn(async (...args: unknown[]) => {
         const metadata = args[3] as
           | { onAdmissionFailed?: () => void }
           | undefined;
-        metadata?.onAdmissionFailed?.();
+        if (submitQuery.mock.calls.length === 1) {
+          metadata?.onAdmissionFailed?.();
+          return;
+        }
+        admitted = true;
       });
 
-      renderHook(() =>
+      let submissionSettledRevision = 0;
+      const { rerender } = renderHook(() =>
         useQueuedSubmissionDrain({
           config: mockConfig,
           isConfigInitialized: true,
@@ -2965,7 +2966,7 @@ describe('AppContainer State Management', () => {
           isProcessing: false,
           dialogsVisible: false,
           pendingSubmissionCount: 1,
-          getPendingSubmissionCount: () => 1,
+          getPendingSubmissionCount: () => (admitted ? 0 : 1),
           popNextSubmission,
           enqueueGoalTurn: vi.fn(),
           restoreMessages,
@@ -2973,12 +2974,16 @@ describe('AppContainer State Management', () => {
           addHistoryItem: vi.fn(),
           submitQuery,
           submissionInFlightRef: { current: false },
-          submissionSettledRevision: 0,
+          submissionSettledRevision,
         }),
       );
 
-      await vi.waitFor(() => expect(restoreMessages).toHaveBeenCalledOnce());
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(restoreMessages).toHaveBeenCalledOnce();
       expect(restoreMessages.mock.calls[0]?.[0]?.[0]).toBe(goalSteeringMessage);
+      expect(submitQuery).toHaveBeenCalledOnce();
       expect(submitQuery).toHaveBeenCalledWith(
         goalSteeringMessage.text,
         SendMessageType.UserQuery,
@@ -2987,6 +2992,13 @@ describe('AppContainer State Management', () => {
           userAdmission: { turnKey: goalSteeringMessage.key },
         }),
       );
+      submissionSettledRevision = 1;
+      rerender();
+      await vi.waitFor(() => expect(submitQuery).toHaveBeenCalledTimes(2));
+      expect(submitQuery.mock.calls[1]?.[3]).toMatchObject({
+        userAdmission: { turnKey: goalSteeringMessage.key },
+      });
+      expect(restoreMessages).toHaveBeenCalledOnce();
     });
 
     it('does not hot-loop a queued submission whose admission keeps failing', async () => {
@@ -4428,10 +4440,14 @@ describe('AppContainer State Management', () => {
       );
     });
 
-    it('preserves unchanged queue provenance across the input clear before submit', () => {
+    it('preserves unchanged queue provenance across the input clear before submit', async () => {
       const modelText =
         '<system-reminder>\nmanaged context\n</system-reminder>\n\nreview this';
       const mockQueueMessage = vi.fn();
+      const releaseTurn = vi.fn().mockResolvedValue(true);
+      vi.spyOn(mockConfig, 'getGoalRuntime').mockReturnValue({
+        releaseTurn,
+      } as unknown as ReturnType<Config['getGoalRuntime']>);
       let onBufferChange: ((text: string) => void) | undefined;
       mockedUseTextBuffer.mockImplementation((options) => {
         onBufferChange = options.onChange;
@@ -4446,9 +4462,9 @@ describe('AppContainer State Management', () => {
         clearQueue: vi.fn(),
         getQueuedMessagesText: vi.fn().mockReturnValue(modelText),
         removeGoalTurns: vi.fn().mockReturnValue([]),
-        popAllMessages: vi.fn().mockReturnValue({
-          modelText,
-          submittedPrompt: 'review this',
+        popAllMessages: vi.fn((onRemoved?: (keys: string[]) => void) => {
+          onRemoved?.(['message-queue:edit']);
+          return { modelText, submittedPrompt: 'review this' };
         }),
         drainQueue: vi.fn().mockReturnValue([]),
         popNextTurn: vi.fn().mockReturnValue(null),
@@ -4464,6 +4480,9 @@ describe('AppContainer State Management', () => {
       );
 
       expect(capturedUIActions.popAllQueuedMessages()).toBe(modelText);
+      await vi.waitFor(() =>
+        expect(releaseTurn).toHaveBeenCalledWith('message-queue:edit'),
+      );
       capturedUIActions.handleFinalSubmit(modelText, {
         submittedPrompt: modelText,
       });
@@ -6188,6 +6207,10 @@ describe('AppContainer State Management', () => {
         '<system-reminder>\nmanaged context\n</system-reminder>\n\nreview this';
       const mockSetText = vi.fn();
       const mockQueueMessage = vi.fn();
+      const releaseTurn = vi.fn().mockResolvedValue(true);
+      vi.spyOn(mockConfig, 'getGoalRuntime').mockReturnValue({
+        releaseTurn,
+      } as unknown as ReturnType<Config['getGoalRuntime']>);
       mockedUseTextBuffer.mockReturnValue({
         text: '',
         setText: mockSetText,
@@ -6219,9 +6242,10 @@ describe('AppContainer State Management', () => {
         addMessage: mockQueueMessage,
         clearQueue: vi.fn(),
         getQueuedMessagesText: vi.fn().mockReturnValue('review this'),
-        popAllMessages: vi
-          .fn()
-          .mockReturnValue({ modelText, submittedPrompt: 'review this' }),
+        popAllMessages: vi.fn((onRemoved?: (keys: string[]) => void) => {
+          onRemoved?.(['message-queue:cancel']);
+          return { modelText, submittedPrompt: 'review this' };
+        }),
         drainQueue: vi.fn().mockReturnValue([]),
         popNextTurn: vi.fn().mockReturnValue(null),
       });
@@ -6246,6 +6270,9 @@ describe('AppContainer State Management', () => {
       });
 
       expect(mockSetText).toHaveBeenCalledWith('review this');
+      await vi.waitFor(() =>
+        expect(releaseTurn).toHaveBeenCalledWith('message-queue:cancel'),
+      );
 
       capturedUIActions.handleFinalSubmit('review this', {
         submittedPrompt: 'review this',

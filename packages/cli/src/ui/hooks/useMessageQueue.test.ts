@@ -1048,6 +1048,20 @@ describe('useMessageQueue', () => {
     expect(result.current.messageQueue).toEqual(['queued user']);
   });
 
+  it('runs a deferred Goal command at the next active Goal command boundary', () => {
+    const { result } = renderHook(() => useMessageQueue());
+    act(() => {
+      result.current.addMessage('deferred prompt', true);
+      result.current.addMessage('/goal status', true);
+      expect(result.current.popNextSubmission('priority')).toMatchObject({
+        kind: 'user',
+        modelText: '/goal status',
+      });
+      expect(result.current.popNextSubmission('priority')).toBeNull();
+    });
+    expect(result.current.messageQueue).toEqual(['deferred prompt']);
+  });
+
   it('takes eligible input even before an automatic Goal continuation is ready', () => {
     const { result } = renderHook(() => useMessageQueue());
     act(() => {
@@ -1061,6 +1075,30 @@ describe('useMessageQueue', () => {
       });
     });
     expect(result.current.messageQueue).toEqual([]);
+  });
+
+  it('takes queued Enter before a regular continuation and leaves the continuation available for admission', () => {
+    const { result } = renderHook(() => useMessageQueue());
+    act(() => {
+      result.current.addMessage('/goal status');
+      result.current.addMessage('steer the Goal');
+      result.current.enqueueGoalTurn({
+        permit: { goalId: 'goal-1', revision: 1, turnId: 'goal-turn-1' },
+        continuationContext: 'continue the active Goal',
+      });
+      expect(result.current.popNextSubmission('priority')).toMatchObject({
+        kind: 'user',
+        modelText: '/goal status',
+      });
+      expect(result.current.popNextSubmission('priority')).toMatchObject({
+        kind: 'user',
+        modelText: 'steer the Goal',
+      });
+      expect(result.current.claimGoalTurn()).toMatchObject({
+        turnKey: 'goal-runtime:goal-turn-1',
+      });
+      expect(result.current.popNextSubmission('priority')).toBeNull();
+    });
   });
 
   it('drains a hidden Goal continuation before explicitly deferred input', () => {
