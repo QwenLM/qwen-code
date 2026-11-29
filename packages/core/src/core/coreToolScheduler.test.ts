@@ -4357,6 +4357,7 @@ describe('CoreToolScheduler', () => {
   });
 
   it('keeps the producer artifact when the finalizer cannot write', async () => {
+    boundaryDiagnosticsEnabled.value = true;
     const artifact = '/tmp/tool-results/web-fetch.output';
     const {
       calls: [call],
@@ -4378,6 +4379,21 @@ describe('CoreToolScheduler', () => {
     expect(responseText(call)).toContain(
       `Persisted tool-output artifact: ${artifact}`,
     );
+    expect(
+      stageObservations('producer_').map((observation) => ({
+        stage: observation.stage,
+        artifact: observation.artifacts?.[0],
+      })),
+    ).toEqual([
+      {
+        stage: 'producer_input',
+        artifact: { state: 'reusable', kinds: ['file'] },
+      },
+      {
+        stage: 'producer_output',
+        artifact: { state: 'reusable', kinds: ['file'] },
+      },
+    ]);
   });
 
   it('offloads timeout error detail while preserving failure metadata', async () => {

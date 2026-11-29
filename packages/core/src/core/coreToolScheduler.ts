@@ -6829,11 +6829,13 @@ export class CoreToolScheduler {
                 : []),
             ]);
           const inputArtifact = toolResultBoundaryArtifact(
-            producerToolResult?.persistedOutputFiles,
+            producerToolResult?.persistedOutputFiles ??
+              producerToolResult?.fallbackPersistedOutputFiles,
             producerToolResult?.artifacts,
           );
           const outputArtifact = toolResultBoundaryArtifact(
-            response.persistedOutputFiles,
+            response.persistedOutputFiles ??
+              producerToolResult?.fallbackPersistedOutputFiles,
             response.artifacts,
           );
           let mutated: boolean | undefined;
