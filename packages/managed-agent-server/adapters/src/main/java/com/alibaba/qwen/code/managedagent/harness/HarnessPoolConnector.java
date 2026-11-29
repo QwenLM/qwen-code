@@ -605,6 +605,13 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public List<ObservationAttachment> cachedObservationAttachments() {
+        return members.values().stream()
+                .flatMap(member -> member.connector.cachedObservationAttachments().stream())
+                .toList();
+    }
+
+    @Override
     public Map<String, Object> drainInstance(String instance, String operationId) {
         Member member = members.values().stream().filter(value -> value.endpoint.instanceId().equals(instance)
                 && value.reachable).findFirst().orElseThrow(HarnessPoolConnector::unavailable);

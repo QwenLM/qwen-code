@@ -1327,8 +1327,14 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             long lastEventId, String eventEpoch) {
         requireShellApproval(sessions.requireSession(tenantId, sessionId));
         HarnessSessionRef ref = attachments.get(attachmentKey(tenantId, sessionId));
-        if (bootId == null || ref == null || !bootId.equals(ref.getHarnessBootId())) {
+        if (bootId == null) {
+            throw new IllegalStateException("Original Harness boot ID is missing");
+        }
+        if (ref == null) {
             throw new IllegalStateException("Original Harness attachment is unavailable");
+        }
+        if (!bootId.equals(ref.getHarnessBootId())) {
+            throw new IllegalStateException("Original Harness attachment belongs to a different boot");
         }
         HostedHarnessClient source = client();
         if (!bootId.equals(source.capabilities().getBootId())) {
@@ -1779,6 +1785,16 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                         ? new AttachedSession(key.tenantId(), key.sessionId())
                         : new AttachedSession(key.tenantId(), key.sessionId(),
                                 writerIdentity(), key.placementEpoch()))
+                .toList();
+    }
+
+    @Override
+    public List<ObservationAttachment> cachedObservationAttachments() {
+        return attachments.entrySet().stream()
+                .filter(entry -> entry.getValue().getHarnessEventEpoch() != null)
+                .map(entry -> new ObservationAttachment(entry.getKey().tenantId(), entry.getKey().sessionId(),
+                        entry.getValue().getHarnessBootId(), entry.getValue().getHarnessEventEpoch(),
+                        entry.getKey().placementEpoch()))
                 .toList();
     }
 

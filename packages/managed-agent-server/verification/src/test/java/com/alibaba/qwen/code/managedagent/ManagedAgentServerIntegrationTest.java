@@ -1528,7 +1528,7 @@ class ManagedAgentServerIntegrationTest {
         if ("hosted_harness_recovery_blocked".equals(recoveryCode)) {
             long due = store.findTurn(tenant, session.sessionId(), turn.turnId()).orElseThrow().retryAfter();
             assertThat(store.findDispatchable(due - 1, 100)).doesNotContain(target);
-            assertThat(store.findDispatchable(due, 100)).contains(target);
+            assertThat(store.findDispatchable(due, 100)).doesNotContain(target);
             assertThat(store.claimTurn(tenant, session.sessionId(), turn.turnId(),
                     "too-soon", Duration.ofMinutes(1))).isEmpty();
             assertThatThrownBy(() -> store.beginOperation(tenant, session.sessionId(),
@@ -1589,7 +1589,10 @@ class ManagedAgentServerIntegrationTest {
         assertThat(store.markTurnRecoveryBlocked(tenant, session.sessionId(), turn.turnId(), "first",
                 "hosted_harness_recovery_blocked", "Awaiting original result")).isTrue();
         jdbc.update("UPDATE ma_turn SET retry_after=0 WHERE tenant_id=?", tenant);
-        var recheck = store.claimTurn(tenant, session.sessionId(), turn.turnId(), "observer", Duration.ofMinutes(1))
+        assertThat(store.claimTurn(tenant, session.sessionId(), turn.turnId(), "observer", Duration.ofMinutes(1)))
+                .isEmpty();
+        var recheck = store.claimHarnessObservation(tenant, session.sessionId(), turn.turnId(),
+                "observer", Duration.ofMinutes(1), "boot", "epoch")
                 .orElseThrow();
         assertThat(recheck.retryCount()).isZero();
         var terminal = List.of(new HarnessEvent(2, "boot:epoch:2",

@@ -204,7 +204,7 @@ public class HarnessCoordinator {
 
     public void dispatch(String tenantId, String sessionId, String turnId) {
         runner.dispatchOnce(executor, key(tenantId, sessionId, turnId),
-                () -> coordinate(tenantId, sessionId, turnId));
+                () -> coordinate(tenantId, sessionId, turnId, null));
     }
 
     public void cancel(String tenantId, String sessionId, String turnId) {
@@ -259,6 +259,24 @@ public class HarnessCoordinator {
         for (DispatchTarget target : store.findRuntimeRecoveryParked(now, 50)) {
             executor.execute(() -> recoverParkedRuntime(target));
         }
+        recoverBlockedHarnessTurns(now);
+    }
+
+    private void recoverBlockedHarnessTurns(long now) {
+        var attachments = harness.cachedObservationAttachments();
+        for (int from = 0, remaining = 50; from < attachments.size() && remaining > 0; from += 500) {
+            var targets = store.findHarnessRecoveryParked(now,
+                    attachments.subList(from, Math.min(from + 500, attachments.size())), remaining);
+            for (DispatchTarget target : targets) {
+                runner.dispatchOnce(executor, key(target.tenantId(), target.sessionId(), target.turnId()), () -> {
+                    Attachment original = harness.cachedRecoveryAttachment(target.tenantId(), target.sessionId());
+                    if (original != null && original.bootId() != null && original.eventEpoch() != null) {
+                        coordinate(target.tenantId(), target.sessionId(), target.turnId(), original);
+                    }
+                });
+            }
+            remaining -= targets.size();
+        }
     }
 
     public boolean recheckRecovery(String tenantId, String sessionId, String turnId) {
@@ -282,9 +300,11 @@ public class HarnessCoordinator {
     }
 
     private void coordinate(String tenantId, String sessionId,
-            String turnId) {
-        TurnRecord claimed = store.claimTurn(tenantId, sessionId, turnId,
-                owner, leaseDuration).orElse(null);
+            String turnId, Attachment original) {
+        TurnRecord claimed = (original == null
+                ? store.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration)
+                : store.claimHarnessObservation(tenantId, sessionId, turnId, owner, leaseDuration,
+                        original.bootId(), original.eventEpoch())).orElse(null);
         if (claimed == null) {
             return;
         }

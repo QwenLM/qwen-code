@@ -399,6 +399,11 @@ public interface HarnessConnector extends AutoCloseable {
         return List.of();
     }
 
+    /** Local candidates only. The coordinator rechecks the selected attachment before claiming. */
+    public default List<ObservationAttachment> cachedObservationAttachments() {
+        return List.of();
+    }
+
     /**
      * The writer id this node's Harness acquires Session journals under, or
      * null while there is none (no client yet, or the connector is closed).
@@ -434,6 +439,10 @@ public interface HarnessConnector extends AutoCloseable {
         public AttachedSession(String tenantId, String sessionId) {
             this(tenantId, sessionId, null, 0);
         }
+    }
+
+    public record ObservationAttachment(String tenantId, String sessionId, String bootId,
+            String eventEpoch, long placementEpoch) {
     }
 
     public record Attachment(String bootId, HarnessRuntimeRecovery runtimeRecovery,

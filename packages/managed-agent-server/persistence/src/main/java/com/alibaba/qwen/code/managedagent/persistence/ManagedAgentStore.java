@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.ObservationAttachment;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.ContextCompressionState;
@@ -837,13 +838,28 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return turnExecution.findDispatchable(now, limit);
     }
 
+    @Override
+    public List<DispatchTarget> findHarnessRecoveryParked(long now, List<ObservationAttachment> attachments, int limit) {
+        return turnExecution.findHarnessRecoveryParked(now, attachments, limit);
+    }
+
     public List<DispatchTarget> findRuntimeRecoveryParked(long now, int limit) {
         return turnExecution.findRuntimeRecoveryParked(now, limit);
     }
 
     @Transactional
     public Optional<TurnRecord> claimTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
-        return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration);
+        return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration, null, null);
+    }
+
+    @Override
+    @Transactional
+    public Optional<TurnRecord> claimHarnessObservation(String tenantId, String sessionId,
+            String turnId, String owner, Duration leaseDuration, String bootId, String eventEpoch) {
+        if (bootId == null || eventEpoch == null) {
+            return Optional.empty();
+        }
+        return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration, bootId, eventEpoch);
     }
 
     @Transactional

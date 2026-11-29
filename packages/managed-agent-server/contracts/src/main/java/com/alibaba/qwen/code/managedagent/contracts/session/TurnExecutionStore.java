@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.contracts.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.ObservationAttachment;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
@@ -43,6 +44,9 @@ public interface TurnExecutionStore {
 
     public List<DispatchTarget> findDispatchable(long now, int limit);
 
+    public List<DispatchTarget> findHarnessRecoveryParked(long now,
+            List<ObservationAttachment> attachments, int limit);
+
     /**
      * D7-2: active Turns parked on an unresolved Runtime execution whose
      * recheck is due. They are never dispatched; the reconciler drives a
@@ -52,6 +56,9 @@ public interface TurnExecutionStore {
 
     public Optional<TurnRecord> claimTurn(String tenantId, String sessionId,
             String turnId, String owner, Duration leaseDuration);
+
+    public Optional<TurnRecord> claimHarnessObservation(String tenantId, String sessionId,
+            String turnId, String owner, Duration leaseDuration, String bootId, String eventEpoch);
 
     public boolean renewTurn(String tenantId, String sessionId, String turnId,
             String owner, Duration leaseDuration);
