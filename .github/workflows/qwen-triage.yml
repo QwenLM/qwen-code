@@ -1437,13 +1437,19 @@ jobs:
           # so a tool result that merely QUOTES a file containing one gets
           # executed. Observed on run 46283853224 (PR #18686): the verify agent
           # read qwen-code-pr-review.yml, whose own comment carries a literal
-          # `##[add-matcher]${...}`, and the runner took the rest of the JSON
+          # `## [add-matcher]${...}`, and the runner took the rest of the JSON
           # line as a matcher path. `Unable to process command` sets
           # CommandResult=Failed inside the runner, so that 59-minute round
           # red the step despite exiting 0 with a merge-ready report, and the
           # publisher announced "produced no report". Turn parsing off around
           # the agent; the token is random per invocation so nothing the agent
           # prints can guess it and resume parsing early.
+          # The space after `##` above is deliberate and load-bearing: writing
+          # the marker unbroken would make THIS comment the next trigger, since
+          # a later round quoting this file streams the literal straight back
+          # into the scanner. Run 46318837199 (PR #18700) red exactly that way
+          # on the first revision of this comment. Prose here names the marker
+          # with a space; only the executable lines below carry it unbroken.
           stop_token="qwen-triage-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
           echo "::stop-commands::${stop_token}"
           set +e
@@ -5763,7 +5769,8 @@ jobs:
           # Same containment as 'Run Qwen Triage' — see the rationale there.
           # This is the lane the observed regression landed on: the round
           # quoted this repository's own review workflow, and the runner
-          # executed a `##[add-matcher]` literal from that file's comment.
+          # executed a `## [add-matcher]` literal from that file's comment
+          # (space kept so this comment is not itself a trigger — see above).
           stop_token="qwen-verify-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
           echo "::stop-commands::${stop_token}"
           set +e

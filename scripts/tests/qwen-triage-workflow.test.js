@@ -14774,12 +14774,19 @@ describe('qwen-triage workflow-command containment', () => {
   // form is matched with IndexOf, i.e. ANYWHERE in the line, so a tool result
   // that merely quotes a file containing one is EXECUTED. Run 46283853224
   // (PR #18686): the verify agent read qwen-code-pr-review.yml, whose comment
-  // carries a literal `##[add-matcher]${...}`; the runner took the rest of the
+  // carries a literal `## [add-matcher]${...}`; the runner took the rest of the
   // JSON line as a matcher path, and `Unable to process command` sets
   // CommandResult=Failed — the step red despite a 59-minute round that exited
   // 0 with a merge-ready report, and publish-verify announced "produced no
   // report". All three lanes read PR-authored files, so all three need the
   // bracket, not just the one that happened to trip it.
+  //
+  // The marker is ASSEMBLED below rather than written whole, and the prose
+  // above keeps a space after `##`. Both are load-bearing: a round that quotes
+  // this file streams its bytes back into the same scanner, so an unbroken
+  // marker here would make the fix's own test file the next trigger. Run
+  // 46318837199 (PR #18700) red exactly that way on the first revision.
+  const MARKER = '##[' + 'add-matcher]';
   const LANES = [
     ['triage', 'Run Qwen Triage', 'triage'],
     ['tmux-testing', 'Run tmux real-user testing', 'tmux'],
@@ -14842,7 +14849,7 @@ describe('qwen-triage workflow-command containment', () => {
       writeExe('qwen', [
         '#!/bin/bash',
         // A tool result quoting a file that contains a workflow command.
-        'printf \'%s\\n\' \'{"type":"user","content":"core.info(`##[add-matcher]${x}`)"}\'',
+        `printf '%s\\n' '{"type":"user","content":"core.info(\`${MARKER}\${x}\`)"}'`,
         'if [ "${QWEN_STUB_PARTIAL:-0}" = 1 ]; then',
         // SIGKILL mid-write: no trailing newline on the last line.
         '  printf \'%s\' \'{"type":"result","partial":"91- trunc\'',
@@ -14893,7 +14900,7 @@ describe('qwen-triage workflow-command containment', () => {
       expect(token.length).toBeGreaterThan(16);
 
       // The dangerous line must land strictly INSIDE the bracket.
-      const injected = r.raw.indexOf('##[add-matcher]');
+      const injected = r.raw.indexOf(MARKER);
       expect(injected).toBeGreaterThan(stopAt);
       expect(resumeAt).toBeGreaterThan(injected);
     },
