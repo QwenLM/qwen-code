@@ -4870,7 +4870,6 @@ export const AppContainer = (props: AppContainerProps) => {
     taskStartStreamingChars,
   } = useLoadingIndicator(
     streamingState,
-    settings.merged.ui?.customWittyPhrases,
     responseCandidateTokens,
     streamingResponseLengthRef.current,
     hasExecutingTool,

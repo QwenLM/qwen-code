@@ -485,7 +485,7 @@
           "default": false
         },
         "customWittyPhrases": {
-          "description": "Custom witty phrases to display during loading.",
+          "description": "Deprecated. Rotating loading phrases have been removed, so this value is ignored. The key is still accepted so that existing settings files keep loading without an unknown-key warning.",
           "type": "array",
           "items": {
             "type": "string"
@@ -526,7 +526,7 @@
           "type": "object",
           "properties": {
             "enableLoadingPhrases": {
-              "description": "Enable loading phrases (off by default)",
+              "description": "Deprecated. Rotating loading phrases have been removed, so this value is ignored. The key is still accepted so that existing settings files keep loading without an unknown-key warning.",
               "type": "boolean",
               "default": false
             },

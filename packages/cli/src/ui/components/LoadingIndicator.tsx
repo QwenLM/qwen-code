@@ -144,7 +144,11 @@ export const LoadingIndicator: React.FC<LoadingIndicatorProps> = ({
             </Text>
           )}
           {!isNarrow && cancelAndTimerContent && (
-            <Text color={theme.text.secondary}> {cancelAndTimerContent}</Text>
+            <Text color={theme.text.secondary}>
+              {primaryText
+                ? ` ${cancelAndTimerContent}`
+                : cancelAndTimerContent}
+            </Text>
           )}
         </Box>
         {!isNarrow && <Box flexGrow={1}>{/* Spacer */}</Box>}

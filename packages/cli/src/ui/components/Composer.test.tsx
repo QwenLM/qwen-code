@@ -271,40 +271,23 @@ describe('Composer', () => {
   });
 
   describe('Loading Indicator', () => {
-    it('renders LoadingIndicator without phrase by default when streaming', () => {
+    it('renders LoadingIndicator without phrase when none is set', () => {
       const uiState = createMockUIState({
         streamingState: StreamingState.Responding,
-        currentLoadingPhrase: 'Analyzing',
+        currentLoadingPhrase: undefined,
         elapsedTime: 1500,
       });
 
       const { lastFrame } = renderComposer(uiState);
 
       const output = lastFrame();
-      expect(output).toContain('LoadingIndicator');
-      expect(output).not.toContain('LoadingIndicator: Analyzing');
+      expect(output).toContain('LoadingIndicator: 0: start 0: chars 0');
     });
 
-    it('renders LoadingIndicator with phrase when enableLoadingPhrases is true', () => {
+    it('forwards explicit status phrases like waiting confirmation regardless of legacy accessibility flags', () => {
       const uiState = createMockUIState({
-        streamingState: StreamingState.Responding,
-        currentLoadingPhrase: 'Analyzing',
-        elapsedTime: 1500,
-      });
-      const config = createMockConfig({
-        getAccessibility: vi.fn(() => ({ enableLoadingPhrases: true })),
-      });
-
-      const { lastFrame } = renderComposer(uiState, config);
-
-      const output = lastFrame();
-      expect(output).toContain('LoadingIndicator: Analyzing');
-    });
-
-    it('hides LoadingIndicator phrase when enableLoadingPhrases is false', () => {
-      const uiState = createMockUIState({
-        streamingState: StreamingState.Responding,
-        currentLoadingPhrase: 'Analyzing',
+        streamingState: StreamingState.WaitingForConfirmation,
+        currentLoadingPhrase: 'Waiting for user confirmation...',
         elapsedTime: 1500,
       });
       const config = createMockConfig({
@@ -313,15 +296,15 @@ describe('Composer', () => {
 
       const { lastFrame } = renderComposer(uiState, config);
 
-      const output = lastFrame();
-      expect(output).toContain('LoadingIndicator');
-      expect(output).not.toContain('LoadingIndicator: Analyzing');
+      expect(lastFrame()).toContain(
+        'LoadingIndicator: Waiting for user confirmation...',
+      );
     });
 
     it('passes the response token rate setting to LoadingIndicator', () => {
       const uiState = createMockUIState({
         streamingState: StreamingState.Responding,
-        currentLoadingPhrase: 'Analyzing',
+        currentLoadingPhrase: undefined,
         responseCandidateTokens: 550,
         taskStartTokens: 500,
         taskStartStreamingChars: 200,

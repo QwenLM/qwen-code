@@ -22,10 +22,6 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.placeholder.general.outputLanguage': 'auto (follow input)',
   'settings.option.general.outputLanguage.useCustom': (v) =>
     `Use "${v?.value ?? ''}"`,
-  'settings.label.ui.accessibility.enableLoadingPhrases':
-    'Enable Loading Phrases',
-  'settings.description.ui.accessibility.enableLoadingPhrases':
-    'Show rotating loading phrases. Off by default; turn on to show built-in or host-provided phrases.',
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
     'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Restart the owning session to apply changes.',
@@ -339,9 +335,6 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.description.ui.showStatusInTitle':
     '在终端窗口标题中显示 Qwen Code 会话名称和状态。',
   'settings.label.ui.showResponseTokensPerSecond': '显示回复 Tokens/秒',
-  'settings.label.ui.accessibility.enableLoadingPhrases': '启用加载文案',
-  'settings.description.ui.accessibility.enableLoadingPhrases':
-    '显示轮换加载文案。默认关闭；开启后显示内置或宿主提供的文案。',
   'settings.description.ui.showResponseTokensPerSecond':
     '模型流式输出时，在回复 token 计数旁显示实时的 tokens/秒估值。下个会话生效。',
   'settings.label.ui.showToolCallDetails': '显示工具调用详情',
@@ -519,10 +512,6 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.option.general.displayLanguage.off': 'Выключено',
   'settings.option.general.displayLanguage.zh-CN': '简体中文',
   'settings.option.general.displayLanguage.en': 'English',
-  'settings.label.ui.accessibility.enableLoadingPhrases':
-    'Включить фразы загрузки',
-  'settings.description.ui.accessibility.enableLoadingPhrases':
-    'Показывать сменяющиеся фразы загрузки. По умолчанию выключено; включите, чтобы показывать встроенные или предоставленные хостом фразы.',
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
     'Показывать интерактивные виды из встроенного Generated UI в поддерживаемых локальных сессиях, например Web Shell. Включено по умолчанию. Перезапустите владеющую сессию, чтобы применить изменения.',

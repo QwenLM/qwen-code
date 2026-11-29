@@ -736,15 +736,11 @@ export interface WebShellFooterRenderInfo {
 
 export type FooterRenderer = ComponentType<WebShellFooterRenderInfo>;
 
-// ---- Loading phrases ----
+// ---- Loading phrases (deprecated) ----
 
 /**
- * Resolves the witty phrases cycled while a prompt is streaming. Receives the
- * resolved UI language. Return phrases to override the built-in defaults, an
- * empty array to hide the phrase entirely, or `undefined`/`null` to fall back
- * to the built-in defaults for that language.
- * Phrases are hidden by default unless `ui.accessibility.enableLoadingPhrases`
- * is `true`.
+ * @deprecated Rotating loading phrases have been removed; this resolver type is
+ * retained only for backwards compatibility and is ignored at runtime.
  */
 export type LoadingPhrasesResolver = (
   language: string,
@@ -866,6 +862,9 @@ export interface WebShellCustomization {
   overscan?: number;
   markdownTableMode?: MarkdownTableMode;
   markdown?: WebShellMarkdownCustomization;
+  /**
+   * @deprecated Rotating loading phrases have been removed; this option is ignored.
+   */
   loadingPhrases?: LoadingPhrasesResolver;
   /**
    * Controls composer uploads (drag-and-drop and the @ panel upload item)
