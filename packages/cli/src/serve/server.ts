@@ -55,7 +55,7 @@ import {
   parseAllowOriginPatterns,
 } from './auth.js';
 import { gzipJsonResponses } from './gzip-response.js';
-import { isLoopbackBind } from './loopback-binds.js';
+import { formatHostForAuthority, isLoopbackBind } from './loopback-binds.js';
 import {
   CredentialStore,
   listenerIdentityOf,
@@ -166,6 +166,11 @@ import {
 } from './routes/workspace-trust.js';
 import { registerPermissionRoutes } from './routes/permission.js';
 import { registerSessionRoutes } from './routes/session.js';
+import {
+  resolveRuntimeWorktreeRootSetting,
+  resolveWorkspaceWorktreeRootSetting,
+  tryReadRuntimeWorktreeRoot,
+} from './server/worktree-root.js';
 import { registerSessionCatalogRoutes } from './routes/session-catalog.js';
 import { registerSessionPrBackfillRoutes } from './routes/session-pr-backfill.js';
 import { registerSessionPrBindingsRoutes } from './routes/session-pr-bindings.js';
@@ -230,10 +235,15 @@ import { registerBrandRoutes } from './routes/brand.js';
 import { registerCapabilitiesRoutes } from './routes/capabilities.js';
 import {
   createHostedHarnessContract,
+  HOSTED_HARNESS_WORK_URL_ENV,
   installHostedHarnessContractMiddleware,
 } from './hosted-harness-contract.js';
 import { validateHostedHarnessProfile } from './hosted-harness-profile.js';
 import { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
+import {
+  resolveHostedHarnessWorkUrl,
+  startHostedHarnessWorkPoll,
+} from './hosted-harness-work-poll.js';
 import { registerHostedSideQueryRoutes } from './hosted-side-query.js';
 import {
   registerHostedPackagePreparation,
@@ -1524,6 +1534,17 @@ export function createServeApp(
       executionEngines: createPairedExecutionEngines({
         legacy: channelFactory ?? defaultSpawnChannelFactory,
         runtimeBaseDir: Storage.getRuntimeBaseDir(),
+        getWorktreeRoot: () => {
+          const primaryRuntime =
+            primaryTrustRegistry?.primaryEntry.current?.runtime;
+          if (primaryRuntime) {
+            return resolveRuntimeWorktreeRootSetting(primaryRuntime);
+          }
+          return resolveWorkspaceWorktreeRootSetting(boundWorkspace, {
+            environment: daemonEnv,
+            workspaceTrusted: isPrimaryWorkspaceTrusted(),
+          });
+        },
         managed: deps.managedExecutionEngine,
       }),
     };
@@ -1549,6 +1570,18 @@ export function createServeApp(
           );
         },
         artifactSnapshotRuntimeBaseDir: Storage.getRuntimeBaseDir(),
+        resolveWorktreeRoot: () => {
+          const primaryRuntime =
+            primaryTrustRegistry?.primaryEntry.current?.runtime;
+          if (primaryRuntime) {
+            return tryReadRuntimeWorktreeRoot(primaryRuntime)?.normalized;
+          }
+          const raw = resolveWorkspaceWorktreeRootSetting(boundWorkspace, {
+            environment: daemonEnv,
+            workspaceTrusted: isPrimaryWorkspaceTrusted(),
+          });
+          return raw.startsWith('\0') ? undefined : raw;
+        },
         sessionAttachmentsRoot: attachmentsRoots.root,
         sessionAttachmentsFallbackRoot: attachmentsRoots.fallback,
         maxSessions: opts.maxSessions,
@@ -1744,6 +1777,7 @@ export function createServeApp(
         env: primaryRuntimeEnvMetadata ?? {
           mode: 'parent-process',
           overlayKeys: [],
+          effectiveEnv: daemonEnv,
         },
         bridge,
         workspaceService: workspace,
@@ -2724,6 +2758,7 @@ export function createServeApp(
       : undefined;
   installHostedHarnessContractMiddleware(app, hostedHarness);
   let stopHostedPackagePreparation: (() => Promise<void>) | undefined;
+  let stopHostedWorkPoll: (() => Promise<void>) | undefined;
   if (hostedHarness) {
     const broker =
       opts.managedRuntimeBrokerUrl && opts.managedRuntimeBrokerToken
@@ -2745,6 +2780,22 @@ export function createServeApp(
       ordinary,
     );
     registerHostedSideQueryRoutes(app, hostedHarness, ordinary);
+    const workUrl = process.env[HOSTED_HARNESS_WORK_URL_ENV];
+    const { instanceId } = hostedHarness;
+    if (workUrl !== undefined && instanceId !== undefined) {
+      const host = formatHostForAuthority(opts.hostname);
+      const stop = startHostedHarnessWorkPoll({
+        workUrl: resolveHostedHarnessWorkUrl(workUrl),
+        selfUrl: () => `http://${host}:${getPort()}`,
+        token: opts.token!,
+        contract: { ...hostedHarness, instanceId },
+        freeSlots: ordinary.freeColdOpenSlots,
+      });
+      stopHostedWorkPoll = stop;
+      // A runtime app disposed without its app drain stops here.
+      (app.locals as { stopHostedWorkPoll?: () => void }).stopHostedWorkPoll =
+        () => void stop();
+    }
     app.use((req, res, next) => {
       if (req.path === '/capabilities' || req.path === '/health') next();
       else res.sendStatus(404);
@@ -4266,6 +4317,7 @@ export function createServeApp(
           restoreSession: (request) =>
             restoreScheduledSession(runtime, request),
           boundWorkspace: runtime.workspaceCwd,
+          getWorktreeRoot: () => resolveRuntimeWorktreeRootSetting(runtime),
           loadTimeoutMs: scheduledTaskRestoreTimeoutMs,
           onTasksRead: (tasks) =>
             registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks),
@@ -4333,6 +4385,7 @@ export function createServeApp(
         intervalMs: keepaliveIntervalMs,
         reviveTimeoutMs: scheduledTaskRestoreTimeoutMs,
         runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+        getWorktreeRoot: () => resolveRuntimeWorktreeRootSetting(runtime),
         cleanupSession: (sessionId) => cleanupSession(runtime, sessionId),
         onTasksRead: (tasks) =>
           registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks),
@@ -4721,6 +4774,7 @@ export function createServeApp(
   }
   if (stopHostedPackagePreparation)
     serveAppLifecycle.addAppDrain(stopHostedPackagePreparation);
+  if (stopHostedWorkPoll) serveAppLifecycle.addAppDrain(stopHostedWorkPoll);
   serveAppLifecycle.addAppDrain(async () => {
     (
       app.locals as { stopScheduledTaskKeepalive?: () => void }

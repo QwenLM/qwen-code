@@ -84,6 +84,8 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 const { ScheduledTasksDialog } = await import('./ScheduledTasksDialog');
 const { I18nProvider } = await import('../../i18n');
 const { WebShellPortalRootContext } = await import('../../portalRoot');
+const { AutofixPrContext } = await import('../autofixPr/AutofixPrContext');
+const { indexAutofixPrWatches } = await import('../../utils/autofixPrWatches');
 
 let container: HTMLDivElement | null = null;
 let portalRoot: HTMLDivElement | null = null;
@@ -4463,5 +4465,77 @@ describe('ScheduledTasksDialog Channel delivery', () => {
     expect(actions.updateScheduledTask.mock.calls[0]?.[1]).not.toHaveProperty(
       'delivery',
     );
+  });
+
+  it('reuses shared AutofixPrContext without issuing a duplicate listAutofixPrWatches poll', async () => {
+    const sharedWatch = {
+      pr: 12,
+      repo: 'o/r',
+      host: 'github.com',
+      url: 'https://github.com/o/r/pull/12',
+      headRefName: 'feat/shared',
+      headSha: 'a'.repeat(40),
+      pushes: 2,
+      maxPushes: 10,
+      session: 'sess-shared',
+      preparedAt: null,
+      lastCheck: null,
+      checkedRecently: true,
+      lastRound: null,
+      stopped: null,
+      watch: { every: 2, reply: true, instructions: '', task: 'feedc0ffee12' },
+      ended: null,
+      needsHuman: [],
+      worktreeExists: true,
+      fix: null,
+    };
+    const lists = new Map([['', { available: true, watches: [sharedWatch] }]]);
+    const reload = vi.fn().mockResolvedValue(undefined);
+    actions.listScheduledTasks.mockResolvedValue([
+      baseTask({
+        prompt: 'Run /autofix-pr tick o/r#12 --task feedc0ffee12',
+        sessionId: 'sess-shared',
+      }),
+    ]);
+    actions.listAutofixPrWatches.mockClear();
+
+    container = document.createElement('div');
+    portalRoot = document.createElement('div');
+    document.body.appendChild(container);
+    document.body.appendChild(portalRoot);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        <WebShellPortalRootContext.Provider value={portalRoot}>
+          <I18nProvider language="en">
+            <AutofixPrContext.Provider
+              value={{
+                watchIndex: indexAutofixPrWatches(lists),
+                lists,
+                error: null,
+                loaded: true,
+                reload,
+                canStartInWorkspace: () => true,
+                startInNewSession: vi.fn().mockResolvedValue(undefined),
+                openWatch: vi.fn().mockResolvedValue(undefined),
+              }}
+            >
+              <ScheduledTasksDialog
+                onRunPrompt={vi.fn()}
+                onCreateViaChat={vi.fn()}
+                autofixPrWatchesAvailable
+                onError={vi.fn()}
+              />
+            </AutofixPrContext.Provider>
+          </I18nProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+    await flush();
+
+    expect(actions.listAutofixPrWatches).not.toHaveBeenCalled();
+    expect(reload).toHaveBeenCalled();
+    expect(container.textContent).toContain('Watching');
+    expect(container.textContent).toContain('Pushes 2/10');
   });
 });
