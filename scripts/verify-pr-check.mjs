@@ -1253,10 +1253,13 @@ export function executionApprovalErrors(
       (approval.basis === 'own-pr' &&
         snapshot?.author?.login === approval.by) ||
       (approval.basis === 'same-repository' &&
-        snapshot?.isCrossRepository === false);
+        snapshot?.isCrossRepository === false) ||
+      (approval.basis === 'external-fork' &&
+        snapshot?.isCrossRepository === true &&
+        snapshot?.author?.login !== approval.by);
     if (!eligible) {
       return [
-        'local-trust executionApproval does not match this snapshot: own-pr requires by == author.login; same-repository requires isCrossRepository == false',
+        'local-trust executionApproval does not match this snapshot: own-pr requires by == author.login; same-repository requires isCrossRepository == false; external-fork requires isCrossRepository == true and by != author.login',
       ];
     }
   } else if (approval.source === 'comment') {

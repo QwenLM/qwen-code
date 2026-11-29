@@ -2251,10 +2251,11 @@ describe.skipIf(process.platform === 'win32')(
       },
     );
 
-    it('accepts explicit local trust for an own fork and a same-repository PR', () => {
+    it('accepts explicit local trust for an own fork, a same-repository PR, and an external fork PR', () => {
       for (const fixture of [
         { author: 'maintainer', cross: true, basis: 'own-pr' },
         { author: 'colleague', cross: false, basis: 'same-repository' },
+        { author: 'someone-else', cross: true, basis: 'external-fork' },
       ]) {
         const { dir, base, head } = makeRepo();
         const snapshot = {
@@ -2302,6 +2303,14 @@ describe.skipIf(process.platform === 'win32')(
         expect(prCall[prCall.indexOf('--json') + 1].split(',')).toContain(
           'isCrossRepository',
         );
+        const { checked, noContext, noDigest } = checkPrepared(
+          result,
+          head,
+          artifactArgs,
+        );
+        expect(checked.status, checked.stdout).toBe(0);
+        expect(noContext.status).toBe(1);
+        expect(noDigest.status).toBe(1);
       }
     });
 
@@ -2349,7 +2358,7 @@ describe.skipIf(process.platform === 'win32')(
       expect(noDigest.status).toBe(1);
     });
 
-    it('refuses local trust for another fork before creating artifacts', () => {
+    it('refuses local trust for an external fork when the current user lacks target write permission', () => {
       const { dir, base, head } = makeRepo();
       const env = installFakeGh(
         {
@@ -2360,16 +2369,38 @@ describe.skipIf(process.platform === 'win32')(
         reviewPages(),
         {
           user: { login: 'maintainer' },
+          permissions: { maintainer: { permission: 'read' } },
+        },
+      );
+      const { artifactArgs, hostDir } = command();
+      const result = runPrepare(dir, artifactArgs, env);
+      expect(result.status).toBe(3);
+      expect(result.stderr).toMatch(/not admin \| maintain \| write/);
+      expect(existsSync(join(dir, 'tmp'))).toBe(false);
+      expect(existsSync(join(hostDir, 'pr.json'))).toBe(false);
+    });
+
+    it('refuses local trust when a non-author snapshot omits boolean isCrossRepository', () => {
+      const { dir, base, head } = makeRepo();
+      const snapshot = snapshotFor({ base, head });
+      delete snapshot.isCrossRepository;
+      const env = installFakeGh(
+        {
+          ...snapshot,
+          author: { login: 'someone-else' },
+        },
+        reviewPages(),
+        {
+          user: { login: 'maintainer' },
           permissions: { maintainer: { permission: 'admin' } },
         },
       );
-      const { artifactArgs } = command();
+      const { artifactArgs, hostDir } = command();
       const result = runPrepare(dir, artifactArgs, env);
       expect(result.status).toBe(3);
-      expect(result.stderr).toMatch(/another fork needs --approval/);
+      expect(result.stderr).toMatch(/boolean isCrossRepository/);
       expect(existsSync(join(dir, 'tmp'))).toBe(false);
-      const calls = ghApiArgs(env);
-      expect(calls).not.toContain('/collaborators/');
+      expect(existsSync(join(hostDir, 'pr.json'))).toBe(false);
     });
 
     it('refuses local trust when the maintainer lacks target write permission', () => {
