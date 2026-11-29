@@ -1070,6 +1070,37 @@ describe('ExtensionStore', () => {
     ).toBe(running.id);
   });
 
+  it('applies same-name exclusivity to default and workspace batch enables', async () => {
+    const primary = { id: 'a'.repeat(64), name: 'Demo' };
+    const versioned = {
+      id: 'b'.repeat(64),
+      name: 'Demo',
+      versionSlot: '2.0.0',
+    };
+    const store = makeStore();
+    const ws = workspacePath('a');
+    await fsp.mkdir(store.resolveVersionedDirectory('Demo', '2.0.0'), {
+      recursive: true,
+    });
+    await store.ensureInitialized([primary, versioned]);
+
+    const user = await store.setDefaultActivations([versioned], 'enabled');
+    expect(user.extensions[primary.id]?.defaultActivation).toBe('disabled');
+    expect(store.getWorkspaceExtensionId(user, 'Demo', ws)).toBe(versioned.id);
+
+    const workspace = await store.setWorkspaceActivations(
+      [primary],
+      ws,
+      'enabled',
+    );
+    expect(workspace.extensions[versioned.id]?.workspaceOverrides[ws]).toBe(
+      'disabled',
+    );
+    expect(store.getWorkspaceExtensionId(workspace, 'Demo', ws)).toBe(
+      primary.id,
+    );
+  });
+
   it('holds a plain copy and a versioned sibling whichever arrives first', async () => {
     const versioned = {
       id: 'b'.repeat(64),

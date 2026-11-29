@@ -53,7 +53,8 @@ export async function handleUninstall(args: UninstallArgs) {
       const selector = args.version.toLowerCase();
       const matches = allLoaded.filter(
         (ext) =>
-          ext.name.toLowerCase() === lowerName &&
+          (ext.name.toLowerCase() === lowerName ||
+            ext.installMetadata?.source.toLowerCase() === lowerName) &&
           (ext.version.toLowerCase() === selector ||
             ext.versionSlot?.toLowerCase() === selector ||
             ext.id.toLowerCase().startsWith(selector)),
@@ -108,6 +109,7 @@ export const uninstallCommand: CommandModule = {
           'Specific version, version slot, or id prefix to uninstall when multiple versions are installed.',
         ),
         type: 'string',
+        requiresArg: true,
       })
       .check((argv) => {
         if (!argv.name) {

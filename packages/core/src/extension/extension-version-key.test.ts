@@ -105,6 +105,19 @@ describe('extension-version-key', () => {
     ).toBeUndefined();
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'includes bytes copied through symlinks in the content digest',
+    async () => {
+      const source = await makeTempDir();
+      const target = path.join(await makeTempDir(), 'target.md');
+      await fs.writeFile(target, 'first');
+      await fs.symlink(target, path.join(source, 'notes.md'));
+      const first = await computeDirectoryContentHash(source);
+      await fs.writeFile(target, 'second');
+      expect(await computeDirectoryContentHash(source)).not.toBe(first);
+    },
+  );
+
   it('derives 64-char hex ids and readable collision-free version slots', () => {
     const baseId = 'a'.repeat(64);
     const id1 = getVersionedExtensionId(baseId, 'npm:default:demo@1.0.0');

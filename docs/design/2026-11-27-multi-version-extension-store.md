@@ -70,7 +70,11 @@ Non-credentialed versioned installs compute a deterministic `versionKey` persist
 | `local` / `archive-url`         | `content:<name>:<directoryContentSha256>`        | Yes                    |
 | `snapshot` / `stored` HTTPS Git | None (retains random `installId`)                | Intentionally isolated |
 
+The manifest name in npm and content keys and the source in Git and GitHub release keys are lowercased. An unset npm registry uses `default`, and trailing registry slashes are removed. For marketplace plugins, append `:plugin:<pluginName>` to npm, Git, GitHub release, and content keys. On macOS and Windows, link keys also lowercase the canonical target path.
+
 For versioned installs, the 64-char hex `extensionId` is `sha256("v2:" + baseId + ":" + versionKey)`; content-addressed local/archive installs omit `baseId` so the download path cannot defeat reuse. When two workspaces install the exact same version (e.g., `@acme/foo@2.0.0` or the same archive content), both derive the identical `extensionId`. If the artifact already exists on disk and in `state.json`, the store commits idempotently by updating `workspaceOverrides` without creating a duplicate directory.
+
+To upgrade a workspace, install the new version with `--scope workspace`. In-place updates are available for primary installs. Versioned links continue to reflect changes in their source directory.
 
 ### Single-Store Mutual Exclusion and Views
 
@@ -81,10 +85,12 @@ For versioned installs, the 64-char hex `extensionId` is `sha256("v2:" + baseId 
 
 Because multiple workspaces can share an immutable version slot under `extension-versions/<name>/<slot>/`, workspace-scoped `.env` files for versioned extensions are written to `<QWEN_HOME>/extension-store/workspace-env/<extensionId>/<sha256(canonicalWorkspace)>.env`, and Keychain namespaces are keyed by `(extensionName, extensionId, canonicalWorkspaceDir)`.
 
+Copied versioned artifacts omit the source's root settings and install sidecars. For content-addressed sources, symlink targets contribute to the digest when the install copies their contents.
+
 ### Version Pruning and Garbage Collection
 
 - **Automatic cleanup on version switch**: After committing a new versioned workspace install, `ExtensionStore.pruneUnusedVersions()` removes any versioned slot (`policy.versionSlot !== undefined`) that has `defaultActivation === 'disabled'`, no workspace or skill-workspace references, and no legacy path rules. Primary installs in `<QWEN_HOME>/extensions/<name>/` are never auto-pruned.
-- **Explicit pruning**: `qwen extensions prune [--dry-run]` reclaims only fully unreferenced version slots along with their `workspace-env` and `plugin-data` directories. Missing-workspace references are preserved by default because a path may be temporarily unmounted; `--keep-missing-workspaces=false` opt-in cleanup removes those references before reclaiming zero-reference slots.
+- **Explicit pruning**: `qwen extensions prune [--dry-run]` reclaims fully unreferenced version slots and their private data. A workspace that disables its only selected version retains a reference so it can enable that version again. Missing-workspace references are preserved by default because a path may be temporarily unmounted. Pass `--keep-missing-workspaces=false` to remove them.
 
 ### CLI Surface
 

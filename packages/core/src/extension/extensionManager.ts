@@ -113,6 +113,7 @@ import { refreshExtensionRuntime } from './extension-runtime-refresh.js';
 import {
   ExtensionStore,
   ExtensionStoreInUseError,
+  isExtensionVersionSlot,
   type ExtensionActivation,
   type ExtensionActivationResult,
   type ExtensionIdentity,
@@ -127,6 +128,7 @@ import {
   computeVersionKey,
   formatVersionSlot,
   getVersionedExtensionId,
+  includeVersionedArtifactPath,
 } from './extension-version-key.js';
 import {
   AGENT_PLUGIN_MANIFEST,
@@ -438,8 +440,12 @@ export class InvalidPreparedExtensionError extends Error {
 export class ExtensionNotUpdatableError extends Error {
   readonly code = 'extension_not_updatable';
 
-  constructor(name: string) {
-    super(`Extension "${name}" is not remotely updatable.`);
+  constructor(name: string, versioned = false) {
+    super(
+      versioned
+        ? `Install a new version of "${name}" with --scope workspace to switch this workspace to it.`
+        : `Extension "${name}" is not remotely updatable.`,
+    );
     this.name = 'ExtensionNotUpdatableError';
   }
 }
@@ -808,6 +814,7 @@ export class ExtensionManager {
           { id: extension.id, name: extension.name },
           scopePath,
           'enabled',
+          this.isVersionedExtensionFamily(extension) ? currentDir : undefined,
         );
       }
       onCommitted?.(snapshot.generation);
@@ -859,20 +866,8 @@ export class ExtensionManager {
           { id: extension.id, name: extension.name },
           scopePath,
           'disabled',
+          this.isVersionedExtensionFamily(extension) ? currentDir : undefined,
         );
-        const extensions = this.getAllLoadedExtensions().filter(
-          (candidate) => candidate.name === name,
-        );
-        if (extension.versionSlot || extensions.length > 1) {
-          snapshot = await this.extensionStore.setWorkspaceActivations(
-            extensions.map((candidate) => ({
-              id: candidate.id,
-              name: candidate.name,
-            })),
-            currentDir,
-            'disabled',
-          );
-        }
       }
       onCommitted?.(snapshot.generation);
       logExtensionDisable(config, new ExtensionDisableEvent(name, scope));
@@ -1348,7 +1343,8 @@ export class ExtensionManager {
     );
     if (scope !== SettingScope.Workspace) {
       return (
-        candidates.find((extension) => !extension.versionSlot) ?? candidates[0]
+        candidates.find((extension) => !extension.versionSlot) ??
+        this.selectWorkspaceExtensions(candidates, this.storeSnapshot)[0]
       );
     }
     if (this.storeSnapshot) {
@@ -1364,6 +1360,13 @@ export class ExtensionManager {
     return (
       candidates.find((extension) => extension.isActive) ??
       candidates.findLast((extension) => extension.versionSlot)
+    );
+  }
+
+  private isVersionedExtensionFamily(extension: Extension): boolean {
+    return this.getAllLoadedExtensions().some(
+      (candidate) =>
+        candidate.name === extension.name && !!candidate.versionSlot,
     );
   }
 
@@ -1680,25 +1683,20 @@ export class ExtensionManager {
   private async loadExtensionCache(options?: {
     names?: string[];
   }): Promise<ExtensionStoreSnapshot> {
-    const requestedNames = options?.names?.filter(Boolean) ?? [];
+    const requestedNames = new Set(
+      options?.names?.filter(Boolean).map((name) => name.toLowerCase()),
+    );
     // Captured before the load, not after: an install landing mid-refresh must
     // leave the committed fingerprint stale so the next check still sees it.
     // Stamping post-load would mask that change until something else moved.
     const dirFingerprintBeforeLoad =
-      requestedNames.length === 0 ? this.extensionDirFingerprint() : undefined;
+      requestedNames.size === 0 ? this.extensionDirFingerprint() : undefined;
     const { value: extensions, snapshot } =
       await this.extensionStore.readConsistent(async () => {
-        let loaded: Extension[];
-        if (requestedNames.length > 0) {
-          loaded = (
-            await Promise.all(
-              requestedNames.map((name) => this.loadExtensionByName(name)),
-            )
-          ).filter((extension): extension is Extension => extension !== null);
-        } else {
-          // Default: load all extensions from primary dir and versioned dir.
-          loaded = await this.loadAllInstalledExtensions(this.workspaceDir);
-        }
+        const loaded = await this.loadAllInstalledExtensions(
+          this.workspaceDir,
+          requestedNames.size > 0 ? { names: requestedNames } : undefined,
+        );
         return {
           value: loaded,
           extensions: loaded.map((extension) => ({
@@ -1714,7 +1712,7 @@ export class ExtensionManager {
     });
     if (!this.cacheInitialized) {
       this.runtimeGeneration =
-        requestedNames.length === 0 ? snapshot.generation : undefined;
+        requestedNames.size === 0 ? snapshot.generation : undefined;
       this.cacheInitialized = true;
     }
     this.extensionCache = nextCache;
@@ -1802,11 +1800,13 @@ export class ExtensionManager {
           })),
         };
       });
-    const extension =
-      extensions.findLast(
+    const [extension] = this.selectWorkspaceExtensions(
+      extensions.filter(
         (entry) => entry.name.toLowerCase() === name.toLowerCase(),
-      ) ?? null;
-    return { snapshot, extension };
+      ),
+      snapshot,
+    );
+    return { snapshot, extension: extension ?? null };
   }
 
   private static stampPath(target: string, followSymlinks = true): string {
@@ -2007,32 +2007,46 @@ export class ExtensionManager {
    * current workspace, then a non-versioned primary copy.
    */
   getLoadedExtensions(): Extension[] {
-    if (!this.extensionCache) {
-      return [];
-    }
+    return this.selectWorkspaceExtensions(
+      this.getAllLoadedExtensions(),
+      this.storeSnapshot,
+    );
+  }
+
+  selectWorkspaceExtensions(
+    extensions: readonly Extension[],
+    snapshot: ExtensionStoreSnapshot | undefined,
+  ): Extension[] {
     const byName = new Map<string, Extension>();
-    for (const extension of this.extensionCache.values()) {
+    const isActive = (extension: Extension) =>
+      snapshot
+        ? this.extensionStore.getActivation(
+            snapshot,
+            extension.id,
+            extension.name,
+            this.workspaceDir,
+          ).effective === 'enabled'
+        : extension.isActive;
+    for (const extension of extensions) {
       const key = extension.name.toLowerCase();
       const existing = byName.get(key);
       if (!existing) {
         byName.set(key, extension);
         continue;
       }
-      if (extension.isActive && !existing.isActive) {
-        byName.set(key, extension);
+      const candidateActive = isActive(extension);
+      if (candidateActive !== isActive(existing)) {
+        if (candidateActive) byName.set(key, extension);
         continue;
       }
-      if (!extension.isActive && existing.isActive) {
-        continue;
-      }
-      if (this.storeSnapshot) {
+      if (snapshot) {
         const selectedId = this.extensionStore.getWorkspaceExtensionId(
-          this.storeSnapshot,
+          snapshot,
           extension.name,
           this.workspaceDir,
         );
-        if (selectedId === extension.id && selectedId !== existing.id) {
-          byName.set(key, extension);
+        if (selectedId === extension.id || selectedId === existing.id) {
+          if (selectedId === extension.id) byName.set(key, extension);
           continue;
         }
       }
@@ -2045,7 +2059,11 @@ export class ExtensionManager {
 
   private async loadAllInstalledExtensions(
     workspaceDir: string,
-    options: { manifestOnly?: boolean; detailName?: string } = {},
+    options: {
+      manifestOnly?: boolean;
+      detailName?: string;
+      names?: ReadonlySet<string>;
+    } = {},
   ): Promise<Extension[]> {
     const primary = await this.loadExtensionsFromExtensionsDir(
       this.configDir,
@@ -2063,7 +2081,11 @@ export class ExtensionManager {
   private async loadExtensionsFromVersionsDir(
     versionsDir: string,
     workspaceDir: string,
-    options: { manifestOnly?: boolean; detailName?: string } = {},
+    options: {
+      manifestOnly?: boolean;
+      detailName?: string;
+      names?: ReadonlySet<string>;
+    } = {},
   ): Promise<Extension[]> {
     let extNames: string[];
     try {
@@ -2075,10 +2097,15 @@ export class ExtensionManager {
       const extNameDir = path.join(versionsDir, extName);
       try {
         if (!fs.statSync(extNameDir).isDirectory()) return [];
-        return fs.readdirSync(extNameDir).map((slot) => ({
-          dir: path.join(extNameDir, slot),
-          name: slot,
-        }));
+        return fs
+          .readdirSync(extNameDir, { withFileTypes: true })
+          .filter(
+            (slot) => slot.isDirectory() && isExtensionVersionSlot(slot.name),
+          )
+          .map((slot) => ({
+            dir: path.join(extNameDir, slot.name),
+            name: slot.name,
+          }));
       } catch {
         return [];
       }
@@ -2154,7 +2181,11 @@ export class ExtensionManager {
   private async loadExtensionsFromExtensionsDir(
     extensionsDir: string,
     workspaceDir: string,
-    options: { manifestOnly?: boolean; detailName?: string } = {},
+    options: {
+      manifestOnly?: boolean;
+      detailName?: string;
+      names?: ReadonlySet<string>;
+    } = {},
   ): Promise<Extension[]> {
     let subdirs: string[];
     try {
@@ -2199,7 +2230,7 @@ export class ExtensionManager {
    */
   private async loadExtensionManifestHead(
     context: LoadExtensionContext,
-    options: { createDataDir?: boolean } = {},
+    options: { createDataDir?: boolean; names?: ReadonlySet<string> } = {},
   ): Promise<{
     extension: Extension;
     loadedManifest: LoadedExtensionManifest;
@@ -2240,7 +2271,7 @@ export class ExtensionManager {
     context: LoadExtensionContext,
     installMetadata: ExtensionInstallMetadata | undefined,
     effectiveExtensionPath: string,
-    options: { createDataDir?: boolean },
+    options: { createDataDir?: boolean; names?: ReadonlySet<string> },
   ): Promise<{
     extension: Extension;
     loadedManifest: LoadedExtensionManifest;
@@ -2267,7 +2298,11 @@ export class ExtensionManager {
         mcpServers: await loadAgentPluginMcpServers(
           effectiveExtensionPath,
           this.extensionStore.agentPluginDataRoot(extensionId),
-          { createDataDir: options.createDataDir !== false },
+          {
+            createDataDir:
+              options.createDataDir !== false &&
+              (options.names?.has(config.name.toLowerCase()) ?? true),
+          },
         ),
       };
     }
@@ -2312,6 +2347,7 @@ export class ExtensionManager {
       throwOnError?: boolean;
       manifestOnly?: boolean;
       detailName?: string;
+      names?: ReadonlySet<string>;
     } = {},
   ): Promise<Extension | null> {
     const { extensionDir } = context;
@@ -2326,8 +2362,12 @@ export class ExtensionManager {
       const head = await this.loadExtensionManifestHead(context, {
         createDataDir:
           !options.manifestOnly && options.detailName === undefined,
+        names: options.names,
       });
       extension = head.extension;
+      if (options.names && !options.names.has(extension.name.toLowerCase())) {
+        return null;
+      }
 
       if (
         options.manifestOnly ||
@@ -2646,6 +2686,9 @@ export class ExtensionManager {
     extension: Extension,
     signal?: AbortSignal,
   ): Promise<PreparedExtensionMutation> {
+    if (extension.versionSlot) {
+      throw new ExtensionNotUpdatableError(extension.name, true);
+    }
     const installMetadata = this.loadInstallMetadata(extension.path);
     if (!installMetadata?.type || installMetadata.type === 'link') {
       throw new Error(`Extension ${extension.name} cannot be updated.`);
@@ -2702,7 +2745,10 @@ export class ExtensionManager {
       return { upToDate: true, extension: options.extension };
     }
     if (state === ExtensionUpdateState.NOT_UPDATABLE) {
-      throw new ExtensionNotUpdatableError(options.extension.name);
+      throw new ExtensionNotUpdatableError(
+        extension.name,
+        extension.versionSlot !== undefined,
+      );
     }
     if (state !== ExtensionUpdateState.UPDATE_AVAILABLE) {
       throw new Error(
@@ -2760,10 +2806,16 @@ export class ExtensionManager {
         : redactUrlCredentials(installMetadata.source);
 
     const isUpdate = !!previousExtensionConfig;
-    const expectedArtifactGeneration = previousExtensionConfig
-      ? ((await this.extensionStore.readSnapshot()).extensions[
+    const previousPolicy = previousExtensionConfig
+      ? (await this.extensionStore.readSnapshot()).extensions[
           getExtensionId(previousExtensionConfig, installMetadata)
-        ]?.artifactGeneration ?? 0)
+        ]
+      : undefined;
+    if (previousPolicy?.versionSlot && previousExtensionConfig) {
+      throw new ExtensionNotUpdatableError(previousExtensionConfig.name, true);
+    }
+    const expectedArtifactGeneration = isUpdate
+      ? (previousPolicy?.artifactGeneration ?? 0)
       : undefined;
     let newExtensionConfig: ExtensionConfig | null = null;
     let localSourcePath: string | undefined;
@@ -2951,13 +3003,21 @@ export class ExtensionManager {
           workspaceDir: currentDir,
         });
         const isAgentPlugin = originSource === 'AgentPlugins';
+        if (
+          archiveSymlinksValidated &&
+          localSourcePath !== sourceBeforeConversion
+        ) {
+          // A converted tree can contain different symlinks from its source.
+          await assertDirectorySymlinksAreSafe(localSourcePath, signal);
+        }
+        const skipSymlinks = isAgentPlugin && !archiveSymlinksValidated;
         const useVersionedSlot =
           !isUpdate && initialActivation.scope === 'workspace';
         if (useVersionedSlot) {
           const contentHash =
             installMetadata.type === 'local' ||
             installMetadata.type === 'archive-url'
-              ? await computeDirectoryContentHash(localSourcePath)
+              ? await computeDirectoryContentHash(localSourcePath, skipSymlinks)
               : undefined;
           const versionKey = computeVersionKey(
             newExtensionConfig,
@@ -3098,13 +3158,7 @@ export class ExtensionManager {
 
         let versionSlot: string | undefined;
         let destinationPath: string;
-        if (isUpdate && previous?.versionSlot) {
-          versionSlot = previous.versionSlot;
-          destinationPath = this.extensionStore.resolveVersionedDirectory(
-            previous.name,
-            previous.versionSlot,
-          );
-        } else if (isIdempotentReuse && previous?.versionSlot) {
+        if (isIdempotentReuse && previous?.versionSlot) {
           versionSlot = previous.versionSlot;
           destinationPath = this.extensionStore.resolveVersionedDirectory(
             previous.name,
@@ -3142,68 +3196,39 @@ export class ExtensionManager {
             `Extension "${newExtensionName}" changed its stable id during update.`,
           );
         }
-        if (isIdempotentReuse) {
+        if (isIdempotentReuse && prepareOnly) {
           signal?.throwIfAborted();
-          if (prepareOnly) {
-            const cleanupPaths = [
-              tempDir,
-              convertedSourcePath !== tempDir ? convertedSourcePath : undefined,
-              localSourcePath !== tempDir &&
-              localSourcePath !== convertedSourcePath &&
-              installMetadata.type !== 'link' &&
-              installMetadata.type !== 'local'
-                ? localSourcePath
-                : undefined,
-            ].filter((value): value is string => !!value);
-            const prepared: PreparedExtensionMutation = {
-              operation: 'install',
-              identity: { id: extensionId, name: newExtensionName },
-              version: previous!.version,
-              installMetadata,
-              config: newExtensionConfig,
-              initialActivation,
-              stagingDirectory: '',
-              destinationDirectory: destinationPath,
-              versionSlot,
-              idempotentReuse: true,
-              currentDir,
-              cleanupPaths,
-              settingsActivated: true,
-              gitCredentialActivated: true,
-              consumed: false,
-              disposed: false,
-            };
-            this.preparedMutations.add(prepared);
-            ownershipTransferred = true;
-            return prepared;
-          }
-          const snapshot = await this.extensionStore.commitArtifact({
+          const cleanupPaths = [
+            tempDir,
+            convertedSourcePath !== tempDir ? convertedSourcePath : undefined,
+            localSourcePath !== tempDir &&
+            localSourcePath !== convertedSourcePath &&
+            installMetadata.type !== 'link' &&
+            installMetadata.type !== 'local'
+              ? localSourcePath
+              : undefined,
+          ].filter((value): value is string => !!value);
+          const prepared: PreparedExtensionMutation = {
             operation: 'install',
             identity: { id: extensionId, name: newExtensionName },
+            version: previous!.version,
+            installMetadata,
+            config: newExtensionConfig,
+            initialActivation,
+            stagingDirectory: '',
             destinationDirectory: destinationPath,
             versionSlot,
-            idempotent: true,
-            initialActivation,
-          });
-          await this.extensionStore.pruneUnusedVersions().catch((error) => {
-            debugLogger.warn(
-              `Post-install version prune failed: ${getErrorMessage(error)}`,
-            );
-          });
-          const refreshedSnapshot = await this.extensionStore.readSnapshot();
-          extension = previous!;
-          extension.versionSlot = previous.versionSlot ?? versionSlot;
-          extension.installDir = destinationPath;
-          if (this.extensionCache) {
-            this.extensionCache.set(extensionCacheKey(extension), extension);
-            this.applyStoreActivation(refreshedSnapshot ?? snapshot);
-          }
-          await this.refreshTools().catch((error) => {
-            debugLogger.warn(
-              `Extension "${newExtensionName}" was activated, but runtime refresh failed: ${getErrorMessage(error)}`,
-            );
-          });
-          return extension;
+            idempotentReuse: true,
+            currentDir,
+            cleanupPaths,
+            settingsActivated: true,
+            gitCredentialActivated: true,
+            consumed: false,
+            disposed: false,
+          };
+          this.preparedMutations.add(prepared);
+          ownershipTransferred = true;
+          return prepared;
         }
         let previousSettings: Record<string, string> | undefined;
         if (isUpdate) {
@@ -3228,26 +3253,10 @@ export class ExtensionManager {
         stagingPath = await this.extensionStore.createStagingDirectory();
 
         if (installMetadata.type !== 'link') {
-          if (
-            archiveSymlinksValidated &&
-            localSourcePath !== sourceBeforeConversion
-          ) {
-            // archiveSymlinksValidated was only ever proven for
-            // sourceBeforeConversion. `isAgentPlugin` is true only when
-            // convertCompatibleExtension left the directory unchanged
-            // (extension-converter.ts's AgentPlugins branch never reassigns
-            // its output dir), so gating this on `isAgentPlugin` as well
-            // would make it unreachable: every branch that actually moves
-            // the tree sets a different originSource. A converter that
-            // restructures the tree while preserving symlinks (today's
-            // Gemini/Claude/Qoder converters materialize links instead, but
-            // that's not an invariant) would otherwise carry stale trust
-            // onto a directory that was never actually checked.
-            await assertDirectorySymlinksAreSafe(localSourcePath, signal);
-          }
           await copyExtension(localSourcePath, stagingPath, {
-            skipSymlinks: isAgentPlugin && !archiveSymlinksValidated,
+            skipSymlinks,
             excludeRootGitDirectory: remoteGitInstall,
+            filter: useVersionedSlot ? includeVersionedArtifactPath : undefined,
           });
         }
         await removeGitCredentialSelector(stagingPath);
@@ -3452,19 +3461,6 @@ export class ExtensionManager {
         if (this.extensionCache) {
           this.extensionCache.set(extensionCacheKey(extension), extension);
         }
-        let latestSnapshot = snapshot;
-        if (versionSlot && !isUpdate) {
-          const prunedResult = await this.extensionStore
-            .pruneUnusedVersions()
-            .catch(() => undefined);
-          if (prunedResult) {
-            for (const pruned of prunedResult.pruned) {
-              this.dropCachedExtension(pruned.id);
-            }
-            latestSnapshot = prunedResult.snapshot;
-          }
-        }
-
         if (isUpdate) {
           logExtensionUpdateEvent(
             telemetryConfig,
@@ -3488,7 +3484,7 @@ export class ExtensionManager {
             ),
           );
         }
-        if (this.extensionCache) this.applyStoreActivation(latestSnapshot);
+        if (this.extensionCache) this.applyStoreActivation(snapshot);
         await this.refreshTools().catch((error) => {
           debugLogger.warn(
             `Extension "${newExtensionName}" was installed, but runtime refresh failed: ${getErrorMessage(error)}`,
@@ -3914,7 +3910,10 @@ export class ExtensionManager {
         (candidate) => candidate.id === extensionId,
       );
       const destinationDirectory =
-        (extension?.versionSlot ? extension?.installDir : extension?.path) ??
+        extension?.installDir ??
+        (extension?.installMetadata?.type === 'link'
+          ? undefined
+          : extension?.path) ??
         this.extensionStore.resolveArtifactDirectory(policy);
       const installMetadata =
         extension?.installMetadata ??
@@ -4100,6 +4099,10 @@ export class ExtensionManager {
     if (currentState === ExtensionUpdateState.UPDATING) {
       return undefined;
     }
+    if (extension.versionSlot && extension.installMetadata?.type !== 'link') {
+      callback(extension.name, ExtensionUpdateState.NOT_UPDATABLE);
+      throw new ExtensionNotUpdatableError(extension.name, true);
+    }
     callback(extension.name, ExtensionUpdateState.UPDATING);
     const installMetadata = this.loadInstallMetadata(extension.path);
 
@@ -4215,6 +4218,7 @@ export async function copyExtension(
   options: {
     skipSymlinks?: boolean;
     excludeRootGitDirectory?: boolean;
+    filter?: (relativePath: string) => boolean;
   } = {},
 ): Promise<void> {
   const copySource = options.skipSymlinks
@@ -4225,9 +4229,10 @@ export async function copyExtension(
     dereference: !options.skipSymlinks,
     filter: async (src: string) => {
       try {
+        const relativePath = path.relative(copySource, src);
         if (
-          options.excludeRootGitDirectory &&
-          path.relative(copySource, src) === '.git'
+          (options.excludeRootGitDirectory && relativePath === '.git') ||
+          options.filter?.(relativePath) === false
         ) {
           return false;
         }

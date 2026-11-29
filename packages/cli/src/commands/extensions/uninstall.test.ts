@@ -28,7 +28,12 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
       refreshCache: mockRefreshCache,
       uninstallExtension: mockUninstallExtension,
       getAllLoadedExtensions: () => [
-        { id: 'demo-id', name: 'demo', version: '2.0.0' },
+        {
+          id: 'demo-id',
+          name: 'demo',
+          version: '2.0.0',
+          installMetadata: { source: 'https://example.com/demo.zip' },
+        },
       ],
       uninstallExtensionById: mockUninstallExtensionById,
     })),
@@ -73,6 +78,14 @@ describe('extensions uninstall command', () => {
       .fail(false)
       .locale('en');
     await parser.parseAsync('uninstall demo --version 2.0.0');
+    expect(mockUninstallExtensionById).toHaveBeenCalledWith('demo-id', false);
+  });
+
+  it('matches a source URL when uninstalling a specific version', async () => {
+    await handleUninstall({
+      name: 'https://example.com/demo.zip',
+      version: '2.0.0',
+    });
     expect(mockUninstallExtensionById).toHaveBeenCalledWith('demo-id', false);
   });
 

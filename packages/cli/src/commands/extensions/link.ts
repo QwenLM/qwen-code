@@ -7,6 +7,7 @@
 import type { CommandModule } from 'yargs';
 import {
   isExtensionCommittedWithWarningsError,
+  type ExtensionManager,
   type ExtensionInstallMetadata,
 } from '@qwen-code/qwen-code-core';
 import { getErrorMessage } from '../../utils/errors.js';
@@ -23,16 +24,32 @@ interface InstallArgs {
   scope?: string;
 }
 
+function saveLinkScope(
+  manager: ExtensionManager,
+  name: string,
+  scope: 'user' | 'project',
+): void {
+  try {
+    manager.setExtensionScope(name, scope);
+  } catch (error) {
+    writeStderrLine(
+      `Warning: Extension linked, but failed to save scope preference: ${getErrorMessage(error)}`,
+    );
+  }
+}
+
 export async function handleLink(args: InstallArgs) {
+  const isWorkspaceScope =
+    args.scope === 'workspace' || args.scope === 'project';
+  const scope = isWorkspaceScope ? 'project' : 'user';
+  let extensionManager: ExtensionManager | undefined;
   try {
     const installMetadata: ExtensionInstallMetadata = {
       source: args.path,
       type: 'link',
     };
-    const isWorkspaceScope =
-      args.scope === 'workspace' || args.scope === 'project';
     const workspaceDir = process.cwd();
-    const extensionManager = await getExtensionManager();
+    extensionManager = await getExtensionManager();
 
     const extension = await extensionManager.installExtension(
       installMetadata,
@@ -48,6 +65,7 @@ export async function handleLink(args: InstallArgs) {
       writeStdoutLine(t('Link extension failed to install.'));
       return;
     }
+    if (args.scope) saveLinkScope(extensionManager, extension.name, scope);
     writeStdoutLine(
       isWorkspaceScope
         ? t(
@@ -60,6 +78,9 @@ export async function handleLink(args: InstallArgs) {
     );
   } catch (error) {
     if (isExtensionCommittedWithWarningsError(error)) {
+      if (args.scope && extensionManager) {
+        saveLinkScope(extensionManager, error.identity.name, scope);
+      }
       writeStderrLine(`Warning: ${getErrorMessage(error)}`);
       return;
     }

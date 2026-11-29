@@ -185,6 +185,37 @@ describe('resolveBootstrapRoute', () => {
     ).toBe('version');
     expect(
       resolveBootstrapRoute([
+        '--debug',
+        'extensions',
+        'uninstall',
+        'demo',
+        '--version',
+        '2.0.0',
+      ]),
+    ).toBe('default');
+    expect(
+      resolveBootstrapRoute([
+        '--proxy',
+        'http://proxy.example',
+        'extensions',
+        'uninstall',
+        'demo',
+        '--version',
+        '2.0.0',
+      ]),
+    ).toBe('default');
+    expect(
+      resolveBootstrapRoute([
+        'extensions',
+        'uninstall',
+        'demo',
+        '--version',
+        '2.0.0',
+        '-v',
+      ]),
+    ).toBe('version');
+    expect(
+      resolveBootstrapRoute([
         'extensions',
         'uninstall',
         'demo',
@@ -1718,6 +1749,33 @@ describe('bootstrap import boundaries', () => {
     );
 
     expect(output).toBe('7.7.7-test\n');
+  });
+
+  it('forwards a versioned uninstall with leading options through the npm wrapper', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'qwen-cli-uninstall-'));
+    const entry = path.join(dir, 'entry.mjs');
+    const args = [
+      '--debug',
+      'extensions',
+      'uninstall',
+      'demo',
+      '--version',
+      '2.0.0',
+    ];
+    try {
+      copyFileSync('../../scripts/cli-entry.js', entry);
+      writeFileSync(
+        path.join(dir, 'cli.js'),
+        'process.stdout.write(JSON.stringify(process.argv.slice(2)));\n',
+      );
+      const output = execFileSync(process.execPath, [entry, ...args], {
+        encoding: 'utf8',
+        env: { ...process.env, CLI_VERSION: '7.7.7-test' },
+      });
+      expect(JSON.parse(output)).toEqual(args);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('reads package.json from the npm bin wrapper version shortcut', () => {

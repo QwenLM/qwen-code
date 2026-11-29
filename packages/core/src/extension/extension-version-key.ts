@@ -21,6 +21,13 @@ const IGNORED_CONTENT_HASH_FILES = new Set([
   '.DS_Store',
 ]);
 
+export function includeVersionedArtifactPath(relativePath: string): boolean {
+  return (
+    !IGNORED_CONTENT_HASH_FILES.has(relativePath) &&
+    !relativePath.split(path.sep).includes('.git')
+  );
+}
+
 function canonicalizePath(targetPath: string): string {
   const resolved = path.resolve(targetPath);
   try {
@@ -38,24 +45,38 @@ function canonicalizePath(targetPath: string): string {
  */
 export async function computeDirectoryContentHash(
   rootDir: string,
+  skipSymlinks = false,
 ): Promise<string> {
   const files: string[] = [];
+  const ancestors = new Set<string>();
   const walk = async (currentDir: string, relPrefix: string): Promise<void> => {
+    const realDir = await fsp.realpath(currentDir);
+    if (ancestors.has(realDir)) {
+      throw new Error(`Circular symlink in extension source: ${relPrefix}`);
+    }
+    ancestors.add(realDir);
     const entries = await fsp.readdir(currentDir, { withFileTypes: true });
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const entry of entries) {
-      if (relPrefix === '' && IGNORED_CONTENT_HASH_FILES.has(entry.name)) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (!includeVersionedArtifactPath(path.relative(rootDir, fullPath))) {
         continue;
       }
-      if (entry.name === '.git') continue;
-      const fullPath = path.join(currentDir, entry.name);
       const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
+      if (skipSymlinks && entry.isSymbolicLink()) continue;
+      const stats = entry.isSymbolicLink()
+        ? await fsp.stat(fullPath).catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return undefined;
+            throw error;
+          })
+        : entry;
+      if (stats?.isDirectory()) {
         await walk(fullPath, relPath);
-      } else if (entry.isFile()) {
+      } else if (stats?.isFile()) {
         files.push(relPath);
       }
     }
+    ancestors.delete(realDir);
   };
   await walk(rootDir, '');
   const hash = crypto.createHash('sha256');

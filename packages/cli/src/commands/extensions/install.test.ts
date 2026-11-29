@@ -9,6 +9,7 @@ import { handleInstall, installCommand } from './install.js';
 import yargs from 'yargs';
 
 const mockInstallExtension = vi.hoisted(() => vi.fn());
+const mockExtensionManager = vi.hoisted(() => vi.fn());
 const mockRefreshCache = vi.hoisted(() => vi.fn());
 const mockSetExtensionScope = vi.hoisted(() => vi.fn());
 const mockParseInstallSource = vi.hoisted(() => vi.fn());
@@ -29,7 +30,7 @@ const mockResolveExtensionTelemetryProxy = vi.hoisted(() =>
 );
 
 vi.mock('@qwen-code/qwen-code-core', () => ({
-  ExtensionManager: vi.fn().mockImplementation(() => ({
+  ExtensionManager: mockExtensionManager.mockImplementation(() => ({
     installExtension: mockInstallExtension,
     refreshCache: mockRefreshCache,
     setExtensionScope: mockSetExtensionScope,
@@ -95,6 +96,21 @@ describe('handleInstall', () => {
 
   afterEach(() => {
     vi.clearAllMocks();
+  });
+
+  it('passes an undecided workspace to the manager as untrusted', async () => {
+    mockIsWorkspaceTrusted.mockReturnValue({});
+    mockParseInstallSource.mockResolvedValue({
+      type: 'local',
+      source: '/extension',
+    });
+    mockInstallExtension.mockResolvedValue({ name: 'test-extension' });
+
+    await handleInstall({ source: '/extension', scope: 'workspace' });
+
+    expect(mockExtensionManager).toHaveBeenCalledWith(
+      expect.objectContaining({ isWorkspaceTrusted: false }),
+    );
   });
 
   it('should install an extension from a http source', async () => {

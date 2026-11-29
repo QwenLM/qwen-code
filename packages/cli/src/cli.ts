@@ -266,7 +266,10 @@ function hasFlag(
 // scan, which counted a version token in their value slot (`qwen --proxy
 // -v ...` printed the version), so this scan must count it too. Tokens
 // after `--` are positional data and never count.
-function hasVersionToken(argv: readonly string[]): boolean {
+function hasVersionToken(
+  argv: readonly string[],
+  uninstallOptionsStart?: number,
+): boolean {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--') {
@@ -276,7 +279,11 @@ function hasVersionToken(argv: readonly string[]): boolean {
       i++; // skip the value slot; the loop increment consumes the token
       continue;
     }
-    if (arg === '--version' || arg === '-v') {
+    if (
+      arg === '-v' ||
+      (arg === '--version' &&
+        (uninstallOptionsStart === undefined || i < uninstallOptionsStart))
+    ) {
       return true;
     }
   }
@@ -293,11 +300,16 @@ function hasVersionToken(argv: readonly string[]): boolean {
  * nothing. `-v` is still the CLI flag here, and a bare `--version` with no
  * target keeps the old behaviour.
  */
-function isVersionedExtensionUninstall(argv: readonly string[]): boolean {
-  if (argv[0] !== 'extensions' || argv[1] !== 'uninstall') return false;
+function versionedUninstallOptionsStart(
+  argv: readonly string[],
+): number | undefined {
+  const command = firstPositionalArgIndex(argv);
+  if (command === undefined || argv[command] !== 'extensions') return;
+  const subcommand = firstPositionalArgIndex(argv, command + 1);
+  if (subcommand === undefined || argv[subcommand] !== 'uninstall') return;
   let selectsVersion = false;
   let hasTarget = false;
-  for (let index = 2; index < argv.length; index++) {
+  for (let index = subcommand + 1; index < argv.length; index++) {
     const arg = argv[index]!;
     if (arg === '--') break;
     if (arg === '--version') {
@@ -310,10 +322,15 @@ function isVersionedExtensionUninstall(argv: readonly string[]): boolean {
       selectsVersion = true;
       continue;
     }
+    if (BASE_VALUE_FLAGS.has(arg)) {
+      index++;
+      continue;
+    }
+    index = skipOptionValues(argv, index);
     if (arg.startsWith('-')) continue;
     hasTarget = true;
   }
-  return selectsVersion && hasTarget;
+  return selectsVersion && hasTarget ? subcommand + 1 : undefined;
 }
 
 async function buildTopLevelHelpParser() {
@@ -357,8 +374,11 @@ async function buildTopLevelHelpParser() {
   return parser;
 }
 
-function firstPositionalArg(argv: readonly string[]): string | undefined {
-  for (let i = 0; i < argv.length; i++) {
+function firstPositionalArgIndex(
+  argv: readonly string[],
+  from = 0,
+): number | undefined {
+  for (let i = from; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--') {
       return undefined;
@@ -371,7 +391,7 @@ function firstPositionalArg(argv: readonly string[]): string | undefined {
     }
     i = skipOptionValues(argv, i);
     if (!arg.startsWith('-')) {
-      return arg;
+      return i;
     }
   }
   return undefined;
@@ -413,7 +433,7 @@ export function resolveBootstrapRoute(
   // name cmd -- -v`, which the mcp fast path persists verbatim),
   // `=`-form tokens (`--model=-v` is one token, not an exact match), and
   // version tokens sitting in a BASE_VALUE_FLAGS value slot.
-  if (hasVersionToken(argv) && !isVersionedExtensionUninstall(argv)) {
+  if (hasVersionToken(argv, versionedUninstallOptionsStart(argv))) {
     return 'version';
   }
 
@@ -421,7 +441,7 @@ export function resolveBootstrapRoute(
   // the help fast path demotes to the slow path (see argvSafeForFastPath).
   const fastPathSafe = argvSafeForFastPath(argv);
 
-  const firstPositional = firstPositionalArg(argv);
+  const firstPositional = firstPositionalArgIndex(argv);
   if (
     fastPathSafe &&
     hasFlag(argv, '--help', '-h') &&

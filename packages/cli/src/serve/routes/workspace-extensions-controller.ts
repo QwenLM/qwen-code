@@ -1254,19 +1254,17 @@ export function createExtensionsController(
         v: STATUS_SCHEMA_VERSION,
         workspaceCwd: boundWorkspace,
         initialized: true,
-        extensions: [
-          ...new Map(
-            extensions.map((extension) => [extension.name, extension]),
-          ).values(),
-        ].map((extension) => ({
-          ...toExtensionSummary(extension),
-          isActive:
-            manager.getExtensionActivationForIdentityFromSnapshot(
-              extension,
-              snapshot,
-              boundWorkspace,
-            ).effective === 'enabled',
-        })),
+        extensions: manager
+          .selectWorkspaceExtensions(extensions, snapshot)
+          .map((extension) => ({
+            ...toExtensionSummary(extension),
+            isActive:
+              manager.getExtensionActivationForIdentityFromSnapshot(
+                extension,
+                snapshot,
+                boundWorkspace,
+              ).effective === 'enabled',
+          })),
       };
     };
 

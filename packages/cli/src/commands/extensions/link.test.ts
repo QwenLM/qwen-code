@@ -9,12 +9,14 @@ import { linkCommand, handleLink } from './link.js';
 import yargs from 'yargs';
 
 const mockInstallExtension = vi.hoisted(() => vi.fn());
+const mockSetExtensionScope = vi.hoisted(() => vi.fn());
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
 vi.mock('./utils.js', () => ({
   getExtensionManager: vi.fn().mockResolvedValue({
     installExtension: mockInstallExtension,
+    setExtensionScope: mockSetExtensionScope,
   }),
 }));
 
@@ -105,6 +107,10 @@ describe('handleLink', () => {
       process.cwd(),
       undefined,
       { scope: 'workspace', workspacePath: process.cwd() },
+    );
+    expect(mockSetExtensionScope).toHaveBeenCalledWith(
+      'linked-extension',
+      'project',
     );
 
     processExitSpy.mockRestore();

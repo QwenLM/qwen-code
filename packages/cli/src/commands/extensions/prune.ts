@@ -46,9 +46,7 @@ export async function handlePrune(args: PruneArgs = {}) {
 
 export const pruneCommand: CommandModule = {
   command: 'prune',
-  describe: t(
-    'Removes unreferenced versioned extensions and stale workspace references.',
-  ),
+  describe: t('Removes unreferenced versioned extensions.'),
   builder: (yargs) =>
     yargs
       .option('dry-run', {
@@ -60,9 +58,10 @@ export const pruneCommand: CommandModule = {
       })
       .option('keep-missing-workspaces', {
         describe: t(
-          'Keep workspace overrides whose directories no longer exist on disk.',
+          'Keep references to missing workspaces. Pass --keep-missing-workspaces=false to remove them.',
         ),
         type: 'boolean',
+        default: true,
       }),
   handler: async (argv) => {
     await handlePrune({

@@ -151,7 +151,8 @@ describe('single-store multi-version extensions', () => {
     expect(topLevelDirs).toEqual(['foo']);
 
     // Workspace A runs v1; Workspace B runs strictly v2.
-    await mgrA.refreshCache();
+    await mgrA.refreshCache({ names: ['foo'] });
+    expect(mgrA.getAllLoadedExtensions()).toHaveLength(2);
     expect(mgrA.getLoadedExtensions()).toHaveLength(1);
     expect(
       mgrA
@@ -160,7 +161,7 @@ describe('single-store multi-version extensions', () => {
         .map((e) => e.version),
     ).toEqual(['1.0.0']);
 
-    await mgrB.refreshCache();
+    await mgrB.refreshCache({ names: ['foo'] });
     expect(mgrB.getLoadedExtensions()).toHaveLength(1);
     expect(
       mgrB
@@ -169,6 +170,8 @@ describe('single-store multi-version extensions', () => {
         .map((e) => e.version),
     ).toEqual(['2.0.0']);
     expect(mgrB.getAllLoadedExtensions()).toHaveLength(2);
+    const details = await mgrA.refreshExtensionDetailsSnapshot('foo');
+    expect(details.extension?.id).toBe(v1.id);
 
     // Disabling v2 in Workspace B must NOT fall back to global v1.
     await mgrB.disableExtension('foo', SettingScope.Workspace, wsB);
@@ -214,6 +217,10 @@ describe('single-store multi-version extensions', () => {
     expect(
       mgrB.getAllLoadedExtensions().filter((e) => e.isActive),
     ).toHaveLength(0);
+    await mgrB.enableExtension('foo', SettingScope.User, wsB);
+    expect(mgrB.getLoadedExtensions()).toMatchObject([
+      { version: '3.0.0', isActive: true },
+    ]);
   });
 
   it('reuses identical versioned artifacts idempotently across workspaces without duplicating directories', async () => {
@@ -221,6 +228,7 @@ describe('single-store multi-version extensions', () => {
       await setupHarness();
 
     const srcV2 = await createLocalExtensionSource(sourcesDir, 'foo', '2.0.0');
+    await fs.writeFile(path.join(srcV2, '.env'), 'SOURCE_ONLY=local\n');
 
     const mgrA = await makeManager(wsA);
     const first = await mgrA.installExtension(
@@ -231,6 +239,7 @@ describe('single-store multi-version extensions', () => {
       undefined,
       { scope: 'workspace', workspacePath: wsA },
     );
+    expect(fsSync.existsSync(path.join(first.path, '.env'))).toBe(false);
 
     // Re-installing the exact same version in wsA is idempotent.
     const repeat = await mgrA.installExtension(
@@ -295,6 +304,10 @@ describe('single-store multi-version extensions', () => {
       { scope: 'workspace', workspacePath: wsA },
     );
     expect(fsSync.existsSync(v2.path)).toBe(true);
+    await mgrA.disableExtension('foo', SettingScope.Workspace, wsA);
+    expect((await mgrA.pruneUnusedVersions()).pruned).toEqual([]);
+    expect(fsSync.existsSync(v2.path)).toBe(true);
+    await mgrA.enableExtension('foo', SettingScope.Workspace, wsA);
 
     // Switching wsA to v3 automatically prunes unreferenced v2.
     const v3 = await mgrA.installExtension(

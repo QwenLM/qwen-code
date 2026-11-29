@@ -70,7 +70,11 @@
 | `local` / `archive-url`         | `content:<name>:<directoryContentSha256>`        | 是             |
 | `snapshot` / `stored` HTTPS Git | 不设 `versionKey`（沿用随机 `installId`）        | 刻意隔离不共享 |
 
+npm 和内容键中的清单名称，以及 Git 和 GitHub Release 键中的来源，统一转为小写。未指定 npm registry 时使用 `default`，并移除 registry 的尾部斜杠。市场插件的 npm、Git、GitHub Release 和内容键末尾追加 `:plugin:<pluginName>`。在 macOS 和 Windows 上，链接键中的规范化目标路径也转为小写。
+
 版本化安装的 64 位 hex `extensionId` 由 `sha256("v2:" + baseId + ":" + versionKey)` 生成；本地/归档内容寻址安装省略 `baseId`，使下载路径不会破坏复用。不同工作区安装同一真实版本（例如 `@acme/foo@2.0.0` 或内容完全一致的压缩包）时，会算出完全相同的 `extensionId`；若该产物已在磁盘与 `state.json` 中存在，Store 将幂等复用既有目录并仅更新 `workspaceOverrides`，不产生重复副本。
+
+升级工作区时，使用 `--scope workspace` 安装新版本。全局主安装支持原地更新。版本化链接会继续反映源目录中的修改。
 
 ### 单 Store 互斥与双视图
 
@@ -81,10 +85,12 @@
 
 由于多个工作区可能共享 `extension-versions/<name>/<slot>/` 下的同一份不可变代码产物，版本化扩展的工作区级 `.env` 存放在 `<QWEN_HOME>/extension-store/workspace-env/<extensionId>/<sha256(canonicalWorkspace)>.env`，敏感配置 Keychain 命名空间绑定 `(extensionName, extensionId, canonicalWorkspaceDir)`。
 
+复制版本化产物时会跳过源目录根部的设置文件和安装元数据。对内容寻址的来源，如果安装会复制符号链接指向的内容，就将这些内容纳入摘要。
+
 ### 版本自动回收与清理
 
 - **切换版本自动回收**：提交新的工作区版本安装后，`ExtensionStore.pruneUnusedVersions()` 自动清理所有满足 `policy.versionSlot !== undefined`、`defaultActivation === 'disabled'`、无任何工作区或技能工作区引用且无遗留路径规则的零引用版本目录。`<QWEN_HOME>/extensions/<name>/` 下的主副本绝不会被自动回收。
-- **显式清理**：`qwen extensions prune [--dry-run]` 回收完全无引用的版本目录及关联的 `workspace-env` 和 `plugin-data`，默认保留缺失工作区引用，因为目录可能只是暂时未挂载。只有显式执行 `--keep-missing-workspaces=false` 才会删除失效引用，并回收因此归零的版本目录。
+- **显式清理**：`qwen extensions prune [--dry-run]` 回收完全无引用的版本目录及其私有数据。工作区禁用当前选定的唯一版本时会保留引用，之后仍可重新启用该版本。默认保留缺失的工作区引用，因为目录可能只是暂时未挂载。用 `--keep-missing-workspaces=false` 删除这些引用。
 
 ### CLI 接口
 

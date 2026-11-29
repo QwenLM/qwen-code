@@ -42,10 +42,10 @@ describe('extensions prune command', () => {
       removedWorkspaceRefs: 0,
     });
     const parser = yargs([]).command(pruneCommand).fail(false).locale('en');
-    await parser.parseAsync('prune --dry-run --keep-missing-workspaces');
+    await parser.parseAsync('prune --dry-run --keep-missing-workspaces=false');
     expect(mockPruneUnusedVersions).toHaveBeenCalledWith({
       dryRun: true,
-      removeMissingWorkspaces: false,
+      removeMissingWorkspaces: true,
     });
   });
 
