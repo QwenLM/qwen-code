@@ -112,24 +112,32 @@
     - 在 Markdown 表格（任意列头下的独立严重度单元格及 `Priority`/`优先级` 列下
       的 `P1 (critical)` / `P1（严重）` 带注记严重度单元格；豁免纯计数行如
       `| Severity | Count |` + `| [P1] | 0 |`，且仅对可确认为历史发现处置表的行
-      （含明确处置/提交状态列 `At <oid>`/`Resolution`/`处置`、位于历史发现小标题
-      下，或同时含 `#`/`Previous finding` 列与状态列，且非严重度列无显式行内阻塞
-      标签、最新状态列为明确终态 `fixed`/`resolved`/`verified`/`not-reproduced`/
-      `superseded`/`declined-with-rationale`/`已修复`/`已取代`——不含易与业务状态
-      冲突的裸 `declined`/`closed`/`passed`）应用终态豁免）、标题引导阻塞列表
+      （含明确处置/提交状态列 `At <oid>`/`Disposition`/`Review resolution`/
+      `处置`/`复核状态`/`修复状态`、显式历史发现列 `Previous finding`/
+      `Prior finding`/`历史发现`，或位于锚定的历史发现/上轮状态小节标题下且在
+      后续标题或分隔线处重置——不再把通用 `#`/`ID`/`No.`/`编号` + `Status` 或
+      裸 `Resolution` 业务/账户/DNS/缺陷表误认作处置表；同时要求非严重度列无显式行内阻塞标签，且最新 `At <oid>` 列（若存在）与
+      全部非空通用状态列均为明确终态 `fixed`/`resolved`/`verified`/
+      `not-reproduced`/`superseded`/`declined-with-rationale`/`已修复`/
+      `已解决`/`未复现`/`已被取代`/`已取代`/`已弃用`——不含易与业务状态冲突的裸
+      `declined`/`closed`/`passed`，避免后续 `At <oid>` 掩盖开放的 `Status`）
+      应用终态豁免）、标题引导阻塞列表
       （`### Blockers`、`### Blockers (2)`、引语段后接列表、普通与引用块列表的
       CommonMark 懒续行、4 列制表符缩进子项、缩进代码块与段内 `>` 引用）以及行内/
       标题声明（`**Severity:** P1`、`**Priority:** P1`、`**Priority** P1`、
-      `**优先级** P1`、`**P1** ...`、`**P1.** ...`、`- P1 ...`、`### P1 ...`、
-      `1. P1（紧急）...`、全角 `Ｐ０`/`Ｐ１`、`### **P1** text`，刻意对
+      `**优先级** P1`、`**P1** ...`、`**P1.** ...`、`- P1 ...`、`- P1. ...`、
+      `- P1、...`、`### P1 ...`、`### P1. ...`、`1. P1（紧急）...`、全角
+      `Ｐ０`/`Ｐ１`、`### **P1** text`，刻意对
       `**Critical** thinking ...` 等段首加粗保持 fail-closed，同时豁免
-      `**Blockers:** None`、`1. None` 与未加粗普通标题 `### Critical paths ...`）
-      中提取每条独立阻塞发现。
+      `**Blockers:** None`、`1. None`、`P1.2`/`P1.0` 版本号与未加粗普通标题
+      `### Critical paths ...`）中提取每条独立阻塞发现。
     - 对 `<details><summary>中文说明</summary>` 执行一对一合并：仅使用非引用技术
       token（剔除 URL、PR/评论锚点、正文交叉引用编号如 `see R1-1`/`另见 R1-1` 与
-      裸数字），沿用仓库 `ledger.ts` 前缀读取规则仅取每条发现领起的台账身份编号
-      （`R1-1`、`R2-F1`、`F1`）判断冲突并禁止合并，且仅在两侧条目数量完全相等时允
-      许纯文本镜像吸收。
+      裸数字），沿用仓库 `ledger.ts` 前缀读取规则提取每条发现领起的身份编号
+      （`R1-1`、`R2-F1`、`F1`、`P-F1`、`R-1`，兼容加粗内冒号 `**[P1] R1-1:**`、
+      链接标签 `[R1-1](url)` 以及表格中位于任意列序的 `Finding ID`/`#`/`发现编号`
+      列，同时排除 `Related`/`See also` 交叉引用列）判断冲突并禁止合并，且仅在两侧
+      条目数量完全相等时允许纯文本镜像吸收。
     - 扫描开放与已解决行内线程的**全部**评论（不再仅看 `comments[0]`，已解决的维护
       者阻塞线程标为 `resolved: true` 仍须交代）、阻塞 `changeRequests`、维护者
       `reviewBodies`（含 `COMMENTED`/`APPROVED`）及 `issueComments`，并仅豁免结论

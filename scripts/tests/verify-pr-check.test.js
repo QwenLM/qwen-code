@@ -8541,16 +8541,100 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         0,
       ],
       [
-        '| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Fixed blocker | P1 | **fixed** |\n| F2 | Resolved blocker | P1 | **已修复**（上一轮） |\n| F3 | Superseded blocker | P1 | **superseded** |\n| F4 | Declined blocker | P1 | **declined-with-rationale** |\n| F5 | Replaced blocker | P1 | 已取代 |',
+        '| # | Previous finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Fixed blocker | P1 | **fixed** |\n| F2 | Resolved blocker | P1 | **已修复**（上一轮） |\n| F3 | Superseded blocker | P1 | **superseded** |\n| F4 | Declined blocker | P1 | **declined-with-rationale** |\n| F5 | Replaced blocker | P1 | 已取代 |',
         0,
       ],
       [
-        '| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Still unmeasured | P1 | **not-measured** |\n| F2 | Worsened | P1 | **worsened** |',
+        '| # | Previous finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Still unmeasured | P1 | **not-measured** |\n| F2 | Worsened | P1 | **worsened** |',
         2,
       ],
-      // F3 + negative control: bare `### P1 ...` headings match while prose `### Critical paths ...` stays 0.
+      // Isolated disposition-table disjunct witnesses:
+      // 1) `hasDispositionStatusHeader` only (no `Previous finding` column, no section heading).
+      [
+        '| Finding | Severity | Disposition |\n| --- | --- | --- |\n| Fixed blocker | P1 | **fixed** |\n| Open blocker | P1 | **open** |',
+        1,
+      ],
+      // Bare `Resolution` alone is NOT a disposition confirmation (DNS/Promise/module
+      // resolution tables use `resolved`), whereas `Review resolution` is.
+      [
+        'Note: `Resolution` is the DNS resolution result.\n\n| Domain | Resolution | Severity | Finding |\n| --- | --- | --- | --- |\n| api.internal | resolved | P1 | Stale DNS entry keeps routing traffic to drained pod. |',
+        1,
+      ],
+      [
+        '| Finding | Severity | Review resolution |\n| --- | --- | --- |\n| Fixed blocker | P1 | **resolved** |',
+        0,
+      ],
+      // 2) `inPreviousFindingSection` only (kills M53): ATX & Setext section headings
+      // enable exemption on plain `Status`, while unrelated headings containing
+      // "previous round" or a subsequent heading/`---` never enable or reset it.
+      [
+        '## Previous-finding statuses\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| Old bug | P1 | **fixed** |\n| Still broken | P1 | **open** |',
+        1,
+      ],
+      [
+        'Previous-finding statuses\n---\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| Old bug | P1 | **fixed** |',
+        0,
+      ],
+      [
+        '## Previous round statuses (verified head `40cb9fb2`)\n\n| # | Finding | Severity | Status |\n| --- | --- | --- |\n| F1 | Old bug | P1 | **fixed** |',
+        0,
+      ],
+      [
+        '### Bug in previous round status cleanup\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| New bug | P1 | fixed |',
+        1,
+      ],
+      [
+        '## Previous-finding statuses\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| Old bug | P1 | **fixed** |\n\n### New findings\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| Billing bug | P1 | fixed |',
+        1,
+      ],
+      [
+        '## Previous-finding statuses\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| Old bug | P1 | **fixed** |\n\n---\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| Billing bug | P1 | fixed |',
+        1,
+      ],
+      [
+        '> ## Previous-finding statuses\n>\n> | Finding | Severity | Status |\n> | --- | --- | --- |\n> | Old bug | P1 | **fixed** |\n\n| Finding | Severity | Status |\n| --- | --- | --- |\n| New billing bug | P1 | fixed |',
+        1,
+      ],
+      // F3 (D-2): an open general `Status` column cannot be masked by a later
+      // `At <oid>` column, while matching terminal values or blank placeholder `—`
+      // stay exempt, and a blank newer `At <oid>` stays fail-closed.
+      [
+        '| # | Finding | Severity | Status | At `9a77864b` |\n| --- | --- | --- | --- | --- |\n| F1 | Regression | P1 | **open** | **fixed** |',
+        1,
+      ],
+      [
+        '| # | Finding | Severity | Status | At `9a77864b` |\n| --- | --- | --- | --- | --- |\n| F1 | Reopened | P1 | **fixed** | **reopened** |',
+        1,
+      ],
+      [
+        '| # | Finding | Severity | Status | At `9a77864b` |\n| --- | --- | --- | --- | --- |\n| F1 | Fixed both | P1 | **fixed** | **fixed** |\n| F2 | Placeholder | P1 | — | **fixed** |',
+        0,
+      ],
+      [
+        '| # | Finding | Severity | At `d4d6ebd` | At `9a77864b` |\n| --- | --- | --- | --- | --- |\n| F1 | Unmeasured at head | P1 | **fixed** | — |',
+        1,
+      ],
+      [
+        '| # | Previous finding | Severity | Status | Resolution |\n| --- | --- | --- | --- | --- |\n| F1 | Contradictory | P1 | **open** | **fixed** |\n| F2 | Consistent | P1 | **resolved** | **fixed** |',
+        1,
+      ],
+      // F3 + F2 (D-1) + negative controls: bare `### P1 ...`, dot siblings
+      // (`### P1. ...`, `- P1. ...`, `1. P1. ...`, `> ### P0. ...`), and CJK
+      // enumeration comma (`- P1、...`) match while `P1.2` / `P1.0` / `P2.` /
+      // `### Critical paths ...` stay 0.
       ['### P1 total outage', 1],
       ['## P0 data loss on resume', 1],
+      ['### P1. total outage', 1],
+      ['- P1. something broke', 1],
+      ['1. P1. something broke', 1],
+      ['> ### P0. data loss on resume', 1],
+      ['- P1、导出丢备注', 1],
+      ['### P1、总中断', 1],
+      ['### P1.2 release notes', 0],
+      ['- P1.0 baseline', 0],
+      ['### P2. minor nit', 0],
+      ['### Critical. paths in the runtime', 0],
+      ['### P1.', 0],
       ['### Critical paths in the runtime', 0],
       // F2 intentional fail-closed tradeoff pinned explicitly:
       ['**Critical** thinking is required for this change.', 1],
@@ -8559,9 +8643,11 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       ['| Priority | Item |\n| --- | --- |\n| P1 (critical) | broken |', 1],
       ['| 优先级 | 问题 |\n| --- | --- |\n| P1（严重） | 丢失文件 |', 1],
       ['| Priority | Detail |\n| --- | --- |\n| Ｐ１ | 丢失文件 |', 1],
-      // #7251653766 #1: business-domain `Status` tables (`Severity | Status | Finding`)
-      // and bare domain values like `declined` must NEVER be skipped as historical
-      // finding-disposition rows, and any row with an explicit inline `[P1]` stays blocking.
+      // #7251653766 #1 & #7251880752 #2 (F1): business-domain `Status` tables
+      // (even with generic `#`, `ID`, `No.`, `编号` columns) and bare domain
+      // values like `declined`/`verified`/`fixed`/`resolved` must NEVER be
+      // skipped as historical finding-disposition rows, and any row with an
+      // explicit inline `[P1]` stays blocking.
       [
         'Note: `Status` is returned by the payment service.\n\n| Severity | Status | Finding |\n| --- | --- | --- |\n| P1 | declined | [P1] Retrying a declined payment charges the customer twice. |',
         1,
@@ -8571,16 +8657,42 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         1,
       ],
       [
-        '| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Payment retry | P1 | declined |',
+        'Note: `Status` is the account state.\n\n| ID | Status | Severity | Finding |\n| --- | --- | --- | --- |\n| acct-42 | verified | P1 | An email change is discarded when the user signs in again. |',
         1,
       ],
       [
-        '| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | [P1] Explicit inline blocker | P1 | **fixed** |',
+        '| ID | Status | Severity | Finding |\n| --- | --- | --- | --- |\n| F1 | verified | P1 | Feature flag F1 drops audit events on reload. |',
         1,
       ],
-      // #7251653766 #2: body cross-references (`另见 R1-1` / `see R1-1`) must NEVER
-      // mask conflicting prefix-anchored leading finding IDs (`R1-1` vs `R1-2`) or
-      // falsely pair disjoint unnumbered items via cross-reference tokens.
+      [
+        '| # | Severity | Status | Finding |\n| --- | --- | --- | --- |\n| 1 | P1 | fixed | Retry loop in the payment service. |',
+        1,
+      ],
+      [
+        '| ID | Severity | Status | Finding |\n| --- | --- | --- | --- |\n| 101 | P1 | resolved | Retry loop in the payment service. |',
+        1,
+      ],
+      [
+        '| No. | Severity | Status | Finding |\n| --- | --- | --- | --- |\n| 1 | P1 | verified | Retry loop in the payment service. |',
+        1,
+      ],
+      [
+        '| 编号 | 严重度 | 状态 | 发现 |\n| --- | --- | --- | --- |\n| 1 | P1 | 已修复 | 支付服务重试循环。 |',
+        1,
+      ],
+      [
+        '| # | Previous finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Payment retry | P1 | declined |',
+        1,
+      ],
+      [
+        '| # | Previous finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | [P1] Explicit inline blocker | P1 | **fixed** |',
+        1,
+      ],
+      // #7251653766 #2 & #7251880752 #1 (F0): body cross-references (`另见 R1-1` /
+      // `see R1-1`) must NEVER mask conflicting leading finding IDs (`R1-1` vs
+      // `R1-2`), and table finding-ID columns in ANY position (e.g. col 3) must
+      // be read via header metadata while cross-reference columns (`Related`)
+      // never spoof row identity.
       [
         '**[Critical]** R1-1: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[Critical]** R1-2: `codec.ts` 重试时重复创建订单（另见 R1-1）。\n\n</details>',
         2,
@@ -8590,11 +8702,55 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         2,
       ],
       [
+        '**[P1] R1-1:** `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1] R1-2:** `codec.ts` 重试时重复创建订单（另见 R1-1）。\n\n</details>',
+        2,
+      ],
+      [
+        '`[P1]` R1-1: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n`[P1]` R1-2: `codec.ts` 重试时重复创建订单（另见 R1-1）。\n\n</details>',
+        2,
+      ],
+      [
         '**[Critical]** R1-1: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[Critical]** R1-1: `codec.ts` 导出时丢备注。\n\n</details>',
         1,
       ],
       [
         '**[Critical]** R1-1: `alpha.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n- **[Critical]** `beta.ts` 重试时重复创建订单（另见 R1-1）。\n\n</details>',
+        2,
+      ],
+      [
+        '| Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | R1-1 | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | R1-2 | 重试导入会重复创建订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | R1-1 | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | R1-1 | 导出时丢失备注。 |\n\n</details>',
+        1,
+      ],
+      [
+        '| Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-1 | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 文件 | 发现编号 | 发现 |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-2 | 重试导入会重复创建订单（另见 BUG-1）。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Severity | File | # | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | [R1-1](https://github.com/QwenLM/qwen-code/pull/18609#discussion_r1) | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 文件 | 编号 | 发现 |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | [R1-2](https://github.com/QwenLM/qwen-code/pull/18609#discussion_r2) | 重试导入会重复创建订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Severity | File | Finding |\n| --- | --- | --- |\n| P1 | `codec.ts` | R1-1: Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| Severity | File | Finding |\n| --- | --- | --- |\n| P1 | `codec.ts` | R1-2: 重试导入会重复创建订单（另见 R1-1）。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Severity | File | Related | Finding |\n| --- | --- | --- | --- |\n| P1 | `alpha.ts` | R1-1 | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| Severity | File | Related | Finding |\n| --- | --- | --- | --- |\n| P1 | `beta.ts` | R1-1 | 重试导入会重复创建订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Notes | Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- | --- |\n| R1-1 | P1 | `codec.ts` | R1-1 (carry) | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| Notes | 严重度 | 文件 | Finding-ID | 发现 |\n| --- | --- | --- | --- | --- |\n| R1-1 | P1 | `codec.ts` | R1-2 (carry) | 重试导入会重复创建订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Notes | Severity | File | # | Finding |\n| --- | --- | --- | --- | --- |\n| R1-1 | P1 | `codec.ts` | R1-1 (carry) | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| Notes | 严重度 | 文件 | 编号 | 发现 |\n| --- | --- | --- | --- | --- |\n| R1-1 | P1 | `codec.ts` | R1-2 (carry) | 重试导入会重复创建订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Severity | File | ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-1 | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 文件 | ID | 发现 |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-2 | 重试导入会重复创建订单。 |\n\n</details>',
         2,
       ],
     ];

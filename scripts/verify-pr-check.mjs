@@ -87,47 +87,80 @@ const PR_URL_COORDINATES_RE =
 const BRACKET_BLOCKING_TAG_RE =
   /(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)(?!\()/i;
 const LEADING_BACKTICK_BRACKET_TAG_RE =
-  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?`(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)`/i;
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?`(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)`/i;
 const LEADING_FORMATTED_BLOCKING_TAG_RE =
-  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*(?:P0|P1|Critical|Blocker)\.?\*\*|__(?:P0|P1|Critical|Blocker)\.?__|`(?:P0|P1|Critical|Blocker)`)(?:\s+\S)/i;
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*(?:P0|P1|Critical|Blocker)\.?\*\*|__(?:P0|P1|Critical|Blocker)\.?__|`(?:P0|P1|Critical|Blocker)`)(?:\s+\S)/i;
 const LIST_P0_P1_TAG_RE =
-  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)(?:P0|P1)(?:\s+\S|[（(])/i;
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)(?:P0|P1)(?:\.?(?:\s+\S|[（(])|、\s*\S)/i;
 const TRANSLATION_SUMMARY_RE =
   /^\s*<summary>\s*(?:中文说明|中文|Chinese(?:\s+(?:summary|translation))?)\s*<\/summary>\s*$/i;
 const LINE_LEADING_BLOCKING_TAG_RE =
-  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker|Blockers)(?:\*\*|__|`)?(?:\s*(?:[:：—–-]|$|\(|（))/i;
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker|Blockers)(?:\*\*|__|`)?(?:\s*(?:[:：—–-]|$|\(|（))/i;
 const BLOCKING_SECTION_HEADING_RE =
-  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?(?:P0|P1|Critical|Blocker|Blockers)(?:\*\*|__)?(?:\s*\(\s*[1-9]\d*\s*\))?\s*[:：]?\s*$/i;
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?(?:P0|P1|Critical|Blocker|Blockers)(?:\*\*|__)?(?:\s*\(\s*[1-9]\d*\s*\))?\s*[:：]?\s*$/i;
 const SEVERITY_KV_BLOCKING_TAG_RE =
   /(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
 const LEADING_SEVERITY_KV_NO_COLON_RE =
-  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)(?:\*\*|__)?\s+(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)(?:\*\*|__)?\s+(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
 const ZERO_OR_NONE_BLOCKING_LINE_RE =
   /(?:[:：—–-]\s*(?:\*\*|__)?\s*(?:none|0|n\/a|无)\s*(?:\*\*|__)?\s*$|\(\s*0\s*\)\s*$)/i;
 const NONE_ONLY_LINE_RE =
-  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+)?(?:none|0|n\/a|无)\.?\s*$/i;
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:none|0|n\/a|无)\.?\s*$/i;
 const TABLE_SEVERITY_HEADER_RE =
   /^(?:severity|priority|level|优先级|严重度|严重程度|严重级别|级别|等级)$/i;
 const TABLE_COUNT_HEADER_RE =
   /^(?:count|total|found|findings|数量|个数|条数)$/i;
+const TABLE_AT_COMMIT_HEADER_RE = /^at\s+`?[0-9a-f]{7,40}`?$/i;
 const TABLE_STATUS_HEADER_RE =
-  /^(?:status|state|verdict|resolution|disposition|at\s+`?[0-9a-f]{7,40}`?|状态|结论|结果|处置|复核状态|修复状态)$/i;
+  /^(?:status|state|verdict|resolution|(?:review|finding)[-_\s]+resolution|disposition|at\s+`?[0-9a-f]{7,40}`?|状态|结论|结果|处置|复核状态|修复状态)$/i;
 const TABLE_DISPOSITION_STATUS_HEADER_RE =
-  /^(?:resolution|disposition|at\s+`?[0-9a-f]{7,40}`?|处置|复核状态|修复状态)$/i;
-const TABLE_FINDING_ID_HEADER_RE =
-  /^(?:#|id|no\.?|finding\s*#|previous\s+findings?|prior\s+findings?|编号|序号|历史发现|上轮发现|原发现)$/i;
-const PREVIOUS_FINDING_SECTION_HEADING_RE =
-  /^\s*(?:>\s*)?#{1,6}\s+.*(?:previous[- ]finding|prior[- ]finding|历史发现|上轮发现|上一轮.*状态)/i;
+  /^(?:disposition|(?:review|finding)[-_\s]+resolution|at\s+`?[0-9a-f]{7,40}`?|处置|复核状态|修复状态)$/i;
+const TABLE_EXPLICIT_PREVIOUS_FINDING_HEADER_RE =
+  /^(?:previous[- ]findings?|prior[- ]findings?|历史发现|上轮发现|原发现)$/i;
+const TABLE_EXPLICIT_FINDING_ID_HEADER_RE =
+  /^(?:finding[-_\s]*(?:#|id)|item[-_\s]*(?:#|id)|review[-_\s]*(?:#|id)|issue[-_\s]*(?:#|id)|ledger[-_\s]*(?:#|id)|发现编号|问题编号)$/i;
+const TABLE_GENERIC_ID_HEADER_RE = /^(?:#|id|no\.?|编号|序号)$/i;
+const TABLE_CROSS_REF_HEADER_RE =
+  /^(?:related|see\s+also|refs|references?|cross[- ]?refs?|links?|关联|相关|另见|参考)$/i;
+const PREVIOUS_FINDING_SECTION_TITLE_RE =
+  /^(?:previous[- ](?:findings?|rounds?)|prior[- ](?:findings?|rounds?)|历史发现|上轮发现|上一轮)(?:\s*(?:statuses?|summary|disposition|table|状态|处置|汇总|复核))?(?:\s*(?:\([^)]*\)|（[^）]*）))?\s*[:：]?\s*$/i;
+const PREVIOUS_FINDING_SECTION_HEADING_RE = new RegExp(
+  String.raw`^\s*(?:>\s*)*#{1,6}\s+${PREVIOUS_FINDING_SECTION_TITLE_RE.source.slice(1)}`,
+  'i',
+);
+const FINDING_ID_TOKEN_SOURCE = String.raw`(?:R\d+-(?:F)?\d+|(?:[PNR]-)?F\d+|R-\d+)`;
+const STANDALONE_LEDGER_ID_RE = new RegExp(`^${FINDING_ID_TOKEN_SOURCE}$`, 'i');
+const LEADING_LEDGER_ID_RE = new RegExp(
+  String.raw`^(${FINDING_ID_TOKEN_SOURCE})(?:(?:\*\*|__|${'`'}|\]|】)*(?:[:.)\]—–-](?=(?:\*\*|__|${'`'}|\]|】)*(?:\s|$))|[：）（]|(?=\s|$)))`,
+  'i',
+);
+const BODY_LEDGER_ID_CROSSREF_RE = new RegExp(
+  `(?<![A-Za-z0-9_-])${FINDING_ID_TOKEN_SOURCE}(?![A-Za-z0-9_-])`,
+  'gi',
+);
+const EXPLICIT_TABLE_FINDING_ID_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
+const GENERIC_ALPHANUM_ID_TOKEN_RE =
+  /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
+const NON_ID_SEVERITY_TOKENS = new Set([
+  'p0',
+  'p1',
+  'p2',
+  'p3',
+  'p4',
+  'critical',
+  'blocker',
+]);
 // Narrow terminal review-disposition tokens only (never ambiguous bare domain
 // states like `declined`, `closed`, or `passed` used in payment/ticket tables).
 const TABLE_FIXED_STATUS_CELL_RE =
   /^(?:\*\*|__|`)?(?:fixed|resolved|verified|not[- ]reproduced|superseded|declined[- ]with[- ]rationale|已修复|已解决|未复现|已被取代|已取代|已弃用)(?:\*\*|__|`)?(?:\s*(?:\([^)]*\)|（[^）]*）))?$/i;
+const BLANK_STATUS_PLACEHOLDER_RE = /^(?:-|—)?$/;
 const STANDALONE_BLOCKING_SEVERITY_RE = /^(?:P0|P1|Critical|Blocker)$/i;
 const ANNOTATED_BLOCKING_SEVERITY_RE =
   /^(?:P0|P1|Critical|Blocker)(?:\s*(?:\([^)]*\)|（[^）]*）|[:：—–-]\s*\S.*))?$/i;
 const ZERO_OR_NONE_CELL_RE = /^(?:0|none|n\/a|无|-|—)?$/i;
 const NUMERIC_OR_ZERO_COUNT_CELL_RE = /^(?:\d+|none|n\/a|无|-|—)?$/i;
-const LIST_ITEM_RE = /^(\s*(?:>\s*)?)(?:[-*+]\s+|\d+[.)]\s+)/;
+const LIST_ITEM_RE = /^(\s*(?:>\s*)*)(?:[-*+]\s+|\d+[.)]\s+)/;
 const TABLE_SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
 const REVIEW_ANCHOR_TOKEN_RE =
   /(?:issuecomment-|discussion_r|pullrequestreview-)\d+/g;
@@ -2306,13 +2339,45 @@ function extractBlockingFindingsFromSection(lines, fenced) {
   };
 
   let inPreviousFindingSection = false;
+  let previousFindingQuoteDepth = 0;
+  let setextUnderlineIdx = -1;
+
+  const lineQuoteDepth = (rawLine) => {
+    const prefix = /^\s*(?:>\s*)+/.exec(rawLine)?.[0] ?? '';
+    return (prefix.match(/>/g) ?? []).length;
+  };
 
   for (let i = 0; i < lines.length; i++) {
     if (fenced[i]) continue;
+    if (i === setextUnderlineIdx) continue;
     const line = lines[i];
+    const curQuoteDepth = lineQuoteDepth(line);
+    if (inPreviousFindingSection && curQuoteDepth < previousFindingQuoteDepth) {
+      inPreviousFindingSection = false;
+      previousFindingQuoteDepth = 0;
+    }
+    const unquotedLine = line.replace(/^\s*(?:>\s*)+/, '');
 
-    if (/^\s*(?:>\s*)?#{1,6}\s+/.test(line)) {
+    if (/^\s*#{1,6}\s+/.test(unquotedLine)) {
       inPreviousFindingSection = PREVIOUS_FINDING_SECTION_HEADING_RE.test(line);
+      previousFindingQuoteDepth = inPreviousFindingSection ? curQuoteDepth : 0;
+    } else if (/^\s*(?:[-*_]\s*){3,}$/.test(unquotedLine)) {
+      inPreviousFindingSection = false;
+      previousFindingQuoteDepth = 0;
+    } else if (
+      i + 1 < lines.length &&
+      !fenced[i + 1] &&
+      unquotedLine.trim() !== '' &&
+      !unquotedLine.includes('|') &&
+      !/^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(unquotedLine) &&
+      lineQuoteDepth(lines[i + 1]) === curQuoteDepth &&
+      /^\s*(?:=+|-+)\s*$/.test(lines[i + 1].replace(/^\s*(?:>\s*)+/, ''))
+    ) {
+      setextUnderlineIdx = i + 1;
+      inPreviousFindingSection = PREVIOUS_FINDING_SECTION_TITLE_RE.test(
+        unquotedLine.trim(),
+      );
+      previousFindingQuoteDepth = inPreviousFindingSection ? curQuoteDepth : 0;
     }
 
     // 1. Markdown table: detect severity cells (any header) and per-row tags.
@@ -2321,32 +2386,61 @@ function extractBlockingFindingsFromSection(lines, fenced) {
       const severityCols = [];
       const countCols = [];
       const statusCols = [];
+      const atCommitStatusCols = [];
+      const generalStatusCols = [];
+      const explicitFindingIdCols = [];
+      const genericIdCols = [];
+      const crossRefCols = [];
       let hasDispositionStatusHeader = false;
-      let hasFindingIdHeader = false;
+      let hasExplicitPreviousFindingHeader = false;
       for (let c = 0; c < headerCells.length; c++) {
         const normalized = normalizeTableCellToken(headerCells[c]);
         if (TABLE_SEVERITY_HEADER_RE.test(normalized)) severityCols.push(c);
         if (TABLE_COUNT_HEADER_RE.test(normalized)) countCols.push(c);
         if (TABLE_STATUS_HEADER_RE.test(normalized)) {
           statusCols.push(c);
+          if (TABLE_AT_COMMIT_HEADER_RE.test(normalized)) {
+            atCommitStatusCols.push(c);
+          } else {
+            generalStatusCols.push(c);
+          }
           if (TABLE_DISPOSITION_STATUS_HEADER_RE.test(normalized)) {
             hasDispositionStatusHeader = true;
           }
         }
-        if (TABLE_FINDING_ID_HEADER_RE.test(normalized)) {
-          hasFindingIdHeader = true;
+        if (TABLE_EXPLICIT_PREVIOUS_FINDING_HEADER_RE.test(normalized)) {
+          hasExplicitPreviousFindingHeader = true;
+        }
+        if (TABLE_EXPLICIT_FINDING_ID_HEADER_RE.test(normalized)) {
+          explicitFindingIdCols.push(c);
+        } else if (TABLE_GENERIC_ID_HEADER_RE.test(normalized)) {
+          genericIdCols.push(c);
+        }
+        if (TABLE_CROSS_REF_HEADER_RE.test(normalized)) {
+          crossRefCols.push(c);
         }
       }
       // Only treat a table as a historical finding-disposition table when it
       // has an unambiguous disposition/head-status column (`At <oid>`,
-      // `Resolution`, `处置`), sits under a previous-finding status heading,
-      // or pairs an explicit `#`/`Previous finding` ID column with a status
-      // column — never on arbitrary domain tables like `Severity | Status | Finding`.
+      // `Disposition`, `Review resolution`, `处置`, `复核状态`, `修复状态`),
+      // sits under a previous-finding/round status heading, or has an explicit
+      // `Previous finding`/`Prior finding`/`历史发现` column — never on generic
+      // `#`/`ID`/`No.`/`编号` + `Status` or bare `Resolution` domain tables.
       const isDispositionTable =
         statusCols.length > 0 &&
         (hasDispositionStatusHeader ||
           inPreviousFindingSection ||
-          hasFindingIdHeader);
+          hasExplicitPreviousFindingHeader);
+      const nonIdentityCols = new Set([
+        ...severityCols,
+        ...countCols,
+        ...statusCols,
+        ...crossRefCols,
+      ]);
+      const latestAtCommitCol =
+        atCommitStatusCols.length > 0
+          ? atCommitStatusCols[atCommitStatusCols.length - 1]
+          : -1;
       let r = i + 2;
       while (r < lines.length) {
         if (fenced[r] || isBlankOrQuoteBlank(lines[r])) break;
@@ -2393,17 +2487,33 @@ function extractBlockingFindingsFromSection(lines, fenced) {
           );
         });
         // Skip rows ONLY in confirmed historical finding-disposition tables
-        // whose latest status column explicitly reports a terminal review
-        // state AND whose other cells carry no explicit inline blocking tag.
-        const latestStatusCol =
-          statusCols.length > 0 ? statusCols[statusCols.length - 1] : -1;
-        const isResolvedStatusRow =
-          isDispositionTable &&
-          !hasInlineTagInRow &&
-          latestStatusCol !== -1 &&
+        // whose other cells carry no explicit inline blocking tag AND whose
+        // effective status columns are terminal: the latest `At <oid>` column
+        // (when present) must be terminal AND every non-blank general status
+        // column (`Status`/`Resolution`/`Verdict`/etc.) must also be terminal
+        // so a later `At <oid>` cannot mask an open `Status`.
+        const latestAtCommitTerminal =
+          latestAtCommitCol === -1 ||
           TABLE_FIXED_STATUS_CELL_RE.test(
-            normalizeTableCellToken(cells[latestStatusCol] ?? ''),
+            normalizeTableCellToken(cells[latestAtCommitCol] ?? ''),
           );
+        let hasTerminalGeneralStatus = false;
+        let hasNonTerminalGeneralStatus = false;
+        for (const c of generalStatusCols) {
+          const tok = normalizeTableCellToken(cells[c] ?? '');
+          if (BLANK_STATUS_PLACEHOLDER_RE.test(tok)) continue;
+          if (TABLE_FIXED_STATUS_CELL_RE.test(tok)) {
+            hasTerminalGeneralStatus = true;
+          } else {
+            hasNonTerminalGeneralStatus = true;
+          }
+        }
+        const rowStatusTerminal =
+          !hasNonTerminalGeneralStatus &&
+          latestAtCommitTerminal &&
+          (latestAtCommitCol !== -1 || hasTerminalGeneralStatus);
+        const isResolvedStatusRow =
+          isDispositionTable && !hasInlineTagInRow && rowStatusTerminal;
         const isPureCountSummaryRow =
           rowHasCountValues && !hasDescriptionCell && !hasInlineTagInRow;
         const isZeroCountSummary =
@@ -2416,7 +2526,18 @@ function extractBlockingFindingsFromSection(lines, fenced) {
           !isZeroCountSummary &&
           (hasSeverityCell || hasInlineTagInRow)
         ) {
-          const entry = buildFindingRecord(rowLine);
+          const rowNonIdentityCols = new Set([
+            ...nonIdentityCols,
+            ...severityCellIndices,
+          ]);
+          const entry = buildFindingRecord(rowLine, {
+            tableMeta: {
+              cells,
+              explicitFindingIdCols,
+              genericIdCols,
+              nonIdentityCols: rowNonIdentityCols,
+            },
+          });
           if (isPureCountSummaryRow) {
             summaryTableFindings.push(entry);
           } else {
@@ -2684,60 +2805,116 @@ function isPairingToken(tok) {
 }
 
 function readLeadingLedgerId(text) {
-  const cleaned = text.replace(/^(?:\*\*|__|`|\[|【)+/, '');
+  const cleaned = text
+    .replace(/^(?:\*\*|__)*\[([^\]]+)\]\([^)]*\)/, '$1')
+    .replace(/^(?:\*\*|__|`|\[|【)+/, '');
   // Prefix-anchored readback aligned with packages/cli/src/commands/review/lib/ledger.ts
   // (`LEDGER_ID_READBACK`): captures only the leading finding identity right
   // after the severity marker, never cross-references later in the body and
   // never prefixes of longer hyphen runs (`R1-1-extra`).
-  const match =
-    /^(R\d+-(?:F)?\d+|F\d+)(?:(?:\*\*|__|`|\]|】)?(?:[:.)\]—–-](?=\s|$)|[：）]|(?=\s|$)))/i.exec(
-      cleaned,
-    );
+  const match = LEADING_LEDGER_ID_RE.exec(cleaned);
   return match ? match[1].toLowerCase() : null;
 }
 
-function extractLeadingFindingId(firstLine) {
-  let rest = normalizeFullwidthSeverity(
-    firstLine.replace(/^\s*(?:>\s*)+/, '').trim(),
+function unwrapTableFindingIdCell(cell) {
+  const trimmed = normalizeFullwidthSeverity((cell ?? '').trim());
+  const linkUnwrapped = trimmed.replace(
+    /^(?:\*\*|__)?\[([^\]]+)\]\([^)]*\)(?:\*\*|__)?$/,
+    '$1',
   );
-  if (rest.startsWith('|')) {
-    const cells = splitMarkdownTableRow(rest) ?? [];
-    for (let i = 0; i < Math.min(cells.length, 2); i++) {
-      const cellId = readLeadingLedgerId(normalizeTableCellToken(cells[i]));
-      if (cellId) return cellId;
-    }
-    return null;
-  }
+  return normalizeTableCellToken(linkUnwrapped);
+}
+
+function extractLeadingFindingIdFromText(text) {
+  let rest = normalizeFullwidthSeverity(
+    text.replace(/^\s*(?:>\s*)+/, '').trim(),
+  );
   rest = rest.replace(/^(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)/, '').trim();
   rest = rest.replace(/^(?:\*\*|__)+/, '').trim();
   const afterSeverity = rest
     .replace(
-      /^(?:(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)|(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]?\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)|(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\.?(?:\*\*|__|`)?)(?:\*\*|__|`)?(?:\s*(?:[:：—–-]|(?=\s)))?\s*/i,
+      /^(?:`?(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)`?|(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]?\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)|(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\.?(?:\*\*|__|`)?)(?:\*\*|__|`)?(?:\s*(?:[:：—–-、]|(?=\s)))?\s*/i,
       '',
     )
     .trim();
   return readLeadingLedgerId(afterSeverity) ?? readLeadingLedgerId(rest);
 }
 
-function buildFindingRecord(rawText, { excerptLine = null } = {}) {
+function extractLeadingFindingId(firstLine, tableMeta = null) {
+  if (tableMeta) {
+    const {
+      cells = [],
+      explicitFindingIdCols = [],
+      genericIdCols = [],
+      nonIdentityCols = new Set(),
+    } = tableMeta;
+    for (const c of explicitFindingIdCols) {
+      const unwrapped = unwrapTableFindingIdCell(cells[c]);
+      const id = readLeadingLedgerId(unwrapped);
+      if (id) return id;
+      if (
+        EXPLICIT_TABLE_FINDING_ID_TOKEN_RE.test(unwrapped) &&
+        !ZERO_OR_NONE_CELL_RE.test(unwrapped) &&
+        !GENERIC_SEVERITY_TOKENS.has(unwrapped.toLowerCase())
+      ) {
+        return unwrapped.toLowerCase();
+      }
+    }
+    for (const c of genericIdCols) {
+      const unwrapped = unwrapTableFindingIdCell(cells[c]);
+      const id = readLeadingLedgerId(unwrapped);
+      if (id) return id;
+      if (
+        GENERIC_ALPHANUM_ID_TOKEN_RE.test(unwrapped) &&
+        !NON_ID_SEVERITY_TOKENS.has(unwrapped.toLowerCase())
+      ) {
+        return unwrapped.toLowerCase();
+      }
+    }
+    for (let c = 0; c < cells.length; c++) {
+      if (nonIdentityCols.has(c)) continue;
+      const unwrapped = unwrapTableFindingIdCell(cells[c]);
+      if (STANDALONE_LEDGER_ID_RE.test(unwrapped)) {
+        return unwrapped.toLowerCase();
+      }
+    }
+    for (let c = 0; c < cells.length; c++) {
+      if (nonIdentityCols.has(c)) continue;
+      const id = extractLeadingFindingIdFromText(cells[c] ?? '');
+      if (id) return id;
+    }
+    return null;
+  }
+  return extractLeadingFindingIdFromText(firstLine);
+}
+
+function buildFindingRecord(
+  rawText,
+  { excerptLine = null, tableMeta = null } = {},
+) {
   const firstLine = excerptLine ?? rawText.split('\n')[0] ?? rawText;
-  const severityMatch = /\b(P0|P1|Critical|Blocker)\b/i.exec(firstLine);
+  const normalizedFirstLine = normalizeFullwidthSeverity(firstLine);
+  const severityMatch = /\b(P0|P1|Critical|Blocker)\b/i.exec(
+    normalizedFirstLine,
+  );
   const severity = severityMatch ? severityMatch[1].toUpperCase() : null;
-  const numMatch = /^\s*(?:>\s*)?(\d+)[.)]\s+/.exec(firstLine);
+  const numMatch = /^\s*(?:>\s*)*(\d+)[.)]\s+/.exec(normalizedFirstLine);
   const listNumber = numMatch ? Number(numMatch[1]) : null;
-  const leadingFindingId = extractLeadingFindingId(firstLine);
+  const leadingFindingId = extractLeadingFindingId(firstLine, tableMeta);
 
   // Strip URLs, PR/comment citation tokens, and body ledger cross-references
-  // (`R1-1`, `R2-F1`, `F1`) before collecting pairing tokens so cross-refs like
-  // "see R1-1" / "另见 R1-1" never falsely pair two distinct findings. Only the
-  // finding's own prefix-anchored `leadingFindingId` participates in pairing.
+  // (`R1-1`, `R2-F1`, `F1`, `P-F1`, `R-1`) before collecting pairing tokens so
+  // cross-refs like "see R1-1" / "另见 R1-1" never falsely pair two distinct
+  // findings. Only the finding's own leading identity participates in pairing.
   const withoutUrls = rawText
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/(?:issuecomment-|discussion_r|pullrequestreview-)\d+/gi, ' ')
-    .replace(/\b(?:R\d+-(?:F)?\d+|F\d+)\b/gi, ' ');
+    .replace(BODY_LEDGER_ID_CROSSREF_RE, ' ');
 
   const tokens = new Set();
-  if (leadingFindingId) tokens.add(leadingFindingId);
+  if (leadingFindingId && isPairingToken(leadingFindingId)) {
+    tokens.add(leadingFindingId);
+  }
   for (const m of withoutUrls.matchAll(/`([^`\n]+)`/g)) {
     const tok = m[1].trim().toLowerCase();
     if (isPairingToken(tok)) tokens.add(tok);
