@@ -7962,10 +7962,9 @@ class QwenAgent implements Agent {
     >;
     const mergedSettings = settings.merged as Record<string, unknown>;
 
-    let extensionManager: ExtensionManager | undefined;
     let extensions: ReturnType<ExtensionManager['getLoadedExtensions']> = [];
     try {
-      extensionManager = new ExtensionManager({
+      const extensionManager = new ExtensionManager({
         workspaceDir: cwd,
         isWorkspaceTrusted: settings.isTrusted,
         locale: getCurrentLanguage(),
@@ -7981,24 +7980,15 @@ class QwenAgent implements Agent {
 
     const extensionEntries = await Promise.all(
       extensions.map(async (extension) => {
-        const settingsPaths = {
-          workspaceDir: cwd,
-          extensionDir: extension.installDir ?? extension.path,
-          workspaceEnvFilePath: extension.versionSlot
-            ? extensionManager!.getWorkspaceEnvFilePath(extension.id, cwd)
-            : undefined,
-        };
         const userEnv = await getScopedEnvContents(
           extension.config,
           extension.id,
           ExtensionSettingScope.USER,
-          settingsPaths,
         );
         const workspaceEnv = await getScopedEnvContents(
           extension.config,
           extension.id,
           ExtensionSettingScope.WORKSPACE,
-          settingsPaths,
         );
         const settingDefs = extension.settings ?? [];
         return {
@@ -16322,7 +16312,7 @@ class QwenAgent implements Agent {
         const extensionManager = new ExtensionManager({
           workspaceDir: settingsCwd,
           isWorkspaceTrusted:
-            isWorkspaceTrusted(settings.merged).isTrusted === true,
+            isWorkspaceTrusted(settings.merged).isTrusted ?? true,
           locale: getCurrentLanguage(),
         });
         await extensionManager.refreshCache();
@@ -16342,16 +16332,6 @@ class QwenAgent implements Agent {
           settingKey,
           async () => value,
           extScope,
-          {
-            workspaceDir: settingsCwd,
-            extensionDir: extension.installDir ?? extension.path,
-            workspaceEnvFilePath: extension.versionSlot
-              ? extensionManager.getWorkspaceEnvFilePath(
-                  extension.id,
-                  settingsCwd,
-                )
-              : undefined,
-          },
         );
         // Unlike the sibling core-setting handlers, this persists through
         // `updateSetting` (extension settings store), not `settings.setValue`,

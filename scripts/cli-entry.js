@@ -52,16 +52,12 @@ function isInProcessFastPath() {
     return true;
   }
   if (first === undefined || first.startsWith('-')) {
-    return hasFlag('--help', '-h') || isTopLevelVersion;
+    return hasFlag('--help', '-h') || hasFlag('--version', '-v');
   }
   return false;
 }
 
-// The bootstrap parser distinguishes the uninstall selector from the CLI flag.
-const mightUninstallExtension =
-  cliArgs.includes('extensions') && cliArgs.includes('uninstall');
 const isTopLevelVersion =
-  !mightUninstallExtension &&
   (cliArgs[0] === undefined || cliArgs[0].startsWith('-')) &&
   hasFlag('--version', '-v');
 

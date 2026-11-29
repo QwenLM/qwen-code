@@ -22,7 +22,7 @@ import { t, getCurrentLanguage } from '../../i18n/index.js';
 
 interface UninstallArgs {
   name: string; // can be extension name or source URL.
-  version?: string;
+  slot?: string;
 }
 
 export async function handleUninstall(args: UninstallArgs) {
@@ -44,13 +44,13 @@ export async function handleUninstall(args: UninstallArgs) {
     });
     await extensionManager.refreshCache();
     let result;
-    if (args.version) {
+    if (args.slot) {
       const allLoaded =
         typeof extensionManager.getAllLoadedExtensions === 'function'
           ? extensionManager.getAllLoadedExtensions()
           : extensionManager.getLoadedExtensions();
       const lowerName = args.name.toLowerCase();
-      const selector = args.version.toLowerCase();
+      const selector = args.slot.toLowerCase();
       const candidates = allLoaded.filter(
         (ext) =>
           ext.name.toLowerCase() === lowerName ||
@@ -71,7 +71,7 @@ export async function handleUninstall(args: UninstallArgs) {
       }
       if (matches.length === 0) {
         throw new Error(
-          `Extension "${args.name}" matching version "${args.version}" not found.`,
+          `Extension "${args.name}" matching slot "${args.slot}" not found.`,
         );
       }
       if (matches.length > 1) {
@@ -82,7 +82,7 @@ export async function handleUninstall(args: UninstallArgs) {
           )
           .join(', ');
         throw new Error(
-          `Multiple versions of "${args.name}" match "${args.version}": ${candidates}. Use an exact version, slot, or a longer id prefix.`,
+          `Multiple versions of "${args.name}" match "${args.slot}": ${candidates}. Use an exact version, slot, or a longer id prefix.`,
         );
       }
       result = await extensionManager.uninstallExtensionById(
@@ -109,12 +109,11 @@ export const uninstallCommand: CommandModule = {
   describe: t('Uninstalls an extension.'),
   builder: (yargs) =>
     yargs
-      .version(false)
       .positional('name', {
         describe: t('The name or source path of the extension to uninstall.'),
         type: 'string',
       })
-      .option('version', {
+      .option('slot', {
         describe: t(
           'Exact version, version slot, or extension ID prefix (at least 8 characters) to uninstall.',
         ),
@@ -134,7 +133,7 @@ export const uninstallCommand: CommandModule = {
   handler: async (argv) => {
     await handleUninstall({
       name: argv['name'] as string,
-      version: argv['version'] as string | undefined,
+      slot: argv['slot'] as string | undefined,
     });
   },
 };

@@ -112,16 +112,8 @@ describe('single-store multi-version extensions', () => {
   }
 
   it('coexists global v1 with workspace v2, enforces per-workspace exclusivity and no-fallback', async () => {
-    const {
-      extensionsDir,
-      versionsDir,
-      sourcesDir,
-      wsA,
-      wsB,
-      wsC,
-      store,
-      makeManager,
-    } = await setupHarness();
+    const { extensionsDir, versionsDir, sourcesDir, wsA, wsB, makeManager } =
+      await setupHarness();
 
     const srcV1 = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');
     const srcV2 = await createLocalExtensionSource(sourcesDir, 'foo', '2.0.0');
@@ -150,17 +142,6 @@ describe('single-store multi-version extensions', () => {
     expect(v2.versionSlot).toBeDefined();
     expect(v2.path.startsWith(path.join(versionsDir, 'foo'))).toBe(true);
     expect(v2.id).not.toBe(v1.id);
-
-    const mgrC = await makeManager(wsC);
-    await mgrC.installExtension(
-      { type: 'local', source: srcV2 },
-      async () => undefined,
-      undefined,
-      wsC,
-      undefined,
-      { scope: 'workspace', workspacePath: wsC },
-    );
-    await store.setWorkspaceActivation(v1, wsC, 'disabled');
 
     // Primary extensions root stays clean with only the global v1 folder.
     const topLevelDirs = (await fs.readdir(extensionsDir)).filter((entry) =>
@@ -199,16 +180,8 @@ describe('single-store multi-version extensions', () => {
     );
 
     await mgrB.uninstallExtension('foo', false);
-    expect(mgrB.getLoadedExtensions()).toMatchObject([
-      { id: v1.id, isActive: true },
-    ]);
-    expect(fsSync.existsSync(v2.path)).toBe(true);
-    expect(fsSync.existsSync(v1.path)).toBe(true);
-    await mgrC.uninstallExtensionById(v2.id, false);
-    expect(mgrC.getLoadedExtensions()).toMatchObject([
-      { id: v1.id, isActive: false },
-    ]);
     expect(fsSync.existsSync(v2.path)).toBe(false);
+    expect(fsSync.existsSync(v1.path)).toBe(true);
     const v3 = await createLocalExtensionSource(sourcesDir, 'foo', '3.0.0');
     await mgrB.installExtension(
       { type: 'local', source: v3 },
@@ -274,7 +247,7 @@ describe('single-store multi-version extensions', () => {
     const c = await makeManager(wsC);
 
     await expect(c.uninstallExtension('foo', false)).rejects.toThrow(
-      'Use uninstall --version',
+      'Use uninstall --slot',
     );
     expect(fsSync.existsSync(v1.path)).toBe(true);
     expect(fsSync.existsSync(v2.path)).toBe(true);
@@ -529,5 +502,85 @@ describe('single-store multi-version extensions', () => {
     ).toContain('beta');
     await mgrB.uninstallExtensionById(sharedA.id, false);
     expect(fsSync.existsSync(sharedA.path)).toBe(false);
+  });
+
+  it('restores a displaced primary when an active workspace version is uninstalled', async () => {
+    const { sourcesDir, wsA, wsB, store, makeManager } = await setupHarness();
+
+    const srcV1 = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');
+    const srcV2 = await createLocalExtensionSource(sourcesDir, 'foo', '2.0.0');
+
+    const mgrA = await makeManager(wsA);
+    const v1 = await mgrA.installExtension(
+      { type: 'local', source: srcV1 },
+      async () => undefined,
+      undefined,
+      wsA,
+      undefined,
+      { scope: 'user' },
+    );
+
+    const mgrB = await makeManager(wsB);
+    const v2A = await mgrA.installExtension(
+      { type: 'local', source: srcV2 },
+      async () => undefined,
+      undefined,
+      wsA,
+      undefined,
+      { scope: 'workspace', workspacePath: wsA },
+    );
+    await mgrB.installExtension(
+      { type: 'local', source: srcV2 },
+      async () => undefined,
+      undefined,
+      wsB,
+      undefined,
+      { scope: 'workspace', workspacePath: wsB },
+    );
+
+    // Detaching wsA from the shared v2 slot restores global v1 in wsA only.
+    await mgrA.uninstallExtension('foo', false);
+    expect(fsSync.existsSync(v2A.path)).toBe(true);
+    expect(
+      mgrA
+        .getLoadedExtensions()
+        .filter((e) => e.isActive)
+        .map((e) => e.version),
+    ).toEqual(['1.0.0']);
+    await mgrB.refreshCache();
+    expect(
+      mgrB
+        .getLoadedExtensions()
+        .filter((e) => e.isActive)
+        .map((e) => e.version),
+    ).toEqual(['2.0.0']);
+
+    // Uninstalling the last reference in wsB removes v2 and restores global v1.
+    await mgrB.uninstallExtension('foo', false);
+    expect(fsSync.existsSync(v2A.path)).toBe(false);
+    expect(
+      mgrB
+        .getLoadedExtensions()
+        .filter((e) => e.isActive)
+        .map((e) => e.version),
+    ).toEqual(['1.0.0']);
+    const afterRestore = await store.readSnapshot();
+    expect(afterRestore.extensions[v1.id]?.workspaceOverrides).toEqual({});
+
+    // Disabling v2 still never falls back, and uninstalling an already-disabled
+    // workspace version preserves that disabled state on the primary.
+    await mgrA.installExtension(
+      { type: 'local', source: srcV2 },
+      async () => undefined,
+      undefined,
+      wsA,
+      undefined,
+      { scope: 'workspace', workspacePath: wsA },
+    );
+    await mgrA.disableExtension('foo', SettingScope.Workspace, wsA);
+    expect(mgrA.getLoadedExtensions().filter((e) => e.isActive)).toEqual([]);
+    await mgrA.uninstallExtension('foo', false);
+    await mgrA.refreshCache();
+    expect(mgrA.getLoadedExtensions().filter((e) => e.isActive)).toEqual([]);
   });
 });

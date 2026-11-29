@@ -72,33 +72,33 @@ describe('extensions uninstall command', () => {
     );
   });
 
-  it('parses a version selector instead of the built-in version flag', async () => {
+  it('parses a --slot selector cleanly without colliding with CLI --version', async () => {
     const parser = yargs([])
       .strict()
       .command(uninstallCommand)
       .fail(false)
       .locale('en');
-    await parser.parseAsync('uninstall demo --version 2.0.0');
+    await parser.parseAsync('uninstall demo --slot 2.0.0');
     expect(mockUninstallExtensionById).toHaveBeenCalledWith(extensionId, false);
   });
 
   it('matches a source URL when uninstalling a specific version', async () => {
     await handleUninstall({
       name: 'https://example.com/demo.zip',
-      version: '2.0.0',
+      slot: '2.0.0',
     });
     expect(mockUninstallExtensionById).toHaveBeenCalledWith(extensionId, false);
   });
 
-  it('does not turn a short version selector into an ID match', async () => {
+  it('does not turn a short slot selector into an ID match', async () => {
     const exit = vi
       .spyOn(process, 'exit')
       .mockImplementation(() => undefined as never);
     try {
-      await handleUninstall({ name: 'demo', version: '2' });
+      await handleUninstall({ name: 'demo', slot: '2' });
       expect(mockUninstallExtensionById).not.toHaveBeenCalled();
       expect(mockWriteStderrLine).toHaveBeenCalledWith(
-        'Extension "demo" matching version "2" not found.',
+        'Extension "demo" matching slot "2" not found.',
       );
       expect(exit).toHaveBeenCalledWith(1);
     } finally {

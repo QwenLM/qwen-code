@@ -3873,7 +3873,7 @@ export class ExtensionManager {
       }
       if (!extension) {
         throw new Error(
-          `Extension not found. Use uninstall --version to target another installed version.`,
+          `Extension not found. Use uninstall --slot to target another installed version.`,
         );
       }
       return await this.uninstallExtensionPolicy(

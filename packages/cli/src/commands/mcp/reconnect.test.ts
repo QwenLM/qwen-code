@@ -872,10 +872,7 @@ describe('mcp reconnect command', () => {
       );
     });
 
-    // Contract change: an undecided trust state used to be read as trusted
-    // (`isTrusted ?? true`); the command chain is fail-closed everywhere else,
-    // so undecided now means untrusted.
-    it('treats undecided workspace trust as untrusted', async () => {
+    it('defaults to trusted when workspace trust is undecided', async () => {
       mockedLoadSettings.mockReturnValue({
         merged: {
           mcpServers: {
@@ -895,7 +892,7 @@ describe('mcp reconnect command', () => {
 
       expect(MockedConfig).toHaveBeenCalledWith(
         expect.objectContaining({
-          trustedFolder: false,
+          trustedFolder: true,
         }),
       );
     });

@@ -79,7 +79,7 @@ npm 和内容键中的清单名称，以及 Git 和 GitHub Release 键中的来�
 ### 单 Store 互斥与双视图
 
 - **同名互斥**：在单次 Store 锁事务（`commitArtifact`、`setWorkspaceActivation`、`setDefaultActivation`、`setActivationScope`）中，为某工作区启用某版本时，自动将该工作区下其他同名版本的 `workspaceOverrides[canonicalWs]` 置为 `'disabled'`。禁用某版本时不会重新启用其他版本（严格不回退）。
-- **生效视图 vs 管理视图**：`ExtensionManager.extensionCache` 改为按 `extension.id` 索引。`getLoadedExtensions()` 对 `this.workspaceDir` 每个扩展名至多返回一条（优先当前激活版本，其次非版本化主副本），保证所有下游运行时注册表（MCP、Skills、Hooks、Commands、Agents、Workflows、LSP）零同名冲突；`getAllLoadedExtensions()` 暴露全部已安装版本供管理命令（`list --all`、`uninstall --version`、`prune`）使用。
+- **生效视图 vs 管理视图**：`ExtensionManager.extensionCache` 改为按 `(name, extension.id)` 复合键索引，使同名版本副本与同源别名扩展可并存而不互相覆盖。`getLoadedExtensions()` 对 `this.workspaceDir` 每个扩展名至多返回一条（优先当前激活版本，其次非版本化主副本），保证所有下游运行时注册表（MCP、Skills、Hooks、Commands、Agents、Workflows、LSP）零同名冲突；`getAllLoadedExtensions()` 暴露全部已安装版本供管理命令（`list --all`、`uninstall --slot`、`prune`）使用。
 
 ### 按 Workspace 隔离配置
 
@@ -97,7 +97,7 @@ npm 和内容键中的清单名称，以及 Git 和 GitHub Release 键中的来�
 - `qwen extensions install <source> --scope workspace`：安装到版本槽位（若完全同版已存在则幂等复用），并仅为当前工作区互斥激活。
 - `qwen extensions link <path> --scope workspace`：将本地源码分支链接到当前工作区专属的版本槽位。
 - `qwen extensions list [--all]`：默认展示全局主副本及当前工作区激活的版本；`--all` 展示全机所有已安装版本及其绑定的工作区（并标注已缺失目录）。
-- `qwen extensions uninstall <name> [--version <version|slot|idPrefix>]`：移除当前工作区对版本化安装的绑定，其他工作区仍可使用同一产物，最后一个引用移除后才回收。如果该版本曾自动替换主安装，卸载会恢复该工作区记录的原启用状态。缺少替换标记的历史禁用记录和用户主动设置的状态会保留。选择器依次匹配精确版本、精确槽位和至少八位的十六进制 ID 前缀。
+- `qwen extensions uninstall <name> [--slot <version|slot|idPrefix>]`：移除当前工作区对版本化安装的绑定，其他工作区仍可使用同一产物，最后一个引用移除后才回收。卸载处于启用状态的工作区版本时，会自动清除该工作区下同名副本的 `'disabled'` 覆盖以恢复被替换的主安装；卸载已处于禁用状态的版本时保持禁用不回退。选择器依次匹配精确版本、精确槽位和至少八位的十六进制 ID 前缀。
 - `qwen extensions prune [--dry-run] [--keep-missing-workspaces=false]`：回收无引用版本槽位；只有关闭缺失工作区保留行为时，才同时删除失效工作区引用。
 
 ## 约束与风险

@@ -170,79 +170,6 @@ describe('resolveBootstrapRoute', () => {
     expect(resolveBootstrapRoute(['--help'])).toBe('help');
     expect(resolveBootstrapRoute(['--version'])).toBe('version');
     expect(resolveBootstrapRoute(['mcp', '--version'])).toBe('version');
-    expect(
-      resolveBootstrapRoute([
-        'extensions',
-        'uninstall',
-        'demo',
-        '--version',
-        '2.0.0',
-      ]),
-    ).toBe('default');
-    expect(resolveBootstrapRoute(['extensions', '--version'])).toBe('version');
-    expect(
-      resolveBootstrapRoute(['extensions', 'uninstall', '--version']),
-    ).toBe('version');
-    expect(
-      resolveBootstrapRoute([
-        '--debug',
-        'extensions',
-        'uninstall',
-        'demo',
-        '--version',
-        '2.0.0',
-      ]),
-    ).toBe('default');
-    expect(
-      resolveBootstrapRoute([
-        '--proxy',
-        'http://proxy.example',
-        'extensions',
-        'uninstall',
-        'demo',
-        '--version',
-        '2.0.0',
-      ]),
-    ).toBe('default');
-    expect(
-      resolveBootstrapRoute([
-        'extensions',
-        'uninstall',
-        'demo',
-        '--version',
-        '2.0.0',
-        '-v',
-      ]),
-    ).toBe('version');
-    expect(
-      resolveBootstrapRoute([
-        'extensions',
-        'uninstall',
-        'demo',
-        '--version=2.0.0',
-      ]),
-    ).toBe('default');
-    // yargs accepts the option around the positional, so the exemption cannot
-    // be pinned to fixed argv positions.
-    expect(
-      resolveBootstrapRoute([
-        'extensions',
-        'uninstall',
-        '--version',
-        '2.0.0',
-        'demo',
-      ]),
-    ).toBe('default');
-    expect(
-      resolveBootstrapRoute([
-        'extensions',
-        'uninstall',
-        'demo',
-        '--debug',
-        '--version',
-        '2.0.0',
-      ]),
-    ).toBe('default');
     expect(resolveBootstrapRoute(['serve', '--help'])).toBe('serve');
     expect(resolveBootstrapRoute(['mcp', '--help'])).toBe('mcp');
     expect(resolveBootstrapRoute(['managed-runtime-worker'])).toBe(
@@ -1749,33 +1676,6 @@ describe('bootstrap import boundaries', () => {
     );
 
     expect(output).toBe('7.7.7-test\n');
-  });
-
-  it('forwards a versioned uninstall with leading options through the npm wrapper', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'qwen-cli-uninstall-'));
-    const entry = path.join(dir, 'entry.mjs');
-    const args = [
-      '--debug',
-      'extensions',
-      'uninstall',
-      'demo',
-      '--version',
-      '2.0.0',
-    ];
-    try {
-      copyFileSync('../../scripts/cli-entry.js', entry);
-      writeFileSync(
-        path.join(dir, 'cli.js'),
-        'process.stdout.write(JSON.stringify(process.argv.slice(2)));\n',
-      );
-      const output = execFileSync(process.execPath, [entry, ...args], {
-        encoding: 'utf8',
-        env: { ...process.env, CLI_VERSION: '7.7.7-test' },
-      });
-      expect(JSON.parse(output)).toEqual(args);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
   });
 
   it('reads package.json from the npm bin wrapper version shortcut', () => {
