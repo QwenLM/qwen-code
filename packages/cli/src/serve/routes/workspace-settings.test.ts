@@ -1592,61 +1592,34 @@ describe('web-shell settings alias drift', () => {
   });
 });
 
-describe('Web Shell loading phrase settings', () => {
-  it('serves the effective value and user/workspace overrides', async () => {
+describe('Removed loading phrase settings', () => {
+  it('omits deprecated loading phrase keys from GET /workspace/settings', async () => {
     const { app } = makeApp({
-      userSettings: { ui: { accessibility: { enableLoadingPhrases: true } } },
-      workspaceSettings: {
-        ui: { accessibility: { enableLoadingPhrases: false } },
+      userSettings: {
+        ui: {
+          accessibility: { enableLoadingPhrases: true },
+          customWittyPhrases: ['legacy'],
+        },
       },
     });
     const response = await request(app).get('/workspace/settings');
     expect(response.status).toBe(200);
-    expect(response.body.settings).toContainEqual(
-      expect.objectContaining({
-        key: 'ui.accessibility.enableLoadingPhrases',
-        type: 'boolean',
-        default: true,
-        values: { effective: false, user: true, workspace: false },
-      }),
+    const keys = response.body.settings.map(
+      (setting: { key: string }) => setting.key,
     );
+    expect(keys).not.toContain('ui.accessibility.enableLoadingPhrases');
+    expect(keys).not.toContain('ui.customWittyPhrases');
   });
 
-  it.each(['user', 'workspace'] as const)(
-    'accepts a %s override',
-    async (scope) => {
-      const { app, persistSetting, broadcastSettingsChanged } = makeApp();
-      const response = await request(app).post('/workspace/settings').send({
-        scope,
-        key: 'ui.accessibility.enableLoadingPhrases',
-        value: false,
-      });
-      expect(response.status).toBe(200);
-      expect(persistSetting).toHaveBeenCalledWith(
-        '/workspace',
-        scope === 'user' ? SettingScope.User : SettingScope.Workspace,
-        'ui.accessibility.enableLoadingPhrases',
-        false,
-      );
-      expect(broadcastSettingsChanged).toHaveBeenCalledWith(
-        'ui.accessibility.enableLoadingPhrases',
-        false,
-        scope,
-        undefined,
-      );
-    },
-  );
-
-  it('reads only the selected runtime on the qualified route', async () => {
+  it('omits deprecated loading phrase keys from the qualified workspace route', async () => {
     const { app } = makeQualifiedApp();
     vi.mocked(loadSettings).mockImplementation(
-      (cwd) =>
+      () =>
         ({
           merged: {
             ui: {
-              accessibility: {
-                enableLoadingPhrases: cwd !== '/selected-workspace',
-              },
+              accessibility: { enableLoadingPhrases: true },
+              customWittyPhrases: ['legacy'],
             },
           },
           user: { settings: {} },
@@ -1656,17 +1629,22 @@ describe('Web Shell loading phrase settings', () => {
     );
     const response = await request(app).get('/workspaces/secondary/settings');
     expect(response.status).toBe(200);
-    expect(response.body.settings).toContainEqual(
-      expect.objectContaining({
-        key: 'ui.accessibility.enableLoadingPhrases',
-        values: { effective: false },
-      }),
+    const keys = response.body.settings.map(
+      (setting: { key: string }) => setting.key,
     );
-    expect(loadSettings).toHaveBeenCalledWith('/selected-workspace', {
-      skipLoadEnvironment: true,
-      skipWorkspaceSettings: false,
-      workspaceTrusted: true,
+    expect(keys).not.toContain('ui.accessibility.enableLoadingPhrases');
+    expect(keys).not.toContain('ui.customWittyPhrases');
+  });
+
+  it('rejects writes to deprecated loading phrase keys', async () => {
+    const { app, persistSetting } = makeApp();
+    const response = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key: 'ui.accessibility.enableLoadingPhrases',
+      value: true,
     });
+    expect(response.status).toBe(400);
+    expect(persistSetting).not.toHaveBeenCalled();
   });
 });
 
@@ -1860,6 +1838,70 @@ describe('Web Shell worktree retention setting', () => {
       const response = await request(app).post('/workspace/settings').send({
         scope: 'workspace',
         key: 'worktree.maxRetained',
+        value,
+      });
+      expect(response.status).toBe(400);
+      expect(persistSetting).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('worktree.root setting', () => {
+  it('exposes worktree.root in GET /workspace/settings with default .qwen/worktrees', async () => {
+    const { app } = makeApp();
+    const response = await request(app).get('/workspace/settings');
+    expect(response.status).toBe(200);
+    const descriptor = response.body.settings.find(
+      (setting: { key: string }) => setting.key === 'worktree.root',
+    );
+    expect(descriptor).toMatchObject({
+      key: 'worktree.root',
+      type: 'string',
+      default: '.qwen/worktrees',
+      values: { effective: '.qwen/worktrees' },
+    });
+  });
+
+  it.each(['.worktrees', 'tmp/qwen-wt', '.qwen/wt'])(
+    'persists valid repository-relative worktree.root %s',
+    async (value) => {
+      const { app, persistSetting } = makeApp();
+      const response = await request(app).post('/workspace/settings').send({
+        scope: 'workspace',
+        key: 'worktree.root',
+        value,
+      });
+      expect(response.status).toBe(200);
+      expect(persistSetting).toHaveBeenCalledWith(
+        '/workspace',
+        SettingScope.Workspace,
+        'worktree.root',
+        value,
+      );
+    },
+  );
+
+  it.each([
+    '/tmp/outside',
+    '../escape',
+    'a/../../escape',
+    '.git',
+    '.git/wt',
+    '.qwen',
+    '.',
+    '',
+    '~/wt',
+    'C:\\wt',
+    '.worktrees\n*',
+    42,
+    null,
+  ])(
+    'rejects invalid worktree.root %s without persisting it',
+    async (value) => {
+      const { app, persistSetting } = makeApp();
+      const response = await request(app).post('/workspace/settings').send({
+        scope: 'workspace',
+        key: 'worktree.root',
         value,
       });
       expect(response.status).toBe(400);
