@@ -622,9 +622,10 @@ describe('tokenLimit with output type', () => {
       expect(hasExplicitOutputLimit('k3.1-pro')).toBe(true);
     });
 
-    it('should leave the bare K3 256K variant to the catalog', () => {
-      expect(hasExplicitOutputLimit('k3-256k')).toBe(false);
+    it('should give the K3 256K variant the K3 output limit too', () => {
+      expect(tokenLimit('k3-256k', 'output')).toBe(131072);
       expect(tokenLimit('kimi-k3-256k', 'output')).toBe(131072);
+      expect(hasExplicitOutputLimit('k3-256k')).toBe(true);
     });
   });
 
