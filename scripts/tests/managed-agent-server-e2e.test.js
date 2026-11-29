@@ -2874,11 +2874,6 @@ describe('managed-agent-server e2e runner', () => {
     }
   });
 
-  // With the server defaults flipped on, dropping these pins would make the
-  // runner start the durable path off Linux and fail at server startup while
-  // `npm run test:scripts` stayed green: trusted recovery is pinned off at
-  // both Spring launch sites, and durable local process only ever follows the
-  // runtimeTakeover modes.
   it('pins the runtime recovery flags for every runner mode', () => {
     const source = read('scripts/run-managed-agent-server-e2e.ts');
     expect(source).toContain(
@@ -2897,16 +2892,16 @@ describe('managed-agent-server e2e runner', () => {
       'both Spring launch sites must pin trusted reboot recovery off',
     ).toHaveLength(2);
     expect(
-      source.match(
-        /QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:\s*'false'/g,
-      ),
-      'both non-runtimeTakeover branches must pin durable local process off',
-    ).toHaveLength(2);
+      source,
+      'long-answer failover must durably register its Workspace Runtime',
+    ).toContain(
+      "bigOutput || (runtimeTakeover && process.platform === 'linux')",
+    );
     expect(
       source.match(
-        /\.\.\.\(runtimeTakeover\s*\?\s*\{\s*QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:\s*process\.platform === 'linux' \? 'true' : 'false'/g,
+        /QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:\s*String\(durableLocalProcess\)/g,
       ),
-      'both durable local process branches must follow runtimeTakeover, Linux-gated',
+      'both Spring launch sites must use the same durable local-process setting',
     ).toHaveLength(2);
   });
 

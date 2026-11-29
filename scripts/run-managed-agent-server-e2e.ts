@@ -278,6 +278,9 @@ const durableFailover =
   bigOutput;
 const runtimeTakeover = inflightFailover || continuationFailover;
 const workspaceTurns = runtimeTakeover || bigOutput;
+// Long-answer failover replaces the Broker with the Workspace binding still persisted.
+const durableLocalProcess =
+  bigOutput || (runtimeTakeover && process.platform === 'linux');
 const registerStorage = process.env['QWEN_E2E_REGISTER_STORAGE'] === '1';
 if (registerStorage && process.platform !== 'linux') {
   throw new Error(
@@ -3378,10 +3381,7 @@ try {
         QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
         QWEN_MANAGED_AGENT_HARNESS_REQUEST_TIMEOUT: '120s',
         QWEN_MANAGED_AGENT_HARNESS_TOKEN: harnessToken,
-        // Trusted reboot recovery stays pinned off in every runner mode;
-        // durable local process follows runtimeTakeover. Both pins keep each
-        // mode's previously verified behavior and keep the runner starting
-        // off Linux.
+        // Failover replaces processes on the same boot.
         QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
         ...(registerStorage
           ? {
@@ -3408,14 +3408,8 @@ try {
               commandRewriteExtensionCache,
             )
           : {}),
-        ...(runtimeTakeover
-          ? {
-              QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
-                process.platform === 'linux' ? 'true' : 'false',
-            }
-          : {
-              QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'false',
-            }),
+        QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
+          String(durableLocalProcess),
         ...(durableFailover
           ? {
               QWEN_MANAGED_AGENT_DISPATCH_LEASE_DURATION: '2s',
@@ -4763,14 +4757,8 @@ try {
               : {}),
             QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER: trustedActorHeader,
             QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED: 'true',
-            ...(runtimeTakeover
-              ? {
-                  QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
-                    process.platform === 'linux' ? 'true' : 'false',
-                }
-              : {
-                  QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'false',
-                }),
+            QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
+              String(durableLocalProcess),
             QWEN_MANAGED_AGENT_DISPATCH_LEASE_DURATION: '2s',
             QWEN_MANAGED_AGENT_DISPATCH_LEASE_RENEW_INTERVAL: '500ms',
             QWEN_MANAGED_AGENT_DISPATCH_SCAN_DELAY: '200ms',
