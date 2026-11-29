@@ -3491,26 +3491,56 @@ jobs:
           # Anything that is not this run's own live status gets a fresh
           # comment: replacing a previous round's REPORT with "running" would
           # destroy evidence that a cancelled or infra-failed re-run then
-          # never restores. Retry transient failures so the run ID is queryable
-          # by qwen-verify-cancel-on-close.yml before entering build/agent.
+          # never restores.
+          # Registration is MANDATORY, not best-effort: the close-time sweep in
+          # qwen-verify-cancel-on-close.yml attributes in-flight comment runs
+          # from this comment, so a round must not enter build/agent until the
+          # run ID is queryable there. Transient failures are retried.
           status_registered=false
+          register_err=''
           for attempt in 1 2 3; do
+            err_file="$RUNNER_TEMP/verify-status-attempt.err"
             if [ -n "$OWN_ID" ]; then
               if gh api --method PATCH \
                 "repos/$GITHUB_REPOSITORY/issues/comments/$OWN_ID" \
-                -f body="$BODY" >/dev/null 2>&1; then
+                -f body="$BODY" >/dev/null 2>"$err_file"; then
                 status_registered=true
                 break
               fi
             else
+              # A POST is not idempotent: GitHub may have committed the comment
+              # while the client still saw an edge 502/504 or a read timeout —
+              # exactly the transient class this retry exists for. Re-run the
+              # bot-owned header lookup before creating another, or the older
+              # duplicate keeps `verify-state=running` forever (publish-verify
+              # finalizes only the NEWEST running comment for this run id).
+              if [ "$attempt" -gt 1 ] && [ -n "$BOT_LOGIN" ]; then
+                ADOPT_ID="$(
+                  gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+                    --method GET --paginate -F per_page=100 |
+                    jq -rs --arg m "$MARKER" --arg s "$STATUS_MARKER" --arg run "$RUN_MARKER" --arg bot "$BOT_LOGIN" \
+                      '[.[][] | select((.body | startswith($m)) and .user.login == $bot)
+                        | select(.body | split("\n\n")[0] | split("\n") | any(.[]; . == $s) and any(.[]; . == $run))
+                        | .id] | last // ""' 2>/dev/null || true
+                )"
+                if [ -n "$ADOPT_ID" ]; then
+                  # The failed POST DID land: this comment already carries this
+                  # run's markers and the running body, so it is registered.
+                  OWN_ID="$ADOPT_ID"
+                  status_registered=true
+                  break
+                fi
+              fi
               if gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-                -f body="$BODY" >/dev/null 2>&1; then
+                -f body="$BODY" >/dev/null 2>"$err_file"; then
                 status_registered=true
                 break
               fi
             fi
+            register_err="$(head -n 1 "$err_file" 2>/dev/null || true)"
             [ "$attempt" -lt 3 ] && sleep 2
           done
+          rm -f "$RUNNER_TEMP/verify-status-attempt.err"
           if [ "$status_registered" != true ]; then
             # Three consecutive API failures decide nothing about this PR, so
             # this is an INFRASTRUCTURE failure (same rule as the unreadable
@@ -3518,7 +3548,7 @@ jobs:
             # exit routes publish-verify to its "no report, see the run" notice.
             # Exiting 0 with verdict=skipped would let the automatic lane's
             # silence rule drop the round without a trace on the PR.
-            echo "::error::Could not register verify run ID after retries; refusing to enter build/agent."
+            echo "::error::Could not register verify run ID after retries (${register_err:-no stderr captured}); refusing to enter build/agent."
             echo "decision=skip" >> "$GITHUB_OUTPUT"
             exit 1
           fi

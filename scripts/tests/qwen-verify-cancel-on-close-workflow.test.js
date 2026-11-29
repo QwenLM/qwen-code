@@ -144,8 +144,14 @@ if [[ "$all" == *"actions/runs/"*"/cancel"* ]]; then
   echo '{}'
   exit 0
 fi
-if [[ "$all" == *"pulls/42"* ]]; then
+if [[ "$all" == *"pulls/\${PR_NUMBER}"* ]]; then
+  printf 'x\\n' >> "$STATE_CALLS"
+  n="$(wc -l < "$STATE_CALLS" | tr -d ' ')"
   if [ "\${STUB_PR_STATE:-closed}" = "fail" ]; then exit 1; fi
+  # Transient blip on the first read only; the retry must recover.
+  if [ -n "\${STUB_STATE_FAIL_ONCE:-}" ] && [ "$n" = "1" ]; then exit 1; fi
+  # Reopen mid-sweep: closed for the pre-flight, open from the second read.
+  if [ -n "\${STUB_REOPEN_AFTER_FIRST:-}" ] && [ "$n" -gt 1 ]; then echo open; exit 0; fi
   echo "\${STUB_PR_STATE:-closed}"
   exit 0
 fi
@@ -187,9 +193,10 @@ JSON
   esac
   exit 0
 fi
-if [[ "$all" == *"issues/42/comments"* ]]; then
+if [[ "$all" == *"issues/\${PR_NUMBER}/comments"* ]]; then
   if [ -n "\${STUB_FAIL_LIST_COMMENTS:-}" ]; then exit 1; fi
   if [ -n "\${STUB_EMPTY:-}" ]; then echo '[]'; exit 0; fi
+  if [ "\${PR_NUMBER}" != "42" ]; then echo '[]'; exit 0; fi
   cat <<'JSON'
 [
   {
@@ -257,10 +264,12 @@ exit 0
 
       const work = join(dir, 'work');
       mkdirSync(work, { recursive: true });
+      const stateCalls = join(dir, 'state-calls.log');
       const invoke = (extraEnv = {}) => {
         writeFileSync(cancels, '');
         writeFileSync(runListCalls, '');
         writeFileSync(summary, '');
+        writeFileSync(stateCalls, '');
         const res = spawnSync('bash', ['-c', script], {
           cwd: work,
           encoding: 'utf8',
@@ -269,6 +278,7 @@ exit 0
             PATH: `${dir}:${process.env.PATH}`,
             CANCELS_LOG: cancels,
             RUN_LIST_LOG: runListCalls,
+            STATE_CALLS: stateCalls,
             GH_TOKEN: 'x',
             GITHUB_REPOSITORY: 'QwenLM/qwen-code',
             GITHUB_STEP_SUMMARY: summary,
@@ -288,6 +298,9 @@ exit 0
             .split('\n')
             .filter(Boolean),
           runListCalled: readFileSync(runListCalls, 'utf8').trim().length > 0,
+          stateCalls: readFileSync(stateCalls, 'utf8').trim()
+            ? readFileSync(stateCalls, 'utf8').trim().split('\n').length
+            : 0,
           summary: readFileSync(summary, 'utf8'),
           stdout: res.stdout,
         };
@@ -314,7 +327,7 @@ exit 0
         '2001',
       ]);
       expect(sameRepo.summary).toContain(
-        'cancelled 5 active verify run(s) (checked 12, skipped 5)',
+        'cancelled 5 active verify run(s) (checked 12, skipped 5, failed 1)',
       );
       expect(sameRepo.stdout).toContain(
         '::warning::Could not inspect run 1013; skipping cancel.',
@@ -373,6 +386,38 @@ exit 0
         'No active verify runs found for closed PR #42',
       );
 
+      // R2-1 (Critical): two same-repo PRs share `feat/my-pr`, so GitHub lists
+      // BOTH numbers on each run. Closing PR 43 must NOT reach run 1010, whose
+      // title pins PR 42 and which is still A's in-flight round — the legacy
+      // `pull_requests` arm is gated off whenever a pin is present. The
+      // un-pinned legacy run 1007 (empty pull_requests, same branch) still goes.
+      const otherPr = invoke({ PR_NUMBER: '43' });
+      expect(otherPr.cancelledIds).toEqual(['1007']);
+      expect(otherPr.summary).toContain('cancelled 1 active verify run(s)');
+
+      // R2-4: one transient 5xx on the live-state read must be retried, not
+      // reported as "the PR was reopened".
+      const blip = invoke({ STUB_STATE_FAIL_ONCE: '1' });
+      expect(blip.cancelledIds).toEqual(sameRepo.cancelledIds);
+      expect(blip.stateCalls).toBeGreaterThan(1);
+      expect(blip.summary).not.toContain('no longer closed');
+
+      // R2-4: an unreadable state is annotated, never passed off as a fact.
+      const unreadable = invoke({ STUB_PR_STATE: 'fail' });
+      expect(unreadable.cancelledIds).toEqual([]);
+      expect(unreadable.stateCalls).toBe(3);
+      expect(unreadable.stdout).toContain(
+        '::warning::Could not confirm PR #42 state; refusing to cancel.',
+      );
+      expect(unreadable.summary).toContain('Could not confirm PR #42 state');
+      expect(unreadable.summary).not.toContain('no longer closed');
+
+      // R2-5(a): reopen DURING the sweep — the pre-flight reads closed, the
+      // per-candidate re-check reads open, so the loop stops before cancelling.
+      const midReopen = invoke({ STUB_REOPEN_AFTER_FIRST: '1' });
+      expect(midReopen.cancelledIds).toEqual([]);
+      expect(midReopen.summary).toContain('reopened while cancelling');
+
       // Malformed / empty PR_NUMBER must refuse without any cancel call.
       const bad = invoke({ PR_NUMBER: '42; rm -rf /' });
       expect(bad.cancelledIds).toEqual([]);
@@ -420,6 +465,13 @@ const bodyArg = () => {
   }
   return '';
 };
+const bump = (k) => {
+  const f = process.env.COUNTS_FILE;
+  const o = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : {};
+  o[k] = (o[k] || 0) + 1;
+  fs.writeFileSync(f, JSON.stringify(o));
+  return o[k];
+};
 if (all.includes('api user')) { console.log('qwen-code-review-bot'); process.exit(0); }
 if (all.includes('/collaborators/')) { console.log('write'); process.exit(0); }
 if (all.includes('--json state,isDraft,mergeable')) {
@@ -427,7 +479,9 @@ if (all.includes('--json state,isDraft,mergeable')) {
   process.exit(0);
 }
 if (all.includes('--json state --jq .state')) {
+  const n = bump('state');
   if (process.env.STUB_FAIL_POST_STATE) process.exit(1);
+  if (process.env.STUB_FAIL_POST_STATE_ONCE && n === 1) process.exit(1);
   console.log(process.env.STUB_POST_STATE || 'OPEN');
   process.exit(0);
 }
@@ -463,8 +517,20 @@ if (all.includes('/issues/7/comments') && !all.includes('--method GET')) {
   );
   if (process.env.STUB_FAIL_STATUS_POST && !fileBody) process.exit(1);
   const arr = load();
-  arr.push({ id: 555, user: { login: 'qwen-code-review-bot' }, body: bodyArg() });
+  const id = 555 + arr.length;
+  arr.push({ id, user: { login: 'qwen-code-review-bot' }, body: bodyArg() });
   save(arr);
+  if (!fileBody) {
+    const n = bump('post');
+    // Transient blip: the write never landed, the retry must succeed.
+    if (process.env.STUB_FAIL_STATUS_POST_ONCE && n === 1) {
+      save(load().filter((c) => c.id !== id));
+      process.exit(1);
+    }
+    // Edge 502 AFTER the write committed: the comment exists but the client
+    // saw an error. A blind re-POST would strand a duplicate running comment.
+    if (process.env.STUB_POST_COMMITTED_BUT_FAILED && n === 1) process.exit(1);
+  }
   process.exit(0);
 }
 if (all.includes('/pulls/7')) {
@@ -481,8 +547,10 @@ process.exit(0);
 
       const work = join(dir, 'work');
       mkdirSync(work, { recursive: true });
+      const countsFile = join(dir, 'counts.json');
       const runChain = (extraEnv = {}) => {
         writeFileSync(stateFile, '[]');
+        writeFileSync(countsFile, '{}');
         const temp = mkdtempSync(join(dir, 'run-'));
         const out = join(temp, 'out');
         writeFileSync(out, '');
@@ -493,6 +561,7 @@ process.exit(0);
             ...process.env,
             PATH: `${dir}:${process.env.PATH}`,
             STATE_FILE: stateFile,
+            COUNTS_FILE: countsFile,
             GH_TOKEN: 'x',
             GITHUB_REPOSITORY: 'QwenLM/qwen-code',
             GITHUB_RUN_ID: '9001',
@@ -515,6 +584,9 @@ process.exit(0);
           const i = l.indexOf('=');
           if (i > 0) outputs[l.slice(0, i)] = l.slice(i + 1);
         }
+        const commentsAfterResolve = JSON.parse(
+          readFileSync(stateFile, 'utf8'),
+        );
         const p = spawnSync('bash', ['-c', publishScript], {
           cwd: work,
           encoding: 'utf8',
@@ -545,6 +617,8 @@ process.exit(0);
         return {
           resolveStatus: r.status,
           resolveStdout: r.stdout,
+          counts: JSON.parse(readFileSync(countsFile, 'utf8')),
+          commentsAfterResolve,
           outputs,
           comments: JSON.parse(readFileSync(stateFile, 'utf8')),
         };
@@ -633,6 +707,80 @@ process.exit(0);
       expect(mergedAfterPost.comments[0].body).not.toContain(
         'verify-state=running',
       );
+
+      // R2-5(b): the retries exist for a TRANSIENT blip — pin the success path
+      // and the attempt count, so `for attempt in 1 2 3` cannot shrink to 1.
+      const postBlip = runChain({ STUB_FAIL_STATUS_POST_ONCE: '1' });
+      expect(postBlip.resolveStatus).toBe(0);
+      expect(postBlip.outputs.decision).toBe('run');
+      expect(postBlip.counts.post).toBe(2);
+      expect(postBlip.comments).toHaveLength(1);
+
+      const stateBlip = runChain({ STUB_FAIL_POST_STATE_ONCE: '1' });
+      expect(stateBlip.resolveStatus).toBe(0);
+      expect(stateBlip.outputs.decision).toBe('run');
+      expect(stateBlip.counts.state).toBe(2);
+
+      // R2-2: the POST committed server-side but the client saw an error. The
+      // retry must ADOPT that comment, not create a second `running` one that
+      // publish-verify (which finalizes only the newest) would never clear.
+      const adopted = runChain({ STUB_POST_COMMITTED_BUT_FAILED: '1' });
+      expect(adopted.resolveStatus).toBe(0);
+      expect(adopted.outputs.decision).toBe('run');
+      expect(adopted.counts.post).toBe(1);
+      expect(adopted.commentsAfterResolve).toHaveLength(1);
+      expect(
+        adopted.commentsAfterResolve.filter((c) =>
+          c.body.includes('verify-state=running'),
+        ),
+      ).toHaveLength(1);
+
+      // R2-5(c): the infrastructure exits were chosen for the AUTOMATIC lane's
+      // silence rule — a requested round and an automatic one must both leave
+      // a notice, never a silently dropped round.
+      for (const env of [
+        { STUB_FAIL_STATUS_POST: '1', STUB_POST_STATE: 'OPEN' },
+        { STUB_FAIL_POST_STATE: '1' },
+      ]) {
+        const auto = runChain({ ...env, AUTOMATIC_ROUND: 'true' });
+        expect(auto.resolveStatus).toBe(1);
+        expect(auto.comments).toHaveLength(1);
+        expect(auto.comments[0].body).toContain('infrastructure failure');
+        expect(auto.comments[0].body).not.toContain('verify-state=running');
+      }
+
+      // R2-5(d): producer -> consumer marker contract, end to end. Feed the
+      // body Resolve PR ACTUALLY emitted into the cancel workflow's own jq
+      // filter; reordering the header must break extraction even though every
+      // marker substring is still present.
+      const emitted = runChain({ STUB_POST_STATE: 'OPEN' })
+        .commentsAfterResolve[0].body;
+      const consumer = doc.jobs['cancel-verify'].steps[0].run;
+      const filter = consumer.match(
+        /jq -sr --arg bot "\$VERIFY_BOT_LOGIN" \\\n\s*'([\s\S]*?)' \\\n/,
+      )?.[1];
+      expect(filter).toBeTruthy();
+      const extract = (body) =>
+        spawnSync(
+          'jq',
+          ['-sr', '--arg', 'bot', 'qwen-code-review-bot', filter],
+          {
+            input: JSON.stringify([
+              { id: 1, user: { login: 'qwen-code-review-bot' }, body },
+            ]),
+            encoding: 'utf8',
+          },
+        );
+      const good = extract(emitted);
+      expect(good.status, good.stderr).toBe(0);
+      expect(good.stdout.trim()).toBe('9001');
+      // Same markers, blank line moved after the first marker line.
+      const reordered = emitted.replace(
+        '<!-- qwen-triage:verify -->\n',
+        '<!-- qwen-triage:verify -->\n\n',
+      );
+      expect(reordered).toContain('<!-- qwen-triage:verify-state=running -->');
+      expect(extract(reordered).stdout.trim()).toBe('');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -22,7 +22,10 @@
 #    head branch, so `pull_requests[].number == PR` alone misses the run.
 #    Runs created before `run-name` landed still match via that field, or via
 #    `head_repository.full_name == GITHUB_REPOSITORY && head_branch == PR_HEAD_BRANCH`
-#    when `pull_requests` is empty.
+#    when `pull_requests` is empty — but ONLY when the run carries no pin.
+#    `pull_requests` is computed from the PRs open at read time, so two PRs on
+#    one head branch each list both numbers; letting a pinned run match through
+#    the legacy arms would cancel the OTHER (still open) PR's round.
 # 2. `issue_comment` runs (both same-repo and fork PRs): GitHub's Runs API
 #    populates `pull_requests` on `issue_comment` runs with unrelated PRs on
 #    `main` (e.g. `[84, 8, 2]`) and exposes no `concurrency.group` field, so
@@ -75,15 +78,33 @@ jobs:
             exit 0
           fi
 
-          # Fail-closed live state check: if the PR was already reopened (or
-          # state cannot be confirmed closed), refuse to cancel anything.
+          # Fail-closed live state check, with three distinct answers:
+          #   0 = confirmed closed, 1 = confirmed NOT closed, 2 = unreadable.
+          # A single 5xx / secondary rate limit must not be reported as "the PR
+          # was reopened", so the read is retried like the producer's, and an
+          # unreadable answer is annotated rather than passed off as a fact.
+          # No retry may let a cancel proceed without a confirmed `closed`.
           check_pr_still_closed() {
-            local st
-            st="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.state' 2>/dev/null || true)"
-            [ "$st" = "closed" ]
+            local st attempt
+            for attempt in 1 2 3; do
+              st="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.state' 2>/dev/null || true)"
+              if [ -n "$st" ]; then
+                [ "$st" = "closed" ] && return 0
+                return 1
+              fi
+              [ "$attempt" -lt 3 ] && sleep 2
+            done
+            return 2
           }
-          if ! check_pr_still_closed; then
-            echo "PR #${PR_NUMBER} is no longer closed (or state unreadable); skipping cancellation." >> "$GITHUB_STEP_SUMMARY"
+          pr_state_rc=0
+          check_pr_still_closed || pr_state_rc=$?
+          if [ "$pr_state_rc" -ne 0 ]; then
+            if [ "$pr_state_rc" -eq 2 ]; then
+              echo "::warning::Could not confirm PR #${PR_NUMBER} state; refusing to cancel."
+              echo "Could not confirm PR #${PR_NUMBER} state after retries; no runs cancelled." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "PR #${PR_NUMBER} is no longer closed; skipping cancellation." >> "$GITHUB_STEP_SUMMARY"
+            fi
             exit 0
           fi
 
@@ -109,8 +130,13 @@ jobs:
           # their display_title, so an unanchored match would let a crafted
           # subject ("... PR/Issue #42 ...") drag another PR's run in, and
           # `#42` would also match `#423`.
-          # Legacy fallback (pre-run-name runs): `pull_requests[].number == PR`
-          # or empty `pull_requests` matching same-repo `head_branch`.
+          # Legacy fallback, ONLY for runs with no pin: `pull_requests[].number
+          # == PR`, or empty `pull_requests` matching same-repo `head_branch`.
+          # A pinned run must never be reachable through those arms — GitHub
+          # builds `pull_requests` from the PRs OPEN AT READ TIME whose head
+          # matches, so two same-repo PRs on one head branch (a backport to a
+          # release branch is the ordinary case) each list both numbers, and
+          # closing B would otherwise cancel A's in-flight round.
           if [ "${PR_HEAD_REPO:-}" = "$GITHUB_REPOSITORY" ]; then
             source1_read_ok=true
             for status in in_progress queued waiting pending; do
@@ -126,12 +152,17 @@ jobs:
                       | select(.event == "pull_request_target")
                       | select(
                           ((.display_title // "") | test("^Qwen Triage — PR/Issue #" + ($pr | tostring) + "(\\b|$)"))
-                          or any(.pull_requests[]?; .number == $pr)
                           or (
-                            ((.pull_requests // []) | length == 0)
-                            and ($branch != "")
-                            and .head_repository.full_name == $repo
-                            and .head_branch == $branch
+                            ((.display_title // "") | startswith("Qwen Triage — PR/Issue #") | not)
+                            and (
+                              any(.pull_requests[]?; .number == $pr)
+                              or (
+                                ((.pull_requests // []) | length == 0)
+                                and ($branch != "")
+                                and .head_repository.full_name == $repo
+                                and .head_branch == $branch
+                              )
+                            )
                           )
                         )
                       | select($closed_at == "" or ((.created_at // "") <= $closed_at))
@@ -201,6 +232,7 @@ jobs:
 
           cancelled=0
           skipped=0
+          failed=0
           for rid in "${candidate_ids[@]}"; do
             # Defence in depth: confirm the run belongs to qwen-triage.yml, is
             # not already completed, and predates this close event.
@@ -228,9 +260,17 @@ jobs:
             fi
             # Re-verify PR is still closed right before sending `/cancel` so a
             # reopen occurring mid-loop cannot have its new run cancelled.
-            if ! check_pr_still_closed; then
+            # An unreadable read skips THIS candidate, not the whole sweep.
+            loop_rc=0
+            check_pr_still_closed || loop_rc=$?
+            if [ "$loop_rc" -eq 1 ]; then
               echo "PR #${PR_NUMBER} reopened while cancelling; stopping." >> "$GITHUB_STEP_SUMMARY"
               break
+            fi
+            if [ "$loop_rc" -eq 2 ]; then
+              echo "::warning::Could not confirm PR #${PR_NUMBER} state before cancelling run ${rid}; skipping it."
+              skipped=$((skipped + 1))
+              continue
             fi
             err_file="$(mktemp)"
             if gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/cancel" >/dev/null 2>"$err_file"; then
@@ -240,8 +280,10 @@ jobs:
               echo "Run ${rid} already finished or cancelled (HTTP 409)."
             else
               echo "::warning::Failed to cancel run ${rid}: $(head -n 1 "$err_file")"
+              echo "Failed to cancel run ${rid}: $(head -n 1 "$err_file")" >> "$GITHUB_STEP_SUMMARY"
+              failed=$((failed + 1))
             fi
             rm -f "$err_file"
           done
 
-          echo "PR #${PR_NUMBER} closed: cancelled ${cancelled} active verify run(s) (checked ${#candidate_ids[@]}, skipped ${skipped})." >> "$GITHUB_STEP_SUMMARY"
+          echo "PR #${PR_NUMBER} closed: cancelled ${cancelled} active verify run(s) (checked ${#candidate_ids[@]}, skipped ${skipped}, failed ${failed})." >> "$GITHUB_STEP_SUMMARY"
