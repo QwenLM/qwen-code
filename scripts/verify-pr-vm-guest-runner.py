@@ -60,6 +60,9 @@ SHARED_FS_TYPES = frozenset({"virtiofs", "9p", "vboxsf", "vmhgfs", "fuse.sshfs"}
 OID_RE = re.compile(r"^[0-9a-f]{40}$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 SKILL_DIGEST_RE = re.compile(r"^[0-9a-f]{12}$")
+# Always bypass HTTP_PROXY/HTTPS_PROXY/ALL_PROXY for loopback model-bridge calls
+# so host proxy env vars can neither break health checks nor leak round tokens.
+_DIRECT_HTTP_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def resolve_vsock_script(explicit_path=None):
@@ -230,7 +233,7 @@ def verify_model_proxy_health(host, port, expected_nonce, timeout=10.0):
     url = f"http://{host}:{port}/__health"
     req = urllib.request.Request(url, method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _DIRECT_HTTP_OPENER.open(req, timeout=timeout) as resp:
             body = resp.read().decode("utf-8", errors="replace").strip()
             if resp.status != 200:
                 raise RuntimeError(f"model-proxy /__health returned HTTP {resp.status}")
@@ -561,7 +564,25 @@ def upload_memory_artifacts(vsock_mod, upload_ns, artifacts_map):
     return 0
 
 
+def _validate_runtime_args(args):
+    for name in ("cid", "workload_timeout"):
+        val = getattr(args, name)
+        if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
+            raise RuntimeError(f"invalid --{name.replace('_', '-')}: expected positive integer")
+    for name in ("collector_port", "input_port", "model_port"):
+        val = getattr(args, name)
+        if (
+            not isinstance(val, int)
+            or isinstance(val, bool)
+            or not (1 <= val <= MAX_VSOCK_PORT)
+        ):
+            raise RuntimeError(
+                f"invalid --{name.replace('_', '-')}: expected 32-bit vsock port in 1..{MAX_VSOCK_PORT}"
+            )
+
+
 def run_guest_round(args):
+    _validate_runtime_args(args)
     vsock_script = resolve_vsock_script(args.vsock_script)
     vsock_mod = load_vsock_module(vsock_script)
 
@@ -675,13 +696,18 @@ def run_guest_round(args):
         proxy = manifest.get("modelProxy")
         if proxy is not None:
             raw_port = proxy.get("port")
-            negotiated_port = (
-                raw_port
-                if isinstance(raw_port, int)
+            if raw_port is None:
+                negotiated_port = args.model_port
+            elif (
+                isinstance(raw_port, int)
                 and not isinstance(raw_port, bool)
                 and 1 <= raw_port <= MAX_VSOCK_PORT
-                else args.model_port
-            )
+            ):
+                negotiated_port = raw_port
+            else:
+                raise RuntimeError(
+                    f"invalid manifest.modelProxy.port: expected 32-bit vsock port in 1..{MAX_VSOCK_PORT}"
+                )
             bridge_proc, b_host, b_port = start_model_bridge(
                 vsock_script,
                 cid=args.cid,
@@ -762,6 +788,12 @@ def run_guest_round(args):
                 except OSError:
                     pass
                 raise RuntimeError(f"workload exited with rc={workload_rc}")
+            # Reap any remaining background children in the workload session
+            # before uploading artifacts_dir so nothing can mutate files mid-upload.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
             upload_dir = artifacts_dir
         else:
             if proxy is not None and bridge_url is not None:
@@ -775,7 +807,7 @@ def run_guest_round(args):
                     method="POST",
                 )
                 try:
-                    with urllib.request.urlopen(probe_req, timeout=15.0) as resp:
+                    with _DIRECT_HTTP_OPENER.open(probe_req, timeout=15.0) as resp:
                         resp.read(4096)
                         model_probe_status = resp.status
                 except urllib.error.HTTPError as exc:

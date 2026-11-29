@@ -2388,4 +2388,323 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
     },
     30_000,
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'bypasses HTTP_PROXY for loopback model-bridge calls, validates CLI numeric flags and manifest.modelProxy.port fail-closed, and reaps background session children after rc==0 workload exit',
+    async () => {
+      const root = makeTempDir('vgr-hard-');
+      const repoDir = join(root, 'repo');
+      const { baseRefOid, headRefOid } = makeTwoCommitRepo(repoDir);
+      const ctx = makeHostContext(root, baseRefOid, headRefOid);
+
+      const goldenKernel = join(root, 'k');
+      const goldenRootfs = join(root, 'r');
+      writeFileSync(goldenKernel, 'k');
+      writeFileSync(goldenRootfs, 'r');
+      const cleanNet = join(root, 'net');
+      mkdirSync(join(cleanNet, 'lo'), { recursive: true });
+      const cleanMounts = join(root, 'mounts');
+      writeFileSync(cleanMounts, 'proc /proc proc rw 0 0\n');
+
+      // 1. CLI numeric flag validation (matching cmdline qwen.* rules)
+      for (const badArgs of [
+        ['--collector-port', '4294967295'],
+        ['--input-port', '0'],
+        ['--model-port', '-5'],
+        ['--cid', '0'],
+        ['--workload-timeout', '0'],
+      ]) {
+        const res = spawnSync('python3', [GUEST_RUNNER_PY, ...badArgs], {
+          encoding: 'utf8',
+          timeout: 5_000,
+        });
+        expect(res.status).not.toBe(0);
+        expect(res.stderr).toMatch(/invalid --/);
+      }
+
+      // 2. Host HTTP_PROXY/http_proxy/ALL_PROXY must NOT hijack loopback 127.0.0.1
+      // model-bridge health checks or self-test probes (or leak Authorization).
+      const upstream = http.createServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 'direct-ok' }));
+      });
+      await new Promise((ok) => upstream.listen(0, '127.0.0.1', ok));
+      const upstreamPort = upstream.address().port;
+
+      const currentUid = process.getuid() > 0 ? process.getuid() : 65534;
+      const currentGid = process.getgid() > 0 ? process.getgid() : 65534;
+
+      try {
+        const proxyVault = join(root, 'vp');
+        const proxyPlan = buildFirecrackerLaunchPlan({
+          runId: 'px1',
+          jailBaseDir: join(root, 'jp'),
+          firecrackerBin: '/opt/firecracker',
+          jailerBin: '/opt/jailer',
+          vmmUid: currentUid,
+          vmmGid: currentGid,
+          vsockPort: 52,
+          inputVsockPort: 53,
+          modelVsockPort: 54,
+        });
+        let proxyGuestExit = null;
+        let proxyGuestStderr = '';
+        const proxyRes = await runHardwareRound({
+          contextPath: ctx.path,
+          contextSha256: ctx.sha256,
+          launcherDir: join(root, 'lp'),
+          vaultDir: proxyVault,
+          approvedRoots: [root],
+          plan: proxyPlan,
+          sourceKernelPath: goldenKernel,
+          sourceRootfsPath: goldenRootfs,
+          stageAssets: true,
+          applyChown: false,
+          runChecker: true,
+          roundInput: { repoDir, baseRefOid, headRefOid },
+          modelProxy: {
+            baseUrl: `http://127.0.0.1:${upstreamPort}/v1`,
+            apiKey: 'secret-proxy-bypass-test',
+            maxRequests: 4,
+          },
+          launchBackend: async ({
+            collectorSocketPath,
+            inputSocketPath,
+            proxyInfo,
+          }) => {
+            const poisonedEnv = {
+              ...process.env,
+              HTTP_PROXY: 'http://127.0.0.1:1',
+              http_proxy: 'http://127.0.0.1:1',
+              HTTPS_PROXY: 'http://127.0.0.1:1',
+              https_proxy: 'http://127.0.0.1:1',
+              ALL_PROXY: 'http://127.0.0.1:1',
+            };
+            delete poisonedEnv.NO_PROXY;
+            delete poisonedEnv.no_proxy;
+            const child = spawn(
+              'python3',
+              [
+                GUEST_RUNNER_PY,
+                '--vsock-script',
+                GUEST_VSOCK_PY,
+                '--work-dir',
+                join(root, 'wp'),
+                '--unix-collector',
+                collectorSocketPath,
+                '--unix-input',
+                inputSocketPath,
+                '--unix-model',
+                proxyInfo.socketPath,
+                '--urandom-path',
+                join(root, 'urp'),
+                '--sys-net-dir',
+                cleanNet,
+                '--proc-mounts',
+                cleanMounts,
+              ],
+              { env: poisonedEnv, stdio: ['ignore', 'pipe', 'pipe'] },
+            );
+            child.stderr.on('data', (d) => {
+              proxyGuestStderr += d.toString();
+            });
+            await new Promise((ok) =>
+              child.once('exit', (code) => {
+                proxyGuestExit = code;
+                ok();
+              }),
+            );
+            return {
+              workerPid: child.pid,
+              supervisorPid: child.pid,
+              workerExe: 'python3',
+              expectedExeTokens: ['python'],
+              child,
+            };
+          },
+        });
+        expect(proxyGuestExit, proxyGuestStderr).toBe(0);
+        expect(proxyRes.ok, JSON.stringify(proxyRes.errors)).toBe(true);
+        expect(proxyRes.checkExitCode).toBe(0);
+        const proxyRt = JSON.parse(
+          readFileSync(join(proxyVault, 'logs', 'guest-runtime.json'), 'utf8'),
+        );
+        expect(proxyRt.modelProbeStatus).toBe(200);
+
+        // 3. Explicit invalid manifest.modelProxy.port (e.g. 4294967295) fails closed
+        // instead of silently falling back to --model-port.
+        const badPortProbe = join(root, 'bad-manifest-port.py');
+        const badPortLog = join(root, 'bad-port-uploaded.json');
+        writeFileSync(
+          badPortProbe,
+          [
+            'import json, os, pathlib, sys',
+            'GREETING = b"QWEN-VERIFY-V1\\n"',
+            'ACK = b"OK\\n"',
+            'UPLOAD_CHUNK_SIZE = 2048',
+            'def cmd_fetch_inputs(ns):',
+            '    out = pathlib.Path(ns.out)',
+            '    out.mkdir(parents=True, exist_ok=True)',
+            '    manifest = {',
+            '        "runId": "bad-port-1",',
+            '        "repo": "QwenLM/qwen-code",',
+            '        "prNumber": 18581,',
+            `        "baseRefOid": ${JSON.stringify(baseRefOid)},`,
+            `        "headRefOid": ${JSON.stringify(headRefOid)},`,
+            '        "bundleSha256": "0" * 64,',
+            '        "bundleBytes": 64,',
+            '        "entropyHex": "a" * 64,',
+            '        "modelProxy": {"port": 4294967295, "nonce": "n1", "token": "t1", "basePath": "/v1"},',
+            '    }',
+            '    (out / "manifest.json").write_text(json.dumps(manifest))',
+            '    (out / "entropy.hex").write_text("a" * 64 + "\\n")',
+            `    (out / "round.bundle").write_text("# v2 git bundle\\n" + ${JSON.stringify(headRefOid)} + " refs/heads/head\\n-" + ${JSON.stringify(baseRefOid)} + "\\n\\n")`,
+            '    return 0',
+            'class _FakeSock:',
+            '    def __enter__(self): return self',
+            '    def __exit__(self, *a): return False',
+            '    def sendall(self, b): pass',
+            '    def recv(self, n): return b"OK\\n"',
+            'def connect_endpoint(ns, timeout=30.0): return _FakeSock()',
+            'def recv_exact(sock, n): return ACK',
+            'def send_frame(sock, kind, payload):',
+            '    if kind == "C" and b"guest-lifecycle-error" in payload:',
+            `        pathlib.Path(${JSON.stringify(badPortLog)}).write_bytes(payload)`,
+          ].join('\n') + '\n',
+        );
+        const badPortRun = spawnSync(
+          'python3',
+          [
+            GUEST_RUNNER_PY,
+            '--vsock-script',
+            badPortProbe,
+            '--work-dir',
+            join(root, 'wbp'),
+            '--skip-materialize',
+            '--urandom-path',
+            join(root, 'urbp'),
+            '--sys-net-dir',
+            cleanNet,
+            '--proc-mounts',
+            cleanMounts,
+          ],
+          { encoding: 'utf8', timeout: 10_000 },
+        );
+        expect(badPortRun.status).not.toBe(0);
+        expect(badPortRun.stderr).toMatch(/invalid manifest\.modelProxy\.port/);
+
+        // 4. Background child left in the workload's session after rc==0 exit is reaped
+        // before artifacts_dir upload completes.
+        const bgPidFile = join(root, 'bg-child.pid');
+        const bgWorkload = join(root, 'bg-wl.sh');
+        writeFileSync(
+          bgWorkload,
+          [
+            '#!/bin/sh',
+            'set -eu',
+            `sleep 60 >/dev/null 2>&1 &`,
+            `echo "$!" > ${JSON.stringify(bgPidFile)}`,
+            'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm (bg-reap).\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
+            'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/verdict.txt"',
+            'printf \'{"pass":1,"fail":0,"total":1}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
+            'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/comment.md"',
+            'exit 0',
+          ].join('\n') + '\n',
+          { mode: 0o755 },
+        );
+        chmodSync(bgWorkload, 0o755);
+
+        const bgVault = join(root, 'vbg');
+        const bgPlan = buildFirecrackerLaunchPlan({
+          runId: 'bg1',
+          jailBaseDir: join(root, 'jbg'),
+          firecrackerBin: '/opt/firecracker',
+          jailerBin: '/opt/jailer',
+          vmmUid: currentUid,
+          vmmGid: currentGid,
+          vsockPort: 52,
+          inputVsockPort: 53,
+        });
+        let bgGuestExit = null;
+        let bgGuestStderr = '';
+        const bgRes = await runHardwareRound({
+          contextPath: ctx.path,
+          contextSha256: ctx.sha256,
+          launcherDir: join(root, 'lbg'),
+          vaultDir: bgVault,
+          approvedRoots: [root],
+          plan: bgPlan,
+          sourceKernelPath: goldenKernel,
+          sourceRootfsPath: goldenRootfs,
+          stageAssets: true,
+          applyChown: false,
+          runChecker: true,
+          roundInput: { repoDir, baseRefOid, headRefOid },
+          launchBackend: async ({ collectorSocketPath, inputSocketPath }) => {
+            const child = spawn(
+              'python3',
+              [
+                GUEST_RUNNER_PY,
+                '--vsock-script',
+                GUEST_VSOCK_PY,
+                '--work-dir',
+                join(root, 'wbg'),
+                '--unix-collector',
+                collectorSocketPath,
+                '--unix-input',
+                inputSocketPath,
+                '--workload',
+                bgWorkload,
+                '--urandom-path',
+                join(root, 'urbg'),
+                '--sys-net-dir',
+                cleanNet,
+                '--proc-mounts',
+                cleanMounts,
+              ],
+              { stdio: ['ignore', 'pipe', 'pipe'] },
+            );
+            child.stderr.on('data', (d) => {
+              bgGuestStderr += d.toString();
+            });
+            await new Promise((ok) =>
+              child.once('exit', (code) => {
+                bgGuestExit = code;
+                ok();
+              }),
+            );
+            return {
+              workerPid: child.pid,
+              supervisorPid: child.pid,
+              workerExe: 'python3',
+              expectedExeTokens: ['python'],
+              child,
+            };
+          },
+        });
+        expect(bgGuestExit, bgGuestStderr).toBe(0);
+        expect(bgRes.ok, JSON.stringify(bgRes.errors)).toBe(true);
+        expect(bgRes.checkExitCode).toBe(0);
+        const bgPid = Number(readFileSync(bgPidFile, 'utf8').trim());
+        expect(bgPid).toBeGreaterThan(0);
+        let alive = true;
+        try {
+          process.kill(bgPid, 0);
+        } catch (err) {
+          alive = err.code !== 'ESRCH';
+        }
+        if (alive) {
+          try {
+            process.kill(bgPid, 'SIGKILL');
+          } catch {
+            // ignore
+          }
+        }
+        expect(alive).toBe(false);
+      } finally {
+        upstream.close();
+      }
+    },
+    30_000,
+  );
 });
