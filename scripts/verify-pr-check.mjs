@@ -2270,7 +2270,7 @@ function splitTranslationDetailsBlocks(lines, fenced) {
   const translationSectionStates = [];
   const translationFoldIds = [];
   let foldSerial = 0;
-  const enclosingSection = historySectionStates(lines, fenced);
+  const translationSourceIdx = [];
   let inTranslationDepth = 0;
 
   const hasClosingDetails = (fromIndex) => {
@@ -2290,7 +2290,8 @@ function splitTranslationDetailsBlocks(lines, fenced) {
     if (fenced[i]) {
       if (inTranslationDepth > 0) {
         translationLines.push(line);
-        translationSectionStates.push(enclosingSection.states[i]);
+        translationSectionStates.push(false);
+        translationSourceIdx.push(i);
         translationFoldIds.push(foldSerial);
         translationFenced.push(true);
       } else {
@@ -2314,7 +2315,8 @@ function splitTranslationDetailsBlocks(lines, fenced) {
           const inner = restAfterSummary.replace(/<\/details>\s*$/i, '');
           if (inner.trim() !== '') {
             translationLines.push(inner);
-            translationSectionStates.push(enclosingSection.states[i]);
+            translationSectionStates.push(false);
+            translationSourceIdx.push(i);
             translationFoldIds.push(foldSerial);
             translationFenced.push(false);
           }
@@ -2324,7 +2326,8 @@ function splitTranslationDetailsBlocks(lines, fenced) {
           inTranslationDepth = netAfterLine;
           if (restAfterSummary.trim() !== '') {
             translationLines.push(restAfterSummary);
-            translationSectionStates.push(enclosingSection.states[i]);
+            translationSectionStates.push(false);
+            translationSourceIdx.push(i);
             translationFoldIds.push(foldSerial);
             translationFenced.push(false);
           }
@@ -2369,7 +2372,8 @@ function splitTranslationDetailsBlocks(lines, fenced) {
             : '';
         if (beforeClose.trim() !== '') {
           translationLines.push(beforeClose);
-          translationSectionStates.push(enclosingSection.states[i]);
+          translationSectionStates.push(false);
+          translationSourceIdx.push(i);
           translationFoldIds.push(foldSerial);
           translationFenced.push(false);
         }
@@ -2380,13 +2384,22 @@ function splitTranslationDetailsBlocks(lines, fenced) {
         continue;
       }
       translationLines.push(line);
-      translationSectionStates.push(enclosingSection.states[i]);
+      translationSectionStates.push(false);
+      translationSourceIdx.push(i);
       translationFoldIds.push(foldSerial);
       translationFenced.push(false);
       continue;
     }
     mainLines.push(line);
     mainFenced.push(false);
+  }
+  // The enclosing heading is a property of the BODY: a heading inside one
+  // fold must not leak into the state another fold inherits.
+  const bodyOnly = lines.slice();
+  for (const idx of translationSourceIdx) bodyOnly[idx] = '';
+  const bodyStates = historySectionStates(bodyOnly, fenced);
+  for (let k = 0; k < translationSectionStates.length; k++) {
+    translationSectionStates[k] = bodyStates.states[translationSourceIdx[k]];
   }
   return {
     mainLines,
@@ -2927,6 +2940,72 @@ function extractBlockingFindingsFromSection(
   return findings.length > 0 ? findings : summaryTableFindings;
 }
 
+// A finding's own statement, separated from any lead-in about earlier items.
+// An id written `R2-1: …` IS the current id (the last such id wins), and ids
+// after it are references. Without that form, a bare id followed by a fix
+// predicate (`R1-8 was fixed, but …`, `R1-8 已修复。…`, `R1-8 (fixed last round) …`)
+// is a lead-in: it is dropped, so neither its id nor its files can pair two
+// unrelated defects. `R1-1: Closed sessions …` keeps its id — the colon form
+// wins over the status word.
+const FIX_PREDICATE_AFTER_ID_RE =
+  /^[\s]*(?:(?:was|were|are|is|has been|have been|now)\s+)?(?:fixed|resolved|closed|verified|superseded)(?![\w-])|^[\s]*(?:已在|已在上一轮|已|在上一轮|上轮)?(?:修复|解决|关闭|验证|取代)/i;
+// ASCII `.`/`;` end a clause only before whitespace/end, so the dot inside
+// `legacy.ts` is not a sentence end; CJK `。`/`；` need no following space.
+const LEAD_IN_BOUNDARY_RE =
+  /[。；]|[.;](?=\s|$)|,\s*(?:but|however)\b|，\s*但/g;
+
+const SEVERITY_LEAD_RE =
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:\[|【)?(?:P0|P1|Critical|Blocker)(?:\]|】)?(?:\*\*|__)?[:：]?\s*/i;
+
+function currentStatement(text) {
+  // The severity marker is not part of the statement: without dropping it the
+  // leading-id scan never reaches a lead-in like `**[P1]** R1-8 was fixed.`.
+  let rest = text.replace(SEVERITY_LEAD_RE, '');
+  // Colon-form ids state the current item; the last one wins and the text after
+  // it is the statement. Ids before it are lead-ins, ids after it references.
+  let colonEnd = -1;
+  let colonId = null;
+  for (const m of rest.matchAll(BODY_LEDGER_ID_CROSSREF_RE)) {
+    if (/^\s*[:：]/.test(rest.slice(m.index + m[0].length))) {
+      colonEnd = m.index + m[0].length;
+      colonId = m[0].toLowerCase();
+    }
+  }
+  if (colonEnd >= 0) {
+    return {
+      text: rest.slice(colonEnd).replace(/^\s*[:：]\s*/, ''),
+      id: colonId,
+    };
+  }
+  // Otherwise strip leading historical clauses.
+  for (;;) {
+    const trimmed = rest.replace(/^[\s\-*]+/, '');
+    // `R1-8 (fixed last round) …` / `R1-8（已修复）…`: the id regex may already
+    // have consumed the opening bracket, so match the parenthetical here.
+    const parenLead = new RegExp(
+      String.raw`^${FINDING_ID_TOKEN_SOURCE}\s*(?:\(([^)]*)\)|（([^）]*)）)`,
+      'i',
+    ).exec(trimmed);
+    if (
+      parenLead &&
+      FIX_PREDICATE_AFTER_ID_RE.test(parenLead[1] ?? parenLead[2] ?? '')
+    ) {
+      rest = trimmed.slice(parenLead[0].length);
+      continue;
+    }
+    const idMatch = LEADING_LEDGER_ID_RE.exec(trimmed);
+    if (!idMatch) return { text: rest, id: null };
+    const after = trimmed.slice(idMatch[0].length);
+    if (!FIX_PREDICATE_AFTER_ID_RE.test(after)) {
+      return { text: rest, id: idMatch[1].toLowerCase() };
+    }
+    LEAD_IN_BOUNDARY_RE.lastIndex = 0;
+    const b = LEAD_IN_BOUNDARY_RE.exec(after);
+    if (!b) return { text: '', id: null };
+    rest = after.slice(b.index + b[0].length);
+  }
+}
+
 function isPairingToken(tok) {
   if (!tok || GENERIC_SEVERITY_TOKENS.has(tok)) return false;
   if (/^\d+$/.test(tok) || /^#\d+$/.test(tok)) return false;
@@ -3075,8 +3154,8 @@ function buildFindingRecord(
   const severity = severityMatch ? severityMatch[1].toUpperCase() : null;
   const numMatch = /^\s*(?:>\s*)*(\d+)[.)]\s+/.exec(normalizedFirstLine);
   const listNumber = numMatch ? Number(numMatch[1]) : null;
-  const { leadingFindingId, pairingFindingId, identityClaims } =
-    collectFindingIdentity(firstLine, tableMeta);
+  const collected = collectFindingIdentity(firstLine, tableMeta);
+  const identityClaims = collected.identityClaims;
 
   // Strip URLs, PR/comment citation tokens, and body ledger cross-references
   // (`R1-1`, `R2-F1`, `F1`, `P-F1`, `R-1`) before collecting pairing tokens so
@@ -3086,22 +3165,26 @@ function buildFindingRecord(
   // columns: a shared business account (`acct-42`) or a shared prior finding
   // (`R1-8`) cannot make two rows the same finding, so only description-like
   // cells contribute technical tokens.
+  // Strip lead-ins per cell: inside a row the lead-in is not at the start of
+  // the joined text, so a whole-row scan would never reach it.
   const pairingText =
     tableMeta?.cells && tableMeta.referenceCols
       ? tableMeta.cells
           .filter((_, idx) => !tableMeta.referenceCols.has(idx))
+          .map((cell) => currentStatement(cell).text)
           .join(' | ')
       : rawText;
-  // A lead-in about an earlier item must not shadow this finding's own id:
-  // identity is the SET of ids the row states, so a shared prior reference plus
-  // differing own ids still reads as two findings.
+  // Pairing evidence comes from the CURRENT defect: a lead-in about an earlier
+  // item contributes neither its id nor its files, and ids after the current
+  // one are references ("see also"), not identity.
+  const current = currentStatement(pairingText);
+  // Prose identity comes from the CURRENT statement too: a lead-in id must not
+  // become the pairing token either. Table rows keep their column-based id.
+  const leadingFindingId = tableMeta ? collected.leadingFindingId : current.id;
+  const pairingFindingId = tableMeta ? collected.pairingFindingId : current.id;
   const ledgerIds = new Set();
-  for (const m of pairingText.matchAll(BODY_LEDGER_ID_CROSSREF_RE)) {
-    // `R1-1.5` is a decimal, not the id `R1-1`.
-    if (/^\.\d/.test(pairingText.slice(m.index + m[0].length))) continue;
-    ledgerIds.add(m[0].toLowerCase());
-  }
-  const withoutUrls = pairingText
+  if (current.id) ledgerIds.add(current.id);
+  const withoutUrls = current.text
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/(?:issuecomment-|discussion_r|pullrequestreview-)\d+/gi, ' ')
     .replace(BODY_LEDGER_ID_CROSSREF_RE, ' ');
@@ -3147,10 +3230,19 @@ function buildFindingRecord(
   };
 }
 
+function sameSubjectToken(a, b) {
+  if (a === b) return true;
+  // `src/codec.ts` and `codec.ts` name the same file.
+  if (a.includes('/') || b.includes('/')) {
+    return a.endsWith('/' + b) || b.endsWith('/' + a);
+  }
+  return false;
+}
+
 function tokenOverlapCount(a, b) {
   let count = 0;
   for (const tok of a) {
-    if (b.has(tok)) count++;
+    if ([...b].some((other) => sameSubjectToken(tok, other))) count++;
   }
   return count;
 }

@@ -9834,3 +9834,160 @@ describe('bilingual pairing shape cross-product', () => {
     expect(found.some((f) => f.excerpt.includes('R1-3'))).toBe(true);
   });
 });
+
+// Full family sweep: lead-ins about earlier items, "see also" references and
+// path spellings must never change the count; only the CURRENT defect's id and
+// subjects decide it. Expectations come from intent, so any regression in the
+// dimension space fails here rather than waiting for a sampled repro.
+describe('lead-in / reference / subject family', () => {
+  const fold = (en, zh) =>
+    `${en}\n\n<details>\n<summary>中文说明</summary>\n\n${zh}\n\n</details>`;
+  const LEAD = [
+    ['', ''],
+    ['R1-8 was fixed. ', 'R1-8 已修复。'],
+    ['R1-8 was fixed, but ', 'R1-8 已修复，但'],
+    ['R1-8 was fixed; ', 'R1-8 已修复；'],
+    ['R1-8 (fixed last round) ', 'R1-8（已修复）'],
+    ['R1-8: fixed last round. ', 'R1-8: 已修复。'],
+    ['R1-8 was fixed in 9a77864b. ', 'R1-8 已在 9a77864b 修复。'],
+    ['R1-8 was fixed in `9a77864b`. ', 'R1-8 已在 `9a77864b` 修复。'],
+    ['R1-8 was fixed in the previous round. ', 'R1-8 已在上一轮修复。'],
+    ['R1-8, R1-9 were fixed. ', 'R1-8、R1-9 已修复。'],
+    ['R1-8 was fixed in `legacy.ts`. ', 'R1-8 已在 `legacy.ts` 修复。'],
+  ];
+  const CUR = [
+    ['R2-1: ', 'R2-1: ', false],
+    ['R2-1: ', 'R2-2: ', true],
+    ['', '', false],
+  ];
+  const REF = [
+    ['', ''],
+    [' (see also R2-2)', '（另见 R2-2）'],
+    [' (see also R2-2)', '（另见 R2-1）'],
+    [' (see also R1-8)', ''],
+  ];
+  const SUB = [
+    ['in `export.ts` lose notes', '在 `export.ts` 导出丢备注', false],
+    ['in `export.ts` lose notes', '在 `import.ts` 重试重复创建订单', true],
+    ['in `src/codec.ts` lose notes', '在 `codec.ts` 导出丢备注', false],
+    ['lose the invoice notes', '丢失发票备注', false],
+  ];
+  it('counts by the current defect across 528 prose shapes', () => {
+    let cases = 0;
+    for (const [le, lz] of LEAD)
+      for (const [ce, cz, idConflict] of CUR)
+        for (const [re, rz] of REF)
+          for (const [se, sz, subConflict] of SUB) {
+            const want = idConflict || subConflict ? 2 : 1;
+            const body = fold(
+              `**[P1]** ${le}${ce}${se}${re}.`,
+              `**[P1]** ${lz}${cz}${sz}${rz}。`,
+            );
+            expect(
+              extractBlockingFindings(body).length,
+              JSON.stringify({ le, ce, cz, re, sz, want }),
+            ).toBe(want);
+            cases += 1;
+          }
+    expect(cases).toBe(528);
+  });
+
+  it('counts by the current defect across 648 table shapes', () => {
+    const SEP = '| --- | --- | --- |';
+    const HEADERS = [
+      [
+        '| Finding ID | Severity | Finding |',
+        '| 发现编号 | 严重度 | 发现 |',
+        'id',
+      ],
+      [
+        '| Previous finding | Severity | Finding |',
+        '| 历史发现 | 严重度 | 发现 |',
+        'prior',
+      ],
+      ['| Severity | Finding | Detail |', '| 严重度 | 发现 | 细节 |', 'none'],
+    ];
+    const IDS = [
+      ['R2-1', 'R2-1', false],
+      ['R2-1', 'R2-2', true],
+    ];
+    const SECT = [
+      ['', false],
+      ['## Previous findings (still open)\n\n', true],
+    ];
+    const TLEAD = [LEAD[0], LEAD[1], LEAD[2], LEAD[4], LEAD[7], LEAD[10]];
+    const TREF = [REF[0], REF[1], REF[2]];
+    const TSUB = [
+      ['`export.ts` drops notes', '`export.ts` 导出丢备注', false],
+      ['`export.ts` drops notes', '`import.ts` 重试重复创建订单', true],
+      ['`src/codec.ts` drops notes', '`codec.ts` 导出丢备注', false],
+    ];
+    let cases = 0;
+    for (const [hEn, hZh, role] of HEADERS)
+      for (const [idEn, idZh, idConflict] of IDS)
+        for (const [le, lz] of TLEAD)
+          for (const [re, rz] of TREF)
+            for (const [se, sz, subConflict] of TSUB)
+              for (const [pre, inHistory] of SECT) {
+                const identifies =
+                  role === 'id' || (role === 'prior' && inHistory);
+                const want = subConflict || (identifies && idConflict) ? 2 : 1;
+                const rowEn =
+                  role === 'none'
+                    ? `| P1 | ${le}${se}${re} | x |`
+                    : `| ${idEn} | P1 | ${le}${se}${re} |`;
+                const rowZh =
+                  role === 'none'
+                    ? `| P1 | ${lz}${sz}${rz} | x |`
+                    : `| ${idZh} | P1 | ${lz}${sz}${rz} |`;
+                const body = fold(
+                  `${pre}${hEn}\n${SEP}\n${rowEn}`,
+                  `${hZh}\n${SEP}\n${rowZh}`,
+                );
+                expect(
+                  extractBlockingFindings(body).length,
+                  JSON.stringify({ hEn, idEn, idZh, le, re, sz, pre, want }),
+                ).toBe(want);
+                cases += 1;
+              }
+    expect(cases).toBe(648);
+  });
+
+  it('never absorbs an unpaired item when the two sides list different counts', () => {
+    // N-vs-M: with no ids and no technical subjects left after the lead-in is
+    // stripped, nothing may pair — the extra item must stay unverified.
+    const leads = [
+      ['', ''],
+      ['R1-8 was fixed. ', 'R1-8 已修复。'],
+      ['R1-8 was fixed in `legacy.ts`. ', 'R1-8 已在 `legacy.ts` 修复。'],
+    ];
+    for (const [le, lz] of leads) {
+      const body =
+        `**[P1]** ${le}导出发票丢备注。\n\n**[P1]** ${le}保存设置后丢失键盘焦点。\n\n` +
+        `<details>\n<summary>中文说明</summary>\n\n**[P1]** ${lz}重复导入会生成两份订单。\n\n</details>`;
+      expect(extractBlockingFindings(body).length, JSON.stringify({ le })).toBe(
+        3,
+      );
+    }
+  });
+
+  it('keeps a heading inside one fold out of the next fold inherited state', () => {
+    const hist = (h, rows) => `${h}\n| --- | --- | --- |\n${rows.join('\n')}`;
+    const body =
+      '### 概览\n\n<details>\n<summary>中文说明</summary>\n\n说明文字。\n\n</details>\n\n' +
+      '## Previous findings (still open)\n\n' +
+      hist('| Previous finding | Severity | Finding |', [
+        '| R1-1 | P1 | `codec.ts` drops notes. |',
+        '| R1-2 | P1 | `codec.ts` retry duplicates. |',
+      ]) +
+      '\n\n<details>\n<summary>中文说明</summary>\n\n' +
+      hist('| 历史发现 | 严重度 | 发现 |', [
+        '| R1-2 | P1 | `codec.ts` 重试重复创建订单。 |',
+        '| R1-3 | P1 | `codec.ts` 把空金额存为零。 |',
+      ]) +
+      '\n\n</details>';
+    const found = extractBlockingFindings(body);
+    expect(found.length).toBe(3);
+    expect(found.some((f) => f.excerpt.includes('R1-3'))).toBe(true);
+  });
+});
