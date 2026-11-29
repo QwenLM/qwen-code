@@ -103,9 +103,10 @@ The workflow (`qwen-triage.yml` `verify` job) guarantees:
   sibling modules required by the base worktree, or copy the repository and
   pass a separate `-Dmaven.repo.local` to the base side. Install HEAD's
   required siblings again before any further HEAD measurement.
-  This is JDK 21 only, with no database. MariaDB/MySQL failsafe integration
+  This is JDK 21 only, with no database. MySQL 8.4 failsafe integration
   tests and the hosted harness need a database and a bundled `dist/cli.js`;
-  leave them under _Not covered_. The Java 11/17 matrix stays on
+  leave them under _Not covered_ (see `references/database.md` for local
+  isolated database runs). The Java 11/17 matrix stays on
   `sdk-java.yml`.
   If the diff touches `packages/sdk-java/` or `packages/managed-agent-server/`
   and `QWEN_VERIFY_JAVA` is unset,
@@ -1777,7 +1778,10 @@ central claim the verdict is `inconclusive`, never `merge-ready`. Instance:
 MySQL or process-recovery behaviour, so a claim about SQL, transactions,
 locking, writer leases or recovery is not tested by the H2 battery; its real
 runtime is the `mysql-integration`, `hosted-harness-mysql`,
-`hosted-harness-gates` and `o4-mysql-gates` profiles.
+`hosted-harness-gates`, `o4-mysql-gates` and
+`event-transport-multi-node-gates` profiles. Packaged failover arms belong to
+`hosted-failover-e2e`. Read `references/database.md` for the isolated database
+verification recipe.
 
 **Name every triggered suite the round cannot run.** The round's environment
 carries a subset of the repository's toolchains, services and platforms. A
@@ -2870,6 +2874,16 @@ or contract version too.
   run, and how to drive the WebView through CDP. Check the Android workflow's
   trigger filters even for web-shell-only changes; report _lane never ran_
   when untriggered, and name any Android behaviour left _Not covered_.
+- **Database-backed PRs** (SQL, transactions, locking, leases, schema
+  validation or migrations, crash recovery — including
+  `packages/managed-agent-server/` on MySQL 8.4): read
+  [the database verification recipe](references/database.md) before scoping.
+  The CI `node:22-bookworm` verify container ships no database service, so
+  real-engine claims go under _Not covered_ there (and `inconclusive` when
+  central). Locally, run disposable database sidecars on a private `--internal`
+  network (or a private local server process inside an approved `vm`/`waived`
+  boundary) with a fresh database per arm and separate instances for
+  server-global state such as multi-fork InnoDB deadlock counters.
 - **Java-centred PRs** (`packages/sdk-java/` or
   `packages/managed-agent-server/`) in the CI lane: JDK 21 and Maven are
   provisioned for these diffs, gated on `QWEN_VERIFY_JAVA=1` (see

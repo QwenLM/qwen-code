@@ -7002,6 +7002,78 @@ describe('qwen-triage verify hardening round 2', () => {
     }
   });
 
+  it('pins the database verification recipe and drops stale MariaDB wording', () => {
+    const flat = verifySkill.replace(/\s+/g, ' ');
+
+    expect(flat).toContain('references/database.md');
+    expect(flat).toContain('MySQL 8.4 failsafe integration tests');
+    expect(flat).not.toContain('MariaDB/MySQL failsafe integration tests');
+
+    const databasePath = '.qwen/skills/verify-pr/references/database.md';
+    expect(existsSync(databasePath)).toBe(true);
+    const databaseFlat = readFileSync(databasePath, 'utf8').replace(
+      /\s+/g,
+      ' ',
+    );
+
+    // Generic isolation, parity, A/B hygiene and teardown invariants.
+    expect(databaseFlat).toContain('docker network create --internal');
+    expect(databaseFlat).toContain('Never use `--network host`');
+    expect(databaseFlat).toContain(
+      "blocks off-subnet `FORWARD` traffic, not packets aimed at the host's own bridge gateway",
+    );
+    expect(databaseFlat).toContain('SELECT VERSION()');
+    expect(databaseFlat).toContain('skip-name-resolve');
+    expect(databaseFlat).toContain('Fresh database per arm');
+    expect(databaseFlat).toContain(
+      'Separate instances for server-global state',
+    );
+    expect(databaseFlat).toContain('ulimit -f');
+    expect(databaseFlat).toContain('MY-012894');
+    expect(databaseFlat).toContain('Fail closed before deleting the datadir');
+
+    // Managed Agent MySQL 8.4 instantiation stays pinned to live workflow & files.
+    const ciMysqlImages = [
+      ...new Set(
+        [...sdkJavaWorkflow.matchAll(/mysql:\d+\.\d+\.\d+/g)].map((m) => m[0]),
+      ),
+    ];
+    expect(ciMysqlImages).toHaveLength(1);
+    expect(databaseFlat).toContain(ciMysqlImages[0]);
+    expect(databaseFlat).not.toContain('docker run --detach --rm');
+    expect(databaseFlat).toContain('packages/sdk-java/qwencode/pom.xml');
+    expect(databaseFlat).toContain('--innodb-use-native-aio=0 --skip-log-bin');
+    expect(databaseFlat).toContain('SET GLOBAL max_allowed_packet=134217728');
+    expect(databaseFlat).toContain('STRICT_TRANS_TABLES');
+    expect(databaseFlat).toContain(
+      'performance_schema.user_variables_by_thread',
+    );
+    expect(databaseFlat).toContain('QWEN_MANAGED_HOOK_CGROUP_ROOT');
+
+    for (const referencedFile of [
+      'packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql',
+      'integration-tests/helpers/provider-media-mysql.mjs',
+    ]) {
+      expect(databaseFlat).toContain(referencedFile);
+      expect(existsSync(referencedFile)).toBe(true);
+    }
+
+    const verificationPom = readFileSync(
+      'packages/managed-agent-server/verification/pom.xml',
+      'utf8',
+    );
+    for (const profile of [
+      'mysql-integration',
+      'hosted-harness-mysql',
+      'hosted-harness-gates',
+      'o4-mysql-gates',
+      'event-transport-multi-node-gates',
+    ]) {
+      expect(databaseFlat).toContain(`-P${profile}`);
+      expect(verificationPom).toContain(`<id>${profile}</id>`);
+    }
+  });
+
   // The maintainer's publish round used to be a paragraph retyped every time
   // ("English comment, collapsed Chinese, screenshots, my assets branch"), so
   // the request and the report could drift apart. `--publish` has to resolve
