@@ -283,12 +283,31 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       column over-counts (fail-closed), because a bare ordinal cannot be told
       apart from a business identifier.
     - Collect blocking findings from **all** comments in every inline thread
-      (including resolved maintainer blocking threads with `resolved: true`),
-      blocking standing `changeRequests`, blocking maintainer `reviewBodies`
-      (including `COMMENTED` and `APPROVED` reviews), and blocking maintainer
-      `issueComments`, while exempting only `Verdict: merge-ready`
-      `/verify-pr` reports (never `Verdict: blocked`, `findings`, or
-      `inconclusive`) and leading bot lifecycle/status headers.
+      (including resolved maintainer blocking threads with `resolved: true`,
+      while reclassifying any resolved thread whose blocking comment belongs to
+      a standing `CHANGES_REQUESTED` review as open), blocking standing
+      `changeRequests`, blocking maintainer `reviewBodies` (including
+      `COMMENTED` and `APPROVED` reviews), and blocking maintainer
+      `issueComments`, while exempting only clean `Verdict: merge-ready` /
+      `Sandboxed verification: ✅ passed` (without findings) `/verify-pr`
+      reports (stripping leading `<!-- qwen-triage:verify* -->` comment blocks
+      first; never exempting `blocked`, `findings`, or `inconclusive` reports)
+      and leading bot lifecycle/status headers (including
+      `qwen-triage:verify-state=running`).
+  - Refuse `merge-ready` when a bound host `--context` snapshot omits
+    `reviewSha256` (predates review binding), records `reviewSha256: null`, or
+    has hard review truncation (a thread with `commentCount > comments.length`
+    or `reviewBodies` filling the 100-item GraphQL window); when
+    `issueCommentCount > 100`, require disclosure under _Not covered_ before
+    `merge-ready`, and when `reviewCount > 100` with fewer than 100 maintainer
+    `reviewBodies` (excess bot/empty reviews), warn without deadlocking
+    `merge-ready`.
+  - Wire the CI `publish-verify` job (`.github/workflows/qwen-triage.yml`) to
+    sparse-checkout `scripts/verify-pr-prepare.mjs`, fetch and sha256-bind the
+    PR's live review snapshot on the trusted publisher host, and pass
+    `--context` + `--review-threads` into `verify-pr-check.mjs --publish-lane`
+    (recording `reviewSha256: null` on fetch failure so `merge-ready` fails
+    closed).
   - Validate optional `assertions.json` `reviewCoverage` entries of shape
     `{ url, finding?, status, evidence | reason }` where `status` is one of
     `reproduced | not-reproduced | not-measured | no-defect-claimed`:
@@ -297,27 +316,33 @@ the certified head `2490bb3f` using real `e2fsprogs`:
     - Allow honest `not-measured` entries for non-blocking closed threads when a
       review snapshot is present (while still refusing any `reproduced` entry or
       any `not-measured` entry matching a blocking item).
-    - Scope `no-defect-claimed` on open blocking items to PR-author comments
-      (when `prAuthor` is known from host `--context`), requiring maintainer
-      open blockers to be verified `not-reproduced` with evidence and published
-      citations while allowing `no-defect-claimed` + rationale on resolved
-      maintainer blocking threads.
+    - Refuse `no-defect-claimed` on open blocking items regardless of authorship
+      (including PR-author accounts and absent `prAuthor`) unless `reason`
+      explicitly cites another blocking item already verified `not-reproduced`
+      in the same `reviewCoverage` ledger (deduping fix-summary replies); on
+      resolved maintainer blocking threads not tied to a standing change
+      request, require either a resolving-commit OID in `reason` or a published
+      citation in `report.md`.
     - Refuse `merge-ready` if any blocking finding marked `not-reproduced` lacks
-      a matching visible citation (ignoring pasted checker diagnostic lines and
-      HTML comments) — plus explicit per-finding number disclosure (supporting
-      atomic Markdown link labels `[finding 2](urlB)`, Oxford commas,
-      findings-first comma clauses, enclosing finding headings, real GFM table
-      masks, and snapshot-anchored foreign IDs rather than arbitrary dates) — in
-      **both `report.md` and `comment.md` (when present)**.
+      a matching visible citation (ignoring pasted checker diagnostic lines —
+      including inside fenced/indented blocks — and HTML comments, and enforcing
+      a trailing non-digit boundary on anchor IDs) — plus explicit per-finding
+      number disclosure (supporting atomic Markdown link labels
+      `[finding 2](urlB)`, Oxford commas, findings-first comma clauses,
+      enclosing finding headings, real GFM table masks, and snapshot-anchored
+      foreign IDs rather than arbitrary dates) — in **both `report.md` and
+      `comment.md` (when present)**.
 
 ### 3. Skill Protocol Hardening (`.qwen/skills/verify-pr/SKILL.md`)
 
-- **Step 1 & local `--publish` gate**: Clear and capture
+- **Step 1, Step 7 & local check gates**: Clear and capture
   `~/.cache/qwen-verify/pr<n>/review-threads.sha256` whenever `prepare` writes
-  `pr<n>-review-threads.json`, and pass `--review-threads` +
-  `--review-threads-sha256` in both container and runner-backed VM publish checks
-  (updated in `scripts/tests/verify-pr-model-proxy.test.js` shell AST allowlist
-  with hostile mutation coverage).
+  `pr<n>-review-threads.json`, guard the two overview commands and container
+  step 7 with `[ -f … ]` so an absent digest never triggers a `$(cat …)` exit-2
+  usage error while every round with a captured snapshot binds
+  `--review-threads` + `--review-threads-sha256` (updated in
+  `scripts/tests/verify-pr-model-proxy.test.js` shell AST allowlist and
+  `scripts/tests/qwen-triage-workflow.test.js`).
 - **Step 3**: Document container `uid` capture and the rule prohibiting
   root-only `merge-ready` certification on permission/ownership diffs.
 - **Follow-up classification**: Require fresh-round adversarial probes (including

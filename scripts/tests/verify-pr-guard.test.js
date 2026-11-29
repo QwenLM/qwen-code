@@ -1657,11 +1657,23 @@ esac
     writeFileSync(join(rd, 'logs', 'run.log'), `container-nonce: ${NONCE}\n`);
     writeFileSync(join(rd, 'evidence', '01-ab.png'), 'png');
 
+    const revPath = join(verifyCtxDir, 'review-threads.json');
+    const revRaw = JSON.stringify({
+      threads: [],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 0,
+      issueComments: [],
+    });
+    writeFileSync(revPath, revRaw);
+    const revSha = createHash('sha256').update(revRaw, 'utf8').digest('hex');
     const ctxPath = join(verifyCtxDir, 'pr.json');
     const ctxRaw = JSON.stringify({
       repo: 'owner/repo',
       pr: 7,
       headRefOid: HEAD,
+      reviewSha256: revSha,
     });
     writeFileSync(ctxPath, ctxRaw);
     const ctxSha = createHash('sha256').update(ctxRaw, 'utf8').digest('hex');
@@ -1704,6 +1716,10 @@ esac
           verdictPath,
           '--guard-sha256',
           shaMatch ? shaMatch[1] : '0'.repeat(64),
+          '--review-threads',
+          revPath,
+          '--review-threads-sha256',
+          revSha,
           rd,
         ],
         { encoding: 'utf8' },

@@ -71,6 +71,31 @@ const GATE_RECORD = JSON.stringify({
 });
 const APPROVAL =
   'https://github.com/QwenLM/qwen-code/pull/17185#issuecomment-1234567890';
+const EMPTY_REVIEW_TEXT = JSON.stringify({
+  threads: [],
+  changeRequests: [],
+  reviewCount: 0,
+  reviewBodies: [],
+  issueCommentCount: 0,
+  issueComments: [],
+});
+const EMPTY_REVIEW_SHA256 = createHash('sha256')
+  .update(EMPTY_REVIEW_TEXT, 'utf8')
+  .digest('hex');
+
+function writeEmptyReviewBinding(parentDir, filename = 'review-threads.json') {
+  const revPath = join(parentDir, filename);
+  writeFileSync(revPath, EMPTY_REVIEW_TEXT);
+  return {
+    reviewSha256: EMPTY_REVIEW_SHA256,
+    reviewArgs: [
+      '--review-threads',
+      revPath,
+      '--review-threads-sha256',
+      EMPTY_REVIEW_SHA256,
+    ],
+  };
+}
 
 function commentApproval(overrides = {}) {
   return {
@@ -1395,13 +1420,18 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
       join(dir, 'context.json'),
       JSON.stringify({ headRefOid: 'e'.repeat(40) }),
     );
-    const hostSnapshot = join(tmpdir(), `verify-pr-host-${Date.now()}.json`);
-    tmpDirs.push(hostSnapshot);
-    writeFileSync(hostSnapshot, JSON.stringify({ headRefOid: HEAD }));
+    const hostDir = mkdtempSync(join(tmpdir(), 'verify-pr-host-pin-'));
+    tmpDirs.push(hostDir);
+    const rev = writeEmptyReviewBinding(hostDir);
+    const hostSnapshot = join(hostDir, 'pr.json');
+    writeFileSync(
+      hostSnapshot,
+      JSON.stringify({ headRefOid: HEAD, reviewSha256: rev.reviewSha256 }),
+    );
 
     const pinned = spawnSync(
       process.execPath,
-      [SCRIPT, '--context', hostSnapshot, dir],
+      [SCRIPT, '--context', hostSnapshot, ...rev.reviewArgs, dir],
       { encoding: 'utf8' },
     );
     expect(pinned.status).toBe(0);
@@ -1513,10 +1543,14 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
     // and its digest, not against the approval-shaped artifact alone.
     const approval = commentApproval();
     writeFileSync(join(dir, 'boundary.json'), JSON.stringify(approval));
+    const revDir = mkdtempSync(join(tmpdir(), 'verify-pr-rev-1516-'));
+    tmpDirs.push(revDir);
+    const rev = writeEmptyReviewBinding(revDir);
     const trustedText = JSON.stringify({
       repo: 'QwenLM/qwen-code',
       pr: 17185,
       headRefOid: HEAD,
+      reviewSha256: rev.reviewSha256,
       executionApproval: approval,
     });
     writeFileSync(hostSnapshot, trustedText);
@@ -1531,6 +1565,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
         prepared.clone,
         '--context-sha256',
         createHash('sha256').update(trustedText).digest('hex'),
+        ...rev.reviewArgs,
         prepared.dir,
       ],
       {
@@ -1589,6 +1624,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
             }),
           );
         }
+        const rev = writeEmptyReviewBinding(base);
         const trustedText = JSON.stringify({
           repo: 'QwenLM/qwen-code',
           pr: 42,
@@ -1597,13 +1633,14 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
           headRefOid: HEAD,
           author: { login: 'maintainer' },
           isCrossRepository: true,
+          reviewSha256: rev.reviewSha256,
           executionApproval: approval,
         });
         const host = join(base, 'host.json');
         writeFileSync(host, trustedText);
-        return { clone, dir, host, trustedText };
+        return { clone, dir, host, trustedText, reviewArgs: rev.reviewArgs };
       };
-      const check = ({ clone, dir, host, trustedText }) =>
+      const check = ({ clone, dir, host, trustedText, reviewArgs }) =>
         spawnSync(
           process.execPath,
           [
@@ -1614,6 +1651,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
             clone,
             '--context-sha256',
             createHash('sha256').update(trustedText).digest('hex'),
+            ...reviewArgs,
             dir,
           ],
           {
@@ -1691,10 +1729,14 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
       join(dir, 'context.json'),
       JSON.stringify({ repo: 'fork/other', pr: '43', number: 42 }),
     );
+    const revDir = mkdtempSync(join(tmpdir(), 'verify-pr-rev-1688-'));
+    tmpDirs.push(revDir);
+    const rev = writeEmptyReviewBinding(revDir);
     const trustedText = JSON.stringify({
       repo: 'QwenLM/qwen-code',
       pr: 17185,
       headRefOid: HEAD,
+      reviewSha256: rev.reviewSha256,
     });
     const hostSnapshot = hostFile('legacy-snapshot.json', trustedText);
     const result = spawnSync(
@@ -1705,6 +1747,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
         hostSnapshot,
         '--context-sha256',
         createHash('sha256').update(trustedText).digest('hex'),
+        ...rev.reviewArgs,
         dir,
       ],
       { encoding: 'utf8', env: { ...process.env, QWEN_VERIFY_CONTEXT: '' } },
@@ -1823,12 +1866,16 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
       const noContext = run(dir);
       expect(noContext.status, approval.source).toBe(1);
       expect(noContext.stdout).toMatch(/needs the host-held --context/);
+      const revDir = mkdtempSync(join(tmpdir(), 'verify-pr-rev-vm-'));
+      tmpDirs.push(revDir);
+      const rev = writeEmptyReviewBinding(revDir);
       const trustedText = JSON.stringify({
         repo: 'QwenLM/qwen-code',
         pr: 17185,
         headRefOid: HEAD,
         author: { login: 'maintainer' },
         isCrossRepository: true,
+        reviewSha256: rev.reviewSha256,
         executionApproval: approval,
       });
       const prepared = prepareArtifactWitness(dir, JSON.parse(trustedText));
@@ -1844,6 +1891,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
           hostSnapshot,
           '--context-root',
           prepared.clone,
+          ...rev.reviewArgs,
           prepared.dir,
         ],
         {
@@ -1863,6 +1911,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
           prepared.clone,
           '--context-sha256',
           createHash('sha256').update(trustedText).digest('hex'),
+          ...rev.reviewArgs,
           prepared.dir,
         ],
         {
@@ -2508,18 +2557,27 @@ describe('round-10 witnesses', () => {
         );
         writeFileSync(join(dir, 'boundary.json'), JSON.stringify(approval));
         writeFileSync(join(dir, 'evidence', '01-ab.png'), 'png');
+        const rev = writeEmptyReviewBinding(base);
         const trustedText = JSON.stringify({
           ...coordinates,
           headRefOid: HEAD,
           author: { login: 'maintainer' },
           isCrossRepository: true,
+          reviewSha256: rev.reviewSha256,
           executionApproval: approval,
         });
         const host = join(base, 'host.json');
         writeFileSync(host, trustedText);
-        return { base, clone, dir, host, trustedText };
+        return {
+          base,
+          clone,
+          dir,
+          host,
+          trustedText,
+          reviewArgs: rev.reviewArgs,
+        };
       };
-      const check = ({ dir, clone, host, trustedText }) =>
+      const check = ({ dir, clone, host, trustedText, reviewArgs }) =>
         spawnSync(
           process.execPath,
           [
@@ -2530,6 +2588,7 @@ describe('round-10 witnesses', () => {
             clone,
             '--context-sha256',
             createHash('sha256').update(trustedText).digest('hex'),
+            ...reviewArgs,
             dir,
           ],
           {
@@ -3119,11 +3178,15 @@ describe('round-14 witnesses', () => {
       );
       // A host-held copy outside the named root is accepted when its approval
       // matches and the digest binds the bytes prepare wrote.
+      const revDir = mkdtempSync(join(tmpdir(), 'verify-pr-rev-r14-'));
+      tmpDirs.push(revDir);
+      const rev = writeEmptyReviewBinding(revDir);
       const outside = join(root, '..', `host-snap-${Date.now()}.json`);
       const trustedText = JSON.stringify({
         repo: 'QwenLM/qwen-code',
         pr: 17185,
         headRefOid: HEAD,
+        reviewSha256: rev.reviewSha256,
         executionApproval: commentApproval({ reason: 'why' }),
       });
       writeFileSync(outside, trustedText);
@@ -3138,6 +3201,7 @@ describe('round-14 witnesses', () => {
           prepared.clone,
           '--context-sha256',
           createHash('sha256').update(trustedText).digest('hex'),
+          ...rev.reviewArgs,
           prepared.dir,
         ],
         { encoding: 'utf8', env: { ...process.env, QWEN_VERIFY_CONTEXT: '' } },
@@ -3625,6 +3689,7 @@ describe('R17-1 / R2-1 trust-boundary witnesses', () => {
     repo: 'QwenLM/qwen-code',
     pr: 7,
     headRefOid: HEAD,
+    reviewSha256: EMPTY_REVIEW_SHA256,
   });
   const run = (args) =>
     spawnSync(process.execPath, [SCRIPT, ...args], {
@@ -3744,9 +3809,17 @@ describe('R17-1 / R2-1 trust-boundary witnesses', () => {
     'accepts a genuine host-held snapshot outside the root (no false alias)',
     () => {
       const { base, clone, dir } = cloneLayout('verify-pr-r17c-');
+      const rev = writeEmptyReviewBinding(base);
       const outside = join(base, 'host-snapshot.json');
       writeFileSync(outside, snapshot);
-      const res = run(['--context', outside, '--context-root', clone, dir]);
+      const res = run([
+        '--context',
+        outside,
+        '--context-root',
+        clone,
+        ...rev.reviewArgs,
+        dir,
+      ]);
       expect(res.status).toBe(0);
     },
   );
@@ -3763,9 +3836,17 @@ describe('R17-1 / R2-1 trust-boundary witnesses', () => {
       populate(dir);
       const beside = join(base, 'qwen-code-verify');
       mkdirSync(beside, { recursive: true });
+      const rev = writeEmptyReviewBinding(beside);
       const host = join(beside, 'pr7.json');
       writeFileSync(host, snapshot);
-      const res = run(['--context', host, '--context-root', clone, dir]);
+      const res = run([
+        '--context',
+        host,
+        '--context-root',
+        clone,
+        ...rev.reviewArgs,
+        dir,
+      ]);
       expect(res.status).toBe(0);
     },
   );
@@ -3860,6 +3941,7 @@ describe('R17-1 / R2-1 trust-boundary witnesses', () => {
     'accepts a genuine host copy whose bytes match the digest (R2-1 control)',
     () => {
       const { base, clone, dir } = cloneLayout('verify-pr-r2-1c-');
+      const rev = writeEmptyReviewBinding(base);
       const host = join(base, 'host-snapshot.json');
       writeFileSync(host, snapshot);
       const res = run([
@@ -3869,6 +3951,7 @@ describe('R17-1 / R2-1 trust-boundary witnesses', () => {
         sha256(snapshot),
         '--context-root',
         clone,
+        ...rev.reviewArgs,
         dir,
       ]);
       expect(res.status).toBe(0);
@@ -3879,6 +3962,7 @@ describe('R17-1 / R2-1 trust-boundary witnesses', () => {
     'refuses a genuine host-held approval without a context digest through the CLI',
     () => {
       const { base, clone, dir } = cloneLayout('verify-pr-approval-digest-');
+      const rev = writeEmptyReviewBinding(base);
       const approval = localTrustApproval();
       writeFileSync(join(dir, 'boundary.json'), JSON.stringify(approval));
       const host = join(base, 'genuine-host-approval.json');
@@ -3888,6 +3972,7 @@ describe('R17-1 / R2-1 trust-boundary witnesses', () => {
         headRefOid: HEAD,
         author: { login: 'maintainer' },
         isCrossRepository: true,
+        reviewSha256: rev.reviewSha256,
         executionApproval: approval,
       });
       writeFileSync(host, trustedText);
@@ -3902,6 +3987,7 @@ describe('R17-1 / R2-1 trust-boundary witnesses', () => {
         host,
         '--context-root',
         clone,
+        ...rev.reviewArgs,
         prepared.dir,
       ]);
       expect(noDigest.status, noDigest.stdout + noDigest.stderr).toBe(1);
@@ -3916,6 +4002,7 @@ describe('R17-1 / R2-1 trust-boundary witnesses', () => {
         sha256(trustedText),
         '--context-root',
         clone,
+        ...rev.reviewArgs,
         prepared.dir,
       ]);
       expect(control.status).toBe(0, control.stdout);
@@ -3954,9 +4041,17 @@ describe('R17-1 / R2-1 trust-boundary witnesses', () => {
 
   it('discloses when a context is accepted without a digest binding', () => {
     const { base, clone, dir } = cloneLayout('verify-pr-disclose-');
+    const rev = writeEmptyReviewBinding(base);
     const host = join(base, 'host-snapshot.json');
     writeFileSync(host, snapshot);
-    const res = run(['--context', host, '--context-root', clone, dir]);
+    const res = run([
+      '--context',
+      host,
+      '--context-root',
+      clone,
+      ...rev.reviewArgs,
+      dir,
+    ]);
     expect(res.status).toBe(0);
     expect(res.stdout).toMatch(
       /no --context-sha256 binding; provenance rests on the path\/link checks alone/,
@@ -4327,12 +4422,14 @@ describe('checkExecutionRecord and microvm/provider-vm gate', () => {
 
     // Host-held context anchoring the record to this round (required since
     // an execution record without --context cannot be anchored).
+    const rev = writeEmptyReviewBinding(base);
     const hostCtx = join(base, 'host-context.json');
     const ctxText = JSON.stringify({
       repo: 'QwenLM/qwen-code',
       pr: 17185,
       baseRefOid: BASE_OID,
       headRefOid: HEAD,
+      reviewSha256: rev.reviewSha256,
       trustClassification: {
         prTrust: 'external',
         executionClass: 'hardware-isolated',
@@ -4342,7 +4439,13 @@ describe('checkExecutionRecord and microvm/provider-vm gate', () => {
     });
     writeFileSync(hostCtx, ctxText);
     const ctxSha = sha256(ctxText);
-    const anchor = ['--context', hostCtx, '--context-sha256', ctxSha];
+    const anchor = [
+      '--context',
+      hostCtx,
+      '--context-sha256',
+      ctxSha,
+      ...rev.reviewArgs,
+    ];
 
     // Rebuild the record bound to the real context digest so the positive
     // control exercises anchoring + contextDigest binding together.
@@ -5100,6 +5203,7 @@ describe('checkExecutionRecord and microvm/provider-vm gate', () => {
       hostRec,
       '--execution-record-sha256',
       boundRecSha,
+      ...rev.reviewArgs,
       `${crossLink}/../real/${basename(deepRealRound)}`,
     ]);
     expect(
@@ -5363,6 +5467,7 @@ describe('checkExecutionRecord and microvm/provider-vm gate', () => {
       hostRec,
       '--execution-record-sha256',
       boundRecSha,
+      ...rev.reviewArgs,
       nestedWtRound,
     ]);
     expect(outerHostRes.status, outerHostRes.stdout + outerHostRes.stderr).toBe(
@@ -6133,11 +6238,13 @@ describe('checkGuardVerdict and --guard / --require-guard gate', () => {
         );
         writeFileSync(join(roundDir, 'evidence', '01-ab.png'), 'png');
 
+        const rev = writeEmptyReviewBinding(hostDir);
         const hostCtxPath = join(hostDir, 'pr.json');
         const hostCtxRaw = JSON.stringify({
           repo: 'QwenLM/qwen-code',
           pr: 18494,
           headRefOid: HEAD,
+          reviewSha256: rev.reviewSha256,
         });
         writeFileSync(hostCtxPath, hostCtxRaw);
         const ctxSha = createHash('sha256')
@@ -6195,6 +6302,7 @@ describe('checkGuardVerdict and --guard / --require-guard gate', () => {
               ctxSha,
               '--context-root',
               cloneDir,
+              ...rev.reviewArgs,
               ...extraArgs,
               roundDir,
             ],
@@ -6463,12 +6571,14 @@ describe('checkGuardVerdict and --guard / --require-guard gate', () => {
           mkdirSync(join(vaultDir, 'evidence'), { recursive: true });
           mkdirSync(hostDir, { recursive: true });
 
+          const rev = writeEmptyReviewBinding(hostDir);
           const hostCtxPath = join(hostDir, 'pr.json');
           const hostCtxRaw = JSON.stringify({
             repo: 'QwenLM/qwen-code',
             pr: 18549,
             baseRefOid: BASE_OID,
             headRefOid: HEAD,
+            reviewSha256: rev.reviewSha256,
             trustClassification: {
               prTrust: 'external',
               executionClass: 'hardware-isolated',
@@ -6613,6 +6723,7 @@ describe('checkGuardVerdict and --guard / --require-guard gate', () => {
               verdictPath,
               '--guard-sha256',
               guardSha,
+              ...rev.reviewArgs,
               vaultDir,
             ],
             { encoding: 'utf8' },
@@ -10464,5 +10575,659 @@ describe('current-statement boundary family', () => {
         '### Blockers\n\n- `export.ts` drops notes when payload is empty:\n  - [P1] R2-2: `import.ts` retries duplicate orders.',
       ).length,
     ).toBe(2);
+  });
+});
+
+describe('review 6104037283 (R2-1, R2-4, R2-5, R1-1/3/4/5/10/12) witnesses', () => {
+  const fold = (en, zh) =>
+    en +
+    '\n\n<details>\n<summary>中文说明</summary>\n\n' +
+    zh +
+    '\n\n</details>';
+
+  it('R2-1: exempts real CI verify passed reports and running notices while keeping findings/blocked reports in scope', () => {
+    const passedReport = [
+      '<!-- qwen-triage:verify -->',
+      '<!-- qwen-triage:verify-run=46276507368 -->',
+      '<!-- qwen-triage:verify-head=' + HEAD + ' -->',
+      '',
+      '**Sandboxed verification: ✅ passed** - [workflow run](https://github.com/QwenLM/qwen-code/actions/runs/46276507368)',
+      '',
+      '- [P1] R2-1: verified not reproduced on head.',
+      '',
+      '— _Qwen Code · sandboxed verification_',
+    ].join('\n');
+    const runningNotice = [
+      '<!-- qwen-triage:verify -->',
+      '<!-- qwen-triage:verify-state=running -->',
+      '<!-- qwen-triage:verify-run=46271422277 -->',
+      '',
+      'Sandboxed verification started (checking [P1] items).',
+    ].join('\n');
+    const findingsReport = [
+      '<!-- qwen-triage:verify -->',
+      '<!-- qwen-triage:verify-run=46276507369 -->',
+      '',
+      '**Sandboxed verification: ✅ passed with findings** - [workflow run](https://github.com/QwenLM/qwen-code/actions/runs/46276507369)',
+      '',
+      '- [P1] R2-1: `export.ts` still drops notes.',
+      '',
+      '— _Qwen Code · sandboxed verification_',
+    ].join('\n');
+    const blockedReport = [
+      '<!-- qwen-triage:verify -->',
+      '<!-- qwen-triage:verify-run=46276507370 -->',
+      '',
+      'Verdict: blocked',
+      '',
+      '- [P1] R2-2: `import.ts` duplicates orders.',
+      '',
+      '— _Qwen Code · sandboxed verification_',
+    ].join('\n');
+
+    const res = extractBlockingReviewItems({
+      threads: [],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 4,
+      issueComments: [
+        {
+          author: 'qwen-code-review-bot',
+          association: 'MEMBER',
+          url: 'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-100001',
+          body: passedReport,
+        },
+        {
+          author: 'qwen-code-review-bot',
+          association: 'MEMBER',
+          url: 'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-100002',
+          body: runningNotice,
+        },
+        {
+          author: 'qwen-code-review-bot',
+          association: 'MEMBER',
+          url: 'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-100003',
+          body: findingsReport,
+        },
+        {
+          author: 'qwen-code-review-bot',
+          association: 'MEMBER',
+          url: 'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-100004',
+          body: blockedReport,
+        },
+      ],
+    });
+    expect(res.errors).toEqual([]);
+    expect(res.items.map((x) => x.url)).toEqual([
+      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-100003',
+      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-100004',
+    ]);
+  });
+
+  it('R1-4: ignores fenced pasted checker diagnostics and enforces trailing non-digit boundaries on comment anchors', () => {
+    const url =
+      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7239376491';
+    const reviewText = JSON.stringify({
+      threads: [],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 1,
+      issueComments: [
+        {
+          author: 'maintainer-a',
+          association: 'MEMBER',
+          url,
+          body: '**[P1]** `export.ts` drops notes.',
+        },
+      ],
+    });
+    const assertions = JSON.stringify({
+      pass: 4,
+      fail: 0,
+      total: 4,
+      reviewCoverage: [
+        {
+          url,
+          status: 'not-reproduced',
+          evidence: 'verified on head',
+        },
+      ],
+    });
+    // Fenced pasted checker error lines must NOT satisfy the citation gate.
+    for (const pasted of [
+      `\`\`\`\n  error merge-ready omits resolved blocking issue-comment ${url}\n\`\`\``,
+      `\`\`\`\n  warn assertions.json reviewCoverage omits open blocking issue-comment ${url}\n\`\`\``,
+      `\`\`\`\n  error merge-ready cannot dismiss open blocking issue-comment ${url} as no-defect-claimed\n\`\`\``,
+      // Extended ID (trailing digit `9`) must NOT satisfy the shorter ID.
+      `Verified https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-72393764919: not-reproduced.`,
+    ]) {
+      const checkRes = checkArtifacts({
+        files: validFiles({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n${pasted}\n\n## Methodology\n\n**Boundary.** Container.\n`,
+          assertions,
+        }),
+        evidence: ['01-ab.png'],
+        reviewThreadsText: reviewText,
+      });
+      expect(checkRes.errors.length, pasted).toBeGreaterThan(0);
+      expect(checkRes.errors.join('\n'), pasted).toMatch(
+        /report\.md does not reference verified blocking/,
+      );
+    }
+  });
+
+  it('R1-12 & R1-10: refuses open-blocker no-defect-claimed regardless of authorship (including PR author via main() and absent prAuthor), while allowing deduped reply to an already-verified blocker', () => {
+    const blockerUrl =
+      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7239376491';
+    const replyUrl =
+      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7239531608';
+
+    // End-to-end via CLI main() with host --context declaring PR author = wenshao:
+    // wenshao's own open [P1] review CANNOT be dismissed with no-defect-claimed.
+    const base = mkdtempSync(join(tmpdir(), 'verify-pr-r1-12-'));
+    tmpDirs.push(base);
+    const revText = JSON.stringify({
+      threads: [],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 1,
+      issueComments: [
+        {
+          author: 'wenshao',
+          association: 'OWNER',
+          url: blockerUrl,
+          body: '**[P1]** `export.ts` drops notes.',
+        },
+      ],
+    });
+    const revSha = createHash('sha256').update(revText).digest('hex');
+    const revPath = join(base, 'review-threads.json');
+    writeFileSync(revPath, revText);
+    const ctxText = JSON.stringify({
+      repo: 'QwenLM/qwen-code',
+      pr: 18609,
+      headRefOid: HEAD,
+      author: { login: 'wenshao' },
+      reviewSha256: revSha,
+    });
+    const ctxSha = createHash('sha256').update(ctxText).digest('hex');
+    const ctxPath = join(base, 'pr.json');
+    writeFileSync(ctxPath, ctxText);
+    const artDir = makeArtifactDir(
+      validFiles({
+        assertions: JSON.stringify({
+          pass: 4,
+          fail: 0,
+          total: 4,
+          reviewCoverage: [
+            {
+              url: blockerUrl,
+              status: 'no-defect-claimed',
+              reason: 'addressed by design',
+            },
+          ],
+        }),
+      }),
+      ['01-ab.png'],
+    );
+    const cliSameAuthor = spawnSync(
+      process.execPath,
+      [
+        SCRIPT,
+        '--context',
+        ctxPath,
+        '--context-sha256',
+        ctxSha,
+        '--review-threads',
+        revPath,
+        '--review-threads-sha256',
+        revSha,
+        artDir,
+      ],
+      { encoding: 'utf8', env: { ...process.env, QWEN_VERIFY_CONTEXT: '' } },
+    );
+    expect(cliSameAuthor.status, cliSameAuthor.stdout).toBe(1);
+    expect(cliSameAuthor.stdout).toMatch(
+      /merge-ready cannot dismiss open blocking/,
+    );
+
+    // Absent prAuthor (null) ALSO refuses no-defect-claimed (no fail-open!).
+    const nullAuthorRes = checkArtifacts({
+      files: validFiles({
+        assertions: JSON.stringify({
+          pass: 4,
+          fail: 0,
+          total: 4,
+          reviewCoverage: [
+            {
+              url: blockerUrl,
+              status: 'no-defect-claimed',
+              reason: 'self-referencing ' + blockerUrl,
+            },
+          ],
+        }),
+      }),
+      evidence: ['01-ab.png'],
+      reviewThreadsText: revText,
+      prAuthor: null,
+    });
+    expect(nullAuthorRes.errors.length).toBeGreaterThan(0);
+    expect(nullAuthorRes.errors.join('\n')).toMatch(
+      /merge-ready cannot dismiss open blocking/,
+    );
+
+    // A fix-summary reply citing another blocker verified `not-reproduced` in
+    // the same ledger is accepted as deduped `no-defect-claimed`.
+    const twoCommentsRev = JSON.stringify({
+      threads: [],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 2,
+      issueComments: [
+        {
+          author: 'wenshao',
+          association: 'OWNER',
+          url: blockerUrl,
+          body: '**[P1]** `export.ts` drops notes.',
+        },
+        {
+          author: 'wenshao',
+          association: 'OWNER',
+          url: replyUrl,
+          body: 'Fixed [P1] from previous comment.',
+        },
+      ],
+    });
+    const dedupedRes = checkArtifacts({
+      files: validFiles({
+        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\nVerified ${blockerUrl}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n`,
+        assertions: JSON.stringify({
+          pass: 4,
+          fail: 0,
+          total: 4,
+          reviewCoverage: [
+            {
+              url: blockerUrl,
+              status: 'not-reproduced',
+              evidence: 'verified on head',
+            },
+            {
+              url: replyUrl,
+              status: 'no-defect-claimed',
+              reason: 'author fix-summary reply to issuecomment-7239376491',
+            },
+          ],
+        }),
+      }),
+      evidence: ['01-ab.png'],
+      reviewThreadsText: twoCommentsRev,
+    });
+    expect(dedupedRes.errors).toEqual([]);
+  });
+
+  it('R1-3: refuses merge-ready when a bound host --context snapshot omits reviewSha256 (and warns on inconclusive)', () => {
+    const base = mkdtempSync(join(tmpdir(), 'verify-pr-r1-3-'));
+    tmpDirs.push(base);
+    const legacyCtxText = JSON.stringify({
+      repo: 'QwenLM/qwen-code',
+      pr: 18609,
+      headRefOid: HEAD,
+    });
+    const legacyCtxSha = createHash('sha256')
+      .update(legacyCtxText)
+      .digest('hex');
+    const legacyCtxPath = join(base, 'legacy-pr.json');
+    writeFileSync(legacyCtxPath, legacyCtxText);
+
+    const mergeDir = makeArtifactDir(validFiles(), ['01-ab.png']);
+    const refused = spawnSync(
+      process.execPath,
+      [
+        SCRIPT,
+        '--context',
+        legacyCtxPath,
+        '--context-sha256',
+        legacyCtxSha,
+        mergeDir,
+      ],
+      { encoding: 'utf8', env: { ...process.env, QWEN_VERIFY_CONTEXT: '' } },
+    );
+    expect(refused.status).toBe(1);
+    expect(refused.stdout).toMatch(/predates reviewSha256/);
+
+    const incDir = makeArtifactDir(
+      validFiles({
+        verdict: 'inconclusive\n',
+        report: `Verdict: inconclusive · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** Container.\n`,
+      }),
+      ['01-ab.png'],
+    );
+    const warned = spawnSync(
+      process.execPath,
+      [
+        SCRIPT,
+        '--context',
+        legacyCtxPath,
+        '--context-sha256',
+        legacyCtxSha,
+        incDir,
+      ],
+      { encoding: 'utf8', env: { ...process.env, QWEN_VERIFY_CONTEXT: '' } },
+    );
+    expect(warned.status, warned.stdout + warned.stderr).toBe(0);
+    expect(warned.stdout).toMatch(/predates reviewSha256/);
+  });
+
+  it('R1-1: extracts emoji/dotted tags, preserves zero-bearing defect prose, handles ### Blockers intros before tables/<details>/- None, and distinguishes category headers from business defect parents', () => {
+    expect(extractBlockingFindings('🔴 P1 — maintainer blocker')).toHaveLength(
+      1,
+    );
+    expect(extractBlockingFindings('❗ P1: maintainer blocker')).toHaveLength(
+      1,
+    );
+    expect(extractBlockingFindings('P1. maintainer blocker')).toHaveLength(1);
+    expect(extractBlockingFindings('P1.5 is not a blocker')).toHaveLength(0);
+    expect(
+      extractBlockingFindings('### 🚧 Blockers\n\n- bug a\n- bug b'),
+    ).toHaveLength(2);
+    expect(
+      extractBlockingFindings('- **Severity: P1** — cache hits: 0'),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings('- [P1] R2-1: retry reports cache hits (0)'),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        '### Blockers\n\nTwo issues:\n\n| Severity | Detail |\n| --- | --- |\n| P1 | Drops FIFO |',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        '### Blockers\n\nSee below:\n\n<details>\n<summary>Details</summary>\n\n- [P1] Real bug\n\n</details>',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings('### Blockers\n\nChecked:\n\n- None'),
+    ).toHaveLength(0);
+    // Short category header over >=2 nested [P1] items yields 2, while
+    // colon-ending business defect parent stays preserved (2).
+    expect(
+      extractBlockingFindings(
+        '### Blockers\n\n- Export issues:\n  - [P1] R2-1: `export.ts` drops notes.\n  - [P1] R2-2: `import.ts` retries duplicate orders.',
+      ),
+    ).toHaveLength(2);
+    expect(
+      extractBlockingFindings(
+        '### Blockers\n\n- Exporting invoices deletes customer notes:\n  - [P1] R2-2: `import.ts` retries duplicate orders.',
+      ),
+    ).toHaveLength(2);
+  });
+
+  it('R1-5: never merges unrelated findings sharing only a generic project command or Expected:/预期： sub-line while keeping disjoint broken commands distinct', () => {
+    // Unequal counts (2 English + 1 independent Chinese defect) sharing only
+    // `Expected: pnpm run test:unit` / `预期：pnpm run test:unit` must yield 3.
+    const body = fold(
+      [
+        '- **[P1]** Exporting invoices drops notes.',
+        '  - Expected: `pnpm run test:unit` passes.',
+        '- **[P1]** Saving settings loses keyboard focus.',
+      ].join('\n'),
+      [
+        '- **[P1]** 重复导入生成两份订单。',
+        '  - 预期：`pnpm run test:unit` 通过。',
+      ].join('\n'),
+    );
+    expect(extractBlockingFindings(body).length).toBe(3);
+    // Even without an `Expected:` prefix, sharing only a generic project
+    // command (`pnpm run test:unit`) must not trigger a Pass-1 merge.
+    const bodyDirect = fold(
+      [
+        '- **[P1]** Exporting invoices drops notes (check via `pnpm run test:unit`).',
+        '- **[P1]** Saving settings loses keyboard focus.',
+      ].join('\n'),
+      '- **[P1]** 重复导入生成两份订单（通过 `pnpm run test:unit` 检查）。',
+    );
+    expect(extractBlockingFindings(bodyDirect).length).toBe(3);
+    // Disjoint broken commands in defect bodies still stay distinct, and equal
+    // broken commands in a 1-to-1 mirror still pair cleanly.
+    expect(
+      extractBlockingFindings(
+        fold(
+          '- **[P1]** `npm run build` produces an empty package.',
+          '- **[P1]** `npm test` 跳过全部测试。',
+        ),
+      ),
+    ).toHaveLength(2);
+    expect(
+      extractBlockingFindings(
+        fold(
+          '- **[P1]** `npm run build` produces an empty package.',
+          '- **[P1]** `npm run build` 生成空包。',
+        ),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('R2-4, R2-5 & R1-10: handles reviewCount > 100 with non-full reviewBodies, issueCommentCount > 100 Not-covered disclosure, thread commentCount hard truncation, and resolved-thread no-defect-claimed rationale', () => {
+    // 1. reviewCount: 150 with complete small reviewBodies (excess bot reviews) -> merge-ready allowed with warning.
+    const excessBotReviews = JSON.stringify({
+      threads: [],
+      changeRequests: [],
+      reviewCount: 150,
+      reviewBodies: [],
+      issueCommentCount: 2,
+      issueComments: [],
+    });
+    const res150 = checkArtifacts({
+      files: validFiles(),
+      evidence: ['01-ab.png'],
+      reviewThreadsText: excessBotReviews,
+    });
+    expect(res150.errors).toEqual([]);
+    expect(res150.warnings.join('\n')).toMatch(/reviews truncated/);
+
+    // 2. issueCommentCount: 104 without Not covered disclosure -> refused; with disclosure -> allowed!
+    const issue104 = JSON.stringify({
+      threads: [],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 104,
+      issueComments: [],
+    });
+    const res104Undisclosed = checkArtifacts({
+      files: validFiles(),
+      evidence: ['01-ab.png'],
+      reviewThreadsText: issue104,
+    });
+    expect(res104Undisclosed.errors.length).toBeGreaterThan(0);
+    expect(res104Undisclosed.errors.join('\n')).toMatch(/Not covered/);
+
+    const res104Elsewhere = checkArtifacts({
+      files: validFiles({
+        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Verification\n\nTested truncation handling.\n\n## Not covered\n\nNone.\n\n## Methodology\n\n**Boundary.** Container.\n`,
+      }),
+      evidence: ['01-ab.png'],
+      reviewThreadsText: issue104,
+    });
+    expect(res104Elsewhere.errors.length).toBeGreaterThan(0);
+    expect(res104Elsewhere.errors.join('\n')).toMatch(/Not covered/);
+
+    const res104Disclosed = checkArtifacts({
+      files: validFiles({
+        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Not covered\n\nOnly the latest 100 top-level comments were snapshotted (104 total).\n\n## Methodology\n\n**Boundary.** Container.\n`,
+      }),
+      evidence: ['01-ab.png'],
+      reviewThreadsText: issue104,
+    });
+    expect(res104Disclosed.errors).toEqual([]);
+
+    // 3. Per-thread commentCount > comments.length -> hard refusal (degrade to inconclusive, no unsatisfiable paginated-audit prompt).
+    const threadTrunc = JSON.stringify({
+      threads: [
+        {
+          path: 'src/a.ts',
+          line: 10,
+          resolved: false,
+          commentCount: 55,
+          comments: [
+            {
+              url: 'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r100001',
+              author: 'm',
+              association: 'MEMBER',
+              body: 'looks fine',
+            },
+          ],
+        },
+      ],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 0,
+      issueComments: [],
+    });
+    const resThreadTrunc = checkArtifacts({
+      files: validFiles(),
+      evidence: ['01-ab.png'],
+      reviewThreadsText: threadTrunc,
+    });
+    expect(resThreadTrunc.errors.length).toBeGreaterThan(0);
+    expect(resThreadTrunc.errors.join('\n')).toMatch(
+      /degrade verdict to inconclusive/,
+    );
+    expect(resThreadTrunc.errors.join('\n')).not.toMatch(
+      /audit the full paginated review history/,
+    );
+
+    // 4. R2-5 & R1-10: resolved maintainer blocking thread with no-defect-claimed
+    //    requires a resolving-commit OID in reason or a published citation in report.md.
+    const resolvedUrl =
+      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r200001';
+    const resolvedThreadRev = JSON.stringify({
+      threads: [
+        {
+          path: 'src/codec.ts',
+          line: 12,
+          resolved: true,
+          commentCount: 1,
+          comments: [
+            {
+              url: resolvedUrl,
+              author: 'maintainer-b',
+              association: 'MEMBER',
+              body: '**[P1]** `codec.ts` drops notes.',
+            },
+          ],
+        },
+      ],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 0,
+      issueComments: [],
+    });
+    const bareDismiss = checkArtifacts({
+      files: validFiles({
+        assertions: JSON.stringify({
+          pass: 4,
+          fail: 0,
+          total: 4,
+          reviewCoverage: [
+            {
+              url: resolvedUrl,
+              status: 'no-defect-claimed',
+              reason: 'looks fixed',
+            },
+          ],
+        }),
+      }),
+      evidence: ['01-ab.png'],
+      reviewThreadsText: resolvedThreadRev,
+    });
+    expect(bareDismiss.errors.length).toBeGreaterThan(0);
+    expect(bareDismiss.errors.join('\n')).toMatch(/resolving-commit OID/);
+
+    const oidDismiss = checkArtifacts({
+      files: validFiles({
+        assertions: JSON.stringify({
+          pass: 4,
+          fail: 0,
+          total: 4,
+          reviewCoverage: [
+            {
+              url: resolvedUrl,
+              status: 'no-defect-claimed',
+              reason: 'resolved in commit 9a77864b and verified',
+            },
+          ],
+        }),
+      }),
+      evidence: ['01-ab.png'],
+      reviewThreadsText: resolvedThreadRev,
+    });
+    expect(oidDismiss.errors).toEqual([]);
+
+    // 5. R2-5: a resolved thread whose blocking comment belongs to a standing
+    //    CHANGES_REQUESTED review is reclassified as open (refuses no-defect-claimed
+    //    even with a commit OID).
+    const crUrl =
+      'https://github.com/QwenLM/qwen-code/pull/18609#pullrequestreview-900001';
+    const standingCrResolvedRev = JSON.stringify({
+      threads: [
+        {
+          path: 'src/codec.ts',
+          line: 12,
+          resolved: true,
+          commentCount: 1,
+          comments: [
+            {
+              url: resolvedUrl,
+              review: crUrl,
+              author: 'maintainer-b',
+              association: 'MEMBER',
+              body: '**[P1]** `codec.ts` drops notes.',
+            },
+          ],
+        },
+      ],
+      changeRequests: [
+        {
+          url: crUrl,
+          author: 'maintainer-b',
+          association: 'MEMBER',
+          body: 'Please address inline comment.',
+        },
+      ],
+      reviewCount: 1,
+      reviewBodies: [],
+      issueCommentCount: 0,
+      issueComments: [],
+    });
+    const standingCrRes = checkArtifacts({
+      files: validFiles({
+        assertions: JSON.stringify({
+          pass: 4,
+          fail: 0,
+          total: 4,
+          reviewCoverage: [
+            {
+              url: resolvedUrl,
+              status: 'no-defect-claimed',
+              reason: 'resolved in commit 9a77864b',
+            },
+          ],
+        }),
+      }),
+      evidence: ['01-ab.png'],
+      reviewThreadsText: standingCrResolvedRev,
+    });
+    expect(standingCrRes.errors.length).toBeGreaterThan(0);
+    expect(standingCrRes.errors.join('\n')).toMatch(
+      /merge-ready cannot dismiss open blocking/,
+    );
   });
 });

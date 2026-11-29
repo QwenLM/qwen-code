@@ -23,6 +23,7 @@ import {
 } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -7634,9 +7635,9 @@ describe('local container recipe pins', () => {
       const families = calls.map((call) => call.family);
       const actions = calls.map((call) => call.action);
       return (
-        calls.length === 29 &&
+        calls.length === 32 &&
         families.filter((family) => family === 'prepare').length === 4 &&
-        families.filter((family) => family === 'check').length === 5 &&
+        families.filter((family) => family === 'check').length === 8 &&
         families.filter((family) => family === 'guard').length === 3 &&
         families.filter((family) => family === 'watch-state').length === 12 &&
         families.filter((family) => family === 'watch-gate').length === 3 &&
@@ -10582,12 +10583,68 @@ describe('local container recipe pins', () => {
     expect(skill).toContain(
       "sed -n 's/^  review-sha256  //p' ~/.cache/qwen-verify/pr<n>/prepare.log > ~/.cache/qwen-verify/pr<n>/review-threads.sha256",
     );
-    // Pin --review-threads + --review-threads-sha256 PER RECIPE (inline publish
-    // check, container --require-guard recipe, and runner-backed VM recipe) so
-    // dropping the flag pair from any single recipe fails this test (R1-10).
-    expect(skill).toContain(
-      'node <trusted-clone>/scripts/verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" --review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json --review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" <artifact dir>',
+    // Pin --review-threads + --review-threads-sha256 PER RECIPE (guarded
+    // overview command, container step-7 self-check, container --require-guard
+    // publish recipe, and runner-backed VM recipe) so dropping the flag pair
+    // from any single recipe fails this test (R1-10 / R2-2 / R2-6).
+    const overviewCmd = [
+      'if [ -f ~/.cache/qwen-verify/pr<n>/review-threads.json ] && [ -f ~/.cache/qwen-verify/pr<n>/review-threads.sha256 ]; then',
+      '  node <trusted-clone>/scripts/verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" --review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json --review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" <artifact dir>',
+      'else',
+      '  node <trusted-clone>/scripts/verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" <artifact dir>',
+      'fi',
+    ].join('\n');
+    expect(skill).toContain(overviewCmd);
+    // R2-2: container recipe step-7 self-check passes --review-threads when captured.
+    const step7Block = skill.match(
+      /if \[ -f ~\/\.cache\/qwen-verify\/pr<n>\/review-threads\.json \] && \[ -f ~\/\.cache\/qwen-verify\/pr<n>\/review-threads\.sha256 \]; then\n\s+node "<trusted-clone>\/scripts\/verify-pr-check\.mjs" \\[\s\S]*?"\$rd" \|\| rc=\$\?/,
     );
+    expect(step7Block?.[0]).toContain(
+      '--review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json \\',
+    );
+    expect(step7Block?.[0]).toContain(
+      '--review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" \\',
+    );
+    // R2-6: running the documented overview command when review-threads.sha256
+    // is absent must NOT fail with exit 2 (usage error from empty $(cat ...)).
+    const tmpOverview = mkdtempSync(join(tmpdir(), 'verify-overview-r26-'));
+    try {
+      const cacheDir = join(tmpOverview, '.cache', 'qwen-verify', 'pr42');
+      const artDir = join(tmpOverview, 'art');
+      mkdirSync(cacheDir, { recursive: true });
+      mkdirSync(artDir, { recursive: true });
+      const ctxText = `${JSON.stringify({ repo: 'QwenLM/qwen-code', pr: 42, headRefOid: 'a'.repeat(40), reviewSha256: null })}\n`;
+      writeFileSync(join(cacheDir, 'pr.json'), ctxText);
+      writeFileSync(
+        join(cacheDir, 'pr.sha256'),
+        `${createHash('sha256').update(ctxText).digest('hex')}\n`,
+      );
+      writeFileSync(join(artDir, 'verdict.txt'), 'inconclusive\n');
+      writeFileSync(
+        join(artDir, 'report.md'),
+        `Verdict: inconclusive (${'a'.repeat(40)})\n\n## Methodology\n\n**Boundary.** Container.\n`,
+      );
+      writeFileSync(
+        join(artDir, 'assertions.json'),
+        JSON.stringify({ pass: 1, fail: 0, total: 1 }),
+      );
+      writeFileSync(
+        join(artDir, 'boundary.json'),
+        JSON.stringify({ mode: 'container', detail: 'docker uid=1000' }),
+      );
+      const renderedCmd = overviewCmd
+        .replaceAll('~/.cache', join(tmpOverview, '.cache'))
+        .replaceAll('<n>', '42')
+        .replaceAll('<trusted-clone>', process.cwd())
+        .replaceAll('<host snapshot>', join(cacheDir, 'pr.json'))
+        .replaceAll('<artifact dir>', artDir);
+      const r26 = spawnSync('bash', ['-euo', 'pipefail', '-c', renderedCmd], {
+        encoding: 'utf8',
+      });
+      expect(r26.status, r26.stdout + r26.stderr).not.toBe(2);
+    } finally {
+      rmSync(tmpOverview, { recursive: true, force: true });
+    }
     const containerPublishBlock = skill.match(
       /node <trusted-clone>\/scripts\/verify-pr-check\.mjs \\\n\s+--context ~\/\.cache\/qwen-verify\/pr<n>\/pr\.json \\\n\s+--context-sha256 "\$\(cat ~\/\.cache\/qwen-verify\/pr<n>\/pr\.sha256\)" \\\n\s+--context-root "<pr-clone>" \\\n[\s\S]*?"\$rd"/,
     );
@@ -10607,7 +10664,7 @@ describe('local container recipe pins', () => {
       '--review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" \\',
     );
     expect(flat).toContain(
-      'which `prepare` also binds via `reviewSha256` inside the host `pr.json` snapshot',
+      '`prepare` binds the review snapshot via `reviewSha256` inside the host `pr.json` snapshot',
     );
     expect(flat).toContain(
       'optional positive integer `finding` (required per finding whenever one comment lists multiple distinct blockers)',

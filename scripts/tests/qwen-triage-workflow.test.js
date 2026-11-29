@@ -2292,6 +2292,11 @@ describe('qwen-triage verify workflow', () => {
     expect(flat).toContain(
       "A standing change request's body or any formal review body that carries one of those blocking tags requires its own `reviewCoverage` entry and blocks `merge-ready` while `not-measured`",
     );
+    // R2-5: resolved maintainer threads whose blocking comment belongs to a
+    // standing CHANGES_REQUESTED review are reclassified as open blocking items.
+    expect(flat).toContain(
+      'A resolved maintainer thread whose blocking comment belongs to a standing `CHANGES_REQUESTED` review is reclassified as an **open** blocking item',
+    );
     expect(flat).toContain(
       'a finding the previous-finding table already carries keeps that row instead of a second one here',
     );
@@ -2312,10 +2317,13 @@ describe('qwen-triage verify workflow', () => {
     expect(flat).toContain(
       'central claim, or an open blocking review thread, from being tested',
     );
-    // A blocker that is not open, left unmeasured, is disclosed, not
-    // silently covered.
+    // Resolved maintainer blocking threads must be accounted for under merge-ready;
+    // non-blocking closed threads left unmeasured are disclosed on the verdict line.
     expect(flat).toContain(
-      'the verdict line says how many there are, so a `merge-ready` cannot read as having checked them',
+      'Every resolved maintainer blocking thread must also be accounted for in `reviewCoverage` and cannot remain `not-measured` under `merge-ready`',
+    );
+    expect(flat).toContain(
+      'the verdict line notes any skipped non-blocking threads',
     );
     expect(flat).toContain(
       'the verdict line also gives the open blocking threads measured out of their total and how many of the others were left unmeasured',
@@ -5922,6 +5930,7 @@ describe('qwen-triage verify hardening round 2', () => {
       'scripts/upload-aliyun-oss-assets.js',
       'scripts/release-script-utils.js',
       'scripts/verify-pr-check.mjs',
+      'scripts/verify-pr-prepare.mjs',
       'scripts/lib/',
     ]);
   });
@@ -8055,10 +8064,16 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(verifySkill).toContain(
       '--context-out ~/.cache/qwen-verify/pr<n>/pr.json',
     );
-    // Both checker overview spellings carry the context and review-threads binding flags.
+    // Both checker overview spellings carry the context binding and guarded review-threads flags (R2-6).
     expect(
       verifySkill.split(
-        'verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" --review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json --review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" <artifact dir>',
+        [
+          'if [ -f ~/.cache/qwen-verify/pr<n>/review-threads.json ] && [ -f ~/.cache/qwen-verify/pr<n>/review-threads.sha256 ]; then',
+          '  node <trusted-clone>/scripts/verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" --review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json --review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" <artifact dir>',
+          'else',
+          '  node <trusted-clone>/scripts/verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" <artifact dir>',
+          'fi',
+        ].join('\n'),
       ).length - 1,
     ).toBeGreaterThanOrEqual(2);
     // Both prepare overview spellings point at the step-1 digest capture.
@@ -9033,12 +9048,139 @@ describe('qwen-triage verify publish fidelity', () => {
       expect(script.indexOf('"gate":"ci-lane"')).toBeLessThan(
         script.indexOf('VERIFY_PR_CHECK'),
       );
-      // The publish job passes its own --publish-lane signal: only under
-      // it does the checker honor the ci-lane record.
+      // The publish job passes its own --publish-lane signal AND binds the
+      // live review snapshot (--context + --review-threads) when VERIFY_HEAD_OID
+      // is pinned (R2-3 / F1).
       expect(script).toContain('--publish-lane "$(dirname "$REPORT")"');
+      expect(script).toContain(
+        'check_extra_args+=(--context "$pub_ctx_dir/pr.json" --context-sha256 "$pub_ctx_sha")',
+      );
+      expect(script).toContain(
+        'check_extra_args+=(--review-threads "$pub_ctx_dir/review-threads.json" --review-threads-sha256 "$pub_rev_sha")',
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // R2-3 / F1 behavioral proof: when VERIFY_HEAD_OID is pinned on the publish
+  // lane, publish-verify fetches the PR's review snapshot, binds --context and
+  // --review-threads, refuses merge-ready over an uncovered maintainer [P1],
+  // refuses merge-ready on GraphQL fetch failure (reviewSha256=null), and
+  // passes once reviewCoverage + report.md cover the blocker.
+  it('enforces blocking review coverage on the CI publish lane via live snapshot binding', () => {
+    const HEAD40 = 'a'.repeat(40);
+    const BLOCKER_URL =
+      'https://github.com/QwenLM/qwen-code/pull/7999#issuecomment-7239376491';
+    const makeReviewPages = () =>
+      JSON.stringify([
+        {
+          data: {
+            repository: {
+              pullRequest: {
+                latestOpinionatedReviews: { nodes: [] },
+                reviews: { totalCount: 0, nodes: [] },
+                comments: {
+                  totalCount: 1,
+                  nodes: [
+                    {
+                      createdAt: '2026-11-29T00:00:00Z',
+                      updatedAt: '2026-11-29T00:00:00Z',
+                      url: BLOCKER_URL,
+                      body: '**[P1]** `export.ts` drops notes.',
+                      author: { login: 'maintainer-a' },
+                      authorAssociation: 'MEMBER',
+                      isMinimized: false,
+                    },
+                  ],
+                },
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes: [],
+                },
+              },
+            },
+          },
+        },
+      ]);
+
+    const runCase = ({ graphqlBody, graphqlExit = 0, report, assertions }) => {
+      const dir = fixture();
+      try {
+        const gqlPath = join(dir, 'gql.json');
+        writeFileSync(gqlPath, graphqlBody);
+        writeFileSync(
+          join(dir, 'gh'),
+          [
+            '#!/usr/bin/env bash',
+            'if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then',
+            `  cat "${gqlPath}"`,
+            `  exit ${graphqlExit}`,
+            'fi',
+            'for a in "$@"; do case "$a" in body=@*) cp "${a#body=@}" "$GH_STUB_OUT";; esac; done',
+            'case "$*" in *user*--jq*) echo qwen-code-ci-bot ;; *comments*GET*) echo "[]" ;; esac',
+            'exit 0',
+          ].join('\n'),
+          { mode: 0o755 },
+        );
+        const art = join(dir, 'work', 'verify-results', 'prA-verify-1');
+        writeFileSync(join(art, 'report.md'), report);
+        writeFileSync(join(art, 'assertions.json'), assertions);
+        writeFileSync(join(art, 'verdict.txt'), 'merge-ready\n');
+        return publish(dir, {
+          NAME: 'review-gate',
+          AGENT_VERDICT: 'merge-ready',
+          VERIFY_HEAD_OID: HEAD40,
+          VERIFY_PR_PREPARE: join(
+            process.cwd(),
+            'scripts',
+            'verify-pr-prepare.mjs',
+          ),
+        });
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    // 1. Uncovered open maintainer [P1] must refuse merge-ready.
+    const uncovered = runCase({
+      graphqlBody: makeReviewPages(),
+      report: `Verdict: merge-ready (${HEAD40})\n\n## Methodology\n\n**Boundary.** Container.\n`,
+      assertions: JSON.stringify({ pass: 10, fail: 0, total: 10 }),
+    });
+    expect(uncovered.log).toMatch(/merge-ready omits open blocking/);
+    expect(uncovered.body).not.toContain('merge-ready (agent verdict)');
+    expect(uncovered.body).toContain('was not trusted');
+
+    // 2. GraphQL fetch failure records reviewSha256=null and refuses merge-ready.
+    const fetchFail = runCase({
+      graphqlBody: '',
+      graphqlExit: 1,
+      report: `Verdict: merge-ready (${HEAD40})\n\n## Methodology\n\n**Boundary.** Container.\n`,
+      assertions: JSON.stringify({ pass: 10, fail: 0, total: 10 }),
+    });
+    expect(fetchFail.log).toMatch(/reviewSha256=null/);
+    expect(fetchFail.body).not.toContain('merge-ready (agent verdict)');
+
+    // 3. Covered + cited blocking item passes merge-ready cleanly.
+    const covered = runCase({
+      graphqlBody: makeReviewPages(),
+      report: `Verdict: merge-ready (${HEAD40})\n\nVerified ${BLOCKER_URL}: not-reproduced.\n\n## Methodology\n\n**Boundary.** Container.\n`,
+      assertions: JSON.stringify({
+        pass: 10,
+        fail: 0,
+        total: 10,
+        reviewCoverage: [
+          {
+            url: BLOCKER_URL,
+            status: 'not-reproduced',
+            evidence: 'verified on head',
+          },
+        ],
+      }),
+    });
+    expect(covered.body).toContain('merge-ready (agent verdict)');
+    expect(covered.body).not.toContain('was not trusted');
   });
 
   // The artifact tree is PR-writable: a boundary.json symlink planted there

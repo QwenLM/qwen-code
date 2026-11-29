@@ -81,29 +81,47 @@ const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const CI_VERIFY_FOOTER = /^— _Qwen Code · sandboxed verification_$/;
 const IGNORED_BOT_COMMENT_HEADER =
   /^\s*<!--\s*(?:qwen-triage:verify-state=running|qwen-triage\s+lifecycle|qwen-review-fallback|qwen-release-comment|qwen-autofix|pr-ui-verify|qwen-pr-precheck|qwen-review-ack|qwen-resolve-result|td-patrol|qwen:web-shell-visuals|pr-evidence)\b/i;
-const VERIFY_REPORT_HEADER_RE = /^\s*<!--\s*qwen-verify\b/i;
+const VERIFY_REPORT_HEADER_RE =
+  /^\s*<!--\s*(?:qwen-triage:verify|qwen-verify)\b/i;
+const LEADING_HTML_COMMENT_LINE_RE = /^\s*<!--[\s\S]*?-->\s*$/;
+const LEADING_DECORATION_SOURCE = String.raw`(?:(?:\p{Extended_Pictographic}|\uFE0F|\u200D|[‼⁉❗❓❌⚠])+\s*)*`;
 const PR_URL_COORDINATES_RE =
   /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[#/?].*)?$/;
 const BRACKET_BLOCKING_TAG_RE =
   /(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)(?!\()/i;
-const LEADING_BACKTICK_BRACKET_TAG_RE =
-  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?`(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)`/i;
-const LEADING_FORMATTED_BLOCKING_TAG_RE =
-  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*(?:P0|P1|Critical|Blocker)\.?\*\*|__(?:P0|P1|Critical|Blocker)\.?__|`(?:P0|P1|Critical|Blocker)`)(?:\s+\S)/i;
-const LIST_P0_P1_TAG_RE =
-  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)(?:P0|P1)(?:\.?(?:\s+\S|[（(])|、\s*\S)/i;
+const LEADING_BACKTICK_BRACKET_TAG_RE = new RegExp(
+  String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:\*\*|__)?` +
+    '`(?:\\[|【)\\s*(?:P0|P1|Critical|Blocker)\\s*(?:\\]|】)`',
+  'iu',
+);
+const LEADING_FORMATTED_BLOCKING_TAG_RE = new RegExp(
+  String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:\*\*(?:P0|P1|Critical|Blocker)\.?\*\*|__(?:P0|P1|Critical|Blocker)\.?__|${'`'}(?:P0|P1|Critical|Blocker)${'`'})(?:\s+\S)`,
+  'iu',
+);
+const LIST_P0_P1_TAG_RE = new RegExp(
+  String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)${LEADING_DECORATION_SOURCE}(?:P0|P1)(?:\.?(?:\s+\S|[（(])|、\s*\S)`,
+  'iu',
+);
 const TRANSLATION_SUMMARY_RE =
   /^\s*<summary>\s*(?:中文说明|中文|Chinese(?:\s+(?:summary|translation))?)\s*<\/summary>\s*$/i;
-const LINE_LEADING_BLOCKING_TAG_RE =
-  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker|Blockers)(?:\*\*|__|`)?(?:\s*(?:[:：—–-]|$|\(|（))/i;
-const BLOCKING_SECTION_HEADING_RE =
-  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?(?:P0|P1|Critical|Blocker|Blockers)(?:\*\*|__)?(?:\s*\(\s*[1-9]\d*\s*\))?\s*[:：]?\s*$/i;
+const LINE_LEADING_BLOCKING_TAG_RE = new RegExp(
+  String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:(?:\*\*|__|${'`'})?(?:P0|P1)(?:\*\*|__|${'`'})?(?:\s*(?:[:：—–-]|$|\(|（)|\.\s+\S)|(?:\*\*|__|${'`'})?(?:Critical|Blocker|Blockers)(?:\*\*|__|${'`'})?(?:\s*(?:[:：—–-]|$|\(|（)))`,
+  'iu',
+);
+const BLOCKING_SECTION_HEADING_RE = new RegExp(
+  String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:\*\*|__)?(?:P0|P1|Critical|Blocker|Blockers)(?:\*\*|__)?(?:\s*\(\s*[1-9]\d*\s*\))?\s*[:：]?\s*$`,
+  'iu',
+);
 const SEVERITY_KV_BLOCKING_TAG_RE =
   /(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
-const LEADING_SEVERITY_KV_NO_COLON_RE =
-  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)(?:\*\*|__)?\s+(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
-const ZERO_OR_NONE_BLOCKING_LINE_RE =
-  /(?:[:：—–-]\s*(?:\*\*|__)?\s*(?:none|0|n\/a|无)\s*(?:\*\*|__)?\s*$|\(\s*0\s*\)\s*$)/i;
+const LEADING_SEVERITY_KV_NO_COLON_RE = new RegExp(
+  String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:\*\*|__)?(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)(?:\*\*|__)?\s+(?:\*\*|__|${'`'})?(?:P0|P1|Critical|Blocker)\b`,
+  'iu',
+);
+const ZERO_OR_NONE_PAYLOAD_RE =
+  /^(?:(?:\*\*|__|`)?(?:none|0|n\/a|无)(?:\*\*|__|`)?\.?|\(\s*0\s*\)|（\s*0\s*）)\s*$/i;
+const EXPLICIT_ZERO_BLOCKERS_LINE_RE =
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?(?:(?:0|no|zero|无)\s+(?:open\s+)?(?:blocking\s+)?(?:P0|P1|P0\/P1|Critical|Blockers?)(?:s|\s+(?:findings?|items?|issues?))?|(?:P0\/P1|P0\s*\/\s*P1)\s*(?:[:：—–-]\s*(?:\*\*|__|`)?(?:none|0|n\/a|无)(?:\*\*|__|`)?|\(\s*0\s*\)))\.?(?:\*\*|__)?\s*$/i;
 const NONE_ONLY_LINE_RE =
   /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:none|0|n\/a|无)\.?\s*$/i;
 const TABLE_SEVERITY_HEADER_RE =
@@ -179,7 +197,13 @@ const TABLE_SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
 const REVIEW_ANCHOR_TOKEN_RE =
   /(?:issuecomment-|discussion_r|pullrequestreview-)\d+/g;
 const PASTED_CHECKER_ERROR_LINE_RE =
-  /^\s*(?:error\s+)?(?:report\.md does not reference verified blocking|comment\.md does not reference verified blocking|merge-ready omits open blocking|merge-ready with blocking review item)/i;
+  /^\s*(?:>\s*)*(?:(?:error|warn)\s+)?(?:report\.md does not reference verified blocking|comment\.md does not reference verified blocking|merge-ready omits (?:open|resolved) blocking|merge-ready with blocking review item|merge-ready cannot dismiss (?:open|resolved) blocking|assertions\.json reviewCoverage omits (?:open|resolved) blocking)/i;
+// Project-wide test/build/lint commands without a specific file target: kept in
+// `descriptionTokens` so two defects naming DIFFERENT broken commands still
+// conflict, while Pass-1 bilingual merging requires at least one non-generic
+// token overlap so two unrelated defects sharing `pnpm test` never merge.
+const GENERIC_PROJECT_COMMAND_RE =
+  /^(?:(?:corepack\s+)?(?:pnpm|npm|yarn|bun)(?:\s+run)?\s+(?:test|build|lint|typecheck|format|check|preflight|dev|start|ci)(?::[\w-]+)?|(?:npx\s+)?(?:vitest|jest|mocha|pytest|eslint|prettier|tsc)(?:\s+run)?|cargo\s+(?:test|build|check)|go\s+(?:test|build)|mvn\s+(?:test|verify|compile))$/i;
 const GENERIC_SEVERITY_TOKENS = new Set(['p0', 'p1', 'critical', 'blocker']);
 const GRAPHQL_WINDOW_LIMIT = 100;
 
@@ -2443,25 +2467,61 @@ function isBlankOrQuoteBlank(line) {
 const REPRO_STEP_LINE_RE =
   /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:repro(?:duction)?|steps?(?:\s+to\s+reproduce)?|how\s+to\s+reproduce|logs?|command|environment|复现(?:步骤|方式|命令)?|重现(?:步骤|方式)?|步骤|日志|命令|环境)(?:\*\*|__)?\s*[:：]/i;
 
+// Used ONLY inside `extractDefectBodyForPairing` (never for splitting nested
+// blocking items like `Observed: [P1] R2-2: …`): keeps Expected/Actual/Observed/
+// Evidence sub-lines out of bilingual pairing tokens so shared commands inside
+// them cannot merge two unrelated findings.
+const PAIRING_DETAIL_SKIP_RE =
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:repro(?:duction)?|steps?(?:\s+to\s+reproduce)?|how\s+to\s+reproduce|expected(?:\s+(?:behavior|result))?|actual(?:\s+(?:behavior|result))?|observed|evidence|logs?|command|environment|复现(?:步骤|方式|命令)?|重现(?:步骤|方式)?|步骤|预期(?:结果|行为)?|实际(?:结果|行为)?|日志|命令|环境)(?:\*\*|__)?\s*[:：]/i;
+
 const REPRO_SENTENCE_LINE_RE =
   /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:(?:run|execute)\b[^\n]*(?:\brepro(?:duce|duction)?\b|:\s*$)|(?:运行|执行)[^\n]*(?:复现|重现|：\s*$))/i;
 
 const CODE_FILE_TOKEN_RE =
   /(?:^|[/\\])[A-Za-z0-9._-]+\.(?:[cm]?[jt]sx?|json|ya?ml|md|mdx|sh|bash|zsh|py|java|kt|go|rs|rb|css|scss|less|html?|xml|sql|toml|ini|conf|cfg|gradle|proto|graphql|svg|png|webp|txt)(?::\d+(?::\d+)?)?$|(?:^|[/\\])(?:\.env(?:\.[A-Za-z0-9_-]+)?|dockerfile|makefile|jenkinsfile|procfile)(?::\d+)?$/i;
 
+function isZeroOrNoneBlockingLine(rawLine) {
+  const normalizedLine = normalizeFullwidthSeverity(rawLine);
+  const stripped = normalizeFullwidthSeverity(stripInlineCodeSpans(rawLine));
+  if (
+    EXPLICIT_ZERO_BLOCKERS_LINE_RE.test(normalizedLine) ||
+    EXPLICIT_ZERO_BLOCKERS_LINE_RE.test(stripped)
+  ) {
+    return true;
+  }
+  // Check only the payload directly after the severity marker itself — never a
+  // trailing `hits: 0` or `(0)` in a real finding sentence.
+  const payload = stripLeadingSeverity(normalizedLine);
+  const strippedPayload = stripLeadingSeverity(stripped);
+  if (
+    payload !== '' &&
+    payload !== normalizedLine.trim() &&
+    ZERO_OR_NONE_PAYLOAD_RE.test(payload)
+  ) {
+    return true;
+  }
+  if (
+    strippedPayload !== '' &&
+    strippedPayload !== stripped.trim() &&
+    ZERO_OR_NONE_PAYLOAD_RE.test(strippedPayload)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isStandaloneBlockingLine(rawLine) {
   const normalizedLine = normalizeFullwidthSeverity(rawLine);
   const stripped = normalizeFullwidthSeverity(stripInlineCodeSpans(rawLine));
   return (
-    !ZERO_OR_NONE_BLOCKING_LINE_RE.test(stripped) &&
+    !isZeroOrNoneBlockingLine(rawLine) &&
     (LEADING_BACKTICK_BRACKET_TAG_RE.test(normalizedLine) ||
       LEADING_FORMATTED_BLOCKING_TAG_RE.test(normalizedLine) ||
       LIST_P0_P1_TAG_RE.test(normalizedLine) ||
       BRACKET_BLOCKING_TAG_RE.test(stripped) ||
       SEVERITY_KV_BLOCKING_TAG_RE.test(stripped) ||
       LEADING_SEVERITY_KV_NO_COLON_RE.test(stripped) ||
-      (LINE_LEADING_BLOCKING_TAG_RE.test(normalizedLine) &&
-        !ZERO_OR_NONE_BLOCKING_LINE_RE.test(normalizedLine)))
+      LINE_LEADING_BLOCKING_TAG_RE.test(normalizedLine))
   );
 }
 
@@ -2565,7 +2625,7 @@ function extractDefectBodyForPairing(rawText) {
       skipDeeperThan = null;
     }
     if (!baseQuoted && /^\s*>/.test(ln)) continue;
-    if (REPRO_STEP_LINE_RE.test(ln) || REPRO_SENTENCE_LINE_RE.test(ln)) {
+    if (PAIRING_DETAIL_SKIP_RE.test(ln) || REPRO_SENTENCE_LINE_RE.test(ln)) {
       skipDeeperThan = indent;
       continue;
     }
@@ -2922,7 +2982,7 @@ function extractBlockingFindingsFromSection(
     // top-level list item under it (including after a brief intro paragraph).
     if (
       BLOCKING_SECTION_HEADING_RE.test(stripped) &&
-      !ZERO_OR_NONE_BLOCKING_LINE_RE.test(stripped)
+      !isZeroOrNoneBlockingLine(line)
     ) {
       let nextIdx = i + 1;
       while (
@@ -2951,6 +3011,7 @@ function extractBlockingFindingsFromSection(
       let listStart = nextIdx;
       const preListFindings = [];
       let sawPreListBlocker = false;
+      let structuredBlockIdx = -1;
       const headingQuoteDepth = (
         /^\s*(?:>\s*)+/.exec(line)?.[0]?.match(/>/g) ?? []
       ).length;
@@ -2993,10 +3054,17 @@ function extractBlockingFindingsFromSection(
           }
           const unquotedProbe = lines[probe].replace(/^\s*(?:>\s*)+/, '');
           if (
+            startsMarkdownTableAt(probe) ||
+            /^\s*<details\b/i.test(unquotedProbe)
+          ) {
+            structuredBlockIdx = probe;
+            preListFindings.push(...preBlockers);
+            break;
+          }
+          if (
             /^\s*(?:#{1,6}(?:\s|$)|(?:[-*_]\s*){3,}$|<\/?(?:details|summary|div|section|hr|table|h[1-6]|pre|blockquote)\b)/i.test(
               unquotedProbe,
-            ) ||
-            startsMarkdownTableAt(probe)
+            )
           ) {
             break;
           }
@@ -3216,7 +3284,65 @@ function extractBlockingFindingsFromSection(
             if (isTrailingReproBullet) {
               if (currentItemLines) currentItemLines.push(curLine);
             } else if (!isNestedSubItem || startsBlocker) {
-              flushCurrentItem();
+              // Suppress a bare category-grouping header (`- Export issues:`)
+              // ONLY when it is a short, untagged, id-less, token-less phrase
+              // ending in `:` AND governs at least two nested blocking items;
+              // longer or single-child business defect parents (`- Exporting
+              // invoices deletes customer notes:`) are always preserved.
+              let isCategoryGroupingHeader = false;
+              if (
+                isNestedSubItem &&
+                startsBlocker &&
+                currentItemLines &&
+                currentItemLines.length === 1 &&
+                !isStandaloneBlockingLine(currentItemLines[0]) &&
+                /[:：]\s*$/.test(currentItemLines[0]) &&
+                currentStatement(currentItemLines[0]).id === null &&
+                buildFindingRecord(currentItemLines[0]).descriptionTokens
+                  .size === 0
+              ) {
+                const label = currentItemLines[0]
+                  .replace(/^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)/, '')
+                  .replace(/[:：]\s*$/, '')
+                  .replace(/[*_`~]/g, '')
+                  .trim();
+                const words = label.split(/\s+/).filter(Boolean);
+                const shortCategory = /^[\x20-\x7e]+$/.test(label)
+                  ? words.length >= 1 && words.length <= 3
+                  : label.length >= 1 &&
+                    label.length <= 6 &&
+                    !/[丢删崩漏错乱断挂]|失败|重复|阻塞|绕过|覆盖|泄漏|异常|超时/.test(
+                      label,
+                    );
+                if (shortCategory) {
+                  let nestedBlockerCount = 0;
+                  for (let scan = cursor; scan < lines.length; scan++) {
+                    if (fenced[scan] || isBlankOrQuoteBlank(lines[scan])) {
+                      continue;
+                    }
+                    const m = LIST_ITEM_RE.exec(lines[scan]);
+                    if (!m) break;
+                    if (lineIndentWidth(m[1]) <= baseIndent + 1) break;
+                    if (
+                      startsIndependentBlockingLineAt(
+                        lines,
+                        fenced,
+                        scan,
+                        startsMarkdownTableAt,
+                      )
+                    ) {
+                      nestedBlockerCount++;
+                      if (nestedBlockerCount >= 2) break;
+                    }
+                  }
+                  isCategoryGroupingHeader = nestedBlockerCount >= 2;
+                }
+              }
+              if (isCategoryGroupingHeader) {
+                currentItemLines = null;
+              } else {
+                flushCurrentItem();
+              }
               if (!NONE_ONLY_LINE_RE.test(curLine)) {
                 currentItemLines = [curLine];
               }
@@ -3257,9 +3383,16 @@ function extractBlockingFindingsFromSection(
         flushCurrentItem();
         if (listFindings.length > 0) {
           findings.push(...listFindings);
-          i = cursor - 1;
-          continue;
         }
+        // The list under `### Blockers` was consumed (including `- None` / `1. None`
+        // lists yielding 0 findings) — never emit the heading itself as finding 1.
+        i = cursor - 1;
+        continue;
+      }
+      if (structuredBlockIdx !== -1) {
+        if (preListFindings.length > 0) findings.push(...preListFindings);
+        i = structuredBlockIdx - 1;
+        continue;
       }
       if (
         sawPreListBlocker ||
@@ -3376,15 +3509,21 @@ const LEADING_ID_LINK_RE = new RegExp(
 const NOTE_PREFIX_RE =
   /^\s*(?:note|context|background|fyi|ps|注|备注|说明)\s*[:：]\s*/i;
 
+const LEADING_DECORATION_PREFIX_RE = new RegExp(
+  `^${LEADING_DECORATION_SOURCE}`,
+  'u',
+);
+
 function stripLeadingSeverity(text) {
   let rest = normalizeFullwidthSeverity(
     text.replace(/^[ \t]*(?:>[ \t]*)+/gm, '').trim(),
   );
   rest = rest.replace(/^(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)/, '').trim();
+  rest = rest.replace(LEADING_DECORATION_PREFIX_RE, '').trim();
   rest = rest.replace(/^(?:\*\*|__)+/, '').trim();
   rest = rest
     .replace(
-      /^(?:`?(?:\[|【)\s*(?:P0|P1|Critical|Blockers?)\s*(?:\]|】)`?|(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]?\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:\[|【)?\s*(?:P0|P1|Critical|Blockers?)\s*(?:\]|】)?(?![A-Za-z0-9_])|(?:\*\*|__|`)?(?:P0|P1)(?![A-Za-z0-9_])\.?|(?:\*\*|__|`)?(?:Critical|Blockers?)(?![A-Za-z0-9_])(?:\*\*|__|`|\.?[:：—–-]|(?=\s*$)))(?:\*\*|__|`)?(?:\s*(?:[:：—–-、]|(?=\s)))?\s*/i,
+      /^(?:`?(?:\[|【)\s*(?:P0|P1|Critical|Blockers?)\s*(?:\]|】)`?|(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]?\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:\[|【)?\s*(?:P0|P1|Critical|Blockers?)\s*(?:\]|】)?(?![A-Za-z0-9_])|(?:\*\*|__|`)?(?:P0|P1)(?![A-Za-z0-9_])\.?|(?:\*\*|__|`)?(?:Critical|Blockers?)(?![A-Za-z0-9_])(?:\*\*|__|`|\.?[:：—–-]|(?=\s*(?:$|[（(]))))(?:\*\*|__|`)?(?:\s*(?:[:：—–-、]|(?=\s)))?\s*/i,
       '',
     )
     .trim();
@@ -3806,6 +3945,23 @@ function tokenOverlapCount(a, b) {
   return count;
 }
 
+function specificTokenOverlapCount(a, b) {
+  let count = 0;
+  for (const tok of a) {
+    if (GENERIC_PROJECT_COMMAND_RE.test(tok)) continue;
+    if (
+      [...b].some(
+        (other) =>
+          !GENERIC_PROJECT_COMMAND_RE.test(other) &&
+          sameSubjectToken(tok, other),
+      )
+    ) {
+      count++;
+    }
+  }
+  return count;
+}
+
 function severitiesCompatible(a, b) {
   return (
     a.severity === null || b.severity === null || a.severity === b.severity
@@ -3879,7 +4035,11 @@ function mergeBilingualFindings(mainFindings, translationFindings) {
       const m = mainFindings[mIdx];
       if (!severitiesCompatible(m, t)) continue;
       if (findingsExplicitlyConflict(m, t)) continue;
-      const overlap = tokenOverlapCount(m.tokens, t.tokens);
+      // Require at least one non-generic token overlap for Pass-1 merging so
+      // two unrelated findings sharing only `pnpm test` / `pnpm run test:unit`
+      // never collapse; equal-length true translations of a broken command
+      // (`npm run build` vs `npm run build`) still pair cleanly in Pass 2.
+      const overlap = specificTokenOverlapCount(m.tokens, t.tokens);
       if (overlap > 0) {
         const numBonus =
           m.listNumber !== null && m.listNumber === t.listNumber ? 1 : 0;
@@ -4003,24 +4163,49 @@ export function hasBlockingSeverityTag(body) {
 
 function isIgnoredTopLevelReviewComment(comment) {
   const body = normalizeNewlines(comment?.body ?? '');
-  if (IGNORED_BOT_COMMENT_HEADER.test(body)) return true;
-  const nonEmptyLines = body
-    .split('\n')
+  const rawLines = body.split('\n');
+  let cursor = 0;
+  let hasVerifyHeader = false;
+  while (cursor < rawLines.length) {
+    const trimmed = rawLines[cursor].trim();
+    if (trimmed === '') {
+      cursor++;
+      continue;
+    }
+    if (LEADING_HTML_COMMENT_LINE_RE.test(trimmed)) {
+      if (IGNORED_BOT_COMMENT_HEADER.test(trimmed)) return true;
+      if (VERIFY_REPORT_HEADER_RE.test(trimmed)) hasVerifyHeader = true;
+      cursor++;
+      continue;
+    }
+    break;
+  }
+  const nonEmptyLines = rawLines
     .map((line) => line.trim())
     .filter((line) => line !== '');
   if (nonEmptyLines.length === 0) return true;
-  const firstParagraph = body.trimStart().split(/\n\s*\n/)[0] ?? '';
+  const remainder = rawLines.slice(cursor).join('\n').trimStart();
+  const headlineParagraph = remainder.split(/\n\s*\n/)[0] ?? '';
   const lastLine = nonEmptyLines[nonEmptyLines.length - 1] ?? '';
-  // Exempt ONLY merge-ready /verify-pr reports (whose cited findings are
-  // already verified). Reports concluding findings, blocked, or inconclusive
-  // must surface their blocking items like any other maintainer comment.
-  if (
-    /\bVerdict:\s*merge-ready\b/.test(firstParagraph) &&
-    (FOOTER.test(lastLine) ||
-      CI_VERIFY_FOOTER.test(lastLine) ||
-      VERIFY_REPORT_HEADER_RE.test(body))
-  ) {
-    return true;
+  const isVerifyReport =
+    FOOTER.test(lastLine) || CI_VERIFY_FOOTER.test(lastLine) || hasVerifyHeader;
+  // Exempt ONLY clean merge-ready / passed-without-findings /verify-pr reports.
+  // Reports concluding findings, blocked, or inconclusive — including CI
+  // "passed with findings" reports — must stay in scope like any other
+  // maintainer comment.
+  if (isVerifyReport) {
+    if (/\bVerdict:\s*merge-ready\b/.test(headlineParagraph)) {
+      return true;
+    }
+    if (
+      /\*\*Sandboxed verification:\s*✅\s*passed\b/i.test(headlineParagraph) &&
+      !/passed with findings/i.test(headlineParagraph) &&
+      !/\bVerdict:\s*(?:findings|blocked|inconclusive)\b/.test(
+        remainder.slice(0, 2000),
+      )
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -4040,12 +4225,16 @@ export function extractBlockingReviewItems(
   const errors = [];
   const items = [];
   const truncations = [];
+  const hardTruncations = [];
+  const windowTruncations = [];
   const knownUrls = new Set();
   if (!isPlainObject(reviewData)) {
     return {
       errors: ['--review-threads snapshot must be a JSON object'],
       items,
       truncations,
+      hardTruncations,
+      windowTruncations,
       knownUrls: [],
     };
   }
@@ -4065,24 +4254,41 @@ export function extractBlockingReviewItems(
     errors.push('--review-threads snapshot reviewBodies must be an array');
   }
   if (errors.length > 0) {
-    return { errors, items, truncations, knownUrls: [] };
+    return {
+      errors,
+      items,
+      truncations,
+      hardTruncations,
+      windowTruncations,
+      knownUrls: [],
+    };
   }
 
   if (
     typeof reviewData.issueCommentCount === 'number' &&
     reviewData.issueCommentCount > GRAPHQL_WINDOW_LIMIT
   ) {
-    truncations.push(
-      `issueComments truncated (${reviewData.issueCommentCount} total, GraphQL window holds latest ${GRAPHQL_WINDOW_LIMIT})`,
-    );
+    const msg = `issueComments truncated (${reviewData.issueCommentCount} total, GraphQL window holds latest ${GRAPHQL_WINDOW_LIMIT})`;
+    truncations.push(msg);
+    windowTruncations.push({ kind: 'issueComments', message: msg });
   }
   if (
     typeof reviewData.reviewCount === 'number' &&
     reviewData.reviewCount > GRAPHQL_WINDOW_LIMIT
   ) {
-    truncations.push(
-      `reviews truncated (${reviewData.reviewCount} total, GraphQL window holds latest ${GRAPHQL_WINDOW_LIMIT})`,
-    );
+    const bodyCount = Array.isArray(reviewData.reviewBodies)
+      ? reviewData.reviewBodies.length
+      : 0;
+    const msg = `reviews truncated (${reviewData.reviewCount} total, GraphQL window holds latest ${GRAPHQL_WINDOW_LIMIT})`;
+    truncations.push(msg);
+    // Only hard-refuse when maintainer review bodies themselves fill the
+    // 100-item GraphQL window; excess empty/bot reviews above 100 are disclosed
+    // as a warning rather than permanently deadlocking merge-ready.
+    if (bodyCount >= GRAPHQL_WINDOW_LIMIT) {
+      hardTruncations.push(msg);
+    } else {
+      windowTruncations.push({ kind: 'reviews', message: msg });
+    }
   }
 
   const seenKeys = new Set();
@@ -4198,9 +4404,9 @@ export function extractBlockingReviewItems(
         typeof thread.comments[0].url === 'string'
           ? thread.comments[0].url
           : (thread.path ?? 'unknown thread');
-      truncations.push(
-        `review thread ${firstUrl} truncated (${thread.comments.length} of ${thread.commentCount} comments fetched)`,
-      );
+      const msg = `review thread ${firstUrl} truncated (${thread.comments.length} of ${thread.commentCount} comments fetched)`;
+      truncations.push(msg);
+      hardTruncations.push(msg);
     }
     for (const comment of thread.comments) {
       if (!isPlainObject(comment)) {
@@ -4263,7 +4469,14 @@ export function extractBlockingReviewItems(
     pushFindings('issue-comment', commentUrl, comment.author, comment.body);
   }
 
-  return { errors, items, truncations, knownUrls: [...knownUrls] };
+  return {
+    errors,
+    items,
+    truncations,
+    hardTruncations,
+    windowTruncations,
+    knownUrls: [...knownUrls],
+  };
 }
 
 export function checkReviewThreads(
@@ -4278,6 +4491,8 @@ export function checkReviewThreads(
       errors: ['--review-threads is not valid JSON'],
       items: [],
       truncations: [],
+      hardTruncations: [],
+      windowTruncations: [],
       knownUrls: [],
     };
   }
@@ -4305,9 +4520,21 @@ function buildKnownReviewIdSet(knownUrls) {
   return ids;
 }
 
+function hasTokenWithDigitBoundary(text, token) {
+  if (!token) return false;
+  let idx = text.indexOf(token);
+  while (idx !== -1) {
+    const after = text[idx + token.length];
+    if (!after || after < '0' || after > '9') return true;
+    idx = text.indexOf(token, idx + 1);
+  }
+  return false;
+}
+
 function textMentionsReviewTokens(text, tokens) {
-  if (text.includes(tokens.url)) return true;
-  if (tokens.fragment && text.includes(tokens.fragment)) return true;
+  if (hasTokenWithDigitBoundary(text, tokens.url)) return true;
+  if (tokens.fragment && hasTokenWithDigitBoundary(text, tokens.fragment))
+    return true;
   if (tokens.digits) {
     return new RegExp(`(?<![0-9])${tokens.digits}(?![0-9])`).test(text);
   }
@@ -4724,10 +4951,11 @@ export function reportMentionsReviewFinding(
 ) {
   if (typeof reportText !== 'string' || reportText.trim() === '') return false;
   const { lines, fenced } = scanMarkdownVisibility(reportText);
-  // Ignore pasted checker diagnostic lines so echoing a gate failure message
-  // cannot satisfy the citation check.
-  const filteredLines = lines.map((line, i) =>
-    !fenced[i] && PASTED_CHECKER_ERROR_LINE_RE.test(line) ? '' : line,
+  // Ignore pasted checker diagnostic lines everywhere — including inside fenced
+  // or indented code blocks where pasted logs usually sit — so echoing a gate
+  // failure message cannot satisfy the citation check.
+  const filteredLines = lines.map((line) =>
+    PASTED_CHECKER_ERROR_LINE_RE.test(line) ? '' : line,
   );
   const visible = filteredLines.join('\n');
   const tokens = reviewUrlTokens(url);
@@ -4761,7 +4989,6 @@ function checkReviewCoverage(
     reportText = null,
     commentText = null,
     knownUrls = null,
-    prAuthor = null,
   } = {},
 ) {
   const errors = [];
@@ -4870,6 +5097,36 @@ function checkReviewCoverage(
   }
 
   if (Array.isArray(blockingItems)) {
+    // Collect URLs whose blocking findings are all verified `not-reproduced`
+    // in this same reviewCoverage ledger, so a fix-summary reply that cites
+    // the already-verified blocker it answers can legitimately dedupe as
+    // `no-defect-claimed` without ever keying an exemption on authorship.
+    const blockingByUrl = new Map();
+    for (const item of blockingItems) {
+      const list = blockingByUrl.get(item.url) ?? [];
+      list.push(item);
+      blockingByUrl.set(item.url, list);
+    }
+    const verifiedNotReproducedUrls = new Set();
+    for (const [itemUrl, urlItems] of blockingByUrl.entries()) {
+      const allVerified = urlItems.every((it) => {
+        const fc = it.findingCount ?? 1;
+        const f = it.finding ?? 1;
+        const cov =
+          fc > 1
+            ? coverageByKey.get(`${itemUrl}#finding-${f}`)
+            : (coverageByKey.get(`${itemUrl}#finding-1`) ??
+              coverageByKey.get(itemUrl));
+        return (
+          cov &&
+          cov.status === 'not-reproduced' &&
+          typeof cov.evidence === 'string' &&
+          cov.evidence.trim() !== ''
+        );
+      });
+      if (allVerified) verifiedNotReproducedUrls.add(itemUrl);
+    }
+
     const hasCommentText =
       typeof commentText === 'string' && commentText.trim() !== '';
     for (const item of blockingItems) {
@@ -4905,16 +5162,43 @@ function checkReviewCoverage(
           errors.push(
             `merge-ready with blocking review item ${entryLabel} marked not-measured: open blocking review findings must be verified not-reproduced before merge-ready`,
           );
-        } else if (
-          entry.status === 'no-defect-claimed' &&
-          !item.resolved &&
-          prAuthor &&
-          item.author &&
-          item.author.toLowerCase() !== prAuthor.toLowerCase()
-        ) {
-          errors.push(
-            `merge-ready cannot dismiss open blocking ${item.kind} ${item.url}${findingSuffix} by maintainer ${item.author} as no-defect-claimed: verify it on the verified head and record not-reproduced with evidence and published citations`,
+        } else if (entry.status === 'no-defect-claimed' && !item.resolved) {
+          // Open blocking items can NEVER be dismissed by authorship (the
+          // motivating incident came from the PR author's own account) or when
+          // `prAuthor` is absent. Only a reply deduped against another blocking
+          // item already verified `not-reproduced` in this ledger is accepted.
+          const reasonText =
+            typeof entry.reason === 'string' ? entry.reason : '';
+          const dedupesVerifiedBlocker = [...verifiedNotReproducedUrls].some(
+            (refUrl) =>
+              refUrl !== item.url &&
+              textMentionsReviewTokens(reasonText, reviewUrlTokens(refUrl)),
           );
+          if (!dedupesVerifiedBlocker) {
+            const who = item.author ? ` by maintainer ${item.author}` : '';
+            errors.push(
+              `merge-ready cannot dismiss open blocking ${item.kind} ${item.url}${findingSuffix}${who} as no-defect-claimed: verify it on the verified head and record not-reproduced with evidence and published citations (or cite the already-verified blocker it replies to)`,
+            );
+          }
+        } else if (entry.status === 'no-defect-claimed' && item.resolved) {
+          // Resolved maintainer blocking threads using `no-defect-claimed` must
+          // state a resolving commit OID in `reason` or cite the thread in
+          // `report.md` (free-text dismissal alone is refused).
+          const reasonText =
+            typeof entry.reason === 'string' ? entry.reason : '';
+          const hasCommitOid = /\b[0-9a-f]{7,40}\b/i.test(reasonText);
+          const citedInReport = reportMentionsReviewFinding(
+            reportText,
+            item.url,
+            finding,
+            findingCount,
+            { knownUrls },
+          );
+          if (!hasCommitOid && !citedInReport) {
+            errors.push(
+              `merge-ready cannot dismiss resolved blocking ${item.kind} ${item.url}${findingSuffix} as no-defect-claimed without a resolving-commit OID in reason or a published citation in report.md`,
+            );
+          }
         } else if (entry.status === 'not-reproduced') {
           const citationHint =
             findingCount > 1
@@ -4980,6 +5264,7 @@ export function checkArtifacts({
   trustClassification = undefined,
   reviewThreadsText = null,
   expectedReviewSha256 = undefined,
+  hasHostContext = false,
   prAuthor = null,
 }) {
   const errors = [];
@@ -5155,6 +5440,14 @@ export function checkArtifacts({
       'merge-ready is not allowed when host --context recorded reviewSha256=null (review snapshot fetch failed): re-run prepare to capture review state or degrade verdict to inconclusive',
     );
   }
+  if (hasHostContext && expectedReviewSha256 === undefined) {
+    const legacyMsg =
+      'the bound host --context snapshot predates reviewSha256: re-run verify-pr-prepare.mjs to bind the review snapshot digest';
+    warnings.push(legacyMsg);
+    if (verdict === 'merge-ready') {
+      errors.push(`merge-ready is not allowed because ${legacyMsg}`);
+    }
+  }
   if (
     typeof expectedReviewSha256 === 'string' &&
     (reviewThreadsText === null || reviewThreadsText === undefined)
@@ -5183,14 +5476,41 @@ export function checkArtifacts({
     });
     errors.push(...reviewCheck.errors);
     if (reviewCheck.errors.length === 0) {
-      if (reviewCheck.truncations.length > 0) {
-        const msg = `--review-threads snapshot is truncated (${reviewCheck.truncations.join('; ')}): older review comments outside the GraphQL window cannot be verified mechanically`;
+      if (reviewCheck.hardTruncations.length > 0) {
+        const msg = `--review-threads snapshot is truncated (${reviewCheck.hardTruncations.join('; ')}): older review comments outside the GraphQL window cannot be verified mechanically`;
         if (verdict === 'merge-ready') {
           errors.push(
-            `merge-ready is not allowed when ${msg}; degrade to inconclusive or audit the full paginated review history`,
+            `merge-ready is not allowed when ${msg}; degrade verdict to inconclusive`,
           );
         } else {
           warnings.push(msg);
+        }
+      }
+      if (reviewCheck.windowTruncations.length > 0) {
+        const notCoveredMatch =
+          typeof readableReportText === 'string'
+            ? /(?:^|\n)(?:#{1,6}\s+|\*\*)?(?:not\s+covered|未覆盖)[^\n]*(?:\n[\s\S]*?)?(?=\n#{1,6}\s+|$)/i.exec(
+                readableReportText,
+              )
+            : null;
+        const notCoveredSection = notCoveredMatch ? notCoveredMatch[0] : '';
+        const reportDisclosesIssueWindow =
+          notCoveredSection !== '' &&
+          /(?:\b(?:latest\s+100|100\b[^\n]{0,40}\b(?:comment|window|snapshot)|truncat\w*)|最新\s*100|截断)/i.test(
+            notCoveredSection,
+          );
+        for (const wt of reviewCheck.windowTruncations) {
+          const msg = `--review-threads snapshot is truncated (${wt.message})`;
+          warnings.push(msg);
+          if (
+            wt.kind === 'issueComments' &&
+            verdict === 'merge-ready' &&
+            !reportDisclosesIssueWindow
+          ) {
+            errors.push(
+              `merge-ready requires disclosing under Not covered that ${msg}`,
+            );
+          }
         }
       }
       const coverageCheck = checkReviewCoverage(
@@ -6462,6 +6782,7 @@ function main(argv) {
     trustClassification,
     reviewThreadsText,
     expectedReviewSha256,
+    hasHostContext: Boolean(contextPath),
     prAuthor,
   });
   let executionMode = null;
