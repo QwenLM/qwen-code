@@ -64,7 +64,7 @@ SKILL_DIGEST_RE = re.compile(r"^[0-9a-f]{12}$")
 
 def resolve_vsock_script(explicit_path=None):
     if explicit_path:
-        path = Path(os.path.abspath(explicit_path))
+        path = Path(explicit_path).resolve()
         if not path.is_file():
             raise RuntimeError(f"vsock script not found: {path}")
         return path
@@ -606,8 +606,9 @@ def run_guest_round(args):
     if workload_path is None and os.path.isfile("/opt/qwen/workload.sh"):
         workload_path = "/opt/qwen/workload.sh"
     # Anchor only relative paths containing a path separator to the launch
-    # directory via abspath (without dereferencing symlinks) so symlink entry
-    # names ($0) and bare-command PATH lookup are both preserved.
+    # directory via os.path.join(os.getcwd(), ...) — avoiding both symlink
+    # dereferencing (preserving $0) and lexical normpath collapsing of `..`
+    # across directory symlinks — while keeping bare-command PATH lookup intact.
     if (
         workload_path is not None
         and not os.path.isabs(workload_path)
@@ -616,7 +617,7 @@ def run_guest_round(args):
             or (os.path.altsep and os.path.altsep in workload_path)
         )
     ):
-        workload_path = os.path.abspath(workload_path)
+        workload_path = os.path.join(os.getcwd(), workload_path)
 
     materialized = None
     bridge_proc = None

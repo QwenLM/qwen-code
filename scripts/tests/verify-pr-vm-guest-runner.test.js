@@ -2233,7 +2233,13 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
         mode: 0o644,
       });
 
-      const runVariant = async (tag, workloadArg, cwd, extraPath = null) => {
+      const runVariant = async (
+        tag,
+        workloadArg,
+        cwd,
+        extraPath = null,
+        vsockScriptArg = GUEST_VSOCK_PY,
+      ) => {
         const vDir = join(root, `v${tag}`);
         const p = buildFirecrackerLaunchPlan({
           runId: `r${tag}`,
@@ -2270,7 +2276,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
               [
                 GUEST_RUNNER_PY,
                 '--vsock-script',
-                GUEST_VSOCK_PY,
+                vsockScriptArg,
                 '--work-dir',
                 `w${tag}`,
                 '--unix-collector',
@@ -2333,6 +2339,52 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
         pathBinDir,
       );
       expect(bareCmdReport).toContain('ran-from-PATH');
+
+      // 4. Relative workload traversing a directory symlink with `..` (current -> versions/v2/lib,
+      // workload `current/../bin/check`) must let the OS resolve the symlink before `..` (running
+      // `versions/v2/bin/check`, NOT `<cwd>/bin/check`), and an extensionless symlink passed to
+      // `--vsock-script` (`transport -> release/bin/transport.py`) must still load as a Python module.
+      const symCwd = join(root, 'symdd');
+      mkdirSync(join(symCwd, 'versions', 'v2', 'lib'), { recursive: true });
+      mkdirSync(join(symCwd, 'versions', 'v2', 'bin'), { recursive: true });
+      mkdirSync(join(symCwd, 'bin'), { recursive: true });
+      const writeCheckScript = (p, label) => {
+        writeFileSync(
+          p,
+          [
+            '#!/bin/sh',
+            'set -eu',
+            `printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm (%s).\\n" "$QWEN_VERIFY_HEAD_OID" ${JSON.stringify(label)} > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"`,
+            'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/verdict.txt"',
+            'printf \'{"pass":1,"fail":0,"total":1}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
+            'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/comment.md"',
+          ].join('\n') + '\n',
+          { mode: 0o755 },
+        );
+        chmodSync(p, 0o755);
+      };
+      writeCheckScript(
+        join(symCwd, 'versions', 'v2', 'bin', 'check'),
+        'version-v2 check',
+      );
+      writeCheckScript(join(symCwd, 'bin', 'check'), 'default check');
+      symlinkSync(
+        join(symCwd, 'versions', 'v2', 'lib'),
+        join(symCwd, 'current'),
+      );
+
+      const extlessVsockSym = join(root, 'transport');
+      symlinkSync(GUEST_VSOCK_PY, extlessVsockSym);
+
+      const dotdotSymReport = await runVariant(
+        'dd',
+        'current/../bin/check',
+        symCwd,
+        null,
+        extlessVsockSym,
+      );
+      expect(dotdotSymReport).toContain('version-v2 check');
+      expect(dotdotSymReport).not.toContain('default check');
     },
     30_000,
   );
