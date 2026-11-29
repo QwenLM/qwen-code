@@ -51,6 +51,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -216,8 +217,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         this(sessionResolver, provisioner, transport, bindingRepository,
                 sessionRepository, executionRepository, brokerOwnerId,
                 operationLeaseDuration, dispatchLeaseDuration, null,
-                DEFAULT_V3_RESULT_WINDOW, clock, executionIdSupplier,
-                newScheduler(), newRenewalScheduler());
+                DEFAULT_V3_RESULT_WINDOW, clock, executionIdSupplier, newScheduler(), newRenewalScheduler());
     }
 
     private RuntimeBrokerService(HarnessSessionResolver sessionResolver,
@@ -360,8 +360,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         return drainCoordinator.retireStorageBinding(tenantId, storageId, operationId, bindingId, generation);
     }
 
-    public CompletionStage<RuntimeBindingRecord> warm(
-            String harnessSessionId) {
+    public CompletionStage<RuntimeBindingRecord> warm(String harnessSessionId) {
         return warm(harnessSessionId, null);
     }
 
@@ -1108,7 +1107,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                             if (family != null) {
                                                 admitBackgroundProcess(context, current, family);
                                             }
-                                            executionDispatcher.beginDispatch(context, current, payload, grant);
+                                            executionDispatcher.beginDispatch(context, current, payload,
+                                                    grant, digest, toolName);
                                             ToolExecutionRecord latest = executionRepository
                                                     .findByExecutionCallId(executionId);
                                             return latest == null ? current : latest;
@@ -1118,7 +1118,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                     });
                         }
                         if (shouldDriveDispatch(record)) {
-                            executionDispatcher.beginDispatch(context, record, payload);
+                            executionDispatcher.beginDispatch(context, record, payload,
+                                    null, digest, toolName);
                         }
                         ToolExecutionRecord latest = executionRepository.findByExecutionCallId(executionId);
                         return CompletableFuture.completedFuture(latest == null ? record : latest);
@@ -1206,8 +1207,21 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             }
             return executionState.unknownWhenAdmissionClosed(
                     bindingRegistry.requireReadySession(harnessSessionId, runtimeSessionId)
-                            .thenApply(context -> executionState.requireExecution(context,
-                                    executionId)),
+                            .thenCompose(context -> {
+                                ToolExecutionRecord current = executionState.requireExecution(context, executionId);
+                                // Adoption may have checked while the tool was still running.
+                                if ((current.getState() == ToolExecutionRecord.State.EXECUTING
+                                        || current.getState() == ToolExecutionRecord.State.CANCEL_REQUESTED)
+                                        && current.getDispatchOwner() != null
+                                        && !brokerOwnerId.equals(current.getDispatchOwner())) {
+                                    return executionReconciler.reconcileInContext(context, current, true, true)
+                                            .thenApply(ExecutionReconciliation::getRecord)
+                                            .toCompletableFuture()
+                                            // Bound this poll without abandoning the shared Worker lookup.
+                                            .completeOnTimeout(current, 2, TimeUnit.SECONDS);
+                                }
+                                return CompletableFuture.completedFuture(current);
+                            }),
                     harnessSessionId, runtimeSessionId, executionId);
         }));
     }
@@ -1775,8 +1789,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         "Runtime Session is not acquirable");
             }
             RuntimeSessionRecord expected = stored;
-            return mapFailure(safeStage(() -> transport.acquire(
-                    binding.lease(), session)),
+            return mapFailure(safeStage(() -> transport.acquire(binding.lease(), session)),
                     "runtime_session_acquire_failed",
                     "Runtime Session acquisition failed")
                     .handle((ignored, error) -> {
@@ -1812,6 +1825,12 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     /** Trusted maintenance of the saved generation; never resolves current authorization or provisions a replacement. */
     public CompletionStage<RuntimeBindingRecord> recoverBinding(String bindingId, long expectedGeneration) {
         return bindingProvisioning.recoverBinding(bindingId, expectedGeneration, false);
+    }
+
+    /** 已核原 endpoint 的宿主专用入口；快照版本过期或工具未决时不得进入恢复。 */
+    public CompletionStage<RuntimeBindingRecord> recoverExternalWorkspaceBinding(
+            String bindingId, long expectedGeneration, long expectedVersion) {
+        return bindingProvisioning.recoverBinding(bindingId, expectedGeneration, false, expectedVersion);
     }
 
     private RuntimeSessionRecord requireAcquireSessionRecord(SessionContext context) {

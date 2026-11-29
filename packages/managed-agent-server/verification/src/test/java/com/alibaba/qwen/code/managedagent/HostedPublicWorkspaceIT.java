@@ -172,13 +172,13 @@ class HostedPublicWorkspaceIT {
         assertThat(modelRequests).hasSize(1);
         var properties = spring.getBean(com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties.class);
         int harnessPort = URI.create(properties.getHarness().getBaseUrl()).getPort();
-        int brokerPort = properties.getRuntimeBroker().getPort();
+        int brokerPort = port;
         harness.destroyForcibly();
         assertThat(harness.waitFor(10, TimeUnit.SECONDS)).isTrue();
         spring.close();
         restarted = true;
         Path cli = Path.of(System.getProperty("qwen.cli.entry", "../../dist/cli.js")).toAbsolutePath();
-        startSpring(cli, roots, harnessPort, brokerPort);
+        startSpring(cli, roots, harnessPort);
         startHarness(cli, harnessPort, brokerPort);
         JsonNode refreshed = request("POST", "/api/agent/web-shell/v1/actions/query", Map.of("sessionId", session), null, "actor", 200)
                 .path("data").get(0);
@@ -339,13 +339,13 @@ class HostedPublicWorkspaceIT {
 
         var properties = spring.getBean(com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties.class);
         int harnessPort = URI.create(properties.getHarness().getBaseUrl()).getPort();
-        int brokerPort = properties.getRuntimeBroker().getPort();
+        int brokerPort = port;
         harness.destroyForcibly();
         assertThat(harness.waitFor(10, TimeUnit.SECONDS)).isTrue();
         spring.close();
         restarted = true;
         Path cli = Path.of(System.getProperty("qwen.cli.entry", "../../dist/cli.js")).toAbsolutePath();
-        startSpring(cli, roots, harnessPort, brokerPort);
+        startSpring(cli, roots, harnessPort);
         startHarness(cli, harnessPort, brokerPort);
         JsonNode restored = awaitMemoryAction(session);
         assertThat(restored.path("actionId").asText()).isEqualTo(pending.path("actionId").asText());
@@ -531,13 +531,13 @@ class HostedPublicWorkspaceIT {
         String child = waiting.path("sessionId").asText();
         var properties = spring.getBean(com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties.class);
         int harnessPort = URI.create(properties.getHarness().getBaseUrl()).getPort();
-        int brokerPort = properties.getRuntimeBroker().getPort();
+        int brokerPort = port;
         harness.destroyForcibly();
         assertThat(harness.waitFor(10, TimeUnit.SECONDS)).isTrue();
         spring.close();
         restarted = true;
         Path cli = Path.of(System.getProperty("qwen.cli.entry", "../../dist/cli.js")).toAbsolutePath();
-        startSpring(cli, roots, harnessPort, brokerPort);
+        startSpring(cli, roots, harnessPort);
         startHarness(cli, harnessPort, brokerPort);
         await().atMost(Duration.ofSeconds(45)).untilAsserted(() -> {
             JsonNode page = request("POST", "/api/agent/web-shell/v1/actions/query",
@@ -980,7 +980,7 @@ class HostedPublicWorkspaceIT {
         Path replicaBroker = Files.createDirectory(temporary.resolve("replica-broker"),
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
         Path cli = Path.of(System.getProperty("qwen.cli.entry")).toAbsolutePath();
-        try (var replica = startControlPlane(cli, roots, harnessPort, reservePort(), 0, replicaBroker, "100ms")) {
+        try (var replica = startControlPlane(cli, roots, harnessPort, 0, replicaBroker, "100ms")) {
             var cold = replica.getBean(HarnessConnector.class);
             int replicaPort = replica.getWebServer().getPort();
             String session = request("POST", "/v1/agents/sessions", Map.of(
@@ -1144,13 +1144,15 @@ class HostedPublicWorkspaceIT {
                 SELECT wake_seal_background FROM ma_session_head
                 WHERE tenant_id = ? AND harness_session_id = ? AND head_kind = 'MANAGED_SESSION'
                 """, Integer.class, tenant, session)).isEqualTo(1);
-        assertThat(workspace.resolve("park-background-finished")).doesNotExist();
+        Path finished = workspace.resolve("park-background-finished");
+        assertThat(finished).doesNotExist();
 
         decideParkedShellAfterReplacement(session, turn, workspace, parked);
 
         Files.createFile(workspace.resolve("park-background-release"));
         await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
-            assertThat(Files.readString(workspace.resolve("park-background-finished"))).isEqualTo("once\n");
+            assertThat(finished).exists();
+            assertThat(Files.readString(finished)).isEqualTo("once\n");
             var run = HostedGateTestSupport.extensionRecord(jdbc, tenant, session, "child_run");
             assertThat(run.at("/run/state").asText()).isEqualTo("settled");
         });
@@ -1242,14 +1244,16 @@ class HostedPublicWorkspaceIT {
                   AND prompt_id = ? AND record_kind = 'ACTION' AND state = 'requested'
                 """, String.class, tenant, session, prompt);
         var action = new HostedParkedAction(prompt, actionId, ((Number) parked.get().get("writer_generation")).longValue());
-        assertThat(workspace.resolve("park-proof.txt")).doesNotExist();
+        Path effect = workspace.resolve("park-proof.txt");
+        assertThat(effect).doesNotExist();
 
         replaceParkingHarness();
         allowParkedAction(session, action, "run_shell_command");
 
         await().atMost(Duration.ofSeconds(40)).untilAsserted(() -> {
             assertThat(modelFailure.get()).isNull();
-            assertThat(Files.readString(workspace.resolve("park-proof.txt"))).isEqualTo("once\n");
+            assertThat(effect).exists();
+            assertThat(Files.readString(effect)).isEqualTo("once\n");
             assertParkedActionSettled(session, action);
             assertWakeTurnCompleted(session, prompt);
             if ("channel".equals(source)) {
@@ -1419,7 +1423,7 @@ class HostedPublicWorkspaceIT {
         harness.destroyForcibly();
         assertThat(harness.waitFor(10, TimeUnit.SECONDS)).isTrue();
         startHarness(Path.of(System.getProperty("qwen.cli.entry", "../../dist/cli.js")).toAbsolutePath(),
-                URI.create(settings.getHarness().getBaseUrl()).getPort(), settings.getRuntimeBroker().getPort());
+                URI.create(settings.getHarness().getBaseUrl()).getPort(), port);
         assertThat(harness.pid()).isNotEqualTo(oldPid);
     }
 
@@ -1514,7 +1518,7 @@ class HostedPublicWorkspaceIT {
 
         var properties = spring.getBean(com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties.class);
         int harnessPort = URI.create(properties.getHarness().getBaseUrl()).getPort();
-        int brokerPort = properties.getRuntimeBroker().getPort();
+        int brokerPort = port;
         HarnessPlacementStore placements = poolDatabase == null ? null : spring.getBean(HarnessPlacementStore.class);
         HarnessPlacementStore.Placement original = placements == null ? null : placements.get(tenant, session);
         long oldLease = 0;
@@ -1537,7 +1541,7 @@ class HostedPublicWorkspaceIT {
             if (children && "allow".equals(outcome)) {
                 spring.close();
                 restarted = true;
-                startSpring(cli, roots, harnessPort, brokerPort);
+                startSpring(cli, roots, harnessPort);
                 assertThat(HostedParkedAction.read(jdbc, tenant, session, turn)).isEqualTo(parked);
             }
             startHarness(cli, harnessPort, brokerPort);
@@ -1997,11 +2001,10 @@ class HostedPublicWorkspaceIT {
         int harnessPort;
         int brokerPort;
         try (var springSocket = new ServerSocket(reservePort(), 1, java.net.InetAddress.getByName("127.0.0.1"));
-                var harnessSocket = new ServerSocket(reservePort(), 1, java.net.InetAddress.getByName("127.0.0.1"));
-                var brokerSocket = new ServerSocket(reservePort(), 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+                var harnessSocket = new ServerSocket(reservePort(), 1, java.net.InetAddress.getByName("127.0.0.1"))) {
             port = springSocket.getLocalPort();
             harnessPort = harnessSocket.getLocalPort();
-            brokerPort = brokerSocket.getLocalPort();
+            brokerPort = port;
             model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             model.createContext("/v1/chat/completions", this::modelReply);
             if (personalMemory) {
@@ -2017,7 +2020,7 @@ class HostedPublicWorkspaceIT {
                 storeRelay.start();
             }
         }
-        startSpring(cli, roots, harnessPort, brokerPort);
+        startSpring(cli, roots, harnessPort);
         startHarness(cli, harnessPort, brokerPort);
         if (poolDatabase != null) {
             startHarness(cli, poolSuccessorPort, brokerPort, "pool-b");
@@ -2352,8 +2355,8 @@ class HostedPublicWorkspaceIT {
         assertThat(modelRequests).hasSize(approvals ? 16 : 30);
     }
 
-    private void startSpring(Path cli, List<Path> roots, int harnessPort, int brokerPort) throws IOException {
-        spring = startControlPlane(cli, roots, harnessPort, brokerPort, port, temporary.resolve("broker"),
+    private void startSpring(Path cli, List<Path> roots, int harnessPort) throws IOException {
+        spring = startControlPlane(cli, roots, harnessPort, port, temporary.resolve("broker"),
                 coldApprovalReplica ? "120s" : null);
         jdbc = spring.getBean("managedJdbcTemplate", JdbcTemplate.class);
         if (!restarted && (holdRuntimeStartup || definitionApproval || personalMemory || "Linux".equals(System.getProperty("os.name")))) {
@@ -2366,7 +2369,7 @@ class HostedPublicWorkspaceIT {
     }
 
     private ServletWebServerApplicationContext startControlPlane(Path cli, List<Path> roots, int harnessPort,
-            int brokerPort, int httpPort, Path brokerDirectory, String scanDelay) throws IOException {
+            int httpPort, Path brokerDirectory, String scanDelay) throws IOException {
         boolean mysql = System.getProperty("mysql.url") != null;
         var isolatedDatabase = parkingDatabase == null ? poolDatabase : parkingDatabase;
         String databaseUrl = isolatedDatabase != null ? isolatedDatabase.url() : System.getProperty("mysql.url",
@@ -2375,7 +2378,8 @@ class HostedPublicWorkspaceIT {
         Path worker = cli;
         if (detachedParking) {
             worker = temporary.resolve("parking-worker.mjs");
-            Files.writeString(worker, "process.env.QWEN_MANAGED_HOOK_CGROUP_ROOT="
+            Files.writeString(worker, "process.env.QWEN_MANAGED_RUNTIME_OBSERVATION='1'; "
+                    + "process.env.QWEN_MANAGED_HOOK_CGROUP_ROOT="
                     + json.writeValueAsString(hookRoot.toString())
                     + "; process.argv[1]=" + json.writeValueAsString(cli.toString())
                     + "; await import(" + json.writeValueAsString(cli.toUri().toString()) + ");\n");
@@ -2395,7 +2399,6 @@ class HostedPublicWorkspaceIT {
                 "--qwen.managed-agent.harness.token=" + TOKEN,
                 "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                 "--qwen.managed-agent.runtime-broker.enabled=true",
-                "--qwen.managed-agent.runtime-broker.port=" + brokerPort,
                 "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                 "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
                 "--qwen.managed-agent.runtime-broker.workspace-cwd=" + decoy,
