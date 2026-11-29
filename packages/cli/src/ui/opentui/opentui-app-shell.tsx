@@ -1815,10 +1815,6 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     return [...new Set([...typed].reverse().concat(pastMessages))].reverse();
   }, [props.userMessages, hostHistory, pastMessages]);
 
-  // ink's Composer drops the phrase (not the row) when this setting is off.
-  const showLoadingPhrases =
-    config.getAccessibility()?.enableLoadingPhrases !== false;
-
   return (
     <OpenTuiErrorBoundary
       recordForExitEcho
@@ -1930,7 +1926,6 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
                   screenReader={props.screenReader}
                   streaming={Boolean(streaming)}
                   waiting
-                  showPhrase={showLoadingPhrases}
                 />
               </box>
             </box>
@@ -2026,7 +2021,6 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
                 streaming={Boolean(streaming) && !shellFocused}
                 streamingCharsRef={streamingCharsRef}
                 isReceivingContent={isReceivingContent}
-                showPhrase={showLoadingPhrases}
               />
               <OpenTuiQueuedMessageDisplay messageQueue={displayedQueue} />
               <OpenTuiModBand

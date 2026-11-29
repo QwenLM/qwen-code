@@ -30,11 +30,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
 import { createModelProxy } from '../../scripts/verify-pr-model-proxy.mjs';
 import {
+  DEFAULT_MAX_BUNDLE_BYTES,
+  IN_MEMORY_BUNDLE_CAP_BYTES,
   INPUT_SCHEMA_VERSION,
   buildInputManifest,
   createRoundInputBundle,
   fetchRoundInputFromSocket,
   materializeTwoOidWorktrees,
+  sanitizePrContextForGuest,
   startInputServer,
   startLoopbackToUdsBridge,
 } from '../../scripts/verify-pr-vm-channel.mjs';
@@ -272,6 +275,132 @@ describe('verify-pr-vm-channel input packaging and manifest', () => {
       expect(nativeError.cause?.message).toContain('spawnSync git ENOBUFS');
       expect(nativeError.cause?.syscall).toBe('spawnSync git');
       expect(existsSync(join(root, 'native-oversize.bundle'))).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'streams large-budget bundles without an in-memory capture and still enforces the budget',
+    () => {
+      const { root, repoDir, baseRefOid } = makeFixtureRepo();
+      writeFileSync(
+        join(repoDir, 'incompressible.bin'),
+        randomBytes(2 * 1024 * 1024),
+      );
+      git(['add', 'incompressible.bin'], repoDir);
+      git(['commit', '-q', '-m', 'add incompressible data'], repoDir);
+      const headRefOid = git(['rev-parse', 'HEAD'], repoDir);
+      const maxBundleBytes = 1 << 20;
+
+      let streamError;
+      try {
+        createRoundInputBundle({
+          repoDir,
+          baseRefOid,
+          headRefOid,
+          outPath: join(root, 'stream-oversize.bundle'),
+          maxBundleBytes,
+          inMemoryBundleCapBytes: 0,
+        });
+      } catch (error) {
+        streamError = error;
+      }
+      expect(streamError).toBeInstanceOf(Error);
+      expect(streamError.code).toBe('ENOBUFS');
+      expect(streamError.message).toContain(
+        `allowed range (1..${maxBundleBytes})`,
+      );
+      expect(existsSync(join(root, 'stream-oversize.bundle'))).toBe(false);
+      expect(
+        readdirSync(root).filter((name) => name.includes('.tmp.')),
+      ).toEqual([]);
+
+      expect(IN_MEMORY_BUNDLE_CAP_BYTES).toBe(128 * 1024 * 1024);
+      const okPath = join(root, 'stream-ok.bundle');
+      const ok = createRoundInputBundle({
+        repoDir,
+        baseRefOid,
+        headRefOid,
+        outPath: okPath,
+        maxBundleBytes: IN_MEMORY_BUNDLE_CAP_BYTES + 1,
+      });
+      expect(ok.bundleBytes).toBeGreaterThan(2 * 1024 * 1024);
+      expect(ok.bundleSha256).toBe(
+        createHash('sha256').update(readFileSync(okPath)).digest('hex'),
+      );
+      const unbundleDir = join(root, 'unbundle-check');
+      expect(
+        spawnSync('git', ['init', '-q', '--bare', unbundleDir], {
+          encoding: 'utf8',
+        }).status,
+      ).toBe(0);
+      const unbundle = spawnSync(
+        'git',
+        ['-C', unbundleDir, 'bundle', 'unbundle', okPath],
+        { encoding: 'utf8' },
+      );
+      expect(unbundle.status, unbundle.stderr).toBe(0);
+
+      // A stub git that writes a prefix and exits non-zero must not promote a
+      // truncated bundle or leave a temporary file behind.
+      const realGit = spawnSync('sh', ['-c', 'command -v git'], {
+        encoding: 'utf8',
+      }).stdout.trim();
+      const stubBin = join(root, 'stub-bin');
+      mkdirSync(stubBin);
+      writeFileSync(
+        join(stubBin, 'git'),
+        `#!/bin/sh\ncase "$*" in\n  *"bundle create"*)\n    if [ "$STUB_MODE" = "stderr" ]; then\n      i=0; while [ $i -lt 700 ]; do echo "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" >&2; i=$((i+1)); done\n      exit 1\n    fi\n    printf 'partial-bundle-prefix'; exit 1;;\nesac\nexec "${realGit}" "$@"\n`,
+        { mode: 0o755 },
+      );
+      const oldPath = process.env.PATH;
+      process.env.PATH = `${stubBin}:${oldPath}`;
+      try {
+        process.env.STUB_MODE = 'prefix';
+        let nonzero;
+        try {
+          createRoundInputBundle({
+            repoDir,
+            baseRefOid,
+            headRefOid,
+            outPath: join(root, 'stub-nonzero.bundle'),
+            maxBundleBytes: IN_MEMORY_BUNDLE_CAP_BYTES + 1,
+          });
+        } catch (error) {
+          nonzero = error;
+        }
+        expect(nonzero).toBeInstanceOf(Error);
+        expect(nonzero.message).toMatch(/git bundle failed \(exit 1\)/);
+        expect(existsSync(join(root, 'stub-nonzero.bundle'))).toBe(false);
+        expect(
+          readdirSync(root).filter((name) => name.includes('.tmp.')),
+        ).toEqual([]);
+
+        process.env.STUB_MODE = 'stderr';
+        let stderrOverflow;
+        try {
+          createRoundInputBundle({
+            repoDir,
+            baseRefOid,
+            headRefOid,
+            outPath: join(root, 'stub-stderr.bundle'),
+            maxBundleBytes: IN_MEMORY_BUNDLE_CAP_BYTES + 1,
+          });
+        } catch (error) {
+          stderrOverflow = error;
+        }
+        expect(stderrOverflow).toBeInstanceOf(Error);
+        expect(stderrOverflow.code).toBe('ENOBUFS');
+        expect(stderrOverflow.message).toContain(
+          `allowed range (1..${IN_MEMORY_BUNDLE_CAP_BYTES + 1})`,
+        );
+        expect(existsSync(join(root, 'stub-stderr.bundle'))).toBe(false);
+        expect(
+          readdirSync(root).filter((name) => name.includes('.tmp.')),
+        ).toEqual([]);
+      } finally {
+        process.env.PATH = oldPath;
+        delete process.env.STUB_MODE;
+      }
     },
   );
 
@@ -1008,6 +1137,324 @@ describe('verify-pr-vm-channel input server, revocation, replacement protection,
     }
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'forces full close after GET manifest and GET bundle for half-open VZ vsock peers, and enforces 512 MiB default + --max-bundle-bytes',
+    async () => {
+      expect(DEFAULT_MAX_BUNDLE_BYTES).toBe(512 * 1024 * 1024);
+
+      const { repoDir, baseRefOid, headRefOid } = makeFixtureRepo();
+      const root = mkdtempSync('/tmp/qc-chan-vz-');
+      cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+      const bundlePath = join(root, 'round.bundle');
+      const created = createRoundInputBundle({
+        repoDir,
+        baseRefOid,
+        headRefOid,
+        outPath: bundlePath,
+      });
+      const { manifest } = buildInputManifest({
+        runId: 'vz-full-close',
+        repo: 'QwenLM/qwen-code',
+        prNumber: 18445,
+        baseRefOid,
+        headRefOid,
+        bundleBytes: created.bundleBytes,
+        bundleSha256: created.bundleSha256,
+      });
+      expect(manifest.prNumber).toBe(18445);
+      const inSock = join(root, 'in.sock');
+      const srv = startInputServer({
+        socketPath: inSock,
+        manifest,
+        bundlePath,
+        maxReads: 8,
+      });
+      await srv.ready;
+      cleanups.push(() => srv.close());
+
+      // Keep client write side open (allowHalfOpen) to mirror Apple VZ / vfkit
+      // vsock bridges that do not close back on host SHUT_WR. Verify the server
+      // actively full-closes the fd on both GET manifest and GET bundle.
+      const expectServerFullClose = async (command) => {
+        const sock = net.createConnection({
+          path: inSock,
+          allowHalfOpen: true,
+        });
+        await once(sock, 'connect');
+        sock.write(`${command}\n`);
+        const chunks = [];
+        sock.on('data', (c) => chunks.push(c));
+        await once(sock, 'end');
+        const raw = Buffer.concat(chunks);
+        const nl = raw.indexOf(0x0a);
+        expect(nl).toBeGreaterThan(0);
+        expect(raw.subarray(0, nl).toString('utf8')).toMatch(/^OK \d+$/);
+
+        // Once scheduleCloseAfterFinish destroys the server fd (~150ms), writing
+        // on the still-open client side must fail with EPIPE/ECONNRESET instead
+        // of succeeding against an indefinitely half-open server fd.
+        const errCode = await new Promise((resolve) => {
+          const deadline = Date.now() + 1_500;
+          let settled = false;
+          const done = (code) => {
+            if (settled) return;
+            settled = true;
+            sock.destroy();
+            resolve(code);
+          };
+          sock.once('error', (err) => done(err.code ?? String(err)));
+          const probe = () => {
+            if (settled) return;
+            if (Date.now() > deadline) {
+              done('STILL_OPEN');
+              return;
+            }
+            sock.write('x', (err) => {
+              if (err) {
+                done(err.code ?? String(err));
+                return;
+              }
+              setTimeout(probe, 40);
+            });
+          };
+          setTimeout(probe, 200);
+        });
+        expect(['EPIPE', 'ECONNRESET']).toContain(errCode);
+      };
+
+      await expectServerFullClose('GET manifest');
+      await expectServerFullClose('GET bundle');
+
+      // Half-close regression: a client that immediately calls SHUT_WR after
+      // sending "GET bundle\n" must still receive the complete async streamed
+      // bundle (without allowHalfOpen: true, Node ends the socket before the
+      // first fs.read chunk is pushed, truncating the payload to 0 bytes).
+      const halfCloseBundle = await new Promise((resolve, reject) => {
+        const sock = net.createConnection({ path: inSock }, () => {
+          sock.end('GET bundle\n');
+        });
+        const chunks = [];
+        sock.on('data', (c) => chunks.push(c));
+        sock.once('error', reject);
+        sock.once('end', () => resolve(Buffer.concat(chunks)));
+      });
+      const hcNl = halfCloseBundle.indexOf(0x0a);
+      expect(halfCloseBundle.subarray(0, hcNl).toString('utf8')).toBe(
+        `OK ${created.bundleBytes}`,
+      );
+      expect(halfCloseBundle.subarray(hcNl + 1).length).toBe(
+        created.bundleBytes,
+      );
+
+      // Verify guest-vsock.py default cap matches 512 MiB and --max-bundle-bytes
+      // rejects oversize and non-positive values while accepting an exact budget.
+      const pyDefaultCap = spawnSync(
+        'python3',
+        [
+          '-c',
+          `import importlib.util; spec = importlib.util.spec_from_file_location('gv', ${JSON.stringify(GUEST_VSOCK_PY)}); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print(m.MAX_BUNDLE_BYTES)`,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(pyDefaultCap.status, pyDefaultCap.stderr).toBe(0);
+      expect(Number(pyDefaultCap.stdout.trim())).toBe(512 * 1024 * 1024);
+
+      const tooSmall = await runAsync('python3', [
+        GUEST_VSOCK_PY,
+        'fetch-inputs',
+        '--unix',
+        inSock,
+        '--out',
+        join(root, 'out-small'),
+        '--max-bundle-bytes',
+        '10',
+      ]);
+      expect(tooSmall.status).toBe(1);
+      expect(tooSmall.stderr).toMatch(
+        /invalid manifest field: bundleBytes .*exceeds max 10/,
+      );
+
+      const nonPositive = await runAsync('python3', [
+        GUEST_VSOCK_PY,
+        'fetch-inputs',
+        '--unix',
+        inSock,
+        '--out',
+        join(root, 'out-zero'),
+        '--max-bundle-bytes',
+        '0',
+      ]);
+      expect(nonPositive.status).toBe(1);
+      expect(nonPositive.stderr).toMatch(/--max-bundle-bytes must be positive/);
+
+      const overCeiling = await runAsync('python3', [
+        GUEST_VSOCK_PY,
+        'fetch-inputs',
+        '--unix',
+        inSock,
+        '--out',
+        join(root, 'out-ceiling'),
+        '--max-bundle-bytes',
+        String(DEFAULT_MAX_BUNDLE_BYTES + 1),
+      ]);
+      expect(overCeiling.status).toBe(1);
+      expect(overCeiling.stderr).toMatch(/exceeds guest ceiling/);
+
+      const exactOk = await runAsync('python3', [
+        GUEST_VSOCK_PY,
+        'fetch-inputs',
+        '--unix',
+        inSock,
+        '--out',
+        join(root, 'out-exact'),
+        '--max-bundle-bytes',
+        String(created.bundleBytes),
+      ]);
+      expect(exactOk.status, exactOk.stderr).toBe(0);
+      expect(JSON.parse(exactOk.stdout).bundleSha256).toBe(
+        created.bundleSha256,
+      );
+
+      // A command split across writes, followed by a client half-close, must
+      // be accepted once the newline arrives; the end listener must not reject
+      // a command the data handler already started serving.
+      const split = await new Promise((resolve, reject) => {
+        const sock = net.createConnection({ path: inSock });
+        const chunks = [];
+        sock.on('data', (c) => chunks.push(c));
+        sock.once('error', reject);
+        sock.once('end', () => resolve(Buffer.concat(chunks)));
+        sock.on('connect', () => {
+          sock.write('GET ');
+          setTimeout(() => {
+            sock.write('manifest\n');
+            sock.end();
+          }, 25);
+        });
+      });
+      const splitNl = split.indexOf(0x0a);
+      expect(split.subarray(0, splitNl).toString('utf8')).toMatch(/^OK \d+$/);
+      expect(
+        JSON.parse(split.subarray(splitNl + 1).toString('utf8')).runId,
+      ).toBe('vz-full-close');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects a half-closed mid-command peer with ERR unexpected-eof and releases the slot',
+    async () => {
+      const { repoDir, baseRefOid, headRefOid } = makeFixtureRepo();
+      const root = mkdtempSync('/tmp/qc-chan-eof-');
+      cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+      const bundlePath = join(root, 'round.bundle');
+      const created = createRoundInputBundle({
+        repoDir,
+        baseRefOid,
+        headRefOid,
+        outPath: bundlePath,
+      });
+      const { manifest } = buildInputManifest({
+        runId: 'eof-mid-command',
+        repo: 'QwenLM/qwen-code',
+        prNumber: 18445,
+        baseRefOid,
+        headRefOid,
+        bundleBytes: created.bundleBytes,
+        bundleSha256: created.bundleSha256,
+      });
+      const inSock = join(root, 'in.sock');
+      const srv = startInputServer({
+        socketPath: inSock,
+        manifest,
+        bundlePath,
+        maxReads: 4,
+        maxConcurrent: 1,
+        commandTimeoutMs: 200,
+      });
+      await srv.ready;
+      cleanups.push(() => srv.close());
+      const before = srv.getStats().rejectedInvalid;
+
+      const reply = await new Promise((resolve, reject) => {
+        const sock = net.createConnection({ path: inSock });
+        const chunks = [];
+        sock.on('data', (chunk) => chunks.push(chunk));
+        sock.once('error', reject);
+        sock.once('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+        sock.on('connect', () => {
+          sock.write('GET man');
+          sock.end();
+        });
+      });
+      expect(reply).toBe('ERR unexpected-eof\n');
+      expect(srv.getStats().rejectedInvalid).toBe(before + 1);
+
+      // The in-flight slot must be free for a complete request.
+      const ok = await fetchRoundInputFromSocket({
+        socketPath: inSock,
+        outDir: join(root, 'out'),
+      });
+      expect(ok.manifest.runId).toBe('eof-mid-command');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'reclaims a stalled GET bundle reader via the transfer idle timeout and serves the next client',
+    async () => {
+      const root = mkdtempSync('/tmp/qc-chan-stall-');
+      cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+      const bundle = Buffer.alloc(16 * 1024 * 1024, 0x61);
+      const bundlePath = join(root, 'big.bundle');
+      writeFileSync(bundlePath, bundle);
+      const { manifest } = buildInputManifest({
+        runId: 'stalled-reader',
+        repo: 'QwenLM/qwen-code',
+        prNumber: 18445,
+        baseRefOid: 'a'.repeat(40),
+        headRefOid: 'b'.repeat(40),
+        bundleBytes: bundle.length,
+        bundleSha256: createHash('sha256').update(bundle).digest('hex'),
+      });
+      const inSock = join(root, 'in.sock');
+      const srv = startInputServer({
+        socketPath: inSock,
+        manifest,
+        bundlePath,
+        maxReads: 4,
+        maxConcurrent: 1,
+        transferIdleTimeoutMs: 200,
+      });
+      await srv.ready;
+      cleanups.push(() => srv.close());
+
+      const stalled = net.createConnection({ path: inSock });
+      stalled.on('error', () => {});
+      await once(stalled, 'connect');
+      const header = new Promise((resolve) => {
+        let text = '';
+        stalled.on('data', (chunk) => {
+          text += chunk.toString('latin1');
+          const nl = text.indexOf('\n');
+          if (nl !== -1) resolve(text.slice(0, nl));
+        });
+      });
+      stalled.write('GET bundle\n');
+      expect(await header).toBe(`OK ${bundle.length}`);
+      stalled.pause();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+
+      const second = await new Promise((resolve, reject) => {
+        const sock = net.createConnection({ path: inSock });
+        const chunks = [];
+        sock.on('data', (chunk) => chunks.push(chunk));
+        sock.once('error', reject);
+        sock.once('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+        sock.on('connect', () => sock.write('GET manifest\n'));
+      });
+      expect(second.split('\n')[0]).toMatch(/^OK \d+$/);
+      stalled.destroy();
+    },
+  );
   // Node uses Windows named pipes, not the AF_UNIX peer required here.
   it.skipIf(process.platform === 'win32')(
     'rejects hostile bundle frames without promoting temporary guest inputs',
@@ -1026,10 +1473,10 @@ describe('verify-pr-vm-channel input server, revocation, replacement protection,
         {
           name: 'oversize',
           declaredBytes: 4,
-          header: `OK ${128 * 1024 * 1024 + 1}\n`,
+          header: `OK ${DEFAULT_MAX_BUNDLE_BYTES + 1}\n`,
           response: Buffer.alloc(0),
-          error: 'declared size 134217729 exceeds max 134217728',
-          nodeError: 'payload length 134217729 exceeds maxBytes 134217728',
+          error: `declared size ${DEFAULT_MAX_BUNDLE_BYTES + 1} exceeds max ${DEFAULT_MAX_BUNDLE_BYTES}`,
+          nodeError: `payload length ${DEFAULT_MAX_BUNDLE_BYTES + 1} exceeds maxBytes ${DEFAULT_MAX_BUNDLE_BYTES}`,
         },
         {
           name: 'malformed',
@@ -1296,7 +1743,7 @@ describe('verify-pr-vm-channel input server, revocation, replacement protection,
         [
           'oversize-manifest-bundle-bytes',
           (manifest) => {
-            manifest.bundleBytes = 128 * 1024 * 1024 + 1;
+            manifest.bundleBytes = DEFAULT_MAX_BUNDLE_BYTES + 1;
             return 'bundleBytes';
           },
         ],
@@ -2537,6 +2984,179 @@ try {
         if (previousTmp === undefined) delete process.env.TMPDIR;
         else process.env.TMPDIR = previousTmp;
       }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'supports optional modelProxy.model and whitelisted prContext across Node and Python validators while keeping omitted manifests byte-identical',
+    async () => {
+      const { root, repoDir, baseRefOid, headRefOid } = makeFixtureRepo();
+      const bundlePath = join(root, 'round.bundle');
+      const bundle = createRoundInputBundle({
+        repoDir,
+        baseRefOid,
+        headRefOid,
+        outPath: bundlePath,
+      });
+
+      const entropyHex = 'a'.repeat(64);
+      const legacy = buildInputManifest({
+        runId: 'compat-01',
+        repo: 'QwenLM/qwen-code',
+        prNumber: 42,
+        baseRefOid,
+        headRefOid,
+        bundleSha256: bundle.bundleSha256,
+        bundleBytes: bundle.bundleBytes,
+        entropyHex,
+        modelProxy: { port: 54, basePath: '/v1', token: 'tok', nonce: 'non' },
+      });
+      expect('prContext' in legacy.manifest).toBe(false);
+      expect('model' in legacy.manifest.modelProxy).toBe(false);
+
+      const sanitized = sanitizePrContextForGuest(
+        {
+          number: 42,
+          title: 'feat: add workload',
+          body: 'B'.repeat(200),
+          author: { login: 'alice', email: 'drop@example.com' },
+          commits: [{ oid: headRefOid, messageHeadline: 'fix add' }],
+          trustClassification: { prTrust: 'external' },
+          executionApproval: { source: 'comment' },
+        },
+        {
+          previousReport: 'P'.repeat(200),
+          maxBodyChars: 64,
+          maxPreviousReportChars: 64,
+        },
+      );
+      expect(Object.keys(sanitized).sort()).toEqual([
+        'author',
+        'body',
+        'commits',
+        'number',
+        'previousReport',
+        'title',
+      ]);
+      expect(sanitized.author).toEqual({ login: 'alice' });
+      expect(sanitized.body).toMatch(/\.\.\.\[truncated\]$/);
+      expect(sanitized.previousReport).toMatch(/\.\.\.\[truncated\]$/);
+
+      // Multi-byte UTF-8 (CJK) prose stays bounded inside the 256 KiB manifest limit
+      const cjkSanitized = sanitizePrContextForGuest(
+        { number: 42, title: '中文标题', body: '汉'.repeat(80_000) },
+        { previousReport: '字'.repeat(80_000) },
+      );
+      const cjkManifest = buildInputManifest({
+        runId: 'compat-cjk',
+        repo: 'QwenLM/qwen-code',
+        prNumber: 42,
+        baseRefOid,
+        headRefOid,
+        bundleSha256: bundle.bundleSha256,
+        bundleBytes: bundle.bundleBytes,
+        entropyHex,
+        prContext: cjkSanitized,
+      });
+      expect(cjkManifest.manifestBytes.length).toBeLessThanOrEqual(256 * 1024);
+      expect(Buffer.byteLength(cjkSanitized.body, 'utf8')).toBeLessThanOrEqual(
+        48 * 1024,
+      );
+
+      const enriched = buildInputManifest({
+        runId: 'compat-02',
+        repo: 'QwenLM/qwen-code',
+        prNumber: 42,
+        baseRefOid,
+        headRefOid,
+        bundleSha256: bundle.bundleSha256,
+        bundleBytes: bundle.bundleBytes,
+        entropyHex,
+        modelProxy: {
+          port: 54,
+          basePath: '/v1',
+          token: 'tok',
+          nonce: 'non',
+          model: 'qwen3-coder-plus',
+        },
+        prContext: sanitized,
+      });
+      expect(enriched.manifest.modelProxy.model).toBe('qwen3-coder-plus');
+      expect(enriched.manifest.prContext.title).toBe('feat: add workload');
+
+      // Rejects invalid model IDs, unknown prContext keys, and forbidden secret keys
+      expect(() =>
+        buildInputManifest({
+          runId: 'bad-model',
+          baseRefOid,
+          headRefOid,
+          bundleSha256: bundle.bundleSha256,
+          bundleBytes: bundle.bundleBytes,
+          modelProxy: {
+            port: 54,
+            basePath: '/v1',
+            token: 'tok',
+            nonce: 'non',
+            model: 'bad\nmodel',
+          },
+        }),
+      ).toThrow(/modelProxy\.model/);
+
+      expect(() =>
+        buildInputManifest({
+          runId: 'bad-ctx',
+          baseRefOid,
+          headRefOid,
+          bundleSha256: bundle.bundleSha256,
+          bundleBytes: bundle.bundleBytes,
+          prContext: { title: 'ok', trustClassification: 'nope' },
+        }),
+      ).toThrow(/prContext\.trustClassification/);
+
+      expect(() =>
+        buildInputManifest({
+          runId: 'bad-secret',
+          baseRefOid,
+          headRefOid,
+          bundleSha256: bundle.bundleSha256,
+          bundleBytes: bundle.bundleBytes,
+          prContext: { apiKey: 'leak' },
+        }),
+      ).toThrow(/forbidden secret field/);
+
+      // Round-trip over real input server UDS with BOTH Node client and Python guest-vsock.py
+      const sock = join(root, 'in.sock');
+      const server = await startInputServer({
+        socketPath: sock,
+        manifest: enriched.manifest,
+        manifestBytes: enriched.manifestBytes,
+        bundlePath,
+      });
+      cleanups.push(() => server.close());
+
+      const nodeOut = join(root, 'node-out');
+      const fetched = await fetchRoundInputFromSocket({
+        socketPath: sock,
+        outDir: nodeOut,
+      });
+      expect(fetched.manifest.modelProxy.model).toBe('qwen3-coder-plus');
+      expect(fetched.manifest.prContext.title).toBe('feat: add workload');
+
+      const pyOut = join(root, 'py-out');
+      const pyRes = await runAsync('python3', [
+        GUEST_VSOCK_PY,
+        'fetch-inputs',
+        '--unix',
+        sock,
+        '--out',
+        pyOut,
+      ]);
+      expect(pyRes.status, pyRes.stderr).toBe(0);
+      const pyManifest = JSON.parse(
+        readFileSync(join(pyOut, 'manifest.json'), 'utf8'),
+      );
+      expect(pyManifest.modelProxy.model).toBe('qwen3-coder-plus');
+      expect(pyManifest.prContext.title).toBe('feat: add workload');
     },
   );
 });

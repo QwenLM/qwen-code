@@ -308,6 +308,8 @@ interface ChatEditorProps {
   gitModeIntent?: SessionGitIntent;
   /** Callback when the user changes the git mode intent via the composer chip popover. */
   onGitModeIntentChange?: (intent: SessionGitIntent) => void;
+  /** Effective repository-relative worktree root directory (default `.qwen/worktrees`). */
+  gitWorktreeRoot?: string;
   /** Enriched working-tree summary (dirty / ahead-behind / stash / operation). */
   gitStatus?: DaemonWorkspaceGitStatus;
   /** Opens the working-tree Changes dialog; makes the git chip clickable. */
@@ -2129,6 +2131,7 @@ export const ChatEditor = memo(
       gitCwd,
       gitModeIntent,
       onGitModeIntentChange,
+      gitWorktreeRoot,
       gitStatus,
       onOpenGitDiff,
       onOpenCommit,
@@ -3519,6 +3522,7 @@ export const ChatEditor = memo(
             showDetails={showDetails}
             intent={gitModeIntent}
             onIntentChange={onGitModeIntentChange}
+            worktreeRoot={gitWorktreeRoot}
             open={activeContextMenu === 'git'}
             onOpenChange={(open) => setContextMenuOpen('git', open)}
             draft={gitModeDraft}
@@ -3919,6 +3923,7 @@ export const ChatEditor = memo(
       gitBranch,
       gitChipInToolbar,
       gitModeIntent,
+      gitWorktreeRoot,
       gitStatus,
       isRunning,
       modelLabelReady,
@@ -4702,47 +4707,30 @@ export const ChatEditor = memo(
             {isMobile &&
               !isSimple &&
               !mobileVoiceActive &&
-              !showAddMenuAction && (
-                <>
-                  <button
-                    type="button"
-                    className={styles.toolBtn}
-                    disabled={disabled}
-                    aria-label={t('composerMobile.history')}
-                    title={t('composerMobile.history')}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      core.searchState.openHistorySearch();
-                    }}
-                  >
-                    <HistoryIcon />
-                  </button>
-                  {shellModeEnabled && (
-                    <button
-                      type="button"
-                      className={styles.toolBtn}
-                      disabled={disabled}
-                      aria-label={t(
-                        core.shellMode
-                          ? 'quickActions.exitShellMode'
-                          : 'quickActions.shellMode',
-                      )}
-                      title={t(
-                        core.shellMode
-                          ? 'quickActions.exitShellMode'
-                          : 'quickActions.shellMode',
-                      )}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        core.toggleShellMode();
-                      }}
-                    >
-                      <span aria-hidden="true">!</span>
-                    </button>
+              !showAddMenuAction &&
+              shellModeEnabled && (
+                <button
+                  type="button"
+                  className={styles.toolBtn}
+                  disabled={disabled}
+                  aria-label={t(
+                    core.shellMode
+                      ? 'quickActions.exitShellMode'
+                      : 'quickActions.shellMode',
                   )}
-                </>
+                  title={t(
+                    core.shellMode
+                      ? 'quickActions.exitShellMode'
+                      : 'quickActions.shellMode',
+                  )}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    core.toggleShellMode();
+                  }}
+                >
+                  <span aria-hidden="true">!</span>
+                </button>
               )}
             {!isSimple && toolbarSecondary}
             {modeToggle}
@@ -5471,6 +5459,21 @@ export const ChatEditor = memo(
                     onClick={() => core.pressEditingKey('slash')}
                   >
                     <SlashIcon />
+                  </button>
+                  {/* Beside the Up/Down recall keys: the Add drawer buries
+                      this below every attachment and reference page, which
+                      is too deep for the only entry to past prompts. */}
+                  <button
+                    type="button"
+                    className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
+                    disabled={disabled}
+                    aria-label={t('composerMobile.history')}
+                    title={t('composerMobile.history')}
+                    data-web-shell-mobile-history
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => core.searchState.openHistorySearch()}
+                  >
+                    <HistoryIcon />
                   </button>
                   <div className={styles.mobileEditingTail}>
                     <button

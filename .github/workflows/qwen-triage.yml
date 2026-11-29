@@ -3,8 +3,13 @@ name: 'Qwen Triage'
 on:
   issues:
     types: ['opened', 'edited', 'reopened']
+  # `synchronize` and `reopened` carry the automatic verify lane only — the
+  # triage job keeps its original opened/ready_for_review surface (see the
+  # action guard in authorize's permission step). They are listed here because
+  # GitHub cannot filter `pull_request_target` by head repository or author at
+  # the trigger level: a fork push starts a run whose every job skips.
   pull_request_target:
-    types: ['opened', 'ready_for_review']
+    types: ['opened', 'synchronize', 'reopened', 'ready_for_review']
   issue_comment:
     types: ['created']
   workflow_dispatch:
@@ -30,8 +35,15 @@ permissions:
 
 jobs:
   precheck-pr:
+    # Only the two actions that carry the TRIAGE lane need the fork screen.
+    # The automatic verify lane is same-repo-only (authorize enforces it), so a
+    # fork `synchronize`/`reopened` has no lane to screen: skipping here leaves
+    # authorize's fork clause reading an empty decision, which denies, and the
+    # whole run skips without spending a precheck on every external push.
     if: |-
       github.event_name == 'pull_request_target' &&
+      (github.event.action == 'opened' ||
+       github.event.action == 'ready_for_review') &&
       github.event.pull_request.head.repo.full_name != github.repository
     permissions:
       contents: 'read'
@@ -197,6 +209,16 @@ jobs:
           # issues; compare against null rather than truthiness so the shell
           # receives a plain true/false.
           IS_PR: '${{ github.event.issue.pull_request != null }}'
+          # Automatic verify lane inputs. All empty on comment/dispatch events.
+          PR_ACTION: '${{ github.event.action }}'
+          PR_AUTHOR: '${{ github.event.pull_request.user.login }}'
+          PR_DRAFT: '${{ github.event.pull_request.draft }}'
+          PR_HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}'
+          # Kill switch for the automatic lane ONLY: `true` turns push-triggered
+          # verification off without touching triage, tmux or a manual /verify.
+          # Same polarity as MAINTAINER_ECS_RUNNER_DISABLED, and changeable
+          # without a PR — the lane spends a full model budget per push.
+          VERIFY_ON_PUSH_DISABLED: '${{ vars.QWEN_VERIFY_ON_PUSH_DISABLED }}'
         run: |-
           set -euo pipefail
           # Harden gh against the pool's shared, writable HOME config (this
@@ -221,15 +243,101 @@ jobs:
           # a classification failure must skip verify without denying triage.
           VERIFY_LANE=false
           if [ "$EVENT_NAME" = "pull_request_target" ]; then
-            # Automatic per-PR triage deliberately does NOT pull the verify
-            # lane with it. Runner capacity is not the reason — the ECS pool
-            # is maintainer-provided and expandable, and cheaper than the
-            # tokens. The reason is the AGENT budget: a verify run is up to
-            # 110 minutes of model time, and every `synchronize` would spend
-            # one, including the ones that fix a typo. Commenting is what
-            # says the PR is ready to be worth that.
-            echo "Automatic PR triage allowed for PR #${PR_NUMBER} after same-repo/precheck gate." >> "$GITHUB_STEP_SUMMARY"
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            # Two independent lanes, decided separately.
+            #
+            # TRIAGE keeps its original surface: opened / ready_for_review.
+            # A push must not re-run the static pass — it already ran on the
+            # open, and `synchronize` arrives for every typo fix.
+            case "$PR_ACTION" in
+              opened|ready_for_review)
+                echo "Automatic PR triage allowed for PR #${PR_NUMBER} after same-repo/precheck gate." >> "$GITHUB_STEP_SUMMARY"
+                echo "should_run=true" >> "$GITHUB_OUTPUT"
+                ;;
+              *)
+                echo "Automatic PR triage not triggered by '${PR_ACTION}'." >> "$GITHUB_STEP_SUMMARY"
+                echo "should_run=false" >> "$GITHUB_OUTPUT"
+                ;;
+            esac
+            # VERIFY runs on every push (and on open/reopen/ready), because a
+            # round's verdict is about the code that exists NOW. What makes
+            # that affordable is not a smaller budget but a narrower audience:
+            # the lane is open only to authors with write permission, whose
+            # code is exactly as trusted as the code a maintainer /verify
+            # sponsors. External authors keep the sponsored comment path.
+            #
+            # The gate is the AUTHOR, not the sender: this lane EXECUTES the
+            # author's code. On a same-repo head the pusher must already hold
+            # write, so the author check is the binding one — and it still
+            # covers a permission revoked after the PR opened, and bot
+            # authors that cannot push at all.
+            if [ "$VERIFY_ON_PUSH_DISABLED" = 'true' ]; then
+              echo "Automatic verify disabled by QWEN_VERIFY_ON_PUSH_DISABLED." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            case "$PR_ACTION" in
+              opened|synchronize|reopened|ready_for_review) ;;
+              *) exit 0 ;;
+            esac
+            if [ "$PR_DRAFT" = 'true' ]; then
+              echo "Automatic verify skipped: PR #${PR_NUMBER} is draft." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            # Same-repo only. A fork head would need the precheck screen this
+            # event deliberately skips, and an external author cannot pass the
+            # write gate below anyway — stating it here keeps the lane's
+            # machine class a property of the trigger, not of one API answer.
+            if [ "$PR_HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+              echo "Automatic verify skipped: PR #${PR_NUMBER} head is ${PR_HEAD_REPO}, not ${GITHUB_REPOSITORY}." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            # Fail closed on the LANE, never on triage: an unresolvable author
+            # or an unreadable permission must not take the static pass down
+            # with it, and must never let code execute unclassified.
+            if [ -z "$PR_AUTHOR" ] ||
+               ! author_perm="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${PR_AUTHOR}/permission" --jq '.permission' 2>/dev/null)"; then
+              echo "Automatic verify skipped: could not resolve the PR author's permission." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            case "$author_perm" in
+              admin|maintain|write)
+                # Pre-screen docs/assets-only PRs BEFORE spawning the verify
+                # container and the ubuntu-latest publish-verify job (which
+                # would otherwise run just to exit silently on verdict=n/a).
+                # Uses the exact same path + extension rules as verify's
+                # Resolve PR step (pinned identical by test), and also checks
+                # `previous_filename` so renaming a code/workflow file to `.md`
+                # is never skipped. Bounded by its own 30s timeout — well below
+                # authorize's 5-minute job cap — so a hanging pagination page
+                # fails open to `verify_lane=true` instead of killing authorize
+                # before it emits the lane output. Any API error, timeout,
+                # empty listing, or 3,000-file API cap fails open to verify.
+                if pr_files_raw="$(timeout --kill-after=5s "${DOCS_PRESCREEN_TIMEOUT:-30s}" gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate 2>/dev/null)" &&
+                  [ -n "$pr_files_raw" ] &&
+                  file_count="$(jq -sr '[.[][]] | length' <<< "$pr_files_raw" 2>/dev/null)" &&
+                  [ "$file_count" -gt 0 ] &&
+                  [ "$file_count" -lt 3000 ]; then
+                  pr_paths="$(jq -sr '.[][] | .filename, (.previous_filename // empty)' <<< "$pr_files_raw" 2>/dev/null || true)"
+                  if [ -n "$pr_paths" ]; then
+                    if grep -qE '(^|/)\.qwen/|(^|/)\.github/workflows/|(^|/)scripts/' <<< "$pr_paths"; then
+                      :
+                    elif ! grep -qvE '\.(md|txt|png|jpg|jpeg|gif|svg)$' <<< "$pr_paths"; then
+                      echo "Automatic verify skipped: PR #${PR_NUMBER} changes docs/assets only (${file_count} file(s))." >> "$GITHUB_STEP_SUMMARY"
+                      exit 0
+                    fi
+                  fi
+                fi
+                # 'trusted' is the same control set a maintainer's own /verify
+                # gets: the author's write IS the authorization, and the verify
+                # job re-checks it at execution time. No sponsorship OID pin —
+                # there is no sponsor, and the newest head is the point.
+                echo "verify_trust=trusted" >> "$GITHUB_OUTPUT"
+                echo "verify_lane=true" >> "$GITHUB_OUTPUT"
+                echo "Automatic verify authorized for PR #${PR_NUMBER} (author ${PR_AUTHOR} has ${author_perm})." >> "$GITHUB_STEP_SUMMARY"
+                ;;
+              *)
+                echo "Automatic verify skipped: author ${PR_AUTHOR} permission is '${author_perm}' (needs write)." >> "$GITHUB_STEP_SUMMARY"
+                ;;
+            esac
             exit 0
           fi
           case "$EVENT_NAME" in
@@ -2001,6 +2109,14 @@ jobs:
         env:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
+          # Skip scripts/prepare.js's full build/bundle/husky during pnpm
+          # install because this step runs `npm run build` explicitly right
+          # below. Without this, pnpm install ran a complete build+bundle and
+          # the explicit build ran a SECOND full build (~22-25m instead of
+          # ~10-12m), AND a deterministic compile error failed inside pnpm
+          # install, triggering the ETXTBSY retry loop and reporting
+          # failure_phase=install instead of build.
+          QWEN_SKIP_PREPARE: '1'
         run: |-
           set -euo pipefail
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
@@ -2025,7 +2141,7 @@ jobs:
             install_attempt=1
             while :; do
               printf '%s\n' '$ corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only --store-dir "$RUNNER_TEMP/pnpm-store"'
-              runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+              QWEN_SKIP_PREPARE=1 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
                 corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only \
                 --store-dir "$RUNNER_TEMP/pnpm-store"
               install_status=$?
@@ -2815,15 +2931,25 @@ jobs:
   # workflow's `event == "pull_request"` universe structurally excludes).
   verify:
     needs: ['authorize']
+    # Two trigger shapes, ONE authorization source. `verify_lane` is emitted by
+    # authorize only after the gate for that shape passed: commenter write for
+    # /verify and /triage, author write + same-repo head for a PR lifecycle
+    # event. `should_run` is required additionally on the comment shape because
+    # there it IS the commenter gate; on a PR event it carries the TRIAGE lane's
+    # decision, which is deliberately false for `synchronize`.
     if: >-
       always() &&
       github.repository == 'QwenLM/qwen-code' &&
-      github.event_name == 'issue_comment' &&
-      github.event.issue.pull_request &&
-      github.event.issue.state == 'open' &&
       needs.authorize.outputs.verify_lane == 'true' &&
-      needs.authorize.outputs.should_run == 'true' &&
-      vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'
+      vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' &&
+      ((github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        github.event.issue.state == 'open' &&
+        needs.authorize.outputs.should_run == 'true') ||
+       (github.event_name == 'pull_request_target' &&
+        github.event.pull_request.state == 'open' &&
+        github.event.pull_request.draft == false &&
+        github.event.pull_request.head.repo.full_name == github.repository))
     # One verification per PR at a time, mirroring the tmux job: concurrent
     # runs would share the same self-hosted workspace and clobber each other.
     # GitHub evaluates concurrency before the job `if`, but after `needs`, so
@@ -2833,16 +2959,35 @@ jobs:
     # start verify" — authorize decides it, and the command strings are
     # matched in exactly one place. Enumerating them here too is what let
     # the trust classification and the lane trigger drift apart.
+    #
+    # For the automatic lane this group is also the supersede policy, and it
+    # matches qwen-code-pr-review.yml's: cancel-in-progress stays false, so a
+    # push queues behind the in-flight round instead of discarding a report
+    # that may be minutes from posting. A group holds one running plus one
+    # pending job and a newer pending REPLACES the older one, so a burst of
+    # pushes leaves exactly one queued round.
+    #
+    # "Newer" means newer to the GROUP, not newer as a push: each push runs its
+    # own authorize, so the queue order is authorize-completion order. The
+    # surviving round can therefore carry an older event head than the push
+    # whose round it replaced. That is why the resolve step does NOT skip on a
+    # moved head — it verifies the LIVE head, so whichever round survives
+    # covers what is on the PR now. See the note there for the lost-head case
+    # a freshness skip produced.
     concurrency:
       group: >-
         ${{
-          (github.event_name == 'issue_comment' &&
-           github.event.issue.pull_request &&
-           github.event.issue.state == 'open' &&
-           needs.authorize.outputs.verify_lane == 'true' &&
-           needs.authorize.outputs.should_run == 'true' &&
-           vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') &&
-          format('{0}-verify-{1}', github.workflow, github.event.issue.number) ||
+          (needs.authorize.outputs.verify_lane == 'true' &&
+           vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' &&
+           ((github.event_name == 'issue_comment' &&
+             github.event.issue.pull_request &&
+             github.event.issue.state == 'open' &&
+             needs.authorize.outputs.should_run == 'true') ||
+            (github.event_name == 'pull_request_target' &&
+             github.event.pull_request.state == 'open' &&
+             github.event.pull_request.draft == false &&
+             github.event.pull_request.head.repo.full_name == github.repository))) &&
+          format('{0}-verify-{1}', github.workflow, github.event.issue.number || github.event.pull_request.number) ||
           format('{0}-verify-run-{1}', github.workflow, github.run_id)
         }}
       cancel-in-progress: false
@@ -2880,7 +3025,22 @@ jobs:
     # Cost of the raise, stated so it is a decision and not a surprise: a
     # verify run now occupies one ECS slot for up to ~3.5h instead of 1h.
     timeout-minutes: 213
-    runs-on: ['self-hosted', 'linux', 'x64', 'ecs-qwen']
+    # Dedicated verify pool (hz14-hz16, 60 slots). Its runners carry EXACTLY
+    # ONE label, `ecs-verify-pr`: the default self-hosted/Linux/X64 set is not
+    # on them, so the four-label form the triage and tmux jobs use would match
+    # nothing and queue forever. The single-label form is also the strictly
+    # more permissive one — it matches any runner whose label set contains it,
+    # with or without the defaults.
+    #
+    # The pnpm-store and verify-maven-repo producers stay on ecs-qwen: what
+    # makes their entries restorable here is the shared CONTAINER, not the pool
+    # (actions/cache versions by path + compression method, never by runner
+    # label). The derivation and its pins live in the "shares the container that
+    # fixes the cache version" test.
+    # No hosted fallback: this lane needs the container and the persistent
+    # pool. MAINTAINER_ECS_RUNNER_DISABLED in the `if` above is the kill switch
+    # that keeps it from queueing against a disabled pool.
+    runs-on: ['ecs-verify-pr']
     # The job checks out and executes PR code. Run the steps in a container so
     # package scripts/builds cannot persist changes in the self-hosted runner's
     # host filesystem across workflow runs.
@@ -2893,7 +3053,11 @@ jobs:
     permissions:
       contents: 'read'
     outputs:
-      pr_number: '${{ steps.pr.outputs.pr_number || github.event.issue.number }}'
+      # Comment events carry the number under issue, PR lifecycle events under
+      # pull_request. Both fallbacks are needed: a job cancelled while still
+      # pending never evaluates this block, and the publisher then reads the
+      # event itself.
+      pr_number: '${{ steps.pr.outputs.pr_number || github.event.issue.number || github.event.pull_request.number }}'
       # The head the pr step pinned and the pin step checked against the
       # checkout: publish-verify stamps it into the report header so the
       # next round's deepen step reads it as data, not report prose.
@@ -2939,7 +3103,7 @@ jobs:
         id: 'pr'
         env:
           GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
-          PR_NUMBER: '${{ github.event.issue.number }}'
+          PR_NUMBER: '${{ github.event.issue.number || github.event.pull_request.number }}'
           RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
           VERIFY_TRUST: '${{ needs.authorize.outputs.verify_trust }}'
           SPONSORED_OID: '${{ needs.authorize.outputs.verify_head_oid }}'
@@ -2965,10 +3129,14 @@ jobs:
           done
           state="$(jq -r '.state' <<< "$data")"
           is_draft="$(jq -r '.isDraft' <<< "$data")"
-          # decision drives every step below: skip (not verifiable right now —
-          # unlike /tmux, publish-verify posts the reason, because /verify is
-          # always an explicit request and silence reads as a lost run) |
+          # decision drives every step below: skip (not verifiable right now) |
           # na (docs-only, nothing to execute) | run.
+          # Who hears about a skip depends on who asked: a /verify comment is
+          # an explicit request, so silence reads as a lost run and the
+          # publisher posts the reason. An automatic push round was never
+          # asked for, so the publisher stays silent on skip/na — otherwise
+          # every draft push and every docs-only typo fix would leave a
+          # "not run" notice on the PR.
           if [ "$state" != "OPEN" ] || [ "$is_draft" = "true" ]; then
             echo "::notice::Skipping verification: PR #${PR_NUMBER} state=${state} draft=${is_draft}."
             echo "decision=skip" >> "$GITHUB_OUTPUT"
@@ -2990,9 +3158,36 @@ jobs:
             echo "skip_reason=GitHub had not computed the PR merge ref after several retries — try again shortly" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # NO freshness skip here, deliberately. An earlier revision skipped
+          # when the live head had moved past this run's event head, to avoid
+          # spending a round on a head "a newer round owns". That loses the
+          # newest head entirely: every push runs its OWN authorize job, so
+          # verify jobs enter the per-PR group in authorize-COMPLETION order,
+          # not push order. With A running and pushes B then C, C's authorize
+          # can finish first and queue first; B's then finishes and REPLACES
+          # the pending C. B gets the runner, sees the head is already C, and
+          # skips — and C has no job left. The PR ends up with only A's report.
+          #
+          # So an automatic round targets the LIVE head, not its event head:
+          # pr.json below snapshots headRefOid live, the checkout takes
+          # refs/pull/N/merge, the pin step checks the checkout against that
+          # snapshot, and the author's write is re-checked against the same
+          # live state. Whichever round reaches a runner verifies what is on
+          # the PR now. Accepted cost: a superseded round can verify the newest
+          # head redundantly with a later round — the price of never losing it.
           # Paginate the full file list for the docs-only call: gh pr view
           # caps its files field, and a capped list must never decide anything.
-          files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[].filename')"
+          # One listing carries BOTH names per entry, tab-separated, so the
+          # docs-only rule can read `previous_filename` (a code file renamed to
+          # `.md` still deletes code) while the java gate below stays keyed on
+          # the NEW tree only — a rename OUT of the Maven trees must not buy a
+          # JDK. authorize's pre-screen reads the same pair; without this the
+          # rename case it authorizes would land here, read `docs/x.md` alone,
+          # and exit n/a after already paying for the container and publisher.
+          # `cut -f1` / `tr` are the identity on a tab-free listing.
+          pr_file_pairs="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')"
+          files="$(cut -f1 <<< "$pr_file_pairs")"
+          docs_paths="$(tr '\t' '\n' <<< "$pr_file_pairs" | grep -v '^$' || true)"
           # Behavioral paths first: agent skills and workflow definitions are
           # markdown/YAML by extension but are executable instructions —
           # exactly what this lane exists to verify. Only then apply the
@@ -3003,9 +3198,9 @@ jobs:
           # under `pipefail` a large file list whose first code file appears
           # early made the pipeline non-zero and the leading `!` classified a
           # code PR as docs-only — verification silently skipped.
-          if grep -qE '(^|/)\.qwen/|(^|/)\.github/workflows/|(^|/)scripts/' <<< "$files"; then
+          if grep -qE '(^|/)\.qwen/|(^|/)\.github/workflows/|(^|/)scripts/' <<< "$docs_paths"; then
             :
-          elif ! grep -qvE '\.(md|txt|png|jpg|jpeg|gif|svg)$' <<< "$files"; then
+          elif ! grep -qvE '\.(md|txt|png|jpg|jpeg|gif|svg)$' <<< "$docs_paths"; then
             echo "::notice::PR #${PR_NUMBER} changes docs/assets only; nothing to execute."
             echo "verdict=n/a" >> "$GITHUB_OUTPUT"
             echo "decision=na" >> "$GITHUB_OUTPUT"
@@ -3066,15 +3261,27 @@ jobs:
             AUTHOR="$(jq -r '.author.login // empty' "$RUNNER_TEMP/verify-context/pr.json")"
             if [ -z "$AUTHOR" ] ||
                ! AUTHOR_PERM="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${AUTHOR}/permission" --jq '.permission')"; then
+              # An unreadable permission is an INFRASTRUCTURE failure, not a
+              # skip: nothing was decided about this PR. Failing the step routes
+              # it to publish-verify's infrastructure notice — the one terminal
+              # branch that says "no report, see the run". Exiting 0 with
+              # verdict=skipped used to post a benign skip notice, and once the
+              # automatic lane silenced skips it posted NOTHING: a transient
+              # API error dropped a round without a trace on the PR. No verdict
+              # is written here on purpose — the empty verdict is what selects
+              # the infrastructure branch ahead of every verdict-specific one.
               echo "::error::Could not re-verify the PR author's permission at execution time; refusing to run."
               echo "decision=skip" >> "$GITHUB_OUTPUT"
-              echo "verdict=skipped" >> "$GITHUB_OUTPUT"
-              echo "skip_reason=the PR author's write permission could not be re-verified at execution time" >> "$GITHUB_OUTPUT"
-              exit 0
+              exit 1
             fi
             case "$AUTHOR_PERM" in
               admin|maintain|write) ;;
               *)
+                # Distinct from the arm above: the API ANSWERED, and the answer
+                # is that this author no longer qualifies for the lane. That is
+                # a real skip, so an automatic round stays silent (the lane is
+                # only for write authors) while a requested /verify still gets
+                # the reason and the re-sponsorship hint.
                 echo "::error::PR author ${AUTHOR} no longer has write access (${AUTHOR_PERM}); refusing to execute their code on the persistent pool."
                 echo "decision=skip" >> "$GITHUB_OUTPUT"
                 echo "verdict=skipped" >> "$GITHUB_OUTPUT"
@@ -4010,6 +4217,15 @@ jobs:
         env:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
+          # Skip scripts/prepare.js's full build/bundle/husky during pnpm
+          # install because this step runs `npm run build` explicitly right
+          # below. Without this, every verify round paid for TWO full monorepo
+          # builds (~22-25m observed on hz14-hz16), AND a deterministic compile
+          # error failed inside pnpm install — triggering the ETXTBSY retry
+          # loop (wiping node_modules and compiling a second time) and
+          # misattributing the failure to failure_phase=install instead of
+          # build.
+          QWEN_SKIP_PREPARE: '1'
         run: |-
           set -euo pipefail
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
@@ -4052,7 +4268,7 @@ jobs:
             install_attempt=1
             while :; do
               printf '%s\n' '$ corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only --store-dir "$RUNNER_TEMP/pnpm-store"'
-              runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+              QWEN_SKIP_PREPARE=1 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
                 corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only \
                 --store-dir "$RUNNER_TEMP/pnpm-store"
               install_status=$?
@@ -6014,10 +6230,10 @@ jobs:
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
           # Pin the trusted ref explicitly: publish-verify only runs under
-          # issue_comment events (needs: verify), where github.sha is the
-          # default-branch head — never a PR merge ref. The pin makes
-          # "never PR code" a property of this step instead of an inference
-          # from the event's default resolution.
+          # issue_comment and pull_request_target events (needs: verify), and
+          # BOTH resolve github.sha to the default-branch head — never a PR
+          # merge ref. The pin makes "never PR code" a property of this step
+          # instead of an inference from the event's default resolution.
           ref: '${{ github.sha }}'
           sparse-checkout: |-
             /package.json
@@ -6097,7 +6313,25 @@ jobs:
           # comes through empty — which used to hit the no-PR-number guard
           # below and exit 0 silently, in exactly the scenario that produces
           # cancellations. Verified by executing this step with both values.
-          PR_NUMBER: '${{ needs.verify.outputs.pr_number || github.event.issue.number }}'
+          # Both event shapes are listed: a comment carries the number under
+          # issue, a PR lifecycle event under pull_request.
+          PR_NUMBER: '${{ needs.verify.outputs.pr_number || github.event.issue.number || github.event.pull_request.number }}'
+          # True for a push-triggered round nobody asked for. It selects
+          # SILENCE on the nothing-to-verify outcomes below; every outcome
+          # that carries a verdict, a finding or a failure still posts.
+          AUTOMATIC_ROUND: "${{ github.event_name == 'pull_request_target' }}"
+          # Did this round reach a runner and get as far as pinning a head?
+          # `head_oid` is deliberately chosen over `pr_number`: it has NO event
+          # fallback, so it is empty whenever the resolve step did not write it
+          # — whether GitHub skips output evaluation for a queued-cancelled job
+          # or evaluates it with nothing to read. `pr_number` falls back to the
+          # event, so it would read non-empty under the second behaviour and the
+          # silence rule would never fire.
+          # This is a SIGNAL, not sole authority: a runner force-killed after
+          # the cancellation timeout can leave an already-posted `running`
+          # comment while its job outputs never reach the API. So the silence
+          # rule below ALSO checks `OWN_RUNNING` after the ownership lookup.
+          VERIFY_JOB_HEAD_OID: '${{ needs.verify.outputs.head_oid }}'
           VERDICT: '${{ needs.verify.outputs.verdict }}'
           VERIFY_MODEL: '${{ needs.verify.outputs.model }}'
           VERIFY_CLI_VERSION: '${{ needs.verify.outputs.cli_version }}'
@@ -6136,6 +6370,12 @@ jobs:
             echo "::warning::No PR number resolved; cannot post a verification comment."
             exit 0
           fi
+          # Both automatic-round silence rules ("nothing to verify" on
+          # success + skipped/n/a, and "superseded before it started" on
+          # cancelled + empty head_oid) live AFTER the ownership lookup below,
+          # not here: neither may exit before checking whether this run still
+          # owns a `running` status comment from an earlier attempt (or from a
+          # force-killed worker) that must be finalized. See the note there.
           BODY_FILE="${RUNNER_TEMP:-/tmp}/verify-comment.md"
           # Every body keeps the run marker the status step wrote, so this
           # job, re-run after it published, finds its own comment again
@@ -7141,41 +7381,108 @@ jobs:
           # widened the filter to every user's comments), and read the
           # machine markers only from a header: a report, or a value a PR
           # run produced, can quote one further down.
+          STATUS_MARKER='<!-- qwen-triage:verify-state=running -->'
           OWN_ID=''
           OWN_SUBSTANTIVE=''
           OWN_FLAKY=''
+          OWN_RUNNING=''
+          # Did the lookup actually run and answer? An empty OWN_ID or
+          # OWN_RUNNING means two different things — "confirmed this run owns
+          # nothing (or nothing still running)" and "could not find out" — and
+          # only the first may silence a round (both in the automatic-round
+          # silence and in the closed-PR guard below).
+          OWN_LOOKUP_OK=false
           if ! BOT_LOGIN="$(gh api user --jq '.login')" || [ -z "$BOT_LOGIN" ]; then
             echo "::warning::Could not resolve the bot identity; posting a fresh comment instead of reusing one."
             BOT_LOGIN=''
           fi
+          # Match the startup status step's selection order: prefer this run's
+          # newest `running` comment, and fall back to its newest terminal
+          # comment only when none is running. When an earlier attempt's PATCH
+          # failed and fell back to POSTing a terminal comment, the PR holds
+          # `[old running, new terminal]` for the same run ID. A re-run's
+          # startup step finds and reuses the old `running` comment; taking a
+          # flat `last` here picked the newer terminal comment instead and left
+          # the `running` comment stranded forever.
           if [ -n "$BOT_LOGIN" ] && OWN_META="$(
             gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
               --method GET \
               --paginate \
               -F per_page=100 \
-              | jq -sr --arg bot "$BOT_LOGIN" --arg run "$RUN_MARKER" --arg sub "$SUBSTANTIVE_MARKER" --arg flaky "$FLAKY_MARKER" \
+              | jq -sr --arg bot "$BOT_LOGIN" --arg run "$RUN_MARKER" --arg sub "$SUBSTANTIVE_MARKER" --arg flaky "$FLAKY_MARKER" --arg running "$STATUS_MARKER" \
                 'def header: split("\n\n")[0] | split("\n");
                  [.[][] | select((.body | startswith("<!-- qwen-triage:verify -->")) and .user.login == $bot)
                     | (.body | header) as $h | select(any($h[]; . == $run))
-                    | "\(.id)\t\(any($h[]; . == $sub))\t\(any($h[]; . == $flaky))"]
-                 | last // empty'
+                    | {id, sub: any($h[]; . == $sub), flaky: any($h[]; . == $flaky), running: any($h[]; . == $running)}] as $all
+                 | ((($all | map(select(.running)) | last) // ($all | last)) // empty)
+                 | "\(.id)\t\(.sub)\t\(.flaky)\t\(.running)"'
           )"; then
+            OWN_LOOKUP_OK=true
             OWN_ID="${OWN_META%%$'\t'*}"
             OWN_META="${OWN_META#*$'\t'}"
             OWN_SUBSTANTIVE="${OWN_META%%$'\t'*}"
-            OWN_FLAKY="${OWN_META#*$'\t'}"
+            OWN_META="${OWN_META#*$'\t'}"
+            OWN_FLAKY="${OWN_META%%$'\t'*}"
+            OWN_RUNNING="${OWN_META#*$'\t'}"
           elif [ -n "$BOT_LOGIN" ]; then
             echo "::warning::Failed to look up this run's comment; will create a new one."
           fi
-          # A notice never replaces a body that carries findings. Re-run on
-          # its own, this job cannot download results (the artifact name
-          # carries the attempt), so its "results unavailable" notice would
-          # otherwise replace the round's report; it is posted beside it.
+          # A notice never replaces a body that carries findings — neither a
+          # substantive report nor an earlier attempt's `flaky` demotion
+          # notice (which names non-deterministic tests without carrying the
+          # substantive marker). Re-run on its own, this job cannot download
+          # results (the artifact name carries the attempt), so its "results
+          # unavailable" or plain "cancelled" notice would otherwise overwrite
+          # the round's evidence; it is posted beside it instead (or silenced
+          # below if this is an automatic round with nothing new to say).
           BODY_SUBSTANTIVE="$(
             jq -Rrs --arg sub "$SUBSTANTIVE_MARKER" 'split("\n\n")[0] | split("\n") | any(.[]; . == $sub)' "$BODY_FILE" || true
           )"
-          if [ "$OWN_SUBSTANTIVE" = true ] && [ "$BODY_SUBSTANTIVE" != true ]; then
+          if [ "$BODY_SUBSTANTIVE" != true ] &&
+            { [ "$OWN_SUBSTANTIVE" = true ] ||
+              { [ "$OWN_FLAKY" = true ] && [ "${FLAKE_VERDICT:-}" != flaky ]; }; }; then
             OWN_ID=''
+          fi
+          # Automatic rounds owe the PR nothing in two cases, unless this run
+          # still owns a `running` status comment that must be finalized:
+          #   1. Nothing to verify AND the job succeeded (`skipped` / `n/a`).
+          #      Requiring `success` keeps a failing always() cleanup step on
+          #      a docs-only round from being swallowed.
+          #   2. Superseded before it started: `cancelled` with an empty
+          #      fallback-free `head_oid` output.
+          #
+          # Both sit HERE, after the ownership lookup, for three reasons:
+          #   - A runner force-killed after the cancellation timeout can leave
+          #     an already-posted `running` comment while its job outputs never
+          #     reach the API; similarly, a re-run whose prior attempt's
+          #     publisher failed can leave a `running` comment even when this
+          #     attempt finishes `success + n/a`. Checking `OWN_RUNNING` lets
+          #     both fall through to the PATCH that finalizes that comment.
+          #   - Conversely, a re-run of the same run ID whose prior attempt
+          #     already published a terminal comment (such as a `flaky` warning
+          #     or a report) has `OWN_RUNNING != true`. Keying on `OWN_ID`
+          #     used to PATCH that prior comment with "cancelled", wiping out
+          #     its verdict and `verify-flaky` marker; keying on `OWN_RUNNING`
+          #     leaves any already-terminal comment untouched and exits
+          #     silently.
+          #   - Requiring `OWN_LOOKUP_OK = true` ensures a failed identity
+          #     resolve or comment listing never silences a round whose
+          #     `running` comment we could not see.
+          # A `flaky` verdict or a requested /verify is never silenced here.
+          if [ "${AUTOMATIC_ROUND:-false}" = 'true' ] &&
+            [ "$OWN_LOOKUP_OK" = true ] &&
+            [ "$OWN_RUNNING" != true ] &&
+            [ "${FLAKE_VERDICT:-}" != flaky ]; then
+            if [ "${VERIFY_RESULT:-}" = 'success' ] &&
+              { [ "${VERDICT:-}" = 'skipped' ] || [ "${VERDICT:-}" = 'n/a' ]; }; then
+              echo "Automatic round had nothing to verify (verdict=${VERDICT}); no notice posted." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "${VERIFY_RESULT:-}" = 'cancelled' ] &&
+              [ -z "${VERIFY_JOB_HEAD_OID:-}" ]; then
+              echo "Automatic round was superseded before it started; no notice posted." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           fi
           # A round can queue for hours: a notice with no status of its own
           # to finalize is noise on a PR that closed meanwhile. A flaky
@@ -7183,8 +7490,10 @@ jobs:
           # main, unless this run's own report already carries it. An
           # attempt whose own live status is missing (that post is
           # best-effort) finds an earlier attempt's report instead, which
-          # can predate the verdict. A failed lookup posts.
-          if [ -z "$OWN_ID" ] && [ "$BODY_SUBSTANTIVE" != true ] &&
+          # can predate the verdict. A failed lookup — either of the PR state
+          # OR of this run's comments — posts rather than risking stranding a
+          # `running` comment it could not see.
+          if [ "$OWN_LOOKUP_OK" = true ] && [ -z "$OWN_ID" ] && [ "$BODY_SUBSTANTIVE" != true ] &&
             { [ "${FLAKE_VERDICT:-}" != flaky ] || [ "$OWN_FLAKY" = true ]; } &&
             [ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state' 2>/dev/null || true)" = closed ]; then
             echo "PR #${PR_NUMBER} closed before this round published; notice not posted (verdict=${VERDICT})." >> "$GITHUB_STEP_SUMMARY"
