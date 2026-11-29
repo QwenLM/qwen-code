@@ -3791,7 +3791,8 @@ jobs:
        needs.review-pr.outputs.review_failed == 'true') &&
       github.event.inputs.review_mode != 'dry-run'
     runs-on: 'ubuntu-latest'
-    timeout-minutes: 10
+    # A cold pnpm install runs the workspace build and bundle in prepare.
+    timeout-minutes: 30
     permissions:
       contents: 'read'
       pull-requests: 'write'

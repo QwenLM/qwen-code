@@ -245,6 +245,7 @@ describe('qwen pr review runner routing', () => {
     const publisher = parse(workflow).jobs['publish-review'];
     expect(publisher.uses).toBeUndefined();
     expect(publisher['runs-on']).toBe('ubuntu-latest');
+    expect(publisher['timeout-minutes']).toBe(30);
     expect(String(publisher.if)).not.toContain('review_result');
     expect(String(publisher.if)).toContain(
       "needs.review-pr.outputs.review_mode == 'comment'",
