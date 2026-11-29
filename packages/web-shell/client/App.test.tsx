@@ -54579,9 +54579,117 @@ describe('App session callbacks', () => {
   });
 
   it.each([
-    ['fast-model selection', ['open-fast-model', 'model-select']],
-    ['settings language change', ['change-language-workspace']],
+    [
+      'an active turn',
+      () => {
+        testState.sessionHasActivePrompt = true;
+      },
+    ],
+    [
+      'a streaming turn',
+      () => {
+        testState.streamingState = 'responding';
+      },
+    ],
+    [
+      'a Goal',
+      () => {
+        mockConnection.goalState = activeGoalSnapshot('keep working');
+      },
+    ],
   ])(
+    'applies a settings UI language change during %s',
+    async (_label, setup) => {
+      const onToast = vi.fn();
+      const onLanguageResolved = vi.fn();
+      setup();
+      const { container } = renderApp({ onToast, onLanguageResolved });
+      await flush();
+      testState.prompt = '/settings';
+      await clickSubmit(container);
+      await flush();
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="change-language-workspace"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(mockWorkspaceActions.setUiLanguage).toHaveBeenCalledWith(
+        'en',
+        'workspace',
+        expect.any(String),
+      );
+      // The switch has to reach the interface, not just the write: the
+      // optimistic apply is what the user sees while the turn keeps running.
+      expect(onLanguageResolved).toHaveBeenCalledWith('en');
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(onToast).not.toHaveBeenCalledWith('error', expect.anything());
+    },
+  );
+
+  it.each([
+    [
+      'an active turn',
+      () => {
+        testState.sessionHasActivePrompt = true;
+      },
+      "The output language can't be changed while the session is busy. Try again when it's idle.",
+    ],
+    [
+      'a streaming turn',
+      () => {
+        testState.streamingState = 'responding';
+      },
+      "The output language can't be changed while the session is busy. Try again when it's idle.",
+    ],
+    [
+      'a Goal',
+      () => {
+        mockConnection.goalState = activeGoalSnapshot('keep working');
+      },
+      "The output language can't be changed while a Goal owns this session or its state is still loading.",
+    ],
+    [
+      'a hydrating Goal state',
+      () => {
+        mockConnection.goalState = undefined;
+      },
+      "The output language can't be changed while a Goal owns this session or its state is still loading.",
+    ],
+  ])(
+    'rejects a settings output language change during %s without a slash-command error',
+    async (_label, setup, expectedToast) => {
+      const onToast = vi.fn();
+      setup();
+      const { container } = renderApp({ onToast });
+      await flush();
+      testState.prompt = '/settings';
+      await clickSubmit(container);
+      await flush();
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="change-output-language"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(onToast.mock.calls.filter(([level]) => level === 'error')).toEqual(
+        [['error', expectedToast]],
+      );
+    },
+  );
+
+  it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
     'shows the Goal-specific rejection for a blocked %s',
     async (_label, actions) => {
       const onToast = vi.fn();
@@ -54609,10 +54717,7 @@ describe('App session callbacks', () => {
     },
   );
 
-  it.each([
-    ['fast-model selection', ['open-fast-model', 'model-select']],
-    ['settings language change', ['change-language-workspace']],
-  ])(
+  it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
     'blocks %s before the first stream event reaches the client',
     async (_label, actions) => {
       const onToast = vi.fn();

@@ -583,6 +583,84 @@ class SessionRecoveryServiceTest {
         assertThat(recovery.nextTurnAllowed()).isFalse();
     }
 
+    // A warm replica's Harness observation must not change what the operator
+    // recheck answers for an active Turn, nor whether it offers a recheck at
+    // all: both replicas decide from the durable native terminal.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void activeTurnRecheckAgreesOnColdAndWarmReplicas(boolean warm) {
+        turn("RUNNING", AgentStateStore.RUNTIME_RECOVERY_BLOCKED);
+        terminalEvent("boot:epoch:7");
+        if (warm) {
+            when(harness.inspectRecovery("tenant", "session", "private-prompt"))
+                    .thenReturn(new RecoveryStatus("ready", null, "private-prompt", true, true, true));
+        }
+        when(coordinator.recheckRecovery("tenant", "session", "turn")).thenReturn(true);
+        var recovery = service.recheck("tenant", "actor", "session", "turn");
+        assertThat(recovery.state()).isEqualTo("recovering");
+        assertThat(recovery.reasonCode()).isEqualTo("turn_settlement_pending");
+        assertThat(recovery.nextTurnAllowed()).isFalse();
+        assertThat(recovery.actions().recheck()).isTrue();
+        verify(coordinator).recheckRecovery("tenant", "session", "turn");
+        verify(harness, never()).inspectRecovery(anyString(), anyString(), anyString());
+        verify(harness, never()).recheckRecoveryCleanup(anyString(), anyString(), anyString());
+    }
+
+    // The public view of an active Turn that already has a journaled native
+    // terminal must not let a warm replica's Harness observation decide it:
+    // settlement pending follows the journal on both replicas.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anActiveTurnWithAJournaledNativeTerminalReadsSettlementPendingOnBothReplicas(boolean warm) {
+        turn("RUNNING", AgentStateStore.RUNTIME_RECOVERY_BLOCKED);
+        terminalEvent("boot:epoch:7");
+        if (warm) {
+            when(harness.inspectRecovery("tenant", "session", "private-prompt"))
+                    .thenReturn(new RecoveryStatus("ready", null, "private-prompt", true, true, true));
+        }
+        var recovery = service.query("tenant", "actor", "session");
+        assertThat(recovery.state()).isEqualTo("recovering");
+        assertThat(recovery.reasonCode()).isEqualTo("turn_settlement_pending");
+        assertThat(recovery.nextTurnAllowed()).isFalse();
+        assertThat(service.projection(session, "actor")).isEqualTo(recovery);
+        verify(harness, never()).inspectRecovery(anyString(), anyString(), anyString());
+    }
+
+    // The durable native terminal outranks a Harness report on both replicas,
+    // so the settlement reason cannot depend on who can see the attachment.
+    @Test
+    void aJournaledNativeTerminalOutranksAHarnessReportOnTheActiveTurn() {
+        turn("RUNNING", AgentStateStore.RUNTIME_RECOVERY_BLOCKED);
+        terminalEvent("boot:epoch:7");
+        when(harness.inspectRecovery("tenant", "session", "private-prompt"))
+                .thenReturn(new RecoveryStatus("cleanup_pending", "runtime_cleanup_pending",
+                        "private-prompt", true, true, false));
+        var recovery = service.query("tenant", "actor", "session");
+        assertThat(recovery.state()).isEqualTo("recovering");
+        assertThat(recovery.reasonCode()).isEqualTo("turn_settlement_pending");
+        assertThat(recovery.nextTurnAllowed()).isFalse();
+    }
+
+    // Without a journaled terminal, an active Turn's view is the same on both
+    // replicas even when one of them can read a verifiable Harness settlement:
+    // every public view decides from durable state, on both replicas.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anActiveTurnWithoutAJournaledTerminalDoesNotUseHarnessEvidence(boolean warm) {
+        turn("RUNNING", AgentStateStore.RUNTIME_RECOVERY_BLOCKED);
+        if (warm) {
+            when(harness.inspectRecovery("tenant", "session", "private-prompt"))
+                    .thenReturn(new RecoveryStatus("cleanup_pending", "runtime_cleanup_pending",
+                            "private-prompt", true, true, false));
+        }
+        var recovery = service.query("tenant", "actor", "session");
+        assertThat(recovery.state()).isEqualTo("awaiting_evidence");
+        assertThat(recovery.reasonCode()).isEqualTo("recovery_evidence_unavailable");
+        assertThat(recovery.nextTurnAllowed()).isFalse();
+        assertThat(service.projection(session, "actor")).isEqualTo(recovery);
+        verify(harness, never()).inspectRecovery(anyString(), anyString(), anyString());
+    }
+
     @Test
     void aColdHistoricalFailureOnlyOffersAProofCheckedCleanupRecheck() {
         turn("FAILED", "managed_runtime_recovery_blocked");
@@ -631,7 +709,9 @@ class SessionRecoveryServiceTest {
                 .thenReturn(new RecoveryStatus("ready", "ready", "private-prompt", true, true, true));
         assertThat(service.query("tenant", "actor", "session").nextTurnAllowed()).isFalse();
         assertThat(service.query("tenant", "actor", "session").nextTurnAllowed()).isFalse();
-        assertThat(service.query("tenant", "actor", "session").nextTurnAllowed()).isFalse();
+        var blockedContinuation = service.query("tenant", "actor", "session");
+        assertThat(blockedContinuation.state()).isEqualTo("awaiting_evidence");
+        assertThat(blockedContinuation.nextTurnAllowed()).isFalse();
         assertThat(service.query("tenant", "actor", "session").nextTurnAllowed()).isFalse();
         assertThat(service.query("tenant", "actor", "session").nextTurnAllowed()).isFalse();
         assertThat(service.query("tenant", "actor", "session").nextTurnAllowed()).isTrue();
