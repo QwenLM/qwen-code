@@ -112,8 +112,16 @@ describe('single-store multi-version extensions', () => {
   }
 
   it('coexists global v1 with workspace v2, enforces per-workspace exclusivity and no-fallback', async () => {
-    const { extensionsDir, versionsDir, sourcesDir, wsA, wsB, makeManager } =
-      await setupHarness();
+    const {
+      extensionsDir,
+      versionsDir,
+      sourcesDir,
+      wsA,
+      wsB,
+      wsC,
+      store,
+      makeManager,
+    } = await setupHarness();
 
     const srcV1 = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');
     const srcV2 = await createLocalExtensionSource(sourcesDir, 'foo', '2.0.0');
@@ -142,6 +150,17 @@ describe('single-store multi-version extensions', () => {
     expect(v2.versionSlot).toBeDefined();
     expect(v2.path.startsWith(path.join(versionsDir, 'foo'))).toBe(true);
     expect(v2.id).not.toBe(v1.id);
+
+    const mgrC = await makeManager(wsC);
+    await mgrC.installExtension(
+      { type: 'local', source: srcV2 },
+      async () => undefined,
+      undefined,
+      wsC,
+      undefined,
+      { scope: 'workspace', workspacePath: wsC },
+    );
+    await store.setWorkspaceActivation(v1, wsC, 'disabled');
 
     // Primary extensions root stays clean with only the global v1 folder.
     const topLevelDirs = (await fs.readdir(extensionsDir)).filter((entry) =>
@@ -180,8 +199,16 @@ describe('single-store multi-version extensions', () => {
     );
 
     await mgrB.uninstallExtension('foo', false);
-    expect(fsSync.existsSync(v2.path)).toBe(false);
+    expect(mgrB.getLoadedExtensions()).toMatchObject([
+      { id: v1.id, isActive: true },
+    ]);
+    expect(fsSync.existsSync(v2.path)).toBe(true);
     expect(fsSync.existsSync(v1.path)).toBe(true);
+    await mgrC.uninstallExtensionById(v2.id, false);
+    expect(mgrC.getLoadedExtensions()).toMatchObject([
+      { id: v1.id, isActive: false },
+    ]);
+    expect(fsSync.existsSync(v2.path)).toBe(false);
     const v3 = await createLocalExtensionSource(sourcesDir, 'foo', '3.0.0');
     await mgrB.installExtension(
       { type: 'local', source: v3 },
