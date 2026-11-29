@@ -13356,4 +13356,196 @@ describe('qwen-triage automatic verify on push', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  // End-to-end handoff between the three real steps, not three isolated arms.
+  // Each stage consumes the PREVIOUS stage's actual GITHUB_OUTPUT, so a
+  // contract drift between authorize, resolve and publish is caught here even
+  // when every unit arm is green.
+  it('chains authorize -> resolve -> publish with real output handoff', () => {
+    const permScript = step('Check principal write permission')
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    const publishScript = stepIn(
+      'publish-verify',
+      'Post verification report comment',
+    )
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    expect(permScript && resolveScript && publishScript).toBeTruthy();
+
+    const dir = mkdtempSync(join(tmpdir(), 'verify-chain-'));
+    try {
+      const calls = join(dir, 'calls');
+      const listing = join(dir, 'listing.json');
+      const bodyOut = join(dir, 'body.md');
+      writeFileSync(listing, '[]');
+      writeFileSync(
+        join(dir, 'gh'),
+        [
+          '#!/usr/bin/env bash',
+          'all="$*"',
+          'printf \'%s\\n\' "$all" >> "$CALLS"',
+          'for a in "$@"; do case "$a" in body=@*) cp "${a#body=@}" "$BODY_OUT";; esac; done',
+          'case "$all" in',
+          '  *collaborators/*)',
+          '    if [ -n "${STUB_PERM_FAIL:-}" ]; then exit 1; fi',
+          '    printf \'%s\\n\' "${STUB_PERM:-write}"; exit 0 ;;',
+          '  *"--json state,isDraft,mergeable"*)',
+          '    printf \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s"}\\n\' "$STUB_HEAD"; exit 0 ;;',
+          '  *pulls/*/files*) echo packages/core/src/x.ts; exit 0 ;;',
+          '  *"--json number,title"*)',
+          '    printf \'{"headRefOid":"%s","author":{"login":"maintainer"}}\' "$STUB_HEAD"; exit 0 ;;',
+          '  *"api user"*) echo qwen-code-review-bot; exit 0 ;;',
+          '  */pulls/7*) echo open; exit 0 ;;',
+          '  *"-X PATCH"*) echo "PATCH $all" >> "$CALLS"; exit 0 ;;',
+          '  *comments*--method*GET*) cat "$LISTING"; exit 0 ;;',
+          '  *issues/*/comments*) echo "POST $all" >> "$CALLS"; exit 0 ;;',
+          'esac',
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      let n = 0;
+      const stage = (script, env, cwd) => {
+        const temp = join(dir, `t${n}`);
+        const out = join(dir, `out-${n}`);
+        mkdirSync(temp, { recursive: true });
+        n += 1;
+        writeFileSync(out, '');
+        const res = spawnSync('bash', ['-c', script], {
+          cwd: cwd ?? temp,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${dir}:${process.env.PATH}`,
+            CALLS: calls,
+            LISTING: listing,
+            BODY_OUT: bodyOut,
+            GH_TOKEN: 'x',
+            GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+            GITHUB_RUN_ID: '1',
+            GITHUB_RUN_ATTEMPT: '1',
+            GITHUB_STEP_SUMMARY: '/dev/null',
+            GITHUB_OUTPUT: out,
+            RUNNER_TEMP: temp,
+            ...env,
+          },
+        });
+        const outputs = {};
+        for (const line of readFileSync(out, 'utf8').split('\n')) {
+          const eq = line.indexOf('=');
+          if (eq > 0) outputs[line.slice(0, eq)] = line.slice(eq + 1);
+        }
+        return { status: res.status, stderr: res.stderr, outputs, temp };
+      };
+      const authorize = (env = {}) =>
+        stage(permScript, {
+          EVENT_NAME: 'pull_request_target',
+          PR_ACTION: 'synchronize',
+          PR_NUMBER: '7',
+          PR_AUTHOR: 'maintainer',
+          PR_DRAFT: 'false',
+          PR_HEAD_REPO: 'QwenLM/qwen-code',
+          IS_PR: 'false',
+          ISSUE_NUMBER: '',
+          ISSUE_AUTHOR: '',
+          COMMENT_USER: '',
+          COMMENT_BODY: '',
+          TMUX_PR: '',
+          VERIFY_ON_PUSH_DISABLED: '',
+          ...env,
+        });
+      const OID_B = 'b'.repeat(40);
+      const OID_C = 'c'.repeat(40);
+      const resolve = (auth, liveHead, env = {}) =>
+        stage(resolveScript, {
+          STUB_HEAD: liveHead,
+          PR_NUMBER: '7',
+          RUN_URL: 'u',
+          // The trust level the REAL authorize step emitted, not a literal.
+          VERIFY_TRUST: auth.outputs.verify_trust ?? '',
+          SPONSORED_OID: auth.outputs.verify_head_oid ?? '',
+          // A stale event head left in the environment on purpose.
+          EVENT_HEAD_SHA: OID_B,
+          REVIEW_OPENAI_API_KEY: 'k',
+          REVIEW_OPENAI_BASE_URL: 'http://127.0.0.1:1/v1',
+          OPENAI_MODEL: 'screen-model',
+          ...env,
+        });
+      const work = join(dir, 'work');
+      mkdirSync(work, { recursive: true });
+      const publish = (resolved, result, env = {}) => {
+        writeFileSync(calls, '');
+        return stage(
+          publishScript,
+          {
+            PR_NUMBER: '7',
+            RUN_URL: 'u',
+            AUTOMATIC_ROUND: 'true',
+            VERIFY_RESULT: result,
+            VERDICT: resolved.outputs.verdict ?? '',
+            VERIFY_HEAD_OID: resolved.outputs.head_oid ?? '',
+            VERIFY_JOB_HEAD_OID: resolved.outputs.head_oid ?? '',
+            SKIP_REASON: resolved.outputs.skip_reason ?? '',
+            PREPARE_FAILURE_PHASE: '',
+            DOWNLOAD_OUTCOME: 'failure',
+            ...env,
+          },
+          work,
+        );
+      };
+      const posted = () => readFileSync(calls, 'utf8');
+
+      // --- the P1 scenario, end to end -------------------------------
+      // authorize opens the lane; the surviving round carries push B's event
+      // head while C owns the PR. It must run, pin C, and the notice it later
+      // publishes must be attributed to C — not to B.
+      const auth = authorize();
+      expect(auth.status, auth.stderr).toBe(0);
+      expect(auth.outputs.verify_lane).toBe('true');
+      const live = resolve(auth, OID_C);
+      expect(live.status, live.stderr).toBe(0);
+      expect(live.outputs.decision).toBe('run');
+      expect(live.outputs.head_oid).toBe(OID_C);
+      // Cancelled mid-flight after pinning: not silenced, and attributed to C.
+      const midFlight = publish(live, 'cancelled');
+      expect(midFlight.status, midFlight.stderr).toBe(0);
+      expect(posted()).toContain('POST');
+      expect(readFileSync(bodyOut, 'utf8')).toContain(
+        `<!-- qwen-triage:verify-head=${OID_C} -->`,
+      );
+
+      // --- the permission-API failure, end to end ---------------------
+      const authOk = authorize();
+      const broken = resolve(authOk, OID_C, { STUB_PERM_FAIL: '1' });
+      expect(broken.status).not.toBe(0);
+      expect(broken.outputs.verdict ?? '').toBe('');
+      const infra = publish(broken, 'failure');
+      expect(infra.status, infra.stderr).toBe(0);
+      expect(posted()).toContain('POST');
+      expect(readFileSync(bodyOut, 'utf8')).toContain('infrastructure failure');
+
+      // --- the confirmed loss of write, end to end --------------------
+      const lost = resolve(authorize(), OID_C, { STUB_PERM: 'read' });
+      expect(lost.status, lost.stderr).toBe(0);
+      expect(lost.outputs.verdict).toBe('skipped');
+      const autoSilent = publish(lost, 'success');
+      expect(autoSilent.status, autoSilent.stderr).toBe(0);
+      expect(posted()).toBe('');
+      const askedPosts = publish(lost, 'success', { AUTOMATIC_ROUND: 'false' });
+      expect(askedPosts.status, askedPosts.stderr).toBe(0);
+      expect(posted()).toContain('POST');
+
+      // --- superseded before it started -------------------------------
+      // No resolve stage ran at all, so there is no head to attribute.
+      const neverRan = { outputs: {} };
+      const superseded = publish(neverRan, 'cancelled');
+      expect(superseded.status, superseded.stderr).toBe(0);
+      expect(posted()).toBe('');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -89,10 +89,11 @@ getCacheVersion(paths, compressionMethod, enableCrossOsArchive)
 
 ## 验证
 
-- `scripts/tests/qwen-triage-workflow.test.js`：**230 通过，11 跳过**。六条臂覆盖触发面、两形态授权及其 concurrency group、PR 号穿线、闸矩阵、实时 head 瞄准、以及发布器静默规则。
+- `scripts/tests/qwen-triage-workflow.test.js`：**231 通过，11 跳过**。七条臂覆盖触发面、两形态授权及其 concurrency group、PR 号穿线、闸矩阵、实时 head 瞄准、发布器静默规则，以及一条端到端链路。
+- **端到端链路**（`chains authorize -> resolve -> publish with real output handoff`）：三个真实步骤脚本依次执行，每一级消费上一级**实际的** `GITHUB_OUTPUT`，而不是手写字面量。它走完 P1 场景（authorize 开车道 → 存活轮次带着过期事件 head → 它运行并钉住实时 head → 发布的通告带 `<!-- qwen-triage:verify-head=<实时> -->`）、权限 API 故障（resolve 非零退出且不写判定 → 发布器发基础设施通告）、确认失去 write（自动静默、被请求则发布）、以及尚未开始就被取代。把 workflow 回退到 `61de6c7c` 会以 `expected 'skip' to be 'run'` 击杀它。
 - 闸矩阵、实时 head 臂与静默规则都是**执行真实步骤脚本**对着打桩的 `gh` 跑，不是对逻辑的重述。闸矩阵在同一场景里同时放入「有 write 的评论者」与「只有 read 的作者」，这正是证明两条车道闸在不同主体上的那一对。
 - 实时 head 臂在环境里**同时塞入一个过期的事件 head**与实时 head，所以即便生产端已不再设置事件 head，任何去读它的实现仍会被击杀。该臂还承载两条权限臂：读不到权限必须非零退出且不写判定；确认失去 write 则 exit 0 作为真正的 skip。
-- **整文件回退臂**：还原成基线提交后六条臂全部变红；还原成本 PR 的**第一版**（`61de6c7c`）则恰好打红三条评审修复臂——`expected 'skip' to be 'run'`（漏验 head）、`expected 'POST …' to be ''`（多余的取消通告）、以及事件 head 钉扎。每次都逐字节还原（`cmp`）。
+- **整文件回退臂**：还原成基线提交后七条臂全部变红；还原成本 PR 的**第一版**（`61de6c7c`）则恰好打红三条评审修复臂——`expected 'skip' to be 'run'`（漏验 head）、`expected 'POST …' to be ''`（多余的取消通告）、以及事件 head 钉扎。每次都逐字节还原（`cmp`）。
 - **单点变异**：只把权限臂改回 `exit 0` + `verdict=skipped`，被 `expected +0 not to be +0` 击杀——该臂见证的是基础设施路由本身，而不是搭同一条测试里更早断言的便车。
 - `node scripts/lint.js --actionlint`：exit 0。`check-workflow-size.sh` 与 `check-ci-budget.mjs` 均通过（没有新增 job，没有改 timeout）。
 - `scripts/tests/qwen-runner-checkout-workflow.test.js`：26 通过。它的池派生现在从 `.github/actionlint.yaml` 读标签清单，而不是匹配某一个池的名字，所以 `verify` 迁池后仍被覆盖，未来新增的池也会自动加入。
