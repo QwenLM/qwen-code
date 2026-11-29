@@ -35,7 +35,10 @@ The gate is the author, not the pusher and not a sponsor: this lane executes the
 2. `vars.QWEN_VERIFY_ON_PUSH_DISABLED != 'true'`;
 3. the PR is not a draft;
 4. the head repository is `QwenLM/qwen-code`;
-5. the author's collaborator permission is `admin`, `maintain` or `write`.
+5. the author's collaborator permission is `admin`, `maintain` or `write`;
+6. the PR is not docs/assets-only. `.qwen/`, `.github/workflows/` and `scripts/` stay exempt because they are executable instructions, and `previous_filename` counts, so renaming a code or workflow file to `.md` still opens the lane.
+
+Condition 6 is decided twice from the same path and extension rules: in `authorize`, before the verify container and the `ubuntu-latest` publisher are spawned, and again in `verify`'s `Resolve PR` step, which reports `n/a` for a manual `/verify` on such a PR. Both read `pulls/{N}/files` with `--paginate`. The `authorize` read is bounded by its own 30s timeout (`DOCS_PRESCREEN_TIMEOUT`), well under that job's 5-minute cap, and any API error, timeout, empty listing or GitHub's 3,000-file cap **fails open** to `verify_lane=true`, so an incomplete listing never decides.
 
 Every failure closes **the lane**, never triage: an unreadable permission or an unresolvable author must not take the static pass down with it, and must never let code execute unclassified. No trust level is emitted on a denial.
 
