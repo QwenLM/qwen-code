@@ -108,8 +108,7 @@ export function GitDialog({
   // per-file rows (`hiddenCount`) and returns `available: false` for a
   // transient state, and either way a paths-only commit would cover a subset.
   const [commitListComplete, setCommitListComplete] = useState(true);
-  const commitListUnavailable =
-    !commitListComplete && commitFiles?.length === 0;
+  const commitAllWithoutRows = !commitListComplete && commitFiles?.length === 0;
   const loadedPathsRef = useRef<Set<string>>(new Set());
   // A commit consumes the selection: the listing that follows reports the
   // tree the commit produced, and an empty one shows no rows at all, so the
@@ -412,9 +411,7 @@ export function GitDialog({
         setCommitStatus({ msg: t('gitCommit.listLoading'), type: 'error' });
         return;
       }
-      if (commitListUnavailable) return;
-      // A capped list with visible rows discloses that the action commits
-      // every change. If every file fits, commit only the checked rows.
+      // The incomplete-list actions disclose that they commit every change.
       const commitAll = !commitListComplete;
       setCommitBusy(andPush ? 'push' : 'commit');
       setCommitStatus(null);
@@ -550,7 +547,6 @@ export function GitDialog({
       commitBusy,
       prBusy,
       commitListComplete,
-      commitListUnavailable,
       commitFiles,
       selectedPaths,
       refreshCommitFiles,
@@ -915,7 +911,7 @@ export function GitDialog({
         </div>
         {isCommit && (
           <div className={styles.commitPanel}>
-            {commitListUnavailable && (
+            {commitAllWithoutRows && (
               <div role="status" className={styles.commitStatus}>
                 {t('gitCommit.listUnavailable')}
               </div>
@@ -991,7 +987,7 @@ export function GitDialog({
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault();
-                  void doCommit(false);
+                  if (!commitAllWithoutRows) void doCommit(false);
                 }
               }}
             />
@@ -1010,34 +1006,32 @@ export function GitDialog({
               <button
                 type="button"
                 className={`${styles.commitBtn} ${styles.commitBtnPrimary}`}
-                disabled={
-                  !commitMsg.trim() ||
-                  !!commitBusy ||
-                  prBusy ||
-                  commitListUnavailable
-                }
+                disabled={!commitMsg.trim() || !!commitBusy || prBusy}
                 onClick={() => void doCommit(false)}
               >
                 {commitBusy === 'commit' && (
                   <Loader2Icon size={14} className={styles.spin} />
                 )}
-                {t('gitCommit.commit')}
+                {t(
+                  commitAllWithoutRows
+                    ? 'gitCommit.commitAll'
+                    : 'gitCommit.commit',
+                )}
               </button>
               <button
                 type="button"
                 className={`${styles.commitBtn} ${styles.commitBtnSecondary}`}
-                disabled={
-                  !commitMsg.trim() ||
-                  !!commitBusy ||
-                  prBusy ||
-                  commitListUnavailable
-                }
+                disabled={!commitMsg.trim() || !!commitBusy || prBusy}
                 onClick={() => void doCommit(true)}
               >
                 {commitBusy === 'push' && (
                   <Loader2Icon size={14} className={styles.spin} />
                 )}
-                {t('gitCommit.commitAndPush')}
+                {t(
+                  commitAllWithoutRows
+                    ? 'gitCommit.commitAllAndPush'
+                    : 'gitCommit.commitAndPush',
+                )}
               </button>
               {prsSupported && (
                 <button

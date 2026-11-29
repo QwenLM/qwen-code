@@ -1151,7 +1151,7 @@ describe('GitDialog', () => {
   });
 
   it.each([false, true])(
-    'disables both commit actions if an incomplete listing has zero rows (available: %s)',
+    'requires an explicit commit-all action when an incomplete listing has no rows (available: %s)',
     async (available) => {
       workspaceGitDiff.mockResolvedValue({
         v: 1,
@@ -1163,6 +1163,7 @@ describe('GitDialog', () => {
         files: [],
         hiddenCount: available ? 501 : 0,
       });
+      workspaceGitCommit.mockResolvedValue({ sha: 'abc1234', subject: 'x' });
       mount('commit');
       await flush();
 
@@ -1181,11 +1182,11 @@ describe('GitDialog', () => {
           '[data-web-shell-dialog] button:not([role="tab"])',
         ),
       ).filter((button) =>
-        ['Commit', 'Commit and Push'].includes(
+        ['Commit All Changes', 'Commit All Changes and Push'].includes(
           button.textContent?.trim() ?? '',
         ),
       );
-      expect(buttons.map((button) => button.disabled)).toEqual([true, true]);
+      expect(buttons.map((button) => button.disabled)).toEqual([false, false]);
       expect(document.body.textContent).toContain('No file list is available.');
       await act(async () => {
         textarea.dispatchEvent(
@@ -1197,6 +1198,13 @@ describe('GitDialog', () => {
         );
       });
       expect(workspaceGitCommit).not.toHaveBeenCalled();
+      await act(async () => buttons[0]!.click());
+      expect(workspaceGitCommit).toHaveBeenCalledWith(
+        'fix: everything',
+        { all: true },
+        undefined,
+        undefined,
+      );
     },
   );
 

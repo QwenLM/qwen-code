@@ -628,6 +628,8 @@ const EN: Messages = {
     'Push your branch to a remote before creating a pull request.',
   'gitCommit.commit': 'Commit',
   'gitCommit.commitAndPush': 'Commit and Push',
+  'gitCommit.commitAll': 'Commit All Changes',
+  'gitCommit.commitAllAndPush': 'Commit All Changes and Push',
   'gitCommit.createPr': 'Create Pull Request',
   'gitCommit.prTitlePlaceholder': 'Pull request title',
   'gitCommit.prBodyPlaceholder': 'Description (optional)',
@@ -647,7 +649,7 @@ const EN: Messages = {
   'gitCommit.listCapped': 'The list is truncated — committing every change',
   'gitCommit.listLoading': 'The file list is still loading — try again shortly',
   'gitCommit.listUnavailable':
-    'No file list is available. Refresh the commit view before committing.',
+    'No file list is available. These actions include every change.',
   'gitCommit.selectFiles': 'Select at least one file to commit.',
   'gitCommit.fileAdded': 'Added',
   'gitCommit.fileDeleted': 'Deleted',
