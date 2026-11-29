@@ -3177,7 +3177,17 @@ jobs:
           # head redundantly with a later round — the price of never losing it.
           # Paginate the full file list for the docs-only call: gh pr view
           # caps its files field, and a capped list must never decide anything.
-          files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[].filename')"
+          # One listing carries BOTH names per entry, tab-separated, so the
+          # docs-only rule can read `previous_filename` (a code file renamed to
+          # `.md` still deletes code) while the java gate below stays keyed on
+          # the NEW tree only — a rename OUT of the Maven trees must not buy a
+          # JDK. authorize's pre-screen reads the same pair; without this the
+          # rename case it authorizes would land here, read `docs/x.md` alone,
+          # and exit n/a after already paying for the container and publisher.
+          # `cut -f1` / `tr` are the identity on a tab-free listing.
+          pr_file_pairs="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[] | [.filename, (.previous_filename // "")] | @tsv')"
+          files="$(cut -f1 <<< "$pr_file_pairs")"
+          docs_paths="$(tr '\t' '\n' <<< "$pr_file_pairs" | grep -v '^$' || true)"
           # Behavioral paths first: agent skills and workflow definitions are
           # markdown/YAML by extension but are executable instructions —
           # exactly what this lane exists to verify. Only then apply the
@@ -3188,9 +3198,9 @@ jobs:
           # under `pipefail` a large file list whose first code file appears
           # early made the pipeline non-zero and the leading `!` classified a
           # code PR as docs-only — verification silently skipped.
-          if grep -qE '(^|/)\.qwen/|(^|/)\.github/workflows/|(^|/)scripts/' <<< "$files"; then
+          if grep -qE '(^|/)\.qwen/|(^|/)\.github/workflows/|(^|/)scripts/' <<< "$docs_paths"; then
             :
-          elif ! grep -qvE '\.(md|txt|png|jpg|jpeg|gif|svg)$' <<< "$files"; then
+          elif ! grep -qvE '\.(md|txt|png|jpg|jpeg|gif|svg)$' <<< "$docs_paths"; then
             echo "::notice::PR #${PR_NUMBER} changes docs/assets only; nothing to execute."
             echo "verdict=n/a" >> "$GITHUB_OUTPUT"
             echo "decision=na" >> "$GITHUB_OUTPUT"

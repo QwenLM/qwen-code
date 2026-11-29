@@ -5288,7 +5288,9 @@ describe('qwen-triage verify hardening round 2', () => {
     // The list arrives through a FILE, not argv: Linux caps a single
     // argument at 128 KB (MAX_ARG_STRLEN), so the 60k-entry case below
     // spawns fine on macOS and fails with E2BIG on CI.
-    const classifier = `set -uo pipefail\nfiles="$(cat "$1")"\n${full
+    // `docs_paths` is the docs-only view (new + previous names); `files` stays
+    // the new-tree view the java gate reads. A plain fixture list feeds both.
+    const classifier = `set -uo pipefail\nfiles="$(cat "$1")"\ndocs_paths="$files"\n${full
       .slice(start, end)
       .replace(/echo "::notice::[^\n]*\n/g, '')
       .replace(/echo "verdict=n\/a" >> "\$GITHUB_OUTPUT"/, 'echo NA')
@@ -14402,6 +14404,8 @@ describe('qwen-triage automatic verify on push', () => {
     expect(authScript).toContain(
       'timeout --kill-after=5s "${DOCS_PRESCREEN_TIMEOUT:-30s}" gh api',
     );
+    // The listing must stay complete: a capped list must never decide.
+    expect(authScript).toContain('/files" --paginate');
 
     const dir = mkdtempSync(join(tmpdir(), 'verify-auth-docs-'));
     try {
@@ -14447,7 +14451,13 @@ describe('qwen-triage automatic verify on push', () => {
           '  *pulls/*/files*)',
           '    if [ -n "${STUB_FILES_SLEEP:-}" ]; then sleep "$STUB_FILES_SLEEP"; fi',
           '    if [ -n "${STUB_FILES_FAIL:-}" ]; then exit 1; fi',
-          '    cat "$FILES_OUT"; exit 0 ;;',
+          // Page-aware: without --paginate GitHub serves 30 entries per page,
+          // so a docs-heavy PR whose code file sorts later reads page 1 only.
+          '    case "$*" in',
+          '      *--paginate*) cat "$FILES_OUT" ;;',
+          '      *) jq -c ".[0:30]" "$FILES_OUT" ;;',
+          '    esac',
+          '    exit 0 ;;',
           'esac',
           'exit 0',
         ].join('\n'),
@@ -14556,6 +14566,17 @@ describe('qwen-triage automatic verify on push', () => {
       const capped = Array.from({ length: 3000 }, (_, i) => `docs/f${i}.md`);
       expect(run(capped).lane).toBe('true');
 
+      // Page-1-only truncation: 31 docs entries sort before the single code
+      // file, so a listing that drops --paginate reads only docs and would
+      // silently skip verification of a code PR.
+      const docsHeavy = [
+        ...Array.from({ length: 31 }, (_, i) => `docs/d${i}.md`),
+        'packages/core/src/x.ts',
+      ];
+      const heavy = run(docsHeavy);
+      expect(heavy.lane).toBe('true');
+      expect(heavy.trust).toBe('trusted');
+
       // Manual `@qwen-code /verify` on a docs-only PR is unaffected: an
       // explicit requester still gets the `not run — n/a` notice.
       const manualDocs = run(['docs/guide.md'], {
@@ -14576,4 +14597,159 @@ describe('qwen-triage automatic verify on push', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // R1-1: authorizing the rename case in `authorize` is only half the fix —
+  // `Resolve PR` re-decides docs-only, and reading `filename` alone would send
+  // the rename back to n/a AFTER the container and publisher were paid for.
+  // Drives the real resolve script; the stub applies `--jq` for real so the
+  // docs-only branch is genuinely reachable (a stub that ignored --jq would
+  // make every fixture "not docs-only" and the assertion vacuous).
+  it.skipIf(spawnSync('jq', ['--version']).status !== 0)(
+    'keeps a code-to-docs rename out of the n/a branch in Resolve PR',
+    () => {
+      const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+        .match(/run: \|-\n([\s\S]*)$/)?.[1]
+        .replace(/^ {10}/gm, '');
+      expect(resolveScript).toBeTruthy();
+
+      const dir = mkdtempSync(join(tmpdir(), 'verify-resolve-rename-'));
+      try {
+        const filesOut = join(dir, 'files.json');
+        writeFileSync(
+          join(dir, 'gh'),
+          `#!${process.execPath}
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const all = args.join(' ');
+const emit = (payload) => {
+  const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const i = args.indexOf('--jq');
+  if (i >= 0 && args[i + 1]) {
+    const r = spawnSync('jq', ['-r', args[i + 1]], { input: text, encoding: 'utf8' });
+    if (r.status !== 0) process.exit(1);
+    process.stdout.write(r.stdout);
+    process.exit(0);
+  }
+  console.log(text);
+  process.exit(0);
+};
+if (all.includes('api user')) emit({ login: 'qwen-code-review-bot' });
+if (all.includes('/collaborators/')) emit({ permission: 'write' });
+if (all.includes('/pulls/') && all.includes('/files')) {
+  // Page-aware like the real API: without --paginate only 30 entries arrive,
+  // so a docs-heavy PR whose code file sorts later must still open the lane.
+  const entries = JSON.parse(fs.readFileSync(process.env.FILES_OUT, 'utf8'));
+  emit(args.includes('--paginate') ? entries : entries.slice(0, 30));
+}
+if (all.includes('graphql')) process.exit(1);
+if (all.includes('/comments') && all.includes('--method GET')) emit([]);
+if (all.includes('/issues/7/comments')) process.exit(0);
+if (all.includes('--json state,isDraft,mergeable')) {
+  emit({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE' });
+}
+if (all.includes('--json number,title')) {
+  emit({ number: 7, title: 't', headRefOid: 'c'.repeat(40), author: { login: 'maintainer' } });
+}
+process.exit(0);
+`,
+          { mode: 0o755 },
+        );
+
+        let n = 0;
+        const runResolve = (files) => {
+          const temp = join(dir, `t${n}`);
+          const out = join(dir, `out-${n}`);
+          mkdirSync(join(temp, 'verify-context'), { recursive: true });
+          n += 1;
+          writeFileSync(out, '');
+          writeFileSync(
+            filesOut,
+            JSON.stringify(
+              files.map((f) => (typeof f === 'string' ? { filename: f } : f)),
+            ),
+          );
+          const res = spawnSync('bash', ['-c', resolveScript], {
+            cwd: temp,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              PATH: `${dir}:${process.env.PATH}`,
+              FILES_OUT: filesOut,
+              GH_TOKEN: 'x',
+              GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+              GITHUB_RUN_ID: '1',
+              GITHUB_RUN_ATTEMPT: '1',
+              GITHUB_OUTPUT: out,
+              GITHUB_STEP_SUMMARY: '/dev/null',
+              RUNNER_TEMP: temp,
+              PR_NUMBER: '7',
+              RUN_URL: 'u',
+              VERIFY_TRUST: 'trusted',
+              SPONSORED_OID: '',
+            },
+          });
+          expect(res.status, res.stderr).toBe(0);
+          const outputs = {};
+          for (const l of readFileSync(out, 'utf8').split('\n')) {
+            const i = l.indexOf('=');
+            if (i > 0) outputs[l.slice(0, i)] = l.slice(i + 1);
+          }
+          return outputs;
+        };
+
+        // Positive control: the n/a branch IS reachable for a pure docs PR,
+        // so the rename assertion below cannot pass by never reaching it.
+        const pureDocs = runResolve(['docs/guide.md', 'README.txt']);
+        expect(pureDocs.verdict).toBe('n/a');
+        expect(pureDocs.decision).toBe('na');
+
+        // The rename authorize authorized must NOT come back as n/a.
+        for (const rename of [
+          {
+            filename: 'docs/archived.md',
+            previous_filename: 'packages/core/src/removed.ts',
+          },
+          {
+            filename: 'docs/ci-notes.md',
+            previous_filename: '.github/workflows/old.yml',
+          },
+        ]) {
+          const r = runResolve([rename]);
+          expect(r.verdict, JSON.stringify(rename)).not.toBe('n/a');
+          expect(r.decision, JSON.stringify(rename)).toBe('run');
+        }
+
+        // The java gate stays keyed on the NEW tree: a rename OUT of the
+        // Maven trees must not buy a JDK, a rename INTO them must.
+        const outOfJava = runResolve([
+          {
+            filename: 'docs/a.md',
+            previous_filename: 'packages/sdk-java/src/Main.java',
+          },
+        ]);
+        expect(outOfJava.decision).toBe('run');
+        expect(outOfJava.java).toBeUndefined();
+        const intoJava = runResolve([
+          {
+            filename: 'packages/sdk-java/src/Main.java',
+            previous_filename: 'docs/a.md',
+          },
+        ]);
+        expect(intoJava.java).toBe('true');
+
+        // A capped resolve listing must not decide either: 31 docs entries
+        // sort before the code file, so dropping --paginate here would read
+        // page 1 only and report n/a for a PR that changes production code.
+        const heavy = runResolve([
+          ...Array.from({ length: 31 }, (_, i) => `docs/d${i}.md`),
+          'packages/core/src/x.ts',
+        ]);
+        expect(heavy.decision).toBe('run');
+        expect(heavy.verdict).toBeUndefined();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });
