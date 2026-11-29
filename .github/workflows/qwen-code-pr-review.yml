@@ -2014,12 +2014,12 @@ jobs:
           }
 
           PROMPT="/review ${REVIEW_URL}"
-          REVIEW_SYSTEM_PROMPT="Store all temporary verification clones and test files under TMPDIR=${TMPDIR:-/tmp}. Use mktemp -d inside that directory; do not create hardcoded /tmp/verify-* or /tmp/qwen-verify-* paths. Pass this directory requirement to every subagent."
+          FORK_DRAFT_PROMPT=''
           if [ "$DOCS_ONLY_MEDIUM" = "true" ]; then
             PROMPT="${PROMPT} --effort medium"
           elif [ "$REVIEW_MODE" = "comment" ]; then
             if [ "$UNTRUSTED_PR" = "true" ]; then
-              REVIEW_SYSTEM_PROMPT+=" After composing a verified review and before cleanup, save a JSON draft at $TMPDIR/review.json. Use the fetched commit_id, the drafted comments array, and the compose-review input as state. The trusted publisher owns submission, so do not invoke submit or write to GitHub."
+              FORK_DRAFT_PROMPT=" After composing a verified review and before cleanup, save a JSON draft at ${TMPDIR:-/tmp}/review.json. Use the fetched commit_id, the drafted comments array, and the compose-review input as state. The trusted publisher owns submission, so do not invoke submit or write to GitHub."
             else
               PROMPT="${PROMPT} --comment"
             fi
@@ -2384,7 +2384,7 @@ jobs:
               --auth-type openai \
               --approval-mode yolo \
               "${MODEL_ARGS[@]}" \
-              --append-system-prompt "${REVIEW_SYSTEM_PROMPT:-}" \
+              --append-system-prompt "Store all temporary verification clones and test files under TMPDIR=${TMPDIR:-/tmp}. Use mktemp -d inside that directory; do not create hardcoded /tmp/verify-* or /tmp/qwen-verify-* paths. Pass this directory requirement to every subagent. Keep final review artifacts in the normal review artifact paths so they are uploaded before cleanup.${FORK_DRAFT_PROMPT:-}" \
               --prompt "$attempt_prompt" \
               --output-format stream-json \
               | tee "$LOG_PATH"
