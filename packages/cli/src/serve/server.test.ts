@@ -3431,7 +3431,7 @@ function makeWorkspaceRuntimeForTest(input: {
       input.sessionRuntimeBaseDir ?? Storage.getRuntimeBaseDir(),
     primary: input.primary,
     trusted: input.trusted ?? true,
-    env: { mode: 'parent-process', overlayKeys: [], effectiveEnv: process.env },
+    env: { mode: 'parent-process', overlayKeys: [] },
     bridge: input.bridge,
     workspaceService: input.workspaceService ?? ({} as DaemonWorkspaceService),
     routeFileSystemFactory: {} as WorkspaceFileSystemFactory,
@@ -46234,10 +46234,12 @@ describe('createServeApp ServeAppDeps.fsFactory wiring (#4175 PR 18)', () => {
     );
     expect(locals.workspaceRegistry!.primary.primary).toBe(true);
     expect(locals.workspaceRegistry!.primary.trusted).toBe(false);
-    expect(locals.workspaceRegistry!.primary.env).toEqual({
-      mode: 'parent-process',
-      overlayKeys: [],
-    });
+    expect(locals.workspaceRegistry!.primary.env).toEqual(
+      expect.objectContaining({
+        mode: 'parent-process',
+        overlayKeys: [],
+      }),
+    );
     expect(locals.workspaceRegistry!.list()).toEqual([
       locals.workspaceRegistry!.primary,
     ]);

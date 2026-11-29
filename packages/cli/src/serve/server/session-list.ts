@@ -2462,7 +2462,11 @@ export async function searchWorkspaceSessionsForResponse(
     readOptions.runtimeBaseDir,
   ).getRuntimeBaseDir();
   return Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, async () => {
-    const sessionService = new SessionService(workspaceCwd);
+    const sessionService = new SessionService(workspaceCwd, {
+      ...(readOptions.worktreeRoot !== undefined
+        ? { worktreeRoot: readOptions.worktreeRoot }
+        : {}),
+    });
     const hits = await sessionService.searchSessionContent(query, {
       ...(options.maxResults !== undefined
         ? { maxResults: options.maxResults }

@@ -443,6 +443,7 @@ describe('daemon worktree lifecycle with custom worktree.root', () => {
       sweepWorktreeRetentionOnce(target.runtime, registry, spyCoordinator),
     );
     expect(report.removed).toEqual([]);
+    expect(report.skipped).toContain('worktree.root retargeted during sweep');
     expect(fs.existsSync(first.worktreePath)).toBe(true);
     expect(fs.existsSync(second.worktreePath)).toBe(true);
     expect(fs.existsSync(third.worktreePath)).toBe(true);
