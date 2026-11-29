@@ -74,9 +74,8 @@ import type { OpenTuiDispatchOutcome } from './commands-dispatch.js';
 import { createOpenTuiCommandContext } from './commands-context.js';
 import type { OpenTuiAppHost } from './opentui-host.js';
 import type { StatusLineState } from '../hooks/useStatusLine.js';
-import { StreamingState } from '../types.js';
+import { MessageType, StreamingState, type HistoryItem } from '../types.js';
 import * as interactiveMods from '../../services/interactive-mod-session.js';
-import type { HistoryItem } from '../types.js';
 import type { LiveHistoryItem } from './live-session-model.js';
 import {
   markApiHistoryPrompt,
@@ -89,6 +88,7 @@ import { makeFakeConfig } from '@qwen-code/qwen-code-core/test-utils/config.js';
 import { LlmClient } from '@qwen-code/qwen-code-core/core/client.js';
 import { livePromptEvents } from './live-session.js';
 import type { OpenTuiStreamEvent } from './event-adapter.js';
+import type { useProjectHooksApproval } from '../hooks/use-project-hooks-approval.js';
 import { useOpenTuiLiveTurn, type OpenTuiSubmitOptions } from './live-turn.js';
 import {
   applyCollapsePolicyAndSummary,
@@ -133,7 +133,7 @@ const mocks = vi.hoisted(() => {
     /** Hook lines the project hooks approval hook reports as pending. */
     pendingHookLines: null as string[] | null,
     handleProjectHooksApprovalSelect: vi.fn(),
-    hooksAddInfo: null as ((text: string) => void) | null,
+    hooksAddNotice: undefined as Parameters<typeof useProjectHooksApproval>[2],
     bannerProps: null as Record<string, unknown> | null,
     footerProps: null as Record<string, unknown> | null,
     statusLineState: null as StatusLineState | null,
@@ -412,9 +412,9 @@ vi.mock('../hooks/use-project-hooks-approval.js', () => ({
   useProjectHooksApproval: (
     _config: unknown,
     _settings: unknown,
-    addInfo?: (text: string) => void,
+    addNotice?: Parameters<typeof useProjectHooksApproval>[2],
   ) => {
-    mocks.state.hooksAddInfo = addInfo ?? null;
+    mocks.state.hooksAddNotice = addNotice;
     return {
       isProjectHooksApprovalDialogOpen: mocks.state.pendingHookLines !== null,
       pendingProjectHooks: mocks.state.pendingHookLines
@@ -546,7 +546,7 @@ describe('OpenTuiApp shell wiring', () => {
     mocks.state.handleMcpApprovalSelect.mockClear();
     mocks.state.hooksApprovalProps = null;
     mocks.state.pendingHookLines = null;
-    mocks.state.hooksAddInfo = null;
+    mocks.state.hooksAddNotice = undefined;
     mocks.state.handleProjectHooksApprovalSelect.mockClear();
     mocks.state.bannerProps = null;
     mocks.state.footerProps = null;
@@ -1326,6 +1326,12 @@ describe('OpenTuiApp shell wiring', () => {
     expect(entries()).toEqual([logoutCommand, upgradeCommand]);
   });
 
+  const parkedCall = {
+    callId: 'call-1',
+    name: 'run_shell_command',
+    confirmationDetails: { type: 'info', title: 'ok?' },
+  } as never;
+
   it('projects active worktree details and confirmation state into the status command input', async () => {
     mocks.state.worktree = {
       slug: 'feature',
@@ -1352,50 +1358,17 @@ describe('OpenTuiApp shell wiring', () => {
     }
   });
 
-  // ink's Composer drops the phrase, not the row, when this setting is off, so
-  // the gate has to reach both mounts of the indicator: the composer's and the
-  // waiting row under a parked confirmation.
-  function phraseConfig(enableLoadingPhrases: boolean): Config {
-    return {
-      ...CONFIG,
-      getContextFilePaths: () => [],
-      getAccessibility: () => ({ enableLoadingPhrases }),
-    } as unknown as Config;
-  }
-
-  const parkedCall = {
-    callId: 'call-1',
-    name: 'run_shell_command',
-    confirmationDetails: { type: 'info', title: 'ok?' },
-  } as never;
-
-  it('drops the composer’s loading phrase when the setting is off', async () => {
-    renderApp({ config: phraseConfig(false) });
-    await settle();
-    expect(screen.getByText('input-prompt')).toBeTruthy();
-    expect(mocks.state.loadingProps?.['showPhrase']).toBe(false);
-  });
-
-  it('drops the parked call’s loading phrase when the setting is off', async () => {
-    renderApp({
-      config: phraseConfig(false),
-      waitingToolCalls: [parkedCall],
-    });
-    await settle();
-    expect(screen.getByText('tool-confirm')).toBeTruthy();
-    expect(mocks.state.loadingProps?.['showPhrase']).toBe(false);
-  });
-
-  it('keeps both loading phrases when the setting says nothing', async () => {
+  it('mounts the loading indicator for both the composer and a parked confirmation', async () => {
     renderApp({ waitingToolCalls: [parkedCall] });
     await settle();
-    expect(mocks.state.loadingProps?.['showPhrase']).toBe(true);
+    expect(screen.getByText('tool-confirm')).toBeTruthy();
+    expect(mocks.state.loadingProps?.['waiting']).toBe(true);
 
     mocks.state.loadingProps = null;
     renderApp();
     await settle();
     expect(screen.getByText('input-prompt')).toBeTruthy();
-    expect(mocks.state.loadingProps?.['showPhrase']).toBe(true);
+    expect(mocks.state.loadingProps?.['waiting']).toBeUndefined();
   });
 
   it('hides the footer while the composer’s completion list is open', async () => {
@@ -3766,16 +3739,27 @@ describe('OpenTuiApp shell wiring', () => {
     );
   });
 
-  it('writes the hooks approval note to the transcript', async () => {
+  it('writes hooks approval notices to the transcript', async () => {
     const onTranscriptEvent = vi.fn();
     renderApp({ onTranscriptEvent });
     await settle();
     await act(async () => {
-      mocks.state.hooksAddInfo?.('Project hooks were not loaded.');
+      mocks.state.hooksAddNotice?.({
+        type: MessageType.INFO,
+        text: 'Project hooks were not loaded.',
+      });
+      mocks.state.hooksAddNotice?.({
+        type: MessageType.WARNING,
+        text: 'A project hook was skipped.',
+      });
     });
     expect(onTranscriptEvent).toHaveBeenCalledWith({
       type: 'info',
       text: 'Project hooks were not loaded.',
+    });
+    expect(onTranscriptEvent).toHaveBeenCalledWith({
+      type: 'warning',
+      text: 'A project hook was skipped.',
     });
   });
 
@@ -5134,7 +5118,7 @@ describe('OpenTuiApp approval-mode cycling (F-2)', () => {
     mocks.state.handleMcpApprovalSelect.mockClear();
     mocks.state.hooksApprovalProps = null;
     mocks.state.pendingHookLines = null;
-    mocks.state.hooksAddInfo = null;
+    mocks.state.hooksAddNotice = undefined;
     mocks.state.handleProjectHooksApprovalSelect.mockClear();
   });
 
@@ -5400,7 +5384,7 @@ describe('OpenTuiApp transcript scroll region', () => {
     mocks.state.handleMcpApprovalSelect.mockClear();
     mocks.state.hooksApprovalProps = null;
     mocks.state.pendingHookLines = null;
-    mocks.state.hooksAddInfo = null;
+    mocks.state.hooksAddNotice = undefined;
     mocks.state.handleProjectHooksApprovalSelect.mockClear();
   });
 

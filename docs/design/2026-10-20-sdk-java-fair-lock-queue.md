@@ -12,12 +12,21 @@ safe job-local repository reconstruction part of that contract. The host cache
 copy remains optional and observable, but required job-local de-aliasing,
 mount-boundary inspection, permission repair, and resolver/coordinate pruning
 fail closed before Maven. The reconstruction is centralized in
-`.github/scripts/maven-cache-seed.sh`, with existence checks at all five call
-sites. An older immutable source checkout that predates that helper obtains
-the same helper version as the running workflow, identified by `GITHUB_SHA`.
-It never silently degrades to the host cache: a fetch failure or missing helper
-stops Maven. Each fallback download uses an atomically created `mktemp` file,
-not a fixed output path that could be an existing symlink or hardlink. Before
+`.github/scripts/maven-cache-seed.sh`. The reference workflow always builds
+its own workflow checkout and sources that helper directly. The four SDK call
+sites check for a local helper and, when an older immutable source checkout
+predates it, obtain the same helper version as the running workflow,
+identified by `GITHUB_SHA`.
+A fetch failure or missing helper stops Maven; it never silently degrades to
+the host cache. Each fallback download uses an atomically created `mktemp` file,
+not a fixed output path that could be an existing symlink or hardlink. An
+exit-scoped trap attempts to remove only the downloaded copy, including when
+fetch or seed fails. It never targets the workspace helper, and a removal
+failure preserves the original step status and, when the output channel is
+writable, emits a `::warning::` annotation with the helper's residual path in
+a subshell. A closed log pipe can terminate that diagnostic subshell without
+terminating the step shell before it restores the original status. Other
+source, seed, mount, and prune failures remain fail-closed. Before
 copying, the helper checks the host source for mounts; a mounted or uninspectable
 host source skips that optional copy and uses a clean job-local repository. The
 tooling lookup does not change the immutable source revision being validated.
@@ -350,13 +359,54 @@ order this section exists to prevent.
   head cannot loop and be overtaken.
 - The workflow pins move with the mechanism:
   `scripts/tests/sdk-java-workflow.test.js` keeps the four SDK source sites
-  byte-identical and normalizes the reference wrapper. It checks the real
+  byte-identical, and requires the reference build to source its checked-out
+  helper directly without a download fallback. It checks the real
   `maven-cache-seed.sh` including its guarded presence, directory permission
   and mount-boundary checks, retained and dangling quarantine links,
-  fallback cleanup, and required prune failures. A call stops before Maven only when neither a local nor a revision-pinned helper is available. A helper already in the workspace, or obtained from the workflow's revision, really sources a warm
+  fallback cleanup, and required prune failures. The call stops before Maven
+  when neither a local nor a revision-pinned helper is available, and also on
+  source or required seed/guard failures. A helper already in the workspace, or obtained from the workflow's revision, really sources a warm
   hardlinked cache in a private fixture. The immutable validation
   source revision does not change. Downloads use fresh `mktemp` regular files,
-  leaving the targets of pre-existing symlinks or hardlinks untouched. A
+  leaving the targets of pre-existing symlinks or hardlinks untouched, and
+  attempt to remove only the downloaded copy on exit. If that removal fails,
+  cleanup is advisory, preserves the saved step status, and emits a
+  `::warning::` annotation with the residual path when the output channel is
+  writable. The warning subshell confines `SIGPIPE` from a closed log pipe
+  to that diagnostic process, so it cannot abort restoration of the saved step
+  status. Other cleanup and warning I/O failures do not replace that status.
+  Permission-denial cleanup cases are gated by an actual removal probe rather
+  than uid alone, so root CI lanes without DAC bypass still run them. Probe
+  setup errors and unexpected unlink errors raise failures instead of silently
+  removing coverage. Each `seed_helper` step's sole trap must sit inside the
+  unbroken missing-helper guard (`if ... fi`) after `mktemp` and before `curl`,
+  pinned to a single-operand `${seed_helper}` removal with the warning
+  subshell and saved status restoration — rejecting extra operands and extra
+  traps. That trap is the step's only `rm`/`unlink`, so a removal cannot hide
+  behind an aliased target, and the only `find -delete` allowed outside it is
+  the write-back's host-cache coordinate purge, pinned to that whole command
+  verbatim so neither an aliased target nor a broader purge of the shared
+  cache can pass. This is a lexical pin: other destructive verbs, and
+  obfuscated spellings of the same verbs (escaped or quoted tokens such as
+  `r\m` or `-de'lete'`), are outside its reach.
+  These cleanup and missing-helper
+  probes set both `cwd` and `GITHUB_WORKSPACE` to a private fixture workspace
+  so a `$PWD`-based deletion cannot touch the source checkout; the log-pipe
+  cleanup probe initializes a fixture workspace helper from the checkout
+  helper's bytes and checks that copy stays unchanged. A directory operand
+  makes its cleanup fail independently of DAC privileges; the closed-pipe FIFO
+  arm checks that `SIGPIPE` does not kill the enclosing shell and that the
+  saved status is preserved, while the ordinary pipe arm checks the single
+  annotated warning and residual path.
+  The reference build directly sources its checked-out helper and never
+  requires a fallback fetch. Tests pin the step's YAML attributes (no
+  `continue-on-error`, `if`, `env`, or `shell` override), `set -euo pipefail`,
+  the exact `self-hosted` helper block, and `mvn`-only follow-up lines with no
+  downloaders or extra shell chaining; they also run the full step without
+  forcing `-e` externally in a private workspace containing `.github/scripts`
+  with only `maven-cache-seed.sh` absent to assert via executed-command
+  tracing that failure occurs specifically at `source "${seed_helper}"` before
+  Maven, leaving the helper absent and invoking no fetcher. A
   host-source mount or mount-inspection failure skips the optional copy and
   uses a clean repository; required job-local guards still stop Maven. It then
   also pins the sourced helper, the
@@ -411,7 +461,7 @@ order this section exists to prevent.
   job-local mount boundary,
   unrepairable local directory, historical quarantine that cannot be
   reclaimed, or required resolver/coordinate prune failure must stop before
-  Maven. An older ref without the helper must be able to load the same helper
+  Maven. An older SDK checkout without the helper must be able to load the same helper
   version belonging to the workflow revision, still without modifying the
   immutable source under test. Only deleting the quarantine created for this
   run remains warning-only; any undeleted contents remain in quarantine.
