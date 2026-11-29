@@ -1,5 +1,7 @@
-# Cancels in-flight or queued automatic `/verify-pr` runs in `qwen-triage.yml`
-# when their PR is merged or closed.
+# Cancels active `/verify-pr` runs in `qwen-triage.yml` when their PR is
+# merged or closed — covering BOTH push-triggered (`pull_request_target`)
+# rounds AND comment-triggered (`@qwen-code /verify` / `@qwen-code /triage`)
+# rounds, including maintainer-sponsored rounds on fork PRs.
 #
 # Why a separate workflow instead of adding `closed` to `qwen-triage.yml`:
 # - `qwen-triage.yml` runs three lanes (triage, tmux, verify) with job-level
@@ -7,7 +9,25 @@
 #   discarding an in-flight report.
 # - Separating close-time cancellation keeps `qwen-triage.yml` out of the
 #   470 KB ceiling, avoids spawning `authorize` / `triage` on every PR close,
-#   and checks each candidate run's jobs so a triage-only run is never touched.
+#   and verifies each candidate run before cancelling so triage-only runs and
+#   other PRs' runs are never touched.
+#
+# How both trigger shapes are attributed without cross-PR false cancels:
+# 1. `pull_request_target` runs (same-repo PRs only): GitHub populates
+#    `pull_requests[].number` accurately, so listing active
+#    `pull_request_target` runs for this PR catches both in-flight and queued
+#    automatic rounds.
+# 2. `issue_comment` runs (both same-repo and fork PRs): GitHub's Runs API
+#    populates `pull_requests` on `issue_comment` runs with unrelated PRs on
+#    `main` (e.g. `[84, 8, 2]`) and exposes no `concurrency.group` field, so
+#    matching `event=issue_comment` globally would cancel OTHER PRs' active
+#    `/verify` runs. Instead, every started `verify` round posts a bot-owned
+#    status comment on THIS PR carrying `verify-state=running` and
+#    `verify-run=<RUN_ID>` in its header block within ~15s of starting. Reading
+#    those bot-owned comments attributes in-flight comment runs to the exact PR
+#    with zero cross-PR collision. (A queued `issue_comment` run that has not
+#    started yet checks `state != OPEN` in `Resolve PR` within ~15s of starting
+#    and exits with no build or agent spend.)
 name: 'Cancel verify-pr on PR close'
 
 on:
@@ -23,21 +43,19 @@ concurrency:
 jobs:
   cancel-verify:
     name: 'Cancel in-flight verify runs'
-    # Automatic push-triggered verify runs only exist for same-repo PRs
-    # (`authorize` gates them on `head.repo.full_name == github.repository`), so
-    # a fork PR close has nothing for this lane to cancel and skips at zero cost.
-    if: >-
-      github.repository == 'QwenLM/qwen-code' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+    if: "github.repository == 'QwenLM/qwen-code'"
     runs-on: 'ubuntu-latest'
     timeout-minutes: 5
     permissions:
       actions: 'write'
+      issues: 'read'
     steps:
-      - name: 'Cancel active pull_request_target verify runs for this PR'
+      - name: 'Cancel active verify runs for this PR'
         env:
           GH_TOKEN: '${{ github.token }}'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
+          PR_HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}'
+          VERIFY_BOT_LOGIN: "${{ vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot' }}"
         run: |-
           set -euo pipefail
           if ! [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]]; then
@@ -45,35 +63,79 @@ jobs:
             exit 0
           fi
 
-          # Enumerate only active `pull_request_target` runs of qwen-triage.yml.
-          # Never match `issue_comment` runs: GitHub populates their
-          # `pull_requests` array with unrelated PRs pointing at `main`.
           candidate_ids=()
           seen=' '
-          for status in in_progress queued waiting pending; do
-            page_ids="$(
-              gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qwen-triage.yml/runs?event=pull_request_target&status=${status}&per_page=100" \
+          add_candidate() {
+            local rid="$1"
+            [[ "$rid" =~ ^[0-9]+$ ]] || return 0
+            case "$seen" in *" $rid "*) return 0 ;; esac
+            seen="${seen}${rid} "
+            candidate_ids+=("$rid")
+          }
+
+          # Source 1: active `pull_request_target` runs for same-repo PRs.
+          # Never match `issue_comment` runs here: their `pull_requests` array
+          # carries unrelated PRs pointing at `main`.
+          if [ "${PR_HEAD_REPO:-}" = "$GITHUB_REPOSITORY" ]; then
+            for status in in_progress queued waiting pending; do
+              page_ids="$(
+                gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qwen-triage.yml/runs?event=pull_request_target&status=${status}&per_page=100" \
+                  --paginate \
+                  | jq -sr --argjson pr "$PR_NUMBER" \
+                    '[.[].workflow_runs[]? | select(.event == "pull_request_target" and any(.pull_requests[]?; .number == $pr)) | .id] | unique | .[]' \
+                  2>/dev/null || true
+              )"
+              while IFS= read -r rid; do
+                add_candidate "$rid"
+              done <<< "$page_ids"
+            done
+          fi
+
+          # Source 2: bot-owned `verify-state=running` status comments on THIS
+          # PR (covers in-flight `@qwen-code /verify` and `/triage` comment runs
+          # on both same-repo and fork PRs without risking cross-PR cancels).
+          # Only trust the header block of comments authored by VERIFY_BOT_LOGIN
+          # so third-party comments cannot forge another PR's run ID.
+          if [ -n "${VERIFY_BOT_LOGIN:-}" ]; then
+            comment_ids="$(
+              gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+                --method GET \
                 --paginate \
-                | jq -sr --argjson pr "$PR_NUMBER" \
-                  '[.[].workflow_runs[]? | select(.event == "pull_request_target" and any(.pull_requests[]?; .number == $pr)) | .id] | unique | .[]' \
+                -F per_page=100 \
+                | jq -sr --arg bot "$VERIFY_BOT_LOGIN" \
+                  'def header: split("\n\n")[0] | split("\n");
+                   [.[][] | select(((.body // "") | startswith("<!-- qwen-triage:verify -->")) and .user.login == $bot)
+                      | (.body | header) as $h
+                      | select(any($h[]; . == "<!-- qwen-triage:verify-state=running -->"))
+                      | $h[]
+                      | capture("^<!-- qwen-triage:verify-run=(?<id>[0-9]+) -->$").id]
+                   | unique | .[]' \
                 2>/dev/null || true
             )"
             while IFS= read -r rid; do
-              [ -n "$rid" ] || continue
-              case "$seen" in *" $rid "*) continue ;; esac
-              seen="${seen}${rid} "
-              candidate_ids+=("$rid")
-            done <<< "$page_ids"
-          done
+              add_candidate "$rid"
+            done <<< "$comment_ids"
+          fi
 
           if [ "${#candidate_ids[@]}" -eq 0 ]; then
-            echo "No active pull_request_target Qwen Triage runs found for closed PR #${PR_NUMBER}." >> "$GITHUB_STEP_SUMMARY"
+            echo "No active verify runs found for closed PR #${PR_NUMBER}." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
           cancelled=0
           skipped=0
           for rid in "${candidate_ids[@]}"; do
+            # Defence in depth: confirm the run belongs to qwen-triage.yml and
+            # is not already completed before inspecting jobs or cancelling.
+            if ! run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" 2>/dev/null)"; then
+              echo "::warning::Could not inspect run ${rid}; skipping cancel."
+              skipped=$((skipped + 1))
+              continue
+            fi
+            if ! jq -e '.path == ".github/workflows/qwen-triage.yml" and .status != "completed"' <<< "$run_json" >/dev/null 2>&1; then
+              skipped=$((skipped + 1))
+              continue
+            fi
             # Only cancel runs that actually have an unfinished `verify` job;
             # never interrupt a run whose verify job was skipped or already done.
             if ! jobs_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs?per_page=30" --paginate 2>/dev/null)"; then
