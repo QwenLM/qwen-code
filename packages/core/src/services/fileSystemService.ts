@@ -151,8 +151,8 @@ export interface TextFileIo {
 }
 
 export interface FileSystemService {
-  /** Paths handled by this service belong to the current process's filesystem. */
-  readonly usesHostFilesystem?: true;
+  /** Whether this operation is guaranteed to use the current process's filesystem. */
+  usesHostFilesystem?(operation: 'read' | 'write'): boolean;
   readonly textFileIo?: TextFileIo;
   withReadFile?<T>(
     request: FileReadRequest,
@@ -396,7 +396,10 @@ export async function encodeTextFileContentAsync(
  * Standard file system implementation
  */
 export class StandardFileSystemService implements FileSystemService {
-  readonly usesHostFilesystem = true;
+  usesHostFilesystem(): true {
+    return true;
+  }
+
   async withReadFile<T>(
     request: FileReadRequest,
     operation: (source: FileReadSource) => Promise<T>,

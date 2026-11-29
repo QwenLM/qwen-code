@@ -753,6 +753,7 @@ class WriteFileToolInvocation extends BaseToolInvocation<
         },
         this.config.getFileSystemService(),
         file_path,
+        'write',
       );
     } catch (error) {
       return this.writeFailure(error);

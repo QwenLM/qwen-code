@@ -277,6 +277,7 @@ class ReadFileToolInvocation extends BaseToolInvocation<
             this.unchangedResult(absPath),
             this.config.getFileSystemService(),
             absPath,
+            'read',
           );
         }
       }
@@ -478,6 +479,7 @@ class ReadFileToolInvocation extends BaseToolInvocation<
       toolResult,
       this.config.getFileSystemService(),
       contentPath,
+      'read',
     );
   }
 

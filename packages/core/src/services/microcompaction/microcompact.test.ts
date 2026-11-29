@@ -2526,6 +2526,72 @@ describe('microcompactHistory evictedReadPaths (issue #4239)', () => {
     });
   });
 
+  it('evicts the actual file when a hook retargeted an aliased read', () => {
+    const recordedPath = '/proj/requested.ts';
+    const executedPath = '/proj/actual.ts';
+    const call = {
+      role: 'model',
+      parts: [
+        {
+          functionCall: {
+            id: 'old',
+            name: 'read_file',
+            args: { path: recordedPath },
+          },
+        },
+      ],
+    };
+    const read = fileResult('old', 'read_file', 'old content '.repeat(50));
+    setToolOutputRecovery(read.parts![0]!, { nativeFilePath: executedPath });
+    const history = [
+      call,
+      read,
+      fileCall('kept', 'write_file', recordedPath),
+      fileResult('kept', 'write_file', 'new content'),
+    ];
+
+    const result = microcompactHistory(history, TWO_HOURS_AGO, {
+      toolResultsThresholdMinutes: 5,
+      toolResultsNumToKeep: 1,
+    });
+
+    expect(result.meta).toMatchObject({
+      toolsCleared: 1,
+      evictedReadPaths: [executedPath],
+      unresolvedEvictedReads: 0,
+    });
+    const cleared = result.history[1]!.parts![0]!;
+    expect(cleared.functionResponse?.response?.['output']).toBe(
+      MICROCOMPACT_CLEARED_MESSAGE,
+    );
+    expect(getToolOutputRecovery(cleared)?.nativeFilePath).toBe(executedPath);
+    expect(call.parts[0]!.functionCall.args).toEqual({ path: recordedPath });
+  });
+
+  it('does not let a kept retargeted write prove the requested path is resident', () => {
+    const recordedPath = '/proj/requested.ts';
+    const write = fileResult('kept', 'write_file', 'new content');
+    setToolOutputRecovery(write.parts![0]!, {
+      nativeFilePath: '/proj/actual.ts',
+    });
+    const history = [
+      fileCall('old', 'read_file', recordedPath),
+      fileResult('old', 'read_file', 'old content '.repeat(50)),
+      fileCall('kept', 'write_file', recordedPath),
+      write,
+    ];
+
+    const result = microcompactHistory(history, TWO_HOURS_AGO, {
+      toolResultsThresholdMinutes: 5,
+      toolResultsNumToKeep: 1,
+    });
+
+    expect(result.meta).toMatchObject({
+      toolsCleared: 1,
+      evictedReadPaths: [recordedPath],
+    });
+  });
+
   it.each(['file_path', 'path'])(
     'reports the inner %s of a blanked bridged read_file result',
     (pathArgument) => {

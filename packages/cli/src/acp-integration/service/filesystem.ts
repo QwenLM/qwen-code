@@ -139,11 +139,12 @@ export class AcpFileSystemService implements FileSystemService {
     private readonly options: AcpFileSystemServiceOptions = {},
   ) {}
 
-  get usesHostFilesystem(): true | undefined {
-    if (!this.capabilities.readTextFile && !this.capabilities.writeTextFile) {
-      return this.fallback.usesHostFilesystem;
-    }
-    return undefined;
+  usesHostFilesystem(operation: 'read' | 'write'): boolean {
+    const delegates =
+      operation === 'read'
+        ? this.capabilities.readTextFile
+        : this.capabilities.writeTextFile;
+    return !delegates && this.fallback.usesHostFilesystem?.(operation) === true;
   }
 
   async readTextFile(

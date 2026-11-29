@@ -22,7 +22,11 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
 
 vi.mock('node:fs/promises', { spy: true });
 
-import type { FileSystemService } from '@qwen-code/qwen-code-core';
+import { Config, type FileSystemService } from '@qwen-code/qwen-code-core';
+import { convertToFunctionResponse } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
+import { StandardFileSystemService } from '@qwen-code/qwen-code-core/services/fileSystemService.js';
+import { composePostCompactHistory } from '@qwen-code/qwen-code-core/services/postCompactAttachments.js';
+import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
 import { AcpFileSystemService } from './filesystem.js';
 import type { AgentSideConnection } from '@agentclientprotocol/sdk';
 import { promises as fs } from 'node:fs';
@@ -83,20 +87,93 @@ describe('AcpFileSystemService', () => {
   });
 
   it.each([
-    [false, false, true],
-    [true, false, undefined],
-    [false, true, undefined],
-    [true, true, undefined],
+    [false, false, true, true],
+    [true, false, false, true],
+    [false, true, true, false],
+    [true, true, false, false],
   ])(
     'derives host ownership from client read=%s and write=%s',
-    (readTextFile, writeTextFile, expected) => {
+    (readTextFile, writeTextFile, readIsHost, writeIsHost) => {
       const service = new AcpFileSystemService(
         {} as AgentSideConnection,
         'session-1',
         { readTextFile, writeTextFile },
-        { ...createFallback(), usesHostFilesystem: true },
+        new StandardFileSystemService(),
       );
-      expect(service.usesHostFilesystem).toBe(expected);
+      expect(service.usesHostFilesystem('read')).toBe(readIsHost);
+      expect(service.usesHostFilesystem('write')).toBe(writeIsHost);
+    },
+  );
+
+  it('keeps a fallback with no host ownership out of host restoration', () => {
+    const service = new AcpFileSystemService(
+      {} as AgentSideConnection,
+      'session-1',
+      { readTextFile: false, writeTextFile: false },
+      createFallback(),
+    );
+    expect(service.usesHostFilesystem('read')).toBe(false);
+    expect(service.usesHostFilesystem('write')).toBe(false);
+  });
+
+  it.each([false, true])(
+    'restores only host reads with ACP read delegation=%s and write delegation enabled',
+    async (readTextFile) => {
+      await withTempRoot(async (root) => {
+        const filePath = path.join(root, 'recent.txt');
+        const hostContent = 'Recently read host file content.';
+        const clientContent = 'Delegated client file content.';
+        await fs.writeFile(filePath, hostContent);
+        const client = {
+          readTextFile: vi.fn().mockResolvedValue({ content: clientContent }),
+        } as unknown as AgentSideConnection;
+        const config = new Config({
+          cwd: root,
+          targetDir: root,
+          model: 'test-model',
+          debugMode: false,
+          usageStatisticsEnabled: false,
+        });
+        config.setFileSystemService(
+          new AcpFileSystemService(
+            client,
+            config.getSessionId(),
+            { readTextFile, writeTextFile: true },
+            new StandardFileSystemService(),
+          ),
+        );
+
+        const read = new ReadFileTool(config).build({ file_path: filePath });
+        const signal = new AbortController().signal;
+        const result = await read.execute(signal);
+        expect(result.llmContent).toBe(
+          readTextFile ? clientContent : hostContent,
+        );
+        const results = [result];
+        if (!readTextFile) {
+          const cached = await read.execute(signal);
+          expect(cached.llmContent).toContain(
+            'unchanged since it was last read',
+          );
+          results.push(cached);
+        }
+        for (const readResult of results) {
+          const parts = convertToFunctionResponse(
+            'read_file',
+            'recent',
+            readResult.llmContent,
+            readResult,
+          );
+          const compacted = await composePostCompactHistory(
+            [{ role: 'user', parts }],
+            'Summary.',
+            { workspaceRoot: root },
+          );
+          expect(JSON.stringify(compacted).includes(hostContent)).toBe(
+            !readTextFile,
+          );
+        }
+      });
     },
   );
 

@@ -14,8 +14,9 @@ export function withNativeFileResultPath<T extends object>(
   result: T,
   filesystem: FileSystemService,
   path: string,
+  operation: 'read' | 'write',
 ): T {
-  if (filesystem.usesHostFilesystem) {
+  if (filesystem.usesHostFilesystem?.(operation)) {
     Object.assign(result, { [NATIVE_FILE_RESULT_PATH]: path });
   }
   return result;

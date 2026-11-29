@@ -280,13 +280,9 @@ function getResponseToolIdentity(
 }
 
 /**
- * Build a `callId → file_path[]` map for every file-tool call. The path
- * lives on the request-side tool args (inside `tool_call.arguments` for a
- * bridged call), not on the
- * `functionResponse` microcompaction blanks, so this is the only way
- * to recover which file a cleared result referred to. Match the file
- * tools' trimming and unescaping so cache invalidation reaches the path
- * they used. Calls missing an id or path are treated as unresolvable.
+ * Collect requested file paths for results without native path metadata and
+ * for determining which retained writes still carry a file's contents.
+ * Match the file tools' trimming and unescaping.
  *
  * Paths accumulate per id rather than overwrite: if a (malformed or
  * resumed) history reuses a `functionCall.id` across different files,
@@ -603,12 +599,16 @@ function getFilePathsForResponse(
   callIdToFilePath: Map<string, string[]>,
   callIdentityById: ToolCallIdentityById,
 ): string[] | undefined {
-  const response = part?.functionResponse;
   const toolName = getResponseToolIdentity(part, callIdentityById)?.name;
-  if (!response?.id || !toolName || !FILE_PATH_TOOLS.has(toolName)) {
+  if (!part || !toolName || !FILE_PATH_TOOLS.has(toolName)) {
     return undefined;
   }
-  const paths = callIdToFilePath.get(response.id);
+  const nativeFilePath = getToolOutputRecovery(part)?.nativeFilePath;
+  if (nativeFilePath) return [nativeFilePath];
+
+  const id = part.functionResponse?.id;
+  if (!id) return undefined;
+  const paths = callIdToFilePath.get(id);
   return paths && paths.length > 0 ? [...new Set(paths)] : undefined;
 }
 
@@ -670,16 +670,18 @@ function buildKeptFilePaths(
     ) {
       continue;
     }
-    const paths = getFilePathsForResponse(
-      part,
-      callIdToFilePath,
-      callIdentityById,
-    );
-    // If an id maps to multiple possible paths, a kept result cannot prove
-    // which file is still resident. Keep the #4239-safe behavior and do not
-    // let it protect any candidate path from disarming.
-    if (paths?.length === 1) {
-      kept.add(paths[0]!);
+    const id = part.functionResponse?.id;
+    const paths = id ? callIdToFilePath.get(id) : undefined;
+    const recordedPath = paths?.[0];
+    const nativeFilePath = getToolOutputRecovery(part)?.nativeFilePath;
+    // The call's content only vouches for an unambiguous requested path that
+    // agrees with the actual write. A hook can send that write elsewhere.
+    if (
+      recordedPath &&
+      paths?.every((p) => p === recordedPath) &&
+      (!nativeFilePath || nativeFilePath === recordedPath)
+    ) {
+      kept.add(recordedPath);
     }
   }
   return kept;

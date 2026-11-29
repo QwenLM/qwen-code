@@ -1086,6 +1086,7 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
         },
         this.config.getFileSystemService(),
         this.params.file_path,
+        'write',
       );
     } catch (error) {
       return this.writeFailure(error);
