@@ -126,12 +126,15 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       comment/review `association`, or any review/comment URL targeting a
       different repo/PR than trusted `--context` coordinates (blocking cross-PR
       replay).
-    - Use a single CommonMark-aware visibility and fence scanner
+    - Use a single CommonMark-aware visibility and code-block scanner
       (`scanMarkdownVisibility`) so Type-2 HTML comment blocks end at the first
-      `-->` even on fence-looking lines without leaking fence state, inline code
-      spans honor backslash escapes, and `<details><summary>中文说明</summary>`
-      folds handle `> `-prefixed lines and one-line nested `<details>...</details>`
-      tags cleanly.
+      `-->` even on fence-looking lines without leaking fence state, CommonMark
+      §4.4 indented code blocks (4+ columns at top level or 4+ columns beyond an
+      active list item's content column) are skipped without interrupting
+      paragraphs or misclassifying list continuations, inline code spans honor
+      backslash escapes, and `<details><summary>中文说明</summary>` folds handle
+      `> `-prefixed lines and one-line nested `<details>...</details>` tags
+      cleanly.
     - Detect every distinct blocking finding (`P0`, `P1`, `Critical`, `Blocker`)
       across tables (any column header carrying a standalone severity cell, plus
       annotated severity cells like `P1 (critical)`, while exempting only pure
@@ -141,8 +144,9 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       paragraph + untagged bullets, CommonMark lazy continuations inside both
       unquoted and blockquoted lists, 4-column tab-stop sub-bullets, indented
       fenced code blocks, and inline `>` quotes within the section), and
-      inline/heading declarations (`**Severity:** P1`, `### **P1** text`, while
-      exempting `**Blockers:** None` and `1. None`).
+      inline/heading declarations (`**Severity:** P1`, `**Priority:** P1`,
+      `**优先级**：P1`, `### **P1** text`, while exempting `**Blockers:** None`
+      and `1. None`).
     - Merge 1-to-1 bilingual translations inside `<details><summary>中文说明</summary>`
       using non-citation technical tokens only (stripping URLs, PR/comment
       anchors, and bare numbers), rejecting merges when explicit item numbers or

@@ -103,17 +103,19 @@
     `reportMentionsReviewFinding(text, url, finding, findingCount, opts)`：
     - 对畸形 JSON/结构、缺失 `issueComments` 数组、缺失 `association` 字段，以及与
       可信 `--context` 坐标不匹配的跨 PR URL 均 fail-closed 拒绝。
-    - 使用统一的 CommonMark 可见性与围栏扫描器（`scanMarkdownVisibility`）：Type-2
-      块级 HTML 注释在首个 `-->` 终止（即使该行形似围栏）且不泄漏围栏状态，行内代码
-      跨度遵循反斜杠转义，`<details><summary>中文说明</summary>` 兼容 `> ` 引用前缀
-      与单行嵌套 `<details>...</details>` 而不卡死深度。
+    - 使用统一的 CommonMark 可见性与代码块扫描器（`scanMarkdownVisibility`）：
+      Type-2 块级 HTML 注释在首个 `-->` 终止（即使该行形似围栏）且不泄漏围栏状
+      态，CommonMark §4.4 缩进代码块（顶层 4+ 列或超出活跃列表内容列 4+ 列）在不
+      中断段落与不误伤列表续段的前提下被屏蔽，行内代码跨度遵循反斜杠转义，
+      `<details><summary>中文说明</summary>` 兼容 `> ` 引用前缀与单行嵌套
+      `<details>...</details>` 而不卡死深度。
     - 在 Markdown 表格（任意列头下的独立严重度单元格及 `P1 (critical)` 等带注记严重
       度单元格；仅对无描述列且排除严重度单元格后无独立行内标签的纯计数行如
       `| Severity | Count |` + `| [P1] | 0 |` 豁免）、标题引导阻塞列表（`### Blockers`、
       `### Blockers (2)`、引语段后接列表、普通与引用块列表的 CommonMark 懒续行、4 列
       制表符缩进子项、缩进代码块与段内 `>` 引用）以及行内/标题声明（`**Severity:** P1`、
-      `### **P1** text`，同时豁免 `**Blockers:** None` 与 `1. None`）中提取每条独立阻塞
-      发现。
+      `**Priority:** P1`、`**优先级**：P1`、`### **P1** text`，同时豁免
+      `**Blockers:** None` 与 `1. None`）中提取每条独立阻塞发现。
     - 对 `<details><summary>中文说明</summary>` 执行一对一合并：仅使用非引用技术
       token（剔除 URL、PR/评论锚点与裸数字），禁止合并显式编号或仓库台账 ID
       （`R1-1`、`R2-F1`、`F1`）冲突的条目，且仅在两侧条目数量完全相等时允许纯文本

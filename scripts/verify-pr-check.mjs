@@ -97,7 +97,7 @@ const LINE_LEADING_BLOCKING_TAG_RE =
 const BLOCKING_SECTION_HEADING_RE =
   /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?(?:P0|P1|Critical|Blocker|Blockers)(?:\*\*|__)?(?:\s*\(\s*[1-9]\d*\s*\))?\s*[:：]?\s*$/i;
 const SEVERITY_KV_BLOCKING_TAG_RE =
-  /\bseverity\s*(?:\*\*|__)?\s*[:=]\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
+  /(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
 const ZERO_OR_NONE_BLOCKING_LINE_RE =
   /(?:[:：—–-]\s*(?:\*\*|__)?\s*(?:none|0|n\/a|无)\s*(?:\*\*|__)?\s*$|\(\s*0\s*\)\s*$)/i;
 const NONE_ONLY_LINE_RE =
@@ -1848,13 +1848,16 @@ function normalizeTableCellToken(cell) {
 }
 
 /**
- * Single CommonMark-aware visibility & fence scanner used across finding
+ * Single CommonMark-aware visibility & code-block scanner used across finding
  * extraction, bilingual fold splitting, and citation verification:
  * - Type-2 HTML comment blocks (`<!--` at line start after <=3 spaces or quote
  *   prefix) run until the first line containing `-->`, even if that line looks
  *   like a code fence, and never leak a fence delimiter from inside the comment.
- * - Inline HTML comments outside fences and outside balanced backtick code
- *   spans are stripped only when a closing `-->` exists on a non-fenced line.
+ * - CommonMark §4.4 indented code blocks (4+ columns at top level, or 4+
+ *   columns beyond the active list item's content column) are marked as code
+ *   without interrupting paragraphs or misclassifying list continuations.
+ * - Inline HTML comments outside code blocks and balanced backtick code spans
+ *   are stripped only when a closing `-->` exists on a non-fenced line.
  */
 function scanMarkdownVisibility(body) {
   const rawLines = normalizeNewlines(body).split('\n');
@@ -1865,6 +1868,11 @@ function scanMarkdownVisibility(body) {
   let fenceQuoted = false;
   let inBlockComment = false;
   let inInlineComment = false;
+  // CommonMark §4.4 + §5.2 state for indented code blocks:
+  // 'block-end' | 'blank' | 'indented-code' | 'paragraph' | 'list'
+  let prevLineKind = 'block-end';
+  let listContentCol = 0;
+  let prevQuoted = false;
 
   const hasNonFencedInlineCloser = (startLine, startCol) => {
     if (rawLines[startLine].indexOf('-->', startCol) !== -1) return true;
@@ -1915,6 +1923,7 @@ function scanMarkdownVisibility(body) {
       }
       lines.push('');
       fenced.push(false);
+      prevLineKind = 'block-end';
       continue;
     }
 
@@ -1922,6 +1931,38 @@ function scanMarkdownVisibility(body) {
       fenceChar = null;
       fenceLen = 0;
       fenceQuoted = false;
+    }
+
+    const curQuoted = /^\s*>/.test(line);
+    if (prevQuoted && !curQuoted) {
+      listContentCol = 0;
+      if (prevLineKind === 'list') prevLineKind = 'block-end';
+    }
+    // CommonMark §5.1: each `>` blockquote marker consumes at most one optional
+    // space, preserving any further indentation (e.g. `>     code` -> 4 spaces).
+    const unquotedLine = line.replace(/^(?: {0,3}> ?)+/, '');
+    const unquotedLeading = /^([ \t]*)/.exec(unquotedLine)?.[1] ?? '';
+    const unquotedIndent = lineIndentWidth(unquotedLeading);
+    const isUnquotedBlank = unquotedLine.trim() === '';
+
+    // CommonMark §4.4 indented code block: starts after document start, blank
+    // line, block boundary, or another indented code line when indented by at
+    // least 4 columns beyond the active list content column. Never interrupts a
+    // paragraph or misclassifies a list continuation / nested sub-bullet.
+    const canStartIndentedCode =
+      fenceChar === null &&
+      !inInlineComment &&
+      !isUnquotedBlank &&
+      (prevLineKind === 'block-end' ||
+        prevLineKind === 'blank' ||
+        prevLineKind === 'indented-code') &&
+      unquotedIndent >= listContentCol + 4;
+    if (canStartIndentedCode) {
+      lines.push(line);
+      fenced.push(true);
+      prevLineKind = 'indented-code';
+      prevQuoted = curQuoted;
+      continue;
     }
 
     if (!inInlineComment) {
@@ -1932,11 +1973,18 @@ function scanMarkdownVisibility(body) {
         const rest = line.slice(fenceMatch[0].length);
         if (fenceChar === null) {
           if (marker[0] !== '`' || !rest.includes('`')) {
+            if (
+              (prevLineKind === 'blank' || prevLineKind === 'block-end') &&
+              unquotedIndent < listContentCol
+            ) {
+              listContentCol = 0;
+            }
             fenceChar = marker[0];
             fenceLen = marker.length;
             fenceQuoted = prefix.includes('>');
             lines.push(line);
             fenced.push(true);
+            prevQuoted = curQuoted;
             continue;
           }
         } else if (
@@ -1949,6 +1997,8 @@ function scanMarkdownVisibility(body) {
           fenceQuoted = false;
           lines.push(line);
           fenced.push(true);
+          prevLineKind = 'block-end';
+          prevQuoted = curQuoted;
           continue;
         }
       }
@@ -1969,14 +2019,15 @@ function scanMarkdownVisibility(body) {
       if (sameLineEnd !== -1) {
         const prefix = line.slice(0, openIdx);
         const suffix = line.slice(sameLineEnd + 3);
-        lines.push(`${prefix}${suffix}`);
+        const combined = `${prefix}${suffix}`;
+        lines.push(combined);
         fenced.push(false);
+        prevLineKind =
+          combined.replace(/^\s*(?:>\s*)+/, '').trim() === ''
+            ? 'block-end'
+            : 'paragraph';
         continue;
       }
-      // Check if a closing `-->` exists anywhere later (CommonMark Type-2
-      // ends at first `-->`, or EOF if unclosed — keep unclosed literal only
-      // when inline; for block-level `<!--` on its own line with a closer
-      // anywhere later, enter block comment mode).
       let hasBlockCloser = false;
       for (let j = i + 1; j < rawLines.length; j++) {
         if (rawLines[j].includes('-->')) {
@@ -1988,6 +2039,7 @@ function scanMarkdownVisibility(body) {
         inBlockComment = true;
         lines.push('');
         fenced.push(false);
+        prevLineKind = 'block-end';
         continue;
       }
     }
@@ -2029,6 +2081,40 @@ function scanMarkdownVisibility(body) {
     }
     lines.push(rebuilt);
     fenced.push(false);
+
+    // Update CommonMark block & active list-content-column tracking.
+    const visUnquoted = rebuilt.replace(/^(?: {0,3}> ?)+/, '');
+    if (visUnquoted.trim() === '') {
+      prevLineKind = 'blank';
+    } else {
+      const visIndent = lineIndentWidth(
+        /^([ \t]*)/.exec(visUnquoted)?.[1] ?? '',
+      );
+      const listMarkerMatch = /^([ \t]*)((?:[-*+]\s+|\d+[.)]\s+))/.exec(
+        visUnquoted,
+      );
+      if (listMarkerMatch) {
+        const markerIndent = lineIndentWidth(listMarkerMatch[1]);
+        listContentCol = markerIndent + listMarkerMatch[2].length;
+        prevLineKind = 'list';
+      } else if (
+        /^\s*(?:(?:#{1,6}(?:\s|$))|(?:[-*_]\s*){3,}$|<\/?(?:details|summary|div|section|hr|table|h[1-6]|pre|blockquote)\b)/i.test(
+          visUnquoted,
+        )
+      ) {
+        listContentCol = 0;
+        prevLineKind = 'block-end';
+      } else {
+        if (
+          (prevLineKind === 'blank' || prevLineKind === 'block-end') &&
+          visIndent < listContentCol
+        ) {
+          listContentCol = 0;
+        }
+        prevLineKind = 'paragraph';
+      }
+    }
+    prevQuoted = curQuoted;
   }
   return { lines, fenced, visibleText: lines.join('\n') };
 }

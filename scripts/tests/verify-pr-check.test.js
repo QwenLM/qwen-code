@@ -8485,6 +8485,31 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         '> 1. **[P1] `a.ts` drops notes.**\n>\n> <details>\n> <summary>中文说明</summary>\n>\n> 1. **[P1] `a.ts` 丢备注。**\n>\n> </details>',
         1,
       ],
+      // F1 & F2 from #issuecomment-7249902524: CommonMark 4-space/tab indented
+      // code blocks are excluded without breaking paragraph lazy continuations
+      // or nested list items, and `Priority:` / `优先级:` matches `Severity:`.
+      ['Pasted log:\n\n    [P1] an indented code-block line\n\nAll good.', 0],
+      ['> Pasted log:\n>\n>     [P1] quoted indented code\n>\n> Done.', 0],
+      ['Pasted log:\n\n\t[P1] a tab-indented code-block line\n\nAll good.', 0],
+      ['    [P1] indented code at document start', 0],
+      ['- Note\n\n      [P1] 6-space indented code inside list item', 0],
+      [
+        '- Note\n\n```bash\necho hi\n```\n\n    [P1] indented code after closing fence',
+        0,
+      ],
+      [
+        'Please fix\n    [P1] indented lazy paragraph continuation stays visible',
+        1,
+      ],
+      [
+        '- Outer\n  - Inner\n    - **[P1] Real nested 4-space list blocker**',
+        1,
+      ],
+      ['**Priority:** P1 — something broke', 1],
+      ['Priority: Critical — data loss', 1],
+      ['**优先级**：P1 — 派生镜像丢失文件', 1],
+      ['**Priority:** P2 — minor nit', 0],
+      ['This is high priority for P1 teams.', 0],
     ];
     for (const [body, expectedCount] of r1Entrances) {
       expect(extractBlockingFindings(body)).toHaveLength(expectedCount);
