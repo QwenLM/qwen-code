@@ -574,15 +574,37 @@ class SessionRecoveryServiceTest {
     @ValueSource(strings = {"RUNNING", "FAILED"})
     void nativeWorkKeepsARecoveryProjectionUntilItsOwnEvidenceSettles(String status) {
         turn(status, AgentStateStore.RUNTIME_RECOVERY_BLOCKED);
-        if ("FAILED".equals(status)) {
-            when(harness.inspectRecovery("tenant", "session", "private-prompt"))
-                    .thenReturn(new RecoveryStatus("recovering", "turn_active", "private-prompt", false, false, false));
-        }
+        when(harness.inspectRecovery("tenant", "session", "private-prompt"))
+                .thenReturn(new RecoveryStatus("recovering", "turn_active", "private-prompt", false, false, false));
         var recovery = service.projection(session, "actor");
         assertThat(recovery).isNotNull();
         assertThat(recovery.reasonCode()).isEqualTo("RUNNING".equals(status)
                 ? "recovery_evidence_unavailable" : "harness_work_active");
         assertThat(recovery.nextTurnAllowed()).isFalse();
+    }
+
+    // A warm replica's Harness observation must not change what the operator
+    // recheck answers for an active Turn, nor whether it offers a recheck at
+    // all: both replicas decide from the durable native terminal.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void activeTurnRecheckAgreesOnColdAndWarmReplicas(boolean warm) {
+        jdbc.update("INSERT INTO ma_turn VALUES ('tenant', 'session', 'COMPLETED', TRUE, 'epoch')");
+        turn("RUNNING", AgentStateStore.RUNTIME_RECOVERY_BLOCKED);
+        terminalEvent("boot:epoch:7");
+        if (warm) {
+            when(harness.inspectRecovery("tenant", "session", "private-prompt"))
+                    .thenReturn(new RecoveryStatus("ready", null, "private-prompt", true, true, true));
+        }
+        when(coordinator.recheckRecovery("tenant", "session", "turn")).thenReturn(true);
+        var recovery = service.recheck("tenant", "actor", "session", "turn");
+        assertThat(recovery.state()).isEqualTo("recovering");
+        assertThat(recovery.reasonCode()).isEqualTo("turn_settlement_pending");
+        assertThat(recovery.nextTurnAllowed()).isFalse();
+        assertThat(recovery.actions().recheck()).isTrue();
+        verify(coordinator).recheckRecovery("tenant", "session", "turn");
+        verify(harness, never()).inspectRecovery(anyString(), anyString(), anyString());
+        verify(harness, never()).recheckRecoveryCleanup(anyString(), anyString(), anyString());
     }
 
     @Test

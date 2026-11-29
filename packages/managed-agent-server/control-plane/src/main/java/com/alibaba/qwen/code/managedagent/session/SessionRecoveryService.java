@@ -163,7 +163,12 @@ public class SessionRecoveryService {
         if (active && !recoveryIntent(turn)) {
             return view("recovering", "turn_active", turn, false, false, cancel);
         }
-        if (active && publicView) {
+        // An active Turn's view follows durable control-plane state on every
+        // replica, for clients and for the operator recheck alike: live Harness
+        // evidence exists only on the owning replica, so reading it here would
+        // let a warm replica answer what a cold one refuses (P6). `inspect()`
+        // returns above this line for every public active-Turn view anyway.
+        if (active) {
             boolean recheck = operator && recheckIntent(turn);
             if (recovery.hasNativeTerminal(session.tenantId(), session.sessionId(), turn.turnId())) {
                 return view("recovering", "turn_settlement_pending", turn, false, recheck, cancel);
@@ -211,8 +216,8 @@ public class SessionRecoveryService {
                 return view("ready", "ready", turn, true, false, false);
             }
         }
-        RecoveryStatus evidence = active ? null : evidence(session, turn);
-        boolean unattached = evidence == null && !active && publicView
+        RecoveryStatus evidence = evidence(session, turn);
+        boolean unattached = evidence == null && publicView
                 && harness.cachedRecoveryAttachment(session.tenantId(), session.sessionId()) == null;
         if (unattached) {
             evidence = unattachedEvidence(session, turn);
