@@ -122,6 +122,9 @@ public record HostTurnActionSpec(
         if (jsonBytes(copy.stream().map(HostTurnActionSpec::wireDeclaration).toList()) > MAX_WIRE_BYTES) {
             throw new IllegalArgumentException("Host action declarations exceed the Harness wire limit");
         }
+        if (jsonBytes(copy.stream().map(HostTurnActionSpec::semanticValue).toList()) > MAX_TOTAL_BYTES) {
+            throw new IllegalArgumentException("Host action declarations exceed the Turn storage limit");
+        }
         return Collections.unmodifiableList(copy);
     }
 

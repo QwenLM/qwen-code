@@ -68,7 +68,7 @@
   - 若同一 `(turnId, callId)` 的 `requestDigest` 不一致，以 `409 runtime_idempotency_conflict` 拒绝。
   - 只有成功插入 `PENDING` 的进程会调用执行器。后续匹配的回调若查到未结算回执，返回 `409 host_action_outcome_unknown`。宿主可按 `updatedAt` 找出长期未结算的回执，再用调用标识到自己的服务确认结果。回执年龄无法确定副作用是否已发生。
   - 结果无法序列化或超出大小上限时，结算为有大小限制的错误回执。错误描述的是结果投递问题，副作用由宿主单独对账。
-  - `HostedWorkspaceBroker` 在传输失败或超时时用同一调用标识重试。HTTP 响应中断后，已结算的回执会返回原始结果。Broker 明确拒绝时直接把错误交给调用方。
+  - `HostedWorkspaceBroker` 在传输失败或超时时用同一调用标识重试。HTTP 响应中断后，已结算的回执会返回原始结果。若仍无法确认结果，Harness 会报告结果未知，并提示调用方先与宿主对账再重试。Broker 明确拒绝时保留原始原因。
 
 ### 4. TypeScript Harness Turn 通道（`packages/cli/src/serve/`）
 

@@ -10985,12 +10985,15 @@ export class HostedWorkspaceToolTurn {
         }
       } catch (cause) {
         if (signal.aborted) throw cause;
-        response['error'] =
-          cause instanceof HostedWorkspaceBrokerRejection
-            ? (cause.reason ?? cause.message)
-            : cause instanceof Error
-              ? cause.message
-              : 'The host action failed.';
+        if (cause instanceof HostedWorkspaceBrokerRejection) {
+          response['error'] = cause.reason ?? cause.message;
+          if (cause.code === 'host_action_outcome_unknown')
+            response['executionStatus'] = 'unknown';
+        } else {
+          response['executionStatus'] = 'unknown';
+          response['error'] =
+            'The host action outcome is unknown. Reconcile it with the host before retrying.';
+        }
       }
     }
     let parts: Part[] = [

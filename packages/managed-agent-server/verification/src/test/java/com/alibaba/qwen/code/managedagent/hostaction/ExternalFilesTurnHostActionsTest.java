@@ -109,6 +109,22 @@ class ExternalFilesTurnHostActionsTest {
     }
 
     @Test
+    void rejectsTheStorageLimitEvenWhenDeclarationsFitOnTheWire() {
+        Map<String, Object> schema = Map.of("type", "object", "properties", Map.of());
+        String description = "x".repeat(2_800);
+        var declarations = IntStream.range(0, 16)
+                .mapToObj(index -> new HostTurnActionSpec("action_" + index, description, schema, null))
+                .toList();
+        assertThat(HostTurnActionSpec.validateList(declarations)).hasSize(16);
+        var withContext = declarations.stream()
+                .map(spec -> new HostTurnActionSpec(spec.name(), spec.description(), schema, "字".repeat(512)))
+                .toList();
+        assertThatThrownBy(() -> HostTurnActionSpec.validateList(withContext))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("storage limit");
+    }
+
+    @Test
     void admitsExternalFilesHostActionsExecutesViaBrokerReplaysIdempotentlyAndFencesWriters() throws Exception {
         List<Map<String, Object>> capturedPrompts = new CopyOnWriteArrayList<>();
         HttpServer harnessStub = startHarnessStub(capturedPrompts, true);

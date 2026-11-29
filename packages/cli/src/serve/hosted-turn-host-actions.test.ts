@@ -84,7 +84,7 @@ it('enforces host action string bounds in Unicode code points', () => {
 describe('turn-scoped host actions on external Files sessions', () => {
   useHostedTextSession();
 
-  it('executes worker file writes alongside turn-scoped host actions and replays interrupted responses idempotently', async () => {
+  it.each([2, 3])('handles %i host action attempts', async (attempts) => {
     const hostExecutions: Array<{
       sessionId: string;
       body: Record<string, unknown>;
@@ -96,7 +96,7 @@ describe('turn-scoped host actions on external Files sessions', () => {
         response: Record<string, unknown>;
       }
     >();
-    let dropFirstResponse = true;
+    let brokerAttempts = 0;
 
     const brokerServer = createServer((req, res) => {
       let raw = '';
@@ -121,6 +121,7 @@ describe('turn-scoped host actions on external Files sessions', () => {
           return;
         }
         const parsed = JSON.parse(raw) as Record<string, unknown>;
+        brokerAttempts += 1;
         const key = `${parsed['promptId']}:${parsed['callId']}`;
         let stored = receipts.get(key);
         let replayed = true;
@@ -153,8 +154,7 @@ describe('turn-scoped host actions on external Files sessions', () => {
           );
           return;
         }
-        if (dropFirstResponse) {
-          dropFirstResponse = false;
+        if (brokerAttempts === 1 || attempts === 3) {
           req.socket.destroy();
           return;
         }
@@ -360,8 +360,7 @@ describe('turn-scoped host actions on external Files sessions', () => {
         'post_pr_comment',
       ]);
       expect(workerExecutedTools).toEqual(['review-summary.md']);
-      // Even though the first HTTP response dropped mid-flight, the host side effect
-      // ran once and the retried callback delivered the reconciled commentId.
+      expect(brokerAttempts).toBe(attempts);
       expect(hostExecutions).toHaveLength(1);
       expect(hostExecutions[0]?.sessionId).toBe(SESSION_ID);
       expect(hostExecutions[0]?.body).toMatchObject({
@@ -370,15 +369,23 @@ describe('turn-scoped host actions on external Files sessions', () => {
         actionName: 'post_pr_comment',
         arguments: { body: 'Reviewed artifacts and wrote summary.' },
       });
-      expect(observedHostResponse).toMatchObject({
-        output: {
-          commentId: 'ic-9001',
-          details: 'x'.repeat(40 * 1024),
-        },
-        turnId: 'turn-18578',
-        callId: 'call-comment-1',
-        executionStatus: 'success',
-      });
+      if (attempts === 3) {
+        expect(observedHostResponse).toMatchObject({
+          callId: 'call-comment-1',
+          executionStatus: 'unknown',
+          error: expect.stringContaining('Reconcile it with the host'),
+        });
+      } else {
+        expect(observedHostResponse).toMatchObject({
+          output: {
+            commentId: 'ic-9001',
+            details: 'x'.repeat(40 * 1024),
+          },
+          turnId: 'turn-18578',
+          callId: 'call-comment-1',
+          executionStatus: 'success',
+        });
+      }
     } finally {
       await headers(supertest(listener).delete(`/session/${SESSION_ID}`));
       await new Promise<void>((resolve) => {

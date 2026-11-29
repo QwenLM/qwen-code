@@ -68,7 +68,7 @@ Add `com.alibaba.qwen.code.managedagent.contracts.hostaction`:
   - A mismatched `requestDigest` for the same `(turnId, callId)` fails with `409 runtime_idempotency_conflict`.
   - Only the process that inserts `PENDING` invokes the executor. A matching callback that finds an unsettled receipt returns `409 host_action_outcome_unknown`. The host can use `updatedAt` to find stale receipts and reconcile them against its own service using the invocation identity. Receipt age alone cannot establish whether the side effect happened.
   - A result that cannot be serialized or exceeds the result budget settles a bounded error receipt. Its error describes result delivery, and the host reconciles the side effect independently.
-  - `HostedWorkspaceBroker` retries transport failures and timeouts with the same call identity. A settled receipt delivers the original result after an interrupted reply. Broker rejections are returned to the caller.
+  - `HostedWorkspaceBroker` retries transport failures and timeouts with the same call identity. A settled receipt delivers the original result after an interrupted reply. If the result still cannot be confirmed, the Harness reports an unknown outcome and asks the caller to reconcile with the host before retrying. Explicit Broker rejections retain their original reason.
 
 ### 4. TypeScript Harness turn lane (`packages/cli/src/serve/`)
 
