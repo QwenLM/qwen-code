@@ -1792,6 +1792,17 @@ describe('BaseLlmClient', () => {
       expect(sentBudget()).toBeUndefined();
     });
 
+    it('trims a Gemini 2.5 side query to the room left in a smaller window', async () => {
+      // Gemini 2.5's 64_000 ceiling exceeds the room a 100_000-token prompt
+      // leaves in a 128_000 window, so the window binds and the budget is
+      // emitted, where the old 8_192 ceiling never reached it.
+      useWindow('gemini-2.5-pro', 128_000);
+
+      await askText('gemini-2.5-pro', 100_000);
+
+      expect(sentBudget()).toBe(28_000);
+    });
+
     it('never requests a ceiling >= the window, even for a small prompt', async () => {
       // The `deepseek-r1-distill-llama-8b` shape from the issue: a 32_768
       // window against a 64_000 output ceiling. Without a window term the
