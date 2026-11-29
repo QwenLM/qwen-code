@@ -32,7 +32,6 @@ import {
   SPINNER_INTERVAL_MS,
   WAITING_SPINNER_FRAME,
 } from '../constants.js';
-import { usePhraseCycler } from '../hooks/usePhraseCycler.js';
 import { useWorkflowMode } from '../hooks/use-workflow-mode.js';
 import { useTimer } from '../hooks/useTimer.js';
 import { useAnimationFrame } from '../hooks/useAnimationFrame.js';
@@ -114,30 +113,19 @@ export interface OpenTuiLoadingIndicatorProps {
   streamingCharsRef?: RefObject<number>;
   /** False while waiting on the API (↑), true once content arrives (↓). */
   isReceivingContent?: boolean;
-  /**
-   * False when `ui.accessibility.enableLoadingPhrases` is off. ink's `Composer`
-   * passes no phrase in that case and the row still renders, so the row is not
-   * what the setting removes — only its text.
-   */
-  showPhrase?: boolean;
   screenReader?: boolean;
 }
 
-/** Spinner + witty phrase + elapsed time + token estimate, above the composer. */
+/** Spinner + waiting status / elapsed time + token estimate, above the composer. */
 export function OpenTuiLoadingIndicator({
   streaming,
   waiting = false,
   streamingCharsRef,
   isReceivingContent = false,
-  showPhrase = true,
   screenReader = false,
 }: OpenTuiLoadingIndicatorProps) {
   const { width } = useTerminalDimensions();
-  // The screen-reader branch below depends only on `waiting`, and every tick a
-  // source installs commits a frame that re-reads the whole history window.
-  // The shared cycler resolves the phrase list for all nine locales and owns
-  // the 15s rotation, so this renderer cannot drift from ink's.
-  const phrase = usePhraseCycler(!screenReader && streaming, waiting);
+  const phrase = waiting ? t('Waiting for user confirmation...') : '';
   // Paused rather than deactivated while a call is parked: useTimer zeroes its
   // accumulated elapsed on a false-to-true edge, so dropping `waiting` out of
   // `isActive` would restart the counter when the parked call resumes.
@@ -176,24 +164,29 @@ export function OpenTuiLoadingIndicator({
             )} tokens`
           : '',
       });
-  // ink truncates the phrase (`wrap="truncate-end"`) rather than letting it wrap,
-  // so the cancel hint survives a narrow terminal. Budget = width − 2 padding −
-  // 2 spinner cells − 1 separating space − the suffix (which moves to its own
-  // row when narrow, so it costs nothing there).
+  // ink truncates the status text (`wrap="truncate-end"`) rather than letting
+  // it wrap, so the cancel hint survives a narrow terminal. Budget = width − 2
+  // padding − 2 spinner cells − 1 separating space − the suffix (which moves
+  // to its own row when narrow, so it costs nothing there).
   const phraseBudget = Math.max(
     0,
     width - 5 - (isNarrow ? 0 : getCachedStringWidth(suffix)),
   );
-  const phraseText = showPhrase ? truncateToWidth(phrase, phraseBudget) : '';
+  const phraseText = phrase ? truncateToWidth(phrase, phraseBudget) : '';
+  const stackSuffix = isNarrow && Boolean(phraseText);
+  const lineText =
+    stackSuffix || !suffix
+      ? phraseText
+      : phraseText
+        ? `${phraseText} ${suffix}`
+        : suffix;
   return (
     <box paddingLeft={2} flexDirection={isNarrow ? 'column' : 'row'}>
       <box flexDirection="row">
         <Spinner waiting={waiting} />
-        <text fg={C.dim}>
-          {isNarrow || !suffix ? phraseText : `${phraseText} ${suffix}`}
-        </text>
+        <text fg={C.dim}>{lineText}</text>
       </box>
-      {isNarrow && suffix ? <text fg={C.dim}>{suffix}</text> : null}
+      {stackSuffix && suffix ? <text fg={C.dim}>{suffix}</text> : null}
     </box>
   );
 }
