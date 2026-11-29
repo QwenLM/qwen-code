@@ -7002,78 +7002,6 @@ describe('qwen-triage verify hardening round 2', () => {
     }
   });
 
-  it('pins the database verification recipe and drops stale MariaDB wording', () => {
-    const flat = verifySkill.replace(/\s+/g, ' ');
-
-    expect(flat).toContain('references/database.md');
-    expect(flat).toContain('MySQL 8.4 failsafe integration tests');
-    expect(flat).not.toContain('MariaDB/MySQL failsafe integration tests');
-
-    const databasePath = '.qwen/skills/verify-pr/references/database.md';
-    expect(existsSync(databasePath)).toBe(true);
-    const databaseFlat = readFileSync(databasePath, 'utf8').replace(
-      /\s+/g,
-      ' ',
-    );
-
-    // Generic isolation, parity, A/B hygiene and teardown invariants.
-    expect(databaseFlat).toContain('docker network create --internal');
-    expect(databaseFlat).toContain('Never use `--network host`');
-    expect(databaseFlat).toContain(
-      "blocks off-subnet `FORWARD` traffic, not packets aimed at the host's own bridge gateway",
-    );
-    expect(databaseFlat).toContain('SELECT VERSION()');
-    expect(databaseFlat).toContain('skip-name-resolve');
-    expect(databaseFlat).toContain('Fresh database per arm');
-    expect(databaseFlat).toContain(
-      'Separate instances for server-global state',
-    );
-    expect(databaseFlat).toContain('ulimit -f');
-    expect(databaseFlat).toContain('MY-012894');
-    expect(databaseFlat).toContain('Fail closed before deleting the datadir');
-
-    // Managed Agent MySQL 8.4 instantiation stays pinned to live workflow & files.
-    const ciMysqlImages = [
-      ...new Set(
-        [...sdkJavaWorkflow.matchAll(/mysql:\d+\.\d+\.\d+/g)].map((m) => m[0]),
-      ),
-    ];
-    expect(ciMysqlImages).toHaveLength(1);
-    expect(databaseFlat).toContain(ciMysqlImages[0]);
-    expect(databaseFlat).not.toContain('docker run --detach --rm');
-    expect(databaseFlat).toContain('packages/sdk-java/qwencode/pom.xml');
-    expect(databaseFlat).toContain('--innodb-use-native-aio=0 --skip-log-bin');
-    expect(databaseFlat).toContain('SET GLOBAL max_allowed_packet=134217728');
-    expect(databaseFlat).toContain('STRICT_TRANS_TABLES');
-    expect(databaseFlat).toContain(
-      'performance_schema.user_variables_by_thread',
-    );
-    expect(databaseFlat).toContain('QWEN_MANAGED_HOOK_CGROUP_ROOT');
-
-    for (const referencedFile of [
-      'packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql',
-      'integration-tests/helpers/provider-media-mysql.mjs',
-    ]) {
-      expect(databaseFlat).toContain(referencedFile);
-      expect(existsSync(referencedFile)).toBe(true);
-    }
-
-    const verificationPom = readFileSync(
-      'packages/managed-agent-server/verification/pom.xml',
-      'utf8',
-    );
-    for (const profile of [
-      'mysql-integration',
-      'hosted-harness-mysql',
-      'hosted-harness-gates',
-      'o4-mysql-gates',
-      'event-transport-multi-node-gates',
-    ]) {
-      expect(databaseFlat).toContain(`-P${profile}`);
-      expect(verificationPom).toContain(`<id>${profile}</id>`);
-    }
-  });
-
   // The maintainer's publish round used to be a paragraph retyped every time
   // ("English comment, collapsed Chinese, screenshots, my assets branch"), so
   // the request and the report could drift apart. `--publish` has to resolve
@@ -14824,4 +14752,278 @@ process.exit(0);
       }
     },
   );
+});
+
+describe('verify-pr database recipe', () => {
+  const databasePath = '.qwen/skills/verify-pr/references/database.md';
+  const readDatabaseRecipe = () => {
+    expect(existsSync(databasePath)).toBe(true);
+    const raw = readFileSync(databasePath, 'utf8');
+    return { raw, flat: raw.replace(/\s+/g, ' ') };
+  };
+
+  it('wires SKILL.md to the database recipe and retires MariaDB wording', () => {
+    const skillFlat = verifySkill.replace(/\s+/g, ' ');
+    expect(skillFlat).toContain('**Database-backed PRs**');
+    expect(skillFlat).toContain(
+      'read [the database verification recipe](references/database.md) before scoping',
+    );
+    expect(skillFlat).toContain('MySQL 8.4 failsafe integration tests');
+    expect(skillFlat).not.toMatch(/MariaDB/i);
+  });
+
+  it('pins engine-agnostic isolation, boundary, runtime and teardown invariants', () => {
+    const { raw: databaseRaw } = readDatabaseRecipe();
+
+    // Split generic sections (1-4) from the Managed Agent MySQL instantiation
+    // so MySQL-only mechanics do not leak back into the engine-agnostic half.
+    const managedHeading =
+      '## Managed Agent Server (`packages/managed-agent-server/`) on MySQL';
+    const splitIdx = databaseRaw.indexOf(managedHeading);
+    expect(splitIdx).toBeGreaterThan(0);
+    const genericFlat = databaseRaw.slice(0, splitIdx).replace(/\s+/g, ' ');
+    const managedFlat = databaseRaw.slice(splitIdx).replace(/\s+/g, ' ');
+
+    // Never tell the round to edit boundary.json (R1-1).
+    expect(genericFlat).toContain('never edit `boundary.json`');
+    expect(genericFlat).not.toMatch(/record it in `boundary\.json`/i);
+
+    // Host-side operator boundary + CI container tool absence + H2 exclusion.
+    expect(genericFlat).toContain('on the host outside the boundary container');
+    expect(genericFlat).toContain(
+      'never establishes claims that depend on the real engine',
+    );
+    expect(genericFlat).toContain('emit `inconclusive` — never `merge-ready`');
+    expect(genericFlat).toContain('Never use `--network host`');
+    expect(genericFlat).toContain(
+      'two live arms (such as `base` and `head`) must never share an internal network',
+    );
+    expect(genericFlat).toContain(
+      "blocks off-subnet `FORWARD` traffic, not packets aimed at the host's own bridge gateway",
+    );
+
+    // Every `docker network create` across prose and code blocks carries --internal
+    // on its own line/span (match raw text so newlines bound each command).
+    const netCreateCalls = [
+      ...databaseRaw.matchAll(/docker network create[^\n`)]+/g),
+    ].map((m) => m[0]);
+    expect(netCreateCalls.length).toBeGreaterThanOrEqual(2);
+    for (const call of netCreateCalls) {
+      expect(call).toContain('--internal');
+    }
+    expect(genericFlat).toContain('qwen-verify-db-<n>-<id>-<arm>');
+
+    // Single-lifetime tmpfs caveat for server-restart / crash-recovery arms (R1-9).
+    expect(genericFlat).toContain('only for single-lifetime arms');
+    expect(genericFlat).toContain(
+      'assert that seeded schema and rows survive the restart before trusting the recovery result',
+    );
+
+    // Generic parity, A/B hygiene and direct-process teardown safety (R1-3, F4).
+    expect(genericFlat).toContain('SELECT VERSION()');
+    expect(genericFlat).toContain('skip-name-resolve');
+    expect(genericFlat).toContain(
+      'Fresh database and isolated network per arm',
+    );
+    expect(genericFlat).toContain('Separate instances for server-global state');
+    expect(genericFlat).toContain('ulimit -f');
+    expect(genericFlat).toContain('1024-byte blocks in `bash`');
+    expect(genericFlat).toContain('512-byte blocks');
+    expect(genericFlat).toContain("trap 'exit 130' INT");
+    expect(genericFlat).toContain('Fail closed before deleting the datadir');
+    expect(genericFlat).not.toContain('MY-012894');
+    expect(genericFlat).not.toContain('/var/lib/mysql');
+
+    // MySQL-specific disposable safety lives in the Managed Agent section via
+    // canonical pointers (R1-3, N1).
+    expect(managedFlat).toContain('packages/managed-agent-server/AGENTS.md');
+    expect(managedFlat).toContain(
+      'packages/managed-agent-server/README.md#disposable-mysql-safety',
+    );
+    expect(managedFlat).toContain('MY-012894');
+  });
+
+  it('pins Managed Agent MySQL 8.4 sidecar, offline Maven, gates and live workflow facts', () => {
+    const { raw: databaseRaw, flat: databaseFlat } = readDatabaseRecipe();
+    const skillFlat = verifySkill.replace(/\s+/g, ' ');
+
+    const ciMysqlImages = [
+      ...new Set(
+        [...sdkJavaWorkflow.matchAll(/mysql:\d+\.\d+\.\d+/g)].map((m) => m[0]),
+      ),
+    ];
+    expect(ciMysqlImages).toHaveLength(1);
+    const ciMysqlImage = ciMysqlImages[0];
+    const ciMysqlMinor = ciMysqlImage.match(/^mysql:(\d+\.\d+)\./)?.[1];
+    expect(ciMysqlMinor).toBeDefined();
+
+    // Every MySQL X.Y family mention in SKILL.md and database.md matches CI,
+    // and every mysql:X.Y.Z image tag in database.md matches CI (F2 m4).
+    const docMysqlTags = [
+      ...new Set(
+        [...databaseFlat.matchAll(/mysql:\d+\.\d+\.\d+/g)].map((m) => m[0]),
+      ),
+    ];
+    expect(docMysqlTags).toEqual([ciMysqlImage]);
+    const skillMysqlMinors = [
+      ...new Set([...skillFlat.matchAll(/MySQL (\d+\.\d+)/g)].map((m) => m[1])),
+    ];
+    expect(skillMysqlMinors).toEqual([ciMysqlMinor]);
+    const docMysqlMinors = [
+      ...new Set(
+        [...databaseFlat.matchAll(/MySQL (\d+\.\d+)/g)].map((m) => m[1]),
+      ),
+    ];
+    expect(docMysqlMinors).toEqual([ciMysqlMinor]);
+
+    // RocketMQ broker version stays pinned to scripts/rocketmq-lite-broker.sh
+    // and sdk-java.yml (R1-20).
+    const rmqScript = readFileSync('scripts/rocketmq-lite-broker.sh', 'utf8');
+    const rmqVersion = rmqScript.match(
+      /RMQ_VERSION="\$\{RMQ_VERSION:-([0-9]+\.[0-9]+\.[0-9]+)\}"/,
+    )?.[1];
+    expect(rmqVersion).toBeDefined();
+    expect(sdkJavaWorkflow).toContain(`rocketmq-${rmqVersion}-bin-release`);
+    const docRmqVersions = [
+      ...new Set(
+        [...databaseFlat.matchAll(/RocketMQ (\d+\.\d+\.\d+)/g)].map(
+          (m) => m[1],
+        ),
+      ),
+    ];
+    expect(docRmqVersions).toEqual([rmqVersion]);
+
+    // No --rm on any docker run command in any flag order (R1-19).
+    expect(databaseFlat).not.toMatch(/docker run[^`]*--rm/);
+
+    // Sidecar bash block defines required inputs before use, loops CONTAINERS
+    // for readiness/packet-budget/teardown, and never silences docker network rm
+    // (R1-5, R1-6, R1-10, R1-16).
+    const bashBlocks = [...databaseRaw.matchAll(/```bash\n([\s\S]*?)```/g)].map(
+      (m) => m[1],
+    );
+    expect(bashBlocks.length).toBeGreaterThanOrEqual(3);
+    const sidecarBlock = bashBlocks.find((b) =>
+      b.includes('docker network create --internal'),
+    );
+    expect(sidecarBlock).toBeDefined();
+    expect(sidecarBlock).toMatch(/PR="\$\{PR:\?/);
+    expect(sidecarBlock).toMatch(/ROUND_ID="\$\{ROUND_ID:\?/);
+    expect(sidecarBlock).toMatch(/ARM="\$\{ARM:\?/);
+    expect(sidecarBlock).toContain(
+      'NET="qwen-verify-db-${PR}-${ROUND_ID}-${ARM}"',
+    );
+    expect(sidecarBlock).toContain('CONTAINERS=()');
+    const cleanupBody = sidecarBlock.match(/cleanup\(\) \{([\s\S]*?)\n\}/)?.[1];
+    expect(cleanupBody).toBeDefined();
+    expect(cleanupBody).toContain('for c in "${CONTAINERS[@]}"; do');
+    expect(cleanupBody).toContain('docker rm -f "$c"');
+    expect(cleanupBody).not.toMatch(/docker network rm[^\n]*\|\|\s*true/);
+    expect(cleanupBody).toContain('docker network inspect');
+    const postStartLoops = sidecarBlock.slice(
+      sidecarBlock.indexOf('docker network create --internal'),
+    );
+    const warmLoop = postStartLoops.match(
+      /for c in "\$\{CONTAINERS\[@\]\}"; do([\s\S]*?)\ndone\s*$/,
+    )?.[1];
+    expect(warmLoop).toBeDefined();
+    expect(warmLoop).toContain('mysqladmin ping');
+    expect(warmLoop).toContain('SET GLOBAL max_allowed_packet=134217728');
+    expect(sidecarBlock).not.toContain('CONTAINERS[0]');
+    expect(sidecarBlock).not.toContain('docker exec "$DB"');
+    expect(sidecarBlock).toContain('--innodb-use-native-aio=0 --skip-log-bin');
+    expect(sidecarBlock).toContain("trap 'exit 130' INT");
+    expect(sidecarBlock).toContain("trap 'exit 143' TERM");
+
+    // Every mvn invocation in database.md pins -Dmaven.repo.local="$ARM_M2" and -f
+    // (R1-4, R1-8), and the focused offline command uses -o and skips surefire (R1-14).
+    const mvnBlocks = bashBlocks.filter((b) => /\bmvn\b/.test(b));
+    expect(mvnBlocks.length).toBeGreaterThanOrEqual(2);
+    for (const b of mvnBlocks) {
+      for (const cmd of b.split(/\n\s*\n/).filter((c) => /\bmvn\b/.test(c))) {
+        expect(cmd).toContain('-Dmaven.repo.local="$ARM_M2"');
+        expect(cmd).toContain('-f ');
+      }
+    }
+    const inlineMvn = [...databaseFlat.matchAll(/`mvn [^`]+`/g)]
+      .map((m) => m[0])
+      .filter((cmd) => !cmd.includes('...'));
+    expect(inlineMvn.length).toBeGreaterThanOrEqual(1);
+    for (const cmd of inlineMvn) {
+      expect(cmd).toContain('-Dmaven.repo.local="$ARM_M2"');
+      expect(cmd).toContain('-f packages/managed-agent-server/pom.xml');
+    }
+    const offlineItBlock = bashBlocks.find((b) =>
+      b.includes('failsafe:integration-test'),
+    );
+    expect(offlineItBlock).toBeDefined();
+    expect(offlineItBlock).toContain('mvn -o ');
+    expect(offlineItBlock).toContain('-pl verification');
+    expect(offlineItBlock).toContain(
+      'test-compile failsafe:integration-test failsafe:verify checkstyle:check',
+    );
+
+    // Managed Agent engine & gate contracts (R1-7, R1-11, R1-12, R1-13, R1-15, F3).
+    expect(databaseFlat).not.toContain('-Phosted-failover-e2e');
+    expect(databaseFlat).not.toContain('test:e2e:managed-*');
+    expect(databaseFlat).toContain('STRICT_TRANS_TABLES');
+    expect(databaseFlat).toContain(
+      'performance_schema.user_variables_by_thread',
+    );
+    expect(databaseFlat).toContain('performance_schema.data_lock_waits');
+    expect(databaseFlat).toContain('data_locks');
+    expect(databaseFlat).toContain('threads');
+    expect(databaseFlat).toContain('CREATE`/`DROP DATABASE');
+    expect(databaseFlat).toContain('qwen.o4.required=true');
+    expect(databaseFlat).toContain(
+      'check-failsafe-reports.js o4-mysql packages/managed-agent-server',
+    );
+    expect(databaseFlat).toContain(
+      'check-failsafe-reports.js hosted-gates packages/managed-agent-server',
+    );
+    expect(databaseFlat).toContain(
+      'check-failsafe-reports.js event-transport-multi-node packages/managed-agent-server',
+    );
+    expect(databaseFlat).toContain('qwen.gate.rocketmq.endpoints');
+    expect(databaseFlat).toContain('gc.mq.endpoints');
+    expect(databaseFlat).toContain('QWEN_MANAGED_HOOK_CGROUP_ROOT');
+
+    for (const referencedFile of [
+      'packages/sdk-java/qwencode/pom.xml',
+      'packages/managed-agent-server/AGENTS.md',
+      'packages/managed-agent-server/README.md',
+      'packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql',
+      'docs/design/managed-tool-output-retention-operations.md',
+      'scripts/rocketmq-lite-broker.sh',
+      'integration-tests/helpers/provider-media-mysql.mjs',
+    ]) {
+      expect(databaseFlat).toContain(referencedFile);
+      expect(existsSync(referencedFile)).toBe(true);
+    }
+
+    const packageJson = JSON.parse(readFileSync('package.json', 'utf8'));
+    for (const scriptName of [
+      'test:e2e:managed-session-failover',
+      'test:e2e:managed-inflight-failover',
+      'test:e2e:managed-continuation-failover',
+    ]) {
+      expect(databaseFlat).toContain(`npm run ${scriptName}`);
+      expect(packageJson.scripts[scriptName]).toBeDefined();
+    }
+
+    const verificationPom = readFileSync(
+      'packages/managed-agent-server/verification/pom.xml',
+      'utf8',
+    );
+    for (const profile of [
+      'mysql-integration',
+      'hosted-harness-mysql',
+      'hosted-harness-gates',
+      'o4-mysql-gates',
+      'event-transport-multi-node-gates',
+    ]) {
+      expect(databaseFlat).toContain(`-P${profile}`);
+      expect(verificationPom).toContain(`<id>${profile}</id>`);
+    }
+  });
 });
