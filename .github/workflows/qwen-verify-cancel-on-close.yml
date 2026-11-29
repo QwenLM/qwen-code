@@ -12,22 +12,27 @@
 #   and verifies each candidate run before cancelling so triage-only runs and
 #   other PRs' runs are never touched.
 #
-# How both trigger shapes are attributed without cross-PR false cancels:
-# 1. `pull_request_target` runs (same-repo PRs only): GitHub populates
-#    `pull_requests[].number` accurately, so listing active
-#    `pull_request_target` runs for this PR catches both in-flight and queued
-#    automatic rounds.
+# How both trigger shapes are attributed without cross-PR false cancels or
+# races against PR close / reopen:
+# 1. `pull_request_target` runs (same-repo PRs only): matches
+#    `pull_requests[].number == PR` when populated, AND falls back to
+#    `head_repository.full_name == GITHUB_REPOSITORY && head_branch == PR_HEAD_BRANCH`
+#    when GitHub clears `pull_requests` to `[]` upon merge (observed on merged
+#    PR #18643 run 46254483868).
 # 2. `issue_comment` runs (both same-repo and fork PRs): GitHub's Runs API
 #    populates `pull_requests` on `issue_comment` runs with unrelated PRs on
 #    `main` (e.g. `[84, 8, 2]`) and exposes no `concurrency.group` field, so
 #    matching `event=issue_comment` globally would cancel OTHER PRs' active
 #    `/verify` runs. Instead, every started `verify` round posts a bot-owned
 #    status comment on THIS PR carrying `verify-state=running` and
-#    `verify-run=<RUN_ID>` in its header block within ~15s of starting. Reading
-#    those bot-owned comments attributes in-flight comment runs to the exact PR
-#    with zero cross-PR collision. (A queued `issue_comment` run that has not
-#    started yet checks `state != OPEN` in `Resolve PR` within ~15s of starting
-#    and exits with no build or agent spend.)
+#    `verify-run=<RUN_ID>` in its header block — and `Resolve PR` immediately
+#    re-reads live PR state AFTER posting that comment (Dekker interlock), so
+#    even a close landing during the pre-comment window (or when posting the
+#    comment fails) never enters build/agent.
+# 3. Reopen safety: every candidate run must have `created_at <= PR_CLOSED_AT`,
+#    and live PR state is verified to be `closed` both before scanning and
+#    immediately before each `/cancel` call (fail-closed if unreadable), so a
+#    delayed close job can never cancel a new run started after `reopened`.
 name: 'Cancel verify-pr on PR close'
 
 on:
@@ -49,17 +54,32 @@ jobs:
     permissions:
       actions: 'write'
       issues: 'read'
+      pull-requests: 'read'
     steps:
       - name: 'Cancel active verify runs for this PR'
         env:
           GH_TOKEN: '${{ github.token }}'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
           PR_HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}'
+          PR_HEAD_BRANCH: '${{ github.event.pull_request.head.ref }}'
+          PR_CLOSED_AT: '${{ github.event.pull_request.closed_at || github.event.pull_request.merged_at || github.event.pull_request.updated_at }}'
           VERIFY_BOT_LOGIN: "${{ vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot' }}"
         run: |-
           set -euo pipefail
           if ! [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]]; then
             echo "::warning::Unexpected PR_NUMBER='${PR_NUMBER:-}'; refusing to cancel."
+            exit 0
+          fi
+
+          # Fail-closed live state check: if the PR was already reopened (or
+          # state cannot be confirmed closed), refuse to cancel anything.
+          check_pr_still_closed() {
+            local st
+            st="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.state' 2>/dev/null || true)"
+            [ "$st" = "closed" ]
+          }
+          if ! check_pr_still_closed; then
+            echo "PR #${PR_NUMBER} is no longer closed (or state unreadable); skipping cancellation." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
@@ -75,14 +95,34 @@ jobs:
 
           # Source 1: active `pull_request_target` runs for same-repo PRs.
           # Never match `issue_comment` runs here: their `pull_requests` array
-          # carries unrelated PRs pointing at `main`.
+          # carries unrelated PRs pointing at `main`. When GitHub clears
+          # `pull_requests` to `[]` upon merge, match by same-repo head branch
+          # bounded by `created_at <= PR_CLOSED_AT` so queued runs without a
+          # running comment yet are still cancelled.
           if [ "${PR_HEAD_REPO:-}" = "$GITHUB_REPOSITORY" ]; then
             for status in in_progress queued waiting pending; do
               page_ids="$(
                 gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qwen-triage.yml/runs?event=pull_request_target&status=${status}&per_page=100" \
                   --paginate \
-                  | jq -sr --argjson pr "$PR_NUMBER" \
-                    '[.[].workflow_runs[]? | select(.event == "pull_request_target" and any(.pull_requests[]?; .number == $pr)) | .id] | unique | .[]' \
+                  | jq -sr \
+                    --argjson pr "$PR_NUMBER" \
+                    --arg repo "$GITHUB_REPOSITORY" \
+                    --arg branch "${PR_HEAD_BRANCH:-}" \
+                    --arg closed_at "${PR_CLOSED_AT:-}" \
+                    '[.[].workflow_runs[]?
+                      | select(.event == "pull_request_target")
+                      | select(
+                          any(.pull_requests[]?; .number == $pr)
+                          or (
+                            ((.pull_requests // []) | length == 0)
+                            and ($branch != "")
+                            and .head_repository.full_name == $repo
+                            and .head_branch == $branch
+                          )
+                        )
+                      | select($closed_at == "" or ((.created_at // "") <= $closed_at))
+                      | .id]
+                    | unique | .[]' \
                   2>/dev/null || true
               )"
               while IFS= read -r rid; do
@@ -125,14 +165,16 @@ jobs:
           cancelled=0
           skipped=0
           for rid in "${candidate_ids[@]}"; do
-            # Defence in depth: confirm the run belongs to qwen-triage.yml and
-            # is not already completed before inspecting jobs or cancelling.
+            # Defence in depth: confirm the run belongs to qwen-triage.yml, is
+            # not already completed, and predates this close event.
             if ! run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" 2>/dev/null)"; then
               echo "::warning::Could not inspect run ${rid}; skipping cancel."
               skipped=$((skipped + 1))
               continue
             fi
-            if ! jq -e '.path == ".github/workflows/qwen-triage.yml" and .status != "completed"' <<< "$run_json" >/dev/null 2>&1; then
+            if ! jq -e --arg closed_at "${PR_CLOSED_AT:-}" \
+              '.path == ".github/workflows/qwen-triage.yml" and .status != "completed" and ($closed_at == "" or ((.created_at // "") <= $closed_at))' \
+              <<< "$run_json" >/dev/null 2>&1; then
               skipped=$((skipped + 1))
               continue
             fi
@@ -146,6 +188,12 @@ jobs:
             if ! jq -se '[.[].jobs[]? | select(.name == "verify" and .status != "completed")] | length > 0' <<< "$jobs_json" >/dev/null 2>&1; then
               skipped=$((skipped + 1))
               continue
+            fi
+            # Re-verify PR is still closed right before sending `/cancel` so a
+            # reopen occurring mid-loop cannot have its new run cancelled.
+            if ! check_pr_still_closed; then
+              echo "PR #${PR_NUMBER} reopened while cancelling; stopping." >> "$GITHUB_STEP_SUMMARY"
+              break
             fi
             err_file="$(mktemp)"
             if gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/cancel" >/dev/null 2>"$err_file"; then

@@ -2375,14 +2375,21 @@ describe('qwen-triage verify workflow', () => {
         )?.[1]
         ?.replace(/^ {10}/gm, '');
       expect(snippet).toBeTruthy();
-      // Only a run pays for it: after every exit that skips.
+      // Only a run pays for it: after every pre-registration exit that skips
+      // (the post-registration Dekker re-check below runs AFTER the running
+      // status comment to close the PR-close TOCTOU window).
+      const beforeDekker = resolveStep.slice(
+        0,
+        resolveStep.indexOf('# Post-registration PR state re-check'),
+      );
+      expect(beforeDekker.length).toBeGreaterThan(0);
       const at = resolveStep.indexOf(snippet.split('\n')[0]);
       expect(at).toBeLessThan(
         resolveStep.lastIndexOf('echo "decision=run" >> "$GITHUB_OUTPUT"'),
       );
       for (const exit of ['echo "decision=skip"', 'echo "decision=na"']) {
-        expect(resolveStep.lastIndexOf(exit)).toBeGreaterThan(0);
-        expect(at).toBeGreaterThan(resolveStep.lastIndexOf(exit));
+        expect(beforeDekker.lastIndexOf(exit)).toBeGreaterThan(0);
+        expect(at).toBeGreaterThan(beforeDekker.lastIndexOf(exit));
       }
       const { commentsFile, ...harness } = makeGhHarness('history-since');
       try {
@@ -10373,6 +10380,7 @@ describe('qwen-triage verify publish fidelity', () => {
           '  *"--method PATCH"*) echo "PATCH $*" >> "$CALLS" ;;',
           '  *"--jq .body") echo "SNAP $*" >> "$CALLS"; echo previous ;;',
           '  *"/issues/7999/comments -f body="*) echo "POST $*" >> "$CALLS" ;;',
+          '  *"--json state --jq .state") echo OPEN ;;',
           '  *) echo "UNEXPECTED $*" >> "$CALLS"; exit 1 ;;',
           'esac',
         ].join('\n'),
