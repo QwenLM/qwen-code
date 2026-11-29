@@ -1064,6 +1064,10 @@ describe('qwen-triage: token isolation contract', () => {
     const actual = [];
     for (const [jobName, jobDef] of Object.entries(doc.jobs)) {
       for (const step of jobDef.steps ?? []) {
+        if (jobName === 'publish-verify' && step.id === 'publisher-ref') {
+          assert.equal(step.env?.GH_TOKEN, '${{ github.token }}');
+          continue;
+        }
         if (String(step.env?.GH_TOKEN ?? '').includes('github.token')) {
           actual.push(`${jobName}/${step.name}`);
           assert.equal(step.env.GH_TOKEN, expected);
