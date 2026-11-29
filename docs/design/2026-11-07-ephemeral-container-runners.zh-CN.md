@@ -350,8 +350,9 @@ ARM64 选择器将无关任务送入本池。完整 PR CI 在新镜像上仍需�
 每一轮都是无界排队。`Install Playwright Chromium` 只花 9 秒，因为该 runner 的
 `~/.cache/ms-playwright` 已经是热的：机群没有烘焙 Chromium，其 provisioning 也
 没有任何地方设置 `PLAYWRIGHT_BROWSERS_PATH`，因此该步走 `else` 分支，
-`playwright install --with-deps chromium` 发现所需文件均已在位。所以那次下载只由
-从未渲染过的 runner 承担，而不是每次机群 capture 都要付。head 安装 17m34s、after
+`playwright install --with-deps chromium` 发现所需文件均已在位。所以那次下载只在
+所需 revision 缺失时才付——从未渲染过的 runner，或 Playwright 版本升级后的任何
+runner——而不是每次机群 capture 都要付。head 安装 17m34s、after
 渲染 13m34s、base 安装 15m20s、base 渲染 12m28s：整个任务以 `success` 结束，耗时
 61m31s（13:19:26Z–14:20:57Z），是这条泳道自 2026-11-24 以来第一次完整 capture。
 这远超托管的 45 分钟上限，因此按信任拆分上限会把这一轮本身取消掉；90 在两条分支

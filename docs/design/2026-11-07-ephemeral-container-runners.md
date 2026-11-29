@@ -463,8 +463,9 @@ creation to a runner, against an unbounded queue on every run since 2026-11-24.
 `~/.cache/ms-playwright` was already warm: the fleet has no baked Chromium and
 nothing in its provisioning sets `PLAYWRIGHT_BROWSERS_PATH`, so the step takes
 its `else` branch and `playwright install --with-deps chromium` finds everything
-present. The download is therefore paid only by a runner that has never
-rendered, not by every fleet capture. Head install 17m34s, after render 13m34s,
+present. The download is therefore paid only when the required revision is
+absent — a runner that has never rendered, or any runner after a Playwright bump
+— not by every fleet capture. Head install 17m34s, after render 13m34s,
 base install 15m20s, base render 12m28s: the job finished `success` in 61m31s
 (13:19:26Z–14:20:57Z), the lane's first complete capture since 2026-11-24. That
 is well past the hosted 45-minute ceiling, so splitting the ceiling on trust
