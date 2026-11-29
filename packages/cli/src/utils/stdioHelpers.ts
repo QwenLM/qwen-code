@@ -124,10 +124,12 @@ export const ignoreBrokenPipe = (): void => {
 
 /**
  * Removes terminal escape sequences and residual C0/C1 control characters
- * from untrusted text. Mirrors `stripAnsiAndControl` in
- * `@qwen-code/qwen-code-core/utils/textUtils.js`: importing that subpath here
- * would pull the whole module graph — core `utils` imports several dozen
- * modules and cannot be loaded by lightweight suites such as scripts/tests.
+ * from untrusted text. Mirrors `stripAnsiAndControl` exported from
+ * `@qwen-code/qwen-code-core`: this file must stay resolvable from
+ * `scripts/tests` (the e2e runner suite reaches it through
+ * hosted-harness-profile), and that lane runs without a core build, so the
+ * `./*` probed core subpath does not exist there. `stdioHelpers.test.ts`
+ * pins the copy so it cannot drift from core's.
  */
 export function stripAnsiAndControl(text: string): string {
   return stripVTControlCharacters(text).replace(CONTROL_CHARS_RE, '');
