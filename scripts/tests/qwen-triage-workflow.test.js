@@ -12877,6 +12877,24 @@ describe('qwen-triage automatic verify on push', () => {
     // A push queues behind the in-flight round instead of cancelling a report
     // that may be minutes from posting (same policy as the review workflow).
     expect(verify.concurrency['cancel-in-progress']).toBe(false);
+    // The two must be the SAME predicate, not two hand-maintained copies:
+    // GitHub evaluates concurrency before the job `if`, so any conjunct the
+    // group drops lets a non-runnable trigger join the per-PR group and
+    // replace a queued round. Compare them normalized rather than spot-checking
+    // substrings, which is how the trust classification and the lane trigger
+    // drifted apart before.
+    const norm = (s) =>
+      s
+        .replace(/\$\{\{|\}\}/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const ifCore = norm(verify.if).replace(
+      /^always\(\) && github\.repository == 'QwenLM\/qwen-code' && /,
+      '',
+    );
+    const groupCore = norm(group).match(/^\(([\s\S]*)\) && format\('/)?.[1];
+    expect(groupCore, 'concurrency group must parse').toBeTruthy();
+    expect(groupCore.trim()).toBe(ifCore);
   });
 
   it('threads the PR number through every reader of both event shapes', () => {
