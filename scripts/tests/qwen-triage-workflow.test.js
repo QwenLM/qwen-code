@@ -53,6 +53,7 @@ import {
   REVIEW_STATE_QUERY,
   reviewState,
 } from '../../scripts/verify-pr-prepare.mjs';
+import { managedAgentCoverage } from '../../.github/scripts/managed-agent-gate-scope.mjs';
 
 const verifySkill = readFileSync('.qwen/skills/verify-pr/SKILL.md', 'utf8');
 const hasGnuRealpath =
@@ -3216,10 +3217,11 @@ describe('qwen-triage verify hardening', () => {
   // rather than proceed on a workspace it could not clear.
   it('wipes the workspace before external code, ahead of checkout', () => {
     const verifyJob = job('verify');
-    // Both trust levels share one machine class now; nothing routes.
-    expect(verifyJob).toContain(
-      "runs-on: ['self-hosted', 'linux', 'x64', 'ecs-qwen']",
-    );
+    // Both trust levels share one machine class; nothing routes on trust.
+    // The dedicated verify pool's runners carry ONLY `ecs-verify-pr` — the
+    // default self-hosted/Linux/X64 labels are not on them — so the four-label
+    // form the other lanes use would match no runner and queue forever.
+    expect(verifyJob).toContain("runs-on: ['ecs-verify-pr']");
     expect(verifyJob).not.toContain('ubuntu-latest');
 
     const wipe = stepIn('verify', 'Wipe workspace before external code');
@@ -5286,7 +5288,9 @@ describe('qwen-triage verify hardening round 2', () => {
     // The list arrives through a FILE, not argv: Linux caps a single
     // argument at 128 KB (MAX_ARG_STRLEN), so the 60k-entry case below
     // spawns fine on macOS and fails with E2BIG on CI.
-    const classifier = `set -uo pipefail\nfiles="$(cat "$1")"\n${full
+    // `docs_paths` is the docs-only view (new + previous names); `files` stays
+    // the new-tree view the java gate reads. A plain fixture list feeds both.
+    const classifier = `set -uo pipefail\nfiles="$(cat "$1")"\ndocs_paths="$files"\n${full
       .slice(start, end)
       .replace(/echo "::notice::[^\n]*\n/g, '')
       .replace(/echo "verdict=n\/a" >> "\$GITHUB_OUTPUT"/, 'echo NA')
@@ -6782,9 +6786,15 @@ describe('qwen-triage verify hardening round 2', () => {
 
     // #12754: the sandbox lane had no JDK and left roughly 900 Java lines
     // unexecuted.
-    expect(flat).toContain('Java-centred PRs');
-    expect(flat).toContain('Measure `command -v java` first');
-    expect(flat).toContain(
+    // Scoped to its own bullet: the Scope selection runtime rule repeats the
+    // verdict fragment and would otherwise satisfy this guard on its own.
+    const javaBulletStart = flat.indexOf('**Java-centred PRs**');
+    const javaBulletEnd = flat.indexOf('## Artifact contract', javaBulletStart);
+    expect(javaBulletStart).toBeGreaterThan(-1);
+    expect(javaBulletEnd).toBeGreaterThan(javaBulletStart);
+    const javaBullet = flat.slice(javaBulletStart, javaBulletEnd);
+    expect(javaBullet).toContain('Measure `command -v java` first');
+    expect(javaBullet).toContain(
       'the verdict is `inconclusive`, never `merge-ready`',
     );
 
@@ -7852,8 +7862,14 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(flat).toContain(
       '--trust-pr-head` after the maintainer approves that whole current head for this round',
     );
-    // The maintainer is the sole author of an other-fork approval comment;
-    // own and same-repository local trust deliberately needs no public URL.
+    expect(flat).toContain(
+      'records `basis` as `own-pr`, `same-repository`, or `external-fork` from the trusted snapshot',
+    );
+    expect(flat).toContain(
+      'does not require posting a public approval comment to the PR',
+    );
+    // Optional comment approvals still require the maintainer (never the round)
+    // to post the marked PR comment.
     expect(flat).toContain('**they**, never the round, post the PR comment');
     expect(flat).toContain('verify-pr-boundary-approval:');
     expect(flat).toContain('"round":<r from this --start>');
@@ -7899,7 +7915,7 @@ describe('qwen-triage verify hardening round 2', () => {
       'a self-chosen `container=<name>` string is a _declaration_, not an observed boundary',
     );
     expect(flat).toContain('"mode":"vm"');
-    expect(flat).toContain('Neither fact alone is an automatic waiver');
+    expect(flat).toContain('None of those origins is an automatic waiver');
     expect(flat).toContain(
       'a changed head or requested new round is a fresh decision',
     );
@@ -8566,6 +8582,227 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(labelsAt(publishStep.indexOf(trust))).toEqual(new Set(VERDICTS));
     expect(labelsAt(publishStep.lastIndexOf(marker))).toEqual(
       new Set(VERDICTS),
+    );
+  });
+
+  // The rules sit in Scope selection, the plan the agent follows, and each
+  // instance is checked against the repository so the example cannot rot.
+  function scopeRule(start, end) {
+    const flat = verifySkill.replace(/\s+/g, ' ');
+    const scopeStart = flat.indexOf('## Scope selection');
+    const scopeEnd = flat.indexOf('## Method', scopeStart);
+    expect(scopeStart).toBeGreaterThan(-1);
+    expect(scopeEnd).toBeGreaterThan(scopeStart);
+    const scope = flat.slice(scopeStart, scopeEnd);
+    const from = scope.indexOf(start);
+    expect(from).toBeGreaterThan(-1);
+    const to = end ? scope.indexOf(end, from) : scope.length;
+    expect(to).toBeGreaterThan(from);
+    return scope.slice(from, to);
+  }
+
+  // A green battery on a substitute runtime (H2 for MySQL, a stub for the
+  // real process, one OS for another) is not a test of a claim that lives in
+  // the real runtime.
+  it('tests a claim only on the runtime it depends on', () => {
+    const rule = scopeRule(
+      '**A claim is tested only on the runtime it depends on.**',
+      '**Name every triggered suite the round cannot run.**',
+    );
+    for (const runtime of [
+      'the database engine',
+      'the real process or service',
+      'the operating system',
+      'the device or API level',
+      'the network peer',
+    ]) {
+      expect(rule).toContain(runtime);
+    }
+    expect(rule).toContain(
+      'is a secondary signal, not a test of that claim, however green',
+    );
+    expect(rule).toContain(
+      'A stand-in for a peer the claim does not depend on stays a fine harness',
+    );
+    expect(rule).toContain(
+      'say that a substitute does not establish some behaviour, that settles it',
+    );
+    expect(rule).toContain(
+      'counts as tested only when the round ran the real runtime inside its boundary, and the report names that runtime beside the result',
+    );
+    expect(rule).toContain(
+      'when it is the central claim the verdict is `inconclusive`, never `merge-ready`',
+    );
+
+    const moduleAgents = readFileSync(
+      'packages/managed-agent-server/AGENTS.md',
+      'utf8',
+    ).replace(/\s+/g, ' ');
+    expect(moduleAgents).toContain(
+      'H2 tests alone do not establish MySQL or process-recovery behavior',
+    );
+    expect(rule).toContain(
+      '`packages/managed-agent-server/AGENTS.md` states that H2 does not establish MySQL or process-recovery behaviour',
+    );
+    expect(rule).toContain(
+      'a claim about SQL, transactions, locking, writer leases or recovery is not tested by the H2 battery',
+    );
+    // Every profile the instance names must exist, whatever its suffix; the
+    // four that carry the MySQL and Hosted runtime must stay named.
+    const profileClause =
+      rule.match(/its real runtime is the (.+?) profiles\./)?.[1] ?? '';
+    const profiles = [...profileClause.matchAll(/`([a-z0-9-]+)`/g)].map(
+      (match) => match[1],
+    );
+    for (const name of [
+      'mysql-integration',
+      'hosted-harness-mysql',
+      'hosted-harness-gates',
+      'o4-mysql-gates',
+    ]) {
+      expect(profiles).toContain(name);
+    }
+    const verificationPom = readFileSync(
+      'packages/managed-agent-server/verification/pom.xml',
+      'utf8',
+    );
+    for (const profile of profiles) {
+      expect(verificationPom).toContain(`<id>${profile}</id>`);
+    }
+  });
+
+  it('names every triggered suite the round cannot run', () => {
+    const rule = scopeRule(
+      '**Name every triggered suite the round cannot run.**',
+      '**Module instructions bind the round, its budget included.**',
+    );
+    expect(rule).toContain(
+      'A toolchain or service missing from the round is never evidence that nothing needed it',
+    );
+    expect(rule).toContain(
+      "**base** revision's workflow `on:` path filters, job conditions and any scope script",
+    );
+    expect(rule).toContain('(`git show <base>:<path>`). The base is the floor');
+    // Reading only the base would miss a suite the PR adds; reading only the
+    // head would let the PR narrow a filter and hide one.
+    expect(rule).toContain(
+      "the head's copies, which the PR can edit, may add a suite but never remove one",
+    );
+    expect(rule).toContain('with its workflow and job');
+
+    // The instance holds only while the lane's JDK trigger stays narrower
+    // than the daemon coverage that runs a JDK job in sdk-java.yml.
+    const resolve = stepIn('verify', 'Resolve PR and snapshot metadata');
+    const javaTrigger = resolve.match(
+      /grep -qE '([^']+)' <<<.*\n\s*echo "java=true"/,
+    )?.[1];
+    expect(javaTrigger).toBe('^packages/(sdk-java|managed-agent-server)/');
+    expect(rule).toContain(
+      'the verify lane provisions a JDK only for diffs under `packages/sdk-java/` and `packages/managed-agent-server/`',
+    );
+    const laneJdk = new RegExp(javaTrigger);
+    for (const dir of [
+      'packages/cli/src/serve/',
+      'packages/core/src/managed-runtime/',
+    ]) {
+      expect(rule).toContain(`\`${dir}\``);
+      expect(managedAgentCoverage([`${dir}index.ts`])).toBe('daemon');
+      expect(laneJdk.test(`${dir}index.ts`)).toBe(false);
+    }
+    expect(rule).toContain(
+      '`daemon` coverage that runs the `Real daemon E2E / Java 11` job in `sdk-java.yml`',
+    );
+    expect(rule).toContain(
+      'so a round with no JDK lists that job under _Not covered_ for a diff under those paths even when no Java changed',
+    );
+    const daemonJob = parse(sdkJavaWorkflow).jobs['daemon-e2e'];
+    expect(daemonJob.name).toBe('Real daemon E2E / Java 11');
+    expect(daemonJob.if).toBe(
+      "${{ inputs.tier != 'fast' || inputs.coverage == 'daemon' || inputs.coverage == 'both' }}",
+    );
+
+    // The script reads NUL-separated paths, so a round that feeds it a
+    // newline list misreads a mixed diff as needing nothing.
+    expect(rule).toContain(
+      'Run a scope script the way its workflow invokes it, input format included',
+    );
+    expect(rule).toContain(
+      'splits its input on NUL: the gate pipes it the output of `git diff --name-only --no-renames -z`',
+    );
+    expect(
+      readFileSync('.github/workflows/managed-agent-gate.yml', 'utf8'),
+    ).toContain(
+      'git diff --name-only --no-renames -z "${base}" HEAD | node .github/scripts/managed-agent-gate-scope.mjs',
+    );
+    const classify = (input) =>
+      spawnSync('node', ['.github/scripts/managed-agent-gate-scope.mjs'], {
+        input,
+        encoding: 'utf8',
+      }).stdout.trim();
+    const mixed = ['docs/design/x.md', 'packages/cli/src/serve/a.ts'];
+    expect(classify(mixed.join('\0'))).toBe('daemon');
+    expect(classify(mixed.join('\n'))).toBe('none');
+    expect(rule).toContain(
+      'classified as `daemon` that way, and as `none` from a newline-separated list',
+    );
+  });
+
+  // The module caps local verification "including invoked skills" unless the
+  // user explicitly sets another budget, so a bare invocation cannot lift it.
+  it('keeps a module budget cap the user has not lifted', () => {
+    const rule = scopeRule(
+      '**Module instructions bind the round, its budget included.**',
+    );
+    expect(rule).toContain(
+      'Invoking this skill is a request for verification, not a budget statement',
+    );
+    expect(rule).toContain(
+      'a cap the user has not lifted governs the verification it covers, a budget the user states for the round replaces it',
+    );
+    expect(rule).toContain(
+      'the round never grants itself more than the environment contract allows',
+    );
+    expect(rule).toContain(
+      'Whatever the governing budget left out goes under _Not covered_, and the methodology names that budget',
+    );
+    expect(rule).toContain("The module's evidence rules bind too");
+    expect(rule).toContain(
+      "the round follows the base revision's copy, reviews the head's edit as part of the diff, and says so in the report",
+    );
+    expect(verifySkill.replace(/\s+/g, ' ')).not.toContain(
+      'invoking this skill is that budget',
+    );
+
+    const moduleAgents = readFileSync(
+      'packages/managed-agent-server/AGENTS.md',
+      'utf8',
+    ).replace(/\s+/g, ' ');
+    expect(moduleAgents).toContain('including invoked skills');
+    expect(moduleAgents).toContain(
+      'Unless the user explicitly sets another budget',
+    );
+  });
+
+  // A rule that asks for report content the structure contract never lists
+  // can be met in full while the report still omits it.
+  it('asks the report structure for what the runtime rules require', () => {
+    const flat = verifySkill.replace(/\s+/g, ' ');
+    const start = flat.indexOf('### report.md structure');
+    const end = flat.indexOf('## Hard rules', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const structure = flat.slice(start, end);
+    expect(structure).toContain(
+      '**Central claim + A/B table** (cells, oracles, the runtime each cell ran on, head vs control counts)',
+    );
+    expect(structure).toContain(
+      'one row per claim whose real runtime the round did not run, naming the lane or profile that owns that runtime',
+    );
+    expect(structure).toContain(
+      'one row per CI suite the diff triggers that the round could not run, naming its workflow and job',
+    );
+    expect(structure).toContain(
+      "the time budget that governed the round (the environment contract's, a module cap, or one the user stated)",
     );
   });
 });
@@ -11139,19 +11376,19 @@ describe('qwen-triage verify round-3 hardening', () => {
   // `runuser` is stubbed to drop its own arguments and exec the rest (which
   // keeps the genuine `env -u ...` stripping in the path under test),
   // `chown` and `curl` are no-ops, and `npm` fails a set number of times.
-  const runPrepare = (jobName, { failures, resultsDir }) => {
+  // Shared scaffold for executing the real `Install and build PR app` step:
+  // writes the `runuser`/`chown`/`curl` stubs and runs `bash -c` against an
+  // isolated temp dir with `QWEN_SKIP_PREPARE` stripped from the inherited
+  // env so callers supply only their own `corepack`/`npm` stubs and fixtures.
+  const runPrepareScaffold = (jobName, resultsDir, setup) => {
     const script = stepIn(jobName, 'Install and build PR app')
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
-    expect(script).toBeTruthy();
-    const dir = mkdtempSync(join(tmpdir(), 'prepare-retry-'));
+    expect(script, jobName).toBeTruthy();
+    const dir = mkdtempSync(join(tmpdir(), 'prepare-step-'));
     try {
       const work = join(dir, 'work');
-      // Stands in for what a failed attempt leaves behind: the retry must
-      // clear it, since pnpm install (unlike npm ci) keeps node_modules.
-      mkdirSync(join(work, 'node_modules', 'stale'), { recursive: true });
-      const calls = join(dir, 'install-calls');
-      writeFileSync(calls, '');
+      mkdirSync(work, { recursive: true });
       writeFileSync(
         join(dir, 'runuser'),
         [
@@ -11162,6 +11399,48 @@ describe('qwen-triage verify round-3 hardening', () => {
         ].join('\n'),
         { mode: 0o755 },
       );
+      for (const noop of ['chown', 'curl']) {
+        writeFileSync(join(dir, noop), '#!/usr/bin/env bash\nexit 0\n', {
+          mode: 0o755,
+        });
+      }
+      const { extraEnv = {}, readExtra } = setup({ dir, work });
+      const out = join(dir, 'step-output');
+      writeFileSync(out, '');
+      const baseEnv = { ...process.env };
+      delete baseEnv.QWEN_SKIP_PREPARE;
+      const res = spawnSync('bash', ['-c', script], {
+        cwd: work,
+        encoding: 'utf8',
+        env: {
+          ...baseEnv,
+          PATH: `${dir}:${process.env.PATH}`,
+          RUNNER_TEMP: dir,
+          GITHUB_WORKSPACE: work,
+          GITHUB_OUTPUT: out,
+          GITHUB_STEP_SUMMARY: '/dev/null',
+          ...extraEnv,
+        },
+      });
+      return {
+        status: res.status,
+        stderr: res.stderr,
+        output: readFileSync(out, 'utf8'),
+        log: readFileSync(join(dir, resultsDir, 'prepare.log'), 'utf8'),
+        ...(readExtra ? readExtra() : {}),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const runPrepare = (jobName, { failures, resultsDir }) =>
+    runPrepareScaffold(jobName, resultsDir, ({ dir, work }) => {
+      // Stands in for what a failed attempt leaves behind: the retry must
+      // clear it, since pnpm install (unlike npm ci) keeps node_modules.
+      mkdirSync(join(work, 'node_modules', 'stale'), { recursive: true });
+      const calls = join(dir, 'install-calls');
+      writeFileSync(calls, '');
       writeFileSync(
         join(dir, 'corepack'),
         [
@@ -11183,41 +11462,19 @@ describe('qwen-triage verify round-3 hardening', () => {
       writeFileSync(join(dir, 'npm'), '#!/usr/bin/env bash\nexit 0\n', {
         mode: 0o755,
       });
-      for (const noop of ['chown', 'curl']) {
-        writeFileSync(join(dir, noop), '#!/usr/bin/env bash\nexit 0\n', {
-          mode: 0o755,
-        });
-      }
-      const out = join(dir, 'step-output');
-      writeFileSync(out, '');
-      const res = spawnSync('bash', ['-c', script], {
-        cwd: work,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          PATH: `${dir}:${process.env.PATH}`,
+      return {
+        extraEnv: {
           INSTALL_CALLS: calls,
           INSTALL_FAILURES: String(failures),
-          RUNNER_TEMP: dir,
-          GITHUB_WORKSPACE: work,
-          GITHUB_OUTPUT: out,
-          GITHUB_STEP_SUMMARY: '/dev/null',
         },
-      });
-      return {
-        status: res.status,
-        stderr: res.stderr,
-        output: readFileSync(out, 'utf8'),
-        attempts: readFileSync(calls, 'utf8').trim()
-          ? readFileSync(calls, 'utf8').trim().split('\n').length
-          : 0,
-        log: readFileSync(join(dir, resultsDir, 'prepare.log'), 'utf8'),
-        staleLeft: existsSync(join(work, 'node_modules', 'stale')),
+        readExtra: () => ({
+          attempts: readFileSync(calls, 'utf8').trim()
+            ? readFileSync(calls, 'utf8').trim().split('\n').length
+            : 0,
+          staleLeft: existsSync(join(work, 'node_modules', 'stale')),
+        }),
       };
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  };
+    });
 
   for (const [jobName, resultsDir] of [
     ['verify', 'verify-results'],
@@ -11264,6 +11521,123 @@ describe('qwen-triage verify round-3 hardening', () => {
       expect(build).not.toContain('while :;');
       expect(build).not.toContain('build_attempt');
     }
+  });
+
+  // Skipping scripts/prepare.js during `pnpm install` is load-bearing in BOTH
+  // lanes: without QWEN_SKIP_PREPARE=1, `pnpm install` invokes prepare.js
+  // which runs a full `npm run build` + `npm run bundle`, and then the step
+  // runs a SECOND full `npm run build` (~22-25m observed on hz14-hz16). Worse,
+  // a deterministic compile error fails inside `pnpm install`, triggering the
+  // ETXTBSY retry loop (wiping node_modules and compiling twice) and reporting
+  // `failure_phase=install` instead of `build`.
+  //
+  // The stub mirrors scripts/prepare.js: when `corepack pnpm install` runs
+  // without QWEN_SKIP_PREPARE=1/true, it invokes `npm run build` itself. The
+  // test deliberately does NOT inject QWEN_SKIP_PREPARE into the outer shell,
+  // so both the step `env:` declaration AND the explicit inline assignment on
+  // `pnpm install` are witnessed independently.
+  it('skips prepare build during pnpm install so build runs once and misattribution cannot happen', () => {
+    const parsed = parse(workflow);
+    for (const [jobName, resultsDir] of [
+      ['verify', 'verify-results'],
+      ['tmux-testing', 'tmux-results'],
+    ]) {
+      const prepareStep = parsed.jobs[jobName].steps.find(
+        (s) => s.name === 'Install and build PR app',
+      );
+      expect(prepareStep.env?.QWEN_SKIP_PREPARE, jobName).toBe('1');
+
+      const runWithPrepareModel = ({ buildFail }) => {
+        const res = runPrepareScaffold(jobName, resultsDir, ({ dir }) => {
+          const installLog = join(dir, 'install-calls');
+          const buildLog = join(dir, 'build-calls');
+          writeFileSync(installLog, '');
+          writeFileSync(buildLog, '');
+          writeFileSync(
+            join(dir, 'npm'),
+            [
+              '#!/usr/bin/env bash',
+              'if [ "$1 $2" = "run build" ]; then',
+              '  printf "build\\n" >> "$BUILD_CALLS"',
+              '  if [ "${STUB_BUILD_FAIL:-0}" = "1" ]; then exit 1; fi',
+              'fi',
+              'exit 0',
+            ].join('\n'),
+            { mode: 0o755 },
+          );
+          // Mirrors scripts/prepare.js: runs `npm run build` during install
+          // whenever QWEN_SKIP_PREPARE is not '1' or 'true'.
+          writeFileSync(
+            join(dir, 'corepack'),
+            [
+              '#!/usr/bin/env bash',
+              'if [ "$1 $2" = "pnpm install" ]; then',
+              '  printf "install\\n" >> "$INSTALL_CALLS"',
+              "  skip=\"$(printf '%s' \"${QWEN_SKIP_PREPARE:-}\" | tr '[:upper:]' '[:lower:]')\"",
+              '  if [ "$skip" != "1" ] && [ "$skip" != "true" ]; then',
+              '    npm run build || exit $?',
+              '  fi',
+              'fi',
+              'exit 0',
+            ].join('\n'),
+            { mode: 0o755 },
+          );
+          const count = (p) => {
+            const t = readFileSync(p, 'utf8').trim();
+            return t ? t.split('\n').length : 0;
+          };
+          return {
+            extraEnv: {
+              INSTALL_CALLS: installLog,
+              BUILD_CALLS: buildLog,
+              STUB_BUILD_FAIL: buildFail ? '1' : '0',
+            },
+            readExtra: () => ({
+              installs: count(installLog),
+              builds: count(buildLog),
+            }),
+          };
+        });
+        expect(res.status, `${jobName}: ${res.stderr}`).toBe(0);
+        return res;
+      };
+
+      // Healthy PR: install runs once, build runs ONCE (not twice).
+      const ok = runWithPrepareModel({ buildFail: false });
+      expect(ok.installs, `${jobName} healthy installs`).toBe(1);
+      expect(ok.builds, `${jobName} healthy builds`).toBe(1);
+      expect(ok.output, `${jobName} healthy verdict`).not.toContain('verdict=');
+
+      // Deterministic compile error: must NOT trigger the install retry loop,
+      // must compile only once, and must attribute failure_phase=build.
+      const brokenBuild = runWithPrepareModel({ buildFail: true });
+      expect(brokenBuild.installs, `${jobName} compile-err installs`).toBe(1);
+      expect(brokenBuild.builds, `${jobName} compile-err builds`).toBe(1);
+      expect(brokenBuild.output, `${jobName} compile-err verdict`).toContain(
+        'verdict=fail',
+      );
+      expect(brokenBuild.output, `${jobName} compile-err phase`).toContain(
+        'failure_phase=build',
+      );
+      expect(brokenBuild.output, `${jobName} compile-err phase`).not.toContain(
+        'failure_phase=install',
+      );
+      expect(brokenBuild.log, `${jobName} compile-err log`).not.toContain(
+        'retrying once',
+      );
+    }
+
+    // Skipping prepare also skips `npm run bundle`, so a fresh runner does not
+    // have `dist/cli.js`. The tmux skill must tell agents to run `npm run
+    // bundle` before launching `node dist/cli.js`.
+    const tmuxSkill = readFileSync(
+      '.qwen/skills/tmux-real-user-testing/SKILL.md',
+      'utf8',
+    );
+    const bundleIdx = tmuxSkill.indexOf('npm run bundle');
+    const cliBundleIdx = tmuxSkill.indexOf('node dist/cli.js');
+    expect(bundleIdx).toBeGreaterThan(-1);
+    expect(cliBundleIdx).toBeGreaterThan(bundleIdx);
   });
 
   // The verify comment's retry clause is rendered for real by the publish
@@ -12039,21 +12413,86 @@ describe('qwen-triage pnpm store producer', () => {
     );
   });
 
-  it('runs on the same target as the consumers so the cache version matches', () => {
-    // actions/cache scopes an entry by a hash of the literal cache path plus
-    // the compression method, so a producer on a different runner or outside
-    // the container computes a different version and every restore misses
-    // even when the key and path strings match.
-    expect(cacheProducerWorkflow).toContain(
-      "runs-on: ['self-hosted', 'linux', 'x64', 'ecs-qwen']",
-    );
-    expect(cacheProducerWorkflow).toContain("image: 'node:22-bookworm'");
-    expect(cacheProducerWorkflow).toContain("options: '--init --user node'");
+  it('shares the container that fixes the cache version with every consumer', () => {
+    // actions/cache versions an entry as
+    //   sha256(paths | compressionMethod | versionSalt)
+    // — actions/toolkit, packages/cache/src/internal/cacheUtils.ts,
+    // getCacheVersion. The runner LABEL is not an input, so a producer and a
+    // consumer on different self-hosted pools share a version whenever those
+    // three match. What fixes them is the CONTAINER, not the pool:
+    //   paths             — the literal runner.temp path, resolved inside the
+    //                       container (pinned by the key/path test above);
+    //   compressionMethod — zstd when that binary is on PATH, gzip otherwise,
+    //                       i.e. a property of the image;
+    //   versionSalt       — a constant of the pinned action revision.
+    // verify runs on the dedicated ecs-verify-pr pool while this producer and
+    // tmux-testing stay on ecs-qwen. Pinning label equality here would pin the
+    // pool, which is not the invariant. The shape that DOES miss is a side
+    // leaving the container (host path, host zstd), so both are pinned below.
+    const producer = parse(cacheProducerWorkflow).jobs.save;
+    expect(producer['runs-on']).toEqual([
+      'self-hosted',
+      'linux',
+      'x64',
+      'ecs-qwen',
+    ]);
+    expect(producer.container.image).toBe('node:22-bookworm');
+    expect(producer.container.options).toBe('--init --user node');
+    const consumers = parse(workflow).jobs;
     for (const jobName of ['verify', 'tmux-testing']) {
-      expect(job(jobName)).toContain(
-        "runs-on: ['self-hosted', 'linux', 'x64', 'ecs-qwen']",
+      expect(consumers[jobName].container.image, jobName).toBe(
+        'node:22-bookworm',
       );
-      expect(job(jobName)).toContain("image: 'node:22-bookworm'");
+      expect(consumers[jobName]['runs-on'], jobName).toEqual(
+        jobName === 'verify'
+          ? ['ecs-verify-pr']
+          : ['self-hosted', 'linux', 'x64', 'ecs-qwen'],
+      );
+    }
+    // Same action revision on both sides, so the salt cannot drift.
+    const sha = '0057852bfaa89a56745cba8c7296529d2fc39830';
+    expect(cacheProducerWorkflow).toContain(`actions/cache/save@${sha}`);
+    for (const jobName of ['verify', 'tmux-testing']) {
+      expect(stepIn(jobName, 'Restore pnpm store')).toContain(
+        `actions/cache/restore@${sha}`,
+      );
+    }
+  });
+
+  it('re-seeds on a schedule and skips install/save when the cache entry is still present', () => {
+    const parsed = parse(cacheProducerWorkflow);
+    expect(parsed.on.schedule).toEqual([{ cron: '17 */6 * * *' }]);
+    expect(parsed.concurrency?.group).toBe('pnpm-store-producer');
+    expect(parsed.concurrency?.['cancel-in-progress']).toBe(false);
+
+    const steps = parsed.jobs.save.steps;
+    const lookupIdx = steps.findIndex((s) => s.id === 'lookup');
+    const populateIdx = steps.findIndex(
+      (s) => s.name === 'Populate pnpm store',
+    );
+    const saveIdx = steps.findIndex((s) =>
+      s.uses?.startsWith('actions/cache/save@'),
+    );
+    expect(lookupIdx).toBeGreaterThan(-1);
+    expect(lookupIdx).toBeLessThan(populateIdx);
+    const lookup = steps[lookupIdx];
+    const save = steps[saveIdx];
+    expect(lookup.uses).toBe(
+      'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
+    );
+    expect(lookup['continue-on-error']).toBe(true);
+    expect(lookup.with['lookup-only']).toBe(true);
+    expect(lookup.with.path).toBe(save.with.path);
+    expect(lookup.with.key).toBe(save.with.key);
+    for (const name of [
+      'Isolate the corepack cache',
+      'Populate pnpm store',
+      'Save pnpm store',
+    ]) {
+      const stepDef = steps.find((s) => s.name === name);
+      expect(stepDef?.if, name).toBe(
+        "steps.lookup.outputs.cache-hit != 'true'",
+      );
     }
   });
 });
@@ -12773,4 +13212,1544 @@ describe('triage agent-state ownership hand-back (#16616)', () => {
     expect(suffix).toBeTruthy();
     expect(restoreStep().run).toContain(`"$RUNNER_TEMP"/${home}.${suffix}*`);
   });
+});
+
+describe('qwen-triage automatic verify on push', () => {
+  // The lane that runs /verify-pr on every push to a maintainer's PR. It
+  // EXECUTES the author's code, so its gate is the AUTHOR's write permission
+  // (not the pusher's, not a sponsor's) and its machine class is the dedicated
+  // ecs-verify-pr pool. The manual /verify comment path is unchanged.
+  const doc = () => parse(workflow);
+
+  it('starts a round on every push while triage keeps its original surface', () => {
+    expect(doc().on.pull_request_target.types).toEqual([
+      'opened',
+      'synchronize',
+      'reopened',
+      'ready_for_review',
+    ]);
+    // The fork screen serves the TRIAGE lane only. Listing every action here
+    // would spend a precheck on every external push for a run whose jobs all
+    // skip — the automatic lane never accepts a fork head.
+    const precheck = doc().jobs['precheck-pr'].if;
+    expect(precheck).toContain("github.event.action == 'opened'");
+    expect(precheck).toContain("github.event.action == 'ready_for_review'");
+    expect(precheck).not.toContain('synchronize');
+    expect(precheck).not.toContain('reopened');
+    // This skip has no arm of its own: its correctness rests entirely on
+    // authorize's fork clause reading the precheck DECISION, so a skipped
+    // precheck yields an empty decision and denies. Pin that dependency here
+    // rather than leaving it implicit — if the clause ever stops consulting
+    // the decision, a fork push would reach authorize unscreened.
+    const authorizeIf = doc().jobs.authorize.if;
+    expect(authorizeIf).toContain(
+      "needs.precheck-pr.outputs.decision == 'allow_triage'",
+    );
+    expect(authorizeIf).toContain(
+      'github.event.pull_request.head.repo.full_name == github.repository',
+    );
+  });
+
+  it('authorizes both trigger shapes from one output, with matching groups', () => {
+    const verify = doc().jobs.verify;
+    expect(verify.if).toContain(
+      "needs.authorize.outputs.verify_lane == 'true'",
+    );
+    // The PR branch must NOT require should_run: that output carries the
+    // TRIAGE decision, which is false on synchronize by design. Requiring it
+    // here is what would silently disable the whole lane.
+    const prBranch = verify.if.slice(
+      verify.if.indexOf("github.event_name == 'pull_request_target'"),
+    );
+    expect(prBranch).toContain(
+      'github.event.pull_request.head.repo.full_name == github.repository',
+    );
+    expect(prBranch).toContain('github.event.pull_request.draft == false');
+    expect(prBranch).toContain("github.event.pull_request.state == 'open'");
+    expect(prBranch).not.toContain('should_run');
+    // The comment branch keeps the commenter gate.
+    const commentBranch = verify.if.slice(
+      verify.if.indexOf("github.event_name == 'issue_comment'"),
+      verify.if.indexOf("github.event_name == 'pull_request_target'"),
+    );
+    expect(commentBranch).toContain(
+      "needs.authorize.outputs.should_run == 'true'",
+    );
+    // Same guards in the concurrency group: GitHub evaluates it before the
+    // job `if`, so a non-runnable push left in the per-PR group would replace
+    // a queued round.
+    const group = verify.concurrency.group;
+    expect(group).toContain("needs.authorize.outputs.verify_lane == 'true'");
+    expect(group).toContain(
+      'github.event.issue.number || github.event.pull_request.number',
+    );
+    expect(group).toContain('github.event.pull_request.draft == false');
+    // A push queues behind the in-flight round instead of cancelling a report
+    // that may be minutes from posting (same policy as the review workflow).
+    expect(verify.concurrency['cancel-in-progress']).toBe(false);
+    // The two must be the SAME predicate, not two hand-maintained copies:
+    // GitHub evaluates concurrency before the job `if`, so any conjunct the
+    // group drops lets a non-runnable trigger join the per-PR group and
+    // replace a queued round. Compare them normalized rather than spot-checking
+    // substrings, which is how the trust classification and the lane trigger
+    // drifted apart before.
+    const norm = (s) =>
+      s
+        .replace(/\$\{\{|\}\}/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const ifCore = norm(verify.if).replace(
+      /^always\(\) && github\.repository == 'QwenLM\/qwen-code' && /,
+      '',
+    );
+    const groupCore = norm(group).match(/^\(([\s\S]*)\) && format\('/)?.[1];
+    expect(groupCore, 'concurrency group must parse').toBeTruthy();
+    expect(groupCore.trim()).toBe(ifCore);
+  });
+
+  it('threads the PR number through every reader of both event shapes', () => {
+    const verify = doc().jobs.verify;
+    expect(verify.outputs.pr_number).toBe(
+      '${{ steps.pr.outputs.pr_number || github.event.issue.number || github.event.pull_request.number }}',
+    );
+    const prStep = verify.steps.find(
+      (s) => s.name === 'Resolve PR and snapshot metadata',
+    );
+    expect(prStep.env.PR_NUMBER).toBe(
+      '${{ github.event.issue.number || github.event.pull_request.number }}',
+    );
+    // The resolve step must NOT receive the event head. An automatic round
+    // targets the LIVE head, because the per-PR group's queue order is
+    // authorize-completion order, not push order — the surviving round can
+    // carry an older event head than the push whose round it replaced. An
+    // event-head input here is the shape that produced the lost-head bug.
+    expect(prStep.env.EVENT_HEAD_SHA).toBeUndefined();
+    const publish = doc().jobs['publish-verify'].steps.find(
+      (s) => s.name === 'Post verification report comment',
+    );
+    expect(publish.env.PR_NUMBER).toBe(
+      '${{ needs.verify.outputs.pr_number || github.event.issue.number || github.event.pull_request.number }}',
+    );
+    expect(publish.env.AUTOMATIC_ROUND).toBe(
+      "${{ github.event_name == 'pull_request_target' }}",
+    );
+    // A FALLBACK-FREE output is the only robust signal for "superseded before
+    // it started". pr_number falls back to the event, so it would read
+    // non-empty if GitHub ever evaluates outputs for a queued-cancelled job,
+    // and the silence rule would never fire. head_oid has no fallback, and the
+    // resolve step writes it before any live status comment exists.
+    expect(publish.env.VERIFY_JOB_HEAD_OID).toBe(
+      '${{ needs.verify.outputs.head_oid }}',
+    );
+    expect(verify.outputs.head_oid).toBe('${{ steps.pr.outputs.head_oid }}');
+  });
+
+  // The gate itself, executed: the real permission step runs against a stubbed
+  // gh, so the branch order, the fail-closed arms and the two INDEPENDENT lane
+  // outputs are what get tested — not a re-statement of them.
+  it('gates the automatic lane on the author write permission, fail-closed', () => {
+    const script = step('Check principal write permission')
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    expect(script).toBeTruthy();
+    const dir = mkdtempSync(join(tmpdir(), 'verify-on-push-'));
+    try {
+      // STUB_READ_USERS names the accounts the API reports as non-write, so
+      // one scenario can hold a write COMMENTER and a read AUTHOR — the pair
+      // that proves the two lanes gate on different principals.
+      writeFileSync(
+        join(dir, 'gh'),
+        [
+          '#!/usr/bin/env bash',
+          'case "$*" in',
+          '  *collaborators/*)',
+          '    if [ -n "${STUB_PERM_FAIL:-}" ]; then exit 1; fi',
+          '    for u in ${STUB_READ_USERS:-}; do',
+          '      case "$*" in *"/collaborators/$u/"*) echo read; exit 0 ;; esac',
+          '    done',
+          '    printf \'%s\\n\' "${STUB_PERM:-write}"',
+          '    exit 0 ;;',
+          '  *headRefOid*) printf \'%s\\n\' "${STUB_OID:-oid-9}"; exit 0 ;;',
+          'esac',
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      let n = 0;
+      const run = (env) => {
+        const out = join(dir, `out-${n}`);
+        const temp = join(dir, `t${n}`);
+        mkdirSync(temp, { recursive: true });
+        n += 1;
+        writeFileSync(out, '');
+        const res = spawnSync('bash', ['-c', script], {
+          cwd: temp,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${dir}:${process.env.PATH}`,
+            GH_TOKEN: 'x',
+            GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+            GITHUB_OUTPUT: out,
+            GITHUB_STEP_SUMMARY: '/dev/null',
+            RUNNER_TEMP: temp,
+            EVENT_NAME: 'pull_request_target',
+            PR_ACTION: 'synchronize',
+            PR_NUMBER: '7',
+            PR_AUTHOR: 'maintainer',
+            PR_DRAFT: 'false',
+            PR_HEAD_REPO: 'QwenLM/qwen-code',
+            IS_PR: 'false',
+            ISSUE_NUMBER: '',
+            ISSUE_AUTHOR: '',
+            COMMENT_USER: '',
+            COMMENT_BODY: '',
+            TMUX_PR: '',
+            VERIFY_ON_PUSH_DISABLED: '',
+            ...env,
+          },
+        });
+        expect(res.status, res.stderr).toBe(0);
+        const lines = readFileSync(out, 'utf8').trim().split('\n');
+        const val = (k) =>
+          lines
+            .filter((l) => l.startsWith(`${k}=`))
+            .pop()
+            ?.slice(k.length + 1) ?? '';
+        return {
+          shouldRun: val('should_run'),
+          lane: val('verify_lane'),
+          trust: val('verify_trust'),
+        };
+      };
+
+      // A push opens the lane and leaves triage off; the two actions that
+      // always carried triage open both.
+      for (const action of ['synchronize', 'reopened']) {
+        const r = run({ PR_ACTION: action });
+        expect(r.lane, action).toBe('true');
+        expect(r.trust, action).toBe('trusted');
+        expect(r.shouldRun, action).toBe('false');
+      }
+      for (const action of ['opened', 'ready_for_review']) {
+        const r = run({ PR_ACTION: action });
+        expect(r.lane, action).toBe('true');
+        expect(r.shouldRun, action).toBe('true');
+      }
+      for (const perm of ['admin', 'maintain', 'write']) {
+        expect(run({ STUB_PERM: perm }).lane, perm).toBe('true');
+      }
+      // A non-write author never reaches the pool automatically, and no trust
+      // level is emitted at all — an unclassified run must not exist.
+      for (const perm of ['read', 'triage', 'none']) {
+        const r = run({ STUB_PERM: perm });
+        expect(r.lane, perm).toBe('');
+        expect(r.trust, perm).toBe('');
+      }
+      // Fail closed on the LANE, never on triage: an unreadable permission
+      // must not take the static pass down with it.
+      const apiDown = run({ PR_ACTION: 'opened', STUB_PERM_FAIL: '1' });
+      expect(apiDown.lane).toBe('');
+      expect(apiDown.shouldRun).toBe('true');
+      expect(run({ PR_AUTHOR: '' }).lane).toBe('');
+      // The invariant the .mjs suite pins as ordering, pinned here by
+      // execution: a non-write author still gets automatic triage. This is
+      // what stops the verify lane's author gate from leaking into triage.
+      const externalTriage = run({ PR_ACTION: 'opened', STUB_PERM: 'read' });
+      expect(externalTriage.shouldRun).toBe('true');
+      expect(externalTriage.lane).toBe('');
+      // Fork head, draft, an action outside the four, and the kill switch.
+      expect(run({ PR_HEAD_REPO: 'someone/qwen-code' }).lane).toBe('');
+      expect(run({ PR_DRAFT: 'true' }).lane).toBe('');
+      expect(run({ PR_ACTION: 'closed' }).lane).toBe('');
+      expect(run({ PR_ACTION: 'closed' }).shouldRun).toBe('false');
+      const off = run({
+        PR_ACTION: 'opened',
+        VERIFY_ON_PUSH_DISABLED: 'true',
+      });
+      expect(off.lane).toBe('');
+      expect(off.shouldRun).toBe('true');
+
+      // The manual path is unchanged, and it gates on a DIFFERENT principal:
+      // a write commenter may sponsor a read author's code (external trust),
+      // while the same read author gets no automatic round at all.
+      const manual = {
+        EVENT_NAME: 'issue_comment',
+        PR_ACTION: '',
+        PR_AUTHOR: '',
+        PR_HEAD_REPO: '',
+        PR_DRAFT: '',
+        IS_PR: 'true',
+        ISSUE_NUMBER: '7',
+        COMMENT_USER: 'maintainer',
+        COMMENT_BODY: '@qwen-code /verify',
+      };
+      const trusted = run({ ...manual, ISSUE_AUTHOR: 'maintainer' });
+      expect(trusted.shouldRun).toBe('true');
+      expect(trusted.lane).toBe('true');
+      expect(trusted.trust).toBe('trusted');
+      const sponsored = run({
+        ...manual,
+        ISSUE_AUTHOR: 'outsider',
+        STUB_READ_USERS: 'outsider',
+      });
+      expect(sponsored.shouldRun).toBe('true');
+      expect(sponsored.lane).toBe('true');
+      expect(sponsored.trust).toBe('external');
+      expect(
+        run({ STUB_READ_USERS: 'outsider', PR_AUTHOR: 'outsider' }).lane,
+      ).toBe('');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // The lost-head regression, executed against the real resolve step.
+  //
+  // Every push runs its OWN authorize, so verify jobs enter the per-PR group
+  // in authorize-COMPLETION order, not push order. With A running and pushes B
+  // then C, C can queue first and B's later-arriving job REPLACES the pending
+  // C. B then gets the runner while the live head is already C. A round that
+  // skipped on "my event head is stale" left C with no job at all — the PR
+  // ended up carrying only A's report.
+  //
+  // The property that makes the ordering irrelevant: the resolve step's
+  // decision and its pinned head depend ONLY on the live head. The harness
+  // supplies a stale event head in the environment as well, so an
+  // implementation that reads one is killed here even though production no
+  // longer sets it.
+  it('verifies the live head regardless of which push spawned the round', () => {
+    const script = stepIn('verify', 'Resolve PR and snapshot metadata')
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    expect(script).toBeTruthy();
+    const dir = mkdtempSync(join(tmpdir(), 'verify-live-head-'));
+    try {
+      const calls = join(dir, 'calls');
+      writeFileSync(
+        join(dir, 'gh'),
+        [
+          '#!/usr/bin/env bash',
+          'printf \'%s\\n\' "$*" >> "$CALLS"',
+          'case "$*" in',
+          '  *"--json state,isDraft,mergeable"*)',
+          '    printf \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s"}\\n\' "$STUB_HEAD" ;;',
+          '  *pulls/*/files*) echo packages/core/src/x.ts ;;',
+          '  *"--json number,title"*)',
+          '    printf \'{"headRefOid":"%s","author":{"login":"maintainer"}}\' "$STUB_HEAD" ;;',
+          '  *collaborators/*)',
+          '    if [ -n "${STUB_PERM_FAIL:-}" ]; then exit 1; fi',
+          '    printf \'%s\\n\' "${STUB_PERM:-write}"',
+          '    exit 0 ;;',
+          '  *"api user"*) echo bot ;;',
+          '  *comments*) echo "[]" ;;',
+          '  *) exit 0 ;;',
+          'esac',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      let n = 0;
+      const run = ({ eventHead, liveHead, env = {} }) => {
+        const temp = join(dir, `t${n}`);
+        const out = join(dir, `out-${n}`);
+        mkdirSync(temp, { recursive: true });
+        n += 1;
+        writeFileSync(out, '');
+        writeFileSync(calls, '');
+        const res = spawnSync('bash', ['-c', script], {
+          cwd: temp,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${dir}:${process.env.PATH}`,
+            CALLS: calls,
+            STUB_HEAD: liveHead,
+            GH_TOKEN: 'x',
+            GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+            GITHUB_RUN_ID: '1',
+            GITHUB_STEP_SUMMARY: '/dev/null',
+            GITHUB_OUTPUT: out,
+            RUNNER_TEMP: temp,
+            PR_NUMBER: '7',
+            RUN_URL: 'u',
+            VERIFY_TRUST: 'trusted',
+            SPONSORED_OID: '',
+            EVENT_HEAD_SHA: eventHead,
+            REVIEW_OPENAI_API_KEY: 'k',
+            REVIEW_OPENAI_BASE_URL: 'http://127.0.0.1:1/v1',
+            OPENAI_MODEL: 'screen-model',
+            ...env,
+          },
+        });
+        const lines = readFileSync(out, 'utf8').trim().split('\n');
+        const val = (k) =>
+          lines
+            .filter((l) => l.startsWith(`${k}=`))
+            .pop()
+            ?.slice(k.length + 1) ?? '';
+        return {
+          status: res.status,
+          stderr: res.stderr,
+          decision: val('decision'),
+          verdict: val('verdict'),
+          headOid: val('head_oid'),
+          calls: readFileSync(calls, 'utf8'),
+        };
+      };
+
+      // B's round survives the queue while C owns the PR. It must RUN and pin
+      // C — not skip. The stale event head is present in the environment, so
+      // an implementation that consults one fails this arm.
+      const stale = run({ eventHead: 'oid-B', liveHead: 'oid-C' });
+      expect(stale.status, stale.stderr).toBe(0);
+      expect(stale.decision).toBe('run');
+      expect(stale.headOid).toBe('oid-C');
+      expect(stale.calls).toContain('/files');
+
+      // Same live head, no event head at all: identical outcome. The decision
+      // is a function of the live head only, which is what makes the queue
+      // order unable to lose a head.
+      const noEvent = run({ eventHead: '', liveHead: 'oid-C' });
+      expect(noEvent.status, noEvent.stderr).toBe(0);
+      expect(noEvent.decision).toBe('run');
+      expect(noEvent.headOid).toBe('oid-C');
+
+      // And when the round's own head IS current, same answer again.
+      const current = run({ eventHead: 'oid-C', liveHead: 'oid-C' });
+      expect(current.decision).toBe('run');
+      expect(current.headOid).toBe('oid-C');
+
+      // An unreadable permission is INFRASTRUCTURE, not a skip: the step must
+      // fail so publish-verify's infrastructure notice fires. Exiting 0 with
+      // verdict=skipped is what the automatic silence rule would swallow,
+      // dropping a round with no trace on the PR.
+      const apiDown = run({
+        eventHead: '',
+        liveHead: 'oid-C',
+        env: { STUB_PERM_FAIL: '1' },
+      });
+      expect(apiDown.status).not.toBe(0);
+      expect(apiDown.verdict).toBe('');
+      expect(apiDown.decision).toBe('skip');
+
+      // The API ANSWERED and the author lost write: a real skip, exit 0, and
+      // the reason names the re-sponsorship path. Distinct from the arm above.
+      const lostWrite = run({
+        eventHead: '',
+        liveHead: 'oid-C',
+        env: { STUB_PERM: 'read' },
+      });
+      expect(lostWrite.status, lostWrite.stderr).toBe(0);
+      expect(lostWrite.decision).toBe('skip');
+      expect(lostWrite.verdict).toBe('skipped');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // The publisher's silence rule, executed. An automatic round nobody asked
+  // for must not leave a "not run" notice on every draft push and docs-only
+  // typo fix; a requested round, a failure and a real verdict all still post.
+  it('stays silent on an automatic round that had nothing to verify', () => {
+    const script = stepIn('publish-verify', 'Post verification report comment')
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    expect(script).toBeTruthy();
+    const dir = mkdtempSync(join(tmpdir(), 'verify-push-silence-'));
+    try {
+      const listing = join(dir, 'listing.json');
+      const calls = join(dir, 'calls');
+      const bodyOut = join(dir, 'body.md');
+      writeFileSync(listing, '[]');
+      writeFileSync(
+        join(dir, 'gh'),
+        [
+          '#!/usr/bin/env bash',
+          'all="$*"',
+          'for a in "$@"; do case "$a" in body=@*) cp "${a#body=@}" "$BODY_OUT";; esac; done',
+          'case "$all" in',
+          '  *"api user"*) [ -n "${STUB_FAIL_USER:-}" ] && exit 1; echo qwen-code-ci-bot; exit 0 ;;',
+          '  */pulls/7999*) echo "${STUB_PR_STATE:-open}"; exit 0 ;;',
+          '  *"-X PATCH"*) echo "PATCH $all" >> "$CALLS"; exit 0 ;;',
+          '  *comments*--method*GET*) [ -n "${STUB_FAIL_LIST:-}" ] && exit 1; cat "$LISTING"; exit 0 ;;',
+          '  *issues/*/comments*) echo "POST $all" >> "$CALLS"; exit 0 ;;',
+          'esac',
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      const work = join(dir, 'work');
+      mkdirSync(work, { recursive: true });
+      let n = 0;
+      // `comments` is the PR's comment listing for this arm, so an arm can
+      // supply this run's own live status and exercise the ownership lookup.
+      const run = (env, comments = []) => {
+        const temp = join(dir, `t${n}`);
+        mkdirSync(temp, { recursive: true });
+        n += 1;
+        writeFileSync(calls, '');
+        writeFileSync(listing, JSON.stringify(comments));
+        const res = spawnSync('bash', ['-c', script], {
+          cwd: work,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${dir}:${process.env.PATH}`,
+            LISTING: listing,
+            CALLS: calls,
+            BODY_OUT: bodyOut,
+            GH_TOKEN: 'x',
+            GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+            RUNNER_TEMP: temp,
+            GITHUB_STEP_SUMMARY: '/dev/null',
+            GITHUB_RUN_ID: '1',
+            GITHUB_RUN_ATTEMPT: '1',
+            PR_NUMBER: '7999',
+            RUN_URL: 'u',
+            SKIP_REASON: 'the PR is draft',
+            PREPARE_FAILURE_PHASE: '',
+            ...env,
+          },
+        });
+        expect(res.status, res.stderr).toBe(0);
+        return readFileSync(calls, 'utf8');
+      };
+
+      for (const verdict of ['skipped', 'n/a']) {
+        const silent = run({
+          AUTOMATIC_ROUND: 'true',
+          VERDICT: verdict,
+          VERIFY_RESULT: 'success',
+          DOWNLOAD_OUTCOME: 'failure',
+        });
+        expect(silent, verdict).toBe('');
+        // A requested round still gets the reason.
+        const asked = run({
+          AUTOMATIC_ROUND: 'false',
+          VERDICT: verdict,
+          VERIFY_RESULT: 'success',
+          DOWNLOAD_OUTCOME: 'failure',
+        });
+        expect(asked, verdict).toContain('POST');
+      }
+      // Silence is scoped to "nothing to verify": an infra break and a real
+      // verdict on an automatic round both still reach the PR.
+      const infra = run({
+        AUTOMATIC_ROUND: 'true',
+        VERDICT: '',
+        VERIFY_RESULT: 'failure',
+        DOWNLOAD_OUTCOME: 'failure',
+      });
+      expect(infra).toContain('POST');
+      const decided = run({
+        AUTOMATIC_ROUND: 'true',
+        VERDICT: 'pass',
+        VERIFY_RESULT: 'success',
+        DOWNLOAD_OUTCOME: 'failure',
+      });
+      expect(decided).toContain('POST');
+
+      // Superseded BEFORE it started: the group replaced this pending job, so
+      // it ran no step, posted no live status, and pinned no head. A burst of
+      // pushes must not leave one "incomplete — cancelled" notice each.
+      const neverStarted = run({
+        AUTOMATIC_ROUND: 'true',
+        VERDICT: '',
+        VERIFY_RESULT: 'cancelled',
+        DOWNLOAD_OUTCOME: 'failure',
+        VERIFY_JOB_HEAD_OID: '',
+      });
+      expect(neverStarted).toBe('');
+
+      // Cancelled MID-FLIGHT: the head was pinned, so a live status comment may
+      // exist and the round still owes the PR its terminal notice. Same event
+      // shape, same empty verdict — only the fallback-free output separates
+      // them.
+      const midFlight = run({
+        AUTOMATIC_ROUND: 'true',
+        VERDICT: '',
+        VERIFY_RESULT: 'cancelled',
+        DOWNLOAD_OUTCOME: 'failure',
+        VERIFY_JOB_HEAD_OID: 'oid-C',
+      });
+      expect(midFlight).toContain('POST');
+
+      // A requested /verify is never silenced, started or not.
+      const askedCancel = run({
+        AUTOMATIC_ROUND: 'false',
+        VERDICT: '',
+        VERIFY_RESULT: 'cancelled',
+        DOWNLOAD_OUTCOME: 'failure',
+        VERIFY_JOB_HEAD_OID: '',
+      });
+      expect(askedCancel).toContain('POST');
+
+      // A docs-only round writes verdict=n/a and THEN runs the always()
+      // cleanup steps on the persistent pool. If one of those fails the job is
+      // red while the verdict stays n/a — a real failure that must not be
+      // silenced. Same verdict as the silent arm above; only the job result
+      // differs.
+      for (const verdict of ['skipped', 'n/a']) {
+        const redCleanup = run({
+          AUTOMATIC_ROUND: 'true',
+          VERDICT: verdict,
+          VERIFY_RESULT: 'failure',
+          DOWNLOAD_OUTCOME: 'failure',
+        });
+        expect(redCleanup, verdict).toContain('POST');
+      }
+
+      // A runner force-killed after the cancellation timeout can leave an
+      // already-posted `running` comment while its job outputs never reach the
+      // API: cancelled, empty verdict, empty head_oid — the never-started shape
+      // — yet this run OWNS a comment. It must be finalized, not stranded as
+      // "running" forever. The ownership lookup is the authority.
+      const ownRunning = [
+        {
+          id: 555,
+          user: { login: 'qwen-code-ci-bot' },
+          body: '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=1 -->\n<!-- qwen-triage:verify-state=running -->\n\nrunning',
+        },
+      ];
+      const forceKilled = run(
+        {
+          AUTOMATIC_ROUND: 'true',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+        },
+        ownRunning,
+      );
+      expect(forceKilled).toContain('PATCH');
+      expect(forceKilled).toContain('/issues/comments/555');
+
+      // Another round's live status is not this run's to finalize: with no
+      // comment of its own, the same inputs are silent again.
+      const foreignRunning = [
+        {
+          id: 777,
+          user: { login: 'qwen-code-ci-bot' },
+          body: '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=2 -->\n<!-- qwen-triage:verify-state=running -->\n\nrunning',
+        },
+      ];
+      const notOurs = run(
+        {
+          AUTOMATIC_ROUND: 'true',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+        },
+        foreignRunning,
+      );
+      expect(notOurs).toBe('');
+
+      // An empty OWN_ID is only an answer if the lookup ANSWERED. On a failed
+      // identity resolve or a failed listing nothing was found out, so the
+      // round must post rather than risk stranding a comment it could not see.
+      // Same "a failed lookup posts" discipline the closed-PR guard keeps.
+      for (const failure of [
+        { STUB_FAIL_LIST: '1' },
+        { STUB_FAIL_USER: '1' },
+      ]) {
+        const blind = run({
+          AUTOMATIC_ROUND: 'true',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+          ...failure,
+        });
+        expect(blind, JSON.stringify(failure)).toContain('POST');
+        // Same discipline when PR is closed: a failed comment lookup must NOT
+        // let the closed-PR branch exit silently, or a `running` comment we
+        // could not see is stranded on the closed PR.
+        for (const auto of ['true', 'false']) {
+          const blindClosed = run({
+            AUTOMATIC_ROUND: auto,
+            VERDICT: '',
+            VERIFY_RESULT: 'cancelled',
+            DOWNLOAD_OUTCOME: 'failure',
+            VERIFY_JOB_HEAD_OID: '',
+            STUB_PR_STATE: 'closed',
+            ...failure,
+          });
+          expect(
+            blindClosed,
+            `closed auto=${auto} ${JSON.stringify(failure)}`,
+          ).toContain('POST');
+        }
+        // And on success + skipped/n/a, a failed lookup cannot confirm no
+        // prior `running` comment exists.
+        for (const verdict of ['skipped', 'n/a']) {
+          const blindSkip = run({
+            AUTOMATIC_ROUND: 'true',
+            VERDICT: verdict,
+            VERIFY_RESULT: 'success',
+            DOWNLOAD_OUTCOME: 'failure',
+            ...failure,
+          });
+          expect(blindSkip, `${verdict} ${JSON.stringify(failure)}`).toContain(
+            'POST',
+          );
+        }
+      }
+
+      // Control arms for the closed-PR lookup fix:
+      // 1) Confirmed absence on a closed PR still stays silent for a manual
+      //    cancelled notice (preserves the original closed-PR noise guard).
+      const confirmedClosedManual = run(
+        {
+          AUTOMATIC_ROUND: 'false',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+          STUB_PR_STATE: 'closed',
+        },
+        [],
+      );
+      expect(confirmedClosedManual).toBe('');
+      // 2) An owned `running` comment on a closed PR is still finalized.
+      const closedOwnRunning = run(
+        {
+          AUTOMATIC_ROUND: 'true',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+          STUB_PR_STATE: 'closed',
+        },
+        ownRunning,
+      );
+      expect(closedOwnRunning).toContain('PATCH');
+      expect(closedOwnRunning).toContain('/issues/comments/555');
+
+      // Two-attempt re-run with a REAL attempt-1 flaky warning body:
+      // Attempt 1 observed `flaky` and failed, posting a comment that carries
+      // `verify-flaky` WITHOUT `verify-substantive` and WITHOUT `running`.
+      const attempt1 = run({
+        AUTOMATIC_ROUND: 'true',
+        VERDICT: '',
+        VERIFY_RESULT: 'failure',
+        FLAKE_VERDICT: 'flaky',
+        DOWNLOAD_OUTCOME: 'failure',
+      });
+      expect(attempt1).toContain('POST');
+      const flakyBody = readFileSync(bodyOut, 'utf8');
+      // Pin the precondition: the body genuinely enters the non-substantive,
+      // non-running, flaky-header shape.
+      expect(flakyBody).toContain('<!-- qwen-triage:verify-flaky -->');
+      expect(flakyBody).not.toContain(
+        '<!-- qwen-triage:verify-substantive -->',
+      );
+      expect(flakyBody).not.toContain(
+        '<!-- qwen-triage:verify-state=running -->',
+      );
+      const ownFlakyComment = [
+        {
+          id: 555,
+          user: { login: 'qwen-code-ci-bot' },
+          body: flakyBody,
+        },
+      ];
+
+      // Attempt 2 shares GITHUB_RUN_ID=1 and is replaced while queued: it must
+      // stay silent and NEVER PATCH-overwrite attempt 1's flaky warning.
+      const rerunQueuedCancel = run(
+        {
+          AUTOMATIC_ROUND: 'true',
+          GITHUB_RUN_ATTEMPT: '2',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+        },
+        ownFlakyComment,
+      );
+      expect(rerunQueuedCancel).toBe('');
+
+      // Attempt 2 finishes `success + n/a` or `skipped` after attempt 1's
+      // flaky warning: still silent, leaving the warning intact.
+      for (const verdict of ['skipped', 'n/a']) {
+        const rerunSkipOverFlaky = run(
+          {
+            AUTOMATIC_ROUND: 'true',
+            GITHUB_RUN_ATTEMPT: '2',
+            VERDICT: verdict,
+            VERIFY_RESULT: 'success',
+            DOWNLOAD_OUTCOME: 'failure',
+          },
+          ownFlakyComment,
+        );
+        expect(rerunSkipOverFlaky, verdict).toBe('');
+      }
+
+      // Even when attempt 2 DOES publish a plain notice (manual /verify, or
+      // mid-flight cancel with head_oid set), it must POST beside the flaky
+      // warning rather than PATCH-overwriting it.
+      for (const env of [
+        { AUTOMATIC_ROUND: 'false', VERIFY_JOB_HEAD_OID: '' },
+        { AUTOMATIC_ROUND: 'true', VERIFY_JOB_HEAD_OID: 'oid-C' },
+      ]) {
+        const plainOverFlaky = run(
+          {
+            GITHUB_RUN_ATTEMPT: '2',
+            VERDICT: '',
+            VERIFY_RESULT: 'cancelled',
+            DOWNLOAD_OUTCOME: 'failure',
+            ...env,
+          },
+          ownFlakyComment,
+        );
+        expect(plainOverFlaky, JSON.stringify(env)).toContain('POST');
+        expect(plainOverFlaky, JSON.stringify(env)).not.toContain('PATCH');
+      }
+
+      // Same-shape re-run where attempt 1 left a `running` comment behind
+      // (its publisher failed) and attempt 2 finishes `success + skipped/n/a`:
+      // must PATCH the stranded `running` comment instead of exiting early.
+      for (const verdict of ['skipped', 'n/a']) {
+        const finalizeRunningOnSkip = run(
+          {
+            AUTOMATIC_ROUND: 'true',
+            GITHUB_RUN_ATTEMPT: '2',
+            VERDICT: verdict,
+            VERIFY_RESULT: 'success',
+            DOWNLOAD_OUTCOME: 'failure',
+          },
+          ownRunning,
+        );
+        expect(finalizeRunningOnSkip, verdict).toContain('PATCH');
+        expect(finalizeRunningOnSkip, verdict).toContain(
+          '/issues/comments/555',
+        );
+        expect(readFileSync(bodyOut, 'utf8')).not.toContain(
+          '<!-- qwen-triage:verify-state=running -->',
+        );
+      }
+
+      // Attempt 1 posted a flaky warning (555), attempt 2 started and posted
+      // its own `running` comment (600), and was force-killed while cancelled:
+      // must PATCH 600 and leave 555 untouched.
+      const rerunAfterFlakyKilled = run(
+        {
+          AUTOMATIC_ROUND: 'true',
+          GITHUB_RUN_ATTEMPT: '2',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+        },
+        [
+          ownFlakyComment[0],
+          {
+            id: 600,
+            user: { login: 'qwen-code-ci-bot' },
+            body: '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=1 -->\n<!-- qwen-triage:verify-state=running -->\n\nrunning',
+          },
+        ],
+      );
+      expect(rerunAfterFlakyKilled).toContain('PATCH');
+      expect(rerunAfterFlakyKilled).toContain('/issues/comments/600');
+      expect(rerunAfterFlakyKilled).not.toContain('/issues/comments/555');
+
+      // A `flaky` verdict is never silenced by the automatic-round guard even
+      // if `head_oid` is empty and no `running` comment exists.
+      const flakyNoHead = run(
+        {
+          AUTOMATIC_ROUND: 'true',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          FLAKE_VERDICT: 'flaky',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+        },
+        [],
+      );
+      expect(flakyNoHead).toContain('POST');
+
+      // Reverse order — `[old running (555), new terminal (556)]`: occurs when
+      // attempt 1's PATCH temporarily failed and fell back to POSTing a
+      // terminal comment (556), leaving 555 still `running`. On a re-run the
+      // startup status step selects and reuses 555; the publisher must use the
+      // same selection order (prefer this run's newest `running` comment over
+      // a newer terminal one) so 555 is finalized and 556 is left intact
+      // across cancelled-without-head, cancelled-with-head, and success+n/a.
+      const terminalVariants = [
+        {
+          label: 'plain-notice',
+          id: 556,
+          user: { login: 'qwen-code-ci-bot' },
+          body: '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=1 -->\n\nresults unavailable',
+        },
+        {
+          label: 'flaky-warning',
+          id: 556,
+          user: { login: 'qwen-code-ci-bot' },
+          body: flakyBody,
+        },
+        {
+          label: 'substantive-report',
+          id: 556,
+          user: { login: 'qwen-code-ci-bot' },
+          body: '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=1 -->\n<!-- qwen-triage:verify-substantive -->\n\nreport',
+        },
+      ];
+      for (const terminal of terminalVariants) {
+        const oldRunningThenTerminal = [ownRunning[0], terminal];
+        for (const [caseName, env] of [
+          [
+            'cancel-no-head',
+            {
+              AUTOMATIC_ROUND: 'true',
+              VERDICT: '',
+              VERIFY_RESULT: 'cancelled',
+              VERIFY_JOB_HEAD_OID: '',
+            },
+          ],
+          [
+            'cancel-with-head',
+            {
+              AUTOMATIC_ROUND: 'true',
+              VERDICT: '',
+              VERIFY_RESULT: 'cancelled',
+              VERIFY_JOB_HEAD_OID: 'oid-C',
+            },
+          ],
+          [
+            'success-na',
+            {
+              AUTOMATIC_ROUND: 'true',
+              VERDICT: 'n/a',
+              VERIFY_RESULT: 'success',
+              VERIFY_JOB_HEAD_OID: '',
+            },
+          ],
+        ]) {
+          const out = run(
+            {
+              GITHUB_RUN_ATTEMPT: '2',
+              DOWNLOAD_OUTCOME: 'failure',
+              ...env,
+            },
+            oldRunningThenTerminal,
+          );
+          expect(out, `${terminal.label}/${caseName}`).toContain('PATCH');
+          expect(out, `${terminal.label}/${caseName}`).toContain(
+            '/issues/comments/555',
+          );
+          expect(out, `${terminal.label}/${caseName}`).not.toContain(
+            '/issues/comments/556',
+          );
+          expect(out, `${terminal.label}/${caseName}`).not.toContain('POST');
+        }
+      }
+
+      // Control: when TWO `running` comments exist for the same run with a
+      // terminal comment between them, pick the NEWEST `running` comment (557),
+      // matching the startup step's `last` semantics.
+      const twoRunning = run(
+        {
+          AUTOMATIC_ROUND: 'true',
+          GITHUB_RUN_ATTEMPT: '2',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+        },
+        [
+          ownRunning[0],
+          terminalVariants[0],
+          {
+            id: 557,
+            user: { login: 'qwen-code-ci-bot' },
+            body: '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=1 -->\n<!-- qwen-triage:verify-state=running -->\n\nrunning newer',
+          },
+        ],
+      );
+      expect(twoRunning).toContain('PATCH');
+      expect(twoRunning).toContain('/issues/comments/557');
+      expect(twoRunning).not.toContain('/issues/comments/555');
+      expect(twoRunning).not.toContain('/issues/comments/556');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  // End-to-end handoff between the three real steps, not three isolated arms.
+  // Each stage consumes the PREVIOUS stage's actual GITHUB_OUTPUT, so a
+  // contract drift between authorize, resolve and publish is caught here even
+  // when every unit arm is green.
+  it('chains authorize -> resolve -> publish with real output handoff', () => {
+    const permScript = step('Check principal write permission')
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    const publishScript = stepIn(
+      'publish-verify',
+      'Post verification report comment',
+    )
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    expect(permScript && resolveScript && publishScript).toBeTruthy();
+
+    const dir = mkdtempSync(join(tmpdir(), 'verify-chain-'));
+    try {
+      const calls = join(dir, 'calls');
+      const listing = join(dir, 'listing.json');
+      const bodyOut = join(dir, 'body.md');
+      writeFileSync(listing, '[]');
+      writeFileSync(
+        join(dir, 'gh'),
+        [
+          '#!/usr/bin/env bash',
+          'all="$*"',
+          'printf \'%s\\n\' "$all" >> "$CALLS"',
+          'for a in "$@"; do case "$a" in body=@*) cp "${a#body=@}" "$BODY_OUT";; esac; done',
+          'case "$all" in',
+          '  *collaborators/*)',
+          '    if [ -n "${STUB_PERM_FAIL:-}" ]; then exit 1; fi',
+          '    printf \'%s\\n\' "${STUB_PERM:-write}"; exit 0 ;;',
+          '  *"--json state,isDraft,mergeable"*)',
+          '    printf \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s"}\\n\' "$STUB_HEAD"; exit 0 ;;',
+          '  *pulls/*/files*) echo packages/core/src/x.ts; exit 0 ;;',
+          '  *"--json number,title"*)',
+          '    printf \'{"headRefOid":"%s","author":{"login":"maintainer"}}\' "$STUB_HEAD"; exit 0 ;;',
+          '  *"api user"*) echo qwen-code-review-bot; exit 0 ;;',
+          '  */pulls/7*) echo open; exit 0 ;;',
+          '  *"-X PATCH"*) echo "PATCH $all" >> "$CALLS"; exit 0 ;;',
+          '  *comments*--method*GET*) cat "$LISTING"; exit 0 ;;',
+          '  *issues/*/comments*) echo "POST $all" >> "$CALLS"; exit 0 ;;',
+          'esac',
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      let n = 0;
+      const stage = (script, env, cwd) => {
+        const temp = join(dir, `t${n}`);
+        const out = join(dir, `out-${n}`);
+        mkdirSync(temp, { recursive: true });
+        n += 1;
+        writeFileSync(out, '');
+        const res = spawnSync('bash', ['-c', script], {
+          cwd: cwd ?? temp,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${dir}:${process.env.PATH}`,
+            CALLS: calls,
+            LISTING: listing,
+            BODY_OUT: bodyOut,
+            GH_TOKEN: 'x',
+            GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+            GITHUB_RUN_ID: '1',
+            GITHUB_RUN_ATTEMPT: '1',
+            GITHUB_STEP_SUMMARY: '/dev/null',
+            GITHUB_OUTPUT: out,
+            RUNNER_TEMP: temp,
+            ...env,
+          },
+        });
+        const outputs = {};
+        for (const line of readFileSync(out, 'utf8').split('\n')) {
+          const eq = line.indexOf('=');
+          if (eq > 0) outputs[line.slice(0, eq)] = line.slice(eq + 1);
+        }
+        return { status: res.status, stderr: res.stderr, outputs, temp };
+      };
+      const authorize = (env = {}) =>
+        stage(permScript, {
+          EVENT_NAME: 'pull_request_target',
+          PR_ACTION: 'synchronize',
+          PR_NUMBER: '7',
+          PR_AUTHOR: 'maintainer',
+          PR_DRAFT: 'false',
+          PR_HEAD_REPO: 'QwenLM/qwen-code',
+          IS_PR: 'false',
+          ISSUE_NUMBER: '',
+          ISSUE_AUTHOR: '',
+          COMMENT_USER: '',
+          COMMENT_BODY: '',
+          TMUX_PR: '',
+          VERIFY_ON_PUSH_DISABLED: '',
+          ...env,
+        });
+      const OID_B = 'b'.repeat(40);
+      const OID_C = 'c'.repeat(40);
+      const resolve = (auth, liveHead, env = {}) =>
+        stage(resolveScript, {
+          STUB_HEAD: liveHead,
+          PR_NUMBER: '7',
+          RUN_URL: 'u',
+          // The trust level the REAL authorize step emitted, not a literal.
+          VERIFY_TRUST: auth.outputs.verify_trust ?? '',
+          SPONSORED_OID: auth.outputs.verify_head_oid ?? '',
+          // A stale event head left in the environment on purpose.
+          EVENT_HEAD_SHA: OID_B,
+          REVIEW_OPENAI_API_KEY: 'k',
+          REVIEW_OPENAI_BASE_URL: 'http://127.0.0.1:1/v1',
+          OPENAI_MODEL: 'screen-model',
+          ...env,
+        });
+      const work = join(dir, 'work');
+      mkdirSync(work, { recursive: true });
+      const publish = (resolved, result, env = {}) => {
+        writeFileSync(calls, '');
+        return stage(
+          publishScript,
+          {
+            PR_NUMBER: '7',
+            RUN_URL: 'u',
+            AUTOMATIC_ROUND: 'true',
+            VERIFY_RESULT: result,
+            VERDICT: resolved.outputs.verdict ?? '',
+            VERIFY_HEAD_OID: resolved.outputs.head_oid ?? '',
+            VERIFY_JOB_HEAD_OID: resolved.outputs.head_oid ?? '',
+            SKIP_REASON: resolved.outputs.skip_reason ?? '',
+            PREPARE_FAILURE_PHASE: '',
+            DOWNLOAD_OUTCOME: 'failure',
+            ...env,
+          },
+          work,
+        );
+      };
+      // Only the write calls count as "posted". The publisher also READS the
+      // bot identity and the comment listing before deciding whether to stay
+      // silent, and those reads are not a notice on the PR.
+      const posted = () =>
+        readFileSync(calls, 'utf8')
+          .split('\n')
+          .filter((l) => l.startsWith('POST ') || l.startsWith('PATCH '))
+          .join('\n');
+
+      // --- the P1 scenario, end to end -------------------------------
+      // authorize opens the lane; the surviving round carries push B's event
+      // head while C owns the PR. It must run, pin C, and the notice it later
+      // publishes must be attributed to C — not to B.
+      const auth = authorize();
+      expect(auth.status, auth.stderr).toBe(0);
+      expect(auth.outputs.verify_lane).toBe('true');
+      const live = resolve(auth, OID_C);
+      expect(live.status, live.stderr).toBe(0);
+      expect(live.outputs.decision).toBe('run');
+      expect(live.outputs.head_oid).toBe(OID_C);
+      // Cancelled mid-flight after pinning: not silenced, and attributed to C.
+      const midFlight = publish(live, 'cancelled');
+      expect(midFlight.status, midFlight.stderr).toBe(0);
+      expect(posted()).toContain('POST');
+      expect(readFileSync(bodyOut, 'utf8')).toContain(
+        `<!-- qwen-triage:verify-head=${OID_C} -->`,
+      );
+
+      // --- the permission-API failure, end to end ---------------------
+      const authOk = authorize();
+      const broken = resolve(authOk, OID_C, { STUB_PERM_FAIL: '1' });
+      expect(broken.status).not.toBe(0);
+      expect(broken.outputs.verdict ?? '').toBe('');
+      const infra = publish(broken, 'failure');
+      expect(infra.status, infra.stderr).toBe(0);
+      expect(posted()).toContain('POST');
+      expect(readFileSync(bodyOut, 'utf8')).toContain('infrastructure failure');
+
+      // --- the confirmed loss of write, end to end --------------------
+      const lost = resolve(authorize(), OID_C, { STUB_PERM: 'read' });
+      expect(lost.status, lost.stderr).toBe(0);
+      expect(lost.outputs.verdict).toBe('skipped');
+      const autoSilent = publish(lost, 'success');
+      expect(autoSilent.status, autoSilent.stderr).toBe(0);
+      expect(posted()).toBe('');
+      const askedPosts = publish(lost, 'success', { AUTOMATIC_ROUND: 'false' });
+      expect(askedPosts.status, askedPosts.stderr).toBe(0);
+      expect(posted()).toContain('POST');
+
+      // --- superseded before it started -------------------------------
+      // No resolve stage ran at all, so there is no head to attribute.
+      const neverRan = { outputs: {} };
+      const superseded = publish(neverRan, 'cancelled');
+      expect(superseded.status, superseded.stderr).toBe(0);
+      expect(posted()).toBe('');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Pre-screening docs/assets-only PRs inside `authorize` avoids spawning a
+  // verify container + ubuntu-latest publish-verify job just to exit silently.
+  // Its regexes must stay byte-identical to verify's Resolve PR step, and any
+  // API error or 3,000-file truncation must fail open to the verify lane.
+  it('pre-screens docs-only PRs in authorize with rules identical to Resolve PR', () => {
+    const authScript = step('Check principal write permission')
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    expect(authScript && resolveScript).toBeTruthy();
+
+    // Pin rule parity between authorize and verify/Resolve PR.
+    const extractRules = (src) => ({
+      behavioral: src.match(/grep -qE '([^']+)'/)?.[1],
+      inert: src.match(/grep -qvE '([^']+)'/)?.[1],
+    });
+    const authRules = extractRules(authScript);
+    const resolveRules = extractRules(resolveScript);
+    expect(authRules.behavioral).toBeTruthy();
+    expect(authRules.inert).toBeTruthy();
+    expect(authRules).toEqual(resolveRules);
+    // Bound the optional pre-screen well below authorize's 5-minute job timeout.
+    expect(authScript).toContain(
+      'timeout --kill-after=5s "${DOCS_PRESCREEN_TIMEOUT:-30s}" gh api',
+    );
+    // The listing must stay complete: a capped list must never decide.
+    expect(authScript).toContain('/files" --paginate');
+
+    const dir = mkdtempSync(join(tmpdir(), 'verify-auth-docs-'));
+    try {
+      // Fallback `timeout` shim appended to the END of PATH so Linux CI uses
+      // real GNU timeout while macOS dev runs still exercise timeout kill -> 124.
+      const shimDir = join(dir, 'shim');
+      mkdirSync(shimDir, { recursive: true });
+      writeFileSync(
+        join(shimDir, 'timeout'),
+        [
+          `#!${process.execPath}`,
+          "const { spawn } = require('node:child_process');",
+          'const args = process.argv.slice(2);',
+          'let i = 0;',
+          "while (i < args.length && args[i].startsWith('-')) {",
+          "  if (args[i] === '-k' || args[i] === '--kill-after') i += 2;",
+          '  else i += 1;',
+          '}',
+          'const raw = args[i++] || "30s";',
+          'const m = /^(\\d+(?:\\.\\d+)?)(s|m)?$/.exec(raw);',
+          'const ms = m ? Number(m[1]) * (m[2] === "m" ? 60000 : 1000) : 30000;',
+          'const child = spawn(args[i], args.slice(i + 1), { stdio: "inherit", detached: true });',
+          'let timedOut = false;',
+          'const timer = setTimeout(() => {',
+          '  timedOut = true;',
+          '  try { process.kill(-child.pid, "SIGKILL"); } catch {}',
+          '}, ms);',
+          'child.on("exit", (code) => {',
+          '  clearTimeout(timer);',
+          '  process.exit(timedOut ? 124 : (code ?? 1));',
+          '});',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+
+      const filesOut = join(dir, 'files.txt');
+      writeFileSync(
+        join(dir, 'gh'),
+        [
+          '#!/usr/bin/env bash',
+          'case "$*" in',
+          '  *collaborators/*) echo write; exit 0 ;;',
+          '  *pulls/*/files*)',
+          '    if [ -n "${STUB_FILES_SLEEP:-}" ]; then sleep "$STUB_FILES_SLEEP"; fi',
+          '    if [ -n "${STUB_FILES_FAIL:-}" ]; then exit 1; fi',
+          // Page-aware: without --paginate GitHub serves 30 entries per page,
+          // so a docs-heavy PR whose code file sorts later reads page 1 only.
+          '    case "$*" in',
+          '      *--paginate*) cat "$FILES_OUT" ;;',
+          '      *) jq -c ".[0:30]" "$FILES_OUT" ;;',
+          '    esac',
+          '    exit 0 ;;',
+          'esac',
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      let n = 0;
+      const toEntries = (files) =>
+        files.map((f) => (typeof f === 'string' ? { filename: f } : f));
+      const run = (files, env = {}) => {
+        const temp = join(dir, `t${n}`);
+        const out = join(dir, `out-${n}`);
+        mkdirSync(temp, { recursive: true });
+        n += 1;
+        writeFileSync(out, '');
+        writeFileSync(filesOut, JSON.stringify(toEntries(files)));
+        const started = Date.now();
+        const res = spawnSync('bash', ['-c', authScript], {
+          cwd: temp,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${dir}:${process.env.PATH}:${shimDir}`,
+            FILES_OUT: filesOut,
+            GH_TOKEN: 'x',
+            GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+            GITHUB_OUTPUT: out,
+            GITHUB_STEP_SUMMARY: '/dev/null',
+            RUNNER_TEMP: temp,
+            EVENT_NAME: 'pull_request_target',
+            PR_ACTION: 'synchronize',
+            PR_NUMBER: '7',
+            PR_AUTHOR: 'maintainer',
+            PR_DRAFT: 'false',
+            PR_HEAD_REPO: 'QwenLM/qwen-code',
+            IS_PR: 'false',
+            ISSUE_NUMBER: '',
+            ISSUE_AUTHOR: '',
+            COMMENT_USER: '',
+            COMMENT_BODY: '',
+            TMUX_PR: '',
+            VERIFY_ON_PUSH_DISABLED: '',
+            ...env,
+          },
+        });
+        expect(res.status, res.stderr).toBe(0);
+        const lines = readFileSync(out, 'utf8').trim().split('\n');
+        const val = (k) =>
+          lines
+            .filter((l) => l.startsWith(`${k}=`))
+            .pop()
+            ?.slice(k.length + 1) ?? '';
+        return {
+          shouldRun: val('should_run'),
+          lane: val('verify_lane'),
+          trust: val('verify_trust'),
+          elapsedMs: Date.now() - started,
+        };
+      };
+
+      // Pure docs/assets: skipped on synchronize and opened, without touching
+      // triage's should_run=true on opened.
+      const docsSync = run(['docs/guide.md', 'README.txt', 'assets/fig.png']);
+      expect(docsSync.lane).toBe('');
+      expect(docsSync.trust).toBe('');
+      expect(docsSync.shouldRun).toBe('false');
+
+      const docsOpened = run(['docs/guide.md'], { PR_ACTION: 'opened' });
+      expect(docsOpened.lane).toBe('');
+      expect(docsOpened.shouldRun).toBe('true');
+
+      // Behavioral markdown/YAML paths, code files, and renames AWAY from
+      // code/workflow paths into `.md` MUST NOT be skipped.
+      for (const list of [
+        ['.qwen/skills/verify-pr/SKILL.md'],
+        ['.github/workflows/ci.yml'],
+        ['scripts/notes.md'],
+        ['docs/a.md', 'packages/core/src/x.ts'],
+        [
+          {
+            filename: 'docs/archived.md',
+            previous_filename: 'packages/core/src/removed.ts',
+          },
+        ],
+        [
+          {
+            filename: 'docs/ci-notes.md',
+            previous_filename: '.github/workflows/old.yml',
+          },
+        ],
+      ]) {
+        const r = run(list);
+        expect(r.lane, JSON.stringify(list)).toBe('true');
+        expect(r.trust, JSON.stringify(list)).toBe('trusted');
+      }
+
+      // API failure, hanging pagination (independent timeout), and GitHub's
+      // 3,000-file truncation all fail open so a code PR is never dropped.
+      expect(run([], { STUB_FILES_FAIL: '1' }).lane).toBe('true');
+      const slow = run(['docs/guide.md'], {
+        DOCS_PRESCREEN_TIMEOUT: '1s',
+        STUB_FILES_SLEEP: '6',
+      });
+      expect(slow.lane).toBe('true');
+      expect(slow.trust).toBe('trusted');
+      expect(slow.elapsedMs).toBeLessThan(4500);
+      const capped = Array.from({ length: 3000 }, (_, i) => `docs/f${i}.md`);
+      expect(run(capped).lane).toBe('true');
+
+      // Page-1-only truncation: 31 docs entries sort before the single code
+      // file, so a listing that drops --paginate reads only docs and would
+      // silently skip verification of a code PR.
+      const docsHeavy = [
+        ...Array.from({ length: 31 }, (_, i) => `docs/d${i}.md`),
+        'packages/core/src/x.ts',
+      ];
+      const heavy = run(docsHeavy);
+      expect(heavy.lane).toBe('true');
+      expect(heavy.trust).toBe('trusted');
+
+      // Manual `@qwen-code /verify` on a docs-only PR is unaffected: an
+      // explicit requester still gets the `not run — n/a` notice.
+      const manualDocs = run(['docs/guide.md'], {
+        EVENT_NAME: 'issue_comment',
+        PR_ACTION: '',
+        PR_AUTHOR: '',
+        PR_HEAD_REPO: '',
+        PR_DRAFT: '',
+        IS_PR: 'true',
+        ISSUE_NUMBER: '7',
+        ISSUE_AUTHOR: 'maintainer',
+        COMMENT_USER: 'maintainer',
+        COMMENT_BODY: '@qwen-code /verify',
+      });
+      expect(manualDocs.shouldRun).toBe('true');
+      expect(manualDocs.lane).toBe('true');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // R1-1: authorizing the rename case in `authorize` is only half the fix —
+  // `Resolve PR` re-decides docs-only, and reading `filename` alone would send
+  // the rename back to n/a AFTER the container and publisher were paid for.
+  // Drives the real resolve script; the stub applies `--jq` for real so the
+  // docs-only branch is genuinely reachable (a stub that ignored --jq would
+  // make every fixture "not docs-only" and the assertion vacuous).
+  it.skipIf(spawnSync('jq', ['--version']).status !== 0)(
+    'keeps a code-to-docs rename out of the n/a branch in Resolve PR',
+    () => {
+      const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+        .match(/run: \|-\n([\s\S]*)$/)?.[1]
+        .replace(/^ {10}/gm, '');
+      expect(resolveScript).toBeTruthy();
+
+      const dir = mkdtempSync(join(tmpdir(), 'verify-resolve-rename-'));
+      try {
+        const filesOut = join(dir, 'files.json');
+        writeFileSync(
+          join(dir, 'gh'),
+          `#!${process.execPath}
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const all = args.join(' ');
+const emit = (payload) => {
+  const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const i = args.indexOf('--jq');
+  if (i >= 0 && args[i + 1]) {
+    const r = spawnSync('jq', ['-r', args[i + 1]], { input: text, encoding: 'utf8' });
+    if (r.status !== 0) process.exit(1);
+    process.stdout.write(r.stdout);
+    process.exit(0);
+  }
+  console.log(text);
+  process.exit(0);
+};
+if (all.includes('api user')) emit({ login: 'qwen-code-review-bot' });
+if (all.includes('/collaborators/')) emit({ permission: 'write' });
+if (all.includes('/pulls/') && all.includes('/files')) {
+  // Page-aware like the real API: without --paginate only 30 entries arrive,
+  // so a docs-heavy PR whose code file sorts later must still open the lane.
+  const entries = JSON.parse(fs.readFileSync(process.env.FILES_OUT, 'utf8'));
+  emit(args.includes('--paginate') ? entries : entries.slice(0, 30));
+}
+if (all.includes('graphql')) process.exit(1);
+if (all.includes('/comments') && all.includes('--method GET')) emit([]);
+if (all.includes('/issues/7/comments')) process.exit(0);
+if (all.includes('--json state,isDraft,mergeable')) {
+  emit({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE' });
+}
+if (all.includes('--json number,title')) {
+  emit({ number: 7, title: 't', headRefOid: 'c'.repeat(40), author: { login: 'maintainer' } });
+}
+process.exit(0);
+`,
+          { mode: 0o755 },
+        );
+
+        let n = 0;
+        const runResolve = (files) => {
+          const temp = join(dir, `t${n}`);
+          const out = join(dir, `out-${n}`);
+          mkdirSync(join(temp, 'verify-context'), { recursive: true });
+          n += 1;
+          writeFileSync(out, '');
+          writeFileSync(
+            filesOut,
+            JSON.stringify(
+              files.map((f) => (typeof f === 'string' ? { filename: f } : f)),
+            ),
+          );
+          const res = spawnSync('bash', ['-c', resolveScript], {
+            cwd: temp,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              PATH: `${dir}:${process.env.PATH}`,
+              FILES_OUT: filesOut,
+              GH_TOKEN: 'x',
+              GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+              GITHUB_RUN_ID: '1',
+              GITHUB_RUN_ATTEMPT: '1',
+              GITHUB_OUTPUT: out,
+              GITHUB_STEP_SUMMARY: '/dev/null',
+              RUNNER_TEMP: temp,
+              PR_NUMBER: '7',
+              RUN_URL: 'u',
+              VERIFY_TRUST: 'trusted',
+              SPONSORED_OID: '',
+            },
+          });
+          expect(res.status, res.stderr).toBe(0);
+          const outputs = {};
+          for (const l of readFileSync(out, 'utf8').split('\n')) {
+            const i = l.indexOf('=');
+            if (i > 0) outputs[l.slice(0, i)] = l.slice(i + 1);
+          }
+          return outputs;
+        };
+
+        // Positive control: the n/a branch IS reachable for a pure docs PR,
+        // so the rename assertion below cannot pass by never reaching it.
+        const pureDocs = runResolve(['docs/guide.md', 'README.txt']);
+        expect(pureDocs.verdict).toBe('n/a');
+        expect(pureDocs.decision).toBe('na');
+
+        // The rename authorize authorized must NOT come back as n/a.
+        for (const rename of [
+          {
+            filename: 'docs/archived.md',
+            previous_filename: 'packages/core/src/removed.ts',
+          },
+          {
+            filename: 'docs/ci-notes.md',
+            previous_filename: '.github/workflows/old.yml',
+          },
+        ]) {
+          const r = runResolve([rename]);
+          expect(r.verdict, JSON.stringify(rename)).not.toBe('n/a');
+          expect(r.decision, JSON.stringify(rename)).toBe('run');
+        }
+
+        // The java gate stays keyed on the NEW tree: a rename OUT of the
+        // Maven trees must not buy a JDK, a rename INTO them must.
+        const outOfJava = runResolve([
+          {
+            filename: 'docs/a.md',
+            previous_filename: 'packages/sdk-java/src/Main.java',
+          },
+        ]);
+        expect(outOfJava.decision).toBe('run');
+        expect(outOfJava.java).toBeUndefined();
+        const intoJava = runResolve([
+          {
+            filename: 'packages/sdk-java/src/Main.java',
+            previous_filename: 'docs/a.md',
+          },
+        ]);
+        expect(intoJava.java).toBe('true');
+
+        // A capped resolve listing must not decide either: 31 docs entries
+        // sort before the code file, so dropping --paginate here would read
+        // page 1 only and report n/a for a PR that changes production code.
+        const heavy = runResolve([
+          ...Array.from({ length: 31 }, (_, i) => `docs/d${i}.md`),
+          'packages/core/src/x.ts',
+        ]);
+        expect(heavy.decision).toBe('run');
+        expect(heavy.verdict).toBeUndefined();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

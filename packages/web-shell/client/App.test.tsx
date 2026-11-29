@@ -120,6 +120,9 @@ import type { ManagedAgentProvider } from './components/managed/managed-agent-pr
 import type { WorkspaceSelectorOption } from './components/WorkspaceSelector';
 import type { ComposerIntegrations } from './components/composer/composer-integrations';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-composer-integrations';
+import { DaemonTranscriptViewport } from './components/DaemonTranscriptViewport';
+import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
+import type { DaemonStatusCardRenderers } from './components/messages/daemon-status-cards-context';
 
 vi.mock('./components/managed/ManagedSessionsPage', async () => {
   const React = await import('react');
@@ -858,6 +861,51 @@ const {
     getStats: vi.fn().mockResolvedValue({}),
     getContextUsage: vi.fn().mockResolvedValue(paneContextFixture),
   };
+  const mockWorkspaceActions = {
+    setUiLanguage: vi.fn().mockImplementation(async (language: string) => ({
+      language,
+      outputLanguage: null,
+      refresh: { runtimes: 1, sessions: 1, failed: 0 },
+    })),
+    readWorkspaceFile: vi.fn().mockResolvedValue({
+      content: '',
+      truncated: false,
+    }),
+    stat: vi.fn().mockResolvedValue({
+      kind: 'stat',
+      path: '',
+      type: 'file',
+      sizeBytes: 0,
+      modifiedMs: 0,
+    }),
+    loadSkillsStatus,
+    loadProviders: vi.fn().mockResolvedValue({ current: null }),
+    getSubscriptionConfig: vi.fn().mockResolvedValue({ enabled: false }),
+    signOutSubscription: vi.fn().mockResolvedValue(undefined),
+    loadPreflight: vi.fn().mockResolvedValue(null),
+    loadEnv: vi.fn().mockResolvedValue(null),
+    loadMcpStatus: vi.fn().mockResolvedValue({ servers: [] }),
+    loadMcpTools: vi.fn().mockResolvedValue([]),
+    loadMcpResources: vi.fn().mockResolvedValue([]),
+    addWorkspace: vi.fn(),
+    addScratchWorkspace: vi.fn(),
+    suggestWorkspacePaths: vi.fn(),
+    pickWorkspaceDirectory: vi.fn(),
+    listScheduledTasks: vi.fn(),
+    listAutofixPrWatches: vi.fn().mockResolvedValue({
+      available: true,
+      watches: [],
+    }),
+    updateScheduledTask: vi.fn(),
+    deleteScheduledTask: vi.fn(),
+    runScheduledTask: vi.fn(),
+    assertScheduledTaskOwnerSelection: vi.fn().mockResolvedValue(undefined),
+    deleteModel: vi.fn().mockResolvedValue(undefined),
+    unarchiveSession: vi.fn().mockResolvedValue(undefined),
+    controlGoal: vi.fn().mockResolvedValue({
+      snapshot: { v: 2, activity: 'idle', goal: null },
+    }),
+  };
   return {
     mockCollectSystemInfo,
     mockConnection: connection,
@@ -874,50 +922,11 @@ const {
       brandSettled: false,
       status: 'connected' as 'connected' | 'error',
       client: workspaceClient,
+      actions: mockWorkspaceActions,
       refreshCapabilities: vi.fn(),
       refreshBrand: vi.fn(),
     },
-    mockWorkspaceActions: {
-      setUiLanguage: vi.fn().mockImplementation(async (language: string) => ({
-        language,
-        outputLanguage: null,
-        refresh: { runtimes: 1, sessions: 1, failed: 0 },
-      })),
-      readWorkspaceFile: vi.fn().mockResolvedValue({
-        content: '',
-        truncated: false,
-      }),
-      stat: vi.fn().mockResolvedValue({
-        kind: 'stat',
-        path: '',
-        type: 'file',
-        sizeBytes: 0,
-        modifiedMs: 0,
-      }),
-      loadSkillsStatus,
-      loadProviders: vi.fn().mockResolvedValue({ current: null }),
-      getSubscriptionConfig: vi.fn().mockResolvedValue({ enabled: false }),
-      signOutSubscription: vi.fn().mockResolvedValue(undefined),
-      loadPreflight: vi.fn().mockResolvedValue(null),
-      loadEnv: vi.fn().mockResolvedValue(null),
-      loadMcpStatus: vi.fn().mockResolvedValue({ servers: [] }),
-      loadMcpTools: vi.fn().mockResolvedValue([]),
-      loadMcpResources: vi.fn().mockResolvedValue([]),
-      addWorkspace: vi.fn(),
-      addScratchWorkspace: vi.fn(),
-      suggestWorkspacePaths: vi.fn(),
-      pickWorkspaceDirectory: vi.fn(),
-      listScheduledTasks: vi.fn(),
-      updateScheduledTask: vi.fn(),
-      deleteScheduledTask: vi.fn(),
-      runScheduledTask: vi.fn(),
-      assertScheduledTaskOwnerSelection: vi.fn().mockResolvedValue(undefined),
-      deleteModel: vi.fn().mockResolvedValue(undefined),
-      unarchiveSession: vi.fn().mockResolvedValue(undefined),
-      controlGoal: vi.fn().mockResolvedValue({
-        snapshot: { v: 2, activity: 'idle', goal: null },
-      }),
-    },
+    mockWorkspaceActions,
     mockMcp: {
       ensureRuntime: vi.fn().mockResolvedValue({}),
       runtimeStatus: vi.fn().mockResolvedValue({
@@ -1030,6 +1039,7 @@ const {
             promptLabel?: string,
           ) => void)
         | undefined,
+      daemonStatusCards: undefined as DaemonStatusCardRenderers | undefined,
       backgroundDetails: undefined as
         | ((turn: import('@qwen-code/sdk/daemon').DaemonBackgroundTurn) => void)
         | undefined,
@@ -1038,6 +1048,7 @@ const {
         | WebShellAssistantFeedbackOptions
         | undefined,
       latestMessageListProps: null as {
+        sessionViewportComponent?: unknown;
         onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
         turnFileChanges?: ReadonlyMap<string, readonly TurnOutputFileChange[]>;
         messages?: Array<{
@@ -1269,6 +1280,11 @@ const {
           workspaceCwd?: string,
         ) => Promise<void>;
         onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
+        onStartWatch?: (request: {
+          prompt: string;
+          workspaceCwd?: string;
+          sessionTitle?: string;
+        }) => Promise<void>;
       } | null,
       latestGoalsProps: null as {
         onCreateGoal?: (
@@ -1823,6 +1839,9 @@ vi.mock('./components/TranscriptViewport', async () => {
   const { useInteractionBlocker } = await import('./interactionBlockContext');
   const { useSubagentDetails } = await import('./subagentDetailsContext');
   const { useOpenTurnCalls } = await import('./turnCallsContext');
+  const { useDaemonStatusCards } = await import(
+    './components/messages/daemon-status-cards-context'
+  );
   const { useWebShellCustomization } = await import('./customization');
   function InteractionBlockerProbe() {
     const registerInteractionBlocker = useInteractionBlocker();
@@ -1875,6 +1894,7 @@ vi.mock('./components/TranscriptViewport', async () => {
       testState.latestMessageListProps = props;
       testState.backgroundDetails = useSubagentDetails()?.onOpenBackground;
       testState.openTurnCalls = useOpenTurnCalls();
+      testState.daemonStatusCards = useDaemonStatusCards();
       // The main transcript mounts inside mainChatCustomization, so this reads
       // the hostOwnsArtifactPreview value App derives from onRightPanelOpen.
       testState.capturedHostOwnsArtifactPreview =
@@ -2658,12 +2678,10 @@ vi.doMock('./components/StreamingStatus', async () => {
     StreamingStatus: ({
       startedAt,
       hasActivePrompt,
-      showPhrase,
       trailing,
     }: {
       startedAt?: number;
       hasActivePrompt?: boolean;
-      showPhrase?: boolean;
       trailing?: import('react').ReactNode;
     }) =>
       React.createElement(
@@ -2672,7 +2690,6 @@ vi.doMock('./components/StreamingStatus', async () => {
           'data-testid': 'streaming-status',
           'data-started-at': startedAt,
           'data-has-active-prompt': String(hasActivePrompt === true),
-          'data-show-phrase': String(showPhrase !== false),
         },
         testState.renderStreamingTrailing ? trailing : null,
       ),
@@ -3162,6 +3179,11 @@ vi.doMock('./components/dialogs/AutofixPrWatchesDialog', async () => {
     AutofixPrWatchesDialog: (props: {
       onRunPrompt?: (prompt: string, sessionId: string) => Promise<void>;
       onOpenSession?: (sessionId: string) => void;
+      onStartWatch?: (request: {
+        prompt: string;
+        workspaceCwd?: string;
+        sessionTitle?: string;
+      }) => Promise<void>;
     }) => {
       testState.latestPrWatchesProps = props;
       return React.createElement('div');
@@ -16078,6 +16100,7 @@ beforeEach(() => {
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
   testState.openTurnCalls = undefined;
+  testState.daemonStatusCards = undefined;
   testState.capturedHostOwnsArtifactPreview = undefined;
   testState.capturedAssistantFeedback = undefined;
   testState.latestBtwMessageProps = null;
@@ -16273,6 +16296,9 @@ beforeEach(() => {
   mockWorkspaceActions.controlGoal.mockResolvedValue({
     snapshot: { v: 2, activity: 'idle', goal: null },
   });
+  mockWorkspaceActions.listAutofixPrWatches
+    .mockReset()
+    .mockResolvedValue({ available: true, watches: [] });
   mockWorkspaceActions.loadPreflight.mockResolvedValue(null);
   mockWorkspaceActions.loadEnv.mockResolvedValue(null);
   mockCollectSystemInfo.mockImplementation(() => ({
@@ -17036,6 +17062,9 @@ describe('App live transcript boundary', () => {
       { id: 'assistant', role: 'assistant', content: 'ab' },
     ]);
     expect(testState.latestMessageListProps?.transcriptBlockCount).toBe(2);
+    expect(testState.latestMessageListProps?.sessionViewportComponent).toBe(
+      DaemonTranscriptViewport,
+    );
     expect(testState.snapshotCallOptions).toContainEqual({
       structuralOnly: true,
     });
@@ -18619,50 +18648,27 @@ describe('App conversation indicator keep-alive (#9487)', () => {
     );
   });
 
-  it.each([false, true, undefined])(
-    'applies loading phrase visibility (%s) before host customization',
-    async (enabled) => {
-      testState.sessionHasActivePrompt = true;
-      testState.settings =
-        enabled === undefined
-          ? []
-          : [
-              {
-                key: 'ui.accessibility.enableLoadingPhrases',
-                type: 'boolean',
-                label: 'Enable Loading Phrases',
-                category: 'UI',
-                requiresRestart: true,
-                default: true,
-                values: { effective: enabled },
-              },
-            ];
-      const loadingPhrases = () => ['Custom loading phrase'];
-      const { container, rerender } = renderApp({ loadingPhrases });
-      await flush();
-      const status = () =>
-        container.querySelector('[data-testid="streaming-status"]');
-      expect(status()?.getAttribute('data-show-phrase')).toBe(
-        String(enabled !== false),
-      );
-      testState.settings = [
-        {
-          key: 'ui.accessibility.enableLoadingPhrases',
-          type: 'boolean',
-          label: 'Enable Loading Phrases',
-          category: 'UI',
-          requiresRestart: true,
-          default: true,
-          values: { effective: enabled === false },
-        },
-      ];
-      rerender({ loadingPhrases });
-      await flush();
-      expect(status()?.getAttribute('data-show-phrase')).toBe(
-        String(enabled === false),
-      );
-    },
-  );
+  it('ignores deprecated loadingPhrases prop and legacy enableLoadingPhrases setting', async () => {
+    testState.sessionHasActivePrompt = true;
+    testState.settings = [
+      {
+        key: 'ui.accessibility.enableLoadingPhrases',
+        type: 'boolean',
+        label: 'Enable Loading Phrases (deprecated)',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        values: { effective: true },
+      },
+    ];
+    const loadingPhrases = vi.fn(() => ['Custom loading phrase']);
+    const { container } = renderApp({ loadingPhrases });
+    await flush();
+    expect(
+      container.querySelector('[data-testid="streaming-status"]'),
+    ).not.toBeNull();
+    expect(loadingPhrases).not.toHaveBeenCalled();
+  });
 
   it('keeps the indicator mounted and composer running through a silent gap', async () => {
     const composerFooterProps: WebShellComposerToolbarRenderInfo[] = [];
@@ -21125,6 +21131,10 @@ describe('App session callbacks', () => {
     expect(testState.latestChatEditorProps?.composerIntegrations).toBe(
       DAEMON_COMPOSER_INTEGRATIONS,
     );
+    expect(testState.latestMessageListProps?.sessionViewportComponent).toBe(
+      DaemonTranscriptViewport,
+    );
+    expect(testState.daemonStatusCards).toBe(DAEMON_STATUS_CARD_RENDERERS);
   });
 
   it('keeps primary Voice model reads and writes on legacy routes', async () => {
@@ -50300,6 +50310,90 @@ describe('App session callbacks', () => {
     expect(swipe(document.body)).toBe(true);
   });
 
+  it('allows touch scrolling and preserves the sidebar drawer on Escape while a session action sheet or dropdown menu is open', async () => {
+    const shellRef = createRef<WebShellApi>();
+    const { container } = renderApp({ sidebar: true, shellRef });
+    await flush();
+
+    await act(async () => {
+      shellRef.current?.openSessionDrawer();
+      await Promise.resolve();
+    });
+    const drawer = container.querySelector(
+      '[data-sidebar-shell][role="dialog"]',
+    );
+    expect(drawer).not.toBeNull();
+
+    // Simulate a portaled SessionActionSheet and DropdownMenu mounted outside
+    // [data-sidebar-shell].
+    const sheet = document.createElement('div');
+    sheet.setAttribute('data-web-shell-session-action-sheet', '');
+    sheet.setAttribute('data-state', 'open');
+    const sheetChild = document.createElement('div');
+    sheet.appendChild(sheetChild);
+    const menu = document.createElement('div');
+    menu.setAttribute('data-slot', 'dropdown-menu-content');
+    menu.setAttribute('data-state', 'open');
+    const menuChild = document.createElement('div');
+    menu.appendChild(menuChild);
+    document.body.append(sheet, menu);
+
+    try {
+      const swipe = (target: EventTarget | null) => {
+        const event = new Event('touchmove', {
+          bubbles: true,
+          cancelable: true,
+        });
+        target?.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+
+      expect(swipe(sheet)).toBe(false);
+      expect(swipe(sheetChild)).toBe(false);
+      expect(swipe(menu)).toBe(false);
+      expect(swipe(menuChild)).toBe(false);
+
+      // Escape fired from the underlying sidebar trigger must not close the
+      // mobile sidebar drawer while the session action sheet or dropdown menu
+      // is open.
+      act(() => {
+        drawer!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await flush();
+      expect(
+        container.querySelector('[data-sidebar-shell][role="dialog"]'),
+      ).not.toBeNull();
+
+      sheet.remove();
+      act(() => {
+        drawer!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await flush();
+      expect(
+        container.querySelector('[data-sidebar-shell][role="dialog"]'),
+      ).not.toBeNull();
+
+      // Once every overlay is gone, Escape closes the sidebar drawer itself.
+      menu.remove();
+      act(() => {
+        drawer!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await flush();
+      expect(
+        container.querySelector('[data-sidebar-shell][role="dialog"]'),
+      ).toBeNull();
+    } finally {
+      sheet.remove();
+      menu.remove();
+    }
+  });
+
   it('keeps the real session search scrollable and dismissible over the drawer', async () => {
     const shellRef = createRef<WebShellApi>();
     const { container } = renderApp({ sidebar: true, shellRef });
@@ -54485,9 +54579,117 @@ describe('App session callbacks', () => {
   });
 
   it.each([
-    ['fast-model selection', ['open-fast-model', 'model-select']],
-    ['settings language change', ['change-language-workspace']],
+    [
+      'an active turn',
+      () => {
+        testState.sessionHasActivePrompt = true;
+      },
+    ],
+    [
+      'a streaming turn',
+      () => {
+        testState.streamingState = 'responding';
+      },
+    ],
+    [
+      'a Goal',
+      () => {
+        mockConnection.goalState = activeGoalSnapshot('keep working');
+      },
+    ],
   ])(
+    'applies a settings UI language change during %s',
+    async (_label, setup) => {
+      const onToast = vi.fn();
+      const onLanguageResolved = vi.fn();
+      setup();
+      const { container } = renderApp({ onToast, onLanguageResolved });
+      await flush();
+      testState.prompt = '/settings';
+      await clickSubmit(container);
+      await flush();
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="change-language-workspace"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(mockWorkspaceActions.setUiLanguage).toHaveBeenCalledWith(
+        'en',
+        'workspace',
+        expect.any(String),
+      );
+      // The switch has to reach the interface, not just the write: the
+      // optimistic apply is what the user sees while the turn keeps running.
+      expect(onLanguageResolved).toHaveBeenCalledWith('en');
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(onToast).not.toHaveBeenCalledWith('error', expect.anything());
+    },
+  );
+
+  it.each([
+    [
+      'an active turn',
+      () => {
+        testState.sessionHasActivePrompt = true;
+      },
+      "The output language can't be changed while the session is busy. Try again when it's idle.",
+    ],
+    [
+      'a streaming turn',
+      () => {
+        testState.streamingState = 'responding';
+      },
+      "The output language can't be changed while the session is busy. Try again when it's idle.",
+    ],
+    [
+      'a Goal',
+      () => {
+        mockConnection.goalState = activeGoalSnapshot('keep working');
+      },
+      "The output language can't be changed while a Goal owns this session or its state is still loading.",
+    ],
+    [
+      'a hydrating Goal state',
+      () => {
+        mockConnection.goalState = undefined;
+      },
+      "The output language can't be changed while a Goal owns this session or its state is still loading.",
+    ],
+  ])(
+    'rejects a settings output language change during %s without a slash-command error',
+    async (_label, setup, expectedToast) => {
+      const onToast = vi.fn();
+      setup();
+      const { container } = renderApp({ onToast });
+      await flush();
+      testState.prompt = '/settings';
+      await clickSubmit(container);
+      await flush();
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="change-output-language"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(onToast.mock.calls.filter(([level]) => level === 'error')).toEqual(
+        [['error', expectedToast]],
+      );
+    },
+  );
+
+  it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
     'shows the Goal-specific rejection for a blocked %s',
     async (_label, actions) => {
       const onToast = vi.fn();
@@ -54515,10 +54717,7 @@ describe('App session callbacks', () => {
     },
   );
 
-  it.each([
-    ['fast-model selection', ['open-fast-model', 'model-select']],
-    ['settings language change', ['change-language-workspace']],
-  ])(
+  it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
     'blocks %s before the first stream event reaches the client',
     async (_label, actions) => {
       const onToast = vi.fn();
@@ -58708,6 +58907,416 @@ describe('App PR watches from another context', () => {
       vi.clearAllTimers();
     },
   );
+
+  it('starts /autofix-pr in a fresh trusted workspace session and refuses untrusted targets', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+        {
+          id: 'untrusted',
+          cwd: '/tmp/untrusted',
+          primary: false,
+          trusted: false,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    mockConnection.sessionId = 'existing-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+
+    const { container, rerender } = renderApp();
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    const onStartWatch = testState.latestPrWatchesProps?.onStartWatch;
+    expect(typeof onStartWatch).toBe('function');
+
+    let untrustedErr: unknown;
+    await act(async () => {
+      try {
+        await onStartWatch!({
+          prompt: '/autofix-pr https://github.com/o/r/pull/99',
+          workspaceCwd: '/tmp/untrusted',
+          sessionTitle: 'Autofix PR #99',
+        });
+      } catch (err) {
+        untrustedErr = err;
+      }
+    });
+    expect(untrustedErr).toBeInstanceOf(Error);
+    expect(mockSessionActions.clearSession).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+
+    mockSessionActions.createSession.mockResolvedValue({
+      sessionId: 'new-autofix-session',
+    });
+    mockSessionActions.sendPrompt.mockImplementation(
+      (_text: string, opts?: { onAdmitted?: () => void }) => {
+        opts?.onAdmitted?.();
+        return Promise.resolve();
+      },
+    );
+    let settled = false;
+    let startError: unknown;
+    let startPromise!: Promise<void>;
+    await act(async () => {
+      startPromise = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #42',
+      })
+        .then(() => {
+          settled = true;
+        })
+        .catch((err) => {
+          startError = err;
+        });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(settled).toBe(false);
+
+    mockConnection.sessionId = undefined;
+    rerender();
+    await flush();
+    await startPromise;
+    expect(startError).toBeUndefined();
+    expect(settled).toBe(true);
+    expect(mockSessionActions.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceCwd: '/tmp/project',
+        sessionContext: { kind: 'workspace', cwd: '/tmp/project' },
+      }),
+    );
+    expect(mockSessionActions.renameSession).toHaveBeenCalledWith(
+      'Autofix PR #42',
+    );
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+      '/autofix-pr https://github.com/o/r/pull/42',
+      expect.any(Object),
+    );
+  });
+
+  it('exposes onStartWatch when primary is untrusted but a trusted secondary workspace exists', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/untrusted-primary',
+          primary: true,
+          trusted: false,
+          kind: 'ordinary',
+        },
+        {
+          id: 'secondary',
+          cwd: '/tmp/trusted-secondary',
+          primary: false,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    const { container } = renderApp();
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(typeof testState.latestPrWatchesProps?.onStartWatch).toBe(
+      'function',
+    );
+  });
+
+  it('disarms the carried autofix manual title when the new-session latch times out and rejects on unmount', async () => {
+    vi.useFakeTimers();
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    mockConnection.sessionId = 'stuck-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+
+    const { container, unmount } = renderApp();
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    const onStartWatch = testState.latestPrWatchesProps!.onStartWatch!;
+
+    let timeoutErr: unknown;
+    await act(async () => {
+      const p = onStartWatch({
+        prompt: '/autofix-pr https://github.com/o/r/pull/55',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #55',
+      }).catch((err) => {
+        timeoutErr = err;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      vi.advanceTimersByTime(31_000);
+      await p;
+    });
+    expect(timeoutErr).toBeInstanceOf(Error);
+
+    // Subsequent ordinary send on a fresh draft must NOT inherit the timed-out title.
+    mockConnection.sessionId = undefined;
+    mockSessionActions.createSession.mockResolvedValue({
+      sessionId: 'ordinary-session',
+    });
+    mockSessionActions.renameSession.mockClear();
+    testState.prompt = 'ordinary question';
+    await clickSubmit(container);
+    await flush();
+    expect(mockSessionActions.renameSession).not.toHaveBeenCalledWith(
+      'Autofix PR #55',
+    );
+
+    // Unmounting while a latch waits rejects with AbortError instead of hanging.
+    mockConnection.sessionId = 'stuck-again';
+    let unmountErr: unknown;
+    let unmountPromise!: Promise<void>;
+    await act(async () => {
+      unmountPromise = onStartWatch({
+        prompt: '/autofix-pr https://github.com/o/r/pull/56',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #56',
+      }).catch((err) => {
+        unmountErr = err;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    unmount();
+    await unmountPromise;
+    expect(unmountErr).toBeInstanceOf(DOMException);
+    expect((unmountErr as DOMException).name).toBe('AbortError');
+    vi.useRealTimers();
+  });
+
+  it('rejects a waiting autofix start with AbortError when runTaskManually supersedes it, preserves winning title on same-PR supersede, and localizes timeout error', async () => {
+    vi.useFakeTimers();
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    mockConnection.sessionId = 'existing-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    mockSessionActions.createSession.mockResolvedValue({
+      sessionId: 'new-autofix-session',
+    });
+    mockSessionActions.sendPrompt.mockImplementation(
+      (_text: string, opts?: { onAdmitted?: () => void }) => {
+        opts?.onAdmitted?.();
+        return Promise.resolve();
+      },
+    );
+
+    const { container, rerender } = renderApp({ language: 'zh-CN' });
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    const { onStartWatch, onRunPrompt } = testState.latestPrWatchesProps!;
+
+    // R2-1: runTaskManually superseding a waiting onStartWatch rejects it immediately with AbortError.
+    let supersededByBoundErr: unknown;
+    let firstWaiting!: Promise<void>;
+    await act(async () => {
+      firstWaiting = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/40',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #40',
+      }).catch((err) => {
+        supersededByBoundErr = err;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      void onRunPrompt!(
+        '/autofix-pr stop 12',
+        'other-session',
+        '/tmp/project',
+      ).catch(() => {});
+      await Promise.resolve();
+    });
+    await firstWaiting;
+    expect(supersededByBoundErr).toBeInstanceOf(DOMException);
+    expect((supersededByBoundErr as DOMException).name).toBe('AbortError');
+
+    // R2-6 + R2-8: superseding a waiting start for the SAME PR #42 rejects the
+    // first with AbortError without clearing the winning run's carried title
+    // and without showing a failure toast.
+    mockConnection.sessionId = 'existing-session';
+    mockSessionActions.renameSession.mockClear();
+    let firstSamePrErr: unknown;
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    await act(async () => {
+      p1 = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #42',
+      }).catch((err) => {
+        firstSamePrErr = err;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      p2 = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #42',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await p1;
+    expect(firstSamePrErr).toBeInstanceOf(DOMException);
+    expect((firstSamePrErr as DOMException).name).toBe('AbortError');
+    expect(document.body.textContent).not.toContain(
+      'superseded by another run',
+    );
+
+    mockConnection.sessionId = undefined;
+    rerender();
+    await flush();
+    await p2;
+    expect(mockSessionActions.renameSession).toHaveBeenCalledWith(
+      'Autofix PR #42',
+    );
+
+    // R2-9: timeout rejects with localized zh-CN copy instead of raw English.
+    mockConnection.sessionId = 'stuck-zh';
+    rerender();
+    let zhTimeoutErr: unknown;
+    await act(async () => {
+      const p = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/91',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #91',
+      }).catch((err) => {
+        zhTimeoutErr = err;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      vi.advanceTimersByTime(31_000);
+      await p;
+    });
+    expect(zhTimeoutErr).toBeInstanceOf(Error);
+    expect((zhTimeoutErr as Error).message).toBe('启动 /autofix-pr 失败');
+    expect((zhTimeoutErr as Error).message).not.toContain('Timed out');
+
+    // B2 concurrency: if Run 1's clearSession resolves AFTER Run 2 starts,
+    // Run 1 aborts without clobbering Run 2's latch or carried title.
+    let resolveClear1!: () => void;
+    mockSessionActions.clearSession
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveClear1 = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(undefined);
+    mockSessionActions.renameSession.mockClear();
+    mockSessionActions.sendPrompt.mockClear();
+    mockConnection.sessionId = 'slow-clear';
+    rerender();
+
+    let slowRun1Err: unknown;
+    let slowRun1!: Promise<void>;
+    let fastRun2!: Promise<void>;
+    await act(async () => {
+      slowRun1 = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #42',
+      }).catch((err) => {
+        slowRun1Err = err;
+      });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fastRun2 = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42 --once',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #42',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      resolveClear1();
+      await slowRun1;
+    });
+    expect(slowRun1Err).toBeInstanceOf(DOMException);
+    expect((slowRun1Err as DOMException).name).toBe('AbortError');
+
+    mockConnection.sessionId = undefined;
+    rerender();
+    await flush();
+    await fastRun2;
+    expect(mockSessionActions.renameSession).toHaveBeenCalledWith(
+      'Autofix PR #42',
+    );
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+      '/autofix-pr https://github.com/o/r/pull/42 --once',
+      expect.any(Object),
+    );
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
 });
 
 describe('App /goal command', () => {
