@@ -3449,10 +3449,7 @@ describe('payload consistency — refuse before GitHub sees it', () => {
         { path: 'a.ts', line: 12, body: '**[Critical]** Drops the error.' },
       ],
     });
-    // The trusted publisher's invocation passes --host and no --skill-args
-    // (review-publish-comment.mjs); the fork lane's draft is accepted on that
-    // evidence instead of a review-session recording, so this case models it
-    // exactly.
+    // The trusted publisher supplies explicit authorization and --host.
     withVerifyEnv(() =>
       runSubmit({
         ...authorized({ review, commentOnly: true }),
@@ -3483,11 +3480,19 @@ describe('trusted CI COMMENT-only publication', () => {
     };
   }
 
-  it('COMMENT-only alone never authorizes an unapproved review', () => {
-    runSubmit(args({ commentOnly: true }));
-    expect(process.exitCode).toBe(3);
-    expect(ghMock).not.toHaveBeenCalled();
-  });
+  it.each([false, true])(
+    'requires authorization for a draft with an explicit host (COMMENT-only: %s)',
+    (commentOnly) => {
+      runSubmit({
+        ...args({ commentOnly }),
+        review: file(`review-${seq++}.json`, JSON.stringify(forkDraft())),
+        host: 'github.com',
+        skillArgs: undefined,
+      });
+      expect(process.exitCode).toBe(3);
+      expect(ghMock).not.toHaveBeenCalled();
+    },
+  );
 
   it('accepts the fork lane draft under COMMENT-only', () => {
     // Refusing this shape here means every fork review dies after the agent

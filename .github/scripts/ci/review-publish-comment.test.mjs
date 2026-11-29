@@ -268,19 +268,19 @@ test('a review that closed during the long submit posts nothing more', () => {
   }
 });
 
-test('a CLI refusal is a completed publication, not a failed job', () => {
+test('a CLI refusal fails publication without a salvage notice', () => {
   const f = fixture();
   try {
-    // Exit 3 is the CLI's refusal shape (submit.ts: stderr line,
-    // {"posted":false}, status 3). It must not redden the required check or
-    // swallow the salvage note (R3-13).
-    f.run({
-      REVIEW_COMPLETED: 'true',
-      ALLOW_STALE: 'true',
-      NPM_STATUS: '3',
-    });
+    assert.throws(() =>
+      f.run({
+        REVIEW_COMPLETED: 'true',
+        ALLOW_STALE: 'true',
+        NPM_STATUS: '3',
+      }),
+    );
     const log = f.logText();
-    assert.match(log, /qwen-review-salvaged a{40}/);
+    assert.match(log, /npm run dev/);
+    assert.doesNotMatch(log, /qwen-review-salvaged/);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }

@@ -2342,7 +2342,7 @@ jobs:
                 "QWEN_CI_REVIEW_PR_NUMBER=$QWEN_CI_REVIEW_PR_NUMBER"
                 "QWEN_CI_REVIEW_EXPECTED_HEAD_SHA=$QWEN_CI_REVIEW_EXPECTED_HEAD_SHA"
                 "QWEN_CI_REVIEW_SALVAGE_OK_FILE=$QWEN_CI_REVIEW_SALVAGE_OK_FILE"
-                "QWEN_REVIEW_SALVAGE_POST=$QWEN_REVIEW_SALVAGE_POST"
+                "QWEN_REVIEW_SALVAGE_POST=${QWEN_REVIEW_SALVAGE_POST:-}"
                 "QWEN_REVIEW_AUTOMATIC=$QWEN_REVIEW_AUTOMATIC"
                 "QWEN_REVIEW_DEADLINE_EPOCH=$QWEN_REVIEW_DEADLINE_EPOCH"
                 "QWEN_REVIEW_DEADLINE_RESERVE_SECONDS=$QWEN_REVIEW_DEADLINE_RESERVE_SECONDS"
@@ -3507,16 +3507,6 @@ jobs:
           # earlier steps or dropped into agent-writable dirs stay inert
           # (the interpreter itself is pinned absolutely on the step).
           PATH=/usr/bin:/bin
-          # The scout resolves nothing through an untrusted name: with the
-          # replay seam set, a PATH stub may stand in (the macOS lane ships no
-          # GNU coreutils or runuser); production's empty seam leaves the
-          # pins below exactly as before.
-          BOUNDED_TIMEOUT=timeout
-          PRIVILEGE_DROP=/usr/sbin/runuser
-          if [ -n "${STUB_PATH:-}" ]; then
-            BOUNDED_TIMEOUT="$STUB_PATH/timeout"
-            PRIVILEGE_DROP="$STUB_PATH/runuser"
-          fi
           # The value rides find's -name patterns — pin it to digits so a
           # dispatch-supplied string can never widen the glob.
           case "${PR_NUMBER}" in
@@ -3542,14 +3532,7 @@ jobs:
           echo "dir=${STAGE}" >> "${GITHUB_OUTPUT}"
           if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
             draft="$STAGE/qwen-review-pr-${PR_NUMBER}-review.json"
-            # The redirection must run AS the agent: written outside the
-            # runuser, the shell running as root creates the file root-owned
-            # 0644 in a 0700 agent dir — failing against the runner's own
-            # privilege drop, succeed as-is on a plain user — so the shell
-            # that opens the file is the one `sh -c` hands to review-agent.
-            if ! "$BOUNDED_TIMEOUT" 5s "$PRIVILEGE_DROP" -u review-agent -- \
-              /bin/sh -c 'exec cat -- "$1"' sh "$REVIEW_SCRATCH/review.json" \
-              > "$draft" 2>/dev/null; then
+            if ! timeout 5s /usr/sbin/runuser -u review-agent -- /usr/bin/head -c 8388609 -- "$REVIEW_SCRATCH/review.json" > "$draft" 2>/dev/null; then
               rm -f -- "$draft"
             fi
             exit 0

@@ -224,6 +224,9 @@ describe('qwen pr review runner routing', () => {
     expect(review.run).not.toContain('docker inspect');
     expect(review.run).toContain('-u SECURITY_GITHUB_TOKEN -u GITHUB_TOKEN');
     expect(review.run).toContain('if [ "$FORK_LIFECYCLE_REVIEW" = \'true\' ]');
+    expect(agentLaunch).toContain(
+      'QWEN_REVIEW_SALVAGE_POST=${QWEN_REVIEW_SALVAGE_POST:-}',
+    );
 
     // The fork allowlist is an explicit `env -i` list, so every operator
     // decision the agent reads must be named there too. Two independent

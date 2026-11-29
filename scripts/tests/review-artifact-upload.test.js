@@ -21,6 +21,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -420,10 +421,7 @@ describe('review artifact upload — the stage step, extracted and run', () => {
       const runnerTemp = mkdtempSync(join(tmpdir(), 'review-stage-temp-'));
       const cwd = mkdtempSync(join(tmpdir(), 'review-stage-cwd-'));
       const scratch = mkdtempSync(join(tmpdir(), 'review-stage-scratch-'));
-      // The step pins PATH and calls runuser absolutely; the replay seam
-      // resolves both through a directory on every host (macOS ships neither
-      // GNU coreutils nor runuser). The unprivileged user is a no-op here,
-      // and the real copy still exercises the branch.
+      // The local replay supplies only the host-specific Linux utilities.
       const stubDir = join(runnerTemp, 'bounded-stubs');
       mkdirSync(stubDir, { recursive: true });
       writeFileSync(
@@ -436,15 +434,20 @@ describe('review artifact upload — the stage step, extracted and run', () => {
         '#!/bin/bash\nwhile [ "$1" != "--" ]; do shift; done\nshift\ncmd="$1"\nshift\nexec "$cmd" "$@"\n',
         { mode: 0o755 },
       );
+      const pinnedLaunch = 'timeout 5s /usr/sbin/runuser -u review-agent --';
+      expect(stageStep.run).toContain(pinnedLaunch);
+      const replay = stageStep.run.replace(
+        pinnedLaunch,
+        '"$STUB_PATH/timeout" 5s "$STUB_PATH/runuser" -u review-agent --',
+      );
       const stage = () => {
         const githubOutput = join(runnerTemp, 'gho');
         writeFileSync(githubOutput, '');
-        const out = spawnSync('bash', ['-c', stageStep.run], {
+        const out = spawnSync('bash', ['-c', replay], {
           cwd,
           env: {
             PATH: process.env.PATH,
             STUB_PATH: stubDir,
-            STEP_SOURCE: stageStep.run,
             RUNNER_TEMP: runnerTemp,
             GITHUB_OUTPUT: githubOutput,
             PR_NUMBER: '42',
@@ -491,6 +494,11 @@ describe('review artifact upload — the stage step, extracted and run', () => {
           '{}',
         );
         expect(readdirSync(stage())).toEqual(['qwen-review-pr-42-review.json']);
+        const cap = 8 * 1024 * 1024 + 1;
+        writeFileSync(join(scratch, 'review.json'), Buffer.alloc(cap + 1));
+        expect(
+          statSync(join(stage(), 'qwen-review-pr-42-review.json')).size,
+        ).toBe(cap);
         // A draft that vanished before staging leaves an empty directory the
         // upload publishes as nothing, not a stale copy.
         rmSync(join(scratch, 'review.json'));

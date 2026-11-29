@@ -105,12 +105,6 @@ export interface WriteAuthorizationRequest {
    * an absent host IS github.com there and the comparison stands.
    */
   absentHostFollowsRecording?: boolean;
-  /**
-   * The write is the fork lane's draft: findings plus state, no verdict and
-   * no body. It is data for the trusted publisher, never a post of its own,
-   * so "where to post" is the only thing its recording must supply.
-   */
-  forkDraft?: boolean;
 }
 
 /**
@@ -359,31 +353,6 @@ export function reviewWriteAuthorization(req: WriteAuthorizationRequest): {
   try {
     raw = readFileSync(path, 'utf8');
   } catch {
-    if (req.forkDraft) {
-      // The fork lane submits a draft the TRUSTED publisher composes, so its
-      // recording must vouch only for the write's PLATFORM; the
-      // verdict/comment semantics are the publisher's to enforce, and
-      // demanding them here refuses every fork review after the agent
-      // finished (R3-7). Nothing recorded, or no host asserted there and
-      // none passed, names no platform — so the gate below stays shut.
-      const asserted = req.host ?? lookupRecordedHost(req).host;
-      if (asserted === undefined) {
-        return {
-          ok: false,
-          cls: 'unbound',
-          why:
-            `no review arguments were recorded at ${path} and no --host ` +
-            'names the platform the fork draft targets',
-        };
-      }
-      return {
-        ok: true,
-        why:
-          'the fork draft names its platform; the trusted publisher ' +
-          'composes the verdict and body',
-        recordedHost: req.host,
-      };
-    }
     // No args file means no arguments — which means no `--comment`. Fail
     // closed: a missing authorisation record is not an absent objection.
     // The wording must not send a setting-driven operator to type a flag

@@ -225,39 +225,28 @@ if (state && typeof state === 'object') {
 writeFileSync(reviewPath, JSON.stringify({ commit_id, comments, state }), {
   mode: 0o600,
 });
-// Exit 3 is the CLI's one refusal shape — a verdict it will not post, e.g. a
-// draft carrying a hand-typed event. That is the publisher doing its job,
-// not a failed job: the reason is in the log and the run stays green. Any
-// other status is a real failure and still throws.
 function submit() {
-  try {
-    execFileSync(
-      'npm',
-      [
-        'run',
-        'dev',
-        '--',
-        'review',
-        'submit',
-        '--pr',
-        String(pr),
-        '--repo',
-        repository,
-        '--review',
-        reviewPath,
-        '--host',
-        'github.com',
-        '--user-authorized',
-        '--comment-only',
-      ],
-      { stdio: 'inherit', cwd: process.env.GITHUB_WORKSPACE || process.cwd() },
-    );
-  } catch (error) {
-    if (error?.status !== 3) throw error;
-    console.warn(
-      '::warning::The trusted CLI refused this draft; nothing was posted.',
-    );
-  }
+  execFileSync(
+    'npm',
+    [
+      'run',
+      'dev',
+      '--',
+      'review',
+      'submit',
+      '--pr',
+      String(pr),
+      '--repo',
+      repository,
+      '--review',
+      reviewPath,
+      '--host',
+      'github.com',
+      '--user-authorized',
+      '--comment-only',
+    ],
+    { stdio: 'inherit', cwd: process.env.GITHUB_WORKSPACE || process.cwd() },
+  );
 }
 // The submit is minutes long (tsx boot plus the full submit path), so the
 // gate's snapshot is stale: re-read the live state and head immediately
