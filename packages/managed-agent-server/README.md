@@ -2193,7 +2193,8 @@ Broker and Workspace ownership. Cross-host takeover, physical-ownership
 handoff between hosts, real providers, and mixed-version clusters also need
 their own acceptance.
 
-The `--big-output` long-answer mode is also Workspace-bound:
+The Linux Hosted failover job runs the Workspace-bound `--big-output`
+long-answer scenario:
 
 ```bash
 npm run test:e2e:managed-big-output
@@ -2202,10 +2203,10 @@ npm run test:e2e:managed-big-output
 It streams a long answer, verifies the complete public text and stored record,
 deletes the original Harness and Runtime homes, and checks the complete answer
 in a cold replacement's model context. A short answer remains inline, and the
-scenario executes no tools. On Linux the runner registers the local Runtime
-durably, so the replacement Broker reconciles the persisted Workspace binding
-before admitting the second Turn instead of retrying an empty process registry;
-no tool takeover is exercised either way.
+scenario executes no tools. The runner registers the local Runtime durably, so
+the replacement Broker reconciles the persisted Workspace binding before
+admitting the second text-only Turn instead of retrying an empty process
+registry; no tool takeover is exercised either way.
 
 A zero-delay run checks the real-model path as shown above; a controlled
 cold-start delay additionally tests serial preparation before model output:
