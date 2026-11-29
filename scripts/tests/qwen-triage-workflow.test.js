@@ -1746,7 +1746,9 @@ describe('qwen-triage verify workflow', () => {
     expect(verifyJob.if).toContain("github.event_name == 'workflow_dispatch'");
     expect(verifyJob.if).toContain("github.event.inputs.verify_pr != ''");
     expect(verifyJob.if).toContain("github.event.issue.state == 'open'");
-    expect(verifyJob.if).toContain("vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'");
+    expect(verifyJob.if).toContain(
+      "vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'",
+    );
     expect(verifyJob.concurrency.group).toContain(
       'github.event.issue.number || github.event.inputs.verify_pr',
     );
