@@ -301,7 +301,7 @@ public interface HarnessConnector extends AutoCloseable {
     public SourceStream stream(String tenantId, String sessionId, long lastEventId,
             String eventEpoch);
 
-    /** Reads only an existing original attachment; it must never load or take over execution. */
+    /** Reattaches cold observations passively on the original boot without driving continuation. */
     public default SourceStream observeStream(String tenantId, String sessionId, String bootId,
             long lastEventId, String eventEpoch) {
         throw new UnsupportedOperationException("Read-only Harness observation is unavailable");

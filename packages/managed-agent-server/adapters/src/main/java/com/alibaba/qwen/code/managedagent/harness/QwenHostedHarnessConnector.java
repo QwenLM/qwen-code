@@ -1326,7 +1326,12 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     public SourceStream observeStream(String tenantId, String sessionId, String bootId,
             long lastEventId, String eventEpoch) {
         requireShellApproval(sessions.requireSession(tenantId, sessionId));
-        HarnessSessionRef ref = attachments.get(attachmentKey(tenantId, sessionId));
+        AttachmentKey key = attachmentKey(tenantId, sessionId);
+        HarnessSessionRef ref = attachments.get(key);
+        if (ref == null) {
+            createOrLoad(tenantId, sessionId, true, true);
+            ref = attachments.get(key);
+        }
         if (bootId == null || ref == null || !bootId.equals(ref.getHarnessBootId())) {
             throw new IllegalStateException("Original Harness attachment is unavailable");
         }
