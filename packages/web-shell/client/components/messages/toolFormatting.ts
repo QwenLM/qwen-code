@@ -206,6 +206,21 @@ export function truncateText(text: string, max: number): string {
   return text.slice(0, max) + '...';
 }
 
+/**
+ * Caps text that has already been control-character escaped. Escapes can grow
+ * a payload up to six characters per input character, so the cap has to be
+ * applied to the escaped form; a cut that lands inside a \uXXXX escape is
+ * backed off to the last complete escape so the rendered text never shows half
+ * an escape.
+ */
+export function capEscapedText(text: string, limit: number): string {
+  const escaped = sanitizeControlChars(truncateText(text, limit));
+  if (escaped.length <= limit) return escaped;
+  const head = escaped.slice(0, limit);
+  const partial = /\\u[0-9a-f]{0,3}$|\\$/.exec(head);
+  return `${partial ? head.slice(0, partial.index) : head}...`;
+}
+
 /** Longest payload stretch a transcript card renders before "Show more". */
 export const MAX_TOOL_PAYLOAD_LENGTH = 4000;
 

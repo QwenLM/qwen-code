@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ACPToolCall } from '../../adapters/types';
 import {
+  capEscapedText,
   EXPANDED_TOOL_PAYLOAD_LENGTH,
   extractRawOutputText,
   formatJsonPayload,
@@ -94,6 +95,29 @@ describe('toolFormatting', () => {
           tool({ toolName: 'exec_command', args: { source: 'echo hi' } }),
         ),
       ).toBeUndefined();
+    });
+  });
+
+  describe('capEscapedText', () => {
+    it('leaves text that fits untouched, escapes included', () => {
+      expect(capEscapedText('const a = 1;\n\tx();', 40)).toBe(
+        'const a = 1;\n\tx();',
+      );
+    });
+
+    it('caps an escape-dense payload without leaving half an escape', () => {
+      const shown = capEscapedText('\x01'.repeat(10), 20);
+      expect(shown).toBe('\\u0001\\u0001\\u0001...');
+    });
+
+    it('backs off a cut that lands inside a \\uXXXX escape', () => {
+      // The escape starts one and three characters before the cap.
+      expect(capEscapedText('a'.repeat(19) + '\x01', 20)).toBe(
+        'a'.repeat(19) + '...',
+      );
+      expect(capEscapedText('a'.repeat(17) + '\x01', 20)).toBe(
+        'a'.repeat(17) + '...',
+      );
     });
   });
 

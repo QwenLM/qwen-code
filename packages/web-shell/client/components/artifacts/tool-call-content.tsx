@@ -9,6 +9,7 @@ import type { DaemonToolTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { isShellResultDisplay } from '@qwen-code/sdk/daemon';
 import type { ACPToolCall } from '../../adapters/types';
 import {
+  capEscapedText,
   extractText,
   getExecSource,
   isShellToolName,
@@ -51,11 +52,7 @@ export function ToolCallDetail({
       return undefined;
     }
   }, [text, language]);
-  // Escape before capping, in ToolPayloadBlock's order: escapes can grow the
-  // text past the cap, and raw C0/bidi bytes must not reach the DOM.
-  const escaped = sanitizeControlChars(truncateText(json ?? text, limit));
-  const displayed =
-    escaped.length > limit ? truncateText(escaped, limit) : escaped;
+  const displayed = capEscapedText(json ?? text, limit);
   const fenceLanguage = language ?? (json !== undefined ? 'json' : undefined);
   return fenceLanguage !== undefined ? (
     <div className={styles.json}>

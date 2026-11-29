@@ -10,6 +10,7 @@ import {
   reduceDaemonTranscriptEvents,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { MAX_DETAIL_LENGTH } from './tool-call-content';
 import { WEB_SHELL_TURN_INDEX_PAGE_SIZE } from '../../constants/sessions';
 
 const {
@@ -936,6 +937,27 @@ it('escapes control characters in exec source', () => {
   expect(text).not.toContain('\x1b');
   expect(text).not.toContain('\x07');
   expect(text).not.toContain('\u202e');
+});
+
+it('caps an escape-dense exec source without cutting an escape in half', () => {
+  // Each U+0001 expands to six characters, so 1000 of them outgrow the cap.
+  const source = '\x01'.repeat(1000);
+  transcript.blocks = [
+    userBlock('u1', 1),
+    toolBlock({
+      id: 'exec',
+      toolCallId: 'exec',
+      toolName: 'exec',
+      rawInput: { source },
+      rawOutput: 'done',
+    }),
+  ];
+  const view = render(<TurnCallsPanel turnId="u1" />);
+  for (const button of view.querySelectorAll<HTMLButtonElement>('li > button'))
+    act(() => button.click());
+  const text = view.querySelector('li pre code')?.textContent ?? '';
+  expect(text.length).toBeLessThanOrEqual(MAX_DETAIL_LENGTH + 3);
+  expect(text.slice(-9)).toBe('\\u0001...');
 });
 
 it('renders an empty state when the turn has no calls', () => {

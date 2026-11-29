@@ -65,7 +65,9 @@ Three surfaces render an exec call's arguments, all as JSON:
 - **Same budgets.** The source flows through the existing truncation and
   "Show more" limits; code larger than the Markdown budget falls back to
   plain text exactly as JSON does today. Control-character sanitization
-  still applies (`\n` and `\t` are preserved).
+  still applies (`\n` and `\t` are preserved), and the cap backs off to
+  the last complete escape so a payload never renders half a `\uXXXX`
+  sequence.
 
 ## Validation plan
 
@@ -77,11 +79,17 @@ Unit tests (vitest, run on the PR lane):
   and a plain-text result.
 - `TrajectoryDetail.test.tsx`: the input section renders the source as
   `javascript` code.
+- `toolFormatting.test.ts` and `TurnCallsPanel.test.tsx`: `capEscapedText`
+  holds an escape-dense payload at the cap and backs off a cut that lands
+  inside an escape.
 
 ## Acceptance criteria
 
 - Expanding an exec call on any of the three surfaces shows its source as
   highlighted JavaScript with real newlines, not a JSON string literal.
-- Copying the arguments yields the raw source.
+- The trajectory inspector's Copy Input yields the raw source. The message
+  card has no copy control, so selecting its code copies the rendered text:
+  control characters appear as their visible escapes and a capped payload
+  copies with its truncation ellipsis.
 - Non-exec tools, exec without a string source, and result rendering are
   unchanged.

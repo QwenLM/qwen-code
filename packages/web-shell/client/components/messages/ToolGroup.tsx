@@ -57,6 +57,7 @@ import {
   truncateText,
 } from './tools/toolDisplay';
 import {
+  capEscapedText,
   extractText,
   hasRecordedOutput,
   EXPANDED_TOOL_PAYLOAD_LENGTH,
@@ -374,11 +375,10 @@ function ToolPayloadBlock({
 }) {
   const { t } = useI18n();
   const renderMode = useTranscriptRenderMode();
-  // Escape before applying the cap: control-character escapes can expand a
-  // payload up to six characters per input character.
-  const escaped = sanitizeControlChars(truncateText(payload.text, limit));
-  const shown = escaped.length > limit ? truncateText(escaped, limit) : escaped;
-  const truncated = payload.text.length > limit || escaped.length > limit;
+  const shown = capEscapedText(payload.text, limit);
+  const truncated =
+    payload.text.length > limit ||
+    sanitizeControlChars(payload.text).length > limit;
   // Highlight a canonical JSON payload as long as it fits the Markdown budget.
   // The former 1000-line read-file guard is deliberately not applied here: a
   // tool result is one logical value, not a file preview, and can be short in

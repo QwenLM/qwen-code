@@ -59,7 +59,8 @@
   schema）仍按 JSON 渲染，其他工具走原有路径。
 - **沿用既有预算。** 源码经过现有截断与 "Show more" 上限；超过 Markdown
   预算的代码与今天的 JSON 一样回退为纯文本。控制字符净化仍然生效
-  （保留 `\n` 与 `\t`）。
+  （保留 `\n` 与 `\t`），且截断会回退到最后一个完整的转义序列，
+  不会渲染出半个 `\uXXXX`。
 
 ## 验证计划
 
@@ -69,10 +70,14 @@
   原样；无 `source` 的 exec 调用保持 JSON。
 - `TurnCallsPanel.test.tsx`：展开的 exec 行显示高亮源码与纯文本结果。
 - `TrajectoryDetail.test.tsx`：输入区把源码渲染为 `javascript` 代码。
+- `toolFormatting.test.ts` 与 `TurnCallsPanel.test.tsx`：`capEscapedText`
+  把转义密集的 payload 收在上限内，并在截断落在转义中间时回退到完整转义。
 
 ## 验收标准
 
 - 在三个界面展开 exec 调用时，源码显示为带真实换行的高亮 JavaScript，
   而不是 JSON 字符串字面量。
-- 复制参数得到原始源码。
+- 轨迹面板的 Copy Input 复制原始源码。消息卡片没有复制按钮，选中其代码
+  复制的是渲染后的文本：控制字符显示为可见转义，被截断的 payload 连同省略号
+  一起复制。
 - 非 exec 工具、无字符串 source 的 exec、以及结果渲染均保持不变。
