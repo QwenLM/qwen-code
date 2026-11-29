@@ -318,6 +318,25 @@ it.each([HookEventName.SessionEnd, HookEventName.SessionDelete])(
   },
 );
 
+it('recovers a stored hook pin at the legacy revision limit by registering a supported replacement', async () => {
+  const legacy = { ...pin, catalogRevision: Number.MAX_SAFE_INTEGER };
+  hooks = new HostedHookSession(options, session, legacy);
+  await expect(hooks.ensureReady()).rejects.toThrow(
+    'Configure a supported catalog pin.',
+  );
+  expect(
+    session.authority.extensionRecordsInDomain('hook_registration'),
+  ).toHaveLength(0);
+
+  await hooks.configure('replacement', pin, 0);
+  const reopened = new HostedHookSession(options, session, legacy);
+  await reopened.ensureReady();
+  expect(reopened.selectedPin).toEqual(pin);
+  expect(
+    session.authority.extensionRecordsInDomain('hook_registration'),
+  ).toHaveLength(1);
+});
+
 it('recognises every owner id its own builder produces (R1-6)', () => {
   // The producers and the predicate must agree: a renamed prefix or a
   // different hashed tuple at any construction site would otherwise leave

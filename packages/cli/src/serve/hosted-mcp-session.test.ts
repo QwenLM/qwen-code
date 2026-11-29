@@ -1926,6 +1926,32 @@ function managementInventory() {
   return { second, updated };
 }
 
+it('lists and removes a stored server at the legacy revision limit', async () => {
+  const legacy = { ...pin, serverRevision: Number.MAX_SAFE_INTEGER };
+  const published = { ...legacy, transport: 'stdio' };
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+    Response.json({
+      protocolVersion: 1,
+      harnessSessionId: session.authority.sessionHeader.sessionKey.sessionId,
+      servers: [published],
+    }),
+  );
+  const options = { baseUrl: 'http://127.0.0.1:1', token: 'test' };
+  const manager = new HostedMcpManager(session, [legacy], options);
+  await manager.open();
+  expect((await manager.snapshot()).availableServers).toEqual([published]);
+  const command = managementCommand('remove', legacy.serverId, 0);
+  await manager.submit(command);
+  expect(manager.status(command.operationId)).toMatchObject({
+    state: 'settled',
+  });
+  expect((await manager.snapshot()).servers).toContainEqual({
+    ...legacy,
+    state: 'removed',
+  });
+  await manager.mcp?.close({ terminal: true });
+});
+
 it('manages all published selections without changing admission, releasing the shared owner or duplicating a retry', async () => {
   const { second, updated } = managementInventory();
   await mcp.ensureReady();

@@ -998,6 +998,13 @@ export class HostedHookSession {
     }
     if (records.length !== expectedRevision)
       throw new Error('Hook catalog revision conflict.');
+    // A stored definition can be read at the legacy limit, but a fresh
+    // registration must fit the shared TypeScript and Java record contract.
+    if (pin.catalogRevision > HOSTED_COUNTER_CEILING) {
+      throw new Error(
+        'This stored Hook catalog revision cannot be registered. Configure a supported catalog pin.',
+      );
+    }
     if (
       records.some((entry) => {
         const registration = parseHookRegistration(entry.record);
@@ -1026,11 +1033,14 @@ export class HostedHookSession {
         (hook) => hook.async && hook.config.type === HookType.Prompt,
       ) ||
       !isDeepStrictEqual(
-        parseHostedHookPin({
-          catalogId: catalog.catalogId,
-          catalogRevision: catalog.catalogRevision,
-          definitionDigest: catalog.definitionDigest,
-        }),
+        parseHostedHookPin(
+          {
+            catalogId: catalog.catalogId,
+            catalogRevision: catalog.catalogRevision,
+            definitionDigest: catalog.definitionDigest,
+          },
+          true,
+        ),
         pin,
       )
     )
