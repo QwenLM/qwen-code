@@ -1,4 +1,8 @@
 name: 'Qwen Triage'
+# Pin the target PR/issue number into the run's display_title so
+# qwen-verify-cancel-on-close.yml can attribute runs to their exact PR even
+# after GitHub clears or redirects `pull_requests` upon merge/close.
+run-name: 'Qwen Triage — PR/Issue #${{ github.event.pull_request.number || github.event.issue.number || inputs.number }}'
 
 on:
   issues:
@@ -3528,17 +3532,23 @@ jobs:
             echo "::warning::Could not resolve the bot identity; posting a fresh status comment instead of reusing one."
             BOT_LOGIN=''
           fi
-          EXISTING_META=''
-          if [ -n "$BOT_LOGIN" ]; then
-            EXISTING_META="$(
-              gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-                --method GET --paginate -F per_page=100 |
-                jq -rs --arg m "$MARKER" --arg s "$STATUS_MARKER" --arg run "$RUN_MARKER" --arg sub "$SUBSTANTIVE_MARKER" --arg bot "$BOT_LOGIN" \
-                  '[.[][] | select((.body | startswith($m)) and .user.login == $bot)] as $mine
+          # One program, two call sites (initial lookup + POST-retry adoption).
+          # Keeping two hand-written copies let an edit to one silently leave
+          # the other returning no id, re-creating the duplicate `running`
+          # comment the adoption exists to prevent.
+          OWN_META_JQ='[.[][] | select((.body | startswith($m)) and .user.login == $bot)] as $mine
                    | ($mine | map(select(.body | split("\n\n")[0] | split("\n") | any(.[]; . == $s) and any(.[]; . == $run))) | last) as $own
                    | ($mine | map(select(.body | split("\n\n")[0] | split("\n") | any(.[]; . == $sub))) | last) as $report
                    | "\($own.id // "")\t\($report.id // "")"'
-            )" || EXISTING_META=''
+          lookup_own_meta() {
+            gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+              --method GET --paginate -F per_page=100 |
+              jq -rs --arg m "$MARKER" --arg s "$STATUS_MARKER" --arg run "$RUN_MARKER" --arg sub "$SUBSTANTIVE_MARKER" --arg bot "$BOT_LOGIN" \
+                "$OWN_META_JQ"
+          }
+          EXISTING_META=''
+          if [ -n "$BOT_LOGIN" ]; then
+            EXISTING_META="$(lookup_own_meta)" || EXISTING_META=''
           fi
           OWN_ID="${EXISTING_META%%$'\t'*}"
           # Snapshot the newest SUBSTANTIVE report, not simply the newest
@@ -3555,15 +3565,92 @@ jobs:
           # comment: replacing a previous round's REPORT with "running" would
           # destroy evidence that a cancelled or infra-failed re-run then
           # never restores.
-          if [ -n "$OWN_ID" ]; then
-            gh api --method PATCH \
-              "repos/$GITHUB_REPOSITORY/issues/comments/$OWN_ID" \
-              -f body="$BODY" >/dev/null ||
-              echo "::warning::Failed to update verify status comment; continuing." >&2
-          else
-            gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-              -f body="$BODY" >/dev/null ||
-              echo "::warning::Failed to post verify status comment; continuing." >&2
+          # Registration is MANDATORY, not best-effort: the close-time sweep in
+          # qwen-verify-cancel-on-close.yml attributes in-flight comment runs
+          # from this comment, so a round must not enter build/agent until the
+          # run ID is queryable there. Transient failures are retried.
+          status_registered=false
+          register_err=''
+          for attempt in 1 2 3; do
+            err_file="$RUNNER_TEMP/verify-status-attempt.err"
+            if [ -n "$OWN_ID" ]; then
+              if gh api --method PATCH \
+                "repos/$GITHUB_REPOSITORY/issues/comments/$OWN_ID" \
+                -f body="$BODY" >/dev/null 2>"$err_file"; then
+                status_registered=true
+                break
+              fi
+            else
+              # A POST is not idempotent: GitHub may have committed the comment
+              # while the client still saw an edge 502/504 or a read timeout —
+              # exactly the transient class this retry exists for. Re-run the
+              # SAME bot-owned header lookup before creating another, or the
+              # older duplicate keeps `verify-state=running` forever
+              # (publish-verify finalizes only the NEWEST one for this run id).
+              # With no bot login there is nothing to adopt by, so a blind
+              # re-POST is the one outcome we must not allow: stop and take the
+              # infrastructure exit instead of risking a stranded duplicate.
+              if [ "$attempt" -gt 1 ]; then
+                if [ -z "$BOT_LOGIN" ]; then
+                  break
+                fi
+                ADOPT_META="$(lookup_own_meta 2>/dev/null || true)"
+                ADOPT_ID="${ADOPT_META%%$'\t'*}"
+                if [ -n "$ADOPT_ID" ]; then
+                  # The failed POST DID land: this comment already carries this
+                  # run's markers and the running body, so it is registered.
+                  OWN_ID="$ADOPT_ID"
+                  status_registered=true
+                  break
+                fi
+              fi
+              if gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+                -f body="$BODY" >/dev/null 2>"$err_file"; then
+                status_registered=true
+                break
+              fi
+            fi
+            register_err="$(head -n 1 "$err_file" 2>/dev/null || true)"
+            [ "$attempt" -lt 3 ] && sleep 2
+          done
+          rm -f "$RUNNER_TEMP/verify-status-attempt.err"
+          if [ "$status_registered" != true ]; then
+            # Three consecutive API failures decide nothing about this PR, so
+            # this is an INFRASTRUCTURE failure (same rule as the unreadable
+            # author permission above): no verdict is written, and the non-zero
+            # exit routes publish-verify to its "no report, see the run" notice.
+            # Exiting 0 with verdict=skipped would let the automatic lane's
+            # silence rule drop the round without a trace on the PR.
+            echo "::error::Could not register verify run ID after retries (${register_err:-no stderr captured}); refusing to enter build/agent."
+            echo "decision=skip" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          # Post-registration PR state re-check (Dekker interlock with
+          # qwen-verify-cancel-on-close.yml): closes the TOCTOU window between
+          # the initial OPEN check at the top of this step and posting the
+          # `running` comment above (including up to 120s of external risk
+          # screening). Require a CONFIRMED OPEN answer: an unreadable state
+          # query fails closed rather than letting a closed PR slip through.
+          live_state=''
+          for attempt in 1 2 3; do
+            live_state="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state --jq '.state' 2>/dev/null || true)"
+            [ -n "$live_state" ] && break
+            [ "$attempt" -lt 3 ] && sleep 2
+          done
+          if [ -z "$live_state" ]; then
+            # Unreadable is not an answer: fail closed into the infrastructure
+            # branch rather than posting a benign skip (or, on an automatic
+            # round, nothing at all) for a round that never ran.
+            echo "::error::Could not re-read PR #${PR_NUMBER} state after status registration; refusing to enter build/agent."
+            echo "decision=skip" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          if [ "$live_state" != "OPEN" ]; then
+            echo "::notice::Skipping verification: PR #${PR_NUMBER} closed before verification started (state=${live_state})."
+            echo "decision=skip" >> "$GITHUB_OUTPUT"
+            echo "verdict=skipped" >> "$GITHUB_OUTPUT"
+            echo "skip_reason=the PR closed before verification started (state=${live_state})" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           echo "decision=run" >> "$GITHUB_OUTPUT"
 
