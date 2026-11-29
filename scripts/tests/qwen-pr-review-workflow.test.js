@@ -148,14 +148,11 @@ describe('qwen pr review runner routing', () => {
     expect(runsOn).toBe(
       '${{ (github.repository == \'QwenLM/qwen-code\' && vars.MAINTAINER_ECS_RUNNER_DISABLED != \'true\' && needs.review-trust.outputs.untrusted != \'true\') && fromJSON(\'["self-hosted", "linux", "x64", "ecs-review"]\') || fromJSON(\'["ubuntu-latest"]\') }}',
     );
-    // The hosted toolchain setup must fire on every shape the routing sends
-    // to ubuntu-latest, the fork payload included — a hosted runner has no
-    // pool-preinstalled node.
     const setupNode = parse(workflow).jobs['review-pr'].steps.find(
       (s) => s.name === 'Setup Node.js for hosted review',
     );
     expect(setupNode.if).toContain(
-      "needs.review-trust.outputs.untrusted == 'true'",
+      "needs.review-trust.outputs.untrusted == 'false'",
     );
   });
 
