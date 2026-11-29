@@ -30,7 +30,7 @@ function fixture() {
       'printf "gh %s\\n" "$*" >> "$LOG"',
       'case "$*" in',
       '  \'pr view\'*) printf \'%s\\n\' \'{"state":"OPEN","headRefOid":"\'"${CI_CURRENT_HEAD}"\'"}\' ;;',
-      "  'api user'*) printf '%s\\n' '\"bot\"' ;;",
+      "  'api user'*) printf '%s\\n' bot ;;",
       '  \'api --paginate\'*) printf \'%s\\n\' "{\\"user\\":{\\"login\\":\\"bot\\"},\\"commit_id\\":\\"$EXPECTED_HEAD_SHA\\"}" ;;',
       'esac',
     ].join('\n') + '\n',
@@ -45,7 +45,7 @@ function fixture() {
   mkdirSync(join(workspace, '.github', 'scripts'), { recursive: true });
   writeFileSync(
     join(workspace, '.github', 'scripts', 'upsert-bot-comment.sh'),
-    '#!/bin/bash\nprintf "upsert-bot-comment.sh %s\\n" "$*" >> "$LOG"\n',
+    '#!/bin/bash\nprintf "upsert-bot-comment.sh %s\\n" "$*" >> "$LOG"\nexit "${BADGE_STATUS:-0}"\n',
   );
   chmodSync(
     join(workspace, '.github', 'scripts', 'upsert-bot-comment.sh'),
@@ -57,7 +57,6 @@ function fixture() {
     join(input, 'qwen-review-pr-17-review.json'),
     JSON.stringify({ commit_id: head, comments: [], state: {} }),
   );
-  writeFileSync(join(input, 'qwen-review-pr-17-diff.txt'), '');
   const env = {
     PATH: `${bin}:${process.env.PATH}`,
     LOG: log,
@@ -66,6 +65,7 @@ function fixture() {
     PR_NUMBER: '17',
     EXPECTED_HEAD_SHA: head,
     GITHUB_WORKSPACE: workspace,
+    RUNNER_TEMP: dir,
   };
   return {
     dir,
@@ -83,7 +83,11 @@ function fixture() {
 test('validates artifact identity before invoking the trusted CLI', () => {
   const f = fixture();
   try {
-    f.run({ REVIEW_COMPLETED: 'true' });
+    f.run({
+      REVIEW_COMPLETED: 'true',
+      SUPERSEDE_DOCS_ONLY: 'true',
+      BADGE_STATUS: '1',
+    });
     const log = readFileSync(f.log, 'utf8');
     assert.match(
       log,
@@ -100,11 +104,28 @@ test('keeps a salvaged review pinned to the old head', () => {
   try {
     f.env.CI_CURRENT_HEAD = 'b'.repeat(40);
     f.env.ALLOW_STALE = 'true';
-    f.run({ REVIEW_COMPLETED: 'true' });
+    f.run({ REVIEW_COMPLETED: 'true', SUPERSEDE_DOCS_ONLY: 'true' });
+    assert.doesNotMatch(readFileSync(f.log, 'utf8'), /upsert-bot-comment/);
     assert.match(
       readFileSync(f.log, 'utf8'),
       /gh pr comment 17.*qwen-review-salvaged a{40}/,
     );
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('reports a missing draft without running the publication CLI', () => {
+  const f = fixture();
+  try {
+    rmSync(join(f.dir, 'input', 'qwen-review-pr-17-review.json'));
+    assert.throws(
+      () => f.run({ REVIEW_COMPLETED: 'true' }),
+      /missing or invalid review draft/,
+    );
+    const log = readFileSync(f.log, 'utf8');
+    assert.match(log, /did not produce a usable draft/);
+    assert.doesNotMatch(log, /npm run dev/);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }

@@ -117,32 +117,35 @@ const realPkillPath = realUtilityPath('pkill');
 const realPgrepPath = realUtilityPath('pgrep');
 
 describe('qwen pr review runner routing', () => {
-  it('admits only a positively identified trusted head to the write-capable review job', () => {
-    const review = parse(workflow).jobs['review-pr'];
+  it('requires a classified head and gives the review job a read-only token', () => {
+    const jobs = parse(workflow).jobs;
+    const review = jobs['review-pr'];
+    expect(review.needs).toContain('review-trust');
     expect(review.if).toMatch(
-      /needs\.review-trust\.result == 'success' &&\s+needs\.review-trust\.outputs\.untrusted != '' &&\s+needs\.review-trust\.outputs\.head_sha != '' &&/,
+      /needs\.review-trust\.result == 'success' &&\s+\(needs\.review-trust\.outputs\.untrusted == 'false' \|\| needs\.review-trust\.outputs\.untrusted == 'true'\) &&\s+needs\.review-trust\.outputs\.head_sha != '' &&/,
     );
     expect(review.permissions).toEqual({
       contents: 'read',
-      'pull-requests': 'write',
-      issues: 'write',
+      'pull-requests': 'read',
     });
+    expect(review.defaults.run.shell).toBe('bash');
+    for (const name of ['review-trust', 'publish-review']) {
+      const checkout = jobs[name].steps.find((step) =>
+        step.uses?.startsWith('actions/checkout@'),
+      );
+      expect(checkout.with.ref).toBe(
+        '${{ github.event.repository.default_branch }}',
+      );
+    }
   });
 
   it('isolates the long-running review job on the schedule-sized review pool', () => {
     // Review and autofix use separate runner pools.
     const runsOn = String(parse(workflow).jobs['review-pr']['runs-on']);
 
-    expect(runsOn).toContain("needs.review-trust.outputs.untrusted != 'true'");
-    expect(runsOn).not.toContain('ecs-qwen');
-    expect(runsOn).not.toContain('ecs-agent');
-    // A fork pull_request_target payload never reaches the persistent pool:
-    // Every fork event, including comment and dispatch, resolves trust in a
-    // checkout-free job and uses a disposable hosted VM. Same-host Docker
-    // does not isolate a privileged CI process or same-UID filesystem reads.
-    expect(runsOn).toContain("needs.review-trust.outputs.untrusted != 'true'");
-    expect(runsOn).toContain("vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'");
-    expect(runsOn).toContain('fromJSON(\'["ubuntu-latest"]\')');
+    expect(runsOn).toBe(
+      '${{ (github.repository == \'QwenLM/qwen-code\' && vars.MAINTAINER_ECS_RUNNER_DISABLED != \'true\' && needs.review-trust.outputs.untrusted != \'true\') && fromJSON(\'["self-hosted", "linux", "x64", "ecs-review"]\') || fromJSON(\'["ubuntu-latest"]\') }}',
+    );
     // The hosted toolchain setup must fire on every shape the routing sends
     // to ubuntu-latest, the fork payload included — a hosted runner has no
     // pool-preinstalled node.
@@ -168,13 +171,14 @@ describe('qwen pr review runner routing', () => {
     expect(review.env.SECURITY_GITHUB_TOKEN).toContain(
       'needs.review-trust.outputs.untrusted',
     );
-    // The fork lane reads via the read-only job token, not the PAT (R1-12):
-    // the hosts.yml it writes must carry the resolved token, not a sentinel.
-    expect(review.run).not.toContain('review-untrusted-no-token');
-    expect(review.run).toContain('oauth_token: %s');
+    expect(review.run).toContain('GH_TOKEN="$JOB_GH_TOKEN"');
     expect(review.env.JOB_GH_TOKEN).toBe('${{ github.token }}');
     expect(review.run).toContain(
-      '"${QWEN_CI_REAL_RM:-rm}" -f .qwen/tmp/qwen-skill-args-review.txt',
+      'git clone --shared -- "$GITHUB_WORKSPACE" "$AGENT_WORKSPACE"',
+    );
+    expect(review.run).toContain('chown -R node:node "$QWEN_HOME" "$TMPDIR"');
+    expect(review.run).toContain(
+      'runuser -u node -- test -w "$protected_path"',
     );
     expect(review.env.OPENAI_API_KEY).toBe(
       "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.REVIEW_OPENAI_API_KEY || '' }}",
@@ -190,13 +194,12 @@ describe('qwen pr review runner routing', () => {
     );
     expect(review.run).toContain('UPSTREAM_API_KEY_FILE="$proxy_key"');
     expect(review.run).toContain('AGENT_LAUNCH=(runuser -u node -- env -i');
-    const agentLaunch = runReviewStep().slice(
-      runReviewStep().indexOf('AGENT_ENV=('),
-      runReviewStep().indexOf(
-        'set +e',
-        runReviewStep().indexOf('AGENT_LAUNCH='),
-      ),
-    );
+    const start = review.run.indexOf('AGENT_ENV=(');
+    const end = review.run.indexOf('set +e', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const agentLaunch = review.run.slice(start, end);
+    expect(agentLaunch).toContain('"GH_TOKEN=$GH_TOKEN"');
     for (const secret of [
       'OPENAI_PROXY_CONTAINER',
       'OPENAI_PROXY_PORT',
@@ -263,6 +266,13 @@ describe('qwen pr review runner routing', () => {
     );
     expect(publish.env.GH_TOKEN).toBe('${{ secrets.CI_BOT_PAT }}');
     expect(publish.run).toContain('review-publish-comment.mjs');
+    const download = publisher.steps.find((step) =>
+      step.uses?.startsWith('actions/download-artifact@'),
+    );
+    expect(download.with.name).toContain(
+      'needs.review-pr.outputs.agent_run_attempt',
+    );
+    expect(download.with.name).not.toContain('github.run_attempt');
   });
 
   it('routes the command gate to ECS for payload-less events, keeps the fork guard', () => {
@@ -2149,6 +2159,7 @@ describe('docs-only medium gate', () => {
     const script = [
       'set -euo pipefail',
       'REVIEW_URL="https://x/pull/1"',
+      'TMPDIR=/tmp/review-scratch',
       `DOCS_ONLY_MEDIUM=${docsOnlyMedium}`,
       `REVIEW_MODE=${reviewMode}`,
       `UNTRUSTED_PR=${untrustedPr}`,
@@ -4123,6 +4134,7 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
       'authorize',
       'delay-automatic-review',
       'review-pr',
+      'review-trust',
     ]);
     // Failure-keyed, not != 'success': resolve dispatch runs skip review-pr
     // BY DESIGN and would otherwise mint false-alarm fallbacks.
@@ -7841,7 +7853,7 @@ describe('review model canary routing', () => {
     // Fork lanes must not route to the canary: hosted runners cannot reach
     // the internal canary endpoint, so the split is trusted-lane only.
     expect(step.env.REVIEW_MODEL_CANARY).toBe(
-      "${{ needs.review-trust.outputs.untrusted == 'true' && '' || vars.QWEN_PR_REVIEW_MODEL_CANARY }}",
+      "${{ needs.review-trust.outputs.untrusted == 'false' && vars.QWEN_PR_REVIEW_MODEL_CANARY || '' }}",
     );
     expect(step.env.REVIEW_MODEL_CANARY_PERCENT).toBe(
       "${{ needs.review-trust.outputs.untrusted == 'true' && '0' || vars.QWEN_PR_REVIEW_MODEL_CANARY_PERCENT }}",

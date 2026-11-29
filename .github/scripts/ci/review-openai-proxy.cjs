@@ -42,19 +42,21 @@ if (process.env.HTTPS_PROXY || process.env.HTTP_PROXY) {
   }
 }
 const server = http.createServer(async (req, res) => {
-  const incoming = new URL(req.url || '/', 'http://127.0.0.1');
+  const incoming = URL.parse(req.url || '/', 'http://127.0.0.1');
+  if (!incoming || incoming.origin !== 'http://127.0.0.1') {
+    res.writeHead(400).end();
+    return;
+  }
   if (req.method === 'GET' && incoming.pathname === '/__health') {
     res.writeHead(200, { 'content-type': 'text/plain' });
     res.end('ok');
     return;
   }
   const target = new URL(base.origin);
-  let path = incoming.pathname;
-  if (path.startsWith('/v1/')) path = path.slice(3);
-  if (basePath && basePath !== '/') path = `${basePath}${path}`;
-  target.pathname = path;
-  target.search = incoming.search;
-  if (req.method !== 'POST' || !target.pathname.endsWith('/chat/completions')) {
+  if (
+    req.method !== 'POST' ||
+    !['/chat/completions', '/v1/chat/completions'].includes(incoming.pathname)
+  ) {
     res.writeHead(403);
     res.end();
     return;
@@ -64,9 +66,12 @@ const server = http.createServer(async (req, res) => {
     res.end();
     return;
   }
-  const headers = new Headers(req.headers);
-  headers.delete('host');
-  headers.delete('content-length');
+  target.pathname = `${basePath}/chat/completions`;
+  const headers = new Headers();
+  for (const name of ['accept', 'content-type']) {
+    if (typeof req.headers[name] === 'string')
+      headers.set(name, req.headers[name]);
+  }
   headers.set('authorization', `Bearer ${upstreamKey}`);
   const controller = new AbortController();
   let timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -76,6 +81,7 @@ const server = http.createServer(async (req, res) => {
       headers,
       body: req,
       duplex: 'half',
+      redirect: 'error',
       signal: controller.signal,
     });
     res.writeHead(
@@ -119,8 +125,14 @@ const server = http.createServer(async (req, res) => {
     res.end();
   }
 });
-server.listen(Number(process.env.OPENAI_PROXY_PORT ?? 8080), '0.0.0.0', () => {
-  if (portFile) {
-    fs.writeFileSync(portFile, String(server.address().port), { mode: 0o600 });
-  }
-});
+server.listen(
+  Number(process.env.OPENAI_PROXY_PORT ?? 8080),
+  '127.0.0.1',
+  () => {
+    if (portFile) {
+      fs.writeFileSync(portFile, String(server.address().port), {
+        mode: 0o600,
+      });
+    }
+  },
+);

@@ -26,18 +26,19 @@ test('moves the model key behind the bearer and path boundary', async () => {
   let listening = false;
   try {
     const requests = [];
-    upstream = createServer((req, res) => {
-      if (!req.headers['x-stall']) {
-        requests.push({
-          url: req.url,
-          authorization: req.headers.authorization,
-        });
-      }
-      if (req.headers['x-stall']) {
+    upstream = createServer(async (req, res) => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      if (body === '{"stall":true}') {
         res.writeHead(200);
         res.flushHeaders();
         return;
       }
+      requests.push({
+        url: req.url,
+        authorization: req.headers.authorization,
+        customHeader: req.headers['x-test-header'],
+      });
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end('{}');
     });
@@ -61,7 +62,7 @@ test('moves the model key behind the bearer and path boundary', async () => {
         UPSTREAM_BASE_URL: `http://127.0.0.1:${upstream.address().port}/v1`,
         OPENAI_PROXY_PORT: '0',
         OPENAI_PROXY_PORT_FILE: portFile,
-        OPENAI_PROXY_TIMEOUT_MS: '50',
+        OPENAI_PROXY_TIMEOUT_MS: '250',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -84,7 +85,10 @@ test('moves the model key behind the bearer and path boundary', async () => {
     const request = (path, token, body = false) =>
       fetch(`http://127.0.0.1:${port}${path}`, {
         method: body ? 'POST' : 'GET',
-        headers: { authorization: `Bearer ${token}` },
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-test-header': 'client',
+        },
         body: body ? '{}' : undefined,
       });
     assert.equal(
@@ -103,14 +107,16 @@ test('moves the model key behind the bearer and path boundary', async () => {
     await assert.rejects(
       fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
         method: 'POST',
-        headers: { authorization: 'Bearer short-run-token', 'x-stall': 'true' },
-        body: '{}',
+        headers: { authorization: 'Bearer short-run-token' },
+        body: '{"stall":true}',
+        signal: AbortSignal.timeout(3000),
       }),
     );
     assert.deepEqual(requests, [
       {
         url: '/v1/chat/completions',
         authorization: 'Bearer file-upstream-key',
+        customHeader: undefined,
       },
     ]);
   } finally {

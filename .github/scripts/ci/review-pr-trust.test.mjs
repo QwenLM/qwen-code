@@ -46,7 +46,7 @@ function resolveTrust(event, pr = {}, ghFails = false) {
 test('classifies trust and safely ignores unrelated events', () => {
   const basePr = {
     number: 7,
-    state: 'OPEN',
+    state: 'open',
     head: {
       sha: 'a'.repeat(40),
       repo: { full_name: 'FORK/qwen-code' },
@@ -56,16 +56,21 @@ test('classifies trust and safely ignores unrelated events', () => {
     issue: { number: 7, pull_request: {} },
     comment: { body: '@qwen-code /review' },
   };
-  assert.match(resolveTrust(event, basePr), /untrusted=true/);
-  assert.match(
-    resolveTrust(event, {
-      ...basePr,
-      head: { ...basePr.head, repo: { full_name: 'qwenlm/QWEN-CODE' } },
+  assert.equal(
+    resolveTrust(event, basePr),
+    `untrusted=true\npr_number=7\nhead_sha=${basePr.head.sha}\n`,
+  );
+  assert.equal(
+    resolveTrust({
+      pull_request: {
+        ...basePr,
+        head: { ...basePr.head, repo: { full_name: 'qwenlm/QWEN-CODE' } },
+      },
     }),
-    /untrusted=false/,
+    `untrusted=false\npr_number=7\nhead_sha=${basePr.head.sha}\n`,
   );
   for (const item of [
-    [{ comment: { body: 'LGTM' } }],
+    [{ ...event, comment: { body: 'LGTM' } }],
     [{ pull_request: { ...basePr, state: 'CLOSED' } }],
     [
       {

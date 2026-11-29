@@ -1,12 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import {
-  existsSync,
-  lstatSync,
-  readFileSync,
-  realpathSync,
-  writeFileSync,
-} from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const repository = process.env.GITHUB_REPOSITORY;
@@ -21,27 +15,22 @@ if (
 ) {
   throw new Error('review publisher: invalid trusted target');
 }
-// A failed review stages no artifact, so the download may be skipped
-// (continue-on-error) and the path may not exist; only the completed path
-// reads from it.
-const inputRoot = existsSync(inputPath) ? realpathSync(inputPath) : inputPath;
-const gh = (args, input) => {
-  const out = execFileSync('gh', args, {
+const gh = (args) =>
+  execFileSync('gh', args, {
     encoding: 'utf8',
-    input,
     maxBuffer: 8 * 1024 * 1024,
-  });
-  return out.trim() ? JSON.parse(out) : undefined;
-};
-const current = gh([
-  'pr',
-  'view',
-  String(pr),
-  '--repo',
-  repository,
-  '--json',
-  'state,headRefOid',
-]);
+  }).trim();
+const current = JSON.parse(
+  gh([
+    'pr',
+    'view',
+    String(pr),
+    '--repo',
+    repository,
+    '--json',
+    'state,headRefOid',
+  ]),
+);
 if (current.state !== 'OPEN') {
   console.log('Review target is closed; nothing to publish.');
   process.exit(0);
@@ -76,25 +65,21 @@ function upsert(body, updateOnly = false) {
   );
 }
 if (
-  process.env.SUPERSEDE_DOCS_ONLY === 'true' ||
-  process.env.DOCS_ONLY_FAILED === 'true'
+  current.headRefOid === expectedHead &&
+  (process.env.SUPERSEDE_DOCS_ONLY === 'true' ||
+    process.env.DOCS_ONLY_FAILED === 'true')
 ) {
-  if (current.headRefOid !== expectedHead) {
-    console.log('Review target moved; skip this historical badge update.');
-    process.exit(0);
-  }
   const failed = process.env.DOCS_ONLY_FAILED === 'true';
-  upsert(
-    failed
-      ? `${docsMarker}\n\n📄 **Docs-only change** — this review **did not complete**. Reviewed head: \`${expectedHead}\`. See the [workflow run](${process.env.RUN_URL}).`
-      : `${docsMarker}\n\n📄 ~~Docs-only change~~ **(superseded)** — this badge no longer reflects the current review state of this PR. See the latest review activity.`,
-    true,
-  );
-  // The badge update is a side effect; a completed non-docs review must still
-  // reach the submit below. Only a docs-only medium review (which never
-  // publishes a review body) exits here.
-  if (process.env.REVIEW_FAILED !== 'true' && process.env.DOCS_ONLY === 'true')
-    process.exit(0);
+  try {
+    upsert(
+      failed
+        ? `${docsMarker}\n\n📄 **Docs-only change** — this review **did not complete**. Reviewed head: \`${expectedHead}\`. See the [workflow run](${process.env.RUN_URL}).`
+        : `${docsMarker}\n\n📄 ~~Docs-only change~~ **(superseded)** — this badge no longer reflects the current review state of this PR. See the latest review activity.`,
+      true,
+    );
+  } catch {
+    console.warn('::warning::Could not update the previous docs-only badge.');
+  }
 }
 if (process.env.REVIEW_FAILED === 'true') {
   if (current.headRefOid !== expectedHead) {
@@ -145,27 +130,37 @@ if (process.env.REVIEW_COMPLETED !== 'true') {
   console.log('No completed review artifact to publish.');
   process.exit(0);
 }
-for (const name of [
-  `qwen-review-pr-${pr}-review.json`,
-  `qwen-review-pr-${pr}-diff.txt`,
-]) {
-  const path = join(inputRoot, name);
-  const stat = lstatSync(path);
+const reviewPath = join(inputPath, `qwen-review-pr-${pr}-review.json`);
+let payload;
+try {
+  const stat = lstatSync(reviewPath);
   if (
     !stat.isFile() ||
-    realpathSync(path) !== path ||
+    realpathSync(reviewPath) !==
+      join(realpathSync(inputPath), `qwen-review-pr-${pr}-review.json`) ||
     stat.size > 8 * 1024 * 1024
   ) {
-    throw new Error(`review publisher: invalid artifact ${name}`);
+    throw new Error('invalid draft file');
   }
+  payload = JSON.parse(readFileSync(reviewPath, 'utf8'));
+} catch {
+  if (current.headRefOid === expectedHead) {
+    comment(
+      `<!-- qwen-review-fallback -->\n\n**Qwen Code review did not produce a usable draft.** Retry with \`@qwen-code /review\`. See [workflow logs](${process.env.RUN_URL}).`,
+    );
+  }
+  throw new Error('review publisher: missing or invalid review draft');
 }
-const payload = JSON.parse(
-  readFileSync(join(inputRoot, `qwen-review-pr-${pr}-review.json`), 'utf8'),
-);
 if (payload?.commit_id !== expectedHead) {
   throw new Error(
     'review publisher: review payload is not pinned to the trusted head',
   );
+}
+if (payload.state && typeof payload.state === 'object') {
+  delete payload.state.planPath;
+  delete payload.state.findingsPath;
+  delete payload.state.lintDiffPath;
+  writeFileSync(reviewPath, JSON.stringify(payload), { mode: 0o600 });
 }
 execFileSync(
   'npm',
@@ -180,7 +175,7 @@ execFileSync(
     '--repo',
     repository,
     '--review',
-    join(inputRoot, `qwen-review-pr-${pr}-review.json`),
+    reviewPath,
     '--host',
     'github.com',
     '--user-authorized',
