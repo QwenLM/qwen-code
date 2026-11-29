@@ -199,6 +199,14 @@ class ExternalFilesTurnHostActionsTest {
                                         + " 'writer-current', ?, 1, 1, 1, ?, ?)",
                                 tenant, created.sessionId(), created.sessionId(), now + 60_000L, now, now);
 
+                        Map<String, Object> mismatchedPayload = new LinkedHashMap<>(firstPayload);
+                        mismatchedPayload.put("arguments", Map.of("body", "Different comment", "score", 1e-7));
+                        HttpResponse mismatched = postHostAction(
+                                broker.getBaseUri(), tenant, created.sessionId(), mismatchedPayload);
+                        assertThat(mismatched.status()).isEqualTo(409);
+                        assertThat(mismatched.body()).containsEntry("code", "runtime_idempotency_conflict");
+                        assertThat(invocations).isEmpty();
+
                         // First Broker callback executes the host action and persists the receipt.
                         HttpResponse first = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), firstPayload);
                         assertThat(first.status()).isEqualTo(200);
