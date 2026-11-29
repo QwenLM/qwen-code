@@ -2894,8 +2894,8 @@ describe('managed-agent-server e2e runner', () => {
     expect(
       source,
       'long-answer failover must durably register its Workspace Runtime',
-    ).toContain(
-      "bigOutput || (runtimeTakeover && process.platform === 'linux')",
+    ).toMatch(
+      /const durableLocalProcess\s*=\s*bigOutput\s*\|\|\s*\(\s*runtimeTakeover\s*&&\s*process\.platform\s*===\s*'linux'\s*\)/,
     );
     expect(
       source.match(
