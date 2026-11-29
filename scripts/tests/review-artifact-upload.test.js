@@ -131,23 +131,16 @@ const runStageStep = (cwd, runnerTemp, prNumber) => {
   // upload step to read; give the extracted run a file for that channel.
   const githubOutput = join(runnerTemp, 'gho');
   writeFileSync(githubOutput, '');
-  return spawnSync(
-    'bash',
-    // The run block spells the staging dir with the runner CONTEXT, so the
-    // extracted script needs the expression bound before bash can run it —
-    // the same value the runner would interpolate from RunnerContext.
-    ['-c', stageStep.run.replaceAll('${{ runner.temp }}', runnerTemp)],
-    {
-      cwd,
-      env: {
-        PATH: process.env.PATH,
-        RUNNER_TEMP: runnerTemp,
-        PR_NUMBER: prNumber,
-        GITHUB_OUTPUT: githubOutput,
-      },
-      encoding: 'utf8',
+  return spawnSync('bash', ['-c', stageStep.run], {
+    cwd,
+    env: {
+      PATH: process.env.PATH,
+      RUNNER_TEMP: runnerTemp,
+      PR_NUMBER: prNumber,
+      GITHUB_OUTPUT: githubOutput,
     },
-  );
+    encoding: 'utf8',
+  });
 };
 
 describe('review artifact upload — naming contract', () => {
@@ -239,7 +232,7 @@ describe('review artifact upload — naming contract', () => {
     // exactly, or the upload either reads a constant again or nothing.
     expect(stageStep.id).toBe('stage');
     expect(stageBlock).toContain(
-      'STAGE="$(mktemp -d "${{ runner.temp }}/qwen-review-upload.XXXXXX")"',
+      'STAGE="$(mktemp -d "${RUNNER_TEMP:?}/qwen-review-upload.XXXXXX")"',
     );
     expect(stageBlock).toContain('echo "dir=${STAGE}" >> "${GITHUB_OUTPUT}"');
     const uploadPath = uploadBlock.match(/path: '([^']+)'/)?.[1] ?? '';

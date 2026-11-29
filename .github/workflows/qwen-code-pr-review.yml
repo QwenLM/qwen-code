@@ -666,6 +666,7 @@ jobs:
         run: |-
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl git gh jq util-linux
+          useradd --system --create-home --user-group review-agent
 
       # Self-hosted runners reuse $HOME, /tmp and the workspace, so a prior run
       # can bleed into this one: its agent session/memory (under QWEN_HOME),
@@ -1377,10 +1378,6 @@ jobs:
           # inflate this repository. Unset or self-targeting configurations
           # deliberately degrade to prose and local artifact paths.
           QWEN_REVIEW_ASSETS_REPO: "${{ vars.QWEN_REVIEW_ASSETS_REPO != github.repository && vars.QWEN_REVIEW_ASSETS_REPO || '' }}"
-          # Per-run agent home so this review's session/memory cannot leak into
-          # the next on the reused self-hosted workspace (reset in "Clean stale
-          # agent state"). Must match the QWEN_HOME computed there.
-          QWEN_HOME: '${{ runner.temp }}/qwen-home'
           # KEEP THE `run` BODY BELOW FREE OF `${{ }}`. A run block containing
           # one is evaluated as a single expression template, capped at 21000
           # characters — and this script is far past that. Every value it needs
@@ -1452,6 +1449,7 @@ jobs:
           }
 
           REPO="${GITHUB_REPOSITORY}"
+          export QWEN_HOME="${RUNNER_TEMP:?}/qwen-home"
 
           # Normalize the assets-repo designation before the CLI reads it.
           # The env-level guard compares the RAW variable, so whitespace
@@ -1784,13 +1782,13 @@ jobs:
             git clone --shared -- "$GITHUB_WORKSPACE" "$AGENT_WORKSPACE"
             git -C "$AGENT_WORKSPACE" remote set-url origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
             mkdir -p "$QWEN_HOME"
-            chown -R node:node "$QWEN_HOME" "$TMPDIR"
+            chown -R review-agent:review-agent "$QWEN_HOME" "$TMPDIR"
             IFS=: read -r -a root_path_dirs <<< "$PATH"
-            for protected_path in "$PROXY_BIN" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" \
+            for protected_path in "$PROXY_BIN" "$GITHUB_WORKSPACE" "$(dirname "$GITHUB_WORKSPACE")" "$RUNNER_TEMP" \
               "$GITHUB_OUTPUT" "$GITHUB_ENV" "$GITHUB_PATH" "$GITHUB_STEP_SUMMARY" \
               "$(dirname "$GITHUB_OUTPUT")" /var/run/docker.sock "${root_path_dirs[@]}"; do
-              if runuser -u node -- test -w "$protected_path"; then
-                fail 'Fork agent can write to a protected runner path.'
+              if runuser -u review-agent -- test -w "$protected_path"; then
+                fail "Fork agent can write to a protected runner path: $protected_path"
               fi
             done
           fi
@@ -2128,7 +2126,6 @@ jobs:
           export OPENAI_MODEL OPENAI_BASE_URL OPENAI_API_KEY
           REVIEW_ENDPOINT_HOST="$(openai_base_host)"
           if [ "$FORK_LIFECYCLE_REVIEW" = 'true' ]; then
-            # Root owns the key file and proxy; the agent runs as node.
             PROXY_STATE="$(mktemp -d /tmp/qwen-review-proxy.XXXXXX)"
             proxy_key="$PROXY_STATE/key"
             printf '%s' "$OPENAI_API_KEY" > "$proxy_key"
@@ -2310,9 +2307,9 @@ jobs:
               -u SECURITY_GITHUB_TOKEN -u GITHUB_TOKEN
             )
             if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
-              runuser -u node -- /bin/rm -f -- "$TMPDIR/review.json" || fail 'Could not clear the previous fork review draft.'
+              runuser -u review-agent -- /bin/rm -f -- "$TMPDIR/review.json" || fail 'Could not clear the previous fork review draft.'
               AGENT_ENV=(
-                "HOME=/home/node" "USER=node" "PATH=$PATH" "TMPDIR=$TMPDIR"
+                "HOME=/home/review-agent" "USER=review-agent" "PATH=$PATH" "TMPDIR=$TMPDIR"
                 "GH_TOKEN=$GH_TOKEN"
                 "GITHUB_WORKSPACE=$AGENT_WORKSPACE" "GITHUB_REPOSITORY=$GITHUB_REPOSITORY"
                 "GITHUB_SERVER_URL=$GITHUB_SERVER_URL" "GITHUB_API_URL=$GITHUB_API_URL"
@@ -2339,7 +2336,7 @@ jobs:
                 "QWEN_REVIEW_DEADLINE_EPOCH=$QWEN_REVIEW_DEADLINE_EPOCH"
                 "QWEN_REVIEW_DEADLINE_RESERVE_SECONDS=$QWEN_REVIEW_DEADLINE_RESERVE_SECONDS"
               )
-              AGENT_LAUNCH=(runuser -u node -- env -i "${AGENT_ENV[@]}"
+              AGENT_LAUNCH=(runuser -u review-agent -- env -i "${AGENT_ENV[@]}"
                 /bin/bash --noprofile --norc -c 'cd -- "$GITHUB_WORKSPACE" && exec "$@"' agent-launch)
             fi
             set +e
@@ -2537,7 +2534,7 @@ jobs:
             # START_TS fallback, not a red abort of the retry.
             "${QWEN_CI_REAL_RM:-rm}" -rf "${SALVAGE_DIR}/compose-seen" "${SALVAGE_DIR}/attempt-start"
             if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
-              /usr/sbin/runuser -u node -- /bin/rm -rf -- "$COMPOSED_ARTIFACT"
+              /usr/sbin/runuser -u review-agent -- /bin/rm -rf -- "$COMPOSED_ARTIFACT"
             else
               "${QWEN_CI_REAL_RM:-rm}" -rf "${COMPOSED_ARTIFACT:-}"
             fi
@@ -2583,7 +2580,7 @@ jobs:
             local live_head compose_seen elapsed attempt_start run_elapsed attempt_budget attempt_pgid
             local -a composed_reader=("${QWEN_CI_REAL_NODE:-node}")
             if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
-              composed_reader=(/usr/sbin/runuser -u node -- "${composed_reader[@]}")
+              composed_reader=(/usr/sbin/runuser -u review-agent -- "${composed_reader[@]}")
             fi
             while "${QWEN_CI_REAL_SLEEP:-sleep}" "$SALVAGE_POLL_SECONDS"; do
               # Self-bound stays per RUN: the watcher must stop acting past
@@ -3503,11 +3500,11 @@ jobs:
           # squat. This step's exit-0 paths that skip the publish below
           # simply leave the output unset, and the upload reads an empty
           # path and uploads nothing (continue-on-error).
-          STAGE="$(mktemp -d "${{ runner.temp }}/qwen-review-upload.XXXXXX")"
+          STAGE="$(mktemp -d "${RUNNER_TEMP:?}/qwen-review-upload.XXXXXX")"
           echo "dir=${STAGE}" >> "${GITHUB_OUTPUT}"
           if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
             draft="$STAGE/qwen-review-pr-${PR_NUMBER}-review.json"
-            if ! timeout 5s /usr/sbin/runuser -u node -- /usr/bin/head -c 8388609 -- "$REVIEW_SCRATCH/review.json" > "$draft" 2>/dev/null; then
+            if ! timeout 5s /usr/sbin/runuser -u review-agent -- /usr/bin/head -c 8388609 -- "$REVIEW_SCRATCH/review.json" > "$draft" 2>/dev/null; then
               rm -f -- "$draft"
             fi
             exit 0

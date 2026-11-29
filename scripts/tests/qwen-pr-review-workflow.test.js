@@ -178,9 +178,11 @@ describe('qwen pr review runner routing', () => {
     expect(review.run).toContain(
       'git clone --shared -- "$GITHUB_WORKSPACE" "$AGENT_WORKSPACE"',
     );
-    expect(review.run).toContain('chown -R node:node "$QWEN_HOME" "$TMPDIR"');
     expect(review.run).toContain(
-      'runuser -u node -- test -w "$protected_path"',
+      'chown -R review-agent:review-agent "$QWEN_HOME" "$TMPDIR"',
+    );
+    expect(review.run).toContain(
+      'runuser -u review-agent -- test -w "$protected_path"',
     );
     expect(review.env.OPENAI_API_KEY).toBe(
       "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.REVIEW_OPENAI_API_KEY || '' }}",
@@ -195,7 +197,9 @@ describe('qwen pr review runner routing', () => {
       '--init --user root',
     );
     expect(review.run).toContain('UPSTREAM_API_KEY_FILE="$proxy_key"');
-    expect(review.run).toContain('AGENT_LAUNCH=(runuser -u node -- env -i');
+    expect(review.run).toContain(
+      'AGENT_LAUNCH=(runuser -u review-agent -- env -i',
+    );
     const start = review.run.indexOf('AGENT_ENV=(');
     const end = review.run.indexOf('set +e', start);
     expect(start).toBeGreaterThan(-1);
@@ -7120,10 +7124,10 @@ describe('review supersede salvage (#10110)', () => {
       'COMPOSED_ARTIFACT="${AGENT_WORKSPACE}/.qwen/tmp/qwen-review-pr-${PR_NUMBER}-composed.json"',
     );
     expect(run).toContain(
-      'composed_reader=(/usr/sbin/runuser -u node -- "${composed_reader[@]}")',
+      'composed_reader=(/usr/sbin/runuser -u review-agent -- "${composed_reader[@]}")',
     );
     expect(run).toContain(
-      '/usr/sbin/runuser -u node -- /bin/rm -rf -- "$COMPOSED_ARTIFACT"',
+      '/usr/sbin/runuser -u review-agent -- /bin/rm -rf -- "$COMPOSED_ARTIFACT"',
     );
     const cli = readFileSync('packages/cli/src/commands/review/run.ts', 'utf8');
     expect(cli).toContain('`qwen-review-pr-${cls.number}-composed.json`');
