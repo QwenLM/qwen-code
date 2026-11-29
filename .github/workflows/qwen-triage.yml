@@ -1,4 +1,8 @@
 name: 'Qwen Triage'
+# Pin the target PR/issue number into the run's display_title so
+# qwen-verify-cancel-on-close.yml can attribute runs to their exact PR even
+# after GitHub clears or redirects `pull_requests` upon merge/close.
+run-name: 'Qwen Triage — PR/Issue #${{ github.event.pull_request.number || github.event.issue.number || inputs.number }}'
 
 on:
   issues:
@@ -3479,26 +3483,58 @@ jobs:
           # Anything that is not this run's own live status gets a fresh
           # comment: replacing a previous round's REPORT with "running" would
           # destroy evidence that a cancelled or infra-failed re-run then
-          # never restores.
-          if [ -n "$OWN_ID" ]; then
-            gh api --method PATCH \
-              "repos/$GITHUB_REPOSITORY/issues/comments/$OWN_ID" \
-              -f body="$BODY" >/dev/null ||
-              echo "::warning::Failed to update verify status comment; continuing." >&2
-          else
-            gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-              -f body="$BODY" >/dev/null ||
-              echo "::warning::Failed to post verify status comment; continuing." >&2
+          # never restores. Retry transient failures so the run ID is queryable
+          # by qwen-verify-cancel-on-close.yml before entering build/agent.
+          status_registered=false
+          for attempt in 1 2 3; do
+            if [ -n "$OWN_ID" ]; then
+              if gh api --method PATCH \
+                "repos/$GITHUB_REPOSITORY/issues/comments/$OWN_ID" \
+                -f body="$BODY" >/dev/null 2>&1; then
+                status_registered=true
+                break
+              fi
+            else
+              if gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+                -f body="$BODY" >/dev/null 2>&1; then
+                status_registered=true
+                break
+              fi
+            fi
+            [ "$attempt" -lt 3 ] && sleep 2
+          done
+          if [ "$status_registered" != true ]; then
+            # Three consecutive API failures decide nothing about this PR, so
+            # this is an INFRASTRUCTURE failure (same rule as the unreadable
+            # author permission above): no verdict is written, and the non-zero
+            # exit routes publish-verify to its "no report, see the run" notice.
+            # Exiting 0 with verdict=skipped would let the automatic lane's
+            # silence rule drop the round without a trace on the PR.
+            echo "::error::Could not register verify run ID after retries; refusing to enter build/agent."
+            echo "decision=skip" >> "$GITHUB_OUTPUT"
+            exit 1
           fi
           # Post-registration PR state re-check (Dekker interlock with
           # qwen-verify-cancel-on-close.yml): closes the TOCTOU window between
           # the initial OPEN check at the top of this step and posting the
           # `running` comment above (including up to 120s of external risk
-          # screening, and the case where posting the status comment failed).
-          # If the PR closed meanwhile, skip before build/agent; publish-verify
-          # will still finalize our `running` comment if one was posted.
-          live_state="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state --jq '.state' 2>/dev/null || true)"
-          if [ -n "$live_state" ] && [ "$live_state" != "OPEN" ]; then
+          # screening). Require a CONFIRMED OPEN answer: an unreadable state
+          # query fails closed rather than letting a closed PR slip through.
+          live_state=''
+          for attempt in 1 2 3; do
+            live_state="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state --jq '.state' 2>/dev/null || true)"
+            [ -n "$live_state" ] && break
+            [ "$attempt" -lt 3 ] && sleep 2
+          done
+          if [ -z "$live_state" ]; then
+            # Unreadable is not an answer: fail closed into the infrastructure
+            # branch rather than posting a benign skip (or, on an automatic
+            # round, nothing at all) for a round that never ran.
+            echo "::error::Could not re-read PR #${PR_NUMBER} state after status registration; refusing to enter build/agent."
+            echo "decision=skip" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          if [ "$live_state" != "OPEN" ]; then
             echo "::notice::Skipping verification: PR #${PR_NUMBER} closed before verification started (state=${live_state})."
             echo "decision=skip" >> "$GITHUB_OUTPUT"
             echo "verdict=skipped" >> "$GITHUB_OUTPUT"

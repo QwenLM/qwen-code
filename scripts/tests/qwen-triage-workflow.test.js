@@ -2376,11 +2376,11 @@ describe('qwen-triage verify workflow', () => {
         ?.replace(/^ {10}/gm, '');
       expect(snippet).toBeTruthy();
       // Only a run pays for it: after every pre-registration exit that skips
-      // (the post-registration Dekker re-check below runs AFTER the running
-      // status comment to close the PR-close TOCTOU window).
+      // (the status-comment registration and the post-registration Dekker
+      // re-check below both run AFTER the cutoff, so their skips do not count).
       const beforeDekker = resolveStep.slice(
         0,
-        resolveStep.indexOf('# Post-registration PR state re-check'),
+        resolveStep.indexOf('# Status comment with the live run link'),
       );
       expect(beforeDekker.length).toBeGreaterThan(0);
       const at = resolveStep.indexOf(snippet.split('\n')[0]);
@@ -4205,6 +4205,7 @@ describe('qwen-triage verify hardening', () => {
         '  *"--json state,isDraft,mergeable"*)',
 
         '    echo \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE"}\' ;;',
+        '  *"--json state --jq .state") echo OPEN ;;',
         '  *pulls/*/files*) echo packages/core/src/x.ts ;;',
         '  *"pr diff"*) cat "$GH_STUB_DIFF" ;;',
         '  *"--json number,title"*)',
@@ -13366,6 +13367,7 @@ describe('qwen-triage automatic verify on push', () => {
           'case "$*" in',
           '  *"--json state,isDraft,mergeable"*)',
           '    printf \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s"}\\n\' "$STUB_HEAD" ;;',
+          '  *"--json state --jq .state") echo OPEN ;;',
           '  *pulls/*/files*) echo packages/core/src/x.ts ;;',
           '  *"--json number,title"*)',
           '    printf \'{"headRefOid":"%s","author":{"login":"maintainer"}}\' "$STUB_HEAD" ;;',
@@ -14047,6 +14049,7 @@ describe('qwen-triage automatic verify on push', () => {
           '    printf \'%s\\n\' "${STUB_PERM:-write}"; exit 0 ;;',
           '  *"--json state,isDraft,mergeable"*)',
           '    printf \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s"}\\n\' "$STUB_HEAD"; exit 0 ;;',
+          '  *"--json state --jq .state") echo OPEN; exit 0 ;;',
           '  *pulls/*/files*) echo packages/core/src/x.ts; exit 0 ;;',
           '  *"--json number,title"*)',
           '    printf \'{"headRefOid":"%s","author":{"login":"maintainer"}}\' "$STUB_HEAD"; exit 0 ;;',

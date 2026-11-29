@@ -20,16 +20,20 @@ import { parse } from 'yaml';
 const workflowPath = '.github/workflows/qwen-verify-cancel-on-close.yml';
 const rawWorkflow = readFileSync(workflowPath, 'utf8');
 const doc = parse(rawWorkflow);
-const triageDoc = parse(
-  readFileSync('.github/workflows/qwen-triage.yml', 'utf8'),
-);
+const rawTriage = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
+const triageDoc = parse(rawTriage);
 
 describe('qwen-verify-cancel-on-close workflow', () => {
-  it('triggers only on pull_request_target closed with minimal permissions and no checkout', () => {
+  it('triggers only on pull_request_target closed with per-PR concurrency, minimal permissions, and no checkout', () => {
     expect(doc.on).toEqual({
       pull_request_target: { types: ['closed'] },
     });
     expect(doc.permissions).toEqual({});
+    expect(doc.concurrency).toEqual({
+      group:
+        'qwen-verify-cancel-on-close-${{ github.event.pull_request.number }}',
+      'cancel-in-progress': false,
+    });
     const job = doc.jobs['cancel-verify'];
     expect(job['runs-on']).toBe('ubuntu-latest');
     expect(job['timeout-minutes']).toBe(5);
@@ -40,7 +44,6 @@ describe('qwen-verify-cancel-on-close workflow', () => {
     });
     expect(job.if).toContain("github.repository == 'QwenLM/qwen-code'");
     expect(rawWorkflow).not.toContain('actions/checkout');
-    // Never interpolate PR event expressions directly into the shell body.
     const step = job.steps[0];
     expect(step.run).not.toContain('${{');
     expect(step.env.PR_NUMBER).toBe('${{ github.event.pull_request.number }}');
@@ -58,7 +61,33 @@ describe('qwen-verify-cancel-on-close workflow', () => {
     );
   });
 
-  it('cancels push, empty-PR-assoc queued, and comment runs while protecting reopened PRs and rejecting forgeries', () => {
+  // R1-4: producer contract pinned directly against qwen-triage.yml.
+  it('reads and pins the producer job key, run-name PR anchor, and status markers from qwen-triage.yml', () => {
+    expect(triageDoc.jobs.verify).toBeTruthy();
+    expect(triageDoc.jobs.verify.name).toBeUndefined(); // API job name must be `verify`
+    expect(triageDoc['run-name']).toContain('PR/Issue #');
+    // The consumer anchors its display_title regex to this exact prefix.
+    expect(triageDoc['run-name'].startsWith('Qwen Triage — PR/Issue #')).toBe(
+      true,
+    );
+    expect(rawWorkflow).toContain('^Qwen Triage — PR/Issue #');
+    expect(triageDoc['run-name']).toContain('github.event.pull_request.number');
+    expect(triageDoc['run-name']).toContain('github.event.issue.number');
+    const verifyRun = triageDoc.jobs.verify.steps
+      .map((s) => s.run ?? '')
+      .join('\n');
+    for (const marker of [
+      '<!-- qwen-triage:verify -->',
+      '<!-- qwen-triage:verify-state=running -->',
+      'verify-run=',
+    ]) {
+      expect(verifyRun).toContain(marker);
+      expect(rawWorkflow).toContain(marker);
+    }
+    expect(rawWorkflow).toContain('PR/Issue #');
+  });
+
+  it('cancels push, redirected-PR, empty-PR, and comment runs while protecting reopened PRs and rejecting forgeries', () => {
     const script = doc.jobs['cancel-verify'].steps[0].run;
     const dir = mkdtempSync(join(tmpdir(), 'verify-cancel-close-'));
     try {
@@ -66,32 +95,37 @@ describe('qwen-verify-cancel-on-close workflow', () => {
       const runListCalls = join(dir, 'run-list-calls.log');
       const summary = join(dir, 'summary.md');
 
-      // Closed event timestamp: runs created at or before T_CLOSE belong to
-      // this close; runs created AFTER T_CLOSE belong to a later reopen.
       const T_BEFORE = '2026-11-29T10:53:05Z';
       const T_CLOSE = '2026-11-29T11:38:25Z';
       const T_AFTER = '2026-11-29T11:39:10Z';
 
-      // Stub `gh` serving realistic GitHub REST responses:
+      // Stub `gh` serving realistic GitHub REST responses across both sources:
       // Source 1 (pull_request_target listing):
-      // - 1001: in_progress verify run for PR 42 -> MUST cancel
+      // - 1001: in_progress verify run for PR 42 (legacy display_title) -> MUST cancel
       // - 1002: queued verify run for PR 42 (also in in_progress) -> MUST cancel ONCE
       // - 1003: triage-only run for PR 42 (`verify` skipped) -> MUST NOT cancel
       // - 1004: verify run for another PR (9999) -> MUST NOT cancel
       // - 1005: issue_comment run with unrelated [84,8,2,42] -> MUST NOT cancel via S1
       // - 1006: queued verify run for PR 42 returning HTTP 409 -> tolerated
-      // - 1007: queued verify run whose `pull_requests` was cleared to `[]` by
-      //         GitHub upon merge (no comment yet), matching head_branch + repo -> MUST cancel
+      // - 1007: queued verify run whose `pull_requests` cleared to `[]` -> MUST cancel
       // - 1008: queued run with `pull_requests: []` for ANOTHER branch -> MUST NOT cancel
       // - 1009: new push run created AFTER PR_CLOSED_AT (reopen) -> MUST NOT cancel
+      // - 1010: queued run whose `pull_requests` redirected to another open PR [43]
+      //         on same head_branch, but display_title pins PR 42 -> MUST cancel
+      // - 1011: queued run for PR 9999 sharing head_branch, display_title pins 9999 -> MUST NOT cancel
+      // - 1015: queued run for PR 423 (near-miss prefix of 42) sharing head_branch -> MUST NOT cancel
+      // - 1016: legacy run whose COMMIT SUBJECT merely mentions PR/Issue #42 -> MUST NOT cancel
+      // - 1012: verify run whose GET /jobs fails -> warning + skip, not cancelled
+      // - 1013: verify run whose GET /actions/runs/1013 fails -> warning + skip, not cancelled
+      // - 1014: verify run whose POST /cancel fails with HTTP 500 -> warning, not cancelled
       //
       // Source 2 (PR 42 comments):
       // - 2001: bot-owned `verify-state=running` -> `issue_comment` run (T_BEFORE) -> MUST cancel
-      // - 2002: bot-owned finalized comment (no `verify-state=running`) -> MUST NOT cancel
-      // - 2003: non-bot user forging `verify-state=running` + `verify-run=2003` -> MUST NOT cancel
-      // - 2004: bot-owned comment quoting markers in body -> MUST NOT cancel
-      // - 2005: bot-owned `verify-state=running` pointing at ci.yml -> MUST NOT cancel
-      // - 2009: bot-owned `verify-state=running` for a run created AFTER T_CLOSE -> MUST NOT cancel
+      // - 2002: bot-owned finalized comment -> MUST NOT cancel
+      // - 2003: non-bot forged comment -> MUST NOT cancel
+      // - 2004: bot-owned body-quoted markers -> MUST NOT cancel
+      // - 2005: bot-owned non-triage workflow -> MUST NOT cancel
+      // - 2009: bot-owned post-close run -> MUST NOT cancel
       writeFileSync(
         join(dir, 'gh'),
         `#!/usr/bin/env bash
@@ -101,6 +135,10 @@ if [[ "$all" == *"actions/runs/"*"/cancel"* ]]; then
   printf '%s\\n' "$rid" >> "$CANCELS_LOG"
   if [ "$rid" = "1006" ]; then
     echo "gh: Cannot cancel a workflow run that is completed (HTTP 409)" >&2
+    exit 1
+  fi
+  if [ "$rid" = "1014" ]; then
+    echo "gh: Internal Server Error (HTTP 500)" >&2
     exit 1
   fi
   echo '{}'
@@ -113,26 +151,35 @@ if [[ "$all" == *"pulls/42"* ]]; then
 fi
 if [[ "$all" == *"workflows/qwen-triage.yml/runs"* ]]; then
   printf '%s\\n' "$all" >> "$RUN_LIST_LOG"
+  if [ -n "\${STUB_FAIL_LIST_RUNS:-}" ]; then exit 1; fi
+  if [ -n "\${STUB_EMPTY:-}" ]; then echo '{"workflow_runs":[]}'; exit 0; fi
   case "$all" in
     *"status=in_progress"*)
       cat <<JSON
 {"workflow_runs":[
-  {"id":1001,"event":"pull_request_target","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
-  {"id":1002,"event":"pull_request_target","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
-  {"id":1003,"event":"pull_request_target","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
-  {"id":1004,"event":"pull_request_target","created_at":"${T_BEFORE}","head_branch":"feat/other","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":9999}]},
-  {"id":1005,"event":"issue_comment","created_at":"${T_BEFORE}","head_branch":"main","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":84},{"number":8},{"number":2},{"number":42}]},
-  {"id":1009,"event":"pull_request_target","created_at":"${T_AFTER}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]}
+  {"id":1001,"event":"pull_request_target","display_title":"commit title A","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
+  {"id":1002,"event":"pull_request_target","display_title":"commit title B","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
+  {"id":1003,"event":"pull_request_target","display_title":"commit title C","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
+  {"id":1004,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #9999","created_at":"${T_BEFORE}","head_branch":"feat/other","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":9999}]},
+  {"id":1005,"event":"issue_comment","display_title":"commit title E","created_at":"${T_BEFORE}","head_branch":"main","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":84},{"number":8},{"number":2},{"number":42}]},
+  {"id":1009,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42","created_at":"${T_AFTER}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
+  {"id":1012,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
+  {"id":1013,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
+  {"id":1014,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]}
 ]}
 JSON
       ;;
     *"status=queued"*)
       cat <<JSON
 {"workflow_runs":[
-  {"id":1002,"event":"pull_request_target","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
-  {"id":1006,"event":"pull_request_target","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
-  {"id":1007,"event":"pull_request_target","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[]},
-  {"id":1008,"event":"pull_request_target","created_at":"${T_BEFORE}","head_branch":"feat/unrelated","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[]}
+  {"id":1002,"event":"pull_request_target","display_title":"commit title B","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
+  {"id":1006,"event":"pull_request_target","display_title":"commit title F","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
+  {"id":1007,"event":"pull_request_target","display_title":"commit title G","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[]},
+  {"id":1008,"event":"pull_request_target","display_title":"commit title H","created_at":"${T_BEFORE}","head_branch":"feat/unrelated","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[]},
+  {"id":1010,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":43}]},
+  {"id":1011,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #9999","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":9999}]},
+  {"id":1015,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #423","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":423}]},
+  {"id":1016,"event":"pull_request_target","display_title":"fix: mention PR/Issue #42 in docs","created_at":"${T_BEFORE}","head_branch":"feat/other","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[]}
 ]}
 JSON
       ;;
@@ -141,6 +188,8 @@ JSON
   exit 0
 fi
 if [[ "$all" == *"issues/42/comments"* ]]; then
+  if [ -n "\${STUB_FAIL_LIST_COMMENTS:-}" ]; then exit 1; fi
+  if [ -n "\${STUB_EMPTY:-}" ]; then echo '[]'; exit 0; fi
   cat <<'JSON'
 [
   {
@@ -179,8 +228,9 @@ JSON
 fi
 if [[ "$all" == *"actions/runs/"*"/jobs"* ]]; then
   rid="$(printf '%s' "$all" | sed -E 's#.*actions/runs/([0-9]+)/jobs.*#\\1#')"
+  if [ "$rid" = "1012" ]; then exit 1; fi
   case "$rid" in
-    1001|2001|2009) echo '{"jobs":[{"name":"authorize","status":"completed"},{"name":"verify","status":"in_progress"}]}' ;;
+    1001|2001|2009|1010|1013|1014) echo '{"jobs":[{"name":"authorize","status":"completed"},{"name":"verify","status":"in_progress"}]}' ;;
     1002|1007) echo '{"jobs":[{"name":"authorize","status":"completed"},{"name":"verify","status":"queued"}]}' ;;
     1003) echo '{"jobs":[{"name":"triage","status":"in_progress"},{"name":"verify","status":"completed","conclusion":"skipped"}]}' ;;
     1006) echo '{"jobs":[{"name":"verify","status":"pending"}]}' ;;
@@ -190,6 +240,7 @@ if [[ "$all" == *"actions/runs/"*"/jobs"* ]]; then
 fi
 if [[ "$all" == *"actions/runs/"* ]]; then
   rid="$(printf '%s' "$all" | sed -E 's#.*actions/runs/([0-9]+).*#\\1#')"
+  if [ "$rid" = "1013" ]; then exit 1; fi
   case "$rid" in
     2001) echo '{"id":2001,"event":"issue_comment","created_at":"${T_BEFORE}","path":".github/workflows/qwen-triage.yml","status":"in_progress","pull_requests":[{"number":84},{"number":8},{"number":2}]}' ;;
     2005) echo '{"id":2005,"event":"pull_request","created_at":"${T_BEFORE}","path":".github/workflows/ci.yml","status":"in_progress"}' ;;
@@ -238,39 +289,89 @@ exit 0
             .filter(Boolean),
           runListCalled: readFileSync(runListCalls, 'utf8').trim().length > 0,
           summary: readFileSync(summary, 'utf8'),
+          stdout: res.stdout,
         };
       };
 
-      // Same-repo closed PR: cancels push runs 1001, 1002 (once), 1006 (409),
-      // merge-cleared empty-pull_requests queued run 1007 (no comment yet),
-      // AND pre-close comment run 2001 — while skipping triage-only 1003,
-      // other PR 1004, unattributed 1005, unrelated branch 1008, post-close
-      // 1009 & 2009, finalized 2002, forged 2003, body-quoted 2004, ci.yml 2005.
+      // Same-repo closed PR. Cancel ATTEMPTS, in candidate order: legacy
+      // 1001/1002 (1002 deduped across statuses), 1014 (HTTP 500 -> warned,
+      // loop continues), 1006 (HTTP 409 -> tolerated), empty-pull_requests
+      // 1007, redirected-pull_requests 1010 (display_title pins PR 42), and
+      // comment run 2001. Five of the seven attempts succeed.
+      // Never attempted: triage-only 1003, other PR 1004/1011, near-miss
+      // #423 1015, commit-subject mention 1016, unattributed 1005, unrelated
+      // branch 1008, post-close 1009/2009, inspect-fail 1012/1013, finalized
+      // 2002, forged 2003, body-quoted 2004, ci.yml 2005.
       const sameRepo = invoke();
       expect(sameRepo.runListCalled).toBe(true);
       expect(sameRepo.cancelledIds).toEqual([
         '1001',
         '1002',
+        '1014',
         '1006',
         '1007',
+        '1010',
         '2001',
       ]);
-      expect(sameRepo.summary).toContain('cancelled 4 active verify run(s)');
+      expect(sameRepo.summary).toContain(
+        'cancelled 5 active verify run(s) (checked 12, skipped 5)',
+      );
+      expect(sameRepo.stdout).toContain(
+        '::warning::Could not inspect run 1013; skipping cancel.',
+      );
+      expect(sameRepo.stdout).toContain(
+        '::warning::Could not inspect jobs for run 1012; skipping cancel.',
+      );
+      expect(sameRepo.stdout).toContain(
+        '::warning::Failed to cancel run 1014: gh: Internal Server Error (HTTP 500)',
+      );
+      expect(sameRepo.stdout).toContain(
+        'Run 1006 already finished or cancelled (HTTP 409).',
+      );
 
-      // Fork PR: skips pull_request_target run listing, still cancels a
-      // maintainer-sponsored in-flight `/verify` run via its bot comment (2001).
+      // Fork PR: skips pull_request_target run listing, still cancels 2001.
       const forkPr = invoke({ PR_HEAD_REPO: 'external-user/qwen-code' });
       expect(forkPr.runListCalled).toBe(false);
       expect(forkPr.cancelledIds).toEqual(['2001']);
       expect(forkPr.summary).toContain('cancelled 1 active verify run(s)');
 
-      // Delayed close job arriving AFTER the PR was reopened (or unreadable
-      // live PR state): must refuse to cancel anything.
+      // Delayed close job arriving AFTER the PR was reopened / unreadable state.
       for (const state of ['open', 'fail']) {
         const reopened = invoke({ STUB_PR_STATE: state });
         expect(reopened.cancelledIds, `state=${state}`).toEqual([]);
         expect(reopened.runListCalled, `state=${state}`).toBe(false);
       }
+
+      // Zero candidates: both sources confirmed empty -> explicit summary line.
+      const empty = invoke({ STUB_EMPTY: '1' });
+      expect(empty.cancelledIds).toEqual([]);
+      expect(empty.summary).toContain(
+        'No active verify runs found for closed PR #42',
+      );
+      expect(empty.summary).not.toContain('lookup incomplete');
+
+      // Listing failures: must warn and NOT claim "No active verify runs found".
+      for (const failEnv of [
+        { STUB_FAIL_LIST_RUNS: '1' },
+        { STUB_FAIL_LIST_COMMENTS: '1' },
+      ]) {
+        const failedList = invoke({ STUB_EMPTY: '1', ...failEnv });
+        expect(failedList.cancelledIds).toEqual([]);
+        expect(failedList.summary).toContain('lookup incomplete');
+        expect(failedList.summary).toContain('Warning: failed to list');
+        expect(failedList.summary).not.toContain(
+          'No active verify runs found for closed PR #42',
+        );
+      }
+
+      // No bot login: comment attribution never ran, so a zero-candidate
+      // sweep must not be reported as a complete lookup either.
+      const noBot = invoke({ STUB_EMPTY: '1', VERIFY_BOT_LOGIN: '' });
+      expect(noBot.cancelledIds).toEqual([]);
+      expect(noBot.summary).toContain('lookup incomplete');
+      expect(noBot.summary).not.toContain(
+        'No active verify runs found for closed PR #42',
+      );
 
       // Malformed / empty PR_NUMBER must refuse without any cancel call.
       const bad = invoke({ PR_NUMBER: '42; rm -rf /' });
@@ -281,14 +382,10 @@ exit 0
     }
   });
 
-  // Dekker interlock regression (P1): a PR closes AFTER `Resolve PR`'s initial
-  // OPEN check and BEFORE the `running` status comment is posted (e.g. during
-  // up to 120s of external risk screening, or when posting the comment fails).
-  // The close job scans comments, sees nothing, and exits. `Resolve PR`'s
-  // post-registration live-state re-check MUST skip before build/agent, and
-  // `publish-verify` MUST finalize the `running` comment if it was posted (or
-  // stay silent if posting failed).
-  it('closes the pre-comment TOCTOU window via post-registration state re-check in Resolve PR', () => {
+  // Dekker interlock regressions (P1 & P2-1):
+  // - Comment POST must succeed (retried on transient failure) before build/agent.
+  // - Post-registration state re-check must CONFIRM OPEN (fail closed on unreadable state).
+  it('requires successful status registration and confirmed OPEN state before entering build/agent', () => {
     const resolveScript = triageDoc.jobs.verify.steps.find(
       (s) => s.id === 'pr',
     ).run;
@@ -326,13 +423,12 @@ const bodyArg = () => {
 if (all.includes('api user')) { console.log('qwen-code-review-bot'); process.exit(0); }
 if (all.includes('/collaborators/')) { console.log('write'); process.exit(0); }
 if (all.includes('--json state,isDraft,mergeable')) {
-  // Initial check at top of Resolve PR sees OPEN before PR closes.
   console.log(JSON.stringify({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE' }));
   process.exit(0);
 }
 if (all.includes('--json state --jq .state')) {
-  // Post-registration re-check sees PR closed in the meantime.
-  console.log(process.env.STUB_POST_STATE || 'CLOSED');
+  if (process.env.STUB_FAIL_POST_STATE) process.exit(1);
+  console.log(process.env.STUB_POST_STATE || 'OPEN');
   process.exit(0);
 }
 if (all.includes('/pulls/') && all.includes('/files')) {
@@ -357,14 +453,25 @@ if (all.includes('/comments') && all.includes('--method GET')) {
   process.exit(0);
 }
 if (all.includes('/issues/7/comments') && !all.includes('--method GET')) {
-  if (process.env.STUB_FAIL_STATUS_POST) process.exit(1);
+  // Resolve PR posts the status with an INLINE body (-f body=...); the
+  // publisher posts the report from a FILE (-F body=@...). Fail only the
+  // inline one, modelling a transient outage that has recovered by publish.
+  const fileBody = args.some(
+    (a, i) =>
+      a.startsWith('body=@') ||
+      ((a === '-f' || a === '-F') && (args[i + 1] || '').startsWith('body=@')),
+  );
+  if (process.env.STUB_FAIL_STATUS_POST && !fileBody) process.exit(1);
   const arr = load();
   arr.push({ id: 555, user: { login: 'qwen-code-review-bot' }, body: bodyArg() });
   save(arr);
   process.exit(0);
 }
 if (all.includes('/pulls/7')) {
-  console.log('closed');
+  // REST state is only ever open/closed — a merged PR reads closed.
+  console.log(
+    (process.env.STUB_POST_STATE || 'OPEN') === 'OPEN' ? 'open' : 'closed',
+  );
   process.exit(0);
 }
 process.exit(0);
@@ -403,7 +510,6 @@ process.exit(0);
             ...extraEnv,
           },
         });
-        expect(r.status, r.stderr).toBe(0);
         const outputs = {};
         for (const l of readFileSync(out, 'utf8').split('\n')) {
           const i = l.indexOf('=');
@@ -425,7 +531,7 @@ process.exit(0);
             PR_NUMBER: '7',
             RUN_URL: 'https://run/9001',
             AUTOMATIC_ROUND: 'false',
-            VERIFY_RESULT: 'success',
+            VERIFY_RESULT: r.status === 0 ? 'success' : 'failure',
             VERDICT: outputs.verdict ?? '',
             VERIFY_HEAD_OID: outputs.head_oid ?? '',
             VERIFY_JOB_HEAD_OID: outputs.head_oid ?? '',
@@ -437,14 +543,17 @@ process.exit(0);
         });
         expect(p.status, p.stderr).toBe(0);
         return {
+          resolveStatus: r.status,
+          resolveStdout: r.stdout,
           outputs,
           comments: JSON.parse(readFileSync(stateFile, 'utf8')),
         };
       };
 
-      // Case 1: status comment posted (#555), PR closed before re-check ->
-      // Resolve PR skips build/agent AND publish-verify PATCH-finalizes #555.
+      // Case 1: status posted (#555), PR CLOSED before re-check -> a real
+      // decision about the PR: verdict=skipped, exit 0, comment PATCH-finalized.
       const closedAfterPost = runChain({ STUB_POST_STATE: 'CLOSED' });
+      expect(closedAfterPost.resolveStatus).toBe(0);
       expect(closedAfterPost.outputs.decision).toBe('skip');
       expect(closedAfterPost.outputs.verdict).toBe('skipped');
       expect(closedAfterPost.comments).toHaveLength(1);
@@ -453,18 +562,80 @@ process.exit(0);
       );
       expect(closedAfterPost.comments[0].body).toContain('not run — skipped');
 
-      // Case 2: status comment POST failed AND PR merged before re-check ->
-      // Resolve PR still skips build/agent AND publish-verify stays silent on
-      // the closed PR (0 stray comments).
+      // Case 2: registration fails after all retries AND the PR merged ->
+      // infrastructure exit, and publish-verify stays silent on the closed PR.
       const postFailedAndMerged = runChain({
         STUB_FAIL_STATUS_POST: '1',
         STUB_POST_STATE: 'MERGED',
       });
+      expect(postFailedAndMerged.resolveStatus).toBe(1);
       expect(postFailedAndMerged.outputs.decision).toBe('skip');
-      expect(postFailedAndMerged.outputs.verdict).toBe('skipped');
+      expect(postFailedAndMerged.outputs.verdict).toBeUndefined();
       expect(postFailedAndMerged.comments).toHaveLength(0);
+
+      // Case 3: registration alone is load-bearing — POST fails while the PR
+      // is still CONFIRMED OPEN, so the state re-check cannot rescue the run.
+      // An unreadable/failed API answer decides nothing about the PR, so it
+      // must route to the infrastructure notice, NOT a benign skip that the
+      // automatic lane would silence.
+      const postFailedWhileOpen = runChain({
+        STUB_FAIL_STATUS_POST: '1',
+        STUB_POST_STATE: 'OPEN',
+      });
+      expect(postFailedWhileOpen.resolveStatus).toBe(1);
+      expect(postFailedWhileOpen.outputs.decision).toBe('skip');
+      expect(postFailedWhileOpen.outputs.verdict).toBeUndefined();
+      expect(postFailedWhileOpen.resolveStdout).toContain(
+        '::error::Could not register verify run ID after retries',
+      );
+      expect(postFailedWhileOpen.comments).toHaveLength(1);
+      expect(postFailedWhileOpen.comments[0].body).toContain(
+        'infrastructure failure',
+      );
+      expect(
+        postFailedWhileOpen.comments.some((c) =>
+          c.body.includes('verify-state=running'),
+        ),
+      ).toBe(false);
+
+      // Case 4: status posted, but the post-registration state query is
+      // unreadable -> fail CLOSED as infrastructure, and finalize the comment.
+      const stateUnreadable = runChain({ STUB_FAIL_POST_STATE: '1' });
+      expect(stateUnreadable.resolveStatus).toBe(1);
+      expect(stateUnreadable.outputs.decision).toBe('skip');
+      expect(stateUnreadable.outputs.verdict).toBeUndefined();
+      expect(stateUnreadable.resolveStdout).toContain(
+        '::error::Could not re-read PR #7 state after status registration',
+      );
+      expect(stateUnreadable.comments).toHaveLength(1);
+      expect(stateUnreadable.comments[0].body).not.toContain(
+        'verify-state=running',
+      );
+      expect(stateUnreadable.comments[0].body).toContain(
+        'infrastructure failure',
+      );
+
+      // Case 5 (positive control): registration succeeds and state is
+      // confirmed OPEN -> the guards must NOT block a normal round.
+      const happyPath = runChain({ STUB_POST_STATE: 'OPEN' });
+      expect(happyPath.resolveStatus).toBe(0);
+      expect(happyPath.outputs.decision).toBe('run');
+      expect(happyPath.outputs.head_oid).toBe('c'.repeat(40));
+
+      // Case 6: the common trigger — the PR was MERGED after registration.
+      // A confirmed non-OPEN answer is a real decision, so it stays a skip.
+      const mergedAfterPost = runChain({ STUB_POST_STATE: 'MERGED' });
+      expect(mergedAfterPost.resolveStatus).toBe(0);
+      expect(mergedAfterPost.outputs.decision).toBe('skip');
+      expect(mergedAfterPost.outputs.verdict).toBe('skipped');
+      expect(mergedAfterPost.comments).toHaveLength(1);
+      expect(mergedAfterPost.comments[0].body).toContain('not run — skipped');
+      expect(mergedAfterPost.comments[0].body).not.toContain(
+        'verify-state=running',
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+    // Cases 2-4 each exhaust the 3-attempt retry loop (2 x sleep 2).
+  }, 60_000);
 });

@@ -14,11 +14,15 @@
 #
 # How both trigger shapes are attributed without cross-PR false cancels or
 # races against PR close / reopen:
-# 1. `pull_request_target` runs (same-repo PRs only): matches
-#    `pull_requests[].number == PR` when populated, AND falls back to
+# 1. `pull_request_target` runs (same-repo PRs only): the primary key is the
+#    PR number pinned into the run's `display_title` by qwen-triage.yml's
+#    `run-name` (`Qwen Triage — PR/Issue #N`), which survives merge/close.
+#    GitHub clears `pull_requests` to `[]` on merge (observed on merged PR
+#    #18643 run 46254483868) and REDIRECTS it to another open PR sharing the
+#    head branch, so `pull_requests[].number == PR` alone misses the run.
+#    Runs created before `run-name` landed still match via that field, or via
 #    `head_repository.full_name == GITHUB_REPOSITORY && head_branch == PR_HEAD_BRANCH`
-#    when GitHub clears `pull_requests` to `[]` upon merge (observed on merged
-#    PR #18643 run 46254483868).
+#    when `pull_requests` is empty.
 # 2. `issue_comment` runs (both same-repo and fork PRs): GitHub's Runs API
 #    populates `pull_requests` on `issue_comment` runs with unrelated PRs on
 #    `main` (e.g. `[84, 8, 2]`) and exposes no `concurrency.group` field, so
@@ -85,6 +89,8 @@ jobs:
 
           candidate_ids=()
           seen=' '
+          source1_read_ok=false
+          source2_read_ok=false
           add_candidate() {
             local rid="$1"
             [[ "$rid" =~ ^[0-9]+$ ]] || return 0
@@ -94,14 +100,21 @@ jobs:
           }
 
           # Source 1: active `pull_request_target` runs for same-repo PRs.
-          # Never match `issue_comment` runs here: their `pull_requests` array
-          # carries unrelated PRs pointing at `main`. When GitHub clears
-          # `pull_requests` to `[]` upon merge, match by same-repo head branch
-          # bounded by `created_at <= PR_CLOSED_AT` so queued runs without a
-          # running comment yet are still cancelled.
+          # Primary key is the exact PR number pinned into `display_title` by
+          # qwen-triage.yml's `run-name` (`Qwen Triage — PR/Issue #N`), which
+          # survives merge/close even when GitHub clears or redirects
+          # `pull_requests` to another open PR sharing the same head branch.
+          # Anchored to the whole run-name prefix AND to a number boundary:
+          # runs created before `run-name` landed carry the COMMIT SUBJECT as
+          # their display_title, so an unanchored match would let a crafted
+          # subject ("... PR/Issue #42 ...") drag another PR's run in, and
+          # `#42` would also match `#423`.
+          # Legacy fallback (pre-run-name runs): `pull_requests[].number == PR`
+          # or empty `pull_requests` matching same-repo `head_branch`.
           if [ "${PR_HEAD_REPO:-}" = "$GITHUB_REPOSITORY" ]; then
+            source1_read_ok=true
             for status in in_progress queued waiting pending; do
-              page_ids="$(
+              if ! page_ids="$(
                 gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qwen-triage.yml/runs?event=pull_request_target&status=${status}&per_page=100" \
                   --paginate \
                   | jq -sr \
@@ -112,7 +125,8 @@ jobs:
                     '[.[].workflow_runs[]?
                       | select(.event == "pull_request_target")
                       | select(
-                          any(.pull_requests[]?; .number == $pr)
+                          ((.display_title // "") | test("^Qwen Triage — PR/Issue #" + ($pr | tostring) + "(\\b|$)"))
+                          or any(.pull_requests[]?; .number == $pr)
                           or (
                             ((.pull_requests // []) | length == 0)
                             and ($branch != "")
@@ -123,12 +137,21 @@ jobs:
                       | select($closed_at == "" or ((.created_at // "") <= $closed_at))
                       | .id]
                     | unique | .[]' \
-                  2>/dev/null || true
-              )"
+                  2>/dev/null
+              )"; then
+                echo "::warning::Could not list ${status} qwen-triage runs; Source 1 may be incomplete."
+                echo "Warning: failed to list ${status} qwen-triage runs." >> "$GITHUB_STEP_SUMMARY"
+                source1_read_ok=false
+                page_ids=''
+              fi
               while IFS= read -r rid; do
                 add_candidate "$rid"
               done <<< "$page_ids"
             done
+          else
+            # Not applicable: a fork PR has no same-repo `pull_request_target`
+            # verify run to look for, so nothing was left unread.
+            source1_read_ok=true
           fi
 
           # Source 2: bot-owned `verify-state=running` status comments on THIS
@@ -137,7 +160,7 @@ jobs:
           # Only trust the header block of comments authored by VERIFY_BOT_LOGIN
           # so third-party comments cannot forge another PR's run ID.
           if [ -n "${VERIFY_BOT_LOGIN:-}" ]; then
-            comment_ids="$(
+            if comment_ids="$(
               gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
                 --method GET \
                 --paginate \
@@ -150,15 +173,29 @@ jobs:
                       | $h[]
                       | capture("^<!-- qwen-triage:verify-run=(?<id>[0-9]+) -->$").id]
                    | unique | .[]' \
-                2>/dev/null || true
-            )"
+                2>/dev/null
+            )"; then
+              source2_read_ok=true
+            else
+              echo "::warning::Could not list comments for PR #${PR_NUMBER}; Source 2 may be incomplete."
+              echo "Warning: failed to list comments for PR #${PR_NUMBER}." >> "$GITHUB_STEP_SUMMARY"
+              comment_ids=''
+            fi
             while IFS= read -r rid; do
               add_candidate "$rid"
             done <<< "$comment_ids"
+          else
+            # No bot login means comment attribution was never attempted, so
+            # the lookup is genuinely incomplete — never claim a clean sweep.
+            source2_read_ok=false
           fi
 
           if [ "${#candidate_ids[@]}" -eq 0 ]; then
-            echo "No active verify runs found for closed PR #${PR_NUMBER}." >> "$GITHUB_STEP_SUMMARY"
+            if [ "$source1_read_ok" = true ] && [ "$source2_read_ok" = true ]; then
+              echo "No active verify runs found for closed PR #${PR_NUMBER}." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "No candidates cancelled for closed PR #${PR_NUMBER} (lookup incomplete; see warnings above)." >> "$GITHUB_STEP_SUMMARY"
+            fi
             exit 0
           fi
 
