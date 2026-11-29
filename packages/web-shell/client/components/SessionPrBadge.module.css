@@ -33,9 +33,53 @@
   );
 }
 
+.sessionPrBadgeCompact,
+.sessionPrBadgeCompact:hover {
+  margin-left: 2px;
+  padding: 0 2px;
+  background: transparent;
+}
+
 /* State is carried by the GitHub-style icon, not the pill background. */
 .sessionPrBadge svg {
   width: 12px;
   height: 12px;
   flex-shrink: 0;
+}
+
+.watchDot {
+  width: 6px;
+  height: 6px;
+  margin-left: 2px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.watchDotWatching {
+  background: var(--success-color);
+}
+
+.watchDotFixing {
+  background: var(--status-running-fg, var(--agent-blue-500));
+  animation: watchDotPulse 1.8s ease-in-out infinite;
+}
+
+.watchDotAttention {
+  background: var(--warning-color);
+}
+
+@keyframes watchDotPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .watchDotFixing {
+    animation: none;
+  }
 }

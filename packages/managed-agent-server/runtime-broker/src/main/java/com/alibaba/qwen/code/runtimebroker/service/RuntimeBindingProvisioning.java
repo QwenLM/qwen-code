@@ -913,10 +913,10 @@ final class RuntimeBindingProvisioning {
             return failed(conflict("runtime_broker_recovery_blocked", "Saved Runtime recovery is unavailable"));
         }
         if (expectedVersion != null
-                && (record.getVersion() != expectedVersion
+                && (expectedVersion < 0 || record.getVersion() != expectedVersion
                         || !externalRecoveryEligible(record))) {
             return failed(conflict("runtime_broker_recovery_blocked",
-                    "Recovery snapshot is stale or unsettled"));
+                    expectedVersion < 0 ? "Invalid recovery snapshot" : "Recovery snapshot is stale or unsettled"));
         }
         if (!lookupOnly && record.getState() != RuntimeBindingRecord.State.LOST && retirementOwns(record)) {
             return CompletableFuture.completedFuture(record);
@@ -953,30 +953,7 @@ final class RuntimeBindingProvisioning {
                         "Recovery snapshot was fenced"));
             }
             if (expectedVersion != null) {
-                // 与工具 admission 共用 binding 行 CAS。先关闭新写，
-                // 再检查抢先进入的未决工具。
-                RuntimeBindingRecord fenced =
-                        bindingRepository.compareAndSet(
-                                claimed,
-                                claimed.withState(
-                                        RuntimeBindingRecord.State.RECOVERY_BLOCKED,
-                                        claimed.getLease(),
-                                        clock.instant()));
-                if (fenced == null) {
-                    return failed(conflict("runtime_broker_recovery_blocked",
-                            "Recovery admission is unsettled"));
-                }
-                if (executionRepository.hasActiveByBinding(
-                        fenced.getBindingId(),
-                        fenced.getGeneration())) {
-                    // 抢先进入的工具在资格读取与围栏之间落地，而所有取证路径
-                    // 都要求 READY/DRAINING：围栏本是为了保护这个工具，因此
-                    // 冲突返回前必须把本次围栏补偿回 READY，不能把健康的
-                    // binding 卡住。
-                    lostRecovery.restoreFence(claimed);
-                    return failed(conflict("runtime_broker_recovery_blocked",
-                            "Recovery admission is unsettled"));
-                }
+                lostRecovery.requireRecoveryAdmission(claimed);
             }
             if (!lookupOnly && claimed.getState() != RuntimeBindingRecord.State.LOST && retirementOwns(claimed)) {
                 return CompletableFuture.completedFuture(lostRecovery.restoreFence(claimed));
@@ -1006,8 +983,7 @@ final class RuntimeBindingProvisioning {
                     .thenCompose(observed -> {
                         RuntimeBindingRecord current = lostRecovery.renewRecoveryClaim(claimed);
                         if (observed == null) {
-                            return CompletableFuture.completedFuture(
-                                    lostRecovery.restoreFence(claimed));
+                            return CompletableFuture.completedFuture(lostRecovery.restoreFence(claimed));
                         }
                         if (lookupOnly && observed.getOutcome() != RuntimeObservation.Outcome.READY) {
                             lostRecovery.restoreFence(claimed);
@@ -1035,9 +1011,7 @@ final class RuntimeBindingProvisioning {
                             blockRecovery(current);
                             return CompletableFuture.completedFuture(bindingRepository.findById(bindingId));
                         }
-                        // 其余结果（STARTING/UNKNOWN、无止损证据的 NOT_FOUND）
-                        // 都不是结论：围栏必须补偿回 READY，否则一次无法定论的
-                        // 观察会把健康的 binding 永久留在 RECOVERY_BLOCKED。
+                        // 取证没有结论时恢复本次加围栏前的 READY。
                         return CompletableFuture.completedFuture(lostRecovery.restoreFence(claimed));
                     });
         });

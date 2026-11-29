@@ -21,6 +21,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -121,20 +122,27 @@ public final class ExternalWorkspaceRetirementService {
             require(identity.equals(identity(request, current)));
             verifyProof(identity, proof);
             // placement、Workspace、Session/head 和 binding 的原生锁覆盖整个检查与提交，不留新准入空窗。
-            requireIdle(request, current);
+            requireIdle(request);
+            // The live provision/recovery lease on the binding itself is the
+            // one refusal requireIdle does not cover; it must answer 409 like
+            // the others, not surface as the repository's IllegalStateException.
+            require(!current.hasLiveOperationAt(databaseNow()));
             require(jdbc.update("UPDATE ma_workspace SET state = 'DRAINING' WHERE tenant_id = ? AND workspace_id = ?"
                     + " AND workspace_generation = ? AND state = 'ACTIVE'", request.tenantId(), request.workspaceId(),
                     request.workspaceGeneration()) == 1);
-            RuntimeBindingRecord released = jdbc.execute((ConnectionCallback<RuntimeBindingRecord>) connection ->
-                    bindings.retireUnacquiredExternal(connection, current));
+            RuntimeBindingRecord released;
+            try {
+                released = jdbc.execute((ConnectionCallback<RuntimeBindingRecord>) connection ->
+                        bindings.retireUnacquiredExternal(connection, current));
+            } catch (IllegalStateException unavailable) {
+                throw blocked();
+            }
             String digest = proofDigest(request, proof);
             operations.create(KIND, request.retirementId(), WorkspaceOperations.values(
-                    "state", "DRAINING", "binding_id", current.getBindingId(),
+                    "state", "RELEASED", "binding_id", current.getBindingId(),
                     "runtime_generation", current.getGeneration(), "storage_id", current.getRequest().getStorageId(),
                     "request_json", encode(new Plan(1, request, identity)), "proof_json", encode(proof),
                     "proof_digest", digest, "fenced_version", released.getVersion(), "resumed", false));
-            operations.update(KIND, request.retirementId(), WorkspaceOperations.values("state", "PLATFORM_CLEANED"));
-            operations.update(KIND, request.retirementId(), WorkspaceOperations.values("state", "RELEASED"));
             return receipt(request, operations.find(KIND, request.retirementId(), true));
         });
     }
@@ -156,7 +164,10 @@ public final class ExternalWorkspaceRetirementService {
             require(original != null && original.getState() == RuntimeBindingRecord.State.RELEASED
                     && original.getGeneration() == request.runtimeGeneration()
                     && original.getVersion() == receipt.fencedVersion());
-            requireNoOtherBinding(request, null);
+            // A successor generation admitted after the retirement commit does
+            // not block resume: the original binding is pinned to the fenced
+            // version above, and this decision is about the workspace state
+            // only, not about which generation currently serves it.
             require(jdbc.update("UPDATE ma_workspace SET state = 'ACTIVE' WHERE tenant_id = ? AND workspace_id = ?"
                     + " AND workspace_generation = ? AND state = 'DRAINING'", request.tenantId(), request.workspaceId(),
                     request.workspaceGeneration()) == 1);
@@ -171,8 +182,7 @@ public final class ExternalWorkspaceRetirementService {
         JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, request.tenantId(), 10);
         require(jdbc.queryForList("SELECT role FROM ma_workspace_access WHERE tenant_id = ? AND workspace_id = ?"
                 + " AND actor_id = ? FOR UPDATE", String.class, request.tenantId(), request.workspaceId(),
-                com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey(
-                        request.tenantId(), request.ownerUserId()))
+                request.ownerUserId())
                 .equals(List.of("OWNER")));
     }
 
@@ -218,7 +228,7 @@ public final class ExternalWorkspaceRetirementService {
                 binding.getProvisionSeed().getProvisionRequestId(), (String) binding.getResourceHandle().getValue().get("identity"));
     }
 
-    private void requireIdle(Request request, RuntimeBindingRecord binding) {
+    private void requireIdle(Request request) {
         requireNoOtherBinding(request, request.bindingId());
         var members = jdbc.query("SELECT session_id, session_kind, status, tool_profile, workspace_generation,"
                 + " workspace_storage_id FROM ma_session WHERE tenant_id = ? AND workspace_id = ? ORDER BY session_id FOR UPDATE",
@@ -246,7 +256,7 @@ public final class ExternalWorkspaceRetirementService {
                         && (head.get("state") == null || List.of("ACTIVE", "SEALED", "DELETED").contains(head.get("state"))));
             }
             try {
-                JdbcWorkspaceLifecycleStore.requireIdleJournal(jdbc, json, request.tenantId(), session);
+                JdbcWorkspaceLifecycleStore.requireIdleJournalForRetirement(jdbc, json, request.tenantId(), session);
             } catch (ManagedAgentException busy) {
                 // An unsettled journal or an active Turn is idle evidence the
                 // documented retirement refusal must answer, not a pass-through
@@ -270,15 +280,19 @@ public final class ExternalWorkspaceRetirementService {
             // (TOOL_RESULT_PROJECTION / SESSION_WORKTREE success), SUCCEEDED
             // (CAPTURE_GC / SESSION_RESOURCE_GC), RETURNED (OBJECT_PUT), SUPPRESSED
             // (projection suppressed by session deletion) and REMOVED (worktree
-            // cleanup). CHANNEL_INGRESS keeps its own lowercase admission
-            // vocabulary: `admitted` is its permanent outcome (the receipt was
-            // written with the input), while `staged` is an event the relay may
-            // still admit and therefore still fences. Unknown states stay
-            // fencing: a new nonterminal state must block retirement, never
-            // silently pass it.
+            // cleanup). Unknown states stay fencing: a new nonterminal state must
+            // block retirement, never silently pass it. Terminality is a property
+            // of the operation kind, so the child relay's settled outcome tokens —
+            // lowercase done/orphaned/unknown written by
+            // JdbcChildResultRelayStore.classify — are exempted only for its own
+            // kinds; its live states (creating, binding, watching, delivering,
+            // close_debt) keep fencing.
+            // CHANNEL_INGRESS also uses its own terminal outcome, admitted.
             empty("SELECT operation_id FROM ma_operation WHERE tenant_id = ? AND session_id = ?"
                     + " AND state NOT IN ('COMPLETED','FAILED','CANCELLED','SUPERSEDED',"
                     + "'READY','SUCCEEDED','RETURNED','SUPPRESSED','REMOVED')"
+                    + " AND NOT (operation_kind IN ('CHILD_SESSION_START','CHILD_SESSION_CLOSE')"
+                    + " AND state IN ('done','orphaned','unknown'))"
                     + " AND NOT (operation_kind = 'CHANNEL_INGRESS' AND state = 'admitted') LIMIT 1 FOR UPDATE",
                     request.tenantId(), session);
         }
@@ -293,13 +307,14 @@ public final class ExternalWorkspaceRetirementService {
                 + " WHERE b.tenant_id = ? AND b.workspace_id = ? AND r.execution_state NOT IN ('SETTLED', 'ABANDONED')"
                 + " LIMIT 1 FOR UPDATE", request.tenantId(), request.workspaceId());
         var registered = storage.find(request.tenantId(), request.workspaceId()).orElseThrow(ExternalWorkspaceRetirementService::blocked);
-        var owners = WorkspaceOperations.rows(jdbc, "SELECT holder_key, binding_id, runtime_generation, runtime_session_id,"
-                + " maintenance_id, maintenance_generation FROM ma_storage_owner WHERE storage_key = ? FOR UPDATE", registered.ownerKey());
+        var owners = WorkspaceOperations.rows(jdbc, "SELECT holder_id, binding_id, runtime_generation, runtime_session_id,"
+                + " maintenance_id, maintenance_generation FROM ma_storage_owner WHERE physical_id = ? FOR UPDATE",
+                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.identity(registered.ownerKey()));
         require(owners.size() == 1);
         var owner = owners.getFirst();
-        boolean emptyOwner = owner.get("holder_key") == null && owner.get("binding_id") == null
+        boolean emptyOwner = owner.get("holder_id") == null && owner.get("binding_id") == null
                 && owner.get("runtime_generation") == null && owner.get("runtime_session_id") == null;
-        boolean exactOwner = owner.get("holder_key") != null
+        boolean exactOwner = owner.get("holder_id") != null
                 && request.bindingId().equals(owner.get("binding_id"))
                 && owner.get("runtime_generation") instanceof Number generation
                 && generation.longValue() == request.runtimeGeneration();
@@ -311,6 +326,14 @@ public final class ExternalWorkspaceRetirementService {
         var active = jdbc.queryForList("SELECT binding_id FROM ma_runtime_binding WHERE tenant_id = ? AND workspace_id = ?"
                 + " AND binding_state <> 'RELEASED' FOR UPDATE", String.class, request.tenantId(), request.workspaceId());
         require(active.stream().allMatch(id -> id.equals(allowed)));
+    }
+    // The full JDBC row mapping is unnecessary here; the operation columns are
+    // exactly what the fenced binding row carries.
+    private Instant databaseNow() {
+        return jdbc.queryForObject(
+                "SELECT UNIX_TIMESTAMP(), EXTRACT(MICROSECOND FROM CURRENT_TIMESTAMP(6))",
+                (row, index) -> Instant.ofEpochSecond(row.getLong(1),
+                        row.getLong(2) * 1000).truncatedTo(ChronoUnit.MICROS));
     }
     private void empty(String sql, Object... parameters) { require(WorkspaceOperations.rows(jdbc, sql, parameters).isEmpty()); }
     private WorkspaceOperations operations(Request request) { return new WorkspaceOperations(jdbc, request.tenantId()); }

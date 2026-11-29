@@ -124,7 +124,7 @@ final class RuntimeExecutionDispatcher {
 
     void beginDispatch(SessionContext context,
             ToolExecutionRecord prepared, Map<String, Object> payload) {
-        beginDispatch(context, prepared, payload, null);
+        beginDispatch(context, prepared, payload, null, null);
     }
 
     void beginDispatch(SessionContext context,

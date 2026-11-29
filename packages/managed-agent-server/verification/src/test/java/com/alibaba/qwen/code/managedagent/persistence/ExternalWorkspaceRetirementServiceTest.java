@@ -135,12 +135,8 @@ class ExternalWorkspaceRetirementServiceTest {
         makeReady();
         var runtime = claimExactHolder(runtimeSession(RuntimeSessionRecord.State.READY));
         settleTool(runtime);
-        // The mount identity spans the owner row and its storage alias: the
-        // owner keeps tenant/storage/mount columns, the alias keeps the
-        // physical key.
-        var owner = jdbc.queryForMap("SELECT o.*, s.physical_key FROM ma_storage_owner o"
-                + " JOIN ma_storage s ON s.physical_key = o.storage_key");
-        assertThat(owner.get("holder_key")).isNotNull();
+        var owner = jdbc.queryForMap("SELECT * FROM ma_storage_owner");
+        assertThat(owner.get("holder_id")).isNotNull();
         assertThat(owner.get("binding_id")).isEqualTo(original.getBindingId());
         assertThat(owner.get("runtime_generation")).isEqualTo(original.getGeneration());
 
@@ -153,14 +149,13 @@ class ExternalWorkspaceRetirementServiceTest {
         assertThat(first.resumed()).isFalse();
         assertThat(bindings.findById(original.getBindingId()).getState())
                 .isEqualTo(RuntimeBindingRecord.State.RELEASED);
-        assertThat(jdbc.queryForMap("SELECT holder_key, binding_id, runtime_generation, runtime_session_id"
+        assertThat(jdbc.queryForMap("SELECT holder_id, binding_id, runtime_generation, runtime_session_id"
                 + " FROM ma_storage_owner").values()).containsOnlyNulls();
-        assertThat(jdbc.queryForMap("SELECT o.tenant_id, o.storage_id, s.physical_key, o.mount_root,"
-                + " o.mount_revision FROM ma_storage_owner o"
-                + " JOIN ma_storage s ON s.physical_key = o.storage_key")).isEqualTo(Map.of(
+        assertThat(jdbc.queryForMap("SELECT tenant_id, storage_id, physical_id, mount_root, mount_revision"
+                + " FROM ma_storage_owner")).isEqualTo(Map.of(
                         "tenant_id", owner.get("tenant_id"),
                         "storage_id", owner.get("storage_id"),
-                        "physical_key", owner.get("physical_key"),
+                        "physical_id", owner.get("physical_id"),
                         "mount_root", owner.get("mount_root"),
                         "mount_revision", owner.get("mount_revision")));
         assertThat(executions.findByIdempotencyKey("tool-key").getState())
@@ -330,9 +325,9 @@ class ExternalWorkspaceRetirementServiceTest {
             String order = switch (table) {
                 case "ma_workspace" -> "workspace_id";
                 case "ma_runtime_binding", "ma_runtime_session", "ma_storage_owner" -> "binding_id";
-                case "ma_runtime_slot" -> "request_key";
-                case "ma_tool_execution" -> "execution_call_id_hash";
-                case "ma_operation" -> "operation_key";
+                case "ma_runtime_slot" -> "request_id";
+                case "ma_tool_execution" -> "execution_call_id";
+                case "ma_operation" -> "operation_ref";
                 default -> throw new IllegalArgumentException(table);
             };
             result.put(table, WorkspaceOperations.rows(jdbc, "SELECT * FROM " + table + " ORDER BY " + order));
@@ -342,12 +337,12 @@ class ExternalWorkspaceRetirementServiceTest {
 
     @Test
     void terminalFailedOperationWithBlockedDeliveryDoesNotFenceRetirement() {
-        jdbc.update("INSERT INTO ma_operation (operation_key, scope_key, session_scope_key, operation_id, operation_kind,"
-                + " tenant_id, session_id, target_kind, target_key, request_digest, request_json, state, phase, delivery_state,"
-                + " gmt_create, gmt_modified) VALUES (?, ?, NULL, ?, 'SUBMIT_INPUT', ?, 'user-session', 'SESSION', ?,"
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase, delivery_state,"
+                + " gmt_create, gmt_modified) VALUES (?, 'SESSION', ?, ?, 'SUBMIT_INPUT', ?, 'user-session', 'SESSION', ?,"
                 + " 'digest', '{}', 'FAILED', 'FAILED', 'BLOCKED', 1, 1)",
-                "a".repeat(64), "b".repeat(64), "turn-op".getBytes(),
-                "tenant".getBytes(), "c".repeat(64));
+                "turn-op-ref", "user-session", "turn-op",
+                "tenant", "c".repeat(64));
 
         var receipt = service.retire(request, this::terminated);
 
@@ -378,13 +373,11 @@ class ExternalWorkspaceRetirementServiceTest {
     @Test
     void slotActiveBindingMovedBetweenReadAndLockAnswersBlocked() {
         makeReady();
-        // The slot still pins the original binding as active while the binding
-        // row already carries a different version, the shape a concurrent
-        // re-provision leaves between the pre-transaction read and the lock.
-        original = bindings.claimOperation(original.getBindingId(), "bump", Duration.ofMinutes(1));
-        original = bindings.compareAndSet(original, original.withAttestation(
-                original.getLease(), original.getResourceHandle(), Instant.now(), Instant.now()));
-        bindings.releaseOperation(original.getBindingId(), "bump", original.getOperationGeneration());
+        // Move only the active slot: the pre-transaction binding snapshot and
+        // expected version remain valid, so the transaction lock must catch
+        // the generation swap itself.
+        jdbc.update("UPDATE ma_runtime_slot SET active_binding_id = ? WHERE active_binding_id = ?",
+                "replacement", original.getBindingId());
 
         assertThatThrownBy(() -> service.retire(request, this::terminated))
                 .isInstanceOf(RuntimeBrokerException.class)
@@ -399,24 +392,21 @@ class ExternalWorkspaceRetirementServiceTest {
         makeReady();
         // An unsettled journal entry makes requireIdleJournal refuse with its
         // own code; retirement must answer its documented refusal instead.
-        jdbc.update("INSERT INTO ma_session_head (tenant_key, harness_key,"
-                + " tenant_id, session_id, harness_session_id, head_kind,"
+        jdbc.update("INSERT INTO ma_session_head (tenant_id, session_id, harness_session_id, head_kind,"
                 + " state, writer_generation,"
                 + " journal_revision, committed_sequence, activation_epoch,"
                 + " compacted_through_revision, gmt_create, gmt_modified)"
-                + " VALUES (?, ?, 'tenant', 'user-session', 'user-session', 'MANAGED_SESSION', 'ACTIVE', 1, 1, 1, 0,"
-                + " 0, 0, 0)",
-                com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences.harnessDrainKey("tenant"),
-                com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences.harnessDrainKey("user-session"));
+                + " VALUES ('tenant', 'user-session', 'user-session', 'MANAGED_SESSION', 'ACTIVE', 1, 1, 1, 0,"
+                + " 0, 0, 0)");
         byte[] journalBytes = "{\"managedSession\":{\"kind\":\"input.accepted\",\"payload\":{\"turnId\":\"active-turn\",\"source\":\"user\"}}}"
                 .getBytes(StandardCharsets.UTF_8);
         jdbc.update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id, journal_revision,"
-                + " command_key_hash, transaction_id, operation, command_id,"
+                + " command_ref, transaction_id, operation, command_id,"
                 + " content_digest, first_sequence, last_sequence, event_count, writer_generation,"
                 + " writer_id, writer_token_hash, activation_epoch, record_encoding, record_bytes,"
                 + " byte_length, record_digest, gmt_create) VALUES ('tenant', 'workspace', 'user-session', 1,"
                 + " ?, 'tx', 'op', 'command', ?, 1, 1, 1, 1, 'writer', ?, 1, 'jsonl', ?, ?, ?, 1)",
-                "6".repeat(64), "7".repeat(64), "0".repeat(64),
+                "6".repeat(64).getBytes(StandardCharsets.UTF_8), "7".repeat(64), "0".repeat(64),
                 journalBytes, journalBytes.length, "8".repeat(64));
 
         assertThatThrownBy(() -> service.retire(request, this::terminated))
@@ -433,13 +423,12 @@ class ExternalWorkspaceRetirementServiceTest {
     @ParameterizedTest
     @ValueSource(strings = {"READY", "SUCCEEDED", "RETURNED", "SUPPRESSED", "REMOVED"})
     void permanentSuccessOperationDoesNotFenceRetirement(String state) {
-        jdbc.update("INSERT INTO ma_operation (operation_key, scope_key, session_scope_key, operation_id, operation_kind,"
-                + " tenant_id, session_id, target_kind, target_key, request_digest, request_json, state, phase, delivery_state,"
-                + " gmt_create, gmt_modified) VALUES (?, ?, NULL, ?, 'TOOL_RESULT_PROJECTION', ?, 'user-session', 'SESSION', ?,"
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase, delivery_state,"
+                + " gmt_create, gmt_modified) VALUES (?, 'SESSION', ?, ?, 'TOOL_RESULT_PROJECTION', ?, 'user-session', 'SESSION', ?,"
                 + " 'digest', '{}', ?, ?, 'DONE', 1, 1)",
-                (state + "-key").repeat(10).substring(0, 64), "b".repeat(64),
-                (state + "-op").getBytes(StandardCharsets.UTF_8),
-                "tenant".getBytes(StandardCharsets.UTF_8), "c".repeat(64), state, state);
+                state + "-op-ref", "user-session", state + "-op",
+                "tenant", "c".repeat(64), state, state);
 
         var receipt = service.retire(request, this::terminated);
 
@@ -475,23 +464,22 @@ class ExternalWorkspaceRetirementServiceTest {
     }
 
     private void insertChannelIngress(String state, String phase) {
-        jdbc.update("INSERT INTO ma_operation (operation_key, scope_key, session_scope_key, operation_id, operation_kind,"
-                + " tenant_id, session_id, target_kind, target_key, request_digest, request_json, state, phase, delivery_state,"
-                + " gmt_create, gmt_modified) VALUES (?, ?, NULL, ?, 'CHANNEL_INGRESS', ?, 'user-session', 'SESSION', ?,"
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase, delivery_state,"
+                + " gmt_create, gmt_modified) VALUES (?, 'CHANNEL', ?, ?, 'CHANNEL_INGRESS', ?, 'user-session', 'SESSION', ?,"
                 + " 'digest', '{}', ?, ?, 'DONE', 1, 1)",
-                ("channel-" + state).repeat(5).substring(0, 64), "b".repeat(64),
-                ("channel-" + state).getBytes(StandardCharsets.UTF_8),
-                "tenant".getBytes(StandardCharsets.UTF_8), "c".repeat(64), state, phase);
+                "channel-" + state + "-ref", "channel", "channel-" + state,
+                "tenant", "user-session", state, phase);
     }
 
     @Test
     void aPendingOperationStillFencesRetirement() {
-        jdbc.update("INSERT INTO ma_operation (operation_key, scope_key, session_scope_key, operation_id, operation_kind,"
-                + " tenant_id, session_id, target_kind, target_key, request_digest, request_json, state, phase, delivery_state,"
-                + " gmt_create, gmt_modified) VALUES (?, ?, NULL, ?, 'SUBMIT_INPUT', ?, 'user-session', 'SESSION', ?,"
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase, delivery_state,"
+                + " gmt_create, gmt_modified) VALUES (?, 'SESSION', ?, ?, 'SUBMIT_INPUT', ?, 'user-session', 'SESSION', ?,"
                 + " 'digest', '{}', 'PENDING', 'PENDING', 'PENDING', 1, 1)",
-                "d".repeat(64), "e".repeat(64), "pending-op".getBytes(StandardCharsets.UTF_8),
-                "tenant".getBytes(StandardCharsets.UTF_8), "f".repeat(64));
+                "pending-op-ref", "user-session", "pending-op",
+                "tenant", "f".repeat(64));
 
         assertThatThrownBy(() -> service.retire(request, this::terminated))
                 .isInstanceOf(RuntimeBrokerException.class)
@@ -505,22 +493,18 @@ class ExternalWorkspaceRetirementServiceTest {
         // approval was decided. None of that is live work: the operation fence
         // proves the named operation terminal, so the head shape must not
         // fence retirement of the lost Worker.
-        jdbc.update("INSERT INTO ma_operation (operation_key, scope_key, session_scope_key, operation_id, operation_kind,"
-                + " tenant_id, session_id, target_kind, target_key, request_digest, request_json, state, phase, delivery_state,"
-                + " gmt_create, gmt_modified) VALUES (?, ?, NULL, ?, 'RENAME', ?, 'user-session', 'SESSION', ?,"
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase, delivery_state,"
+                + " gmt_create, gmt_modified) VALUES (?, 'SESSION', ?, ?, 'RENAME', ?, 'user-session', 'SESSION', ?,"
                 + " 'digest', '{}', 'SUPERSEDED', 'COMPLETED', 'BLOCKED', 1, 1)",
-                "d".repeat(64), "e".repeat(64), "settled-drain-op".getBytes(StandardCharsets.UTF_8),
-                "tenant".getBytes(StandardCharsets.UTF_8), "f".repeat(64));
-        jdbc.update("INSERT INTO ma_session_head (tenant_key, harness_key, tenant_id, session_id, harness_session_id,"
+                "settled-drain-op-ref", "user-session", "settled-drain-op",
+                "tenant", "f".repeat(64));
+        jdbc.update("INSERT INTO ma_session_head (tenant_id, session_id, harness_session_id,"
                 + " head_kind, phase, operation_id, gmt_create, gmt_modified)"
-                + " VALUES (?, ?, ?, 'user-session', 'user-session', 'HARNESS', 'DRAINING', ?, 1, 1)",
-                "1".repeat(64), "2".repeat(64), "tenant".getBytes(StandardCharsets.UTF_8),
-                "settled-drain-op".getBytes(StandardCharsets.UTF_8));
-        jdbc.update("INSERT INTO ma_session_record (session_scope_key, record_key, tenant_id, session_id,"
+                + " VALUES ('tenant', 'user-session', 'user-session', 'HARNESS', 'DRAINING', 'settled-drain-op', 1, 1)");
+        jdbc.update("INSERT INTO ma_session_record (tenant_id, session_id,"
                 + " domain, record_id, revision, gmt_create, record_kind, state, action_id, action_version, options_json)"
-                + " VALUES (?, ?, ?, 'user-session', 'action', 'action', 1, 1, 'ACTION', 'decided', 'action', 1, '{}')",
-                com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.sessionScopeKey("tenant", "user-session"),
-                "3".repeat(64), "tenant".getBytes(StandardCharsets.UTF_8));
+                + " VALUES ('tenant', 'user-session', 'action', 'action', 1, 1, 'ACTION', 'decided', 'action', 1, '{}')");
 
         var receipt = service.retire(request, this::terminated);
 
@@ -528,5 +512,113 @@ class ExternalWorkspaceRetirementServiceTest {
         assertThat(receipt.resumed()).isFalse();
         assertThat(bindings.findById(original.getBindingId()).getState())
                 .isEqualTo(RuntimeBindingRecord.State.RELEASED);
+    }
+
+    // R3-1: the child relay settles its own operation kinds in lowercase
+    // done/orphaned/unknown (JdbcChildResultRelayStore.classify). Those rows
+    // are the finished record of a child run, never live work, so they must
+    // not fence retirement of the Workspace forever.
+    @ParameterizedTest
+    @ValueSource(strings = {"CHILD_SESSION_START:done", "CHILD_SESSION_START:orphaned",
+        "CHILD_SESSION_START:unknown", "CHILD_SESSION_CLOSE:done"})
+    void settledChildRelayOperationDoesNotFenceRetirement(String kindAndState) {
+        String[] parts = kindAndState.split(":");
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase, delivery_state,"
+                + " gmt_create, gmt_modified) VALUES (?, 'SESSION', ?, ?, ?, ?, 'user-session', 'SESSION', ?,"
+                + " 'digest', '{}', ?, 'PENDING', 'PENDING', 1, 1)",
+                "child-op-ref", "user-session", "child-op", parts[0],
+                "tenant", "c".repeat(64), parts[1]);
+
+        var receipt = service.retire(request, this::terminated);
+
+        assertThat(receipt.state()).isEqualTo("RELEASED");
+        assertThat(bindings.findById(original.getBindingId()).getState())
+                .isEqualTo(RuntimeBindingRecord.State.RELEASED);
+    }
+
+    // The exemption is scoped to the child relay's settled tokens: every live
+    // child-relay state keeps fencing retirement.
+    @ParameterizedTest
+    @ValueSource(strings = {"creating", "binding", "watching", "delivering", "close_debt"})
+    void liveChildRelayOperationStillFencesRetirement(String state) {
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase, delivery_state,"
+                + " gmt_create, gmt_modified) VALUES (?, 'SESSION', ?, ?, 'CHILD_SESSION_CLOSE', ?, 'user-session', 'SESSION', ?,"
+                + " 'digest', '{}', ?, 'PENDING', 'PENDING', 1, 1)",
+                "child-op-ref", "user-session", "child-op",
+                "tenant", "c".repeat(64), state);
+
+        assertThatThrownBy(() -> service.retire(request, this::terminated))
+                .isInstanceOf(RuntimeBrokerException.class)
+                .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
+    }
+
+    // R4-1: deleting a member Session leaves ma_session.status='DELETED', a head
+    // with state='DELETED' and a compaction point at its journal revision. That
+    // head is reclaimed — no journal revision can be pending — so it must not
+    // fence retirement of the Workspace forever.
+    @Test
+    void deletedMemberWithFullyReclaimedHeadRetires() {
+        reclaimDeletedHead(5);
+
+        var receipt = service.retire(request, this::terminated);
+
+        assertThat(receipt.state()).isEqualTo("RELEASED");
+        assertThat(receipt.resumed()).isFalse();
+        assertThat(bindings.findById(original.getBindingId()).getState())
+                .isEqualTo(RuntimeBindingRecord.State.RELEASED);
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace", String.class))
+                .isEqualTo("DRAINING");
+    }
+
+    // The narrowing is exactly "no pending revision can exist": a deleted head
+    // whose compaction point is still behind its journal revision keeps the 409.
+    @Test
+    void deletedHeadShortOfItsJournalRevisionStillFencesRetirement() {
+        reclaimDeletedHead(3);
+
+        assertThatThrownBy(() -> service.retire(request, this::terminated))
+                .isInstanceOf(RuntimeBrokerException.class)
+                .hasFieldOrPropertyWithValue("statusCode", 409)
+                .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
+        assertThat(service.inspect(request)).isNull();
+        assertThat(bindings.findById(original.getBindingId()).getVersion())
+                .isEqualTo(original.getVersion());
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace", String.class))
+                .isEqualTo("ACTIVE");
+    }
+
+    // The orphan-head fence: a head that still owns a Workspace member but has
+    // no `ma_session` row of its own can never be observed as idle, because
+    // nothing would remove it afterwards. The deleted-head narrowing above must
+    // not swallow it.
+    @Test
+    void orphanManagedSessionHeadFencesRetirement() {
+        jdbc.update("INSERT INTO ma_session_head (tenant_id, workspace_id, session_id,"
+                + " harness_session_id, head_kind, state, phase, writer_generation, journal_revision,"
+                + " committed_sequence, activation_epoch, compacted_through_revision, gmt_create, gmt_modified)"
+                + " VALUES ('tenant', 'workspace', 'orphan-head', 'orphan-head', 'MANAGED_SESSION', 'DELETED',"
+                + " 'DRAINING', 1, 1, 1, 1, 1, 1, 1)");
+
+        assertThatThrownBy(() -> service.retire(request, this::terminated))
+                .isInstanceOf(RuntimeBrokerException.class)
+                .hasFieldOrPropertyWithValue("statusCode", 409)
+                .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
+        assertThat(bindings.findById(original.getBindingId()).getVersion())
+                .isEqualTo(original.getVersion());
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace", String.class))
+                .isEqualTo("ACTIVE");
+    }
+
+    private void reclaimDeletedHead(long compactedThroughRevision) {
+        jdbc.update("UPDATE ma_session SET status = 'DELETED' WHERE tenant_id = ? AND session_id = ?",
+                "tenant", "user-session");
+        jdbc.update("INSERT INTO ma_session_head (tenant_id, workspace_id, session_id,"
+                + " harness_session_id, head_kind, state, phase, writer_generation, journal_revision,"
+                + " committed_sequence, activation_epoch, compacted_through_revision, gmt_create, gmt_modified)"
+                + " VALUES ('tenant', 'workspace', 'user-session', 'user-session', 'MANAGED_SESSION', 'DELETED',"
+                + " 'DRAINING', 1, 5, 5, 1, ?, 1, 1)",
+                compactedThroughRevision);
     }
 }
