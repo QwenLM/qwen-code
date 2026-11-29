@@ -6937,12 +6937,47 @@ jobs:
           # discarded rather than quoted.
           ROUND_REPORT="$(find verify-results -mindepth 2 -maxdepth 2 -type f -path '*-verify-*/report.md' 2>/dev/null | sort | tail -1 || true)"
           ROUND_VERDICT=''
+          ROUND_VERDICT_UNTRUSTED=''
           if [ -n "$ROUND_REPORT" ]; then
-            ROUND_VERDICT="$(head -c 4096 "$(dirname "$ROUND_REPORT")/verdict.txt" 2>/dev/null | tr -d '[:space:]' | cut -c1-32 || true)"
+            ROUND_DIR_PROBE="$(dirname "$ROUND_REPORT")"
+            ROUND_VERDICT="$(head -c 4096 "$ROUND_DIR_PROBE/verdict.txt" 2>/dev/null | tr -d '[:space:]' | cut -c1-32 || true)"
             case "$ROUND_VERDICT" in
               merge-ready|findings|blocked|inconclusive) ;;
               *) ROUND_VERDICT='' ;;
             esac
+            # `merge-ready` is a CLAIM, and the success path only repeats it
+            # when assertions.json agrees (fail == 0). Apply the same rule
+            # here: a recovered round must not present an unqualified
+            # merge-ready that the round's own numbers contradict. Same
+            # whole-object validation as the success branch — three
+            # non-negative integers, positive total, total == pass + fail.
+            if [ "$ROUND_VERDICT" = 'merge-ready' ]; then
+              ROUND_FAIL_COUNT="$(
+                jq -r 'if (type == "object")
+                          and ([.pass, .fail, .total] | all(type == "number" and . >= 0 and . == floor))
+                          and (.total > 0)
+                          and (.total == .pass + .fail)
+                       then (.fail|floor|tostring)
+                       else empty end' "$ROUND_DIR_PROBE/assertions.json" 2>/dev/null || true
+              )"
+              if [ -z "$ROUND_FAIL_COUNT" ] || [ "$ROUND_FAIL_COUNT" != '0' ]; then
+                ROUND_VERDICT_UNTRUSTED="$ROUND_FAIL_COUNT"
+                ROUND_VERDICT=''
+              fi
+            fi
+          fi
+          # A body that embeds a report IS substantive, whichever terminal
+          # branch renders it. The marker must sit in the HEADER (before the
+          # first blank line) because both consumers read it there: the
+          # ownership guard below refuses to let a later weak notice PATCH
+          # over a substantive body, and the next round snapshots
+          # previous-report.md only from a comment carrying it. Without this,
+          # a re-run attempt — whose artifact name carries run_attempt, so it
+          # cannot download attempt 1's artifact — would overwrite the
+          # recovered report with "produced no report" and destroy the very
+          # evidence this branch exists to publish.
+          if [ -n "$ROUND_REPORT" ]; then
+            printf '%s\n' "$SUBSTANTIVE_MARKER" >> "$BODY_FILE"
           fi
           # The report is embedded through the SAME sanitizer and cap as the
           # success path. Evidence hosting is deliberately NOT invoked here:
@@ -6954,12 +6989,16 @@ jobs:
             printf 'The verification round did produce a report before the job ended'
             if [ -n "$ROUND_VERDICT" ]; then
               printf ' (agent verdict: `%s`)' "$ROUND_VERDICT"
+            elif [ -n "$ROUND_VERDICT_UNTRUSTED" ]; then
+              printf '. The agent reported `merge-ready`, but `assertions.json` recorded %s failures, so that claim was not trusted' "${ROUND_VERDICT_UNTRUSTED:-an unreadable number of}"
             fi
             printf '. It is embedded below and in the run artifact; the job-level failure is a separate fact from the verification result.\n\n'
             printf '<details>\n<summary>中文 — 本轮在作业结束前已生成报告</summary>\n\n'
             printf '验证轮次在作业结束前已生成报告'
             if [ -n "$ROUND_VERDICT" ]; then
               printf '（agent 判定：`%s`）' "$ROUND_VERDICT"
+            elif [ -n "$ROUND_VERDICT_UNTRUSTED" ]; then
+              printf '。agent 报称 `merge-ready`，但 `assertions.json` 记录了 %s 项失败，因此该主张未被采信' "${ROUND_VERDICT_UNTRUSTED:-数量不可读的}"
             fi
             printf '。报告内嵌于下方，并保存在运行产物中；作业层面的失败与验证结果是两件独立的事实。\n\n'
             printf '</details>\n\n'
@@ -7087,10 +7126,23 @@ jobs:
                 printf '</details>\n\n'
               else
                 printf '**Sandboxed verification: ⚠️ incomplete — results unavailable** - [workflow run](%s)\n\n' "$RUN_URL"
-                printf 'The verification ran, but its result artifact could not be retrieved for publishing, so there is nothing to report here. The run log still has the agent output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
-                printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 结果不可用</summary>\n\n'
-                printf '验证已执行，但结果产物未能取回用于发布，因此此处没有可报告的内容。运行日志中仍有 agent 输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。\n\n'
-                printf '</details>\n\n'
+                # The download is continue-on-error AND the action streams
+                # the archive straight into verify-results, so a partial
+                # extraction can leave a usable report on disk while the
+                # step still fails. Denying it here would repeat the exact
+                # false claim this change removes, one branch over.
+                if [ -n "$ROUND_REPORT" ]; then
+                  printf 'The verification ran, but its result artifact could not be fully retrieved for publishing. The run log still has the agent output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 结果不可用（但磁盘上仍有报告）</summary>\n\n'
+                  printf '验证已执行，但结果产物未能完整取回用于发布。运行日志中仍有 agent 输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。\n\n'
+                  printf '</details>\n\n'
+                  emit_recovered_report
+                else
+                  printf 'The verification ran, but its result artifact could not be retrieved for publishing, so there is nothing to report here. The run log still has the agent output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 结果不可用</summary>\n\n'
+                  printf '验证已执行，但结果产物未能取回用于发布，因此此处没有可报告的内容。运行日志中仍有 agent 输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。\n\n'
+                  printf '</details>\n\n'
+                fi
               fi
               printf '%s\n' '— _Qwen Code · sandboxed verification_'
             } >> "$BODY_FILE"
@@ -7139,7 +7191,14 @@ jobs:
                 printf '`%s` 在验证开始前失败，且当时 runner 无法访问 `registry.npmjs.org`——因此更像基础设施问题而非本 PR 的代码问题。重新运行 `@qwen-code /verify` 有可能成功；下方安装日志可用于确认。\n\n' "$PREPARE_COMMAND"
                 printf '</details>\n\n'
               else
-                printf '%s\n\n' '<!-- qwen-triage:verify-substantive -->'
+                # A build failure with an install log is finding-bearing even
+                # with no report, so this branch keeps its own stamp — but
+                # only when the header probe did not already write one, or
+                # the header would carry the marker twice.
+                if [ -z "$ROUND_REPORT" ]; then
+                  printf '%s\n' '<!-- qwen-triage:verify-substantive -->'
+                fi
+                printf '\n'
                 printf '**Sandboxed verification: ❌ not passed — the PR could not be built** - [workflow run](%s)\n\n' "$RUN_URL"
                 printf 'The PR could not be built because `%s` failed%s before any verification started. This is treated as a PR failure verdict rather than an infrastructure failure.\n\n' "$PREPARE_COMMAND" "${PREPARE_ATTEMPTS:-}"
                 printf '<details>\n<summary>中文 — 判定：❌ 不通过 · PR 构建失败</summary>\n\n'
@@ -7425,12 +7484,10 @@ jobs:
               echo "::warning::${MISSING_REPORT_NOTE}"
             fi
             {
-              # Substantive marker: this body carries findings, so a later
-              # weak notice must not displace it as the follow-up round's
-              # previous-report snapshot.
-              if [ -n "$REPORT" ]; then
-                printf '%s\n' '<!-- qwen-triage:verify-substantive -->'
-              fi
+              # The substantive marker is stamped once, in the header, as
+              # soon as the artifact probe finds a report — see the probe
+              # above. It covers this branch and every recovered-report
+              # branch alike, so it must not be written a second time here.
               printf '\n'
               # English is the unfolded default (matching the repo's PR-body
               # convention); the Chinese version folds into one <details>

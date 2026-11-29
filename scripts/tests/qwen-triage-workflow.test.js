@@ -6104,14 +6104,41 @@ describe('qwen-triage verify hardening round 2', () => {
         body: `${M}\n<!-- qwen-triage:verify-run=1 -->\n<!-- qwen-triage:verify-substantive -->\n\nreport`,
       };
       for (const env of [
-        { DOWNLOAD_OUTCOME: 'failure' },
-        { VERIFY_RESULT: 'cancelled' },
-        { VERDICT: 'infra-error', PREPARE_FAILURE_PHASE: 'install' },
+        { DOWNLOAD_OUTCOME: 'failure', NO_REPORT: '1' },
+        { VERIFY_RESULT: 'cancelled', NO_REPORT: '1' },
+        {
+          VERDICT: 'infra-error',
+          PREPARE_FAILURE_PHASE: 'install',
+          NO_REPORT: '1',
+        },
       ]) {
         const calls = run([ownReport], env);
         expect(calls).toContain('POST');
         expect(calls).not.toContain('/issues/comments/555');
       }
+      // R1-1 end to end: attempt 1 published a RECOVERED report (job failed,
+      // artifact present). Attempt 2 cannot download attempt 1's artifact —
+      // the name carries run_attempt — so it renders a reportless notice.
+      // That notice must go beside the recovered body, never PATCH over it.
+      writeFileSync(bodyOut, '');
+      run([], { VERIFY_RESULT: 'failure', VERDICT: '' });
+      const recoveredBody = readFileSync(bodyOut, 'utf8');
+      expect(recoveredBody.split('\n\n')[0]).toContain(
+        '<!-- qwen-triage:verify-substantive -->',
+      );
+      expect(recoveredBody).toContain('## real report');
+      const ownRecovered = {
+        id: 555,
+        user: { login: 'qwen-code-ci-bot' },
+        body: recoveredBody,
+      };
+      const attempt2 = run([ownRecovered], {
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        NO_REPORT: '1',
+      });
+      expect(attempt2).toContain('POST');
+      expect(attempt2).not.toContain('/issues/comments/555');
       const buildFail = run([ownReport], {
         VERDICT: 'fail',
         PREPARE_FAILURE_PHASE: 'build',
@@ -6153,10 +6180,14 @@ describe('qwen-triage verify hardening round 2', () => {
       const summary = join(dir, 'summary.md');
       const closed = { STUB_PR_STATE: 'closed', GITHUB_STEP_SUMMARY: summary };
       for (const env of [
-        { DOWNLOAD_OUTCOME: 'failure' },
-        { VERIFY_RESULT: 'cancelled' },
-        { VERIFY_RESULT: 'failure' },
-        { VERDICT: 'infra-error', PREPARE_FAILURE_PHASE: 'install' },
+        { DOWNLOAD_OUTCOME: 'failure', NO_REPORT: '1' },
+        { VERIFY_RESULT: 'cancelled', NO_REPORT: '1' },
+        { VERIFY_RESULT: 'failure', NO_REPORT: '1' },
+        {
+          VERDICT: 'infra-error',
+          PREPARE_FAILURE_PHASE: 'install',
+          NO_REPORT: '1',
+        },
       ]) {
         writeFileSync(summary, '');
         expect(run([], { ...closed, ...env })).toBe('');
@@ -6189,7 +6220,10 @@ describe('qwen-triage verify hardening round 2', () => {
         body: `${M}\n<!-- qwen-triage:verify-run=1 -->\n<!-- qwen-triage:verify-flaky -->\n<!-- qwen-triage:verify-substantive -->\n\nreport`,
       };
       for (const [env, headline] of [
-        [{ DOWNLOAD_OUTCOME: 'failure' }, 'result artifact unavailable'],
+        [
+          { DOWNLOAD_OUTCOME: 'failure', NO_REPORT: '1' },
+          'result artifact unavailable',
+        ],
         [
           { VERIFY_RESULT: 'cancelled', NO_REPORT: '1' },
           'job cancelled before the report',
@@ -8948,6 +8982,7 @@ describe('qwen-triage verify publish fidelity', () => {
         NAME: 'dl',
         DOWNLOAD_OUTCOME: 'failure',
         AGENT_VERDICT: 'merge-ready',
+        NO_REPORT: '1',
       });
       expect(body).toContain('results unavailable');
       expect(body).not.toContain('A/B against the base build');
@@ -9158,6 +9193,7 @@ describe('qwen-triage verify publish fidelity', () => {
       const dl = render(dir, {
         NAME: 'wk-dl',
         DOWNLOAD_OUTCOME: 'failure',
+        NO_REPORT: '1',
       });
       expect(dl).toContain(
         '\u26a0\ufe0f incomplete \u2014 results unavailable',
@@ -9214,6 +9250,82 @@ describe('qwen-triage verify publish fidelity', () => {
       });
       expect(flakyCancelled).not.toContain('before the report');
       expect(flakyCancelled).toContain('## real report');
+
+      // R1-2: flaky-demoted FAILURE with the artifact still present.
+      const flakyFailed = render(dir, {
+        NAME: 'rec-flaky-failed',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        FLAKE_VERDICT: 'flaky',
+      });
+      expect(flakyFailed).not.toContain('then failed before the report');
+      expect(flakyFailed).toContain('flakiness gate); the job then failed**');
+      expect(flakyFailed).toContain('## real report');
+
+      // R1-4: a partial extraction can leave a report on disk while the
+      // download step still fails — that branch must not deny it either.
+      const partial = render(dir, {
+        NAME: 'rec-partial-dl',
+        DOWNLOAD_OUTCOME: 'failure',
+      });
+      expect(partial).not.toContain('nothing to report here');
+      expect(partial).not.toContain('没有可报告的内容');
+      expect(partial).toContain('## real report');
+      expect(partial.split('\n\n')[0].split('\n')).toContain(
+        '<!-- qwen-triage:verify-substantive -->',
+      );
+      const partialBare = render(dir, {
+        NAME: 'rec-partial-dl-bare',
+        DOWNLOAD_OUTCOME: 'failure',
+        NO_REPORT: '1',
+      });
+      expect(partialBare).toContain('nothing to report here');
+
+      // R1-1: a recovered body is SUBSTANTIVE and the marker must sit in the
+      // HEADER — otherwise a later reportless attempt PATCHes the evidence
+      // away and the next round never sees it as prior findings.
+      expect(infra.split('\n\n')[0].split('\n')).toContain(
+        '<!-- qwen-triage:verify-substantive -->',
+      );
+
+      // R1-3: `merge-ready` is a claim the success path only repeats when
+      // assertions.json agrees; the recovered path applies the same rule.
+      const assertFile = join(
+        dir,
+        'work',
+        'verify-results',
+        'prA-verify-1',
+        'assertions.json',
+      );
+      writeFileSync(assertFile, '{"pass":9,"fail":1,"total":10}');
+      const contradicted = render(dir, {
+        NAME: 'rec-contradicted',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        AGENT_VERDICT: 'merge-ready',
+      });
+      expect(contradicted).not.toContain('agent verdict: `merge-ready`');
+      expect(contradicted).toContain(
+        'recorded 1 failures, so that claim was not trusted',
+      );
+      expect(contradicted).toContain('## real report');
+      // An internally inconsistent object is not evidence either way.
+      writeFileSync(assertFile, '{"pass":1,"fail":0,"total":0}');
+      const invalidAssert = render(dir, {
+        NAME: 'rec-invalid-assert',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        AGENT_VERDICT: 'merge-ready',
+      });
+      expect(invalidAssert).not.toContain('agent verdict: `merge-ready`');
+      writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
+      const agreed = render(dir, {
+        NAME: 'rec-agreed',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        AGENT_VERDICT: 'merge-ready',
+      });
+      expect(agreed).toContain('agent verdict: `merge-ready`');
 
       // The verdict word is untrusted PR output: off-list words are dropped,
       // never quoted into a bot comment.
@@ -9697,9 +9809,16 @@ describe('qwen-triage verify publish fidelity', () => {
         ],
       ];
       variants.forEach(([shown, header, env], i) => {
+        // A header without the substantive marker means "no report was
+        // found": the fixture ships one, so those rows must remove it or
+        // they would be asserting a header the publisher no longer emits.
+        const wantsSubstantive = header.includes(
+          '<!-- qwen-triage:verify-substantive -->',
+        );
         const body = render(dir, {
           NAME: `hdr-${i}`,
           GITHUB_RUN_ID: '41',
+          ...(wantsSubstantive ? {} : { NO_REPORT: '1' }),
           ...env,
         });
         expect(body).toContain(shown);
@@ -10468,16 +10587,22 @@ describe('qwen-triage verify publish fidelity', () => {
           NAME: 's3',
           VERDICT: 'infra-error',
           PREPARE_FAILURE_PHASE: 'install',
+          NO_REPORT: '1',
         }),
       ).not.toContain(M);
       expect(
-        render(dir, { NAME: 's4', DOWNLOAD_OUTCOME: 'failure' }),
+        render(dir, {
+          NAME: 's4',
+          DOWNLOAD_OUTCOME: 'failure',
+          NO_REPORT: '1',
+        }),
       ).not.toContain(M);
       expect(
         render(dir, {
           NAME: 's5',
           VERDICT: 'skipped',
           SKIP_REASON: 'the PR is not open',
+          NO_REPORT: '1',
         }),
       ).not.toContain(M);
     } finally {
@@ -11817,14 +11942,22 @@ describe('qwen-triage verify round-3 hardening', () => {
 
   // A crashed run with no report has nothing to preserve, so it must not
   // claim the substantive marker and displace the previous round's report
-  // as the next round's snapshot.
+  // as the next round's snapshot. The marker is stamped ONCE, in the header,
+  // off the artifact probe — so it also covers a recovered report rendered
+  // by a weak terminal branch, which the old success-only stamp missed.
   it('marks a body substantive only when a report exists', () => {
     const publish = stepIn(
       'publish-verify',
       'Post verification report comment',
     );
     expect(publish).toMatch(
-      /if \[ -n "\$REPORT" \]; then\s+printf '%s\\n' '<!-- qwen-triage:verify-substantive -->'/,
+      /if \[ -n "\$ROUND_REPORT" \]; then\s+printf '%s\\n' "\$SUBSTANTIVE_MARKER" >> "\$BODY_FILE"/,
+    );
+    // The build-failure branch keeps a stamp of its own (an install log is
+    // finding-bearing with no report), but it must be mutually exclusive
+    // with the header probe or the header carries the marker twice.
+    expect(publish).toMatch(
+      /if \[ -z "\$ROUND_REPORT" \]; then\s+printf '%s\\n' '<!-- qwen-triage:verify-substantive -->'\s+fi\s+printf '\\n'/,
     );
   });
 });
