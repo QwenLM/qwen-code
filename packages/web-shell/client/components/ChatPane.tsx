@@ -2112,6 +2112,7 @@ export function ChatPane({
               time={sessionStamp ? formatDateTime(sessionStamp) : ''}
               completedUnread={false}
               workspaceLabel={workspaceLabel}
+              readOnly={connection.sessionContext?.kind === 'standalone'}
               side="bottom"
             >
               <span className={styles.title}>{headerLabel}</span>
@@ -2348,15 +2349,11 @@ export function ChatPane({
                             )}
                           </div>
                         )}
-                        {/* Panes keep the composer status compact: spinner + elapsed
-                          time + token count + cancel hint, but no rotating "witty"
-                          loading phrase. */}
                         <StreamingStatus
                           showResponseTokensPerSecond={
                             showResponseTokensPerSecond && !approvalActive
                           }
                           startedAt={activeTurnStartedAt}
-                          showPhrase={false}
                           hasActivePrompt={sessionHasActivePrompt}
                           backgroundLabel={
                             connection.backgroundTurn?.label ??
