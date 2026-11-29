@@ -12343,6 +12343,7 @@ describe('qwen-triage pnpm store producer', () => {
     expect(lookup.uses).toBe(
       'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
     );
+    expect(lookup['continue-on-error']).toBe(true);
     expect(lookup.with['lookup-only']).toBe(true);
     expect(lookup.with.path).toBe(save.with.path);
     expect(lookup.with.key).toBe(save.with.key);

@@ -1834,6 +1834,7 @@ describe('qwen-triage: pnpm store producer workflow', () => {
       lookupStep.uses,
       'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
     );
+    assert.equal(lookupStep['continue-on-error'], true);
     assert.equal(lookupStep.with['lookup-only'], true);
     assert.equal(lookupStep.with.path, saveStep.with.path);
     assert.equal(lookupStep.with.key, saveStep.with.key);
