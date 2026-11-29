@@ -1864,12 +1864,14 @@ async function cleanupWorkflowWorktree(
 ): Promise<WorktreePreservedInfo | null> {
   const wtService = new GitWorktreeService(isolation.repoRoot);
   const [hasChanges, hasUnmerged] = await Promise.all([
-    wtService.hasWorktreeChanges(isolation.path).catch((error) => {
-      debugLogger.warn(
-        `[Workflow] hasWorktreeChanges failed for ${isolation.path}: ${error}`,
-      );
-      return true;
-    }),
+    wtService
+      .hasWorktreeChanges(isolation.path, { beforeRemoval: true })
+      .catch((error) => {
+        debugLogger.warn(
+          `[Workflow] hasWorktreeChanges failed for ${isolation.path}: ${error}`,
+        );
+        return true;
+      }),
     wtService.hasUnmergedWorktreeCommits(isolation.slug).catch((error) => {
       debugLogger.warn(
         `[Workflow] hasUnmergedWorktreeCommits failed for ${isolation.slug}: ${error}`,
@@ -1887,6 +1889,7 @@ async function cleanupWorkflowWorktree(
   try {
     const result = await wtService.removeUserWorktree(isolation.slug, {
       deleteBranch: true,
+      forceRemoveWorktree: false,
       // Isolation worktrees are created named, so the slug ref is theirs
       // even if the agent switched branches.
       branchOwned: true,

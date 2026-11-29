@@ -1067,27 +1067,28 @@ export function isDisposableIgnoredEntry(entry: string): boolean {
  * directory beside the links is work, and any read error fails closed exactly
  * like the status probe does.
  *
- * Quoted (special-character) paths are not resolved and count as work.
+ * At agent completion Git returns raw NUL-delimited names. A configured link
+ * can have several ignored parent directories; check each for sibling work.
  */
 async function isSymlinkEntry(
   worktreePath: string,
   entry: string,
+  includeNestedDirectories = false,
 ): Promise<boolean> {
-  if (entry.startsWith('"')) return false;
+  if (!includeNestedDirectories && entry.startsWith('"')) return false;
   const absolute = path.join(worktreePath, entry.replace(/\/$/, ''));
   try {
     const stats = await fs.lstat(absolute);
     if (stats.isSymbolicLink()) return true;
     if (!stats.isDirectory()) return false;
-    // Dirents from `readdir` do not follow links, so a real subdirectory —
-    // which may hold work one level down — fails this check. An *empty*
-    // directory would satisfy "every child is a link" vacuously, and git does
-    // list empty ignored directories (`!! build/`), so require at least one
-    // link: waiving such an entry as `symlink` would authorize a removal with
-    // a breadcrumb naming an exemption the checkout has nothing to do with.
+    // Git also lists empty ignored directories; only waive a directory if a
+    // link accounts for every entry in it.
     let sawLink = false;
     for (const child of await fs.readdir(absolute, { withFileTypes: true })) {
-      if (!child.isSymbolicLink()) return false;
+      if (!child.isSymbolicLink()) {
+        if (!includeNestedDirectories || !child.isDirectory()) return false;
+        if (!(await isSymlinkEntry(absolute, child.name, true))) return false;
+      }
       sawLink = true;
     }
     return sawLink;
@@ -3020,6 +3021,7 @@ export class GitWorktreeService {
   async removeWorktree(
     worktreePath: string,
     signal?: AbortSignal,
+    force = true,
   ): Promise<{ success: boolean; error?: string }> {
     let git: SimpleGit;
     try {
@@ -3036,9 +3038,17 @@ export class GitWorktreeService {
     signal?.throwIfAborted();
     try {
       // Remove the worktree from git
-      await git.raw(['worktree', 'remove', worktreePath, '--force']);
+      await git.raw([
+        'worktree',
+        'remove',
+        worktreePath,
+        ...(force ? ['--force'] : []),
+      ]);
       return { success: true };
     } catch (error) {
+      // Automatic agent cleanup relies on Git refusing populated submodules,
+      // whose ignored files are invisible in the enclosing checkout's status.
+      if (!force) return { success: false, error: String(error) };
       // Try to remove the directory manually if git worktree remove fails
       try {
         await fs.rm(worktreePath, { recursive: true, force: true });
@@ -5161,6 +5171,7 @@ export class GitWorktreeService {
     options: {
       deleteBranch?: boolean;
       forceDeleteBranch?: boolean;
+      forceRemoveWorktree?: boolean;
       /** Cancel before Git removal starts. Once started, finish cleanup. */
       signal?: AbortSignal;
       /** The slug-derived branch was created by this worktree's named
@@ -5253,7 +5264,11 @@ export class GitWorktreeService {
       };
     }
 
-    const removed = await this.removeWorktree(worktreePath, signal);
+    const removed = await this.removeWorktree(
+      worktreePath,
+      signal,
+      options.forceRemoveWorktree,
+    );
     if (!removed.success) {
       return removed;
     }
@@ -5780,22 +5795,27 @@ export class GitWorktreeService {
   }
 
   /**
-   * Reports whether a worktree has uncommitted tracked changes (staged or
-   * unstaged) or untracked files. Used by `ExitWorktreeTool` to refuse
-   * `remove` when the user has work in progress.
+   * Reports tracked or untracked changes. Before removal, also check for
+   * work that Git status normally hides, such as ignored deliverables.
    *
    * Fail-closed: returns `true` on any git error so the caller assumes the
    * worktree is dirty rather than risking data loss.
    */
-  async hasWorktreeChanges(worktreePath: string): Promise<boolean> {
+  async hasWorktreeChanges(
+    worktreePath: string,
+    { beforeRemoval = false } = {},
+  ): Promise<boolean> {
     try {
+      // Git would otherwise walk up to the parent repository if the linked
+      // checkout lost its .git file before cleanup.
+      if (beforeRemoval) await fs.access(path.join(worktreePath, '.git'));
       // `--no-optional-locks` keeps the read from refreshing and writing the
       // index, so a tree-shipped `.git/hooks/post-index-change` never runs and
       // the probe stays a pure read. The flag is carried in argv — not via
       // simple-git's `.env('GIT_OPTIONAL_LOCKS', '0')`, whose two-arg form
       // *replaces* the child environment (dropping PATH/HOME and hiding the
       // global `core.excludesFile` / `safe.directory`).
-      const { stdout } = await execFileAsync(
+      const { stdout, stderr } = await execFileAsync(
         'git',
         [
           ...NO_EXEC_CONFIG,
@@ -5803,17 +5823,32 @@ export class GitWorktreeService {
           'status',
           '--porcelain',
           '--untracked-files=all',
+          ...(beforeRemoval ? ['--ignored=matching', '-z'] : []),
         ],
         {
           cwd: worktreePath,
+          env: beforeRemoval ? gitEnv() : undefined,
           encoding: 'utf8',
           maxBuffer: 10 * 1024 * 1024,
         },
       );
-      // Porcelain v1 emits one line per change (`XY path`); any line — tracked
-      // (` M`), untracked (`??`), or conflicted (`UU`) — means the worktree is
-      // not clean.
-      return stdout.trim().length > 0;
+      if (!beforeRemoval) return stdout.trim().length > 0;
+      // Git can omit an unreadable directory and still exit successfully.
+      if (stderr.trim()) return true;
+      for (const record of stdout.split('\0')) {
+        if (!record) continue;
+        if (!record.startsWith('!! ')) return true;
+        const entry = record.slice(3);
+        if (
+          entry !== WORKTREE_SESSION_FILE &&
+          !WORKTREE_SESSION_TMP_PATTERN.test(entry) &&
+          !isDisposableIgnoredEntry(entry) &&
+          !(await isSymlinkEntry(worktreePath, entry, true))
+        ) {
+          return true;
+        }
+      }
+      return false;
     } catch {
       return true;
     }

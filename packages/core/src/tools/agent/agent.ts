@@ -2914,13 +2914,15 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // cleanup wall-clock on the common case is the slower of the two
       // instead of their sum.
       const [hasChanges, hasUnmerged] = await Promise.all([
-        wtService.hasWorktreeChanges(isolation.path).catch((error) => {
-          debugLogger.warn(
-            `[Agent] hasWorktreeChanges failed for ${isolation.path}: ${error}`,
-          );
-          // Fail-closed: assume changes exist so we preserve.
-          return true;
-        }),
+        wtService
+          .hasWorktreeChanges(isolation.path, { beforeRemoval: true })
+          .catch((error) => {
+            debugLogger.warn(
+              `[Agent] hasWorktreeChanges failed for ${isolation.path}: ${error}`,
+            );
+            // Fail-closed: assume changes exist so we preserve.
+            return true;
+          }),
         wtService.hasUnmergedWorktreeCommits(isolation.slug).catch((error) => {
           debugLogger.warn(
             `[Agent] hasUnmergedWorktreeCommits failed for ${isolation.slug}: ${error}`,
@@ -2942,6 +2944,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       try {
         const result = await wtService.removeUserWorktree(isolation.slug, {
           deleteBranch: true,
+          forceRemoveWorktree: false,
           // Isolation worktrees are created named, so the slug ref is
           // provably theirs even if the agent switched branches.
           branchOwned: true,
