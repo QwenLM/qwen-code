@@ -262,4 +262,37 @@ describe('SessionActionSheet', () => {
     expect(document.activeElement).toBe(trigger);
     trigger.remove();
   });
+
+  it('renders disabled reasons visibly for disabled standard and destructive items', () => {
+    renderSheet({
+      actions: [
+        {
+          id: 'archive',
+          label: 'Archive',
+          disabled: true,
+          disabledTitle: 'Cannot archive the active session',
+          onSelect: vi.fn(),
+        },
+        {
+          id: 'delete',
+          label: 'Delete',
+          destructive: true,
+          disabled: true,
+          disabledTitle: 'Stop the active turn before deleting',
+          onSelect: vi.fn(),
+        },
+      ],
+    });
+
+    const sheet = portalRoot.querySelector(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    const reasons = Array.from(
+      sheet.querySelectorAll('[data-web-shell-action-disabled-reason]'),
+    ).map((el) => el.textContent);
+    expect(reasons).toEqual([
+      'Cannot archive the active session',
+      'Stop the active turn before deleting',
+    ]);
+  });
 });

@@ -1319,7 +1319,7 @@ describe('SessionDetailsTooltip', () => {
     act(() => root.unmount());
   });
 
-  it('ignores non-mouse pointerenter so touch taps do not flash the tooltip', async () => {
+  it('ignores touch pointerenter while keeping pen and mouse hover working', async () => {
     vi.useFakeTimers();
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -1346,6 +1346,20 @@ describe('SessionDetailsTooltip', () => {
     await act(async () => {
       trigger.dispatchEvent(touchEnter);
       vi.advanceTimersByTime(400);
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    const penEnter = new MouseEvent('pointerover', { bubbles: true });
+    Object.defineProperty(penEnter, 'pointerType', { value: 'pen' });
+    await act(async () => {
+      trigger.dispatchEvent(penEnter);
+      vi.advanceTimersByTime(300);
+    });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // Close and confirm mouse hover also opens.
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
     });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
 

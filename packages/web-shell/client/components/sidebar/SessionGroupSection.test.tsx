@@ -178,4 +178,56 @@ describe('SessionGroupSection', () => {
     act(() => root.unmount());
     container.remove();
   });
+
+  it('reports menu close when isTouchActions flips false while the touch group menu is open', async () => {
+    const onMenuOpenChange = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const renderGroup = (isTouchActions: boolean) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionGroupSection
+              id="group-flip"
+              label="Sprint"
+              count={1}
+              expanded
+              isTouchActions={isTouchActions}
+              onToggle={() => {}}
+              onRename={() => {}}
+              onDelete={() => {}}
+              onMenuOpenChange={onMenuOpenChange}
+            >
+              <div>Session 1</div>
+            </SessionGroupSection>
+          </I18nProvider>,
+        );
+      });
+    };
+
+    renderGroup(true);
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-touch-actions="true"] button',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new MouseEvent('pointerdown', {
+          bubbles: true,
+          button: 0,
+          ctrlKey: false,
+        }),
+      );
+      trigger.click();
+      await Promise.resolve();
+    });
+    expect(onMenuOpenChange).toHaveBeenLastCalledWith(true);
+
+    renderGroup(false);
+    expect(onMenuOpenChange).toHaveBeenLastCalledWith(false);
+
+    act(() => root.unmount());
+    container.remove();
+  });
 });

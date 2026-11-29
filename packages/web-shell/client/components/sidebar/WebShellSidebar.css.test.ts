@@ -238,6 +238,16 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(sidebarCss).toMatch(
       /\.sidebar\.mobileOpen\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionActions\s*\{[^}]*position:\s*static;[^}]*opacity:\s*1;/,
     );
+    // Sheet copy-Session-ID button sizes by flex-basis (>= 36px), not width alone.
+    expect(sidebarCss).toMatch(
+      /\.sessionDetailsCopyButtonSheet\s*\{[^}]*width:\s*40px;[^}]*height:\s*40px;[^}]*flex:\s*0 0 40px;/,
+    );
+    // Focus-within marker-hide rules are scoped to fine hover pointers, and
+    // in-flow mobile drawer rows keep trailing status/attention markers visible.
+    expect(sidebarCss).not.toMatch(/@media\s+\(hover:\s*hover\)\s*\{/);
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.mobileOpen\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionMetaSlot[\s\S]*?\.sessionAttention[\s\S]*?opacity:\s*1;/,
+    );
   });
 });
 

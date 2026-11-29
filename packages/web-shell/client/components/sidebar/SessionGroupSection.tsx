@@ -77,9 +77,12 @@ export function SessionGroupSection({
   onMenuOpenChangeRef.current = onMenuOpenChange;
   useEffect(
     () => () => {
-      if (menuOpenRef.current) onMenuOpenChangeRef.current?.(false);
+      if (menuOpenRef.current) {
+        menuOpenRef.current = false;
+        onMenuOpenChangeRef.current?.(false);
+      }
     },
-    [],
+    [isTouchActions],
   );
   const [visibleCount, setVisibleCount] = useState(
     SIDEBAR_SESSION_PREVIEW_LIMIT,

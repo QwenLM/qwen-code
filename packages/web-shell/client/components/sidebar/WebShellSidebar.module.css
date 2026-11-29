@@ -1268,6 +1268,18 @@ button.livePendingSession:hover {
   height: 13px;
 }
 
+.sessionDetailsCopyButtonSheet {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  border-radius: 8px;
+}
+
+.sessionDetailsCopyButtonSheet svg {
+  width: 16px;
+  height: 16px;
+}
+
 .sessionDetailsCopied {
   flex: 0 0 auto;
   color: var(--muted-foreground);
@@ -1550,7 +1562,7 @@ button.livePendingSession:hover {
     pointer-events: auto;
   }
 
-  @media (hover: hover) {
+  @media (hover: hover) and (pointer: fine) {
     .sessionMetaSlot:has(.sessionActions:focus-within),
     .sessionMetaSlot:has([data-state='open']) {
       min-width: var(--session-actions-width, 78px);
@@ -1911,6 +1923,31 @@ button.livePendingSession:hover {
   position: static;
   opacity: 1;
   pointer-events: auto;
+}
+
+/* In-flow actions inside the mobile drawer never overlay trailing markers, so
+   fine-pointer hover/focus rules must not hide status or attention indicators. */
+.sidebar.mobileOpen
+  .sessionRow:not(.archivedRow)
+  .sessionMetaSlot
+  :is(
+    .sessionGitIcon,
+    .sessionLoading,
+    .sessionAttention,
+    .sessionContinuation,
+    .sessionSourceIcon
+  ),
+.sidebar.mobileOpen
+  .sessionRow:not(.archivedRow)
+  .sessionMetaSlot:has(.sessionActions)
+  :is(
+    .sessionGitIcon,
+    .sessionLoading,
+    .sessionAttention,
+    .sessionContinuation,
+    .sessionSourceIcon
+  ) {
+  opacity: 1;
 }
 
 .sidebar.mobileOpen:not([data-narrow])

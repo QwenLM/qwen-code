@@ -41,6 +41,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => mocks.workspace,
   useWorkspaceActions: () => mocks.workspaceActions,
   useChannels: () => mocks.channels,
+  useStreamingState: () => 'idle',
   useSessions: (options?: { archiveState?: string; group?: string }) =>
     sidebarSessionPage(mocks, options),
 }));
@@ -65,6 +66,16 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
     options: { autoLoad?: boolean; enabled?: boolean },
   ) => useSidebarSessionCatalogQuery(client, query, options),
   useSessionCatalogQueries,
+}));
+
+let mockLivePresence: {
+  state: 'starting' | 'connected' | 'idle';
+  coordinator?: { sessionId?: string };
+  callId?: string;
+} | null = null;
+
+vi.mock('../../live/live-presence', () => ({
+  useLivePresence: () => mockLivePresence,
 }));
 
 const { I18nProvider } = await import('../../i18n');
@@ -165,6 +176,7 @@ const sessionAlpha: DaemonSessionSummary = makeSession('alpha', {
 });
 
 beforeEach(() => {
+  mockLivePresence = null;
   window.localStorage.clear();
   originalMatchMedia = window.matchMedia;
   setTouchMedia(false);
@@ -508,5 +520,87 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
       portalRoot.querySelector('[data-web-shell-session-action-sheet]'),
     ).not.toBeNull();
     expect(loadSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps Needs approval ahead of the live starting cue in Action Sheet details', async () => {
+    setTouchMedia(true);
+    mockLivePresence = {
+      state: 'starting',
+      coordinator: { sessionId: 'alpha' },
+    };
+    active.sessions = [
+      makeSession('alpha', {
+        displayName: 'Approval pending voice session',
+        workspaceCwd: '/tmp/project',
+        isWaitingForPermission: true,
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+
+    const moreButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="More actions"]',
+    )!;
+    act(() => {
+      click(moreButton);
+    });
+
+    const sheet = portalRoot.querySelector(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    expect(sheet.textContent).toContain('Needs approval');
+    expect(sheet.textContent).not.toContain('Preparing voice chat');
+  });
+
+  it('uses the translated No workspace label (never raw i18n key) for standalone sessions in Action Sheet', async () => {
+    setTouchMedia(true);
+    const standaloneCap = {
+      ...fullCapabilities,
+      features: [...fullCapabilities.features, 'standalone_sessions_v1'],
+      workspaceCwd: '/tmp/project',
+    };
+    connection.capabilities = standaloneCap;
+    workspace.capabilities = standaloneCap;
+    (
+      workspace.client as unknown as {
+        listStandaloneSessionsPage?: ReturnType<typeof vi.fn>;
+      }
+    ).listStandaloneSessionsPage = vi.fn().mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'standalone-1',
+          displayName: 'Quick no-workspace note',
+          workspaceCwd: '/private/standalone/standalone-1',
+          updatedAt: '2026-11-28T10:00:00Z',
+          context: { kind: 'standalone' },
+        },
+      ],
+    });
+    renderSidebar({
+      onLoadStandaloneSession: vi.fn(),
+      onStandaloneNotice: vi.fn(),
+    });
+
+    let standaloneRow: HTMLElement | undefined;
+    await vi.waitFor(() => {
+      standaloneRow = Array.from(
+        container.querySelectorAll<HTMLElement>('[class*="sessionRow"]'),
+      ).find((el) => el.textContent?.includes('Quick no-workspace note'));
+      expect(standaloneRow).toBeDefined();
+    });
+    const moreButton = standaloneRow!.querySelector<HTMLButtonElement>(
+      'button[aria-label="More actions"]',
+    )!;
+    act(() => {
+      click(moreButton);
+    });
+
+    const sheet = portalRoot.querySelector(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    expect(sheet.textContent).toContain('No workspace');
+    expect(sheet.textContent).not.toContain('sidebar.standaloneWorkspaceLabel');
+    expect(sheet.textContent).not.toContain('/private/standalone/standalone-1');
   });
 });

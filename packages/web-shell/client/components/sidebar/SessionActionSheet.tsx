@@ -364,8 +364,16 @@ export function SessionActionSheet({
                         onClick={() => handleActionClick(item)}
                       >
                         <ActionIcon id={item.id} />
-                        <span className="min-w-0 flex-1 truncate">
-                          {item.label}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate">{item.label}</span>
+                          {isDisabled && item.disabledTitle && (
+                            <span
+                              className="block whitespace-normal text-xs leading-snug text-muted-foreground"
+                              data-web-shell-action-disabled-reason
+                            >
+                              {item.disabledTitle}
+                            </span>
+                          )}
                         </span>
                         {item.trailingLabel && (
                           <span className="max-w-28 truncate text-xs text-muted-foreground">
@@ -399,8 +407,16 @@ export function SessionActionSheet({
                         onClick={() => handleActionClick(item)}
                       >
                         <ActionIcon id={item.id} />
-                        <span className="min-w-0 flex-1 truncate">
-                          {item.label}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate">{item.label}</span>
+                          {item.disabled && item.disabledTitle && (
+                            <span
+                              className="block whitespace-normal text-xs leading-snug text-muted-foreground"
+                              data-web-shell-action-disabled-reason
+                            >
+                              {item.disabledTitle}
+                            </span>
+                          )}
                         </span>
                       </button>
                     ))}

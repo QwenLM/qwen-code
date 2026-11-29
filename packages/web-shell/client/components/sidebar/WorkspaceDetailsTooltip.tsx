@@ -376,7 +376,7 @@ export function WorkspaceDetailsTooltip({
         ref={anchorRef}
         asChild
         onPointerEnter={(event) => {
-          if (event.pointerType && event.pointerType !== 'mouse') return;
+          if (event.pointerType === 'touch') return;
           if (event.currentTarget.contains(event.target as Node)) {
             openAfterDelay();
           }
@@ -391,14 +391,14 @@ export function WorkspaceDetailsTooltip({
         onFocus={(event) => {
           const pointerType = lastPointerDownTypeRef.current;
           lastPointerDownTypeRef.current = null;
-          if (pointerType && pointerType !== 'mouse') return;
+          if (pointerType === 'touch') return;
           if (event.currentTarget.contains(event.target as Node)) {
             openAfterDelay();
           }
         }}
         onBlur={(event) => {
-          lastPointerDownTypeRef.current = null;
           if (!containsFocusTarget(event.relatedTarget)) {
+            lastPointerDownTypeRef.current = null;
             closeAfterDelay();
           }
         }}

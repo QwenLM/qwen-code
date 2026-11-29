@@ -50328,7 +50328,9 @@ describe('App session callbacks', () => {
       shellRef.current?.openSessionDrawer();
       await Promise.resolve();
     });
-    const drawer = container.querySelector('[data-sidebar-shell]');
+    const drawer = container.querySelector(
+      '[data-sidebar-shell][role="dialog"]',
+    );
     expect(drawer).not.toBeNull();
 
     // Simulate a portaled SessionActionSheet and DropdownMenu mounted outside
@@ -50369,7 +50371,9 @@ describe('App session callbacks', () => {
         );
       });
       await flush();
-      expect(container.querySelector('[data-sidebar-shell]')).not.toBeNull();
+      expect(
+        container.querySelector('[data-sidebar-shell][role="dialog"]'),
+      ).not.toBeNull();
 
       sheet.remove();
       act(() => {
@@ -50378,7 +50382,21 @@ describe('App session callbacks', () => {
         );
       });
       await flush();
-      expect(container.querySelector('[data-sidebar-shell]')).not.toBeNull();
+      expect(
+        container.querySelector('[data-sidebar-shell][role="dialog"]'),
+      ).not.toBeNull();
+
+      // Once every overlay is gone, Escape closes the sidebar drawer itself.
+      menu.remove();
+      act(() => {
+        drawer!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await flush();
+      expect(
+        container.querySelector('[data-sidebar-shell][role="dialog"]'),
+      ).toBeNull();
     } finally {
       sheet.remove();
       menu.remove();

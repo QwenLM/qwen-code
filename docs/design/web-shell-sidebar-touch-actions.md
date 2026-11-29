@@ -159,9 +159,7 @@ When rename is triggered from `SessionActionSheet` (or when `isTouchActions` is 
 ### 3.5 Closing Remaining Pure-Hover Dead Ends
 
 1. **Workspace Header Actions (`WorkspaceSection.tsx` + `WebShellSidebar.tsx` + `WorkspaceMenu.tsx`):**
-   - **Remove inline JS visibility lock:** Replace `style={{ visibility: visible || openWorkspaceMenuId === ws.id ? 'visible' : 'hidden' }}` in `WebShellSidebar.tsx` and the hover-only `actionsVisible` gating in `WorkspaceSection.tsx` with CSS classes (`.workspaceHeaderActions` + `data-menu-open="true"`), matching the pattern already used in `ManagedWorkspaceNavigation.tsx` and `.sessionActions`:
-     - Desktop hover/focus: revealed on `.headerRow:hover`, `.headerRow:focus-within`, or `[data-menu-open="true"]` (in `WorkspaceSection.module.css` / `WebShellSidebar.module.css`).
-     - Touch / mobile drawer (`@media (pointer: coarse)` and `.sidebar.mobileOpen`): always visible (`opacity: 1; visibility: visible; pointer-events: auto;`), showing a single enlarged `⋮` (`WorkspaceMenu`) trigger (`36px × 36px`), while folding the separate hover-only `+ New task` button into `WorkspaceMenu` (which already contains `actions.newSession`!). This keeps workspace names readable on narrow phones while keeping every workspace action one tap away.
+   - **Remove inline visibility lock on touch/mobile drawer while preserving desktop behavior:** On touch and inside the mobile drawer (`isTouchActions === true`), omit the inline `style={{ visibility }}` lock in `WebShellSidebar.tsx` and mark the container with `data-workspace-actions=""` so CSS (`@media (pointer: coarse)` and `.sidebar.mobileOpen`) keeps `.workspaceHeaderActions[data-workspace-actions]` persistently visible in flow (`position: static; transform: none; visibility: visible; background: transparent;`) with an enlarged `36px × 36px` `⋮` (`WorkspaceMenu`) trigger, folding the separate hover-only `+ New task` button into `WorkspaceMenu` (which already contains `actions.newSession`). On desktop (`!isTouchActions`), retain the existing `actionsVisible` / `openWorkspaceMenuId` inline `visibility` toggle so desktop hover and workspace-removal test contracts stay regression-free.
    - **Surface workspace details inside `WorkspaceMenu`:** Add an optional compact read-only header block (full workspace path, active Git branch + status summary) at the top of `WorkspaceMenu` when `isTouchActions` is `true` (or always as a compact header label when provided), making the information from `WorkspaceDetailsTooltip` accessible without hover. Note: `WorkspaceMenu` already renders the management facet counts (MCP / Skills / Extensions / Channels).
    - **Align `ManagedWorkspaceNavigation.tsx`:** Switch `[@media(hover:none)]:visible` to `[@media(pointer:coarse)]:visible` so Apple Pencil hover iPads match coarse-pointer visibility without tripping on headless fine-pointer Linux Chromium.
 
@@ -171,8 +169,8 @@ When rename is triggered from `SessionActionSheet` (or when `isTouchActions` is 
    - Desktop keeps the existing two inline hover buttons unchanged.
 
 3. **Suppress Touch Sticky-Hover Flash on Tooltips (`SessionDetailsTooltip.tsx`, `WorkspaceDetailsTooltip.tsx`):**
-   - In both components' hover entry handlers (`onPointerEnter`), ignore non-mouse pointers (`if (event.pointerType && event.pointerType !== 'mouse') return;`) when `openOnClick` is `false`.
-   - In `WorkspaceDetailsTooltip.tsx`, also guard the `onFocus` hover-parity path so touch-initiated focus (non-`:focus-visible` focus after a touch pointer down) does not schedule `openAfterDelay()`.
+   - In both components' hover entry handlers (`onPointerEnter`), ignore touch pointers (`if (event.pointerType === 'touch') return;`) when `openOnClick` is `false`, preserving both mouse and pen hover.
+   - In `WorkspaceDetailsTooltip.tsx`, also guard the `onFocus` hover-parity path so touch-initiated focus (`pointerType === 'touch'`) does not schedule `openAfterDelay()`, clearing the recorded pointer type in `onBlur` only when focus leaves the anchor container.
    - This prevents iOS/Android browsers from firing synthetic hover or tap-focus events and flashing a floating tooltip over the sidebar drawer or action sheet.
 
 ### 3.6 Shell Integration Constraints (Touch Scroll, Escape, Z-Index, React 18 & Portal)
@@ -216,9 +214,9 @@ The work can be delivered either in two sequential PRs (P0 then P1) or as one co
 1. Add `useTouchSidebarActions` hook (`packages/web-shell/client/components/sidebar/use-touch-sidebar-actions.ts`).
 2. Broaden touch media queries in `WebShellSidebar.module.css` (and `ManagedWorkspaceNavigation.tsx`) to `@media (pointer: coarse)` plus `.sidebar.mobileOpen`; enlarge `.sessionRow:not(.archivedRow)` (`min-height: 40px`) and `.sessionActionButton` (`36px × 36px`) outside `[data-narrow]`; keep `.sessionBackgroundRunning:hover` rule scoped to `@media (hover: hover) and (pointer: fine)`.
 3. Collapse session row actions to a single `⋮` trigger under `isTouchActions` across standard, archived, standalone, and recent rows; move folded actions (`Pin`, `Export`, `Restore`, `Archive`) into the menu; add muted opacity for non-active rows.
-4. Fix `WorkspaceSection.tsx` + `WebShellSidebar.tsx` workspace header actions: replace inline JS `visibility` toggle with CSS-driven reveal (`hover` / `focus-within` / `data-menu-open` on desktop, always-visible `⋮` on touch/mobile drawer) and show workspace path/branch summary inside `WorkspaceMenu` on touch.
-5. Fix `SessionGroupSection.tsx`: expose touch-accessible `⋮` menu for Rename Group / Delete Group under `isTouchActions`.
-6. Update `SessionDetailsTooltip.tsx` and `WorkspaceDetailsTooltip.tsx` to ignore non-mouse `pointerType` on hover entry; in P0-only mode (before P1 lands), add a **Details** entry to the dropdown if P0 ships separately.
+4. Fix `WorkspaceSection.tsx` + `WebShellSidebar.tsx` workspace header actions: omit the inline JS `visibility` lock when `isTouchActions` is `true` and surface an always-visible `36px × 36px` `⋮` trigger via `.workspaceHeaderActions[data-workspace-actions]` (keeping desktop's existing `actionsVisible` reveal unchanged), and show workspace path/branch summary inside `WorkspaceMenu` on touch.
+5. Fix `SessionGroupSection.tsx`: expose touch-accessible `⋮` menu for Rename Group / Delete Group under `isTouchActions`, and report menu close on both unmount and `isTouchActions` transitions.
+6. Update `SessionDetailsTooltip.tsx` and `WorkspaceDetailsTooltip.tsx` to ignore `pointerType === 'touch'` on hover/focus entry (preserving mouse and pen hover).
 
 ### Phase P1 — Bottom Action Sheet, Long Press, In-Sheet Group Picker & Dialog Rename
 

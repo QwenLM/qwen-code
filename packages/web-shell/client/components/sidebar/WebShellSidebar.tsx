@@ -6571,7 +6571,7 @@ export function WebShellSidebar({
             : undefined,
           workspaceLabel:
             standalone || recent?.isStandalone
-              ? t('sidebar.standaloneWorkspaceLabel')
+              ? t('sidebar.noWorkspace')
               : undefined,
           returnFocusEl: triggerEl ?? null,
         });
@@ -8732,7 +8732,14 @@ export function WebShellSidebar({
       label,
       time,
       completedUnread,
-      statusLabel: liveStarting ? t('live.state.starting') : undefined,
+      // Mirror the desktop details popover: the starting spinner outranks run
+      // dots, not actionable approval/question cues.
+      statusLabel:
+        liveStarting &&
+        !session.isWaitingForPermission &&
+        !session.isWaitingForUserQuestion
+          ? t('live.state.starting')
+          : undefined,
       workspaceLabel,
       items,
       groupPicker: showGroup
@@ -10478,11 +10485,6 @@ export function WebShellSidebar({
                                           styles.workspaceHeaderActions
                                         }
                                         data-workspace-actions=""
-                                        data-menu-open={
-                                          openWorkspaceMenuId === ws.id
-                                            ? 'true'
-                                            : undefined
-                                        }
                                         style={
                                           isTouchActions
                                             ? undefined

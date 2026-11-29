@@ -1065,6 +1065,21 @@ describe('WorkspaceDetailsTooltip interactive overview facets', () => {
     });
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
 
+    // Pen hover also opens the details popover normally.
+    await act(async () => {
+      trigger.blur();
+      trigger.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    const penEnter = new MouseEvent('pointerover', { bubbles: true });
+    Object.defineProperty(penEnter, 'pointerType', { value: 'pen' });
+    await act(async () => {
+      trigger.dispatchEvent(penEnter);
+      vi.advanceTimersByTime(300);
+    });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
     act(() => root.unmount());
     container.remove();
   });

@@ -249,7 +249,7 @@ export function SessionDetailsContent({
           tabIndex={copyButtonTabIndex}
           className={
             isSheet
-              ? `${styles.sessionDetailsCopyButton} !size-9`
+              ? `${styles.sessionDetailsCopyButton} ${styles.sessionDetailsCopyButtonSheet}`
               : styles.sessionDetailsCopyButton
           }
           data-web-shell-session-id-copy
@@ -461,7 +461,7 @@ export function SessionDetailsTooltip({
           }}
           asChild
           onPointerEnter={(event) => {
-            if (event.pointerType && event.pointerType !== 'mouse') return;
+            if (event.pointerType === 'touch') return;
             if (event.currentTarget.contains(event.target as Node)) {
               openAfterDelay();
             }
