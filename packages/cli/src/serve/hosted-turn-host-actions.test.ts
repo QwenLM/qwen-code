@@ -17,6 +17,10 @@ import {
 } from './hosted-harness-session.test-helper.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
+import { join } from 'node:path';
+import { CHANNEL_INPUT_SOURCE } from '@qwen-code/qwen-code-core/managed-runtime/managed-channel-operations.js';
+import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import express from 'express';
 import supertest from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
@@ -27,6 +31,7 @@ import {
 import { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
 import {
   parseHostedTurnHostActions,
+  readHostedTurnHostActions,
   validateHostedTurnHostActionArgs,
 } from './hosted-turn-host-actions.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
@@ -83,6 +88,86 @@ it('enforces host action string bounds in Unicode code points', () => {
 
 describe('turn-scoped host actions on external Files sessions', () => {
   useHostedTextSession();
+
+  it.each([
+    {
+      source: 'hosted-harness',
+      admissionPromptId: 'another-prompt',
+      label: 'rejects an admission for another input',
+    },
+    {
+      source: CHANNEL_INPUT_SOURCE,
+      admissionPromptId: PROMPT_ID,
+      label: 'ignores host action admissions on channel inputs',
+    },
+  ])('$label', async ({ source, admissionPromptId }) => {
+    const sessionKey = {
+      tenantId: 'tenant',
+      workspaceId: 'workspace',
+      sessionId: SESSION_ID,
+    };
+    const resources = LocalManagedSessionResourceStore.create({
+      runtimeBaseDir: state.root,
+      sessionKey,
+    });
+    const session = await openManagedSession({
+      runtimeBaseDir: state.root,
+      cwd: state.root,
+      transcriptPath: join(state.root, 'host-action-admissions.jsonl'),
+      sessionId: SESSION_ID,
+      sessionKey,
+      version: 'test',
+      workerId: 'host-action-admission-test',
+      activationLeaseDurationMs: 60_000,
+      create: {
+        definitionRef: await resources.publish(
+          'managed-definition',
+          Buffer.from('{}'),
+        ),
+        rootSnapshotRef: await resources.publish(
+          'managed-root',
+          Buffer.from('{}'),
+        ),
+        createdBy: 'host-action-admission-test',
+      },
+    });
+    try {
+      const content = Buffer.from('[{"type":"text","text":"Review the task"}]');
+      await session.authority.submitInput(
+        {
+          operation: 'submitInput',
+          commandId: PROMPT_ID,
+          sessionKey,
+          contentDigest: createHash('sha256').update(content).digest('hex'),
+        },
+        {
+          inputId: PROMPT_ID,
+          turnId: PROMPT_ID,
+          source,
+          contentRef: await resources.publish('managed-input', content),
+          admissionRef: await resources.publish(
+            'managed-admission',
+            Buffer.from(
+              JSON.stringify({
+                promptId: admissionPromptId,
+                hostActions: [POST_PR_COMMENT_ACTION],
+              }),
+            ),
+          ),
+          deadline: null,
+          wakeReason: 'input',
+        },
+      );
+      const actions = readHostedTurnHostActions(session, PROMPT_ID);
+      if (source === 'hosted-harness') {
+        await expect(actions).rejects.toThrow('belong to another input');
+      } else {
+        await expect(actions).resolves.toBeUndefined();
+      }
+    } finally {
+      await session.close();
+    }
+  });
 
   it.each([2, 3])('handles %i host action attempts', async (attempts) => {
     const hostExecutions: Array<{
@@ -516,35 +601,6 @@ describe('turn-scoped host actions on external Files sessions', () => {
       return { text: 'ok', model: 'test-model' };
     });
 
-    // Unannotated turn on external Files session:
-    const unannotatedPromptId = randomUUID();
-    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
-      .set('X-Qwen-Client-Id', extClientId)
-      .send({
-        prompt,
-        promptId: unannotatedPromptId,
-        payloadDigest: promptDigest(prompt),
-      })
-      .expect(202);
-    await vi.waitFor(
-      async () => {
-        expect(toolLists).toHaveLength(1);
-      },
-      { timeout: settleTimeoutMs() },
-    );
-    expect(toolLists[0]).toEqual(['read_file', 'write_file', 'edit', 'glob']);
-
-    // Wait for unannotated turn to finish before submitting annotated turn:
-    await vi.waitFor(
-      async () => {
-        const status = await headers(
-          supertest(server).get(`/session/${SESSION_ID}/status`),
-        ).set('X-Qwen-Client-Id', extClientId);
-        expect(status.body.hasActivePrompt).toBe(false);
-      },
-      { timeout: settleTimeoutMs() },
-    );
-
     // Annotated turn with schema-invalid call:
     await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
       .set('X-Qwen-Client-Id', extClientId)
@@ -561,11 +617,11 @@ describe('turn-scoped host actions on external Files sessions', () => {
           supertest(server).get(`/session/${SESSION_ID}/status`),
         ).set('X-Qwen-Client-Id', extClientId);
         expect(status.body.hasActivePrompt).toBe(false);
-        expect(toolLists).toHaveLength(2);
+        expect(toolLists).toHaveLength(1);
       },
       { timeout: settleTimeoutMs() },
     );
-    expect(toolLists[1]).toEqual([
+    expect(toolLists[0]).toEqual([
       'read_file',
       'write_file',
       'edit',
@@ -573,6 +629,26 @@ describe('turn-scoped host actions on external Files sessions', () => {
       'post_pr_comment',
     ]);
     expect(invalidArgsError).toEqual(expect.stringContaining('unexpected'));
+
+    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', extClientId)
+      .send({
+        prompt,
+        promptId: randomUUID(),
+        payloadDigest: promptDigest(prompt),
+      })
+      .expect(202);
+    await vi.waitFor(
+      async () => {
+        const status = await headers(
+          supertest(server).get(`/session/${SESSION_ID}/status`),
+        ).set('X-Qwen-Client-Id', extClientId);
+        expect(status.body.hasActivePrompt).toBe(false);
+        expect(toolLists).toHaveLength(2);
+      },
+      { timeout: settleTimeoutMs() },
+    );
+    expect(toolLists[1]).toEqual(['read_file', 'write_file', 'edit', 'glob']);
     expect(executeSpy).not.toHaveBeenCalled();
 
     await headers(supertest(server).delete(`/session/${filesSessionId}`));

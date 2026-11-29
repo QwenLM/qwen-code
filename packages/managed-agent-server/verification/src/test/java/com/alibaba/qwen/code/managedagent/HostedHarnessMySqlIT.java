@@ -11,14 +11,27 @@ import com.alibaba.qwen.code.daemon.ManagedSessionStoreConnection;
 import com.alibaba.qwen.code.daemon.PromptReceipt;
 import com.alibaba.qwen.code.daemon.StreamHarnessEvents;
 import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
+import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionExecutor;
+import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionInvocation;
+import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionResult;
+import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionSpec;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.ExternalStorageIdentity;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.StorageAlias;
 import com.alibaba.qwen.code.managedagent.contracts.session.TurnExecutionStore;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceMaterializationStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
+import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.BooleanNode;
@@ -34,6 +47,7 @@ import org.springframework.boot.web.servlet.context.ServletWebServerApplicationC
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -65,11 +79,16 @@ import java.util.regex.Pattern;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 class HostedHarnessMySqlIT {
     private static final String MODEL = "hosted-mysql-fixture";
     private static final String TOKEN = "hosted-mysql-private-token";
     private static final String DIGEST = "sha256:" + "a".repeat(64);
+    private static final String HOST_ACTION_PROMPT = "MYSQL_HOST_ACTION";
+    private static final String HOST_ACTION_NAME = "post_pr_comment";
+    private static final String HOST_ACTION_COMMENT = "ic-4201";
+    private static final String HOST_ACTION_CONTEXT = "task-run:pr-42";
     private static final Pattern LISTENING = Pattern.compile(
             "listening on http://127\\.0\\.0\\.1:(\\d+)");
     // The CI job's MySQL service container can stall journal writes for tens
@@ -101,6 +120,106 @@ class HostedHarnessMySqlIT {
     private int harnessPort;
     private int springPort;
     private int modelPort;
+
+    @Test
+    @Timeout(120)
+    void externalFilesTurnExecutesAHostActionThroughTheCliAndPersistsTheMySqlReceipt() throws Exception {
+        Path cli = Path.of(required("qwen.cli.entry")).toAbsolutePath();
+        assertThat(cli).isRegularFile();
+        int requestedHarnessPort = reservePort();
+        springPort = reservePort();
+        List<HostTurnActionInvocation> invocations = new CopyOnWriteArrayList<>();
+        HostTurnActionExecutor executor = invocation -> {
+            invocations.add(invocation);
+            return HostTurnActionResult.success(Map.of("commentId", HOST_ACTION_COMMENT));
+        };
+        spring = (ServletWebServerApplicationContext) new SpringApplicationBuilder(ManagedAgentServerApplication.class)
+                .initializers(context -> {
+                    context.getBeanFactory().registerSingleton("hostActionExecutor", executor);
+                    context.getBeanFactory().registerSingleton("externalRuntimeClient", mock(ExternalRuntimeClient.class));
+                }).run(
+                        "--server.address=127.0.0.1", "--server.port=" + springPort,
+                        "--spring.datasource.url=" + required("mysql.url"),
+                        "--spring.datasource.username=" + required("mysql.user"),
+                        "--spring.datasource.password=" + System.getProperty("mysql.password", ""),
+                        "--spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver",
+                        "--qwen.managed-agent.session-store.enabled=true",
+                        "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + springPort,
+                        "--qwen.managed-agent.session-store.binding-key=" + "k".repeat(32),
+                        "--qwen.managed-agent.harness.enabled=true",
+                        "--qwen.managed-agent.harness.workspace-files-enabled=true",
+                        "--qwen.managed-agent.harness.base-url=http://127.0.0.1:" + requestedHarnessPort,
+                        "--qwen.managed-agent.harness.token=" + TOKEN,
+                        "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
+                        "--qwen.managed-agent.runtime-broker.enabled=true",
+                        "--qwen.managed-agent.runtime-broker.host=127.0.0.1",
+                        "--qwen.managed-agent.runtime-broker.port=0",
+                        "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
+                        "--qwen.managed-agent.runtime-broker.credential-key-id=fixture",
+                        "--qwen.managed-agent.runtime-broker.credential-key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                        "--qwen.managed-agent.runtime-broker.provisioner=external-workspace",
+                        "--qwen.managed-agent.runtime-broker.external-provider-id=provider",
+                        "--qwen.managed-agent.runtime-broker.workspace-id=ws-ext",
+                        "--qwen.managed-agent.runtime-broker.workspace-cwd=" + temporary,
+                        "--qwen.managed-agent.runtime-broker.state-directory=" + temporary.resolve("broker"),
+                        "--qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false");
+        ReflectionTestUtils.setField(spring.getBean(HarnessCoordinator.class), "runtimeWarmer", mock(RuntimeWarmer.class));
+        jdbc = spring.getBean("managedJdbcTemplate", JdbcTemplate.class);
+        assertThat(jdbc.queryForObject("SELECT VERSION()", String.class)).startsWith("8.4.");
+
+        String workspaceId = "ws-ext";
+        String actorId = "actor-1";
+        spring.getBean(ExternalStorageRegistrationStore.class).registerExternalStorage(
+                tenant, "register-external", new ExternalStorageRegistration(
+                        new ExternalStorageIdentity("provider", tenant, 1),
+                        new StorageAlias(workspaceId, "/aliases/" + tenant, "/worker/workspace")));
+        spring.getBean(ExternalWorkspaceMaterializationStore.class)
+                .materialize(tenant, workspaceId, "External Files", actorId, "materialize-external");
+        startModel();
+        startHarness(cli, requestedHarnessPort, spring.getBean(EmbeddedRuntimeBroker.class).getBaseUri());
+
+        HostTurnActionSpec action = new HostTurnActionSpec(HOST_ACTION_NAME, "Post a host comment",
+                Map.of("type", "object", "properties", Map.of("score", Map.of("type", "number")),
+                        "required", List.of("score")), HOST_ACTION_CONTEXT);
+        ManagedAgentService service = spring.getBean(ManagedAgentService.class);
+        var admission = service.createWorkspaceSession(tenant, actorId, "create-external", "qwen-code", null,
+                "Host action", null, List.of(new InputBlock("text", HOST_ACTION_PROMPT)),
+                new WorkspaceSelection(workspaceId, "."), "default", null,
+                null, null, null, null, null, null, WorkspaceToolProfiles.EXTERNAL_FILES, List.of(action));
+        await(() -> {
+            var turn = service.getPublicTurn(tenant, actorId, admission.sessionId(), admission.turnId());
+            assertThat(turn.errorCode()).as("Hosted Turn error; CLI output: %s", logs()).isNull();
+            assertThat(modelFailure.get()).isNull();
+            return "completed".equals(turn.status());
+        }, 40, "Hosted host-action turn completion");
+        assertThat(modelRequests).hasSize(2);
+        assertThat(modelRequests.getFirst().path("tools").findValuesAsText("name")).contains(HOST_ACTION_NAME);
+        List<JsonNode> toolResults = new ArrayList<>();
+        modelRequests.get(1).path("messages").forEach(message -> {
+            if ("tool".equals(message.path("role").asText())) {
+                toolResults.add(message);
+            }
+        });
+        assertThat(toolResults).hasSize(1);
+        JsonNode toolResult = toolResults.getFirst();
+        assertThat(toolResult.path("tool_call_id").asText()).isEqualTo("call-host-action");
+        JsonNode content = toolResult.path("content");
+        String resultText = content.isArray() ? content.path(0).path("text").asText() : content.asText();
+        assertThat(json.readTree(resultText).at("/output/commentId").asText())
+                .isEqualTo(HOST_ACTION_COMMENT);
+        assertThat(modelRequests.toString()).doesNotContain(HOST_ACTION_CONTEXT);
+        assertThat(invocations).singleElement().satisfies(invocation -> {
+            assertThat(invocation.turnId()).isEqualTo(admission.turnId());
+            assertThat(invocation.contextRef()).isEqualTo(HOST_ACTION_CONTEXT);
+            assertThat(invocation.arguments()).containsEntry("score", 1e-7);
+        });
+        assertThat(service.listTurnHostActionReceipts(tenant, actorId, admission.sessionId(), admission.turnId()))
+                .singleElement().satisfies(receipt -> {
+                    assertThat(receipt.state()).isEqualTo("COMPLETED");
+                    assertThat(receipt.callId()).isEqualTo(invocations.getFirst().callId());
+                    assertThat(receipt.result().output()).containsEntry("commentId", HOST_ACTION_COMMENT);
+                });
+    }
 
     @Test
     @Timeout(120)
@@ -591,12 +710,19 @@ class HostedHarnessMySqlIT {
             chunk.put("id", "mysql-fixture").put("object", "chat.completion.chunk")
                     .put("created", 0).put("model", MODEL);
             ObjectNode choice = chunk.putArray("choices").addObject().put("index", 0);
-            choice.putObject("delta").put("role", "assistant")
-                    .put("content", "MYSQL_REPLY_" + modelRequests.size());
+            ObjectNode delta = choice.putObject("delta").put("role", "assistant");
+            boolean callsHost = modelRequests.size() == 1 && request.path("messages").toString().contains(HOST_ACTION_PROMPT);
+            if (callsHost) {
+                delta.putArray("tool_calls").addObject().put("index", 0).put("id", "call-host-action")
+                        .put("type", "function").putObject("function").put("name", HOST_ACTION_NAME)
+                        .put("arguments", "{\"score\":1e-7}");
+            } else {
+                delta.put("content", "MYSQL_REPLY_" + modelRequests.size());
+            }
             choice.putNull("finish_reason");
             String first = "data: " + json.writeValueAsString(chunk) + "\n\n";
             choice.putObject("delta");
-            choice.put("finish_reason", "stop");
+            choice.put("finish_reason", callsHost ? "tool_calls" : "stop");
             byte[] body = (first + "data: " + json.writeValueAsString(chunk)
                     + "\n\ndata: [DONE]\n\n").getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
@@ -610,6 +736,10 @@ class HostedHarnessMySqlIT {
     }
 
     private void startHarness(Path cli) throws Exception {
+        startHarness(cli, 0, null);
+    }
+
+    private void startHarness(Path cli, int port, URI brokerUri) throws Exception {
         Path home = Files.createDirectory(temporary.resolve("home"));
         Path config = Files.createDirectory(home.resolve(".qwen"));
         Path workspace = Files.createDirectory(temporary.resolve("workspace"));
@@ -621,7 +751,7 @@ class HostedHarnessMySqlIT {
                         "envKey", "OPENAI_API_KEY", "baseUrl", modelUrl))))));
         ProcessBuilder builder = new ProcessBuilder(System.getProperty("qwen.node", "node"),
                 cli.toString(), "serve", "--profile", "hosted-harness", "--http-bridge",
-                "--port", "0", "--hostname", "127.0.0.1", "--require-auth", "--no-web",
+                "--port", Integer.toString(port), "--hostname", "127.0.0.1", "--require-auth", "--no-web",
                 "--workspace", workspace.toString()).directory(workspace.toFile())
                 .redirectErrorStream(true);
         Map<String, String> environment = builder.environment();
@@ -642,6 +772,10 @@ class HostedHarnessMySqlIT {
         environment.put("QWEN_CODE_SYSTEM_SETTINGS_PATH", temporary.resolve("system-settings.json").toString());
         environment.put("QWEN_CODE_SYSTEM_DEFAULTS_PATH", temporary.resolve("system-defaults.json").toString());
         environment.put("QWEN_CODE_TRUSTED_FOLDERS_PATH", temporary.resolve("trusted-folders.json").toString());
+        if (brokerUri != null) {
+            environment.put("QWEN_MANAGED_RUNTIME_BROKER_URL", brokerUri.toString());
+            environment.put("QWEN_MANAGED_RUNTIME_BROKER_TOKEN", TOKEN);
+        }
         child = builder.start();
         watchdog.schedule(this::killChild, 300, TimeUnit.SECONDS);
         outputReader = Thread.ofPlatform().daemon().start(() -> {
