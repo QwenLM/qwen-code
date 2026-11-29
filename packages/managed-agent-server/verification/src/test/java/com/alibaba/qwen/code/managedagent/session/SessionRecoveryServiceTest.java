@@ -709,7 +709,9 @@ class SessionRecoveryServiceTest {
                 .thenReturn(new RecoveryStatus("ready", "ready", "private-prompt", true, true, true));
         assertThat(service.query("tenant", "actor", "session").nextTurnAllowed()).isFalse();
         assertThat(service.query("tenant", "actor", "session").nextTurnAllowed()).isFalse();
-        assertThat(service.query("tenant", "actor", "session").nextTurnAllowed()).isFalse();
+        var blockedContinuation = service.query("tenant", "actor", "session");
+        assertThat(blockedContinuation.state()).isEqualTo("awaiting_evidence");
+        assertThat(blockedContinuation.nextTurnAllowed()).isFalse();
         assertThat(service.query("tenant", "actor", "session").nextTurnAllowed()).isFalse();
         assertThat(service.query("tenant", "actor", "session").nextTurnAllowed()).isFalse();
         assertThat(service.query("tenant", "actor", "session").nextTurnAllowed()).isTrue();

@@ -247,6 +247,9 @@ public class SessionRecoveryService {
         // `ready` without an allowed next turn reads as awaiting evidence.
         String state = evidence.state() != null && STATES.contains(evidence.state())
                 ? evidence.state() : "awaiting_evidence";
+        if ("ready".equals(state)) {
+            state = "awaiting_evidence";
+        }
         boolean cleanup = evidence.inputSettled() && "cleanup_pending".equals(state);
         boolean recheck = operator && !"operator_required".equals(state)
                 && (recheckIntent(turn) || cleanup && (!localCancellation || !unattached && hasCleanupTarget(evidence)));
