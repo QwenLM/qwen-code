@@ -132,10 +132,15 @@ export function explainDisplayLabel(label: string): string {
 
 function taskExplainFacts(task: DaemonSessionTaskWithWorkflowStatus): string {
   const lines = [`Kind: ${task.kind}`];
-  // The daemon sets a shell's label to its command; the Command line below
-  // already carries that text, so an oversized label must not eat the budget
-  // twice nor crowd out the kind-specific facts.
-  if (!(task.kind === 'shell' && task.label === task.command)) {
+  // The daemon sets a shell's label to its description (falling back to its
+  // command). Both Description and Command are emitted below, so skip Label
+  // whenever it duplicates either to avoid spending the excerpt budget twice.
+  if (
+    !(
+      task.kind === 'shell' &&
+      (task.label === task.command || task.label === task.description)
+    )
+  ) {
     lines.push(`Label: ${explainExcerpt(task.label, EXPLAIN_LABEL_MAX)}`);
   }
   lines.push(

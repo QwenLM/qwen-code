@@ -2376,6 +2376,39 @@ export function applyTurnCollapse(
 
 export const MIN_FOLDED_BACKGROUND_ROUNDS = 3;
 const MAX_FOLDABLE_BACKGROUND_ROUND_TOOLS = 12;
+const FOLDABLE_BACKGROUND_ROUND_TOOL_KINDS = new Set([
+  'read',
+  'search',
+  'execute',
+  'fetch',
+  'think',
+]);
+// History replay (transcript-replay.ts `fallbackToolMetadata`) marks every
+// replayed tool call with `kind: 'other'`. When `tool.kind` is `'other'` or
+// absent, only allow known built-in read/polling/shell tools to fold so MCP
+// write tools and unknown tools still fail closed.
+const FOLDABLE_REPLAYED_BACKGROUND_ROUND_TOOLS = new Set([
+  'run_shell_command',
+  'shell',
+  'bash',
+  'execute',
+  'monitor',
+  'read_file',
+  'read',
+  'read_many_files',
+  'grep_search',
+  'grep',
+  'glob',
+  'list_directory',
+  'ls',
+  'web_fetch',
+  'web_search',
+  'todo_write',
+  'task_stop',
+  'list_agents',
+  'get_goal',
+  'cron_list',
+]);
 const MUTATING_BACKGROUND_ROUND_TOOLS = new Set([
   'edit',
   'write_file',
@@ -2387,11 +2420,22 @@ const MUTATING_BACKGROUND_ROUND_TOOLS = new Set([
   'delete_file',
 ]);
 
-function isBackgroundRoundStartItem(item: DisplayItem): boolean {
+function isAnyBackgroundRoundMarker(item: DisplayItem): item is Extract<
+  DisplayItem,
+  { type: 'message' }
+> & {
+  message: Extract<Message, { role: 'system' }>;
+} {
   return (
     item.type === 'message' &&
     item.message.role === 'system' &&
-    item.message.source === 'background_notification_turn_started' &&
+    item.message.source === 'background_notification_turn_started'
+  );
+}
+
+function isBackgroundRoundStartItem(item: DisplayItem): boolean {
+  return (
+    isAnyBackgroundRoundMarker(item) &&
     !isTurnFromSession(item.message.data) &&
     item.message.backgroundTurn?.kind !== 'peer'
   );
@@ -2435,10 +2479,23 @@ function backgroundRoundLabel(
 }
 
 function isMutatingBackgroundRoundTool(tool: ACPToolCall): boolean {
-  if (tool.kind === 'edit' || tool.kind === 'delete' || tool.kind === 'move') {
+  const normalizedName = tool.toolName.toLowerCase();
+  if (MUTATING_BACKGROUND_ROUND_TOOLS.has(normalizedName)) return true;
+  if (
+    tool.kind === 'edit' ||
+    tool.kind === 'delete' ||
+    tool.kind === 'move' ||
+    tool.kind === 'switch_mode'
+  ) {
     return true;
   }
-  return MUTATING_BACKGROUND_ROUND_TOOLS.has(tool.toolName.toLowerCase());
+  if (
+    tool.kind !== undefined &&
+    FOLDABLE_BACKGROUND_ROUND_TOOL_KINDS.has(tool.kind)
+  ) {
+    return false;
+  }
+  return !FOLDABLE_REPLAYED_BACKGROUND_ROUND_TOOLS.has(normalizedName);
 }
 
 function isFoldableBackgroundRoundSegment(
@@ -2461,11 +2518,19 @@ function isFoldableBackgroundRoundSegment(
     const msg = item.message;
     switch (msg.role) {
       case 'thinking':
-      case 'assistant':
         if (msg.isStreaming) return false;
+        break;
+      case 'assistant':
+        if (msg.isStreaming || isAgentReply(item)) return false;
         break;
       case 'system':
         if (msg.variant === 'error') return false;
+        if (
+          isTurnFromSession(msg.data) ||
+          msg.backgroundTurn?.kind === 'peer'
+        ) {
+          return false;
+        }
         if (
           msg.source !== 'background_notification_turn_started' &&
           msg.source !== 'background_task_completed' &&
@@ -2475,6 +2540,7 @@ function isFoldableBackgroundRoundSegment(
         }
         break;
       case 'tool_group':
+        if (msg.thoughts?.some((thought) => thought.isStreaming)) return false;
         for (const tool of msg.tools) {
           toolCount += 1;
           if (toolCount > MAX_FOLDABLE_BACKGROUND_ROUND_TOOLS) return false;
@@ -2486,7 +2552,12 @@ function isFoldableBackgroundRoundSegment(
           }
           if (isActiveToolStatus(tool.status)) return false;
           if (tool.status === 'failed') return false;
-          if (isCompletedAskUserQuestion(tool)) return false;
+          if (
+            isCompletedAskUserQuestion(tool) ||
+            getMcpAppDisplay(tool.rawOutput) !== undefined
+          ) {
+            return false;
+          }
           if (isMutatingBackgroundRoundTool(tool)) return false;
         }
         break;
@@ -2554,7 +2625,7 @@ export function applyBackgroundRoundCollapse(
       let segEnd = i + 1;
       while (
         segEnd < sliceEnd &&
-        !isBackgroundRoundStartItem(items[segEnd]!) &&
+        !isAnyBackgroundRoundMarker(items[segEnd]!) &&
         items[segEnd]!.type !== 'turn_outputs' &&
         items[segEnd]!.type !== 'turn_collapse'
       ) {
@@ -2638,7 +2709,10 @@ export function applyBackgroundRoundCollapse(
         firstHead.type === 'message'
           ? firstHead.message.id
           : String(span.start);
-      const groupId = `${turnId}:${firstMarkerId}`;
+      // Key on the first marker id rather than `${turnId}:${firstMarkerId}` so
+      // a mid-turn preamble group stays expanded when older history prepends
+      // the enclosing user message.
+      const groupId = firstMarkerId;
       const collapsed = overrides.get(groupId) !== true;
 
       let commonKind: DaemonBackgroundTurn['kind'] | undefined;

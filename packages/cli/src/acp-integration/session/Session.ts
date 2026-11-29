@@ -14623,15 +14623,7 @@ export class Session implements SessionContext {
           // leave the store, as #executePrompt does for every non-Goal turn,
           // or the notification's tool results would be stamped as evidence
           // for a turn that never made those calls.
-          const rawTurnLabel =
-            item.label ??
-            (item.kind === 'agent'
-              ? undefined
-              : (item.structured?.description ??
-                item.structured?.commandLabel));
-          const turnLabel = rawTurnLabel
-            ? truncateNotificationLabel(rawTurnLabel)
-            : undefined;
+          const turnLabel = this.#backgroundNotificationLabel(item);
           const turn: BackgroundNotificationTurn = (item.turn ??= {
             turnId: `${this.sessionId}########notification${randomUUID()}`,
             taskId: item.taskId,
@@ -15265,6 +15257,12 @@ export class Session implements SessionContext {
     });
   }
 
+  #backgroundNotificationLabel(
+    item: Pick<QueuedBackgroundNotification, 'label'>,
+  ): string | undefined {
+    return item.label ? truncateNotificationLabel(item.label) : undefined;
+  }
+
   async #emitBackgroundNotificationResponse(
     item: QueuedBackgroundNotification,
     text: string,
@@ -15301,12 +15299,7 @@ export class Session implements SessionContext {
         channelTaskOutput = true;
       }
     }
-    const rawLabel =
-      item.label ??
-      (item.kind === 'agent'
-        ? undefined
-        : (item.structured?.description ?? item.structured?.commandLabel));
-    const label = rawLabel ? truncateNotificationLabel(rawLabel) : undefined;
+    const label = this.#backgroundNotificationLabel(item);
     if (text && !partial && !signal.aborted)
       this.mods?.rememberCompletedReply(text);
     const update: SessionUpdate = {

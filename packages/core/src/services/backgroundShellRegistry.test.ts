@@ -1171,8 +1171,91 @@ describe('readEvictedShellTaskFromDisk', () => {
     );
     expect(readEvictedShellTaskFromDisk(dir, 'bg_mismatch')).toBeNull();
 
-    writeFileSync(join(dir, 'shell-bg_huge.status'), ' '.repeat(70 * 1024));
+    // Valid parseable JSON exceeding MAX_STATUS_SIDECAR_BYTES (64 KiB) must be
+    // rejected by the size cap, not by JSON.parse.
+    const overCapJson = JSON.stringify({
+      id: 'bg_huge',
+      status: 'completed',
+      command: 'x'.repeat(66 * 1024),
+      cwd: '/repo',
+      startTime: '2026-11-29T05:20:00.000Z',
+    });
+    expect(Buffer.byteLength(overCapJson, 'utf8')).toBeGreaterThan(64 * 1024);
+    writeFileSync(join(dir, 'shell-bg_huge.status'), overCapJson);
     expect(readEvictedShellTaskFromDisk(dir, 'bg_huge')).toBeNull();
+
+    // Valid parseable JSON just under the 64 KiB cap is accepted.
+    const underCapJson = JSON.stringify({
+      id: 'bg_nearcap',
+      status: 'completed',
+      command: 'x'.repeat(60 * 1024),
+      cwd: '/repo',
+      startTime: '2026-11-29T05:20:00.000Z',
+    });
+    expect(Buffer.byteLength(underCapJson, 'utf8')).toBeLessThan(64 * 1024);
+    writeFileSync(join(dir, 'shell-bg_nearcap.status'), underCapJson);
+    expect(readEvictedShellTaskFromDisk(dir, 'bg_nearcap')?.id).toBe(
+      'bg_nearcap',
+    );
+  });
+
+  it('round-trips a >64 KiB command written by BackgroundShellRegistry via capped sidecar fields', () => {
+    const dir = makeTempDir();
+    const reg = new BackgroundShellRegistry();
+    const outputPath = join(dir, 'shell-bg_largecmd.output');
+    const largeCommand = `cat <<'EOF'\n${'a'.repeat(70 * 1024)}\nEOF`;
+    reg.register({
+      shellId: 'bg_largecmd',
+      command: largeCommand,
+      description: 'Run large heredoc script',
+      toolUseId: 'call_largecmd',
+      cwd: '/repo',
+      status: 'running',
+      startTime: 1_000,
+      outputPath,
+      abortController: new AbortController(),
+    });
+    reg.complete('bg_largecmd', 0, 2_000);
+
+    const recovered = readEvictedShellTaskFromDisk(dir, 'bg_largecmd');
+    expect(recovered).not.toBeNull();
+    expect(recovered?.id).toBe('bg_largecmd');
+    expect(recovered?.description).toBe('Run large heredoc script');
+    expect(recovered?.toolUseId).toBe('call_largecmd');
+    expect(recovered?.command.endsWith('... [truncated]')).toBe(true);
+  });
+
+  it('bounds multibyte UTF-8 and heavily JSON-escaped commands under the 64 KiB sidecar cap', () => {
+    const dir = makeTempDir();
+    const reg = new BackgroundShellRegistry();
+    const cases: Array<{ id: string; command: string }> = [
+      { id: 'bg_cjk', command: '中'.repeat(30 * 1024) },
+      { id: 'bg_quotes', command: '"'.repeat(40 * 1024) },
+      { id: 'bg_ctrl', command: '\x01'.repeat(20 * 1024) },
+      { id: 'bg_emoji', command: '🚀'.repeat(20 * 1024) },
+    ];
+    for (const c of cases) {
+      const outputPath = join(dir, `shell-${c.id}.output`);
+      reg.register({
+        shellId: c.id,
+        command: c.command,
+        description: `Case ${c.id}`,
+        cwd: '/repo',
+        status: 'running',
+        startTime: 1_000,
+        outputPath,
+        abortController: new AbortController(),
+      });
+      reg.complete(c.id, 0, 2_000);
+
+      const recovered = readEvictedShellTaskFromDisk(dir, c.id);
+      expect(recovered, `expected ${c.id} to round-trip`).not.toBeNull();
+      expect(recovered?.description).toBe(`Case ${c.id}`);
+      expect(recovered?.command.endsWith('... [truncated]')).toBe(true);
+      expect(recovered?.command).not.toMatch(
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/,
+      );
+    }
   });
 
   it.skipIf(process.platform === 'win32')(

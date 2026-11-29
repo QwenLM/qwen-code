@@ -3436,8 +3436,12 @@ describe('applyBackgroundRoundCollapse', () => {
       status?: 'completed' | 'failed';
       kind?: 'shell' | 'monitor' | 'agent' | 'peer';
       editTool?: boolean;
+      toolKind?: ACPToolCall['kind'];
+      toolName?: string;
+      toolRawOutput?: unknown;
       toolCount?: number;
       streaming?: boolean;
+      agentReply?: boolean;
       fromSession?: { sessionId: string };
       approvalCallId?: string;
     },
@@ -3479,13 +3483,24 @@ describe('applyBackgroundRoundCollapse', () => {
         idx === 0 && options?.approvalCallId
           ? options.approvalCallId
           : `call_${n}_${idx}`,
-      toolName: options?.editTool && idx === 0 ? 'edit' : 'run_shell_command',
-      kind: (options?.editTool && idx === 0 ? 'edit' : 'execute') as
-        | 'edit'
-        | 'execute',
+      toolName:
+        idx === 0 && options?.toolName
+          ? options.toolName
+          : options?.editTool && idx === 0
+            ? 'edit'
+            : 'run_shell_command',
+      kind:
+        idx === 0 && options?.toolKind
+          ? options.toolKind
+          : ((options?.editTool && idx === 0 ? 'edit' : 'execute') as
+              | 'edit'
+              | 'execute'),
       status: 'completed' as const,
       title: `stage ${n}`,
-      rawOutput: `Background shell bg_${n + 1} started (pid 100${n}).`,
+      rawOutput:
+        idx === 0 && options?.toolRawOutput !== undefined
+          ? options.toolRawOutput
+          : `Background shell bg_${n + 1} started (pid 100${n}).`,
     }));
     return [
       marker,
@@ -3505,18 +3520,47 @@ describe('applyBackgroundRoundCollapse', () => {
         role: 'assistant',
         content: `Stage ${n} running`,
         isStreaming: options?.streaming ?? false,
+        ...(options?.agentReply
+          ? {
+              agentMessage: {
+                kind: 'agent_message' as const,
+                agentId: 'agent-1',
+                name: 'Worker',
+              },
+            }
+          : {}),
       },
     ];
   }
 
-  it('does not fold fewer than 3 consecutive background rounds', () => {
-    const items = groupParallelAgents([
+  it('does not fold fewer than 3 consecutive background rounds (trailing or before substantive work)', () => {
+    const trailingTwo = groupParallelAgents([
       makeUserMessage('u1'),
       ...shellRound(1),
       ...shellRound(2),
     ]);
-    const collapsed = applyBackgroundRoundCollapse(items);
-    expect(collapsed).toBe(items);
+    expect(applyBackgroundRoundCollapse(trailingTwo)).toBe(trailingTwo);
+
+    // Pins MIN_FOLDED_BACKGROUND_ROUNDS = 3 on an early run (where
+    // `foldedSegs.length >= 2` would otherwise allow a 2-round fold).
+    const earlyTwo = groupParallelAgents([
+      makeUserMessage('u1'),
+      ...shellRound(1),
+      ...shellRound(2),
+      ...shellRound(3, { editTool: true }),
+    ]);
+    expect(applyBackgroundRoundCollapse(earlyTwo)).toBe(earlyTwo);
+  });
+
+  it('returns the exact same array reference when disabled', () => {
+    const items = groupParallelAgents([
+      makeUserMessage('u1'),
+      ...shellRound(1),
+      ...shellRound(2),
+      ...shellRound(3),
+      ...shellRound(4),
+    ]);
+    expect(applyBackgroundRoundCollapse(items, { enabled: false })).toBe(items);
   });
 
   it('folds the preceding N-1 rounds of a trailing run and keeps the latest round visible', () => {
@@ -3532,7 +3576,7 @@ describe('applyBackgroundRoundCollapse', () => {
     if (foldRow?.type !== 'background_round_collapse') throw new Error();
 
     expect(foldRow.backgroundRoundCollapse).toMatchObject({
-      groupId: 'u1:bg-marker-1',
+      groupId: 'bg-marker-1',
       turnId: 'u1',
       roundCount: 4,
       kind: 'shell',
@@ -3562,7 +3606,24 @@ describe('applyBackgroundRoundCollapse', () => {
     ]);
   });
 
-  it('folds all rounds before substantive edit work and folds trailing rounds separately', () => {
+  it('folds replayed background shell rounds whose replayed tool kind is other', () => {
+    const messages: Message[] = [makeUserMessage('u1')];
+    for (let i = 1; i <= 4; i++) {
+      messages.push(...shellRound(i, { toolKind: 'other' }));
+    }
+    const items = groupParallelAgents(messages);
+    const collapsed = applyBackgroundRoundCollapse(items);
+    const foldRow = collapsed.find(
+      (item) => item.type === 'background_round_collapse',
+    );
+    expect(foldRow?.backgroundRoundCollapse).toMatchObject({
+      groupId: 'bg-marker-1',
+      roundCount: 3,
+      collapsed: true,
+    });
+  });
+
+  it('folds all rounds before a single-tool edit round and folds trailing rounds separately', () => {
     const messages: Message[] = [
       makeUserMessage('u1'),
       ...shellRound(1),
@@ -3581,12 +3642,12 @@ describe('applyBackgroundRoundCollapse', () => {
     );
     expect(foldRows).toHaveLength(2);
     expect(foldRows[0]!.backgroundRoundCollapse).toMatchObject({
-      groupId: 'u1:bg-marker-1',
+      groupId: 'bg-marker-1',
       roundCount: 3,
       collapsed: true,
     });
     expect(foldRows[1]!.backgroundRoundCollapse).toMatchObject({
-      groupId: 'u1:bg-marker-5',
+      groupId: 'bg-marker-5',
       roundCount: 2,
       collapsed: true,
     });
@@ -3601,20 +3662,71 @@ describe('applyBackgroundRoundCollapse', () => {
     expect(visibleIds).not.toContain('bg-marker-5');
   });
 
-  it('breaks folding on failed tasks, streaming rounds, pending approvals, large tool bursts, and peer/cross-session replies', () => {
-    for (const badRound of [
-      shellRound(2, { status: 'failed' }),
-      shellRound(2, { streaming: true }),
-      shellRound(2, { toolCount: 13 }),
-      shellRound(2, { approvalCallId: 'approve-me' }),
-      shellRound(2, { kind: 'peer' }),
-      shellRound(2, { fromSession: { sessionId: 'other-session' } }),
-    ]) {
+  it('breaks folding on failed tasks, streaming rounds, pending approvals, large tool bursts, MCP write/app cards, agent replies, and peer/cross-session replies', () => {
+    const cases: Array<{ name: string; badRound: Message[] }> = [
+      { name: 'failed', badRound: shellRound(2, { status: 'failed' }) },
+      { name: 'streaming', badRound: shellRound(2, { streaming: true }) },
+      {
+        name: 'compact-streaming-thought',
+        badRound: shellRound(2).map((m) =>
+          m.role === 'tool_group'
+            ? {
+                ...m,
+                thoughts: [{ content: 'thinking live', isStreaming: true }],
+              }
+            : m,
+        ),
+      },
+      { name: 'large-burst', badRound: shellRound(2, { toolCount: 13 }) },
+      {
+        name: 'pending-approval',
+        badRound: shellRound(2, { approvalCallId: 'approve-me' }),
+      },
+      {
+        name: 'mcp-other-kind',
+        badRound: shellRound(2, {
+          toolName: 'mcp__fs__write_file',
+          toolKind: 'other',
+        }),
+      },
+      {
+        name: 'mcp-app-card',
+        badRound: shellRound(2, {
+          toolName: 'mcp__ui__chart',
+          toolKind: 'read',
+          toolRawOutput: {
+            type: 'mcp_app',
+            serverName: 'ui-server',
+            resourceUri: 'ui://chart/1',
+            html: '<div>chart</div>',
+            toolResult: { content: [] },
+            toolArguments: {},
+            fallbackText: 'chart fallback',
+          },
+        }),
+      },
+      {
+        name: 'agent-reply',
+        badRound: shellRound(2, { agentReply: true }),
+      },
+      { name: 'peer', badRound: shellRound(2, { kind: 'peer' }) },
+      {
+        name: 'cross-session',
+        badRound: shellRound(2, {
+          fromSession: { sessionId: 'other-session' },
+        }),
+      },
+    ];
+
+    // 4-round fixture (round 1, bad round 2, round 3, round 4): ensures a
+    // peer or cross-session round is never swallowed into round 1 either.
+    for (const { badRound } of cases) {
       const items = groupParallelAgents([
         makeUserMessage('u1'),
         ...shellRound(1),
         ...badRound,
         ...shellRound(3),
+        ...shellRound(4),
       ]);
       const collapsed = applyBackgroundRoundCollapse(items, {
         pendingApprovalCallId: 'approve-me',
@@ -3622,34 +3734,49 @@ describe('applyBackgroundRoundCollapse', () => {
       expect(
         collapsed.some((item) => item.type === 'background_round_collapse'),
       ).toBe(false);
+      const visibleIds = collapsed
+        .filter((item) => item.type === 'message')
+        .map((item) => item.message.id);
+      expect(visibleIds).toContain('bg-marker-2');
+      expect(visibleIds).toContain('asst-2');
     }
   });
 
-  it('keeps an expanded group open when new trailing rounds arrive (stable groupId)', () => {
-    const initial = groupParallelAgents([
-      makeUserMessage('u1'),
+  it('keeps an expanded group open when new trailing rounds arrive or pagination prepends the turn prompt', () => {
+    const preamble = groupParallelAgents([
       ...shellRound(1),
       ...shellRound(2),
       ...shellRound(3),
     ]);
-    const overrides = new Map([['u1:bg-marker-1', true]]);
-    const expanded1 = applyBackgroundRoundCollapse(initial, { overrides });
+    const preambleCollapsed = applyBackgroundRoundCollapse(preamble);
+    const preambleRow = preambleCollapsed.find(
+      (i) => i.type === 'background_round_collapse',
+    );
+    expect(preambleRow?.backgroundRoundCollapse.groupId).toBe('bg-marker-1');
+
+    const overrides = new Map([['bg-marker-1', true]]);
+    const expanded1 = applyBackgroundRoundCollapse(preamble, { overrides });
     expect(
       expanded1.find((i) => i.type === 'background_round_collapse')
         ?.backgroundRoundCollapse.collapsed,
     ).toBe(false);
 
-    const withRound4 = groupParallelAgents([
+    // Prepending the real user message (older history page) AND appending
+    // round 4 keeps the same groupId and stays expanded.
+    const withPromptAndRound4 = groupParallelAgents([
       makeUserMessage('u1'),
       ...shellRound(1),
       ...shellRound(2),
       ...shellRound(3),
       ...shellRound(4),
     ]);
-    const expanded2 = applyBackgroundRoundCollapse(withRound4, { overrides });
+    const expanded2 = applyBackgroundRoundCollapse(withPromptAndRound4, {
+      overrides,
+    });
     const row = expanded2.find((i) => i.type === 'background_round_collapse');
     expect(row?.backgroundRoundCollapse).toMatchObject({
-      groupId: 'u1:bg-marker-1',
+      groupId: 'bg-marker-1',
+      turnId: 'u1',
       roundCount: 3,
       collapsed: false,
     });

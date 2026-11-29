@@ -11183,6 +11183,89 @@ describe('task activity key', () => {
     });
   });
 
+  it('hydrates a current-session evicted background shell tab from sessionTaskRuntime and rejects mismatched task ids', async () => {
+    const evictedShell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'bg_evicted_current',
+      label: 'Capture review-pr completion (stage 2)',
+      description: 'Capture review-pr completion (stage 2)',
+      command: 'sleep 590 && gh run view',
+      cwd: '/tmp/project',
+      status: 'completed',
+      startTime: 1_000,
+      endTime: 601_000,
+      runtimeMs: 600_000,
+      exitCode: 0,
+    };
+    mockSessionActions.getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 700_000,
+      tasks: [],
+    });
+    mockWorkspace.client.sessionTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 700_000,
+      tasks: [],
+    });
+    mockWorkspace.client.sessionTaskRuntime.mockImplementation(
+      async (_sessionId: string, taskId: string) =>
+        taskId === 'bg_evicted_current'
+          ? {
+              v: 1,
+              sessionId: 'session-1',
+              taskId,
+              runtime: { outputTail: 'ok' },
+              task: evictedShell,
+            }
+          : {
+              v: 1,
+              sessionId: 'session-1',
+              taskId,
+              runtime: { outputTail: 'wrong' },
+              task: { ...evictedShell, id: 'bg_different_id' },
+            },
+    );
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'shell:bg_evicted_current',
+          tabs: [
+            {
+              id: 'shell:bg_evicted_current',
+              kind: 'shell',
+              title: 'Capture review-pr completion (stage 2)',
+              taskId: 'bg_evicted_current',
+            },
+            {
+              id: 'shell:bg_missing',
+              kind: 'shell',
+              title: 'Missing shell',
+              taskId: 'bg_missing',
+            },
+          ],
+        },
+      }),
+    );
+
+    renderApp();
+    await flush();
+    const tabs = testState.latestArtifactPanelProps?.tabs ?? [];
+    expect(
+      tabs.find((tab) => tab.id === 'shell:bg_evicted_current'),
+    ).toMatchObject({
+      kind: 'shell',
+      title: 'Capture review-pr completion (stage 2)',
+      task: evictedShell,
+    });
+    expect(tabs.find((tab) => tab.id === 'shell:bg_missing')?.kind).not.toBe(
+      'shell',
+    );
+  });
+
   it('does not restart current-session task restoration on transcript updates', async () => {
     const tasks =
       deferred<Awaited<ReturnType<typeof mockSessionActions.getTasks>>>();
@@ -16111,6 +16194,13 @@ beforeEach(() => {
   mockPaneSessionActions.getContextUsage.mockResolvedValue(paneContextFixture);
   mockWorkspace.client.sessionTaskCancel.mockReset();
   mockWorkspace.client.sessionTaskCancel.mockResolvedValue({ cancelled: true });
+  mockWorkspace.client.sessionTaskRuntime.mockReset();
+  mockWorkspace.client.sessionTaskRuntime.mockResolvedValue({
+    v: 1,
+    sessionId: 'session-1',
+    taskId: '',
+    runtime: null,
+  });
   mockWorkspace.client.renameStandaloneSession.mockReset();
   mockWorkspace.client.renameStandaloneSession.mockResolvedValue(undefined);
   mockWorkspace.client.unarchiveStandaloneSessions.mockReset();

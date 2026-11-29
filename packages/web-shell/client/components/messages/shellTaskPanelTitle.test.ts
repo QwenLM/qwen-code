@@ -49,4 +49,13 @@ describe('shellTaskPanelTitle', () => {
     expect(title.endsWith('…')).toBe(true);
     expect(shellTaskPanelTitle('npm test', 'npm test')).toBe('npm');
   });
+
+  it('truncates astral emoji descriptions by Unicode code points without stranding a lone surrogate', () => {
+    const emojiDesc = 'a'.repeat(46) + '🚀'.repeat(10);
+    const title = shellTaskPanelTitle('sleep 590', emojiDesc);
+    expect(Array.from(title)).toHaveLength(48);
+    expect(title.endsWith('…')).toBe(true);
+    expect(title).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(title).not.toMatch(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
 });

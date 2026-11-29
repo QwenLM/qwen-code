@@ -2972,7 +2972,12 @@ parameters. Both transports resolve the live session owner; ACP also requires
 the connection to own the session.
 
 The path's `taskId` is resolved against the session's own shell registry;
-callers never pass a file path.
+callers never pass a file path. When a completed, failed, or cancelled shell
+has been evicted past the in-memory retention cap (32 terminal shells), the
+live session owner falls back to reading that session's on-disk terminal
+`.status` sidecar and `.output` file inside the session's `background-shells`
+directory (refusing symlinks, path traversal, oversized files, and orphaned
+`running` sidecars).
 
 ```json
 {
@@ -2985,18 +2990,39 @@ callers never pass a file path.
     "outputModifiedAt": 1700000000000,
     "outputTail": "ready in 120ms\n",
     "outputTailTruncated": true
+  },
+  "task": {
+    "kind": "shell",
+    "id": "bg_0123abcd",
+    "label": "Capture review-pr completion (stage 1)",
+    "description": "Capture review-pr completion (stage 1)",
+    "status": "completed",
+    "startTime": 1700000000000,
+    "endTime": 1700000600000,
+    "runtimeMs": 600000,
+    "outputFile": "/tmp/.../shell-bg_0123abcd.output",
+    "command": "sleep 590 && gh run view ...",
+    "cwd": "/workspace",
+    "exitCode": 0,
+    "toolUseId": "call_stage1"
   }
 }
 ```
 
-`runtime` is `null` when the task is unknown, has been evicted, or is not a
-shell task. `memoryBytes` is the resident set of the shell's process tree,
-sampled only while the task is running; shared pages are counted once per
-process, and a container sandbox may expose only the wrapper process.
-`outputTail` is capped at the same 8 KiB limit used by the completion
-notification, and `outputTailTruncated` marks a tail that starts mid-file.
-`outputError` is set when the file cannot be read; fields from a part that did
-succeed may still be present.
+When the shell is found in the in-memory registry, `runtime` is populated and
+`task` is omitted (the live snapshot already carries it). When the shell was
+evicted from memory and its terminal on-disk sidecar resolves for this live
+session, `runtime` is populated without `memoryBytes` and optional `task`
+carries the reconstructed `ServeSessionShellTaskStatus` so detail panels can
+render evicted tasks without widening `GET /session/:id/tasks`. `runtime` is
+`null` (and `task` is omitted) when the task is unknown, has no valid terminal
+sidecar on disk, or is not a shell task. `memoryBytes` is the resident set of
+the shell's process tree, sampled only while the task is running; shared pages
+are counted once per process, and a container sandbox may expose only the
+wrapper process. `outputTail` is capped at the same 8 KiB limit used by the
+completion notification, and `outputTailTruncated` marks a tail that starts
+mid-file. `outputError` is set when the file cannot be read; fields from a part
+that did succeed may still be present.
 
 ### `POST /session/:id/tasks/:taskId/workflow-action`
 

@@ -1265,7 +1265,13 @@ describe('SystemMessage background shell label and timing metadata', () => {
     expect(container.textContent).toContain('sleep 590 # stage 20 gh run view');
     const meta = container.querySelector('[data-background-turn-meta]');
     expect(meta?.textContent).toContain('9m 51s');
-    expect(meta?.textContent).toContain('16:42');
+    const expectedClock = new Date(startedAt).toLocaleString('en', {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    expect(meta?.textContent).toContain(expectedClock);
 
     const detailsBtn = container.querySelector('button');
     expect(detailsBtn).not.toBeNull();
@@ -1274,6 +1280,63 @@ describe('SystemMessage background shell label and timing metadata', () => {
       expect.objectContaining({
         taskId: 'bg_ec44372e',
         label: 'sleep 590 # stage 20 gh run view',
+      }),
+    );
+  });
+
+  it('includes the localized date for previous-day timestamps and short time for today', () => {
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    yesterday.setHours(16, 42, 0, 0);
+    const prevContainer = render(
+      <SystemMessage
+        content="shell"
+        variant="info"
+        source="background_notification_turn_started"
+        data={{
+          turnId: 'turn-prev',
+          taskId: 'bg_prev',
+          kind: 'shell',
+          label: 'Yesterday stage',
+          startedAt: yesterday.getTime(),
+          backgroundTask: { status: 'completed' },
+        }}
+      />,
+    );
+    expect(
+      prevContainer.querySelector('[data-background-turn-meta]')?.textContent,
+    ).toBe(
+      yesterday.toLocaleString('en', {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    );
+
+    const today = new Date();
+    today.setHours(9, 5, 0, 0);
+    const todayContainer = render(
+      <SystemMessage
+        content="shell"
+        variant="info"
+        source="background_notification_turn_started"
+        data={{
+          turnId: 'turn-today',
+          taskId: 'bg_today',
+          kind: 'shell',
+          label: 'Today stage',
+          startedAt: today.getTime(),
+          backgroundTask: { status: 'completed' },
+        }}
+      />,
+    );
+    expect(
+      todayContainer.querySelector('[data-background-turn-meta]')?.textContent,
+    ).toBe(
+      today.toLocaleTimeString('en', {
+        hour: '2-digit',
+        minute: '2-digit',
       }),
     );
   });

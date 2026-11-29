@@ -7935,7 +7935,10 @@ export function App({
               tab.sourceSessionId,
               tab.taskId,
             );
-            if (runtimeStatus.task?.kind === 'shell') {
+            if (
+              runtimeStatus.task?.kind === 'shell' &&
+              runtimeStatus.task.id === tab.taskId
+            ) {
               task = runtimeStatus.task;
             }
           }
@@ -8746,7 +8749,10 @@ export function App({
                   const task = taskSnapshot?.tasks.find(
                     (item) => item.kind === tab.kind && item.id === tab.taskId,
                   );
-                  if (taskSnapshot === null) {
+                  if (
+                    taskSnapshot === null ||
+                    (!task && tab.kind === 'shell' && tab.taskId)
+                  ) {
                     return {
                       id: tab.id,
                       kind: 'pending',

@@ -605,7 +605,10 @@ export function transcriptBlocksToDaemonMessages(
         })
       : undefined;
     if (!shellTaskId) continue;
-    const rawDesc = getString(getRecord(block.rawInput), 'description')?.trim();
+    const rawDesc = getString(
+      getToolArgs(block, safeToolProjection),
+      'description',
+    )?.trim();
     shellLaunchByTaskId.set(shellTaskId, {
       toolUseId: block.toolCallId,
       ...(rawDesc ? { description: rawDesc } : {}),

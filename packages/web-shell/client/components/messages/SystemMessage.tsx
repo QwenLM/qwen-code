@@ -238,12 +238,29 @@ export const SystemMessage = memo(function SystemMessage({
         ? recordData.durationMs
         : undefined;
     // Only format wall-clock time for real epoch timestamps (year 2000+),
-    // keeping small synthetic fixture timestamps clean.
+    // keeping small synthetic fixture timestamps clean. Include the date for
+    // timestamps outside the current local calendar day so multi-day runs
+    // remain distinguishable.
     const clockText =
       turn && turn.startedAt >= 946_684_800_000
         ? (() => {
             const d = new Date(turn.startedAt);
-            return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+            const now = new Date();
+            const sameDay =
+              d.getFullYear() === now.getFullYear() &&
+              d.getMonth() === now.getMonth() &&
+              d.getDate() === now.getDate();
+            return sameDay
+              ? d.toLocaleTimeString(language, {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              : d.toLocaleString(language, {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                });
           })()
         : undefined;
     const timingMeta = [

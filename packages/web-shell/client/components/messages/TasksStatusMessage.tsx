@@ -1185,7 +1185,7 @@ function detailTitle(
     case 'agent':
       return `${task.subagentType ? localizeAgentTypeName(task.subagentType, t) : t('common.agent')} › ${task.label}`;
     case 'shell':
-      return `${t('tasks.kind.shell')} › ${task.command}`;
+      return `${t('tasks.kind.shell')} › ${task.description || task.command}`;
     case 'monitor':
       return `${t('tasks.kind.monitor')} › ${task.description}`;
     case 'workflow':
@@ -1701,8 +1701,9 @@ export function shellTaskPanelTitle(
   const normalizedDesc = description?.replace(/\s+/g, ' ').trim();
   const normalizedCmd = command.replace(/\s+/g, ' ').trim();
   if (normalizedDesc && normalizedDesc !== normalizedCmd) {
-    return normalizedDesc.length > 48
-      ? `${normalizedDesc.slice(0, 47)}…`
+    const chars = Array.from(normalizedDesc);
+    return chars.length > 48
+      ? `${chars.slice(0, 47).join('')}…`
       : normalizedDesc;
   }
   const firstLine = command.split(/\r?\n/, 1)[0]?.trim() ?? '';

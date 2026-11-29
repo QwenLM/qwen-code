@@ -7927,9 +7927,7 @@ describe('MessageList — turn collapse (DOM)', () => {
     ];
 
     const listRef = createRef<MessageListHandle>();
-    const container = mount(messages, listRef, {
-      terminalBackgroundShellTaskIds: new Set(['bg_1', 'bg_2', 'bg_3', 'bg_4']),
-    });
+    const container = mount(messages, listRef);
 
     const summaryRow = container.querySelector<HTMLElement>(
       '[data-background-round-collapse]',
@@ -7981,5 +7979,171 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(
       container.querySelector('[data-testid="msg-asst-stage-1"]'),
     ).toBeNull();
+  });
+
+  it('auto-expands both a collapsed turn and its nested background-round group on deferred scrollToMessage', () => {
+    function makeRound(n: number): Message[] {
+      const startedAt =
+        new Date(2026, 10, 29, 13, 0, 0).getTime() + n * 600_000;
+      const label = `Watch CI (stage ${n})`;
+      return [
+        {
+          id: `nested-bg-${n}`,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: label,
+          timestamp: startedAt,
+          backgroundTurn: {
+            turnId: `nested-turn-${n}`,
+            taskId: `bg_n_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+          },
+          data: {
+            turnId: `nested-turn-${n}`,
+            taskId: `bg_n_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+            backgroundTask: { status: 'completed' },
+          },
+        },
+        {
+          id: `nested-tool-${n}`,
+          role: 'tool_group',
+          tools: [
+            {
+              callId: `nested_call_${n}`,
+              toolName: 'run_shell_command',
+              kind: 'execute',
+              status: 'completed',
+              title: label,
+              rawOutput: `ok stage ${n}`,
+            },
+          ],
+        },
+        asstMsg(`nested-asst-${n}`, `Stage ${n} done`),
+      ];
+    }
+
+    // Completed turn 1 (collapsed by applyTurnCollapse) followed by turn 2.
+    const messages: Message[] = [
+      userMsg('u-collapsed'),
+      ...makeRound(1),
+      ...makeRound(2),
+      ...makeRound(3),
+      ...makeRound(4),
+      userMsg('u-next'),
+      asstMsg('u-next-reply', 'next turn'),
+    ];
+    const listRef = createRef<MessageListHandle>();
+    const container = mount(messages, listRef);
+
+    // Initially turn 1 is collapsed, so neither nested-tool-1 nor the nested
+    // background-round collapse row is visible.
+    expect(
+      container.querySelector('[data-testid="msg-nested-tool-1"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-background-round-collapse]'),
+    ).toBeNull();
+
+    // Locating nested_call_1 expands turn 1 first, then the deferred effect
+    // expands the nested background-round group so nested-tool-1 mounts.
+    act(() => {
+      expect(listRef.current?.scrollToMessage('', 'nested_call_1')).toBe(true);
+    });
+    expect(
+      container
+        .querySelector('[data-background-round-collapse]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('true');
+    expect(
+      container.querySelector('[data-testid="msg-nested-tool-1"]'),
+    ).not.toBeNull();
+  });
+
+  it('forwards collapseCompletedTurns=false and pendingApproval to background-round folding', () => {
+    function makeRound(n: number): Message[] {
+      const startedAt =
+        new Date(2026, 10, 29, 13, 0, 0).getTime() + n * 600_000;
+      const label = `Poll (stage ${n})`;
+      return [
+        {
+          id: `opt-bg-${n}`,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: label,
+          timestamp: startedAt,
+          backgroundTurn: {
+            turnId: `opt-turn-${n}`,
+            taskId: `bg_opt_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+          },
+          data: {
+            turnId: `opt-turn-${n}`,
+            taskId: `bg_opt_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+            backgroundTask: { status: 'completed' },
+          },
+        },
+        {
+          id: `opt-tool-${n}`,
+          role: 'tool_group',
+          tools: [
+            {
+              callId: `opt_call_${n}`,
+              toolName: 'run_shell_command',
+              kind: 'execute',
+              status: 'completed',
+              title: label,
+              rawOutput: `Background shell bg_opt_${n + 1} started (pid 700${n}).`,
+            },
+          ],
+        },
+        asstMsg(`opt-asst-${n}`, `Stage ${n}`),
+      ];
+    }
+
+    const messages: Message[] = [
+      userMsg('u-opt'),
+      ...makeRound(1),
+      ...makeRound(2),
+      ...makeRound(3),
+      ...makeRound(4),
+    ];
+
+    const disabledContainer = mount(messages, undefined, {
+      customization: { collapseCompletedTurns: false },
+    });
+    expect(
+      disabledContainer.querySelector('[data-background-round-collapse]'),
+    ).toBeNull();
+    expect(
+      disabledContainer.querySelector('[data-testid="msg-opt-asst-1"]'),
+    ).not.toBeNull();
+
+    const approvalContainer = mount(messages, undefined, {
+      pendingApproval: {
+        requestId: 'req-1',
+        toolCallId: 'opt_call_2',
+        toolName: 'run_shell_command',
+        title: 'Approve stage 2',
+        options: [],
+      },
+    });
+    expect(
+      approvalContainer.querySelector('[data-background-round-collapse]'),
+    ).toBeNull();
+    expect(
+      approvalContainer.querySelector('[data-testid="msg-opt-tool-2"]'),
+    ).not.toBeNull();
   });
 });

@@ -6797,4 +6797,72 @@ describe('session agent messages', () => {
       },
     });
   });
+
+  it('unwraps bridged tool_call argument envelopes when correlating historical shell launch descriptions', () => {
+    const launchBlock: DaemonTranscriptBlock = {
+      id: 'tool-launch-bridged',
+      kind: 'tool',
+      toolCallId: 'call_bridged_stage5',
+      toolName: 'tool_call',
+      title: 'run_shell_command',
+      status: 'completed',
+      rawInput: {
+        name: 'run_shell_command',
+        arguments: {
+          command: 'sleep 590 && gh run view 123',
+          description: 'Capture review-pr completion (stage 5)',
+          is_background: true,
+        },
+      },
+      rawOutput: 'Background shell bg_bridged5 started (pid 9911).',
+      serverTimestamp: 1_795_941_000_000,
+      clientReceivedAt: 1_795_941_000_000,
+      createdAt: 1_795_941_000_000,
+      updatedAt: 1_795_941_000_000,
+      streaming: false,
+    } as unknown as DaemonTranscriptBlock;
+    const backgroundTurn = {
+      turnId: 'session########notification-bridged5',
+      taskId: 'bg_bridged5',
+      kind: 'shell' as const,
+      startedAt: 1_795_941_600_000,
+    };
+    const notifBlock = textBlock(
+      'notif-bridged5',
+      'assistant',
+      'Background shell completed.',
+      1_795_941_600_000,
+      false,
+      {
+        backgroundTurn,
+        meta: {
+          source: 'background_notification',
+          backgroundTurn,
+          backgroundTask: {
+            taskId: 'bg_bridged5',
+            kind: 'shell',
+            status: 'completed',
+            commandLabel: 'sleep 590 && gh run view 123',
+          },
+        },
+      },
+    );
+
+    const messages = transcriptBlocksToDaemonMessages([
+      launchBlock,
+      notifBlock,
+    ]);
+    const marker = messages.find(
+      (m) =>
+        m.role === 'system' &&
+        m.source === 'background_notification_turn_started',
+    );
+    expect(marker).toMatchObject({
+      content: 'Capture review-pr completion (stage 5)',
+      backgroundTurn: {
+        label: 'Capture review-pr completion (stage 5)',
+        toolUseId: 'call_bridged_stage5',
+      },
+    });
+  });
 });

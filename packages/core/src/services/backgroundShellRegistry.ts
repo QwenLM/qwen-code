@@ -261,6 +261,56 @@ export interface PersistedShellTaskSidecar {
 
 const VALID_SHELL_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const MAX_STATUS_SIDECAR_BYTES = 64 * 1024;
+const MAX_SIDECAR_COMMAND_CHARS = 32 * 1024;
+const MAX_SIDECAR_DESCRIPTION_CHARS = 4 * 1024;
+const SIDECAR_TRUNCATION_SUFFIX = '... [truncated]';
+
+function truncateSidecarField(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text
+    .slice(0, maxChars)
+    .replace(/[\uD800-\uDBFF]$/, '')}${SIDECAR_TRUNCATION_SUFFIX}`;
+}
+
+function serializeBoundedSidecar(payload: Record<string, unknown>): string {
+  let json = JSON.stringify(payload, null, 2);
+  if (Buffer.byteLength(json, 'utf8') <= MAX_STATUS_SIDECAR_BYTES) return json;
+
+  // Multibyte UTF-8 (e.g. CJK) or heavily JSON-escaped payloads (quotes,
+  // control chars) can exceed 64 KiB even below the UTF-16 char cap. Shrink
+  // large string fields in priority order by binary search so every sidecar
+  // written here stays readable by `readEvictedShellTaskFromDisk`.
+  for (const key of ['command', 'description', 'error'] as const) {
+    const raw = payload[key];
+    if (typeof raw !== 'string' || raw.length === 0) continue;
+    payload[key] = SIDECAR_TRUNCATION_SUFFIX;
+    if (
+      Buffer.byteLength(JSON.stringify(payload, null, 2), 'utf8') >
+      MAX_STATUS_SIDECAR_BYTES
+    ) {
+      continue;
+    }
+    let lo = 0;
+    let hi = raw.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      payload[key] = truncateSidecarField(raw, mid);
+      if (
+        Buffer.byteLength(JSON.stringify(payload, null, 2), 'utf8') <=
+        MAX_STATUS_SIDECAR_BYTES
+      ) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    payload[key] = truncateSidecarField(raw, lo);
+    json = JSON.stringify(payload, null, 2);
+    if (Buffer.byteLength(json, 'utf8') <= MAX_STATUS_SIDECAR_BYTES)
+      return json;
+  }
+  return JSON.stringify(payload, null, 2);
+}
 
 function parseSidecarTimestamp(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -601,16 +651,23 @@ export class BackgroundShellRegistry {
    */
   private writeStatusFile(entry: ShellTask): void {
     const statusPath = statusFilePathFor(entry.outputFile);
+    const cappedCommand = truncateSidecarField(
+      entry.command,
+      MAX_SIDECAR_COMMAND_CHARS,
+    );
     const payload: Record<string, unknown> = {
       id: entry.id,
       status: entry.status,
-      command: entry.command,
+      command: cappedCommand,
       cwd: entry.cwd,
       startTime: new Date(entry.startTime).toISOString(),
       updatedAt: new Date().toISOString(),
     };
     if (entry.description && entry.description !== entry.command) {
-      payload['description'] = entry.description;
+      payload['description'] = truncateSidecarField(
+        entry.description,
+        MAX_SIDECAR_DESCRIPTION_CHARS,
+      );
     }
     if (entry.toolUseId !== undefined) payload['toolUseId'] = entry.toolUseId;
     if (entry.pid !== undefined) payload['pid'] = entry.pid;
@@ -624,7 +681,7 @@ export class BackgroundShellRegistry {
       // `command`, so it matches the credential write sites' posture.
       // forceMode heals a looser pre-existing file back to 0o600;
       // noFollow refuses to write through a pre-placed symlink.
-      atomicWriteFileSync(statusPath, JSON.stringify(payload, null, 2), {
+      atomicWriteFileSync(statusPath, serializeBoundedSidecar(payload), {
         flush: false,
         mode: 0o600,
         forceMode: true,
