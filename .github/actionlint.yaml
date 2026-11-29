@@ -16,6 +16,9 @@ self-hosted-runner:
     - 'ecs-update-hz-11'
     - 'ecs-update-hz-12'
     - 'ecs-update-hz-13'
+    - 'ecs-update-hz-14'
+    - 'ecs-update-hz-15'
+    - 'ecs-update-hz-16'
 
 config-variables: null
 
