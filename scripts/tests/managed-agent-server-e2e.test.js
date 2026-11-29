@@ -2891,15 +2891,17 @@ describe('managed-agent-server e2e runner', () => {
       ),
       'both Spring launch sites must pin trusted reboot recovery off',
     ).toHaveLength(2);
-    expect(
-      source,
-      'long-answer failover must durably register its Workspace Runtime',
-    ).toContain(
-      "bigOutput || (runtimeTakeover && process.platform === 'linux')",
-    );
+    // Long-answer and Runtime takeover are the only durable modes, and both
+    // stay Linux-gated; the expression's line breaks are not the contract.
     expect(
       source.match(
-        /QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:\s*String\(durableLocalProcess\)/g,
+        /=\s*\(bigOutput \|\| runtimeTakeover\) && process\.platform === 'linux';/,
+      ),
+      'long-answer failover must durably register its Workspace Runtime',
+    ).not.toBeNull();
+    expect(
+      source.match(
+        /QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:\s*String\(durableLocalProcess\),/g,
       ),
       'both Spring launch sites must use the same durable local-process setting',
     ).toHaveLength(2);

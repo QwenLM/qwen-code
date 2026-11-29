@@ -278,9 +278,11 @@ const durableFailover =
   bigOutput;
 const runtimeTakeover = inflightFailover || continuationFailover;
 const workspaceTurns = runtimeTakeover || bigOutput;
-// Long-answer failover replaces the Broker with the Workspace binding still persisted.
+// Long-answer failover replaces the Broker with the Workspace binding still
+// persisted. Its local-process provisioner registers the worker through the
+// Linux host/boot identity, so the mode cannot start off Linux.
 const durableLocalProcess =
-  bigOutput || (runtimeTakeover && process.platform === 'linux');
+  (bigOutput || runtimeTakeover) && process.platform === 'linux';
 const registerStorage = process.env['QWEN_E2E_REGISTER_STORAGE'] === '1';
 if (registerStorage && process.platform !== 'linux') {
   throw new Error(
