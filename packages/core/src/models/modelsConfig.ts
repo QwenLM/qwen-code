@@ -7,10 +7,7 @@
 import process from 'node:process';
 
 import { AuthType } from '../core/contentGenerator.js';
-import type {
-  ContentGeneratorConfig,
-  InputModalities,
-} from '../core/contentGenerator.js';
+import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
 import type { ContentGeneratorConfigSources } from '../core/contentGenerator.js';
 import { DEFAULT_QWEN_MODEL } from '../config/models.js';
 import { QWEN_SUBSCRIPTION_TOKEN_PLACEHOLDER } from '../qwen/oauth-config.js';
@@ -22,15 +19,14 @@ import {
   RUNTIME_SNAPSHOT_PREFIX,
   buildRuntimeSnapshotId,
 } from '../utils/runtimeModelPrefix.js';
+import { findDeclaredModelEntry, sameModalities } from './model-declaration.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 
 import {
   ModelRegistry,
   resolveModelSelectionAuthType,
-  tryResolveModelProtocol,
 } from './modelRegistry.js';
 import {
-  type ModelConfig,
   type ModelProvidersConfig,
   type ProviderProtocolConfig,
   type ResolvedModelConfig,
@@ -1037,7 +1033,11 @@ export class ModelsConfig {
     // tell the two apart, and a refusal that names a key the entry does not
     // contain sends the operator to edit something that is not there
     // (QwenLM/qwen-code#16185).
-    const entry = this.findDeclaredEntry(model);
+    const entry = findDeclaredModelEntry(
+      model,
+      this.getModelProvidersConfig(),
+      this.getProviderProtocolConfig(),
+    );
     const declared = entry?.generationConfig;
     // A derived field still came from the provider route, so `via` records that
     // provenance: `clearProviderSourcedConfig()` follows it and keeps provider
@@ -1063,7 +1063,7 @@ export class ModelsConfig {
       const declaredIsUsed =
         declared?.[field] !== undefined &&
         (field !== 'modalities' ||
-          ModelsConfig.sameModalities(declared.modalities, gc.modalities));
+          sameModalities(declared.modalities, gc.modalities));
       this.generationConfigSources[field] = declaredIsUsed
         ? {
             kind: 'modelProviders',
@@ -1102,61 +1102,6 @@ export class ModelsConfig {
         detail: 'auto-detected from model',
       };
     }
-  }
-
-  /**
-   * The provider entry `model` was resolved from, as declared — not the
-   * resolved copy the registry hands back with its name-based defaults
-   * already filled in.
-   *
-   * Looked up by provider id, not by `model.authType`: the config is keyed by
-   * provider identity while the authType is the resolved SDK protocol, so
-   * indexing by protocol misses a `modelProviders.openai` entry carrying
-   * `wireApi: 'responses'` and any custom id routed by `providerProtocol`.
-   */
-  private findDeclaredEntry(
-    model: ResolvedModelConfig,
-  ): ModelConfig | undefined {
-    const providers = this.getModelProvidersConfig();
-    const protocols = this.getProviderProtocolConfig();
-    if (!providers) return undefined;
-    for (const [providerId, entries] of Object.entries(providers)) {
-      if (!Array.isArray(entries)) continue;
-      // One `id` + `baseUrl` can be declared twice to serve two wires, and
-      // only the protocol tells the entries apart; testing the protocol after
-      // picking the first match would never reach the second entry.
-      const entry = entries.find(
-        (candidate) =>
-          candidate.id === model.id &&
-          (candidate.baseUrl || undefined) === model.registryBaseUrl &&
-          // Several provider ids can resolve to one protocol, so the declared
-          // endpoint above is what keeps the match on the right provider.
-          tryResolveModelProtocol(providerId, candidate, protocols) ===
-            model.authType,
-      );
-      if (entry) return entry;
-    }
-    return undefined;
-  }
-
-  /**
-   * Whether two `modalities` values describe the same capabilities. A field
-   * omitted and a field set to `false` both mean the modality is unsupported,
-   * so they are the same declaration.
-   */
-  private static sameModalities(
-    declared: InputModalities | undefined,
-    used: InputModalities | undefined,
-  ): boolean {
-    const keys: Array<keyof InputModalities> = [
-      'image',
-      'pdf',
-      'audio',
-      'video',
-    ];
-    return keys.every(
-      (key) => Boolean(declared?.[key]) === Boolean(used?.[key]),
-    );
   }
 
   /**

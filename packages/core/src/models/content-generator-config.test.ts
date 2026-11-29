@@ -21,7 +21,7 @@ import {
 import { determineProvider } from '../core/openaiContentGenerator/index.js';
 import type { Config } from '../config/config.js';
 import { preloadRuntimeFetchModule } from '../utils/runtimeFetchOptions.js';
-import type { ResolvedModelConfig } from './types.js';
+import type { ModelProvidersConfig, ResolvedModelConfig } from './types.js';
 import { ModelsConfig } from './modelsConfig.js';
 
 vi.mock('../core/contentGenerator.js', async (importOriginal) => {
@@ -878,6 +878,7 @@ describe('createRuntimeContentGeneratorView modalities source', () => {
         })),
       }),
       getModelsConfig: () => ({
+        getProviderProtocolConfig: () => ({ local: 'openai' }),
         getResolvedModel: (authType: string, modelId: string) => {
           const entry = models.find((m) => m.id === modelId);
           return entry
@@ -946,6 +947,34 @@ describe('createRuntimeContentGeneratorView modalities source', () => {
     });
   });
 
+  it('attributes modalities from an entry with a cleared base URL', async () => {
+    const providers: ModelProvidersConfig = {
+      unmapped: [{ id: 'agent-model' }],
+      openai: [
+        {
+          id: 'agent-model',
+          baseUrl: '',
+          generationConfig: { modalities: { image: true } },
+        },
+      ],
+    };
+    const models = new ModelsConfig({ modelProvidersConfig: providers });
+    const config = {
+      getContentGeneratorConfig: () => primary,
+      getContentGeneratorConfigSources: () => sessionSources,
+      getModelProvidersConfig: () => providers,
+      getModelsConfig: () => models,
+    } as unknown as Config;
+
+    const view = await viewFor(config, 'agent-model');
+    expect(view.configSources?.['modalities']).toEqual({
+      kind: 'modelProviders',
+      authType: 'openai',
+      modelId: 'agent-model',
+      detail: 'generationConfig.modalities',
+    });
+  });
+
   it('finds the second wired entry when one id and baseUrl serve two wires', async () => {
     // The documented dual-wire config declares the same `id` and `baseUrl`
     // twice, once per wire; only `wireApi` tells the entries apart. Matching
@@ -1004,7 +1033,14 @@ describe('createRuntimeContentGeneratorView modalities source', () => {
       getContentGeneratorConfig: () => primary,
       getContentGeneratorConfigSources: () => sessionSources,
       getAuthType: () => 'qwen-oauth',
-      getModelProvidersConfig: () => ({}),
+      getModelProvidersConfig: () => ({
+        'qwen-oauth': [
+          {
+            id: 'qwen3-coder-plus',
+            generationConfig: { modalities: { image: true } },
+          },
+        ],
+      }),
       getModelsConfig: () => ({
         getResolvedModel: () => ({
           id: 'qwen3-coder-plus',

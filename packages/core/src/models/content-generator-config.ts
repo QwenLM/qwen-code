@@ -32,13 +32,11 @@ import {
   AUTH_ENV_MAPPINGS,
   MODEL_GENERATION_CONFIG_FIELDS,
 } from './constants.js';
-import { tryResolveModelProtocol } from './modelRegistry.js';
-import type { ProviderProtocolConfig } from './types.js';
-import type { ModelConfig, ResolvedModelConfig } from './types.js';
+import { findDeclaredModelEntry, sameModalities } from './model-declaration.js';
+import type { ResolvedModelConfig } from './types.js';
 import type {
   ContentGeneratorConfigSource,
   ContentGeneratorConfigSources,
-  InputModalities,
 } from '../core/contentGenerator.js';
 import {
   clampReasoningEffort,
@@ -250,9 +248,9 @@ export function resolveAgentModalitiesSource(
   const providers = safeCall(() => base.getModelProvidersConfig?.());
   const declared =
     resolvedModel && providers
-      ? findProviderEntry(
-          providers,
+      ? findDeclaredModelEntry(
           resolvedModel,
+          providers,
           safeCall(() =>
             base.getModelsConfig?.()?.getProviderProtocolConfig?.(),
           ),
@@ -314,43 +312,6 @@ export function resolveAgentModalitiesSource(
 }
 
 const COMPUTED: ContentGeneratorConfigSource = { kind: 'computed' };
-
-/** Field-by-field equality, with absent and `false` treated alike. */
-function sameModalities(
-  declared: InputModalities | undefined,
-  used: InputModalities | undefined,
-): boolean {
-  const keys: Array<keyof InputModalities> = ['image', 'pdf', 'audio', 'video'];
-  return keys.every((key) => Boolean(declared?.[key]) === Boolean(used?.[key]));
-}
-
-/** The raw provider entry the agent's route was built from, if any. */
-function findProviderEntry(
-  providers: Record<string, ModelConfig[]>,
-  resolvedModel: ResolvedModelConfig,
-  protocolMap?: ProviderProtocolConfig,
-): ModelConfig | undefined {
-  for (const [providerId, entries] of Object.entries(providers)) {
-    if (!Array.isArray(entries)) continue;
-    // One `id` + `baseUrl` can be declared twice to serve two wires, and only
-    // the protocol tells the entries apart; testing the protocol after picking
-    // the first match would never reach the second entry.
-    const entry = entries.find(
-      (candidate) =>
-        candidate.id === resolvedModel.id &&
-        (candidate.baseUrl ?? undefined) === resolvedModel.registryBaseUrl &&
-        // The registry resolves this entry's protocol with the user's map, so
-        // a custom provider id routed through `providerProtocol` must be
-        // matched the same way. The lenient resolver keeps an invalid entry
-        // from aborting view creation — the registry already rejected it at
-        // startup.
-        (tryResolveModelProtocol(providerId, candidate, protocolMap) ??
-          resolvedModel.authType) === resolvedModel.authType,
-    );
-    if (entry) return entry;
-  }
-  return undefined;
-}
 
 function buildInheritedAgentContentGeneratorConfig(
   base: Config,
