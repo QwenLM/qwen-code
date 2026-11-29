@@ -189,15 +189,23 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       identity only forbids a merge here, whereas the review CLI's readback
       must refuse prose lists like `R3-2, R3-4 were fixed`; a trailing `-` `—`
       `.` `)` `]` still needs space/end so `R1-1-extra` reads as no identity,
+      and never merges two rows that each name technical subjects and share
+      none of them, whatever their ids say.
+      Two different repository paths are never the same subject — only a bare
+      basename may match a spelled-out directory (`codec.ts` vs `src/codec.ts`),
+      and `./` prefixes are normalised. A reference tail is truncated only when
+      it names an earlier item (`See also R1-8: fixed last round.`), so prose
+      that merely uses the word (`cannot see …`) keeps its statement; a
+      description cell keeps its own current id; and blanking fold content
+      preserves the blockquote prefix so a quoted history section still
+      encloses its folds.
       Pairing evidence comes from the CURRENT defect only: a lead-in about an
       earlier item is stripped per cell and per prose line (its id, its files
       and its commit OID never pair), an id written `R2-1: …` is the current id
       while ids after it are "see also" references, and `src/codec.ts` and
       `codec.ts` name the same subject. The enclosing history heading is read
       from the body with fold content removed, so a heading inside one fold
-      cannot decide another fold's state.
-      and never merges two rows that each name technical subjects and share
-      none of them, whatever their ids say. This is a **positive-evidence
+      cannot decide another fold's state. This is a **positive-evidence
       default**: recognising "this id is only a historical note" is not
       required, because a shared fix-note (`R1-8 was fixed, but …`,
       `R1-8 已修复，但…`, `R1-8 (fixed last round)`, a backticked `9a77864b`)

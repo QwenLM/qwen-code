@@ -9960,6 +9960,8 @@ describe('lead-in / reference / subject family', () => {
       ['', ''],
       ['R1-8 was fixed. ', 'R1-8 已修复。'],
       ['R1-8 was fixed in `legacy.ts`. ', 'R1-8 已在 `legacy.ts` 修复。'],
+      ['R1-8: fixed last round. ', 'R1-8: 已修复。'],
+      ['R1-8, R1-9 were fixed. ', 'R1-8、R1-9 已修复。'],
     ];
     for (const [le, lz] of leads) {
       const body =
@@ -9974,7 +9976,7 @@ describe('lead-in / reference / subject family', () => {
   it('keeps a heading inside one fold out of the next fold inherited state', () => {
     const hist = (h, rows) => `${h}\n| --- | --- | --- |\n${rows.join('\n')}`;
     const body =
-      '### 概览\n\n<details>\n<summary>中文说明</summary>\n\n说明文字。\n\n</details>\n\n' +
+      '<details>\n<summary>中文说明</summary>\n\n### 概览\n\n说明文字。\n\n</details>\n\n' +
       '## Previous findings (still open)\n\n' +
       hist('| Previous finding | Severity | Finding |', [
         '| R1-1 | P1 | `codec.ts` drops notes. |',
@@ -9986,6 +9988,100 @@ describe('lead-in / reference / subject family', () => {
         '| R1-3 | P1 | `codec.ts` 把空金额存为零。 |',
       ]) +
       '\n\n</details>';
+    const found = extractBlockingFindings(body);
+    expect(found.length).toBe(3);
+    expect(found.some((f) => f.excerpt.includes('R1-3'))).toBe(true);
+  });
+});
+
+// Regression family for the current-statement boundary: repository paths,
+// per-cell ids, trailing references and blockquoted folds.
+describe('current-statement boundary family', () => {
+  const fold = (en, zh) =>
+    en +
+    '\n\n<details>\n<summary>中文说明</summary>\n\n' +
+    zh +
+    '\n\n</details>';
+  const hist = (h, rows) => h + '\n| --- | --- | --- |\n' + rows.join('\n');
+  it('treats two different repository paths as different subjects', () => {
+    for (const pre of ['', './']) {
+      const body = fold(
+        '**[P1]** `' + pre + 'scripts/build.js` ignores compile failures.',
+        '**[P1]** `' +
+          pre +
+          'packages/sdk-typescript/scripts/build.js` omits type declarations.',
+      );
+      expect(extractBlockingFindings(body).length, pre).toBe(2);
+    }
+    expect(
+      extractBlockingFindings(
+        fold(
+          '**[P1]** R2-1: `src/codec.ts` drops notes.',
+          '**[P1]** R2-1: `codec.ts` 导出丢备注。',
+        ),
+      ).length,
+    ).toBe(1);
+  });
+  it('keeps the current id stated inside a description cell', () => {
+    const body = fold(
+      '| Severity | Finding |\n| --- | --- |\n| P1 | R1-8 已修复。R2-1: `codec.ts` 导出丢备注。 |',
+      '| 严重度 | 发现 |\n| --- | --- |\n| P1 | R1-8 已修复。R2-2: `codec.ts` 重试重复下单。 |',
+    );
+    expect(extractBlockingFindings(body).length).toBe(2);
+  });
+  it('never lets a trailing reference decide the current id', () => {
+    for (const [en, zh] of [
+      ['See also R1-8: fixed last round.', '另见 R1-8：上轮已修复。'],
+      ['See also R1-8.', '另见 R1-8。'],
+    ]) {
+      const body = fold(
+        '**[P1]** `export.ts` drops notes. ' + en,
+        '**[P1]** `import.ts` 重试重复下单。' + zh,
+      );
+      expect(extractBlockingFindings(body).length, en).toBe(2);
+    }
+  });
+  it('truncates a reference tail only when it names an earlier item', () => {
+    // Unequal counts: the equal-length mirror pass must not pair by position.
+    for (const [en, zh] of [
+      [
+        'Reviewers cannot see `codec.ts` notes after export.',
+        '导出后审阅者看不到 `codec.ts` 的备注。',
+      ],
+      [
+        'The `ref` field of `codec.ts` is dropped.',
+        '`codec.ts` 的 `ref` 字段被丢弃。',
+      ],
+    ]) {
+      const body = fold(
+        '**[P1]** ' + en + '\n\n**[P1]** `other.ts` retries duplicate orders.',
+        '**[P1]** ' + zh,
+      );
+      expect(extractBlockingFindings(body).length, en).toBe(2);
+    }
+  });
+  it('keeps the enclosing history heading inside a blockquote', () => {
+    const q = (x) =>
+      x
+        .split('\n')
+        .map((l) => '> ' + l)
+        .join('\n');
+    const body =
+      '> ## Previous findings (still open)\n>\n' +
+      q(
+        hist('| Previous finding | Severity | Finding |', [
+          '| R1-1 | P1 | `codec.ts` drops notes. |',
+          '| R1-2 | P1 | `codec.ts` retry duplicates. |',
+        ]),
+      ) +
+      '\n>\n> <details>\n> <summary>中文说明</summary>\n>\n' +
+      q(
+        hist('| 历史发现 | 严重度 | 发现 |', [
+          '| R1-2 | P1 | `codec.ts` 重试重复创建订单。 |',
+          '| R1-3 | P1 | `codec.ts` 把空金额存为零。 |',
+        ]),
+      ) +
+      '\n>\n> </details>';
     const found = extractBlockingFindings(body);
     expect(found.length).toBe(3);
     expect(found.some((f) => f.excerpt.includes('R1-3'))).toBe(true);
