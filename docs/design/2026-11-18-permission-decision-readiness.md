@@ -37,12 +37,21 @@ readiness:
   `acp-tool-batch.ts` and the sub-agent tracker in `SubAgentTracker.ts` all reach
   answers through it — but it sees only what a client sends it.
 
-The same request is then rendered by clients that each compute their own layout
-from their own viewport — `packages/vscode-ide-companion/src/services/acpConnection.ts`,
-`packages/web-shell/client/components/messages/ToolApproval.tsx`,
-`packages/cli/src/ui/opentui/dialogs-confirm.tsx`, `packages/live-host`, and the
-channel bridges in `packages/channels/base` — so no renderer's layout knowledge
-reaches the answer.
+The same request then spreads out, and the destinations are not alike. Two draw
+it themselves, and they already answer "what can this user see?" differently: the
+alternate CLI renderer (`packages/cli/src/ui/opentui/dialogs-confirm.tsx`)
+budgets body rows against the terminal height and prints hidden-row labels, while
+the Web Shell's floating approval box is capped at `min(360px, 55vh)` and scrolls
+(`packages/web-shell/client/components/messages/ToolApproval.module.css`). The rest only
+carry it. `packages/vscode-ide-companion/src/services/acpConnection.ts` hands the
+request to a host-supplied `onPermissionRequest` callback whose answer is a bare
+`{ optionId }`, so the layout belongs to whatever the IDE draws and the reply
+carries only a choice. `packages/live-host` holds only a
+`{ workspaceId, sessionId }` pointer and opens the Web Shell on it, and the
+bridges in `packages/channels/base` re-emit it as an event for whatever fronts
+the channel. A relay inherits another surface's layout without ever seeing it, and
+no renderer tells the answer path what it showed. Either way, the layout
+knowledge does not reach the answer.
 
 The request carries the tool call and the option list, and nothing about what
 was shown. The shapes are not all ours: `PermissionOption`,
@@ -102,10 +111,10 @@ precedents: `hideAlwaysAllow` in `coreToolScheduler.ts`, and
 ## Design decisions and rationale
 
 - **Not in the layout layer.** A readiness flag computed inside
-  `ToolConfirmationMessage` describes one Ink frame. The VS Code companion,
-  web-shell, OpenTUI, live host and the channel bridges make their own layout
-  decisions for the same request, so a flag they never set means nothing to the
-  answer they send.
+  `ToolConfirmationMessage` describes one Ink frame. The web-shell and OpenTUI
+  renderers — and whatever surface each relay above hands the request to — make
+  their own layout decisions about the same request, so a flag they never set
+  means nothing to the answer they send.
 - **The answer has to carry it.** For readiness to constrain a decision, it has
   to travel with the outcome, which means a field on the ACP permission response
   and the matching daemon SDK type, consumed by both answer appliers. That is a
@@ -117,10 +126,15 @@ precedents: `hideAlwaysAllow` in `coreToolScheduler.ts`, and
   can follow that convention, which makes the daemon path decidable — no tag means
   today's behaviour, tag present means the field is expected.
 - **The ACP half is not ours to change.** The permission option and outcome
-  shapes belong to `@agentclientprotocol/sdk`, so no change in this repository
-  can make an ACP-native client carry a readiness value. The gate therefore
-  exists for first-party clients first, and the split guarantee is the honest
-  state of the design, not an implementation detail to be smoothed over.
+  shapes belong to `@agentclientprotocol/sdk`. Both ends of the exchange do carry
+  the standard extensibility slot — `_meta` on `RequestPermissionRequest` and on
+  `RequestPermissionResponse` — so a readiness value can travel today without
+  waiting on an upstream schema change. What `_meta` cannot supply is meaning:
+  ACP reserves it and says implementations MUST NOT make assumptions about the
+  values found there, so a third-party client has no reason to populate it and no
+  way to be held to it. The gate therefore exists for first-party clients first,
+  and the split guarantee is the honest state of the design, not an
+  implementation detail to be smoothed over.
 - **Fail closed needs a floor.** A gate that blocks approval when readiness
   cannot be established turns any bug in the readiness computation into a way to
   strand a user's own request. Any `unavailable` handling needs an escape the
@@ -186,8 +200,10 @@ precedents: `hideAlwaysAllow` in `coreToolScheduler.ts`, and
 ## Open questions
 
 1. The capability tag settles the absent-field case on the daemon path and
-   cannot on the ACP path. Is a gate covering only first-party clients worth the
-   split guarantee, or must the idea go upstream before it is worth building?
+   cannot on the ACP path, where the only field free to use today is `_meta`,
+   whose meaning the spec deliberately leaves unspecified. Is a gate covering
+   only first-party clients worth the split guarantee, or must the idea go
+   upstream before it is worth building?
 2. Can a client state `inspectable` without measuring its own layout, or must
    every renderer wire a measurement into the answer?
 3. What is the guaranteed inspection surface for a channel with no reveal
