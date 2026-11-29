@@ -1023,7 +1023,7 @@ The `context_usage`, `context_limit`, and `input_tokens` fields allow hook scrip
 - `reason`: the instruction Qwen continues with when the hook blocks
 - `continue`: `false` ends the turn. When the hook also blocks, the block wins and Qwen keeps working
 - When the hook blocks, `stopReason` takes precedence over `reason`. With `continue: false` and no block, the interactive CLI and non-interactive text mode show the reason as a notice. ACP sends the reason in `_meta.stopReason` on an empty `agent_message_chunk` with `_meta.source` set to `stop_hook_notice`.
-- `hookSpecificOutput.additionalContext`: guidance that keeps Qwen working without treating the stop as an error, such as "Run the test suite before finishing". Qwen continues with this text as its next instruction, with `<` and `>` escaped. It counts toward the blocking cap like a block and sets `stop_hook_active` on the next check, so a hook should return it only when `stop_hook_active` is false or the work is still missing. A block's `reason` takes precedence, and `continue: false` ends the turn instead.
+- `hookSpecificOutput.additionalContext`: guidance that keeps Qwen working without returning a block, such as "Run the test suite before finishing". Qwen continues with this text as its next instruction, with `<` and `>` escaped. It counts toward the blocking cap like a block and sets `stop_hook_active` on the next check, so a hook should return it only when `stop_hook_active` is false or the work is still missing. A block's `reason` takes precedence, and `continue: false` ends the turn instead.
 
 **Note**: Since StopOutput extends HookOutput, all standard fields are available but the stopReason field is particularly relevant for this event.
 
