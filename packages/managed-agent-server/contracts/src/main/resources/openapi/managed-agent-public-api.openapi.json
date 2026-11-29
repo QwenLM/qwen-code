@@ -2775,6 +2775,54 @@
         }
       }
     },
+    "/v1/agents/sessions/{sessionId}/skills": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        }
+      ],
+      "get": {
+        "tags": ["Public Resources"],
+        "operationId": "getSessionSkills",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Returns the same names and descriptions of user-invocable Skills as the WebShell Session Skill query. Includes pinned static Skills and standalone Skills from the initial package selection until the first configuration becomes active. Thereafter the active configuration supplies the package Skills. Requires a trusted actor and current Session read access, including Workspace read access for a bound Session.",
+        "responses": {
+          "200": {
+            "description": "User-visible Session Skill metadata.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionSkills"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
     "/v1/agents/sessions/{sessionId}/mcp-catalog": {
       "parameters": [
         {

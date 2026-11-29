@@ -17169,14 +17169,8 @@ export function App({
           ...(reloadSecondary ? [reloadSecondary()] : []),
         ]);
       };
-      if (
-        streamingStateRef.current !== 'idle' ||
-        sessionHasActivePromptRef.current ||
-        isGoalGateBlocked()
-      ) {
-        blockCommand();
-        return;
-      }
+      // No turn gate here: the sessionless language route only persists
+      // settings and switches process i18n, so it cannot split a running turn.
       // Switch optimistically only when settings own the language. An explicit
       // host prop remains authoritative while a workspace value is persisted.
       // onLanguageChange persists an accepted user-scoped choice as a new host
@@ -17229,7 +17223,6 @@ export function App({
         });
     },
     [
-      blockCommand,
       handleLanguageChange,
       reloadWorkspaceSettings,
       reportError,
@@ -17241,7 +17234,6 @@ export function App({
       sessionActions,
       sessionOwnerGuard,
       sessionIsStandalone,
-      isGoalGateBlocked,
       pushToast,
       t,
     ],
@@ -17251,12 +17243,18 @@ export function App({
     async (language: string): Promise<boolean> => {
       if (sessionWriteBlocked) return false;
       const owner = { current: sessionOwnerGuard.capture() };
+      const goalBlocked = isGoalGateBlocked();
       if (
         streamingStateRef.current !== 'idle' ||
         sessionHasActivePromptRef.current ||
-        isGoalGateBlocked()
+        goalBlocked
       ) {
-        blockCommand();
+        // A Goal blocks an idle session too, and while its state hydrates, so
+        // "try again when it's idle" would name a wait that never ends.
+        pushToast(
+          'error',
+          t(goalBlocked ? 'language.outputGoalBlocked' : 'language.outputBusy'),
+        );
         return false;
       }
       // Only the language command rewrites output-language.md and refreshes
@@ -17293,13 +17291,14 @@ export function App({
       return true;
     },
     [
-      blockCommand,
       reloadWorkspaceSettings,
       reportError,
       sessionWriteBlocked,
       sendPrompt,
       sessionOwnerGuard,
       isGoalGateBlocked,
+      pushToast,
+      t,
     ],
   );
 
