@@ -101,13 +101,18 @@ every-minute schedule fire on its own and drive a model turn?
    run mirror is its public lifecycle: `state: "completed"` settles from the
    wake turn's own committed result and proves the turn ran and completed.
 4. The fire's prompt must have reached the model in a streamed round whose
-   client input is the automation framing. "Client input" is the newest user
-   message that is not **entirely** an injected context block: the runtime
-   appends its effective-permission snapshot as a trailing user message, so
-   reading the last user message plainly returns that block instead of the
-   turn (#18665). Only whole blocks are skipped — the wake round carries the
-   date reminder, the permission reminder and the framing as text parts of
-   **one** message, and keeping that mixed message is deliberate. The fake model answers that
+   client input **carries** the automation framing (the fake substring-matches
+   `Scheduled automation:`; the reader returns the whole kept message).
+   "Client input" is the newest user message whose joined text parts, trimmed,
+   are neither blank nor both start with `<system-reminder>` and end with
+   `</system-reminder>`. The runtime appends its effective-permission snapshot
+   as a trailing user message, so reading the last user message plainly returns
+   that block instead of the turn (#18665). The test is on the **joined** text,
+   not on individual parts: the observed wake round puts the date reminder, the
+   permission reminder and the framing in one message, and it is kept because
+   the framing is last, so the joined text does not end with the closing tag.
+   A message that opens with a reminder and closes with one — framing sandwiched
+   between — is dropped by this rule. The fake model answers that
    round with the wake marker and no tools, so the completed run proves the
    marker answer ran.
 5. The guard ties the two witnesses to one occurrence (decision D3) and the
@@ -223,7 +228,7 @@ scheduleId)` so the meta-test can extract and execute it:
 - The create and clear client turns each settle exactly one `turn.completed`;
   the create result names a minted `asch_` id; no create-turn round carries
   the automation framing.
-- With no client input after create, the runs list answers an occurrence with
+- With no further input from the test client after create, the runs list answers an occurrence with
   `trigger: "scheduled"`, `outcome: "fired"`, `state: "completed"` — the run
   mirror settles from the wake turn's own committed result, proving the
   harness-driven turn ran and completed (it does not ride the public turn

@@ -88,12 +88,16 @@ Spring jar、hosted harness、内嵌 runtime broker 与假 OpenAI 服务器；
    该流由控制面的派发回合管线写入——因此 run 镜像是其公共生命周期：
    `state: "completed"` 从 wake 回合自身的已提交结果结算，证明该回合跑过
    且完成。
-4. fire 的 prompt 必须已到达模型：某个流式 round 的客户端输入是
-   automation 框架。「客户端输入」指最新的、**不整块**是注入上下文的 user
-   消息：运行时会把生效权限快照作为尾随 user 消息追加，故直接读最后一条
-   user 消息拿到的是那个块而不是本轮输入（#18665）。只跳过整块——wake
-   回合把日期提醒、权限提醒与框架放在**同一条**消息的多个 text part 里，
-   保留这条混合消息是有意为之。假模型对该 round 给 wake 标记应答、不带工具调用，因此
+4. fire 的 prompt 必须已到达模型：某个流式 round 的客户端输入**携带**
+   automation 框架（假模型按 `Scheduled automation:` 子串匹配；读取器返回
+   保留下来的整条消息）。「客户端输入」指最新的这样一条 user 消息：其各
+   text part 拼接并 trim 后，既非空白，也不是「以 `<system-reminder>` 开头
+   且以 `</system-reminder>` 结尾」。运行时会把生效权限快照作为尾随 user
+   消息追加，故直接读最后一条 user 消息拿到的是那个块而不是本轮输入
+   （#18665）。判据作用于**拼接后**的文本而非单个 part：实测的 wake 回合把
+   日期提醒、权限提醒与框架放在同一条消息里，它被保留是因为框架在最后，
+   拼接文本不以闭标记结尾。若一条消息以提醒开头、又以提醒结尾（框架夹在
+   中间），按此规则会被丢弃。假模型对该 round 给 wake 标记应答、不带工具调用，因此
    completed 的 run 证明标记应答跑过。
 5. 守卫把两个见证绑到同一次 occurrence（决策 D3），臂断言负例：任何
    create 回合的 round 都不携带 automation 框架。
@@ -190,7 +194,7 @@ E2E` 步骤，同 `failover_prerequisites` 门控，`timeout-minutes: 10`；job
 
 - create 与 clear 客户端回合各结算恰好一个 `turn.completed`；create 结果
   点名铸造的 `asch_` id；任何 create round 都不携带 automation 框架。
-- create 之后无客户端输入，runs 列表应答一条 `trigger: "scheduled"`、
+- create 之后测试客户端不再发送输入，runs 列表应答一条 `trigger: "scheduled"`、
   `outcome: "fired"`、`state: "completed"` 的 occurrence——run 镜像从 wake
   回合自身的已提交结果结算，证明 harness 驱动的回合跑过且完成（它不进入
   公共回合事件流）。
