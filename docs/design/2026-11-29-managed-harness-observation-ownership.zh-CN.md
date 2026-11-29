@@ -8,10 +8,10 @@
 
 ## 恢复
 
-单独扫描只需观察的 Turn。在应用批次上限前匹配租户、Session、boot、event epoch 和 placement generation。Harness Pool 直接枚举本地 attachment 缓存，避免逐个查询缓存 Session 的 placement。协调器对选中的 Turn 复查当前 attachment。领取观察租约时先锁 Session 并核对 boot，再仅在 Turn 仍处于挂起状态且 event epoch 与 attachment 匹配时取得现有 Turn 租约。连接器从已记录的游标读取原日志，日志投影继续受租约约束。
+单独扫描只需观察的 Turn。如果没有到期的挂起记录，存在性查询会跳过 boot 发现。否则通过有上限的查询筛出本连接器可达原 Harness boot 的记录。领取观察租约时先锁 Session 并核对 boot 和 placement 代次，再仅在 Turn 仍处于挂起状态且 event epoch 匹配时取得现有 Turn 租约。选中的副本可以复用 attachment，也可以向原 boot 发起被动加载。它在发送加载请求的同一个客户端上核对 boot，请求本身也携带该 boot。连接器从已记录的游标读取原日志，日志投影继续受租约约束。
 
-普通派发和定向取消沿用现有执行路径。观察不会加载或替换 Harness、重新提交 prompt，或把结果未知的文件操作标记为完成。如果原 attachment 全部丢失，Turn 仍需通过恢复与取消协议取得经验证的结算证据。
+普通派发和定向取消沿用现有执行路径。被动加载保留既有的 Workspace 授权。观察不接管 placement，也不显式提交或续跑 prompt。如果原 boot 不可达，Turn 仍需通过恢复与取消协议取得经验证的结算证据。
 
 ## 验证
 
-让两个控制面共享同一存储，覆盖 attachment 缺失、boot 不匹配和 event epoch 不匹配。无资格的副本须保持 Turn 行原样，有资格的副本须投影原 Harness 的终态事件。取消仍须进入普通派发。DataAgent 预发验收还须在 Session 退役前验证两个冷启动文件 Turn 均结算，并读回实际文件字节。复现观察竞争仍不足以判断首个文件 Turn 最初为何挂起。
+让两个控制面共享同一存储，覆盖原 boot 不可达、boot 不同和两个副本都能访问原 boot 的情况。只允许持有租约的副本尝试重连并投影原终态事件。boot 不匹配时，连接器须拒绝发出加载请求。取消仍须进入普通派发。DataAgent 预发验收还须在 Session 退役前验证两个冷启动文件 Turn 均结算，并读回实际文件字节。复现观察竞争仍不足以判断首个文件 Turn 最初为何挂起。

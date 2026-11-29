@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.AcceptanceVerdict;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessObservationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ParkedOperation;
@@ -729,8 +730,9 @@ class ManagedTurnCommandOperationTest {
         now.set(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().retryAfter());
 
         assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), OWNER, Duration.ofMinutes(1))).isEmpty();
-        assertThat(store.claimHarnessObservation(TENANT, sessionId, turn.turnId(),
-                OWNER, Duration.ofMinutes(1), "original-boot", "epoch-observe"))
+        var target = new HarnessObservationTarget(
+                TENANT, sessionId, turn.turnId(), "original-boot", "epoch-observe", 0);
+        assertThat(store.claimHarnessObservation(target, OWNER, Duration.ofMinutes(1)))
                 .get().extracting(record -> record.errorCode())
                 .isEqualTo(TurnExecutionStore.HARNESS_RECOVERY_BLOCKED);
     }

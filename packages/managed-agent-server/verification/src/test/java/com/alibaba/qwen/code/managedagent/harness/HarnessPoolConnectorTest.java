@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.daemon.DaemonTransportException;
 import com.alibaba.qwen.code.daemon.HostedHarnessCapabilities;
 import com.alibaba.qwen.code.daemon.HostedHarnessClient;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceStream;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -48,6 +49,36 @@ import static org.mockito.Mockito.when;
 
 class HarnessPoolConnectorTest {
     private static final String DIGEST = "sha256:" + "a".repeat(64);
+
+    @Test
+    void observationUsesTheOriginalPlacementWithoutTakingItOver() {
+        var placements = mock(JdbcHarnessPlacementStore.class);
+        var endpoint = endpoint("a", 4101);
+        var client = client("a");
+        var leaf = leaf();
+        var boot = client.capabilities().getBootId();
+        var active = new Placement("tenant", "session", "workspace", "a", boot, 2, "ACTIVE");
+        var released = new Placement("tenant", "session", "workspace", "a", boot, 2, "RELEASED");
+        when(placements.get("tenant", "session")).thenReturn(active, active, released);
+        var stream = mock(SourceStream.class);
+        when(leaf.observeStream("tenant", "session", boot, 1, "epoch")).thenReturn(stream);
+
+        try (var pool = new HarnessPoolConnector(settings(), placements,
+                () -> new HarnessDiscovery.Snapshot(List.of(endpoint), true), ignored -> leaf, null, null,
+                ignored -> client)) {
+            pool.refresh();
+            assertThat(pool.observationBootIds()).containsExactly(boot);
+            assertThatThrownBy(() -> pool.observeStream("tenant", "session", "other-boot", 1, "epoch"))
+                    .isInstanceOf(ManagedAgentException.class);
+            assertThat(pool.observeStream("tenant", "session", boot, 1, "epoch")).isSameAs(stream);
+            assertThatThrownBy(() -> pool.observeStream("tenant", "session", boot, 1, "epoch"))
+                    .isInstanceOf(ManagedAgentException.class);
+        }
+
+        verify(leaf).observeStream("tenant", "session", boot, 1, "epoch");
+        verify(leaf, never()).observeStream("tenant", "session", "other-boot", 1, "epoch");
+        verify(placements, never()).takeover(anyString(), anyString(), any(), anyString(), anyString());
+    }
 
     @Test
     void vanishedAdmissionReselectsPlacementAndPassesAFreshRecoveryCall() {

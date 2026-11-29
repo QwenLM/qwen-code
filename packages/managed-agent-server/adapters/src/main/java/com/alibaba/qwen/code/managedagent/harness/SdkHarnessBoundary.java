@@ -434,8 +434,8 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
-    public List<ObservationAttachment> cachedObservationAttachments() {
-        return call(delegate::cachedObservationAttachments);
+    public List<String> observationBootIds() {
+        return call(delegate::observationBootIds);
     }
 
     @Override

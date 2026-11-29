@@ -301,7 +301,7 @@ public interface HarnessConnector extends AutoCloseable {
     public SourceStream stream(String tenantId, String sessionId, long lastEventId,
             String eventEpoch);
 
-    /** Reads only an existing original attachment; it must never load or take over execution. */
+    /** A cold observation may passively load the original boot, but must never drive continuation. */
     public default SourceStream observeStream(String tenantId, String sessionId, String bootId,
             long lastEventId, String eventEpoch) {
         throw new UnsupportedOperationException("Read-only Harness observation is unavailable");
@@ -399,8 +399,8 @@ public interface HarnessConnector extends AutoCloseable {
         return List.of();
     }
 
-    /** Local candidates only. The coordinator rechecks the selected attachment before claiming. */
-    public default List<ObservationAttachment> cachedObservationAttachments() {
+    /** Boot identities this connector can observe without taking over a placement. */
+    public default List<String> observationBootIds() {
         return List.of();
     }
 
@@ -439,10 +439,6 @@ public interface HarnessConnector extends AutoCloseable {
         public AttachedSession(String tenantId, String sessionId) {
             this(tenantId, sessionId, null, 0);
         }
-    }
-
-    public record ObservationAttachment(String tenantId, String sessionId, String bootId,
-            String eventEpoch, long placementEpoch) {
     }
 
     public record Attachment(String bootId, HarnessRuntimeRecovery runtimeRecovery,

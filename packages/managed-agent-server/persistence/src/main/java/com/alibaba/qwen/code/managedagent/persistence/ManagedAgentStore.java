@@ -1,7 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.ObservationAttachment;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.ContextCompressionState;
@@ -22,6 +21,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessObservationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
@@ -839,8 +839,13 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Override
-    public List<DispatchTarget> findHarnessRecoveryParked(long now, List<ObservationAttachment> attachments, int limit) {
-        return turnExecution.findHarnessRecoveryParked(now, attachments, limit);
+    public boolean hasDueHarnessRecoveryParked(long now) {
+        return turnExecution.hasDueHarnessRecoveryParked(now);
+    }
+
+    @Override
+    public List<HarnessObservationTarget> findHarnessRecoveryParked(long now, List<String> bootIds, int limit) {
+        return turnExecution.findHarnessRecoveryParked(now, bootIds, limit);
     }
 
     public List<DispatchTarget> findRuntimeRecoveryParked(long now, int limit) {
@@ -849,17 +854,15 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Transactional
     public Optional<TurnRecord> claimTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
-        return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration, null, null);
+        return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration, null);
     }
 
     @Override
     @Transactional
-    public Optional<TurnRecord> claimHarnessObservation(String tenantId, String sessionId,
-            String turnId, String owner, Duration leaseDuration, String bootId, String eventEpoch) {
-        if (bootId == null || eventEpoch == null) {
-            return Optional.empty();
-        }
-        return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration, bootId, eventEpoch);
+    public Optional<TurnRecord> claimHarnessObservation(HarnessObservationTarget target,
+            String owner, Duration leaseDuration) {
+        return turnExecution.claimTurn(target.tenantId(), target.sessionId(), target.turnId(),
+                owner, leaseDuration, target);
     }
 
     @Transactional

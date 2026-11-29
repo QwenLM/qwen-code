@@ -1,8 +1,8 @@
 package com.alibaba.qwen.code.managedagent.contracts.session;
 
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.ObservationAttachment;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessObservationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 
 import java.time.Duration;
@@ -44,8 +44,10 @@ public interface TurnExecutionStore {
 
     public List<DispatchTarget> findDispatchable(long now, int limit);
 
-    public List<DispatchTarget> findHarnessRecoveryParked(long now,
-            List<ObservationAttachment> attachments, int limit);
+    public boolean hasDueHarnessRecoveryParked(long now);
+
+    public List<HarnessObservationTarget> findHarnessRecoveryParked(long now,
+            List<String> bootIds, int limit);
 
     /**
      * D7-2: active Turns parked on an unresolved Runtime execution whose
@@ -57,8 +59,8 @@ public interface TurnExecutionStore {
     public Optional<TurnRecord> claimTurn(String tenantId, String sessionId,
             String turnId, String owner, Duration leaseDuration);
 
-    public Optional<TurnRecord> claimHarnessObservation(String tenantId, String sessionId,
-            String turnId, String owner, Duration leaseDuration, String bootId, String eventEpoch);
+    public Optional<TurnRecord> claimHarnessObservation(HarnessObservationTarget target,
+            String owner, Duration leaseDuration);
 
     public boolean renewTurn(String tenantId, String sessionId, String turnId,
             String owner, Duration leaseDuration);

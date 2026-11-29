@@ -3,13 +3,12 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
-import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.ObservationAttachment;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceEvent;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceStream;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessObservationTarget;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
@@ -45,8 +44,8 @@ class HarnessObservationOwnershipTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"missing", "wrong-boot", "wrong-epoch"})
-    void replicaWithoutOriginalAttachmentDoesNotPostponeOwnersObservation(String attachment) {
+    @ValueSource(strings = {"missing", "wrong-boot", "same-boot"})
+    void onlyOneReplicaObservesTheOriginalBoot(String peer) {
         var dataSource = source();
         ManagedSchema.initialize(dataSource);
         var jdbc = new ManagedSchemaJdbcTemplate(dataSource);
@@ -69,42 +68,50 @@ class HarnessObservationOwnershipTest {
         assertThat(initialStore.markTurnRecoveryBlocked(tenant, sessionId, turnId, "initial-owner",
                 AgentStateStore.HARNESS_RECOVERY_BLOCKED, "Awaiting original journal")).isTrue();
         var parked = initialStore.findTurn(tenant, sessionId, turnId).orElseThrow();
+        jdbc.update("UPDATE ma_session SET harness_instance_id = 'original', harness_owner_boot_id = ?,"
+                + " harness_placement_epoch = 2, harness_placement_state = 'ACTIVE' WHERE tenant_id = ? AND session_id = ?",
+                bootId, tenant, sessionId);
 
         var retryClock = Clock.fixed(Instant.ofEpochMilli(parked.retryAfter()), ZoneOffset.UTC);
         var otherStore = store(jdbc, retryClock, properties);
         var originalStore = store(jdbc, retryClock, properties);
+        var target = new HarnessObservationTarget(tenant, sessionId, turnId, bootId, epoch, 2);
+        for (var ineligible : List.of(new HarnessObservationTarget(tenant, sessionId, turnId, "other-boot", epoch, 2),
+                new HarnessObservationTarget(tenant, sessionId, turnId, bootId, "other-epoch", 2),
+                new HarnessObservationTarget(tenant, sessionId, turnId, bootId, epoch, 1))) {
+            assertThat(otherStore.claimHarnessObservation(ineligible, "ineligible", Duration.ofMinutes(1))).isEmpty();
+        }
         var otherHarness = mock(HarnessConnector.class);
         when(otherHarness.isAvailable()).thenReturn(true);
-        if (!"missing".equals(attachment)) {
-            String candidateBoot = "wrong-boot".equals(attachment) ? "other-boot" : bootId;
-            String candidateEpoch = "wrong-epoch".equals(attachment) ? "other-epoch" : epoch;
-            when(otherHarness.cachedObservationAttachments()).thenReturn(
-                    List.of(new ObservationAttachment(tenant, sessionId, candidateBoot, candidateEpoch, 0)));
-            assertThat(otherStore.claimHarnessObservation(tenant, sessionId, turnId, "ineligible",
-                    Duration.ofMinutes(1), candidateBoot, candidateEpoch)).isEmpty();
-        }
-        when(otherHarness.observeStream(tenant, sessionId, bootId, 1, epoch))
-                .thenThrow(new IllegalStateException("Original Harness attachment is unavailable"));
+        List<String> peerBootIds = switch (peer) {
+            case "same-boot" -> List.of(bootId);
+            case "wrong-boot" -> List.of("other-boot");
+            default -> List.of();
+        };
+        when(otherHarness.observationBootIds()).thenReturn(peerBootIds);
         var originalHarness = mock(HarnessConnector.class);
         when(originalHarness.isAvailable()).thenReturn(true);
-        when(originalHarness.cachedObservationAttachments()).thenReturn(
-                List.of(new ObservationAttachment(tenant, sessionId, bootId, epoch, 0)));
-        when(originalHarness.cachedRecoveryAttachment(tenant, sessionId))
-                .thenReturn(new Attachment(bootId, null, 1L, epoch));
+        when(originalHarness.observationBootIds()).thenReturn(List.of(bootId));
         var stream = mock(SourceStream.class);
         when(stream.eventEpoch()).thenReturn(epoch);
         when(stream.next()).thenReturn(new SourceEvent(2L, "turn_complete",
                 Map.of("stopReason", "end_turn"), claimed.promptId(), Map.of()), null);
-        when(originalHarness.observeStream(tenant, sessionId, bootId, 1, epoch)).thenReturn(stream);
-
         var other = coordinator(otherStore, otherHarness, retryClock, properties);
         var original = coordinator(originalStore, originalHarness, retryClock, properties);
-        try {
+        when(originalHarness.observeStream(tenant, sessionId, bootId, 1, epoch)).thenAnswer(invocation -> {
+            assertThat(otherStore.findTurn(tenant, sessionId, turnId).orElseThrow().dispatchOwner()).isNotNull();
+            assertThat(otherStore.claimHarnessObservation(target, "competing-observer",
+                    Duration.ofMinutes(1))).isEmpty();
             other.recoverExpiredTurns();
-            var afterOtherScan = originalStore.findTurn(tenant, sessionId, turnId).orElseThrow();
+            return stream;
+        });
+        try {
+            if (!"same-boot".equals(peer)) {
+                other.recoverExpiredTurns();
+                assertThat(originalStore.findTurn(tenant, sessionId, turnId).orElseThrow()).isEqualTo(parked);
+            }
             original.recoverExpiredTurns();
 
-            assertThat(afterOtherScan).isEqualTo(parked);
             assertThat(originalStore.findTurn(tenant, sessionId, turnId).orElseThrow().status())
                     .isEqualTo("COMPLETED");
             verify(otherHarness, never()).observeStream(tenant, sessionId, bootId, 1, epoch);

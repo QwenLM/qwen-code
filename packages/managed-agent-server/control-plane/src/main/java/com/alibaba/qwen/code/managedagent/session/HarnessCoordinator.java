@@ -20,6 +20,7 @@ import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessSessionRefuse
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessTransportFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessObservationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
@@ -263,19 +264,12 @@ public class HarnessCoordinator {
     }
 
     private void recoverBlockedHarnessTurns(long now) {
-        var attachments = harness.cachedObservationAttachments();
-        for (int from = 0, remaining = 50; from < attachments.size() && remaining > 0; from += 500) {
-            var targets = store.findHarnessRecoveryParked(now,
-                    attachments.subList(from, Math.min(from + 500, attachments.size())), remaining);
-            for (DispatchTarget target : targets) {
-                runner.dispatchOnce(executor, key(target.tenantId(), target.sessionId(), target.turnId()), () -> {
-                    Attachment original = harness.cachedRecoveryAttachment(target.tenantId(), target.sessionId());
-                    if (original != null && original.bootId() != null && original.eventEpoch() != null) {
-                        coordinate(target.tenantId(), target.sessionId(), target.turnId(), original);
-                    }
-                });
-            }
-            remaining -= targets.size();
+        if (!store.hasDueHarnessRecoveryParked(now)) {
+            return;
+        }
+        for (var target : store.findHarnessRecoveryParked(now, harness.observationBootIds(), 50)) {
+            runner.dispatchOnce(executor, key(target.tenantId(), target.sessionId(), target.turnId()),
+                    () -> coordinate(target.tenantId(), target.sessionId(), target.turnId(), target));
         }
     }
 
@@ -300,11 +294,10 @@ public class HarnessCoordinator {
     }
 
     private void coordinate(String tenantId, String sessionId,
-            String turnId, Attachment original) {
-        TurnRecord claimed = (original == null
+            String turnId, HarnessObservationTarget observation) {
+        TurnRecord claimed = (observation == null
                 ? store.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration)
-                : store.claimHarnessObservation(tenantId, sessionId, turnId, owner, leaseDuration,
-                        original.bootId(), original.eventEpoch())).orElse(null);
+                : store.claimHarnessObservation(observation, owner, leaseDuration)).orElse(null);
         if (claimed == null) {
             return;
         }
@@ -324,6 +317,10 @@ public class HarnessCoordinator {
                 claimed.submissionAttempted());
         AtomicBoolean recoveryPath = new AtomicBoolean();
         try {
+            if (observation != null) {
+                terminal = observeBlockedHarness(claimed, observation.bootId(), leaseLost);
+                return;
+            }
             try {
                 terminal = runClaimed(claimed, leaseLost, submissionAttempted, recoveryPath);
             } catch (HarnessAttachmentLostFailure lost) {
@@ -497,10 +494,6 @@ public class HarnessCoordinator {
         if (!"CANCELLING".equals(claimed.status())
                 && !worktreeReady(claimed.tenantId(), claimed.sessionId())) {
             return false;
-        }
-        if (!"CANCELLING".equals(claimed.status())
-                && AgentStateStore.HARNESS_RECOVERY_BLOCKED.equals(claimed.errorCode())) {
-            return observeBlockedHarness(claimed, session, leaseLost);
         }
         // A bound Session re-attaches through the takeover load: failures
         // here wait on the prior generation's lease, a wait bounded by that
@@ -959,24 +952,25 @@ public class HarnessCoordinator {
         }
     }
 
-    private boolean observeBlockedHarness(TurnRecord turn, SessionRecord session,
+    private boolean observeBlockedHarness(TurnRecord turn, String bootId,
             AtomicBoolean leaseLost) {
+        requireLease(leaseLost);
         long lastEventId = turn.harnessLastEventId() == null ? 0 : turn.harnessLastEventId();
         try (SourceStream stream = harness.observeStream(turn.tenantId(), turn.sessionId(),
-                session.harnessBootId(), lastEventId, turn.harnessEventEpoch())) {
+                bootId, lastEventId, turn.harnessEventEpoch())) {
             requireLease(leaseLost);
             if (!Objects.equals(turn.harnessEventEpoch(), stream.eventEpoch())) {
                 throw new IllegalStateException("Hosted Harness event epoch changed");
             }
             if (!stream.recoveryBlocked(lastEventId)) {
-                return consumeStream(turn, session.harnessBootId(), stream, leaseLost);
+                return consumeStream(turn, bootId, stream, leaseLost);
             }
         } catch (RuntimeException error) {
             LOG.warn("Managed Harness recovery observation deferred tenant={} session={} turn={}",
                     turn.tenantId(), turn.sessionId(), turn.turnId(), error);
         }
-        // No execution takeover, submit or continuation belongs to this
-        // lane. Unavailable evidence retains the original unsettled park.
+        // A same-boot attachment may be reloaded, but this lane never takes over
+        // or sends a submit or continuation. Unavailable evidence keeps the park.
         if (leaseLost.get()) {
             return false;
         }

@@ -3560,13 +3560,13 @@ class QwenHostedHarnessConnectorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"missing-boot", "cold", "attachment-generation", "client-generation"})
-    void readOnlyObservationNeverLoadsAMissingOrChangedAttachment(String mode) {
+    @ValueSource(strings = {"missing-boot", "cold-wrong-boot", "attachment-generation", "client-generation"})
+    void observationRefusesMissingOrChangedBootBeforeLoading(String mode) {
         Object[] fixture = refetchFixture();
         QwenHostedHarnessConnector connector = (QwenHostedHarnessConnector) fixture[0];
         HostedHarnessClient original = (HostedHarnessClient) fixture[1];
         HostedHarnessClient client = (HostedHarnessClient) fixture[2];
-        if (!"cold".equals(mode) && !"missing-boot".equals(mode)) {
+        if ("attachment-generation".equals(mode) || "client-generation".equals(mode)) {
             connector.createOrLoad("tenant-a", SESSION_ID, true);
             clearInvocations(original, client);
         }
@@ -3575,12 +3575,11 @@ class QwenHostedHarnessConnectorTest {
         }
         String boot = switch (mode) {
             case "missing-boot" -> null;
-            case "attachment-generation" -> NEW_BOOT_ID;
+            case "cold-wrong-boot", "attachment-generation" -> NEW_BOOT_ID;
             default -> BOOT_ID;
         };
         String reason = switch (mode) {
             case "missing-boot" -> "Original Harness boot ID is missing";
-            case "cold" -> "Original Harness attachment is unavailable";
             case "attachment-generation" -> "Original Harness attachment belongs to a different boot";
             default -> "Original Harness generation is unavailable";
         };
@@ -3594,16 +3593,66 @@ class QwenHostedHarnessConnectorTest {
     }
 
     @Test
+    void observationPassivelyReattachesColdCacheOnTheOriginalBoot() {
+        Object[] fixture = refetchFixture();
+        QwenHostedHarnessConnector connector = (QwenHostedHarnessConnector) fixture[0];
+        HostedHarnessClient original = (HostedHarnessClient) fixture[1];
+        HostedHarnessClient client = (HostedHarnessClient) fixture[2];
+        HarnessEventStream events = mock(HarnessEventStream.class);
+        when(events.getEventEpoch()).thenReturn("epoch");
+        when(client.streamEvents(any())).thenReturn(events);
+        assertThat(connector.observationBootIds()).containsExactly(BOOT_ID);
+        try (var stream = connector.observeStream("tenant-a", SESSION_ID, BOOT_ID, 42, "epoch")) {
+            assertThat(stream.eventEpoch()).isEqualTo("epoch");
+        }
+        var request = ArgumentCaptor.forClass(LoadHarnessSession.class);
+        verify(original).loadSession(request.capture());
+        assertThat(ReflectionTestUtils.getField(request.getValue(), "passiveManagedRuntimeRecovery")).isEqualTo(true);
+        assertThat(ReflectionTestUtils.getField(request.getValue(), "driveRuntimeRecovery")).isEqualTo(false);
+        var eventsRequest = ArgumentCaptor.forClass(com.alibaba.qwen.code.daemon.StreamHarnessEvents.class);
+        verify(client).streamEvents(eventsRequest.capture());
+        assertThat(ReflectionTestUtils.getField(eventsRequest.getValue(), "session")).isSameAs(fixture[3]);
+        assertThat(ReflectionTestUtils.getField(eventsRequest.getValue(), "eventEpoch")).isEqualTo("epoch");
+        assertThat(ReflectionTestUtils.getField(eventsRequest.getValue(), "lastEventId")).isEqualTo(42L);
+        for (HostedHarnessClient candidate : List.of(original, client)) {
+            verify(candidate, never()).createSession(any());
+            verify(candidate, never()).continueManagedRuntime(any(), any(), any(), any());
+        }
+    }
+
+    @Test
+    void coldObservationNeverSendsItsLoadToAReplacementClient() {
+        Object[] fixture = refetchFixture();
+        QwenHostedHarnessConnector connector = (QwenHostedHarnessConnector) fixture[0];
+        HostedHarnessClient original = (HostedHarnessClient) fixture[1];
+        HostedHarnessClient replacement = (HostedHarnessClient) fixture[2];
+        when(replacement.capabilities().getBootId()).thenReturn(NEW_BOOT_ID);
+        var sessions = (AgentStateStore) ReflectionTestUtils.getField(connector, "sessions");
+        var session = sessions.requireSession("tenant-a", SESSION_ID);
+        var reads = new AtomicInteger();
+        when(sessions.requireSession("tenant-a", SESSION_ID)).thenAnswer(invocation -> {
+            if (reads.incrementAndGet() == 2) {
+                ReflectionTestUtils.setField(connector, "client", replacement);
+            }
+            return session;
+        });
+
+        assertThatThrownBy(() -> connector.observeStream("tenant-a", SESSION_ID, BOOT_ID, 42, "epoch"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("generation moved during passive load");
+
+        verify(original).loadSession(any());
+        verify(replacement, never()).loadSession(any());
+        verify(replacement, never()).streamEvents(any());
+    }
+
+    @Test
     void readOnlyObservationKeepsItsOriginalClientAndAttachment() {
         Object[] fixture = refetchFixture();
         QwenHostedHarnessConnector connector = (QwenHostedHarnessConnector) fixture[0];
         HostedHarnessClient original = (HostedHarnessClient) fixture[1];
         HostedHarnessClient client = (HostedHarnessClient) fixture[2];
         HarnessSessionRef ref = (HarnessSessionRef) fixture[3];
-        when(ref.getHarnessEventEpoch()).thenReturn("epoch");
         connector.createOrLoad("tenant-a", SESSION_ID, true);
-        assertThat(connector.cachedObservationAttachments()).containsExactly(
-                new HarnessConnector.ObservationAttachment("tenant-a", SESSION_ID, BOOT_ID, "epoch", 0));
         clearInvocations(original, client);
         HarnessEventStream events = mock(HarnessEventStream.class);
         when(events.getEventEpoch()).thenReturn("epoch");
