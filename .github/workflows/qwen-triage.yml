@@ -2981,12 +2981,6 @@ jobs:
         id: 'pr'
         env:
           GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
-          HTTP_PROXY: ''
-          HTTPS_PROXY: ''
-          ALL_PROXY: ''
-          http_proxy: ''
-          https_proxy: ''
-          all_proxy: ''
           PR_NUMBER: '${{ github.event.issue.number }}'
           RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
           VERIFY_TRUST: '${{ needs.authorize.outputs.verify_trust }}'
@@ -3191,7 +3185,7 @@ jobs:
               if [ -z "${REVIEW_OPENAI_API_KEY:-}" ] || [ -z "${REVIEW_OPENAI_BASE_URL:-}" ] || [ -z "${OPENAI_MODEL:-}" ]; then
                 add_reason 'the model risk screen is not configured on this repository'
               else
-                screen_verdict="$(node - "$diff_file" <<'SCREEN' || echo error
+                screen_verdict="$(env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy node - "$diff_file" <<'SCREEN' || echo error
           const fs = require('node:fs');
           (async () => {
             const diff = fs.readFileSync(process.argv[2], 'utf8').slice(0, 200_000);

@@ -12035,8 +12035,8 @@ describe('qwen-triage pnpm store producer', () => {
     let requests = [];
     const payload = Buffer.alloc(256 * 1024, 7);
     const server = createServer((request, response) => {
+      requests.push(request.headers.range ?? null);
       if (requests.length === 1) {
-        requests.push(request.headers.range ?? null);
         response.writeHead(200, {
           'content-length': payload.length,
           'accept-ranges': 'bytes',
@@ -12045,9 +12045,11 @@ describe('qwen-triage pnpm store producer', () => {
         setTimeout(() => response.destroy(), 2500).unref();
         return;
       }
-      requests.push(request.headers.range ?? null);
       const offset = Number(request.headers.range?.match(/bytes=(\d+)-/)?.[1]);
-      expect(offset).toBe(128 * 1024);
+      if (offset !== 128 * 1024) {
+        response.writeHead(416).end();
+        return;
+      }
       response.writeHead(206, {
         'content-length': payload.length - offset,
         'content-range': `bytes ${offset}-${payload.length - 1}/${payload.length}`,
@@ -12070,7 +12072,8 @@ describe('qwen-triage pnpm store producer', () => {
         const script = installStep.run
           .slice(start, end)
           .replace('--max-time 300', '--max-time 1')
-          .replaceAll('sleep 2', 'sleep 0.01');
+          .replaceAll('sleep 2', 'sleep 0.01')
+          .concat('\n"$jdk_downloaded"');
         await new Promise((resolve, reject) => {
           const child = spawn('bash', ['-euo', 'pipefail', '-c', script], {
             env: {
@@ -12132,16 +12135,9 @@ describe('qwen-triage pnpm store producer', () => {
     const resolve = workflows.jobs.verify.steps.find(
       (candidate) => candidate.id === 'pr',
     );
-    for (const key of [
-      'HTTP_PROXY',
-      'HTTPS_PROXY',
-      'ALL_PROXY',
-      'http_proxy',
-      'https_proxy',
-      'all_proxy',
-    ]) {
-      expect(resolve.env[key]).toBe('');
-    }
+    expect(resolve.run).toContain(
+      'env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy node - "$diff_file"',
+    );
     for (const jobName of ['triage', 'tmux-testing', 'verify']) {
       const agent = workflows.jobs[jobName].steps.find((candidate) =>
         candidate.run?.includes('configure_qwen_network() {'),
