@@ -485,7 +485,7 @@
           "default": false
         },
         "customWittyPhrases": {
-          "description": "Custom witty phrases to display during loading.",
+          "description": "Deprecated. Rotating loading phrases have been removed, so this value is ignored. The key is still accepted so that existing settings files keep loading without an unknown-key warning.",
           "type": "array",
           "items": {
             "type": "string"
@@ -526,9 +526,9 @@
           "type": "object",
           "properties": {
             "enableLoadingPhrases": {
-              "description": "Enable loading phrases (disable for accessibility)",
+              "description": "Deprecated. Rotating loading phrases have been removed, so this value is ignored. The key is still accepted so that existing settings files keep loading without an unknown-key warning.",
               "type": "boolean",
-              "default": true
+              "default": false
             },
             "screenReader": {
               "description": "Render output in plain-text to be more screen reader accessible",
@@ -4908,8 +4908,13 @@
           "type": "boolean",
           "default": true
         },
+        "root": {
+          "description": "Repository-relative directory where general-purpose CLI worktrees and Web Shell session worktrees are created (default: `.qwen/worktrees`). Must stay inside the repository: absolute paths, `..` traversal, `.git`, and `.qwen` directly are rejected. Does NOT affect Agent Arena worktrees (`agents.arena.worktreeBaseDir`).",
+          "type": "string",
+          "default": ".qwen/worktrees"
+        },
         "symlinkDirectories": {
-          "description": "Directories under the main repository to symlink into every general-purpose worktree on creation. Useful for sharing large opt-in dirs like `node_modules` so the model can run tests / builds inside the worktree without a fresh install. Paths must be relative to the repo root; absolute paths, anything containing `..`, and any path inside `.git` or `.qwen` (the CLI-managed metadata tree, which contains the worktrees directory itself) are rejected. Missing source dirs and existing destination paths are silently skipped (no overwrite, no failure).",
+          "description": "Directories under the main repository to symlink into every general-purpose worktree on creation. Useful for sharing large opt-in dirs like `node_modules` so the model can run tests / builds inside the worktree without a fresh install. Paths must be relative to the repo root; absolute paths, anything containing `..`, any path inside `.git` or `.qwen`, and any path overlapping the configured `worktree.root` are rejected. Missing source dirs and existing destination paths are silently skipped (no overwrite, no failure).",
           "type": "array",
           "items": {
             "type": "string"
