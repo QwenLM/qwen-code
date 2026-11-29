@@ -70,7 +70,7 @@ In the PR description, explain the "why" behind your changes and link to the rel
 
 A PR merges when the automated review has no unresolved **Critical** findings and deep verification reports **`merge-ready`**, on top of green CI and maintainer approval. Both results come from skills that ship with the project: `/review` is bundled with the CLI, and `/verify-pr` lives in `.qwen/skills/verify-pr/`.
 
-Deep verification applies to changes it can execute. A PR that changes only prose or assets — not skills, workflows, or scripts — is reported as `n/a` and needs no verification round.
+Deep verification applies to changes it can execute. A PR that changes only Markdown, text, or image files — and none under `.qwen/`, `.github/workflows/`, or `scripts/` — is reported as `n/a` and needs no verification round.
 
 **If you have write access to this repository**, CI produces both for you — the review bot runs on your PR automatically, and a deep-verification round runs on every push to a non-draft PR whose branch lives in this repository. You do not need to run them locally.
 
@@ -105,7 +105,7 @@ By default, a local `/verify-pr` run keeps its report on disk (`--publish` is a 
 
 PR 能合入的条件是：自动评审没有未解决的 **Critical** 发现，深度验证给出 **`merge-ready`**，再加上 CI 全绿和维护者批准。这两个结果都来自随项目一起发布的 skill：`/review` 内置在 CLI 里，`/verify-pr` 位于 `.qwen/skills/verify-pr/`。
 
-深度验证只针对它能执行的改动。只改文档或资产——不含 skill、workflow 与脚本——的 PR 会得到 `n/a`，不需要再跑一轮验证。
+深度验证只针对它能执行的改动。只改 Markdown、文本或图片文件——且不含 `.qwen/`、`.github/workflows/`、`scripts/` 下的路径——的 PR 会得到 `n/a`，不需要再跑一轮验证。
 
 **如果你对本仓库有 write 权限**，CI 会替你产出这两个结果——评审 bot 会自动评审你的 PR，只要分支在本仓库且 PR 不是 draft，每次 push 都会自动跑一轮深度验证。你不需要在本地跑。
 
