@@ -122,7 +122,7 @@ A `Qwen Triage` run on every push touches four consumers of this workflow's runs
 - `.github/workflows/qwen-triage.yml` — trigger types, `precheck-pr` action scope, `authorize` lane decision, `verify` `if`/concurrency/routing/PR number/live-head targeting, the execution-time permission arm's infra routing, `publish-verify` PR number and the two silence rules.
 - `.github/actionlint.yaml` — declare `ecs-verify-pr`.
 - `.github/workflows/.size-baseline` — bump `qwen-triage.yml` for the added rationale.
-- `scripts/tests/qwen-triage-workflow.test.js` — two routing pins re-derived, six new arms.
+- `scripts/tests/qwen-triage-workflow.test.js` — two routing pins re-derived, seven new arms including the end-to-end chain.
 - `.github/scripts/qwen-triage-workflow.test.mjs` — the cache-version pin and the `author_can_write` retirement pin re-derived.
 - `scripts/tests/qwen-runner-checkout-workflow.test.js` — pool derivation reads the declared labels.
 - `docs/design/2026-11-29-verify-pr-on-push.md` + `.zh-CN.md` — this design.

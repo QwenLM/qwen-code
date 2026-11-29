@@ -122,7 +122,7 @@ getCacheVersion(paths, compressionMethod, enableCrossOsArchive)
 - `.github/workflows/qwen-triage.yml` —— 触发类型、`precheck-pr` 的 action 收窄、`authorize` 的车道判定、`verify` 的 `if`/concurrency/路由/PR 号/实时 head 瞄准、执行期权限臂的基础设施路由、`publish-verify` 的 PR 号与两条静默规则。
 - `.github/actionlint.yaml` —— 声明 `ecs-verify-pr`。
 - `.github/workflows/.size-baseline` —— 为新增的论证文字 bump `qwen-triage.yml` 条目。
-- `scripts/tests/qwen-triage-workflow.test.js` —— 两条路由钉扎重新推导，六条新臂。
+- `scripts/tests/qwen-triage-workflow.test.js` —— 两条路由钉扎重新推导，七条新臂（含端到端链路）。
 - `.github/scripts/qwen-triage-workflow.test.mjs` —— 缓存 version 钉扎与 `author_can_write` 退役钉扎重新推导。
 - `scripts/tests/qwen-runner-checkout-workflow.test.js` —— 池派生改读已声明的标签。
 - `docs/design/2026-11-29-verify-pr-on-push.md` + `.zh-CN.md` —— 本设计文档。
