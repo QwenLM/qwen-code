@@ -11501,6 +11501,149 @@ describe('qwen-triage verify round-3 hardening', () => {
     }
   });
 
+  // Skipping scripts/prepare.js during `pnpm install` is load-bearing in BOTH
+  // lanes: without QWEN_SKIP_PREPARE=1, `pnpm install` invokes prepare.js
+  // which runs a full `npm run build` + `npm run bundle`, and then the step
+  // runs a SECOND full `npm run build` (~22-25m observed on hz14-hz16). Worse,
+  // a deterministic compile error fails inside `pnpm install`, triggering the
+  // ETXTBSY retry loop (wiping node_modules and compiling twice) and reporting
+  // `failure_phase=install` instead of `build`.
+  //
+  // The stub mirrors scripts/prepare.js: when `corepack pnpm install` runs
+  // without QWEN_SKIP_PREPARE=1/true, it invokes `npm run build` itself. The
+  // test deliberately does NOT inject QWEN_SKIP_PREPARE into the outer shell,
+  // so both the step `env:` declaration AND the explicit inline assignment on
+  // `pnpm install` are witnessed independently.
+  it('skips prepare build during pnpm install so build runs once and misattribution cannot happen', () => {
+    const parsed = parse(workflow);
+    for (const [jobName, resultsDir] of [
+      ['verify', 'verify-results'],
+      ['tmux-testing', 'tmux-results'],
+    ]) {
+      const prepareStep = parsed.jobs[jobName].steps.find(
+        (s) => s.name === 'Install and build PR app',
+      );
+      expect(prepareStep.env?.QWEN_SKIP_PREPARE, jobName).toBe('1');
+
+      const script = stepIn(jobName, 'Install and build PR app')
+        .match(/run: \|-\n([\s\S]*)$/)?.[1]
+        .replace(/^ {10}/gm, '');
+      expect(script, jobName).toBeTruthy();
+
+      const runWithPrepareModel = ({ buildFail }) => {
+        const dir = mkdtempSync(join(tmpdir(), 'prepare-skip-'));
+        try {
+          const work = join(dir, 'work');
+          mkdirSync(work, { recursive: true });
+          const installLog = join(dir, 'install-calls');
+          const buildLog = join(dir, 'build-calls');
+          writeFileSync(installLog, '');
+          writeFileSync(buildLog, '');
+          writeFileSync(
+            join(dir, 'runuser'),
+            [
+              '#!/usr/bin/env bash',
+              'while [ "$#" -gt 0 ] && [ "$1" != \'--\' ]; do shift; done',
+              'shift || true',
+              'exec "$@"',
+            ].join('\n'),
+            { mode: 0o755 },
+          );
+          writeFileSync(
+            join(dir, 'npm'),
+            [
+              '#!/usr/bin/env bash',
+              'if [ "$1 $2" = "run build" ]; then',
+              '  printf "build\\n" >> "$BUILD_CALLS"',
+              '  if [ "${STUB_BUILD_FAIL:-0}" = "1" ]; then exit 1; fi',
+              'fi',
+              'exit 0',
+            ].join('\n'),
+            { mode: 0o755 },
+          );
+          // Mirrors scripts/prepare.js: runs `npm run build` during install
+          // whenever QWEN_SKIP_PREPARE is not '1' or 'true'.
+          writeFileSync(
+            join(dir, 'corepack'),
+            [
+              '#!/usr/bin/env bash',
+              'if [ "$1 $2" = "pnpm install" ]; then',
+              '  printf "install\\n" >> "$INSTALL_CALLS"',
+              "  skip=\"$(printf '%s' \"${QWEN_SKIP_PREPARE:-}\" | tr '[:upper:]' '[:lower:]')\"",
+              '  if [ "$skip" != "1" ] && [ "$skip" != "true" ]; then',
+              '    npm run build || exit $?',
+              '  fi',
+              'fi',
+              'exit 0',
+            ].join('\n'),
+            { mode: 0o755 },
+          );
+          for (const noop of ['chown', 'curl']) {
+            writeFileSync(join(dir, noop), '#!/usr/bin/env bash\nexit 0\n', {
+              mode: 0o755,
+            });
+          }
+          const out = join(dir, 'step-output');
+          writeFileSync(out, '');
+          const env = { ...process.env };
+          delete env.QWEN_SKIP_PREPARE;
+          const res = spawnSync('bash', ['-c', script], {
+            cwd: work,
+            encoding: 'utf8',
+            env: {
+              ...env,
+              PATH: `${dir}:${process.env.PATH}`,
+              INSTALL_CALLS: installLog,
+              BUILD_CALLS: buildLog,
+              STUB_BUILD_FAIL: buildFail ? '1' : '0',
+              RUNNER_TEMP: dir,
+              GITHUB_WORKSPACE: work,
+              GITHUB_OUTPUT: out,
+              GITHUB_STEP_SUMMARY: '/dev/null',
+            },
+          });
+          expect(res.status, `${jobName}: ${res.stderr}`).toBe(0);
+          const count = (p) => {
+            const t = readFileSync(p, 'utf8').trim();
+            return t ? t.split('\n').length : 0;
+          };
+          return {
+            installs: count(installLog),
+            builds: count(buildLog),
+            output: readFileSync(out, 'utf8'),
+            log: readFileSync(join(dir, resultsDir, 'prepare.log'), 'utf8'),
+          };
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      };
+
+      // Healthy PR: install runs once, build runs ONCE (not twice).
+      const ok = runWithPrepareModel({ buildFail: false });
+      expect(ok.installs, `${jobName} healthy installs`).toBe(1);
+      expect(ok.builds, `${jobName} healthy builds`).toBe(1);
+      expect(ok.output, `${jobName} healthy verdict`).not.toContain('verdict=');
+
+      // Deterministic compile error: must NOT trigger the install retry loop,
+      // must compile only once, and must attribute failure_phase=build.
+      const brokenBuild = runWithPrepareModel({ buildFail: true });
+      expect(brokenBuild.installs, `${jobName} compile-err installs`).toBe(1);
+      expect(brokenBuild.builds, `${jobName} compile-err builds`).toBe(1);
+      expect(brokenBuild.output, `${jobName} compile-err verdict`).toContain(
+        'verdict=fail',
+      );
+      expect(brokenBuild.output, `${jobName} compile-err phase`).toContain(
+        'failure_phase=build',
+      );
+      expect(brokenBuild.output, `${jobName} compile-err phase`).not.toContain(
+        'failure_phase=install',
+      );
+      expect(brokenBuild.log, `${jobName} compile-err log`).not.toContain(
+        'retrying once',
+      );
+    }
+  });
+
   // The verify comment's retry clause is rendered for real by the publish
   // fidelity suite. There is no equivalent render harness for the tmux
   // comment, so its copy of the same wiring is pinned structurally: the
