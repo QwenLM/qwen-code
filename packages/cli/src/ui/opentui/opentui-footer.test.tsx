@@ -303,6 +303,11 @@ describe('OpenTuiLoadingIndicator', () => {
       />,
     );
     expect(container.textContent).not.toContain('tokens');
+    expect(container.textContent).toBe(
+      `${SPINNER_FRAMES[0]}(0s · esc to cancel)`,
+    );
+    // With no phrase, spinner and suffix stay in one row (single child row inside outer box).
+    expect(container.firstElementChild?.children).toHaveLength(1);
   });
 });
 

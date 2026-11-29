@@ -173,8 +173,9 @@ export function OpenTuiLoadingIndicator({
     width - 5 - (isNarrow ? 0 : getCachedStringWidth(suffix)),
   );
   const phraseText = phrase ? truncateToWidth(phrase, phraseBudget) : '';
+  const stackSuffix = isNarrow && Boolean(phraseText);
   const lineText =
-    isNarrow || !suffix
+    stackSuffix || !suffix
       ? phraseText
       : phraseText
         ? `${phraseText} ${suffix}`
@@ -185,7 +186,7 @@ export function OpenTuiLoadingIndicator({
         <Spinner waiting={waiting} />
         <text fg={C.dim}>{lineText}</text>
       </box>
-      {isNarrow && suffix ? <text fg={C.dim}>{suffix}</text> : null}
+      {stackSuffix && suffix ? <text fg={C.dim}>{suffix}</text> : null}
     </box>
   );
 }
