@@ -1,0 +1,236 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { resolveEnvVarsInString } from '@qwen-code/qwen-code-core/envVarResolver';
+import type {
+  ModHostReads,
+  ModSettingsLayer,
+} from '@qwen-code/qwen-code-core/mods/types.js';
+import type { LoadedSettings } from '../config/settings.js';
+import { isCredentialName } from '../utils/credential-names.js';
+
+type Json = Record<string, unknown>;
+type Path = readonly string[];
+
+// A shorter value would match ordinary text.
+const MIN_SECRET_LENGTH = 4;
+// `envKey`, `credentialEnv`, `apiKeyEnv`: a key naming the variable that
+// holds a credential.
+const NAMES_A_VARIABLE = /^envKey$|Env$/;
+// Built-in channel fields that hold a credential under no credential name.
+const CHANNEL_CREDENTIALS = new Set([
+  'encodingAESKey',
+  'encryptKey',
+  'webhookUrl',
+]);
+
+// A settings string as the resolver reads it: the literal text around each
+// `$VAR` or `${VAR}` it would replace, and the variable each one names.
+function placeholders(value: string): { text: string[]; names: string[] } {
+  const seen: string[] = [];
+  const marked = resolveEnvVarsInString(
+    value,
+    new Proxy({} as Record<string, string>, {
+      get: (_, name) => {
+        if (typeof name !== 'string') return undefined;
+        seen.push(name.toUpperCase());
+        return `\0${seen.length - 1}\0`;
+      },
+    }),
+    { processEnvFallback: false },
+  );
+  const pieces = marked.split(/\0(\d+)\0/);
+  return {
+    text: pieces.filter((_, i) => i % 2 === 0),
+    names: pieces.filter((_, i) => i % 2 === 1).map((i) => seen[Number(i)]!),
+  };
+}
+
+const references = (value: string) => placeholders(value).names;
+
+function eachString(
+  value: unknown,
+  visit: (path: Path, value: string) => void,
+  path: Path = [],
+): void {
+  if (typeof value === 'string') visit(path, value);
+  else if (value && typeof value === 'object')
+    for (const [key, item] of Object.entries(value))
+      eachString(item, visit, [...path, key]);
+}
+
+// An MCP server's environment and headers name their credentials freely.
+const isServerSecrets = (path: Path) =>
+  path[0] === 'mcpServers' &&
+  path.length >= 3 &&
+  (path.at(-1) === 'env' || path.at(-1) === 'headers');
+
+const isCredentialField = (path: Path) =>
+  isCredentialName(path.at(-1) ?? '') ||
+  (path[0] === 'mcpServers' &&
+    path.slice(2).some((key) => key === 'env' || key === 'headers')) ||
+  (path[0] === 'channels' &&
+    path.length === 3 &&
+    CHANNEL_CREDENTIALS.has(path[2]!));
+
+// The variables that hold a credential: by name, by a key that names them,
+// by a credential field that references them, and by a `settings.env` entry
+// that copies one of them.
+function hiddenVariables(sources: unknown[]): (name: string) => boolean {
+  const names = new Set<string>();
+  for (const source of sources)
+    eachString(source, (path, value) => {
+      if (NAMES_A_VARIABLE.test(path.at(-1) ?? '')) {
+        names.add(value.toUpperCase());
+        names.add(value.trim().toUpperCase());
+      }
+      if (isCredentialField(path))
+        for (const name of references(value)) names.add(name);
+    });
+  const hidden = (name: string) =>
+    isCredentialName(name) || names.has(name.toUpperCase());
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const source of sources) {
+      const env = (source as Json)['env'];
+      if (!env || typeof env !== 'object') continue;
+      for (const [name, value] of Object.entries(env))
+        if (
+          typeof value === 'string' &&
+          !hidden(name) &&
+          references(value).some(hidden)
+        ) {
+          names.add(name.toUpperCase());
+          grew = true;
+        }
+    }
+  }
+  return hidden;
+}
+
+// What each source put in place of a hidden variable as it loaded: the
+// value then may differ from the variable's value now.
+function resolvedSecrets(
+  raw: unknown,
+  resolved: unknown,
+  hidden: (name: string) => boolean,
+  secrets: Set<string>,
+): void {
+  if (typeof raw === 'string' && typeof resolved === 'string') {
+    const { text, names } = placeholders(raw);
+    if (raw === resolved || !names.some(hidden)) return;
+    const escape = (part: string) =>
+      part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const values = new RegExp(
+      `^${text.map(escape).join('([\\s\\S]*?)')}$`,
+    ).exec(resolved);
+    names.forEach((name, i) => {
+      const value = values?.[i + 1];
+      if (value === undefined || !hidden(name)) return;
+      // An unset variable leaves its placeholder in place.
+      if ([`$${name}`, `\${${name}}`].includes(value.toUpperCase())) return;
+      secrets.add(value);
+    });
+  } else if (
+    raw &&
+    resolved &&
+    typeof raw === 'object' &&
+    typeof resolved === 'object'
+  )
+    for (const [key, item] of Object.entries(raw))
+      resolvedSecrets(item, (resolved as Json)[key], hidden, secrets);
+}
+
+/**
+ * What a Mod reads of the environment and the settings, with the
+ * credentials this session's own settings and environment identify left
+ * out. It is a best effort, decided from what is current: a credential the
+ * settings do not identify, or one inherited from a process whose settings
+ * differ, can stay readable.
+ */
+export function modHostReads(
+  settings: LoadedSettings,
+  env: NodeJS.ProcessEnv = process.env,
+): ModHostReads {
+  const includeProject = settings.isTrusted && settings.workspaceSettingsActive;
+  const rule = () => {
+    const scopes = [
+      settings.systemDefaults,
+      settings.user,
+      ...(includeProject ? [settings.workspace] : []),
+      settings.system,
+    ];
+    const hidden = hiddenVariables([
+      settings.merged,
+      ...scopes.map((scope) => scope.originalSettings),
+    ]);
+    const secrets = new Set<string>();
+    for (const [name, value] of Object.entries(env))
+      if (value && hidden(name)) secrets.add(value);
+    for (const scope of scopes)
+      resolvedSecrets(scope.originalSettings, scope.settings, hidden, secrets);
+    const held = [...secrets].filter(
+      (secret) => secret.length >= MIN_SECRET_LENGTH,
+    );
+    const holdsSecret = (value: string) =>
+      held.some((secret) => value.includes(secret));
+    return { hidden, holdsSecret };
+  };
+
+  const withoutCredentials = (
+    value: unknown,
+    drops: (path: Path, value: string) => boolean,
+    path: Path = [],
+  ): unknown => {
+    const kept = (item: unknown, at: Path) =>
+      isServerSecrets(at) || (typeof item === 'string' && drops(at, item))
+        ? []
+        : [withoutCredentials(item, drops, at)];
+    if (Array.isArray(value))
+      return value.flatMap((item, i) => kept(item, [...path, String(i)]));
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(
+      Object.entries(value).flatMap(([key, item]) =>
+        kept(item, [...path, key]).map((clean) => [key, clean]),
+      ),
+    );
+  };
+
+  return {
+    env: (name) => {
+      const value = env[name];
+      if (typeof value !== 'string') return undefined;
+      const { hidden, holdsSecret } = rule();
+      return hidden(name) || holdsSecret(value) ? undefined : value;
+    },
+    settings: () => {
+      const { hidden, holdsSecret } = rule();
+      const drops = (path: Path, value: string) =>
+        isCredentialField(path) ||
+        (path.length === 2 && path[0] === 'env' && hidden(path[1]!)) ||
+        holdsSecret(value);
+      const clean = (value: unknown) =>
+        withoutCredentials(value, drops) as Json;
+      // System defaults name no source a Mod reads; they still count in
+      // the merge. An untrusted folder's settings do not apply.
+      const layers: ModSettingsLayer[] = [
+        { source: 'user' as const, settings: settings.user.settings },
+        ...(includeProject
+          ? [
+              {
+                source: 'project' as const,
+                settings: settings.workspace.settings,
+              },
+            ]
+          : []),
+        { source: 'policy' as const, settings: settings.system.settings },
+      ]
+        .filter((layer) => Object.keys(layer.settings).length)
+        .map((layer) => ({ ...layer, settings: clean(layer.settings) }));
+      return { layers, merged: clean(settings.merged) };
+    },
+  };
+}
