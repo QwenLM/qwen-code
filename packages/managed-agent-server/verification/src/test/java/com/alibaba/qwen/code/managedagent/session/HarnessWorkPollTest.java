@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
@@ -9,11 +10,13 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Place
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -132,6 +135,35 @@ class HarnessWorkPollTest {
         release.countDown();
         verify(requests, timeout(5_000)).undeliver("boot-b", List.of(request));
         assertThat(second).isNotDone();
+    }
+
+    @Test
+    void aDeliveredBodyGetsItsWriterTokenIssuedAgainForTheDeliveringPlacement() throws Exception {
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setToken("test-token");
+        properties.getHarness().setCapabilityDigest(DIGEST);
+        properties.getSessionStore().setBindingKey("binding-key-".repeat(4));
+        properties.getSessionStore().setWorkspaceId("default-workspace");
+        var bound = new HarnessWorkPoll(placements, requests, harness, properties);
+        try {
+            byte[] stored = "{\"sessionId\":\"held\",\"managedSessionStore\":{\"tenantId\":\"t\"}}"
+                    .getBytes(StandardCharsets.UTF_8);
+            byte[] decision = "{\"decision\":\"approve\"}".getBytes(StandardCharsets.UTF_8);
+            when(requests.deliver("boot-b", 32, 16L << 20)).thenReturn(List.of(
+                    new Request("t", "held", "load", 7, 99, new Exchange("POST", "/session/held/load", Map.of(), stored)),
+                    new Request("t", "held", "decide", 7, 99, new Exchange("POST", "/x", Map.of(), decision))));
+            when(placements.get("t", "held")).thenReturn(new Placement("t", "held", "ws", "pod-b", "boot-b", 7, "ACTIVE"));
+
+            var items = bound.poll("test-token", holderPoll(0)).get(5, TimeUnit.SECONDS).requests();
+
+            var load = new ObjectMapper().readTree(items.get(0).body());
+            assertThat(load.path("managedSessionStore").path("writerToken").asText()).isEqualTo(
+                    new WriterCredentialPolicy(properties).issue("t", "ws", "held", "pod-b", "boot-b", 7));
+            assertThat(load.path("sessionId").asText()).isEqualTo("held");
+            assertThat(items.get(1).body()).isSameAs(decision);
+        } finally {
+            bound.shutdown();
+        }
     }
 
     @Test

@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredentials;
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
@@ -50,6 +52,7 @@ public class HarnessWorkPoll {
     private final HarnessRequestStore requests;
     private final HarnessConnector harness;
     private final ManagedAgentSettings settings;
+    private final WriterCredentialPolicy credentials;
     private final ConcurrentMap<ProcessKey, Waiter> waiters = new ConcurrentHashMap<>();
     private final ConcurrentMap<ProcessKey, Waiter> inFlight = new ConcurrentHashMap<>();
     private final AtomicBoolean wakePending = new AtomicBoolean();
@@ -91,6 +94,7 @@ public class HarnessWorkPoll {
         this.requests = requests;
         this.harness = harness;
         this.settings = settings;
+        this.credentials = new WriterCredentialPolicy(settings);
         harness.onClaimDemand(this::wake);
     }
 
@@ -199,18 +203,21 @@ public class HarnessWorkPoll {
                         failure.getMessage(), failure);
                 offers = List.of();
             }
-            List<Request> delivered;
+            List<Request> delivered = List.of();
+            List<RequestItem> items = List.of();
             try {
                 delivered = deliver(waiter.poll());
+                items = items(waiter.poll(), delivered);
             } catch (RuntimeException failure) {
                 LOG.warn("work poll could not deliver requests instance={} failure={}", waiter.poll().instanceId(),
                         failure.getMessage(), failure);
+                undeliver(waiter.poll(), delivered);
                 delivered = List.of();
+                items = List.of();
             }
-            if (!offers.isEmpty() || !delivered.isEmpty() || System.currentTimeMillis() >= waiter.deadline()) {
+            if (!offers.isEmpty() || !items.isEmpty() || System.currentTimeMillis() >= waiter.deadline()) {
                 waiters.remove(waiter.key(), waiter);
-                if (!waiter.reply().complete(new Reply(offers, delivered.stream().map(HarnessWorkPoll::item).toList()))
-                        && !delivered.isEmpty()) {
+                if (!waiter.reply().complete(new Reply(offers, items)) && !delivered.isEmpty()) {
                     undeliver(waiter.poll(), delivered);
                 }
                 return true;
@@ -286,10 +293,24 @@ public class HarnessWorkPoll {
         }
     }
 
-    private static RequestItem item(Request request) {
-        return new RequestItem(request.requestId(), request.tenantId(), request.sessionId(), request.placementEpoch(),
-                request.exchange().method(), request.exchange().path(), request.exchange().headers(),
-                request.exchange().body(), request.deadline());
+    /** The channel stored each body without its writer token; it is issued again for the delivering placement. */
+    private List<RequestItem> items(Poll poll, List<Request> delivered) {
+        List<RequestItem> items = new ArrayList<>();
+        for (Request request : delivered) {
+            byte[] body = HolderRequestCredentials.restore(request.exchange().body(), () -> credentials.issue(
+                    request.tenantId(), workspace(request), request.sessionId(), poll.instanceId(), poll.bootId(),
+                    request.placementEpoch()));
+            items.add(new RequestItem(request.requestId(), request.tenantId(), request.sessionId(),
+                    request.placementEpoch(), request.exchange().method(), request.exchange().path(),
+                    request.exchange().headers(), body, request.deadline()));
+        }
+        return items;
+    }
+
+    private String workspace(Request request) {
+        Placement placement = placements.get(request.tenantId(), request.sessionId());
+        return placement == null || placement.workspaceId() == null
+                ? settings.getSessionStore().getWorkspaceId() : placement.workspaceId();
     }
 
     private Map<String, Object> load(Placement placement) {
