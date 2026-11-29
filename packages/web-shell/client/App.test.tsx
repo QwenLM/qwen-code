@@ -2678,12 +2678,10 @@ vi.doMock('./components/StreamingStatus', async () => {
     StreamingStatus: ({
       startedAt,
       hasActivePrompt,
-      showPhrase,
       trailing,
     }: {
       startedAt?: number;
       hasActivePrompt?: boolean;
-      showPhrase?: boolean;
       trailing?: import('react').ReactNode;
     }) =>
       React.createElement(
@@ -2692,7 +2690,6 @@ vi.doMock('./components/StreamingStatus', async () => {
           'data-testid': 'streaming-status',
           'data-started-at': startedAt,
           'data-has-active-prompt': String(hasActivePrompt === true),
-          'data-show-phrase': String(showPhrase !== false),
         },
         testState.renderStreamingTrailing ? trailing : null,
       ),
@@ -18651,50 +18648,27 @@ describe('App conversation indicator keep-alive (#9487)', () => {
     );
   });
 
-  it.each([false, true, undefined])(
-    'applies loading phrase visibility (%s) before host customization',
-    async (enabled) => {
-      testState.sessionHasActivePrompt = true;
-      testState.settings =
-        enabled === undefined
-          ? []
-          : [
-              {
-                key: 'ui.accessibility.enableLoadingPhrases',
-                type: 'boolean',
-                label: 'Enable Loading Phrases',
-                category: 'UI',
-                requiresRestart: true,
-                default: true,
-                values: { effective: enabled },
-              },
-            ];
-      const loadingPhrases = () => ['Custom loading phrase'];
-      const { container, rerender } = renderApp({ loadingPhrases });
-      await flush();
-      const status = () =>
-        container.querySelector('[data-testid="streaming-status"]');
-      expect(status()?.getAttribute('data-show-phrase')).toBe(
-        String(enabled !== false),
-      );
-      testState.settings = [
-        {
-          key: 'ui.accessibility.enableLoadingPhrases',
-          type: 'boolean',
-          label: 'Enable Loading Phrases',
-          category: 'UI',
-          requiresRestart: true,
-          default: true,
-          values: { effective: enabled === false },
-        },
-      ];
-      rerender({ loadingPhrases });
-      await flush();
-      expect(status()?.getAttribute('data-show-phrase')).toBe(
-        String(enabled === false),
-      );
-    },
-  );
+  it('ignores deprecated loadingPhrases prop and legacy enableLoadingPhrases setting', async () => {
+    testState.sessionHasActivePrompt = true;
+    testState.settings = [
+      {
+        key: 'ui.accessibility.enableLoadingPhrases',
+        type: 'boolean',
+        label: 'Enable Loading Phrases (deprecated)',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        values: { effective: true },
+      },
+    ];
+    const loadingPhrases = vi.fn(() => ['Custom loading phrase']);
+    const { container } = renderApp({ loadingPhrases });
+    await flush();
+    expect(
+      container.querySelector('[data-testid="streaming-status"]'),
+    ).not.toBeNull();
+    expect(loadingPhrases).not.toHaveBeenCalled();
+  });
 
   it('keeps the indicator mounted and composer running through a silent gap', async () => {
     const composerFooterProps: WebShellComposerToolbarRenderInfo[] = [];
@@ -50334,6 +50308,90 @@ describe('App session callbacks', () => {
     expect(swipe(drawer)).toBe(false);
     // The page behind the drawer must stay locked.
     expect(swipe(document.body)).toBe(true);
+  });
+
+  it('allows touch scrolling and preserves the sidebar drawer on Escape while a session action sheet or dropdown menu is open', async () => {
+    const shellRef = createRef<WebShellApi>();
+    const { container } = renderApp({ sidebar: true, shellRef });
+    await flush();
+
+    await act(async () => {
+      shellRef.current?.openSessionDrawer();
+      await Promise.resolve();
+    });
+    const drawer = container.querySelector(
+      '[data-sidebar-shell][role="dialog"]',
+    );
+    expect(drawer).not.toBeNull();
+
+    // Simulate a portaled SessionActionSheet and DropdownMenu mounted outside
+    // [data-sidebar-shell].
+    const sheet = document.createElement('div');
+    sheet.setAttribute('data-web-shell-session-action-sheet', '');
+    sheet.setAttribute('data-state', 'open');
+    const sheetChild = document.createElement('div');
+    sheet.appendChild(sheetChild);
+    const menu = document.createElement('div');
+    menu.setAttribute('data-slot', 'dropdown-menu-content');
+    menu.setAttribute('data-state', 'open');
+    const menuChild = document.createElement('div');
+    menu.appendChild(menuChild);
+    document.body.append(sheet, menu);
+
+    try {
+      const swipe = (target: EventTarget | null) => {
+        const event = new Event('touchmove', {
+          bubbles: true,
+          cancelable: true,
+        });
+        target?.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+
+      expect(swipe(sheet)).toBe(false);
+      expect(swipe(sheetChild)).toBe(false);
+      expect(swipe(menu)).toBe(false);
+      expect(swipe(menuChild)).toBe(false);
+
+      // Escape fired from the underlying sidebar trigger must not close the
+      // mobile sidebar drawer while the session action sheet or dropdown menu
+      // is open.
+      act(() => {
+        drawer!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await flush();
+      expect(
+        container.querySelector('[data-sidebar-shell][role="dialog"]'),
+      ).not.toBeNull();
+
+      sheet.remove();
+      act(() => {
+        drawer!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await flush();
+      expect(
+        container.querySelector('[data-sidebar-shell][role="dialog"]'),
+      ).not.toBeNull();
+
+      // Once every overlay is gone, Escape closes the sidebar drawer itself.
+      menu.remove();
+      act(() => {
+        drawer!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await flush();
+      expect(
+        container.querySelector('[data-sidebar-shell][role="dialog"]'),
+      ).toBeNull();
+    } finally {
+      sheet.remove();
+      menu.remove();
+    }
   });
 
   it('keeps the real session search scrollable and dismissible over the drawer', async () => {
