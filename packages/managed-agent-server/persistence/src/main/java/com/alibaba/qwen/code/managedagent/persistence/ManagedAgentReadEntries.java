@@ -5,12 +5,12 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOpera
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
-import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
@@ -133,7 +133,7 @@ class ManagedAgentReadEntries {
         return sessionQueries.findChildWorkspaceCwd(tenantId, parentSessionId, childRunId);
     }
 
-    public StoreModels.SessionLineage findChildLineage(String tenantId, String sessionId) {
+    public SessionLineage findChildLineage(String tenantId, String sessionId) {
         return sessionQueries.findChildLineage(tenantId, sessionId);
     }
 
