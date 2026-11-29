@@ -10,7 +10,6 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
@@ -23,7 +22,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-/** Read-only Session and Turn delegates. Transactional entries stay on the facade. */
+/** Read-only Session, Turn, Workspace, and event delegates. Transactional entries stay on the facade. */
 class ManagedAgentReadEntries {
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionQueries sessionQueries;
@@ -119,22 +118,6 @@ class ManagedAgentReadEntries {
     public WebShellApprovalSelection findTurnApprovalSelection(String tenantId, String sessionId,
             String promptId) {
         return sessionQueries.findTurnApprovalSelection(tenantId, sessionId, promptId);
-    }
-
-    public JdbcSessionWorktreeStore.Descriptor findSessionWorktree(String tenantId, String sessionId) {
-        return sessionQueries.findSessionWorktree(tenantId, sessionId);
-    }
-
-    public Map<String, JdbcSessionWorktreeStore.Descriptor> findSessionWorktrees(String tenantId, List<String> sessionIds) {
-        return sessionQueries.findSessionWorktrees(tenantId, sessionIds);
-    }
-
-    public String findChildWorkspaceCwd(String tenantId, String parentSessionId, String childRunId) {
-        return sessionQueries.findChildWorkspaceCwd(tenantId, parentSessionId, childRunId);
-    }
-
-    public SessionLineage findChildLineage(String tenantId, String sessionId) {
-        return sessionQueries.findChildLineage(tenantId, sessionId);
     }
 
     public boolean hasCompletedWorkspaceClose(String tenantId, String sessionId) {
