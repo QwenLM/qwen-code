@@ -2109,6 +2109,14 @@ jobs:
         env:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
+          # Skip scripts/prepare.js's full build/bundle/husky during pnpm
+          # install because this step runs `npm run build` explicitly right
+          # below. Without this, pnpm install ran a complete build+bundle and
+          # the explicit build ran a SECOND full build (~22-25m instead of
+          # ~10-12m), AND a deterministic compile error failed inside pnpm
+          # install, triggering the ETXTBSY retry loop and reporting
+          # failure_phase=install instead of build.
+          QWEN_SKIP_PREPARE: '1'
         run: |-
           set -euo pipefail
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
@@ -2133,7 +2141,7 @@ jobs:
             install_attempt=1
             while :; do
               printf '%s\n' '$ corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only --store-dir "$RUNNER_TEMP/pnpm-store"'
-              runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+              QWEN_SKIP_PREPARE=1 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
                 corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only \
                 --store-dir "$RUNNER_TEMP/pnpm-store"
               install_status=$?
@@ -4199,6 +4207,15 @@ jobs:
         env:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
+          # Skip scripts/prepare.js's full build/bundle/husky during pnpm
+          # install because this step runs `npm run build` explicitly right
+          # below. Without this, every verify round paid for TWO full monorepo
+          # builds (~22-25m observed on hz14-hz16), AND a deterministic compile
+          # error failed inside pnpm install — triggering the ETXTBSY retry
+          # loop (wiping node_modules and compiling a second time) and
+          # misattributing the failure to failure_phase=install instead of
+          # build.
+          QWEN_SKIP_PREPARE: '1'
         run: |-
           set -euo pipefail
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
@@ -4241,7 +4258,7 @@ jobs:
             install_attempt=1
             while :; do
               printf '%s\n' '$ corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only --store-dir "$RUNNER_TEMP/pnpm-store"'
-              runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+              QWEN_SKIP_PREPARE=1 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
                 corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only \
                 --store-dir "$RUNNER_TEMP/pnpm-store"
               install_status=$?
