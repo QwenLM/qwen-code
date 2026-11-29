@@ -1451,10 +1451,20 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       writeFileSync(join(stage, 'home', 'node', '.ssh', 'id_rsa'), 'PRIVATE\n');
       writeFileSync(join(stage, 'tmp', 'leftover.tmp'), 'junk\n');
 
+      const tarCreatePrefix =
+        process.platform === 'darwin'
+          ? ['--no-xattrs', '--no-mac-metadata']
+          : [];
+      const tarCreateEnv =
+        process.platform === 'darwin'
+          ? { ...process.env, COPYFILE_DISABLE: '1' }
+          : process.env;
       const rootfsTar = join(root, 'golden-rootfs.tar');
-      const tarRes = spawnSync('tar', ['-cf', rootfsTar, '-C', stage, '.'], {
-        encoding: 'utf8',
-      });
+      const tarRes = spawnSync(
+        'tar',
+        [...tarCreatePrefix, '-cf', rootfsTar, '-C', stage, '.'],
+        { encoding: 'utf8', env: tarCreateEnv },
+      );
       expect(tarRes.status, tarRes.stderr).toBe(0);
       const tarSha = sha256File(rootfsTar);
 
@@ -1539,7 +1549,11 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
         '#!/bin/sh\n',
       );
       const incompleteTar = join(root, 'incomplete.tar');
-      spawnSync('tar', ['-cf', incompleteTar, '-C', incompleteStage, '.']);
+      spawnSync(
+        'tar',
+        [...tarCreatePrefix, '-cf', incompleteTar, '-C', incompleteStage, '.'],
+        { env: tarCreateEnv },
+      );
       expect(() =>
         buildGoldenExt4Image({
           sourceTarPath: incompleteTar,
@@ -1733,8 +1747,16 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
         const fmtTar = join(root, `benign-${fmt}.tar`);
         const fmtRes = spawnSync(
           'tar',
-          [`--format=${fmt}`, '-cf', fmtTar, '-C', stage, 'usr/bin/git'],
-          { encoding: 'utf8' },
+          [
+            ...tarCreatePrefix,
+            `--format=${fmt}`,
+            '-cf',
+            fmtTar,
+            '-C',
+            stage,
+            'usr/bin/git',
+          ],
+          { encoding: 'utf8', env: tarCreateEnv },
         );
         if (fmtRes.status === 0) {
           expect(validateRootfsTarArchive(fmtTar).entryCount).toBeGreaterThan(

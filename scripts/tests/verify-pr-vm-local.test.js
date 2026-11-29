@@ -771,4 +771,87 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
     },
     30_000,
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'uses short /tmp/qc-vm as default macOS vfkit jail base so socket paths stay below macOS 103-byte sun_path limit',
+    async () => {
+      const root = makeTempDir('vlocal-macjail-');
+      const repoDir = join(root, 'repo');
+      const { baseRefOid, headRefOid } = makeFixtureRepo(repoDir);
+      const assetsDir = join(root, 'assets');
+      const binDir = join(root, 'bin');
+      mkdirSync(assetsDir, { mode: 0o700 });
+      mkdirSync(binDir, { mode: 0o700 });
+      writeFileSync(join(assetsDir, 'golden-Image'), 'k', { mode: 0o444 });
+      writeFileSync(join(assetsDir, 'golden-rootfs.ext4'), 'r', {
+        mode: 0o444,
+      });
+      writeFileSync(join(assetsDir, 'golden-initramfs.cpio.gz'), 'i', {
+        mode: 0o444,
+      });
+      const vfBin = join(binDir, 'vfkit');
+      writeFileSync(vfBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const ctxPath = join(root, 'ctx.json');
+      const ctxText = `${JSON.stringify({ baseRefOid, headRefOid })}\n`;
+      writeFileSync(ctxPath, ctxText, { mode: 0o600 });
+
+      let observedPlan = null;
+      const res = await runLocalMicrovmRound({
+        pr: 186499,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'https://api.example.test/v1',
+        outDir: join(root, 'out'),
+        skipPrepare: true,
+        contextPath: ctxPath,
+        contextSha256: sha256Text(ctxText),
+        skipGuard: true,
+        enableDepGateway: true,
+        env: { REVIEW_OPENAI_API_KEY: 'dummy', PATH: binDir },
+        homeDir: root,
+        platform: 'darwin',
+        arch: 'arm64',
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: () => ({
+          platform: 'darwin',
+          arch: 'arm64',
+          kvmAvailable: false,
+          vfkitAvailable: true,
+          seatbeltEnforcing: true,
+          providerConfigured: false,
+          vfkit: {
+            available: true,
+            vfkitBin: vfBin,
+            vfkitVersion: 'vfkit version: v0.6.4',
+            hasVirtualizationEntitlement: true,
+            seatbeltBinaryOk: true,
+            seatbeltEnforcing: true,
+            reasons: [],
+          },
+        }),
+        runRound: async ({ plan }) => {
+          observedPlan = plan;
+          return {
+            ok: true,
+            outputStatus: 'complete',
+            teardownStatus: 'destroyed',
+            checkExitCode: 0,
+            sourceRootfsUnchanged: true,
+            errors: [],
+          };
+        },
+      });
+      expect(res.ok, JSON.stringify(res.errors)).toBe(true);
+      expect(observedPlan).not.toBeNull();
+      expect(observedPlan.socketDir).toMatch(
+        /^\/(?:private\/)?tmp\/qc-vm\/p186499-[0-9a-f]{6}\/s$/,
+      );
+      for (const sock of observedPlan.ownershipTemplate.socketPaths) {
+        expect(Buffer.byteLength(sock)).toBeLessThan(100);
+      }
+      rmSync(join('/tmp/qc-vm', res.runId), { recursive: true, force: true });
+    },
+  );
 });

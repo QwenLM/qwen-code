@@ -1779,6 +1779,60 @@ describe('verify-pr-vm-host asset staging, rollback, and runner integration', ()
           homeDir: root,
         }),
       ).toThrow(/positive integer/);
+
+      // macOS defaults recognize golden-Image and never dereference untrusted symlinks
+      // or explicit --vfkit-bin symlinks (only auto-discovered standard Homebrew Cellar links).
+      const macAssets = join(root, 'mac-assets');
+      mkdirSync(macAssets, { mode: 0o700 });
+      const macKernel = join(macAssets, 'golden-Image');
+      writeFileSync(macKernel, 'arm64-image', { mode: 0o444 });
+      const untrustedBinDir = join(root, 'untrusted-bin');
+      mkdirSync(untrustedBinDir, { mode: 0o700 });
+      const fakeVfTarget = join(root, 'real-vfkit');
+      writeFileSync(fakeVfTarget, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const untrustedVfSym = join(untrustedBinDir, 'vfkit');
+      symlinkSync(fakeVfTarget, untrustedVfSym);
+
+      const dMacUntrusted = discoverLocalVmDefaults({
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { PATH: untrustedBinDir },
+        homeDir: root,
+        standardBinDirs: [untrustedBinDir],
+        assetSearchDirs: [macAssets],
+      });
+      expect(dMacUntrusted.kernelPath).toBe(macKernel);
+      // Untrusted symlink outside standard Homebrew prefixes is NOT dereferenced
+      expect(dMacUntrusted.vfkitBin).toBe(untrustedVfSym);
+
+      // Explicit --vfkit-bin symlink is preserved as-is so probeHostCapabilities refuses it
+      const dMacExplicit = discoverLocalVmDefaults({
+        platform: 'darwin',
+        arch: 'arm64',
+        vfkitBin: '/opt/homebrew/bin/vfkit',
+        env: { PATH: '' },
+        homeDir: root,
+        assetSearchDirs: [macAssets],
+      });
+      expect(dMacExplicit.vfkitBin).toBe('/opt/homebrew/bin/vfkit');
+
+      // On a real macOS host with Homebrew vfkit installed, auto-discovery resolves
+      // /opt/homebrew/bin/vfkit -> /opt/homebrew/Cellar/vfkit/<ver>/bin/vfkit
+      if (
+        process.platform === 'darwin' &&
+        existsSync('/opt/homebrew/bin/vfkit')
+      ) {
+        const dMacBrew = discoverLocalVmDefaults({
+          platform: 'darwin',
+          arch: 'arm64',
+          env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin' },
+          homeDir: root,
+          assetSearchDirs: [macAssets],
+        });
+        expect(dMacBrew.vfkitBin).toMatch(
+          /^\/opt\/homebrew\/Cellar\/vfkit\/[^/]+\/bin\/vfkit$/,
+        );
+      }
     },
   );
 });

@@ -364,21 +364,29 @@ def ensure_traverse_ancestors(target_dir):
 
 
 def resolve_drop_user():
-    """Returns `(pw_name, uid, gid)` when running as guest root with a non-root user."""
+    """Returns `(pw_name, uid, gid)` when running as guest root with a non-root user.
+
+    Honors explicit `QWEN_VERIFY_AGENT_USER` when set; otherwise prefers `node`
+    (Debian Bookworm Node images) and falls back to `nobody` (Alpine/minimal
+    images) so untrusted PR code does not silently execute as guest UID 0.
+    """
     if os.geteuid() != 0:
         return None
     if os.environ.get("QWEN_VERIFY_KEEP_ROOT") == "1":
         return None
-    username = os.environ.get("QWEN_VERIFY_AGENT_USER", "node").strip()
-    if not username:
-        return None
-    try:
-        pw = pwd.getpwnam(username)
-    except KeyError:
-        return None
-    if pw.pw_uid == 0:
-        return None
-    return (pw.pw_name, pw.pw_uid, pw.pw_gid)
+    explicit = os.environ.get("QWEN_VERIFY_AGENT_USER")
+    if explicit is not None:
+        candidates = (explicit.strip(),) if explicit.strip() else ()
+    else:
+        candidates = ("node", "nobody")
+    for username in candidates:
+        try:
+            pw = pwd.getpwnam(username)
+        except KeyError:
+            continue
+        if pw.pw_uid != 0:
+            return (pw.pw_name, pw.pw_uid, pw.pw_gid)
+    return None
 
 
 def _is_regular_file_nofollow(path):

@@ -68,7 +68,12 @@ const DEFAULT_ENV_BIN = '/usr/bin/env';
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const LINUX_STANDARD_BIN_DIRS = ['/usr/local/bin', '/opt/qwen-verify/bin'];
 const DARWIN_STANDARD_BIN_DIRS = ['/opt/homebrew/bin', '/usr/local/bin'];
-const DEFAULT_KERNEL_FILENAMES = ['golden-vmlinuz', 'golden-vmlinuz-virt'];
+const DARWIN_HOMEBREW_PREFIXES = ['/opt/homebrew', '/usr/local'];
+const DEFAULT_KERNEL_FILENAMES = [
+  'golden-vmlinuz',
+  'golden-vmlinuz-virt',
+  'golden-Image',
+];
 const DEFAULT_ROOTFS_FILENAMES = ['golden-node22.ext4', 'golden-rootfs.ext4'];
 const DEFAULT_INITRAMFS_FILENAMES = [
   'golden-initramfs.cpio.gz',
@@ -759,7 +764,33 @@ function parsePositiveEnvInt(label, rawValue) {
   return num;
 }
 
-function findLocalBinary(binaryName, { explicitPath, envPath, fallbackDirs }) {
+function resolveTrustedHomebrewCellarBinary(candidate, binaryName) {
+  if (!candidate) return null;
+  for (const prefix of DARWIN_HOMEBREW_PREFIXES) {
+    if (candidate !== join(prefix, 'bin', binaryName)) continue;
+    try {
+      const st = lstatSync(candidate);
+      if (!st.isSymbolicLink()) return null;
+      const real = realpathSync(candidate);
+      const cellarRoot = realpathSync(join(prefix, 'Cellar', binaryName));
+      if (
+        withinDir(cellarRoot, real) &&
+        basename(real) === binaryName &&
+        isRegularExecutable(real).ok
+      ) {
+        return real;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function findLocalBinary(
+  binaryName,
+  { explicitPath, envPath, fallbackDirs, platform = process.platform },
+) {
   if (typeof explicitPath === 'string' && explicitPath.trim() !== '') {
     return explicitPath.trim();
   }
@@ -772,6 +803,20 @@ function findLocalBinary(binaryName, { explicitPath, envPath, fallbackDirs }) {
     const candidate = join(dir, binaryName);
     if (isRegularExecutable(candidate).ok) {
       return candidate;
+    }
+  }
+  if (platform === 'darwin') {
+    for (const candidate of [
+      fromPath,
+      ...fallbackDirs.map((dir) => (dir ? join(dir, binaryName) : null)),
+    ]) {
+      const cellarReal = resolveTrustedHomebrewCellarBinary(
+        candidate,
+        binaryName,
+      );
+      if (cellarReal) {
+        return cellarReal;
+      }
     }
   }
   return fromPath;
@@ -856,6 +901,7 @@ export function discoverLocalVmDefaults({
           explicitPath: vfkitBin ?? env.QWEN_VERIFY_VFKIT_BIN,
           envPath,
           fallbackDirs: binDirs,
+          platform,
         })
       : null;
 

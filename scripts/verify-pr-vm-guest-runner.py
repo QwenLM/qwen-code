@@ -120,6 +120,36 @@ def inject_entropy(entropy_hex, urandom_path="/dev/urandom"):
     return {"bytes": len(raw), "written": written, "error": error_message}
 
 
+KERNEL_TUNNEL_FALLBACK_IFACES = frozenset(
+    {"sit0", "tunl0", "ip6tnl0", "gre0", "gretap0", "ip6gre0", "erspan0"}
+)
+
+
+def _is_inactive_kernel_tunnel_placeholder(sys_net_dir, iface):
+    """Returns True only for built-in kernel tunnel fallback devices (e.g. sit0
+    compiled into standard Linux/VZ kernels) that have no backing hardware
+    device, are administratively DOWN (IFF_UP == 0), and are not Ethernet."""
+    if iface not in KERNEL_TUNNEL_FALLBACK_IFACES:
+        return False
+    iface_dir = os.path.join(sys_net_dir, iface)
+    if os.path.exists(os.path.join(iface_dir, "device")):
+        return False
+    flags_path = os.path.join(iface_dir, "flags")
+    type_path = os.path.join(iface_dir, "type")
+    try:
+        with open(flags_path, "r", encoding="utf-8") as fp:
+            flags = int(fp.read().strip(), 16)
+        with open(type_path, "r", encoding="utf-8") as fp:
+            arp_type = int(fp.read().strip(), 10)
+    except (OSError, ValueError):
+        return False
+    if (flags & 0x1) != 0:
+        return False
+    if arp_type == 1:
+        return False
+    return True
+
+
 def inspect_guest_isolation(sys_net_dir="/sys/class/net", proc_mounts="/proc/mounts"):
     net_inspected = False
     interfaces = []
@@ -129,7 +159,15 @@ def inspect_guest_isolation(sys_net_dir="/sys/class/net", proc_mounts="/proc/mou
             net_inspected = True
         except OSError:
             net_inspected = False
-    non_loopback = [iface for iface in interfaces if iface != "lo"]
+    ignored_tunnels = []
+    non_loopback = []
+    for iface in interfaces:
+        if iface == "lo":
+            continue
+        if _is_inactive_kernel_tunnel_placeholder(sys_net_dir, iface):
+            ignored_tunnels.append(iface)
+            continue
+        non_loopback.append(iface)
     no_nic = net_inspected and len(non_loopback) == 0
 
     mounts_inspected = False
@@ -149,6 +187,7 @@ def inspect_guest_isolation(sys_net_dir="/sys/class/net", proc_mounts="/proc/mou
         "mountsInspected": mounts_inspected,
         "interfaces": interfaces,
         "nonLoopbackInterfaces": non_loopback,
+        "ignoredInactiveKernelTunnels": ignored_tunnels,
         "noNic": no_nic,
         "sharedMounts": shared_mounts,
         "hasDirectoryShare": (not mounts_inspected) or len(shared_mounts) > 0,

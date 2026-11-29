@@ -989,7 +989,11 @@ export async function runLocalMicrovmRound({
     };
   }
   const defaultJailBase =
-    platform === 'darwin' ? join(tmpdir(), 'qc-vm') : '/tmp/qc-vm-jail';
+    platform === 'darwin'
+      ? existsSync('/tmp')
+        ? '/tmp/qc-vm'
+        : join(tmpdir(), 'qc-vm')
+      : '/tmp/qc-vm-jail';
   const resolvedJailBase = resolve(
     jailBaseDir ?? env.QWEN_VERIFY_JAIL_BASE_DIR ?? defaultJailBase,
   );

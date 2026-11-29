@@ -915,4 +915,57 @@ print(json.dumps({
       expect(res.tailHasPlaceholder).toBe(true);
     },
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'resolve_drop_user falls back from node to nobody when QWEN_VERIFY_AGENT_USER is unset, but honors explicit overrides',
+    () => {
+      const pyOut = execFileSync(
+        'python3',
+        [
+          '-c',
+          `import importlib.util, json, os, types
+spec = importlib.util.spec_from_file_location("gw", ${JSON.stringify(GUEST_WORKLOAD_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.os.geteuid = lambda: 0
+
+fake_pw = {
+    "nobody": types.SimpleNamespace(pw_name="nobody", pw_uid=65534, pw_gid=65534),
+}
+def fake_getpwnam(name):
+    if name in fake_pw:
+        return fake_pw[name]
+    raise KeyError(name)
+mod.pwd.getpwnam = fake_getpwnam
+
+os.environ.pop("QWEN_VERIFY_AGENT_USER", None)
+os.environ.pop("QWEN_VERIFY_KEEP_ROOT", None)
+r_fallback = mod.resolve_drop_user()
+
+fake_pw["node"] = types.SimpleNamespace(pw_name="node", pw_uid=1000, pw_gid=1000)
+r_prefers_node = mod.resolve_drop_user()
+
+os.environ["QWEN_VERIFY_AGENT_USER"] = "missing-custom-user"
+r_explicit_missing = mod.resolve_drop_user()
+
+os.environ.pop("QWEN_VERIFY_AGENT_USER", None)
+os.environ["QWEN_VERIFY_KEEP_ROOT"] = "1"
+r_keep_root = mod.resolve_drop_user()
+
+print(json.dumps({
+    "fallback": list(r_fallback) if r_fallback else None,
+    "prefersNode": list(r_prefers_node) if r_prefers_node else None,
+    "explicitMissing": list(r_explicit_missing) if r_explicit_missing else None,
+    "keepRoot": list(r_keep_root) if r_keep_root else None,
+}))`,
+        ],
+        { encoding: 'utf8' },
+      );
+      const parsed = JSON.parse(pyOut);
+      expect(parsed.fallback).toEqual(['nobody', 65534, 65534]);
+      expect(parsed.prefersNode).toEqual(['node', 1000, 1000]);
+      expect(parsed.explicitMissing).toBeNull();
+      expect(parsed.keepRoot).toBeNull();
+    },
+  );
 });
