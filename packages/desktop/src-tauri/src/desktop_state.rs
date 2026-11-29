@@ -233,10 +233,14 @@ impl SettingsStore {
         // snapshots in the opposite order and persist the older settings over
         // the newer one.
         self.with_settings_mut(|settings| {
-            update(settings);
-            let serialized = serde_json::to_string_pretty(&*settings)
+            let mut next = settings.clone();
+            update(&mut next);
+            let serialized = serde_json::to_string_pretty(&next)
                 .map_err(|error| format!("Failed to serialize desktop settings: {error}"))?;
-            write_atomic(&self.path, format!("{serialized}\n").as_bytes())
+            write_atomic(&self.path, format!("{serialized}\n").as_bytes())?;
+            // Catalog reads must only confirm settings that reached disk.
+            *settings = next;
+            Ok(())
         })
     }
 
