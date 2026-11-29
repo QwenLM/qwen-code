@@ -121,10 +121,18 @@ function sha256SingleLinkRegularFile(filePath, label, realVault) {
     }
     const hash = createHash('sha256');
     const buf = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+    const headCap = EXT4_SUPERBLOCK_OFFSET + EXT4_SUPERBLOCK_SIZE;
+    const headBuf = Buffer.alloc(headCap);
+    let headLen = 0;
     let total = 0;
     for (;;) {
       const n = readSync(fd, buf, 0, buf.length, null);
       if (n === 0) break;
+      if (headLen < headCap) {
+        const take = Math.min(n, headCap - headLen);
+        buf.copy(headBuf, headLen, 0, take);
+        headLen += take;
+      }
       total += n;
       hash.update(buf.subarray(0, n));
     }
@@ -135,6 +143,7 @@ function sha256SingleLinkRegularFile(filePath, label, realVault) {
       path: real,
       bytes: total,
       sha256: hash.digest('hex'),
+      headBytes: headBuf.subarray(0, headLen),
     };
   } catch (error) {
     if (error.code === 'ELOOP') {
@@ -264,57 +273,45 @@ function escapeDebugfsArg(value) {
 }
 
 /**
- * Reads the ext4 superblock at byte offset 1024 and fails closed if the
- * filesystem's declared byte size (blockCount * blockSize) exceeds the
- * physical file length. Must run BEFORE `truncateSync` + `resize2fs`, otherwise
- * an incomplete transfer would be silently zero-filled.
+ * Validates the ext4 superblock at byte offset 1024 from the already-read
+ * `headBytes` buffer (captured from the same open fd used for SHA-256 hashing,
+ * avoiding any name-addressed re-open) and fails closed if the declared
+ * filesystem size (blockCount * blockSize) exceeds the physical file length.
  */
-function assertExt4NotTruncated(filePath, fileBytes) {
-  if (fileBytes < EXT4_SUPERBLOCK_OFFSET + EXT4_SUPERBLOCK_SIZE) {
+function assertExt4NotTruncated(headBytes, fileBytes) {
+  const minLen = EXT4_SUPERBLOCK_OFFSET + EXT4_SUPERBLOCK_SIZE;
+  if (fileBytes < minLen || headBytes.length < minLen) {
     return null;
   }
-  const fd = openSync(
-    filePath,
-    fsConstants.O_RDONLY |
-      (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0),
-  );
-  try {
-    const sb = Buffer.alloc(EXT4_SUPERBLOCK_SIZE);
-    const n = readSync(fd, sb, 0, EXT4_SUPERBLOCK_SIZE, EXT4_SUPERBLOCK_OFFSET);
-    if (n < EXT4_SUPERBLOCK_SIZE) {
-      return null;
-    }
-    const magic = sb.readUInt16LE(0x38);
-    if (magic !== EXT4_SUPER_MAGIC) {
-      return null;
-    }
-    const logBlockSize = sb.readUInt32LE(0x18);
-    if (logBlockSize > 6) {
-      throw new Error(
-        `baseImagePath has invalid ext4 s_log_block_size (${logBlockSize})`,
-      );
-    }
-    const blockSize = 1024n << BigInt(logBlockSize);
-    const blocksLo = BigInt(sb.readUInt32LE(0x04));
-    const incompat = sb.readUInt32LE(0x60);
-    const blocksHi =
-      (incompat & EXT4_FEATURE_INCOMPAT_64BIT) !== 0
-        ? BigInt(sb.readUInt32LE(0x150))
-        : 0n;
-    const blockCount = (blocksHi << 32n) | blocksLo;
-    if (blockCount === 0n) {
-      throw new Error('baseImagePath has invalid ext4 block count 0');
-    }
-    const declaredBytes = blockCount * blockSize;
-    if (declaredBytes > BigInt(fileBytes)) {
-      throw new Error(
-        `baseImagePath is truncated: ext4 superblock declares ${declaredBytes} bytes (${blockCount} x ${blockSize}) but file is only ${fileBytes} bytes`,
-      );
-    }
-    return declaredBytes;
-  } finally {
-    closeSync(fd);
+  const sb = headBytes.subarray(EXT4_SUPERBLOCK_OFFSET, minLen);
+  const magic = sb.readUInt16LE(0x38);
+  if (magic !== EXT4_SUPER_MAGIC) {
+    return null;
   }
+  const logBlockSize = sb.readUInt32LE(0x18);
+  if (logBlockSize > 6) {
+    throw new Error(
+      `baseImagePath has invalid ext4 s_log_block_size (${logBlockSize})`,
+    );
+  }
+  const blockSize = 1024n << BigInt(logBlockSize);
+  const blocksLo = BigInt(sb.readUInt32LE(0x04));
+  const incompat = sb.readUInt32LE(0x60);
+  const blocksHi =
+    (incompat & EXT4_FEATURE_INCOMPAT_64BIT) !== 0
+      ? BigInt(sb.readUInt32LE(0x150))
+      : 0n;
+  const blockCount = (blocksHi << 32n) | blocksLo;
+  if (blockCount === 0n) {
+    throw new Error('baseImagePath has invalid ext4 block count 0');
+  }
+  const declaredBytes = blockCount * blockSize;
+  if (declaredBytes > BigInt(fileBytes)) {
+    throw new Error(
+      `baseImagePath is truncated: ext4 superblock declares ${declaredBytes} bytes (${blockCount} x ${blockSize}) but file is only ${fileBytes} bytes`,
+    );
+  }
+  return declaredBytes;
 }
 
 function ancestorDirsOf(guestPath) {
@@ -327,60 +324,65 @@ function ancestorDirsOf(guestPath) {
 }
 
 /**
- * Inspects exact inode types for a batch of guest paths inside `imagePath` via
- * read-only `debugfs -f`. Always checks `/` first to fail closed on corrupt or
- * non-ext4 inputs.
+ * Inspects exact inode types for guest paths inside `imagePath` by running one
+ * isolated read-only `debugfs -f` invocation per path and stopping at the very
+ * first `Inode:` header line. Isolating each path prevents cross-path slot
+ * shifting and ensures attacker-controlled trailing fields (such as a fast
+ * symlink's multi-line `Fast link dest:`) can never forge or overwrite a type.
  */
 function statImagePaths(debugfsBin, imagePath, guestPaths, workDir) {
   const unique = Array.from(
     new Set(['/', ...guestPaths.filter((p) => p !== '/')]),
   );
-  const cmdLines = unique.map((p) => `stat "${escapeDebugfsArg(p)}"`);
-  const cmdPath = join(workDir, 'stat-paths.debugfs');
-  writeFileSync(cmdPath, `${cmdLines.join('\n')}\n`, { mode: 0o600 });
-
-  const res = runToolFull(debugfsBin, ['-f', cmdPath, imagePath]);
-  const fatalStderr = res.stderr
-    .split(/\r?\n/)
-    .find(
-      (line) =>
-        line.trim() !== '' &&
-        !DEBUGFS_BANNER_LINE.test(line) &&
-        !/: File not found by ext2_lookup\s*$/.test(line) &&
-        !/: (?:Ext2 inode is not|Not) a directory\s*$/.test(line),
-    );
-  if (fatalStderr !== undefined) {
-    throw new Error(
-      `debugfs image inspection failed: ${fatalStderr.trim().slice(0, 600)}`,
-    );
-  }
-
   const types = new Map();
-  let currentIdx = -1;
-  for (const line of res.stdout.split(/\r?\n/)) {
-    if (/^debugfs:\s+stat\s+/.test(line)) {
-      currentIdx += 1;
-      if (currentIdx < unique.length) {
-        types.set(unique[currentIdx], 'missing');
-      }
-      continue;
+
+  for (let idx = 0; idx < unique.length; idx += 1) {
+    const p = unique[idx];
+    const cmdPath = join(workDir, `stat-path-${idx}.debugfs`);
+    writeFileSync(cmdPath, `stat "${escapeDebugfsArg(p)}"\n`, { mode: 0o600 });
+
+    const res = runToolFull(debugfsBin, ['-f', cmdPath, imagePath]);
+    const stderrLines = res.stderr
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== '' && !DEBUGFS_BANNER_LINE.test(line));
+    const fatalStderr = stderrLines.find(
+      (line) =>
+        !/: File not found by ext2_lookup$/.test(line) &&
+        !/: (?:Ext2 inode is not|Not) a directory$/.test(line),
+    );
+    if (fatalStderr !== undefined) {
+      throw new Error(
+        `debugfs image inspection failed: ${fatalStderr.slice(0, 600)}`,
+      );
     }
-    if (currentIdx >= 0 && currentIdx < unique.length) {
+
+    let parsedType = null;
+    for (const line of res.stdout.split(/\r?\n/)) {
       const m = /^Inode:\s+\d+\s+Type:\s+(\S+)/.exec(line);
       if (m) {
         const rawType = m[1].toLowerCase();
-        if (
+        parsedType =
           rawType === 'directory' ||
           rawType === 'regular' ||
           rawType === 'symlink'
-        ) {
-          types.set(unique[currentIdx], rawType);
-        } else {
-          types.set(unique[currentIdx], 'other');
-        }
+            ? rawType
+            : 'other';
+        break;
       }
     }
+
+    if (parsedType !== null) {
+      types.set(p, parsedType);
+    } else if (stderrLines.length > 0) {
+      types.set(p, 'missing');
+    } else {
+      throw new Error(
+        `debugfs image inspection failed: missing inode header for ${p}`,
+      );
+    }
   }
+
   if (types.get('/') !== 'directory') {
     throw new Error(
       'debugfs image inspection failed: root / is not a valid ext4 directory',
@@ -391,23 +393,24 @@ function statImagePaths(debugfsBin, imagePath, guestPaths, workDir) {
 
 /**
  * Lists all existing entries beneath an existing directory `rootGuestPath`
- * inside `imagePath` so `--bundle-host-python` can cleanly replace an existing
- * `/opt/python` directory inside the image copy.
+ * inside `imagePath` one directory per `debugfs -f` invocation so attacker-
+ * controlled filenames can never shift `[pwd]` boundaries outside `rootGuestPath`.
  */
 function listImageSubtree(debugfsBin, imagePath, rootGuestPath, workDir) {
+  const rootPrefix = rootGuestPath.endsWith('/')
+    ? rootGuestPath
+    : `${rootGuestPath}/`;
   const dirsToVisit = [rootGuestPath];
   const files = [];
   const dirs = [];
-  let batchNo = 0;
+  let stepNo = 0;
   while (dirsToVisit.length > 0) {
-    const batch = dirsToVisit.splice(0, dirsToVisit.length);
-    const cmdLines = [];
-    for (const d of batch) {
-      cmdLines.push(`cd "${escapeDebugfsArg(d)}"`, 'pwd', 'ls -p');
-    }
-    batchNo += 1;
-    const cmdPath = join(workDir, `list-subtree-${batchNo}.debugfs`);
-    writeFileSync(cmdPath, `${cmdLines.join('\n')}\n`, { mode: 0o600 });
+    const curDir = dirsToVisit.shift();
+    stepNo += 1;
+    const cmdPath = join(workDir, `list-subtree-${stepNo}.debugfs`);
+    writeFileSync(cmdPath, `cd "${escapeDebugfsArg(curDir)}"\npwd\nls -p\n`, {
+      mode: 0o600,
+    });
     const res = runToolFull(debugfsBin, ['-f', cmdPath, imagePath]);
     const fatal = res.stderr
       .split(/\r?\n/)
@@ -417,7 +420,7 @@ function listImageSubtree(debugfsBin, imagePath, rootGuestPath, workDir) {
         `debugfs subtree listing failed: ${fatal.trim().slice(0, 600)}`,
       );
     }
-    let cur = null;
+    let sawPwd = false;
     for (const line of res.stdout.split(/\r?\n/)) {
       const trimmed = line.trim();
       if (
@@ -429,26 +432,46 @@ function listImageSubtree(debugfsBin, imagePath, rootGuestPath, workDir) {
       }
       const pm = /^\[pwd\]\s+INODE:\s+\d+\s+PATH:\s+(.+)$/.exec(line);
       if (pm) {
-        cur = pm[1];
+        if (pm[1] !== curDir) {
+          throw new Error(
+            `debugfs subtree pwd mismatch: expected ${curDir}, got ${pm[1]}`,
+          );
+        }
+        sawPwd = true;
         continue;
       }
-      if (cur === null) continue;
-      const lm = /^\/(\d+)\/([0-7]+)\/(\d+)\/(\d+)\/(.+)\/(\d*)\/$/.exec(line);
+      if (!sawPwd) {
+        throw new Error(
+          `unexpected debugfs ls -p output before pwd for ${curDir}: ${trimmed.slice(0, 200)}`,
+        );
+      }
+      const lm = /^\/(\d+)\/([0-7]+)\/(\d+)\/(\d+)\/([^/\r\n]+)\/(\d*)\/$/.exec(
+        line,
+      );
       if (!lm) {
         throw new Error(
-          `unparseable debugfs ls -p entry under ${cur}: ${trimmed.slice(0, 200)}`,
+          `unparseable debugfs ls -p entry under ${curDir}: ${trimmed.slice(0, 200)}`,
         );
       }
       const modeOct = parseInt(lm[2], 8);
       const name = lm[5];
       if (name === '.' || name === '..') continue;
-      const child = cur === '/' ? `/${name}` : `${cur}/${name}`;
+      const child = `${curDir}/${name}`;
+      if (!child.startsWith(rootPrefix)) {
+        throw new Error(
+          `debugfs subtree entry escaped ${rootGuestPath}: ${child}`,
+        );
+      }
+      escapeDebugfsArg(child);
       if ((modeOct & 0o170000) === 0o040000) {
         dirs.push(child);
         dirsToVisit.push(child);
       } else {
         files.push(child);
       }
+    }
+    if (!sawPwd) {
+      throw new Error(`debugfs subtree listing missing pwd for ${curDir}`);
     }
   }
   return { files, dirs };
@@ -702,7 +725,10 @@ export function deriveExt4GuestImage({
     throw new Error('outputImagePath must differ from baseImagePath');
   }
 
-  const declaredBytes = assertExt4NotTruncated(baseInfo.path, baseInfo.bytes);
+  const declaredBytes = assertExt4NotTruncated(
+    baseInfo.headBytes,
+    baseInfo.bytes,
+  );
   const baseFsBytes =
     declaredBytes !== null ? Number(declaredBytes) : baseInfo.bytes;
 
@@ -827,6 +853,23 @@ export function deriveExt4GuestImage({
     closeSync(tmpFd);
     copyFileSync(baseInfo.path, tmpOut);
     chmodSync(tmpOut, 0o600);
+
+    // Bind the copied tmpOut bytes directly to the verified golden base digest
+    // before any resize or injection so a change-and-revert race on baseInfo.path
+    // can never smuggle substituted bytes into the published image.
+    const copiedBase = sha256SingleLinkRegularFile(
+      tmpOut,
+      'copied baseImagePath',
+      null,
+    );
+    if (
+      copiedBase.sha256 !== baseInfo.sha256 ||
+      copiedBase.bytes !== baseInfo.bytes
+    ) {
+      throw new Error(
+        `golden baseImagePath changed during copy: expected ${baseInfo.sha256} (${baseInfo.bytes} bytes), copied ${copiedBase.sha256} (${copiedBase.bytes} bytes)`,
+      );
+    }
 
     // 2. When --size-mib was explicitly requested, match exact target file size
     // and grow the ext4 filesystem when larger than the superblock's declared size.
@@ -957,9 +1000,20 @@ export function deriveExt4GuestImage({
     const createdDirs = new Set();
     const ensureDirCmd = (dirPath, mode = 0o755) => {
       if (createdDirs.has(dirPath)) return;
-      if ((pathTypes.get(dirPath) ?? 'missing') === 'directory') {
+      const curType = pathTypes.get(dirPath) ?? 'missing';
+      if (curType === 'directory') {
         createdDirs.add(dirPath);
         return;
+      }
+      if (curType === 'symlink') {
+        throw new Error(
+          `injected path parent traverses symlink inside image: ${dirPath}`,
+        );
+      }
+      if (curType !== 'missing') {
+        throw new Error(
+          `cannot traverse non-directory inside image: ${dirPath}`,
+        );
       }
       const q = `"${escapeDebugfsArg(dirPath)}"`;
       writeCmds.push(`mkdir ${q}`);
@@ -969,15 +1023,14 @@ export function deriveExt4GuestImage({
       writeCmds.push(`set_inode_field ${q} uid 0`);
       writeCmds.push(`set_inode_field ${q} gid 0`);
       createdDirs.add(dirPath);
+      pathTypes.set(dirPath, 'directory');
     };
 
-    for (const dir of Array.from(ancestorDirs).sort(
-      (a, b) => a.split('/').length - b.split('/').length,
-    )) {
-      ensureDirCmd(dir, 0o755);
-    }
-
+    // Rebuild /opt/python BEFORE creating/writing stagedInjects (which may include
+    // extraFiles under /opt/python/...), keeping pathTypes and createdDirs strictly
+    // synchronized with the commands emitted into writeCmds.
     if (pythonBundle !== null) {
+      ensureDirCmd('/opt', 0o755);
       if (pathTypes.get('/opt/python') === 'directory') {
         const existingPy = listImageSubtree(
           resolvedDebugfs,
@@ -992,8 +1045,16 @@ export function deriveExt4GuestImage({
           writeCmds.push(`rmdir "${escapeDebugfsArg(d)}"`);
         }
         writeCmds.push('rmdir "/opt/python"');
-        pathTypes.set('/opt/python', 'missing');
-        createdDirs.delete('/opt/python');
+        for (const key of Array.from(pathTypes.keys())) {
+          if (key === '/opt/python' || key.startsWith('/opt/python/')) {
+            pathTypes.set(key, 'missing');
+          }
+        }
+        for (const key of Array.from(createdDirs)) {
+          if (key === '/opt/python' || key.startsWith('/opt/python/')) {
+            createdDirs.delete(key);
+          }
+        }
       }
       ensureDirCmd('/opt/python', 0o755);
       for (const d of pythonBundle.dirs) {
@@ -1004,6 +1065,8 @@ export function deriveExt4GuestImage({
         );
         writeCmds.push(`set_inode_field ${q} uid 0`);
         writeCmds.push(`set_inode_field ${q} gid 0`);
+        createdDirs.add(d.guestPath);
+        pathTypes.set(d.guestPath, 'directory');
       }
       for (const f of pythonBundle.files) {
         const qSrc = `"${escapeDebugfsArg(f.hostPath)}"`;
@@ -1014,6 +1077,7 @@ export function deriveExt4GuestImage({
         );
         writeCmds.push(`set_inode_field ${qDst} uid 0`);
         writeCmds.push(`set_inode_field ${qDst} gid 0`);
+        pathTypes.set(f.guestPath, 'regular');
       }
       for (const s of pythonBundle.symlinks) {
         const qDst = `"${escapeDebugfsArg(s.guestPath)}"`;
@@ -1021,19 +1085,30 @@ export function deriveExt4GuestImage({
         writeCmds.push(`symlink ${qDst} ${qTarget}`);
         writeCmds.push(`set_inode_field ${qDst} uid 0`);
         writeCmds.push(`set_inode_field ${qDst} gid 0`);
+        pathTypes.set(s.guestPath, 'symlink');
       }
     }
 
-    const writtenTargets = new Set();
+    for (const dir of Array.from(ancestorDirs).sort(
+      (a, b) => a.split('/').length - b.split('/').length,
+    )) {
+      ensureDirCmd(dir, 0o755);
+    }
+
     for (const item of stagedInjects) {
       const qSrc = `"${escapeDebugfsArg(item.stagedPath)}"`;
       const qDst = `"${escapeDebugfsArg(item.target)}"`;
       const existingType = pathTypes.get(item.target) ?? 'missing';
       if (
-        existingType === 'regular' ||
-        existingType === 'symlink' ||
-        writtenTargets.has(item.target)
+        existingType !== 'missing' &&
+        existingType !== 'regular' &&
+        existingType !== 'symlink'
       ) {
+        throw new Error(
+          `cannot overwrite non-file path inside image: ${item.target}`,
+        );
+      }
+      if (existingType === 'regular' || existingType === 'symlink') {
         writeCmds.push(`rm ${qDst}`);
       }
       writeCmds.push(`write ${qSrc} ${qDst}`);
@@ -1042,7 +1117,7 @@ export function deriveExt4GuestImage({
       );
       writeCmds.push(`set_inode_field ${qDst} uid 0`);
       writeCmds.push(`set_inode_field ${qDst} gid 0`);
-      writtenTargets.add(item.target);
+      pathTypes.set(item.target, 'regular');
     }
 
     const injectCmdPath = join(workDir, 'inject.debugfs');

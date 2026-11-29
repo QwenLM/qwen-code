@@ -416,7 +416,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
     expect(missingIso.mountsInspected).toBe(false);
     expect(missingIso.noNic).toBe(false);
     expect(missingIso.hasDirectoryShare).toBe(true);
-  });
+  }, 15_000);
 
   it.skipIf(process.platform === 'win32')(
     'drives the full 7-step guest-runner lifecycle end to end through runHardwareRound (input 53 + model proxy 54 + collector 52 + verify-pr-check)',

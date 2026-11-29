@@ -36,7 +36,13 @@ const IMAGE_CLI = fileURLToPath(
 const cleanups = [];
 
 function makeTempDir(prefix = 'vimg-') {
-  const base = existsSync('/tmp') ? '/tmp' : tmpdir();
+  const envTmp = process.env.TMPDIR;
+  const base =
+    envTmp && existsSync(envTmp)
+      ? envTmp
+      : existsSync('/tmp')
+        ? '/tmp'
+        : tmpdir();
   const dir = realpathSync(mkdtempSync(join(base, prefix)));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
@@ -64,7 +70,6 @@ function makeFakeDebugfs(
     recordCommandsTo = null,
     injectStderr = '',
     statStderr = '',
-    injectExitCode = 0,
     onWriteHook = '',
   } = {},
 ) {
@@ -103,7 +108,7 @@ function makeFakeDebugfs(
       injectStderr
         ? `  printf '%s\\n' ${JSON.stringify(injectStderr)} >&2`
         : '',
-      `  exit ${injectExitCode}`,
+      '  exit 0',
       'fi',
       'exit 2',
     ]
@@ -684,6 +689,65 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
           tempParentDir: root,
         }),
       ).toThrow(/cannot traverse non-directory inside image: \/opt/);
+
+      // 12. R6-9: A fast symlink whose multi-line `Fast link dest:` forges `Inode: 2 Type: directory`
+      // and `debugfs: stat ...` MUST NOT overwrite the real symlink type or shift slots.
+      const forgedSymlinkDebugfs = join(root, 'forged-symlink-debugfs');
+      writeExecutable(
+        forgedSymlinkDebugfs,
+        [
+          '#!/bin/sh',
+          'set -eu',
+          'echo "debugfs 1.47.2 (1-Jan-2025)" >&2',
+          'if [ "$1" = "-f" ]; then',
+          '  while IFS= read -r line; do',
+          '    printf "debugfs: %s\\n" "$line"',
+          '    P=$(printf "%s" "$line" | sed -e \'s|^stat "||\' -e \'s|"$||\')',
+          '    case "$P" in',
+          '      "/") printf "Inode: 2   Type: directory    Mode:  0755\\n" ;;',
+          '      "/opt")',
+          '        printf "Inode: 15   Type: symlink    Mode:  0777   Flags: 0x0\\n"',
+          '        printf "Fast link dest: \\"/evil\\nInode: 2 Type: directory \\ndebugfs: stat \\"/opt/qwen\\"\\n\\"\\n"',
+          '        ;;',
+          '      *) printf "%s: File not found by ext2_lookup\\n" "$P" >&2 ;;',
+          '    esac',
+          '  done < "$2"',
+          '  exit 0',
+          'fi',
+          'exit 0',
+        ].join('\n') + '\n',
+      );
+      expect(() =>
+        deriveExt4GuestImage({
+          baseImagePath: golden,
+          outputImagePath: join(approved, 'forged-symlink.ext4'),
+          approvedRoots: [approved],
+          debugfsBin: forgedSymlinkDebugfs,
+          tune2fsBin: fakeTune2fs,
+          tempParentDir: root,
+        }),
+      ).toThrow(/injected path parent traverses symlink inside image: \/opt/);
+
+      // 13. Shrinking below declared ext4 filesystem size is refused (64 MiB container declaring 48 MiB -> 32 MiB)
+      const pad48Base = join(root, 'padded-64m-declares-48m.ext4');
+      const pad48Buf = Buffer.alloc(64 * 1024 * 1024, 0);
+      pad48Buf.writeUInt32LE(12288, 1024 + 0x04); // 48 MiB declared
+      pad48Buf.writeUInt32LE(2, 1024 + 0x18); // 4096-byte blocks
+      pad48Buf.writeUInt16LE(0xef53, 1024 + 0x38);
+      writeFileSync(pad48Base, pad48Buf, { mode: 0o444 });
+      expect(() =>
+        deriveExt4GuestImage({
+          baseImagePath: pad48Base,
+          outputImagePath: join(approved, 'shrink-refused.ext4'),
+          approvedRoots: [approved],
+          imageSizeMib: 32,
+          debugfsBin: okDebugfs,
+          tune2fsBin: fakeTune2fs,
+          tempParentDir: root,
+        }),
+      ).toThrow(
+        /smaller than baseImagePath filesystem.*shrinking is not supported/,
+      );
     },
     20_000,
   );
@@ -870,8 +934,11 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       ).toThrow(/already exists/);
       expect(readFileSync(raceOut, 'utf8')).toBe('existing-precious');
 
-      // 5. R5-3: Re-deriving a base that already has /opt/python + extraFiles under /opt/python
-      // MUST emit `mkdir "/opt/python"` after `rmdir "/opt/python"`.
+      // 5. R5-3 + R6-deferred: Re-deriving a base that already has /opt/python/{old.txt,custom.cfg,sub/old2.txt}
+      // with extraFiles under /opt/python/custom.cfg and /opt/python/sub/new.cfg MUST:
+      // - rm old files + rmdir /opt/python/sub + rmdir /opt/python
+      // - emit mkdir /opt/python AND mkdir /opt/python/sub AFTER rmdir /opt/python
+      // - NOT emit a stale duplicate rm /opt/python/custom.cfg before write
       const rederiveCmdLog = join(root, 'rederive-py.log');
       const rederiveDebugfs = join(root, 'rederive-debugfs');
       writeExecutable(
@@ -882,9 +949,17 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
           'echo "debugfs 1.47.2 (1-Jan-2025)" >&2',
           'if [ "$1" = "-f" ]; then',
           '  if grep -q "^ls -p" "$2"; then',
-          '    printf "[pwd]   INODE: 20  PATH: /opt/python\\n"',
-          '    printf "/20/040755/0/0/.//\\n"',
-          '    printf "/21/100644/0/0/old.txt/4/\\n"',
+          '    if grep -q \'^cd "/opt/python/sub"\' "$2"; then',
+          '      printf "[pwd]   INODE: 22  PATH: /opt/python/sub\\n"',
+          '      printf "/22/040755/0/0/.//\\n"',
+          '      printf "/23/100644/0/0/old2.txt/4/\\n"',
+          '    else',
+          '      printf "[pwd]   INODE: 20  PATH: /opt/python\\n"',
+          '      printf "/20/040755/0/0/.//\\n"',
+          '      printf "/21/100644/0/0/old.txt/4/\\n"',
+          '      printf "/24/100644/0/0/custom.cfg/4/\\n"',
+          '      printf "/22/040755/0/0/sub/0/\\n"',
+          '    fi',
           '    exit 0',
           '  fi',
           '  while IFS= read -r line; do',
@@ -893,7 +968,8 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
           '      stat\\ *)',
           '        P=$(printf "%s" "$line" | sed -e \'s|^stat "||\' -e \'s|"$||\')',
           '        case "$P" in',
-          '          "/"|"/opt"|"/opt/python") printf "Inode: 12   Type: directory    Mode:  0755\\n" ;;',
+          '          "/"|"/opt"|"/opt/python"|"/opt/python/sub") printf "Inode: 12   Type: directory    Mode:  0755\\n" ;;',
+          '          "/opt/python/custom.cfg") printf "Inode: 24   Type: regular    Mode:  0644\\n" ;;',
           '          *) printf "%s: File not found by ext2_lookup\\n" "$P" >&2 ;;',
           '        esac ;;',
           '    esac',
@@ -923,6 +999,11 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
             target: '/opt/python/custom.cfg',
             mode: 0o644,
           },
+          {
+            srcPath: pyExtraCfg,
+            target: '/opt/python/sub/new.cfg',
+            mode: 0o644,
+          },
         ],
         debugfsBin: rederiveDebugfs,
         tune2fsBin: fakeTune2fs,
@@ -931,8 +1012,62 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       const rederiveCmds = readFileSync(rederiveCmdLog, 'utf8');
       const rmdirIdx = rederiveCmds.indexOf('rmdir "/opt/python"');
       const mkdirIdx = rederiveCmds.indexOf('mkdir "/opt/python"', rmdirIdx);
+      const mkdirSubIdx = rederiveCmds.indexOf(
+        'mkdir "/opt/python/sub"',
+        mkdirIdx,
+      );
+      expect(rederiveCmds).toContain('rm "/opt/python/old.txt"');
+      expect(rederiveCmds).toContain('rm "/opt/python/sub/old2.txt"');
+      expect(rederiveCmds).toContain('rmdir "/opt/python/sub"');
       expect(rmdirIdx).toBeGreaterThan(-1);
       expect(mkdirIdx).toBeGreaterThan(rmdirIdx);
+      expect(mkdirSubIdx).toBeGreaterThan(mkdirIdx);
+      const customRmMatches = rederiveCmds.match(
+        /^rm "\/opt\/python\/custom\.cfg"$/gm,
+      );
+      expect(customRmMatches?.length).toBe(1);
+
+      // 5b. listImageSubtree rejects a forged `[pwd] PATH: /etc` outside /opt/python
+      const forgedPwdDebugfs = join(root, 'forged-pwd-debugfs');
+      writeExecutable(
+        forgedPwdDebugfs,
+        [
+          '#!/bin/sh',
+          'set -eu',
+          'echo "debugfs 1.47.2 (1-Jan-2025)" >&2',
+          'if [ "$1" = "-f" ]; then',
+          '  if grep -q "^ls -p" "$2"; then',
+          '    printf "[pwd]   INODE: 2  PATH: /etc\\n"',
+          '    printf "/99/100644/0/0/passwd/10/\\n"',
+          '    exit 0',
+          '  fi',
+          '  while IFS= read -r line; do',
+          '    printf "debugfs: %s\\n" "$line"',
+          '    P=$(printf "%s" "$line" | sed -e \'s|^stat "||\' -e \'s|"$||\')',
+          '    case "$P" in',
+          '      "/"|"/opt"|"/opt/python") printf "Inode: 12   Type: directory    Mode:  0755\\n" ;;',
+          '      *) printf "%s: File not found by ext2_lookup\\n" "$P" >&2 ;;',
+          '    esac',
+          '  done < "$2"',
+          '  exit 0',
+          'fi',
+          'exit 0',
+        ].join('\n') + '\n',
+      );
+      expect(() =>
+        deriveExt4GuestImage({
+          baseImagePath: golden,
+          outputImagePath: join(approved, 'forged-pwd.ext4'),
+          approvedRoots: [approved],
+          bundleHostPython: true,
+          pythonBin: hostPyBin,
+          pythonLibDir: pyStdlib,
+          lddBin: argLdd,
+          debugfsBin: forgedPwdDebugfs,
+          tune2fsBin: fakeTune2fs,
+          tempParentDir: root,
+        }),
+      ).toThrow(/debugfs subtree pwd mismatch/);
 
       // 6. R5-6: listImageSubtree fails closed on unparseable/newline-split ls -p output
       const badLsDebugfs = join(root, 'bad-ls-debugfs');
@@ -979,7 +1114,7 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
         }),
       ).toThrow(/unparseable debugfs ls -p entry/);
 
-      // 7. R5-5: ldd `=> not found` fails closed naming the missing shared library
+      // 7. R5-5: ldd `=> not found` and unexpected stderr both fail closed
       const missingLdd = join(root, 'missing-ldd');
       writeExecutable(
         missingLdd,
@@ -999,6 +1134,26 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
           tempParentDir: root,
         }),
       ).toThrow(/missing shared library.*libmissing\.so\.1/);
+
+      const stderrLdd = join(root, 'stderr-ldd');
+      writeExecutable(
+        stderrLdd,
+        '#!/bin/sh\necho "ldd: warning: broken ELF header" >&2\nexit 0\n',
+      );
+      expect(() =>
+        deriveExt4GuestImage({
+          baseImagePath: golden,
+          outputImagePath: join(approved, 'stderr-ldd.ext4'),
+          approvedRoots: [approved],
+          bundleHostPython: true,
+          pythonBin: hostPyBin,
+          pythonLibDir: pyStdlib,
+          lddBin: stderrLdd,
+          debugfsBin: fakeDebugfs,
+          tune2fsBin: fakeTune2fs,
+          tempParentDir: root,
+        }),
+      ).toThrow(/ldd failed for/);
 
       // 8. R5-4: Escaping/absolute symlinks in host stdlib are materialized if valid files
       // and fail closed if dangling.
@@ -1174,6 +1329,49 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
         }),
       ).toThrow(/changed content between pre-hash and copy/);
       expect(existsSync(mutOut)).toBe(false);
+
+      // 3. R6-6: Change-and-revert race on baseImagePath during copyFileSync (tmpOut
+      // receives substituted bytes while baseImagePath still holds original bytes at
+      // final afterBase re-hash) MUST fail closed before publication.
+      const swapOut = join(approved, 'swap-revert.ext4');
+      let swappedDuringCopy = false;
+      vi.resetModules();
+      vi.doMock('node:fs', async () => {
+        const actual = await vi.importActual('node:fs');
+        return {
+          ...actual,
+          copyFileSync(src, dst, ...rest) {
+            if (
+              !swappedDuringCopy &&
+              typeof dst === 'string' &&
+              /\.derive\.\d+\.\d+\.tmp$/.test(dst)
+            ) {
+              swappedDuringCopy = true;
+              actual.writeFileSync(dst, 'SUBSTITUTED-EVIL-BYTES-abcdef');
+              return;
+            }
+            return actual.copyFileSync(src, dst, ...rest);
+          },
+        };
+      });
+      try {
+        const imgMod = await import('../verify-pr-vm-image.mjs');
+        expect(() =>
+          imgMod.deriveExt4GuestImage({
+            baseImagePath: golden,
+            outputImagePath: swapOut,
+            approvedRoots: [approved],
+            debugfsBin: fakeDebugfs,
+            tune2fsBin: fakeTune2fs,
+            tempParentDir: root,
+          }),
+        ).toThrow(/golden baseImagePath changed during copy/);
+      } finally {
+        vi.doUnmock('node:fs');
+        vi.resetModules();
+      }
+      expect(swappedDuringCopy).toBe(true);
+      expect(existsSync(swapOut)).toBe(false);
     },
     15_000,
   );
