@@ -197,6 +197,13 @@ final class AgentStoreRows {
                         "The Session was not found."));
     }
 
+    void lockOperationSession(String tenantId, String sessionId) {
+        // Match lifecycle admission's Session -> operation -> head order without
+        // creating a root when a stale caller names a missing Session.
+        jdbc.queryForList("SELECT 1 FROM ma_session WHERE tenant_id = ?"
+                        + " AND session_id = ? FOR UPDATE", Integer.class, tenantId, sessionId);
+    }
+
     SessionRecord requireSessionForUpdate(String tenantId, String sessionId) {
         try {
             return jdbc.queryForObject(

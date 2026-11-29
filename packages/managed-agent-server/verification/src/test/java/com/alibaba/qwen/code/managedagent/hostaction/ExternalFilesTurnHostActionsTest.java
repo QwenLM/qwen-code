@@ -1,12 +1,12 @@
 package com.alibaba.qwen.code.managedagent.hostaction;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentConfiguration;
-import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionExecutor;
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionInvocation;
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionReceipt;
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionResult;
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionSpec;
+import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.ExternalStorageIdentity;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.StorageAlias;
@@ -21,6 +21,8 @@ import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceMateriali
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.starter.ManagedAgentAutoConfiguration;
+import com.alibaba.qwen.code.runtimebroker.http.RuntimeBrokerHttpControllerTestFixture;
+import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -149,170 +151,173 @@ class ExternalFilesTurnHostActionsTest {
                         ReflectionTestUtils.setField(context.getBean(HarnessCoordinator.class),
                                 "runtimeWarmer", disabledWarmer());
                         ManagedAgentService service = context.getBean(ManagedAgentService.class);
-                        EmbeddedRuntimeBroker broker = context.getBean(EmbeddedRuntimeBroker.class);
-                        JdbcTemplate jdbc = context.getBean("managedJdbcTemplate", JdbcTemplate.class);
-                        PlatformTransactionManager txManager = context.getBean(
-                                "managedAgentTransactionManager", PlatformTransactionManager.class);
-                        TransactionTemplate tx = new TransactionTemplate(txManager);
+                        try (var broker = new RuntimeBrokerHttpControllerTestFixture(BROKER_TOKEN,
+                                context.getBean(RuntimeBrokerService.class), context.getBean(HostTurnActionStore.class))) {
+                            broker.start();
+                            JdbcTemplate jdbc = context.getBean("managedJdbcTemplate", JdbcTemplate.class);
+                            PlatformTransactionManager txManager = context.getBean(
+                                    "managedAgentTransactionManager", PlatformTransactionManager.class);
+                            TransactionTemplate tx = new TransactionTemplate(txManager);
 
-                        String tenant = UUID.randomUUID().toString();
-                        registerExternalWorkspace(context.getBean(ExternalStorageRegistrationStore.class),
-                                context.getBean(ExternalWorkspaceMaterializationStore.class),
-                                tenant, "ws-ext", "actor-1");
+                            String tenant = UUID.randomUUID().toString();
+                            registerExternalWorkspace(context.getBean(ExternalStorageRegistrationStore.class),
+                                    context.getBean(ExternalWorkspaceMaterializationStore.class),
+                                    tenant, "ws-ext", "actor-1");
 
-                        HostTurnActionSpec spec = postCommentSpec("task-run:pr-42");
-                        List<InputBlock> initialInput = List.of(new InputBlock("text", "Review PR #42 and comment"));
-                        CommandAdmission created = tx.execute(status -> service.createWorkspaceSession(
-                                tenant, "actor-1", "create-ext-1", "qwen-code", null, "PR Review", null,
-                                initialInput, new WorkspaceSelection("ws-ext", "."), "default", null,
-                                null, null, null, null, null, null,
-                                WorkspaceToolProfiles.EXTERNAL_FILES, List.of(spec)));
-                        assertThat(created).isNotNull();
-                        assertThat(created.replayed()).isFalse();
-                        assertThat(created.turnId()).isNotBlank();
+                            HostTurnActionSpec spec = postCommentSpec("task-run:pr-42");
+                            List<InputBlock> initialInput = List.of(new InputBlock("text", "Review PR #42 and comment"));
+                            CommandAdmission created = tx.execute(status -> service.createWorkspaceSession(
+                                    tenant, "actor-1", "create-ext-1", "qwen-code", null, "PR Review", null,
+                                    initialInput, new WorkspaceSelection("ws-ext", "."), "default", null,
+                                    null, null, null, null, null, null,
+                                    WorkspaceToolProfiles.EXTERNAL_FILES, List.of(spec)));
+                            assertThat(created).isNotNull();
+                            assertThat(created.replayed()).isFalse();
+                            assertThat(created.turnId()).isNotBlank();
 
-                        // Replay with identical hostActions succeeds; altered contextRef conflicts.
-                        CommandAdmission replayedCreate = tx.execute(status -> service.createWorkspaceSession(
-                                tenant, "actor-1", "create-ext-1", "qwen-code", null, "PR Review", null,
-                                initialInput, new WorkspaceSelection("ws-ext", "."), "default", null,
-                                null, null, null, null, null, null,
-                                WorkspaceToolProfiles.EXTERNAL_FILES, List.of(spec)));
-                        assertThat(replayedCreate.replayed()).isTrue();
-                        assertThat(replayedCreate.sessionId()).isEqualTo(created.sessionId());
-                        assertCode(() -> tx.execute(status -> service.createWorkspaceSession(
-                                tenant, "actor-1", "create-ext-1", "qwen-code", null, "PR Review", null,
-                                initialInput, new WorkspaceSelection("ws-ext", "."), "default", null,
-                                null, null, null, null, null, null,
-                                WorkspaceToolProfiles.EXTERNAL_FILES,
-                                List.of(postCommentSpec("task-run:pr-99")))), "idempotency_conflict");
+                            // Replay with identical hostActions succeeds; altered contextRef conflicts.
+                            CommandAdmission replayedCreate = tx.execute(status -> service.createWorkspaceSession(
+                                    tenant, "actor-1", "create-ext-1", "qwen-code", null, "PR Review", null,
+                                    initialInput, new WorkspaceSelection("ws-ext", "."), "default", null,
+                                    null, null, null, null, null, null,
+                                    WorkspaceToolProfiles.EXTERNAL_FILES, List.of(spec)));
+                            assertThat(replayedCreate.replayed()).isTrue();
+                            assertThat(replayedCreate.sessionId()).isEqualTo(created.sessionId());
+                            assertCode(() -> tx.execute(status -> service.createWorkspaceSession(
+                                    tenant, "actor-1", "create-ext-1", "qwen-code", null, "PR Review", null,
+                                    initialInput, new WorkspaceSelection("ws-ext", "."), "default", null,
+                                    null, null, null, null, null, null,
+                                    WorkspaceToolProfiles.EXTERNAL_FILES,
+                                    List.of(postCommentSpec("task-run:pr-99")))), "idempotency_conflict");
 
-                        Map<String, Object> promptPayload = awaitFirstPrompt(capturedPrompts);
-                        @SuppressWarnings("unchecked")
-                        List<Map<String, Object>> wireActions =
-                                (List<Map<String, Object>>) promptPayload.get("hostActions");
-                        assertThat(wireActions).hasSize(1);
-                        assertThat(wireActions.getFirst()).containsEntry("name", "post_pr_comment");
-                        assertThat(wireActions.getFirst()).doesNotContainKey("contextRef");
-                        String rawWire = JSON.writeValueAsString(promptPayload);
-                        assertThat(rawWire).doesNotContain("task-run:pr-42");
+                            Map<String, Object> promptPayload = awaitFirstPrompt(capturedPrompts);
+                            @SuppressWarnings("unchecked")
+                            List<Map<String, Object>> wireActions =
+                                    (List<Map<String, Object>>) promptPayload.get("hostActions");
+                            assertThat(wireActions).hasSize(1);
+                            assertThat(wireActions.getFirst()).containsEntry("name", "post_pr_comment");
+                            assertThat(wireActions.getFirst()).doesNotContainKey("contextRef");
+                            String rawWire = JSON.writeValueAsString(promptPayload);
+                            assertThat(rawWire).doesNotContain("task-run:pr-42");
 
-                        String promptId = String.valueOf(promptPayload.get("promptId"));
-                        Map<String, Object> args = Map.of("body", "All checks green; LGTM.", "score", 1e-7);
-                        String argsDigest = "sha256:" + DigestUtils.sha256Hex(
-                                "{\"body\":\"All checks green; LGTM.\",\"score\":1e-7}");
-                        Map<String, Object> firstPayload = Map.of("promptId", promptId, "callId", "call-comment-1",
-                                "actionName", "post_pr_comment", "arguments", args, "argsDigest", argsDigest);
-                        HttpResponse noWriter = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), firstPayload);
-                        assertThat(noWriter.status()).isEqualTo(409);
-                        assertThat(noWriter.body()).containsEntry("code", "managed_session_writer_conflict");
-                        assertThat(invocations).isEmpty();
-                        long now = System.currentTimeMillis();
-                        jdbc.update("INSERT INTO ma_session_head (tenant_id, workspace_id, session_id,"
-                                        + " harness_session_id, head_kind, state, writer_generation, writer_id,"
-                                        + " writer_lease_until, journal_revision, committed_sequence,"
-                                        + " activation_epoch, gmt_create, gmt_modified)"
-                                        + " VALUES (?, 'ws-ext', ?, ?, 'MANAGED_SESSION', 'ACTIVE', 2,"
-                                        + " 'writer-current', ?, 1, 1, 1, ?, ?)",
-                                tenant, created.sessionId(), created.sessionId(), now + 60_000L, now, now);
+                            String promptId = String.valueOf(promptPayload.get("promptId"));
+                            Map<String, Object> args = Map.of("body", "All checks green; LGTM.", "score", 1e-7);
+                            String argsDigest = "sha256:" + DigestUtils.sha256Hex(
+                                    "{\"body\":\"All checks green; LGTM.\",\"score\":1e-7}");
+                            Map<String, Object> firstPayload = Map.of("promptId", promptId, "callId", "call-comment-1",
+                                    "actionName", "post_pr_comment", "arguments", args, "argsDigest", argsDigest);
+                            HttpResponse noWriter = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), firstPayload);
+                            assertThat(noWriter.status()).isEqualTo(409);
+                            assertThat(noWriter.body()).containsEntry("code", "managed_session_writer_conflict");
+                            assertThat(invocations).isEmpty();
+                            long now = System.currentTimeMillis();
+                            jdbc.update("INSERT INTO ma_session_head (tenant_id, workspace_id, session_id,"
+                                            + " harness_session_id, head_kind, state, writer_generation, writer_id,"
+                                            + " writer_lease_until, journal_revision, committed_sequence,"
+                                            + " activation_epoch, gmt_create, gmt_modified)"
+                                            + " VALUES (?, 'ws-ext', ?, ?, 'MANAGED_SESSION', 'ACTIVE', 2,"
+                                            + " 'writer-current', ?, 1, 1, 1, ?, ?)",
+                                    tenant, created.sessionId(), created.sessionId(), now + 60_000L, now, now);
 
-                        Map<String, Object> mismatchedPayload = new LinkedHashMap<>(firstPayload);
-                        mismatchedPayload.put("arguments", Map.of("body", "Different comment", "score", 1e-7));
-                        HttpResponse mismatched = postHostAction(
-                                broker.getBaseUri(), tenant, created.sessionId(), mismatchedPayload);
-                        assertThat(mismatched.status()).isEqualTo(409);
-                        assertThat(mismatched.body()).containsEntry("code", "runtime_idempotency_conflict");
-                        assertThat(invocations).isEmpty();
+                            Map<String, Object> mismatchedPayload = new LinkedHashMap<>(firstPayload);
+                            mismatchedPayload.put("arguments", Map.of("body", "Different comment", "score", 1e-7));
+                            HttpResponse mismatched = postHostAction(
+                                    broker.getBaseUri(), tenant, created.sessionId(), mismatchedPayload);
+                            assertThat(mismatched.status()).isEqualTo(409);
+                            assertThat(mismatched.body()).containsEntry("code", "runtime_idempotency_conflict");
+                            assertThat(invocations).isEmpty();
 
-                        // First Broker callback executes the host action and persists the receipt.
-                        HttpResponse first = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), firstPayload);
-                        assertThat(first.status()).isEqualTo(200);
-                        assertThat(first.body()).containsEntry("turnId", created.turnId())
-                                .containsEntry("promptId", promptId)
-                                .containsEntry("callId", "call-comment-1")
-                                .containsEntry("isError", false)
-                                .containsEntry("replayed", false);
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> output = (Map<String, Object>) first.body().get("output");
-                        assertThat(output).containsEntry("commentId", "ic-4201")
-                                .containsEntry("contextEcho", "task-run:pr-42");
-                        assertThat(invocations).hasSize(1);
-                        assertThat(invocations.getFirst().tenantId()).isEqualTo(tenant);
-                        assertThat(invocations.getFirst().sessionId()).isEqualTo(created.sessionId());
-                        assertThat(invocations.getFirst().turnId()).isEqualTo(created.turnId());
-                        assertThat(invocations.getFirst().contextRef()).isEqualTo("task-run:pr-42");
+                            // First Broker callback executes the host action and persists the receipt.
+                            HttpResponse first = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), firstPayload);
+                            assertThat(first.status()).isEqualTo(200);
+                            assertThat(first.body()).containsEntry("turnId", created.turnId())
+                                    .containsEntry("promptId", promptId)
+                                    .containsEntry("callId", "call-comment-1")
+                                    .containsEntry("isError", false)
+                                    .containsEntry("replayed", false);
+                            @SuppressWarnings("unchecked")
+                            Map<String, Object> output = (Map<String, Object>) first.body().get("output");
+                            assertThat(output).containsEntry("commentId", "ic-4201")
+                                    .containsEntry("contextEcho", "task-run:pr-42");
+                            assertThat(invocations).hasSize(1);
+                            assertThat(invocations.getFirst().tenantId()).isEqualTo(tenant);
+                            assertThat(invocations.getFirst().sessionId()).isEqualTo(created.sessionId());
+                            assertThat(invocations.getFirst().turnId()).isEqualTo(created.turnId());
+                            assertThat(invocations.getFirst().contextRef()).isEqualTo("task-run:pr-42");
 
-                        // Retried callback after an interrupted HTTP response replays without re-running executor.
-                        HttpResponse second = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), Map.of(
-                                "promptId", promptId,
-                                "callId", "call-comment-1",
-                                "actionName", "post_pr_comment",
-                                "arguments", args,
-                                "argsDigest", argsDigest));
-                        assertThat(second.status()).isEqualTo(200);
-                        assertThat(second.body()).containsEntry("replayed", true);
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> replayedOutput = (Map<String, Object>) second.body().get("output");
-                        assertThat(replayedOutput).containsEntry("commentId", "ic-4201");
-                        assertThat(invocations).hasSize(1);
+                            // Retried callback after an interrupted HTTP response replays without re-running executor.
+                            HttpResponse second = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), Map.of(
+                                    "promptId", promptId,
+                                    "callId", "call-comment-1",
+                                    "actionName", "post_pr_comment",
+                                    "arguments", args,
+                                    "argsDigest", argsDigest));
+                            assertThat(second.status()).isEqualTo(200);
+                            assertThat(second.body()).containsEntry("replayed", true);
+                            @SuppressWarnings("unchecked")
+                            Map<String, Object> replayedOutput = (Map<String, Object>) second.body().get("output");
+                            assertThat(replayedOutput).containsEntry("commentId", "ic-4201");
+                            assertThat(invocations).hasSize(1);
 
-                        // Conflicting args for the same (promptId, callId) fail with 409.
-                        Map<String, Object> otherArgs = Map.of("body", "Different comment");
-                        String otherDigest = "sha256:" + DigestUtils.sha256Hex(
-                                JSON.writeValueAsBytes(new TreeMap<>(otherArgs)));
-                        HttpResponse conflict = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), Map.of(
-                                "promptId", promptId,
-                                "callId", "call-comment-1",
-                                "actionName", "post_pr_comment",
-                                "arguments", otherArgs,
-                                "argsDigest", otherDigest));
-                        assertThat(conflict.status()).isEqualTo(409);
-                        assertThat(conflict.body()).containsEntry("code", "runtime_idempotency_conflict");
-                        assertThat(invocations).hasSize(1);
+                            // Conflicting args for the same (promptId, callId) fail with 409.
+                            Map<String, Object> otherArgs = Map.of("body", "Different comment");
+                            String otherDigest = "sha256:" + DigestUtils.sha256Hex(
+                                    JSON.writeValueAsBytes(new TreeMap<>(otherArgs)));
+                            HttpResponse conflict = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), Map.of(
+                                    "promptId", promptId,
+                                    "callId", "call-comment-1",
+                                    "actionName", "post_pr_comment",
+                                    "arguments", otherArgs,
+                                    "argsDigest", otherDigest));
+                            assertThat(conflict.status()).isEqualTo(409);
+                            assertThat(conflict.body()).containsEntry("code", "runtime_idempotency_conflict");
+                            assertThat(invocations).hasSize(1);
 
-                        // Writer-generation fencing rejects stale writer leases before invoking executor.
-                        Map<String, Object> fencedPayload = new LinkedHashMap<>();
-                        fencedPayload.put("promptId", promptId);
-                        fencedPayload.put("callId", "call-comment-2");
-                        fencedPayload.put("actionName", "post_pr_comment");
-                        fencedPayload.put("arguments", args);
-                        fencedPayload.put("argsDigest", argsDigest);
-                        fencedPayload.put("writerId", "writer-current");
-                        fencedPayload.put("writerGeneration", 1L);
-                        HttpResponse fenced = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), fencedPayload);
-                        assertThat(fenced.status()).isEqualTo(409);
-                        assertThat(fenced.body()).containsEntry("code", "managed_session_writer_conflict");
-                        assertThat(invocations).hasSize(1);
+                            // Writer-generation fencing rejects stale writer leases before invoking executor.
+                            Map<String, Object> fencedPayload = new LinkedHashMap<>();
+                            fencedPayload.put("promptId", promptId);
+                            fencedPayload.put("callId", "call-comment-2");
+                            fencedPayload.put("actionName", "post_pr_comment");
+                            fencedPayload.put("arguments", args);
+                            fencedPayload.put("argsDigest", argsDigest);
+                            fencedPayload.put("writerId", "writer-current");
+                            fencedPayload.put("writerGeneration", 1L);
+                            HttpResponse fenced = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), fencedPayload);
+                            assertThat(fenced.status()).isEqualTo(409);
+                            assertThat(fenced.body()).containsEntry("code", "managed_session_writer_conflict");
+                            assertThat(invocations).hasSize(1);
 
-                        fencedPayload.put("writerGeneration", 2L);
-                        HttpResponse unfenced = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), fencedPayload);
-                        assertThat(unfenced.status()).isEqualTo(200);
-                        assertThat(invocations).hasSize(2);
+                            fencedPayload.put("writerGeneration", 2L);
+                            HttpResponse unfenced = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), fencedPayload);
+                            assertThat(unfenced.status()).isEqualTo(200);
+                            assertThat(invocations).hasSize(2);
 
-                        // Host reconciliation reads durable receipts associated with (sessionId, turnId, callId).
-                        List<HostTurnActionReceipt> receipts = service.listTurnHostActionReceipts(
-                                tenant, "actor-1", created.sessionId(), created.turnId());
-                        assertThat(receipts).hasSize(2);
-                        assertThat(receipts.getFirst().callId()).isEqualTo("call-comment-1");
-                        assertThat(receipts.getFirst().state()).isEqualTo("COMPLETED");
-                        assertThat(receipts.getFirst().result().output()).containsEntry("commentId", "ic-4201");
+                            // Host reconciliation reads durable receipts associated with (sessionId, turnId, callId).
+                            List<HostTurnActionReceipt> receipts = service.listTurnHostActionReceipts(
+                                    tenant, "actor-1", created.sessionId(), created.turnId());
+                            assertThat(receipts).hasSize(2);
+                            assertThat(receipts.getFirst().callId()).isEqualTo("call-comment-1");
+                            assertThat(receipts.getFirst().state()).isEqualTo("COMPLETED");
+                            assertThat(receipts.getFirst().result().output()).containsEntry("commentId", "ic-4201");
 
-                        fencedPayload.put("callId", "call-oversize");
-                        HttpResponse oversized = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), fencedPayload);
-                        assertThat(oversized.status()).isEqualTo(200);
-                        assertThat(oversized.body()).containsEntry("isError", true).containsEntry("replayed", false);
-                        HttpResponse oversizedReplay = postHostAction(
-                                broker.getBaseUri(), tenant, created.sessionId(), fencedPayload);
-                        assertThat(oversizedReplay.status()).isEqualTo(200);
-                        assertThat(oversizedReplay.body()).containsEntry("isError", true).containsEntry("replayed", true);
-                        assertThat(invocations).hasSize(3);
+                            fencedPayload.put("callId", "call-oversize");
+                            HttpResponse oversized = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), fencedPayload);
+                            assertThat(oversized.status()).isEqualTo(200);
+                            assertThat(oversized.body()).containsEntry("isError", true).containsEntry("replayed", false);
+                            HttpResponse oversizedReplay = postHostAction(
+                                    broker.getBaseUri(), tenant, created.sessionId(), fencedPayload);
+                            assertThat(oversizedReplay.status()).isEqualTo(200);
+                            assertThat(oversizedReplay.body()).containsEntry("isError", true).containsEntry("replayed", true);
+                            assertThat(invocations).hasSize(3);
 
-                        jdbc.update("UPDATE ma_request_receipt SET state = 'PENDING', result_json = NULL"
-                                        + " WHERE namespace = 'HOST_TURN_ACTION' AND tenant_id = ? AND idempotency_key = ?",
-                                tenant, created.turnId() + ":call-oversize");
-                        HttpResponse pending = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), fencedPayload);
-                        assertThat(pending.status()).isEqualTo(409);
-                        assertThat(pending.body()).containsEntry("code", "host_action_outcome_unknown");
-                        assertThat(invocations).hasSize(3);
+                            jdbc.update("UPDATE ma_request_receipt SET state = 'PENDING', result_json = NULL"
+                                            + " WHERE namespace = 'HOST_TURN_ACTION' AND tenant_id = ? AND idempotency_key = ?",
+                                    tenant, created.turnId() + ":call-oversize");
+                            HttpResponse pending = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), fencedPayload);
+                            assertThat(pending.status()).isEqualTo(409);
+                            assertThat(pending.body()).containsEntry("code", "host_action_outcome_unknown");
+                            assertThat(invocations).hasSize(3);
+                        }
                     });
         } finally {
             harnessStub.stop(0);
@@ -443,8 +448,6 @@ class ExternalFilesTurnHostActionsTest {
                         "qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + harnessPort,
                         "qwen.managed-agent.session-store.binding-key=" + "k".repeat(32),
                         "qwen.managed-agent.runtime-broker.enabled=true",
-                        "qwen.managed-agent.runtime-broker.host=127.0.0.1",
-                        "qwen.managed-agent.runtime-broker.port=0",
                         "qwen.managed-agent.runtime-broker.token=" + BROKER_TOKEN,
                         "qwen.managed-agent.runtime-broker.credential-key-id=test-key",
                         "qwen.managed-agent.runtime-broker.credential-key="

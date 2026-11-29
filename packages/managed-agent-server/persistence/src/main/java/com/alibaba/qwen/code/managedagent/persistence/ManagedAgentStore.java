@@ -149,16 +149,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Override
-    public JdbcSessionWorktreeStore.Descriptor findSessionWorktree(String tenantId, String sessionId) {
-        return sessionQueries.findSessionWorktree(tenantId, sessionId);
-    }
-
-    @Override
-    public Map<String, JdbcSessionWorktreeStore.Descriptor> findSessionWorktrees(String tenantId, List<String> sessionIds) {
-        return sessionQueries.findSessionWorktrees(tenantId, sessionIds);
-    }
-
-    @Override
     @Transactional
     public Admission insertSessionCommand(String tenantId, String actorId,
             String operation, String idempotencyKey, String requestDigest,
@@ -308,11 +298,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     @Override
-    public String findChildWorkspaceCwd(String tenantId, String parentSessionId, String childRunId) {
-        return sessionQueries.findChildWorkspaceCwd(tenantId, parentSessionId, childRunId);
-    }
-
-    @Override
     @Transactional
     public Admission insertPublicChildSessionCommand(String tenantId, String parentSessionId,
             String idempotencyKey, String requestDigest, String title, List<Map<String, Object>> input,
@@ -326,11 +311,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String parentSessionId, String idempotencyKey,
             String requestDigest) {
         return sessionAdmissions.replayChildSessionCommand(tenantId, parentSessionId, idempotencyKey, requestDigest);
-    }
-
-    @Override
-    public StoreModels.SessionLineage findChildLineage(String tenantId, String sessionId) {
-        return sessionQueries.findChildLineage(tenantId, sessionId);
     }
 
     @Override
@@ -491,16 +471,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String actorDigest, String key, String digest, boolean supported, int protocolVersion, RetiredWorkspace retired) {
         return lifecycleOperations.beginLifecycle(tenantId, sessionId, OperationKind.DELETE, actorDigest, key, digest,
                 actorId, supported, protocolVersion, true, false, java.util.Objects.requireNonNull(retired));
-    }
-
-    @Override
-    public boolean hasCompletedWorkspaceClose(String tenantId, String sessionId) {
-        return sessionQueries.hasCompletedWorkspaceClose(tenantId, sessionId);
-    }
-
-    @Override
-    public Set<String> completedWorkspaceCloses(String tenantId, List<String> sessionIds) {
-        return sessionQueries.completedWorkspaceCloses(tenantId, sessionIds);
     }
 
     @Override

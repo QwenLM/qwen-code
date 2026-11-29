@@ -11,7 +11,6 @@ import com.alibaba.qwen.code.daemon.ManagedSessionStoreConnection;
 import com.alibaba.qwen.code.daemon.PromptReceipt;
 import com.alibaba.qwen.code.daemon.StreamHarnessEvents;
 import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
-import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionExecutor;
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionInvocation;
@@ -153,7 +152,6 @@ class HostedHarnessMySqlIT {
                         "--qwen.managed-agent.harness.capability-digest=" + DIGEST,
                         "--qwen.managed-agent.runtime-broker.enabled=true",
                         "--qwen.managed-agent.runtime-broker.host=127.0.0.1",
-                        "--qwen.managed-agent.runtime-broker.port=0",
                         "--qwen.managed-agent.runtime-broker.token=" + TOKEN,
                         "--qwen.managed-agent.runtime-broker.credential-key-id=fixture",
                         "--qwen.managed-agent.runtime-broker.credential-key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -176,7 +174,7 @@ class HostedHarnessMySqlIT {
         spring.getBean(ExternalWorkspaceMaterializationStore.class)
                 .materialize(tenant, workspaceId, "External Files", actorId, "materialize-external");
         startModel();
-        startHarness(cli, requestedHarnessPort, spring.getBean(EmbeddedRuntimeBroker.class).getBaseUri());
+        startHarness(cli, requestedHarnessPort, URI.create("http://127.0.0.1:" + springPort));
 
         HostTurnActionSpec action = new HostTurnActionSpec(HOST_ACTION_NAME, "Post a host comment",
                 Map.of("type", "object", "properties", Map.of("score", Map.of("type", "number")),

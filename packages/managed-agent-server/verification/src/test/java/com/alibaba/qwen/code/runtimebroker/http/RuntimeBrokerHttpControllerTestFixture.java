@@ -31,6 +31,11 @@ public final class RuntimeBrokerHttpControllerTestFixture implements AutoCloseab
 
     public RuntimeBrokerHttpControllerTestFixture(String token,
             RuntimeBrokerService service) throws Exception {
+        this(token, service, null);
+    }
+
+    public RuntimeBrokerHttpControllerTestFixture(String token, RuntimeBrokerService service,
+            com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore hostActions) throws Exception {
         this.service = service;
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getRuntimeBroker().setToken(token);
@@ -47,6 +52,10 @@ public final class RuntimeBrokerHttpControllerTestFixture implements AutoCloseab
                 "runtimeBrokerService");
         applicationContext.registerBean(ManagedAgentProperties.class,
                 () -> properties);
+        if (hostActions != null) {
+            applicationContext.registerBean(com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore.class,
+                    () -> hostActions);
+        }
         applicationContext.registerBean(WebConfiguration.class);
         applicationContext.registerBean(RuntimeBrokerAuthenticationFilter.class);
         applicationContext.registerBean("multipartResolver",

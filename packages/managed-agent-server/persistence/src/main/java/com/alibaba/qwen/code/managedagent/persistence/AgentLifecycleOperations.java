@@ -605,7 +605,7 @@ final class AgentLifecycleOperations {
     Optional<OperationRecord> claimOperation(String tenantId,
             String sessionId, String operationId, String owner,
             Duration leaseDuration) {
-        lockOperationSession(tenantId, sessionId);
+        storeRows.lockOperationSession(tenantId, sessionId);
         long now = storeRows.lifecycleDatabaseTime();
         int updated =
                 jdbc.update(
@@ -735,7 +735,7 @@ final class AgentLifecycleOperations {
     boolean failOperation(String tenantId, String sessionId,
             String operationId, String owner, long claimGeneration,
             String failureCode) {
-        lockOperationSession(tenantId, sessionId);
+        storeRows.lockOperationSession(tenantId, sessionId);
         long now = storeRows.lifecycleDatabaseTime();
         // The same fencing as completeOperation, and deliberately no
         // Session effect beyond the claim-mirror release below: the Session
@@ -786,7 +786,7 @@ final class AgentLifecycleOperations {
     }
 
     boolean renewLifecycleOperation(String tenantId, String sessionId, String operationId, String owner, long generation, Duration duration) {
-        lockOperationSession(tenantId, sessionId);
+        storeRows.lockOperationSession(tenantId, sessionId);
         long now = storeRows.lifecycleDatabaseTime();
         int updated =
                 jdbc.update(
@@ -837,7 +837,7 @@ final class AgentLifecycleOperations {
     void blockLifecycleOperation(String tenantId, String sessionId, String operationId,
             String owner, long generation, String failureCode, long availableAt,
             boolean budgetExempt) {
-        lockOperationSession(tenantId, sessionId);
+        storeRows.lockOperationSession(tenantId, sessionId);
         long now = storeRows.lifecycleDatabaseTime();
         // The exempt count increments from itself, never from
         // attempt_count: a wait refunds no already-charged attempt, so
@@ -879,7 +879,7 @@ final class AgentLifecycleOperations {
     void retryOperation(String tenantId, String sessionId,
             String operationId, String owner, long claimGeneration,
             long availableAt, boolean budgetExempt) {
-        lockOperationSession(tenantId, sessionId);
+        storeRows.lockOperationSession(tenantId, sessionId);
         long delay = Math.max(0, availableAt - clock.millis());
         long now = storeRows.lifecycleDatabaseTime();
         availableAt = Math.addExact(now, delay);
@@ -915,13 +915,6 @@ final class AgentLifecycleOperations {
                     operationId,
                     claimGeneration);
         }
-    }
-
-    private void lockOperationSession(String tenantId, String sessionId) {
-        // Match lifecycle admission's Session -> operation -> head order without
-        // creating a root when a stale caller names a missing Session.
-        jdbc.queryForList("SELECT 1 FROM ma_session WHERE tenant_id = ?"
-                        + " AND session_id = ? FOR UPDATE", Integer.class, tenantId, sessionId);
     }
 
     void markOperationAnswered(String tenantId, String sessionId, String operationId, String owner, long claimGeneration) {

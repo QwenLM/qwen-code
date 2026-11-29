@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
@@ -56,6 +57,30 @@ class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
 
     public Optional<SessionRecord> findSessionById(String sessionId) {
         return sessionQueries.findSessionById(sessionId);
+    }
+
+    public JdbcSessionWorktreeStore.Descriptor findSessionWorktree(String tenantId, String sessionId) {
+        return sessionQueries.findSessionWorktree(tenantId, sessionId);
+    }
+
+    public Map<String, JdbcSessionWorktreeStore.Descriptor> findSessionWorktrees(String tenantId, List<String> sessionIds) {
+        return sessionQueries.findSessionWorktrees(tenantId, sessionIds);
+    }
+
+    public String findChildWorkspaceCwd(String tenantId, String parentSessionId, String childRunId) {
+        return sessionQueries.findChildWorkspaceCwd(tenantId, parentSessionId, childRunId);
+    }
+
+    public SessionLineage findChildLineage(String tenantId, String sessionId) {
+        return sessionQueries.findChildLineage(tenantId, sessionId);
+    }
+
+    public boolean hasCompletedWorkspaceClose(String tenantId, String sessionId) {
+        return sessionQueries.hasCompletedWorkspaceClose(tenantId, sessionId);
+    }
+
+    public Set<String> completedWorkspaceCloses(String tenantId, List<String> sessionIds) {
+        return sessionQueries.completedWorkspaceCloses(tenantId, sessionIds);
     }
 
     public SessionPage listSessions(String tenantId, String actorId,

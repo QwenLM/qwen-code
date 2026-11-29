@@ -109,6 +109,19 @@ public final class RuntimeAdmissionFences {
                 false);
     }
 
+    static boolean isHarnessDraining(Connection connection, String tenantId, String harnessSessionId)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                        "SELECT phase FROM ma_session_head"
+                                + " WHERE tenant_id = ? AND harness_session_id = ?")) {
+            JdbcRepositorySupport.setIdentity(statement, 1, tenantId);
+            JdbcRepositorySupport.setIdentity(statement, 2, harnessSessionId);
+            try (ResultSet row = statement.executeQuery()) {
+                return row.next() && "DRAINING".equals(row.getString(1));
+            }
+        }
+    }
+
     static boolean hasHarnessDrain(Connection connection, String tenantId, String harnessSessionId)
             throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
