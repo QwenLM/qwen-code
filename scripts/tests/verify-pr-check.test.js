@@ -9262,6 +9262,54 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         '## Previous findings (still open)\n\n| Previous finding | Severity | Finding |\n| --- | --- | --- |\n| R1-8 | P1 | `export.ts` drops notes. |\n\n### New findings\n\n| Prior finding | Severity | Finding |\n| --- | --- | --- |\n| R1-8 | P1 | `import.ts` 重试重复创建订单。 |',
         2,
       ],
+      // #7254772792 #1: a status NOTE is a clause made only of status and
+      // function words — a longer EN qualifier or a CJK qualifier before the
+      // predicate still reads as a note, while an enumeration comma inside a
+      // description does not end the clause. Symmetric sides pin each branch.
+      [
+        '**[P1]** R1-8 was fixed in the previous round. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8 已在上一轮修复。`import.ts` 重试产生重复订单。\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** R1-8 已在上一轮修复。`export.ts` 导出丢备注。\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8 已在上一轮修复。`import.ts` 重试产生重复订单。\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** R1-8 was fixed in the previous round. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8 was fixed in the previous round. `import.ts` retry duplicates.\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** R1-1: Closed, cancelled, and expired orders in `orders.ts` double-charge.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2: `orders.ts` 导出时丢地址。\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** R1-1: Closed, cancelled, and expired orders in `orders.ts` double-charge.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2: Closed, cancelled, and expired orders in `orders.ts` 导出丢地址。\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** R1-1: Closed, cancelled, and expired orders in `orders.ts` double-charge.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1: `orders.ts` 中已关闭、已取消与已过期订单重复扣款。\n\n</details>',
+        1,
+      ],
+      // A clause of only function words is NOT a status note: the required
+      // status word is missing, so the id still pairs the two sides.
+      [
+        '**[P1]** R1-1: in the previous round. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1: in the previous round. `import.ts` retry duplicates.\n\n</details>',
+        1,
+      ],
+      // #7254772792 #2: a translation fold inherits the historical section it
+      // sits in, and its own heading still overrides that inheritance.
+      [
+        '## Previous findings (still open)\n\n| Previous finding | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | `codec.ts` drops notes. |\n| R1-2 | P1 | `codec.ts` retry duplicates orders. |\n\n<details>\n<summary>中文说明</summary>\n\n| 历史发现 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-2 | P1 | `codec.ts` 重试重复创建订单。 |\n| R1-3 | P1 | `codec.ts` 把空金额存为零。 |\n\n</details>',
+        3,
+      ],
+      [
+        '## Previous findings (still open)\n\n| Previous finding | Severity | Finding |\n| --- | --- | --- |\n| R1-8 | P1 | `export.ts` drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n### New findings\n\n| 历史发现 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-8 | P1 | `import.ts` 重试创建重复订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '## Previous findings (still open)\n\n| Previous finding | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | `codec.ts` drops notes. |\n| R1-2 | P1 | `codec.ts` retry duplicates. |\n\n<details>\n<summary>中文说明</summary>\n\n| 历史发现 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-1 | P1 | `codec.ts` 导出丢备注。 |\n| R1-2 | P1 | `codec.ts` 重试重复。 |\n\n</details>',
+        2,
+      ],
     ];
     for (const [body, expectedCount, opts] of r1Entrances) {
       expect(extractBlockingFindings(body, opts)).toHaveLength(expectedCount);

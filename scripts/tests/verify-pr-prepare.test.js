@@ -2387,7 +2387,7 @@ describe.skipIf(process.platform === 'win32')(
           author: { login: fixture.author },
           isCrossRepository: fixture.cross,
         };
-        const env = installFakeGh(snapshot, reviewPages(), {
+        const env = installFakeGh(snapshot, cleanReviewPages(), {
           user: { login: 'maintainer' },
           permissions: { maintainer: { permission: 'maintain' } },
         });
@@ -2566,7 +2566,7 @@ describe.skipIf(process.platform === 'win32')(
           author: { login: 'someone-else' },
           isCrossRepository: true,
         },
-        reviewPages(),
+        cleanReviewPages(),
         {
           user: { login: 'maintainer' },
           permissions: { maintainer: { permission: 'admin' } },

@@ -191,55 +191,57 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       `.` `)` `]` still needs space/end so `R1-1-extra` reads as no identity,
       and a sentence-initial fix-note listing several earlier ids
       (`R1-8, R1-9 were fixed`, `R1-8、R1-9 已修复`, `R1-8 and R1-9 …`) or stating
-      a historical-status PHRASE about one id (`R1-8 was fixed.`,
-      `R1-8 (fixed last round)`, `R1-8: fixed last round.`, `R1-8（已修复）`,
-      `R1-8: resolved in <oid>.`) is a note about those items, never the identity
-      of the new finding that follows it. The phrase must end its clause after an
-      optional bounded qualifier (`last round`, `previously`, `in <oid>`, `上轮`),
-      which is what separates it from a description that merely opens with the
-      same word (`R1-1: Closed sessions in …`, `R1-1: 已修复的重试逻辑 …` keep
-      their ids), and `fixed-rate` is not the status `fixed` —
-      supporting bold-wrapped colons `**[P1] R1-1:**`, Markdown
-      link labels `[R1-1](url)`, and table `Finding ID`/`#`/`发现编号` columns
-      in any column position while ignoring `Related`/`See also`
-      cross-reference columns)
-      conflict, and allowing positional prose mirroring only when both sides
-      have equal length. Identity is claimed **per source** (`explicit`
-      finding-ID column, `generic` `#`/`ID` column, `description`-leading id)
-      and two findings conflict when any source they both state disagrees,
-      because no single precedence order serves both directions: a shared
-      account id (`acct-42`) must not merge rows whose descriptions lead
-      `R1-1`/`R1-2`, and a shared annotation must not merge rows whose
-      explicit `Finding ID` cells read `BUG-1`/`BUG-2`. A numbered ID column
-      (`#`, `ID`, `No.`, `编号`, `Finding ID`) supplies the row's item number as
-      its generic claim, so rows `1` and `2` stay distinct while two languages
-      both numbering the same item `1` still merge. An additional `idColumn`
-      claim (`explicit` else `generic`) compares the current identifier across
-      languages even when they name the column differently (`Finding ID` vs
-      `编号`). Identifier and reference columns — explicit/generic ID, any
-      other business `… ID`/`… 编号` header (`Account ID`, `账户编号`),
-      `Related`/`关联`, and a `Prior finding`/`历史发现` column outside a
-      disposition table or alongside a finding-ID column — neither yield a
-      description id nor feed pairing tokens, so a shared business account
-      (`acct-42`) or a referenced prior finding (`R1-8`) cannot merge two
-      disjoint findings, and renaming `ID` to `Account ID` cannot change the
-      defect count. `Bug ID`/`缺陷编号`/`finding_id`/`finding-id` are finding-ID
-      headers in every separator spelling, not business ones. In a
-      historical-findings section (`Previous findings (still open)` needs no
-      status column) or a **disposition** table, a lone `Previous finding` column
-      states the item that row is about, so it IS the row identity and the two
-      language lists are compared by that id rather than by row position; a
-      generic `#` column or an explicit finding-ID column still outranks it.
-      Pairing tokens come from a canonical
-      ledger ID or from a custom id in an explicit finding-ID column
-      (`BUG-102`), so a fold translating only some of the listed items matches
-      its own item instead of being counted twice; a business identifier never
-      pairs. Known residual:
-      two findings in the same file with no distinguishing identifier and only
-      shared file tokens still merge, since that shape is indistinguishable
-      from a true translation; and a fold translating only some rows of a table
-      numbered by a generic `#`/`编号` column over-counts (fail-closed), because
-      a bare ordinal cannot be told apart from a business identifier.
+      a historical-status NOTE about one id
+      (`R1-8 was fixed in the previous round.`, `R1-8 已在上一轮修复。`,
+      `R1-8 (fixed last round)`, `R1-8（已修复）`, `R1-8: resolved in <oid>.`) is a
+      note about those items, never the identity of the new finding that
+      follows it. The clause after the id — cut at the first sentence
+      terminator, never at a comma, which also separates an enumeration inside
+      a description — must consist ONLY of status words, function words and an
+      OID. That keeps `R1-1: Closed, cancelled, and expired orders …`,
+      `R1-1: Closed sessions in …` and `R1-1: 已修复的重试逻辑 …` as descriptions, and
+      `fixed-rate` is not the status `fixed` — supporting bold-wrapped colons
+      `**[P1] R1-1:**`, Markdown link labels `[R1-1](url)`, and table
+      `Finding ID`/`#`/`发现编号` columns in any column position while ignoring
+      `Related`/`See also` cross-reference columns) conflict, and allowing
+      positional prose mirroring only when both sides have equal length.
+      Identity is claimed **per source** (`explicit` finding-ID column,
+      `generic` `#`/`ID` column, `description`-leading id) and two findings
+      conflict when any source they both state disagrees, because no single
+      precedence order serves both directions: a shared account id (`acct-42`)
+      must not merge rows whose descriptions lead `R1-1`/`R1-2`, and a shared
+      annotation must not merge rows whose explicit `Finding ID` cells read
+      `BUG-1`/`BUG-2`. A numbered ID column (`#`, `ID`, `No.`, `编号`,
+      `Finding ID`) supplies the row's item number as its generic claim, so
+      rows `1` and `2` stay distinct while two languages both numbering the
+      same item `1` still merge. An additional `idColumn` claim (`explicit`
+      else `generic`) compares the current identifier across languages even
+      when they name the column differently (`Finding ID` vs `编号`). Identifier
+      and reference columns — explicit/generic ID, any other business
+      `… ID`/`… 编号` header (`Account ID`, `账户编号`), `Related`/`关联`, and a
+      `Prior finding`/`历史发现` column outside a disposition table or alongside a
+      finding-ID column — neither yield a description id nor feed pairing
+      tokens, so a shared business account (`acct-42`) or a referenced prior
+      finding (`R1-8`) cannot merge two disjoint findings, and renaming `ID`
+      to `Account ID` cannot change the defect count.
+      `Bug ID`/`缺陷编号`/`finding_id`/`finding-id` are finding-ID headers in
+      every separator spelling, not business ones. In a historical-findings
+      section (`Previous findings (still open)` needs no status column; a
+      translation fold inherits the section it sits in unless it states its
+      own heading) or a **disposition** table, a lone `Previous finding`
+      column states the item that row is about, so it IS the row identity and
+      the two language lists are compared by that id rather than by row
+      position; a generic `#` column or an explicit finding-ID column still
+      outranks it. Pairing tokens come from a canonical ledger ID or from a
+      custom id in an explicit finding-ID column (`BUG-102`), so a fold
+      translating only some of the listed items matches its own item instead
+      of being counted twice; a business identifier never pairs. Known
+      residual: two findings in the same file with no distinguishing
+      identifier and only shared file tokens still merge, since that shape is
+      indistinguishable from a true translation; and a fold translating only
+      some rows of a table numbered by a generic `#`/`编号` column over-counts
+      (fail-closed), because a bare ordinal cannot be told apart from a
+      business identifier.
     - Collect blocking findings from **all** comments in every inline thread
       (including resolved maintainer blocking threads with `resolved: true`),
       blocking standing `changeRequests`, blocking maintainer `reviewBodies`

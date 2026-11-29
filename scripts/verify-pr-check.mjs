@@ -155,14 +155,20 @@ const MULTI_ID_LIST_HEAD_RE = new RegExp(
   String.raw`^(?:[\s,，、;；]|\band\b|和|与)*${FINDING_ID_TOKEN_SOURCE}(?![A-Za-z0-9_-])`,
   'i',
 );
-// A historical-status PHRASE about the id (`R1-8 was fixed.`,
-// `R1-8 (fixed last round)`, `R1-8: fixed last round.`, `R1-8（已修复）`) names an
-// earlier item, not this finding. The phrase must END the clause after an
-// optional bounded qualifier, which is what separates it from a description
-// that merely opens with the same word (`R1-1: Closed sessions in …` keeps its
-// id), and `fixed-rate` is not the status `fixed`.
-const FIX_NOTE_STATUS_RE =
-  /^[\s(:：（]*(?:(?:was|were|are|is|has been|have been|now)\s+)?(?:fixed|resolved|closed|verified|superseded|已修复|已解决|已关闭|已验证|已被取代)(?![\w-])\s*(?:(?:last|previous)\s+(?:round|time)|previously|already|上轮|上一轮|(?:in|于)\s*`?[0-9a-f]{7,40}`?)*\s*(?:[.)）。;；,，、]|$)/i;
+// A historical-status NOTE about the id (`R1-8 was fixed in the previous
+// round.`, `R1-8 已在上一轮修复。`, `R1-8 (fixed last round)`, `R1-8（已修复）`)
+// names an earlier item, not this finding. The clause after the id — up to the
+// first sentence terminator, never a comma, which also separates an enumeration
+// inside a description — must consist ONLY of status words and function words.
+// That keeps `R1-1: Closed, cancelled, and expired orders …` and
+// `R1-1: Closed sessions in …` as descriptions: they carry other subjects.
+const STATUS_NOTE_WORDS_RE =
+  /\b(?:fixed|resolved|closed|verified|superseded|was|were|are|is|has|have|been|now|already|previously|in|at|on|by|the|a|an|last|previous|prior|round|time|and|of|since|ago|this|that|it|as|from)\b/gi;
+const STATUS_NOTE_CJK_RE =
+  /已修复|已解决|已关闭|已验证|已被取代|修复|解决|关闭|验证|取代|已经|已|在|于|上一轮|上轮|了|中/g;
+const STATUS_NOTE_REQUIRED_RE =
+  /\b(?:fixed|resolved|closed|verified|superseded)\b|已修复|已解决|已关闭|已验证|已被取代|修复|解决|关闭|验证|取代/i;
+const STATUS_NOTE_RESIDUE_RE = /[\s,，、;；:：.。()（）`'"“”\-—–\d]/g;
 const BODY_LEDGER_ID_CROSSREF_RE = new RegExp(
   `(?<![A-Za-z0-9_-])${FINDING_ID_TOKEN_SOURCE}(?![A-Za-z0-9_-])`,
   'gi',
@@ -2215,11 +2221,75 @@ function countDetailsTagDelta(unquotedLine) {
   return { opens, closes };
 }
 
+/**
+ * Per-line historical-section state, shared by the main body and a translation
+ * fold so a fold inherits the section it sits in instead of starting empty.
+ * `sawMarker` records whether this section stated its own heading/rule yet.
+ */
+function historySectionStates(lines, fenced) {
+  const states = new Array(lines.length).fill(false);
+  const sawMarker = new Array(lines.length).fill(false);
+  const skip = new Array(lines.length).fill(false);
+  let inSection = false;
+  let sectionQuoteDepth = 0;
+  let underlineIdx = -1;
+  let sawSectionMarker = false;
+
+  const lineQuoteDepth = (rawLine) => {
+    const prefix = /^\s*(?:>\s*)+/.exec(rawLine)?.[0] ?? '';
+    return (prefix.match(/>/g) ?? []).length;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    if (fenced[i] || i === underlineIdx) {
+      skip[i] = i === underlineIdx;
+      states[i] = inSection;
+      sawMarker[i] = sawSectionMarker;
+      continue;
+    }
+    const line = lines[i];
+    const curQuoteDepth = lineQuoteDepth(line);
+    if (inSection && curQuoteDepth < sectionQuoteDepth) {
+      inSection = false;
+      sectionQuoteDepth = 0;
+    }
+    const unquotedLine = line.replace(/^\s*(?:>\s*)+/, '');
+
+    if (/^\s*#{1,6}\s+/.test(unquotedLine)) {
+      inSection = PREVIOUS_FINDING_SECTION_HEADING_RE.test(line);
+      sectionQuoteDepth = inSection ? curQuoteDepth : 0;
+      sawSectionMarker = true;
+    } else if (/^\s*(?:[-*_]\s*){3,}$/.test(unquotedLine)) {
+      inSection = false;
+      sectionQuoteDepth = 0;
+      sawSectionMarker = true;
+    } else if (
+      i + 1 < lines.length &&
+      !fenced[i + 1] &&
+      unquotedLine.trim() !== '' &&
+      !unquotedLine.includes('|') &&
+      !/^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(unquotedLine) &&
+      lineQuoteDepth(lines[i + 1]) === curQuoteDepth &&
+      /^\s*(?:=+|-+)\s*$/.test(lines[i + 1].replace(/^\s*(?:>\s*)+/, ''))
+    ) {
+      underlineIdx = i + 1;
+      inSection = PREVIOUS_FINDING_SECTION_TITLE_RE.test(unquotedLine.trim());
+      sectionQuoteDepth = inSection ? curQuoteDepth : 0;
+      sawSectionMarker = true;
+    }
+    states[i] = inSection;
+    sawMarker[i] = sawSectionMarker;
+  }
+  return { states, sawMarker, skip };
+}
+
 function splitTranslationDetailsBlocks(lines, fenced) {
   const mainLines = [];
   const mainFenced = [];
   const translationLines = [];
   const translationFenced = [];
+  const translationSectionStates = [];
+  const enclosingSection = historySectionStates(lines, fenced);
   let inTranslationDepth = 0;
 
   const hasClosingDetails = (fromIndex) => {
@@ -2239,6 +2309,7 @@ function splitTranslationDetailsBlocks(lines, fenced) {
     if (fenced[i]) {
       if (inTranslationDepth > 0) {
         translationLines.push(line);
+        translationSectionStates.push(enclosingSection.states[i]);
         translationFenced.push(true);
       } else {
         mainLines.push(line);
@@ -2260,6 +2331,7 @@ function splitTranslationDetailsBlocks(lines, fenced) {
           const inner = restAfterSummary.replace(/<\/details>\s*$/i, '');
           if (inner.trim() !== '') {
             translationLines.push(inner);
+            translationSectionStates.push(enclosingSection.states[i]);
             translationFenced.push(false);
           }
           continue;
@@ -2268,6 +2340,7 @@ function splitTranslationDetailsBlocks(lines, fenced) {
           inTranslationDepth = netAfterLine;
           if (restAfterSummary.trim() !== '') {
             translationLines.push(restAfterSummary);
+            translationSectionStates.push(enclosingSection.states[i]);
             translationFenced.push(false);
           }
           continue;
@@ -2311,6 +2384,7 @@ function splitTranslationDetailsBlocks(lines, fenced) {
             : '';
         if (beforeClose.trim() !== '') {
           translationLines.push(beforeClose);
+          translationSectionStates.push(enclosingSection.states[i]);
           translationFenced.push(false);
         }
         if (afterClose.trim() !== '') {
@@ -2320,6 +2394,7 @@ function splitTranslationDetailsBlocks(lines, fenced) {
         continue;
       }
       translationLines.push(line);
+      translationSectionStates.push(enclosingSection.states[i]);
       translationFenced.push(false);
       continue;
     }
@@ -2331,6 +2406,7 @@ function splitTranslationDetailsBlocks(lines, fenced) {
     mainFenced,
     translationLines,
     translationFenced,
+    translationSectionStates,
   };
 }
 
@@ -2363,7 +2439,7 @@ function lineIndentWidth(prefix) {
 function extractBlockingFindingsFromSection(
   lines,
   fenced,
-  { verifiedHead = null } = {},
+  { verifiedHead = null, inheritedSectionStates = null } = {},
 ) {
   if (!Array.isArray(lines) || lines.length === 0) return [];
   const headOid =
@@ -2383,48 +2459,14 @@ function extractBlockingFindingsFromSection(
     return hdr !== null && isMarkdownTableSeparator(lines[idx + 1], hdr.length);
   };
 
-  let inPreviousFindingSection = false;
-  let previousFindingQuoteDepth = 0;
-  let setextUnderlineIdx = -1;
-
-  const lineQuoteDepth = (rawLine) => {
-    const prefix = /^\s*(?:>\s*)+/.exec(rawLine)?.[0] ?? '';
-    return (prefix.match(/>/g) ?? []).length;
-  };
+  const ownSection = historySectionStates(lines, fenced);
 
   for (let i = 0; i < lines.length; i++) {
-    if (fenced[i]) continue;
-    if (i === setextUnderlineIdx) continue;
+    if (fenced[i] || ownSection.skip[i]) continue;
+    const inPreviousFindingSection = ownSection.sawMarker[i]
+      ? ownSection.states[i]
+      : (inheritedSectionStates?.[i] ?? false);
     const line = lines[i];
-    const curQuoteDepth = lineQuoteDepth(line);
-    if (inPreviousFindingSection && curQuoteDepth < previousFindingQuoteDepth) {
-      inPreviousFindingSection = false;
-      previousFindingQuoteDepth = 0;
-    }
-    const unquotedLine = line.replace(/^\s*(?:>\s*)+/, '');
-
-    if (/^\s*#{1,6}\s+/.test(unquotedLine)) {
-      inPreviousFindingSection = PREVIOUS_FINDING_SECTION_HEADING_RE.test(line);
-      previousFindingQuoteDepth = inPreviousFindingSection ? curQuoteDepth : 0;
-    } else if (/^\s*(?:[-*_]\s*){3,}$/.test(unquotedLine)) {
-      inPreviousFindingSection = false;
-      previousFindingQuoteDepth = 0;
-    } else if (
-      i + 1 < lines.length &&
-      !fenced[i + 1] &&
-      unquotedLine.trim() !== '' &&
-      !unquotedLine.includes('|') &&
-      !/^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(unquotedLine) &&
-      lineQuoteDepth(lines[i + 1]) === curQuoteDepth &&
-      /^\s*(?:=+|-+)\s*$/.test(lines[i + 1].replace(/^\s*(?:>\s*)+/, ''))
-    ) {
-      setextUnderlineIdx = i + 1;
-      inPreviousFindingSection = PREVIOUS_FINDING_SECTION_TITLE_RE.test(
-        unquotedLine.trim(),
-      );
-      previousFindingQuoteDepth = inPreviousFindingSection ? curQuoteDepth : 0;
-    }
-
     // 1. Markdown table: detect severity cells (any header) and per-row tags.
     if (startsMarkdownTableAt(i)) {
       const headerCells = splitMarkdownTableRow(lines[i]);
@@ -2907,6 +2949,17 @@ function isPairingToken(tok) {
   return true;
 }
 
+function isHistoricalStatusNote(text) {
+  const clause = text.split(/[.。!?)）]/, 1)[0];
+  if (!STATUS_NOTE_REQUIRED_RE.test(clause)) return false;
+  const residue = clause
+    .replace(/\b[0-9a-f]{7,40}\b/gi, '')
+    .replace(STATUS_NOTE_WORDS_RE, '')
+    .replace(STATUS_NOTE_CJK_RE, '')
+    .replace(STATUS_NOTE_RESIDUE_RE, '');
+  return residue === '';
+}
+
 function readLeadingLedgerId(text) {
   const cleaned = text
     .replace(/^(?:\*\*|__)*\[([^\]]+)\]\([^)]*\)/, '$1')
@@ -2918,7 +2971,7 @@ function readLeadingLedgerId(text) {
   const match = LEADING_LEDGER_ID_RE.exec(cleaned);
   if (!match) return null;
   const rest = cleaned.slice(match[0].length);
-  if (MULTI_ID_LIST_HEAD_RE.test(rest) || FIX_NOTE_STATUS_RE.test(rest)) {
+  if (MULTI_ID_LIST_HEAD_RE.test(rest) || isHistoricalStatusNote(rest)) {
     return null;
   }
   return match[1].toLowerCase();
@@ -3224,8 +3277,13 @@ function mergeBilingualFindings(mainFindings, translationFindings) {
 export function extractBlockingFindings(body, { verifiedHead = null } = {}) {
   if (typeof body !== 'string' || body.trim() === '') return [];
   const { lines, fenced } = scanMarkdownVisibility(body);
-  const { mainLines, mainFenced, translationLines, translationFenced } =
-    splitTranslationDetailsBlocks(lines, fenced);
+  const {
+    mainLines,
+    mainFenced,
+    translationLines,
+    translationFenced,
+    translationSectionStates,
+  } = splitTranslationDetailsBlocks(lines, fenced);
   const mainFindings = extractBlockingFindingsFromSection(
     mainLines,
     mainFenced,
@@ -3236,7 +3294,7 @@ export function extractBlockingFindings(body, { verifiedHead = null } = {}) {
   const translationFindings = extractBlockingFindingsFromSection(
     translationLines,
     translationFenced,
-    { verifiedHead },
+    { verifiedHead, inheritedSectionStates: translationSectionStates },
   );
   return mergeBilingualFindings(mainFindings, translationFindings).map(
     ({ excerpt }) => ({ excerpt }),
