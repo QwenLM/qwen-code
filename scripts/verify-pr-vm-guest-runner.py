@@ -573,7 +573,7 @@ def _validate_runtime_args(args):
         val = getattr(args, name)
         if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
             raise RuntimeError(f"invalid --{name.replace('_', '-')}: expected positive integer")
-    for name in ("collector_port", "input_port", "model_port"):
+    for name in ("collector_port", "input_port", "model_port", "dep_port"):
         val = getattr(args, name)
         if (
             not isinstance(val, int)
@@ -734,13 +734,18 @@ def run_guest_round(args):
         dep_gw = manifest.get("depGateway")
         if dep_gw is not None:
             raw_dep_port = dep_gw.get("port")
-            negotiated_dep_port = (
-                raw_dep_port
-                if isinstance(raw_dep_port, int)
+            if raw_dep_port is None:
+                negotiated_dep_port = args.dep_port
+            elif (
+                isinstance(raw_dep_port, int)
                 and not isinstance(raw_dep_port, bool)
-                and 1 <= raw_dep_port <= 65535
-                else args.dep_port
-            )
+                and 1 <= raw_dep_port <= MAX_VSOCK_PORT
+            ):
+                negotiated_dep_port = raw_dep_port
+            else:
+                raise RuntimeError(
+                    f"invalid manifest.depGateway.port: expected 32-bit vsock port in 1..{MAX_VSOCK_PORT}"
+                )
             dep_bridge_proc, d_host, d_port = start_model_bridge(
                 vsock_script,
                 cid=args.cid,
@@ -788,6 +793,8 @@ def run_guest_round(args):
             }
             if manifest.get("prNumber") is not None:
                 workload_env["QWEN_VERIFY_PR_NUMBER"] = str(manifest["prNumber"])
+            if args.skill_digest:
+                workload_env["QWEN_VERIFY_SKILL_DIGEST"] = args.skill_digest
             derived_agent_timeout = (
                 args.workload_timeout - 60
                 if args.workload_timeout > 90

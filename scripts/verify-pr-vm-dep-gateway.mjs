@@ -257,11 +257,8 @@ export function isBlockedIpAddress(rawIp) {
     if ((g[0] & 0xff00) === 0xff00) {
       return { blocked: true, reason: 'ipv6-multicast' };
     }
-    if (g[0] === 0x2001 && g[1] === 0x0000) {
-      return { blocked: true, reason: 'ipv6-teredo' };
-    }
-    if (g[0] === 0x2001 && g[1] === 0x0002 && g[2] === 0x0000) {
-      return { blocked: true, reason: 'ipv6-benchmark' };
+    if (g[0] === 0x2001 && (g[1] & 0xfe00) === 0x0000) {
+      return { blocked: true, reason: 'ipv6-ietf-special-2001::/23' };
     }
     if (g[0] === 0x2001 && g[1] === 0x0db8) {
       return { blocked: true, reason: 'ipv6-documentation' };
@@ -434,7 +431,11 @@ function timingSafeTokenEquals(candidate, expected) {
   return timingSafeEqual(a, b);
 }
 
-function normalizeMirrorsConfig(mirrors, extraAllowedHosts = []) {
+function normalizeMirrorsConfig(
+  mirrors,
+  extraAllowedHosts = [],
+  { allowInsecureHttp = false } = {},
+) {
   const source = mirrors ?? DEFAULT_ALLOWED_MIRRORS;
   if (!source || typeof source !== 'object' || Array.isArray(source)) {
     throw new Error('mirrors must be an object mapping route names to configs');
@@ -452,6 +453,17 @@ function normalizeMirrorsConfig(mirrors, extraAllowedHosts = []) {
       throw new Error(`mirror ${route} requires a non-empty baseUrl`);
     }
     const parsed = new URL(baseUrlStr);
+    if (parsed.username || parsed.password) {
+      throw new Error(`mirror ${route} baseUrl must not embed credentials`);
+    }
+    if (
+      parsed.protocol !== 'https:' &&
+      !(allowInsecureHttp && parsed.protocol === 'http:')
+    ) {
+      throw new Error(
+        `mirror ${route} baseUrl must use https: (got ${parsed.protocol})`,
+      );
+    }
     const host = normalizeHostname(parsed.hostname);
     if (!host || isIP(host) !== 0 || NUMERIC_IPV4_LIKE_RE.test(host)) {
       throw new Error(
@@ -493,10 +505,12 @@ function normalizeMirrorsConfig(mirrors, extraAllowedHosts = []) {
 }
 
 function buildMirrorTargetUrl(mirror, rawSubpath) {
+  if (typeof rawSubpath !== 'string' || /[\0\r\n\\#]/.test(rawSubpath)) {
+    return null;
+  }
   const qIdx = rawSubpath.indexOf('?');
   const pathPart = qIdx === -1 ? rawSubpath : rawSubpath.slice(0, qIdx);
   const queryPart = qIdx === -1 ? '' : rawSubpath.slice(qIdx);
-  if (/[\0\r\n\\]/.test(pathPart)) return null;
   let decoded;
   try {
     decoded = decodeURIComponent(pathPart);
@@ -509,7 +523,22 @@ function buildMirrorTargetUrl(mirror, rawSubpath) {
     return null;
   }
   const normalizedSub = pathPart.startsWith('/') ? pathPart : `/${pathPart}`;
-  return `${mirror.origin}${mirror.basePath}${normalizedSub}${queryPart}`;
+  const candidate = `${mirror.origin}${mirror.basePath}${normalizedSub}${queryPart}`;
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+  if (parsed.origin !== mirror.origin) return null;
+  if (
+    mirror.basePath !== '' &&
+    parsed.pathname !== mirror.basePath &&
+    !parsed.pathname.startsWith(`${mirror.basePath}/`)
+  ) {
+    return null;
+  }
+  return parsed.toString();
 }
 
 function extractHeaderToken(req) {
@@ -580,6 +609,7 @@ export function createDependencyGateway({
   const { normalizedMirrors, allowedHosts } = normalizeMirrorsConfig(
     mirrors,
     extraAllowedHosts,
+    { allowInsecureHttp },
   );
   const portSet = new Set(
     allowedPorts ?? (allowInsecureHttp ? [443, 80] : [443]),
@@ -627,12 +657,21 @@ export function createDependencyGateway({
 
   const forwardWithValidation = (req, res, initialUrl, method, deadlineAt) => {
     let activeUpReq = null;
+    let activeTotalTimer = null;
     let settled = false;
     let responseBytes = 0;
+
+    const clearTimer = () => {
+      if (activeTotalTimer !== null) {
+        clearTimeout(activeTotalTimer);
+        activeTotalTimer = null;
+      }
+    };
 
     const finish = () => {
       if (settled) return;
       settled = true;
+      clearTimer();
       activeConnections = Math.max(0, activeConnections - 1);
     };
 
@@ -642,11 +681,9 @@ export function createDependencyGateway({
       }
     };
 
-    req.on('close', () => {
-      if (!res.writableEnded) {
-        abortUpstream();
-        finish();
-      }
+    req.on('aborted', () => {
+      abortUpstream();
+      finish();
     });
     res.on('close', () => {
       if (!res.writableEnded) {
@@ -657,6 +694,13 @@ export function createDependencyGateway({
 
     const step = async (targetUrlStr, hopCount) => {
       if (settled || req.destroyed || res.destroyed) return;
+      if (tokenFile !== null && isTokenFileRevoked(tokenFile)) {
+        stats.rejectedRevoked += 1;
+        recordPolicy('revoked', 'token-revoked-mid-redirect');
+        sendText(res, 403, 'dependency gateway token revoked');
+        finish();
+        return;
+      }
       const remainingMs = deadlineAt - Date.now();
       if (remainingMs <= 0) {
         stats.upstreamErrors += 1;
@@ -731,6 +775,7 @@ export function createDependencyGateway({
       };
 
       const requestOpts = {
+        agent: false,
         protocol: urlCheck.protocol,
         hostname: urlCheck.hostname,
         port: urlCheck.port,
@@ -744,7 +789,8 @@ export function createDependencyGateway({
           : {}),
       };
 
-      const totalTimer = setTimeout(
+      clearTimer();
+      activeTotalTimer = setTimeout(
         () => {
           abortUpstream();
           stats.upstreamErrors += 1;
@@ -754,11 +800,13 @@ export function createDependencyGateway({
         Math.max(1, deadlineAt - Date.now()),
       );
 
+      let hopAbandoned = false;
       const upReq = transport.request(requestOpts, (upRes) => {
         const statusCode = upRes.statusCode ?? 502;
         if (REDIRECT_STATUSES.has(statusCode) && upRes.headers.location) {
-          clearTimeout(totalTimer);
-          upRes.resume();
+          clearTimer();
+          hopAbandoned = true;
+          upReq.destroy();
           if (hopCount >= maxRedirects) {
             stats.rejectedRedirect += 1;
             recordPolicy('redirect', `too-many-redirects:${maxRedirects}`);
@@ -791,8 +839,9 @@ export function createDependencyGateway({
           (declaredLen > maxResponseBytes ||
             stats.bytesTransferred + declaredLen > maxTotalBytes)
         ) {
-          clearTimeout(totalTimer);
-          upRes.destroy();
+          clearTimer();
+          hopAbandoned = true;
+          upReq.destroy();
           stats.rejectedBudget += 1;
           recordPolicy(
             'budget',
@@ -803,12 +852,17 @@ export function createDependencyGateway({
           return;
         }
 
+        const dynamicHop = new Set(HOP_BY_HOP_RESPONSE_HEADERS);
+        const connHdr = upRes.headers.connection;
+        if (typeof connHdr === 'string') {
+          for (const tokenName of connHdr.split(',')) {
+            const trimmed = tokenName.trim().toLowerCase();
+            if (trimmed) dynamicHop.add(trimmed);
+          }
+        }
         const outHeaders = {};
         for (const [k, v] of Object.entries(upRes.headers)) {
-          if (
-            !HOP_BY_HOP_RESPONSE_HEADERS.has(k.toLowerCase()) &&
-            v !== undefined
-          ) {
+          if (!dynamicHop.has(k.toLowerCase()) && v !== undefined) {
             outHeaders[k] = v;
           }
         }
@@ -822,10 +876,11 @@ export function createDependencyGateway({
             responseBytes > maxResponseBytes ||
             stats.bytesTransferred > maxTotalBytes
           ) {
-            clearTimeout(totalTimer);
+            clearTimer();
+            hopAbandoned = true;
             stats.rejectedBudget += 1;
             recordPolicy('budget', 'stream-byte-budget-exceeded');
-            upRes.destroy();
+            upReq.destroy();
             res.destroy();
             finish();
             return;
@@ -836,14 +891,15 @@ export function createDependencyGateway({
           }
         });
         upRes.on('end', () => {
-          clearTimeout(totalTimer);
+          clearTimer();
           if (!res.writableEnded && !res.destroyed) {
             res.end();
           }
           finish();
         });
         upRes.on('error', () => {
-          clearTimeout(totalTimer);
+          if (hopAbandoned || settled) return;
+          clearTimer();
           stats.upstreamErrors += 1;
           if (!res.headersSent) {
             sendText(res, 502, 'dependency upstream stream error');
@@ -856,7 +912,9 @@ export function createDependencyGateway({
 
       activeUpReq = upReq;
       upReq.on('timeout', () => {
-        clearTimeout(totalTimer);
+        if (hopAbandoned || settled) return;
+        clearTimer();
+        hopAbandoned = true;
         upReq.destroy();
         stats.upstreamErrors += 1;
         if (!res.headersSent) {
@@ -865,8 +923,8 @@ export function createDependencyGateway({
         finish();
       });
       upReq.on('error', (error) => {
-        clearTimeout(totalTimer);
-        if (settled) return;
+        if (hopAbandoned || settled) return;
+        clearTimer();
         stats.upstreamErrors += 1;
         recordPolicy(
           'upstream',
@@ -909,11 +967,22 @@ export function createDependencyGateway({
       return;
     }
 
-    // 3. Read-only methods only.
+    // 3. Read-only methods only, with no request body.
     if (method !== 'GET' && method !== 'HEAD') {
       stats.rejectedMethod += 1;
       recordPolicy('method', `disallowed-method:${method}`);
       sendText(res, 405, `only GET and HEAD are allowed (got ${method})`);
+      return;
+    }
+    const reqContentLength = req.headers['content-length'];
+    if (
+      req.headers['transfer-encoding'] !== undefined ||
+      (reqContentLength !== undefined &&
+        String(reqContentLength).trim() !== '0')
+    ) {
+      stats.rejectedMethod += 1;
+      recordPolicy('method', 'request-body-disallowed-on-read-only');
+      sendText(res, 400, 'request body is not allowed on GET/HEAD');
       return;
     }
 
@@ -1019,6 +1088,23 @@ export function createDependencyGateway({
     }
     clientSocket.destroy();
   });
+
+  // Explicitly refuse HTTP Upgrade (e.g. WebSocket tunneling).
+  server.on('upgrade', (_req, clientSocket) => {
+    stats.rejectedMethod += 1;
+    recordPolicy('method', 'upgrade-tunnel-refused');
+    try {
+      clientSocket.write(
+        'HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nHTTP Upgrade is forbidden\n',
+      );
+    } catch {
+      // Ignore write error on half-closed client socket.
+    }
+    clientSocket.destroy();
+  });
+
+  server.headersTimeout = Math.min(idleTimeoutMs, 15_000);
+  server.keepAliveTimeout = 5_000;
 
   server.getStats = () => ({
     ...stats,

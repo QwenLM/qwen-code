@@ -1631,7 +1631,11 @@ export function validateRootfsTarArchive(tarPath) {
   const symlinkPaths = new Set();
 
   try {
-    const fileSize = fstatSync(fd).size;
+    const tarStat = fstatSync(fd);
+    if (!tarStat.isFile()) {
+      throw new Error('tar archive must be a regular file');
+    }
+    const fileSize = tarStat.size;
     while (offset + 512 <= fileSize) {
       const n = readSync(fd, header, 0, 512, offset);
       if (n < 512) break;
@@ -1670,8 +1674,16 @@ export function validateRootfsTarArchive(tarPath) {
             throw new Error('truncated tar archive PAX header');
           }
         }
+        const parsedPax = parsePaxRecords(paxBuf);
         if (typeflag === 'x') {
-          paxNext = parsePaxRecords(paxBuf);
+          paxNext = parsedPax;
+        } else if (
+          parsedPax.path !== undefined ||
+          parsedPax.linkpath !== undefined
+        ) {
+          throw new Error(
+            'tar archive PAX global header must not override path or linkpath',
+          );
         }
         offset += paddedSize;
         continue;
@@ -1707,7 +1719,7 @@ export function validateRootfsTarArchive(tarPath) {
       gnuLongName = null;
       gnuLongLink = null;
 
-      if (typeflag === '3' || typeflag === '4' || typeflag === '6') {
+      if (!['\0', '0', '1', '2', '5'].includes(typeflag)) {
         throw new Error(
           `tar archive contains disallowed special entry (${typeflag}): ${name}`,
         );
@@ -1726,11 +1738,11 @@ export function validateRootfsTarArchive(tarPath) {
         const normPath = parts.join('/');
         if (typeflag === '1') {
           const linkParts = normalizeTarMemberPath(linkname, 'hardlink target');
-          for (let i = 1; i < linkParts.length; i += 1) {
-            const linkAncestor = linkParts.slice(0, i).join('/');
-            if (symlinkPaths.has(linkAncestor)) {
+          for (let i = 1; i <= linkParts.length; i += 1) {
+            const linkPrefix = linkParts.slice(0, i).join('/');
+            if (symlinkPaths.has(linkPrefix)) {
               throw new Error(
-                `tar archive hardlink target traverses symlink ancestor ${JSON.stringify(linkAncestor)}: ${linkname}`,
+                `tar archive hardlink target traverses symlink ancestor ${JSON.stringify(linkPrefix)}: ${linkname}`,
               );
             }
           }
@@ -2034,8 +2046,6 @@ export function buildGoldenExt4Image({
         `.golden-manifest.${process.pid}.${Date.now()}.tmp`,
       )
     : null;
-  let promotedImage = false;
-  let promotedManifest = false;
   let createdContainerId = null;
 
   try {
@@ -2175,6 +2185,11 @@ export function buildGoldenExt4Image({
     runTool(resolvedMkfs, mkfsArgs, { timeoutMs: 300_000 });
     chmodSync(tmpOut, 0o644);
 
+    // Hash the private temp image BEFORE linkSync so no external writer can
+    // race between publication and digest calculation, and unlinkSync EBUSY
+    // on the temp name after promotion never drops a valid artifact.
+    const outInfo = sha256SingleLinkRegularFile(tmpOut, 'tmpOut', realVault);
+
     try {
       linkSync(tmpOut, safeOut);
     } catch (error) {
@@ -2183,14 +2198,11 @@ export function buildGoldenExt4Image({
       }
       throw error;
     }
-    unlinkSync(tmpOut);
-    promotedImage = true;
-
-    const outInfo = sha256SingleLinkRegularFile(
-      safeOut,
-      'outputImagePath',
-      realVault,
-    );
+    try {
+      unlinkSync(tmpOut);
+    } catch {
+      // Best-effort cleanup; finally also attempts temp-name removal.
+    }
 
     const result = {
       schemaVersion: GOLDEN_MANIFEST_SCHEMA,
@@ -2220,6 +2232,11 @@ export function buildGoldenExt4Image({
       try {
         linkSync(tmpManifest, manifestTarget.safeOut);
       } catch (error) {
+        try {
+          unlinkSync(safeOut);
+        } catch {
+          // Best-effort rollback of promoted image on manifest publish collision.
+        }
         if (error.code === 'EEXIST') {
           throw new Error(
             `manifestOutputPath already exists: ${manifestTarget.safeOut}`,
@@ -2227,8 +2244,11 @@ export function buildGoldenExt4Image({
         }
         throw error;
       }
-      unlinkSync(tmpManifest);
-      promotedManifest = true;
+      try {
+        unlinkSync(tmpManifest);
+      } catch {
+        // Best-effort cleanup; finally also attempts temp-name removal.
+      }
       result.manifestOutputPath = manifestTarget.safeOut;
     }
 
@@ -2245,18 +2265,16 @@ export function buildGoldenExt4Image({
       }
     }
     rmSync(workDir, { recursive: true, force: true });
-    if (!promotedImage) {
-      try {
-        unlinkSync(tmpOut);
-      } catch {
-        // Ignore temp cleanup error.
-      }
+    try {
+      unlinkSync(tmpOut);
+    } catch {
+      // Ignore temp cleanup error (already unlinked or never created).
     }
-    if (tmpManifest && !promotedManifest) {
+    if (tmpManifest) {
       try {
         unlinkSync(tmpManifest);
       } catch {
-        // Ignore temp cleanup error.
+        // Ignore temp cleanup error (already unlinked or never created).
       }
     }
   }

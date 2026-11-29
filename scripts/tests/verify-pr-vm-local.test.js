@@ -675,6 +675,97 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       expect(resBadDigest.errors.join(' ')).toMatch(
         /golden rootfs SHA-256 mismatch/,
       );
+
+      // 6. --skip-prepare refuses --context inside --pr-clone, and --dep-npm-mirror refuses plaintext http://
+      writeFileSync(
+        manifest,
+        `${JSON.stringify({ imageSha256: sha256Text('golden-rootfs-bytes') })}\n`,
+        { mode: 0o444 },
+      );
+      const inCloneCtx = join(repoDir, 'forged-ctx.json');
+      writeFileSync(inCloneCtx, badCtxText, { mode: 0o600 });
+      const resInCloneCtx = await runLocalMicrovmRound({
+        pr: 18600,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: upstream.baseUrl,
+        outDir: join(root, 'host-run-inclonectx'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: inCloneCtx,
+        contextSha256: badCtxSha,
+        skipGuard: true,
+        env: { REVIEW_OPENAI_API_KEY: 'local-upstream-secret', PATH: '' },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        vmmUid: currentUid,
+        vmmGid: currentGid,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+      });
+      expect(resInCloneCtx.ok).toBe(false);
+      expect(resInCloneCtx.errors.join(' ')).toMatch(
+        /--context must reside outside --pr-clone/,
+      );
+
+      const resHttpMirror = await runLocalMicrovmRound({
+        pr: 18600,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: upstream.baseUrl,
+        outDir: join(root, 'host-run-httpmirror'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: badCtxPath,
+        contextSha256: badCtxSha,
+        skipGuard: true,
+        depNpmMirror: 'http://insecure.mirror.example',
+        env: { REVIEW_OPENAI_API_KEY: 'local-upstream-secret', PATH: '' },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        vmmUid: currentUid,
+        vmmGid: currentGid,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+      });
+      expect(resHttpMirror.ok).toBe(false);
+      // Note: badCtxPath has executionApproval, so test with clean context to hit depNpmMirror check
+      const cleanCtxPath = join(root, 'clean-ctx.json');
+      const cleanCtxText = `${JSON.stringify({ baseRefOid, headRefOid })}\n`;
+      writeFileSync(cleanCtxPath, cleanCtxText, { mode: 0o600 });
+      const resHttpMirror2 = await runLocalMicrovmRound({
+        pr: 18600,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: upstream.baseUrl,
+        outDir: join(root, 'host-run-httpmirror2'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: cleanCtxPath,
+        contextSha256: sha256Text(cleanCtxText),
+        skipGuard: true,
+        depNpmMirror: 'http://insecure.mirror.example',
+        env: { REVIEW_OPENAI_API_KEY: 'local-upstream-secret', PATH: '' },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        vmmUid: currentUid,
+        vmmGid: currentGid,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+      });
+      expect(resHttpMirror2.ok).toBe(false);
+      expect(resHttpMirror2.errors.join(' ')).toMatch(
+        /--dep-npm-mirror must be an https:\/\/ URL/,
+      );
     },
     30_000,
   );

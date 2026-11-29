@@ -448,6 +448,7 @@ export function buildVfkitLaunchPlan({
   if (typeof seatbeltProfile !== 'string' || seatbeltProfile.trim() === '') {
     throw new Error('vfkit requires an explicit enforcing Seatbelt profile');
   }
+  const MAX_VSOCK_PORT = 0xfffffffe;
   const seenPorts = new Set([vsockPort]);
   for (const [label, val] of [
     ['inputVsockPort', inputVsockPort],
@@ -455,8 +456,10 @@ export function buildVfkitLaunchPlan({
     ['depVsockPort', depVsockPort],
   ]) {
     if (val === null) continue;
-    if (!Number.isInteger(val) || val <= 0) {
-      throw new Error(`vfkit ${label} must be a positive integer`);
+    if (!Number.isInteger(val) || val <= 0 || val > MAX_VSOCK_PORT) {
+      throw new Error(
+        `vfkit ${label} must be a 32-bit vsock port in 1..${MAX_VSOCK_PORT}`,
+      );
     }
     if (seenPorts.has(val)) {
       throw new Error(
@@ -1434,6 +1437,26 @@ export async function runHardwareRound({
     if (typeof depGateway !== 'object' || Array.isArray(depGateway)) {
       return { ok: false, errors: ['depGateway must be an object'] };
     }
+    if (
+      depGateway.listenHost !== undefined &&
+      (typeof depGateway.listenHost !== 'string' ||
+        depGateway.listenHost === '')
+    ) {
+      return {
+        ok: false,
+        errors: ['depGateway.listenHost must be a non-empty string'],
+      };
+    }
+    if (
+      depGateway.socketPath !== undefined &&
+      (typeof depGateway.socketPath !== 'string' ||
+        depGateway.socketPath.trim() === '')
+    ) {
+      return {
+        ok: false,
+        errors: ['depGateway.socketPath must be a non-empty string'],
+      };
+    }
     if (isLocalVmm && !effectiveDepSocketPath) {
       return {
         ok: false,
@@ -1442,6 +1465,17 @@ export async function runHardwareRound({
         ],
       };
     }
+    for (const field of ['vmmUid', 'vmmGid']) {
+      if (
+        depGateway[field] !== undefined &&
+        (!Number.isInteger(depGateway[field]) || depGateway[field] <= 0)
+      ) {
+        return {
+          ok: false,
+          errors: [`depGateway.${field} must be a positive integer`],
+        };
+      }
+    }
     if (
       (depGateway.vmmUid !== undefined) !==
       (depGateway.vmmGid !== undefined)
@@ -1449,6 +1483,12 @@ export async function runHardwareRound({
       return {
         ok: false,
         errors: ['depGateway.vmmUid and vmmGid must be provided together'],
+      };
+    }
+    if (depGateway.vmmUid !== undefined && !effectiveDepSocketPath) {
+      return {
+        ok: false,
+        errors: ['depGateway.vmmUid and vmmGid require socketPath'],
       };
     }
   }

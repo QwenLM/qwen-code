@@ -627,7 +627,7 @@ function validateDepGatewayObject(depGateway, onInvalid) {
     }
   }
   assertPositiveSafeInt('depGateway.port', depGateway.port);
-  if (depGateway.port > 65535) onInvalid('depGateway.port');
+  if (depGateway.port > 0xfffffffe) onInvalid('depGateway.port');
   for (const key of ['token', 'nonce']) {
     if (
       typeof depGateway[key] !== 'string' ||

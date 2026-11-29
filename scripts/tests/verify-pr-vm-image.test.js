@@ -1621,6 +1621,33 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
         /hardlink target traverses symlink ancestor/,
       );
 
+      const directSymHardlinkTar = join(root, 'direct-symhardlink.tar');
+      writeSyntheticTar(directSymHardlinkTar, [
+        { name: 'linkleaf', typeflag: '2', linkname: outside },
+        { name: 'alias', typeflag: '1', linkname: 'linkleaf' },
+      ]);
+      expect(() => validateRootfsTarArchive(directSymHardlinkTar)).toThrow(
+        /hardlink target traverses symlink ancestor/,
+      );
+
+      const paxGlobalTar = join(root, 'pax-global.tar');
+      const paxPayload = '20 path=../evil.txt\n';
+      writeSyntheticTar(paxGlobalTar, [
+        { name: 'pax_global_header', typeflag: 'g', data: paxPayload },
+        { name: 'benign.txt', typeflag: '0', data: 'ok' },
+      ]);
+      expect(() => validateRootfsTarArchive(paxGlobalTar)).toThrow(
+        /PAX global header must not override path or linkpath/,
+      );
+
+      const sparseTar = join(root, 'sparse.tar');
+      writeSyntheticTar(sparseTar, [
+        { name: 'weird.bin', typeflag: 'S', data: 'x' },
+      ]);
+      expect(() => validateRootfsTarArchive(sparseTar)).toThrow(
+        /disallowed special entry/,
+      );
+
       const truncTar = join(root, 'trunc.tar');
       const truncHdr = Buffer.alloc(512, 0);
       truncHdr.write('truncated.bin', 0, 100, 'utf8');

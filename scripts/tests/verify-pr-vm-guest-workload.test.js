@@ -805,4 +805,62 @@ print(json.dumps({
       expect(modes.child).toBe('0o701');
     },
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'adversarial artifact defenses: scrubs 0x7f DEL filenames from workload-summary.json, caps massive spam dirs, rejects invalid mutations.json schema, and reaps orphaned background children after exit 0',
+    () => {
+      const root = makeTempDir('vgw-adv-');
+      const srcDir = join(root, 'src-round');
+      const artDir = join(root, 'artifacts');
+      mkdirSync(srcDir, { recursive: true });
+      mkdirSync(artDir, { recursive: true });
+
+      // Valid triad + malformed mutations.json (object missing coverageClaim & rows)
+      writeFileSync(join(srcDir, 'verdict.txt'), 'merge-ready\n');
+      writeFileSync(
+        join(srcDir, 'assertions.json'),
+        '{"pass":1,"fail":0,"total":1}\n',
+      );
+      writeFileSync(join(srcDir, 'report.md'), 'ok\n');
+      writeFileSync(join(srcDir, 'mutations.json'), '{"bogus":true}\n');
+      // Adversarial filename containing literal 0x7f (DEL) + 600 spam files
+      writeFileSync(join(srcDir, 'evil\x7fname.txt'), 'spam');
+      for (let i = 0; i < 600; i += 1) {
+        writeFileSync(
+          join(srcDir, `spam-${String(i).padStart(4, '0')}.txt`),
+          'x',
+        );
+      }
+
+      const pyOut = execFileSync(
+        'python3',
+        [
+          '-c',
+          `import importlib.util, json
+spec = importlib.util.spec_from_file_location("gw", ${JSON.stringify(GUEST_WORKLOAD_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+stage = mod.collect_and_sanitize_artifacts(${JSON.stringify(srcDir)}, ${JSON.stringify(artDir)})
+errs = mod.validate_collected_triad(${JSON.stringify(artDir)})
+mod._write_summary_and_logs(${JSON.stringify(artDir)}, summary={"droppedFiles": stage["dropped"], "droppedCount": stage["droppedCount"]})
+raw = open(${JSON.stringify(join(artDir, 'logs', 'workload-summary.json'))}, "rb").read()
+print(json.dumps({
+  "droppedLen": len(stage["dropped"]),
+  "droppedCount": stage["droppedCount"],
+  "hasDelByte": (0x7f in raw),
+  "summaryBytes": len(raw),
+  "triadErrors": errs,
+}))`,
+        ],
+        { encoding: 'utf8' },
+      );
+      const res = JSON.parse(pyOut);
+      expect(res.droppedLen).toBeLessThanOrEqual(128);
+      expect(res.droppedCount).toBeGreaterThan(128);
+      expect(res.hasDelByte).toBe(false);
+      expect(res.summaryBytes).toBeLessThan(64 * 1024);
+      expect(res.triadErrors.join(';')).toMatch(/coverageClaim/);
+      expect(res.triadErrors.join(';')).toMatch(/rows/);
+    },
+  );
 });

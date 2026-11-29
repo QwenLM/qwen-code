@@ -303,7 +303,11 @@ def _chown_tree(root_path, uid, gid, *, skip_paths=()):
 
 
 def _chmod_readonly_tree(root_path):
-    if not os.path.exists(root_path):
+    try:
+        root_st = os.lstat(root_path)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(root_st.st_mode) or not stat.S_ISDIR(root_st.st_mode):
         return
     for dirpath, dirnames, filenames in os.walk(str(root_path), followlinks=False):
         os.chmod(dirpath, 0o555)
@@ -359,7 +363,11 @@ def _is_regular_file_nofollow(path):
 
 
 def _read_regular_bytes_nofollow(path, max_bytes):
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     fd = os.open(str(path), flags)
     try:
         st = os.fstat(fd)
@@ -386,8 +394,9 @@ def find_agent_round_dir(repo_dir, output_dir=None):
         tmp_st = os.lstat(tmp_dir)
     except FileNotFoundError:
         tmp_st = None
-    if tmp_st is not None and stat.S_ISDIR(tmp_st.st_mode):
-        for entry in os.scandir(tmp_dir):
+    if tmp_st is not None and stat.S_ISDIR(tmp_st.st_mode) and not stat.S_ISLNK(tmp_st.st_mode):
+        tmp_entries, _ = _bounded_scandir(tmp_dir)
+        for entry in tmp_entries:
             if "-verify-" not in entry.name:
                 continue
             try:
@@ -528,8 +537,18 @@ def validate_collected_triad(artifacts_dir):
             except json.JSONDecodeError:
                 errors.append("mutations.json is not valid JSON")
                 parsed_m = None
-            if parsed_m is not None and not isinstance(parsed_m, dict):
-                errors.append("mutations.json must be a JSON object")
+            if parsed_m is not None:
+                if not isinstance(parsed_m, dict):
+                    errors.append("mutations.json must be a JSON object")
+                else:
+                    claim = parsed_m.get("coverageClaim")
+                    rows = parsed_m.get("rows")
+                    if not isinstance(claim, str) or not claim.strip():
+                        errors.append(
+                            "mutations.json must include a non-empty coverageClaim string"
+                        )
+                    if not isinstance(rows, list):
+                        errors.append("mutations.json must include a rows array")
     return errors
 
 
@@ -556,6 +575,23 @@ def _read_tail_sanitized(file_path, max_bytes):
     return cleaned
 
 
+MAX_SCANDIR_ENTRIES = 512
+MAX_LOGGED_DROPPED = 128
+
+
+def _bounded_scandir(dir_path):
+    entries = []
+    truncated = False
+    with os.scandir(dir_path) as it:
+        for entry in it:
+            if len(entries) >= MAX_SCANDIR_ENTRIES:
+                truncated = True
+                break
+            entries.append(entry)
+    entries.sort(key=lambda e: e.name)
+    return entries, truncated
+
+
 def collect_and_sanitize_artifacts(
     source_dir,
     artifacts_dir,
@@ -573,10 +609,23 @@ def collect_and_sanitize_artifacts(
     art.mkdir(mode=0o700, parents=True, exist_ok=True)
     collected = []
     dropped = []
+    dropped_total = 0
     sanitized = []
 
+    def record_drop(raw_entry):
+        nonlocal dropped_total
+        dropped_total += 1
+        if len(dropped) < MAX_LOGGED_DROPPED:
+            safe_entry, _ = sanitize_collector_text(str(raw_entry))
+            dropped.append(safe_entry[:256])
+
     if source_dir is None:
-        return {"collected": collected, "dropped": dropped, "sanitized": sanitized}
+        return {
+            "collected": collected,
+            "dropped": dropped,
+            "droppedCount": dropped_total,
+            "sanitized": sanitized,
+        }
 
     src = Path(source_dir)
     existing_count = 0
@@ -598,16 +647,16 @@ def collect_and_sanitize_artifacts(
     def try_stage(rel_name, src_file, kind):
         nonlocal file_budget, byte_budget
         if file_budget <= 0:
-            dropped.append(f"{rel_name}:file-budget-exceeded")
+            record_drop(f"{rel_name}:file-budget-exceeded")
             return
         data, err = _read_regular_bytes_nofollow(src_file, max_file_bytes)
         if err is not None:
-            dropped.append(f"{rel_name}:{err}")
+            record_drop(f"{rel_name}:{err}")
             return
         assert data is not None
         if kind == "image":
             if not data.startswith(PNG_MAGIC):
-                dropped.append(f"{rel_name}:invalid-png-magic")
+                record_drop(f"{rel_name}:invalid-png-magic")
                 return
             out_bytes = data
         else:
@@ -617,10 +666,10 @@ def collect_and_sanitize_artifacts(
                 sanitized.append(rel_name)
             out_bytes = cleaned.encode("utf-8")
             if len(out_bytes) > max_file_bytes:
-                dropped.append(f"{rel_name}:too-large-after-sanitize")
+                record_drop(f"{rel_name}:too-large-after-sanitize")
                 return
         if len(out_bytes) > byte_budget:
-            dropped.append(f"{rel_name}:total-byte-budget-exceeded")
+            record_drop(f"{rel_name}:total-byte-budget-exceeded")
             return
         dest = art / rel_name
         dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -630,29 +679,31 @@ def collect_and_sanitize_artifacts(
         collected.append(rel_name)
 
     # 1. Top-level contracted files first (highest priority)
-    top_entries = sorted(os.scandir(src), key=lambda e: e.name)
+    top_entries, top_trunc = _bounded_scandir(src)
+    if top_trunc:
+        record_drop(f".:directory-scan-truncated-at-{MAX_SCANDIR_ENTRIES}")
     for entry in top_entries:
         name = entry.name
         try:
             st = os.lstat(entry.path)
         except OSError:
-            dropped.append(f"{name}:stat-failed")
+            record_drop(f"{name}:stat-failed")
             continue
         if stat.S_ISLNK(st.st_mode):
-            dropped.append(f"{name}:symlink")
+            record_drop(f"{name}:symlink")
             continue
         if stat.S_ISDIR(st.st_mode):
             if name not in ("evidence", "logs"):
-                dropped.append(f"{name}/:disallowed-dir")
+                record_drop(f"{name}/:disallowed-dir")
             continue
         if not stat.S_ISREG(st.st_mode):
-            dropped.append(f"{name}:non-regular")
+            record_drop(f"{name}:non-regular")
             continue
         if name.lower() in AUTHORITY_FILENAMES:
-            dropped.append(f"{name}:authority-file")
+            record_drop(f"{name}:authority-file")
             continue
         if name not in TOP_LEVEL_ALLOWED:
-            dropped.append(f"{name}:disallowed-filename")
+            record_drop(f"{name}:disallowed-filename")
             continue
         try_stage(name, Path(entry.path), "text")
 
@@ -663,18 +714,21 @@ def collect_and_sanitize_artifacts(
     except FileNotFoundError:
         ev_st = None
     if ev_st is not None and stat.S_ISDIR(ev_st.st_mode) and not stat.S_ISLNK(ev_st.st_mode):
-        for entry in sorted(os.scandir(ev_dir), key=lambda e: e.name):
+        ev_entries, ev_trunc = _bounded_scandir(ev_dir)
+        if ev_trunc:
+            record_drop(f"evidence/:directory-scan-truncated-at-{MAX_SCANDIR_ENTRIES}")
+        for entry in ev_entries:
             rel = f"evidence/{entry.name}"
             try:
                 est = os.lstat(entry.path)
             except OSError:
-                dropped.append(f"{rel}:stat-failed")
+                record_drop(f"{rel}:stat-failed")
                 continue
             if stat.S_ISLNK(est.st_mode) or not stat.S_ISREG(est.st_mode):
-                dropped.append(f"{rel}:non-regular")
+                record_drop(f"{rel}:non-regular")
                 continue
             if EVIDENCE_PNG_RE.fullmatch(entry.name) is None:
-                dropped.append(f"{rel}:invalid-evidence-name")
+                record_drop(f"{rel}:invalid-evidence-name")
                 continue
             try_stage(rel, Path(entry.path), "image")
 
@@ -685,28 +739,36 @@ def collect_and_sanitize_artifacts(
     except FileNotFoundError:
         logs_st = None
     if logs_st is not None and stat.S_ISDIR(logs_st.st_mode) and not stat.S_ISLNK(logs_st.st_mode):
-        for entry in sorted(os.scandir(logs_dir), key=lambda e: e.name):
+        log_entries, log_trunc = _bounded_scandir(logs_dir)
+        if log_trunc:
+            record_drop(f"logs/:directory-scan-truncated-at-{MAX_SCANDIR_ENTRIES}")
+        for entry in log_entries:
             rel = f"logs/{entry.name}"
             try:
                 lst = os.lstat(entry.path)
             except OSError:
-                dropped.append(f"{rel}:stat-failed")
+                record_drop(f"{rel}:stat-failed")
                 continue
             if stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode):
-                dropped.append(f"{rel}:non-regular")
+                record_drop(f"{rel}:non-regular")
                 continue
             if entry.name.lower() in AUTHORITY_FILENAMES:
-                dropped.append(f"{rel}:authority-file")
+                record_drop(f"{rel}:authority-file")
                 continue
             if entry.name in ("guest-runtime.json", "workload-summary.json"):
-                dropped.append(f"{rel}:reserved-runtime-log")
+                record_drop(f"{rel}:reserved-runtime-log")
                 continue
             if LOG_FILE_RE.fullmatch(entry.name) is None:
-                dropped.append(f"{rel}:invalid-log-name")
+                record_drop(f"{rel}:invalid-log-name")
                 continue
             try_stage(rel, Path(entry.path), "log")
 
-    return {"collected": collected, "dropped": dropped, "sanitized": sanitized}
+    return {
+        "collected": collected,
+        "dropped": dropped,
+        "droppedCount": dropped_total,
+        "sanitized": sanitized,
+    }
 
 
 def write_fallback_inconclusive(
@@ -739,6 +801,7 @@ def write_fallback_inconclusive(
         else:
             _safe_remove_path(entry.path)
     clean_reason, _ = sanitize_collector_text(str(reason))
+    clean_reason = " ".join(clean_reason.replace("`", "'").split())[:500] or "unknown"
     head_oid = manifest["headRefOid"]
     base_oid = manifest["baseRefOid"]
     run_id = manifest["runId"]
@@ -873,7 +936,9 @@ def _write_summary_and_logs(
     logs_dir = art / "logs"
     logs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
-    summary_bytes = (json.dumps(summary, indent=2) + "\n").encode("utf-8")
+    raw_summary = json.dumps(summary, indent=2) + "\n"
+    clean_summary, _ = sanitize_collector_text(raw_summary)
+    summary_bytes = clean_summary.encode("utf-8")
     (logs_dir / "workload-summary.json").write_bytes(summary_bytes)
 
     def current_usage():
@@ -972,12 +1037,18 @@ def run_workload():
     def fail_closed(reason, *, stdout_log=None, stderr_log=None):
         summary["usedFallback"] = True
         summary["fallbackReason"] = reason
+        env_skill = (os.environ.get("QWEN_VERIFY_SKILL_DIGEST") or "").strip()
+        fallback_skill = (
+            summary["skillSha256"]
+            or (env_skill if re.fullmatch(r"[0-9a-f]{12}", env_skill) else None)
+            or "000000000000"
+        )
         write_fallback_inconclusive(
             artifacts_dir,
             manifest=manifest,
             reason=reason,
             cli_version=summary["cliVersion"],
-            skill_sha=summary["skillSha256"] or "000000000000",
+            skill_sha=fallback_skill,
             model=model,
         )
         _write_summary_and_logs(
@@ -986,7 +1057,10 @@ def run_workload():
             stdout_log_path=stdout_log,
             stderr_log_path=stderr_log,
         )
-        return 1
+        # Return 0 so guest-runner uploads our trusted inconclusive fallback and
+        # agent diagnostic logs instead of discarding artifacts_dir on rc != 0;
+        # unhandled workload crashes still exit 1 and hit guest-runner's in-memory demotion.
+        return 0
 
     if not base_url.startswith("http://127.0.0.1:") or not api_key:
         return fail_closed(
@@ -1141,6 +1215,10 @@ def run_workload():
             agent_rc = proc.wait(timeout=agent_timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
+            agent_rc = 124
+        finally:
+            # Always reap the entire agent process group (even after exit 0)
+            # so background PR subprocesses cannot race artifact collection.
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except OSError:
@@ -1152,7 +1230,6 @@ def run_workload():
                 proc.wait(timeout=5.0)
             except subprocess.TimeoutExpired:
                 pass
-            agent_rc = 124
 
     summary["elapsedSec"] = round(time.monotonic() - started, 3)
     summary["agentExitCode"] = agent_rc
@@ -1170,6 +1247,7 @@ def run_workload():
     )
     summary["collectedFiles"] = stage_info["collected"]
     summary["droppedFiles"] = stage_info["dropped"]
+    summary["droppedCount"] = stage_info["droppedCount"]
     summary["sanitizedFiles"] = stage_info["sanitized"]
 
     triad_errors = validate_collected_triad(artifacts_dir)

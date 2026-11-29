@@ -246,7 +246,7 @@ def validate_input_manifest(manifest, max_bundle_bytes=MAX_BUNDLE_BYTES):
         }:
             invalid("depGateway")
         dep_port = dep_gw.get("port")
-        if not positive_safe_integer(dep_port) or dep_port > 65535:
+        if not positive_safe_integer(dep_port) or dep_port > 0xFFFFFFFE:
             invalid("depGateway.port")
         dep_gw["port"] = int(dep_port)
         for key in ("token", "nonce"):

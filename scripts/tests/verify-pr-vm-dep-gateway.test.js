@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -22,6 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { buildInputManifest } from '../verify-pr-vm-channel.mjs';
 import {
   DEFAULT_DEP_VSOCK_PORT,
   createDependencyGateway,
@@ -110,6 +111,7 @@ describe('verify-pr-vm-dep-gateway IP, URL, and DNS-rebinding guards (D3 / §12.
       '64:ff9b::169.254.169.254',
       '100::1',
       '2001::1',
+      '2001:20::1',
       '2001:db8::1',
       '2002:a9fe:a9fe::1',
       'fc00::1',
@@ -237,7 +239,9 @@ describe('verify-pr-vm-dep-gateway IP, URL, and DNS-rebinding guards (D3 / §12.
         res.writeHead(302, {
           location: `http://cdn.mirror.test:${upstreamPort}/pkg-ok`,
         });
-        res.end();
+        // Write a partial slow body on the 302 response to exercise destroying
+        // hop-0 without racing hop-1 DNS resolution into a spurious 502.
+        res.write('redirecting...');
         return;
       }
       if (req.url === '/redir-evil') {
@@ -344,6 +348,9 @@ describe('verify-pr-vm-dep-gateway IP, URL, and DNS-rebinding guards (D3 / §12.
       maxTotalBytes: 4096,
       maxRedirects: 2,
       resolveHost: async (host) => {
+        if (host === 'cdn.mirror.test') {
+          await new Promise((r) => setTimeout(r, 40));
+        }
         if (host === 'npm.mirror.test') {
           lookupCountForPkg += 1;
           // If a second lookup were ever performed (DNS rebinding TOCTOU),
@@ -399,6 +406,22 @@ describe('verify-pr-vm-dep-gateway IP, URL, and DNS-rebinding guards (D3 / §12.
       sock.on('error', reject);
     });
     expect(connectResp).toContain('403 Forbidden');
+
+    // 3b. Rejects HTTP Upgrade / WebSocket tunneling
+    const upgradeResp = await new Promise((resolve, reject) => {
+      const sock = net.connect(gwPort, '127.0.0.1', () => {
+        sock.write(
+          `GET /t/${token}/npm/pkg-ok HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+        );
+      });
+      let buf = '';
+      sock.on('data', (d) => {
+        buf += d.toString('utf8');
+      });
+      sock.on('end', () => resolve(buf));
+      sock.on('error', reject);
+    });
+    expect(upgradeResp).toContain('403 Forbidden');
 
     // 4. Valid GET strips sensitive headers and `/t/<token>`, resolves DNS ONCE
     lookupCountForPkg = 0;
@@ -456,7 +479,57 @@ describe('verify-pr-vm-dep-gateway IP, URL, and DNS-rebinding guards (D3 / §12.
       ),
     ).rejects.toThrow();
 
-    // 7. Revoking tokenFile blocks subsequent requests fail-closed
+    // 7. Rejects GET carrying a non-zero Content-Length body (smuggling/DoS defense)
+    const getWithBodyResp = await new Promise((resolve, reject) => {
+      const sock = net.connect(gwPort, '127.0.0.1', () => {
+        sock.write(
+          `GET /t/${token}/npm/pkg-ok HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello`,
+        );
+      });
+      let buf = '';
+      sock.on('data', (d) => {
+        buf += d.toString('utf8');
+      });
+      sock.on('end', () => resolve(buf));
+      sock.on('error', reject);
+    });
+    expect(getWithBodyResp).toContain('400 Bad Request');
+
+    // Rejects fragment `#` and rejects non-https / credentialed mirror URLs at startup
+    expect(
+      (await fetch(`http://127.0.0.1:${gwPort}/t/${token}/npm/pkg-ok%23frag`))
+        .status,
+    ).toBe(404);
+    const rawHashResp = await new Promise((resolve, reject) => {
+      const sock = net.connect(gwPort, '127.0.0.1', () => {
+        sock.write(
+          `GET /t/${token}/npm/pkg-ok#frag HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`,
+        );
+      });
+      let buf = '';
+      sock.on('data', (d) => {
+        buf += d.toString('utf8');
+      });
+      sock.on('end', () => resolve(buf));
+      sock.on('error', reject);
+    });
+    expect(rawHashResp).toContain('403 Forbidden');
+    expect(() =>
+      createDependencyGateway({
+        token: 't',
+        nonce: 'n',
+        mirrors: { npm: 'http://registry.npmjs.org' },
+      }),
+    ).toThrow(/must use https:/);
+    expect(() =>
+      createDependencyGateway({
+        token: 't',
+        nonce: 'n',
+        mirrors: { npm: 'https://user:pass@registry.npmjs.org' },
+      }),
+    ).toThrow(/must not embed credentials/);
+
+    // 8. Revoking tokenFile blocks subsequent requests fail-closed
     writeFileSync(
       tokenFile,
       `${JSON.stringify({ runId: 'dg-test', revoked: true })}\n`,
@@ -778,6 +851,72 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       );
       expect(runtimeLog.hasDepGateway).toBe(true);
       expect(runtimeLog.depGatewayHealth.ok).toBe(true);
+
+      // 32-bit AF_VSOCK port alignment (1..0xFFFFFFFE): 70000 accepted, 0xFFFFFFFF rejected
+      const highPortManifest = buildInputManifest({
+        runId: 'dg-hiport',
+        baseRefOid,
+        headRefOid,
+        bundleSha256: 'a'.repeat(64),
+        bundleBytes: 64,
+        depGateway: {
+          port: 70000,
+          token: 'tok',
+          nonce: 'non',
+          routes: ['npm'],
+        },
+      });
+      expect(highPortManifest.manifest.depGateway.port).toBe(70000);
+      expect(() =>
+        buildInputManifest({
+          runId: 'dg-badport',
+          baseRefOid,
+          headRefOid,
+          bundleSha256: 'a'.repeat(64),
+          bundleBytes: 64,
+          depGateway: {
+            port: 0xffffffff,
+            token: 'tok',
+            nonce: 'non',
+            routes: ['npm'],
+          },
+        }),
+      ).toThrow(/depGateway\.port/);
+
+      // guest-runner CLI validates --dep-port against 1..MAX_VSOCK_PORT
+      const badDepCli = spawnSync(
+        'python3',
+        [GUEST_RUNNER_PY, '--dep-port', '0'],
+        { encoding: 'utf8' },
+      );
+      expect(badDepCli.status).toBe(1);
+      expect(badDepCli.stderr).toMatch(/invalid --dep-port/);
+
+      const maxDepCli = spawnSync(
+        'python3',
+        [GUEST_RUNNER_PY, '--dep-port', '4294967295'],
+        { encoding: 'utf8' },
+      );
+      expect(maxDepCli.status).toBe(1);
+      expect(maxDepCli.stderr).toMatch(/invalid --dep-port/);
+
+      // runHardwareRound validates depGateway.vmmUid / socketPath fail-closed
+      const badUidRes = await runHardwareRound({
+        contextPath,
+        contextSha256,
+        launcherDir,
+        vaultDir,
+        approvedRoots: [root],
+        backendVersion: 'firecracker-test',
+        platform: 'linux-arm64',
+        trustedInputDigest: 'a'.repeat(64),
+        plan,
+        depGateway: { vmmUid: 0, vmmGid: 1000 },
+      });
+      expect(badUidRes.ok).toBe(false);
+      expect(badUidRes.errors.join(' ')).toMatch(
+        /depGateway\.vmmUid must be a positive integer/,
+      );
     },
     30_000,
   );

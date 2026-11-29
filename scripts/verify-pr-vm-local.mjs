@@ -856,8 +856,33 @@ export async function runLocalMicrovmRound({
 
   let previousReport = null;
   if (previousReportPath) {
+    const prevAbs = resolve(previousReportPath);
+    if (isSameOrInside(realClone, prevAbs)) {
+      return {
+        ok: false,
+        stage: 'validate',
+        errors: [
+          `--previous-report must reside outside --pr-clone (got ${prevAbs})`,
+        ],
+        elapsedMs: Date.now() - startedAt,
+      };
+    }
+    let prevFd;
     try {
-      previousReport = readFileSync(resolve(previousReportPath), 'utf8');
+      prevFd = openSync(
+        prevAbs,
+        fsConstants.O_RDONLY |
+          fsConstants.O_NOFOLLOW |
+          (fsConstants.O_NONBLOCK ?? 0),
+      );
+      const prevStat = fstatSync(prevFd);
+      if (!prevStat.isFile()) {
+        throw new Error('must be a regular file');
+      }
+      if (prevStat.size > 4 * 1024 * 1024) {
+        throw new Error('exceeds 4 MiB safety limit');
+      }
+      previousReport = readFileSync(prevFd, 'utf8');
     } catch (error) {
       return {
         ok: false,
@@ -865,6 +890,8 @@ export async function runLocalMicrovmRound({
         errors: [`could not read --previous-report: ${error.message}`],
         elapsedMs: Date.now() - startedAt,
       };
+    } finally {
+      if (prevFd !== undefined) closeSync(prevFd);
     }
   }
 
@@ -995,6 +1022,16 @@ export async function runLocalMicrovmRound({
   let activeContextSha256;
   if (skipPrepare) {
     activeContextPath = resolve(contextPath);
+    if (isSameOrInside(realClone, activeContextPath)) {
+      return {
+        ok: false,
+        stage: 'prepare',
+        errors: [
+          `--context must reside outside --pr-clone (got ${activeContextPath} inside ${realClone})`,
+        ],
+        elapsedMs: Date.now() - startedAt,
+      };
+    }
     let actualCtx;
     try {
       actualCtx = sha256ChunkedSingleLinkFile(activeContextPath, 'context');
@@ -1145,6 +1182,13 @@ export async function runLocalMicrovmRound({
   mkdirSync(resolvedJailBase, { recursive: true, mode: 0o755 });
   const realJailBase = realpathSync(resolvedJailBase);
 
+  const depEnabled = Boolean(
+    enableDepGateway ||
+      depGatewayOptions ||
+      depNpmMirror ||
+      (Array.isArray(depAllowedHosts) && depAllowedHosts.length > 0),
+  );
+
   let plan;
   let backendVersion;
   if (backendChoice.backend === 'firecracker') {
@@ -1170,9 +1214,7 @@ export async function runLocalMicrovmRound({
       vsockPort: 52,
       inputVsockPort: 53,
       modelVsockPort: 54,
-      ...(enableDepGateway || depGatewayOptions
-        ? { depVsockPort: DEFAULT_DEP_VSOCK_PORT }
-        : {}),
+      ...(depEnabled ? { depVsockPort: DEFAULT_DEP_VSOCK_PORT } : {}),
       bootArgs: `console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw init=/opt/poc/init qwen.workload_timeout=${workloadTimeout}`,
     });
     backendVersion =
@@ -1199,16 +1241,14 @@ export async function runLocalMicrovmRound({
       vsockPort: 52,
       inputVsockPort: 53,
       modelVsockPort: 54,
-      ...(enableDepGateway || depGatewayOptions
-        ? { depVsockPort: DEFAULT_DEP_VSOCK_PORT }
-        : {}),
+      ...(depEnabled ? { depVsockPort: DEFAULT_DEP_VSOCK_PORT } : {}),
       cmdline: `console=hvc0 root=/dev/vda rw init=/opt/poc/init reboot=k panic=1 qwen.workload_timeout=${workloadTimeout}`,
     });
     backendVersion = preflight.probe.vfkit?.vfkitVersion ?? 'vfkit';
   }
 
   let resolvedDepGateway = null;
-  if (enableDepGateway || depGatewayOptions) {
+  if (depEnabled) {
     const mirrors = {
       ...(depGatewayOptions?.mirrors ?? DEFAULT_ALLOWED_MIRRORS),
     };
@@ -1221,6 +1261,20 @@ export async function runLocalMicrovmRound({
           ok: false,
           stage: 'validate',
           errors: [`invalid --dep-npm-mirror URL: ${depNpmMirror}`],
+          elapsedMs: Date.now() - startedAt,
+        };
+      }
+      if (
+        parsedNpm.protocol !== 'https:' ||
+        parsedNpm.username ||
+        parsedNpm.password
+      ) {
+        return {
+          ok: false,
+          stage: 'validate',
+          errors: [
+            `--dep-npm-mirror must be an https:// URL without embedded credentials (got ${depNpmMirror})`,
+          ],
           elapsedMs: Date.now() - startedAt,
         };
       }
