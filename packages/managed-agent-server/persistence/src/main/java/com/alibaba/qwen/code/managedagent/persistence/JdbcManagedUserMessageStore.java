@@ -14,6 +14,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -91,12 +92,25 @@ public class JdbcManagedUserMessageStore
         agents.authorizeUserMessageActor(principal, session);
         return commandInternal(principal.tenantId(), principal.userId(),
                 session, key, command,
-                () -> agents.authorizeUserMessages(principal, session));
+                () -> agents.authorizeUserMessages(principal, session),
+                principal.actorSubjectId());
     }
 
     private Snapshot commandInternal(String tenant, String actor,
             String session, String key, Command command,
             Runnable authorizeMessages) {
+        return commandInternal(tenant, actor, session, key, command,
+                authorizeMessages, null);
+    }
+
+    private Snapshot commandInternal(String tenant, String actor,
+            String session, String key, Command command,
+            Runnable authorizeMessages, String actorSubjectId) {
+        Map<String, Object> commandIdentity = new java.util.LinkedHashMap<>();
+        commandIdentity.put("actorId", actor);
+        commandIdentity.put("idempotencyKey", key);
+        commandIdentity.put("actorSubjectId", actorSubjectId);
+        String commandKey = DigestUtils.sha256Hex(digests.digest(commandIdentity));
         if (key == null || key.isBlank()) {
             throw refusal("invalid_request", "A bounded Idempotency-Key is required.");
         }
@@ -113,7 +127,7 @@ public class JdbcManagedUserMessageStore
         var replay = jdbc.query("SELECT request_digest, result_json FROM ma_user_message_command"
                         + " WHERE tenant_id = ? AND session_id = ? AND actor_id = ? AND idempotency_key = ?",
                 (row, index) -> Map.entry(row.getString(1), row.getString(2)), tenant, session,
-                actor,
+                commandKey,
                 key);
         if (!replay.isEmpty()) {
             if (!digest.equals(replay.getFirst().getKey())) {
@@ -191,7 +205,7 @@ public class JdbcManagedUserMessageStore
         jdbc.update("INSERT INTO ma_user_message_command (tenant_id, session_id, idempotency_key, actor_id, request_digest, result_json)"
                 + " VALUES (?, ?, ?, ?, ?, ?)", tenant, session,
                 key,
-                actor, digest, encode(result));
+                commandKey, digest, encode(result));
         return result;
     }
 

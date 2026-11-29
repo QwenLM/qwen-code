@@ -151,7 +151,12 @@ public final class StoreModels {
             }
             // A principal caller also answers a raw-twin stamp, which this
             // build writes as the raw Workspace actor key of its user.
-            if (principal != null && principal.tenantId().equals(tenantId)) {
+            if (principal != null && !principal.actorPresent()
+                    && principal.tenantId().equals(tenantId)) {
+                if (Arrays.equals(actorKey, principal.userId()
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
+                    return true;
+                }
                 try {
                     if (Arrays.equals(actorKey, ManagedWorkspaceRegistry
                             .actorKey(tenantId, principal.userId()))) {
@@ -169,6 +174,10 @@ public final class StoreModels {
             }
             if (actorId == null) {
                 return false;
+            }
+            if (Arrays.equals(actorKey, actorId.getBytes(
+                    java.nio.charset.StandardCharsets.UTF_8))) {
+                return true;
             }
             try {
                 if (Arrays.equals(actorKey,

@@ -13,7 +13,6 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SyncRename;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
-import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -148,7 +147,8 @@ final class AgentSessionCommands {
         var queuedInputs = jdbc.query("SELECT message_id, state, turn_id, actor_id, input_json FROM ma_user_message"
                 + " WHERE tenant_id = ? AND session_id = ? AND state IN ('queued', 'claimed', 'recovery_blocked')"
                 + " ORDER BY sequence_number LIMIT 1",
-                (row, index) -> new QueuedInput(row.getString(1), row.getString(2), row.getString(3), row.getString(4), row.getString(5)), tenantId, sessionId);
+                (row, index) -> new QueuedInput(row.getString(1), row.getString(2), row.getString(3),
+                        new String(row.getBytes(4), StandardCharsets.UTF_8), row.getString(5)), tenantId, sessionId);
         if (!queuedInputs.isEmpty()) {
             var first = queuedInputs.getFirst();
             if (!"claimed".equals(first.state()) || first.turnId() != null
@@ -185,7 +185,7 @@ final class AgentSessionCommands {
                 sessionId, turnId, "COMPLETED", null, actorKey, now);
         String operationId = insertTurnCommandOperation(tenantId, sessionId,
                 turnId, OperationKind.SUBMIT_INPUT, operation, idempotencyKey,
-                requestDigest, actorKey, session.status(), now);
+                requestDigest, principal, actorId, session.status(), now);
         eventJournal.appendEvent(tenantId, sessionId, turnId, "turn.accepted",
                 AgentEventJournal.acceptedData(turnId, input), false, null, now);
         return new Admission(sessionId, turnId, false, true, operationId);
@@ -223,7 +223,7 @@ final class AgentSessionCommands {
                 sessionId, turnId, "COMPLETED", null, actorKey, now);
         String operationId = insertTurnCommandOperation(tenantId, sessionId,
                 turnId, OperationKind.CANCEL, operation, idempotencyKey,
-                requestDigest, actorKey, session.status(), now);
+                requestDigest, principal, actorId, session.status(), now);
         boolean commandEffect = AgentStoreRows.ACTIVE_TURN_STATES.contains(turn.status())
                 && !"CANCELLING".equals(turn.status());
         if (commandEffect) {
@@ -587,7 +587,7 @@ final class AgentSessionCommands {
     String insertTurnCommandOperation(String tenantId,
             String sessionId, String turnId, OperationKind kind,
             String command, String idempotencyKey, String requestDigest,
-            byte[] actorKey, String sessionStatus, long now) {
+            SessionPrincipal principal, String actorId, String sessionStatus, long now) {
         String operationId = AgentStoreRows.publicId("op");
         String operationRef = ManagedIdentityRefs.operationRef(
                 kind.name(), tenantId, "SESSION", sessionId, turnOperationTarget(turnId), operationId);
@@ -595,10 +595,10 @@ final class AgentSessionCommands {
                 "INSERT INTO ma_operation (operation_ref, scope_kind, scope_id,"
                     + " target_kind, target_id, phase, request_json,"
                     + " idempotency_digest, tenant_id, session_id, operation_id, operation_kind,"
-                    + " actor_id, idempotency_key, request_digest, state, admission_stage,"
+                    + " actor_id, legacy_actor_digest, actor_digest, idempotency_key, request_digest, state, admission_stage,"
                     + " delivery_state, session_status_before, available_at, gmt_create,"
                     + " gmt_modified) VALUES (?, 'SESSION', ?, 'TURN', ?, 'PENDING', ?, ?, ?, ?, ?, ?,"
-                    + " ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?)",
+                    + " ?, ?, ?, ?, ?, 'PENDING', 'JAVA_DURABLE', 'PENDING', ?, ?, ?, ?)",
                 ManagedSchemaKeys.identity(operationRef),
                 ManagedSchemaKeys.identity(sessionId),
                 ManagedSchemaKeys.identity(turnOperationTarget(turnId)),
@@ -610,8 +610,9 @@ final class AgentSessionCommands {
                 sessionId,
                 operationId,
                 kind.name(),
-                actorKey == null ? null : Optional.ofNullable(SessionPrincipal.replayUserId(actorKey))
-                        .orElseGet(() -> new String(actorKey, StandardCharsets.UTF_8)),
+                actorId,
+                ManagedSessionPrincipal.legacyOperationActorDigest(actorId),
+                ManagedSessionPrincipal.operationActorDigest(principal, actorId),
                 idempotencyKey,
                 requestDigest,
                 sessionStatus,
@@ -823,18 +824,9 @@ final class AgentSessionCommands {
                 sessionId, turnId, status, sessionStatusBefore, actorKey, now);
     }
 
-    // null for an actor id the registry key cannot encode: ManagedReceipts
-    // stamps the receipt UNATTRIBUTED, which answers to the creator gate
-    // alone.
+    /** Raw actor bytes preserve the identity across encoding twins. */
     static byte[] commandActorKey(String tenantId, String actorId) {
-        if (actorId == null) {
-            return null;
-        }
-        try {
-            return ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
-        } catch (IllegalArgumentException error) {
-            return null;
-        }
+        return actorId == null ? null : actorId.getBytes(StandardCharsets.UTF_8);
     }
 
     // A mutation leaves the status unchanged until it completes.

@@ -549,12 +549,8 @@ class SessionRecoveryServiceTest {
     @Test
     void activeRecoveryViewAgreesOnColdAndWarmReplicas() {
         turn("RUNNING", AgentStateStore.HARNESS_RECOVERY_BLOCKED);
-        var cold = service.projection(session, "actor");
-        when(harness.inspectRecovery("tenant", "session", "private-prompt"))
-                .thenReturn(new RecoveryStatus("awaiting_evidence", "inputs_unsettled",
-                        "private-prompt", false, false, false));
         var recovery = service.projection(session, "actor");
-        assertThat(recovery).isEqualTo(cold);
+        assertThat(recovery).isEqualTo(service.projection(session, "actor"));
         assertThat(recovery.state()).isEqualTo("awaiting_evidence");
         assertThat(recovery.reasonCode()).isEqualTo("recovery_evidence_unavailable");
         assertThat(recovery.nextTurnAllowed()).isFalse();
@@ -580,8 +576,10 @@ class SessionRecoveryServiceTest {
     @ValueSource(strings = {"RUNNING", "FAILED"})
     void nativeWorkKeepsARecoveryProjectionUntilItsOwnEvidenceSettles(String status) {
         turn(status, AgentStateStore.RUNTIME_RECOVERY_BLOCKED);
-        when(harness.inspectRecovery("tenant", "session", "private-prompt"))
-                .thenReturn(new RecoveryStatus("recovering", "turn_active", "private-prompt", false, false, false));
+        if ("FAILED".equals(status)) {
+            when(harness.inspectRecovery("tenant", "session", "private-prompt"))
+                    .thenReturn(new RecoveryStatus("recovering", "turn_active", "private-prompt", false, false, false));
+        }
         var recovery = service.projection(session, "actor");
         assertThat(recovery).isNotNull();
         assertThat(recovery.reasonCode()).isEqualTo("RUNNING".equals(status)

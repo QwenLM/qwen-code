@@ -412,6 +412,9 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (command == null) {
             return null;
         }
+        // Origin authority comes before a receipt answer: deleting the row
+        // and its retained creation receipt must not revive tenant-wide
+        // access through the idempotency key.
         store.requireSessionAuthority(tenantId, command.sessionId(),
                 principal);
         return store.replayCommand(tenantId, operation, idempotencyKey,

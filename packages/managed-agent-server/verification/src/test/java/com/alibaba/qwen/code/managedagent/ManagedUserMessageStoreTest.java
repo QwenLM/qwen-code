@@ -221,10 +221,11 @@ class ManagedUserMessageStoreTest {
 
     @Test
     void dispatchesQueuedMessagesOfALegacySessionWithoutAnOwnershipRow() {
+        String legacyActor = "legacy-界";
         String legacy = agents.createSession(TENANT, null,
                 "legacy-" + UUID.randomUUID(), "qwen-code", null, "legacy",
                 Map.of(), List.of()).sessionId();
-        Message first = messages.command(TENANT, ACTOR, legacy, "legacy-first",
+        Message first = messages.command(TENANT, legacyActor, legacy, "legacy-first",
                 submit("legacy")).messages().getFirst();
         messages.startNext(TENANT, legacy, (tenantId, principal, actorId, key, target, input) -> {
             var admission = store.insertTurnCommand(tenantId,
@@ -233,7 +234,9 @@ class ManagedUserMessageStoreTest {
             return new com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission(
                     target, admission.turnId(), "ACCEPTED", false);
         });
-        assertThat(messages.queryMessages(TENANT, ACTOR, legacy).messages())
+        assertThat(jdbc.queryForObject("SELECT actor_id FROM ma_user_message WHERE session_id=?",
+                byte[].class, legacy)).isEqualTo(legacyActor.getBytes(StandardCharsets.UTF_8));
+        assertThat(messages.queryMessages(TENANT, legacyActor, legacy).messages())
                 .singleElement().satisfies(message -> {
                     assertThat(message.state()).isEqualTo("claimed");
                     assertThat(message.turnId()).isNotBlank();
@@ -246,7 +249,7 @@ class ManagedUserMessageStoreTest {
         // byte-bounded principal from it, or the tick rolls back and the
         // queue wedges. 512 CJK code points = 1536 UTF-8 bytes, within the
         // widened actor column but past the principal's 512-byte bound.
-        String longActor = "界".repeat(36);
+        String longActor = "界".repeat(512);
         String legacy = agents.createSession(TENANT, null,
                 "long-legacy-" + UUID.randomUUID(), "qwen-code", null, "legacy",
                 Map.of(), List.of()).sessionId();
@@ -500,6 +503,10 @@ class ManagedUserMessageStoreTest {
 
     @Test
     void retiresLegacyQueuedInputAtCompletionAndUnarchiveWithoutReactivation() {
+        // Exercise a genuine legacy Session, with neither ownership nor an
+        // actor-scoped creation receipt.
+        session = store.insertSessionCommand(TENANT, (String) null, "LEGACY_CREATE_SESSION",
+                "legacy-create", "digest", "qwen-code", null, "queue", List.of(), "payload").sessionId();
         Message queued = command("queued", submit("queued")).messages().getFirst();
         var close = store.beginOperation(TENANT, session, OperationKind.CLOSE, ACTOR, "close", "digest");
         jdbc.update("UPDATE ma_user_message SET state = 'queued' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
@@ -511,7 +518,7 @@ class ManagedUserMessageStoreTest {
         store.beginOperation(TENANT, session, OperationKind.ARCHIVE, ACTOR, "archive", "digest");
         jdbc.update("UPDATE ma_user_message SET state = 'queued' WHERE tenant_id = ? AND session_id = ?", TENANT, session);
         long beforeUnarchive = queueRevision(session);
-        store.beginSessionMutation(TENANT, "UNARCHIVE_SESSION", "unarchive", "digest", session, SessionMutationKind.UNARCHIVE, ACTOR);
+        store.beginSessionMutation(TENANT, "UNARCHIVE_SESSION", "unarchive", "digest", session, SessionMutationKind.UNARCHIVE);
         store.completeSessionMutation(TENANT, "UNARCHIVE_SESSION", "unarchive", session, SessionMutationKind.UNARCHIVE, null, null);
         assertThat(store.requireSession(TENANT, session).status()).isEqualTo("CLOSED");
         assertThat(state(queued)).isEqualTo("withdrawn");

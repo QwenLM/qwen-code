@@ -265,25 +265,14 @@ final class AgentSessionQueries {
         arguments.add(tenantId);
         arguments.add(actorId);
         // A legacy unbound Session — one that never wrote an ownership row —
-        // lists tenant-wide. The CREATE_SESSION receipt is an exclusion mark,
-        // not a required one: a principal-created Session stamps the non-empty
-        // structured principal key, which never equals the raw creator key, so
-        // a deleted row cannot resurrect the Session into the page. A legacy
-        // create (raw creator key or empty UNATTRIBUTED key) and the oldest
-        // rows that predate the receipt altogether carry no such mark and stay
-        // visible.
+        // lists tenant-wide. The immutable principal_created origin marks a
+        // principal-created Session even after its ownership row and creation
+        // receipt are both gone, so a revoked Session cannot resurface.
         String legacyUnbound = " (ma_session.workspace_id IS NULL AND NOT"
                 + " EXISTS (SELECT 1 FROM ma_session_principal sp WHERE"
                 + " sp.tenant_id = ma_session.tenant_id AND"
-                + " sp.session_id = ma_session.session_id) AND NOT EXISTS"
-                + " (SELECT 1 FROM ma_request_receipt r WHERE"
-                + " r.tenant_id = ma_session.tenant_id AND"
-                + " r.session_id = ma_session.session_id AND"
-                + " r.namespace = 'SESSION_COMMAND' AND"
-                + " r.operation = 'CREATE_SESSION' AND"
-                + " r.actor_id IS NOT NULL AND LENGTH(r.actor_id) > 0 AND"
-                + " (ma_session.creator_actor_key IS NULL OR"
-                + " r.actor_id <> ma_session.creator_actor_key)))";
+                + " sp.session_id = ma_session.session_id)"
+                + " AND ma_session.principal_created = 0)";
         String ownershipClause;
         if (actorId != null) {
             // A present ownership row is the sole authority over an unbound

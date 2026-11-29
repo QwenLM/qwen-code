@@ -53,7 +53,20 @@ class SessionPrincipalOwnershipTest {
             denied(() -> f.service.createSession(SessionPrincipal.ofUser("tenant", "user"),
                     "create", "qwen-code", null, "changed-body", Map.of(), List.of()));
             f.jdbc.update("DELETE FROM ma_session_principal WHERE tenant_id=? AND session_id=?", "tenant", id);
+            f.jdbc.update("DELETE FROM ma_request_receipt WHERE tenant_id=? AND session_id=?"
+                    + " AND operation='CREATE_SESSION'", "tenant", id);
             denied(() -> f.service.getPublicSession(OWNER, id));
+            denied(() -> f.service.getPublicSession("tenant", "user", id));
+            assertThatThrownBy(() -> f.service.getPublicSession(SessionPrincipal.ofUser("tenant", "intruder"), id))
+                    .isInstanceOfSatisfying(ManagedAgentException.class,
+                            error -> assertThat(error.getCode()).isEqualTo("session_not_found"));
+            assertThat(f.store.findSession("tenant", id)).isPresent();
+            assertThat(f.jdbc.queryForObject(
+                    "SELECT principal_created FROM ma_session WHERE tenant_id='tenant' AND session_id=?",
+                    Boolean.class, id)).isTrue();
+            // The immutable principal_created origin keeps the revoked Session
+            // invisible and refuses to re-serve its idempotency key even after
+            // the creation receipt is gone.
             denied(() -> f.service.createSession(OWNER, "create", "qwen-code", null,
                     "private", Map.of(), List.of()));
             assertThat(f.service.listPublicSessions(OWNER, null, 1, null, null).data()).isEmpty();
@@ -293,28 +306,36 @@ class SessionPrincipalOwnershipTest {
     // R9-1 (fix-induced): the widest principal the tenant filter admits can
     // create a Session, and its submit/cancel must also reach the operation
     // ledger. Under de-hash (#18058), the filter ceiling is 36 UTF-16 units
-    // (18 supplementary code points); ma_request_receipt.actor_id keeps the
-    // full NUL-delimited stamp while ma_operation.actor_id (VARCHAR(36))
-    // records the owning user id.
+    // (18 supplementary code points); the operation ledger keeps its raw
+    // actor bytes alongside bounded digest keys.
     @Test
     void filterCeilingPrincipalSubmitsAndCancelsThroughTheOperationLedger() {
         var f = new Fixture();
         f.tx.executeWithoutResult(status -> {
             String widest = "𝄞".repeat(18);
-            var principal = SessionPrincipal.of("tenant", widest, widest);
+            var principal = SessionPrincipal.ofUser("tenant", widest);
             String id = f.create(principal, "ceiling-create");
             var input = List.of(new com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock("text", "hello"));
-            var turn = f.service.submitTurn(principal, "ceiling-submit", id, input);
+            var turn = f.service.submitTurn("tenant", widest, "ceiling-submit", id, input);
             assertThat(f.service.submitTurn(principal, "ceiling-submit", id, input).replayed()).isTrue();
-            f.service.cancelTurn(principal, "ceiling-cancel", id, turn.turnId());
-            String stamp = new String(principal.receiptActorKey(), StandardCharsets.UTF_8);
+            f.service.cancelTurn("tenant", widest, "ceiling-cancel-raw", id, turn.turnId());
+            assertThat(f.service.cancelTurn(principal, "ceiling-cancel-raw", id, turn.turnId()).replayed()).isTrue();
             assertThat(f.jdbc.queryForObject(
-                    "SELECT actor_id FROM ma_request_receipt WHERE operation='SUBMIT_TURN'",
-                    String.class)).isEqualTo(stamp);
+                        "SELECT actor_id FROM ma_request_receipt WHERE operation='SUBMIT_TURN'"
+                                + " AND idempotency_key='ceiling-submit'",
+                        byte[].class)).isEqualTo(widest.getBytes(StandardCharsets.UTF_8));
+            var owner = SessionPrincipal.ofUser("tenant", widest);
+            f.jdbc.update("UPDATE ma_turn SET status='COMPLETED' WHERE session_id=? AND turn_id=?",
+                    id, turn.turnId());
+            var turnByPrincipal = f.service.submitTurn(owner, "ceiling-submit-principal", id, input);
+            assertThat(f.service.submitTurn("tenant", widest, "ceiling-submit-principal", id, input).replayed()).isTrue();
+            f.service.cancelTurn(owner, "ceiling-cancel-principal", id, turnByPrincipal.turnId());
+            assertThat(f.service.cancelTurn("tenant", widest, "ceiling-cancel-principal", id,
+                    turnByPrincipal.turnId()).replayed()).isTrue();
             for (String kind : List.of("SUBMIT_INPUT", "CANCEL")) {
                 assertThat(f.jdbc.queryForObject(
-                        "SELECT actor_id FROM ma_operation WHERE operation_kind=?",
-                        String.class, kind)).isEqualTo(widest);
+                        "SELECT DISTINCT actor_id FROM ma_operation WHERE operation_kind=?",
+                        byte[].class, kind)).isEqualTo(widest.getBytes(StandardCharsets.UTF_8));
             }
         });
     }
@@ -349,6 +370,40 @@ class SessionPrincipalOwnershipTest {
                             + " AND session_id = ?",
                     String.class, "tenant", id)).isEqualTo("claimed");
             assertThat(f.count("ma_turn")).isEqualTo(1);
+        });
+    }
+
+    @Test
+    void userMessageCommandDigestsBindActorAndKey() {
+        var f = new Fixture();
+        when(f.harness.supportsUserMessageQueue()).thenReturn(true);
+        var messages = com.alibaba.qwen.code.managedagent.VerificationFixtures
+                .configure(new JdbcManagedUserMessageStore(f.jdbc,
+                        new ObjectMapper(), new RequestDigests(),
+                        new ManagedUserMessagePolicy(f.store,
+                                new RequestDigests(), f.harness,
+                                f.workspaces)));
+        f.tx.executeWithoutResult(status -> {
+            var owner = SessionPrincipal.of("tenant", "user", "actor-A");
+            var sibling = SessionPrincipal.of("tenant", "user-B", "actor-B");
+            f.create(owner, "create");
+            f.create(sibling, "sibling-create");
+            var input = List.of(new com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock(
+                    "text", "queued"));
+            for (var principal : List.of(owner, sibling)) {
+                String id = f.jdbc.queryForObject("SELECT session_id FROM ma_session_principal WHERE user_id=?",
+                        String.class, principal.userId());
+                for (String key : List.of("same-key", "other-key")) {
+                    var result = messages.command(principal, id, key,
+                            new Command("submit", null, null, input));
+                    assertThat(result.messages()).hasSize(key.equals("same-key") ? 1 : 2);
+                    assertThat(messages.command(principal, id, key,
+                            new Command("submit", null, null, input)))
+                            .isEqualTo(result);
+                }
+            }
+            assertThat(f.jdbc.queryForObject("SELECT COUNT(*) FROM ma_user_message_command", Integer.class))
+                    .isEqualTo(4);
         });
     }
 

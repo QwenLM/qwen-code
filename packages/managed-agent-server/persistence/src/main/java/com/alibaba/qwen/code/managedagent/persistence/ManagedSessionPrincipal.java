@@ -1,10 +1,14 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -75,6 +79,25 @@ public final class ManagedSessionPrincipal {
             return new byte[0];
         }
         return principal.receiptActorKey();
+    }
+
+    static String operationActorDigest(SessionPrincipal principal,
+            String actorId) {
+        if (principal == null || !principal.actorPresent()) {
+            String userId = principal == null ? actorId : principal.userId();
+            return userId == null ? ""
+                    : new RequestDigests().digest(Map.of("actorId", userId));
+        }
+        Map<String, Object> identity = new LinkedHashMap<>();
+        identity.put("tenantId", principal.tenantId());
+        identity.put("userId", principal.userId());
+        identity.put("actorPresent", true);
+        identity.put("actorSubjectId", principal.actorSubjectId());
+        return new RequestDigests().digest(identity);
+    }
+
+    static String legacyOperationActorDigest(String actorId) {
+        return actorId == null ? null : DigestUtils.sha256Hex(actorId);
     }
 
     /**
@@ -179,27 +202,12 @@ public final class ManagedSessionPrincipal {
 
     private static AuthorityRow fetchAuthority(JdbcTemplate jdbc,
             String tenantId, String sessionId) {
-        // One statement for the whole authority question (R6-6): the row
-        // left-joined with the legacy-creation mark. A present row is the
-        // sole authority; only a row-less Session consults the mark, so the
-        // hot unbound read no longer pays a second round trip.
-        // The receipt predicate binds the raw tenant_id so the lookup seeks
-        // idx_ma_receipt_session (namespace, tenant_id, session_id) instead
-        // of range-scanning the SESSION_COMMAND partition, and reads the
-        // Session columns from the outer row rather than re-joining
-        // ma_session.
+        // The immutable Session origin survives ownership-row revocation and
+        // independent request-receipt retention. Only a row-less legacy
+        // Session may remain tenant-wide.
         List<AuthorityRow> rows = jdbc.query(
                 "SELECT p.version, p.user_id, p.actor_present,"
-                        + " p.actor_subject_id, (SELECT COUNT(*) FROM"
-                        + " ma_request_receipt r WHERE"
-                        + " r.namespace = 'SESSION_COMMAND' AND"
-                        + " r.tenant_id = ? AND"
-                        + " r.session_id = ? AND r.operation ="
-                        + " 'CREATE_SESSION' AND ms.workspace_id IS NULL"
-                        + " AND r.actor_id IS NOT NULL AND"
-                        + " LENGTH(r.actor_id) > 0 AND"
-                        + " (ms.creator_actor_key IS NULL OR"
-                        + " r.actor_id <> ms.creator_actor_key))"
+                        + " p.actor_subject_id, ms.principal_created"
                         + " FROM ma_session ms LEFT JOIN ma_session_principal p"
                         + " ON p.tenant_id = ms.tenant_id AND"
                         + " p.session_id = ms.session_id"
@@ -211,7 +219,7 @@ public final class ManagedSessionPrincipal {
                                         result.getBoolean(3),
                                         result.getString(4)),
                         result.getInt(5)),
-                tenantId, sessionId, tenantId, sessionId);
+                tenantId, sessionId);
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
@@ -273,6 +281,22 @@ public final class ManagedSessionPrincipal {
     public static void requireTenant(String tenantId,
             SessionPrincipal principal) {
         if (principal == null || !principal.tenantId().equals(tenantId)) {
+            throw new ManagedAgentException(404, "session_not_found",
+                    "The Session was not found.");
+        }
+    }
+
+    /**
+     * A principal-created Session's creation-mode claim survives receipt
+     * retention; re-serving the same key after revocation must not create a
+     * replacement.
+     */
+    public static void requireUnclaimedCreationKey(JdbcTemplate jdbc,
+            String tenantId, String idempotencyKey) {
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM ma_request_receipt WHERE"
+                + " namespace = 'SESSION_CREATE_MODE' AND tenant_id = ?"
+                + " AND idempotency_key = ?", Long.class, tenantId,
+                idempotencyKey) > 0) {
             throw new ManagedAgentException(404, "session_not_found",
                     "The Session was not found.");
         }

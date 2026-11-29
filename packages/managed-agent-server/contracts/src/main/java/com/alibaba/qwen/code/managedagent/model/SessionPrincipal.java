@@ -2,6 +2,10 @@ package com.alibaba.qwen.code.managedagent.model;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -22,11 +26,9 @@ import java.nio.charset.StandardCharsets;
  */
 public record SessionPrincipal(String tenantId, String userId,
         String actorSubjectId) {
-    // Bounded to match ma_session_principal VARCHAR(255) columns and
-    // ma_request_receipt.actor_id VARCHAR(515) (user + NUL + flag + NUL + subject).
-    // Every filter-admitted actor (WorkspaceValues 36 UTF-16 units) stays well
-    // inside this ceiling.
-    private static final int MAX_COMPONENT_CHARS = 255;
+    // Characters rather than UTF-8 bytes keep application and database limits
+    // independent; the schema's byte columns still bound stored identities.
+    private static final int MAX_COMPONENT_CHARS = 512;
 
     public SessionPrincipal {
         if (tenantId == null || tenantId.isBlank()
@@ -81,9 +83,8 @@ public record SessionPrincipal(String tenantId, String userId,
      * bytes are not a principal encoding. A rolling deploy replays through
      * either recording twin, so the raw actor key of the same user must
      * still answer a principal-stamped receipt. The flag and subject
-     * members are not re-validated here: the stamp was written by a trusted
-     * boundary, and this match only widens replay admission to the user the
-     * stamp itself recorded.
+     * axis cannot be reconstructed from a raw actor, so only a stamp that
+     * proves no actor was present can answer this caller.
      */
     public static String replayUserId(byte[] stamp) {
         if (stamp == null || stamp.length == 0) {
@@ -102,15 +103,19 @@ public record SessionPrincipal(String tenantId, String userId,
                 break;
             }
         }
-        if (firstNul <= 0 || secondNul < 0
-                || secondNul - firstNul != 2
-                || (stamp[firstNul + 1] != '0' && stamp[firstNul + 1] != '1')) {
+        if (firstNul <= 0 || secondNul != stamp.length - 1
+                || secondNul - firstNul != 2 || stamp[firstNul + 1] != '0') {
             return null;
         }
-        String userId = new String(stamp, 0, firstNul, StandardCharsets.UTF_8);
+        String userId;
         try {
+            CharBuffer decoded = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(stamp, 0, firstNul));
+            userId = decoded.toString();
             new SessionPrincipal("replay", userId, null);
-        } catch (ManagedAgentException invalid) {
+        } catch (ManagedAgentException | CharacterCodingException invalid) {
             return null;
         }
         return userId;

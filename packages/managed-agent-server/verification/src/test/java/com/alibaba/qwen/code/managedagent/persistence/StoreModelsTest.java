@@ -100,6 +100,21 @@ class StoreModelsTest {
         assertThat(SessionPrincipal.replayUserId(rawStamp)).isNull();
         assertThat(SessionPrincipal.replayUserId(principalStamp))
                 .isEqualTo("actor-a");
+        assertThat(SessionPrincipal.replayUserId(new byte[] {(byte) 0xc3, 0, '0', 0}))
+                .isNull();
+
+        byte[] withSubject = SessionPrincipal.of("tenant", "actor-a", "subject")
+                .receiptActorKey();
+        assertThat(command(withSubject).admitsReplayBy("actor-a", null)).isFalse();
+        assertThat(command(withSubject).admitsReplayBy(null,
+                SessionPrincipal.of("tenant", "actor-a", "subject"))).isTrue();
+    }
+
+    @Test
+    void aReceiptStampFitsTheLargestPrincipalComponents() {
+        byte[] stamp = SessionPrincipal.of("tenant", "界".repeat(512),
+                "界".repeat(512)).receiptActorKey();
+        assertThat(stamp).hasSize(3075);
     }
 
     // Every command receipt this build writes carries a recorder column: an

@@ -14,7 +14,6 @@ import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
-import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.ResolvedBinding;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -25,6 +24,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
@@ -177,6 +177,7 @@ final class AgentSessionAdmissions {
             SessionModelConfig modelConfig, String memoryStoreId) {
         if (principal != null) {
             ManagedSessionPrincipal.requireTenant(tenantId, principal);
+            ManagedSessionPrincipal.requireUnclaimedCreationKey(jdbc, tenantId, idempotencyKey);
         }
         requireModelConfiguration(modelConfig);
         AgentSessionPolicies.AgentPin pin = sessionPolicies.resolveAgentPin(tenantId, agentId, requestedRevision,
@@ -557,8 +558,7 @@ final class AgentSessionAdmissions {
         String turnId = input.isEmpty() ? null : AgentStoreRows.publicId("turn");
         String promptId = input.isEmpty() ? null
                 : UUID.randomUUID().toString();
-        byte[] actorKey = actorId == null ? null
-                : ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
+        byte[] actorKey = actorId == null ? null : actorId.getBytes(StandardCharsets.UTF_8);
         jdbc.update("INSERT INTO ma_session (tenant_id,"
                         + " session_id, agent_id, agent_revision,"
                         + " agent_definition_digest, title,"
@@ -568,9 +568,10 @@ final class AgentSessionAdmissions {
                         + " context_revision, workspace_config_ref,"
                         + " workspace_policy_ref, tool_profile,"
                         + " creator_actor_key, owner_actor_key, approval_mode,"
-                        + " is_plan_enabled, selected_approval_mode, approval_revision, model_id, model_revision) VALUES"
+                        + " is_plan_enabled, selected_approval_mode, approval_revision, model_id, model_revision,"
+                        + " principal_created) VALUES"
                         + " (?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?,"
-                        + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 tenantId, sessionId, agentId, pin.revision(), pin.digest(),
                 title, now, now,
                 workspace == null ? null : workspace.getWorkspaceId(),
@@ -584,7 +585,8 @@ final class AgentSessionAdmissions {
                 workspace == null ? null : pin.toolProfile(),
                 actorId, actorId,
                 workspace != null || pin.digest() != null ? pin.approvalMode() : "yolo",
-                planMode, planMode ? pin.approvalMode() : null, planMode ? 1 : 0, modelId, modelId == null ? 0 : 1);
+                planMode, planMode ? pin.approvalMode() : null, planMode ? 1 : 0, modelId, modelId == null ? 0 : 1,
+                resolved == null && principal != null ? 1 : 0);
         jdbc.update("INSERT INTO ma_event_stream"
                         + " (tenant_id, session_id, stream_kind, stream_id,"
                         + " covered_sequence, gmt_modified) VALUES"
