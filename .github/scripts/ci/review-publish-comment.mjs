@@ -156,12 +156,16 @@ if (payload?.commit_id !== expectedHead) {
     'review publisher: review payload is not pinned to the trusted head',
   );
 }
-if (payload.state && typeof payload.state === 'object') {
-  delete payload.state.planPath;
-  delete payload.state.findingsPath;
-  delete payload.state.lintDiffPath;
-  writeFileSync(reviewPath, JSON.stringify(payload), { mode: 0o600 });
+const { commit_id, comments, state } = payload;
+if (state && typeof state === 'object') {
+  delete state.planPath;
+  delete state.findingsPath;
+  delete state.lintDiffPath;
 }
+// The trusted CLI derives the verdict and body from the draft findings.
+writeFileSync(reviewPath, JSON.stringify({ commit_id, comments, state }), {
+  mode: 0o600,
+});
 execFileSync(
   'npm',
   [

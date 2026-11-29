@@ -83,6 +83,23 @@ function fixture() {
 test('validates artifact identity before invoking the trusted CLI', () => {
   const f = fixture();
   try {
+    const draft = join(f.dir, 'input', 'qwen-review-pr-17-review.json');
+    const comments = [{ path: 'src.js', line: 1, body: 'Suggestion' }];
+    writeFileSync(
+      draft,
+      JSON.stringify({
+        commit_id: head,
+        comments,
+        event: 'APPROVE',
+        body: 'Agent-authored review body',
+        state: {
+          modelId: 'review-model',
+          planPath: 'agent-plan.json',
+          findingsPath: 'agent-findings.json',
+          lintDiffPath: 'agent-diff.txt',
+        },
+      }),
+    );
     f.run({
       REVIEW_COMPLETED: 'true',
       SUPERSEDE_DOCS_ONLY: 'true',
@@ -94,6 +111,11 @@ test('validates artifact identity before invoking the trusted CLI', () => {
       /npm run dev -- review submit --pr 17 --repo org\/repo .*--user-authorized --comment-only/,
     );
     assert.doesNotMatch(log, /gh api .*pulls.*reviews/);
+    assert.deepEqual(JSON.parse(readFileSync(draft, 'utf8')), {
+      commit_id: head,
+      comments,
+      state: { modelId: 'review-model' },
+    });
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }

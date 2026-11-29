@@ -2199,6 +2199,7 @@ describe('docs-only medium gate', () => {
     });
     expect(prompt).not.toContain('--comment');
     expect(prompt).not.toContain('--effort');
+    expect(run).toContain('Omit the event and body fields.');
   });
 
   function floorSource() {
