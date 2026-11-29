@@ -80,6 +80,8 @@ vi.mock('../../live/live-presence', () => ({
 
 const { I18nProvider } = await import('../../i18n');
 const { WebShellPortalRootContext } = await import('../../portalRoot');
+const { AutofixPrContext } = await import('../autofixPr/AutofixPrContext');
+const { indexAutofixPrWatches } = await import('../../utils/autofixPrWatches');
 const { WebShellSidebar } = await import('./WebShellSidebar');
 
 installSidebarDomShims();
@@ -668,6 +670,90 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     )!;
     expect(metaSlot.style.getPropertyValue('--session-actions-width')).toBe(
       '26px',
+    );
+  });
+
+  it('surfaces and triggers /autofix-pr actions inside the touch Action Sheet for open PR rows', async () => {
+    setTouchMedia(true);
+    const startInNewSession = vi.fn().mockResolvedValue(undefined);
+    const lists = new Map([['', { available: true, watches: [] }]]);
+    const autofixCtx = {
+      watchIndex: indexAutofixPrWatches(lists, new Map([['', '/tmp/project']])),
+      lists,
+      error: null,
+      loaded: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+      canStartInWorkspace: () => true,
+      startInNewSession,
+      openWatch: vi.fn().mockResolvedValue(undefined),
+    };
+    active.sessions = [
+      makeSession('alpha', {
+        displayName: 'Open PR touch session',
+        workspaceCwd: '/tmp/project',
+        prs: [
+          {
+            number: 9501,
+            url: 'https://github.com/o/r/pull/9501',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    active.data = active.sessions;
+
+    act(() => {
+      root?.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <AutofixPrContext.Provider value={autofixCtx}>
+              <WebShellSidebar
+                collapsed={false}
+                onCollapsedChange={() => {}}
+                onOpenSettings={() => {}}
+                onOpenDaemonStatus={() => {}}
+                onOpenScheduledTasks={() => {}}
+                onOpenGoals={() => {}}
+                onOpenSessions={() => {}}
+                onOpenSplitView={() => {}}
+                onNewSession={() => false}
+                onLoadSession={loadSession}
+                onError={() => {}}
+              />
+            </AutofixPrContext.Provider>
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flushSidebar();
+
+    const moreBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="More actions"]',
+    )!;
+    act(() => {
+      click(moreBtn);
+    });
+
+    const sheet = portalRoot.querySelector<HTMLElement>(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    expect(sheet).not.toBeNull();
+    // Both the embedded details PR row compact button and the sheet action item
+    // are wired for touch parity with desktop.
+    expect(
+      sheet.querySelector('[data-testid="autofix-pr-action"]'),
+    ).not.toBeNull();
+    const autofixAction = Array.from(sheet.querySelectorAll('button')).find(
+      (b) =>
+        b.textContent?.includes('#9501') && b.textContent?.includes('Autofix'),
+    );
+    expect(autofixAction).toBeDefined();
+    act(() => {
+      click(autofixAction!);
+    });
+    expect(startInNewSession).toHaveBeenCalledTimes(1);
+    expect(startInNewSession.mock.calls[0]?.[0]?.prompt).toContain(
+      'https://github.com/o/r/pull/9501',
     );
   });
 });

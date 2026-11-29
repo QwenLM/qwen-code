@@ -36,6 +36,7 @@ import {
   sessionPrStateLabel,
 } from '../SessionPrStateIcon';
 import { openableSessionPrs } from '../SessionPrBadge';
+import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import styles from './WebShellSidebar.module.css';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
 import { SidebarHoverSuppressionContext } from './sidebar-hover-suppression';
@@ -48,10 +49,13 @@ export interface SessionDetailsContentProps {
   statusLabel?: string;
   workspaceLabel?: string;
   details?: ReactNode;
+  readOnly?: boolean;
   variant?: 'popover' | 'sheet';
+  actionTabIndex?: number;
   copyButtonTabIndex?: number;
   copyButtonRef?: RefObject<HTMLButtonElement | null>;
   resetSignal?: boolean;
+  onActionTriggered?: () => void;
 }
 
 export function SessionDetailsContent({
@@ -62,10 +66,13 @@ export function SessionDetailsContent({
   statusLabel,
   workspaceLabel,
   details,
+  readOnly = false,
   variant = 'popover',
+  actionTabIndex,
   copyButtonTabIndex,
   copyButtonRef,
   resetSignal = true,
+  onActionTriggered,
 }: SessionDetailsContentProps) {
   const { t } = useI18n();
   const openExternalLink = useExternalLinkOpener();
@@ -197,6 +204,17 @@ export function SessionDetailsContent({
                 <span className="sr-only">{` · ${stateLabel}`}</span>
               ) : null}
             </a>
+            {!readOnly && (
+              <AutofixPrActionButton
+                prNumber={pr.number}
+                prUrl={pr.url}
+                prState={pr.state}
+                workspaceCwd={session.workspaceCwd}
+                compact
+                tabIndex={actionTabIndex}
+                onTriggered={onActionTriggered}
+              />
+            )}
           </div>
         );
       })}
@@ -307,6 +325,7 @@ interface SessionDetailsTooltipProps {
   statusLabel?: string;
   workspaceLabel?: string;
   details?: ReactNode;
+  readOnly?: boolean;
   openOnClick?: boolean;
   ownerToken?: string;
   open?: boolean;
@@ -323,6 +342,7 @@ export function SessionDetailsTooltip({
   statusLabel,
   workspaceLabel,
   details,
+  readOnly = false,
   openOnClick = false,
   ownerToken,
   open: controlledOpen,
@@ -422,6 +442,12 @@ export function SessionDetailsTooltip({
     restoreFocusRef.current = true;
     setOpen(false);
   }, [cancelClose, setOpen]);
+  const dismissForNavigation = useCallback(() => {
+    window.clearTimeout(openTimerRef.current);
+    cancelClose();
+    restoreFocusRef.current = false;
+    setOpen(false);
+  }, [cancelClose, setOpen]);
 
   useEffect(() => {
     if (hoverSuppressionActive) {
@@ -486,10 +512,9 @@ export function SessionDetailsTooltip({
         data-web-shell-session-details-content={detailsOwner}
         aria-label={label}
         onOpenAutoFocus={(event) => {
-          if (!openOnClick) {
-            event.preventDefault();
-            return;
-          }
+          event.preventDefault();
+          if (!openOnClick) return;
+          copyButtonRef.current?.focus({ preventScroll: true });
           requestAnimationFrame(() => {
             copyButtonRef.current?.scrollIntoView({ block: 'nearest' });
           });
@@ -510,9 +535,12 @@ export function SessionDetailsTooltip({
           statusLabel={statusLabel}
           workspaceLabel={workspaceLabel}
           details={details}
+          readOnly={readOnly}
+          actionTabIndex={openOnClick ? undefined : -1}
           copyButtonTabIndex={openOnClick ? undefined : -1}
           copyButtonRef={copyButtonRef}
           resetSignal={open}
+          onActionTriggered={dismissForNavigation}
         />
       </PopoverContent>
     </Popover>

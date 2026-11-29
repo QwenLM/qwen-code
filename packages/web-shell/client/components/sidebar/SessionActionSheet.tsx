@@ -18,12 +18,15 @@ import {
   ChevronRightIcon,
   Columns2Icon,
   DownloadIcon,
+  EyeIcon,
   FolderInputIcon,
   GitPullRequestIcon,
   PencilIcon,
   PinIcon,
   PlusIcon,
+  RotateCwIcon,
   Trash2Icon,
+  WrenchIcon,
   XIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -36,6 +39,9 @@ export type SessionActionSheetItemId =
   | 'pin'
   | 'rename'
   | 'bindPr'
+  | 'autofixOpen'
+  | 'autofixResume'
+  | 'autofixStart'
   | 'group'
   | 'archive'
   | 'unarchive'
@@ -44,6 +50,7 @@ export type SessionActionSheetItemId =
   | 'delete';
 
 export interface SessionActionSheetItem {
+  key?: string;
   id: SessionActionSheetItemId;
   label: string;
   disabled?: boolean;
@@ -82,6 +89,7 @@ export interface SessionActionSheetProps {
   completedUnread: boolean;
   statusLabel?: string;
   workspaceLabel?: string;
+  readOnly?: boolean;
   showDetails: boolean;
   actions: readonly SessionActionSheetItem[];
   groupPicker?: SessionActionSheetGroupPicker;
@@ -132,6 +140,12 @@ function ActionIcon({ id }: { id: SessionActionSheetItemId }) {
       return (
         <GitPullRequestIcon className="size-4 shrink-0" aria-hidden="true" />
       );
+    case 'autofixOpen':
+      return <EyeIcon className="size-4 shrink-0" aria-hidden="true" />;
+    case 'autofixResume':
+      return <RotateCwIcon className="size-4 shrink-0" aria-hidden="true" />;
+    case 'autofixStart':
+      return <WrenchIcon className="size-4 shrink-0" aria-hidden="true" />;
     case 'group':
       return <FolderInputIcon className="size-4 shrink-0" aria-hidden="true" />;
     case 'archive':
@@ -158,6 +172,7 @@ export function SessionActionSheet({
   completedUnread,
   statusLabel,
   workspaceLabel,
+  readOnly = false,
   showDetails,
   actions,
   groupPicker,
@@ -346,8 +361,10 @@ export function SessionActionSheet({
                   completedUnread={completedUnread}
                   statusLabel={statusLabel}
                   workspaceLabel={workspaceLabel}
+                  readOnly={readOnly}
                   variant="sheet"
                   resetSignal={open}
+                  onActionTriggered={() => handleOpenChange(false)}
                 />
               )}
               {standardActions.length > 0 && (
@@ -359,7 +376,7 @@ export function SessionActionSheet({
                         (loadingGroups || Boolean(groupPicker?.loading)));
                     return (
                       <button
-                        key={item.id}
+                        key={item.key ?? item.id}
                         type="button"
                         disabled={isDisabled}
                         title={item.disabledTitle}
@@ -402,7 +419,7 @@ export function SessionActionSheet({
                   <div className="flex flex-col gap-0.5" role="group">
                     {destructiveActions.map((item) => (
                       <button
-                        key={item.id}
+                        key={item.key ?? item.id}
                         type="button"
                         disabled={item.disabled}
                         title={item.disabledTitle}
