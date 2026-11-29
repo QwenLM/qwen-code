@@ -589,7 +589,6 @@ class SessionRecoveryServiceTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void activeTurnRecheckAgreesOnColdAndWarmReplicas(boolean warm) {
-        jdbc.update("INSERT INTO ma_turn VALUES ('tenant', 'session', 'COMPLETED', TRUE, 'epoch')");
         turn("RUNNING", AgentStateStore.RUNTIME_RECOVERY_BLOCKED);
         terminalEvent("boot:epoch:7");
         if (warm) {
@@ -644,11 +643,11 @@ class SessionRecoveryServiceTest {
 
     // Without a journaled terminal, an active Turn's view is the same on both
     // replicas even when one of them can read a verifiable Harness settlement:
-    // the recheck endpoint is the only endpoint backed by live evidence.
+    // every public view decides from durable state, on both replicas.
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void anActiveTurnWithoutAJournaledTerminalDoesNotUseHarnessEvidence(boolean warm) {
-        turn("RUNNING", AgentStateStore.HARNESS_RECOVERY_BLOCKED);
+        turn("RUNNING", AgentStateStore.RUNTIME_RECOVERY_BLOCKED);
         if (warm) {
             when(harness.inspectRecovery("tenant", "session", "private-prompt"))
                     .thenReturn(new RecoveryStatus("cleanup_pending", "runtime_cleanup_pending",
@@ -658,6 +657,7 @@ class SessionRecoveryServiceTest {
         assertThat(recovery.state()).isEqualTo("awaiting_evidence");
         assertThat(recovery.reasonCode()).isEqualTo("recovery_evidence_unavailable");
         assertThat(recovery.nextTurnAllowed()).isFalse();
+        assertThat(service.projection(session, "actor")).isEqualTo(recovery);
         verify(harness, never()).inspectRecovery(anyString(), anyString(), anyString());
     }
 
