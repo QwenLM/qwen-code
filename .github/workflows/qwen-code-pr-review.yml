@@ -3899,6 +3899,9 @@ jobs:
         'review-trust',
         'publish-review',
       ]
+    # A trust lookup that broke skips review-pr with an empty head_sha,
+    # so no other clause fires and a requested review would vanish into
+    # an all-green run (R3-1).
     if: |-
       always() &&
       needs.publish-review.result != 'success' &&
@@ -3911,9 +3914,6 @@ jobs:
        needs.review-config.result == 'failure' ||
        needs.delay-automatic-review.result == 'failure' ||
        needs.precheck-pr.result == 'failure' ||
-       # A trust lookup that broke skips review-pr with an empty head_sha,
-       # so no other clause fires and a requested review would vanish into
-       # an all-green run (R3-1).
        needs.review-trust.result == 'failure') &&
       github.event.inputs.command != 'resolve' &&
       !(github.event_name == 'issue_comment' &&
