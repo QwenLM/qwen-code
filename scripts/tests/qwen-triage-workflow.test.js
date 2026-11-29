@@ -14224,9 +14224,45 @@ describe('qwen-triage automatic verify on push', () => {
     expect(authRules.behavioral).toBeTruthy();
     expect(authRules.inert).toBeTruthy();
     expect(authRules).toEqual(resolveRules);
+    // Bound the optional pre-screen well below authorize's 5-minute job timeout.
+    expect(authScript).toContain(
+      'timeout --kill-after=5s "${DOCS_PRESCREEN_TIMEOUT:-30s}" gh api',
+    );
 
     const dir = mkdtempSync(join(tmpdir(), 'verify-auth-docs-'));
     try {
+      // Fallback `timeout` shim appended to the END of PATH so Linux CI uses
+      // real GNU timeout while macOS dev runs still exercise timeout kill -> 124.
+      const shimDir = join(dir, 'shim');
+      mkdirSync(shimDir, { recursive: true });
+      writeFileSync(
+        join(shimDir, 'timeout'),
+        [
+          `#!${process.execPath}`,
+          "const { spawn } = require('node:child_process');",
+          'const args = process.argv.slice(2);',
+          'let i = 0;',
+          "while (i < args.length && args[i].startsWith('-')) {",
+          "  if (args[i] === '-k' || args[i] === '--kill-after') i += 2;",
+          '  else i += 1;',
+          '}',
+          'const raw = args[i++] || "30s";',
+          'const m = /^(\\d+(?:\\.\\d+)?)(s|m)?$/.exec(raw);',
+          'const ms = m ? Number(m[1]) * (m[2] === "m" ? 60000 : 1000) : 30000;',
+          'const child = spawn(args[i], args.slice(i + 1), { stdio: "inherit", detached: true });',
+          'let timedOut = false;',
+          'const timer = setTimeout(() => {',
+          '  timedOut = true;',
+          '  try { process.kill(-child.pid, "SIGKILL"); } catch {}',
+          '}, ms);',
+          'child.on("exit", (code) => {',
+          '  clearTimeout(timer);',
+          '  process.exit(timedOut ? 124 : (code ?? 1));',
+          '});',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+
       const filesOut = join(dir, 'files.txt');
       writeFileSync(
         join(dir, 'gh'),
@@ -14235,6 +14271,7 @@ describe('qwen-triage automatic verify on push', () => {
           'case "$*" in',
           '  *collaborators/*) echo write; exit 0 ;;',
           '  *pulls/*/files*)',
+          '    if [ -n "${STUB_FILES_SLEEP:-}" ]; then sleep "$STUB_FILES_SLEEP"; fi',
           '    if [ -n "${STUB_FILES_FAIL:-}" ]; then exit 1; fi',
           '    cat "$FILES_OUT"; exit 0 ;;',
           'esac',
@@ -14252,12 +14289,13 @@ describe('qwen-triage automatic verify on push', () => {
         n += 1;
         writeFileSync(out, '');
         writeFileSync(filesOut, JSON.stringify(toEntries(files)));
+        const started = Date.now();
         const res = spawnSync('bash', ['-c', authScript], {
           cwd: temp,
           encoding: 'utf8',
           env: {
             ...process.env,
-            PATH: `${dir}:${process.env.PATH}`,
+            PATH: `${dir}:${process.env.PATH}:${shimDir}`,
             FILES_OUT: filesOut,
             GH_TOKEN: 'x',
             GITHUB_REPOSITORY: 'QwenLM/qwen-code',
@@ -14291,6 +14329,7 @@ describe('qwen-triage automatic verify on push', () => {
           shouldRun: val('should_run'),
           lane: val('verify_lane'),
           trust: val('verify_trust'),
+          elapsedMs: Date.now() - started,
         };
       };
 
@@ -14330,9 +14369,16 @@ describe('qwen-triage automatic verify on push', () => {
         expect(r.trust, JSON.stringify(list)).toBe('trusted');
       }
 
-      // API failure and GitHub's 3,000-file truncation both fail open so a
-      // code PR is never silently dropped.
+      // API failure, hanging pagination (independent timeout), and GitHub's
+      // 3,000-file truncation all fail open so a code PR is never dropped.
       expect(run([], { STUB_FILES_FAIL: '1' }).lane).toBe('true');
+      const slow = run(['docs/guide.md'], {
+        DOCS_PRESCREEN_TIMEOUT: '1s',
+        STUB_FILES_SLEEP: '6',
+      });
+      expect(slow.lane).toBe('true');
+      expect(slow.trust).toBe('trusted');
+      expect(slow.elapsedMs).toBeLessThan(4500);
       const capped = Array.from({ length: 3000 }, (_, i) => `docs/f${i}.md`);
       expect(run(capped).lane).toBe('true');
 

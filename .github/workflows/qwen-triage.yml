@@ -306,9 +306,12 @@ jobs:
                 # Uses the exact same path + extension rules as verify's
                 # Resolve PR step (pinned identical by test), and also checks
                 # `previous_filename` so renaming a code/workflow file to `.md`
-                # is never skipped. Any API error, empty listing, or 3,000-file
-                # API cap fails open to the verify lane.
-                if pr_files_raw="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate 2>/dev/null)" &&
+                # is never skipped. Bounded by its own 30s timeout — well below
+                # authorize's 5-minute job cap — so a hanging pagination page
+                # fails open to `verify_lane=true` instead of killing authorize
+                # before it emits the lane output. Any API error, timeout,
+                # empty listing, or 3,000-file API cap fails open to verify.
+                if pr_files_raw="$(timeout --kill-after=5s "${DOCS_PRESCREEN_TIMEOUT:-30s}" gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate 2>/dev/null)" &&
                   [ -n "$pr_files_raw" ] &&
                   file_count="$(jq -sr '[.[][]] | length' <<< "$pr_files_raw" 2>/dev/null)" &&
                   [ "$file_count" -gt 0 ] &&
