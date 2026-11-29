@@ -1163,46 +1163,73 @@ describe('DiscoveredMCPTool', () => {
     });
   });
 
-  describe('CF-2026-0008 hardening: App invocations never replay', () => {
-    it('rejects replay for an App invocation that reaches the replay chain (fail-safe by structure)', async () => {
-      let calls = 0;
-      const client: McpDirectClient = {
+  describe('App invocations never replay', () => {
+    it('an App invocation reaching the replay chain is repaired but not replayed', async () => {
+      // Replay-side client: only a successful repair-then-replay would ever
+      // touch this. Deleting the App branch in canSafelyReplay turns this
+      // test red (the chain resolves a replayed result instead of throwing).
+      let replayCalls = 0;
+      const reconnectedClient: McpDirectClient = {
         callTool: vi.fn(async () => {
-          calls++;
-          return textResult('should-not-happen');
+          replayCalls++;
+          return textResult('replayed');
         }),
       } as unknown as McpDirectClient;
+
+      const registry = {
+        discoverToolsForServer: vi.fn(async () => undefined),
+        ensureTool: vi.fn(async () =>
+          // Same annotations as the original tool: after repair the chain
+          // re-checks canSafelyReplay on the NEW invocation — it must be
+          // replayable there so the only thing standing between repair and
+          // replay is the App branch itself (mutation-verified).
+          mkTool({
+            client: reconnectedClient,
+            trust: true,
+            config,
+            annotations: { readOnlyHint: true },
+          }),
+        ),
+      };
       const config = {
         isTrustedFolder: () => true,
-        getToolRegistry: () => ({
-          discoverToolsForServer: vi.fn(async () => undefined),
-          ensureTool: vi.fn(async () => null),
-        }),
+        getToolRegistry: () => registry,
       };
+
       const tool = mkTool({
-        client,
+        client: {
+          callTool: vi.fn(async () => {
+            throw new Error('unreachable');
+          }),
+        } as unknown as McpDirectClient,
         trust: true,
         config,
         annotations: { readOnlyHint: true },
         appUri: 'ui://demo/dashboard',
       });
-      const invocation = tool.build({ param: 'test' }) as unknown as {
-        handleReconnectOnError: (e: unknown, s: AbortSignal) => Promise<never>;
-        onAppResult?: unknown;
-      };
-      // The replay chain is unreachable for App calls today (App catch is
-      // repair-and-rethrow). This test pins the contract so a future caller
-      // that routes an App invocation into the chain still fails safe:
-      // repair may run, replay must not.
-      expect(invocation.onAppResult).toBeUndefined();
-      invocation.onAppResult = (r: unknown) => r;
+
+      // Real App entry point — not a private-field transplant.
+      const invocation = tool.buildForApp({ param: 'test' }, () => {});
+
       await expect(
-        invocation.handleReconnectOnError(
+        (
+          invocation as unknown as {
+            handleReconnectOnError: (
+              e: unknown,
+              s: AbortSignal,
+            ) => Promise<never>;
+          }
+        ).handleReconnectOnError(
           new Error('ECONNRESET'),
           new AbortController().signal,
         ),
-      ).rejects.toThrow();
-      expect(calls).toBe(0);
+      ).rejects.toThrow(/Automatic replay was skipped/);
+
+      // Repair still runs: re-discovery and tool re-registration happened.
+      expect(registry.discoverToolsForServer).toHaveBeenCalled();
+      expect(registry.ensureTool).toHaveBeenCalled();
+      // Replay never happened.
+      expect(replayCalls).toBe(0);
     });
   });
 
