@@ -1747,6 +1747,19 @@ describe('qwen-triage: pnpm store restore-only invariant', () => {
         prepareStep.run.includes(`--store-dir "$RUNNER_TEMP/${dir}"`),
         `pnpm install must use --store-dir "$RUNNER_TEMP/${dir}"`,
       );
+      // Skip scripts/prepare.js during pnpm install so the explicit
+      // `npm run build` below does not run a second full monorepo build and
+      // compile errors cannot trip the install retry loop.
+      assert.equal(
+        prepareStep.env?.QWEN_SKIP_PREPARE,
+        '1',
+        `${jobName}: Install and build PR app must set QWEN_SKIP_PREPARE=1`,
+      );
+      assert.match(
+        prepareStep.run,
+        /QWEN_SKIP_PREPARE=1\b/,
+        `${jobName}: pnpm install must pass QWEN_SKIP_PREPARE=1 explicitly`,
+      );
     });
 
     it(`${jobName}: clears stale pnpm store before restore`, () => {
