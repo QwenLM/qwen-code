@@ -10396,8 +10396,12 @@ describe('current-statement boundary family', () => {
       ).length,
     ).toBe(1);
 
-    // 4. Repro steps citing `[P1]` UI text, trailing repro bullets after a
-    //    blocker paragraph, and plain grouping parent headers do not overcount.
+    // 4. Repro steps citing mid-sentence `[P1]` UI text and trailing repro
+    //    bullets after a blocker paragraph stay with the preceding finding,
+    //    while `Observed: [P1] R2-2: …`, `Repro: **[P1]** …`, nested location
+    //    bullets (`File:`/`文件：`), failing commands in defect bodies
+    //    (`npm run build` vs `npm test`), and colon-ending business defect
+    //    parents are preserved.
     expect(
       extractBlockingFindings(
         '- **[P1]** R2-1: `export.ts` drops notes.\n  - Repro: click the [P1] filter in the UI.',
@@ -10410,7 +10414,49 @@ describe('current-statement boundary family', () => {
     ).toBe(1);
     expect(
       extractBlockingFindings(
-        '### Blockers\n\n- Export issues:\n  - [P1] R2-1: `export.ts` drops notes.\n  - [P1] R2-2: `import.ts` retries duplicate orders.',
+        '- **[P1]** R2-1: `export.ts` drops notes.\n  - Observed: [P1] R2-2: `import.ts` retries duplicate orders.',
+      ).length,
+    ).toBe(2);
+    expect(
+      extractBlockingFindings(
+        '- **[P1]** R2-1: `export.ts` drops notes.\n  - Repro: **[P1]** `import.ts` retries duplicate orders.',
+      ).length,
+    ).toBe(2);
+    expect(
+      extractBlockingFindings(
+        fold(
+          '- **[P1]** Exporting invoices drops notes.\n  - File: `export.ts`',
+          '- **[P1]** 重试导入重复下单。\n  - 文件：`import.ts`',
+        ),
+      ).length,
+    ).toBe(2);
+    expect(
+      extractBlockingFindings(
+        fold(
+          '- **[P1]** Exporting invoices drops notes.\n  - Repro:\n    1. Run `pnpm test`\n  - File: `export.ts`',
+          '- **[P1]** 导出发票丢备注。\n  - 复现：\n    1. 运行 `pnpm test`\n  - 文件：`export.ts`',
+        ),
+      ).length,
+    ).toBe(1);
+    expect(
+      extractBlockingFindings(
+        fold(
+          '- **[P1]** `npm run build` produces an empty package.',
+          '- **[P1]** `npm test` 跳过全部测试。',
+        ),
+      ).length,
+    ).toBe(2);
+    expect(
+      extractBlockingFindings(
+        fold(
+          '- **[P1]** `npm run build` produces an empty package.',
+          '- **[P1]** `npm run build` 生成空包。',
+        ),
+      ).length,
+    ).toBe(1);
+    expect(
+      extractBlockingFindings(
+        '### Blockers\n\n- Exporting invoices deletes customer notes:\n  - [P1] R2-2: `import.ts` retries duplicate orders.',
       ).length,
     ).toBe(2);
     expect(

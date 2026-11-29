@@ -214,13 +214,17 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       indented sub-item (including a bare tag line such as `[P1]` / `P1:` whose
       body continues on a deeper line), hard-break continuation, or
       multi-paragraph pre-list blocker under `### Blockers` while preserving
-      heading scope for the list that follows. Bilingual pairing isolates the
-      defect statement from nested repro bullets, secondary paragraphs, code
-      fences, and generic project-wide test commands (`pnpm test`), and never
-      merges two findings whose named source files are disjoint; plain grouping
-      headers ending in `:` with no technical tokens and repro steps citing UI
-      `[P1]` text do not overcount; and blanking fold content preserves the
-      blockquote prefix so a quoted history section still encloses its folds.
+      heading scope for the list that follows. Bilingual pairing strips only
+      repro/step/command/log/environment subtrees, explicit repro-run lines,
+      and code fences — keeping non-repro nested bullets (`File: export.ts`,
+      `文件：import.ts`) and failing commands stated in defect bodies
+      (`npm run build` vs `npm test`) — and never merges two findings whose
+      named source files are disjoint. Repro steps citing mid-sentence UI `[P1]`
+      text stay attached to the parent, whereas `Observed: [P1] R2-2: …`,
+      tag-leading `Repro: [P1] …`, and colon-ending business defect parents
+      under `### Blockers` are never dropped; and blanking fold content
+      preserves the blockquote prefix so a quoted history section still
+      encloses its folds.
       Pairing evidence comes from the CURRENT defect only: a lead-in about an
       earlier item is stripped per cell and per prose line (its id, its files
       and its commit OID never pair), an id written `R2-1: …` is the current id

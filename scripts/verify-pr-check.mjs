@@ -2440,16 +2440,14 @@ function isBlankOrQuoteBlank(line) {
   return line.replace(/^\s*(?:>\s*)+/, '').trim() === '';
 }
 
-const REPRO_DETAIL_LINE_RE =
-  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:repro(?:duction)?|steps?(?:\s+to\s+reproduce)?|how\s+to\s+reproduce|expected(?:\s+(?:behavior|result))?|actual(?:\s+(?:behavior|result))?|observed|evidence|logs?|command|environment|复现(?:步骤|方式|命令)?|重现(?:步骤|方式)?|步骤|预期(?:结果|行为)?|实际(?:结果|行为)?|日志|命令|环境)(?:\*\*|__)?\s*[:：]/i;
+const REPRO_STEP_LINE_RE =
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:repro(?:duction)?|steps?(?:\s+to\s+reproduce)?|how\s+to\s+reproduce|logs?|command|environment|复现(?:步骤|方式|命令)?|重现(?:步骤|方式)?|步骤|日志|命令|环境)(?:\*\*|__)?\s*[:：]/i;
+
+const REPRO_SENTENCE_LINE_RE =
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:(?:run|execute)\b[^\n]*(?:\brepro(?:duce|duction)?\b|:\s*$)|(?:运行|执行)[^\n]*(?:复现|重现|：\s*$))/i;
 
 const CODE_FILE_TOKEN_RE =
   /(?:^|[/\\])[A-Za-z0-9._-]+\.(?:[cm]?[jt]sx?|json|ya?ml|md|mdx|sh|bash|zsh|py|java|kt|go|rs|rb|css|scss|less|html?|xml|sql|toml|ini|conf|cfg|gradle|proto|graphql|svg|png|webp|txt)(?::\d+(?::\d+)?)?$|(?:^|[/\\])(?:\.env(?:\.[A-Za-z0-9_-]+)?|dockerfile|makefile|jenkinsfile|procfile)(?::\d+)?$/i;
-
-// Generic project-wide test/build/lint commands without a specific file or
-// test target never distinguish one defect from another.
-const GENERIC_PROJECT_COMMAND_RE =
-  /^(?:(?:corepack\s+)?(?:pnpm|npm|yarn|bun)(?:\s+run)?\s+(?:test|build|lint|typecheck|format|check|preflight|dev|start|ci)(?::[\w-]+)?|(?:npx\s+)?(?:vitest|jest|mocha|pytest|eslint|prettier|tsc)(?:\s+run)?|cargo\s+(?:test|build|check)|go\s+(?:test|build)|mvn\s+(?:test|verify|compile))$/i;
 
 function isStandaloneBlockingLine(rawLine) {
   const normalizedLine = normalizeFullwidthSeverity(rawLine);
@@ -2506,9 +2504,27 @@ function startsIndependentBlockingLineAt(
 ) {
   const rawLine = lines[idx];
   if (!isStandaloneBlockingLine(rawLine)) return false;
-  // A repro/step bullet mentioning `[P1]` as UI text (`  - Repro: click the
-  // [P1] filter`) belongs to its parent finding.
-  if (REPRO_DETAIL_LINE_RE.test(rawLine)) return false;
+  // A repro/step bullet that only mentions `[P1]` mid-sentence as UI text
+  // (`  - Repro: click the [P1] filter`) belongs to its parent. A severity tag
+  // directly after the colon (`Repro: [P1] R2-2: …`), a finding id, or a
+  // non-repro prefix such as `Observed: [P1] R2-2: …` still opens a finding.
+  const reproPrefix = REPRO_STEP_LINE_RE.exec(rawLine);
+  if (reproPrefix) {
+    const afterRepro = rawLine.slice(reproPrefix[0].length);
+    const leadsWithTag =
+      LEADING_BACKTICK_BRACKET_TAG_RE.test(afterRepro) ||
+      LEADING_FORMATTED_BLOCKING_TAG_RE.test(afterRepro) ||
+      LINE_LEADING_BLOCKING_TAG_RE.test(afterRepro) ||
+      /^\s*(?:\*\*|__|`)?(?:\[|【|［)\s*(?:P0|P1|Critical|Blockers?)\s*(?:\]|】|］)/i.test(
+        afterRepro,
+      ) ||
+      /^\s*(?:\*\*|__)?(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]/i.test(
+        afterRepro,
+      );
+    if (!leadsWithTag && currentStatement(afterRepro).id === null) {
+      return false;
+    }
+  }
   // A bare severity annotation (`  - Severity: P1`, `  优先级：P1`, `  P1:`)
   // with no text on its line AND no deeper continuation line belongs to its
   // parent; if followed by a deeper continuation (`  - [P1]\n    R2-2: …`),
@@ -2533,32 +2549,36 @@ function extractDefectBodyForPairing(rawText) {
   if (rawLines.length <= 1) return rawText;
   const baseQuoted = /^\s*>/.test(rawLines[0]);
   const kept = [rawLines[0]];
-  let hasBody = stripLeadingSeverity(rawLines[0]) !== '';
+  let inFence = false;
+  let skipDeeperThan = null;
   for (let j = 1; j < rawLines.length; j++) {
     const ln = rawLines[j];
-    // Stop at blank lines once the finding body has started (secondary
-    // paragraphs), fences, quote switches, explicit repro/log/step details,
-    // and bare severity annotations so shared test commands never merge two
-    // distinct defects.
-    if (isBlankOrQuoteBlank(ln)) {
-      if (hasBody) break;
+    const unquoted = ln.replace(/^\s*(?:>\s*)+/, '');
+    if (/^\s*(`{3,}|~{3,})/.test(unquoted)) {
+      inFence = !inFence;
       continue;
     }
-    const unquoted = ln.replace(/^\s*(?:>\s*)+/, '');
-    if (/^\s*(`{3,}|~{3,})/.test(unquoted)) break;
-    if (!baseQuoted && /^\s*>/.test(ln)) break;
-    if (REPRO_DETAIL_LINE_RE.test(ln)) break;
-    if (isStandaloneBlockingLine(ln) && stripLeadingSeverity(ln) === '') break;
+    if (inFence || isBlankOrQuoteBlank(ln)) continue;
+    const indent = lineIndentWidth(/^(\s*(?:>\s*)*)/.exec(ln)?.[1] ?? '');
+    if (skipDeeperThan !== null) {
+      if (indent > skipDeeperThan) continue;
+      skipDeeperThan = null;
+    }
+    if (!baseQuoted && /^\s*>/.test(ln)) continue;
+    if (REPRO_STEP_LINE_RE.test(ln) || REPRO_SENTENCE_LINE_RE.test(ln)) {
+      skipDeeperThan = indent;
+      continue;
+    }
+    if (isStandaloneBlockingLine(ln) && stripLeadingSeverity(ln) === '') {
+      continue;
+    }
     if (LIST_ITEM_RE.test(ln)) {
-      if (hasBody) break;
-      // When the heading line is a bare tag (`- [P1]`) and its body sits in a
-      // nested bullet (`  - R2-2: ...`), take only that statement line.
+      // Keep non-repro detail bullets (`- File: export.ts`, `- 文件：import.ts`)
+      // so file/location tokens stated in nested bullets still reach pairing.
       kept.push(unquoted.replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/, ''));
-      hasBody = true;
       continue;
     }
     kept.push(ln);
-    if (stripLeadingSeverity(ln) !== '') hasBody = true;
   }
   return kept.join('\n');
 }
@@ -3191,25 +3211,12 @@ function extractBlockingFindingsFromSection(
               !isNestedSubItem &&
               !startsBlocker &&
               (listFindings.length > 0 || currentItemLines !== null) &&
-              REPRO_DETAIL_LINE_RE.test(curLine) &&
+              REPRO_STEP_LINE_RE.test(curLine) &&
               currentStatement(curLine).id === null;
             if (isTrailingReproBullet) {
               if (currentItemLines) currentItemLines.push(curLine);
             } else if (!isNestedSubItem || startsBlocker) {
-              const isGroupingParent =
-                isNestedSubItem &&
-                currentItemLines &&
-                currentItemLines.length === 1 &&
-                !isStandaloneBlockingLine(currentItemLines[0]) &&
-                /[:：]\s*$/.test(currentItemLines[0]) &&
-                currentStatement(currentItemLines[0]).id === null &&
-                buildFindingRecord(currentItemLines[0]).descriptionTokens
-                  .size === 0;
-              if (isGroupingParent) {
-                currentItemLines = null;
-              } else {
-                flushCurrentItem();
-              }
+              flushCurrentItem();
               if (!NONE_ONLY_LINE_RE.test(curLine)) {
                 currentItemLines = [curLine];
               }
@@ -3544,7 +3551,6 @@ function isPairingToken(tok) {
   // A bare commit OID identifies a revision, not a defect: two findings that
   // only share the commit an earlier item was fixed in are still distinct.
   if (/^[0-9a-f]{7,40}$/.test(tok)) return false;
-  if (GENERIC_PROJECT_COMMAND_RE.test(tok)) return false;
   if (tok.includes('://') || tok.includes('/pull/')) return false;
   if (/(?:issuecomment-|discussion_r|pullrequestreview-)\d+/.test(tok)) {
     return false;
