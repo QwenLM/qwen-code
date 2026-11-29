@@ -431,42 +431,43 @@ describe('HookRunner', () => {
       expect(result.output?.hookSpecificOutput).toBeUndefined();
     });
 
-    describe.each([HookEventName.Stop, HookEventName.SubagentStop])(
-      '%s command hook exits',
-      (eventName) => {
-        it('preserves the exit code 2 block and structured stderr feedback', async () => {
-          const feedback = { continue: false, stopReason: 'Run checks again' };
-          const result = await runHook(
-            'exit 2',
-            2,
-            '',
-            JSON.stringify(feedback),
-            eventName,
-          );
+    describe.each([
+      HookEventName.Stop,
+      HookEventName.SubagentStop,
+      HookEventName.PreCompact,
+    ])('%s command hook exits', (eventName) => {
+      it('preserves the exit code 2 block and structured stderr feedback', async () => {
+        const feedback = { continue: false, stopReason: 'Run checks again' };
+        const result = await runHook(
+          'exit 2',
+          2,
+          '',
+          JSON.stringify(feedback),
+          eventName,
+        );
 
-          expect(result.output).toEqual({ ...feedback, decision: 'deny' });
-        });
+        expect(result.output).toEqual({ ...feedback, decision: 'deny' });
+      });
 
-        it('blocks on exit code 2 with empty stderr', async () => {
-          const result = await runHook('exit 2', 2, '', '', eventName);
+      it('blocks on exit code 2 with empty stderr', async () => {
+        const result = await runHook('exit 2', 2, '', '', eventName);
 
-          expect(result.output).toEqual({ decision: 'deny' });
-        });
+        expect(result.output).toEqual({ decision: 'deny' });
+      });
 
-        it('leaves a successful stop request non-blocking', async () => {
-          const feedback = { continue: false, stopReason: 'Done' };
-          const result = await runHook(
-            'echo json',
-            0,
-            JSON.stringify(feedback),
-            '',
-            eventName,
-          );
+      it('leaves a successful stop request non-blocking', async () => {
+        const feedback = { continue: false, stopReason: 'Done' };
+        const result = await runHook(
+          'echo json',
+          0,
+          JSON.stringify(feedback),
+          '',
+          eventName,
+        );
 
-          expect(result.output).toEqual(feedback);
-        });
-      },
-    );
+        expect(result.output).toEqual(feedback);
+      });
+    });
 
     it('should handle exit code 1 as non-blocking warning', async () => {
       const result = await runHook('exit 1', 1, '', 'warning');
@@ -968,6 +969,7 @@ describe('HookRunner', () => {
       HookEventName.SessionStart,
       HookEventName.UserPromptSubmit,
       HookEventName.UserPromptExpansion,
+      HookEventName.PreCompact,
     ])(
       'should route plain-text stdout to additionalContext on %s',
       async (eventName) => {

@@ -519,11 +519,11 @@ Hook output is returned via `stdout` (command) or HTTP response body (http) as J
 
 **Exit Code Behavior (Command Hooks):**
 
-| Exit Code | Behavior                                                                                                                                                                                                                                                                                                                                                                       |
-| :-------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0`       | Success. A JSON object in `stdout` controls behavior. Any other `stdout`, including bare JSON values such as `42`, is plain text: it is added to the model context on `SessionStart`, `UserPromptSubmit` and `UserPromptExpansion`, and kept as a system message on other events. Output that looks like a JSON object but does not parse is never added to the model context. |
-| `2`       | **Blocking error**. Ignores `stdout`, passes `stderr` as error feedback to the model.                                                                                                                                                                                                                                                                                          |
-| Other     | Non-blocking error. `stderr` only shown in debug mode, execution continues.                                                                                                                                                                                                                                                                                                    |
+| Exit Code | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| :-------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`       | Success. A JSON object in `stdout` controls behavior. Any other `stdout`, including bare JSON values such as `42`, is plain text: it is added to the model context on `SessionStart`, `UserPromptSubmit` and `UserPromptExpansion`, used as summary instructions on `PreCompact`, and kept as a system message on other events. Output that looks like a JSON object but does not parse is never added to the model context. |
+| `2`       | **Blocking error**. Ignores `stdout`, passes `stderr` as error feedback to the model.                                                                                                                                                                                                                                                                                                                                        |
+| Other     | Non-blocking error. `stderr` only shown in debug mode, execution continues.                                                                                                                                                                                                                                                                                                                                                  |
 
 Adding plain text to the model context applies only to a command hook's `stdout`. An HTTP hook's response body is read as JSON only when its `Content-Type` is `application/json`; any other non-empty body becomes a `systemMessage` on every event. An HTTP hook that adds context must return JSON with `hookSpecificOutput.additionalContext`.
 
@@ -1175,7 +1175,8 @@ A command hook is left to finish if Qwen exits after dispatch; its stdout and st
 
 **Output Options**:
 
-- `hookSpecificOutput.additionalContext`: context to include before compaction
+- `hookSpecificOutput.additionalContext`: extra instructions for the summary, added after any `/compress` instructions. A command hook that exits 0 with plain-text `stdout` has that text used the same way. `<` and `>` are escaped, and the instructions from all hooks together are cut to 4,000 characters.
+- `decision`: `"block"` or `"deny"` stops the compaction, and so does exit code 2. A manual `/compress` then fails with the hook's `reason` (or `stderr` for exit code 2). An automatic compaction is skipped this time without counting as a failed compaction, and runs again the next time the context is over the threshold; if the conversation no longer fits the context window, the request can fail.
 - Standard hook output fields
 
 **Example Output**:
@@ -1183,8 +1184,18 @@ A command hook is left to finish if Qwen exits after dispatch; its stdout and st
 ```json
 {
   "hookSpecificOutput": {
-    "additionalContext": "Compacting conversation to maintain optimal context window."
+    "hookEventName": "PreCompact",
+    "additionalContext": "Keep the list of files changed so far."
   }
+}
+```
+
+To keep a session from being compacted while a long-running task is in progress:
+
+```json
+{
+  "decision": "block",
+  "reason": "A deployment is in progress; compact after it finishes."
 }
 ```
 

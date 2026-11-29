@@ -180,6 +180,7 @@ export class HookAggregator {
       case HookEventName.SubagentStop:
       case HookEventName.TodoCreated:
       case HookEventName.TodoCompleted:
+      case HookEventName.PreCompact:
         merged = this.mergeWithOrLogic(outputs, eventName);
         break;
       case HookEventName.PermissionRequest:

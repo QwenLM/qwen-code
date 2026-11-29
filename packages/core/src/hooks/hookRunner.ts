@@ -268,6 +268,7 @@ const PLAIN_TEXT_CONTEXT_EVENTS: ReadonlySet<HookEventName> = new Set([
   HookEventName.SessionStart,
   HookEventName.UserPromptSubmit,
   HookEventName.UserPromptExpansion,
+  HookEventName.PreCompact,
 ]);
 
 function isNoSuchProcessError(error: unknown): boolean {
@@ -1718,11 +1719,13 @@ export class HookRunner {
       }
     }
 
-    // Stop consumers receive the output decision without the process result.
+    // Stop and PreCompact consumers receive the output decision without the
+    // process result.
     if (
       isBlockingError &&
       (eventName === HookEventName.Stop ||
-        eventName === HookEventName.SubagentStop) &&
+        eventName === HookEventName.SubagentStop ||
+        eventName === HookEventName.PreCompact) &&
       output?.decision !== 'block' &&
       output?.decision !== 'deny'
     ) {

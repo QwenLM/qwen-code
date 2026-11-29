@@ -661,6 +661,24 @@ describe('HookAggregator', () => {
     });
   });
 
+  describe('PreCompact - mergeWithOrLogic', () => {
+    it('keeps a block when a later hook allows, and joins the instructions', () => {
+      const result = aggregate(HookEventName.PreCompact, [
+        { decision: 'block', reason: 'deploy in progress' },
+        {
+          decision: 'allow',
+          hookSpecificOutput: { additionalContext: 'keep file list' },
+        },
+        { hookSpecificOutput: { additionalContext: 'keep open todos' } },
+      ]);
+      expect(result.finalOutput?.decision).toBe('block');
+      expect(result.finalOutput?.reason).toBe('deploy in progress');
+      expect(
+        result.finalOutput?.hookSpecificOutput?.['additionalContext'],
+      ).toBe('keep file list\nkeep open todos');
+    });
+  });
+
   describe('StopFailure - fire-and-forget special handling', () => {
     it('should always return success true for StopFailure', () => {
       const result = aggregateAll(HookEventName.StopFailure, {
