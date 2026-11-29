@@ -20,6 +20,7 @@ import java.util.TreeMap;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -75,6 +76,7 @@ class ManagedSchemaTest {
             Map.entry("ma_session_worktree", List.of("tenant_id", "session_id")),
             Map.entry("ma_client_files_binding", List.of("tenant_id", "session_id")),
             Map.entry("ma_client_files_request", List.of("tenant_id", "session_id", "binding_generation", "request_id")),
+            Map.entry("ma_harness_request", List.of("request_id")),
             Map.entry("ma_terminal_ticket", List.of("ticket_hash")),
             Map.entry("ma_journal_pack", List.of("pack_id")));
 
@@ -166,11 +168,15 @@ class ManagedSchemaTest {
                             + " VALUES ('tenant','session','qwen-code',1,1)"));
             assertThrows(SQLException.class,
                     () -> statement.execute("UPDATE ma_session SET is_recovery_protected=2"));
+            assertThrows(SQLException.class,
+                    () -> statement.execute("UPDATE ma_session SET is_harness_pull_held=2"));
             statement.execute("UPDATE ma_session SET is_recovery_protected=1");
-            try (var row = statement.executeQuery("SELECT id,is_recovery_protected FROM ma_session")) {
+            try (var row = statement.executeQuery(
+                    "SELECT id,is_recovery_protected,is_harness_pull_held FROM ma_session")) {
                 assertTrue(row.next());
                 assertTrue(row.getLong(1) > 0);
                 assertTrue(row.getBoolean(2));
+                assertFalse(row.getBoolean(3));
             }
         }
         ManagedSchema.validate(source);

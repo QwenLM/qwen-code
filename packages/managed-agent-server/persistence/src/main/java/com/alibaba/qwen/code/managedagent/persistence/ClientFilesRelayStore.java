@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModel
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.QueuedRequest;
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.RegisterOutcome;
 import com.alibaba.qwen.code.managedagent.repository.ClientFilesRelay;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
@@ -138,6 +139,16 @@ public class ClientFilesRelayStore implements ClientFilesRelay {
                         + " WHERE tenant_id=? AND session_id=? AND generation=? AND state=?",
                 ClientFilesModels.STATE_CLOSED, now, tenantId, sessionId,
                 expectedGeneration, ClientFilesModels.STATE_ACTIVE) > 0;
+    }
+
+    @Override
+    public boolean replaceTokenHash(String tenantId, String sessionId, long generation,
+            String expectedHash, String tokenHash) {
+        return jdbc.update("UPDATE ma_client_files_binding SET token_hash=?,gmt_modified="
+                        + ManagedSchemaTime.SQL_NOW
+                        + " WHERE tenant_id=? AND session_id=? AND generation=? AND token_hash=? AND state='active'"
+                        + " AND expires_at>" + ManagedSchemaTime.SQL_NOW,
+                tokenHash, tenantId, sessionId, generation, expectedHash) == 1;
     }
 
     @Override

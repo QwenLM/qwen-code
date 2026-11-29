@@ -317,3 +317,32 @@ P1 分两个切片落地，都在同一个开关之后。
 8. **公平性。** 最早需求优先无法阻止单个租户占满队列。
 9. **剩余的成员依赖。** 在 P3 之前，新 Session 的首次放置和 side query 仍然需要推送成员。
 10. **静态存储的内容。** 请求体和应答体带有 Session 内容（包括最大 8 MiB 的附件），会在 `ma_harness_request` 中保留到清扫删除它们（截止时间后 10 分钟）或 Session 退役为止。Session 内容的保留与访问规则必须覆盖这张表。
+
+## 16. P1.2 实现补充（2026-11-29）
+
+以下决定用于补齐对照 P1.1 实现时发现的集成缺口。此前的 P1.2 草案若与本节冲突，以本节为准；P1.1 的线上协议和发布行为保持不变。
+
+### poller 合约与首次认领 load
+
+- 声明 `holder-channel/1` 的 poller 在每次 poll 中携带 `capabilities` 对象，schema 与现有 Harness 能力应答中的 `capabilities.hostedHarness` 相同。Java 校验其中的 digest 同时等于顶层 digest 和配置的 digest，instance 与 boot 和 poll 一致，feature 集合与顶层 feature 列表一致。共享 bearer 与配置的 digest 仍是准入边界；该对象不引入新的信任。
+- 只带 digest 的 poll 仍是 P1.1 poller，只能作为已配置池成员认领。非池成员认领必须提供经过校验的完整合约。
+- 首次认领 load 根据该合约在本地序列化。构造过程不发起 HTTP 调用，尤其不会在第一次 poll 仍阻塞等待认领时，经通道同步协商 `/capabilities`。认领提交后，普通 channel client 可在任意 Java 副本上通过 request item 协商 `/capabilities`。
+- 每个认领提供都显式携带 `pullHeld` 布尔值。新提供由 Java 上报开关以及认领方的 `holder-channel/1`、`event-ingest/1` feature 共同计算；重新提供读取 placement 中持久化的标记。Harness 据此决定持有工作时继续 poll、停止 writer 续租和事件上报行为，而不是根据本地 feature 猜测。
+
+### 停用与兼容性
+
+内部 poll 和 reply 路由保持安装，以支持发布与回滚。关闭 pull 开关后停止新认领和重新提供，但已有 pull-held Session 在释放或死亡之前仍保留请求下发、应答和清扫服务。开关关闭且没有 pull-held Session 时，路由保持 P1.1 的关旗响应行为。本节取代此前“通过 bean 不存在实现停用、同时让存量持有者继续使用通道”的矛盾假设。
+
+### Harness 执行方式
+
+Harness 实现一个针对现有 loopback 路由的通用一元 HTTP 交换执行器，不为决定、relay 工作、取消和关闭分别实现一套业务逻辑。它只转发固定请求头白名单和恢复后的请求体，使用自己的 bearer，并返回原始状态码、白名单响应头和响应体字节。流式路由在执行前拒绝。唯一新增的 Harness 业务路由是 `POST /session/:id/events/push`，用于启动现有事件上报器。
+
+应答缺少 `requests` 字段时按空列表处理，以兼容 P1.1。请求不占用冷启动槽位：已满或正在排空的 Harness 在持有 pull-held Session 时继续 poll；没有持有工作且没有空闲槽位的 Harness 保持 P1.1 的暂停行为。45 秒 poll 停滞看门狗以完成且有效的 poll 为准，并独立于拒绝退避运行。
+
+### 实现切片
+
+1. **协议与持久化基础。** 完整 poll 合约校验、显式认领标记、V1 请求表和 JDBC 请求存储、凭证脱敏与恢复，以及 H2/MySQL 竞态测试。此阶段尚不声明 `holder-channel/1`。
+2. **一元通道。** SDK 传输注入、Java 请求路由与应答端点、Harness 交换执行器和 `events/push`，覆盖兼容性及失败测试。完整路径工作之前仍不声明该 feature。
+3. **pull-held 路由与无流 Turn。** 感知 placement 的 connector 路由、流位置交接、取消扫描、poll 停滞租约处理，最后声明 `holder-channel/1`。以两 Java、两 Harness 的非池成员真实进程测试作为退出门。
+
+这些是现有可选开关之后的落地切片，不是新的 proposal 阶段，也不意味着可以延后 P1.2 端到端验收场景。

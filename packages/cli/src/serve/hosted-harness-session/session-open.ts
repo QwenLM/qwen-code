@@ -3566,6 +3566,7 @@ export function registerHostedSessionOpenRoutes({
             '/heartbeat',
             '/cancel',
             '/managed-runtime/cancel',
+            '/events/push',
             '/lifecycle',
             '/detach',
           ].includes(req.path) ||
@@ -3610,7 +3611,13 @@ export function registerHostedSessionOpenRoutes({
     if (
       session &&
       req.method !== 'GET' &&
-      !['/lifecycle', '/detach', '/heartbeat', '/cancel'].includes(req.path) &&
+      ![
+        '/lifecycle',
+        '/detach',
+        '/heartbeat',
+        '/cancel',
+        '/events/push',
+      ].includes(req.path) &&
       !session.lifecycle
     ) {
       const legacyClose = req.method === 'DELETE' && req.path === '/';

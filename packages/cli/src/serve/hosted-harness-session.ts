@@ -63,6 +63,7 @@ export function registerHostedHarnessSessionRoutes(
   options?: HostedHarnessSessionOptions,
 ): {
   owns: (id: string) => boolean;
+  stopWriterRenewal: (id: string, placementEpoch: number) => boolean;
   accepting: () => boolean;
   freeColdOpenSlots: () => number;
   beginOperation?: () => () => void;
@@ -341,6 +342,12 @@ export function registerHostedHarnessSessionRoutes(
       [...sessions.keys(), ...openings.inFlight].some(
         (candidate) => candidate.toLowerCase() === id.toLowerCase(),
       ),
+    stopWriterRenewal: (id, placementEpoch) => {
+      const session = sessions.get(id);
+      if (session?.placement?.placementEpoch !== placementEpoch) return false;
+      session.stores?.stopWriterRenewal();
+      return session.stores !== undefined;
+    },
     suspensionStats: () => ({
       ...suspensionStats,
       parkRefusals: { ...suspensionStats.parkRefusals },

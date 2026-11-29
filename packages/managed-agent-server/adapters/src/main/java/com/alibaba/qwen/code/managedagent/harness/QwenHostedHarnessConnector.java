@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.daemon.DaemonEvent;
 import com.alibaba.qwen.code.daemon.DaemonException;
 import com.alibaba.qwen.code.daemon.DaemonHttpException;
 import com.alibaba.qwen.code.daemon.GetHarnessTranscript;
+import com.alibaba.qwen.code.daemon.HarnessClaimLoad;
 import com.alibaba.qwen.code.daemon.HarnessEventStream;
 import com.alibaba.qwen.code.daemon.HarnessSessionRef;
 import com.alibaba.qwen.code.daemon.HarnessSessionStatus;
@@ -28,6 +29,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapabilities;
 import com.alibaba.qwen.code.managedagent.model.ApiModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -94,9 +96,14 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     private final ThreadLocal<PoolCall> poolCall = new ThreadLocal<>();
 
     record PoolCall(String tenantId, String sessionId, HostedHarnessPlacement placement, String writerToken,
-            boolean recoveringAdmission) {
+            boolean recoveringAdmission, HarnessCapabilities localCapabilities) {
         PoolCall(String tenantId, String sessionId, HostedHarnessPlacement placement, String writerToken) {
-            this(tenantId, sessionId, placement, writerToken, false);
+            this(tenantId, sessionId, placement, writerToken, false, null);
+        }
+
+        PoolCall(String tenantId, String sessionId, HostedHarnessPlacement placement, String writerToken,
+                boolean recoveringAdmission) {
+            this(tenantId, sessionId, placement, writerToken, recoveringAdmission, null);
         }
     }
 
@@ -135,16 +142,44 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     private PoolCall placementCall(String tenantId, String sessionId) {
+        PoolCall call = poolCall.get();
+        if (call != null && call.localCapabilities() != null) {
+            if (!tenantId.equals(call.tenantId()) || !sessionId.equals(call.sessionId())
+                    || !call.localCapabilities().instanceId().equals(call.placement().getInstanceId())
+                    || !call.localCapabilities().bootId().equals(call.placement().getBootId())) {
+                throw new IllegalStateException("Harness operation has no matching placement");
+            }
+            return call;
+        }
         if (poolEndpoint == null) {
             return null;
         }
-        PoolCall call = poolCall.get();
         if (call == null || !tenantId.equals(call.tenantId()) || !sessionId.equals(call.sessionId())
                 || !poolEndpoint.instanceId().equals(call.placement().getInstanceId())
                 || !poolBootId.equals(call.placement().getBootId())) {
             throw new IllegalStateException("Harness operation has no matching placement");
         }
         return call;
+    }
+
+    private HarnessCapabilities localCapabilities() {
+        PoolCall call = poolCall.get();
+        return call == null ? null : call.localCapabilities();
+    }
+
+    private List<String> capabilityFeatures() {
+        HarnessCapabilities local = localCapabilities();
+        return local == null ? client().capabilities().getFeatures() : local.features();
+    }
+
+    private List<String> lifecycleProfiles() {
+        HarnessCapabilities local = localCapabilities();
+        return local == null ? client().capabilities().getLifecycleV2Profiles() : local.lifecycleV2Profiles();
+    }
+
+    private int lifecycleProtocolVersion() {
+        HarnessCapabilities local = localCapabilities();
+        return local == null ? client().capabilities().getLifecycleProtocolVersion() : local.lifecycleProtocolVersion();
     }
 
     private HostedHarnessPlacement placementDescriptor(SessionRecord session) {
@@ -461,7 +496,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 return false;
             }
             return WorkspaceToolProfiles.lifecycleProtocol(profile) == 2
-                    && client().capabilities().getLifecycleV2Profiles().contains(profile);
+                    && lifecycleProfiles().contains(profile);
         } catch (DaemonException
                 | IllegalStateException unavailable) {
             return false;
@@ -474,9 +509,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             return supportsLifecycle(profile);
         }
         try {
-            var capabilities = client().capabilities();
-            return capabilities.getLifecycleProtocolVersion() == 1
-                    && capabilities.getFeatures().contains(WorkspaceToolProfiles.EXTERNAL_FILES);
+            return lifecycleProtocolVersion() == 1
+                    && capabilityFeatures().contains(WorkspaceToolProfiles.EXTERNAL_FILES);
         } catch (DaemonException | IllegalStateException unavailable) {
             return false;
         }
@@ -705,7 +739,9 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     Map<String, Object> passiveWakeLoad(String tenantId, String sessionId) {
         requireReadyForNewWork(tenantId, sessionId, false);
         SessionRecord session = requireAttachable(tenantId, sessionId, true, true, false);
-        return client().loadSessionBody(loadRequest(session, true, false, false, null));
+        LoadHarnessSession request = loadRequest(session, true, false, false, null);
+        HarnessCapabilities local = localCapabilities();
+        return local == null ? client().loadSessionBody(request) : HarnessClaimLoad.body(request, local.features());
     }
 
     private SessionRecord requireAttachable(String tenantId, String sessionId, boolean loadExisting,
@@ -843,7 +879,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     private boolean feature(HarnessFeature feature) {
         try {
-            return feature.in(client().capabilities().getFeatures());
+            return feature.in(capabilityFeatures());
         } catch (RuntimeException unavailable) {
             return false;
         }
@@ -2571,9 +2607,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     // transient refusal.
     private RuntimeException publicChildRecoveryUnavailable() {
         try {
-            var capabilities = client().capabilities();
-            boolean advertised = HarnessFeature.PUBLIC_CHILD_AGENTS.in(capabilities.getFeatures())
-                    && capabilities.getLifecycleV2Profiles().contains(WorkspaceToolProfiles.SHELL);
+            boolean advertised = HarnessFeature.PUBLIC_CHILD_AGENTS.in(capabilityFeatures())
+                    && lifecycleProfiles().contains(WorkspaceToolProfiles.SHELL);
             if (poolEndpoint == null && !advertised) {
                 return new HostedHarnessRecoveryDeclinedException(
                         HostedHarnessRecoveryDeclinedException.REASON_PUBLIC_CHILD_UNSUPPORTED);
@@ -2731,8 +2766,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         }
         List<Map<String, Object>> pins = compiled.mcpServers();
         if (!pins.isEmpty() && WorkspaceToolProfiles.isPublicShell(session.toolProfile())
-                && (!client().capabilities().getFeatures().contains("workspace-shell-mcp/1")
-                        || !client().capabilities().getLifecycleV2Profiles().contains(session.toolProfile()))) {
+                && (!capabilityFeatures().contains("workspace-shell-mcp/1")
+                        || !lifecycleProfiles().contains(session.toolProfile()))) {
             throw new IllegalStateException("Hosted Workspace Shell with MCP is unavailable");
         }
         return pins.isEmpty() ? null : pins;
@@ -2749,12 +2784,14 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         }
         String workspace = session.workspace() == null ? workspaceId
                 : session.workspace().getWorkspaceId();
+        HarnessCapabilities local = localCapabilities();
+        String writerBootId = local == null ? client().capabilities().getBootId() : local.bootId();
         ManagedSessionStoreConnection.Builder builder =
                 ManagedSessionStoreConnection.builder()
                         .baseUri(URI.create(sessionStore.getBaseUrl()))
                         .tenantId(session.tenantId())
                         .workspaceId(workspace)
-                        .writerId(client().capabilities().getBootId())
+                        .writerId(writerBootId)
                         .leaseDuration(
                                 sessionStore.getWriterLeaseDuration())
                         .allowInsecureHttp(

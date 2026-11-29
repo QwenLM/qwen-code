@@ -1,7 +1,6 @@
 package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.session.HarnessWorkPoll;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -17,7 +16,6 @@ import java.util.List;
  * it on the internal listener, and the Harness bearer token is its admission.
  */
 @RestController
-@ConditionalOnProperty(prefix = "qwen.managed-agent.harness-pull", name = "enabled", havingValue = "true")
 @RequestMapping("/internal/managed-harness-work/v1")
 public class HarnessWorkController {
     private static final String BEARER = "Bearer ";

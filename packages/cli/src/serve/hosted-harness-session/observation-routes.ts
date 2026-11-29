@@ -17,6 +17,7 @@ import { HOSTED_MODEL_API_ERROR_MESSAGES } from '../hosted-harness-model.js';
 import { inspectHostedRecovery } from '../hosted-recovery-status.js';
 import { hostedToolProgress } from '../hosted-tool-progress.js';
 import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
+import { startHostedEventIngest } from './event-ingest.js';
 import type { HostedRuntimeOwnership } from './runtime-ownership.js';
 import { error, identity, object } from './session-http.js';
 import type {
@@ -270,6 +271,44 @@ export function registerHostedObservationRoutes({
   options: HostedHarnessSessionOptions | undefined;
   cleanupOriginalRecovery: HostedRuntimeOwnership['cleanupOriginalRecovery'];
 }): void {
+  app.post('/session/:id/events/push', (req, res) => {
+    const session = identity(req, sessions);
+    if (!session) return error(res, 404, 'hosted_session_not_found');
+    const body = object(req.body);
+    const turnId = body?.['turnId'];
+    const promptId = body?.['promptId'];
+    const eventEpoch = body?.['eventEpoch'];
+    const afterSequence = body?.['afterSequence'];
+    if (
+      typeof turnId !== 'string' ||
+      turnId.length === 0 ||
+      turnId.length > 64 ||
+      typeof promptId !== 'string' ||
+      !HOSTED_UUID.test(promptId) ||
+      typeof eventEpoch !== 'string'
+    )
+      return error(res, 400, 'invalid_event_push');
+    if (eventEpoch !== epoch)
+      return error(res, 409, 'hosted_event_epoch_mismatch');
+    if (!session.stores)
+      return error(res, 409, 'hosted_event_ingest_unavailable');
+    if (
+      !Number.isSafeInteger(afterSequence) ||
+      (afterSequence as number) < 0 ||
+      (afterSequence as number) > session.managed.authority.committedSequence
+    )
+      return error(res, 400, 'invalid_event_cursor');
+    startHostedEventIngest({
+      session,
+      sessionId: req.params['id']!,
+      epoch,
+      promptId,
+      turnId,
+      afterSequence: afterSequence as number,
+    });
+    res.status(200).json({ accepted: true });
+  });
+
   app.get('/session/:id/events', (req, res) => {
     const session = identity(req, sessions);
     if (!session) return error(res, 404, 'hosted_session_not_found');

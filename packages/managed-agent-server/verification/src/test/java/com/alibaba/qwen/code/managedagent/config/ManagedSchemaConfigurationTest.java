@@ -52,7 +52,8 @@ class ManagedSchemaConfigurationTest {
                 .containsEntry("harness_instance_id", null)
                 .containsEntry("harness_owner_boot_id", null)
                 .containsEntry("harness_placement_epoch", 0L)
-                .containsEntry("harness_placement_state", "UNASSIGNED");
+                .containsEntry("harness_placement_state", "UNASSIGNED")
+                .containsEntry("is_harness_pull_held", false);
         assertThat(jdbc.queryForList("SELECT * FROM \"flyway_schema_history\" ORDER BY \"installed_rank\""))
                 .isEqualTo(history);
         assertThat(jdbc.queryForList("SELECT \"version\" FROM \"flyway_schema_history\""

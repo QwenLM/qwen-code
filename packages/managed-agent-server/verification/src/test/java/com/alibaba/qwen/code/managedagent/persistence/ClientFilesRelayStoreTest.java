@@ -113,6 +113,19 @@ class ClientFilesRelayStoreTest {
     }
 
     @Test
+    void replaceTokenHashIsLimitedToTheLiveUnexpiredGeneration() {
+        tx(() -> store.register(tenant, session, actor, "local-files", "a".repeat(64),
+                JdbcHarnessPlacementStore.now(jdbc) + 60_000, 1_000L, "conn"));
+        assertThat(tx(() -> store.replaceTokenHash(tenant, session, 1L, "a".repeat(64), "b".repeat(64)))).isTrue();
+        assertThat(store.find(tenant, session).tokenHash()).isEqualTo("b".repeat(64));
+        assertThat(tx(() -> store.replaceTokenHash(tenant, session, 2L, "b".repeat(64), "c".repeat(64)))).isFalse();
+        assertThat(tx(() -> store.replaceTokenHash(tenant, session, 1L, "a".repeat(64), "c".repeat(64)))).isFalse();
+        tx(() -> store.close(tenant, session, 1L, 2_000L));
+        assertThat(tx(() -> store.replaceTokenHash(tenant, session, 1L, "b".repeat(64), "d".repeat(64)))).isFalse();
+        assertThat(store.find(tenant, session).tokenHash()).isEqualTo("b".repeat(64));
+    }
+
+    @Test
     void enqueueOrdersRequestsAndRejectsDuplicateIdentities() {
         tx(() -> store.register(tenant, session, actor, "local-files", "a".repeat(64), 9_000L, 1_000L, "conn"));
         tx(() -> store.enqueue(tenant, session, 1L, "req-1", "{\"id\":\"req-1\"}", 9_000L, 1_000L));

@@ -48,6 +48,9 @@ public interface ClientFilesRelay {
 
     boolean close(String tenantId, String sessionId, long expectedGeneration, long now);
 
+    /** Replaces a live generation's credential hash if the registration still owns that hash. */
+    boolean replaceTokenHash(String tenantId, String sessionId, long generation, String expectedHash, String tokenHash);
+
     void enqueue(String tenantId, String sessionId, long generation, String requestId,
             String payloadJson, long expiresAt, long now);
 

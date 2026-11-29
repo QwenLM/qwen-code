@@ -24,6 +24,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapabilities;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
@@ -5385,6 +5386,36 @@ class QwenHostedHarnessConnectorTest {
         verify(resources, times(1)).publishAgentInstructions("tenant-a", "workspace-a", SESSION_ID, "Review carefully.");
         verify(resources, times(1)).publishAgentSkills("tenant-a", "workspace-a", SESSION_ID, skills);
         verify(definitions, times(2)).pinnedContent(session);
+    }
+
+    @Test
+    void claimLoadSerializationUsesTheValidatedContractWithoutAnyClient() {
+        var settings = properties();
+        var contract = new HarnessCapabilities(1, List.of(1), BOOT_ID, "holder",
+                settings.getHarness().getCapabilityDigest(), 0, List.of("work-pull/1"), 0, List.of());
+        String writerToken = "qwp1_" + "a".repeat(40);
+        var connector = new QwenHostedHarnessConnector(settings, sessions(),
+                mock(JdbcWorkspaceExecutionStore.class)) {
+            @Override
+            HostedHarnessClient createClient() {
+                throw new AssertionError("claim serialization attempted synchronous negotiation");
+            }
+        };
+        try (connector) {
+            var placement = new HostedHarnessPlacement("holder", BOOT_ID, 7);
+            var scoped = new QwenHostedHarnessConnector.PoolCall("tenant-a", SESSION_ID, placement, writerToken,
+                    false, contract);
+
+            Map<String, Object> body = connector.withPlacement(scoped,
+                    () -> connector.passiveWakeLoad("tenant-a", SESSION_ID));
+
+            assertThat(body).containsEntry("passiveManagedRuntimeRecovery", true);
+            assertThat(body).containsEntry("harnessPlacement", Map.of("instanceId", "holder", "bootId", BOOT_ID,
+                    "placementEpoch", 7L));
+            assertThat(body).containsEntry("managedSessionStore", Map.of("baseUrl", "https://store.example",
+                    "tenantId", "tenant-a", "workspaceId", "workspace-a", "writerId", BOOT_ID,
+                    "writerToken", writerToken, "leaseDurationMs", 60_000L));
+        }
     }
 
     private static ManagedAgentProperties properties() {

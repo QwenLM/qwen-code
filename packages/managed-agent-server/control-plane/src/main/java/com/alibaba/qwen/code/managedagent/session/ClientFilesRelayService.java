@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesCredentials;
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels;
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.Binding;
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.QueuedRequest;
@@ -15,7 +16,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.annotation.PreDestroy;
-import org.apache.commons.codec.digest.DigestUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -26,8 +26,6 @@ import org.springframework.stereotype.Service;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.security.SecureRandom;
-import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -52,7 +50,6 @@ import java.util.concurrent.TimeUnit;
 public class ClientFilesRelayService {
     public static final String SERVER_ID = "local-files";
     private static final Logger LOG = LoggerFactory.getLogger(ClientFilesRelayService.class);
-    private static final SecureRandom RANDOM = new SecureRandom();
     private static final long POLL_INTERVAL_MILLIS = 100;
 
     private final ClientFilesRelay relay;
@@ -115,15 +112,13 @@ public class ClientFilesRelayService {
         requireExecutionAuthority(tenant, actor, session);
         String relayUrl = requireRelayUrl();
         long now = System.currentTimeMillis();
-        byte[] secret = new byte[32];
-        RANDOM.nextBytes(secret);
-        String token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        String token = ClientFilesCredentials.mint();
         long expiresAt = now + settings.getClientFiles().getBindingTtl().toMillis();
         // The compensation target must be the binding this attempt atomically
         // replaced, not one read here outside the store lock: a concurrent
         // registration may already have replaced that earlier snapshot.
         ClientFilesModels.RegisterOutcome outcome = relay.registerCapturingPrevious(tenant, session,
-                actor, SERVER_ID, DigestUtils.sha256Hex(token), expiresAt, now, connectionId);
+                actor, SERVER_ID, ClientFilesCredentials.hash(token), expiresAt, now, connectionId);
         Binding binding = outcome.binding();
         Binding previous = outcome.previous();
         int toolCount;
@@ -577,7 +572,7 @@ public class ClientFilesRelayService {
                 && binding.expiresAt() > System.currentTimeMillis()
                 && token != null
                 && MessageDigest.isEqual(
-                        DigestUtils.sha256Hex(token).getBytes(StandardCharsets.US_ASCII),
+                        ClientFilesCredentials.hash(token).getBytes(StandardCharsets.US_ASCII),
                         binding.tokenHash().getBytes(StandardCharsets.US_ASCII));
         if (!valid) {
             throw error(403, "client_files_credential_invalid");

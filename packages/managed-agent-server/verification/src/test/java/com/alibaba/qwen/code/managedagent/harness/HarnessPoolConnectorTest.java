@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPol
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapabilities;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -932,6 +933,31 @@ class HarnessPoolConnectorTest {
             verify(leafA).withPlacement(routed.capture(), any());
             assertThat(routed.getValue().placement().getPlacementEpoch()).isEqualTo(3);
             assertThat(routed.getValue().placement().getInstanceId()).isEqualTo("a");
+            assertThat(routed.getValue().writerToken()).isNotBlank();
+        }
+    }
+
+    @Test
+    void validatedHolderClaimUsesANewLocalSerializerWithoutPoolMembership() {
+        var serializer = leaf();
+        when(serializer.passiveWakeLoad("tenant", "session")).thenReturn(Map.of("sessionId", "session"));
+        String boot = UUID.randomUUID().toString();
+        var contract = new HarnessCapabilities(1, List.of(1), boot, "holder", DIGEST, 0,
+                List.of("work-pull/1", "holder-channel/1", "event-ingest/1"), 0, List.of());
+        try (var pool = new HarnessPoolConnector(settings(), mock(JdbcHarnessPlacementStore.class),
+                () -> new HarnessDiscovery.Snapshot(List.of(), true), ignored -> serializer, null, null,
+                ignored -> {
+                    throw new AssertionError("pool membership negotiation is forbidden");
+                })) {
+            var claimed = new Placement("tenant", "session", "workspace", "holder", boot, 3, "ACTIVE", true);
+
+            assertThat(pool.claimLoad("tenant", "session", claimed, contract))
+                    .containsEntry("sessionId", "session");
+
+            var routed = ArgumentCaptor.forClass(QwenHostedHarnessConnector.PoolCall.class);
+            verify(serializer).withPlacement(routed.capture(), any());
+            assertThat(routed.getValue().localCapabilities()).isEqualTo(contract);
+            assertThat(routed.getValue().placement().getInstanceId()).isEqualTo("holder");
             assertThat(routed.getValue().writerToken()).isNotBlank();
         }
     }

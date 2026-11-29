@@ -3,9 +3,12 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapabilities;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,19 +39,23 @@ import static org.mockito.Mockito.when;
 
 class HarnessWorkPollTest {
     private static final String DIGEST = "sha256:" + "a".repeat(64);
+    private static final String HOLDER_BOOT = "11111111-1111-4111-8111-111111111111";
+    private static final String OTHER_BOOT = "55555555-5555-4555-8555-555555555555";
     private static final List<String> FEATURES =
             List.of("work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1");
     private final HarnessPlacementStore placements = mock(HarnessPlacementStore.class);
     private final HarnessConnector harness = mock(HarnessConnector.class);
+    private final HarnessRequestStore requests = mock(HarnessRequestStore.class);
+    private final ManagedAgentProperties properties = new ManagedAgentProperties();
     private HarnessWorkPoll work;
     private Runnable demand;
 
     @BeforeEach
     void setup() {
-        var properties = new ManagedAgentProperties();
         properties.getHarness().setToken("test-token");
         properties.getHarness().setCapabilityDigest(DIGEST);
-        work = new HarnessWorkPoll(placements, harness, properties);
+        work = new HarnessWorkPoll(placements, harness, properties, requests, true, true);
+        when(requests.deliver(anyString(), anyString())).thenReturn(List.of());
         var listener = ArgumentCaptor.forClass(Runnable.class);
         verify(harness).onClaimDemand(listener.capture());
         demand = listener.getValue();
@@ -101,6 +108,8 @@ class HarnessWorkPollTest {
         assertThat(offer.placementEpoch()).isEqualTo(6);
         assertThat(offer.reservedUntil()).isEqualTo(99);
         assertThat(offer.load()).containsEntry("sessionId", "released");
+        assertThat(offer.pullHeld()).isFalse();
+        assertThat(new ObjectMapper().writeValueAsString(offer)).contains("\"pullHeld\":false");
     }
 
     @Test
@@ -438,8 +447,204 @@ class HarnessWorkPollTest {
         assertThat(second).isNotDone();
     }
 
+    @Test
+    void fullCapabilitiesMustMatchThePollAndConfiguredContract() throws Exception {
+        var valid = holderPoll(List.of("work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1",
+                "holder-channel/1", "event-ingest/1"), 1);
+        var contract = capabilities(valid);
+        String otherDigest = "sha256:" + "b".repeat(64);
+        List<HarnessWorkPoll.Poll> refused = List.of(
+                withCapabilities(valid, null),
+                withCapabilities(valid, capabilities(otherDigest, valid.instanceId(), valid.bootId(),
+                        valid.features())),
+                withCapabilities(valid, capabilities(DIGEST, "other", valid.bootId(), valid.features())),
+                withCapabilities(valid, capabilities(DIGEST, valid.instanceId(), OTHER_BOOT, valid.features())),
+                withCapabilities(valid, capabilities(DIGEST, valid.instanceId(), valid.bootId(),
+                        List.of("work-pull/1"))),
+                withCapabilities(valid, new HarnessWorkPoll.HostedCapabilities(
+                        new HarnessWorkPoll.ProtocolVersions(2, List.of(1, 2)), contract.bootId(),
+                        contract.instanceId(), contract.capabilityDigest(), contract.lifecycleProtocolVersion(),
+                        contract.features(), contract.titleProtocolVersion(), contract.lifecycleV2Profiles())),
+                withCapabilities(valid, new HarnessWorkPoll.HostedCapabilities(
+                        new HarnessWorkPoll.ProtocolVersions(1, List.of(2)), contract.bootId(),
+                        contract.instanceId(), contract.capabilityDigest(), contract.lifecycleProtocolVersion(),
+                        contract.features(), contract.titleProtocolVersion(), contract.lifecycleV2Profiles())));
+        for (var poll : refused) {
+            assertThatThrownBy(() -> work.poll("test-token", poll)).isInstanceOf(ManagedAgentException.class)
+                    .extracting("code").isEqualTo("harness_work_poller_refused");
+        }
+
+        var reordered = new HarnessWorkPoll.Poll(valid.instanceId(), valid.bootId(), DIGEST,
+                valid.features().reversed(), 0, 0, contract);
+        assertThat(work.poll("test-token", reordered).get(1, TimeUnit.SECONDS).claims()).isEmpty();
+    }
+
+    @Test
+    void directCapabilitiesObjectDeserializesFromTheWire() throws Exception {
+        var original = holderPoll(List.of("work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1",
+                "holder-channel/1", "event-ingest/1"), 0);
+        var mapper = new ObjectMapper();
+        var wire = mapper.valueToTree(original);
+        assertThat(wire.at("/capabilities/protocolVersions/current").intValue()).isEqualTo(1);
+        assertThat(mapper.treeToValue(wire, HarnessWorkPoll.Poll.class)).isEqualTo(original);
+    }
+
+    @Test
+    void validatedNonMemberHolderClaimsUseTheLocalContractWithoutSynchronousNegotiation() throws Exception {
+        var poll = holderPoll(List.of("event-ingest/1", "holder-channel/1", "harness-instance-lifecycle/1",
+                "harness-pool-owner/1", "work-pull/1"), 1);
+        var candidate = candidate("held", 2);
+        var claimed = new Claim(new Placement("t", "held", "ws", "holder", HOLDER_BOOT, 3, "ACTIVE", true), 99);
+        when(placements.findReservedClaims("holder", HOLDER_BOOT, 100)).thenReturn(List.of());
+        when(placements.findClaimCandidates(100)).thenReturn(List.of(candidate));
+        when(placements.claim("t", "held", candidate, "holder", HOLDER_BOOT, true)).thenReturn(claimed);
+        when(harness.claimLoad(eq("t"), eq("held"), any(), any(HarnessCapabilities.class)))
+                .thenReturn(Map.of("sessionId", "held"));
+
+        var reply = work.poll("test-token", poll).get(1, TimeUnit.SECONDS);
+
+        assertThat(reply.claims()).singleElement().satisfies(offer -> {
+            assertThat(offer.pullHeld()).isTrue();
+            assertThat(offer.load()).containsEntry("sessionId", "held");
+        });
+        verify(harness, never()).acceptsWorkPullClaims(anyString(), anyString());
+        verify(harness).claimLoad("t", "held", claimed.placement(), pollCapabilities(poll));
+    }
+
+    @Test
+    void validatedNonMemberHolderWithoutEventIngestCannotClaim() throws Exception {
+        var poll = holderPoll(List.of("holder-channel/1", "harness-instance-lifecycle/1",
+                "harness-pool-owner/1", "work-pull/1"), 1);
+
+        assertThat(work.poll("test-token", poll).get(1, TimeUnit.SECONDS).claims()).isEmpty();
+        verify(placements, never()).findClaimCandidates(anyInt());
+        verify(harness, never()).claimLoad(anyString(), anyString(), any(), any(HarnessCapabilities.class));
+    }
+
+    @Test
+    void ingestDisabledKeepsValidatedPollersOnMemberClaims() throws Exception {
+        work.shutdown();
+        work = new HarnessWorkPoll(placements, harness, properties, requests, true, false);
+        var poll = holderPoll(List.of("work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1",
+                "holder-channel/1", "event-ingest/1"), 1);
+        assertThat(work.poll("test-token", poll).get(1, TimeUnit.SECONDS).claims()).isEmpty();
+
+        var candidate = candidate("push", 2);
+        var claimed = new Claim(new Placement("t", "push", "ws", "holder", HOLDER_BOOT, 3, "ACTIVE"), 99);
+        when(harness.acceptsWorkPullClaims("holder", HOLDER_BOOT)).thenReturn(true);
+        when(placements.findClaimCandidates(100)).thenReturn(List.of(candidate));
+        when(placements.claim("t", "push", candidate, "holder", HOLDER_BOOT)).thenReturn(claimed);
+        when(harness.claimLoad(eq("t"), eq("push"), any(), any(HarnessCapabilities.class)))
+                .thenReturn(Map.of("sessionId", "push"));
+
+        assertThat(work.poll("test-token", poll).get(1, TimeUnit.SECONDS).claims())
+                .singleElement().extracting(HarnessWorkPoll.ClaimOffer::pullHeld).isEqualTo(false);
+    }
+
+    @Test
+    void holderReofferReadsTheStoredMarkerInsteadOfCurrentEligibility() throws Exception {
+        var poll = holderPoll(List.of("work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1",
+                "holder-channel/1"), 0);
+        var held = new Claim(new Placement("t", "held", "ws", "holder", HOLDER_BOOT, 4, "ACTIVE", true), 99);
+        when(placements.findReservedClaims("holder", HOLDER_BOOT, 100)).thenReturn(List.of(held));
+        when(harness.claimLoad(eq("t"), eq("held"), any(), any(HarnessCapabilities.class)))
+                .thenReturn(Map.of("sessionId", "held"));
+
+        var reply = work.poll("test-token", poll).get(1, TimeUnit.SECONDS);
+
+        assertThat(reply.claims()).singleElement().extracting(HarnessWorkPoll.ClaimOffer::pullHeld).isEqualTo(true);
+        verify(placements, never()).findClaimCandidates(anyInt());
+    }
+
+    @Test
+    void requestDeliveryDoesNotConsumeAFreeClaimSlot() throws Exception {
+        var poll = holderPoll(List.of("work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1",
+                "holder-channel/1", "event-ingest/1"), 0);
+        when(requests.deliver("holder", HOLDER_BOOT)).thenReturn(List.of(deliveredRequest()));
+
+        var reply = work.poll("test-token", poll).get(1, TimeUnit.SECONDS);
+
+        assertThat(reply.claims()).isEmpty();
+        assertThat(reply.requests()).singleElement().satisfies(offer -> {
+            assertThat(offer.requestId()).isEqualTo("request");
+            assertThat(offer.body()).isEqualTo("e30=");
+        });
+        verify(placements, never()).findClaimCandidates(anyInt());
+    }
+
+    @Test
+    void disablingPullPreservesDeliveryOnlyForExistingHolders() throws Exception {
+        work.shutdown();
+        work = new HarnessWorkPoll(placements, harness, properties, requests, false, false);
+        var poll = holderPoll(List.of("work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1",
+                "holder-channel/1", "event-ingest/1"), 1);
+        assertThatThrownBy(() -> work.poll("test-token", poll)).isInstanceOf(ManagedAgentException.class)
+                .extracting("status").isEqualTo(404);
+        assertThatThrownBy(() -> work.poll("test-token", poll(1, 0))).isInstanceOf(ManagedAgentException.class)
+                .extracting("status").isEqualTo(404);
+        verifyNoInteractions(requests);
+
+        when(placements.hasPullHeldPlacement("holder", HOLDER_BOOT)).thenReturn(true);
+        when(requests.deliver("holder", HOLDER_BOOT)).thenReturn(List.of(deliveredRequest()));
+        var reply = work.poll("test-token", poll).get(1, TimeUnit.SECONDS);
+        assertThat(reply.claims()).isEmpty();
+        assertThat(reply.requests()).extracting(HarnessWorkPoll.RequestOffer::requestId).containsExactly("request");
+        verify(placements, never()).findReservedClaims(anyString(), anyString(), anyInt());
+        verify(placements, never()).findClaimCandidates(anyInt());
+    }
+
+    @Test
+    void claimLookupFailureDoesNotDropCommittedDeliveries() throws Exception {
+        var poll = holderPoll(List.of("work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1",
+                "holder-channel/1", "event-ingest/1"), 1);
+        when(requests.deliver("holder", HOLDER_BOOT)).thenReturn(List.of(deliveredRequest()));
+        when(placements.findReservedClaims("holder", HOLDER_BOOT, 100)).thenThrow(new IllegalStateException("test"));
+
+        assertThat(work.poll("test-token", poll).get(1, TimeUnit.SECONDS).requests())
+                .extracting(HarnessWorkPoll.RequestOffer::requestId).containsExactly("request");
+    }
+
+    private static HarnessRequestStore.Request deliveredRequest() {
+        return new HarnessRequestStore.Request(1, "request", "t", "held", 4, HOLDER_BOOT,
+                "POST", "/session/held/status", Map.of("content-type", "application/json"),
+                new byte[] {'{', '}'}, 100, HarnessRequestStore.DELIVERED, null, null, null, 1L, null, 1L, 1L);
+    }
+
     private static HarnessWorkPoll.Poll poll(int freeSlots, long waitMillis) {
         return new HarnessWorkPoll.Poll("pod-b", "boot-b", DIGEST, FEATURES, freeSlots, waitMillis);
+    }
+
+    private static HarnessWorkPoll.Poll holderPoll(List<String> features, int freeSlots) {
+        return new HarnessWorkPoll.Poll("holder", HOLDER_BOOT, DIGEST, features, freeSlots, 0,
+                capabilities("holder", HOLDER_BOOT, features));
+    }
+
+    private static HarnessWorkPoll.HostedCapabilities capabilities(HarnessWorkPoll.Poll poll) {
+        return capabilities(poll.instanceId(), poll.bootId(), poll.features());
+    }
+
+    private static HarnessWorkPoll.HostedCapabilities capabilities(String instance, String boot,
+            List<String> features) {
+        return capabilities(DIGEST, instance, boot, features);
+    }
+
+    private static HarnessWorkPoll.HostedCapabilities capabilities(String digest,
+            String instance, String boot, List<String> features) {
+        return new HarnessWorkPoll.HostedCapabilities(new HarnessWorkPoll.ProtocolVersions(1, List.of(1)),
+                boot, instance, digest, 0, features, 0, List.of());
+    }
+
+    private static HarnessWorkPoll.Poll withCapabilities(HarnessWorkPoll.Poll poll,
+            HarnessWorkPoll.HostedCapabilities capabilities) {
+        return new HarnessWorkPoll.Poll(poll.instanceId(), poll.bootId(), poll.capabilityDigest(), poll.features(),
+                poll.freeSlots(), poll.waitMillis(), capabilities);
+    }
+
+    private static HarnessCapabilities pollCapabilities(HarnessWorkPoll.Poll poll) {
+        var capabilities = poll.capabilities();
+        return new HarnessCapabilities(1, List.of(1), capabilities.bootId(), capabilities.instanceId(),
+                capabilities.capabilityDigest(), capabilities.lifecycleProtocolVersion(), capabilities.features(),
+                capabilities.titleProtocolVersion(), capabilities.lifecycleV2Profiles());
     }
 
     private static Placement candidate(String session, long epoch) {

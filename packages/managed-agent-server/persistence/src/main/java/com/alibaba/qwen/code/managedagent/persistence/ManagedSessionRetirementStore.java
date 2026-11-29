@@ -84,6 +84,15 @@ final class ManagedSessionRetirementStore {
         if (!receipts.isEmpty()) {
             return true;
         }
+        var harnessRequests = jdbc.queryForList("SELECT id FROM ma_harness_request"
+                + " WHERE tenant_id=? AND session_id=? ORDER BY id LIMIT ? FOR UPDATE", tenant, session, limit);
+        for (var row : harnessRequests) {
+            jdbc.update("DELETE FROM ma_harness_request WHERE tenant_id=? AND session_id=? AND id=?",
+                    tenant, session, row.get("id"));
+        }
+        if (!harnessRequests.isEmpty()) {
+            return true;
+        }
         var clientFilesRequests = jdbc.queryForList("SELECT binding_generation, request_id FROM ma_client_files_request"
                 + " WHERE tenant_id=? AND session_id=? ORDER BY binding_generation, request_id LIMIT ? FOR UPDATE",
                 tenant, session, limit);

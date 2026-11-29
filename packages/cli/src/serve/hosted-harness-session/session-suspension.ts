@@ -173,6 +173,8 @@ export function createHostedSessionSuspension({
         hasHostedCleanupDebt(session.managed) ||
         session.childConsumption.size ||
         session.messageOperations?.size ||
+        // Ingest can still owe the terminal tail after active work settles.
+        session.eventIngests?.size ||
         unsettledInputs(session).size
       )
         return undefined;

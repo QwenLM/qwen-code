@@ -317,3 +317,32 @@ The proposal's P1 exit criterion, that these paths never call a Harness, is met 
 8. **Fairness.** Oldest demand first does not stop one tenant from filling the queue.
 9. **Remaining member dependency.** Until P3, a new Session's first placement and side queries still need a push member.
 10. **Content at rest.** Request and reply bodies carry Session content, including attachments up to 8 MiB, and stay in `ma_harness_request` until the sweep deletes them, 10 minutes after their deadline, or the Session retires. Retention and access rules for Session content must cover this table.
+
+## 16. P1.2 implementation refinements (2026-11-29)
+
+These decisions resolve integration gaps found against the P1.1 implementation. Where an earlier P1.2 sketch conflicts with this section, this section wins; P1.1 wire and rollout behavior remains unchanged.
+
+### Poller capabilities and the initial claim load
+
+- A poller advertising `holder-channel/1` includes a `capabilities` object on every poll, using the same schema as `capabilities.hostedHarness` from the existing Harness capability reply. Java validates that its digest equals both the top-level digest and the configured digest, that its instance and boot match the poll, and that its feature set agrees with the top-level feature list. The shared bearer and the configured digest remain the admission boundary; this object adds no new trust.
+- A digest-only poll remains a P1.1 poller and can claim only as a configured pool member. A non-member claim requires the validated full contract.
+- The initial claim load is serialized locally from that validated contract. Constructing it performs no HTTP call and, in particular, no synchronous `/capabilities` negotiation through a channel whose first poll is still blocked waiting for its claim. After the claim commits, an ordinary channel client negotiates `/capabilities` through a request item on any Java replica.
+- Every claim offer carries an explicit `pullHeld` boolean. A new offer computes it from the Java ingest setting plus the claimant's `holder-channel/1` and `event-ingest/1` features; a re-offer reads the persisted placement marker. The Harness uses this marker for held-work polling, writer-renewal stopping and ingest behavior instead of guessing from its local features.
+
+### Disable and compatibility
+
+The internal poll and reply routes remain installed for rollout compatibility. Disabling the pull flag stops new claims and re-offers, but existing pull-held Sessions retain request delivery, reply and sweep service until they release or die. With the flag off and no pull-held Session, the routes preserve the P1.1 flag-off response behavior. This replaces the earlier assumption that bean absence could implement disable while outstanding holders still used the channel.
+
+### Harness execution
+
+The Harness implements one generic unary HTTP exchange executor against its existing loopback routes, not separate business implementations for decisions, relay work, cancellation and close. It forwards the fixed header allowlist and the restored body, supplies its own bearer, and returns the exact status, allowlisted headers and body bytes. Streaming routes are refused before execution. The only new Harness business route is `POST /session/:id/events/push`, which starts the existing event pusher.
+
+A missing `requests` reply field means an empty list for P1.1 compatibility. Requests do not consume cold-open slots: a full or draining Harness keeps polling while it holds pull-held Sessions, while an empty Harness with no free slot keeps the P1.1 paused behavior. The 45-second poll-stall watchdog measures completed valid polls and runs independently of refusal backoff.
+
+### Implementation slices
+
+1. **Protocol and persistence foundation.** Full poll-contract validation, explicit claim markers, the V1 request table and JDBC request store, credential redaction/restoration, and H2/MySQL race tests. No `holder-channel/1` advertisement yet.
+2. **Unary channel.** SDK transport injection, Java request routing and reply surface, the Harness exchange executor and `events/push`, with focused compatibility and failure tests. The feature remains unadvertised until the full path works.
+3. **Pull-held routing and stream-free Turns.** Placement-aware connector routing, stream-site hand-off, cancellation sweep, poll-stall lease handling, and finally `holder-channel/1` advertisement. The two-Java/two-Harness non-member real-process test is the exit gate.
+
+These are landing slices behind the existing opt-in flags, not new proposal phases and not permission to defer the P1.2 end-to-end acceptance scenario.

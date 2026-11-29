@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.harness;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapabilities;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
@@ -124,6 +125,12 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     public Map<String, Object> claimLoad(String tenantId, String sessionId,
             HarnessPlacementStore.Placement placement) {
         return call(() -> delegate.claimLoad(tenantId, sessionId, placement));
+    }
+
+    @Override
+    public Map<String, Object> claimLoad(String tenantId, String sessionId,
+            HarnessPlacementStore.Placement placement, HarnessCapabilities capabilities) {
+        return call(() -> delegate.claimLoad(tenantId, sessionId, placement, capabilities));
     }
 
     @Override

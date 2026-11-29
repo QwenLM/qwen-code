@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPol
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLostFailure;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapabilities;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
@@ -381,6 +382,22 @@ public class HarnessPoolConnector implements HarnessConnector {
         }
         return member.connector.withPlacement(poolCall(tenant, session, placement),
                 () -> member.connector.passiveWakeLoad(tenant, session));
+    }
+
+    @Override
+    public Map<String, Object> claimLoad(String tenant, String session, Placement placement,
+            HarnessCapabilities capabilities) {
+        if (closed) {
+            throw unavailable();
+        }
+        // The factory builds an unbound leaf. Discovery binds the endpoint separately.
+        try (QwenHostedHarnessConnector serializer = connectors.apply(null)) {
+            serializer.configureSessionSkills(skills);
+            var base = poolCall(tenant, session, placement);
+            var scoped = new QwenHostedHarnessConnector.PoolCall(tenant, session, base.placement(),
+                    base.writerToken(), false, capabilities);
+            return serializer.withPlacement(scoped, () -> serializer.passiveWakeLoad(tenant, session));
+        }
     }
 
     @Override

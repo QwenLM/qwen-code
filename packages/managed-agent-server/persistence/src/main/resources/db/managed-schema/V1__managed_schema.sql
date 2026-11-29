@@ -77,9 +77,10 @@ CREATE TABLE ma_session (
     CONSTRAINT ck_ma_harness_placement CHECK ((harness_placement_state = 'UNASSIGNED' AND harness_instance_id IS NULL AND harness_owner_boot_id IS NULL AND harness_placement_epoch = 0) OR (harness_instance_id IS NOT NULL AND harness_owner_boot_id IS NOT NULL AND harness_placement_epoch > 0 AND (CASE harness_placement_state WHEN 'ACTIVE' THEN 6 WHEN 'QUIESCING' THEN 9 WHEN 'RELEASED' THEN 8 ELSE -1 END = CHAR_LENGTH(harness_placement_state)))),
     harness_claim_requested_at BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds when a push path first asked a Harness poller to claim the Session; cleared by writer acquisition or a push takeover.',
     harness_claim_reserved_until BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds until which only the claiming poller may take over the current placement; cleared by writer acquisition.',
+    is_harness_pull_held TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether the current placement receives unary calls through its Harness holder channel.',
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT uk_ma_session_id UNIQUE (id),
-    CONSTRAINT ck_ma_session_boolean_values CHECK ((is_recovery_protected >= 0 AND is_recovery_protected <= 1) AND (is_resource_gc_completed >= 0 AND is_resource_gc_completed <= 1) AND (is_plan_enabled >= 0 AND is_plan_enabled <= 1))
+    CONSTRAINT ck_ma_session_boolean_values CHECK ((is_recovery_protected >= 0 AND is_recovery_protected <= 1) AND (is_resource_gc_completed >= 0 AND is_resource_gc_completed <= 1) AND (is_plan_enabled >= 0 AND is_plan_enabled <= 1) AND (is_harness_pull_held >= 0 AND is_harness_pull_held <= 1))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Managed Session identity, lifecycle, Workspace binding, and execution preferences.';
 
 CREATE INDEX idx_ma_harness_owner ON ma_session (harness_instance_id, harness_owner_boot_id, harness_placement_state, tenant_id, session_id);
@@ -1545,6 +1546,41 @@ CREATE TABLE ma_client_files_request (
 
 CREATE INDEX idx_ma_client_files_request_drain ON ma_client_files_request (tenant_id, session_id, state, id);
 CREATE INDEX idx_ma_client_files_request_expiry ON ma_client_files_request (state, expires_at);
+
+CREATE TABLE ma_harness_request (
+    request_id VARCHAR(64) NOT NULL COMMENT 'Tenant-associated, globally unique identity of the unary Harness exchange.',
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
+    session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity.',
+    placement_epoch BIGINT UNSIGNED NOT NULL COMMENT 'Placement generation fencing delivery and replies.',
+    holder_boot_id VARCHAR(64) NOT NULL COMMENT 'Boot identity of the Harness process allowed to receive and answer.',
+    method VARCHAR(16) NOT NULL COMMENT 'Unary HTTP method forwarded to the Harness.',
+    path VARCHAR(2048) NOT NULL COMMENT 'Harness-local HTTP request path.',
+    headers_json LONGTEXT NOT NULL COMMENT 'JSON object containing only the fixed non-credential request header allowlist.',
+    body MEDIUMBLOB COMMENT 'Credential-redacted request body, bounded to the 8 MiB Harness route input.',
+    client_files_token_hash CHAR(64) COMMENT 'Digest of the original relay token, fencing rotation if a binding generation is reused.',
+    deadline BIGINT UNSIGNED NOT NULL COMMENT 'Database time in Unix epoch milliseconds after which delivery and replies are refused.',
+    state VARCHAR(16) NOT NULL COMMENT 'Request lifecycle state: PENDING, DELIVERED, ANSWERED, or EXPIRED.',
+    reply_status INT UNSIGNED COMMENT 'HTTP status returned by the holder.',
+    reply_headers_json LONGTEXT COMMENT 'JSON object containing only the fixed reply header allowlist.',
+    reply_body MEDIUMBLOB COMMENT 'Unary HTTP response body returned by the holder.',
+    delivered_at BIGINT UNSIGNED COMMENT 'Database time when the request moved from PENDING to DELIVERED; retained on expiry as outcome evidence.',
+    failure_code VARCHAR(64) COMMENT 'Coded refusal when a request cannot be delivered.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_harness_request_business_key UNIQUE (request_id),
+    CONSTRAINT ck_ma_harness_request_state CHECK ((CASE state WHEN 'PENDING' THEN 7 WHEN 'DELIVERED' THEN 9 WHEN 'ANSWERED' THEN 8 WHEN 'EXPIRED' THEN 7 ELSE -1 END = CHAR_LENGTH(state))),
+    CONSTRAINT ck_ma_harness_request_epoch CHECK (placement_epoch > 0),
+    CONSTRAINT ck_ma_harness_request_delivery CHECK ((state = 'PENDING' AND delivered_at IS NULL) OR (state IN ('DELIVERED', 'ANSWERED') AND delivered_at IS NOT NULL) OR state = 'EXPIRED'),
+    CONSTRAINT ck_ma_harness_request_reply CHECK ((state = 'ANSWERED' AND reply_status IS NOT NULL AND reply_status BETWEEN 100 AND 599 AND reply_headers_json IS NOT NULL) OR (state <> 'ANSWERED' AND reply_status IS NULL AND reply_headers_json IS NULL AND reply_body IS NULL)),
+    CONSTRAINT ck_ma_harness_request_failure CHECK (failure_code IS NULL OR (state = 'EXPIRED' AND delivered_at IS NULL)),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_harness_request_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Placement-fenced unary Harness requests; credentials are redacted before persistence.';
+
+CREATE INDEX idx_ma_harness_request_delivery ON ma_harness_request (holder_boot_id, state, placement_epoch);
+CREATE INDEX idx_ma_harness_request_placement ON ma_harness_request (tenant_id, session_id, placement_epoch);
+CREATE INDEX idx_ma_harness_request_expiry ON ma_harness_request (state, deadline);
+CREATE INDEX idx_ma_harness_request_retention ON ma_harness_request (deadline);
 
 CREATE TABLE ma_terminal_ticket (
     ticket_hash CHAR(64) NOT NULL COMMENT 'SHA-256 of the single-use terminal upgrade ticket, never the plaintext.',

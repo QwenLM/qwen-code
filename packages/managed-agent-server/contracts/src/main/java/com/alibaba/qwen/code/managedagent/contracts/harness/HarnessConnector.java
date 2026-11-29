@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.contracts.harness;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapabilities;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRuntimeRecovery;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
@@ -73,6 +74,12 @@ public interface HarnessConnector extends AutoCloseable {
     /** The passive load body a claimer runs for wake recovery, built for the claimed placement without sending it. */
     public default Map<String, Object> claimLoad(String tenantId, String sessionId, HarnessPlacementStore.Placement placement) {
         throw new UnsupportedOperationException("Work-pull claims are unavailable");
+    }
+
+    /** Serializes a claim load from a poll-validated contract, without negotiating or sending HTTP. */
+    public default Map<String, Object> claimLoad(String tenantId, String sessionId,
+            HarnessPlacementStore.Placement placement, HarnessCapabilities capabilities) {
+        throw new UnsupportedOperationException("Holder-channel claims are unavailable");
     }
 
     /** Runs after a push path records claim demand on this Java instance. */

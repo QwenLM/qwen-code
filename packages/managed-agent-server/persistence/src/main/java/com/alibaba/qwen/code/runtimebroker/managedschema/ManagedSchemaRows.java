@@ -28,6 +28,7 @@ public final class ManagedSchemaRows {
             "is_deleted",
             "is_drain_requested",
             "is_enabled",
+            "is_harness_pull_held",
             "is_rewind_pending",
             "is_paused",
             "is_plan_enabled",
