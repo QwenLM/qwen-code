@@ -52,9 +52,9 @@ function mediaText(query: RegExp): string {
 
 const hoverMedia = mediaText(/hover: hover/);
 const nonHoverCss = withoutMedia(/hover: hover/);
-// The repo's touch query, matching TOUCH_COMPOSER_QUERY in
-// client/hooks/useIsTouchComposer.ts.
-const touchMedia = mediaText(/hover: none/);
+// Coarse-pointer touch media blocks (covers phones, tablets, and Apple Pencil
+// hover iPads without tripping on headless fine-pointer Linux Chromium).
+const touchMedia = mediaText(/pointer: coarse/);
 
 describe('WebShellSidebar session row actions stylesheet', () => {
   it('keeps the hidden actions overlay inert until revealed', () => {
@@ -218,6 +218,40 @@ describe('WebShellSidebar session row actions stylesheet', () => {
         ),
       );
     }
+  });
+
+  it('covers coarse-pointer touch devices and mobile drawers with enlarged touch targets without tripping on fine-pointer hover:none', () => {
+    expect(touchMedia).toMatch(/@media\s+\(pointer:\s*coarse\)/);
+    expect(mediaText(/hover:\s*none\)\s*,/)).toBe('');
+    expect(touchMedia).toMatch(
+      /\.sidebar:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s*\{[^}]*min-height:\s*40px;[^}]*-webkit-touch-callout:\s*none;/,
+    );
+    expect(touchMedia).toMatch(
+      /\.sidebar:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionActionButton\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/,
+    );
+    expect(touchMedia).toMatch(
+      /\.workspaceHeaderActions\[data-workspace-actions\]\s*\{[^}]*position:\s*static;[^}]*visibility:\s*visible;/,
+    );
+    expect(touchMedia).toMatch(
+      /\.sessionGroupHeaderActions\s*\{[^}]*opacity:\s*1;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.mobileOpen\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionActions\s*\{[^}]*position:\s*static;[^}]*opacity:\s*1;/,
+    );
+    // Sheet copy-Session-ID button sizes by flex-basis (>= 36px), not width alone.
+    expect(sidebarCss).toMatch(
+      /\.sessionDetailsCopyButtonSheet\s*\{[^}]*width:\s*40px;[^}]*height:\s*40px;[^}]*flex:\s*0 0 40px;/,
+    );
+    // Focus-within marker-hide rules are scoped to fine hover pointers, and
+    // in-flow mobile drawer rows keep trailing status/attention markers visible.
+    expect(sidebarCss).not.toMatch(/@media\s+\(hover:\s*hover\)\s*\{/);
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.mobileOpen\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionMetaSlot[\s\S]*?\.sessionAttention[\s\S]*?opacity:\s*1;/,
+    );
+    // Long-press scale feedback honors prefers-reduced-motion.
+    expect(sidebarCss).toMatch(
+      /@media\s+\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.sessionRow\[data-pressing='true'\]\s*\{[^}]*transform:\s*none;[^}]*transition:\s*none;/,
+    );
   });
 });
 
