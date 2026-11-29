@@ -8528,17 +8528,37 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         '| # | Previous finding | Severity | At `9a77864b` | Evidence |\n| --- | --- | --- | --- | --- |\n| P-F1 | Table cell invisible | P1 | **fixed** (prev round) | verified |\n| P-F2 | Multi-finding collapse | P1 | **open** | still repros |',
         1,
       ],
+      // F2 + M5 witnesses: two real status columns (`At <prev>` then `At <head>`) pin
+      // "latest status column wins" in both directions, and all terminal status states
+      // (`fixed`, `superseded`, `declined-with-rationale`, `已修复`, `已取代`) skip cleanly
+      // while `open`, `reopened`, `worsened`, and `not-measured` stay blocking.
       [
-        '| # | Finding | Severity | Prev | Current |\n| --- | --- | --- | --- | --- |\n| F1 | Regression | P1 | **fixed** | **reopened** |',
+        '| # | Finding | Severity | At `d4d6ebd` | At `9a77864b` |\n| --- | --- | --- | --- | --- |\n| F1 | Regression | P1 | **fixed** | **reopened** |',
         1,
       ],
       [
-        '| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Fixed blocker | P1 | **fixed** |\n| F2 | Resolved blocker | P1 | **已修复**（上一轮） |',
+        '| # | Finding | Severity | At `d4d6ebd` | At `9a77864b` |\n| --- | --- | --- | --- | --- |\n| F1 | Fixed now | P1 | **open** | **fixed** |',
         0,
       ],
-      // M2 witness: annotated severity cells under Priority / 优先级 headers pin TABLE_SEVERITY_HEADER_RE.
+      [
+        '| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Fixed blocker | P1 | **fixed** |\n| F2 | Resolved blocker | P1 | **已修复**（上一轮） |\n| F3 | Superseded blocker | P1 | **superseded** |\n| F4 | Declined blocker | P1 | **declined-with-rationale** |\n| F5 | Replaced blocker | P1 | 已取代 |',
+        0,
+      ],
+      [
+        '| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Still unmeasured | P1 | **not-measured** |\n| F2 | Worsened | P1 | **worsened** |',
+        2,
+      ],
+      // F3 + negative control: bare `### P1 ...` headings match while prose `### Critical paths ...` stays 0.
+      ['### P1 total outage', 1],
+      ['## P0 data loss on resume', 1],
+      ['### Critical paths in the runtime', 0],
+      // F2 intentional fail-closed tradeoff pinned explicitly:
+      ['**Critical** thinking is required for this change.', 1],
+      ['- P1 is the top priority for this team.', 1],
+      // M2 & M10 witnesses: annotated Priority/优先级 cells and fullwidth `| Ｐ１ |` table cells.
       ['| Priority | Item |\n| --- | --- |\n| P1 (critical) | broken |', 1],
       ['| 优先级 | 问题 |\n| --- | --- |\n| P1（严重） | 丢失文件 |', 1],
+      ['| Priority | Detail |\n| --- | --- |\n| Ｐ１ | 丢失文件 |', 1],
     ];
     for (const [body, expectedCount] of r1Entrances) {
       expect(extractBlockingFindings(body)).toHaveLength(expectedCount);

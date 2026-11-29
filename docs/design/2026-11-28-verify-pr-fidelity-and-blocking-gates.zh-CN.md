@@ -112,13 +112,15 @@
     - 在 Markdown 表格（任意列头下的独立严重度单元格及 `Priority`/`优先级` 列下
       的 `P1 (critical)` / `P1（严重）` 带注记严重度单元格；豁免纯计数行如
       `| Severity | Count |` + `| [P1] | 0 |`，并豁免跟进轮状态表中最新状态列明确
-      标为 `fixed`/`resolved`/`已修复` 的历史行）、标题引导阻塞列表（`### Blockers`、
+      标为终态 `fixed`/`resolved`/`superseded`/`declined-with-rationale`/
+      `已修复`/`已取代` 的历史行）、标题引导阻塞列表（`### Blockers`、
       `### Blockers (2)`、引语段后接列表、普通与引用块列表的 CommonMark 懒续行、4 列
       制表符缩进子项、缩进代码块与段内 `>` 引用）以及行内/标题声明（`**Severity:** P1`、
       `**Priority:** P1`、`**Priority** P1`、`**优先级** P1`、`**P1** ...`、
-      `**P1.** ...`、`- P1 ...`、`1. P1（紧急）...`、全角 `Ｐ０`/`Ｐ１`、
-      `### **P1** text`，同时豁免 `**Blockers:** None` 与 `1. None`）中提取每条
-      独立阻塞发现。
+      `**P1.** ...`、`- P1 ...`、`### P1 ...`、`1. P1（紧急）...`、全角
+      `Ｐ０`/`Ｐ１`、`### **P1** text`，刻意对 `**Critical** thinking ...` 等段首加粗
+      保持 fail-closed，同时豁免 `**Blockers:** None`、`1. None` 与未加粗普通标题
+      `### Critical paths ...`）中提取每条独立阻塞发现。
     - 对 `<details><summary>中文说明</summary>` 执行一对一合并：仅使用非引用技术
       token（剔除 URL、PR/评论锚点与裸数字），禁止合并显式编号或仓库台账 ID
       （`R1-1`、`R2-F1`、`F1`）冲突的条目，且仅在两侧条目数量完全相等时允许纯文本

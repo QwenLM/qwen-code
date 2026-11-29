@@ -91,7 +91,7 @@ const LEADING_BACKTICK_BRACKET_TAG_RE =
 const LEADING_FORMATTED_BLOCKING_TAG_RE =
   /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*(?:P0|P1|Critical|Blocker)\.?\*\*|__(?:P0|P1|Critical|Blocker)\.?__|`(?:P0|P1|Critical|Blocker)`)(?:\s+\S)/i;
 const LIST_P0_P1_TAG_RE =
-  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+)(?:P0|P1)(?:\s+\S|[（(])/i;
+  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)(?:P0|P1)(?:\s+\S|[（(])/i;
 const TRANSLATION_SUMMARY_RE =
   /^\s*<summary>\s*(?:中文说明|中文|Chinese(?:\s+(?:summary|translation))?)\s*<\/summary>\s*$/i;
 const LINE_LEADING_BLOCKING_TAG_RE =
@@ -113,7 +113,7 @@ const TABLE_COUNT_HEADER_RE =
 const TABLE_STATUS_HEADER_RE =
   /^(?:status|state|verdict|resolution|at\s+`?[0-9a-f]{7,40}`?|状态|结论|结果|处置)$/i;
 const TABLE_FIXED_STATUS_CELL_RE =
-  /^(?:\*\*|__|`)?(?:fixed|resolved|closed|verified|passed|not[- ]reproduced|已修复|已解决|已关闭|未复现)(?:\*\*|__|`)?(?:\s*(?:\([^)]*\)|（[^）]*）))?$/i;
+  /^(?:\*\*|__|`)?(?:fixed|resolved|closed|verified|passed|not[- ]reproduced|superseded|declined(?:[- ]with[- ]rationale)?|已修复|已解决|已关闭|未复现|已被取代|已取代|已弃用)(?:\*\*|__|`)?(?:\s*(?:\([^)]*\)|（[^）]*）))?$/i;
 const STANDALONE_BLOCKING_SEVERITY_RE = /^(?:P0|P1|Critical|Blocker)$/i;
 const ANNOTATED_BLOCKING_SEVERITY_RE =
   /^(?:P0|P1|Critical|Blocker)(?:\s*(?:\([^)]*\)|（[^）]*）|[:：—–-]\s*\S.*))?$/i;
