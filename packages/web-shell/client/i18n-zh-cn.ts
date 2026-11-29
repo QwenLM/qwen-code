@@ -2963,6 +2963,7 @@ export const ZH: Messages = {
   'language.invalid': `语言无效。可用值：${WEB_SHELL_LANGUAGES.join(', ')}`,
   'language.options': '可用选项：',
   'language.set': '设置 UI 语言',
+  'language.outputBusy': '会话忙碌时无法修改输出语言，请在空闲后重试。',
   'language.refreshFailed': 'UI 语言已保存，但未能完全生效。',
   'language.usage': `用法：/language ui [${WEB_SHELL_LANGUAGES.join('|')}] [--project|--global] | output <language>`,
   'localCommand.noSession':

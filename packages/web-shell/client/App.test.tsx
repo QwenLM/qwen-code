@@ -54504,9 +54504,91 @@ describe('App session callbacks', () => {
   });
 
   it.each([
-    ['fast-model selection', ['open-fast-model', 'model-select']],
-    ['settings language change', ['change-language-workspace']],
+    [
+      'an active turn',
+      () => {
+        testState.sessionHasActivePrompt = true;
+      },
+    ],
+    [
+      'a Goal',
+      () => {
+        mockConnection.goalState = activeGoalSnapshot('keep working');
+      },
+    ],
   ])(
+    'applies a settings UI language change during %s',
+    async (_label, setup) => {
+      const onToast = vi.fn();
+      setup();
+      const { container } = renderApp({ onToast });
+      await flush();
+      testState.prompt = '/settings';
+      await clickSubmit(container);
+      await flush();
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="change-language-workspace"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(mockWorkspaceActions.setUiLanguage).toHaveBeenCalledWith(
+        'en',
+        'workspace',
+        expect.any(String),
+      );
+      expect(onToast).not.toHaveBeenCalledWith('error', expect.anything());
+    },
+  );
+
+  it.each([
+    [
+      'an active turn',
+      () => {
+        testState.sessionHasActivePrompt = true;
+      },
+    ],
+    [
+      'a Goal',
+      () => {
+        mockConnection.goalState = activeGoalSnapshot('keep working');
+      },
+    ],
+  ])(
+    'rejects a settings output language change during %s without a slash-command error',
+    async (_label, setup) => {
+      const onToast = vi.fn();
+      setup();
+      const { container } = renderApp({ onToast });
+      await flush();
+      testState.prompt = '/settings';
+      await clickSubmit(container);
+      await flush();
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="change-output-language"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(onToast).toHaveBeenCalledWith(
+        'error',
+        "The output language can't be changed while the session is busy. Try again when it's idle.",
+      );
+    },
+  );
+
+  it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
     'shows the Goal-specific rejection for a blocked %s',
     async (_label, actions) => {
       const onToast = vi.fn();
@@ -54534,10 +54616,7 @@ describe('App session callbacks', () => {
     },
   );
 
-  it.each([
-    ['fast-model selection', ['open-fast-model', 'model-select']],
-    ['settings language change', ['change-language-workspace']],
-  ])(
+  it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
     'blocks %s before the first stream event reaches the client',
     async (_label, actions) => {
       const onToast = vi.fn();

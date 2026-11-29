@@ -341,6 +341,8 @@ export const RU_PART4: Record<
   'language.invalid': 'Недопустимый язык. Доступно: en, zh-CN, zh-TW, ru',
   'language.options': 'Доступные варианты:',
   'language.set': 'Задать язык UI',
+  'language.outputBusy':
+    'Нельзя изменить язык вывода, пока сессия занята. Повторите попытку в режиме ожидания.',
   'language.refreshFailed':
     'Язык UI сохранён, но не удалось применить его полностью.',
   'language.usage':

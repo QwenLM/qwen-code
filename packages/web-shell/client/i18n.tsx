@@ -3080,6 +3080,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'language.invalid': `Invalid language. Available: ${WEB_SHELL_LANGUAGES.join(', ')}`,
   'language.options': 'Available options:',
   'language.set': 'Set UI language',
+  'language.outputBusy':
+    "The output language can't be changed while the session is busy. Try again when it's idle.",
   'language.refreshFailed':
     'UI language saved, but it could not be fully applied.',
   'language.usage': `Usage: /language ui [${WEB_SHELL_LANGUAGES.join('|')}] [--project|--global] | output <language>`,

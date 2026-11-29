@@ -2891,6 +2891,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'language.invalid': '語言無效。可用值：en, zh-CN, zh-TW, ru',
   'language.options': '可用選項：',
   'language.set': '設定 UI 語言',
+  'language.outputBusy': '工作階段忙碌時無法修改輸出語言，請在閒置後重試。',
   'language.refreshFailed': 'UI 語言已儲存，但未能完全生效。',
   'language.usage':
     '用法：/language ui [en|zh-CN|zh-TW|ru] [--project|--global] | output <language>',
