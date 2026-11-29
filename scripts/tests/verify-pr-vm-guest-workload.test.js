@@ -353,9 +353,21 @@ head_oid = os.environ["QWEN_VERIFY_HEAD_OID"]
     "_— qwen3-coder-plus via Qwen Code /verify-pr (0.29.0-test; skill 000000000000)_\\n",
     encoding="utf-8",
 )
-# Valid PNG vs spoofed non-PNG
-(round_dir / "evidence" / "01-ab-proof.png").write_bytes(b"\\x89PNG\\r\\n\\x1a\\n" + b"\\x00" * 16)
+# Valid 1x1 PNG with planted tEXt + zTXt + trailing-byte token leaks (must be stripped, keeping valid PNG)
+import struct, zlib
+def _png_chunk(ctype, cdata):
+    return struct.pack(">I", len(cdata)) + ctype + cdata + struct.pack(">I", zlib.crc32(ctype + cdata) & 0xFFFFFFFF)
+_ihdr = _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+_idat = _png_chunk(b"IDAT", zlib.compress(b"\\x00\\x00\\x00\\x00"))
+_tok = os.environ["OPENAI_API_KEY"].encode("utf-8")
+_text = _png_chunk(b"tEXt", b"Comment\\x00leak=" + _tok)
+_ztxt = _png_chunk(b"zTXt", b"Secret\\x00\\x00" + zlib.compress(b"zleak=" + _tok))
+_iend = _png_chunk(b"IEND", b"")
+(round_dir / "evidence" / "01-ab-proof.png").write_bytes(
+    b"\\x89PNG\\r\\n\\x1a\\n" + _ihdr + _text + _ztxt + _idat + _iend + b"TRAILING_" + _tok
+)
 (round_dir / "evidence" / "02-fake.png").write_bytes(b"NOT_A_PNG_AT_ALL")
+(round_dir / "evidence" / "03-magic-only.png").write_bytes(b"\\x89PNG\\r\\n\\x1a\\n" + b"\\x00" * 16)
 # Valid log with ANSI escape codes + hostile authority/unknown/symlink files
 (round_dir / "logs" / "harness.log").write_text("\\x1b[31mred\\x1b[0m\\x07 clean line\\n", encoding="utf-8")
 (round_dir / "boundary.json").write_text('{"mode":"waived"}\\n', encoding="utf-8")
@@ -465,7 +477,19 @@ sys.stderr.write("\\x1b[33mwarn\\x1b[0m stderr diag\\n")
       expect(existsSync(join(vaultDir, 'evidence', '01-ab-proof.png'))).toBe(
         true,
       );
+      const collectedPng = readFileSync(
+        join(vaultDir, 'evidence', '01-ab-proof.png'),
+      );
+      expect(collectedPng.includes(Buffer.from('tEXt'))).toBe(false);
+      expect(collectedPng.includes(Buffer.from('zTXt'))).toBe(false);
+      expect(collectedPng.includes(Buffer.from('TRAILING_'))).toBe(false);
+      expect(collectedPng.includes(Buffer.from('IHDR'))).toBe(true);
+      expect(collectedPng.includes(Buffer.from('IDAT'))).toBe(true);
+      expect(collectedPng.includes(Buffer.from('IEND'))).toBe(true);
       expect(existsSync(join(vaultDir, 'evidence', '02-fake.png'))).toBe(false);
+      expect(existsSync(join(vaultDir, 'evidence', '03-magic-only.png'))).toBe(
+        false,
+      );
       expect(existsSync(join(vaultDir, 'extra-unknown.txt'))).toBe(false);
       expect(existsSync(join(vaultDir, 'logs', 'leak.log'))).toBe(false);
 

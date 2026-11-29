@@ -35,11 +35,13 @@ import re
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
 import time
 import urllib.parse
+import zlib
 
 SCHEMA_VERSION = "verify-pr-guest-workload-v1"
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,199}$")
@@ -59,6 +61,24 @@ AUTHORITY_FILENAMES = frozenset(
 EVIDENCE_PNG_RE = re.compile(r"^[0-9]{2}-[a-z0-9][a-z0-9-]{0,61}\.png$")
 LOG_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}\.(?:log|txt|json)$")
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+# Only pixel/rendering chunks are preserved in evidence PNGs; text/metadata
+# ancillary chunks (tEXt, zTXt, iTXt, iCCP, private chunks) and post-IEND
+# trailing bytes are stripped so per-round tokens cannot leak via screenshots.
+PNG_SAFE_CHUNKS = frozenset(
+    {
+        b"IHDR",
+        b"PLTE",
+        b"IDAT",
+        b"IEND",
+        b"tRNS",
+        b"gAMA",
+        b"cHRM",
+        b"sRGB",
+        b"sBIT",
+        b"bKGD",
+        b"pHYs",
+    }
+)
 VALID_VERDICTS = frozenset({"merge-ready", "findings", "blocked", "inconclusive"})
 VALID_ATTRIBUTIONS = frozenset({"pr", "environment", "harness"})
 
@@ -588,6 +608,69 @@ def collect_round_tokens(manifest, env=None):
     return tuple(sorted(expanded, key=len, reverse=True))
 
 
+def sanitize_png_evidence(data, redact_tokens=()):
+    """Validates PNG structure/CRC32, strips ancillary metadata chunks (tEXt,
+    zTXt, iTXt, iCCP, private chunks) and post-IEND trailing bytes, and refuses
+    any PNG whose remaining bytes still contain a per-round token.
+    """
+    if not data.startswith(PNG_MAGIC):
+        return None, "invalid-png-magic", False
+    pos = len(PNG_MAGIC)
+    total = len(data)
+    kept = []
+    changed = False
+    saw_ihdr = False
+    saw_idat = False
+    saw_iend = False
+
+    while pos < total:
+        if pos + 12 > total:
+            return None, "invalid-png-truncated", False
+        length = struct.unpack(">I", data[pos : pos + 4])[0]
+        ctype = data[pos + 4 : pos + 8]
+        chunk_end = pos + 12 + length
+        if chunk_end > total:
+            return None, "invalid-png-chunk-overflow", False
+        cdata = data[pos + 8 : pos + 8 + length]
+        declared_crc = struct.unpack(">I", data[pos + 8 + length : chunk_end])[0]
+        computed_crc = zlib.crc32(ctype + cdata) & 0xFFFFFFFF
+        if declared_crc != computed_crc:
+            return None, "invalid-png-crc", False
+
+        if not saw_ihdr:
+            if ctype != b"IHDR":
+                return None, "invalid-png-missing-ihdr", False
+            if length != 13:
+                return None, "invalid-png-bad-ihdr", False
+            saw_ihdr = True
+        elif ctype == b"IHDR":
+            return None, "invalid-png-duplicate-ihdr", False
+        if ctype == b"IDAT":
+            saw_idat = True
+        if ctype == b"IEND":
+            if length != 0:
+                return None, "invalid-png-bad-iend", False
+            kept.append(data[pos:chunk_end])
+            saw_iend = True
+            if chunk_end < total:
+                changed = True
+            break
+        if ctype in PNG_SAFE_CHUNKS:
+            kept.append(data[pos:chunk_end])
+        else:
+            changed = True
+        pos = chunk_end
+
+    if not (saw_ihdr and saw_idat and saw_iend):
+        return None, "invalid-png-structure", False
+
+    out_bytes = PNG_MAGIC + b"".join(kept)
+    for tok in redact_tokens:
+        if tok and tok.encode("utf-8") in out_bytes:
+            return None, "token-in-png-refused", False
+    return out_bytes, None, changed
+
+
 def redact_round_tokens(text, redact_tokens=()):
     """Scrubs all per-round model/dependency tokens from collected text/logs."""
     if not text or not redact_tokens:
@@ -711,10 +794,15 @@ def collect_and_sanitize_artifacts(
             return
         assert data is not None
         if kind == "image":
-            if not data.startswith(PNG_MAGIC):
-                record_drop(f"{rel_name}:invalid-png-magic")
+            out_bytes, png_err, png_changed = sanitize_png_evidence(
+                data, redact_tokens=redact_tokens
+            )
+            if png_err is not None:
+                record_drop(f"{rel_name}:{png_err}")
                 return
-            out_bytes = data
+            assert out_bytes is not None
+            if png_changed:
+                sanitized.append(rel_name)
         else:
             text = data.decode("utf-8", errors="replace")
             cleaned, ctrl_changed = sanitize_collector_text(text)

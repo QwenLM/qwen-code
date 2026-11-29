@@ -728,11 +728,24 @@ Path(${JSON.stringify(observedPath)}).write_text(json.dumps({
 
 out = Path(os.environ["QWEN_VERIFY_OUTPUT_DIR"])
 (out / "logs").mkdir(parents=True, exist_ok=True)
+(out / "evidence").mkdir(parents=True, exist_ok=True)
 head = os.environ["QWEN_VERIFY_HEAD_OID"]
 dep_url = os.environ["QWEN_VERIFY_DEP_GATEWAY_URL"]
 api_tok = os.environ["OPENAI_API_KEY"]
 # Simulate npm/CLI leaking both the tokenized dependency URL and model token
-# into stderr, stdout, logs, and report prose — every collected artifact must scrub them.
+# into stderr, stdout, logs, report prose, AND a PNG tEXt/zTXt chunk — every
+# collected artifact (including PNG evidence) must scrub them.
+import struct, zlib
+def _png_chunk(ctype, cdata):
+    return struct.pack(">I", len(cdata)) + ctype + cdata + struct.pack(">I", zlib.crc32(ctype + cdata) & 0xFFFFFFFF)
+_ihdr = _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+_idat = _png_chunk(b"IDAT", zlib.compress(b"\\x00\\x00\\x00\\x00"))
+_text = _png_chunk(b"tEXt", b"URL\\x00" + dep_url.encode("utf-8") + b" " + api_tok.encode("utf-8"))
+_ztxt = _png_chunk(b"zTXt", b"Z\\x00\\x00" + zlib.compress(dep_url.encode("utf-8")))
+_iend = _png_chunk(b"IEND", b"")
+(out / "evidence" / "01-token-test.png").write_bytes(
+    b"\\x89PNG\\r\\n\\x1a\\n" + _ihdr + _text + _ztxt + _idat + _iend + b"TAIL" + api_tok.encode("utf-8")
+)
 sys.stderr.write(f"npm ERR! request to {reg}/missing failed (url={dep_url}) key={api_tok}\\n")
 print(f"stdout trace registry={reg} auth={api_tok}")
 (out / "logs" / "npm-debug.log").write_text(f"fetch {reg}/tiny-pkg token={api_tok}\\n")
@@ -880,17 +893,22 @@ print(f"stdout trace registry={reg} auth={api_tok}")
         return out;
       };
       const vaultFiles = collectAllFiles(vaultDir);
-      expect(vaultFiles.length).toBeGreaterThanOrEqual(6);
+      expect(vaultFiles.length).toBeGreaterThanOrEqual(7);
+      expect(existsSync(join(vaultDir, 'evidence', '01-token-test.png'))).toBe(
+        true,
+      );
       let sawRedactedPlaceholder = false;
       for (const file of vaultFiles) {
-        const content = readFileSync(file, 'utf8');
-        expect(content, `dep token leaked into ${file}`).not.toContain(
-          capturedDepToken,
-        );
-        expect(content, `model token leaked into ${file}`).not.toContain(
-          capturedModelToken,
-        );
-        if (content.includes('<redacted-round-token>')) {
+        const rawBytes = readFileSync(file);
+        expect(
+          rawBytes.includes(Buffer.from(capturedDepToken, 'utf8')),
+          `dep token leaked into ${file}`,
+        ).toBe(false);
+        expect(
+          rawBytes.includes(Buffer.from(capturedModelToken, 'utf8')),
+          `model token leaked into ${file}`,
+        ).toBe(false);
+        if (rawBytes.includes(Buffer.from('<redacted-round-token>', 'utf8'))) {
           sawRedactedPlaceholder = true;
         }
       }

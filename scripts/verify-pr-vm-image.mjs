@@ -1736,6 +1736,12 @@ export function validateRootfsTarArchive(tarPath) {
         }
         size = paxSize;
       }
+      if (typeflag === '1' || typeflag === '2' || typeflag === '5') {
+        // GNU tar does not skip a payload for hardlink/symlink/directory entries;
+        // a non-zero size field (header octal or per-file PAX size) would
+        // desynchronize this validator from tar's stride.
+        size = 0;
+      }
       const paddedSize = Math.ceil(size / 512) * 512;
       if (offset + paddedSize > fileSize) {
         throw new Error('truncated tar archive entry payload');
@@ -1806,6 +1812,15 @@ export function validateRootfsTarArchive(tarPath) {
           `tar archive contains disallowed special entry (${typeflag}): ${name}`,
         );
       }
+      if (
+        (typeflag === '\0' || typeflag === '0') &&
+        name.endsWith('/') &&
+        size > 0
+      ) {
+        throw new Error(
+          `tar archive contains ambiguous trailing-slash regular entry with non-zero size: ${name}`,
+        );
+      }
 
       const parts = normalizeTarMemberPath(name, 'entry path');
       if (parts.length > 0) {
@@ -1843,6 +1858,41 @@ export function validateRootfsTarArchive(tarPath) {
     throw new Error('tar archive contains no entries');
   }
   return { entryCount, symlinkCount: symlinkPaths.size };
+}
+
+/**
+ * Walks an extracted rootfs tree with `lstatSync` (never following symlinks)
+ * and fails closed if any special file (char/block device, FIFO, or socket)
+ * survived extraction, providing a post-extraction defense-in-depth layer
+ * independent of any tar implementation quirk.
+ */
+export function assertCleanExtractedRootfsTree(extractTree) {
+  const realTree = realpathSync(extractTree);
+  const stack = [realTree];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink() || st.isFile()) continue;
+      if (st.isDirectory()) {
+        stack.push(full);
+        continue;
+      }
+      const kind = st.isCharacterDevice()
+        ? 'character-device'
+        : st.isBlockDevice()
+          ? 'block-device'
+          : st.isFIFO()
+            ? 'fifo'
+            : st.isSocket()
+              ? 'socket'
+              : 'special-file';
+      throw new Error(
+        `extracted rootfs tree contains disallowed ${kind}: ${relative(realTree, full)}`,
+      );
+    }
+  }
 }
 
 function validateApprovedOutputTarget(
@@ -2200,6 +2250,7 @@ export function buildGoldenExt4Image({
     if (readdirSync(extractTree).length === 0) {
       throw new Error('tar extraction produced an empty rootfs tree');
     }
+    assertCleanExtractedRootfsTree(extractTree);
 
     const hygiene = sanitizeGoldenRootfsTree(extractTree);
     const verifiedTools = verifyGoldenRootfsTools(extractTree, {

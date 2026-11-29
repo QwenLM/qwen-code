@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   GOLDEN_MANIFEST_SCHEMA,
+  assertCleanExtractedRootfsTree,
   buildGoldenExt4Image,
   deriveExt4GuestImage,
   normalizeImageTargetPath,
@@ -1561,8 +1562,9 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
           hdr.write('0000000\0', 108, 8, 'ascii');
           hdr.write('0000000\0', 116, 8, 'ascii');
           const data = entry.data ? Buffer.from(entry.data) : Buffer.alloc(0);
+          const declaredSize = entry.declaredSize ?? data.length;
           hdr.write(
-            `${data.length.toString(8).padStart(11, '0')}\0`,
+            `${declaredSize.toString(8).padStart(11, '0')}\0`,
             124,
             12,
             'ascii',
@@ -1739,6 +1741,79 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
             0,
           );
         }
+      }
+
+      // B1 regression: dir (5), hardlink (1), symlink (2) with non-zero octal or
+      // per-file PAX size must NOT skip 512-byte payload blocks (matching GNU tar)
+      for (const [label, entry] of [
+        ['dir-size', { name: 'dev/', typeflag: '5', declaredSize: 512 }],
+        [
+          'hardlink-size',
+          {
+            name: 'hl',
+            typeflag: '1',
+            linkname: 'dev/',
+            declaredSize: 512,
+          },
+        ],
+        [
+          'symlink-size',
+          {
+            name: 'sl',
+            typeflag: '2',
+            linkname: 'dev/',
+            declaredSize: 512,
+          },
+        ],
+      ]) {
+        const b1Tar = join(root, `b1-${label}.tar`);
+        writeSyntheticTar(b1Tar, [
+          entry,
+          { name: 'dev/mem', typeflag: '3', data: '' },
+        ]);
+        expect(() => validateRootfsTarArchive(b1Tar), label).toThrow(
+          /disallowed special entry \(3\): dev\/mem/,
+        );
+      }
+
+      const paxDirSizeTar = join(root, 'b1-pax-dir-size.tar');
+      writeSyntheticTar(paxDirSizeTar, [
+        {
+          name: 'pax_x',
+          typeflag: 'x',
+          data: makePaxRecord('size', '512'),
+        },
+        { name: 'pdir/', typeflag: '5', declaredSize: 0 },
+        { name: 'dev/mem', typeflag: '3', data: '' },
+      ]);
+      expect(() => validateRootfsTarArchive(paxDirSizeTar)).toThrow(
+        /disallowed special entry \(3\): dev\/mem/,
+      );
+
+      // Benign directory with non-zero declared size still agrees with GNU tar (entryCount=1)
+      const benignDirSizeTar = join(root, 'benign-dir-size.tar');
+      writeSyntheticTar(benignDirSizeTar, [
+        { name: 'bdir/', typeflag: '5', declaredSize: 512 },
+      ]);
+      expect(validateRootfsTarArchive(benignDirSizeTar).entryCount).toBe(1);
+
+      // Ambiguous trailing-slash REGTYPE '0' with non-zero size fails closed
+      const v7DirTar = join(root, 'v7dir-nonzero.tar');
+      writeSyntheticTar(v7DirTar, [
+        { name: 'v7dir/', typeflag: '0', data: Buffer.alloc(512, 0x41) },
+      ]);
+      expect(() => validateRootfsTarArchive(v7DirTar)).toThrow(
+        /ambiguous trailing-slash regular entry/,
+      );
+
+      // Post-extraction defense-in-depth rejects any FIFO/device node in extractTree
+      const fifoTree = join(root, 'fifo-tree');
+      mkdirSync(fifoTree, { recursive: true });
+      const mkfifoRes = spawnSync('mkfifo', [join(fifoTree, 'evil.fifo')]);
+      if (mkfifoRes.status === 0) {
+        expect(() => assertCleanExtractedRootfsTree(fifoTree)).toThrow(
+          /disallowed fifo: evil\.fifo/,
+        );
       }
 
       const sparseTar = join(root, 'sparse.tar');
