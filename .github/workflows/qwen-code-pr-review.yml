@@ -1934,6 +1934,16 @@ jobs:
           fi
           EXPECTED_HEAD_SHA="$CURRENT_HEAD_SHA"
           if [ "$CURRENT_HEAD_SHA" != "$TRUSTED_HEAD_SHA" ]; then
+            if [ "$EVENT_NAME" != "pull_request_target" ]; then
+              # An explicit request is a promise to one person: a push landing
+              # before the review starts arms no successor run, and a bare
+              # skip leaves an all-green run with no review (R3-15). Report
+              # it as the failure it is so the publisher and the fallback
+              # both see it. The automatic lane keeps its silent skip — the
+              # successor lifecycle run owns the newer head.
+              echo "review_completed=false" >> "$GITHUB_OUTPUT"
+              fail "PR #${PR_NUMBER} moved from ${TRUSTED_HEAD_SHA} to ${CURRENT_HEAD_SHA} before the requested review started." 1
+            fi
             echo 'The pull request moved after trust resolution; skip this historical review.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -2332,6 +2342,8 @@ jobs:
                 "QWEN_CI_REVIEW_PR_NUMBER=$QWEN_CI_REVIEW_PR_NUMBER"
                 "QWEN_CI_REVIEW_EXPECTED_HEAD_SHA=$QWEN_CI_REVIEW_EXPECTED_HEAD_SHA"
                 "QWEN_CI_REVIEW_SALVAGE_OK_FILE=$QWEN_CI_REVIEW_SALVAGE_OK_FILE"
+                "QWEN_REVIEW_SALVAGE_POST=$QWEN_REVIEW_SALVAGE_POST"
+                "QWEN_REVIEW_AUTOMATIC=$QWEN_REVIEW_AUTOMATIC"
                 "QWEN_REVIEW_DEADLINE_EPOCH=$QWEN_REVIEW_DEADLINE_EPOCH"
                 "QWEN_REVIEW_DEADLINE_RESERVE_SECONDS=$QWEN_REVIEW_DEADLINE_RESERVE_SECONDS"
               )
@@ -2505,6 +2517,14 @@ jobs:
           write_signal() {
             local tmp
             tmp="$("${QWEN_CI_REAL_MKTEMP:-mktemp}" "${SALVAGE_DIR}/.sig.XXXXXX")" || return 1
+            # The fork lane's `env -i` agent must READ the marker to re-anchor
+            # instead of abandoning (R3-2); group-read, never group-write — a
+            # cede the agent could forge suppresses this review with the job
+            # green. Fork-only: the trusted lanes have no review-agent user.
+            if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
+              chgrp review-agent "$tmp" 2>/dev/null || true
+              chmod 0640 "$tmp" 2>/dev/null || true
+            fi
             printf '%s' "$2" > "$tmp" && "${QWEN_CI_REAL_MV:-mv}" -f "$tmp" "$1" && return 0
             "${QWEN_CI_REAL_RM:-rm}" -f "$tmp"
             return 1
@@ -2728,6 +2748,15 @@ jobs:
             # explicit run arms no watcher, so the signal is absent there
             # and the restart rule stands (R32-2).
             export QWEN_REVIEW_SALVAGE_POST=1
+            # The unprivileged agent cannot read `mktemp -d`'s 0700 dir, so
+            # the fork lane hands it group-READ on the directory; each signal
+            # is group-read as it is written (write_signal). Never fatal, and
+            # fork-only: the trusted lanes share this job and have no
+            # review-agent user (R3-2).
+            if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
+              chgrp review-agent "$SALVAGE_DIR" 2>/dev/null || true
+              chmod 0750 "$SALVAGE_DIR" 2>/dev/null || true
+            fi
             supersede_watcher &
             WATCHER_PID=$!
           fi
@@ -3478,6 +3507,16 @@ jobs:
           # earlier steps or dropped into agent-writable dirs stay inert
           # (the interpreter itself is pinned absolutely on the step).
           PATH=/usr/bin:/bin
+          # The scout resolves nothing through an untrusted name: with the
+          # replay seam set, a PATH stub may stand in (the macOS lane ships no
+          # GNU coreutils or runuser); production's empty seam leaves the
+          # pins below exactly as before.
+          BOUNDED_TIMEOUT=timeout
+          PRIVILEGE_DROP=/usr/sbin/runuser
+          if [ -n "${STUB_PATH:-}" ]; then
+            BOUNDED_TIMEOUT="$STUB_PATH/timeout"
+            PRIVILEGE_DROP="$STUB_PATH/runuser"
+          fi
           # The value rides find's -name patterns — pin it to digits so a
           # dispatch-supplied string can never widen the glob.
           case "${PR_NUMBER}" in
@@ -3503,7 +3542,14 @@ jobs:
           echo "dir=${STAGE}" >> "${GITHUB_OUTPUT}"
           if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
             draft="$STAGE/qwen-review-pr-${PR_NUMBER}-review.json"
-            if ! timeout 5s /usr/sbin/runuser -u review-agent -- /usr/bin/head -c 8388609 -- "$REVIEW_SCRATCH/review.json" > "$draft" 2>/dev/null; then
+            # The redirection must run AS the agent: written outside the
+            # runuser, the shell running as root creates the file root-owned
+            # 0644 in a 0700 agent dir — failing against the runner's own
+            # privilege drop, succeed as-is on a plain user — so the shell
+            # that opens the file is the one `sh -c` hands to review-agent.
+            if ! "$BOUNDED_TIMEOUT" 5s "$PRIVILEGE_DROP" -u review-agent -- \
+              /bin/sh -c 'exec cat -- "$1"' sh "$REVIEW_SCRATCH/review.json" \
+              > "$draft" 2>/dev/null; then
               rm -f -- "$draft"
             fi
             exit 0
@@ -3864,7 +3910,11 @@ jobs:
        needs.authorize.result == 'failure' ||
        needs.review-config.result == 'failure' ||
        needs.delay-automatic-review.result == 'failure' ||
-       needs.precheck-pr.result == 'failure') &&
+       needs.precheck-pr.result == 'failure' ||
+       # A trust lookup that broke skips review-pr with an empty head_sha,
+       # so no other clause fires and a requested review would vanish into
+       # an all-green run (R3-1).
+       needs.review-trust.result == 'failure') &&
       github.event.inputs.command != 'resolve' &&
       !(github.event_name == 'issue_comment' &&
        startsWith(github.event.comment.body, '@qwen-code /resolve')) &&
@@ -3881,11 +3931,20 @@ jobs:
           GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           PR_NUMBER: '${{ github.event.pull_request.number || github.event.issue.number || github.event.inputs.pr_number }}'
           REVIEW_PR_RESULT: '${{ needs.review-pr.result }}'
+          REVIEW_TRUST_RESULT: '${{ needs.review-trust.result }}'
           RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
         run: |-
           set -uo pipefail
           if [ -z "$PR_NUMBER" ]; then
             echo "Could not determine the PR number; skipping fallback comment." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # A failed trust lookup is the one path whose body must be typed:
+          # review-pr never ran, so its failure reason and kind are empty.
+          if [ "$REVIEW_TRUST_RESULT" = "failure" ]; then
+            body="**Qwen Code review could not start.** The request was accepted, but the trust lookup for this PR failed, so no review ran and no verdict was posted. Retry with \`@qwen-code /review\`. See [workflow logs](${RUN_URL})."
+            body="$(printf '%s\n\n%s' "$FALLBACK_MARKER" "$body")"
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$body"
             exit 0
           fi
           # A review-pr job no runner ever picked up has no runner and no

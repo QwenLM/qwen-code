@@ -32,6 +32,11 @@ if (!repository || !Number.isInteger(prNumber) || prNumber <= 0) {
   failSafe('no PR number in this event');
 }
 let pr;
+// A review request that could not be resolved must not end as an all-green
+// run with no review and no comment (R3-1). The fail-safe below stays for
+// events that carry no request at all; a request whose lookup BROKE is a
+// failure the fallback-comment job reports.
+let lookupFailed = false;
 if (event.pull_request) pr = event.pull_request;
 else {
   try {
@@ -41,8 +46,19 @@ else {
       }),
     );
   } catch {
-    failSafe('PR lookup failed');
+    lookupFailed = true;
   }
+}
+if (lookupFailed) {
+  // Same fail-safe OUTPUTS, so no downstream lane can read this as trusted
+  // or proceed on a guessed head — but a non-zero exit, so the run is red
+  // and the requested review is visibly owed instead of silently dropped.
+  appendFileSync(
+    process.env.GITHUB_OUTPUT,
+    `untrusted=true\npr_number=\nhead_sha=\n`,
+  );
+  console.error('review-pr-trust: PR lookup failed; not a trusted review.');
+  process.exit(1);
 }
 const untrusted =
   pr.head?.repo?.full_name?.toLowerCase() !== repository.toLowerCase();

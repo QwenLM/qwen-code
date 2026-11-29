@@ -364,6 +364,7 @@ function normalizeInlineComments(
 function authorization(
   args: SubmitArgs,
   defaultComment: boolean,
+  extra: { forkDraft?: boolean } = {},
 ): {
   ok: boolean;
   why: string;
@@ -388,6 +389,7 @@ function authorization(
     // host, no cwd origin) is policed by the platform gate itself.
     host: args.host?.trim() || undefined,
     absentHostFollowsRecording: true,
+    forkDraft: extra.forkDraft === true,
   });
 }
 
@@ -980,8 +982,24 @@ function submit(
     );
   }
 
+  // A payload that states neither a verdict nor a body is the fork lane's
+  // shape: data for the trusted publisher, never a post of its own (R3-7).
+  // Only the AUTHORIZATION question softens for it — demanding the
+  // publisher's authorship evidence would refuse it before the publisher
+  // runs, and a hand-typed event or a model-authored body is unreachable
+  // from a payload carrying neither. The COMMENT-only publication rule is a
+  // separate, verdict-level guarantee and still binds on every path. A
+  // zero-finding payload is NOT this shape: it is the ordinary draft a
+  // COMMENT-only publish exists to refuse.
+  const forkDraft =
+    typeof payload === 'object' &&
+    payload !== null &&
+    !('event' in payload) &&
+    !('body' in payload) &&
+    Array.isArray(payload.comments) &&
+    payload.comments.length > 0;
   const commentOnly = args.commentOnly === true;
-  const auth = authorization(args, defaultComment);
+  const auth = authorization(args, defaultComment, { forkDraft });
   if (!auth.ok) {
     // Not an error the caller can retry around — a refusal it must accept. The
     // findings are not lost: they are in the terminal output and the saved

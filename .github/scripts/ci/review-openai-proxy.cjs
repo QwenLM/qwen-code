@@ -75,6 +75,12 @@ const server = http.createServer(async (req, res) => {
   headers.set('authorization', `Bearer ${upstreamKey}`);
   const controller = new AbortController();
   let timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Registered BEFORE the fetch: a client that drops while the upstream is
+  // still composing its headers is otherwise consumed to the end and billed.
+  res.on('close', () => {
+    clearTimeout(timer);
+    controller.abort();
+  });
   try {
     const upstream = await fetch(target, {
       method: 'POST',
@@ -114,10 +120,6 @@ const server = http.createServer(async (req, res) => {
     });
     body.on('end', () => clearTimeout(timer));
     body.on('error', () => res.destroy());
-    res.on('close', () => {
-      clearTimeout(timer);
-      controller.abort();
-    });
     body.pipe(res);
   } catch {
     clearTimeout(timer);

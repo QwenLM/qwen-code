@@ -484,6 +484,20 @@ describe('qwen resolve workflow', () => {
     expect(cleanStep).toContain('rm -f /tmp/stage-*.md');
     expect(cleanStep).toContain('echo "stale agent state cleaned"');
     expect(agentStep).toContain(`export ${homeAssignment}`);
+    // Ordering, not membership: the export must PRECEDE the launch, or the
+    // trusted lane launches through AGENT_LAUNCH=(env -u ...) with QWEN_HOME
+    // unset, qwen falls back to $HOME/.qwen on the reused pool, and the next
+    // review inherits this PR's sessions — the clean step never touches that
+    // path (R3-24).
+    const exportAt = agentStep.indexOf(`export ${homeAssignment}`);
+    const launchAt = agentStep.indexOf('AGENT_LAUNCH=(');
+    expect(launchAt).toBeGreaterThan(-1);
+    expect(exportAt).toBeLessThan(launchAt);
+    // And the fork lane's `env -i` allowlist must carry it: without the
+    // element the agent loses the per-run home, so the settings.json holding
+    // QWEN_PR_REVIEW_EFFORT is ignored and state lands in the review-agent
+    // user's own ~/.qwen.
+    expect(agentStep).toContain('"QWEN_HOME=$QWEN_HOME"');
   });
 
   it('allows maintainers to extend review timeout from /review comments', () => {

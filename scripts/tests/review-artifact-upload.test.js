@@ -413,4 +413,93 @@ describe('review artifact upload — the stage step, extracted and run', () => {
       }
     },
   );
+
+  it.skipIf(!bashAvailable || !symlinksWork || !newlineNamesWork)(
+    'stages only the draft the publisher reads from an untrusted tree',
+    () => {
+      const runnerTemp = mkdtempSync(join(tmpdir(), 'review-stage-temp-'));
+      const cwd = mkdtempSync(join(tmpdir(), 'review-stage-cwd-'));
+      const scratch = mkdtempSync(join(tmpdir(), 'review-stage-scratch-'));
+      // The step pins PATH and calls runuser absolutely; the replay seam
+      // resolves both through a directory on every host (macOS ships neither
+      // GNU coreutils nor runuser). The unprivileged user is a no-op here,
+      // and the real copy still exercises the branch.
+      const stubDir = join(runnerTemp, 'bounded-stubs');
+      mkdirSync(stubDir, { recursive: true });
+      writeFileSync(
+        join(stubDir, 'timeout'),
+        '#!/bin/bash\nshift\nexec "$@"\n',
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(stubDir, 'runuser'),
+        '#!/bin/bash\nwhile [ "$1" != "--" ]; do shift; done\nshift\ncmd="$1"\nshift\nexec "$cmd" "$@"\n',
+        { mode: 0o755 },
+      );
+      const stage = () => {
+        const githubOutput = join(runnerTemp, 'gho');
+        writeFileSync(githubOutput, '');
+        const out = spawnSync('bash', ['-c', stageStep.run], {
+          cwd,
+          env: {
+            PATH: process.env.PATH,
+            STUB_PATH: stubDir,
+            STEP_SOURCE: stageStep.run,
+            RUNNER_TEMP: runnerTemp,
+            GITHUB_OUTPUT: githubOutput,
+            PR_NUMBER: '42',
+            UNTRUSTED_PR: 'true',
+            REVIEW_SCRATCH: scratch,
+          },
+          encoding: 'utf8',
+        });
+        expect(out.status).toBe(0);
+        expect(out.stdout).not.toMatch(/^(::|##\[)/m);
+        const dir = readFileSync(githubOutput, 'utf8')
+          .split('\n')
+          .filter((line) => line.startsWith('dir='))
+          .at(-1)
+          .slice('dir='.length);
+        expect(dir).toMatch(
+          new RegExp(
+            `^${escapeRe(runnerTemp)}/qwen-review-upload\\.[A-Za-z0-9]+$`,
+          ),
+        );
+        return dir;
+      };
+      try {
+        // The publisher reads exactly qwen-review-pr-<n>-review.json from
+        // this directory (review-publish-comment.mjs). The draft is written
+        // by the unprivileged review-agent, so the step copies it through a
+        // bounded read — and nothing else in the untrusted tree rides along:
+        // a find over the same tree would publish the agent's other files as
+        // this run's record (R3-18).
+        writeFileSync(
+          join(scratch, 'review.json'),
+          JSON.stringify({ commit_id: 'a'.repeat(40), comments: [] }),
+        );
+        writeFileSync(join(scratch, 'qwen-review-pr-42-findings.json'), '{}');
+        writeFileSync(
+          join(scratch, 'qwen-review-pr-42-note\n::error::forged'),
+          '{}',
+        );
+        // The trusted trees are not walked on this lane: a main-checkout
+        // artifact would contradict "record only what the agent wrote".
+        mkdirSync(join(cwd, '.qwen', 'tmp'), { recursive: true });
+        writeFileSync(
+          join(cwd, '.qwen', 'tmp', 'qwen-review-pr-42-composed.json'),
+          '{}',
+        );
+        expect(readdirSync(stage())).toEqual(['qwen-review-pr-42-review.json']);
+        // A draft that vanished before staging leaves an empty directory the
+        // upload publishes as nothing, not a stale copy.
+        rmSync(join(scratch, 'review.json'));
+        expect(readdirSync(stage())).toEqual([]);
+      } finally {
+        rmSync(runnerTemp, { recursive: true, force: true });
+        rmSync(cwd, { recursive: true, force: true });
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+  );
 });

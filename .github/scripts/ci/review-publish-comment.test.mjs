@@ -16,11 +16,19 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, 'review-publish-comment.mjs');
 const head = 'a'.repeat(40);
+const runUrl = 'https://ci.test/run/1';
 
-function fixture() {
+function fixture({ fallbackMarker = '<!-- qwen-review-fallback -->' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'review-publish-'));
   const log = join(dir, 'log');
   writeFileSync(log, '');
+  const stateFile = join(dir, 'state');
+  // The `pr state` answers, one per call; the last one repeats. This keeps a
+  // pre-submit snapshot distinguishable from a post-submit re-read (R3-10).
+  writeFileSync(
+    stateFile,
+    `${JSON.stringify({ state: 'OPEN', headRefOid: head })}\n`,
+  );
   const bin = join(dir, 'bin');
   mkdirSync(bin);
   writeFileSync(
@@ -29,7 +37,17 @@ function fixture() {
       '#!/bin/bash',
       'printf "gh %s\\n" "$*" >> "$LOG"',
       'case "$*" in',
-      '  \'pr view\'*) printf \'%s\\n\' \'{"state":"OPEN","headRefOid":"\'"${CI_CURRENT_HEAD}"\'"}\' ;;',
+      "  'pr view'*'--json state,headRefOid'*)",
+      '    if [ -f "$GH_VIEW_FAIL" ]; then',
+      '      rm -f "$GH_VIEW_FAIL"',
+      '      exit 1',
+      '    fi',
+      '    answer="$(head -n1 "$GH_STATE")"',
+      '    if [ "$(wc -l < "$GH_STATE")" -gt 1 ]; then',
+      '      tail -n +2 "$GH_STATE" > "$GH_STATE.next" && mv "$GH_STATE.next" "$GH_STATE"',
+      '    fi',
+      '    printf "%s\\n" "$answer"',
+      '    ;;',
       "  'api user'*) printf '%s\\n' bot ;;",
       '  \'api --paginate\'*) printf \'%s\\n\' "{\\"user\\":{\\"login\\":\\"bot\\"},\\"commit_id\\":\\"$EXPECTED_HEAD_SHA\\"}" ;;',
       'esac',
@@ -38,11 +56,12 @@ function fixture() {
   chmodSync(join(bin, 'gh'), 0o755);
   writeFileSync(
     join(bin, 'npm'),
-    '#!/bin/bash\nprintf "npm %s\\n" "$*" >> "$LOG"\n',
+    '#!/bin/bash\nprintf "npm %s\\n" "$*" >> "$LOG"\nexit "${NPM_STATUS:-0}"\n',
   );
   chmodSync(join(bin, 'npm'), 0o755);
   const workspace = join(dir, 'workspace');
   mkdirSync(join(workspace, '.github', 'scripts'), { recursive: true });
+  mkdirSync(join(workspace, '.github', 'workflows'), { recursive: true });
   writeFileSync(
     join(workspace, '.github', 'scripts', 'upsert-bot-comment.sh'),
     '#!/bin/bash\nprintf "upsert-bot-comment.sh %s\\n" "$*" >> "$LOG"\nexit "${BADGE_STATUS:-0}"\n',
@@ -50,6 +69,12 @@ function fixture() {
   chmodSync(
     join(workspace, '.github', 'scripts', 'upsert-bot-comment.sh'),
     0o755,
+  );
+  // The dedup marker is read from the workflow's single definition, so the
+  // fixture carries one too (R3-12).
+  writeFileSync(
+    join(workspace, '.github', 'workflows', 'qwen-code-pr-review.yml'),
+    `env:\n  FALLBACK_MARKER: '${fallbackMarker}'\n`,
   );
   const input = join(dir, 'input');
   mkdirSync(input);
@@ -60,16 +85,20 @@ function fixture() {
   const env = {
     PATH: `${bin}:${process.env.PATH}`,
     LOG: log,
+    GH_STATE: stateFile,
+    GH_VIEW_FAIL: join(dir, 'view-fail'),
     CI_CURRENT_HEAD: head,
     GITHUB_REPOSITORY: 'org/repo',
     PR_NUMBER: '17',
     EXPECTED_HEAD_SHA: head,
     GITHUB_WORKSPACE: workspace,
     RUNNER_TEMP: dir,
+    RUN_URL: runUrl,
   };
   return {
     dir,
     log,
+    stateFile,
     env,
     run: (extra = {}) =>
       execFileSync(process.execPath, [script, input], {
@@ -77,6 +106,7 @@ function fixture() {
         cwd: dir,
         encoding: 'utf8',
       }),
+    logText: () => readFileSync(log, 'utf8'),
   };
 }
 
@@ -105,7 +135,7 @@ test('validates artifact identity before invoking the trusted CLI', () => {
       SUPERSEDE_DOCS_ONLY: 'true',
       BADGE_STATUS: '1',
     });
-    const log = readFileSync(f.log, 'utf8');
+    const log = f.logText();
     assert.match(
       log,
       /npm run dev -- review submit --pr 17 --repo org\/repo .*--user-authorized --comment-only/,
@@ -124,14 +154,17 @@ test('validates artifact identity before invoking the trusted CLI', () => {
 test('keeps a salvaged review pinned to the old head', () => {
   const f = fixture();
   try {
-    f.env.CI_CURRENT_HEAD = 'b'.repeat(40);
-    f.env.ALLOW_STALE = 'true';
-    f.run({ REVIEW_COMPLETED: 'true', SUPERSEDE_DOCS_ONLY: 'true' });
-    assert.doesNotMatch(readFileSync(f.log, 'utf8'), /upsert-bot-comment/);
-    assert.match(
-      readFileSync(f.log, 'utf8'),
-      /gh pr comment 17.*qwen-review-salvaged a{40}/,
+    writeFileSync(
+      f.stateFile,
+      `${JSON.stringify({ state: 'OPEN', headRefOid: 'b'.repeat(40) })}\n`,
     );
+    f.run({
+      REVIEW_COMPLETED: 'true',
+      SUPERSEDE_DOCS_ONLY: 'true',
+      ALLOW_STALE: 'true',
+    });
+    assert.doesNotMatch(f.logText(), /upsert-bot-comment/);
+    assert.match(f.logText(), /gh pr comment 17.*qwen-review-salvaged a{40}/);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }
@@ -145,7 +178,7 @@ test('reports a missing draft without running the publication CLI', () => {
       () => f.run({ REVIEW_COMPLETED: 'true' }),
       /missing or invalid review draft/,
     );
-    const log = readFileSync(f.log, 'utf8');
+    const log = f.logText();
     assert.match(log, /did not produce a usable draft/);
     assert.doesNotMatch(log, /npm run dev/);
   } finally {
@@ -164,7 +197,90 @@ test('refuses an artifact for a different commit', () => {
       () => f.run({ REVIEW_COMPLETED: 'true' }),
       /not pinned to the trusted head/,
     );
-    assert.doesNotMatch(readFileSync(f.log, 'utf8'), /npm run dev/);
+    assert.doesNotMatch(f.logText(), /npm run dev/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('skips a superseded head without submitting, and resumes once stale is allowed', () => {
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.stateFile,
+      `${JSON.stringify({ state: 'OPEN', headRefOid: 'b'.repeat(40) })}\n`,
+    );
+    // Not a salvage: the moved head is a superseded review, and neither the
+    // CLI nor a comment may run (R3-14).
+    f.run({ REVIEW_COMPLETED: 'true' });
+    assert.doesNotMatch(f.logText(), /npm run dev/);
+    assert.doesNotMatch(f.logText(), /gh pr comment/);
+    // The same head under ALLOW_STALE is the salvage leg, which does submit.
+    f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' });
+    assert.match(f.logText(), /npm run dev/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('skips a closed target without submitting', () => {
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.stateFile,
+      `${JSON.stringify({ state: 'CLOSED', headRefOid: head })}\n`,
+    );
+    f.run({ REVIEW_COMPLETED: 'true' });
+    const log = f.logText();
+    assert.doesNotMatch(log, /npm run dev/);
+    assert.doesNotMatch(log, /gh pr comment/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('retries a transient read failure before giving up on the gate', () => {
+  const f = fixture();
+  try {
+    writeFileSync(f.env.GH_VIEW_FAIL, '');
+    f.run({ REVIEW_COMPLETED: 'true' });
+    assert.match(f.logText(), /npm run dev/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('a review that closed during the long submit posts nothing more', () => {
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.stateFile,
+      `${JSON.stringify({ state: 'OPEN', headRefOid: head })}\n` +
+        `${JSON.stringify({ state: 'CLOSED', headRefOid: head })}\n`,
+    );
+    f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' });
+    const log = f.logText();
+    assert.match(log, /npm run dev/);
+    assert.doesNotMatch(log, /gh pr comment/);
+    assert.doesNotMatch(log, /gh api --paginate/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('a CLI refusal is a completed publication, not a failed job', () => {
+  const f = fixture();
+  try {
+    // Exit 3 is the CLI's refusal shape (submit.ts: stderr line,
+    // {"posted":false}, status 3). It must not redden the required check or
+    // swallow the salvage note (R3-13).
+    f.run({
+      REVIEW_COMPLETED: 'true',
+      ALLOW_STALE: 'true',
+      NPM_STATUS: '3',
+    });
+    const log = f.logText();
+    assert.match(log, /qwen-review-salvaged a{40}/);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }
@@ -174,7 +290,7 @@ test('docs-only relay never invokes the review publisher', () => {
   const f = fixture();
   try {
     f.run({ DOCS_ONLY: 'true', REVIEW_COMPLETED: 'true' });
-    const log = readFileSync(f.log, 'utf8');
+    const log = f.logText();
     assert.doesNotMatch(log, /npm run dev/);
     assert.match(log, /upsert-bot-comment\.sh/);
   } finally {
@@ -183,11 +299,13 @@ test('docs-only relay never invokes the review publisher', () => {
 });
 
 test('failure reporting never invokes the review publisher', () => {
-  const f = fixture();
+  const f = fixture({ fallbackMarker: '<!-- sentinel -->' });
   try {
     f.run({ REVIEW_FAILED: 'true', FAILURE_REASON: 'sentinel failure' });
-    const log = readFileSync(f.log, 'utf8');
+    const log = f.logText();
     assert.match(log, /gh pr comment 17[\s\S]*sentinel failure/);
+    // The marker is the workflow's single definition, not a copy (R3-12).
+    assert.match(log, /<!-- sentinel -->/);
     assert.doesNotMatch(log, /npm run dev/);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });

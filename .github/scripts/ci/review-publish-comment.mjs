@@ -20,8 +20,11 @@ const gh = (args) =>
     encoding: 'utf8',
     maxBuffer: 8 * 1024 * 1024,
   }).trim();
-const current = JSON.parse(
-  gh([
+// A finished fork review is staged BEFORE this script runs, so a transient
+// 5xx or secondary rate limit on any privileged read must not discard it —
+// the same three-attempt norm every in-workflow dedup lookup uses.
+function readPrState() {
+  const args = [
     'pr',
     'view',
     String(pr),
@@ -29,8 +32,17 @@ const current = JSON.parse(
     repository,
     '--json',
     'state,headRefOid',
-  ]),
-);
+  ];
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return JSON.parse(gh(args));
+    } catch (error) {
+      if (attempt >= 3) throw error;
+      execFileSync('sleep', [String(10 * attempt)]);
+    }
+  }
+}
+const current = readPrState();
 if (current.state !== 'OPEN') {
   console.log('Review target is closed; nothing to publish.');
   process.exit(0);
@@ -40,7 +52,54 @@ if (current.headRefOid !== expectedHead && process.env.ALLOW_STALE !== 'true') {
   process.exit(0);
 }
 const docsMarker = '<!-- qwen-review docs-only-medium -->';
+// FALLBACK_MARKER is defined once at the workflow's top-level `env:` so the
+// fallback job's cross-job dedup stays byte-identical. This script is its
+// only other writer, so it reads that definition instead of a copy that a
+// one-sided edit would silently desynchronize.
+const fallbackMarker =
+  /^\s+FALLBACK_MARKER:\s*'([^']+)'\s*$/m.exec(
+    readFileSync(
+      join(
+        process.env.GITHUB_WORKSPACE || process.cwd(),
+        '.github',
+        'workflows',
+        'qwen-code-pr-review.yml',
+      ),
+      'utf8',
+    ),
+  )?.[1] || '<!-- qwen-review-fallback -->';
+// The in-workflow steps this job replaces skip a body already carrying the
+// fallback marker AND this run's URL, so a re-run does not duplicate it.
+function alreadyPosted() {
+  const url = process.env.RUN_URL;
+  if (!url) return false;
+  let listing;
+  try {
+    listing = gh([
+      'pr',
+      'view',
+      String(pr),
+      '--repo',
+      repository,
+      '--json',
+      'comments',
+      '--jq',
+      '.comments[].body',
+    ]);
+  } catch {
+    // A failed listing is never "already posted": post rather than lose the
+    // notice, exactly as the fallback step does.
+    return false;
+  }
+  return listing
+    .split('\n')
+    .some((body) => body.includes(fallbackMarker) && body.includes(url));
+}
 function comment(body) {
+  if (alreadyPosted()) {
+    console.log('This run already posted its notice; skip the duplicate.');
+    return;
+  }
   // `gh pr comment` prints the created URL, not JSON — send it through the
   // non-parsing path so a posted comment does not crash the publisher.
   execFileSync(
@@ -96,7 +155,7 @@ if (process.env.REVIEW_FAILED === 'true') {
         ? `**Qwen Code review timed out.** ${reason} Retry with \`@qwen-code /review\`.`
         : `**Qwen Code review did not complete successfully.** ${reason} Retry with \`@qwen-code /review\`.`;
   comment(
-    `<!-- qwen-review-fallback -->\n\n${body} See [workflow logs](${process.env.RUN_URL}).`,
+    `${fallbackMarker}\n\n${body} See [workflow logs](${process.env.RUN_URL}).`,
   );
   process.exit(0);
 }
@@ -146,7 +205,7 @@ try {
 } catch {
   if (current.headRefOid === expectedHead) {
     comment(
-      `<!-- qwen-review-fallback -->\n\n**Qwen Code review did not produce a usable draft.** Retry with \`@qwen-code /review\`. See [workflow logs](${process.env.RUN_URL}).`,
+      `${fallbackMarker}\n\n**Qwen Code review did not produce a usable draft.** Retry with \`@qwen-code /review\`. See [workflow logs](${process.env.RUN_URL}).`,
     );
   }
   throw new Error('review publisher: missing or invalid review draft');
@@ -166,29 +225,54 @@ if (state && typeof state === 'object') {
 writeFileSync(reviewPath, JSON.stringify({ commit_id, comments, state }), {
   mode: 0o600,
 });
-execFileSync(
-  'npm',
-  [
-    'run',
-    'dev',
-    '--',
-    'review',
-    'submit',
-    '--pr',
-    String(pr),
-    '--repo',
-    repository,
-    '--review',
-    reviewPath,
-    '--host',
-    'github.com',
-    '--user-authorized',
-    '--comment-only',
-  ],
-  { stdio: 'inherit', cwd: process.env.GITHUB_WORKSPACE || process.cwd() },
-);
+// Exit 3 is the CLI's one refusal shape — a verdict it will not post, e.g. a
+// draft carrying a hand-typed event. That is the publisher doing its job,
+// not a failed job: the reason is in the log and the run stays green. Any
+// other status is a real failure and still throws.
+function submit() {
+  try {
+    execFileSync(
+      'npm',
+      [
+        'run',
+        'dev',
+        '--',
+        'review',
+        'submit',
+        '--pr',
+        String(pr),
+        '--repo',
+        repository,
+        '--review',
+        reviewPath,
+        '--host',
+        'github.com',
+        '--user-authorized',
+        '--comment-only',
+      ],
+      { stdio: 'inherit', cwd: process.env.GITHUB_WORKSPACE || process.cwd() },
+    );
+  } catch (error) {
+    if (error?.status !== 3) throw error;
+    console.warn(
+      '::warning::The trusted CLI refused this draft; nothing was posted.',
+    );
+  }
+}
+// The submit is minutes long (tsx boot plus the full submit path), so the
+// gate's snapshot is stale: re-read the live state and head immediately
+// before anything else is written.
+function liveState() {
+  const live = readPrState();
+  if (live.state === 'OPEN') return live;
+  console.log('Review target closed during publication; nothing more to post.');
+  return null;
+}
 
 if (process.env.ALLOW_STALE === 'true') {
+  submit();
+  const live = liveState();
+  if (!live) process.exit(0);
   const bot = gh(['api', 'user', '--jq', '.login']);
   const reviews = execFileSync(
     'gh',
@@ -213,7 +297,11 @@ if (process.env.ALLOW_STALE === 'true') {
   }
   const movedTo = /^[a-f0-9]{40}$/.test(process.env.MOVED_TO || '')
     ? process.env.MOVED_TO
-    : current.headRefOid;
+    : live.headRefOid;
   const body = `<!-- qwen-review-salvaged ${expectedHead} -->\n\n⏳ **Historical-head review** — this COMMENT-only review targets \`${expectedHead}\`. The current head is \`${movedTo}\`; a later review covers the new head.`;
   comment(body);
+  process.exit(0);
 }
+submit();
+if (!liveState()) process.exit(0);
+process.exit(0);
