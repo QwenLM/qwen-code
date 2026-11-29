@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { stripAnsiAndControl as coreStripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   sanitizeDaemonLogLine,
@@ -15,18 +16,29 @@ import {
 
 afterEach(() => vi.restoreAllMocks());
 
-// Pins the local copy of core's `stripAnsiAndControl`, which cannot be
-// imported here (see the helper's docstring). If core's rule is hardened,
-// this case should be updated in the same change.
+// Pins the local copy of core's `stripAnsiAndControl`, which the module itself
+// cannot import (see the helper's docstring); the import above is test-only,
+// where vitest resolves core's subpaths to live source.
+const STRIP_CORPUS = [
+  'plain \u4e2d\u6587',
+  '\x1b[2Jevil',
+  '\x1b[31mred\x1b[0m',
+  // OSC 8 hyperlink, core's case: the link text survives, the payload does not.
+  '\x1b]8;;http://attacker\x07click\x1b]8;;\x07',
+  'a\x00b\x07c\x7fd',
+  'x\u0080y\u0081z',
+];
+
 describe('stripAnsiAndControl', () => {
+  it("matches core's output so a core-side hardening cannot strand this copy", () => {
+    for (const input of STRIP_CORPUS) {
+      expect(stripAnsiAndControl(input)).toBe(coreStripAnsiAndControl(input));
+    }
+  });
+
   it('strips escape sequences and residual C0/C1 controls, including DEL', () => {
-    // Cases mirror `packages/core/src/utils/textUtils.test.ts`; the C1 range is
-    // the one a previously drifted local copy missed.
-    expect(stripAnsiAndControl('\x1b[31ma\x00b\x07c\x7fd')).toBe('abcd');
+    expect(stripAnsiAndControl('a\x00b\x07c\x7fd')).toBe('abcd');
     expect(stripAnsiAndControl('x\u0080y\u0081z')).toBe('xyz');
-    expect(stripAnsiAndControl('plain \u4e2d\u6587')).toBe(
-      'plain \u4e2d\u6587',
-    );
   });
 });
 

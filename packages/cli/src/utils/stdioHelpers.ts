@@ -129,7 +129,8 @@ export const ignoreBrokenPipe = (): void => {
  * `scripts/tests` (the e2e runner suite reaches it through
  * hosted-harness-profile), and that lane runs without a core build, so the
  * `./*` probed core subpath does not exist there. `stdioHelpers.test.ts`
- * pins the copy so it cannot drift from core's.
+ * asserts the copy against core's on a shared corpus that includes core's
+ * OSC-8 case, so a core-side hardening or a local weakening reds that suite.
  */
 export function stripAnsiAndControl(text: string): string {
   return stripVTControlCharacters(text).replace(CONTROL_CHARS_RE, '');
