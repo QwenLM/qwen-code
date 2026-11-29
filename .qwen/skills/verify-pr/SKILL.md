@@ -861,33 +861,41 @@ no `executionApproval`, and relies on the host launcher's
 
 1. **Build or stage the golden ext4 rootfs once** (outside the PR clone, as
    non-symlink single-link regular files): build an OCI image from
-   `<trusted-clone>/scripts/verify-pr-vm-rootfs.Dockerfile` (passing
-   `QWEN_CLI_SPEC` and optional `APT_MIRROR` / `NPM_REGISTRY` build args), then
-   convert it offline with `<trusted-clone>/scripts/verify-pr-vm-image.mjs`
-   using the `build-golden` subcommand (`--from-docker-image`, `--out`,
-   `--manifest-out`, and matching `--approved-root`). Store the golden kernel
-   (`golden-vmlinuz` or `golden-vmlinuz-virt`), golden rootfs
-   (`golden-node22.ext4`), and manifest (`golden-node22.manifest.json`) in
+   `<trusted-clone>/scripts/verify-pr-vm-rootfs.Dockerfile` (default target
+   `standard`, or `--target java`, `--target browser`, `--target full`; pass
+   `QWEN_CLI_SPEC` and optional `APT_MIRROR` / `NPM_REGISTRY` /
+   `JDK_DOWNLOAD_URL` / `MAVEN_DOWNLOAD_URL` / `PLAYWRIGHT_VERSION` build
+   args), then convert it offline with
+   `<trusted-clone>/scripts/verify-pr-vm-image.mjs` using the `build-golden`
+   subcommand (`--profile standard|java|browser|full`, `--from-docker-image`,
+   `--out`, `--manifest-out`, and matching `--approved-root`). Store the
+   golden kernel (`golden-vmlinuz` or `golden-vmlinuz-virt`), golden rootfs
+   (`golden-node22.ext4`, `golden-java21.ext4`, `golden-browser.ext4`, or
+   `golden-full.ext4`), and sibling `.manifest.json` in
    `~/.local/share/qwen-verify/vm/` or `/var/lib/qwen-verify/vm/` (or set
-   `QWEN_VERIFY_VM_ASSETS_DIR`, `QWEN_VERIFY_VM_KERNEL`, and
-   `QWEN_VERIFY_VM_ROOTFS`).
+   `QWEN_VERIFY_VM_ASSETS_DIR`, `QWEN_VERIFY_VM_KERNEL`,
+   `QWEN_VERIFY_VM_ROOTFS`, or `QWEN_VERIFY_VM_ROOTFS_<PROFILE>`).
 2. **Check host readiness** before touching PR code using
    `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing `--preflight`
-   (exits 0 when KVM/vfkit and golden assets are ready, 1 with missing items
-   otherwise; never silently downgrades to container or host).
+   (and optional `--profile standard|java|browser|full`; exits 0 when
+   KVM/vfkit and matching golden assets are ready, 1 with missing items or
+   manifest profile mismatch otherwise; never silently downgrades to container
+   or host).
 3. **Run the full host-orchestrated microVM round** using
    `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing the PR number
-   together with `--repo`, `--pr-clone`, `--model`, and `--upstream-url`. It
-   reads the upstream API key from `REVIEW_OPENAI_API_KEY` or mode-600
-   `~/.config/qwen-verify/review-openai-key` (never CLI argv), chains
+   together with `--repo`, `--pr-clone`, `--model`, and `--upstream-url` (plus
+   optional `--profile auto|standard|java|browser|full` to auto-select from PR
+   diff paths and `--enable-dep-gateway` / `--dep-npm-mirror` /
+   `--dep-maven-mirror` for read-only allowlist package downloads over vsock
+   port 55). It reads the upstream API key from `REVIEW_OPENAI_API_KEY` or
+   mode-600 `~/.config/qwen-verify/review-openai-key` (never CLI argv), chains
    `--execution microvm` host prepare, start guard snapshot, NIC-less vsock
-   ports 52/53/54 execution via `runHardwareRound`, teardown +
-   `execution-record.json` + `boundary.json` (`mode: "microvm"`), the host
-   checker, and end guard comparison. If host prepare already ran with
+   ports 52/53/54 (and optional 55) execution via `runHardwareRound`, teardown
+   with `execution-record.json` and `boundary.json` (`mode: "microvm"`), the
+   host checker, and end guard comparison. If host prepare already ran with
    `--execution microvm` and `--context-out`, pass `--skip-prepare`,
-   `--context`, and `--context-sha256`. Guest rounds are NIC-less (offline):
-   PRs requiring uncached external package downloads stay under _Not covered_
-   until the host dependency gateway lands.
+   `--context`, and `--context-sha256`. Any host outside the dependency gateway
+   allowlist (or MySQL/Hosted integration layers) stays under _Not covered_.
 
 ## Watch mode (local only)
 

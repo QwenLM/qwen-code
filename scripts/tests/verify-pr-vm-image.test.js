@@ -26,6 +26,8 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   GOLDEN_MANIFEST_SCHEMA,
+  GOLDEN_PROFILE_NAMES,
+  PROFILE_DEFAULT_SIZE_MIB,
   assertCleanExtractedRootfsTree,
   buildGoldenExt4Image,
   deriveExt4GuestImage,
@@ -1595,6 +1597,16 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       writeSyntheticTar(travTar, [{ name: '../escape.txt', data: 'bad' }]);
       expect(() => validateRootfsTarArchive(travTar)).toThrow(/path traversal/);
 
+      const winTravTar = join(root, 'win-trav.tar');
+      writeSyntheticTar(winTravTar, [{ name: 'foo\\..\\bar', data: 'bad' }]);
+      expect(() => validateRootfsTarArchive(winTravTar)).toThrow(
+        /path traversal/,
+      );
+
+      const leadBsTar = join(root, 'lead-bs.tar');
+      writeSyntheticTar(leadBsTar, [{ name: '\\etc\\evil', data: 'bad' }]);
+      expect(() => validateRootfsTarArchive(leadBsTar)).toThrow(/absolute/);
+
       const absTar = join(root, 'abs.tar');
       writeSyntheticTar(absTar, [{ name: '/etc/evil', data: 'bad' }]);
       expect(() => validateRootfsTarArchive(absTar)).toThrow(/absolute/);
@@ -1933,6 +1945,174 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
         { encoding: 'utf8' },
       );
       expect(badCli.status).toBe(2);
+    },
+    20_000,
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'validates java, browser, and full golden profiles, scrubs .m2/.java/chromium paths, and enforces missing tool failures',
+    () => {
+      const root = makeTempDir('vi-profiles-');
+      const approved = join(root, 'approved');
+      mkdirSync(approved, { mode: 0o700 });
+
+      expect(GOLDEN_PROFILE_NAMES).toEqual(
+        expect.arrayContaining([
+          'standard',
+          'java',
+          'browser',
+          'full',
+          'minimal',
+        ]),
+      );
+      expect(PROFILE_DEFAULT_SIZE_MIB).toMatchObject({
+        standard: 3072,
+        minimal: 3072,
+        java: 4096,
+        browser: 4096,
+        full: 5120,
+      });
+
+      const makeBaseTree = (name) => {
+        const tree = join(root, name);
+        for (const rel of [
+          'usr/local/bin/node',
+          'usr/local/bin/qwen',
+          'usr/bin/git',
+          'usr/bin/python3',
+          'sbin/ip',
+          'bin/busybox',
+        ]) {
+          const full = join(tree, rel);
+          mkdirSync(join(full, '..'), { recursive: true });
+          writeFileSync(full, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        }
+        return tree;
+      };
+
+      // java profile requires java, javac, mvn (searchable in /opt/java/openjdk/bin and /opt/maven/bin too)
+      const javaTree = makeBaseTree('java-tree');
+      expect(() =>
+        verifyGoldenRootfsTools(javaTree, { profile: 'java' }),
+      ).toThrow(/missing required executables: java, javac, mvn/);
+      for (const rel of [
+        'opt/java/openjdk/bin/java',
+        'opt/java/openjdk/bin/javac',
+        'opt/maven/bin/mvn',
+      ]) {
+        const full = join(javaTree, rel);
+        mkdirSync(join(full, '..'), { recursive: true });
+        writeFileSync(full, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      }
+      const javaTools = verifyGoldenRootfsTools(javaTree, { profile: 'java' });
+      expect(javaTools.java).toBe('/opt/java/openjdk/bin/java');
+      expect(javaTools.javac).toBe('/opt/java/openjdk/bin/javac');
+      expect(javaTools.mvn).toBe('/opt/maven/bin/mvn');
+
+      // browser profile requires chromium|chromium-browser|google-chrome
+      const browserTree = makeBaseTree('browser-tree');
+      expect(() =>
+        verifyGoldenRootfsTools(browserTree, { profile: 'browser' }),
+      ).toThrow(/chromium\|chromium-browser\|google-chrome/);
+      writeFileSync(
+        join(browserTree, 'usr/bin/chromium'),
+        '#!/bin/sh\nexit 0\n',
+        { mode: 0o755 },
+      );
+      const browserTools = verifyGoldenRootfsTools(browserTree, {
+        profile: 'browser',
+      });
+      expect(browserTools.chromium).toBe('/usr/bin/chromium');
+
+      // full profile requires both Java toolchain and Chromium
+      expect(() =>
+        verifyGoldenRootfsTools(javaTree, { profile: 'full' }),
+      ).toThrow(/chromium\|chromium-browser\|google-chrome/);
+      expect(() =>
+        verifyGoldenRootfsTools(browserTree, { profile: 'full' }),
+      ).toThrow(/java, javac, mvn/);
+      writeFileSync(join(javaTree, 'usr/bin/chromium'), '#!/bin/sh\nexit 0\n', {
+        mode: 0o755,
+      });
+      const fullTools = verifyGoldenRootfsTools(javaTree, { profile: 'full' });
+      expect(fullTools.java).toBe('/opt/java/openjdk/bin/java');
+      expect(fullTools.mvn).toBe('/opt/maven/bin/mvn');
+      expect(fullTools.chromium).toBe('/usr/bin/chromium');
+
+      // D8 sanitization removes .m2, .java, and .config/chromium under root & node
+      for (const dirty of [
+        'root/.m2/settings.xml',
+        'home/node/.m2/settings.xml',
+        'root/.java/prefs',
+        'home/node/.java/prefs',
+        'root/.config/chromium/Cookies',
+        'home/node/.config/chromium/Cookies',
+      ]) {
+        const p = join(javaTree, dirty);
+        mkdirSync(join(p, '..'), { recursive: true });
+        writeFileSync(p, 'secret-residue');
+      }
+      const scrub = sanitizeGoldenRootfsTree(javaTree);
+      expect(scrub.sanitizedPaths).toEqual(
+        expect.arrayContaining([
+          '/root/.m2',
+          '/home/node/.m2',
+          '/root/.java',
+          '/home/node/.java',
+          '/root/.config/chromium',
+          '/home/node/.config/chromium',
+        ]),
+      );
+      expect(existsSync(join(javaTree, 'root/.m2'))).toBe(false);
+      expect(existsSync(join(javaTree, 'home/node/.config/chromium'))).toBe(
+        false,
+      );
+
+      // End-to-end buildGoldenExt4Image with profile: 'full' (including systemd escaped backslash filename)
+      mkdirSync(join(javaTree, 'usr/lib/systemd/system'), { recursive: true });
+      writeFileSync(
+        join(
+          javaTree,
+          'usr/lib/systemd/system/system-systemd\\x2dcryptsetup.slice',
+        ),
+        '[Slice]\n',
+      );
+      const fullTar = join(root, 'full-rootfs.tar');
+      const tarRes = spawnSync('tar', ['-cf', fullTar, '-C', javaTree, '.'], {
+        encoding: 'utf8',
+      });
+      expect(tarRes.status, tarRes.stderr).toBe(0);
+
+      const fakeMkfs = join(root, 'fake-mkfs.ext4');
+      writeExecutable(
+        fakeMkfs,
+        [
+          '#!/bin/sh',
+          'set -eu',
+          'img=""',
+          'for a in "$@"; do img="$a"; done',
+          'printf "\\123\\357" | dd of="$img" bs=1 seek=1080 conv=notrunc 2>/dev/null',
+        ].join('\n') + '\n',
+      );
+      const fullOut = join(approved, 'golden-full.ext4');
+      const fullManifest = join(approved, 'golden-full.manifest.json');
+      const built = buildGoldenExt4Image({
+        sourceTarPath: fullTar,
+        outputImagePath: fullOut,
+        manifestOutputPath: fullManifest,
+        approvedRoots: [approved],
+        profile: 'full',
+        imageSizeMib: 64,
+        mkfsExt4Bin: fakeMkfs,
+        tempParentDir: root,
+      });
+      expect(built.profile).toBe('full');
+      expect(built.verifiedTools.java).toBe('/opt/java/openjdk/bin/java');
+      expect(built.verifiedTools.mvn).toBe('/opt/maven/bin/mvn');
+      expect(built.verifiedTools.chromium).toBe('/usr/bin/chromium');
+      expect(JSON.parse(readFileSync(fullManifest, 'utf8')).profile).toBe(
+        'full',
+      );
     },
     20_000,
   );

@@ -87,17 +87,47 @@ const ROOTFS_TOOL_SEARCH_DIRS = [
   '/sbin',
   '/bin',
   '/opt/python/bin',
+  '/opt/java/openjdk/bin',
+  '/opt/maven/bin',
 ];
+export const PROFILE_DEFAULT_SIZE_MIB = Object.freeze({
+  standard: DEFAULT_GOLDEN_IMAGE_SIZE_MIB,
+  minimal: DEFAULT_GOLDEN_IMAGE_SIZE_MIB,
+  java: 4096,
+  browser: 4096,
+  full: 5120,
+});
 const PROFILE_REQUIRED_TOOLS = {
   standard: {
     allOf: ['node', 'git', 'python3', 'qwen', 'ip'],
     anyOfGroups: [['poweroff', 'busybox']],
+  },
+  java: {
+    allOf: ['node', 'git', 'python3', 'qwen', 'ip', 'java', 'javac', 'mvn'],
+    anyOfGroups: [['poweroff', 'busybox']],
+  },
+  browser: {
+    allOf: ['node', 'git', 'python3', 'qwen', 'ip'],
+    anyOfGroups: [
+      ['poweroff', 'busybox'],
+      ['chromium', 'chromium-browser', 'google-chrome'],
+    ],
+  },
+  full: {
+    allOf: ['node', 'git', 'python3', 'qwen', 'ip', 'java', 'javac', 'mvn'],
+    anyOfGroups: [
+      ['poweroff', 'busybox'],
+      ['chromium', 'chromium-browser', 'google-chrome'],
+    ],
   },
   minimal: {
     allOf: ['python3'],
     anyOfGroups: [['poweroff', 'busybox']],
   },
 };
+export const GOLDEN_PROFILE_NAMES = Object.freeze(
+  Object.keys(PROFILE_REQUIRED_TOOLS),
+);
 const D8_SCRUB_PATHS = [
   '/etc/machine-id',
   '/var/lib/dbus/machine-id',
@@ -109,10 +139,16 @@ const D8_SCRUB_PATHS = [
   '/root/.ssh',
   '/root/.npmrc',
   '/root/.gitconfig',
+  '/root/.m2',
+  '/root/.java',
+  '/root/.config/chromium',
   '/home/node/.qwen',
   '/home/node/.ssh',
   '/home/node/.npmrc',
   '/home/node/.gitconfig',
+  '/home/node/.m2',
+  '/home/node/.java',
+  '/home/node/.config/chromium',
 ];
 
 const DEFAULT_GUEST_VSOCK_SRC = fileURLToPath(
@@ -1614,24 +1650,22 @@ function normalizeTarMemberPath(rawPath, label) {
   if (typeof rawPath !== 'string' || rawPath.length === 0) {
     throw new Error(`tar archive contains empty ${label}`);
   }
-  if (/[\0\r\n\\]/.test(rawPath)) {
+  if (/[\0\r\n]/.test(rawPath)) {
     throw new Error(
       `tar archive contains invalid characters in ${label}: ${JSON.stringify(rawPath)}`,
     );
   }
-  if (rawPath.startsWith('/')) {
+  if (rawPath.startsWith('/') || rawPath.startsWith('\\')) {
     throw new Error(
       `tar archive contains absolute ${label}: ${JSON.stringify(rawPath)}`,
     );
   }
-  const parts = rawPath.split('/').filter((seg) => seg !== '' && seg !== '.');
-  for (const seg of parts) {
-    if (seg === '..') {
-      throw new Error(
-        `tar archive contains path traversal in ${label}: ${JSON.stringify(rawPath)}`,
-      );
-    }
+  if (/(?:^|[/\\])\.\.(?:$|[/\\])/.test(rawPath)) {
+    throw new Error(
+      `tar archive contains path traversal in ${label}: ${JSON.stringify(rawPath)}`,
+    );
   }
+  const parts = rawPath.split('/').filter((seg) => seg !== '' && seg !== '.');
   return parts;
 }
 
@@ -2012,7 +2046,7 @@ export function buildGoldenExt4Image({
   guestInitPath = DEFAULT_GUEST_INIT_SRC,
   guestWorkloadPath = DEFAULT_GUEST_WORKLOAD_SRC,
   extraFiles = [],
-  imageSizeMib = DEFAULT_GOLDEN_IMAGE_SIZE_MIB,
+  imageSizeMib = null,
   tarBin = null,
   dockerBin = null,
   mkfsExt4Bin = null,
@@ -2021,10 +2055,17 @@ export function buildGoldenExt4Image({
   if (!Array.isArray(approvedRoots) || approvedRoots.length === 0) {
     throw new Error('buildGoldenExt4Image requires non-empty approvedRoots');
   }
+  if (requiredTools === null && !PROFILE_REQUIRED_TOOLS[profile]) {
+    throw new Error(`unknown golden rootfs profile ${JSON.stringify(profile)}`);
+  }
+  const resolvedImageSizeMib =
+    imageSizeMib ??
+    PROFILE_DEFAULT_SIZE_MIB[profile] ??
+    DEFAULT_GOLDEN_IMAGE_SIZE_MIB;
   if (
-    !Number.isSafeInteger(imageSizeMib) ||
-    imageSizeMib < MIN_IMAGE_SIZE_MIB ||
-    imageSizeMib > MAX_IMAGE_SIZE_MIB
+    !Number.isSafeInteger(resolvedImageSizeMib) ||
+    resolvedImageSizeMib < MIN_IMAGE_SIZE_MIB ||
+    resolvedImageSizeMib > MAX_IMAGE_SIZE_MIB
   ) {
     throw new Error(
       `imageSizeMib must be an integer in ${MIN_IMAGE_SIZE_MIB}..${MAX_IMAGE_SIZE_MIB}`,
@@ -2048,9 +2089,6 @@ export function buildGoldenExt4Image({
     throw new Error(
       `invalid dockerImage reference: ${JSON.stringify(dockerImage)}`,
     );
-  }
-  if (requiredTools === null && !PROFILE_REQUIRED_TOOLS[profile]) {
-    throw new Error(`unknown golden rootfs profile ${JSON.stringify(profile)}`);
   }
 
   const normalizedRoots = normalizeApprovedRoots(approvedRoots);
@@ -2298,7 +2336,7 @@ export function buildGoldenExt4Image({
       0o600,
     );
     closeSync(tmpFd);
-    truncateSync(tmpOut, imageSizeMib * 1024 * 1024);
+    truncateSync(tmpOut, resolvedImageSizeMib * 1024 * 1024);
 
     const mkfsArgs =
       basename(resolvedMkfs) === 'mke2fs'
@@ -2517,7 +2555,7 @@ function parseBuildGoldenCliArgs(argv) {
     profile: 'standard',
     includeWorkload: true,
     workloadPath: null,
-    imageSizeMib: DEFAULT_GOLDEN_IMAGE_SIZE_MIB,
+    imageSizeMib: null,
     tarBin: null,
     dockerBin: null,
     mkfsExt4Bin: null,
@@ -2617,7 +2655,7 @@ function main(argv) {
     process.stdout.write(
       'Usage:\n' +
         '  node scripts/verify-pr-vm-image.mjs derive --base <golden.ext4> --out <derived.ext4> --approved-root <dir> [--expected-base-sha256 <hex>] [--vault-dir <dir>] [--workload <script>] [--include-standard-workload] [--size-mib <n>] [--debugfs-bin <path>] [--resize2fs-bin <path>] [--tune2fs-bin <path>] [--bundle-host-python]\n' +
-        '  node scripts/verify-pr-vm-image.mjs build-golden (--from-tar <rootfs.tar> | --from-docker-image <ref>) --out <golden.ext4> --approved-root <dir> [--manifest-out <manifest.json>] [--expected-source-sha256 <hex>] [--vault-dir <dir>] [--profile standard|minimal] [--no-workload] [--workload <script>] [--size-mib <n>] [--tar-bin <path>] [--docker-bin <path>] [--mkfs-ext4-bin <path>]\n',
+        '  node scripts/verify-pr-vm-image.mjs build-golden (--from-tar <rootfs.tar> | --from-docker-image <ref>) --out <golden.ext4> --approved-root <dir> [--manifest-out <manifest.json>] [--expected-source-sha256 <hex>] [--vault-dir <dir>] [--profile standard|java|browser|full|minimal] [--no-workload] [--workload <script>] [--size-mib <n>] [--tar-bin <path>] [--docker-bin <path>] [--mkfs-ext4-bin <path>]\n',
     );
     return 0;
   }

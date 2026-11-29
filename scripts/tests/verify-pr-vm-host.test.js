@@ -27,10 +27,12 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACK, GREETING } from '../verify-pr-vm-collector.mjs';
 import {
+  PROFILE_ROOTFS_FILENAMES,
   copyIsolatedAsset,
   discoverLocalVmDefaults,
   probeHostCapabilities,
   probeSeatbeltEnforcement,
+  profileSatisfies,
   renderVfkitSeatbeltProfile,
   stageLocalVmRound,
   verifyFirecrackerDiskConfig,
@@ -1779,6 +1781,99 @@ describe('verify-pr-vm-host asset staging, rollback, and runner integration', ()
           homeDir: root,
         }),
       ).toThrow(/positive integer/);
+
+      // Profile-aware rootfs discovery, manifest profile parsing, and profileSatisfies matrix
+      expect(Object.keys(PROFILE_ROOTFS_FILENAMES)).toEqual(
+        expect.arrayContaining([
+          'standard',
+          'java',
+          'browser',
+          'full',
+          'minimal',
+        ]),
+      );
+      expect(profileSatisfies('full', 'java')).toBe(true);
+      expect(profileSatisfies('full', 'browser')).toBe(true);
+      expect(profileSatisfies('java', 'standard')).toBe(true);
+      expect(profileSatisfies('java', 'browser')).toBe(false);
+      expect(profileSatisfies('standard', 'java')).toBe(false);
+      expect(profileSatisfies('minimal', 'standard')).toBe(false);
+      expect(profileSatisfies(null, 'standard')).toBe(false);
+
+      const javaImg = join(assetsDir, 'golden-java21.ext4');
+      const javaMan = join(assetsDir, 'golden-java21.manifest.json');
+      const fullImg = join(assetsDir, 'golden-full.ext4');
+      const fullMan = join(assetsDir, 'golden-full.manifest.json');
+      const javaSha = 'b'.repeat(64);
+      const fullSha = 'c'.repeat(64);
+      writeFileSync(javaImg, 'java-rootfs', { mode: 0o444 });
+      writeFileSync(
+        javaMan,
+        `${JSON.stringify({ profile: 'java', imageSha256: javaSha })}\n`,
+        { mode: 0o444 },
+      );
+      writeFileSync(fullImg, 'full-rootfs', { mode: 0o444 });
+      writeFileSync(
+        fullMan,
+        `${JSON.stringify({ profile: 'full', imageSha256: fullSha })}\n`,
+        { mode: 0o444 },
+      );
+
+      const dJava = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(dJava.profile).toBe('java');
+      expect(dJava.rootfsPath).toBe(javaImg);
+      expect(dJava.manifestProfile).toBe('java');
+      expect(dJava.expectedRootfsSha256).toBe(javaSha);
+
+      // browser profile falls back to golden-full.ext4 when golden-browser.ext4 is absent
+      const dBrowser = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'browser',
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(dBrowser.rootfsPath).toBe(fullImg);
+      expect(dBrowser.manifestProfile).toBe('full');
+      expect(dBrowser.expectedRootfsSha256).toBe(fullSha);
+
+      // Profile-specific env override QWEN_VERIFY_VM_ROOTFS_JAVA takes precedence over generic env
+      const customJavaImg = join(root, 'custom-java.ext4');
+      writeFileSync(customJavaImg, 'custom-java', { mode: 0o444 });
+      const dEnvJava = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        env: {
+          PATH: '',
+          QWEN_VERIFY_VM_ROOTFS: rootfs,
+          QWEN_VERIFY_VM_ROOTFS_JAVA: customJavaImg,
+        },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(dEnvJava.rootfsPath).toBe(customJavaImg);
+
+      // Unknown profile fails closed
+      expect(() =>
+        discoverLocalVmDefaults({
+          platform: 'linux',
+          profile: 'unknown-profile',
+          env: { PATH: '' },
+          homeDir: root,
+        }),
+      ).toThrow(/unknown golden rootfs profile/);
     },
   );
 });

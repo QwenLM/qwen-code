@@ -622,6 +622,11 @@ describe('verify-pr-vm-dep-gateway IP, URL, and DNS-rebinding guards (D3 / §12.
           res.end('{"name":"tiny-pkg","version":"1.0.0"}');
           return;
         }
+        if (req.url === '/com/example/demo/1.0/demo-1.0.pom') {
+          res.writeHead(200, { 'content-type': 'application/xml' });
+          res.end('<project><artifactId>demo</artifactId></project>');
+          return;
+        }
         res.writeHead(404);
         res.end('missing');
       });
@@ -702,6 +707,24 @@ with urllib.request.urlopen(reg.rstrip("/") + "/tiny-pkg", timeout=10) as resp:
     ok_status = resp.status
     ok_body = resp.read().decode("utf-8")
 
+# Verify guest workload wrote $HOME/.m2/settings.xml pointing at the port-55 maven route
+m2_settings = Path(os.environ["HOME"]) / ".m2" / "settings.xml"
+m2_text = m2_settings.read_text(encoding="utf-8") if m2_settings.is_file() else ""
+import xml.etree.ElementTree as ET
+maven_url = ""
+if m2_text:
+    root_xml = ET.fromstring(m2_text)
+    ns = {"m": "http://maven.apache.org/SETTINGS/1.0.0"}
+    url_el = root_xml.find(".//m:mirror/m:url", ns)
+    if url_el is not None and url_el.text:
+        maven_url = url_el.text.strip()
+maven_status = None
+maven_body = ""
+if maven_url:
+    with urllib.request.urlopen(maven_url.rstrip("/") + "/com/example/demo/1.0/demo-1.0.pom", timeout=10) as resp:
+        maven_status = resp.status
+        maven_body = resp.read().decode("utf-8")
+
 # Attempt unapproved mirror route (must be 403)
 bad_route_status = None
 try:
@@ -720,8 +743,13 @@ except urllib.error.HTTPError as exc:
 Path(${JSON.stringify(observedPath)}).write_text(json.dumps({
     "registry": reg,
     "replaceHost": os.environ.get("npm_config_replace_registry_host"),
+    "mavenOpts": os.environ.get("MAVEN_OPTS"),
+    "home": os.environ.get("HOME"),
     "okStatus": ok_status,
     "okBody": ok_body,
+    "hasM2MirrorAll": "<mirrorOf>*</mirrorOf>" in m2_text,
+    "mavenStatus": maven_status,
+    "mavenBody": maven_body,
     "badRouteStatus": bad_route_status,
     "postStatus": post_status,
 }))
@@ -789,6 +817,10 @@ print(f"stdout trace registry={reg} auth={api_tok}")
             npm: {
               baseUrl: `http://npm.mirror.test:${npmPort}`,
               allowedHosts: ['npm.mirror.test'],
+            },
+            maven: {
+              baseUrl: `http://maven.mirror.test:${npmPort}`,
+              allowedHosts: ['maven.mirror.test'],
             },
           },
           resolveHost: async () => [{ address: '127.0.0.1', family: 4 }],
@@ -862,7 +894,7 @@ print(f"stdout trace registry={reg} auth={api_tok}")
       expect(res.ok, JSON.stringify(res, null, 2)).toBe(true);
       expect(res.checkExitCode).toBe(0);
       expect(res.teardownStatus).toBe('destroyed');
-      expect(res.depGatewayStats.acceptedRequests).toBe(1);
+      expect(res.depGatewayStats.acceptedRequests).toBe(2);
       expect(res.depGatewayStats.rejectedHost).toBe(1);
       expect(res.depGatewayStats.rejectedMethod).toBe(1);
 
@@ -870,8 +902,17 @@ print(f"stdout trace registry={reg} auth={api_tok}")
       expect(obs.replaceHost).toBe('always');
       expect(obs.okStatus).toBe(200);
       expect(obs.okBody).toBe('{"name":"tiny-pkg","version":"1.0.0"}');
+      expect(obs.hasM2MirrorAll).toBe(true);
+      expect(obs.mavenOpts).toBe(`-Duser.home=${obs.home}`);
+      expect(obs.mavenStatus).toBe(200);
+      expect(obs.mavenBody).toContain('<artifactId>demo</artifactId>');
       expect(obs.badRouteStatus).toBe(403);
       expect(obs.postStatus).toBe(405);
+
+      const workloadSummary = JSON.parse(
+        readFileSync(join(vaultDir, 'logs', 'workload-summary.json'), 'utf8'),
+      );
+      expect(workloadSummary.mavenMirrorConfigured).toBe(true);
 
       const runtimeLog = JSON.parse(
         readFileSync(join(vaultDir, 'logs', 'guest-runtime.json'), 'utf8'),

@@ -48,9 +48,11 @@ import {
   DEFAULT_DEP_VSOCK_PORT,
 } from './verify-pr-vm-dep-gateway.mjs';
 import {
+  PROFILE_ROOTFS_FILENAMES,
   canonicalizePreservingLeaf,
   discoverLocalVmDefaults,
   probeHostCapabilities,
+  profileSatisfies,
 } from './verify-pr-vm-host.mjs';
 import {
   buildFirecrackerLaunchPlan,
@@ -67,41 +69,79 @@ const GUARD_SCRIPT = fileURLToPath(
 );
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
+const OID_RE = /^[0-9a-f]{40}$/;
 const REPO_RE = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/;
 const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,199}$/;
 const DEFAULT_CPUS = 2;
 const DEFAULT_MEM_MIB = 2048;
+export const PROFILE_DEFAULT_MEM_MIB = Object.freeze({
+  standard: DEFAULT_MEM_MIB,
+  minimal: DEFAULT_MEM_MIB,
+  java: 4096,
+  browser: 4096,
+  full: 4096,
+});
+const VALID_PROFILES = Object.freeze([
+  'auto',
+  ...Object.keys(PROFILE_ROOTFS_FILENAMES),
+]);
+const JAVA_PR_PATH_RE = /^packages\/(managed-agent-server|sdk-java)\//;
+const BROWSER_PR_PATH_RE = /^packages\/(web-shell|browser-use)\//;
 const DEFAULT_WORKLOAD_TIMEOUT_SEC = 1800;
 const DEFAULT_MAX_REQUESTS = 400;
 const MIN_FSIZE_BYTES = 4 * 1024 * 1024 * 1024;
 const FSIZE_HEADROOM_BYTES = 1024 * 1024 * 1024;
 const HASH_CHUNK_BYTES = 256 * 1024;
 
+export function selectProfileForChangedFiles(changedFiles) {
+  const matchedJava = [];
+  const matchedBrowser = [];
+  for (const rawPath of Array.isArray(changedFiles) ? changedFiles : []) {
+    if (typeof rawPath !== 'string') continue;
+    const normalized = rawPath.replace(/^\.\//, '').trim();
+    if (!normalized || /\.md$/i.test(normalized)) continue;
+    if (JAVA_PR_PATH_RE.test(normalized)) matchedJava.push(normalized);
+    if (BROWSER_PR_PATH_RE.test(normalized)) matchedBrowser.push(normalized);
+  }
+  let profile = 'standard';
+  if (matchedJava.length > 0 && matchedBrowser.length > 0) {
+    profile = 'full';
+  } else if (matchedJava.length > 0) {
+    profile = 'java';
+  } else if (matchedBrowser.length > 0) {
+    profile = 'browser';
+  }
+  return { profile, matchedJava, matchedBrowser };
+}
+
 const HELP = `Usage:
-  node scripts/verify-pr-vm-local.mjs --preflight [vm-options]
+  node scripts/verify-pr-vm-local.mjs --preflight [--profile standard|java|browser|full|minimal] [vm-options]
   node scripts/verify-pr-vm-local.mjs <pr> --repo <owner>/<repo> --pr-clone <dir> \\
+    [--profile auto|standard|java|browser|full|minimal] \\
     [--model <model-id>] [--upstream-url <url>] [--api-key-file <path>] \\
     [--out-dir <host-dir>] [--jail-base-dir <short-dir>] \\
     [--skip-prepare --context <path> --context-sha256 <64hex>] [--skip-guard] \\
     [--previous-report <file>] [--local-owner] [--sponsored] [vm-options]
 
 VM options:
+  --profile <name>              Golden image profile: auto | standard | java | browser | full | minimal
   --backend firecracker|vfkit   Preferred hardware backend (never downgrades)
   --kernel <path>               Golden Linux kernel (non-symlink regular file)
   --rootfs <path>               Golden ext4 rootfs (non-symlink regular file)
   --initramfs <path>            Golden initramfs (required for macOS vfkit)
-  --manifest <path>             Golden image manifest JSON (pins imageSha256)
+  --manifest <path>             Golden image manifest JSON (pins imageSha256 & profile)
   --firecracker-bin <path>      Explicit firecracker binary (non-symlink)
   --jailer-bin <path>           Explicit jailer binary (non-symlink)
   --vfkit-bin <path>            Explicit vfkit binary (non-symlink)
   --vmm-uid <n>                 Linux non-root VMM UID (default: 65534)
   --vmm-gid <n>                 Linux non-root VMM GID (default: /dev/kvm group or 65534)
   --cpus <n>                    Guest vCPU count (default: ${DEFAULT_CPUS})
-  --mem-mib <n>                 Guest RAM in MiB (default: ${DEFAULT_MEM_MIB})
+  --mem-mib <n>                 Guest RAM in MiB (default: ${DEFAULT_MEM_MIB} standard/minimal, 4096 java/browser/full)
   --workload-timeout <sec>      Guest workload timeout in seconds (default: ${DEFAULT_WORKLOAD_TIMEOUT_SEC})
   --max-requests <n>            Per-round model proxy request cap (default: ${DEFAULT_MAX_REQUESTS})
   --enable-dep-gateway          Enable opt-in host allowlist dependency gateway (vsock port 55)
   --dep-npm-mirror <url>        Override npm mirror URL for dependency gateway (implies --enable-dep-gateway)
+  --dep-maven-mirror <url>      Override Maven mirror URL for dependency gateway (implies --enable-dep-gateway)
   --dep-allow-host <host>       Additional allowlisted redirect/CDN hostname (implies --enable-dep-gateway)
 
 Model API key is never accepted on CLI argv; provide REVIEW_OPENAI_API_KEY in
@@ -139,6 +179,7 @@ export function parseLocalCliArgs(argv) {
     previousReportPath: null,
     localOwner: false,
     sponsored: false,
+    profile: 'standard',
     preferredBackend: null,
     kernelPath: null,
     rootfsPath: null,
@@ -150,11 +191,12 @@ export function parseLocalCliArgs(argv) {
     vmmUid: null,
     vmmGid: null,
     cpus: DEFAULT_CPUS,
-    memMib: DEFAULT_MEM_MIB,
+    memMib: null,
     workloadTimeout: DEFAULT_WORKLOAD_TIMEOUT_SEC,
     maxRequests: DEFAULT_MAX_REQUESTS,
     enableDepGateway: false,
     depNpmMirror: null,
+    depMavenMirror: null,
     depAllowedHosts: [],
     error: null,
   };
@@ -194,6 +236,21 @@ export function parseLocalCliArgs(argv) {
       if (v === null) return opts;
       opts.depNpmMirror = v;
       opts.enableDepGateway = true;
+      i += 1;
+    } else if (arg === '--dep-maven-mirror') {
+      const v = take(arg, i);
+      if (v === null) return opts;
+      opts.depMavenMirror = v;
+      opts.enableDepGateway = true;
+      i += 1;
+    } else if (arg === '--profile') {
+      const v = take(arg, i);
+      if (v === null) return opts;
+      if (!VALID_PROFILES.includes(v)) {
+        opts.error = `--profile must be ${VALID_PROFILES.join(' | ')}`;
+        return opts;
+      }
+      opts.profile = v;
       i += 1;
     } else if (arg === '--dep-allow-host') {
       const v = take(arg, i);
@@ -364,6 +421,10 @@ export function parseLocalCliArgs(argv) {
   }
 
   if (opts.preflight) {
+    if (opts.profile === 'auto') {
+      opts.error =
+        '--profile auto requires a PR round; pass an explicit profile (standard | java | browser | full | minimal) with --preflight';
+    }
     return opts;
   }
 
@@ -610,6 +671,7 @@ export function preflightLocalMicrovm({
   env = process.env,
   homeDir = null,
   kvmDevice = '/dev/kvm',
+  profile = 'standard',
   preferredBackend = null,
   firecrackerBin = null,
   jailerBin = null,
@@ -630,6 +692,7 @@ export function preflightLocalMicrovm({
     env,
     homeDir,
     kvmDevice,
+    profile,
     firecrackerBin,
     jailerBin,
     vfkitBin,
@@ -696,6 +759,16 @@ export function preflightLocalMicrovm({
 
   if (defaults.manifestError) {
     missing.push(defaults.manifestError);
+  } else if (defaults.manifestPath) {
+    if (defaults.manifestProfile !== null) {
+      if (!profileSatisfies(defaults.manifestProfile, profile)) {
+        missing.push(
+          `manifest-profile-mismatch:${defaults.manifestProfile}!=${profile}`,
+        );
+      }
+    } else if (profile !== 'standard' && profile !== 'minimal') {
+      missing.push(`manifest-profile-missing:${profile}`);
+    }
   }
 
   return {
@@ -703,6 +776,7 @@ export function preflightLocalMicrovm({
     backend: selection.backend,
     platform,
     arch,
+    profile,
     missing,
     defaults,
     probe,
@@ -715,6 +789,7 @@ export function preflightLocalMicrovm({
         ? initramfsCheck.path
         : defaults.initramfsPath,
       manifestPath: defaults.manifestPath,
+      manifestProfile: defaults.manifestProfile,
       expectedRootfsSha256: defaults.expectedRootfsSha256,
     },
   };
@@ -789,6 +864,7 @@ export async function runLocalMicrovmRound({
   previousReportPath = null,
   localOwner = false,
   sponsored = false,
+  profile = 'standard',
   preferredBackend = null,
   kernelPath = null,
   rootfsPath = null,
@@ -800,11 +876,12 @@ export async function runLocalMicrovmRound({
   vmmUid = null,
   vmmGid = null,
   cpus = DEFAULT_CPUS,
-  memMib = DEFAULT_MEM_MIB,
+  memMib = null,
   workloadTimeout = DEFAULT_WORKLOAD_TIMEOUT_SEC,
   maxRequests = DEFAULT_MAX_REQUESTS,
   enableDepGateway = false,
   depNpmMirror = null,
+  depMavenMirror = null,
   depAllowedHosts = [],
   depGatewayOptions = null,
   env = process.env,
@@ -823,6 +900,17 @@ export async function runLocalMicrovmRound({
 } = {}) {
   const startedAt = Date.now();
   const errors = [];
+
+  if (!VALID_PROFILES.includes(profile)) {
+    return {
+      ok: false,
+      stage: 'validate',
+      errors: [
+        `invalid --profile ${JSON.stringify(profile)} (expected ${VALID_PROFILES.join(' | ')})`,
+      ],
+      elapsedMs: Date.now() - startedAt,
+    };
+  }
 
   // 1. Validate PR clone and model credentials before any side effects.
   const absClone = resolve(prClone);
@@ -895,67 +983,90 @@ export async function runLocalMicrovmRound({
     }
   }
 
-  // 2. Host preflight (never silently downgrades).
-  const preflight = preflightLocalMicrovm({
-    platform,
-    arch,
-    env,
-    homeDir,
-    kvmDevice,
-    preferredBackend,
-    firecrackerBin,
-    jailerBin,
-    vfkitBin,
-    kernelPath,
-    rootfsPath,
-    initramfsPath,
-    manifestPath,
-    vmmUid,
-    vmmGid,
-    standardBinDirs,
-    assetSearchDirs,
-    probeCapabilities,
-  });
-  if (!preflight.ready) {
-    return {
-      ok: false,
-      stage: 'preflight',
-      backend: preflight.backend,
-      preflight,
-      errors: [
-        `local microVM host is not ready (refusing silent downgrade): ${preflight.missing.join('; ')}`,
-      ],
-      elapsedMs: Date.now() - startedAt,
-    };
-  }
-
-  // Pin golden rootfs digest if a manifest provided imageSha256.
-  if (preflight.assets.expectedRootfsSha256) {
-    try {
-      const actualRootfs = sha256ChunkedSingleLinkFile(
-        preflight.assets.rootfsPath,
-        'rootfs',
-      );
-      if (actualRootfs.sha256 !== preflight.assets.expectedRootfsSha256) {
-        return {
+  const runPreflightAndPin = (targetProfile) => {
+    const pf = preflightLocalMicrovm({
+      platform,
+      arch,
+      env,
+      homeDir,
+      kvmDevice,
+      profile: targetProfile,
+      preferredBackend,
+      firecrackerBin,
+      jailerBin,
+      vfkitBin,
+      kernelPath,
+      rootfsPath,
+      initramfsPath,
+      manifestPath,
+      vmmUid,
+      vmmGid,
+      standardBinDirs,
+      assetSearchDirs,
+      probeCapabilities,
+    });
+    if (!pf.ready) {
+      return {
+        preflight: pf,
+        failure: {
           ok: false,
           stage: 'preflight',
-          backend: preflight.backend,
+          profile: targetProfile,
+          backend: pf.backend,
+          preflight: pf,
           errors: [
-            `golden rootfs SHA-256 mismatch against manifest: got ${actualRootfs.sha256}, expected ${preflight.assets.expectedRootfsSha256}`,
+            `local microVM host is not ready for profile ${targetProfile} (refusing silent downgrade): ${pf.missing.join('; ')}`,
           ],
           elapsedMs: Date.now() - startedAt,
-        };
-      }
-    } catch (error) {
-      return {
-        ok: false,
-        stage: 'preflight',
-        backend: preflight.backend,
-        errors: [`failed to hash golden rootfs: ${error.message}`],
-        elapsedMs: Date.now() - startedAt,
+        },
       };
     }
+    if (pf.assets.expectedRootfsSha256) {
+      try {
+        const actualRootfs = sha256ChunkedSingleLinkFile(
+          pf.assets.rootfsPath,
+          'rootfs',
+        );
+        if (actualRootfs.sha256 !== pf.assets.expectedRootfsSha256) {
+          return {
+            preflight: pf,
+            failure: {
+              ok: false,
+              stage: 'preflight',
+              profile: targetProfile,
+              backend: pf.backend,
+              errors: [
+                `golden rootfs SHA-256 mismatch against manifest: got ${actualRootfs.sha256}, expected ${pf.assets.expectedRootfsSha256}`,
+              ],
+              elapsedMs: Date.now() - startedAt,
+            },
+          };
+        }
+      } catch (error) {
+        return {
+          preflight: pf,
+          failure: {
+            ok: false,
+            stage: 'preflight',
+            profile: targetProfile,
+            backend: pf.backend,
+            errors: [`failed to hash golden rootfs: ${error.message}`],
+            elapsedMs: Date.now() - startedAt,
+          },
+        };
+      }
+    }
+    return { preflight: pf, failure: null };
+  };
+
+  // 2. Host preflight before prepare when profile is explicit (never silently downgrades).
+  let resolvedProfile = profile;
+  let profileSelection = null;
+  let preflight = null;
+  if (profile !== 'auto') {
+    const check = runPreflightAndPin(profile);
+    if (check.failure) return check.failure;
+    preflight = check.preflight;
   }
 
   // 3. Allocate private host directories outside the PR clone.
@@ -1109,11 +1220,18 @@ export async function runLocalMicrovmRound({
       elapsedMs: Date.now() - startedAt,
     };
   }
-  if (!snapshot.baseRefOid || !snapshot.headRefOid) {
+  if (
+    typeof snapshot.baseRefOid !== 'string' ||
+    typeof snapshot.headRefOid !== 'string' ||
+    !OID_RE.test(snapshot.baseRefOid) ||
+    !OID_RE.test(snapshot.headRefOid)
+  ) {
     return {
       ok: false,
       stage: 'prepare',
-      errors: ['context snapshot missing baseRefOid or headRefOid'],
+      errors: [
+        'context snapshot missing valid 40-hex baseRefOid or headRefOid',
+      ],
       elapsedMs: Date.now() - startedAt,
     };
   }
@@ -1127,6 +1245,51 @@ export async function runLocalMicrovmRound({
       elapsedMs: Date.now() - startedAt,
     };
   }
+
+  if (profile === 'auto') {
+    const diffRes = runCommand(
+      'git',
+      [
+        '-c',
+        'core.hooksPath=/dev/null',
+        '-c',
+        'core.fsmonitor=false',
+        '-c',
+        'core.pager=cat',
+        'diff',
+        '--name-only',
+        '-z',
+        '--no-renames',
+        snapshot.baseRefOid,
+        snapshot.headRefOid,
+        '--',
+      ],
+      { cwd: realClone, env: hostToolEnv, timeout: 30_000 },
+    );
+    if (diffRes.error || diffRes.status !== 0) {
+      return {
+        ok: false,
+        stage: 'profile-select',
+        errors: [
+          `failed to inspect PR diff for --profile auto (exit ${diffRes.status ?? 'error'}): ${(diffRes.stderr || diffRes.error?.message || '').trim()}`,
+        ],
+        elapsedMs: Date.now() - startedAt,
+      };
+    }
+    const changedFiles = String(diffRes.stdout ?? '')
+      .split('\0')
+      .filter((entry) => entry.length > 0);
+    profileSelection = selectProfileForChangedFiles(changedFiles);
+    resolvedProfile = profileSelection.profile;
+    const check = runPreflightAndPin(resolvedProfile);
+    if (check.failure) {
+      return { ...check.failure, profileSelection };
+    }
+    preflight = check.preflight;
+  }
+
+  const effectiveMemMib =
+    memMib ?? PROFILE_DEFAULT_MEM_MIB[resolvedProfile] ?? DEFAULT_MEM_MIB;
 
   const executionClass =
     snapshot.trustClassification?.executionClass ?? 'hardware-isolated';
@@ -1186,6 +1349,7 @@ export async function runLocalMicrovmRound({
     enableDepGateway ||
       depGatewayOptions ||
       depNpmMirror ||
+      depMavenMirror ||
       (Array.isArray(depAllowedHosts) && depAllowedHosts.length > 0),
   );
 
@@ -1207,7 +1371,7 @@ export async function runLocalMicrovmRound({
       vmmUid: preflight.defaults.vmmUid,
       vmmGid: preflight.defaults.vmmGid,
       cpus,
-      memMib,
+      memMib: effectiveMemMib,
       maxFsizeBytes,
       maxNoFile: 4096,
       guestCid: 3,
@@ -1237,7 +1401,7 @@ export async function runLocalMicrovmRound({
       homeDir: vfRunDir,
       tmpDir: vfRunDir,
       cpus,
-      memMib,
+      memMib: effectiveMemMib,
       vsockPort: 52,
       inputVsockPort: 53,
       modelVsockPort: 54,
@@ -1252,36 +1416,47 @@ export async function runLocalMicrovmRound({
     const mirrors = {
       ...(depGatewayOptions?.mirrors ?? DEFAULT_ALLOWED_MIRRORS),
     };
-    if (depNpmMirror) {
-      let parsedNpm;
+    const applyMirrorOverride = (flag, key, rawUrl) => {
+      let parsed;
       try {
-        parsedNpm = new URL(depNpmMirror);
+        parsed = new URL(rawUrl);
       } catch {
-        return {
-          ok: false,
-          stage: 'validate',
-          errors: [`invalid --dep-npm-mirror URL: ${depNpmMirror}`],
-          elapsedMs: Date.now() - startedAt,
-        };
+        return `invalid ${flag} URL: ${rawUrl}`;
       }
-      if (
-        parsedNpm.protocol !== 'https:' ||
-        parsedNpm.username ||
-        parsedNpm.password
-      ) {
-        return {
-          ok: false,
-          stage: 'validate',
-          errors: [
-            `--dep-npm-mirror must be an https:// URL without embedded credentials (got ${depNpmMirror})`,
-          ],
-          elapsedMs: Date.now() - startedAt,
-        };
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+        return `${flag} must be an https:// URL without embedded credentials (got ${rawUrl})`;
       }
-      mirrors.npm = {
-        baseUrl: depNpmMirror,
-        allowedHosts: [parsedNpm.hostname, ...depAllowedHosts],
+      mirrors[key] = {
+        baseUrl: rawUrl,
+        allowedHosts: [parsed.hostname, ...depAllowedHosts],
       };
+      return null;
+    };
+    if (depNpmMirror) {
+      const err = applyMirrorOverride('--dep-npm-mirror', 'npm', depNpmMirror);
+      if (err) {
+        return {
+          ok: false,
+          stage: 'validate',
+          errors: [err],
+          elapsedMs: Date.now() - startedAt,
+        };
+      }
+    }
+    if (depMavenMirror) {
+      const err = applyMirrorOverride(
+        '--dep-maven-mirror',
+        'maven',
+        depMavenMirror,
+      );
+      if (err) {
+        return {
+          ok: false,
+          stage: 'validate',
+          errors: [err],
+          elapsedMs: Date.now() - startedAt,
+        };
+      }
     }
     resolvedDepGateway = {
       ...(depGatewayOptions ?? {}),
@@ -1423,6 +1598,8 @@ export async function runLocalMicrovmRound({
     ok,
     stage: ok ? 'complete' : roundResult.ok ? 'guard-compare' : 'round',
     runId,
+    profile: resolvedProfile,
+    ...(profileSelection ? { profileSelection } : {}),
     backend: backendChoice.backend,
     executionClass,
     prTrust: snapshot.trustClassification?.prTrust ?? null,
@@ -1463,6 +1640,7 @@ async function main(argv) {
   if (opts.preflight) {
     try {
       const result = preflightLocalMicrovm({
+        profile: opts.profile,
         preferredBackend: opts.preferredBackend,
         firecrackerBin: opts.firecrackerBin,
         jailerBin: opts.jailerBin,
@@ -1499,6 +1677,7 @@ async function main(argv) {
       previousReportPath: opts.previousReportPath,
       localOwner: opts.localOwner,
       sponsored: opts.sponsored,
+      profile: opts.profile,
       preferredBackend: opts.preferredBackend,
       kernelPath: opts.kernelPath,
       rootfsPath: opts.rootfsPath,
@@ -1515,6 +1694,7 @@ async function main(argv) {
       maxRequests: opts.maxRequests,
       enableDepGateway: opts.enableDepGateway,
       depNpmMirror: opts.depNpmMirror,
+      depMavenMirror: opts.depMavenMirror,
       depAllowedHosts: opts.depAllowedHosts,
     });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
