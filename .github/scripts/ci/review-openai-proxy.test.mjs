@@ -165,8 +165,9 @@ test('aborts the upstream when the client drops before its headers', async () =>
       upstreamGone = resolve;
     });
     upstream = createServer(async (req, res) => {
-      for await (const _ of req) {
+      for await (const chunk of req) {
         // Drain the body so the disconnect is observable on the response.
+        void chunk;
       }
       req.socket.on('close', upstreamGone);
       res.socket?.on('close', upstreamGone);
