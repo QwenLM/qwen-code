@@ -11642,6 +11642,18 @@ describe('qwen-triage verify round-3 hardening', () => {
         'retrying once',
       );
     }
+
+    // Skipping prepare also skips `npm run bundle`, so a fresh runner does not
+    // have `dist/cli.js`. The tmux skill must tell agents to run `npm run
+    // bundle` before launching `node dist/cli.js`.
+    const tmuxSkill = readFileSync(
+      '.qwen/skills/tmux-real-user-testing/SKILL.md',
+      'utf8',
+    );
+    const bundleIdx = tmuxSkill.indexOf('npm run bundle');
+    const cliBundleIdx = tmuxSkill.indexOf('node dist/cli.js');
+    expect(bundleIdx).toBeGreaterThan(-1);
+    expect(cliBundleIdx).toBeGreaterThan(bundleIdx);
   });
 
   // The verify comment's retry clause is rendered for real by the publish
