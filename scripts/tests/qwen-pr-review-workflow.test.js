@@ -6994,6 +6994,9 @@ describe('review supersede salvage (#10110)', () => {
       'NODE',
       'MKTEMP',
       'MV',
+      'BWRAP',
+      'MKDIR',
+      'CHMOD',
     ]) {
       const at = run.indexOf(`export QWEN_CI_REAL_${name}=`);
       expect(at, `QWEN_CI_REAL_${name}`).toBeGreaterThan(-1);
@@ -8513,9 +8516,11 @@ describe('review /tmp isolation on self-hosted runners', () => {
     qwenBehavior = 'success',
     plantProxyBin = false,
     breakMkdir = false,
+    breakChmod = false,
     realTimeoutEscalation = false,
     attemptTimeoutOverride,
     removeInnerTimeoutMutant = false,
+    addForegroundMutant = false,
   } = {}) {
     const dir = realpathSync(
       mkdtempSync(join(offTmpTestBase(), 'review-tmp-iso-')),
@@ -8531,6 +8536,7 @@ describe('review /tmp isolation on self-hosted runners', () => {
       const timeoutLog = join(dir, 'timeout.log');
       const qwenLog = join(dir, 'qwen.log');
       const qwenPidFile = join(dir, 'qwen.pid');
+      const grandchildPidFile = join(dir, 'grandchild.pid');
       const attemptFile = join(dir, 'attempts');
       mkdirSync(bin);
       mkdirSync(proxyBin);
@@ -8542,6 +8548,7 @@ describe('review /tmp isolation on self-hosted runners', () => {
       writeFileSync(timeoutLog, '');
       writeFileSync(qwenLog, '');
       writeFileSync(qwenPidFile, '');
+      writeFileSync(grandchildPidFile, '');
       writeFileSync(attemptFile, '');
 
       const writeExe = (parent, name, body) => {
@@ -8551,9 +8558,12 @@ describe('review /tmp isolation on self-hosted runners', () => {
         return p;
       };
 
-      // In `realTimeoutEscalation` mode, model uutils coreutils timeout
-      // (signals only its direct child PID, with real TERM -> KILL escalation)
-      // and bubblewrap 0.11.1 (forks child and forwards neither TERM nor KILL).
+      // In `realTimeoutEscalation` mode, model uutils coreutils timeout 0.10.0:
+      // without --foreground it leads a process group (detached: true) and
+      // group-TERMs `-child.pid` before escalating SIGKILL to `child.pid`;
+      // with --foreground it signals ONLY `child.pid`, leaving descendants
+      // alive. And model bubblewrap 0.11.1 (forks child, forwards neither
+      // TERM nor KILL).
       const realTimeoutBin = realTimeoutEscalation
         ? writeExe(
             bin,
@@ -8564,9 +8574,10 @@ const cp = require("node:child_process");
 const args = process.argv.slice(1);
 fs.appendFileSync(process.env.TIMEOUT_LOG, args.join(" ") + "\\n");
 let i = 0;
+let foreground = false;
 let killAfterMs = 0;
 while (i < args.length && args[i].startsWith("-")) {
-  if (args[i] === "--foreground") { i += 1; continue; }
+  if (args[i] === "--foreground") { foreground = true; i += 1; continue; }
   if (args[i].startsWith("--kill-after=")) {
     killAfterMs = Number.parseFloat(args[i].slice("--kill-after=".length)) * 1000;
     i += 1;
@@ -8576,13 +8587,16 @@ while (i < args.length && args[i].startsWith("-")) {
 }
 const durMs = Number.parseFloat(args[i]) * 1000;
 const cmd = args.slice(i + 1);
-const child = cp.spawn(cmd[0], cmd.slice(1), { stdio: "inherit" });
+const child = cp.spawn(cmd[0], cmd.slice(1), {
+  stdio: "inherit",
+  detached: !foreground,
+});
 let timedOut = false;
 let killed = false;
 let killTimer = null;
 const termTimer = setTimeout(() => {
   timedOut = true;
-  try { process.kill(child.pid, "SIGTERM"); } catch {}
+  try { process.kill(foreground ? child.pid : -child.pid, "SIGTERM"); } catch {}
   if (killAfterMs > 0) {
     killTimer = setTimeout(() => {
       killed = true;
@@ -8627,7 +8641,9 @@ child.on("exit", (code, sig) => {
       const realChmod = writeExe(
         bin,
         'chmod',
-        `#!/bin/bash\nexec "${realUtilityPath('chmod')}" "$@"\n`,
+        breakChmod
+          ? '#!/bin/bash\nexit 1\n'
+          : `#!/bin/bash\nexec "${realUtilityPath('chmod')}" "$@"\n`,
       );
 
       const realBwrap =
@@ -8684,6 +8700,7 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
 
       const realRm = realUtilityPath('rm');
       const realLn = realUtilityPath('ln');
+      const realChmodSys = realUtilityPath('chmod');
       writeExe(
         bin,
         'qwen',
@@ -8699,10 +8716,27 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
                 'exec /bin/sleep 25',
               ].join('\n')
             : '',
+          qwenBehavior === 'grandchild_pipe_hang'
+            ? [
+                'echo "$$" > "$QWEN_PID_FILE"',
+                '/bin/sleep 25 &',
+                'echo "$!" > "$GRANDCHILD_PID_FILE"',
+                'wait',
+              ].join('\n')
+            : '',
           qwenBehavior === 'delete_tmpdir_then_retry'
             ? [
                 'if [ "$n" -eq 1 ]; then',
                 `  "${realRm}" -rf "$REVIEW_SCRATCH_REF"`,
+                '  echo \'{"type":"result","subtype":"error","is_error":true,"result":"transient"}\'',
+                '  exit 0',
+                'fi',
+              ].join('\n')
+            : '',
+          qwenBehavior === 'widen_tmpdir_then_retry'
+            ? [
+                'if [ "$n" -eq 1 ]; then',
+                `  "${realChmodSys}" 0777 "$REVIEW_SCRATCH_REF"`,
                 '  echo \'{"type":"result","subtype":"error","is_error":true,"result":"transient"}\'',
                 '  exit 0',
                 'fi',
@@ -8742,7 +8776,7 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
       let loopSource = retryLoopSource();
       if (realTimeoutEscalation) {
         // Compress the 10s SIGKILL grace and 30s outer headroom to 1s / 3s so
-        // the real TERM-immune escalation witness runs in ~2 seconds.
+        // the real timeout witnesses run in ~2 seconds.
         const compressed = loopSource
           .replaceAll('--kill-after=10s', '--kill-after=1s')
           .replace('attempt_timeout + 30', 'attempt_timeout + 3');
@@ -8750,8 +8784,16 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
         loopSource = compressed;
         if (removeInnerTimeoutMutant) {
           const mutated = loopSource.replace(
-            '"${QWEN_CI_REAL_TIMEOUT:-timeout}" --foreground --kill-after=1s "${attempt_timeout}s"',
+            '"${QWEN_CI_REAL_TIMEOUT:-timeout}" --kill-after=1s "${attempt_timeout}s"',
             '',
+          );
+          expect(mutated).not.toBe(loopSource);
+          loopSource = mutated;
+        }
+        if (addForegroundMutant) {
+          const mutated = loopSource.replace(
+            '"${QWEN_CI_REAL_TIMEOUT:-timeout}" --kill-after=1s "${attempt_timeout}s"',
+            '"${QWEN_CI_REAL_TIMEOUT:-timeout}" --foreground --kill-after=1s "${attempt_timeout}s"',
           );
           expect(mutated).not.toBe(loopSource);
           loopSource = mutated;
@@ -8820,6 +8862,7 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
           TIMEOUT_LOG: timeoutLog,
           QWEN_LOG: qwenLog,
           QWEN_PID_FILE: qwenPidFile,
+          GRANDCHILD_PID_FILE: grandchildPidFile,
           ATTEMPT_FILE: attemptFile,
           REVIEW_SCRATCH_REF: scratch,
           EXTERNAL_TARGET_REF: externalTarget,
@@ -8827,22 +8870,25 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
         encoding: 'utf8',
       });
 
-      const qwenPidText = readFileSync(qwenPidFile, 'utf8').trim();
-      let qwenStillAlive = false;
-      if (qwenPidText) {
-        const pid = Number(qwenPidText);
+      const checkAndReapPidFile = (pidFile) => {
+        const text = readFileSync(pidFile, 'utf8').trim();
+        if (!text) return false;
+        const pid = Number(text);
         try {
           process.kill(pid, 0);
-          qwenStillAlive = true;
           try {
             process.kill(pid, 'SIGKILL');
           } catch {
             // Best-effort cleanup of survivor in mutant arm.
           }
+          return true;
         } catch {
-          qwenStillAlive = false;
+          return false;
         }
-      }
+      };
+
+      const qwenStillAlive = checkAndReapPidFile(qwenPidFile);
+      const grandchildStillAlive = checkAndReapPidFile(grandchildPidFile);
 
       const bwrapLines = readFileSync(bwrapLog, 'utf8')
         .split('\n')
@@ -8863,6 +8909,7 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
         timeoutLines,
         qwenLines,
         qwenStillAlive,
+        grandchildStillAlive,
         scratch,
         workDir: realpathSync(workDir),
         scratchExists: existsSync(scratch),
@@ -8878,22 +8925,7 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
     }
   }
 
-  it('pins real bwrap, mkdir, and chmod before configure_qwen_network prepends $proxy_bin to PATH', () => {
-    const run = runReviewStep();
-    const prepend = run.indexOf('export PATH="$proxy_bin:$PATH"');
-    const pinBwrap = run.indexOf('export QWEN_CI_REAL_BWRAP="$real_bwrap"');
-    const pinMkdir = run.indexOf('export QWEN_CI_REAL_MKDIR="$real_mkdir"');
-    const pinChmod = run.indexOf('export QWEN_CI_REAL_CHMOD="$real_chmod"');
-    expect(prepend).toBeGreaterThan(-1);
-    expect(pinBwrap).toBeGreaterThan(-1);
-    expect(pinMkdir).toBeGreaterThan(-1);
-    expect(pinChmod).toBeGreaterThan(-1);
-    expect(pinBwrap).toBeLessThan(prepend);
-    expect(pinMkdir).toBeLessThan(prepend);
-    expect(pinChmod).toBeLessThan(prepend);
-  });
-
-  it('bind-mounts TMPDIR over /tmp via bwrap with inner foreground timeout and outer headroom on self-hosted runners', () => {
+  it('bind-mounts TMPDIR over /tmp via bwrap with inner group-leading timeout and outer headroom on self-hosted runners', () => {
     const res = runTmpIsolationScenario({ runnerEnvironment: 'self-hosted' });
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).toContain(
@@ -8905,19 +8937,21 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
     );
     expect(res.bwrapLines[1]).toMatch(
       new RegExp(
-        `^--dev-bind / / --bind ${res.scratch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} /tmp --chdir ${res.workDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} --setenv TMPDIR ${res.scratch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} -- .*timeout --foreground --kill-after=10s \\d+s qwen `,
+        `^--dev-bind / / --bind ${res.scratch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} /tmp --chdir ${res.workDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} --setenv TMPDIR ${res.scratch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} -- .*timeout --kill-after=10s \\d+s qwen `,
       ),
     );
     // Outer timeout carries +30s headroom over the inner attempt_timeout so the
-    // inner timeout always runs its --kill-after=10s escalation first.
+    // inner timeout always runs its --kill-after=10s escalation first, and the
+    // inner timeout omits --foreground so it leads and signals qwen's group.
     expect(res.timeoutLines).toHaveLength(2);
     const outerSec = Number(
       res.timeoutLines[0].match(/--kill-after=10s (\d+)s/)?.[1],
     );
     const innerSec = Number(
-      res.timeoutLines[1].match(/--foreground --kill-after=10s (\d+)s/)?.[1],
+      res.timeoutLines[1].match(/--kill-after=10s (\d+)s/)?.[1],
     );
     expect(outerSec).toBe(innerSec + 30);
+    expect(res.timeoutLines[1]).not.toContain('--foreground');
     for (const line of res.bwrapLines) {
       expect(line).not.toContain('--die-with-parent');
       expect(line).not.toContain('--new-session');
@@ -8927,29 +8961,220 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
     expect(res.qwenLines).toEqual([`attempt=1 tmpdir=${res.scratch}`]);
   });
 
-  it('kills a TERM-immune agent inside bwrap via inner timeout SIGKILL escalation and closes the tee pipe (R1-1)', () => {
-    const fixed = runTmpIsolationScenario({
+  it('kills both TERM-immune qwen and backgrounded grandchildren inside bwrap on timeout (R1-1)', () => {
+    // 1. TERM-immune direct qwen must be SIGKILLed by inner timeout.
+    const termImmune = runTmpIsolationScenario({
       runnerEnvironment: 'self-hosted',
       qwenBehavior: 'term_immune_hang',
       realTimeoutEscalation: true,
       attemptTimeoutOverride: 1,
     });
-    expect(fixed.timedOut).toBe(false);
-    expect(fixed.status, fixed.stderr).toBe(0);
-    expect(fixed.stdout).toContain('OUTCOME=timeout');
-    expect(fixed.qwenStillAlive).toBe(false);
+    expect(termImmune.timedOut).toBe(false);
+    expect(termImmune.status, termImmune.stderr).toBe(0);
+    expect(termImmune.stdout).toContain('OUTCOME=timeout');
+    expect(termImmune.qwenStillAlive).toBe(false);
 
-    // Discriminating mutant witness: removing the inner timeout causes the
-    // TERM-immune agent to survive bwrap death and wedge the tee pipe.
-    const mutant = runTmpIsolationScenario({
+    // Mutant 1: removing inner timeout lets TERM-immune qwen survive bwrap death.
+    const noInnerMutant = runTmpIsolationScenario({
       runnerEnvironment: 'self-hosted',
       qwenBehavior: 'term_immune_hang',
       realTimeoutEscalation: true,
       attemptTimeoutOverride: 1,
       removeInnerTimeoutMutant: true,
     });
-    expect(mutant.timedOut).toBe(true);
-    expect(mutant.qwenStillAlive).toBe(true);
+    expect(noInnerMutant.timedOut).toBe(true);
+    expect(noInnerMutant.qwenStillAlive).toBe(true);
+
+    // 2. Backgrounded grandchild holding stdout pipe must be group-TERMed by
+    // inner timeout (without --foreground) so the tee pipe closes cleanly.
+    const grandchild = runTmpIsolationScenario({
+      runnerEnvironment: 'self-hosted',
+      qwenBehavior: 'grandchild_pipe_hang',
+      realTimeoutEscalation: true,
+      attemptTimeoutOverride: 1,
+    });
+    expect(grandchild.timedOut).toBe(false);
+    expect(grandchild.status, grandchild.stderr).toBe(0);
+    expect(grandchild.stdout).toContain('OUTCOME=timeout');
+    expect(grandchild.qwenStillAlive).toBe(false);
+    expect(grandchild.grandchildStillAlive).toBe(false);
+
+    // Mutant 2: adding --foreground to inner timeout leaves the grandchild
+    // alive holding the tee pipe open (the R2 critical regression).
+    const fgMutant = runTmpIsolationScenario({
+      runnerEnvironment: 'self-hosted',
+      qwenBehavior: 'grandchild_pipe_hang',
+      realTimeoutEscalation: true,
+      attemptTimeoutOverride: 1,
+      addForegroundMutant: true,
+    });
+    expect(fgMutant.timedOut).toBe(true);
+    expect(fgMutant.grandchildStillAlive).toBe(true);
+  });
+
+  it('reaps a TERM-immune inner timeout process group below attempt_pgid on supersede cede without touching concurrent runs (R1-1 / R25-1)', () => {
+    if (!realPkillPath || !realPgrepPath) return;
+    const dir = realpathSync(
+      mkdtempSync(join(offTmpTestBase(), 'review-supersede-2hop-')),
+    );
+    let decoyPid = 0;
+    try {
+      const bin = join(dir, 'bin');
+      const salvageDir = join(dir, 'salvage');
+      const innerPidFile = join(dir, 'inner-qwen.pid');
+      const innerGrandchildFile = join(dir, 'inner-grandchild.pid');
+      const decoyPidFile = join(dir, 'decoy.pid');
+      mkdirSync(bin);
+      mkdirSync(salvageDir);
+      writeFileSync(join(salvageDir, 'attempt-start'), '1000\n');
+
+      const writeExe = (name, body) => {
+        const p = join(bin, name);
+        writeFileSync(p, body);
+        chmodSync(p, 0o755);
+        return p;
+      };
+      const ghStub = writeExe(
+        'gh',
+        '#!/bin/bash\necho "2222222222222222222222222222222222222222"\n',
+      );
+      const dateStub = writeExe('date', '#!/bin/bash\necho 1005\n');
+      const sleepStub = writeExe(
+        'sleep',
+        '#!/bin/bash\nif [ "${1:-}" = "15" ]; then /bin/sleep 0.2; else /bin/sleep 0.1; fi\n',
+      );
+
+      // Concurrent unrelated process carrying the same REVIEW_URL outside this
+      // shell's child tree (R25-1: watcher must NOT kill it).
+      const url = 'https://github.com/QwenLM/qwen-code/pull/18686';
+      const decoy = spawnSync(
+        'bash',
+        [
+          '-c',
+          `bash -c 'trap "" TERM; exec /bin/sleep 30' -- "${url}" >/dev/null 2>&1 & echo $! > "${decoyPidFile}"`,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(decoy.status).toBe(0);
+      decoyPid = Number(readFileSync(decoyPidFile, 'utf8').trim());
+      expect(decoyPid).toBeGreaterThan(0);
+
+      // Extract the real supersede_watcher + helpers from Run review.
+      const run = runReviewStep();
+      const readHeadFn = run.match(/read_head_signal\(\) \{[\s\S]*?\n\}/)?.[0];
+      const writeSigFn = run.match(/write_signal\(\) \{[\s\S]*?\n\}/)?.[0];
+      const salvageFn = run.match(/salvage_eligible\(\) \{[\s\S]*?\n\}/)?.[0];
+      const watcherStart = run.indexOf('supersede_watcher() {');
+      const watcherEnd = run.indexOf('\nWATCHER_PID=""', watcherStart);
+      expect(readHeadFn).toBeTruthy();
+      expect(writeSigFn).toBeTruthy();
+      expect(salvageFn).toBeTruthy();
+      expect(watcherStart).toBeGreaterThan(-1);
+      expect(watcherEnd).toBeGreaterThan(watcherStart);
+      const watcherFn = run.slice(watcherStart, watcherEnd);
+
+      // Build a 3-hop child tree directly under this bash shell ($$):
+      //   $$ -> outer_timeout (pgid P1, cmdline has REVIEW_URL)
+      //      -> bwrap_shim (pgid P1)
+      //      -> inner_group_leader (detached new pgid P3!)
+      //         -> TERM-immune qwen + TERM-immune grandchild holding stdout pipe
+      const innerLauncher = writeExe(
+        'inner-launcher',
+        `#!/bin/bash\nexec "${process.execPath}" -e '
+const cp = require("node:child_process");
+const child = cp.spawn("bash", ["-c", "trap \\"\\" TERM; (trap \\"\\" TERM; exec /bin/sleep 25) & echo $! > \\"$INNER_GRANDCHILD_FILE\\"; echo $$ > \\"$INNER_PID_FILE\\"; exec /bin/sleep 25"], { stdio: "inherit", detached: true });
+child.on("exit", (c) => process.exit(c ?? 1));
+' -- "$@"\n`,
+      );
+      const bwrapShim = writeExe(
+        'bwrap-shim',
+        `#!/bin/bash\n"${innerLauncher}" "$@" & wait\n`,
+      );
+      const outerWrapper = writeExe(
+        'outer-wrapper',
+        `#!/bin/bash\n"${bwrapShim}" "$@" & wait\n`,
+      );
+
+      const harness = [
+        'set -uo pipefail',
+        `export SALVAGE_DIR="${salvageDir}"`,
+        `export COMPOSED_ARTIFACT="${join(dir, 'composed.json')}"`,
+        `export SUPERSEDE_FILE="${join(salvageDir, 'superseded')}"`,
+        `export QWEN_CI_REVIEW_SALVAGE_OK_FILE="${join(salvageDir, 'salvage-ok')}"`,
+        `export REVIEW_URL="${url}"`,
+        'export PR_NUMBER="18686"',
+        'export REPO="QwenLM/qwen-code"',
+        'export EXPECTED_HEAD_SHA="1111111111111111111111111111111111111111"',
+        'export START_TS="1000"',
+        'export BUDGET_SECONDS="10800"',
+        'export SALVAGE_ELAPSED_PERCENT="50"',
+        'export SALVAGE_POLL_SECONDS="1"',
+        'export DOCS_ONLY_MEDIUM="false"',
+        `export QWEN_CI_REAL_GH="${ghStub}"`,
+        `export QWEN_CI_REAL_DATE="${dateStub}"`,
+        `export QWEN_CI_REAL_SLEEP="${sleepStub}"`,
+        `export QWEN_CI_REAL_PGREP="${realPgrepPath}"`,
+        `export QWEN_CI_REAL_PKILL="${realPkillPath}"`,
+        `export QWEN_CI_REAL_ID="${realIdPath}"`,
+        `export QWEN_CI_REAL_MKTEMP="${realUtilityPath('mktemp')}"`,
+        `export QWEN_CI_REAL_MV="${realUtilityPath('mv')}"`,
+        `export QWEN_CI_REAL_RM="${realUtilityPath('rm')}"`,
+        `export QWEN_CI_REAL_TIMEOUT="${realUtilityPath('timeout')}"`,
+        readHeadFn,
+        writeSigFn,
+        salvageFn,
+        watcherFn,
+        // Launch 3-hop tree as a direct child of $$ carrying REVIEW_URL.
+        `"${outerWrapper}" --prompt "/review ${url}" >/dev/null 2>&1 &`,
+        'outer_pid=$!',
+        // Wait until inner TERM-immune qwen and grandchild have written their PIDs.
+        'for _ in $(seq 1 50); do [ -s "$INNER_PID_FILE" ] && [ -s "$INNER_GRANDCHILD_FILE" ] && break; /bin/sleep 0.05; done',
+        'supersede_watcher',
+        'wait "$outer_pid" 2>/dev/null || true',
+      ].join('\n');
+
+      const res = spawnSync('bash', ['-c', harness], {
+        timeout: 15_000,
+        env: {
+          ...process.env,
+          ...neutralizedRealPins(),
+          INNER_PID_FILE: innerPidFile,
+          INNER_GRANDCHILD_FILE: innerGrandchildFile,
+        },
+        encoding: 'utf8',
+      });
+      expect(res.error).toBeUndefined();
+      expect(res.status, res.stderr).toBe(0);
+
+      const isAlive = (pid) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const innerPid = Number(readFileSync(innerPidFile, 'utf8').trim());
+      const grandchildPid = Number(
+        readFileSync(innerGrandchildFile, 'utf8').trim(),
+      );
+      expect(innerPid).toBeGreaterThan(0);
+      expect(grandchildPid).toBeGreaterThan(0);
+      // Both TERM-immune processes inside the 2-hop inner group must be dead.
+      expect(isAlive(innerPid)).toBe(false);
+      expect(isAlive(grandchildPid)).toBe(false);
+      // Concurrent unrelated process carrying the same URL must remain alive.
+      expect(isAlive(decoyPid)).toBe(true);
+    } finally {
+      if (decoyPid > 0) {
+        try {
+          process.kill(decoyPid, 'SIGKILL');
+        } catch {
+          // Already exited.
+        }
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('skips bwrap and inner timeout completely on github-hosted runners', () => {
@@ -9014,13 +9239,32 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
     expect(res.stderr).not.toContain('HIJACKED_CHMOD');
     // 1 startup probe + attempt 1 + attempt 2.
     expect(res.bwrapLines).toHaveLength(3);
-    expect(res.bwrapLines[2]).toContain(
-      '/bin/timeout --foreground --kill-after=10s',
-    );
+    expect(res.bwrapLines[2]).toContain('/bin/timeout --kill-after=10s');
     expect(res.qwenLines).toHaveLength(2);
     expect(res.scratchExists).toBe(true);
     expect(res.scratchIsPlainDir).toBe(true);
     expect(res.scratchMode).toBe(0o700);
+  });
+
+  it('tightens a widened 0777 TMPDIR back to 0700 before retry and fails closed if chmod fails (R2-3)', () => {
+    const widened = runTmpIsolationScenario({
+      qwenBehavior: 'widen_tmpdir_then_retry',
+    });
+    expect(widened.status, widened.stderr).toBe(0);
+    expect(widened.bwrapLines).toHaveLength(3);
+    expect(widened.qwenLines).toHaveLength(2);
+    expect(widened.scratchIsPlainDir).toBe(true);
+    expect(widened.scratchMode).toBe(0o700);
+
+    const chmodBroken = runTmpIsolationScenario({
+      breakChmod: true,
+    });
+    expect(chmodBroken.status).toBe(1);
+    expect(chmodBroken.stderr).toContain('FAIL kind=[infra]');
+    expect(chmodBroken.stderr).toContain(
+      'could not restore plain 0700 scratch directory',
+    );
+    expect(chmodBroken.qwenLines).toHaveLength(0);
   });
 
   it('repairs a symlinked TMPDIR back to a plain 0700 dir before attempt 2 without touching its target (R1-7)', () => {

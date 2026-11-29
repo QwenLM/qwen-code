@@ -1699,11 +1699,11 @@ jobs:
           # Bind-mount $TMPDIR over /tmp on self-hosted runners so agents that
           # hardcode /tmp/* paths write to NVMe scratch instead of exhausting
           # the host's 1M-inode /tmp tmpfs. Omit --die-with-parent (PDEATHSIG
-          # kills on worker-thread exit) and --new-session (keep timeout's
-          # process group intact for supersede_watcher's group KILL). Run an
-          # inner `timeout --foreground` inside bwrap as qwen's direct parent
-          # so uutils timeout's SIGKILL escalation reaches TERM-immune agents
-          # without leaving the outer timeout's process group.
+          # kills on worker-thread exit) and --new-session. Run an inner
+          # `timeout` inside bwrap (without --foreground) so timeout expiration
+          # group-TERMs qwen and all descendants and escalates to SIGKILL;
+          # supersede_watcher walks up to 4 hops below attempt_pgid to signal
+          # this inner group as well.
           REVIEW_TMP_ISOLATED=0
           REVIEW_TMP_DIR=""
           configure_review_tmp_isolation() {
@@ -2244,13 +2244,15 @@ jobs:
                 && [ -d "$REVIEW_TMP_DIR" ] \
                 && "${QWEN_CI_REAL_CHMOD:-chmod}" 700 "$REVIEW_TMP_DIR"; then
                 # Give the outer timeout 30s headroom past the inner timeout's
-                # 10s SIGKILL grace so the inner timeout (qwen's direct parent,
-                # sharing the outer process group via --foreground) always
-                # finishes its SIGKILL escalation first.
+                # 10s SIGKILL grace so the inner timeout (leading its own
+                # process group inside bwrap) group-TERMs qwen and all
+                # descendants and finishes its SIGKILL escalation first;
+                # supersede_watcher walks up to 4 hops below attempt_pgid to
+                # reach this inner group too.
                 outer_timeout=$(( attempt_timeout + 30 ))
                 tmp_bwrap=(
                   "${QWEN_CI_REAL_BWRAP}" --dev-bind / / --bind "$REVIEW_TMP_DIR" /tmp --chdir "$PWD" --setenv TMPDIR "$REVIEW_TMP_DIR" --
-                  "${QWEN_CI_REAL_TIMEOUT:-timeout}" --foreground --kill-after=10s "${attempt_timeout}s"
+                  "${QWEN_CI_REAL_TIMEOUT:-timeout}" --kill-after=10s "${attempt_timeout}s"
                 )
               else
                 set -e
@@ -2595,8 +2597,43 @@ jobs:
               # (R23-2) — and kill is a builtin, so no plant can shadow it.
               attempt_pgid="$("${QWEN_CI_REAL_PGREP:-pgrep}" -U "$("${QWEN_CI_REAL_ID:-id}" -u)" -P "$$" -f "${REVIEW_URL}($|[^0-9])" 2>/dev/null || true)"
               attempt_pgid="${attempt_pgid%%$'\n'*}"
+              # When /tmp isolation wraps qwen with an inner `timeout` inside
+              # bwrap (without --foreground), that inner timeout (or its child)
+              # leads its own process group below attempt_pgid (outer timeout
+              # -> bwrap -> inner timeout -> qwen). Walk up to 4 hops strictly
+              # inside attempt_pgid's subtree before sending TERM so both TERM
+              # and KILL reach qwen and its descendants while staying scoped to
+              # this shell's own attempt (R25-1 / R23-2).
+              local inner_pgids=()
+              if [ -n "$attempt_pgid" ]; then
+                local _uid _parent _child
+                local _frontier=("$attempt_pgid")
+                local _next=()
+                _uid="$("${QWEN_CI_REAL_ID:-id}" -u)"
+                for _ in 1 2 3 4; do
+                  _next=()
+                  for _parent in ${_frontier[@]+"${_frontier[@]}"}; do
+                    while IFS= read -r _child; do
+                      case "$_child" in ''|*[!0-9]*) continue ;; esac
+                      if [ "$_child" != "$attempt_pgid" ] && kill -0 -- "-${_child}" 2>/dev/null; then
+                        inner_pgids+=("$_child")
+                      fi
+                      _next+=("$_child")
+                    done < <("${QWEN_CI_REAL_PGREP:-pgrep}" -U "$_uid" -P "$_parent" 2>/dev/null || true)
+                  done
+                  [ "${#_next[@]}" -gt 0 ] || break
+                  _frontier=("${_next[@]}")
+                done
+              fi
               "${QWEN_CI_REAL_PKILL:-pkill}" -U "$("${QWEN_CI_REAL_ID:-id}" -u)" -P "$$" -TERM -f "${REVIEW_URL}($|[^0-9])" 2>/dev/null || true
+              local _ipgid
+              for _ipgid in ${inner_pgids[@]+"${inner_pgids[@]}"}; do
+                kill -TERM -- "-${_ipgid}" 2>/dev/null || true
+              done
               "${QWEN_CI_REAL_SLEEP:-sleep}" 15
+              for _ipgid in ${inner_pgids[@]+"${inner_pgids[@]}"}; do
+                kill -KILL -- "-${_ipgid}" 2>/dev/null || true
+              done
               if [ -n "$attempt_pgid" ]; then
                 kill -KILL -- "-${attempt_pgid}" 2>/dev/null || true
               fi
@@ -3422,27 +3459,24 @@ jobs:
           if rm -rf -- "$REVIEW_SCRATCH"; then
             echo 'Removed job-owned review scratch directory'
           elif [ ! -L "$REVIEW_SCRATCH" ] && [ -d "$REVIEW_SCRATCH" ]; then
-            rt_real="$(realpath -- "$RUNNER_TEMP" 2>/dev/null || true)"
-            scratch_real="$(realpath -- "$REVIEW_SCRATCH" 2>/dev/null || true)"
-            if [ -n "$rt_real" ] && [ "$scratch_real" = "${rt_real}/qwen-review-scratch.${suffix}" ]; then
-              for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
-                repaired="$({ find "$REVIEW_SCRATCH" -type d ! -perm -u=rwx -exec chmod u+rwx {} + -print 2>/dev/null || true; } | wc -l | tr -d ' ')"
-                [ "${repaired:-0}" -gt 0 ] || break
-              done
+            if rt_real="$(realpath -- "$RUNNER_TEMP" 2>/dev/null)" \
+              && scratch_real="$(realpath -- "$REVIEW_SCRATCH" 2>/dev/null)" \
+              && [ "$scratch_real" != "${rt_real%/}/qwen-review-scratch.${suffix}" ]; then
+              echo '::warning::Refusing to repair review scratch directory: path resolved outside runner temp'
+            else
+              chmod -R u+rwX "$REVIEW_SCRATCH" 2>/dev/null || true
               if rm -rf -- "$REVIEW_SCRATCH"; then
                 echo 'Removed job-owned review scratch directory after repairing read-only permissions'
               elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null \
                 && {
                   sudo -n find "$REVIEW_SCRATCH" -exec chown -h "$(id -u):$(id -g)" {} + 2>/dev/null || true
-                  sudo -n find "$REVIEW_SCRATCH" -type d -exec chmod u+rwx {} + 2>/dev/null || true
+                  sudo -n chmod -R u+rwX "$REVIEW_SCRATCH" 2>/dev/null || true
                   rm -rf -- "$REVIEW_SCRATCH"
                 }; then
                 echo 'Removed job-owned review scratch directory after sudo ownership/permission repair'
               else
                 echo '::error::Could not remove job-owned review scratch directory'
               fi
-            else
-              echo '::error::Could not remove job-owned review scratch directory'
             fi
           else
             echo '::error::Could not remove job-owned review scratch directory'

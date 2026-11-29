@@ -55,33 +55,72 @@ test('review scratch cleanup runs after artifacts and only removes its own direc
     assert.equal(existsSync(scratch), false);
     assert.equal(existsSync(join(sibling, 'keep')), true);
     assert.equal(run(cleanup.run, { REVIEW_SCRATCH: scratch }).status, 0);
-    // Read-only / 0000 nested trees created inside /tmp (= REVIEW_SCRATCH)
-    // must be repaired and removed without touching symlink targets outside
-    // the scratch dir.
+    // Deeply nested (20-level) mode-000 trees created inside /tmp
+    // (= REVIEW_SCRATCH) must be repaired in a single traversal and removed
+    // without touching symlink targets or their contents outside scratch (R2-1, R2-5).
     const readonlyScratch = join(root, 'qwen-review-scratch.readonly');
-    const readonlyOuter = join(readonlyScratch, 'locked');
-    const readonlyInner = join(readonlyOuter, 'inner');
     const externalLocked = join(outside, 'external-locked');
-    mkdirSync(readonlyInner, { recursive: true });
-    writeFileSync(join(readonlyInner, 'file'), 'locked');
     mkdirSync(externalLocked);
+    writeFileSync(join(externalLocked, 'keep'), 'external');
     chmodSync(externalLocked, 0o500);
+    const deepDirs = [];
+    let current = readonlyScratch;
+    for (let level = 1; level <= 20; level += 1) {
+      current = join(current, `d${level}`);
+      deepDirs.push(current);
+    }
+    mkdirSync(current, { recursive: true });
+    writeFileSync(join(current, 'file'), 'locked');
     symlinkSync(externalLocked, join(readonlyScratch, 'escape'));
-    chmodSync(join(readonlyInner, 'file'), 0o444);
-    chmodSync(readonlyInner, 0o000);
-    chmodSync(readonlyOuter, 0o000);
+    chmodSync(join(current, 'file'), 0o444);
+    for (let i = deepDirs.length - 1; i >= 0; i -= 1) {
+      chmodSync(deepDirs[i], 0o000);
+    }
+    chmodSync(readonlyScratch, 0o000);
     try {
       const roCleanup = run(cleanup.run, { REVIEW_SCRATCH: readonlyScratch });
       assert.equal(roCleanup.status, 0);
       assert.equal(existsSync(readonlyScratch), false);
       assert.equal(statSync(externalLocked).mode & 0o200, 0);
+      assert.equal(existsSync(join(externalLocked, 'keep')), true);
       if (process.getuid?.() !== 0) {
         assert.match(roCleanup.stdout, /after repairing read-only permissions/);
       }
     } finally {
       chmodSync(externalLocked, 0o755);
-      if (existsSync(readonlyOuter)) chmodSync(readonlyOuter, 0o755);
-      if (existsSync(readonlyInner)) chmodSync(readonlyInner, 0o755);
+      if (existsSync(readonlyScratch)) chmodSync(readonlyScratch, 0o755);
+      for (const dir of deepDirs) {
+        if (existsSync(dir)) chmodSync(dir, 0o755);
+      }
+    }
+    // Missing/failing realpath must degrade to raw paths and still run the
+    // read-only repair ladder rather than leaving scratch behind (R2-4).
+    const noRealpathScratch = join(root, 'qwen-review-scratch.norealpath');
+    const noRealpathNested = join(noRealpathScratch, 'locked');
+    const noRealpathBin = join(root, 'no-realpath-bin');
+    mkdirSync(noRealpathNested, { recursive: true });
+    mkdirSync(noRealpathBin);
+    writeFileSync(join(noRealpathNested, 'file'), 'locked');
+    writeFileSync(join(noRealpathBin, 'realpath'), '#!/bin/bash\nexit 1\n', {
+      mode: 0o755,
+    });
+    chmodSync(join(noRealpathNested, 'file'), 0o444);
+    chmodSync(noRealpathNested, 0o000);
+    try {
+      const noRealpathCleanup = run(cleanup.run, {
+        REVIEW_SCRATCH: noRealpathScratch,
+        PATH: `${noRealpathBin}:${process.env.PATH}`,
+      });
+      assert.equal(noRealpathCleanup.status, 0);
+      assert.equal(existsSync(noRealpathScratch), false);
+      if (process.getuid?.() !== 0) {
+        assert.match(
+          noRealpathCleanup.stdout,
+          /after repairing read-only permissions/,
+        );
+      }
+    } finally {
+      if (existsSync(noRealpathNested)) chmodSync(noRealpathNested, 0o755);
     }
     for (const invalid of [
       root,
@@ -136,7 +175,7 @@ test('review scratch cleanup runs after artifacts and only removes its own direc
     assert.match(sudoCleanup.stdout, /after sudo ownership\/permission repair/);
     const sudoCalls = readFileSync(sudoLog, 'utf8');
     assert.match(sudoCalls, /-n find .* -exec chown -h /);
-    assert.match(sudoCalls, /-n find .* -type d -exec chmod u\+rwx /);
+    assert.match(sudoCalls, /-n chmod -R u\+rwX /);
     const failedScratch = join(root, 'qwen-review-scratch.failed');
     const bin = join(root, 'bin');
     mkdirSync(failedScratch);
