@@ -2942,79 +2942,85 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
     }
   });
 
-  it('streams SHA-256 for >=2 GiB sourceRootfsPath without hitting Node readFileSync 2 GiB buffer limit', async () => {
-    const root = mkdtempSync('/tmp/qc-2g-rootfs-');
-    tmpDirs.push(root);
-    const { contextPath, contextSha256 } = writeHostContext(root);
-    const kernel = join(root, 'vmlinuz');
-    const bigRootfs = join(root, 'golden-2g.ext4');
-    const workDisk = join(root, 'work.ext4');
-    writeFileSync(kernel, 'kernel');
-    writeFileSync(bigRootfs, '');
-    writeFileSync(workDisk, '');
-    // Create 2 GiB sparse files (0 disk blocks on APFS/ext4/tmpfs) that
-    // exceed Node's readFileSync ERR_FS_FILE_TOO_LARGE limit (2 GiB).
-    truncateSync(bigRootfs, 2 * 1024 * 1024 * 1024);
-    truncateSync(workDisk, 2 * 1024 * 1024 * 1024);
-    const sockDir = join(root, 's');
-    mkdirSync(sockDir, { recursive: true });
+  it.skipIf(process.platform === 'win32')(
+    'streams SHA-256 for >=2 GiB sourceRootfsPath without hitting Node readFileSync 2 GiB buffer limit',
+    async () => {
+      const root = mkdtempSync('/tmp/qc-2g-rootfs-');
+      tmpDirs.push(root);
+      const { contextPath, contextSha256 } = writeHostContext(root);
+      const kernel = join(root, 'vmlinuz');
+      const bigRootfs = join(root, 'golden-2g.ext4');
+      const workDisk = join(root, 'work.ext4');
+      writeFileSync(kernel, 'kernel');
+      writeFileSync(bigRootfs, '');
+      writeFileSync(workDisk, '');
+      // Create 2 GiB sparse files (0 disk blocks on APFS/ext4/tmpfs) that
+      // exceed Node's readFileSync ERR_FS_FILE_TOO_LARGE limit (2 GiB).
+      truncateSync(bigRootfs, 2 * 1024 * 1024 * 1024);
+      truncateSync(workDisk, 2 * 1024 * 1024 * 1024);
+      const sockDir = join(root, 's');
+      mkdirSync(sockDir, { recursive: true });
 
-    const plan = buildVfkitLaunchPlan({
-      runId: 'big-rootfs-01',
-      vfkitBin: '/opt/vfkit',
-      seatbeltProfile: '/opt/vfkit.sb',
-      pocDir: root,
-      socketDir: sockDir,
-      kernelPath: kernel,
-      initramfsPath: kernel,
-      rootfsPath: workDisk,
-      guestLogPath: join(root, 'guest.log'),
-      pidFile: join(root, 'vf.pid'),
-      homeDir: join(root, 'h'),
-      tmpDir: root,
-    });
-    const res = await runHardwareRound({
-      contextPath,
-      contextSha256,
-      launcherDir: join(root, 'launcher'),
-      vaultDir: join(root, 'vault'),
-      approvedRoots: [root],
-      plan,
-      sourceKernelPath: kernel,
-      sourceRootfsPath: bigRootfs,
-      trustedInputDigest: SHA('b'),
-      launchBackend: async ({ collectorSocketPath }) => {
-        const worker = spawn(
-          process.execPath,
-          ['-e', 'setTimeout(()=>{},60000)'],
-          {
-            stdio: 'ignore',
-          },
-        );
-        void sendRoundFiles(
-          collectorSocketPath,
-          Buffer.concat([
-            makeFrame('H', 'report-v1'),
-            makeWholeFile('verdict.txt', 'merge-ready\n'),
-            makeWholeFile('assertions.json', '{"pass":1,"fail":0,"total":1}\n'),
-            makeWholeFile(
-              'report.md',
-              `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Sandboxed vfkit microVM.\n`,
-            ),
-            makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
-            makeFrame('R'),
-          ]),
-        );
-        return {
-          workerPid: worker.pid,
-          workerExe: process.execPath,
-          expectedExeTokens: ['node'],
-          child: worker,
-        };
-      },
-    });
-    expect(res.ok, JSON.stringify(res.errors)).toBe(true);
-    expect(res.sourceRootfsUnchanged).toBe(true);
-    expect(res.checkExitCode).toBe(0);
-  });
+      const plan = buildVfkitLaunchPlan({
+        runId: 'big-rootfs-01',
+        vfkitBin: '/opt/vfkit',
+        seatbeltProfile: '/opt/vfkit.sb',
+        pocDir: root,
+        socketDir: sockDir,
+        kernelPath: kernel,
+        initramfsPath: kernel,
+        rootfsPath: workDisk,
+        guestLogPath: join(root, 'guest.log'),
+        pidFile: join(root, 'vf.pid'),
+        homeDir: join(root, 'h'),
+        tmpDir: root,
+      });
+      const res = await runHardwareRound({
+        contextPath,
+        contextSha256,
+        launcherDir: join(root, 'launcher'),
+        vaultDir: join(root, 'vault'),
+        approvedRoots: [root],
+        plan,
+        sourceKernelPath: kernel,
+        sourceRootfsPath: bigRootfs,
+        trustedInputDigest: SHA('b'),
+        launchBackend: async ({ collectorSocketPath }) => {
+          const worker = spawn(
+            process.execPath,
+            ['-e', 'setTimeout(()=>{},60000)'],
+            {
+              stdio: 'ignore',
+            },
+          );
+          void sendRoundFiles(
+            collectorSocketPath,
+            Buffer.concat([
+              makeFrame('H', 'report-v1'),
+              makeWholeFile('verdict.txt', 'merge-ready\n'),
+              makeWholeFile(
+                'assertions.json',
+                '{"pass":1,"fail":0,"total":1}\n',
+              ),
+              makeWholeFile(
+                'report.md',
+                `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Sandboxed vfkit microVM.\n`,
+              ),
+              makeBinaryFile('evidence/01-ab.png', PNG_BYTES),
+              makeFrame('R'),
+            ]),
+          );
+          return {
+            workerPid: worker.pid,
+            workerExe: process.execPath,
+            expectedExeTokens: ['node'],
+            child: worker,
+          };
+        },
+      });
+      expect(res.ok, JSON.stringify(res.errors)).toBe(true);
+      expect(res.sourceRootfsUnchanged).toBe(true);
+      expect(res.checkExitCode).toBe(0);
+    },
+  );
 });

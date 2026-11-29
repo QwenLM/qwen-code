@@ -702,80 +702,83 @@ describe('verify-pr-vm-lifecycle finalize -> verify-pr-check end-to-end', () => 
     expect(existsSync(join(artifactDir, 'boundary.json'))).toBe(false);
   });
 
-  it('treats an unwaited zombie (<defunct>) worker PID as absent in inspectPidIdentity and reapOwnership without weakening live mismatch checks', async () => {
-    const holder = spawn(
-      'python3',
-      [
-        '-u',
-        '-c',
+  it.skipIf(process.platform === 'win32')(
+    'treats an unwaited zombie (<defunct>) worker PID as absent in inspectPidIdentity and reapOwnership without weakening live mismatch checks',
+    async () => {
+      const holder = spawn(
+        'python3',
         [
-          'import os, sys, time',
-          'pid = os.fork()',
-          'if pid == 0:',
-          '    os._exit(0)',
-          'print(pid, flush=True)',
-          'time.sleep(30)',
-        ].join('\n'),
-      ],
-      { stdio: ['ignore', 'pipe', 'pipe'] },
-    );
-    children.push(holder);
-
-    const zombiePid = await new Promise((resolve, reject) => {
-      let buf = '';
-      holder.stdout.on('data', (chunk) => {
-        buf += chunk.toString('utf8');
-        const nl = buf.indexOf('\n');
-        if (nl !== -1) resolve(Number(buf.slice(0, nl).trim()));
-      });
-      holder.once('exit', (code) =>
-        reject(new Error(`zombie holder exited early: ${code}`)),
+          '-u',
+          '-c',
+          [
+            'import os, sys, time',
+            'pid = os.fork()',
+            'if pid == 0:',
+            '    os._exit(0)',
+            'print(pid, flush=True)',
+            'time.sleep(30)',
+          ].join('\n'),
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe'] },
       );
-    });
-    expect(Number.isInteger(zombiePid) && zombiePid > 1).toBe(true);
+      children.push(holder);
 
-    // Wait briefly for the forked child to enter true OS zombie state.
-    const deadline = Date.now() + 3_000;
-    let st = inspectPidState(zombiePid);
-    while (!st.zombie && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 25));
-      st = inspectPidState(zombiePid);
-    }
-    expect(st).toEqual({ alive: false, zombie: true });
-    expect(inspectPidIdentity(zombiePid)).toBeNull();
+      const zombiePid = await new Promise((resolve, reject) => {
+        let buf = '';
+        holder.stdout.on('data', (chunk) => {
+          buf += chunk.toString('utf8');
+          const nl = buf.indexOf('\n');
+          if (nl !== -1) resolve(Number(buf.slice(0, nl).trim()));
+        });
+        holder.once('exit', (code) =>
+          reject(new Error(`zombie holder exited early: ${code}`)),
+        );
+      });
+      expect(Number.isInteger(zombiePid) && zombiePid > 1).toBe(true);
 
-    const root = makeTmpDir('verify-pr-zombie-reap-');
-    const ownershipPath = join(root, 'ownership.json');
-    writeOwnershipRecord(ownershipPath, {
-      schemaVersion: 'verify-pr-ownership-v1',
-      runId: 'zombie-reap-01',
-      backend: 'vfkit',
-      worker: { pid: zombiePid, expectedExeTokens: ['vfkit'] },
-    });
-    const rep = reapOwnership(ownershipPath, { approvedRoots: [root] });
-    expect(rep.status).toBe('reaped');
-    expect(rep.errors).toEqual([]);
-    expect(rep.processes).toContainEqual({
-      label: 'worker',
-      pid: zombiePid,
-      action: 'already-absent',
-    });
+      // Wait briefly for the forked child to enter true OS zombie state.
+      const deadline = Date.now() + 3_000;
+      let st = inspectPidState(zombiePid);
+      while (!st.zombie && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+        st = inspectPidState(zombiePid);
+      }
+      expect(st).toEqual({ alive: false, zombie: true });
+      expect(inspectPidIdentity(zombiePid)).toBeNull();
 
-    // Control: a genuinely live process with mismatched exe still fails closed.
-    const liveMismatch = spawnSleeper('zombie-control-mismatch');
-    const mismatchOwnership = join(root, 'mismatch-ownership.json');
-    writeOwnershipRecord(mismatchOwnership, {
-      schemaVersion: 'verify-pr-ownership-v1',
-      runId: 'zombie-reap-02',
-      backend: 'vfkit',
-      worker: { pid: liveMismatch.pid, expectedExeTokens: ['vfkit'] },
-    });
-    const mismatchRep = reapOwnership(mismatchOwnership, {
-      approvedRoots: [root],
-    });
-    expect(mismatchRep.status).toBe('failed');
-    expect(mismatchRep.errors.join('\n')).toMatch(
-      new RegExp(`pid-identity-mismatch:worker:${liveMismatch.pid}:`),
-    );
-  });
+      const root = makeTmpDir('verify-pr-zombie-reap-');
+      const ownershipPath = join(root, 'ownership.json');
+      writeOwnershipRecord(ownershipPath, {
+        schemaVersion: 'verify-pr-ownership-v1',
+        runId: 'zombie-reap-01',
+        backend: 'vfkit',
+        worker: { pid: zombiePid, expectedExeTokens: ['vfkit'] },
+      });
+      const rep = reapOwnership(ownershipPath, { approvedRoots: [root] });
+      expect(rep.status).toBe('reaped');
+      expect(rep.errors).toEqual([]);
+      expect(rep.processes).toContainEqual({
+        label: 'worker',
+        pid: zombiePid,
+        action: 'already-absent',
+      });
+
+      // Control: a genuinely live process with mismatched exe still fails closed.
+      const liveMismatch = spawnSleeper('zombie-control-mismatch');
+      const mismatchOwnership = join(root, 'mismatch-ownership.json');
+      writeOwnershipRecord(mismatchOwnership, {
+        schemaVersion: 'verify-pr-ownership-v1',
+        runId: 'zombie-reap-02',
+        backend: 'vfkit',
+        worker: { pid: liveMismatch.pid, expectedExeTokens: ['vfkit'] },
+      });
+      const mismatchRep = reapOwnership(mismatchOwnership, {
+        approvedRoots: [root],
+      });
+      expect(mismatchRep.status).toBe('failed');
+      expect(mismatchRep.errors.join('\n')).toMatch(
+        new RegExp(`pid-identity-mismatch:worker:${liveMismatch.pid}:`),
+      );
+    },
+  );
 });

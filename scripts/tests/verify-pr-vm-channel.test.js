@@ -1009,159 +1009,169 @@ describe('verify-pr-vm-channel input server, revocation, replacement protection,
     }
   });
 
-  it('forces full close after GET manifest and GET bundle for half-open VZ vsock peers, and enforces 512 MiB default + --max-bundle-bytes', async () => {
-    expect(DEFAULT_MAX_BUNDLE_BYTES).toBe(512 * 1024 * 1024);
+  it.skipIf(process.platform === 'win32')(
+    'forces full close after GET manifest and GET bundle for half-open VZ vsock peers, and enforces 512 MiB default + --max-bundle-bytes',
+    async () => {
+      expect(DEFAULT_MAX_BUNDLE_BYTES).toBe(512 * 1024 * 1024);
 
-    const { repoDir, baseRefOid, headRefOid } = makeFixtureRepo();
-    const root = mkdtempSync('/tmp/qc-chan-vz-');
-    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-    const bundlePath = join(root, 'round.bundle');
-    const created = createRoundInputBundle({
-      repoDir,
-      baseRefOid,
-      headRefOid,
-      outPath: bundlePath,
-    });
-    const { manifest } = buildInputManifest({
-      runId: 'vz-full-close',
-      repo: 'QwenLM/qwen-code',
-      pr: 18445,
-      baseRefOid,
-      headRefOid,
-      bundleBytes: created.bundleBytes,
-      bundleSha256: created.bundleSha256,
-    });
-    const inSock = join(root, 'in.sock');
-    const srv = startInputServer({
-      socketPath: inSock,
-      manifest,
-      bundlePath,
-      maxReads: 8,
-    });
-    await srv.ready;
-    cleanups.push(() => srv.close());
+      const { repoDir, baseRefOid, headRefOid } = makeFixtureRepo();
+      const root = mkdtempSync('/tmp/qc-chan-vz-');
+      cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+      const bundlePath = join(root, 'round.bundle');
+      const created = createRoundInputBundle({
+        repoDir,
+        baseRefOid,
+        headRefOid,
+        outPath: bundlePath,
+      });
+      const { manifest } = buildInputManifest({
+        runId: 'vz-full-close',
+        repo: 'QwenLM/qwen-code',
+        pr: 18445,
+        baseRefOid,
+        headRefOid,
+        bundleBytes: created.bundleBytes,
+        bundleSha256: created.bundleSha256,
+      });
+      const inSock = join(root, 'in.sock');
+      const srv = startInputServer({
+        socketPath: inSock,
+        manifest,
+        bundlePath,
+        maxReads: 8,
+      });
+      await srv.ready;
+      cleanups.push(() => srv.close());
 
-    // Keep client write side open (allowHalfOpen) to mirror Apple VZ / vfkit
-    // vsock bridges that do not close back on host SHUT_WR. Verify the server
-    // actively full-closes the fd on both GET manifest and GET bundle.
-    const expectServerFullClose = async (command) => {
-      const sock = net.createConnection({ path: inSock, allowHalfOpen: true });
-      await once(sock, 'connect');
-      sock.write(`${command}\n`);
-      const chunks = [];
-      sock.on('data', (c) => chunks.push(c));
-      await once(sock, 'end');
-      const raw = Buffer.concat(chunks);
-      const nl = raw.indexOf(0x0a);
-      expect(nl).toBeGreaterThan(0);
-      expect(raw.subarray(0, nl).toString('utf8')).toMatch(/^OK \d+$/);
+      // Keep client write side open (allowHalfOpen) to mirror Apple VZ / vfkit
+      // vsock bridges that do not close back on host SHUT_WR. Verify the server
+      // actively full-closes the fd on both GET manifest and GET bundle.
+      const expectServerFullClose = async (command) => {
+        const sock = net.createConnection({
+          path: inSock,
+          allowHalfOpen: true,
+        });
+        await once(sock, 'connect');
+        sock.write(`${command}\n`);
+        const chunks = [];
+        sock.on('data', (c) => chunks.push(c));
+        await once(sock, 'end');
+        const raw = Buffer.concat(chunks);
+        const nl = raw.indexOf(0x0a);
+        expect(nl).toBeGreaterThan(0);
+        expect(raw.subarray(0, nl).toString('utf8')).toMatch(/^OK \d+$/);
 
-      // Once scheduleCloseAfterFinish destroys the server fd (~150ms), writing
-      // on the still-open client side must fail with EPIPE/ECONNRESET instead
-      // of succeeding against an indefinitely half-open server fd.
-      const errCode = await new Promise((resolve) => {
-        const deadline = Date.now() + 1_500;
-        let settled = false;
-        const done = (code) => {
-          if (settled) return;
-          settled = true;
-          sock.destroy();
-          resolve(code);
-        };
-        sock.once('error', (err) => done(err.code ?? String(err)));
-        const probe = () => {
-          if (settled) return;
-          if (Date.now() > deadline) {
-            done('STILL_OPEN');
-            return;
-          }
-          sock.write('x', (err) => {
-            if (err) {
-              done(err.code ?? String(err));
+        // Once scheduleCloseAfterFinish destroys the server fd (~150ms), writing
+        // on the still-open client side must fail with EPIPE/ECONNRESET instead
+        // of succeeding against an indefinitely half-open server fd.
+        const errCode = await new Promise((resolve) => {
+          const deadline = Date.now() + 1_500;
+          let settled = false;
+          const done = (code) => {
+            if (settled) return;
+            settled = true;
+            sock.destroy();
+            resolve(code);
+          };
+          sock.once('error', (err) => done(err.code ?? String(err)));
+          const probe = () => {
+            if (settled) return;
+            if (Date.now() > deadline) {
+              done('STILL_OPEN');
               return;
             }
-            setTimeout(probe, 40);
-          });
-        };
-        setTimeout(probe, 200);
+            sock.write('x', (err) => {
+              if (err) {
+                done(err.code ?? String(err));
+                return;
+              }
+              setTimeout(probe, 40);
+            });
+          };
+          setTimeout(probe, 200);
+        });
+        expect(['EPIPE', 'ECONNRESET']).toContain(errCode);
+      };
+
+      await expectServerFullClose('GET manifest');
+      await expectServerFullClose('GET bundle');
+
+      // Half-close regression: a client that immediately calls SHUT_WR after
+      // sending "GET bundle\n" must still receive the complete async streamed
+      // bundle (without allowHalfOpen: true, Node ends the socket before the
+      // first fs.read chunk is pushed, truncating the payload to 0 bytes).
+      const halfCloseBundle = await new Promise((resolve, reject) => {
+        const sock = net.createConnection({ path: inSock }, () => {
+          sock.end('GET bundle\n');
+        });
+        const chunks = [];
+        sock.on('data', (c) => chunks.push(c));
+        sock.once('error', reject);
+        sock.once('end', () => resolve(Buffer.concat(chunks)));
       });
-      expect(['EPIPE', 'ECONNRESET']).toContain(errCode);
-    };
+      const hcNl = halfCloseBundle.indexOf(0x0a);
+      expect(halfCloseBundle.subarray(0, hcNl).toString('utf8')).toBe(
+        `OK ${created.bundleBytes}`,
+      );
+      expect(halfCloseBundle.subarray(hcNl + 1).length).toBe(
+        created.bundleBytes,
+      );
 
-    await expectServerFullClose('GET manifest');
-    await expectServerFullClose('GET bundle');
+      // Verify guest-vsock.py default cap matches 512 MiB and --max-bundle-bytes
+      // rejects oversize and non-positive values while accepting an exact budget.
+      const pyDefaultCap = spawnSync(
+        'python3',
+        [
+          '-c',
+          `import importlib.util; spec = importlib.util.spec_from_file_location('gv', ${JSON.stringify(GUEST_VSOCK_PY)}); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print(m.MAX_BUNDLE_BYTES)`,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(pyDefaultCap.status, pyDefaultCap.stderr).toBe(0);
+      expect(Number(pyDefaultCap.stdout.trim())).toBe(512 * 1024 * 1024);
 
-    // Half-close regression: a client that immediately calls SHUT_WR after
-    // sending "GET bundle\n" must still receive the complete async streamed
-    // bundle (without allowHalfOpen: true, Node ends the socket before the
-    // first fs.read chunk is pushed, truncating the payload to 0 bytes).
-    const halfCloseBundle = await new Promise((resolve, reject) => {
-      const sock = net.createConnection({ path: inSock }, () => {
-        sock.end('GET bundle\n');
-      });
-      const chunks = [];
-      sock.on('data', (c) => chunks.push(c));
-      sock.once('error', reject);
-      sock.once('end', () => resolve(Buffer.concat(chunks)));
-    });
-    const hcNl = halfCloseBundle.indexOf(0x0a);
-    expect(halfCloseBundle.subarray(0, hcNl).toString('utf8')).toBe(
-      `OK ${created.bundleBytes}`,
-    );
-    expect(halfCloseBundle.subarray(hcNl + 1).length).toBe(created.bundleBytes);
+      const tooSmall = await runAsync('python3', [
+        GUEST_VSOCK_PY,
+        'fetch-inputs',
+        '--unix',
+        inSock,
+        '--out',
+        join(root, 'out-small'),
+        '--max-bundle-bytes',
+        '10',
+      ]);
+      expect(tooSmall.status).toBe(1);
+      expect(tooSmall.stderr).toMatch(/exceeds max 10/);
 
-    // Verify guest-vsock.py default cap matches 512 MiB and --max-bundle-bytes
-    // rejects oversize and non-positive values while accepting an exact budget.
-    const pyDefaultCap = spawnSync(
-      'python3',
-      [
-        '-c',
-        `import importlib.util; spec = importlib.util.spec_from_file_location('gv', ${JSON.stringify(GUEST_VSOCK_PY)}); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print(m.MAX_BUNDLE_BYTES)`,
-      ],
-      { encoding: 'utf8' },
-    );
-    expect(pyDefaultCap.status, pyDefaultCap.stderr).toBe(0);
-    expect(Number(pyDefaultCap.stdout.trim())).toBe(512 * 1024 * 1024);
+      const nonPositive = await runAsync('python3', [
+        GUEST_VSOCK_PY,
+        'fetch-inputs',
+        '--unix',
+        inSock,
+        '--out',
+        join(root, 'out-zero'),
+        '--max-bundle-bytes',
+        '0',
+      ]);
+      expect(nonPositive.status).toBe(1);
+      expect(nonPositive.stderr).toMatch(/--max-bundle-bytes must be positive/);
 
-    const tooSmall = await runAsync('python3', [
-      GUEST_VSOCK_PY,
-      'fetch-inputs',
-      '--unix',
-      inSock,
-      '--out',
-      join(root, 'out-small'),
-      '--max-bundle-bytes',
-      '10',
-    ]);
-    expect(tooSmall.status).toBe(1);
-    expect(tooSmall.stderr).toMatch(/exceeds max 10/);
-
-    const nonPositive = await runAsync('python3', [
-      GUEST_VSOCK_PY,
-      'fetch-inputs',
-      '--unix',
-      inSock,
-      '--out',
-      join(root, 'out-zero'),
-      '--max-bundle-bytes',
-      '0',
-    ]);
-    expect(nonPositive.status).toBe(1);
-    expect(nonPositive.stderr).toMatch(/--max-bundle-bytes must be positive/);
-
-    const exactOk = await runAsync('python3', [
-      GUEST_VSOCK_PY,
-      'fetch-inputs',
-      '--unix',
-      inSock,
-      '--out',
-      join(root, 'out-exact'),
-      '--max-bundle-bytes',
-      String(created.bundleBytes),
-    ]);
-    expect(exactOk.status, exactOk.stderr).toBe(0);
-    expect(JSON.parse(exactOk.stdout).bundleSha256).toBe(created.bundleSha256);
-  });
+      const exactOk = await runAsync('python3', [
+        GUEST_VSOCK_PY,
+        'fetch-inputs',
+        '--unix',
+        inSock,
+        '--out',
+        join(root, 'out-exact'),
+        '--max-bundle-bytes',
+        String(created.bundleBytes),
+      ]);
+      expect(exactOk.status, exactOk.stderr).toBe(0);
+      expect(JSON.parse(exactOk.stdout).bundleSha256).toBe(
+        created.bundleSha256,
+      );
+    },
+  );
   // Node uses Windows named pipes, not the AF_UNIX peer required here.
   it.skipIf(process.platform === 'win32')(
     'rejects hostile bundle frames without promoting temporary guest inputs',
