@@ -7670,9 +7670,14 @@ export class Session implements SessionContext {
                 {
                   promptLast: true,
                   // A model-only prompt and a runtime Goal continuation are
-                  // written by code, not by the person (#9455).
+                  // written by code, not by the person. A prompt another
+                  // session delegated was not typed into this one, and this
+                  // session cannot tell a person's `/send` from a model's
+                  // `create_sub_session` call (#9455).
                   markTyped:
-                    modelPrompt === undefined && goalTurn?.origin !== 'runtime',
+                    modelPrompt === undefined &&
+                    goalTurn?.origin !== 'runtime' &&
+                    delegatedPromptSource === undefined,
                   onFullTurnModel,
                 },
               );

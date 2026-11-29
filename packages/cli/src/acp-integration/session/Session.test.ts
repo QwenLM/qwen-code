@@ -27763,6 +27763,21 @@ describe('Session', () => {
         expect(markedTexts()).toEqual([]);
       });
 
+      it('marks nothing for a prompt another session delegated', async () => {
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'port the parser' }],
+          _meta: {
+            'qwen.daemon.promptSource': {
+              sessionId: 'sender-session',
+              workspaceCwd: '/workspace/a',
+            },
+          },
+        });
+        expect(firstSentMessage()).toEqual([{ text: 'port the parser' }]);
+        expect(markedTexts()).toEqual([]);
+      });
+
       it('marks nothing for a prompt that holds only an attachment', async () => {
         await promptWithEditorFile([editorLink]);
         expect(firstSentMessage().length).toBeGreaterThan(0);
