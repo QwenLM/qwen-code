@@ -10325,4 +10325,98 @@ describe('current-statement boundary family', () => {
       ).length,
     ).toBe(2);
   });
+  it('splits bare-tag sub-items with deeper continuations, keeps repro steps out of pairing, and spans multi-paragraph blocker intros', () => {
+    // 1. Bare severity tag on a sub-item line with its finding body on a deeper
+    //    continuation line (including `P1:` / `P0:` and blank-line separated).
+    for (const tag of ['[P1]', 'P1:', 'P0:', 'Severity: P1', '【P1】']) {
+      const found = extractBlockingFindings(
+        '- **[P1]** R2-1: `export.ts` drops notes.\n  - ' +
+          tag +
+          '\n    R2-2: `import.ts` retries duplicate orders.',
+      );
+      expect(found.length, 'bare-sub:' + tag).toBe(2);
+      expect(
+        found.some((f) => f.excerpt.includes('R2-2')),
+        'bare-sub-excerpt:' + tag,
+      ).toBe(true);
+    }
+    expect(
+      extractBlockingFindings(
+        '- **[P1]** R2-1: `export.ts` drops notes.\n  - [P1]\n\n    R2-2: `import.ts` retries duplicate orders.',
+      ).length,
+    ).toBe(2);
+    // Bilingual bare `P1:` sub-items carrying distinct next-line ids must not merge.
+    expect(
+      extractBlockingFindings(
+        fold(
+          '- **[P1]** R2-1: `export.ts` drops notes.\n  - P1:\n    R2-2: `import.ts` retries duplicate orders.',
+          '- **[P1]** R2-1: `export.ts` 导出丢备注。\n  - P1:\n    R2-3: `other.ts` 覆盖缓存。',
+        ),
+      ).length,
+    ).toBe(3);
+
+    // 2. Shared repro steps / generic test commands never merge distinct defects,
+    //    while matching true translations still merge to 1.
+    expect(
+      extractBlockingFindings(
+        fold(
+          '- **[P1]** `export.ts` drops notes.\n  - Repro: run `pnpm test`',
+          '- **[P1]** `import.ts` 重试重复下单。\n  - 复现：运行 `pnpm test`',
+        ),
+      ).length,
+    ).toBe(2);
+    expect(
+      extractBlockingFindings(
+        fold(
+          '- **[P1]** `export.ts` returns `merge-ready` while dropping notes.',
+          '- **[P1]** `import.ts` 重试重复下单时仍返回 `merge-ready`。',
+        ),
+      ).length,
+    ).toBe(2);
+    expect(
+      extractBlockingFindings(
+        fold(
+          '- **[P1]** `export.ts` drops notes.\n  - Repro: run `pnpm test`',
+          '- **[P1]** `export.ts` 导出丢备注。\n  - 复现：运行 `pnpm test`',
+        ),
+      ).length,
+    ).toBe(1);
+
+    // 3. Multi-paragraph standalone blockers under `### Blockers` preserve the
+    //    heading scope for following untagged list items without pulling in
+    //    later non-blocking sections.
+    const multiPara = extractBlockingFindings(
+      '### Blockers\n\nP1: R2-1: `export.ts` drops notes.\n\nP1: R2-2: `import.ts` retries duplicate orders.\n\n- R2-3: `sync.ts` drops cursor.',
+    );
+    expect(multiPara.length).toBe(3);
+    expect(multiPara.some((f) => f.excerpt.includes('R2-3'))).toBe(true);
+    expect(
+      extractBlockingFindings(
+        '### Blockers\n\nP1: R2-1: `export.ts` drops notes.\n\nNon-blocking nits:\n\n- Rename `foo` to `bar`.',
+      ).length,
+    ).toBe(1);
+
+    // 4. Repro steps citing `[P1]` UI text, trailing repro bullets after a
+    //    blocker paragraph, and plain grouping parent headers do not overcount.
+    expect(
+      extractBlockingFindings(
+        '- **[P1]** R2-1: `export.ts` drops notes.\n  - Repro: click the [P1] filter in the UI.',
+      ).length,
+    ).toBe(1);
+    expect(
+      extractBlockingFindings(
+        '### Blockers\n\nP1: R2-1: `export.ts` drops notes.\n\n- Repro: run `pnpm test`',
+      ).length,
+    ).toBe(1);
+    expect(
+      extractBlockingFindings(
+        '### Blockers\n\n- Export issues:\n  - [P1] R2-1: `export.ts` drops notes.\n  - [P1] R2-2: `import.ts` retries duplicate orders.',
+      ).length,
+    ).toBe(2);
+    expect(
+      extractBlockingFindings(
+        '### Blockers\n\n- `export.ts` drops notes when payload is empty:\n  - [P1] R2-2: `import.ts` retries duplicate orders.',
+      ).length,
+    ).toBe(2);
+  });
 });

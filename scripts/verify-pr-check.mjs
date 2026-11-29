@@ -2436,6 +2436,21 @@ function lineIndentWidth(prefix) {
   return width;
 }
 
+function isBlankOrQuoteBlank(line) {
+  return line.replace(/^\s*(?:>\s*)+/, '').trim() === '';
+}
+
+const REPRO_DETAIL_LINE_RE =
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:repro(?:duction)?|steps?(?:\s+to\s+reproduce)?|how\s+to\s+reproduce|expected(?:\s+(?:behavior|result))?|actual(?:\s+(?:behavior|result))?|observed|evidence|logs?|command|environment|复现(?:步骤|方式|命令)?|重现(?:步骤|方式)?|步骤|预期(?:结果|行为)?|实际(?:结果|行为)?|日志|命令|环境)(?:\*\*|__)?\s*[:：]/i;
+
+const CODE_FILE_TOKEN_RE =
+  /(?:^|[/\\])[A-Za-z0-9._-]+\.(?:[cm]?[jt]sx?|json|ya?ml|md|mdx|sh|bash|zsh|py|java|kt|go|rs|rb|css|scss|less|html?|xml|sql|toml|ini|conf|cfg|gradle|proto|graphql|svg|png|webp|txt)(?::\d+(?::\d+)?)?$|(?:^|[/\\])(?:\.env(?:\.[A-Za-z0-9_-]+)?|dockerfile|makefile|jenkinsfile|procfile)(?::\d+)?$/i;
+
+// Generic project-wide test/build/lint commands without a specific file or
+// test target never distinguish one defect from another.
+const GENERIC_PROJECT_COMMAND_RE =
+  /^(?:(?:corepack\s+)?(?:pnpm|npm|yarn|bun)(?:\s+run)?\s+(?:test|build|lint|typecheck|format|check|preflight|dev|start|ci)(?::[\w-]+)?|(?:npx\s+)?(?:vitest|jest|mocha|pytest|eslint|prettier|tsc)(?:\s+run)?|cargo\s+(?:test|build|check)|go\s+(?:test|build)|mvn\s+(?:test|verify|compile))$/i;
+
 function isStandaloneBlockingLine(rawLine) {
   const normalizedLine = normalizeFullwidthSeverity(rawLine);
   const stripped = normalizeFullwidthSeverity(stripInlineCodeSpans(rawLine));
@@ -2452,12 +2467,100 @@ function isStandaloneBlockingLine(rawLine) {
   );
 }
 
-function startsIndependentBlockingLine(rawLine) {
+function hasDeeperContinuationLine(lines, fenced, idx, startsMarkdownTableAt) {
+  const line = lines[idx];
+  const baseLead = /^(\s*(?:>\s*)*)/.exec(line)?.[1] ?? '';
+  const baseWidth = lineIndentWidth(baseLead);
+  const baseQuoted = baseLead.includes('>');
+  let nextIdx = idx + 1;
+  while (
+    nextIdx < lines.length &&
+    !fenced[nextIdx] &&
+    isBlankOrQuoteBlank(lines[nextIdx])
+  ) {
+    nextIdx++;
+  }
+  if (nextIdx >= lines.length || fenced[nextIdx]) {
+    return false;
+  }
+  const nextLine = lines[nextIdx];
+  if (baseQuoted && !/^\s*>/.test(nextLine)) return false;
+  if (startsMarkdownTableAt && startsMarkdownTableAt(nextIdx)) return false;
+  const unquotedNext = nextLine.replace(/^\s*(?:>\s*)+/, '');
+  if (
+    /^\s*(?:#{1,6}(?:\s|$)|(?:[-*_]\s*){3,}$|<\/?(?:details|summary|div|section|hr|table|h[1-6]|pre|blockquote)\b)/i.test(
+      unquotedNext,
+    )
+  ) {
+    return false;
+  }
+  const nextLead = /^(\s*(?:>\s*)*)/.exec(nextLine)?.[1] ?? '';
+  return lineIndentWidth(nextLead) > baseWidth;
+}
+
+function startsIndependentBlockingLineAt(
+  lines,
+  fenced,
+  idx,
+  startsMarkdownTableAt,
+) {
+  const rawLine = lines[idx];
   if (!isStandaloneBlockingLine(rawLine)) return false;
-  // A bare severity metadata annotation (`  - Severity: P1`, `  优先级：P1`,
-  // `  P1:`) with no defect text or id of its own belongs to its parent item
-  // rather than opening a second blocking finding.
-  return stripLeadingSeverity(rawLine) !== '';
+  // A repro/step bullet mentioning `[P1]` as UI text (`  - Repro: click the
+  // [P1] filter`) belongs to its parent finding.
+  if (REPRO_DETAIL_LINE_RE.test(rawLine)) return false;
+  // A bare severity annotation (`  - Severity: P1`, `  优先级：P1`, `  P1:`)
+  // with no text on its line AND no deeper continuation line belongs to its
+  // parent; if followed by a deeper continuation (`  - [P1]\n    R2-2: …`),
+  // it opens an independent finding.
+  if (stripLeadingSeverity(rawLine) !== '') return true;
+  return hasDeeperContinuationLine(lines, fenced, idx, startsMarkdownTableAt);
+}
+
+function formatMultiLineExcerpt(itemLines) {
+  const first = itemLines[0] ?? '';
+  if (stripLeadingSeverity(first) === '' && itemLines.length > 1) {
+    for (let j = 1; j < itemLines.length; j++) {
+      const next = itemLines[j].replace(/^\s*(?:>\s*)+/, '').trim();
+      if (next !== '') return `${first.trim()} ${next}`;
+    }
+  }
+  return first;
+}
+
+function extractDefectBodyForPairing(rawText) {
+  const rawLines = rawText.split('\n');
+  if (rawLines.length <= 1) return rawText;
+  const baseQuoted = /^\s*>/.test(rawLines[0]);
+  const kept = [rawLines[0]];
+  let hasBody = stripLeadingSeverity(rawLines[0]) !== '';
+  for (let j = 1; j < rawLines.length; j++) {
+    const ln = rawLines[j];
+    // Stop at blank lines once the finding body has started (secondary
+    // paragraphs), fences, quote switches, explicit repro/log/step details,
+    // and bare severity annotations so shared test commands never merge two
+    // distinct defects.
+    if (isBlankOrQuoteBlank(ln)) {
+      if (hasBody) break;
+      continue;
+    }
+    const unquoted = ln.replace(/^\s*(?:>\s*)+/, '');
+    if (/^\s*(`{3,}|~{3,})/.test(unquoted)) break;
+    if (!baseQuoted && /^\s*>/.test(ln)) break;
+    if (REPRO_DETAIL_LINE_RE.test(ln)) break;
+    if (isStandaloneBlockingLine(ln) && stripLeadingSeverity(ln) === '') break;
+    if (LIST_ITEM_RE.test(ln)) {
+      if (hasBody) break;
+      // When the heading line is a bare tag (`- [P1]`) and its body sits in a
+      // nested bullet (`  - R2-2: ...`), take only that statement line.
+      kept.push(unquoted.replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/, ''));
+      hasBody = true;
+      continue;
+    }
+    kept.push(ln);
+    if (stripLeadingSeverity(ln) !== '') hasBody = true;
+  }
+  return kept.join('\n');
 }
 
 /**
@@ -2479,14 +2582,79 @@ function extractBlockingFindingsFromSection(
   const findings = [];
   const summaryTableFindings = [];
 
-  const isBlankOrQuoteBlank = (line) =>
-    line.replace(/^\s*(?:>\s*)+/, '').trim() === '';
-
   const startsMarkdownTableAt = (idx) => {
     if (idx + 1 >= lines.length || fenced[idx] || fenced[idx + 1]) return false;
     if (!lines[idx].includes('|')) return false;
     const hdr = splitMarkdownTableRow(lines[idx]);
     return hdr !== null && isMarkdownTableSeparator(lines[idx + 1], hdr.length);
+  };
+
+  const collectIndentedContinuationLines = (
+    startIdx,
+    { isList = false, minQuoteDepth = 0 } = {},
+  ) => {
+    const startLine = lines[startIdx];
+    const listMatch = isList ? LIST_ITEM_RE.exec(startLine) : null;
+    const baseLead = listMatch
+      ? listMatch[1]
+      : (/^(\s*(?:>\s*)*)/.exec(startLine)?.[1] ?? '');
+    const baseIndent = lineIndentWidth(baseLead);
+    const baseQuoted = baseLead.includes('>');
+    const itemLines = [normalizeFullwidthSeverity(startLine)];
+    let hasBody = stripLeadingSeverity(startLine) !== '';
+    let k = startIdx + 1;
+    while (k < lines.length && !fenced[k]) {
+      if (isBlankOrQuoteBlank(lines[k])) {
+        if (hasBody) break;
+        let peek = k + 1;
+        while (
+          peek < lines.length &&
+          !fenced[peek] &&
+          isBlankOrQuoteBlank(lines[peek])
+        ) {
+          peek++;
+        }
+        if (peek >= lines.length || fenced[peek]) break;
+        if (baseQuoted && !/^\s*>/.test(lines[peek])) break;
+        const peekLead = /^(\s*(?:>\s*)*)/.exec(lines[peek])?.[1] ?? '';
+        if (lineIndentWidth(peekLead) <= baseIndent) break;
+        itemLines.push('');
+        k = peek;
+        continue;
+      }
+      const nextLine = lines[k];
+      if (baseQuoted && !/^\s*>/.test(nextLine)) break;
+      if (minQuoteDepth > 0) {
+        const depth = (/^\s*(?:>\s*)+/.exec(nextLine)?.[0]?.match(/>/g) ?? [])
+          .length;
+        if (depth < minQuoteDepth) break;
+      }
+      if (startsMarkdownTableAt(k)) break;
+      const unquotedNext = nextLine.replace(/^\s*(?:>\s*)+/, '');
+      if (
+        /^\s*(?:#{1,6}(?:\s|$)|(?:[-*_]\s*){3,}$|<\/?(?:details|summary|div|section|hr|table|h[1-6]|pre|blockquote)\b)/i.test(
+          unquotedNext,
+        )
+      ) {
+        break;
+      }
+      const contLead = /^(\s*(?:>\s*)*)/.exec(nextLine)?.[1] ?? '';
+      const contWidth = lineIndentWidth(contLead);
+      if (LIST_ITEM_RE.test(nextLine)) {
+        if (!isList || contWidth <= baseIndent + 1) break;
+      } else if (contWidth <= baseIndent) {
+        break;
+      }
+      if (
+        startsIndependentBlockingLineAt(lines, fenced, k, startsMarkdownTableAt)
+      ) {
+        break;
+      }
+      itemLines.push(normalizeFullwidthSeverity(nextLine));
+      if (stripLeadingSeverity(nextLine) !== '') hasBody = true;
+      k++;
+    }
+    return { itemLines, endIdx: k };
   };
 
   const ownSection = historySectionStates(lines, fenced);
@@ -2756,11 +2924,18 @@ function extractBlockingFindingsFromSection(
         i = nextIdx - 1;
         continue;
       }
-      // If a brief intro paragraph sits between `### Blockers` and its bullet
-      // list (no heading/table/fence), advance to the bullet list while keeping
-      // any standalone blocking lines that appeared before the list.
+      // Before the list under `### Blockers`, allow up to one brief non-blocking
+      // intro paragraph and any number of blank-line-separated standalone
+      // blocking paragraphs, stopping at headings, rules, tables, fences, quote
+      // exits, or a non-blocking paragraph that follows a blocking paragraph.
       let listStart = nextIdx;
       const preListFindings = [];
+      let sawPreListBlocker = false;
+      const headingQuoteDepth = (
+        /^\s*(?:>\s*)+/.exec(line)?.[0]?.match(/>/g) ?? []
+      ).length;
+      const quoteDepthOf = (raw) =>
+        (/^\s*(?:>\s*)+/.exec(raw)?.[0]?.match(/>/g) ?? []).length;
       if (
         listStart < lines.length &&
         !fenced[listStart] &&
@@ -2769,33 +2944,88 @@ function extractBlockingFindingsFromSection(
       ) {
         let probe = listStart;
         const preBlockers = [];
-        while (
-          probe < lines.length &&
-          !fenced[probe] &&
-          !isBlankOrQuoteBlank(lines[probe]) &&
-          !LIST_ITEM_RE.test(lines[probe]) &&
-          !/^\s*(?:>\s*)?#{1,6}(?:\s|$)/.test(lines[probe]) &&
-          !startsMarkdownTableAt(probe)
-        ) {
-          if (startsIndependentBlockingLine(lines[probe])) {
-            preBlockers.push(buildFindingRecord(lines[probe]));
+        let sawNonBlockingIntro = false;
+        while (probe < lines.length) {
+          while (
+            probe < lines.length &&
+            !fenced[probe] &&
+            isBlankOrQuoteBlank(lines[probe])
+          ) {
+            probe++;
           }
-          probe++;
-        }
-        while (
-          probe < lines.length &&
-          !fenced[probe] &&
-          isBlankOrQuoteBlank(lines[probe])
-        ) {
-          probe++;
-        }
-        if (
-          probe < lines.length &&
-          !fenced[probe] &&
-          LIST_ITEM_RE.test(lines[probe])
-        ) {
-          listStart = probe;
-          preListFindings.push(...preBlockers);
+          if (probe >= lines.length) break;
+          if (fenced[probe]) {
+            const fp = /^(\s*(?:>\s*)*)/.exec(lines[probe])?.[1] ?? '';
+            if (
+              preBlockers.length > 0 &&
+              lineIndentWidth(fp) >= headingQuoteDepth * 2 + 2
+            ) {
+              while (probe < lines.length && fenced[probe]) probe++;
+              continue;
+            }
+            break;
+          }
+          if (quoteDepthOf(lines[probe]) < headingQuoteDepth) break;
+          if (LIST_ITEM_RE.test(lines[probe])) {
+            listStart = probe;
+            preListFindings.push(...preBlockers);
+            break;
+          }
+          const unquotedProbe = lines[probe].replace(/^\s*(?:>\s*)+/, '');
+          if (
+            /^\s*(?:#{1,6}(?:\s|$)|(?:[-*_]\s*){3,}$|<\/?(?:details|summary|div|section|hr|table|h[1-6]|pre|blockquote)\b)/i.test(
+              unquotedProbe,
+            ) ||
+            startsMarkdownTableAt(probe)
+          ) {
+            break;
+          }
+          let paraHasBlocker = false;
+          while (
+            probe < lines.length &&
+            !fenced[probe] &&
+            !isBlankOrQuoteBlank(lines[probe]) &&
+            !LIST_ITEM_RE.test(lines[probe]) &&
+            !startsMarkdownTableAt(probe)
+          ) {
+            if (quoteDepthOf(lines[probe]) < headingQuoteDepth) break;
+            const uq = lines[probe].replace(/^\s*(?:>\s*)+/, '');
+            if (
+              /^\s*(?:#{1,6}(?:\s|$)|(?:[-*_]\s*){3,}$|<\/?(?:details|summary|div|section|hr|table|h[1-6]|pre|blockquote)\b)/i.test(
+                uq,
+              )
+            ) {
+              break;
+            }
+            if (
+              startsIndependentBlockingLineAt(
+                lines,
+                fenced,
+                probe,
+                startsMarkdownTableAt,
+              )
+            ) {
+              paraHasBlocker = true;
+              sawPreListBlocker = true;
+              const { itemLines: paraLines, endIdx: pNext } =
+                collectIndentedContinuationLines(probe, {
+                  isList: false,
+                  minQuoteDepth: headingQuoteDepth,
+                });
+              preBlockers.push(
+                buildFindingRecord(paraLines.join('\n'), {
+                  excerptLine: formatMultiLineExcerpt(paraLines),
+                }),
+              );
+              probe = pNext;
+              continue;
+            }
+            probe++;
+          }
+          if (!paraHasBlocker) {
+            if (preBlockers.length > 0 || sawNonBlockingIntro) break;
+            sawNonBlockingIntro = true;
+          }
         }
       }
       const firstListMatch =
@@ -2813,7 +3043,7 @@ function extractBlockingFindingsFromSection(
           if (currentItemLines && currentItemLines.length > 0) {
             listFindings.push(
               buildFindingRecord(currentItemLines.join('\n'), {
-                excerptLine: currentItemLines[0],
+                excerptLine: formatMultiLineExcerpt(currentItemLines),
               }),
             );
             currentItemLines = null;
@@ -2865,17 +3095,20 @@ function extractBlockingFindingsFromSection(
             if (fenced[peek]) {
               const pf = /^(\s*(?:>\s*)?)/.exec(peekLine)?.[1] ?? '';
               if (lineIndentWidth(pf) >= baseIndent + 2) {
+                if (currentItemLines) currentItemLines.push('');
                 cursor = peek;
                 continue;
               }
               break;
             }
             if (LIST_ITEM_RE.test(peekLine)) {
+              if (currentItemLines) currentItemLines.push('');
               cursor = peek;
               continue;
             }
             const peekLeading = /^(\s*(?:>\s*)?)/.exec(peekLine)?.[1] ?? '';
             if (lineIndentWidth(peekLeading) >= baseIndent + 2) {
+              if (currentItemLines) currentItemLines.push('');
               cursor = peek;
               continue;
             }
@@ -2889,7 +3122,12 @@ function extractBlockingFindingsFromSection(
             if (
               !inItemParagraph ||
               interruptsParagraph(curLine, cursor) ||
-              startsIndependentBlockingLine(curLine)
+              startsIndependentBlockingLineAt(
+                lines,
+                fenced,
+                cursor,
+                startsMarkdownTableAt,
+              )
             ) {
               break;
             }
@@ -2919,7 +3157,14 @@ function extractBlockingFindingsFromSection(
               !fenced[afterQuote] &&
               LIST_ITEM_RE.test(lines[afterQuote])
             ) {
-              if (startsIndependentBlockingLine(curLine)) {
+              if (
+                startsIndependentBlockingLineAt(
+                  lines,
+                  fenced,
+                  cursor,
+                  startsMarkdownTableAt,
+                )
+              ) {
                 flushCurrentItem();
                 currentItemLines = [curLine];
                 inItemParagraph = true;
@@ -2934,11 +3179,37 @@ function extractBlockingFindingsFromSection(
           }
           const itemMatch = LIST_ITEM_RE.exec(curLine);
           if (itemMatch) {
-            if (
-              lineIndentWidth(itemMatch[1]) <= baseIndent + 1 ||
-              startsIndependentBlockingLine(curLine)
-            ) {
-              flushCurrentItem();
+            const isNestedSubItem =
+              lineIndentWidth(itemMatch[1]) > baseIndent + 1;
+            const startsBlocker = startsIndependentBlockingLineAt(
+              lines,
+              fenced,
+              cursor,
+              startsMarkdownTableAt,
+            );
+            const isTrailingReproBullet =
+              !isNestedSubItem &&
+              !startsBlocker &&
+              (listFindings.length > 0 || currentItemLines !== null) &&
+              REPRO_DETAIL_LINE_RE.test(curLine) &&
+              currentStatement(curLine).id === null;
+            if (isTrailingReproBullet) {
+              if (currentItemLines) currentItemLines.push(curLine);
+            } else if (!isNestedSubItem || startsBlocker) {
+              const isGroupingParent =
+                isNestedSubItem &&
+                currentItemLines &&
+                currentItemLines.length === 1 &&
+                !isStandaloneBlockingLine(currentItemLines[0]) &&
+                /[:：]\s*$/.test(currentItemLines[0]) &&
+                currentStatement(currentItemLines[0]).id === null &&
+                buildFindingRecord(currentItemLines[0]).descriptionTokens
+                  .size === 0;
+              if (isGroupingParent) {
+                currentItemLines = null;
+              } else {
+                flushCurrentItem();
+              }
               if (!NONE_ONLY_LINE_RE.test(curLine)) {
                 currentItemLines = [curLine];
               }
@@ -2956,7 +3227,14 @@ function extractBlockingFindingsFromSection(
           ) {
             break;
           }
-          if (startsIndependentBlockingLine(curLine)) {
+          if (
+            startsIndependentBlockingLineAt(
+              lines,
+              fenced,
+              cursor,
+              startsMarkdownTableAt,
+            )
+          ) {
             flushCurrentItem();
             currentItemLines = [curLine];
             inItemParagraph = true;
@@ -2977,58 +3255,45 @@ function extractBlockingFindingsFromSection(
         }
       }
       if (
-        nextIdx < lines.length &&
-        !fenced[nextIdx] &&
-        startsIndependentBlockingLine(lines[nextIdx])
+        sawPreListBlocker ||
+        (nextIdx < lines.length &&
+          !fenced[nextIdx] &&
+          startsIndependentBlockingLineAt(
+            lines,
+            fenced,
+            nextIdx,
+            startsMarkdownTableAt,
+          ))
       ) {
         i = nextIdx - 1;
         continue;
       }
-      findings.push(buildFindingRecord(line));
-      continue;
+      // If a bare tag line (`  - P1:`, `  P0:`) has a deeper continuation
+      // body (`    R2-2: ...`) rather than a list, fall through to step 3 so
+      // its continuation body is collected instead of emitting an empty tag.
+      if (!hasDeeperContinuationLine(lines, fenced, i, startsMarkdownTableAt)) {
+        findings.push(buildFindingRecord(line));
+        continue;
+      }
     }
 
     // 3. Inline / bulleted / numbered / heading blocking line.
     if (isStandaloneBlockingLine(line)) {
-      const listMatch = LIST_ITEM_RE.exec(line);
-      if (listMatch) {
-        const baseIndent = lineIndentWidth(listMatch[1]);
-        const baseQuoted = listMatch[1].includes('>');
-        const itemLines = [normalizedLine];
-        let k = i + 1;
-        while (
-          k < lines.length &&
-          !fenced[k] &&
-          !isBlankOrQuoteBlank(lines[k])
-        ) {
-          const nextLine = lines[k];
-          if (baseQuoted && !/^\s*>/.test(nextLine)) break;
-          if (startsMarkdownTableAt(k)) break;
-          const unquotedNext = nextLine.replace(/^\s*(?:>\s*)+/, '');
-          if (
-            /^\s*(?:#{1,6}(?:\s|$)|(?:[-*_]\s*){3,}$|<\/?(?:details|summary|div|section|hr|table|h[1-6]|pre|blockquote)\b)/i.test(
-              unquotedNext,
-            )
-          ) {
-            break;
-          }
-          const contLead = /^(\s*(?:>\s*)*)/.exec(nextLine)?.[1] ?? '';
-          const contWidth = lineIndentWidth(contLead);
-          if (LIST_ITEM_RE.test(nextLine)) {
-            if (contWidth <= baseIndent + 1) break;
-          } else if (contWidth <= baseIndent) {
-            break;
-          }
-          if (startsIndependentBlockingLine(nextLine)) break;
-          itemLines.push(normalizeFullwidthSeverity(nextLine));
-          k++;
-        }
+      const isList = LIST_ITEM_RE.test(line);
+      if (
+        isList ||
+        (stripLeadingSeverity(line) === '' &&
+          hasDeeperContinuationLine(lines, fenced, i, startsMarkdownTableAt))
+      ) {
+        const { itemLines, endIdx } = collectIndentedContinuationLines(i, {
+          isList,
+        });
         findings.push(
           buildFindingRecord(itemLines.join('\n'), {
-            excerptLine: normalizedLine,
+            excerptLine: formatMultiLineExcerpt(itemLines),
           }),
         );
-        i = k - 1;
+        i = endIdx - 1;
       } else {
         findings.push(buildFindingRecord(normalizedLine));
       }
@@ -3279,6 +3544,7 @@ function isPairingToken(tok) {
   // A bare commit OID identifies a revision, not a defect: two findings that
   // only share the commit an earlier item was fixed in are still distinct.
   if (/^[0-9a-f]{7,40}$/.test(tok)) return false;
+  if (GENERIC_PROJECT_COMMAND_RE.test(tok)) return false;
   if (tok.includes('://') || tok.includes('/pull/')) return false;
   if (/(?:issuecomment-|discussion_r|pullrequestreview-)\d+/.test(tok)) {
     return false;
@@ -3318,7 +3584,7 @@ function unwrapTableFindingIdCell(cell) {
  */
 function collectFindingIdentity(rawText, tableMeta) {
   if (!tableMeta) {
-    const cur = currentStatement(rawText);
+    const cur = currentStatement(extractDefectBodyForPairing(rawText));
     return {
       leadingFindingId: cur.id,
       pairingFindingId: cur.id,
@@ -3488,12 +3754,18 @@ function buildFindingRecord(
     }
   }
 
+  const fileTokens = new Set();
+  for (const tok of descriptionTokens) {
+    if (CODE_FILE_TOKEN_RE.test(tok)) fileTokens.add(tok);
+  }
+
   return {
     excerpt: compactFindingExcerpt(firstLine),
     severity,
     listNumber,
     tokens,
     descriptionTokens,
+    fileTokens,
     ledgerIds,
     leadingFindingId,
     identityClaims,
@@ -3544,6 +3816,15 @@ function findingsExplicitlyConflict(a, b) {
   if (leftIds.size > 0 && rightIds.size > 0) {
     if (leftIds.size !== rightIds.size) return true;
     for (const id of leftIds) if (!rightIds.has(id)) return true;
+  }
+  const leftFiles = a.fileTokens ?? new Set();
+  const rightFiles = b.fileTokens ?? new Set();
+  if (
+    leftFiles.size > 0 &&
+    rightFiles.size > 0 &&
+    tokenOverlapCount(leftFiles, rightFiles) === 0
+  ) {
+    return true;
   }
   const leftDesc = a.descriptionTokens ?? new Set();
   const rightDesc = b.descriptionTokens ?? new Set();
