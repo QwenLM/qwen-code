@@ -401,6 +401,11 @@ public interface HarnessConnector extends AutoCloseable {
         return List.of();
     }
 
+    /** Boot identities this connector can observe without taking over a placement. */
+    public default List<String> observationBootIds() {
+        return List.of();
+    }
+
     /**
      * The writer id this node's Harness acquires Session journals under, or
      * null while there is none (no client yet, or the connector is closed).

@@ -21,6 +21,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessObservationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
@@ -837,13 +838,31 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return turnExecution.findDispatchable(now, limit);
     }
 
+    @Override
+    public boolean hasDueHarnessRecoveryParked(long now) {
+        return turnExecution.hasDueHarnessRecoveryParked(now);
+    }
+
+    @Override
+    public List<HarnessObservationTarget> findHarnessRecoveryParked(long now, List<String> bootIds, int limit) {
+        return turnExecution.findHarnessRecoveryParked(now, bootIds, limit);
+    }
+
     public List<DispatchTarget> findRuntimeRecoveryParked(long now, int limit) {
         return turnExecution.findRuntimeRecoveryParked(now, limit);
     }
 
     @Transactional
     public Optional<TurnRecord> claimTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
-        return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration);
+        return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration, null);
+    }
+
+    @Override
+    @Transactional
+    public Optional<TurnRecord> claimHarnessObservation(HarnessObservationTarget target,
+            String owner, Duration leaseDuration) {
+        return turnExecution.claimTurn(target.tenantId(), target.sessionId(), target.turnId(),
+                owner, leaseDuration, target);
     }
 
     @Transactional

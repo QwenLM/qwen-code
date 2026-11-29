@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.AcceptanceVerdict;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessObservationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ParkedOperation;
@@ -708,14 +709,32 @@ class ManagedTurnCommandOperationTest {
     }
 
     @Test
-    void aClaimKeepsEveryOtherErrorCode() {
+    void aClaimKeepsAnOrdinaryErrorCode() {
         Admission turn = submit("other-code", "digest-other-code");
         jdbc.update("UPDATE ma_turn SET error_code = ? WHERE turn_id = ?",
-                TurnExecutionStore.HARNESS_RECOVERY_BLOCKED, turn.turnId());
+                "other-code", turn.turnId());
 
         var claimed = store.claimTurn(TENANT, sessionId, turn.turnId(), OWNER, Duration.ofMinutes(1));
 
-        assertThat(claimed.orElseThrow().errorCode()).isEqualTo(TurnExecutionStore.HARNESS_RECOVERY_BLOCKED);
+        assertThat(claimed.orElseThrow().errorCode()).isEqualTo("other-code");
+    }
+
+    @Test
+    void aHarnessRecoveryParkRequiresAnObservationClaim() {
+        Admission turn = submit("observe", "digest-observe");
+        claim(turn);
+        assertThat(store.bindHarness(TENANT, sessionId, turn.turnId(), OWNER, "original-boot")).isTrue();
+        store.recordAdmission(TENANT, sessionId, turn.turnId(), OWNER, "epoch-observe", 0);
+        assertThat(store.markTurnRecoveryBlocked(TENANT, sessionId, turn.turnId(), OWNER,
+                TurnExecutionStore.HARNESS_RECOVERY_BLOCKED, "Awaiting original journal")).isTrue();
+        now.set(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().retryAfter());
+
+        assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), OWNER, Duration.ofMinutes(1))).isEmpty();
+        var target = new HarnessObservationTarget(
+                TENANT, sessionId, turn.turnId(), "original-boot", "epoch-observe", 0);
+        assertThat(store.claimHarnessObservation(target, OWNER, Duration.ofMinutes(1)))
+                .get().extracting(record -> record.errorCode())
+                .isEqualTo(TurnExecutionStore.HARNESS_RECOVERY_BLOCKED);
     }
 
     @ParameterizedTest

@@ -701,12 +701,12 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             boolean actionResponse, boolean mcpManagementOnly) {
         return withAttachmentLock(attachmentKey(tenantId, sessionId), () ->
                 createOrLoadAttachment(tenantId, sessionId, loadExisting,
-                        passiveManagedRuntimeRecovery, actionResponse, mcpManagementOnly));
+                        passiveManagedRuntimeRecovery, actionResponse, mcpManagementOnly, null));
     }
 
     private Attachment createOrLoadAttachment(String tenantId, String sessionId,
             boolean loadExisting, boolean passiveManagedRuntimeRecovery,
-            boolean actionResponse, boolean mcpManagementOnly) {
+            boolean actionResponse, boolean mcpManagementOnly, HostedHarnessClient observationClient) {
         SessionRecord session = sessions.requireSession(tenantId, sessionId);
         requireShellApproval(session);
         if (session.publicChildAgentsVersion() == 1 && !supportsPublicChildAgents()) {
@@ -743,7 +743,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         HarnessSessionRef cached = selectedAttachments.get(key);
         HarnessSessionRef attached = (passiveManagedRuntimeRecovery && loadExisting)
                 || (cached != null && cached.isRecoveryCleanupOnly())
-                ? load(session, passiveManagedRuntimeRecovery, false, false, mcpManagementOnly) : cached;
+                ? load(session, passiveManagedRuntimeRecovery, false, false,
+                        mcpManagementOnly, null, observationClient) : cached;
         boolean minted = cached != null && cached.isRecoveryCleanupOnly();
         if (attached == null) {
             attached = loadExisting ? load(session, passiveManagedRuntimeRecovery, false, false, mcpManagementOnly)
@@ -1348,20 +1349,40 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     public SourceStream observeStream(String tenantId, String sessionId, String bootId,
             long lastEventId, String eventEpoch) {
         requireShellApproval(sessions.requireSession(tenantId, sessionId));
+        if (bootId == null) {
+            throw new IllegalStateException("Original Harness boot ID is missing");
+        }
         AttachmentKey key = attachmentKey(tenantId, sessionId);
-        HarnessSessionRef ref = attachments.get(key);
-        if (ref == null) {
-            createOrLoad(tenantId, sessionId, true, true);
-            ref = attachments.get(key);
+        try {
+            HarnessSessionRef ref = attachments.get(key);
+            if (ref == null) {
+                ref = withAttachmentLock(key, () -> {
+                    if (!attachments.containsKey(key)) {
+                        createOrLoadAttachment(tenantId, sessionId, true, true,
+                                false, false, observationClient(bootId));
+                    }
+                    return attachments.get(key);
+                });
+            }
+            if (ref == null) {
+                throw new IllegalStateException("Original Harness attachment is unavailable");
+            }
+            if (!bootId.equals(ref.getHarnessBootId())) {
+                throw new IllegalStateException("Original Harness attachment belongs to a different boot");
+            }
+            return openStream(observationClient(bootId), ref, lastEventId, eventEpoch);
+        } catch (HostedHarnessGenerationException error) {
+            adoptGeneration(error);
+            throw error;
         }
-        if (bootId == null || ref == null || !bootId.equals(ref.getHarnessBootId())) {
-            throw new IllegalStateException("Original Harness attachment is unavailable");
-        }
+    }
+
+    private HostedHarnessClient observationClient(String bootId) {
         HostedHarnessClient source = client();
         if (!bootId.equals(source.capabilities().getBootId())) {
             throw new IllegalStateException("Original Harness generation is unavailable");
         }
-        return openStream(source, ref, lastEventId, eventEpoch);
+        return source;
     }
 
     private SourceStream openStream(HostedHarnessClient source, HarnessSessionRef ref,
@@ -1809,6 +1830,15 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 .toList();
     }
 
+    @Override
+    public List<String> observationBootIds() {
+        try {
+            return List.of(client().capabilities().getBootId());
+        } catch (DaemonException | IllegalStateException unavailable) {
+            return List.of();
+        }
+    }
+
     private String doCloseSession(String tenantId, String sessionId) {
         AttachmentKey key = attachmentKey(tenantId, sessionId);
         HarnessSessionRef managementRef = mcpManagementAttachments.get(key);
@@ -2077,6 +2107,13 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     private HarnessSessionRef load(SessionRecord session,
             boolean passiveManagedRuntimeRecovery,
             boolean driveRuntimeRecovery, boolean cancellationTakeover, boolean mcpManagementOnly, String promptId) {
+        return load(session, passiveManagedRuntimeRecovery, driveRuntimeRecovery, cancellationTakeover,
+                mcpManagementOnly, promptId, null);
+    }
+
+    private HarnessSessionRef load(SessionRecord session,
+            boolean passiveManagedRuntimeRecovery, boolean driveRuntimeRecovery, boolean cancellationTakeover,
+            boolean mcpManagementOnly, String promptId, HostedHarnessClient observationClient) {
         if ((cancellationTakeover && session.workspace() != null) || promptId != null) {
             requireTargetedCancellation(promptId);
         }
@@ -2105,7 +2142,9 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         if (promptId != null) {
             request.withCancellationPromptId(promptId);
         }
-        return mcpManagementOnly ? client().loadMcpManagementSession(request) : client().loadSession(request);
+        // Use the checked client for the request so its boot header survives a concurrent client replacement.
+        HostedHarnessClient source = observationClient == null ? client() : observationClient;
+        return mcpManagementOnly ? source.loadMcpManagementSession(request) : source.loadSession(request);
     }
 
     @Override

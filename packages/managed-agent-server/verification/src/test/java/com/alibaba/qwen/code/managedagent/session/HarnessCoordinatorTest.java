@@ -25,6 +25,7 @@ import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessStreamIdleFai
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessTransportFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessObservationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionWorktreeStore;
@@ -1540,11 +1541,17 @@ class HarnessCoordinatorTest {
                 "sha256:" + "a".repeat(64), "RUNNING", true, "epoch", 1L,
                 "previous-owner", Long.MAX_VALUE, 0, 0, 0, null,
                 AgentStateStore.HARNESS_RECOVERY_BLOCKED, "Awaiting journal", 1, 1, null, 1);
-        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn"),
-                anyString(), any(Duration.class))).thenReturn(Optional.of(parked));
+        var target = new HarnessObservationTarget(
+                "tenant", "session", "turn", "boot", "epoch", 0);
+        when(store.hasDueHarnessRecoveryParked(anyLong())).thenReturn(true);
+        when(store.findHarnessRecoveryParked(anyLong(), eq(List.of("boot")), eq(50))).thenReturn(List.of(target));
+        when(store.claimHarnessObservation(eq(target), anyString(),
+                any(Duration.class))).thenReturn(Optional.of(parked));
         when(store.markTurnRecoveryBlocked(anyString(), anyString(), anyString(),
                 anyString(), anyString(), anyString())).thenReturn(true);
         HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        when(harness.observationBootIds()).thenReturn(List.of("boot"));
         SourceStream stream = mock(SourceStream.class);
         when(stream.eventEpoch()).thenReturn("epoch-changed".equals(mode) ? "other" : "epoch");
         when(stream.recoveryBlocked(1)).thenReturn("blocked".equals(mode));
@@ -1567,11 +1574,13 @@ class HarnessCoordinatorTest {
                 new HarnessEventProjector(), mock(RuntimeWarmer.class), directExecutor(),
                 Clock.systemUTC(), new ManagedAgentProperties());
         try {
-            coordinator.dispatch("tenant", "session", "turn");
+            coordinator.recoverExpiredTurns();
         } finally {
             coordinator.close();
         }
         verify(harness).observeStream("tenant", "session", "boot", 1, "epoch");
+        verify(harness).isAvailable();
+        verify(harness).observationBootIds();
         verifyNoMoreInteractions(harness);
         if ("terminal".equals(mode)) {
             verify(store).recordHarnessEvents(eq("tenant"), eq("session"), eq("turn"),
@@ -1589,6 +1598,21 @@ class HarnessCoordinatorTest {
                 anyString(), anyString(), anyString());
         verify(store, never()).scheduleTurnRetry(anyString(), anyString(), anyString(),
                 anyString(), anyLong(), anyBoolean());
+    }
+
+    @Test
+    void noDueHarnessParkSkipsObservationBootDiscovery() {
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        var coordinator = new HarnessCoordinator(mock(AgentStateStore.class), harness,
+                new HarnessEventProjector(), mock(RuntimeWarmer.class), directExecutor(),
+                Clock.systemUTC(), new ManagedAgentProperties());
+        try {
+            coordinator.recoverExpiredTurns();
+        } finally {
+            coordinator.close();
+        }
+        verify(harness, never()).observationBootIds();
     }
 
     // `managed_session_writer_conflict` is the only wait that ends on its

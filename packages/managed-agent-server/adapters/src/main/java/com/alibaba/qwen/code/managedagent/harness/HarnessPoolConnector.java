@@ -608,6 +608,15 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public List<String> observationBootIds() {
+        return members.entrySet().stream()
+                .filter(entry -> entry.getValue().reachable)
+                .map(entry -> entry.getKey().bootId())
+                .distinct()
+                .toList();
+    }
+
+    @Override
     public Map<String, Object> drainInstance(String instance, String operationId) {
         Member member = members.values().stream().filter(value -> value.endpoint.instanceId().equals(instance)
                 && value.reachable).findFirst().orElseThrow(HarnessPoolConnector::unavailable);
@@ -880,10 +889,11 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     @Override
     public SourceStream observeStream(String tenant, String session, String boot, long last, String epoch) {
-        SourceStream stream = observe(tenant, session, null, leaf -> leaf.observeStream(tenant, session, boot, last, epoch));
-        if (stream == null) {
+        Selected selected = select(tenant, session, false);
+        if (selected == null || !selected.member().reachable || !selected.placement().bootId().equals(boot)
+                || "RELEASED".equals(selected.placement().state())) {
             throw unavailable();
         }
-        return stream;
+        return call(selected, leaf -> leaf.observeStream(tenant, session, boot, last, epoch));
     }
 }

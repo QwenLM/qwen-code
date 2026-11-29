@@ -439,6 +439,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public List<String> observationBootIds() {
+        return call(delegate::observationBootIds);
+    }
+
+    @Override
     public String writerIdentity() {
         return call(delegate::writerIdentity);
     }
