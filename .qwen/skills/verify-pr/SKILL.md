@@ -847,6 +847,48 @@ guard snapshots are never mounted into the container.
    is `~/.cache/qwen-verify/pr<n>/pr.json`, the host copy step 1 made.
    Publishing still needs `gh`, so it stays on the host.
 
+### Local microVM recipe (hardware-isolated Firecracker / vfkit)
+
+When running on a Linux KVM host with real regular-file (non-symlink)
+`firecracker` and `jailer` binaries — or on Apple Silicon macOS with entitled
+`vfkit` and enforcing Seatbelt — you can run a hardware-isolated round instead
+of the container recipe above. Omitting `--execution` during host prepare
+still defaults to `container`; `--execution microvm` is distinct from the
+operator-attested `--execution vm` waiver (it takes no approval flags, writes
+no `executionApproval`, and relies on the host launcher's
+`execution-record.json` and post-teardown `boundary.json` with
+`mode: "microvm"`).
+
+1. **Build or stage the golden ext4 rootfs once** (outside the PR clone, as
+   non-symlink single-link regular files): build an OCI image from
+   `<trusted-clone>/scripts/verify-pr-vm-rootfs.Dockerfile` (passing
+   `QWEN_CLI_SPEC` and optional `APT_MIRROR` / `NPM_REGISTRY` build args), then
+   convert it offline with `<trusted-clone>/scripts/verify-pr-vm-image.mjs`
+   using the `build-golden` subcommand (`--from-docker-image`, `--out`,
+   `--manifest-out`, and matching `--approved-root`). Store the golden kernel
+   (`golden-vmlinuz` or `golden-vmlinuz-virt`), golden rootfs
+   (`golden-node22.ext4`), and manifest (`golden-node22.manifest.json`) in
+   `~/.local/share/qwen-verify/vm/` or `/var/lib/qwen-verify/vm/` (or set
+   `QWEN_VERIFY_VM_ASSETS_DIR`, `QWEN_VERIFY_VM_KERNEL`, and
+   `QWEN_VERIFY_VM_ROOTFS`).
+2. **Check host readiness** before touching PR code using
+   `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing `--preflight`
+   (exits 0 when KVM/vfkit and golden assets are ready, 1 with missing items
+   otherwise; never silently downgrades to container or host).
+3. **Run the full host-orchestrated microVM round** using
+   `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing the PR number
+   together with `--repo`, `--pr-clone`, `--model`, and `--upstream-url`. It
+   reads the upstream API key from `REVIEW_OPENAI_API_KEY` or mode-600
+   `~/.config/qwen-verify/review-openai-key` (never CLI argv), chains
+   `--execution microvm` host prepare, start guard snapshot, NIC-less vsock
+   ports 52/53/54 execution via `runHardwareRound`, teardown +
+   `execution-record.json` + `boundary.json` (`mode: "microvm"`), the host
+   checker, and end guard comparison. If host prepare already ran with
+   `--execution microvm` and `--context-out`, pass `--skip-prepare`,
+   `--context`, and `--context-sha256`. Guest rounds are NIC-less (offline):
+   PRs requiring uncached external package downloads stay under _Not covered_
+   until the host dependency gateway lands.
+
 ## Watch mode (local only)
 
 `/verify-pr <n> --watch` installs a standing trigger instead of running once: a

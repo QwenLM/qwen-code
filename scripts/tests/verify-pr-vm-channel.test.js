@@ -37,6 +37,7 @@ import {
   createRoundInputBundle,
   fetchRoundInputFromSocket,
   materializeTwoOidWorktrees,
+  sanitizePrContextForGuest,
   startInputServer,
   startLoopbackToUdsBridge,
 } from '../../scripts/verify-pr-vm-channel.mjs';
@@ -2983,6 +2984,179 @@ try {
         if (previousTmp === undefined) delete process.env.TMPDIR;
         else process.env.TMPDIR = previousTmp;
       }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'supports optional modelProxy.model and whitelisted prContext across Node and Python validators while keeping omitted manifests byte-identical',
+    async () => {
+      const { root, repoDir, baseRefOid, headRefOid } = makeFixtureRepo();
+      const bundlePath = join(root, 'round.bundle');
+      const bundle = createRoundInputBundle({
+        repoDir,
+        baseRefOid,
+        headRefOid,
+        outPath: bundlePath,
+      });
+
+      const entropyHex = 'a'.repeat(64);
+      const legacy = buildInputManifest({
+        runId: 'compat-01',
+        repo: 'QwenLM/qwen-code',
+        prNumber: 42,
+        baseRefOid,
+        headRefOid,
+        bundleSha256: bundle.bundleSha256,
+        bundleBytes: bundle.bundleBytes,
+        entropyHex,
+        modelProxy: { port: 54, basePath: '/v1', token: 'tok', nonce: 'non' },
+      });
+      expect('prContext' in legacy.manifest).toBe(false);
+      expect('model' in legacy.manifest.modelProxy).toBe(false);
+
+      const sanitized = sanitizePrContextForGuest(
+        {
+          number: 42,
+          title: 'feat: add workload',
+          body: 'B'.repeat(200),
+          author: { login: 'alice', email: 'drop@example.com' },
+          commits: [{ oid: headRefOid, messageHeadline: 'fix add' }],
+          trustClassification: { prTrust: 'external' },
+          executionApproval: { source: 'comment' },
+        },
+        {
+          previousReport: 'P'.repeat(200),
+          maxBodyChars: 64,
+          maxPreviousReportChars: 64,
+        },
+      );
+      expect(Object.keys(sanitized).sort()).toEqual([
+        'author',
+        'body',
+        'commits',
+        'number',
+        'previousReport',
+        'title',
+      ]);
+      expect(sanitized.author).toEqual({ login: 'alice' });
+      expect(sanitized.body).toMatch(/\.\.\.\[truncated\]$/);
+      expect(sanitized.previousReport).toMatch(/\.\.\.\[truncated\]$/);
+
+      // Multi-byte UTF-8 (CJK) prose stays bounded inside the 256 KiB manifest limit
+      const cjkSanitized = sanitizePrContextForGuest(
+        { number: 42, title: '中文标题', body: '汉'.repeat(80_000) },
+        { previousReport: '字'.repeat(80_000) },
+      );
+      const cjkManifest = buildInputManifest({
+        runId: 'compat-cjk',
+        repo: 'QwenLM/qwen-code',
+        prNumber: 42,
+        baseRefOid,
+        headRefOid,
+        bundleSha256: bundle.bundleSha256,
+        bundleBytes: bundle.bundleBytes,
+        entropyHex,
+        prContext: cjkSanitized,
+      });
+      expect(cjkManifest.manifestBytes.length).toBeLessThanOrEqual(256 * 1024);
+      expect(Buffer.byteLength(cjkSanitized.body, 'utf8')).toBeLessThanOrEqual(
+        48 * 1024,
+      );
+
+      const enriched = buildInputManifest({
+        runId: 'compat-02',
+        repo: 'QwenLM/qwen-code',
+        prNumber: 42,
+        baseRefOid,
+        headRefOid,
+        bundleSha256: bundle.bundleSha256,
+        bundleBytes: bundle.bundleBytes,
+        entropyHex,
+        modelProxy: {
+          port: 54,
+          basePath: '/v1',
+          token: 'tok',
+          nonce: 'non',
+          model: 'qwen3-coder-plus',
+        },
+        prContext: sanitized,
+      });
+      expect(enriched.manifest.modelProxy.model).toBe('qwen3-coder-plus');
+      expect(enriched.manifest.prContext.title).toBe('feat: add workload');
+
+      // Rejects invalid model IDs, unknown prContext keys, and forbidden secret keys
+      expect(() =>
+        buildInputManifest({
+          runId: 'bad-model',
+          baseRefOid,
+          headRefOid,
+          bundleSha256: bundle.bundleSha256,
+          bundleBytes: bundle.bundleBytes,
+          modelProxy: {
+            port: 54,
+            basePath: '/v1',
+            token: 'tok',
+            nonce: 'non',
+            model: 'bad\nmodel',
+          },
+        }),
+      ).toThrow(/modelProxy\.model/);
+
+      expect(() =>
+        buildInputManifest({
+          runId: 'bad-ctx',
+          baseRefOid,
+          headRefOid,
+          bundleSha256: bundle.bundleSha256,
+          bundleBytes: bundle.bundleBytes,
+          prContext: { title: 'ok', trustClassification: 'nope' },
+        }),
+      ).toThrow(/prContext\.trustClassification/);
+
+      expect(() =>
+        buildInputManifest({
+          runId: 'bad-secret',
+          baseRefOid,
+          headRefOid,
+          bundleSha256: bundle.bundleSha256,
+          bundleBytes: bundle.bundleBytes,
+          prContext: { apiKey: 'leak' },
+        }),
+      ).toThrow(/forbidden secret field/);
+
+      // Round-trip over real input server UDS with BOTH Node client and Python guest-vsock.py
+      const sock = join(root, 'in.sock');
+      const server = await startInputServer({
+        socketPath: sock,
+        manifest: enriched.manifest,
+        manifestBytes: enriched.manifestBytes,
+        bundlePath,
+      });
+      cleanups.push(() => server.close());
+
+      const nodeOut = join(root, 'node-out');
+      const fetched = await fetchRoundInputFromSocket({
+        socketPath: sock,
+        outDir: nodeOut,
+      });
+      expect(fetched.manifest.modelProxy.model).toBe('qwen3-coder-plus');
+      expect(fetched.manifest.prContext.title).toBe('feat: add workload');
+
+      const pyOut = join(root, 'py-out');
+      const pyRes = await runAsync('python3', [
+        GUEST_VSOCK_PY,
+        'fetch-inputs',
+        '--unix',
+        sock,
+        '--out',
+        pyOut,
+      ]);
+      expect(pyRes.status, pyRes.stderr).toBe(0);
+      const pyManifest = JSON.parse(
+        readFileSync(join(pyOut, 'manifest.json'), 'utf8'),
+      );
+      expect(pyManifest.modelProxy.model).toBe('qwen3-coder-plus');
+      expect(pyManifest.prContext.title).toBe('feat: add workload');
     },
   );
 });
