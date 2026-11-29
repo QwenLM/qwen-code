@@ -12322,9 +12322,7 @@ describe('qwen-triage pnpm store producer', () => {
 
   it('re-seeds on a schedule and skips install/save when the cache entry is still present', () => {
     const parsed = parse(cacheProducerWorkflow);
-    expect(Array.isArray(parsed.on.schedule)).toBe(true);
-    expect(parsed.on.schedule.length).toBeGreaterThanOrEqual(1);
-    expect(parsed.on.schedule[0].cron).toMatch(/^\S+ \S+ \S+ \S+ \S+$/);
+    expect(parsed.on.schedule).toEqual([{ cron: '17 */6 * * *' }]);
     expect(parsed.concurrency?.group).toBe('pnpm-store-producer');
     expect(parsed.concurrency?.['cancel-in-progress']).toBe(false);
 

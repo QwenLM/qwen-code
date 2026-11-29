@@ -1818,9 +1818,10 @@ describe('qwen-triage: pnpm store producer workflow', () => {
     assert.deepEqual(push.paths, ['pnpm-lock.yaml']);
     const schedule =
       cacheProducerDoc.on.schedule ?? cacheProducerDoc[true]?.schedule;
-    assert.ok(
-      Array.isArray(schedule) && schedule.length > 0,
-      'must have a schedule trigger so 10 GB cache evictions self-heal',
+    assert.deepEqual(
+      schedule,
+      [{ cron: '17 */6 * * *' }],
+      'must keep the 6h re-seed cadence so 10 GB cache evictions self-heal quickly',
     );
   });
 
