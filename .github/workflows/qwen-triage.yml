@@ -7343,6 +7343,14 @@ jobs:
             echo "::warning::Could not resolve the bot identity; posting a fresh comment instead of reusing one."
             BOT_LOGIN=''
           fi
+          # Match the startup status step's selection order: prefer this run's
+          # newest `running` comment, and fall back to its newest terminal
+          # comment only when none is running. When an earlier attempt's PATCH
+          # failed and fell back to POSTing a terminal comment, the PR holds
+          # `[old running, new terminal]` for the same run ID. A re-run's
+          # startup step finds and reuses the old `running` comment; taking a
+          # flat `last` here picked the newer terminal comment instead and left
+          # the `running` comment stranded forever.
           if [ -n "$BOT_LOGIN" ] && OWN_META="$(
             gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
               --method GET \
@@ -7352,8 +7360,9 @@ jobs:
                 'def header: split("\n\n")[0] | split("\n");
                  [.[][] | select((.body | startswith("<!-- qwen-triage:verify -->")) and .user.login == $bot)
                     | (.body | header) as $h | select(any($h[]; . == $run))
-                    | "\(.id)\t\(any($h[]; . == $sub))\t\(any($h[]; . == $flaky))\t\(any($h[]; . == $running))"]
-                 | last // empty'
+                    | {id, sub: any($h[]; . == $sub), flaky: any($h[]; . == $flaky), running: any($h[]; . == $running)}] as $all
+                 | ((($all | map(select(.running)) | last) // ($all | last)) // empty)
+                 | "\(.id)\t\(.sub)\t\(.flaky)\t\(.running)"'
           )"; then
             OWN_LOOKUP_OK=true
             OWN_ID="${OWN_META%%$'\t'*}"

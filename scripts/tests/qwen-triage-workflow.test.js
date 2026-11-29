@@ -13665,6 +13665,110 @@ describe('qwen-triage automatic verify on push', () => {
         [],
       );
       expect(flakyNoHead).toContain('POST');
+
+      // Reverse order — `[old running (555), new terminal (556)]`: occurs when
+      // attempt 1's PATCH temporarily failed and fell back to POSTing a
+      // terminal comment (556), leaving 555 still `running`. On a re-run the
+      // startup status step selects and reuses 555; the publisher must use the
+      // same selection order (prefer this run's newest `running` comment over
+      // a newer terminal one) so 555 is finalized and 556 is left intact
+      // across cancelled-without-head, cancelled-with-head, and success+n/a.
+      const terminalVariants = [
+        {
+          label: 'plain-notice',
+          id: 556,
+          user: { login: 'qwen-code-ci-bot' },
+          body: '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=1 -->\n\nresults unavailable',
+        },
+        {
+          label: 'flaky-warning',
+          id: 556,
+          user: { login: 'qwen-code-ci-bot' },
+          body: flakyBody,
+        },
+        {
+          label: 'substantive-report',
+          id: 556,
+          user: { login: 'qwen-code-ci-bot' },
+          body: '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=1 -->\n<!-- qwen-triage:verify-substantive -->\n\nreport',
+        },
+      ];
+      for (const terminal of terminalVariants) {
+        const oldRunningThenTerminal = [ownRunning[0], terminal];
+        for (const [caseName, env] of [
+          [
+            'cancel-no-head',
+            {
+              AUTOMATIC_ROUND: 'true',
+              VERDICT: '',
+              VERIFY_RESULT: 'cancelled',
+              VERIFY_JOB_HEAD_OID: '',
+            },
+          ],
+          [
+            'cancel-with-head',
+            {
+              AUTOMATIC_ROUND: 'true',
+              VERDICT: '',
+              VERIFY_RESULT: 'cancelled',
+              VERIFY_JOB_HEAD_OID: 'oid-C',
+            },
+          ],
+          [
+            'success-na',
+            {
+              AUTOMATIC_ROUND: 'true',
+              VERDICT: 'n/a',
+              VERIFY_RESULT: 'success',
+              VERIFY_JOB_HEAD_OID: '',
+            },
+          ],
+        ]) {
+          const out = run(
+            {
+              GITHUB_RUN_ATTEMPT: '2',
+              DOWNLOAD_OUTCOME: 'failure',
+              ...env,
+            },
+            oldRunningThenTerminal,
+          );
+          expect(out, `${terminal.label}/${caseName}`).toContain('PATCH');
+          expect(out, `${terminal.label}/${caseName}`).toContain(
+            '/issues/comments/555',
+          );
+          expect(out, `${terminal.label}/${caseName}`).not.toContain(
+            '/issues/comments/556',
+          );
+          expect(out, `${terminal.label}/${caseName}`).not.toContain('POST');
+        }
+      }
+
+      // Control: when TWO `running` comments exist for the same run with a
+      // terminal comment between them, pick the NEWEST `running` comment (557),
+      // matching the startup step's `last` semantics.
+      const twoRunning = run(
+        {
+          AUTOMATIC_ROUND: 'true',
+          GITHUB_RUN_ATTEMPT: '2',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+        },
+        [
+          ownRunning[0],
+          terminalVariants[0],
+          {
+            id: 557,
+            user: { login: 'qwen-code-ci-bot' },
+            body: '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=1 -->\n<!-- qwen-triage:verify-state=running -->\n\nrunning newer',
+          },
+        ],
+      );
+      expect(twoRunning).toContain('PATCH');
+      expect(twoRunning).toContain('/issues/comments/557');
+      expect(twoRunning).not.toContain('/issues/comments/555');
+      expect(twoRunning).not.toContain('/issues/comments/556');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
