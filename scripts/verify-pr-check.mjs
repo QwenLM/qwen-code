@@ -119,7 +119,7 @@ const TABLE_DISPOSITION_STATUS_HEADER_RE =
 const TABLE_EXPLICIT_PREVIOUS_FINDING_HEADER_RE =
   /^(?:previous[- ]findings?|prior[- ]findings?|历史发现|上轮发现|原发现)$/i;
 const TABLE_EXPLICIT_FINDING_ID_HEADER_RE =
-  /^(?:(?:finding|item|review|issue|ledger|bug|defect|case)[-\s]*(?:#|id)|发现编号|问题编号|缺陷编号)$/i;
+  /^(?:(?:finding|item|review|issue|ledger|bug|defect|case)[-\s_]*(?:#|id)|发现编号|问题编号|缺陷编号)$/i;
 const TABLE_GENERIC_ID_HEADER_RE = /^(?:#|id|no\.?|编号|序号)$/i;
 // Any other `… ID`/`… 编号` header names a business object (account, tenant,
 // order), not the finding: its value must not decide identity or pairing, so
@@ -2472,12 +2472,15 @@ function extractBlockingFindingsFromSection(
         (hasDispositionStatusHeader ||
           inPreviousFindingSection ||
           hasExplicitPreviousFindingHeader);
-      // A disposition table whose only id column is `Previous finding` states
-      // the item that row dispositions, so that column IS the row identity;
-      // alongside a separate finding-ID column the same header only references
-      // an earlier item and must stay out of identity and pairing.
+      // In a DISPOSITION table whose only id column is `Previous finding`, that
+      // column states the item the row dispositions, so it IS the row identity.
+      // In an ordinary findings table — and whenever a separate finding-ID
+      // column exists — the same header only references an earlier item and
+      // must stay out of identity and pairing.
       const identityIdCols =
-        explicitFindingIdCols.length === 0 && genericIdCols.length === 0
+        isDispositionTable &&
+        explicitFindingIdCols.length === 0 &&
+        genericIdCols.length === 0
           ? [...explicitFindingIdCols, ...previousFindingCols]
           : explicitFindingIdCols;
       const referencedPreviousCols = previousFindingCols.filter(
@@ -2903,7 +2906,17 @@ function readLeadingLedgerId(text) {
   const match = LEADING_LEDGER_ID_RE.exec(cleaned);
   if (!match) return null;
   const rest = cleaned.slice(match[0].length);
-  if (MULTI_ID_LIST_HEAD_RE.test(rest) || FIX_NOTE_PREDICATE_RE.test(rest)) {
+  // A delimiter after the id (`R1-1: Closed sessions …`) separates it from the
+  // description, so the description's first word is never a fix predicate about
+  // the id. Only a bare id followed by the predicate (`R1-8 was fixed`) is a
+  // note; trailing emphasis closers are not a delimiter.
+  const consumedDelimiter = match[0]
+    .slice(match[1].length)
+    .replace(/(?:\*\*|__|`|\]|】)+$/, '');
+  if (
+    MULTI_ID_LIST_HEAD_RE.test(rest) ||
+    (consumedDelimiter === '' && FIX_NOTE_PREDICATE_RE.test(rest))
+  ) {
     return null;
   }
   return match[1].toLowerCase();

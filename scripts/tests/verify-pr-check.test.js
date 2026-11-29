@@ -9069,6 +9069,44 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         '**[P1]** R1-1: `codec.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | `codec.ts` 导出丢备注。 |\n\n</details>',
         1,
       ],
+      // #7253958675 #1: a finding-id header keeps every separator spelling —
+      // `finding_id`, `finding-id` and `Finding ID` are all finding-id columns,
+      // never business ones.
+      ...['finding_id', 'finding-id', 'Finding ID'].map((header) => [
+        `| ${header} | Severity | Finding |\n| --- | --- | --- |\n| BUG-1 | P1 | \`codec.ts\` export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| ${header} | 严重度 | 发现 |\n| --- | --- | --- |\n| BUG-2 | P1 | \`codec.ts\` 重试导入重复创建订单。 |\n\n</details>`,
+        2,
+      ]),
+      // #7253958675 #2: a `Prior finding` column is the row identity ONLY in a
+      // disposition table; in an ordinary findings table it is a shared
+      // reference and must not pair two different defects.
+      [
+        '| Prior finding | Severity | Finding |\n| --- | --- | --- |\n| R1-8 | P1 | `export.ts` drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 历史发现 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-8 | P1 | `import.ts` 重试创建重复订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Previous finding | Severity | Status |\n| --- | --- | --- |\n| R1-1 | P1 | reopened |\n| R1-2 | P1 | reopened |\n\n<details>\n<summary>中文说明</summary>\n\n| 历史发现 | 严重度 | 状态 |\n| --- | --- | --- |\n| R1-2 | P1 | reopened |\n| R1-3 | P1 | reopened |\n\n</details>',
+        3,
+      ],
+      // #7253958675 #3: a delimiter after the id separates it from the
+      // description, so a description opening with `Closed`/`Verified` keeps the
+      // id, while a bare id followed by the predicate is still a note (also when
+      // wrapped in emphasis).
+      [
+        '**[P1]** R1-1: Closed sessions in `session.ts` lose notes on export.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2: `session.ts` 重试时重复创建会话。\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** R1-1: Verified accounts in `auth.ts` lose the audit trail.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2: `auth.ts` 重试时丢失审计记录。\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** R1-1: Closed sessions in `session.ts` lose notes on export.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1: `session.ts` 中已关闭会话导出时丢备注。\n\n</details>',
+        1,
+      ],
+      [
+        '**[P1]** **R1-8** was fixed. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** **R1-8** 已修复。`import.ts` 重试重复创建订单。\n\n</details>',
+        2,
+      ],
     ];
     for (const [body, expectedCount, opts] of r1Entrances) {
       expect(extractBlockingFindings(body, opts)).toHaveLength(expectedCount);

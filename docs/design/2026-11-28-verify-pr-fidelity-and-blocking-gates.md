@@ -191,10 +191,12 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       `.` `)` `]` still needs space/end so `R1-1-extra` reads as no identity,
       and a sentence-initial fix-note listing several earlier ids
       (`R1-8, R1-9 were fixed`, `R1-8、R1-9 已修复`, `R1-8 and R1-9 …`) or making
-      a single id the subject of a fix predicate (`R1-8 was fixed.`,
-      `R1-8 已修复。`) is a note about those items, never the identity of the new
-      finding that follows it — a delimiter after the id (`R1-2，…`, `R1-1: …`)
-      keeps the identity and `fixed-rate` is not the predicate `fixed` —
+      a bare id the subject of a fix predicate (`R1-8 was fixed.`,
+      `R1-8 已修复。`, `**R1-8** was fixed.`) is a note about those items, never
+      the identity of the new finding that follows it — a delimiter after the id
+      (`R1-2，…`, `R1-1: Closed sessions …`) separates it from the description,
+      so the description's first word is never read as a predicate about the id,
+      and `fixed-rate` is not the predicate `fixed` —
       supporting bold-wrapped colons `**[P1] R1-1:**`, Markdown
       link labels `[R1-1](url)`, and table `Finding ID`/`#`/`发现编号` columns
       in any column position while ignoring `Related`/`See also`
@@ -214,15 +216,17 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       languages even when they name the column differently (`Finding ID` vs
       `编号`). Identifier and reference columns — explicit/generic ID, any
       other business `… ID`/`… 编号` header (`Account ID`, `账户编号`),
-      `Related`/`关联`, and a `Prior finding`/`历史发现` column that sits
-      alongside a finding-ID column — neither yield a description id nor feed
-      pairing tokens, so a shared business account (`acct-42`) or a referenced
-      prior finding (`R1-8`) cannot merge two disjoint findings, and renaming
-      `ID` to `Account ID` cannot change the defect count. `Bug ID`/`缺陷编号`
-      are finding-ID headers, not business ones. When `Previous finding` is
-      the table's ONLY id column it states the item that row dispositions, so
-      it IS the row identity and the two language lists are compared by that
-      id rather than by row position. Pairing tokens come from a canonical
+      `Related`/`关联`, and a `Prior finding`/`历史发现` column outside a
+      disposition table or alongside a finding-ID column — neither yield a
+      description id nor feed pairing tokens, so a shared business account
+      (`acct-42`) or a referenced prior finding (`R1-8`) cannot merge two
+      disjoint findings, and renaming `ID` to `Account ID` cannot change the
+      defect count. `Bug ID`/`缺陷编号`/`finding_id`/`finding-id` are finding-ID
+      headers in every separator spelling, not business ones. In a
+      **disposition** table where `Previous finding` is the ONLY id column it
+      states the item that row dispositions, so it IS the row identity and the
+      two language lists are compared by that id rather than by row position.
+      Pairing tokens come from a canonical
       ledger ID or from a custom id in an explicit finding-ID column
       (`BUG-102`), so a fold translating only some of the listed items matches
       its own item instead of being counted twice; a business identifier never
