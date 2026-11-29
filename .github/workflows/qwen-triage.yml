@@ -456,15 +456,14 @@ jobs:
             echo "Failed to post disabled-lane notice; continuing." >&2
 
   triage:
-    # Only the ECS pool has the host bridge, and only the ECS arm of the
-    # runs-on below has it: under the kill-switch the job falls back to
-    # ubuntu-latest, where a dead 172.17.0.1:7890 would turn a direct
-    # connection into a refusal on the emergency path.
+    # Only the ECS pool has the host bridge; on the ubuntu-latest fallback a
+    # dead 172.17.0.1:7890 would turn a direct connection into a refusal on
+    # the emergency path.
     env:
-      HTTP_PROXY: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && vars.QWEN_ECS_CONTAINER_PROXY || '''' }}'
-      HTTPS_PROXY: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && vars.QWEN_ECS_CONTAINER_PROXY || '''' }}'
-      ALL_PROXY: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && vars.QWEN_ECS_CONTAINER_PROXY || '''' }}'
-      NO_PROXY: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && vars.QWEN_ECS_CONTAINER_NO_PROXY || '''' }}'
+      HTTP_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_PROXY || '' }}"
+      HTTPS_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_PROXY || '' }}"
+      ALL_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_PROXY || '' }}"
+      NO_PROXY: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.QWEN_ECS_CONTAINER_NO_PROXY || '' }}"
     needs: ['authorize']
     # TUNABLE WITHOUT A CODE CHANGE: set the repository variable in
     # Settings → Variables. Why the fallback is 60: the fixed 30 was
