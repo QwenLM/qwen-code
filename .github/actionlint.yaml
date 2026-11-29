@@ -1,10 +1,11 @@
 self-hosted-runner:
   labels:
     - 'ecs-qwen'
-    # Dedicated /verify-pr pool (hz14-hz16). Its runners carry this label
-    # ONLY — no self-hosted/Linux/X64 — so a literal runs-on must name it
-    # alone. Declared here so actionlint accepts that literal, and so the
-    # pool-routed checkout guard derives coverage for it.
+    # Dedicated /verify-pr pool (hz14-hz16). All 60 runners carry
+    # `ecs-verify-pr` without the default self-hosted/Linux/X64 labels (one
+    # runner per host also carries an `ecs-update-hz-N` label for fleet
+    # updates), so literal runs-on must use single-label routing. Declared
+    # here so actionlint accepts it and the checkout guard covers it.
     - 'ecs-verify-pr'
     - 'ecs-qwen-hk4-host'
     - 'ecs-qwen-release-host'

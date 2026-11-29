@@ -907,6 +907,11 @@ describe('ECS runner qwen update replay', { skip: !replayable }, () => {
       assert.ok(!reported.body.includes(healthy));
     }
     assert.ok(reported.body.includes('Target version: `0.22.3`'));
+    // Clarify host-CLI scope so an hz14-hz16 failure does not mislead an
+    // on-call operator into thinking containerized `/verify` reports are stale.
+    assert.ok(
+      reported.body.includes('Containerized `/verify` runs on `hz14`–`hz16`'),
+    );
     assert.ok(reported.calls.includes('gh issue create'));
     assert.ok(!reported.calls.includes('gh issue comment'));
     // The dedup label must be applied at creation: a follow-up `issue edit`
