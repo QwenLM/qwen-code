@@ -12035,8 +12035,8 @@ describe('qwen-triage pnpm store producer', () => {
     let requests = [];
     const payload = Buffer.alloc(256 * 1024, 7);
     const server = createServer((request, response) => {
-      requests.push(request.headers.range ?? null);
       if (requests.length === 1) {
+        requests.push(request.headers.range ?? null);
         response.writeHead(200, {
           'content-length': payload.length,
           'accept-ranges': 'bytes',
@@ -12045,6 +12045,7 @@ describe('qwen-triage pnpm store producer', () => {
         setTimeout(() => response.destroy(), 2500).unref();
         return;
       }
+      requests.push(request.headers.range ?? null);
       const offset = Number(request.headers.range?.match(/bytes=(\d+)-/)?.[1]);
       expect(offset).toBe(128 * 1024);
       response.writeHead(206, {
