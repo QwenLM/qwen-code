@@ -12,6 +12,7 @@ from .errors import (
     QwenSDKError,
     ValidationError,
 )
+from .mcp import McpSdkServer, McpTool, create_sdk_mcp_server, tool
 from .protocol import (
     APIAssistantMessage,
     APIUserMessage,
@@ -76,6 +77,8 @@ __all__ = [
     "Effort",
     "EffortOverride",
     "EffortStatus",
+    "McpSdkServer",
+    "McpTool",
     "PermissionAllowResult",
     "PermissionDenyResult",
     "PermissionMode",
@@ -101,6 +104,7 @@ __all__ = [
     "ToolUseBlock",
     "Usage",
     "ValidationError",
+    "create_sdk_mcp_server",
     "is_control_cancel",
     "is_control_request",
     "is_control_response",
@@ -111,4 +115,5 @@ __all__ = [
     "is_sdk_user_message",
     "query",
     "query_sync",
+    "tool",
 ]

@@ -13,7 +13,7 @@ testable.
 - Runtime requirement: Python `>=3.10`
 - CLI dependency: external `qwen` executable is required in v1
 - Transport scope: process transport only
-- Not included in v1: ACP transport, SDK-embedded MCP servers
+- Not included in v1: ACP transport
 
 ## Install
 
@@ -201,6 +201,59 @@ Timeout values are seconds. `env` is merged on top of the parent process
 environment, so you only need to pass variables that should differ for this SDK
 session. Set secrets such as `OPENAI_API_KEY` in the parent environment or a
 secrets manager rather than hardcoding them in source.
+
+## Register Python tools in process
+
+Install the optional MCP dependency:
+
+```bash
+pip install 'qwen-code-sdk[mcp]'
+```
+
+Use a Qwen Code CLI with SDK MCP support. Define a tool with a JSON Schema for
+its arguments and an async handler returning an MCP call result. The CLI still
+starts normally, but the tool runs inside the Python application, without
+starting a separate MCP server.
+
+```python
+import asyncio
+
+from qwen_code_sdk import create_sdk_mcp_server, is_sdk_result_message, query, tool
+
+
+@tool(
+    "lookup_order",
+    "Look up a demo order",
+    {
+        "type": "object",
+        "properties": {"number": {"type": "integer"}},
+        "required": ["number"],
+    },
+)
+async def lookup_order(args):
+    status = "shipped" if args["number"] == 42 else "unknown"
+    return {"content": [{"type": "text", "text": status}]}
+
+
+async def main():
+    orders = create_sdk_mcp_server("orders", tools=[lookup_order])
+    async with query(
+        "Use lookup_order to check demo order 42.",
+        {"mcp_servers": {"orders": orders}},
+    ) as result:
+        async for message in result:
+            if is_sdk_result_message(message):
+                print(message["result"])
+
+
+asyncio.run(main())
+```
+
+The map key must match the SDK server name. Normal external configurations,
+such as `{"command": "..."}`, can share the same `mcp_servers` mapping. Embedded
+servers expose tools, not MCP resources or prompts. Their handlers run with the
+Python application's privileges, outside the CLI sandbox. Register only
+functions you want the model to call.
 
 ## Permission Handling
 

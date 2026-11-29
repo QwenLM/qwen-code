@@ -29,7 +29,10 @@ Repository = "https://github.com/QwenLM/qwen-code"
 Issues = "https://github.com/QwenLM/qwen-code/issues"
 
 [project.optional-dependencies]
+mcp = ["anyio>=4.6,<5", "mcp>=1.30,<2"]
 dev = [
+  "anyio>=4.6,<5",
+  "mcp>=1.30,<2",
   "mypy>=1.11.0",
   "pytest>=8.3.0",
   "pytest-asyncio>=0.24.0",

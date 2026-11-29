@@ -168,6 +168,18 @@ Common fields:
 `OPENAI_API_KEY` in the parent environment or a secrets manager rather than
 hardcoding them in source.
 
+## Register Python tools in process
+
+Install `qwen-code-sdk[mcp]` and use a Qwen Code CLI with SDK MCP support.
+Register a Python async function with `@tool`, then pass
+`create_sdk_mcp_server(...)` in `mcp_servers`. The SDK calls that function in your
+Python process. You don't need to start a separate MCP server. Existing external
+server configuration dictionaries still work and can be used alongside embedded
+servers.
+
+See the [Python SDK guide](https://github.com/QwenLM/qwen-code/blob/main/docs/developers/sdk-python.md#register-python-tools-in-process)
+for a complete example.
+
 ## Multi-Turn Sessions
 
 For multi-turn use cases, pass an async iterable of `SDKUserMessage` objects.
@@ -469,7 +481,6 @@ except ProcessExitError as exc:
 - Uses external `qwen` CLI via process transport
 - Targets `stream-json` parity with the TypeScript SDK core flow
 - Does not yet implement ACP transport
-- Does not yet embed MCP servers inside the SDK process
 
 See [developer documentation](../../docs/developers/sdk-python.md) for more
 detail.

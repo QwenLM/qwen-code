@@ -15,6 +15,8 @@ from typing import (
 
 from typing_extensions import NotRequired
 
+from .mcp import McpSdkServer
+
 PermissionMode: TypeAlias = Literal["default", "plan", "auto-edit", "auto", "yolo"]
 AuthType: TypeAlias = Literal[
     "openai",
@@ -125,7 +127,7 @@ class QueryOptionsDict(TypedDict, total=False):
     continue_session: bool
     session_id: str
     timeout: TimeoutOptionsDict
-    mcp_servers: dict[str, dict[str, Any]]
+    mcp_servers: Mapping[str, dict[str, Any] | McpSdkServer]
     stderr: Callable[[str], None]
     fork_session: bool
     max_tool_calls: int
@@ -166,7 +168,7 @@ class QueryOptions:
     continue_session: bool = False
     session_id: str | None = None
     timeout: TimeoutOptions = TimeoutOptions()
-    mcp_servers: dict[str, dict[str, Any]] | None = None
+    mcp_servers: Mapping[str, dict[str, Any] | McpSdkServer] | None = None
     stderr: Callable[[str], None] | None = None
     fork_session: bool = False
     max_tool_calls: int | None = None
@@ -223,7 +225,7 @@ class QueryOptions:
             continue_session=_as_optional_bool(data, "continue_session") or False,
             session_id=_as_optional_str(data, "session_id"),
             timeout=timeout,
-            mcp_servers=_as_optional_nested_dict(data, "mcp_servers"),
+            mcp_servers=_as_optional_mcp_servers(data),
             stderr=cast(
                 Callable[[str], None] | None,
                 _as_optional_callable(data, "stderr"),
@@ -374,20 +376,22 @@ def _as_optional_str_list(data: Mapping[str, Any], key: str) -> list[str] | None
     return list(raw)
 
 
-def _as_optional_nested_dict(
-    data: Mapping[str, Any], key: str
-) -> dict[str, dict[str, Any]] | None:
-    raw = data.get(key)
+def _as_optional_mcp_servers(
+    data: Mapping[str, Any],
+) -> dict[str, dict[str, Any] | McpSdkServer] | None:
+    raw = data.get("mcp_servers")
     if raw is None:
         return None
     if not isinstance(raw, Mapping):
-        raise TypeError(f"{key} must be a mapping")
+        raise TypeError("mcp_servers must be a mapping")
 
-    parsed: dict[str, dict[str, Any]] = {}
-    for k, v in raw.items():
-        if not isinstance(k, str) or not isinstance(v, Mapping):
-            raise TypeError(f"{key} must be a mapping of string to mapping")
-        parsed[k] = dict(v)
+    parsed: dict[str, dict[str, Any] | McpSdkServer] = {}
+    for key, config in raw.items():
+        if not isinstance(key, str) or not isinstance(config, (Mapping, McpSdkServer)):
+            raise TypeError(
+                "mcp_servers must map strings to external configs or SDK servers"
+            )
+        parsed[key] = config if isinstance(config, McpSdkServer) else dict(config)
     return parsed
 
 

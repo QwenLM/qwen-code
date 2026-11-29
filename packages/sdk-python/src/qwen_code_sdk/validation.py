@@ -7,6 +7,7 @@ from typing import get_args
 from uuid import RFC_4122, UUID
 
 from .errors import ValidationError
+from .mcp import McpSdkServer
 from .types import (
     AuthType,
     Effort,
@@ -170,8 +171,15 @@ def validate_query_options(options: QueryOptions) -> None:
 
     if options.mcp_servers:
         for name, config in options.mcp_servers.items():
-            if not isinstance(config, dict):
-                raise ValidationError(f"mcp_servers['{name}'] must be a mapping")
+            if isinstance(config, McpSdkServer):
+                if name != config.name:
+                    raise ValidationError(
+                        f"mcp_servers['{name}'] key must match the SDK server name"
+                    )
+            elif not isinstance(config, dict):
+                raise ValidationError(
+                    f"mcp_servers['{name}'] must be a mapping or SDK server"
+                )
 
     if options.extra_args:
         for arg in options.extra_args:

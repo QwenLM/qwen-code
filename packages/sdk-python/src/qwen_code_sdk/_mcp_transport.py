@@ -1,0 +1,137 @@
+"""Bridge Qwen's stdio control plane to the Python MCP server in memory."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from typing import Any
+
+from anyio import (
+    BrokenResourceError,
+    ClosedResourceError,
+    create_memory_object_stream,
+    create_task_group,
+)
+from mcp import types
+from mcp.server.lowlevel import Server
+from mcp.shared.message import SessionMessage
+
+from .mcp import McpSdkServer
+
+
+class SdkMcpBridge:
+    def __init__(self, config: McpSdkServer) -> None:
+        server: Server[Any, Any] = Server(config.name, config.version)
+        registered = {tool.name: tool for tool in config.tools}
+
+        async def list_tools() -> list[types.Tool]:
+            return [
+                types.Tool(
+                    name=tool.name,
+                    description=tool.description,
+                    inputSchema=tool.input_schema,
+                )
+                for tool in registered.values()
+            ]
+
+        async def call_tool(
+            name: str, arguments: dict[str, Any]
+        ) -> types.CallToolResult:
+            if name not in registered:
+                message = "Unknown SDK MCP tool"
+            else:
+                try:
+                    result = await registered[name].handler(arguments)
+                    return types.CallToolResult.model_validate(result)
+                except Exception:
+                    # Exceptions may contain tokens or other application internals.
+                    message = "SDK MCP tool handler failed"
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=message)], isError=True
+            )
+
+        # The MCP SDK's list_tools decorator does not expose its type to mypy.
+        server.list_tools()(list_tools)  # type: ignore[no-untyped-call]
+        server.call_tool()(call_tool)
+
+        self._requests, request_reader = create_memory_object_stream[
+            SessionMessage | Exception
+        ]()
+        response_writer, response_reader = create_memory_object_stream[SessionMessage]()
+        self._pending: dict[types.RequestId, asyncio.Future[dict[str, Any]]] = {}
+
+        async def serve() -> None:
+            async with request_reader, response_writer:
+                await server.run(
+                    request_reader,
+                    response_writer,
+                    server.create_initialization_options(),
+                )
+
+        async def route_responses() -> None:
+            try:
+                async with response_reader, create_task_group() as tasks:
+                    tasks.start_soon(serve)
+                    async for response in response_reader:
+                        message = response.message.root
+                        if not isinstance(
+                            message, (types.JSONRPCResponse, types.JSONRPCError)
+                        ):
+                            continue
+                        future = self._pending.get(message.id)
+                        if future is not None and not future.done():
+                            future.set_result(
+                                message.model_dump(mode="json", exclude_none=True)
+                            )
+            finally:
+                await self._requests.aclose()
+                for future in self._pending.values():
+                    if not future.done():
+                        future.set_exception(RuntimeError("SDK MCP server closed"))
+
+        self._task = asyncio.create_task(route_responses())
+
+    async def exchange(self, payload: dict[str, Any]) -> dict[str, Any]:
+        message = types.JSONRPCMessage.model_validate(payload)
+        request = message.root
+        if not isinstance(request, types.JSONRPCRequest):
+            await self._requests.send(SessionMessage(message))
+            # CLI control frames require an acknowledgement even for notifications.
+            return {"jsonrpc": "2.0", "result": {}, "id": 0}
+
+        if request.id in self._pending:
+            raise RuntimeError("Duplicate SDK MCP request ID")
+        future: asyncio.Future[dict[str, Any]] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self._pending[request.id] = future
+        sent = False
+        try:
+            await self._requests.send(SessionMessage(message))
+            sent = True
+            return await future
+        except asyncio.CancelledError:
+            if sent:
+                cancellation = types.JSONRPCMessage.model_validate(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "notifications/cancelled",
+                        "params": {"requestId": request.id},
+                    }
+                )
+                with contextlib.suppress(BrokenResourceError, ClosedResourceError):
+                    await self._requests.send(SessionMessage(cancellation))
+            raise
+        finally:
+            self._pending.pop(request.id, None)
+            if not future.done():
+                future.cancel()
+            elif not future.cancelled():
+                # The bridge can close while the send is still in progress.
+                future.exception()
+
+    async def close(self) -> None:
+        self._task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await self._task
+        await self._requests.aclose()

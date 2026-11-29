@@ -214,10 +214,22 @@ class CLIControlPermissionRequest(TypedDict):
     blocked_path: str | None
 
 
+class WireSdkMcpServerConfig(TypedDict):
+    type: Literal["sdk"]
+    name: str
+
+
+class CLIControlMcpMessageRequest(TypedDict):
+    subtype: Literal["mcp_message"]
+    server_name: str
+    message: dict[str, Any]
+
+
 class CLIControlInitializeRequest(TypedDict):
     subtype: Literal["initialize"]
     hooks: NotRequired[Any]
     mcpServers: NotRequired[dict[str, dict[str, Any]]]
+    sdkMcpServers: NotRequired[dict[str, WireSdkMcpServerConfig]]
     effort: NotRequired[str]
 
 
@@ -262,6 +274,7 @@ ControlRequestPayload: TypeAlias = (
     CLIControlInterruptRequest
     | CLIControlPermissionRequest
     | CLIControlInitializeRequest
+    | CLIControlMcpMessageRequest
     | CLIControlSetPermissionModeRequest
     | CLIControlSetModelRequest
     | CLIControlMcpStatusRequest

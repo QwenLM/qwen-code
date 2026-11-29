@@ -7,16 +7,19 @@ import contextlib
 from collections.abc import AsyncIterable, Mapping, MutableMapping
 from dataclasses import dataclass, replace
 from types import TracebackType
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 from .errors import AbortError, ControlRequestTimeoutError
 from .json_lines import serialize_json_line
+from .mcp import McpSdkServer
 from .protocol import (
+    CLIControlMcpMessageRequest,
     CLIControlRequest,
     CLIControlResponse,
     SDKMessage,
     SDKUserMessage,
+    WireSdkMcpServerConfig,
     is_control_cancel,
     is_control_request,
     is_control_response,
@@ -37,6 +40,9 @@ from .types import (
     QueryOptionsDict,
 )
 from .validation import validate_query_options
+
+if TYPE_CHECKING:
+    from ._mcp_transport import SdkMcpBridge
 
 _DONE = object()
 
@@ -97,11 +103,13 @@ class Query:
         self._initialize_task: asyncio.Task[None] | None = None
         self._first_result_event = asyncio.Event()
         self._terminal_event_sent = False
+        self._failed = False
         self._exhausted = False
 
         self._pending_control_requests: dict[str, _PendingControlRequest] = {}
         self._incoming_control_requests: dict[str, _IncomingControlRequest] = {}
         self._initial_effort_status: EffortStatus | None = None
+        self._mcp_bridges: dict[str, SdkMcpBridge] = {}
 
     async def _ensure_started(self) -> None:
         if self._closed:
@@ -129,13 +137,40 @@ class Query:
     async def _initialize(self) -> None:
         try:
             payload: dict[str, Any] = {"hooks": None}
-            if self._options.mcp_servers:
-                payload["mcpServers"] = self._options.mcp_servers
+            external_servers: dict[str, dict[str, Any]] = {}
+            sdk_servers: dict[str, WireSdkMcpServerConfig] = {}
+            for name, config in (self._options.mcp_servers or {}).items():
+                if isinstance(config, McpSdkServer):
+                    try:
+                        from ._mcp_transport import SdkMcpBridge
+                    except ModuleNotFoundError as exc:
+                        if exc.name not in {"mcp", "anyio"}:
+                            raise
+                        raise RuntimeError(
+                            "Embedded MCP requires installing qwen-code-sdk[mcp]"
+                        ) from exc
+                    self._mcp_bridges[name] = SdkMcpBridge(config)
+                    sdk_servers[name] = {"type": "sdk", "name": name}
+                else:
+                    external_servers[name] = config
+            if external_servers:
+                payload["mcpServers"] = external_servers
+            if sdk_servers:
+                payload["sdkMcpServers"] = sdk_servers
             if self._options.agents:
                 payload["agents"] = self._options.agents
             if self._options.effort:
                 payload["effort"] = self._options.effort
             response = await self._send_control_request("initialize", payload)
+            if sdk_servers:
+                capabilities = (response or {}).get("capabilities")
+                if (
+                    not isinstance(capabilities, dict)
+                    or capabilities.get("can_handle_mcp_message") is not True
+                ):
+                    raise RuntimeError(
+                        "This Qwen CLI does not support embedded SDK MCP"
+                    )
             self._initial_effort_status = _parse_effort_status(
                 response.get("effort_status") if response else None
             )
@@ -263,7 +298,13 @@ class Query:
                     cancel_event,
                 )
             elif subtype == "mcp_message":
-                raise RuntimeError("mcp_message is unsupported in python sdk v1")
+                mcp_request = cast(CLIControlMcpMessageRequest, payload)
+                bridge = self._mcp_bridges.get(mcp_request["server_name"])
+                if bridge is None:
+                    raise RuntimeError("SDK MCP server not registered in this query")
+                response = {
+                    "mcp_response": await bridge.exchange(mcp_request["message"])
+                }
             else:
                 raise RuntimeError(f"Unknown control request subtype: {subtype}")
 
@@ -586,6 +627,12 @@ class Query:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def _close_mcp_bridges(self) -> None:
+        bridges = list(self._mcp_bridges.values())
+        self._mcp_bridges.clear()
+        if bridges:
+            await asyncio.gather(*(bridge.close() for bridge in bridges))
+
     async def close(self) -> None:
         if self._closed:
             return
@@ -596,6 +643,7 @@ class Query:
         error = RuntimeError("Query is closed")
         self._fail_pending_control_requests(error)
         await self._cancel_incoming_control_requests()
+        await self._close_mcp_bridges()
 
         await self._transport.close()
 
@@ -614,6 +662,7 @@ class Query:
         if self._terminal_event_sent:
             return
         self._terminal_event_sent = True
+        await self._close_mcp_bridges()
         await self._message_queue.put(_DONE)
 
     async def _finish_with_error(self, exc: Exception) -> None:
@@ -621,9 +670,11 @@ class Query:
             return
         self._closed = True
         self._terminal_event_sent = True
+        self._failed = True
         self._cancel_event.set()
         self._fail_pending_control_requests(exc)
         await self._cancel_incoming_control_requests()
+        await self._close_mcp_bridges()
         await self._transport.close()
         await self._message_queue.put(exc)
         await self._message_queue.put(_DONE)
@@ -634,7 +685,10 @@ class Query:
     async def __anext__(self) -> SDKMessage:
         if self._exhausted:
             raise StopAsyncIteration
-        await self._ensure_started()
+        # Drain the queued cause of a start or transport failure. A bare
+        # "Query is closed" would mask it if another message arrived first.
+        if not self._failed:
+            await self._ensure_started()
         item = await self._message_queue.get()
 
         if item is _DONE:
