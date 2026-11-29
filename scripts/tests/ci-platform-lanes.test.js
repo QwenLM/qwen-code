@@ -92,7 +92,18 @@ describe('complete macOS test groups', () => {
     );
     expect(bash).toBeDefined();
     expect(bash.run).toContain('brew install bash');
-    expect(bash.run).toContain('>> "$GITHUB_PATH"');
+    // A prefix that holds no bash still appends cleanly, so the step must
+    // probe the interpreter it selected; without this it exits 0 and the
+    // only bash-4 case reports skipped instead of failed.
+    expect(bash.run).toContain(
+      '"$bash_bin" -c \'test "${BASH_VERSINFO[0]}" -ge 4\'',
+    );
+    expect(bash.run).toContain(
+      'echo "$RUNNER_TEMP/bash4-bin" >> "$GITHUB_PATH"',
+    );
+    // Promoting the whole Homebrew prefix would put its Node 24 ahead of the
+    // 22.x this job pins for every later step.
+    expect(bash.run).not.toContain("echo '/opt/homebrew/bin'");
     expect(bash.if).toContain("matrix.group == 'scripts'");
     expect(job.steps.indexOf(bash)).toBeLessThan(
       job.steps.findIndex(

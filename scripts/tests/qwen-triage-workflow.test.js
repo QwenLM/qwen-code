@@ -139,10 +139,9 @@ function ecsProxyEnvOnKillSwitch() {
   };
 }
 
-// The alias step uses `${name^^}`, so executing the body verbatim needs bash 4.
-// The macOS scripts lane gets that by installing Homebrew bash; probing here
-// would silently drop `expectLowercaseProxyBootstrap` on any other bash 3.2
-// host, which is exactly the setup the step must be proven to work on.
+// The alias step uses `${name^^}`, so executing the body verbatim needs bash 4,
+// which the macOS scripts lane installs. Only that execution is gated; the
+// wiring assertions above it stay unconditional.
 function bashMajorVersion() {
   const major = spawnSync('bash', ['-c', 'printf %s "${BASH_VERSINFO[0]}"'], {
     encoding: 'utf8',
@@ -158,10 +157,14 @@ function expectLowercaseProxyBootstrap(configuredJob) {
   expect(configuredJob.steps[0]).toBe(bootstrap);
   expect(bootstrap.run).toContain('for name in http https all no; do');
   expect(bootstrap.run).toContain('upper="${name^^}_PROXY"');
+  return bootstrap.run;
+}
+
+function publishLowercaseProxyBootstrap(bootstrapRun) {
   const temp = mkdtempSync(join(tmpdir(), 'qwen-proxy-aliases-'));
   const githubEnv = join(temp, 'github-env');
   try {
-    execFileSync('bash', ['-euo', 'pipefail', '-c', bootstrap.run], {
+    execFileSync('bash', ['-euo', 'pipefail', '-c', bootstrapRun], {
       env: {
         ...process.env,
         GITHUB_ENV: githubEnv,
@@ -12136,31 +12139,36 @@ describe('qwen-triage pnpm store producer', () => {
     }
   });
 
-  it.skipIf(bashMajorVersion() < 4)(
-    'passes the optional host proxy into every shared ECS container',
-    () => {
-      const workflows = parse(workflow);
-      const producers = [cacheProducerWorkflow, mavenRepoProducerWorkflow].map(
-        (text) => parse(text),
+  // An unset variable stays empty so existing directly connected runners
+  // retain their behavior; protected hosts opt in with these repo vars.
+  // `triage` is the only lane with the kill-switch fallback, so it is the
+  // only one whose proxy must collapse on the hosted arm.
+  it('passes the optional host proxy into every shared ECS container', () => {
+    const workflows = parse(workflow);
+    const producers = [cacheProducerWorkflow, mavenRepoProducerWorkflow].map(
+      (text) => parse(text),
+    );
+    const bootstraps = [];
+    for (const jobName of ['triage', 'tmux-testing', 'verify']) {
+      expect(workflows.jobs[jobName].env).toEqual(
+        jobName === 'triage' ? ecsProxyEnvOnKillSwitch() : ecsProxyEnv(),
       );
-      // An unset variable stays empty so existing directly connected runners
-      // retain their behavior; protected hosts opt in with these repo vars.
-      // `triage` is the only lane with the kill-switch fallback, so it is the
-      // only one whose proxy must collapse on the hosted arm.
-      for (const jobName of ['triage', 'tmux-testing', 'verify']) {
-        expect(workflows.jobs[jobName].env).toEqual(
-          jobName === 'triage' ? ecsProxyEnvOnKillSwitch() : ecsProxyEnv(),
-        );
-        expect(workflows.jobs[jobName].container.env).toBeUndefined();
-        expectLowercaseProxyBootstrap(workflows.jobs[jobName]);
-      }
-      for (const producer of producers) {
-        expect(producer.jobs.save.env).toEqual(ecsProxyEnv());
-        expect(producer.jobs.save.container.env).toBeUndefined();
-        expectLowercaseProxyBootstrap(producer.jobs.save);
-      }
-    },
-  );
+      expect(workflows.jobs[jobName].container.env).toBeUndefined();
+      bootstraps.push(expectLowercaseProxyBootstrap(workflows.jobs[jobName]));
+    }
+    for (const producer of producers) {
+      expect(producer.jobs.save.env).toEqual(ecsProxyEnv());
+      expect(producer.jobs.save.container.env).toBeUndefined();
+      bootstraps.push(expectLowercaseProxyBootstrap(producer.jobs.save));
+    }
+    // `container.env` stays clear above, so the aliases have to reach the step
+    // environment file; a bootstrap that writes nothing leaves apt unproxied.
+    // Only this half needs bash 4, so only this half is gated.
+    if (bashMajorVersion() < 4) return;
+    for (const bootstrap of bootstraps) {
+      publishLowercaseProxyBootstrap(bootstrap);
+    }
+  });
 
   it('keeps the container bridge out of model traffic and PR test workloads', () => {
     const workflows = parse(workflow);
