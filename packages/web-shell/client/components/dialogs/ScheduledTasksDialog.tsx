@@ -69,6 +69,7 @@ import {
 } from './scheduledTasksSchedule';
 import styles from './ScheduledTasksDialog.module.css';
 import { AutofixPrWatchSummary } from '../autofixPr/AutofixPrWatchSummary';
+import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
 import {
   autofixPrWatchesKey,
   useAutofixPrWatches,
@@ -740,13 +741,23 @@ export function ScheduledTasksDialog({
       workspaceActionId,
     ],
   );
+  const sharedAutofixPrWatches = useAutofixPrOptional();
   const hasWatchTask = !!tasks?.some(
     (task) => parseAutofixPrTick(task.prompt) !== null,
   );
-  const autofixPrWatches = useAutofixPrWatches(
-    autofixPrWatchesAvailable && hasWatchTask,
+  const localAutofixPrWatches = useAutofixPrWatches(
+    sharedAutofixPrWatches === null &&
+      autofixPrWatchesAvailable &&
+      hasWatchTask,
     watchWorkspaceIds,
   );
+  const sharedWatchesReload = sharedAutofixPrWatches?.reload;
+  useEffect(() => {
+    if (sharedWatchesReload && hasWatchTask) {
+      void sharedWatchesReload();
+    }
+  }, [hasWatchTask, sharedWatchesReload]);
+  const autofixPrWatches = sharedAutofixPrWatches ?? localAutofixPrWatches;
   const [stoppingWatch, setStoppingWatch] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
