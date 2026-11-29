@@ -8,7 +8,15 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import * as jsonl from '../utils/jsonl-utils.js';
 import { appendLegacySessionTranscriptLine } from './legacy-session-transcript-writer.js';
 import { readManagedExecutionEvidenceSync } from '../utils/sessionStorageUtils.js';
@@ -31,6 +39,16 @@ describe.skipIf(process.platform === 'win32')(
     const sessionId = 'permission-probe-session';
     let projectDir: string;
     let transcriptPath: string;
+
+    // Pin the umask: several fixtures create files with explicit 0644 modes
+    // and assert the tightened/untouched results — a restrictive runner umask
+    // would mask the fixture modes and fail the suite for reasons unrelated
+    // to this change. Vitest forks a process per test file, so this stays
+    // scoped to this file's tests.
+    const originalUmask = process.umask(0o022);
+    afterAll(() => {
+      process.umask(originalUmask);
+    });
 
     beforeEach(() => {
       projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-chat-perms-'));
@@ -61,6 +79,9 @@ describe.skipIf(process.platform === 'win32')(
     it('tightens a world-readable transcript left by an earlier version', async () => {
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
       fs.writeFileSync(transcriptPath, '', { flag: 'wx', mode: 0o644 });
+      // writeFileSync's mode is umask-masked; pin the fixture so the test
+      // asserts tightening regardless of the runner's umask.
+      fs.chmodSync(transcriptPath, 0o644);
 
       await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
         message: 'existing',
@@ -70,11 +91,31 @@ describe.skipIf(process.platform === 'win32')(
     });
 
     it('preserves an existing owner-read-only mode when group access is removed', async () => {
+      const isRoot = process.getuid?.() === 0;
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
       fs.writeFileSync(transcriptPath, '', { flag: 'wx', mode: 0o444 });
-      await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
+      fs.chmodSync(transcriptPath, 0o444);
+      const outcome: {
+        appended?: boolean;
+        cause?: { code?: string; message?: string };
+      } = await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
         message: 'first',
-      }).catch(() => undefined);
+      }).then(
+        () => ({ appended: true }),
+        (error: { cause?: { code?: string; message?: string } }) => ({
+          cause: error.cause,
+        }),
+      );
+      if (isRoot) {
+        // Root opens O_RDWR successfully and reaches the verification, which
+        // refuses to widen an unwritable file rather than appending to it.
+        expect(outcome.cause?.message).toMatch(/not owner-writable/);
+      } else {
+        // A non-root runner cannot open the 0444 file O_RDWR at all: the
+        // append fails at the open before any mode decision.
+        expect(outcome.cause?.code).toBe('EACCES');
+      }
+      expect(outcome.appended).toBeUndefined();
       // The owner mode is never expanded to make an otherwise unwritable file
       // writable; POSIX mode tightening can only remove group/other bits.
       expect(modeOf(transcriptPath)).toBe(0o444);
@@ -668,10 +709,17 @@ describe.skipIf(process.platform === 'win32')(
       const realReadSync = fs.readSync.bind(fs);
       let bytesRead = 0;
       const spy = vi.spyOn(fs, 'readSync').mockImplementation(((
-        ...args: Parameters<typeof fs.readSync>
+        ...args: unknown[]
       ) => {
-        const count = realReadSync(...args);
-        bytesRead += args[3] as number;
+        const [fd, buffer, offset, length, position] = args as [
+          number,
+          NodeJS.ArrayBufferView<ArrayBufferLike>,
+          number,
+          number,
+          number,
+        ];
+        const count = realReadSync(fd, buffer, offset, length, position);
+        bytesRead += length;
         return count;
       }) as typeof fs.readSync);
       try {
@@ -881,7 +929,7 @@ describe.skipIf(process.platform === 'win32')(
     });
 
     it('accepts an exactly bounded UTF-8 record and continues appending', async () => {
-      const limit = 8 * 1024 * 1024;
+      const limit = 32 * 1024 * 1024;
       const empty = JSON.stringify({ type: 'user', message: '' });
       const textBytes = limit - Buffer.byteLength(empty);
       const record = {
@@ -1141,6 +1189,95 @@ describe.skipIf(process.platform === 'win32')(
       expect(fs.existsSync(probed)).toBe(false);
       const entries = fs.readdirSync(path.dirname(probed));
       expect(entries).toHaveLength(0);
+    });
+
+    it('fails closed when the path vanishes between the pre-write check and the write', async () => {
+      fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+      fs.writeFileSync(transcriptPath, '', { mode: 0o600 });
+      // Unlink during fsync: the writes already landed on the (now orphaned)
+      // inode, and the post-write identity check must fail closed rather
+      // than report success against a path that no longer names the record.
+      const realFsyncSync = fs.fsyncSync.bind(fs);
+      vi.spyOn(fs, 'fsyncSync').mockImplementation((fd) => {
+        const result = realFsyncSync(fd);
+        fs.rmSync(transcriptPath, { force: true });
+        return result;
+      });
+
+      await expect(
+        appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
+          message: 'lost',
+        }),
+      ).rejects.toThrow();
+
+      expect(fs.existsSync(transcriptPath)).toBe(false);
+    });
+
+    it('recovers when the transcript is deleted after the pre-open lstat', async () => {
+      fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+      fs.writeFileSync(transcriptPath, '', { mode: 0o600 });
+      // External rm between the pre-open lstat and the open: the bounded
+      // open-or-create loop falls through to the create attempt instead of
+      // failing the append.
+      vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+        fs.rmSync(transcriptPath, { force: true });
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      });
+
+      await expect(
+        appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
+          message: 'recreated',
+        }),
+      ).resolves.toBeUndefined();
+
+      expect(modeOf(transcriptPath)).toBe(0o600);
+      expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(
+        '{"message":"recreated"}\n',
+      );
+    });
+
+    it('continues onto an existing transcript when the create attempt hits EEXIST', async () => {
+      fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+      const seeded = `${JSON.stringify({ seeded: true })}\n`;
+      vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+        // A concurrent writer created the transcript between our lstat and
+        // the exclusive create: the EEXIST falls through to the next
+        // attempt, which opens and appends to the existing file.
+        fs.writeFileSync(transcriptPath, seeded, { mode: 0o600 });
+        throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+      });
+
+      await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
+        message: 'appended to seed',
+      });
+
+      expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(
+        `${seeded}{"message":"appended to seed"}\n`,
+      );
+      expect(modeOf(transcriptPath)).toBe(0o600);
+    });
+
+    it('refuses a path that keeps flapping between absent and present', async () => {
+      fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+      // Never let an open succeed: every create attempt reports EEXIST for a
+      // file that never exists, so the bounded loop exhausts its attempts.
+      vi.spyOn(fs, 'openSync').mockImplementation(() => {
+        throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+      });
+
+      const outcome = await appendLegacySessionTranscriptLine(
+        transcriptPath,
+        sessionId,
+        { message: 'no' },
+      ).then(
+        () => 'appended' as const,
+        (error: { cause?: { message?: string } }) => error,
+      );
+      expect(outcome).not.toBe('appended');
+      expect(
+        (outcome as { cause?: { message?: string } }).cause?.message,
+      ).toMatch(/kept flapping/);
+      expect(fs.existsSync(transcriptPath)).toBe(false);
     });
 
     it('recreates owner-only when sync JSONL writer loses the path after the tail probe', () => {

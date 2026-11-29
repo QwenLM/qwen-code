@@ -339,8 +339,6 @@ export interface AcquireSessionWriterLeaseOptions {
     readonly resumeFormatVersion?: number;
   };
   onOwnershipAcquired?: (lease: SessionWriterLease) => void;
-  /** Recheck admission under the transition claim against a verified transcript. */
-  admitTranscript?: () => void;
 }
 
 export interface SealedManagedMaintenanceLease {

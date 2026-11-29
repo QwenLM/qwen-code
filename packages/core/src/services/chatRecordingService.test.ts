@@ -35,7 +35,6 @@ import * as jsonl from '../utils/jsonl-utils.js';
 import * as storageUtils from '../utils/sessionStorageUtils.js';
 import { buildCompactionTranscriptHint } from './compaction-transcript-hint.js';
 import { postProcessSummary } from './postCompactAttachments.js';
-import { _legacyTranscriptWriteHookForTest } from './legacy-session-transcript-writer.js';
 import {
   collectSessionTurnState,
   computeInitialTurnFromHistory,
@@ -179,7 +178,6 @@ vi.mock('node:crypto', () => ({
 }));
 vi.mock('../utils/jsonl-utils.js');
 vi.mock('./legacy-session-transcript-writer.js', () => ({
-  _legacyTranscriptWriteHookForTest: { write: undefined },
   appendLegacySessionTranscriptLine: (...args: unknown[]) =>
     mockLegacyTranscriptAppend(...args),
 }));
@@ -265,8 +263,6 @@ describe('ChatRecordingService', () => {
     // tests independent of the real filesystem. Lease tests retain their
     // generic JSONL seam and forward into the same recorder observation spy.
     mockLegacyTranscriptAppend.mockReset().mockResolvedValue(undefined);
-    _legacyTranscriptWriteHookForTest.write = (...args) =>
-      mockLegacyTranscriptAppend(...args);
     vi.mocked(jsonl.writeLine).mockImplementation((filePath, value) => {
       const record = value as ChatRecord;
       return mockLegacyTranscriptAppend(filePath, record.sessionId, record);
@@ -302,7 +298,6 @@ describe('ChatRecordingService', () => {
   }
 
   afterEach(() => {
-    _legacyTranscriptWriteHookForTest.write = undefined;
     mockLegacyTranscriptAppend.mockReset();
     vi.restoreAllMocks();
   });
@@ -3581,6 +3576,13 @@ describe('ChatRecordingService', () => {
     it('writes Legacy records through the dedicated secure transcript writer', async () => {
       const service = new ChatRecordingService(mockConfig, undefined, false);
 
+      // Discriminator: the Legacy recorder must route through the dedicated
+      // transcript writer. If it ever reverted to the generic JSONL writer,
+      // this rejection fails the record instead of the spy silently matching.
+      vi.mocked(jsonl.writeLine).mockRejectedValue(
+        new Error('legacy records must use the dedicated transcript writer'),
+      );
+
       service.recordUserMessage([{ text: 'hello' }]);
       await service.flush();
 
@@ -3588,6 +3590,13 @@ describe('ChatRecordingService', () => {
         transcriptPath(),
         'test-session-id',
         expect.objectContaining({ type: 'user' }),
+      );
+      expect(vi.mocked(jsonl.writeLine)).not.toHaveBeenCalled();
+      // The creation side pins the owner-only mode on the same path.
+      expect(vi.mocked(fs.writeFileSync)).toHaveBeenCalledWith(
+        transcriptPath(),
+        '',
+        expect.objectContaining({ flag: 'wx', encoding: 'utf8', mode: 0o600 }),
       );
     });
 
@@ -3754,16 +3763,26 @@ describe('ChatRecordingService', () => {
       expect(mockLegacyTranscriptAppend).toHaveBeenCalledOnce();
     });
 
-    it('does not queue a transcript write when initial directory setup fails', () => {
+    it('does not queue a transcript write when initial directory setup fails', async () => {
       const mkdirSpy = vi.spyOn(fs, 'mkdirSync').mockImplementation((dir) => {
         if (String(dir).endsWith('/chats')) {
           throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
         }
         return undefined;
       });
+      // Simulate the real ENOENT the missing chats directory would produce:
+      // the recorder must drop the record at enqueue time instead of queueing
+      // a write that cannot land.
+      vi.spyOn(fs, 'writeFileSync').mockImplementation((file) => {
+        if (String(file).includes('/chats/')) {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        }
+        return undefined;
+      });
       const service = legacyRecorder();
 
       service.recordUserMessage([{ text: 'first' }]);
+      await service.flush();
       expect(mockLegacyTranscriptAppend).not.toHaveBeenCalled();
       expect(mkdirSpy).toHaveBeenCalledWith(
         '/test/project/root/.gemini/projects/test-project/chats',
@@ -3771,15 +3790,23 @@ describe('ChatRecordingService', () => {
       );
     });
 
-    it('does not notify for a synchronous conversation-file failure', () => {
+    it('latches an append failure without notifying for conversation-file setup', async () => {
       const listener = vi.fn();
       const service = new ChatRecordingService(mockConfig, listener, false);
       failNextFileWrite('EACCES');
 
       service.recordUserMessage([{ text: 'retry me' }]);
+      await expect(service.flush()).rejects.toThrow('EACCES');
 
-      expect(listener).not.toHaveBeenCalled();
-      expect(mockLegacyTranscriptAppend).not.toHaveBeenCalled();
+      // The append itself failed, so the recorder latches and reports through
+      // the failure listener, but no queued record is retried or re-queued.
+      expect(listener).toHaveBeenCalledOnce();
+      expect(mockLegacyTranscriptAppend).toHaveBeenCalledOnce();
+
+      service.recordUserMessage([{ text: 'later' }]);
+      await service.flush().catch(() => undefined);
+      expect(mockLegacyTranscriptAppend).toHaveBeenCalledOnce();
+      expect(listener).toHaveBeenCalledOnce();
     });
 
     it('caches successful directory setup', async () => {
@@ -3804,7 +3831,13 @@ describe('ChatRecordingService', () => {
       await expect(service.flush()).rejects.toThrow('EACCES');
       expect(mockLegacyTranscriptAppend).toHaveBeenCalledOnce();
 
-      service.recordAttributionSnapshot(attributionSnapshot);
+      // A *different* snapshot: the content dedup must not mask the latch —
+      // the failed write, not the identical-payload shortcut, is what keeps
+      // the second snapshot from reaching the writer.
+      service.recordAttributionSnapshot({
+        ...attributionSnapshot,
+        promptCount: 1,
+      });
       await service.flush().catch(() => undefined);
       expect(mockLegacyTranscriptAppend).toHaveBeenCalledOnce();
     });

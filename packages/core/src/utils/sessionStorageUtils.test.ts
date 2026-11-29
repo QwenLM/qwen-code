@@ -93,6 +93,15 @@ describe('readManagedExecutionEvidenceSync', () => {
     ).toBe(false);
   });
 
+  it('maps a read-bound violation to no positive evidence, not unreadable', () => {
+    // The old reader mapped a journal-size violation to `false` so callers
+    // such as Config.finishManagedWriter release the lease; keep that.
+    const oversize = `${'x'.repeat(1024 * 1024 + 128)}\n${owner('legacy', 1)}\n`;
+    expect(readManagedExecutionEvidenceSync(file('bound', oversize))).toBe(
+      false,
+    );
+  });
+
   it('finds positive managed evidence anywhere in the head and in a long first record', () => {
     const header = JSON.stringify({
       type: 'system',

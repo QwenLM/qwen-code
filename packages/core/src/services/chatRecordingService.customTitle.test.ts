@@ -19,6 +19,8 @@ import {
 import * as jsonl from '../utils/jsonl-utils.js';
 import type { SessionWriterLease } from './session-writer-lease.js';
 
+const mockLegacyTranscriptAppend = vi.hoisted(() => vi.fn());
+
 vi.mock('node:path');
 vi.mock('node:child_process');
 vi.mock('node:crypto', () => ({
@@ -30,6 +32,10 @@ vi.mock('node:crypto', () => ({
   })),
 }));
 vi.mock('../utils/jsonl-utils.js');
+vi.mock('./legacy-session-transcript-writer.js', () => ({
+  appendLegacySessionTranscriptLine: (...args: unknown[]) =>
+    mockLegacyTranscriptAppend(...args),
+}));
 // The transcript and its synthetic path are already mocked here; real archive
 // exclusion is covered by session-archive-write-fence.test.ts.
 vi.mock('./session-archive-write-fence.js', () => ({
@@ -282,10 +288,11 @@ describe('ChatRecordingService - recordCustomTitle', () => {
 
     await expect(service.recordCustomTitle('retry-title')).resolves.toBe(false);
     await expect(service.flush()).resolves.toBeUndefined();
-    expect(jsonl.writeLine).not.toHaveBeenCalled();
+    expect(mockLegacyTranscriptAppend).not.toHaveBeenCalled();
 
     await expect(service.recordCustomTitle('retry-title')).resolves.toBe(true);
-    expect(jsonl.writeLine).toHaveBeenCalledOnce();
+    expect(mockLegacyTranscriptAppend).toHaveBeenCalledOnce();
+    expect(jsonl.writeLine).not.toHaveBeenCalled();
     expect(service.getCurrentCustomTitle()).toBe('retry-title');
   });
 

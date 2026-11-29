@@ -970,10 +970,11 @@ export function isManagedExecutionTranscriptSync(filePath: string): boolean {
 export function readManagedExecutionEvidenceSync(
   filePath: string,
 ): boolean | undefined {
-  // Reject non-regular directory entries *before* opening: openSyncNoFollow
-  // opens with plain O_RDONLY (no O_NONBLOCK), and POSIX blocks that open on
-  // a FIFO until a writer appears — the process would hang before reaching
-  // the fstat guard below. The fd re-checks still cover the TOCTOU window.
+  // Reject non-regular directory entries *before* opening, then open
+  // non-blocking so a FIFO swapped in behind the lstat cannot hang the open;
+  // the fstat below rejects it. The fd's identity is also compared against
+  // the lstat, so a regular-file replacement is classified as unverifiable
+  // rather than silently classified from the wrong inode.
   let before: fs.Stats;
   try {
     before = fs.lstatSync(filePath);
@@ -985,9 +986,15 @@ export function readManagedExecutionEvidenceSync(
   if (!before.isFile() || before.isSymbolicLink()) return undefined;
   let fd: number | undefined;
   try {
-    fd = openSyncNoFollow(filePath);
+    fd = openSyncNoFollow(filePath, fs.constants?.O_NONBLOCK ?? 0);
     const stats = fs.fstatSync(fd);
-    if (!stats.isFile()) return undefined;
+    if (
+      !stats.isFile() ||
+      stats.dev !== before.dev ||
+      stats.ino !== before.ino
+    ) {
+      return undefined;
+    }
     // A zero-length transcript has no ownership evidence: `false`, matching
     // the documented contract, so `Config.finishManagedWriter` can release
     // the lease of a failed Managed activation against an empty transcript.
@@ -1009,9 +1016,11 @@ export function readManagedExecutionEvidenceSync(
 }
 
 /**
- * Reads Managed owner evidence through an already-verified transcript fd.
- * Ownership classification and any caller action can therefore stay bound to
- * the same inode instead of reopening a potentially replaced pathname.
+ * Reads Managed owner evidence through an already-verified transcript fd
+ * instead of reopening a potentially replaced pathname. The fd is closed by
+ * the caller before the boolean verdict is returned, so the verdict describes
+ * the inode it read — callers that act on the transcript must hold their own
+ * verified handle.
  */
 function readManagedExecutionEvidenceFromFdSync(
   fd: number,
@@ -1043,7 +1052,7 @@ function readManagedExecutionEvidenceFromFdSync(
       // Classify the first physical line the way the old reader did — even
       // when a crash tore off its trailing newline — so consumers gating on
       // `=== false` (Managed-activation refusal, lease release) keep working.
-      const text = line.bytes.toString('utf-8');
+      const text = line.toString('utf-8');
       const { records, complete } = parseLineTolerantWithIntegrity(
         text,
         filePath,
@@ -1094,16 +1103,14 @@ function readTranscriptHeadFromFdSync(fd: number): string {
   return buffer.toString('utf-8', 0, read);
 }
 
-function* readLocalJournalPrefixLinesFromFdSync(
-  fd: number,
-): Generator<{ bytes: Buffer; complete: boolean }> {
+function* readLocalJournalPrefixLinesFromFdSync(fd: number): Generator<Buffer> {
   const buffer = Buffer.alloc(LITE_READ_BUF_SIZE);
   let pending = Buffer.alloc(0);
   let offset = 0;
   for (;;) {
     const count = fs.readSync(fd, buffer, 0, buffer.length, offset);
     if (count === 0) {
-      if (pending.length > 0) yield { bytes: pending, complete: false };
+      if (pending.length > 0) yield pending;
       return;
     }
     offset += count;
@@ -1117,7 +1124,7 @@ function* readLocalJournalPrefixLinesFromFdSync(
         );
       }
       pending = pending.subarray(newline + 1);
-      yield { bytes, complete: true };
+      yield bytes;
     }
     if (pending.length > MANAGED_SESSION_LIMITS.maxEventBytes) {
       throw new ManagedSessionRecordError(

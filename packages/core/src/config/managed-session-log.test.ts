@@ -1293,6 +1293,48 @@ describe('Managed Session log recording', () => {
     await lease.release();
   });
 
+  it('refuses a torn ownership line at startup before taking the writer lease', async () => {
+    // An owner record followed by a torn fragment recovers the owner but
+    // leaves the line incomplete: ownership is unverifiable, and a Managed
+    // activation must refuse before acquiring the lease rather than holding
+    // a newly acquired lease on an undecided transcript.
+    const transcriptPath =
+      sessionService().getSessionTranscriptPath(SESSION_ID);
+    await mkdir(path.dirname(transcriptPath), { recursive: true });
+    const before = `${JSON.stringify({
+      uuid: randomUUID(),
+      parentUuid: null,
+      sessionId: SESSION_ID,
+      timestamp: new Date().toISOString(),
+      type: 'system',
+      subtype: 'session_execution_engine',
+      cwd: projectDir,
+      version: 'test',
+      systemPayload: { version: 1, engine: 'legacy' },
+    })}${JSON.stringify({
+      type: 'user',
+      message: { role: 'user', parts: [{ text: 'torn' }] },
+    }).slice(0, -12)}`;
+    await writeFile(transcriptPath, before);
+
+    const config = managedConfig();
+    vi.spyOn(
+      config as unknown as { initializeInternal(): Promise<void> },
+      'initializeInternal',
+    ).mockResolvedValue(undefined);
+    await expect(config.initialize()).rejects.toThrow(
+      'ownership could not be verified',
+    );
+    expect(await readFile(transcriptPath, 'utf8')).toBe(before);
+    // No lock file was left behind: the refusal happened before any writer
+    // lease was taken. (The lease protocol additionally refuses to acquire a
+    // transcript whose last line is not newline-terminated, so no follow-up
+    // acquisition is attempted here.)
+    await expect(
+      stat(getSessionWriterLockPath(runtimeDir, SESSION_ID)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('derives navigation turns from the Managed log with the physical builder semantics', async () => {
     const config = await start(managedConfig());
     const recorder = config.getChatRecordingService()!;

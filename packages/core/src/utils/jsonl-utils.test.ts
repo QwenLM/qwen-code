@@ -602,6 +602,21 @@ describe('reader resource cleanup', () => {
 // (chatRecordingService, sessionService) mock these entirely, so flush:true or
 // atomicWriteFileSync wiring regressions would otherwise go undetected.
 describe('writeLine / writeLineSync / write', () => {
+  it.each([
+    { name: 'writeLine', append: writeLine },
+    { name: 'writeLineSync', append: writeLineSync },
+  ])('$name creates a missing transcript owner-only', async ({ append }) => {
+    const file = tmpFile('');
+    fs.rmSync(file, { force: true });
+
+    await Promise.resolve(append(file, { first: true }));
+
+    // The four creation points pass 0600 explicitly: the recovery path of
+    // a transcript deleted mid-session must not fall back to umask.
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(fs.readFileSync(file, 'utf8')).toBe('{"first":true}\n');
+  });
+
   describe.each([
     { name: 'writeLine', append: writeLine },
     { name: 'writeLineSync', append: writeLineSync },

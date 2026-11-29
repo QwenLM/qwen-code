@@ -485,14 +485,6 @@ export function readLocalJournalHeader(
   return undefined;
 }
 
-export function readLocalJournalFirstLine(
-  filePath: string,
-): string | undefined {
-  for (const { line } of localJournalPrefixLines(filePath))
-    return line.toString('utf8');
-  return undefined;
-}
-
 function* localJournalPrefixLines(
   filePath: string,
 ): Generator<{ line: Buffer; complete: boolean }> {

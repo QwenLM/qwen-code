@@ -32,15 +32,6 @@ const OPEN_CREATE_ATTEMPTS = 8;
 
 const fileLocks = new Map<string, Mutex>();
 
-/** Test seam for recorder unit tests; production leaves this unset. */
-export const _legacyTranscriptWriteHookForTest: {
-  write?: (
-    filePath: string,
-    sessionId: string,
-    value: unknown,
-  ) => Promise<void>;
-} = {};
-
 function lockFor(filePath: string): Mutex {
   let lock = fileLocks.get(filePath);
   if (!lock) {
@@ -237,7 +228,8 @@ function classifyLine(line: string): LineShape {
   let index = skipJsonWhitespace(line, 0);
   if (line[index++] !== '{') return 'unknown';
   const firstKey = skipJsonWhitespace(line, index);
-  let user = false;
+  let sawType = false;
+  let nonSystem = false;
   const keys = new Set<string>();
   for (;;) {
     index = skipJsonWhitespace(line, index);
@@ -258,30 +250,32 @@ function classifyLine(line: string): LineShape {
       if (line[index] !== '"') return 'unknown';
       const value = readJsonStringAt(line, index);
       if (!value) return 'unknown';
-      user = value.value === 'user';
+      sawType = true;
+      nonSystem = value.value !== 'system';
       index = value.next;
     } else if (key.value === 'subtype') {
       if (line[index] !== '"') return 'unknown';
       const value = readJsonStringAt(line, index);
       if (!value) return 'unknown';
       // An owner subtype makes this line an ownership record whatever the
-      // rest holds; a user record's own subtype (`goal_runtime`, mid-turn)
-      // does not — `type: "user"` already excludes an owner record.
+      // rest holds; any other subtype (`goal_runtime`, mid-turn) on a
+      // non-system record cannot become one.
       if (OWNER_SUBTYPES.has(value.value)) return 'owner';
       index = value.next;
     } else {
       const next = skipJsonValue(line, index);
       if (next === undefined) {
         // The remaining bytes must really be an unfinished JSON string inside
-        // the user message, not arbitrary malformed or trailing record data.
-        // A non-owner `subtype` is fine: recorder user records carry one
-        // (`goal_runtime`, mid-turn), and `type: "user"` already excludes an
-        // owner record.
-        return key.value === 'message' &&
-          user &&
+        // the record's payload, not arbitrary malformed or trailing record
+        // data. A record whose bytes already name a non-system `type` can
+        // never become an ownership record (an owner is always
+        // `type: "system"`), whatever the unwritten tail would have added.
+        return isPayloadKey(key.value) &&
+          sawType &&
+          nonSystem &&
           !hasDuplicateOwnerFields(line) &&
           isValidTornMessagePrefix(line, index) &&
-          isTornUserMessage(line.slice(index))
+          isTornOrdinaryMessage(line.slice(index))
           ? 'torn-user'
           : 'unknown';
       }
@@ -290,11 +284,13 @@ function classifyLine(line: string): LineShape {
     index = skipJsonWhitespace(line, index);
     if (index >= line.length) {
       // The outer object never closed: the line ends between keys or right
-      // after a complete value. The bytes on disk name `type: "user"` and no
-      // ownership field, so whatever the unwritten tail would have added, it
-      // cannot turn this into an owner record — a user message is safe to
-      // continue past; anything else stays refused.
-      return user && !hasDuplicateOwnerFields(line) ? 'torn-user' : 'unknown';
+      // after a complete value. The bytes on disk name a non-system `type`
+      // and no ownership field, so whatever the unwritten tail would have
+      // added, it cannot turn this into an owner record — the record is safe
+      // to continue past; anything else stays refused.
+      return sawType && nonSystem && !hasDuplicateOwnerFields(line)
+        ? 'torn-user'
+        : 'unknown';
     }
     if (line[index] === '}') {
       const rest = skipJsonWhitespace(line, index + 1);
@@ -314,10 +310,19 @@ function isValidTornMessagePrefix(line: string, valueStart: number): boolean {
   }
 }
 
-function isTornUserMessage(value: string): boolean {
+function isPayloadKey(key: string): boolean {
+  // Keys an ownership record's identifying fields live under: a torn value
+  // behind one of these could hide the record's identity, so it is never
+  // treated as an ordinary payload string.
+  return key === 'message' || key === 'content' || key === 'output';
+}
+
+function isTornOrdinaryMessage(value: string): boolean {
   // Validate all bytes through the unfinished string as a JSON prefix by
   // closing only the string and its containers. This excludes malformed values
-  // that merely happen to contain an unterminated quote.
+  // that merely happen to contain an unterminated quote. The completed value
+  // must be a message-shaped object (role + parts) — the shape every record
+  // type's payload shares — not a bare scalar that could be anything.
   const stack: string[] = [];
   let inString = false;
   let escaped = false;
@@ -340,7 +345,7 @@ function isTornUserMessage(value: string): boolean {
       typeof message === 'object' &&
       message !== null &&
       !Array.isArray(message) &&
-      (message as Record<string, unknown>)['role'] === 'user' &&
+      typeof (message as Record<string, unknown>)['role'] === 'string' &&
       Array.isArray((message as Record<string, unknown>)['parts'])
     );
   } catch {
@@ -572,10 +577,6 @@ export async function appendLegacySessionTranscriptLine(
   sessionId: string,
   value: unknown,
 ): Promise<void> {
-  if (_legacyTranscriptWriteHookForTest.write) {
-    await _legacyTranscriptWriteHookForTest.write(filePath, sessionId, value);
-    return;
-  }
   const lock = lockFor(filePath);
   try {
     await lock.runExclusive(async () => {
@@ -588,9 +589,11 @@ export async function appendLegacySessionTranscriptLine(
         });
       }
       // Every later append verifies ownership by reading this record's
-      // physical line. A record past the inspectable bound would be accepted
-      // now and would then fail every append that follows, so refuse it
-      // before it reaches the file instead of stranding the recorder.
+      // physical line. A record past the inspectable bound cannot be
+      // verified, so it is refused here rather than written; the recorder
+      // reports the failure for this record and stops, which keeps every
+      // persisted line verifiable. (Removing the bound entirely needs a
+      // streaming classifier — see the review thread.)
       if (Buffer.byteLength(serialized, 'utf8') > MAX_INSPECTED_LINE_BYTES) {
         throw new SessionWriterUnavailableError({
           message: `Transcript record exceeds the ${MAX_INSPECTED_LINE_BYTES} byte verification bound`,
