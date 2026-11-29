@@ -5953,9 +5953,28 @@ describe('qwen-triage verify hardening round 2', () => {
       const bodyOut = join(dir, 'body.md');
       const M = '<!-- qwen-triage:verify -->';
       const RUNNING = '<!-- qwen-triage:verify-state=running -->';
+      let roundReportRemoved = false;
       const run = (comments, env = {}) => {
         writeFileSync(listing, JSON.stringify(comments));
         writeFileSync(calls, '');
+        // This fixture also ships a report; the "before the report"
+        // headlines are only truthful when there is none.
+        const roundReport = join(
+          dir,
+          'work',
+          'verify-results',
+          'prA-verify-1',
+          'report.md',
+        );
+        if (env.NO_REPORT) {
+          if (existsSync(roundReport)) {
+            rmSync(roundReport, { force: true });
+            roundReportRemoved = true;
+          }
+        } else if (roundReportRemoved) {
+          writeFileSync(roundReport, '## real report\n');
+          roundReportRemoved = false;
+        }
         const res = spawnSync('bash', ['-c', script], {
           cwd: join(dir, 'work'),
           encoding: 'utf8',
@@ -6171,8 +6190,14 @@ describe('qwen-triage verify hardening round 2', () => {
       };
       for (const [env, headline] of [
         [{ DOWNLOAD_OUTCOME: 'failure' }, 'result artifact unavailable'],
-        [{ VERIFY_RESULT: 'cancelled' }, 'job cancelled before the report'],
-        [{ VERIFY_RESULT: 'failure' }, 'the job then failed before the report'],
+        [
+          { VERIFY_RESULT: 'cancelled', NO_REPORT: '1' },
+          'job cancelled before the report',
+        ],
+        [
+          { VERIFY_RESULT: 'failure', NO_REPORT: '1' },
+          'the job then failed before the report',
+        ],
       ]) {
         writeFileSync(bodyOut, '');
         expect(run([], { ...flaky, ...env })).toContain('POST');
@@ -8825,6 +8850,9 @@ describe('qwen-triage verify publish fidelity', () => {
   // artifact checker, and return the comment body it would post plus the
   // step log. The publisher reads the agent's word only from verdict.txt
   // beside the report, so AGENT_VERDICT names what the fixture writes there.
+  // Set only by the NO_REPORT branch below, so a later arm gets the fixture
+  // default back without clobbering arms that manage report.md themselves.
+  let reportRemovedByHelper = false;
   const publish = (dir, env) => {
     const out = join(dir, `body-${env.NAME}.md`);
     const work = join(dir, 'work');
@@ -8837,6 +8865,22 @@ describe('qwen-triage verify publish fidelity', () => {
     rmSync(verdictFile, { force: true });
     if (env.AGENT_VERDICT) {
       writeFileSync(verdictFile, `${env.AGENT_VERDICT}\n`);
+    }
+    // The fixture ships a report, so the "no report" terminal shapes must
+    // say so explicitly — otherwise they would be asserting the very claim
+    // the publisher is no longer allowed to make without checking.
+    const reportFile = join(
+      work,
+      'verify-results',
+      'prA-verify-1',
+      'report.md',
+    );
+    if (env.NO_REPORT) {
+      rmSync(reportFile, { force: true });
+      reportRemovedByHelper = true;
+    } else if (reportRemovedByHelper) {
+      writeFileSync(reportFile, '## real report\n');
+      reportRemovedByHelper = false;
     }
     const res = spawnSync('bash', ['-c', publishScript()], {
       cwd: work,
@@ -9066,6 +9110,7 @@ describe('qwen-triage verify publish fidelity', () => {
       const cancelled = render(dir, {
         NAME: 'wk-cancelled',
         VERIFY_RESULT: 'cancelled',
+        NO_REPORT: '1',
       });
       expect(cancelled).toContain('\u26a0\ufe0f incomplete \u2014 cancelled');
       expect(cancelled).toContain('<details>');
@@ -9077,6 +9122,7 @@ describe('qwen-triage verify publish fidelity', () => {
         NAME: 'wk-infra',
         VERIFY_RESULT: 'failure',
         VERDICT: '',
+        NO_REPORT: '1',
       });
       expect(infra).toContain(
         '\u26a0\ufe0f incomplete \u2014 infrastructure failure',
@@ -9123,6 +9169,74 @@ describe('qwen-triage verify publish fidelity', () => {
       const dlDetails = dl.indexOf('<details>');
       const dlZh = dl.indexOf('\u9a8c\u8bc1\u5df2\u6267\u884c');
       expect(dlZh).toBeGreaterThan(dlDetails);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // A job-level conclusion and the round's output are independent facts: the
+  // runner fails a step on a workflow-command parse error in the agent's
+  // transcript even when the agent exited 0 with a full report, and the
+  // upload step is `if: always()`. Measured on run 46283853224 (PR #18686):
+  // verdict merge-ready, 54/54 assertions, 572 KB artifact — and the PR was
+  // told "did not complete … produced no report".
+  it('never claims a missing report while the artifact carries one', () => {
+    const dir = fixture();
+    try {
+      const infra = render(dir, {
+        NAME: 'rec-infra',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        AGENT_VERDICT: 'merge-ready',
+      });
+      expect(infra).not.toContain('produced no report');
+      expect(infra).not.toContain('未生成报告');
+      // Still fail-closed: a produced report is evidence, not a promotion.
+      expect(infra).toContain('incomplete — infrastructure failure');
+      expect(infra).toContain('agent verdict: `merge-ready`');
+      expect(infra).toContain('## real report');
+
+      const cancelled = render(dir, {
+        NAME: 'rec-cancelled',
+        VERIFY_RESULT: 'cancelled',
+        AGENT_VERDICT: 'findings',
+      });
+      expect(cancelled).not.toContain('before producing a report');
+      expect(cancelled).not.toContain('在生成报告前被取消');
+      expect(cancelled).toContain('incomplete — cancelled');
+      expect(cancelled).toContain('agent verdict: `findings`');
+      expect(cancelled).toContain('## real report');
+
+      const flakyCancelled = render(dir, {
+        NAME: 'rec-flaky-cancelled',
+        VERIFY_RESULT: 'cancelled',
+        FLAKE_VERDICT: 'flaky',
+      });
+      expect(flakyCancelled).not.toContain('before the report');
+      expect(flakyCancelled).toContain('## real report');
+
+      // The verdict word is untrusted PR output: off-list words are dropped,
+      // never quoted into a bot comment.
+      const forged = render(dir, {
+        NAME: 'rec-forged',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        AGENT_VERDICT: '::error::pwned',
+      });
+      expect(forged).not.toContain('pwned');
+      expect(forged).not.toContain('agent verdict:');
+      expect(forged).toContain('## real report');
+
+      // Positive control: with no artifact the original wording is still
+      // reachable, so the assertions above are not vacuous.
+      const bare = render(dir, {
+        NAME: 'rec-bare',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        NO_REPORT: '1',
+      });
+      expect(bare).toContain('produced no report');
+      expect(bare).not.toContain('## real report');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -9555,12 +9669,21 @@ describe('qwen-triage verify publish fidelity', () => {
         [
           'job cancelled before the report',
           flakyWeak,
-          { VERIFY_RESULT: 'cancelled', FLAKE_VERDICT: 'flaky' },
+          {
+            VERIFY_RESULT: 'cancelled',
+            FLAKE_VERDICT: 'flaky',
+            NO_REPORT: '1',
+          },
         ],
         [
           'the job then failed before the report',
           flakyWeak,
-          { VERIFY_RESULT: 'failure', VERDICT: '', FLAKE_VERDICT: 'flaky' },
+          {
+            VERIFY_RESULT: 'failure',
+            VERDICT: '',
+            FLAKE_VERDICT: 'flaky',
+            NO_REPORT: '1',
+          },
         ],
         [
           'result artifact unavailable',
