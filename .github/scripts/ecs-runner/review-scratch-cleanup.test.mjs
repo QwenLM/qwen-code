@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -49,6 +51,34 @@ test('review scratch cleanup runs after artifacts and only removes its own direc
     assert.equal(existsSync(scratch), false);
     assert.equal(existsSync(join(sibling, 'keep')), true);
     assert.equal(run(cleanup.run, { REVIEW_SCRATCH: scratch }).status, 0);
+    // Read-only / 0000 nested trees created inside /tmp (= REVIEW_SCRATCH)
+    // must be repaired and removed without touching symlink targets outside
+    // the scratch dir.
+    const readonlyScratch = join(root, 'qwen-review-scratch.readonly');
+    const readonlyOuter = join(readonlyScratch, 'locked');
+    const readonlyInner = join(readonlyOuter, 'inner');
+    const externalLocked = join(outside, 'external-locked');
+    mkdirSync(readonlyInner, { recursive: true });
+    writeFileSync(join(readonlyInner, 'file'), 'locked');
+    mkdirSync(externalLocked);
+    chmodSync(externalLocked, 0o500);
+    symlinkSync(externalLocked, join(readonlyScratch, 'escape'));
+    chmodSync(join(readonlyInner, 'file'), 0o444);
+    chmodSync(readonlyInner, 0o000);
+    chmodSync(readonlyOuter, 0o000);
+    try {
+      const roCleanup = run(cleanup.run, { REVIEW_SCRATCH: readonlyScratch });
+      assert.equal(roCleanup.status, 0);
+      assert.equal(existsSync(readonlyScratch), false);
+      assert.equal(statSync(externalLocked).mode & 0o200, 0);
+      if (process.getuid?.() !== 0) {
+        assert.match(roCleanup.stdout, /after repairing read-only permissions/);
+      }
+    } finally {
+      chmodSync(externalLocked, 0o755);
+      if (existsSync(readonlyOuter)) chmodSync(readonlyOuter, 0o755);
+      if (existsSync(readonlyInner)) chmodSync(readonlyInner, 0o755);
+    }
     for (const invalid of [
       root,
       outside,

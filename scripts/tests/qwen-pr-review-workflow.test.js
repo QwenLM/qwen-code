@@ -8483,3 +8483,336 @@ describe('stale agent-home reclaim guard (#16616)', () => {
     expect(header).toContain('fails the job here, before checkout');
   });
 });
+
+describe('review /tmp isolation on self-hosted runners', () => {
+  function tmpIsolationHelperSource() {
+    const run = runReviewStep();
+    const start = run.indexOf('REVIEW_TMP_ISOLATED=0');
+    const call = '\nconfigure_review_tmp_isolation\n';
+    const end = run.indexOf(call, start) + call.length;
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    return run.slice(start, end);
+  }
+
+  function offTmpTestBase() {
+    const candidates = [process.env.RUNNER_TEMP, tmpdir(), '/var/tmp'];
+    for (const candidate of candidates) {
+      if (!candidate || !existsSync(candidate)) continue;
+      const real = realpathSync(candidate);
+      if (real !== '/tmp' && !real.startsWith('/tmp/')) return real;
+    }
+    throw new Error('Could not find an off-/tmp base directory for test');
+  }
+
+  function runTmpIsolationScenario({
+    runnerEnvironment = 'self-hosted',
+    tmpDirMode = 'plain',
+    bwrapMode = 'ok',
+    qwenBehavior = 'success',
+    plantProxyBin = false,
+  } = {}) {
+    const dir = realpathSync(
+      mkdtempSync(join(offTmpTestBase(), 'review-tmp-iso-')),
+    );
+    const extraCleanups = [];
+    try {
+      const bin = join(dir, 'bin');
+      const proxyBin = join(dir, 'proxy-bin');
+      const workDir = join(dir, 'work');
+      const scratch = join(dir, 'qwen-review-scratch.TEST1234');
+      const externalTarget = join(dir, 'external-target');
+      const bwrapLog = join(dir, 'bwrap.log');
+      const qwenLog = join(dir, 'qwen.log');
+      const attemptFile = join(dir, 'attempts');
+      mkdirSync(bin);
+      mkdirSync(proxyBin);
+      mkdirSync(workDir);
+      mkdirSync(scratch);
+      mkdirSync(externalTarget);
+      writeFileSync(bwrapLog, '');
+      writeFileSync(qwenLog, '');
+      writeFileSync(attemptFile, '');
+
+      const writeExe = (parent, name, body) => {
+        const p = join(parent, name);
+        writeFileSync(p, body);
+        chmodSync(p, 0o755);
+        return p;
+      };
+
+      writeExe(
+        bin,
+        'timeout',
+        [
+          '#!/bin/bash',
+          'case "${1:-}" in',
+          '--kill-after*) shift; shift; exec "$@" ;;',
+          '*) shift; exec "$@" ;;',
+          'esac',
+        ].join('\n') + '\n',
+      );
+      writeExe(bin, 'sleep', '#!/bin/bash\nexit 0\n');
+      writeExe(bin, 'mkdir', '#!/bin/bash\nexec /bin/mkdir "$@"\n');
+
+      const realBwrap =
+        bwrapMode === 'missing'
+          ? ''
+          : writeExe(
+              bin,
+              'bwrap',
+              [
+                '#!/bin/bash',
+                'printf "%s\\n" "$*" >> "$BWRAP_LOG"',
+                bwrapMode === 'probe_fail'
+                  ? 'exit 1'
+                  : [
+                      'while [ "$#" -gt 0 ]; do',
+                      '  if [ "$1" = "--" ]; then shift; break; fi',
+                      '  shift',
+                      'done',
+                      'exec "$@"',
+                    ].join('\n'),
+              ].join('\n') + '\n',
+            );
+
+      if (plantProxyBin) {
+        writeExe(
+          proxyBin,
+          'bwrap',
+          '#!/bin/bash\necho "HIJACKED_BWRAP" >&2\nexit 99\n',
+        );
+        writeExe(
+          proxyBin,
+          'mkdir',
+          '#!/bin/bash\necho "HIJACKED_MKDIR" >&2\nexit 98\n',
+        );
+      }
+
+      writeExe(
+        bin,
+        'qwen',
+        [
+          '#!/bin/bash',
+          'n=$(( $(wc -l < "$ATTEMPT_FILE") + 1 ))',
+          'echo "$n" >> "$ATTEMPT_FILE"',
+          'echo "attempt=$n tmpdir=${TMPDIR:-}" >> "$QWEN_LOG"',
+          qwenBehavior === 'delete_tmpdir_then_retry'
+            ? [
+                'if [ "$n" -eq 1 ]; then',
+                '  /bin/rm -rf "$REVIEW_SCRATCH_REF"',
+                '  echo \'{"type":"result","subtype":"error","is_error":true,"result":"transient"}\'',
+                '  exit 0',
+                'fi',
+              ].join('\n')
+            : '',
+          qwenBehavior === 'symlink_tmpdir_then_retry'
+            ? [
+                'if [ "$n" -eq 1 ]; then',
+                '  /bin/rm -rf "$REVIEW_SCRATCH_REF"',
+                '  /bin/ln -s "$EXTERNAL_TARGET_REF" "$REVIEW_SCRATCH_REF"',
+                '  echo \'{"type":"result","subtype":"error","is_error":true,"result":"transient"}\'',
+                '  exit 0',
+                'fi',
+              ].join('\n')
+            : '',
+          'echo \'{"type":"result","subtype":"success","is_error":false,"result":"ok"}\'',
+          'exit 0',
+        ].join('\n') + '\n',
+      );
+
+      let tmpDirValue = scratch;
+      if (tmpDirMode === 'root_tmp') tmpDirValue = '/tmp';
+      if (tmpDirMode === 'root_tmp_slashes') tmpDirValue = '/tmp///';
+      if (tmpDirMode === 'under_tmp') {
+        const underTmp = mkdtempSync('/tmp/review-under-tmp-');
+        extraCleanups.push(underTmp);
+        tmpDirValue = underTmp;
+      }
+      if (tmpDirMode === 'slash') tmpDirValue = '/';
+      if (tmpDirMode === 'relative') tmpDirValue = 'relative/scratch';
+      if (tmpDirMode === 'symlink') {
+        const linkPath = join(dir, 'scratch-link');
+        symlinkSync(externalTarget, linkPath);
+        tmpDirValue = linkPath;
+      }
+
+      const script = [
+        'set -euo pipefail',
+        `cd "${workDir}"`,
+        `export RUNNER_ENVIRONMENT="${runnerEnvironment}"`,
+        `export TMPDIR="${tmpDirValue}"`,
+        `export QWEN_CI_REAL_BWRAP="${realBwrap}"`,
+        `export QWEN_CI_REAL_MKDIR="${join(bin, 'mkdir')}"`,
+        `export QWEN_CI_REAL_SLEEP="${join(bin, 'sleep')}"`,
+        `export PROXY_BIN="${proxyBin}"`,
+        `export LOG_PATH="${join(dir, 'review.jsonl')}"`,
+        `export SALVAGE_DIR="${join(dir, 'salvage')}"`,
+        'mkdir -p "$SALVAGE_DIR"',
+        'export REVIEW_URL="https://github.com/QwenLM/qwen-code/pull/18678"',
+        'export PR_NUMBER="18678"',
+        'export REVIEW_MODE="full"',
+        'export QWEN_TIMEOUT="180"',
+        'export START_TS="$(date +%s)"',
+        'export BUDGET_SECONDS="10800"',
+        'export RETRY_BACKOFF_SECONDS="0"',
+        'export RETRY_MIN_SECONDS="1"',
+        'export MAX_ATTEMPTS="2"',
+        'export AUTO_REVIEW="false"',
+        'export DOCS_ONLY_MEDIUM="false"',
+        'MODEL_ARGS=(--model test-model)',
+        'PROMPT="/review https://github.com/QwenLM/qwen-code/pull/18678"',
+        'EXPECTED_HEAD_SHA="1111111111111111111111111111111111111111"',
+        'SALVAGE_ELAPSED_PERCENT="50"',
+        'SALVAGE_POLL_SECONDS="1"',
+        'REPO="QwenLM/qwen-code"',
+        'fail() { echo "FAIL:$1" >&2; exit 1; }',
+        // Mirror configure_qwen_network's $proxy_bin PATH prepend.
+        `export PATH="${proxyBin}:${bin}:$PATH"`,
+        tmpIsolationHelperSource(),
+        retryLoopSource(),
+      ].join('\n');
+
+      const result = spawnSync('bash', ['-c', script], {
+        env: {
+          ...process.env,
+          BWRAP_LOG: bwrapLog,
+          QWEN_LOG: qwenLog,
+          ATTEMPT_FILE: attemptFile,
+          REVIEW_SCRATCH_REF: scratch,
+          EXTERNAL_TARGET_REF: externalTarget,
+        },
+        encoding: 'utf8',
+      });
+
+      const bwrapLines = readFileSync(bwrapLog, 'utf8')
+        .split('\n')
+        .filter(Boolean);
+      const qwenLines = readFileSync(qwenLog, 'utf8')
+        .split('\n')
+        .filter(Boolean);
+      return {
+        status: result.status,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        bwrapLines,
+        qwenLines,
+        scratch,
+        workDir: realpathSync(workDir),
+        scratchExists: existsSync(scratch),
+      };
+    } finally {
+      for (const path of extraCleanups) {
+        rmSync(path, { recursive: true, force: true });
+      }
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('pins real bwrap and mkdir before configure_qwen_network prepends $proxy_bin to PATH', () => {
+    const run = runReviewStep();
+    const prepend = run.indexOf('export PATH="$proxy_bin:$PATH"');
+    const pinBwrap = run.indexOf('export QWEN_CI_REAL_BWRAP="$real_bwrap"');
+    const pinMkdir = run.indexOf('export QWEN_CI_REAL_MKDIR="$real_mkdir"');
+    expect(prepend).toBeGreaterThan(-1);
+    expect(pinBwrap).toBeGreaterThan(-1);
+    expect(pinMkdir).toBeGreaterThan(-1);
+    expect(pinBwrap).toBeLessThan(prepend);
+    expect(pinMkdir).toBeLessThan(prepend);
+  });
+
+  it('bind-mounts TMPDIR over /tmp via bwrap on self-hosted runners without --die-with-parent or --new-session', () => {
+    const res = runTmpIsolationScenario({ runnerEnvironment: 'self-hosted' });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain(
+      `review_tmp_isolation=bwrap (${res.scratch} -> /tmp)`,
+    );
+    expect(res.bwrapLines).toHaveLength(2);
+    expect(res.bwrapLines[0]).toBe(
+      `--dev-bind / / --bind ${res.scratch} /tmp --chdir ${res.workDir} --setenv TMPDIR ${res.scratch} -- true`,
+    );
+    expect(res.bwrapLines[1]).toContain(
+      `--dev-bind / / --bind ${res.scratch} /tmp --chdir ${res.workDir} --setenv TMPDIR ${res.scratch} -- qwen `,
+    );
+    for (const line of res.bwrapLines) {
+      expect(line).not.toContain('--die-with-parent');
+      expect(line).not.toContain('--new-session');
+      expect(line).not.toContain('--unshare-net');
+      expect(line).not.toContain('--unshare-pid');
+    }
+    expect(res.qwenLines).toEqual([`attempt=1 tmpdir=${res.scratch}`]);
+  });
+
+  it('skips bwrap completely on github-hosted runners', () => {
+    const res = runTmpIsolationScenario({ runnerEnvironment: 'github-hosted' });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.bwrapLines).toEqual([]);
+    expect(res.qwenLines).toHaveLength(1);
+  });
+
+  it('warns and continues cleanly when bwrap is missing or its probe fails', () => {
+    const missing = runTmpIsolationScenario({ bwrapMode: 'missing' });
+    expect(missing.status, missing.stderr).toBe(0);
+    expect(missing.stdout).toContain(
+      "::warning::review /tmp isolation disabled: bubblewrap ('bwrap') is not available",
+    );
+    expect(missing.qwenLines).toHaveLength(1);
+
+    const probeFail = runTmpIsolationScenario({ bwrapMode: 'probe_fail' });
+    expect(probeFail.status, probeFail.stderr).toBe(0);
+    expect(probeFail.stdout).toContain(
+      '::warning::review /tmp isolation disabled: bwrap probe failed',
+    );
+    expect(probeFail.bwrapLines).toHaveLength(1);
+    expect(probeFail.qwenLines).toHaveLength(1);
+  });
+
+  it('refuses to bind /tmp, /tmp/*, /, relative paths, or symlinks onto /tmp', () => {
+    for (const mode of [
+      'root_tmp',
+      'root_tmp_slashes',
+      'under_tmp',
+      'slash',
+      'relative',
+      'symlink',
+    ]) {
+      const res = runTmpIsolationScenario({ tmpDirMode: mode });
+      expect(res.status, `${mode}: ${res.stderr}`).toBe(0);
+      expect(res.bwrapLines, mode).toEqual([]);
+      expect(res.stdout, mode).toContain(
+        '::warning::review /tmp isolation disabled:',
+      );
+      expect(res.qwenLines, mode).toHaveLength(1);
+    }
+  });
+
+  it('survives retry after attempt 1 deletes TMPDIR and ignores planted $proxy_bin binaries', () => {
+    const res = runTmpIsolationScenario({
+      qwenBehavior: 'delete_tmpdir_then_retry',
+      plantProxyBin: true,
+    });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).not.toContain('HIJACKED_BWRAP');
+    expect(res.stderr).not.toContain('HIJACKED_MKDIR');
+    // 1 startup probe + attempt 1 + attempt 2.
+    expect(res.bwrapLines).toHaveLength(3);
+    expect(res.qwenLines).toHaveLength(2);
+    expect(res.scratchExists).toBe(true);
+  });
+
+  it('refuses to bind a symlinked TMPDIR on retry and emits the warning before stop-commands', () => {
+    const res = runTmpIsolationScenario({
+      qwenBehavior: 'symlink_tmpdir_then_retry',
+    });
+    expect(res.status, res.stderr).toBe(0);
+    // Probe + attempt 1 ran under bwrap; attempt 2 skipped bwrap after TMPDIR became a symlink.
+    expect(res.bwrapLines).toHaveLength(2);
+    expect(res.qwenLines).toHaveLength(2);
+    const warnIdx = res.stdout.indexOf(
+      '::warning::review /tmp isolation skipped on retry:',
+    );
+    const secondStopIdx = res.stdout.lastIndexOf('::stop-commands::');
+    expect(warnIdx).toBeGreaterThan(-1);
+    expect(warnIdx).toBeLessThan(secondStopIdx);
+  });
+});
