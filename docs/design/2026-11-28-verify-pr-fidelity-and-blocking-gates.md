@@ -207,9 +207,13 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       adjective or bare verb (`R2-1: Closed sessions …`, `R2-1: 已关闭的会话…`).
       Table description cells and prose findings share the same
       `currentStatement` parser so a lead-in id never leaks back when a cell
-      has no current id; multiline plain blocking list items retain their
-      indented continuations; and blanking fold content preserves the
-      blockquote prefix so a quoted history section still encloses its folds.
+      has no current id; both `### Blockers` lists and plain blocking lists
+      retain ordinary indented continuations and bare severity annotations
+      (`Severity: P1`) on the parent item while reusing the same standalone
+      blocking-line start predicate to split any indented sub-item, hard-break
+      continuation, or pre-list line that opens an independent blocking finding;
+      and blanking fold content preserves the blockquote prefix so a quoted
+      history section still encloses its folds.
       Pairing evidence comes from the CURRENT defect only: a lead-in about an
       earlier item is stripped per cell and per prose line (its id, its files
       and its commit OID never pair), an id written `R2-1: …` is the current id

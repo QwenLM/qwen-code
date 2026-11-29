@@ -2436,6 +2436,30 @@ function lineIndentWidth(prefix) {
   return width;
 }
 
+function isStandaloneBlockingLine(rawLine) {
+  const normalizedLine = normalizeFullwidthSeverity(rawLine);
+  const stripped = normalizeFullwidthSeverity(stripInlineCodeSpans(rawLine));
+  return (
+    !ZERO_OR_NONE_BLOCKING_LINE_RE.test(stripped) &&
+    (LEADING_BACKTICK_BRACKET_TAG_RE.test(normalizedLine) ||
+      LEADING_FORMATTED_BLOCKING_TAG_RE.test(normalizedLine) ||
+      LIST_P0_P1_TAG_RE.test(normalizedLine) ||
+      BRACKET_BLOCKING_TAG_RE.test(stripped) ||
+      SEVERITY_KV_BLOCKING_TAG_RE.test(stripped) ||
+      LEADING_SEVERITY_KV_NO_COLON_RE.test(stripped) ||
+      (LINE_LEADING_BLOCKING_TAG_RE.test(normalizedLine) &&
+        !ZERO_OR_NONE_BLOCKING_LINE_RE.test(normalizedLine)))
+  );
+}
+
+function startsIndependentBlockingLine(rawLine) {
+  if (!isStandaloneBlockingLine(rawLine)) return false;
+  // A bare severity metadata annotation (`  - Severity: P1`, `  优先级：P1`,
+  // `  P1:`) with no defect text or id of its own belongs to its parent item
+  // rather than opening a second blocking finding.
+  return stripLeadingSeverity(rawLine) !== '';
+}
+
 /**
  * Extracts each distinct blocking finding (P0, P1, Critical, Blocker) from a
  * pre-scanned `(lines, fenced)` Markdown section, including severity-column
@@ -2733,15 +2757,18 @@ function extractBlockingFindingsFromSection(
         continue;
       }
       // If a brief intro paragraph sits between `### Blockers` and its bullet
-      // list (no heading/table/fence), advance to the bullet list.
+      // list (no heading/table/fence), advance to the bullet list while keeping
+      // any standalone blocking lines that appeared before the list.
       let listStart = nextIdx;
+      const preListFindings = [];
       if (
         listStart < lines.length &&
         !fenced[listStart] &&
         !LIST_ITEM_RE.test(lines[listStart]) &&
         !/^\s*(?:>\s*)?#{1,6}(?:\s|$)/.test(lines[listStart])
       ) {
-        let probe = listStart + 1;
+        let probe = listStart;
+        const preBlockers = [];
         while (
           probe < lines.length &&
           !fenced[probe] &&
@@ -2750,6 +2777,9 @@ function extractBlockingFindingsFromSection(
           !/^\s*(?:>\s*)?#{1,6}(?:\s|$)/.test(lines[probe]) &&
           !startsMarkdownTableAt(probe)
         ) {
+          if (startsIndependentBlockingLine(lines[probe])) {
+            preBlockers.push(buildFindingRecord(lines[probe]));
+          }
           probe++;
         }
         while (
@@ -2765,6 +2795,7 @@ function extractBlockingFindingsFromSection(
           LIST_ITEM_RE.test(lines[probe])
         ) {
           listStart = probe;
+          preListFindings.push(...preBlockers);
         }
       }
       const firstListMatch =
@@ -2774,7 +2805,7 @@ function extractBlockingFindingsFromSection(
       if (firstListMatch) {
         const baseIndent = lineIndentWidth(firstListMatch[1]);
         const baseQuoted = firstListMatch[1].includes('>');
-        const listFindings = [];
+        const listFindings = [...preListFindings];
         let cursor = listStart;
         let inItemParagraph = false;
         let currentItemLines = null;
@@ -2852,9 +2883,14 @@ function extractBlockingFindingsFromSection(
           }
           // CommonMark §5.1: inside a blockquoted list, a non-blank line
           // without `>` immediately following a paragraph line is a lazy
-          // continuation unless it opens a paragraph-interrupting block.
+          // continuation unless it opens a paragraph-interrupting block or an
+          // independent blocking finding.
           if (baseQuoted && !/^\s*>/.test(curLine)) {
-            if (!inItemParagraph || interruptsParagraph(curLine, cursor)) {
+            if (
+              !inItemParagraph ||
+              interruptsParagraph(curLine, cursor) ||
+              startsIndependentBlockingLine(curLine)
+            ) {
               break;
             }
             if (currentItemLines) currentItemLines.push(curLine);
@@ -2883,8 +2919,14 @@ function extractBlockingFindingsFromSection(
               !fenced[afterQuote] &&
               LIST_ITEM_RE.test(lines[afterQuote])
             ) {
-              inItemParagraph = false;
-              if (currentItemLines) currentItemLines.push(curLine);
+              if (startsIndependentBlockingLine(curLine)) {
+                flushCurrentItem();
+                currentItemLines = [curLine];
+                inItemParagraph = true;
+              } else {
+                inItemParagraph = false;
+                if (currentItemLines) currentItemLines.push(curLine);
+              }
               cursor++;
               continue;
             }
@@ -2892,7 +2934,10 @@ function extractBlockingFindingsFromSection(
           }
           const itemMatch = LIST_ITEM_RE.exec(curLine);
           if (itemMatch) {
-            if (lineIndentWidth(itemMatch[1]) <= baseIndent + 1) {
+            if (
+              lineIndentWidth(itemMatch[1]) <= baseIndent + 1 ||
+              startsIndependentBlockingLine(curLine)
+            ) {
               flushCurrentItem();
               if (!NONE_ONLY_LINE_RE.test(curLine)) {
                 currentItemLines = [curLine];
@@ -2904,12 +2949,21 @@ function extractBlockingFindingsFromSection(
             cursor++;
             continue;
           }
-          const leading = /^(\s*(?:>\s*)?)/.exec(curLine)?.[1] ?? '';
-          if (lineIndentWidth(leading) <= baseIndent) {
-            if (!inItemParagraph || interruptsParagraph(curLine, cursor)) {
-              break;
-            }
-          } else {
+          const leading = /^(\s*(?:>\s*)*)/.exec(curLine)?.[1] ?? '';
+          if (
+            lineIndentWidth(leading) <= baseIndent &&
+            (!inItemParagraph || interruptsParagraph(curLine, cursor))
+          ) {
+            break;
+          }
+          if (startsIndependentBlockingLine(curLine)) {
+            flushCurrentItem();
+            currentItemLines = [curLine];
+            inItemParagraph = true;
+            cursor++;
+            continue;
+          }
+          if (lineIndentWidth(leading) > baseIndent) {
             inItemParagraph = !interruptsParagraph(curLine, cursor);
           }
           if (currentItemLines) currentItemLines.push(curLine);
@@ -2922,22 +2976,20 @@ function extractBlockingFindingsFromSection(
           continue;
         }
       }
+      if (
+        nextIdx < lines.length &&
+        !fenced[nextIdx] &&
+        startsIndependentBlockingLine(lines[nextIdx])
+      ) {
+        i = nextIdx - 1;
+        continue;
+      }
       findings.push(buildFindingRecord(line));
       continue;
     }
 
     // 3. Inline / bulleted / numbered / heading blocking line.
-    if (
-      !ZERO_OR_NONE_BLOCKING_LINE_RE.test(stripped) &&
-      (LEADING_BACKTICK_BRACKET_TAG_RE.test(normalizedLine) ||
-        LEADING_FORMATTED_BLOCKING_TAG_RE.test(normalizedLine) ||
-        LIST_P0_P1_TAG_RE.test(normalizedLine) ||
-        BRACKET_BLOCKING_TAG_RE.test(stripped) ||
-        SEVERITY_KV_BLOCKING_TAG_RE.test(stripped) ||
-        LEADING_SEVERITY_KV_NO_COLON_RE.test(stripped) ||
-        (LINE_LEADING_BLOCKING_TAG_RE.test(normalizedLine) &&
-          !ZERO_OR_NONE_BLOCKING_LINE_RE.test(normalizedLine)))
-    ) {
+    if (isStandaloneBlockingLine(line)) {
       const listMatch = LIST_ITEM_RE.exec(line);
       if (listMatch) {
         const baseIndent = lineIndentWidth(listMatch[1]);
@@ -2951,7 +3003,7 @@ function extractBlockingFindingsFromSection(
         ) {
           const nextLine = lines[k];
           if (baseQuoted && !/^\s*>/.test(nextLine)) break;
-          if (LIST_ITEM_RE.test(nextLine) || startsMarkdownTableAt(k)) break;
+          if (startsMarkdownTableAt(k)) break;
           const unquotedNext = nextLine.replace(/^\s*(?:>\s*)+/, '');
           if (
             /^\s*(?:#{1,6}(?:\s|$)|(?:[-*_]\s*){3,}$|<\/?(?:details|summary|div|section|hr|table|h[1-6]|pre|blockquote)\b)/i.test(
@@ -2961,19 +3013,14 @@ function extractBlockingFindingsFromSection(
             break;
           }
           const contLead = /^(\s*(?:>\s*)*)/.exec(nextLine)?.[1] ?? '';
-          if (lineIndentWidth(contLead) <= baseIndent) break;
-          const normNext = normalizeFullwidthSeverity(nextLine);
-          const strippedNext = normalizeFullwidthSeverity(
-            stripInlineCodeSpans(nextLine),
-          );
-          if (
-            BRACKET_BLOCKING_TAG_RE.test(strippedNext) ||
-            SEVERITY_KV_BLOCKING_TAG_RE.test(strippedNext) ||
-            LEADING_FORMATTED_BLOCKING_TAG_RE.test(normNext)
-          ) {
+          const contWidth = lineIndentWidth(contLead);
+          if (LIST_ITEM_RE.test(nextLine)) {
+            if (contWidth <= baseIndent + 1) break;
+          } else if (contWidth <= baseIndent) {
             break;
           }
-          itemLines.push(normNext);
+          if (startsIndependentBlockingLine(nextLine)) break;
+          itemLines.push(normalizeFullwidthSeverity(nextLine));
           k++;
         }
         findings.push(
@@ -3065,7 +3112,7 @@ function stripLeadingSeverity(text) {
   rest = rest.replace(/^(?:\*\*|__)+/, '').trim();
   rest = rest
     .replace(
-      /^(?:`?(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)`?|(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]?\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)(?![A-Za-z0-9_])|(?:\*\*|__|`)?(?:P0|P1)(?![A-Za-z0-9_])\.?|(?:\*\*|__|`)?(?:Critical|Blocker)(?![A-Za-z0-9_])(?:\*\*|__|`|\.?[:：—–-]|(?=\s*$)))(?:\*\*|__|`)?(?:\s*(?:[:：—–-、]|(?=\s)))?\s*/i,
+      /^(?:`?(?:\[|【)\s*(?:P0|P1|Critical|Blockers?)\s*(?:\]|】)`?|(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]?\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:\[|【)?\s*(?:P0|P1|Critical|Blockers?)\s*(?:\]|】)?(?![A-Za-z0-9_])|(?:\*\*|__|`)?(?:P0|P1)(?![A-Za-z0-9_])\.?|(?:\*\*|__|`)?(?:Critical|Blockers?)(?![A-Za-z0-9_])(?:\*\*|__|`|\.?[:：—–-]|(?=\s*$)))(?:\*\*|__|`)?(?:\s*(?:[:：—–-、]|(?=\s)))?\s*/i,
       '',
     )
     .trim();

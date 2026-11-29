@@ -10230,4 +10230,99 @@ describe('current-statement boundary family', () => {
     expect(found.length).toBe(3);
     expect(found.some((f) => f.excerpt.includes('R1-3'))).toBe(true);
   });
+  it('splits independent blocking continuations and nested sub-items across both list paths', () => {
+    for (const sev of [
+      'P1: ',
+      'P1：',
+      'P1 - ',
+      'P0: ',
+      'Critical: ',
+      'Blocker: ',
+      '[P1] ',
+      '**[P1]** ',
+      '`[P1]` ',
+      '**P1** ',
+      'Severity: P1 — ',
+      '优先级：P1 - ',
+      '【P1】',
+      '［P1］',
+    ]) {
+      const item2 = sev + 'R2-2: `import.ts` retries duplicate orders.';
+      // Plain list + hard line break + indented independent blocking continuation.
+      const plain = extractBlockingFindings(
+        '- **[P1]** R2-1: `export.ts` drops notes.  \n  ' + item2,
+      );
+      expect(plain.length, 'plain:' + sev).toBe(2);
+      expect(
+        plain.some((f) => f.excerpt.includes('R2-2')),
+        'plain-r22:' + sev,
+      ).toBe(true);
+
+      // ### Blockers + indented blocking sub-item (2-space and tab).
+      for (const indent of ['  - ', '\t- ']) {
+        const sub = extractBlockingFindings(
+          '### Blockers\n\n- [P1] R2-1: `export.ts` drops notes.\n' +
+            indent +
+            item2,
+        );
+        expect(sub.length, 'sub:' + indent + sev).toBe(2);
+        expect(
+          sub.some((f) => f.excerpt.includes('R2-2')),
+          'sub-r22:' + indent + sev,
+        ).toBe(true);
+      }
+
+      // ### Blockers + hard-break indented non-list continuation.
+      const blockersHb = extractBlockingFindings(
+        '### Blockers\n\n- [P1] R2-1: `export.ts` drops notes.  \n  ' + item2,
+      );
+      expect(blockersHb.length, 'blockersHb:' + sev).toBe(2);
+    }
+
+    // Standalone blocker before a list under ### Blockers is kept alongside untagged list items.
+    const preList = extractBlockingFindings(
+      '### Blockers\n\nP1: R2-1: `export.ts` drops notes.\n\n- [P1] R2-2: `import.ts` retries duplicate orders.\n- R2-3: `sync.ts` drops cursor.',
+    );
+    expect(preList.length).toBe(3);
+
+    // Ordinary repro details and bare severity annotations stay attached to their parent item.
+    for (const detail of [
+      '  Repro: run export and inspect output.',
+      '  - Repro: run export and inspect output.',
+      '  - Severity: P1',
+      '  - **Severity:** P1',
+      '  - Severity: [P1]',
+      '  - 优先级：P1',
+      '  Severity: P1',
+      '  P1:',
+    ]) {
+      expect(
+        extractBlockingFindings(
+          '- **[P1]** R2-1: `export.ts` drops notes.  \n' + detail,
+        ).length,
+        'plain-keep:' + detail,
+      ).toBe(1);
+      expect(
+        extractBlockingFindings(
+          '### Blockers\n\n- [P1] R2-1: `export.ts` drops notes.\n' + detail,
+        ).length,
+        'blockers-keep:' + detail,
+      ).toBe(1);
+    }
+
+    // An untagged parent with a child `- Severity: P1` still reports 1 finding.
+    expect(
+      extractBlockingFindings(
+        '- R2-1: `export.ts` drops notes.\n  - Severity: P1',
+      ).length,
+    ).toBe(1);
+
+    // A `[P1]` ATX heading immediately after a `### Blockers` list terminates
+    // that list instead of pulling later non-blocking bullets into it.
+    expect(
+      extractBlockingFindings(
+        '### Blockers\n- [P1] R2-1: `export.ts` drops notes.\n### [P1] R2-2: `import.ts` retries duplicate orders.\n- Non-blocking note',
+      ).length,
+    ).toBe(2);
+  });
 });
