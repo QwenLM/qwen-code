@@ -23,10 +23,14 @@ const COPIES = [
 
 function laneRule() {
   const lines = read('.github/workflows/qwen-triage.yml').split('\n');
-  const extLine = lines.find((l) => l.includes("grep -qvE '\\.(md|"));
-  const pathLine = lines.find((l) => l.includes("if grep -qE '(^|/)"));
-  assert.ok(extLine, 'workflow extension allowlist line not found');
-  assert.ok(pathLine, 'workflow path-exclusion line not found');
+  const extLines = lines.filter((l) => l.includes("grep -qvE '\\.(md|"));
+  const pathLines = lines.filter((l) => l.includes("if grep -qE '(^|/)"));
+  // Taking the first match would silently read the wrong rule if a second
+  // same-shaped line ever appeared, so require the anchor to be unique.
+  assert.equal(extLines.length, 1, 'exactly one extension allowlist line');
+  assert.equal(pathLines.length, 1, 'exactly one path-exclusion line');
+  const [extLine] = extLines;
+  const [pathLine] = pathLines;
 
   const extensions = extLine.match(/\\\.\(([a-z|]+)\)\$/)[1].split('|');
   const prefixes = [...pathLine.matchAll(/\(\^\|\/\)([^|']+)\/(?=[|'])/g)].map(
@@ -46,9 +50,8 @@ function paragraph(page, marker) {
 const tokens = (para, re) => [...para.matchAll(re)].map((m) => m[1]).sort();
 
 describe('contributor merge-gate skip rule stays bound to the lane', () => {
-  const { extensions, prefixes } = laneRule();
-
   it('reads a non-empty rule out of the workflow', () => {
+    const { extensions, prefixes } = laneRule();
     assert.ok(extensions.length > 0);
     assert.equal(prefixes.length, 3);
   });
@@ -56,6 +59,7 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
   for (const page of PAGES) {
     for (const [lang, marker] of COPIES) {
       it(`${page} (${lang}) lists exactly the lane's extensions and exclusions`, () => {
+        const { extensions, prefixes } = laneRule();
         const para = paragraph(page, marker);
         assert.deepEqual(tokens(para, /`\.([a-z]+)`/g), [...extensions].sort());
         assert.deepEqual(tokens(para, /`([^`]+\/)`/g), [...prefixes].sort());
