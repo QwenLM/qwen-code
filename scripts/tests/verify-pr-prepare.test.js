@@ -4422,12 +4422,26 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
   // behind; an empty home must not write the nonce into the PR-writable CWD.
   // home:null models os.homedir() throwing (no passwd entry for the UID +
   // unset HOME); home:'' models HOME set but empty (join('', …) is relative).
+  // R3-5 (#17371): one shared contract for every unresolvable-home shape, so a
+  // later R5-1 change cannot drift between two copies. The homedir override
+  // exercises the throw path itself (D1, round-7) — only home === undefined
+  // enters (options.homedir ?? homedir)(), so the home:null/'' cases never reach
+  // the seam. It must ride the homedir key, not home: a supplied home
+  // short-circuits the seam. Removing catch { home = null; } must red this.
   it('fails the gate on an unresolvable or empty $HOME without a stray nonce', () => {
     const cwd = process.cwd();
     const sandbox = makeTmpDir();
     process.chdir(sandbox);
     try {
-      for (const home of [null, '']) {
+      for (const overrides of [
+        { home: null },
+        { home: '' },
+        {
+          homedir: () => {
+            throw new Error('no passwd entry for the UID');
+          },
+        },
+      ]) {
         const art = makeTmpDir();
         writeFileSync(
           join(art, 'boundary-gate.json'),
@@ -4436,7 +4450,7 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
         const rc = requireBoundary(art, {
           env: { QWEN_VERIFY_CREDENTIAL_FREE: '1' },
           exists: (p) => p === '/.dockerenv',
-          home,
+          ...overrides,
         });
         expect(rc).toBe(3);
         // The stale pass record is invalidated, not left for the checker.
@@ -4449,44 +4463,19 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
     }
   });
 
-  // D1 (#17371 round-7): exercise the homedir() throw path itself, not only the
-  // post-catch home:null seam — a throwing homedir must reach the exit-3 refusal
-  // and invalidate the stale record, not escape as an uncaught exit 1.
-  it('fails the gate when homedir() itself throws', () => {
-    const cwd = process.cwd();
-    const sandbox = makeTmpDir();
-    process.chdir(sandbox);
-    try {
-      const art = makeTmpDir();
-      writeFileSync(
-        join(art, 'boundary-gate.json'),
-        JSON.stringify({ gate: 'require-isolation', passed: true }),
-      );
-      const rc = requireBoundary(art, {
-        env: { QWEN_VERIFY_CREDENTIAL_FREE: '1' },
-        exists: (p) => p === '/.dockerenv',
-        homedir: () => {
-          throw new Error('no passwd entry for the UID');
-        },
-      });
-      expect(rc).toBe(3);
-      expect(existsSync(join(art, 'boundary-gate.json'))).toBe(false);
-      expect(existsSync(join(sandbox, '.qwen-verify-nonce'))).toBe(false);
-    } finally {
-      process.chdir(cwd);
-    }
-  });
-
   // R2-5 (#17371): the gate's own nonce comment must carry the same echo-time
   // scoping as the skill and the checker — the echoed plaintext rides the
   // PR-writable round dir, so the binding does not establish where the battery
   // ran. Restoring the retracted "execution inside THIS container" /
   // "corroborates an operator who ran the round in the container" claim reds
-  // this.
+  // this. R3-6 (#17371): the retracted comment was line-wrapped ("…in the" /
+  // "// container"), and the source is read raw, so pin the single-line
+  // fragment that actually occurs — the full wrapped phrase never matches.
+  // The fragment must not match the true "an operator who ran the gate" line.
   it('describes the nonce binding as echo-time scoping, not battery location', () => {
     const source = readFileSync('scripts/verify-pr-prepare.mjs', 'utf8');
     expect(source).not.toContain(
-      'corroborates an operator who ran the round in the container',
+      'corroborates an operator who ran the round in the',
     );
     expect(source).not.toContain(
       'ties the declaration to execution inside THIS',

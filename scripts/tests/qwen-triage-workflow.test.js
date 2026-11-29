@@ -7175,6 +7175,17 @@ describe('qwen-triage verify hardening round 2', () => {
       // watch twin) so re-appending --artifact-dir inside the span reds this.
       'verify-pr-watch-state.mjs <n> --start --head <H> --round <r> --repo <owner>/<repo> --state-root "<trusted-dir>"`',
     );
+    // R3-4 (#17371): the form pin above matches one of two byte-identical
+    // --start copies (registration + post-release restart), so a single-copy
+    // --artifact-dir append would stay green. Assert over EVERY --start span
+    // in the whole skill instead; --complete legitimately carries the flag,
+    // and the prose "--start --artifact-dir is still accepted" is not a span.
+    const manualStartSpans = [
+      ...flat.matchAll(/verify-pr-watch-state\.mjs <n> --start[^`]*/g),
+    ].map((m) => m[0]);
+    expect(manualStartSpans.length).toBeGreaterThan(0);
+    for (const cmd of manualStartSpans)
+      expect(cmd).not.toContain('--artifact-dir');
     // R4-2: shared sentences on the manual slice (the watch copy is no alibi).
     expect(manualSlice).toContain(
       'no `--artifact-dir`, because prepare has not printed the directory yet',
@@ -7282,8 +7293,17 @@ describe('qwen-triage verify hardening round 2', () => {
     );
     // The cross-head/deferred continuation is the manual section's only
     // statement of what to do with a deferred head; deleting it must red.
+    // R3-2 (#17371): the manual sentence scopes "start the latest deferred
+    // head" to the awaiting group, mirroring the watch exit-3 bullet —
+    // printDeferred prints the terminal not-covered group last, so the
+    // unqualified "latest head it names" would send the operator into --start
+    // on a terminal head (exit 3). Restoring the unqualified form reds the
+    // negative below.
     expect(flat).toContain(
-      "A cross-head refusal records `H` as deferred, and the running round's `--complete` output names it — start the latest deferred head it names as the next round",
+      'A cross-head refusal records `H` as deferred, and the running round\'s `--complete` output names it — start the latest deferred head the output lists as **awaiting a round** (never one it lists under "not covered") as the next round',
+    );
+    expect(flat).not.toContain(
+      'start the latest deferred head it names as the next round',
     );
     // Under one-round-per-PR the blocking marker may belong to another
     // head: recovery releases the head the error names, not `H` itself.
@@ -7443,6 +7463,16 @@ describe('qwen-triage verify hardening round 2', () => {
       // prefix match would stay green).
       'verify-pr-watch-state.mjs <n> --start --head <headSha> --round <r> --repo <owner>/<repo> --state-root "<trusted-dir>"`',
     );
+    // R3-4 (#17371): the form pin matches one of two byte-identical --start
+    // copies (registration :918 + post-release restart :971), so appending
+    // --artifact-dir to the registration alone would stay green. Assert over
+    // EVERY --start span; --complete legitimately carries [--artifact-dir].
+    const watchStartSpans = [
+      ...flat.matchAll(/verify-pr-watch-state\.mjs <n> --start[^`]*/g),
+    ].map((m) => m[0]);
+    expect(watchStartSpans.length).toBeGreaterThan(0);
+    for (const cmd of watchStartSpans)
+      expect(cmd).not.toContain('--artifact-dir');
     // Deferred (round 6): the no-artifact-dir invariant is a shared sentence
     // (the manual section carries it too) — pin the prompt's own copy so the
     // manual copy is not its alibi. A positive form pin alone would stay green
@@ -7889,9 +7919,11 @@ describe('qwen-triage verify hardening round 2', () => {
     // the full bound phrase. R2-4 (#17371): build it from the exported constants
     // so a constant change reds this operator-facing pin without a SKILL edit.
     // R1-7 (#17371): the sentence names the entry-side remedy too (directories
-    // and empty files charge the entry cap, not the budget).
+    // and empty files charge the entry cap, not the budget). R3-1 (#17371):
+    // the bound is on non-evidence FILE BYTES, not log volume — a large non-log
+    // artifact exhausts it while the logs are tiny, so the wording names bytes.
     expect(flat).toContain(
-      `The scan is bounded (${TOTAL_BUDGET / (1024 * 1024)} MiB of non-\`evidence/\` logs / ${MAX_ENTRIES} entries in total)`,
+      `The scan is bounded (${TOTAL_BUDGET / (1024 * 1024)} MiB of non-\`evidence/\` file bytes / ${MAX_ENTRIES} entries in total)`,
     );
     expect(flat).toContain('consolidate logs into fewer files or directories');
     expect(flat).toContain('the SINGLE authoritative implementation');

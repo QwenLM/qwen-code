@@ -3493,6 +3493,20 @@ describe('containerNonceErrors (R16-1 / D17-1 / D17-2)', () => {
     );
   });
 
+  // R3-1 (#17371): the budget charges every non-evidence FILE's bytes, not just
+  // logs. A 65 MiB non-log artifact (a saved snapshot/dump, not a log) exhausts
+  // it while the round's log is a few bytes, so the remedy must name BYTE volume
+  // — "keep the non-evidence log volume under it" would not clear this refusal.
+  // The tiny log carries no nonce, so the bound trips regardless of walk order.
+  it('charges non-log file bytes against the budget and names byte volume', () => {
+    const dir = dirWithLog('a tiny log with no nonce\n');
+    writeFileSync(join(dir, 'snapshot.bin'), 'z'.repeat(65 * 1024 * 1024));
+    const refusal = containerNonceErrors(boundary, gateWith(), dir).join('\n');
+    expect(refusal).toMatch(/hit its resource bound/);
+    expect(refusal).toMatch(/non-evidence byte volume/);
+    expect(refusal).not.toMatch(/non-evidence log volume/);
+  });
+
   // D17-10 (#17371): the walk uses withFileTypes and never follows a symlink —
   // a symlinked directory carrying a nonce log is not recursed, so the marker
   // is not found through it (fail-closed, not a followed alias).
@@ -3517,8 +3531,16 @@ describe('containerNonceErrors (R16-1 / D17-1 / D17-2)', () => {
       credentialFree: true,
       nonce: NONCE,
     });
-    expect(containerNonceErrors(boundary, legacy, dir).join('\n')).toMatch(
-      /records no nonceSha256/,
+    const refusal = containerNonceErrors(boundary, legacy, dir).join('\n');
+    expect(refusal).toMatch(/records no nonceSha256/);
+    // R3-7 (#17371): the operator-facing refusal carries the same echo-time
+    // scoping as the skill — it must not claim the battery echoed from inside
+    // the boundary (the echoed line rides the PR-writable round dir), while
+    // keeping the true contrast that the record holds only the hash.
+    expect(refusal).toMatch(/does not establish where the battery ran/);
+    expect(refusal).toMatch(/the plaintext is never copied from the record/);
+    expect(refusal).not.toMatch(
+      /a nonce the battery echoed from inside the boundary/,
     );
   });
 

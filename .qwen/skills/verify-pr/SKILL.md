@@ -706,10 +706,10 @@ guard snapshots are never mounted into the container.
    mandated echo writes that plaintext into the PR-writable round dir, so any
    later writer with the round dir can reuse the echoed line, and the record's
    hash does not reveal the nonce. The scan is bounded (64 MiB
-   of non-`evidence/` logs / 20000 entries in total): a round whose marker lies
-   beyond the bound is refused, so keep the non-evidence log volume under it
-   and consolidate logs into fewer files or directories (empty files and
-   directories count against the entry cap, not the byte budget).
+   of non-`evidence/` file bytes / 20000 entries in total): a round whose marker
+   lies beyond the bound is refused, so keep the round's non-evidence byte
+   volume under it and consolidate logs into fewer files or directories (empty
+   files and directories count against the entry cap, not the byte budget).
    If the battery cannot run in this
    container (e.g. a Java-heavy round whose image carries no JDK), stop: do
    NOT declare `mode:"container"`, and do not hand-write a waiver. Keep the
@@ -1367,7 +1367,8 @@ ambiguous rather than verify a guessed PR. Then, in order:
    another head's round is in flight (one round per PR): let that round
    answer instead of starting a duplicate. A cross-head refusal records `H`
    as deferred, and the running round's `--complete` output names it — start
-   the latest deferred head it names as the next round. Exit 3 can also mean
+   the latest deferred head the output lists as **awaiting a round** (never one
+   it lists under "not covered") as the next round. Exit 3 can also mean
    `H` is a terminal deferred head — not covered after repeated inconclusive
    rounds; do not start it again without a new head move, report it under
    _Not covered_. Exit 3 can also mean the state lock is held: retry shortly,
