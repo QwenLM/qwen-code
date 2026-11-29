@@ -379,13 +379,14 @@ Update 2026-11-29: Web-shell Visuals capture joins the same split, so this pool
 now serves untrusted fork pull requests only — no lane sends a trusted or
 same-repository PR here any more. The trigger was an empty pool: the label had
 zero registered runners while `MAINTAINER_ECS_RUNNER_DISABLED` was `false`, so
-every capture queued forever (354 runs since 2026-11-24, zero successes). The
+every capture queued forever (354 runs between 2026-11-24 and the rerouting,
+zero successes). The
 capture's trusted arm now takes the persistent `ecs-qwen` fleet. Sizing this
 pool is therefore a fork-traffic question alone — but note that the fork arms
 of this pool's consumers, `ci.yml`'s `pr_test_runner` included, still queue
-until the pool is restored (#16514). Details and the two deliberate differences
-from the managed lanes (an unsplit 90-minute ceiling, because the fleet has no
-baked Chromium): [disposable container runners design](../../../docs/design/2026-11-07-ephemeral-container-runners.md).
+until the pool is restored (#16514). Details, the unsplit 90-minute ceiling (the
+fleet has no baked Chromium) and the `RUNNER_TEMP` clearing the fleet's
+job-surviving temp dir requires: [disposable container runners design](../../../docs/design/2026-11-07-ephemeral-container-runners.md).
 
 Repository variables are unavailable in fork-triggered CI. Existing global
 overrides still work in contexts where their values are available, but cannot

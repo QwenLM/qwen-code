@@ -402,8 +402,9 @@ the same trusted-PR split as the managed lanes. The trigger is a dead pool, not
 a new capacity preference. `MAINTAINER_ECS_RUNNER_DISABLED` was set to `false`
 at 2026-11-24T07:26:20Z, and `ecs-qwen-ephemeral` now has zero registered
 runners (a live query counted 196 online runners repo-wide, none carrying the
-label). Every capture since that flip has queued forever: 354 runs, zero
-successes, 282 of them cancelled by the next push's `cancel-in-progress`. The
+label). Every capture between that flip and this change queued forever: 354
+runs, zero successes, 282 of them cancelled by the next push's
+`cancel-in-progress`. The
 last green capture (run 45346315830, created 07:13:23Z, thirteen minutes before
 the flip) ran on `ubuntu-latest` — the lane had been living on the hosted
 fallback, so turning the switch off moved it onto a label nothing advertises.

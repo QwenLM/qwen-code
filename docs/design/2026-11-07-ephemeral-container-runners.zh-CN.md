@@ -300,8 +300,8 @@ ARM64 选择器将无关任务送入本池。完整 PR CI 在新镜像上仍需�
 相同的受信 PR 拆分。触发原因是池已死，而不是新的容量偏好。
 `MAINTAINER_ECS_RUNNER_DISABLED` 于 2026-11-24T07:26:20Z 被设为 `false`，而
 `ecs-qwen-ephemeral` 当前注册 runner 数为零（实时查询全仓 196 个在线 runner，
-无一携带该标签）。自该次翻转以来的每一次 capture 都永久排队：354 次运行、
-零次成功，其中 282 次是被下一次 push 的 `cancel-in-progress` 取消的。最后一次
+无一携带该标签）。从该次翻转到本次改动之间的每一次 capture 都永久排队：354 次
+运行、零次成功，其中 282 次是被下一次 push 的 `cancel-in-progress` 取消的。最后一次
 绿色 capture（run 45346315830，创建于 07:13:23Z，早于翻转十三分钟）跑在
 `ubuntu-latest` 上——这条泳道一直靠托管回退活着，所以关掉开关就把它送到了一个
 没有任何 runner 声明的标签上。
