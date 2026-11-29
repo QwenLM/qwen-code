@@ -845,21 +845,12 @@ export async function worktreeHasWork(
       if (line.trim().length === 0) continue;
       const entry = line.slice(3);
       const status = line.slice(0, 2);
-      let waived: string | null = null;
-      if (
-        (status === '!!' || status === '??') &&
-        (entry === WORKTREE_SESSION_FILE ||
-          WORKTREE_SESSION_TMP_PATTERN.test(entry))
-      ) {
-        waived = 'session-marker';
-      } else if (status === '!!' && isDisposableIgnoredEntry(entry)) {
-        waived = 'disposable-output';
-      } else if (
-        (status === '!!' || status === '??') &&
-        (await isSymlinkEntry(worktreePath, entry))
-      ) {
-        waived = 'symlink';
-      }
+      const waived = await worktreeEntryWaiver(
+        worktreePath,
+        status,
+        entry,
+        'reaper',
+      );
       if (waived === null) return true;
       // A waiver authorizes `git worktree remove --force` plus a branch
       // delete, and it destroys the very state that authorized it — so name
@@ -1000,19 +991,13 @@ async function hasNonCarriedWork(
           return true;
         }
         waived = 'carried-overlay';
-      } else if (
-        (status === '!!' || status === '??') &&
-        (entry === WORKTREE_SESSION_FILE ||
-          WORKTREE_SESSION_TMP_PATTERN.test(entry))
-      ) {
-        waived = 'session-marker';
-      } else if (status === '!!' && isDisposableIgnoredEntry(entry)) {
-        waived = 'disposable-output';
-      } else if (
-        (status === '!!' || status === '??') &&
-        (await isSymlinkEntry(worktreePath, entry))
-      ) {
-        waived = 'symlink';
+      } else {
+        waived = await worktreeEntryWaiver(
+          worktreePath,
+          status,
+          entry,
+          'reaper',
+        );
       }
       if (waived === null) return true;
       debugLogger.debug(
@@ -1050,6 +1035,32 @@ export function isDisposableIgnoredEntry(entry: string): boolean {
   );
 }
 
+async function worktreeEntryWaiver(
+  worktreePath: string,
+  status: string,
+  entry: string,
+  cleanup: 'reaper' | 'agent-completion',
+): Promise<string | null> {
+  // A newly finished agent must surface every ordinary untracked entry.
+  const reapUntracked = cleanup === 'reaper' && status === '??';
+  if (status !== '!!' && !reapUntracked) return null;
+  if (
+    entry === WORKTREE_SESSION_FILE ||
+    WORKTREE_SESSION_TMP_PATTERN.test(entry)
+  ) {
+    return 'session-marker';
+  }
+  if (status === '!!' && isDisposableIgnoredEntry(entry)) {
+    return 'disposable-output';
+  }
+  if (
+    await isSymlinkEntry(worktreePath, entry, cleanup === 'agent-completion')
+  ) {
+    return 'symlink';
+  }
+  return null;
+}
+
 /**
  * A symlink holds no data in this checkout: `worktree.symlinkDirectories`
  * links e.g. `node_modules` from the main repo, and git lists such a link as
@@ -1073,7 +1084,7 @@ export function isDisposableIgnoredEntry(entry: string): boolean {
 async function isSymlinkEntry(
   worktreePath: string,
   entry: string,
-  includeNestedDirectories = false,
+  includeNestedDirectories: boolean,
 ): Promise<boolean> {
   if (!includeNestedDirectories && entry.startsWith('"')) return false;
   const absolute = path.join(worktreePath, entry.replace(/\/$/, ''));
@@ -3021,7 +3032,7 @@ export class GitWorktreeService {
   async removeWorktree(
     worktreePath: string,
     signal?: AbortSignal,
-    force = true,
+    requireCleanWorktree = false,
   ): Promise<{ success: boolean; error?: string }> {
     let git: SimpleGit;
     try {
@@ -3042,13 +3053,13 @@ export class GitWorktreeService {
         'worktree',
         'remove',
         worktreePath,
-        ...(force ? ['--force'] : []),
+        ...(requireCleanWorktree ? [] : ['--force']),
       ]);
       return { success: true };
     } catch (error) {
       // Automatic agent cleanup relies on Git refusing populated submodules,
       // whose ignored files are invisible in the enclosing checkout's status.
-      if (!force) return { success: false, error: String(error) };
+      if (requireCleanWorktree) return { success: false, error: String(error) };
       // Try to remove the directory manually if git worktree remove fails
       try {
         await fs.rm(worktreePath, { recursive: true, force: true });
@@ -5171,7 +5182,8 @@ export class GitWorktreeService {
     options: {
       deleteBranch?: boolean;
       forceDeleteBranch?: boolean;
-      forceRemoveWorktree?: boolean;
+      /** Let Git refuse removal of dirty checkouts or initialized submodules. */
+      requireCleanWorktree?: boolean;
       /** Cancel before Git removal starts. Once started, finish cleanup. */
       signal?: AbortSignal;
       /** The slug-derived branch was created by this worktree's named
@@ -5267,7 +5279,7 @@ export class GitWorktreeService {
     const removed = await this.removeWorktree(
       worktreePath,
       signal,
-      options.forceRemoveWorktree,
+      options.requireCleanWorktree,
     );
     if (!removed.success) {
       return removed;
@@ -5795,11 +5807,10 @@ export class GitWorktreeService {
   }
 
   /**
-   * Reports tracked or untracked changes. Before removal, also check for
-   * work that Git status normally hides, such as ignored deliverables.
-   *
-   * Fail-closed: returns `true` on any git error so the caller assumes the
-   * worktree is dirty rather than risking data loss.
+   * Reports tracked and untracked changes. Before automatic removal, also
+   * preserve ignored deliverables. Only the session marker, disposable build
+   * output and ignored symlink-only trees are exempt. A missing .git entry,
+   * a status warning or a failed probe preserves the checkout.
    */
   async hasWorktreeChanges(
     worktreePath: string,
@@ -5837,14 +5848,13 @@ export class GitWorktreeService {
       if (stderr.trim()) return true;
       for (const record of stdout.split('\0')) {
         if (!record) continue;
-        if (!record.startsWith('!! ')) return true;
-        const entry = record.slice(3);
-        if (
-          entry !== WORKTREE_SESSION_FILE &&
-          !WORKTREE_SESSION_TMP_PATTERN.test(entry) &&
-          !isDisposableIgnoredEntry(entry) &&
-          !(await isSymlinkEntry(worktreePath, entry, true))
-        ) {
+        const waived = await worktreeEntryWaiver(
+          worktreePath,
+          record.slice(0, 2),
+          record.slice(3),
+          'agent-completion',
+        );
+        if (waived === null) {
           return true;
         }
       }

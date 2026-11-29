@@ -1889,7 +1889,7 @@ async function cleanupWorkflowWorktree(
   try {
     const result = await wtService.removeUserWorktree(isolation.slug, {
       deleteBranch: true,
-      forceRemoveWorktree: false,
+      requireCleanWorktree: true,
       // Isolation worktrees are created named, so the slug ref is theirs
       // even if the agent switched branches.
       branchOwned: true,
