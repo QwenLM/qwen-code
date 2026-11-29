@@ -345,7 +345,6 @@ vi.mock('./StreamingStatus', () => ({
       data-started-at={
         props.startedAt === undefined ? 'none' : String(props.startedAt)
       }
-      data-show-phrase={String(props.showPhrase)}
       data-has-active-prompt={String(props.hasActivePrompt === true)}
     />
   ),
@@ -2365,13 +2364,6 @@ describe('ChatPane', () => {
       workspaceCwd: '/w',
       sourceSessionId: 'sess-1',
     });
-  });
-
-  it('suppresses the rotating loading phrase in its compact status', () => {
-    render();
-    expect(testid('pane-streaming')?.getAttribute('data-show-phrase')).toBe(
-      'false',
-    );
   });
 
   it('sends an idle prompt directly so the pane enters loading immediately', () => {
