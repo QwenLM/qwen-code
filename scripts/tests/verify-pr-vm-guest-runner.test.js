@@ -14,6 +14,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
@@ -2185,7 +2186,154 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       expect(
         JSON.parse(readFileSync(join(vaultDir, 'boundary.json'), 'utf8')).mode,
       ).toBe('microvm');
+
+      // 3. Symlink entry names ($0) are preserved for both absolute and relative
+      // slash-containing workload paths (e.g. entry-report -> dispatch.sh), and
+      // bare commands still resolve via PATH even when launch cwd contains a
+      // same-named non-executable file or directory.
+      const dispatchSh = join(root, 'dispatch.sh');
+      writeFileSync(
+        dispatchSh,
+        [
+          '#!/bin/sh',
+          'set -eu',
+          'NAME="$(basename "$0")"',
+          'if [ "$NAME" = "entry-report" ]; then MODE="integration-checks"; else MODE="default-checks"; fi',
+          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm (argv0=%s, mode=%s).\\n" "$QWEN_VERIFY_HEAD_OID" "$NAME" "$MODE" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
+          'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/verdict.txt"',
+          'printf \'{"pass":1,"fail":0,"total":1}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
+          'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/comment.md"',
+        ].join('\n') + '\n',
+        { mode: 0o755 },
+      );
+      chmodSync(dispatchSh, 0o755);
+      const absSymlinkEntry = join(root, 'entry-report');
+      symlinkSync(dispatchSh, absSymlinkEntry);
+
+      const pathBinDir = join(root, 'pbin');
+      mkdirSync(pathBinDir, { recursive: true });
+      const pathJob = join(pathBinDir, 'verify-job');
+      writeFileSync(
+        pathJob,
+        [
+          '#!/bin/sh',
+          'set -eu',
+          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm (ran-from-PATH).\\n" "$QWEN_VERIFY_HEAD_OID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
+          'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/verdict.txt"',
+          'printf \'{"pass":1,"fail":0,"total":1}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
+          'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/comment.md"',
+        ].join('\n') + '\n',
+        { mode: 0o755 },
+      );
+      chmodSync(pathJob, 0o755);
+
+      const shadowCwd = join(root, 'scwd');
+      mkdirSync(shadowCwd, { recursive: true });
+      writeFileSync(join(shadowCwd, 'verify-job'), 'shadow-text\n', {
+        mode: 0o644,
+      });
+
+      const runVariant = async (tag, workloadArg, cwd, extraPath = null) => {
+        const vDir = join(root, `v${tag}`);
+        const p = buildFirecrackerLaunchPlan({
+          runId: `r${tag}`,
+          jailBaseDir: join(root, `j${tag}`),
+          firecrackerBin: '/opt/firecracker',
+          jailerBin: '/opt/jailer',
+          vmmUid: currentUid,
+          vmmGid: currentGid,
+          vsockPort: 52,
+          inputVsockPort: 53,
+        });
+        let exitCode = null;
+        let stderrText = '';
+        const childEnv = { ...process.env };
+        if (extraPath) {
+          childEnv.PATH = `${extraPath}:${childEnv.PATH ?? ''}`;
+        }
+        const out = await runHardwareRound({
+          contextPath: ctx.path,
+          contextSha256: ctx.sha256,
+          launcherDir: join(root, `l${tag}`),
+          vaultDir: vDir,
+          approvedRoots: [root],
+          plan: p,
+          sourceKernelPath: goldenKernel,
+          sourceRootfsPath: goldenRootfs,
+          stageAssets: true,
+          applyChown: false,
+          runChecker: true,
+          roundInput: { repoDir, baseRefOid, headRefOid },
+          launchBackend: async ({ collectorSocketPath, inputSocketPath }) => {
+            const child = spawn(
+              'python3',
+              [
+                GUEST_RUNNER_PY,
+                '--vsock-script',
+                GUEST_VSOCK_PY,
+                '--work-dir',
+                `w${tag}`,
+                '--unix-collector',
+                collectorSocketPath,
+                '--unix-input',
+                inputSocketPath,
+                '--workload',
+                workloadArg,
+                '--urandom-path',
+                join(root, `ur${tag}`),
+                '--sys-net-dir',
+                cleanNet,
+                '--proc-mounts',
+                cleanMounts,
+              ],
+              { cwd, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] },
+            );
+            child.stderr.on('data', (d) => {
+              stderrText += d.toString();
+            });
+            await new Promise((ok) =>
+              child.once('exit', (code) => {
+                exitCode = code;
+                ok();
+              }),
+            );
+            return {
+              workerPid: child.pid,
+              supervisorPid: child.pid,
+              workerExe: 'python3',
+              expectedExeTokens: ['python'],
+              child,
+            };
+          },
+        });
+        expect(exitCode, stderrText).toBe(0);
+        expect(out.errors).toEqual([]);
+        expect(out.ok).toBe(true);
+        expect(out.checkExitCode).toBe(0);
+        expect(readFileSync(join(vDir, 'verdict.txt'), 'utf8').trim()).toBe(
+          'merge-ready',
+        );
+        return readFileSync(join(vDir, 'report.md'), 'utf8');
+      };
+
+      const absSymReport = await runVariant('as', absSymlinkEntry, root);
+      expect(absSymReport).toContain(
+        'argv0=entry-report, mode=integration-checks',
+      );
+
+      const relSymReport = await runVariant('rs', './entry-report', root);
+      expect(relSymReport).toContain(
+        'argv0=entry-report, mode=integration-checks',
+      );
+
+      const bareCmdReport = await runVariant(
+        'bc',
+        'verify-job',
+        shadowCwd,
+        pathBinDir,
+      );
+      expect(bareCmdReport).toContain('ran-from-PATH');
     },
-    20_000,
+    30_000,
   );
 });
