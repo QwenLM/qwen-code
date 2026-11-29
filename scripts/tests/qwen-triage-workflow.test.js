@@ -12319,6 +12319,44 @@ describe('qwen-triage pnpm store producer', () => {
       );
     }
   });
+
+  it('re-seeds on a schedule and skips install/save when the cache entry is still present', () => {
+    const parsed = parse(cacheProducerWorkflow);
+    expect(Array.isArray(parsed.on.schedule)).toBe(true);
+    expect(parsed.on.schedule.length).toBeGreaterThanOrEqual(1);
+    expect(parsed.on.schedule[0].cron).toMatch(/^\S+ \S+ \S+ \S+ \S+$/);
+    expect(parsed.concurrency?.group).toBe('pnpm-store-producer');
+    expect(parsed.concurrency?.['cancel-in-progress']).toBe(false);
+
+    const steps = parsed.jobs.save.steps;
+    const lookupIdx = steps.findIndex((s) => s.id === 'lookup');
+    const populateIdx = steps.findIndex(
+      (s) => s.name === 'Populate pnpm store',
+    );
+    const saveIdx = steps.findIndex((s) =>
+      s.uses?.startsWith('actions/cache/save@'),
+    );
+    expect(lookupIdx).toBeGreaterThan(-1);
+    expect(lookupIdx).toBeLessThan(populateIdx);
+    const lookup = steps[lookupIdx];
+    const save = steps[saveIdx];
+    expect(lookup.uses).toBe(
+      'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
+    );
+    expect(lookup.with['lookup-only']).toBe(true);
+    expect(lookup.with.path).toBe(save.with.path);
+    expect(lookup.with.key).toBe(save.with.key);
+    for (const name of [
+      'Isolate the corepack cache',
+      'Populate pnpm store',
+      'Save pnpm store',
+    ]) {
+      const stepDef = steps.find((s) => s.name === name);
+      expect(stepDef?.if, name).toBe(
+        "steps.lookup.outputs.cache-hit != 'true'",
+      );
+    }
+  });
 });
 
 describe('qwen-triage verify Java toolchain', () => {
