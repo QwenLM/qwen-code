@@ -49,7 +49,6 @@ class ManagedAgentEmbeddingTest {
                 "qwen.managed-agent.session-store.base-url=http://127.0.0.1:9",
                 "qwen.managed-agent.session-store.binding-key=" + "k".repeat(32),
                 "qwen.managed-agent.runtime-broker.enabled=true",
-                "qwen.managed-agent.runtime-broker.port=0",
                 "qwen.managed-agent.runtime-broker.token=test-broker-token",
                 "qwen.managed-agent.runtime-broker.credential-key-id=test-key",
                 "qwen.managed-agent.runtime-broker.credential-key=" + Base64.getEncoder().encodeToString(new byte[32]),

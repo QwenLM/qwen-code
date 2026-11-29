@@ -405,7 +405,7 @@ public final class JdbcExternalWorkspaceOwnership {
         if (external) {
             releaseStopped(connection, externalOwner, binding, claim, expected);
         } else if (physical != null) {
-            JdbcRuntimeBindingRepository.clearStoppedMember(connection, physical, expected);
+            RuntimeBindingSessionRelease.clearStoppedMember(connection, physical, expected);
         }
     }
 
@@ -426,7 +426,8 @@ public final class JdbcExternalWorkspaceOwnership {
      * The single read of "is this storage routed through the external provider?";
      * admission and authorization must not drift apart on this answer.
      */
-    public static boolean externalStorage(JdbcTemplate jdbc, ContextBinding binding) {
+    public static boolean externalStorage(JdbcTemplate jdbc,
+            ContextBinding binding) {
         if (binding == null) {
             return false;
         }
@@ -501,7 +502,7 @@ public final class JdbcExternalWorkspaceOwnership {
         }
     }
 
-    /** Shared storage has no single Harness Session, so the fence is its retirement authority. */
+    /** Whether the logical storage row carries a retirement/drain fence. */
     public static boolean storageFenced(Connection connection, RuntimeProvisionRequest request) throws SQLException {
         try (var statement = connection.prepareStatement("SELECT fence_operation_id FROM ma_storage"
                 + " WHERE tenant_id = ? AND storage_id = ?")) {

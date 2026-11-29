@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope;
@@ -125,9 +126,6 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
         WorkspaceStorageKindGuard.requireFreshTransaction();
         var registered = registration.registered(tenant);
         String workspace = registration.workspaceId();
-        // Storage lookups are de-hashed: (tenant_id, storage_id) is the unique
-        // business key of ma_storage, and ownerKey is a canonical ref string
-        // written to physical_id as bytes, as on the EXTERNAL path.
         String ownerKey = registered.ownerKey();
         String encoded = encode(Map.of("kind", "ephemeral", "tenantId", tenant,
                 "providerId", registration.providerId(), "workspaceId", workspace,
@@ -163,8 +161,8 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                     ManagedSchemaKeys.identity(ownerKey), tenant, workspace, registration.mountRoot(),
                     registration.registrationRevision());
             jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, physical_id,"
-                            + " storage_kind, registration_state, registration_revision, registration_json,"
-                            + " gmt_create, gmt_modified)"
+                            + " storage_kind, registration_state, registration_revision,"
+                            + " registration_json, gmt_create, gmt_modified)"
                             + " VALUES (?, ?, ?, 'EPHEMERAL', 'REGISTERED', ?, ?, "
                             + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
                     tenant, workspace, ManagedSchemaKeys.identity(ownerKey),
@@ -283,7 +281,7 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                         return new StoredRegistration(row.getString("storage_id"),
                                 row.getString("registration_json"),
                                 revision instanceof Number number ? number : null,
-                                row.getString("physical_id"), row.getString("mount_root"),
+                                ManagedSchemaRows.identity(row, "physical_id"), row.getString("mount_root"),
                                 row.getString("storage_kind"));
                     },
                     arguments.toArray());

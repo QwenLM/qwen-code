@@ -149,7 +149,7 @@ public final class ExternalWorkspaceMaterializationStore {
                     + " JOIN ma_storage_owner o ON o.tenant_id = s.tenant_id"
                     + " AND o.physical_id = s.physical_id AND o.storage_kind = s.storage_kind"
                     + " WHERE w.tenant_id = ? AND w.state = 'ACTIVE' AND w.workspace_kind = 'ROOT'",
-                    String.class, NAMESPACE.name(), ReceiptScope.TENANT.name(), owner, tenant);
+                    String.class, NAMESPACE.name(), ReceiptScope.TENANT.name(), ManagedSchemaKeys.identity(owner), tenant);
             if (records.isEmpty()) {
                 return Optional.empty();
             }

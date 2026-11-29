@@ -1853,7 +1853,7 @@ export const ZH: Messages = {
   'daemon.usage.dailyTokensTitle': 'Tokens',
   'daemon.usage.dailyTokensSub': '每日 token 总量',
   'daemon.usage.dailySessionsTitle': '会话',
-  'daemon.usage.dailySessionsSub': '每日结束运行数',
+  'daemon.usage.dailySessionsSub': '每日活跃会话数',
   'delete.cannotCurrent': '当前会话正在运行，无法删除。',
   'delete.action': '删除',
   'delete.deleted': '会话已删除。',
@@ -2215,6 +2215,63 @@ export const ZH: Messages = {
   'autofixPrWatches.stopFailed': '停止监视失败',
   'autofixPrWatches.noOwner': (v) =>
     `本 Web Shell 中没有会话在运行它。在该工作区的会话里，/autofix-pr stop ${v?.pr ?? ''} 可清理它，/autofix-pr resume ${v?.pr ?? ''} 可重新开始。`,
+  'autofixPrWatches.addWatch': '添加 PR 监视',
+  'autofixPrWatches.resume': '恢复监视',
+  'autofixPrWatches.resumeHint': (v) =>
+    `运行 /autofix-pr resume ${v?.pr ?? ''} 以恢复该监视`,
+  'autofixPrWatches.restart': '重新开始',
+  'autofixPrWatches.restartHint': (v) =>
+    `在新会话中运行 /autofix-pr ${v?.pr ?? ''} 以重新开始监视`,
+  'autofixPrWatches.cleanUp': '清理监视',
+  'autofixPrWatches.cleanUpHint': (v) =>
+    `在该监视所属的会话中运行 /autofix-pr stop ${v?.pr ?? ''} 以清理该监视`,
+  'autofixPrWatches.cleanUpNewSessionHint': (v) =>
+    `在新会话中运行 /autofix-pr stop ${v?.pr ?? ''} 以清理该监视`,
+  'autofixPrWatches.stopNewSessionHint': (v) =>
+    `在新会话中运行 /autofix-pr stop ${v?.pr ?? ''} 以停止该监视`,
+  'autofixPrWatches.resumeFailed': '恢复监视失败',
+  'autofixPrWatches.startFailed': '启动 /autofix-pr 失败',
+  'autofixPr.action.start': '自动修复',
+  'autofixPr.action.startHint': (v) =>
+    `在新会话中对 PR #${v?.number ?? ''} 启动 /autofix-pr`,
+  'autofixPr.action.resume': '恢复监视',
+  'autofixPr.action.resumeHint': (v) =>
+    `恢复对 PR #${v?.number ?? ''} 的 /autofix-pr 监视`,
+  'autofixPr.action.watching': '监视中',
+  'autofixPr.action.fixing': '修复中',
+  'autofixPr.action.retrying': '将重试',
+  'autofixPr.action.needsHuman': (v) => `待决定 (${v?.count ?? 0})`,
+  'autofixPr.action.openWatchHint': (v) =>
+    `打开 PR #${v?.number ?? ''} 的 /autofix-pr 监视`,
+  'autofixPr.sessionTitle': (v) => `自动修复 PR #${v?.number ?? ''}`,
+  'autofixPr.dialog.title': '添加 PR 监视',
+  'autofixPr.dialog.workspace': '工作区',
+  'autofixPr.dialog.prLabel': '拉取请求',
+  'autofixPr.dialog.prPlaceholder': '输入 PR 链接或 #编号',
+  'autofixPr.dialog.prInvalid': '请输入有效的 GitHub PR 链接或正整数 PR 编号。',
+  'autofixPr.dialog.openPrs': '开放的拉取请求',
+  'autofixPr.dialog.loadingPrs': '正在加载开放的拉取请求…',
+  'autofixPr.dialog.watchedBadge': '监视中',
+  'autofixPr.dialog.mode': '运行模式',
+  'autofixPr.dialog.modeWatch': '持续监视',
+  'autofixPr.dialog.modeOnce': '只修一轮（--once）',
+  'autofixPr.dialog.every': '检查间隔（分钟）',
+  'autofixPr.dialog.everyInvalid':
+    '请选择以下分钟数之一：1、2、5、10、15、30、60。',
+  'autofixPr.dialog.reply': '在 PR 上发表回复评论',
+  'autofixPr.dialog.instructions': '附加指令（可选）',
+  'autofixPr.dialog.instructionsPlaceholder': '例如：不要修改公共 API',
+  'autofixPr.dialog.cancel': '取消',
+  'autofixPr.dialog.submit': '启动自动修复',
+  'autofixPr.dialog.openWatch': '查看监视',
+  'autofixPr.dialog.alreadyWatched': '该拉取请求已有正在运行的监视。',
+  'autofixPr.error.workspaceUnavailable': '所选工作区不可用或未受信任。',
+  'autofixPr.menu.start': (v) => `自动修复 PR #${v?.number ?? ''}`,
+  'autofixPr.menu.resume': (v) => `恢复监视 PR #${v?.number ?? ''}`,
+  'autofixPr.menu.openWatch': (v) =>
+    `查看 PR #${v?.number ?? ''} 监视（${v?.status ?? ''}）`,
+  'sidebar.prWatchesActive': (v) => `PR 监视 · ${v?.count ?? 0} 个活跃`,
+  'sidebar.prWatchesNeedsHuman': (v) => `PR 监视 · ${v?.count ?? 0} 项待决定`,
   'scheduledTasks.gate.notRunYet': '闸门尚未运行',
   'scheduledTasks.gate.neverDelivered': '从未',
   'scheduledTasks.gate.lastFailed': '上次运行失败',
@@ -2414,6 +2471,9 @@ export const ZH: Messages = {
   'sidebar.toggleMenu': '切换菜单',
   'sidebar.newChat': '新对话',
   'sidebar.newTask': '新建会话',
+  'sidebar.overloadPaused': '系统过载 · 暂停新建',
+  'sidebar.overloadDetail': (v) =>
+    `主机负荷比 ${v?.['ratio'] ?? '?'}，事件循环 p99 ${v?.['lag'] ?? '?'} ms（${v?.['reason'] ?? 'unknown'}）。负荷回落后恢复新建。`,
   'sidebar.newWorktreeTask': '新建 Worktree 会话',
   'sidebar.moveWorkspaceUp': '上移',
   'sidebar.moveWorkspaceDown': '下移',
@@ -2894,18 +2954,8 @@ export const ZH: Messages = {
     '模型在调用工具时反复尝试或达到了安全上限，因此系统停止了本轮操作。会话并未结束，你可以换一个更明确的指令继续。',
   'error.loopDetected.explicitCap': (vars) =>
     `本轮工具调用达到了 model.maxToolCallsPerTurn 设定的上限（${vars?.limit} 次），因此系统停止了本轮操作。会话并未结束，你可以在设置中调高上限，或发送新的指令继续。`,
-  'error.loopDetected.backstop': (vars) =>
-    `本轮工具调用达到了 ${vars?.limit} 次的安全上限，因此系统停止了本轮操作。会话并未结束，你可以发送新的指令继续，也可以通过 model.maxToolCallsPerTurn 设定其他上限。`,
-  'error.loopDetected.stuckRepetition': (vars) =>
-    `工具调用超过 ${vars?.limit} 次后，模型仍在重复同一个调用，因此系统停止了本轮操作。会话并未结束，你可以换一种方式或给出更明确的指令。`,
-  'error.loopDetected.repeatedCall':
-    '模型在本轮中反复发起同一个工具调用，因此系统停止了本轮操作。会话并未结束，你可以换一种方式或给出更明确的指令。',
   'error.loopDetected.providerDuplicateId':
     '模型服务发来了一个已经执行过的工具调用，为避免重复执行，系统停止了本轮操作。会话并未结束，你可以发送新消息继续。',
-  'error.loopDetected.invalidToolParams':
-    '模型反复向同一个工具传入无效参数，因此系统停止了本轮操作。会话并未结束，你可以换一个更明确的指令继续。',
-  'error.loopDetected.repeatedToolFailure':
-    '同一个工具在收到提醒后仍因相同原因失败，因此系统停止了本轮操作。会话并未结束，你可以查看上面的错误，或换一种方式。',
   'shell.command': 'Shell 命令',
   'shell.result.timedOut': '执行超时',
   'shell.result.notices': '提示',
@@ -4154,6 +4204,28 @@ export const ZH: Messages = {
   'chatHeader.toggleEnvironment': '切换环境信息',
   'chatHeader.toggleRightPanel': '切换右侧扩展区',
   'chatHeader.openArtifacts': (v) => `产物（${v?.count ?? 0}）`,
+  'chatHeader.openScheduledTasks': (v) => `定时任务（${v?.count ?? 0}）`,
+  'chatHeader.scheduledTasksPaused': (v) =>
+    `定时任务（${v?.count ?? 0}，已暂停）`,
+  'environment.scheduledTasks': '定时任务',
+  'environment.scheduledTasks.scopeDurable': '持久化',
+  'environment.scheduledTasks.scopeSession': '仅当前会话',
+  'environment.scheduledTasks.scopeWakeup': '循环唤醒',
+  'environment.scheduledTasks.statusActive': '运行中',
+  'environment.scheduledTasks.statusPaused': '已暂停',
+  'environment.scheduledTasks.nextRun': (v) => `${v?.when ?? ''}后`,
+  'environment.scheduledTasks.stop': '停止',
+  'environment.scheduledTasks.viewAll': '管理全部',
+  'scheduledTasks.durableHistoricalSnapshot':
+    '这是持久定时任务；实时状态不可用，展示其创建时的快照。',
+  'scheduledTasks.sessionScopedActive':
+    '当前会话运行中，停止后会立即取消后续触发。',
+  'scheduledTasks.sessionScopedPaused':
+    '当前会话的定时任务已暂停。停止后会移除剩余调度。',
+  'scheduledTasks.sessionScopedCancelled': '该会话级定时任务已停止或已过期。',
+  'scheduledTasks.stopSessionTask': '停止任务',
+  'scheduledTasks.error.cancelFailed': '停止定时任务失败',
+  'tasks.pill.scheduled': (v) => `${v?.count ?? 0} 个定时任务`,
   'environment.title': '环境信息',
   'environment.changes': '变更',
   'environment.changeCount': (v) => `${v?.count ?? 0} 项变更`,

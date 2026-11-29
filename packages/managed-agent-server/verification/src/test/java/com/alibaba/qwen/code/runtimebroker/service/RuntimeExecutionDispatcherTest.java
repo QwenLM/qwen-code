@@ -7,7 +7,6 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationVerifier;
-import com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
@@ -29,6 +28,7 @@ import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -401,18 +401,18 @@ class RuntimeExecutionDispatcherTest {
                 any(Instant.class));
     }
 
-    // The initial schedule is the one exit the tick's own catch cannot cover:
-    // a dispatch that lost the race to RuntimeBrokerService.close() (scheduler
-    // shut down after the null claim) must still settle its PREPARED row, or
-    // the record stays active and fences the binding's release forever.
-    @Test
-    void aRejectedInitialScheduleSettlesTheStrandedPreparedRecord() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aClosingBrokerSettlesTheStrandedPreparedRecord(boolean alreadyClosed) {
         var registry = mock(RuntimeBindingRegistry.class);
         var bindings = mock(RuntimeBindingRepository.class);
         var sessions = mock(RuntimeSessionRepository.class);
         var executions = mock(ToolExecutionRepository.class);
-        var scheduler = new java.util.concurrent.ScheduledThreadPoolExecutor(1);
-        scheduler.shutdownNow();
+        var scheduler = mock(ScheduledExecutorService.class);
+        if (!alreadyClosed) {
+            when(scheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS)))
+                    .thenThrow(new RejectedExecutionException());
+        }
         var context = mock(SessionContext.class);
         var binding = mock(RuntimeBindingRecord.class);
         var session = mock(RuntimeSession.class);
@@ -438,14 +438,16 @@ class RuntimeExecutionDispatcherTest {
                 sessions, executions, mock(RuntimeProvisioner.class), mock(RuntimeTransport.class),
                 mock(RuntimePublicationVerifier.class), "broker", Duration.ofSeconds(60),
                 Duration.ofSeconds(10), Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC),
-                scheduler, mock(ScheduledExecutorService.class), new AtomicBoolean());
+                scheduler, mock(ScheduledExecutorService.class), new AtomicBoolean(alreadyClosed));
         var failure = assertThrows(RuntimeBrokerException.class, () -> dispatcher.beginDispatch(
                 context, prepared, Map.of("toolName", "read_file", "input", Map.of()), null,
                 com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload.of("digest", "read_file")));
-        // The caller still observes the rejection; only the stranded row is
-        // settled first.
         assertEquals("runtime_execution_dispatch_failed", failure.getCode());
-        assertTrue(failure.getCause() instanceof java.util.concurrent.RejectedExecutionException);
+        if (alreadyClosed) {
+            verify(scheduler, never()).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
+        } else {
+            assertTrue(failure.getCause() instanceof RejectedExecutionException);
+        }
         verify(executions).settlePrepared(eq(prepared), argThat(result ->
                 "not_started".equals(result.get("executionStatus"))
                         && result.get("error") instanceof Map<?, ?> refusal
@@ -515,8 +517,6 @@ class RuntimeExecutionDispatcherTest {
         private final ToolExecutionRepository executions = mock(ToolExecutionRepository.class);
         private final RuntimeProvisioner provisioner = mock(RuntimeProvisioner.class);
         private final RuntimeTransport transport = mock(RuntimeTransport.class);
-        private final RuntimePublicationVerifier publicationVerifier =
-                mock(RuntimePublicationVerifier.class);
         private final RuntimeSessionRepository sessions = mock(RuntimeSessionRepository.class);
         private final RuntimeBindingRecord binding = mock(RuntimeBindingRecord.class);
         private final ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
@@ -557,14 +557,14 @@ class RuntimeExecutionDispatcherTest {
             when(renewalScheduler.scheduleWithFixedDelay(any(Runnable.class), anyLong(), anyLong(),
                     eq(TimeUnit.MILLISECONDS))).thenAnswer(call -> renewal);
             dispatcher = new RuntimeExecutionDispatcher(registry, state, bindings, sessions, executions,
-                    provisioner, transport, publicationVerifier, "broker", LEASE,
+                    provisioner, transport, mock(RuntimePublicationVerifier.class), "broker", LEASE,
                     Duration.ofMinutes(30), Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC),
                     scheduler, renewalScheduler, closed);
         }
     }
 
     @Test
-    void anExternalShellDispatchPassesTheFilesGate() {
+    void externalShellWithoutPublicationIsRejectedByTheShellGate() {
         // The request gate in front of the files rule: an external Shell
         // dispatch is not a file payload, so the guard on the same reference
         // shape must refuse it for the Shell-lane reason alone.

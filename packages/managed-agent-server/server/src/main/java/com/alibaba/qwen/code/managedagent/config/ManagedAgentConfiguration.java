@@ -69,6 +69,7 @@ import java.util.Optional;
     ParkedMcpReclamationConfiguration.class,
     ManagedArtifactConfiguration.class,
     ToolPublicationConfiguration.class,
+    SessionResourceGcConfiguration.class,
     EventTransportConfiguration.class,
     ManagedMemoryConfiguration.class,
     AliyunToolPublicationStorageAutoConfiguration.class

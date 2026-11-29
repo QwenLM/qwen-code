@@ -43,6 +43,7 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.i
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isProtocolV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isPublicationV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.renewalDelayMillis;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.requireOpen;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unavailable;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unwrap;
@@ -137,7 +138,7 @@ final class RuntimeExecutionDispatcher {
 
     void beginDispatch(SessionContext context,
             ToolExecutionRecord prepared, Map<String, Object> payload) {
-        beginDispatch(context, prepared, payload, null);
+        beginDispatch(context, prepared, payload, null, null);
     }
 
     void beginDispatch(SessionContext context,
@@ -157,7 +158,7 @@ final class RuntimeExecutionDispatcher {
             ToolExecutionRecord prepared, Map<String, Object> payload,
             RuntimePublicationGrant grant,
             VerifiedDispatchPayload verifiedPayload, String externalChannelId) {
-        if (com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.isExternalShellRequest(
+        if (WorkspaceExecutionProfile.isExternalShellRequest(
                 context.binding().getRequest())
                 && (!isPublicationV3(prepared.getReference())
                         || prepared.getReference().containsKey("runtimeProtocol")
@@ -171,9 +172,9 @@ final class RuntimeExecutionDispatcher {
             throw invalid("runtime_payload_invalid",
                     "External Shell requires a foreground Tool v3 Shell payload");
         }
-        if (!com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.isExternalShellRequest(
+        if (!WorkspaceExecutionProfile.isExternalShellRequest(
                 context.binding().getRequest())
-                && com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest())
+                && WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest())
                 && (!"deferred".equals(prepared.getReference().get("dispatchMode"))
                         || prepared.getReference().containsKey("runtimeProtocol") || grant != null
                         || !prepared.isCancelRequested() && (payload == null
@@ -277,8 +278,7 @@ final class RuntimeExecutionDispatcher {
                     return;
                 }
                 try {
-                    com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport
-                            .requireOpen(closed);
+                    requireOpen(closed);
                     if (!clock.instant().isBefore(deadline)) {
                         // The slot never freed. The conflict below feeds a
                         // write-only future (dispatches is consumed solely by
@@ -347,6 +347,7 @@ final class RuntimeExecutionDispatcher {
             }
         };
         try {
+            requireOpen(closed);
             scheduler.schedule(tick, 250, TimeUnit.MILLISECONDS);
         } catch (RuntimeException | Error rejected) {
             // The dispatch between the null claim and this first schedule can

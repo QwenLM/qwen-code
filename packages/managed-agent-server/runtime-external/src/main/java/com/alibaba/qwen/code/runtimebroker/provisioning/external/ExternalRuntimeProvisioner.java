@@ -239,7 +239,6 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                     throw conflict();
                 }
                 retained = admitPlacement(request, seed, handle, true);
-                RuntimeObservation observation = observe(request, seed, handle, establishing);
                 URI originalEndpoint = retained.endpoint() != null ? retained.endpoint()
                         : lastLease == null ? null : lastLease.getEndpoint();
                 // The endpoint-evidence guard runs before any provider call:
@@ -248,12 +247,38 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                 if (lastLease != null && !lastLease.getEndpoint().equals(originalEndpoint)) {
                     throw conflict();
                 }
+                RuntimeObservation observation = observe(request, seed, handle, establishing);
                 // UNKNOWN means the provider lost its process-local attachment,
                 // not that the Worker is gone. Reattach only the exact original
                 // endpoint; never enter provisioning or mint a replacement.
                 if (observation.getOutcome() == RuntimeObservation.Outcome.UNKNOWN
                         && lastLease != null && supportsReattach(request)) {
-                    observation = reattach(request, seed, handle, originalEndpoint);
+                    try {
+                        observation = reattach(request, seed, handle, originalEndpoint);
+                    } catch (RuntimeBrokerException failure) {
+                        if ("runtime_broker_resource_conflict".equals(failure.getCode())) {
+                            // A GONE reattach answer is an identity verdict
+                            // (the worker is provably gone), not a transient
+                            // failure: keep it on the permanent-conflict path.
+                            throw failure;
+                        }
+                        // Any other non-retryable refusal is an evidence
+                        // verdict (for example a continuity denial), not a
+                        // transport failure: keep it on the permanent arm
+                        // instead of retrying until the reconcile timeout.
+                        if (!failure.isRetryable()
+                                && !"runtime_external_provider_failed".equals(failure.getCode())) {
+                            throw failure;
+                        }
+                        // A retryable failing reattach proves nothing about
+                        // identity: the observed worker may still be running,
+                        // so this must stay retryable and never reach the
+                        // conflict arm that permanently fences the binding.
+                        // Assign instead of returning so the endpoint
+                        // bookkeeping below still runs, keeping the lease
+                        // usable for a later confirm.
+                        observation = RuntimeObservation.unknown(handle);
+                    }
                 }
                 if (observation.getOutcome() == RuntimeObservation.Outcome.READY
                         && originalEndpoint != null && !originalEndpoint.equals(observation.getEndpoint())) {
@@ -501,8 +526,11 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
      * This structural check itself requires no host resource receipt.
      */
     public final void validateTerminalOriginal(RuntimeBindingRecord binding) {
-        if (binding == null || executor.isShutdown()) {
+        if (binding == null) {
             throw conflict();
+        }
+        if (executor.isShutdown()) {
+            throw unavailable();
         }
         var request = binding.getRequest();
         var seed = binding.getProvisionSeed();

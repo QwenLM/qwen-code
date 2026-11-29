@@ -285,14 +285,12 @@ public class JdbcWorkspaceExecutionStore
     }
 
     private <T> T external(ContextBinding context, RuntimeBindingRecord binding, RuntimeBindingRepository repository,
-            RuntimeScope scope,
-            String harnessSessionId, boolean acquiring, ExternalWork<T> work) {
+            RuntimeScope scope, String harnessSessionId, boolean acquiring, ExternalWork<T> work) {
         return external(context, binding, repository, scope, harnessSessionId, acquiring, false, work);
     }
 
     private <T> T external(ContextBinding context, RuntimeBindingRecord binding, RuntimeBindingRepository repository,
-            RuntimeScope scope,
-            String harnessSessionId, boolean acquiring, boolean claimDriftRetryable,
+            RuntimeScope scope, String harnessSessionId, boolean acquiring, boolean claimDriftRetryable,
             ExternalWork<T> work) {
         if (!(repository instanceof JdbcRuntimeBindingRepository original) || !original.usesDataSource(jdbc.getDataSource())) {
             throw unavailable();
