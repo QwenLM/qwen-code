@@ -14243,13 +14243,15 @@ describe('qwen-triage automatic verify on push', () => {
         { mode: 0o755 },
       );
       let n = 0;
+      const toEntries = (files) =>
+        files.map((f) => (typeof f === 'string' ? { filename: f } : f));
       const run = (files, env = {}) => {
         const temp = join(dir, `t${n}`);
         const out = join(dir, `out-${n}`);
         mkdirSync(temp, { recursive: true });
         n += 1;
         writeFileSync(out, '');
-        writeFileSync(filesOut, files.join('\n') + (files.length ? '\n' : ''));
+        writeFileSync(filesOut, JSON.stringify(toEntries(files)));
         const res = spawnSync('bash', ['-c', authScript], {
           cwd: temp,
           encoding: 'utf8',
@@ -14303,16 +14305,29 @@ describe('qwen-triage automatic verify on push', () => {
       expect(docsOpened.lane).toBe('');
       expect(docsOpened.shouldRun).toBe('true');
 
-      // Behavioral markdown/YAML paths and code files MUST NOT be skipped.
+      // Behavioral markdown/YAML paths, code files, and renames AWAY from
+      // code/workflow paths into `.md` MUST NOT be skipped.
       for (const list of [
         ['.qwen/skills/verify-pr/SKILL.md'],
         ['.github/workflows/ci.yml'],
         ['scripts/notes.md'],
         ['docs/a.md', 'packages/core/src/x.ts'],
+        [
+          {
+            filename: 'docs/archived.md',
+            previous_filename: 'packages/core/src/removed.ts',
+          },
+        ],
+        [
+          {
+            filename: 'docs/ci-notes.md',
+            previous_filename: '.github/workflows/old.yml',
+          },
+        ],
       ]) {
         const r = run(list);
-        expect(r.lane, list.join(',')).toBe('true');
-        expect(r.trust, list.join(',')).toBe('trusted');
+        expect(r.lane, JSON.stringify(list)).toBe('true');
+        expect(r.trust, JSON.stringify(list)).toBe('trusted');
       }
 
       // API failure and GitHub's 3,000-file truncation both fail open so a
