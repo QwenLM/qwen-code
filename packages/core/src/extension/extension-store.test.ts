@@ -1268,22 +1268,26 @@ describe('ExtensionStore', () => {
 
   it('keeps a live disabled override through a prune that writes', async () => {
     const versionsDir = path.join(root, 'extension-versions');
+    const liveWorkspace = workspacePath('a');
+    const staleWorkspace = workspacePath('stale');
     const live = { id: 'a'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
-    const stale = { id: 'b'.repeat(64), name: 'demo', versionSlot: '3.0.0' };
+    const stale = { id: 'b'.repeat(64), name: 'stale', versionSlot: '3.0.0' };
     const store = makeStore();
     await store.ensureInitialized([live, stale]);
     await install(store, live, {
       version: '2.0.0',
       versionSlot: '2.0.0',
       destinationDirectory: path.join(versionsDir, 'demo', '2.0.0'),
+      initialActivation: { scope: 'workspace', workspacePath: liveWorkspace },
     });
     await install(store, stale, {
       version: '3.0.0',
       versionSlot: '3.0.0',
-      destinationDirectory: path.join(versionsDir, 'demo', '3.0.0'),
+      destinationDirectory: path.join(versionsDir, 'stale', '3.0.0'),
+      initialActivation: { scope: 'workspace', workspacePath: staleWorkspace },
     });
-    await store.setDefaultActivation(live, 'enabled');
-    await store.setWorkspaceActivation(live, workspacePath('a'), 'disabled');
+    await store.clearWorkspaceActivation(stale, staleWorkspace);
+    await store.setWorkspaceActivation(live, liveWorkspace, 'disabled');
 
     // The stale slot gives the prune something to reclaim, so it writes the
     // snapshot and the override deletions would land.
@@ -1293,11 +1297,10 @@ describe('ExtensionStore', () => {
 
     expect(result.pruned.map((item) => item.id)).toEqual([stale.id]);
     expect(result.snapshot.extensions[live.id]?.workspaceOverrides).toEqual({
-      [workspacePath('a')]: 'disabled',
+      [liveWorkspace]: 'disabled',
     });
     expect(
-      store.getActivation(result.snapshot, live.id, 'demo', workspacePath('a'))
-        .effective,
+      store.getActivation(result.snapshot, live.id, 'demo', liveWorkspace).effective,
     ).toBe('disabled');
   });
 
