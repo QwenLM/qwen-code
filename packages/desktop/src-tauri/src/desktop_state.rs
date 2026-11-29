@@ -141,10 +141,14 @@ impl SettingsStore {
         // snapshots in the opposite order and persist the older settings over
         // the newer one.
         self.with_settings_mut(|settings| {
-            update(settings);
-            let serialized = serde_json::to_string_pretty(&*settings)
+            let mut next = settings.clone();
+            update(&mut next);
+            let serialized = serde_json::to_string_pretty(&next)
                 .map_err(|error| format!("Failed to serialize desktop settings: {error}"))?;
-            write_atomic(&self.path, format!("{serialized}\n").as_bytes())
+            write_atomic(&self.path, format!("{serialized}\n").as_bytes())?;
+            // Catalog reads must only confirm settings that reached disk.
+            *settings = next;
+            Ok(())
         })
     }
 
@@ -400,6 +404,38 @@ mod tests {
         );
         assert_eq!(reloaded.shell_state("unrelated"), None);
         fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn failed_shell_state_write_keeps_the_saved_catalog() {
+        assert!(
+            !settings_persistence_disabled(),
+            "{DISABLE_SETTINGS_PERSISTENCE_ENV} must be unset for this test"
+        );
+        let root = std::env::temp_dir().join(format!(
+            "qwen-desktop-shell-state-write-failure-{}",
+            std::process::id()
+        ));
+        let path = root.join("desktop-state.json");
+        let key = "qwen-remote-connections";
+        let saved = r#"["https://old.example"]"#;
+        let pending = r#"["https://old.example","https://new.example"]"#;
+        let mut store = SettingsStore::load_from_path(path.clone()).expect("store");
+        store.set_shell_state(key, saved).expect("persist catalog");
+
+        // A regular file cannot be the parent of the destination settings file.
+        store.path = path.join("unwritable.json");
+        assert!(store.set_shell_state(key, pending).is_err());
+        assert_eq!(store.shell_state(key).as_deref(), Some(saved));
+
+        store.path = path.clone();
+        store
+            .set_shell_state(key, pending)
+            .expect("retry catalog write");
+        let reloaded = SettingsStore::load_from_path(path.clone()).expect("reload");
+        assert_eq!(reloaded.shell_state(key).as_deref(), Some(pending));
+        fs::remove_file(path).expect("remove settings file");
+        fs::remove_dir(root).expect("remove settings directory");
     }
 
     #[test]
