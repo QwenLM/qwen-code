@@ -4186,7 +4186,19 @@ export class GitWorktreeService {
         ).catch(() => undefined);
       }
       if (customExcludeRuleAdded) {
-        await this.removeCustomWorktreeExcludeRule(slug).catch(() => undefined);
+        // Only strip the exclude rule when no checkout survives at the path.
+        // A concurrent winner's checkout must keep its rule; the loser must
+        // not remove it just because both callers appended the same line.
+        const wtDir = path.join(this.getUserWorktreesDir(), slug);
+        const survivorExists = await fs
+          .access(wtDir)
+          .then(() => true)
+          .catch(() => false);
+        if (!survivorExists) {
+          await this.removeCustomWorktreeExcludeRule(slug).catch(
+            () => undefined,
+          );
+        }
       }
       if (!gitAddStarted) signal?.throwIfAborted();
       const message = `Failed to create worktree "${slug}": ${error instanceof Error ? error.message : 'Unknown error'}`;

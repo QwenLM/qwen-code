@@ -417,5 +417,58 @@ describe('GitWorktreeService custom worktree.root integration', () => {
     await expect(
       fs.access(path.join(repo, '.worktrees', 'dup-slug')),
     ).resolves.toBeUndefined();
+    // N1 regression: the loser must NOT strip the winner's exclude rule
+    const excludeAfterDup = await fs.readFile(
+      path.join(repo, '.git', 'info', 'exclude'),
+      'utf8',
+    );
+    expect(excludeAfterDup).toContain('/.worktrees/dup-slug/');
+  });
+
+  it('concurrent creates: winner keeps both checkout and exclude rule (N1)', async () => {
+    const { repo } = await initRepo();
+    const service = new GitWorktreeService(repo, {
+      worktreeRoot: '.worktrees',
+    });
+    // Fire 3 concurrent creates for the same slug
+    const results = await Promise.all([
+      service.createUserWorktree('race-slug', 'main'),
+      service.createUserWorktree('race-slug', 'main'),
+      service.createUserWorktree('race-slug', 'main'),
+    ]);
+    const winners = results.filter((r) => r.success);
+    expect(winners.length).toBe(1);
+    // Winner's checkout must exist
+    await expect(
+      fs.access(path.join(repo, '.worktrees', 'race-slug')),
+    ).resolves.toBeUndefined();
+    // Winner's exclude rule must survive
+    const exclude = await fs.readFile(
+      path.join(repo, '.git', 'info', 'exclude'),
+      'utf8',
+    );
+    expect(exclude).toContain('/.worktrees/race-slug/');
+  });
+
+  it('submodule under custom root binds to itself, not the parent (R4-9)', async () => {
+    const { repo } = await initRepo();
+    // Simulate a submodule at <repo>/worktrees/sub: a directory with a .git
+    // FILE pointing to .git/modules/… (not .git/worktrees/…).
+    const subDir = path.join(repo, 'worktrees', 'sub');
+    await fs.mkdir(subDir, { recursive: true });
+    const modulesDir = path.join(repo, '.git', 'modules', 'worktrees', 'sub');
+    await fs.mkdir(modulesDir, { recursive: true });
+    await fs.writeFile(
+      path.join(subDir, '.git'),
+      `gitdir: ${path.relative(subDir, modulesDir)}\n`,
+    );
+
+    const { resolveBoundWorkspaceRoot } = await import(
+      '../utils/workspace-artifact-path.js'
+    );
+    const bound = resolveBoundWorkspaceRoot(subDir, 'worktrees');
+    // The submodule's .git file points to .git/modules/…, not .git/worktrees/…
+    // so isLinkedWorktreeOfBase returns false and the bound root stays subDir.
+    expect(bound).toBe(await fs.realpath(subDir));
   });
 });
