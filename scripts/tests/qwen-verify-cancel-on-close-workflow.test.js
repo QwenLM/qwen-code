@@ -71,6 +71,24 @@ describe('qwen-verify-cancel-on-close workflow', () => {
       true,
     );
     expect(rawWorkflow).toContain('^Qwen Triage — PR/Issue #');
+    // R3-7: pin the COMPOSITION, not two independent substrings. A single
+    // space after `#` keeps both substring assertions green while no real
+    // title can ever match the consumer's regex.
+    expect(triageDoc['run-name']).toMatch(
+      /^Qwen Triage — PR\/Issue #\$\{\{ github\.event\.pull_request\.number /,
+    );
+    const rendered = triageDoc['run-name'].replace(/\$\{\{[^}]*\}\}/, '42');
+    const consumerRe = rawWorkflow.match(
+      /test\("(\^Qwen Triage — PR\/Issue #)" \+ \(\$pr \| tostring\) \+ /,
+    );
+    expect(consumerRe).toBeTruthy();
+    expect(rawWorkflow).toContain('+ ($pr | tostring) + "$")');
+    expect(new RegExp(`${consumerRe[1]}42$`).test(rendered)).toBe(true);
+    expect(
+      new RegExp(`${consumerRe[1]}42$`).test(
+        rendered.replace('PR/Issue #42', 'PR/Issue # 42'),
+      ),
+    ).toBe(false);
     expect(triageDoc['run-name']).toContain('github.event.pull_request.number');
     expect(triageDoc['run-name']).toContain('github.event.issue.number');
     const verifyRun = triageDoc.jobs.verify.steps
@@ -141,6 +159,13 @@ if [[ "$all" == *"actions/runs/"*"/cancel"* ]]; then
     echo "gh: Internal Server Error (HTTP 500)" >&2
     exit 1
   fi
+  if [ "$rid" = "1019" ]; then
+    printf 'x\\n' >> "$CANCEL_1019"
+    if [ "$(wc -l < "$CANCEL_1019" | tr -d ' ')" = "1" ]; then
+      echo "gh: Internal Server Error (HTTP 500)" >&2
+      exit 1
+    fi
+  fi
   echo '{}'
   exit 0
 fi
@@ -187,7 +212,10 @@ JSON
   {"id":1010,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":43}]},
   {"id":1011,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #9999","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":9999}]},
   {"id":1015,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #423","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":423}]},
-  {"id":1016,"event":"pull_request_target","display_title":"fix: mention PR/Issue #42 in docs","created_at":"${T_BEFORE}","head_branch":"feat/other","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[]}
+  {"id":1016,"event":"pull_request_target","display_title":"fix: mention PR/Issue #42 in docs","created_at":"${T_BEFORE}","head_branch":"feat/other","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[]},
+  {"id":1017,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42 run-name: pin the number","created_at":"${T_BEFORE}","head_branch":"feat/other","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":100}]},
+  {"id":1018,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #100 run-name: pin","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
+  {"id":1019,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]}
 ]}
 JSON
       ;;
@@ -267,11 +295,13 @@ exit 0
       const work = join(dir, 'work');
       mkdirSync(work, { recursive: true });
       const stateCalls = join(dir, 'state-calls.log');
+      const cancel1019 = join(dir, 'cancel-1019.log');
       const invoke = (extraEnv = {}) => {
         writeFileSync(cancels, '');
         writeFileSync(runListCalls, '');
         writeFileSync(summary, '');
         writeFileSync(stateCalls, '');
+        writeFileSync(cancel1019, '');
         const res = spawnSync('bash', ['-c', script], {
           cwd: work,
           encoding: 'utf8',
@@ -281,6 +311,7 @@ exit 0
             CANCELS_LOG: cancels,
             RUN_LIST_LOG: runListCalls,
             STATE_CALLS: stateCalls,
+            CANCEL_1019: cancel1019,
             GH_TOKEN: 'x',
             GITHUB_REPOSITORY: 'QwenLM/qwen-code',
             GITHUB_STEP_SUMMARY: summary,
@@ -323,14 +354,28 @@ exit 0
         '1001',
         '1002',
         '1014',
+        '1014',
+        '1014',
         '1006',
         '1007',
         '1010',
+        '1018',
+        '1019',
+        '1019',
         '2001',
       ]);
       expect(sameRepo.summary).toContain(
-        'cancelled 5 active verify run(s) (checked 12, skipped 5, failed 1)',
+        'cancelled 7 active verify run(s) (checked 14, skipped 5, failed 1)',
       );
+      // R3-5: the cancel itself retries — 1019 fails once with 500 then lands.
+      expect(readFileSync(cancel1019, 'utf8').trim().split('\n').length).toBe(
+        2,
+      );
+      // R3-1: a legacy run whose commit subject merely STARTS with the pin
+      // prefix is still legacy. 1017 belongs to PR 100 -> never cancelled;
+      // 1018 is PR 42's own legacy run -> must still be cancelled.
+      expect(sameRepo.cancelledIds).not.toContain('1017');
+      expect(sameRepo.cancelledIds).toContain('1018');
       expect(sameRepo.stdout).toContain(
         '::warning::Could not inspect run 1013; skipping cancel.',
       );
@@ -484,7 +529,10 @@ const bump = (k) => {
   fs.writeFileSync(f, JSON.stringify(o));
   return o[k];
 };
-if (all.includes('api user')) { console.log('qwen-code-review-bot'); process.exit(0); }
+if (all.includes('api user')) {
+  if (process.env.STUB_FAIL_API_USER) process.exit(1);
+  console.log('qwen-code-review-bot'); process.exit(0);
+}
 if (all.includes('/collaborators/')) { console.log('write'); process.exit(0); }
 if (all.includes('--json state,isDraft,mergeable')) {
   console.log(JSON.stringify({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE' }));
@@ -746,6 +794,18 @@ process.exit(0);
           c.body.includes('verify-state=running'),
         ),
       ).toHaveLength(1);
+
+      // R3-2: with no bot login there is nothing to adopt by, so a committed-
+      // but-failed POST must NOT be retried blindly — stop and take the
+      // infrastructure exit rather than strand a duplicate running comment.
+      const noIdentity = runChain({
+        STUB_FAIL_API_USER: '1',
+        STUB_POST_COMMITTED_BUT_FAILED: '1',
+      });
+      expect(noIdentity.resolveStatus).toBe(1);
+      expect(noIdentity.counts.post).toBe(1);
+      expect(noIdentity.commentsAfterResolve).toHaveLength(1);
+      expect(noIdentity.outputs.verdict).toBeUndefined();
 
       // R2-5(c): the infrastructure exits were chosen for the AUTOMATIC lane's
       // silence rule — a requested round and an automatic one must both leave

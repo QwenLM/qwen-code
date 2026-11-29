@@ -3501,17 +3501,23 @@ jobs:
             echo "::warning::Could not resolve the bot identity; posting a fresh status comment instead of reusing one."
             BOT_LOGIN=''
           fi
-          EXISTING_META=''
-          if [ -n "$BOT_LOGIN" ]; then
-            EXISTING_META="$(
-              gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-                --method GET --paginate -F per_page=100 |
-                jq -rs --arg m "$MARKER" --arg s "$STATUS_MARKER" --arg run "$RUN_MARKER" --arg sub "$SUBSTANTIVE_MARKER" --arg bot "$BOT_LOGIN" \
-                  '[.[][] | select((.body | startswith($m)) and .user.login == $bot)] as $mine
+          # One program, two call sites (initial lookup + POST-retry adoption).
+          # Keeping two hand-written copies let an edit to one silently leave
+          # the other returning no id, re-creating the duplicate `running`
+          # comment the adoption exists to prevent.
+          OWN_META_JQ='[.[][] | select((.body | startswith($m)) and .user.login == $bot)] as $mine
                    | ($mine | map(select(.body | split("\n\n")[0] | split("\n") | any(.[]; . == $s) and any(.[]; . == $run))) | last) as $own
                    | ($mine | map(select(.body | split("\n\n")[0] | split("\n") | any(.[]; . == $sub))) | last) as $report
                    | "\($own.id // "")\t\($report.id // "")"'
-            )" || EXISTING_META=''
+          lookup_own_meta() {
+            gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+              --method GET --paginate -F per_page=100 |
+              jq -rs --arg m "$MARKER" --arg s "$STATUS_MARKER" --arg run "$RUN_MARKER" --arg sub "$SUBSTANTIVE_MARKER" --arg bot "$BOT_LOGIN" \
+                "$OWN_META_JQ"
+          }
+          EXISTING_META=''
+          if [ -n "$BOT_LOGIN" ]; then
+            EXISTING_META="$(lookup_own_meta)" || EXISTING_META=''
           fi
           OWN_ID="${EXISTING_META%%$'\t'*}"
           # Snapshot the newest SUBSTANTIVE report, not simply the newest
@@ -3547,18 +3553,18 @@ jobs:
               # A POST is not idempotent: GitHub may have committed the comment
               # while the client still saw an edge 502/504 or a read timeout —
               # exactly the transient class this retry exists for. Re-run the
-              # bot-owned header lookup before creating another, or the older
-              # duplicate keeps `verify-state=running` forever (publish-verify
-              # finalizes only the NEWEST running comment for this run id).
-              if [ "$attempt" -gt 1 ] && [ -n "$BOT_LOGIN" ]; then
-                ADOPT_ID="$(
-                  gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-                    --method GET --paginate -F per_page=100 |
-                    jq -rs --arg m "$MARKER" --arg s "$STATUS_MARKER" --arg run "$RUN_MARKER" --arg bot "$BOT_LOGIN" \
-                      '[.[][] | select((.body | startswith($m)) and .user.login == $bot)
-                        | select(.body | split("\n\n")[0] | split("\n") | any(.[]; . == $s) and any(.[]; . == $run))
-                        | .id] | last // ""' 2>/dev/null || true
-                )"
+              # SAME bot-owned header lookup before creating another, or the
+              # older duplicate keeps `verify-state=running` forever
+              # (publish-verify finalizes only the NEWEST one for this run id).
+              # With no bot login there is nothing to adopt by, so a blind
+              # re-POST is the one outcome we must not allow: stop and take the
+              # infrastructure exit instead of risking a stranded duplicate.
+              if [ "$attempt" -gt 1 ]; then
+                if [ -z "$BOT_LOGIN" ]; then
+                  break
+                fi
+                ADOPT_META="$(lookup_own_meta 2>/dev/null || true)"
+                ADOPT_ID="${ADOPT_META%%$'\t'*}"
                 if [ -n "$ADOPT_ID" ]; then
                   # The failed POST DID land: this comment already carries this
                   # run's markers and the running body, so it is registered.

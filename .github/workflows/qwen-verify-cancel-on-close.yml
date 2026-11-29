@@ -125,10 +125,10 @@ jobs:
           # qwen-triage.yml's `run-name` (`Qwen Triage — PR/Issue #N`), which
           # survives merge/close even when GitHub clears or redirects
           # `pull_requests` to another open PR sharing the same head branch.
-          # Anchored to the whole run-name prefix AND to a number boundary:
-          # runs created before `run-name` landed carry the COMMIT SUBJECT as
-          # their display_title, so an unanchored match would let a crafted
-          # subject ("... PR/Issue #42 ...") drag another PR's run in, and
+          # Anchored to the WHOLE run-name shape, start and end: runs created
+          # before `run-name` landed carry the COMMIT SUBJECT as their
+          # display_title, so a prefix-only match would let a crafted subject
+          # ("Qwen Triage — PR/Issue #42 run-name: …") impersonate a pin, and
           # `#42` would also match `#423`.
           # Legacy fallback, ONLY for runs with no pin: `pull_requests[].number
           # == PR`, or empty `pull_requests` matching same-repo `head_branch`.
@@ -137,6 +137,10 @@ jobs:
           # matches, so two same-repo PRs on one head branch (a backport to a
           # release branch is the ordinary case) each list both numbers, and
           # closing B would otherwise cancel A's in-flight round.
+          # "Pinned" means the WHOLE title is the run-name shape and nothing
+          # else: a pre-run-name run whose commit subject merely STARTS with
+          # that prefix is still a legacy run, and treating it as pinned would
+          # both mis-attribute it and drop the closing PR's own legacy run.
           if [ "${PR_HEAD_REPO:-}" = "$GITHUB_REPOSITORY" ]; then
             source1_read_ok=true
             for status in in_progress queued waiting pending; do
@@ -151,9 +155,9 @@ jobs:
                     '[.[].workflow_runs[]?
                       | select(.event == "pull_request_target")
                       | select(
-                          ((.display_title // "") | test("^Qwen Triage — PR/Issue #" + ($pr | tostring) + "(\\b|$)"))
+                          ((.display_title // "") | test("^Qwen Triage — PR/Issue #" + ($pr | tostring) + "$"))
                           or (
-                            ((.display_title // "") | startswith("Qwen Triage — PR/Issue #") | not)
+                            ((.display_title // "") | test("^Qwen Triage — PR/Issue #[0-9]+$") | not)
                             and (
                               any(.pull_requests[]?; .number == $pr)
                               or (
@@ -273,16 +277,35 @@ jobs:
               continue
             fi
             err_file="$(mktemp)"
-            if gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/cancel" >/dev/null 2>"$err_file"; then
-              echo "Cancelled verify run ${rid} for closed PR #${PR_NUMBER}."
-              cancelled=$((cancelled + 1))
-            elif grep -q '409' "$err_file"; then
-              echo "Run ${rid} already finished or cancelled (HTTP 409)."
-            else
-              echo "::warning::Failed to cancel run ${rid}: $(head -n 1 "$err_file")"
-              echo "Failed to cancel run ${rid}: $(head -n 1 "$err_file")" >> "$GITHUB_STEP_SUMMARY"
-              failed=$((failed + 1))
-            fi
+            # The cancel is the one action this workflow exists to perform, and
+            # `closed` fires once — a single transient 500 would leak the round
+            # for good. Retry bounded (job timeout is 5 min); 409 stays terminal.
+            cancel_outcome='failed'
+            for attempt in 1 2 3; do
+              if gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/cancel" >/dev/null 2>"$err_file"; then
+                cancel_outcome='cancelled'
+                break
+              fi
+              if grep -q '409' "$err_file"; then
+                cancel_outcome='gone'
+                break
+              fi
+              [ "$attempt" -lt 3 ] && sleep 2
+            done
+            case "$cancel_outcome" in
+              cancelled)
+                echo "Cancelled verify run ${rid} for closed PR #${PR_NUMBER}."
+                cancelled=$((cancelled + 1))
+                ;;
+              gone)
+                echo "Run ${rid} already finished or cancelled (HTTP 409)."
+                ;;
+              *)
+                echo "::warning::Failed to cancel run ${rid}: $(head -n 1 "$err_file")"
+                echo "Failed to cancel run ${rid}: $(head -n 1 "$err_file")" >> "$GITHUB_STEP_SUMMARY"
+                failed=$((failed + 1))
+                ;;
+            esac
             rm -f "$err_file"
           done
 
