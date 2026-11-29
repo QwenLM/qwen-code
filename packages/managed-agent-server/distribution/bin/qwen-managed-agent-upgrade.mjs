@@ -112,8 +112,8 @@ Options:
   --timeout <seconds>      stop, start, verify: how long to wait
   --actor <id>             verify: read Sessions as this actor, through the server's
                            trusted actor header
-  --turn                   verify: create a Session and run one Turn as --actor,
-                           which calls the model`;
+  --turn                   verify: create a Session as --actor and run one Turn
+                           in it, which calls the model; needs --actor`;
 
 class Refusal extends Error {}
 
@@ -3204,6 +3204,35 @@ async function sessionRow(system, client) {
   }
 }
 
+// Reads the events of a Session a verify row created, moving `cursor` forward
+// as a page is read. `lastError` keeps the last transient poll failure of a
+// Turn still waiting for its terminal event.
+function streamEvents() {
+  return {
+    lastError: undefined,
+    read(events, cursor) {
+      let terminal;
+      for (const event of events) {
+        // A sequence moves the cursor only as a whole number, or the digits
+        // of one: Number() coerces any other value as encodeURIComponent()
+        // would, and reads "Infinity", "0x10" or " 4 " as numbers.
+        const sequence =
+          typeof event?.sequence === 'string' && /^\d+$/.test(event.sequence)
+            ? Number(event.sequence)
+            : event?.sequence;
+        if (Number.isSafeInteger(sequence) && sequence > cursor.current) {
+          cursor.current = sequence;
+        }
+        // As the API sends it: a "false" is no end.
+        if (terminal === undefined && event?.terminal === true) {
+          terminal = event;
+        }
+      }
+      return terminal;
+    },
+  };
+}
+
 async function turnRow(system, client, timeout) {
   let session;
   try {
@@ -3219,15 +3248,15 @@ async function turnRow(system, client, timeout) {
       }),
     });
     const route = sessionRoute(session);
-    let after = 0;
-    let lastError;
+    const stream = streamEvents();
+    const cursor = { current: 0 };
     const terminal = await waitFor(system, client.deadline, async () => {
       let page;
       try {
         page = await api(
           system,
           client,
-          `${route}/events?after=${after}&limit=100`,
+          `${route}/events?after=${cursor.current}&limit=100`,
           {},
           PROBE_TIMEOUT_MS,
         );
@@ -3236,33 +3265,17 @@ async function turnRow(system, client, timeout) {
         if (!error.transient) {
           throw error;
         }
-        lastError = error;
+        stream.lastError = error;
         return undefined;
       }
-      lastError = undefined;
-      for (const event of listed(page, `${route}/events`)) {
-        // A sequence moves the cursor only as a whole number, or the digits
-        // of one: Number() coerces any other value as encodeURIComponent()
-        // would, and reads "Infinity", "0x10" or " 4 " as numbers.
-        const sequence =
-          typeof event?.sequence === 'string' && /^\d+$/.test(event.sequence)
-            ? Number(event.sequence)
-            : event?.sequence;
-        if (Number.isSafeInteger(sequence) && sequence > after) {
-          after = sequence;
-        }
-        // As the API sends it: a "false" is no end.
-        if (event?.terminal === true) {
-          return event;
-        }
-      }
-      return undefined;
+      stream.lastError = undefined;
+      return stream.read(listed(page, `${route}/events`), cursor);
     });
     if (!terminal) {
       return row(
         'turn',
         'FAIL',
-        `Session ${printable(session.id)}: no terminal event within ${timeout}s${lastError ? `; the last poll failed: ${lastError.message}` : ''}`,
+        `Session ${printable(session.id)}: no terminal event within ${timeout}s${stream.lastError ? `; the last poll failed: ${stream.lastError.message}` : ''}`,
       );
     }
     const ended = `Session ${printable(session.id)} ended with ${printable(terminal.type)}`;
@@ -3375,7 +3388,18 @@ async function phaseVerify(system, deployment, options) {
       deadline: system.now() + budget,
     };
     rows.push(await sessionRow(system, client));
-    if (options.turn) {
+    if (options.turn && !options.actor) {
+      // A new Session outside a Workspace belongs to its creating actor, so a
+      // create with none is refused; say so instead of failing the Turn.
+      rows.push(
+        row(
+          'turn',
+          'SKIP',
+          'no Turn without --actor',
+          'pass --actor <id> --turn',
+        ),
+      );
+    } else if (options.turn) {
       rows.push(await turnRow(system, client, options.timeout));
     }
   }
