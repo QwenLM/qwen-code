@@ -5,17 +5,21 @@
  */
 
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import {
   createServer,
   request as createRequest,
   type ServerResponse,
 } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 import { HostedHarnessProcess } from './hosted-harness-process.js';
 
 const configPath = process.argv[2];
 const config = JSON.parse(await readFile(configPath, 'utf8')) as {
   readyPath: string;
+  retractFirstAttempt?: boolean;
+  recoverHarness?: boolean;
 };
 
 let primaryRequests = 0;
@@ -62,10 +66,26 @@ const model = createServer(async (request, response) => {
       messages?: unknown;
     };
     const history = JSON.stringify(parsed.messages ?? []);
+    if (history.includes('P4_MATCHED_LOAD')) {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      for (let index = 0; index < 8; index++) {
+        writeEvent(response, chunk(`L${index}|`));
+        await delay(125);
+      }
+      writeEvent(response, chunk('', 'stop'));
+      response.end('data: [DONE]\n\n');
+      return;
+    }
     const followup = history.includes('FOLLOW_UP');
     if (followup) followupRequests++;
     else primaryRequests++;
-    assert.equal(followup ? followupRequests : primaryRequests, 1, history);
+    assert.ok(
+      (followup ? followupRequests : primaryRequests) <=
+        (!followup && (config.retractFirstAttempt || config.recoverHarness)
+          ? 2
+          : 1),
+      history,
+    );
 
     response.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -74,10 +94,16 @@ const model = createServer(async (request, response) => {
     });
     if (followup) {
       writeEvent(response, chunk('FOLLOW_UP_OK'));
+    } else if (primaryRequests === 2) {
+      writeEvent(response, chunk('REPLAY_OK'));
     } else {
       writeEvent(response, chunk('RESTART_'));
       firstChunk = true;
       await primaryGate;
+      if (config.retractFirstAttempt) {
+        response.end('data: [DONE]\n\n');
+        return;
+      }
       writeEvent(response, chunk('OK'));
     }
     writeEvent(response, chunk('', 'stop'));
@@ -90,11 +116,12 @@ await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve));
 const modelAddress = model.address();
 assert(modelAddress && typeof modelAddress !== 'string');
 
-const harness = new HostedHarnessProcess();
+let harness = new HostedHarnessProcess();
+const modelUrl = `http://127.0.0.1:${modelAddress.port}/v1`;
 let harnessProxy: ReturnType<typeof createServer> | undefined;
 let control: ReturnType<typeof createServer> | undefined;
 try {
-  await harness.start(`http://127.0.0.1:${modelAddress.port}/v1`);
+  await harness.start(modelUrl);
   harnessProxy = createServer((request, response) => {
     const target = new URL(request.url ?? '/', harness.baseUrl);
     const upstream = createRequest(
@@ -126,13 +153,15 @@ try {
   );
   const harnessProxyAddress = harnessProxy.address();
   assert(harnessProxyAddress && typeof harnessProxyAddress !== 'string');
-  control = createServer((request, response) => {
+  control = createServer(async (request, response) => {
     const state = {
       primaryRequests,
       followupRequests,
       loadResponses,
       firstChunk,
       released,
+      harnessBoot: harness.bootId,
+      harnessPid: harness.child?.pid,
       harnessAlive:
         harness.child?.exitCode === null && harness.child.signalCode === null,
     };
@@ -147,6 +176,32 @@ try {
         releasePrimary();
       }
       response.end(JSON.stringify({ ...state, released: true }));
+      return;
+    }
+    if (
+      config.recoverHarness &&
+      request.method === 'POST' &&
+      request.url === '/replace-harness'
+    ) {
+      try {
+        const child = harness.child!;
+        const exited = once(child, 'exit');
+        assert.ok(child.kill('SIGKILL'));
+        assert.deepEqual(await exited, [null, 'SIGKILL']);
+        await harness.close();
+        releasePrimary();
+        harness = new HostedHarnessProcess();
+        await harness.start(modelUrl);
+        response.end(
+          JSON.stringify({
+            harnessBoot: harness.bootId,
+            harnessPid: harness.child?.pid,
+          }),
+        );
+      } catch (error) {
+        response.statusCode = 500;
+        response.end(JSON.stringify({ error: String(error) }));
+      }
       return;
     }
     if (request.method === 'POST' && request.url === '/stop') {

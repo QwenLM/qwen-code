@@ -45,9 +45,14 @@ public final class HostedProcessCrashFixtureMain {
                 "--qwen.managed-agent.session-store.enabled=true"));
         if (coordinatorRestart) {
             String port = args[5];
+            String sharedStore = System.getenv("FG6C_STORE_URL");
+            String storeUrl = sharedStore == null ? "http://127.0.0.1:" + port : sharedStore;
+            boolean eventIngest = Boolean.parseBoolean(System.getenv("FG6C_EVENT_INGEST"));
+            boolean harnessRecovery = Boolean.parseBoolean(System.getenv("FG6C_HARNESS_RECOVERY"));
+            String lease = harnessRecovery ? "10s" : sharedStore == null ? "3s" : "45s";
             arguments.addAll(List.of(
                     "--server.port=" + port,
-                    "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:" + port,
+                    "--qwen.managed-agent.session-store.base-url=" + storeUrl,
                     "--qwen.managed-agent.session-store.workspace-id=coordinator-restart",
                     "--qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id",
                     "--qwen.managed-agent.harness.enabled=true",
@@ -55,9 +60,18 @@ public final class HostedProcessCrashFixtureMain {
                     "--qwen.managed-agent.harness.token=hosted-process-fixture-token",
                     "--qwen.managed-agent.harness.capability-digest=sha256:" + "a".repeat(64),
                     "--qwen.managed-agent.runtime-broker.enabled=false",
-                    "--qwen.managed-agent.dispatch.scan-delay=100ms",
-                    "--qwen.managed-agent.dispatch.lease-duration=3s",
+                    "--qwen.managed-agent.event-transport.enabled=false",
+                    "--qwen.managed-agent.event-ingest.enabled=" + eventIngest,
+                    "--qwen.managed-agent.events.poll-interval=100ms",
+                    "--qwen.managed-agent.dispatch.scan-delay=" + System.getenv().getOrDefault("FG6C_SCAN_DELAY", "100ms"),
+                    "--qwen.managed-agent.dispatch.lease-duration=" + lease,
                     "--qwen.managed-agent.dispatch.lease-renew-interval=1s"));
+            if (harnessRecovery) {
+                arguments.add("--qwen.managed-agent.session-store.writer-lease-duration=7s");
+            }
+            if (sharedStore != null) {
+                arguments.add("--qwen.managed-agent.events.stream-timeout=35s");
+            }
         } else {
             Path worker = root.resolve("fixture-worker.mjs");
             Path cliPath = Path.of(cli).toAbsolutePath().normalize();

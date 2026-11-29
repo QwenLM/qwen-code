@@ -58,6 +58,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -124,6 +125,10 @@ class HostedPublicWorkspaceIT {
     private String parkedShellOutcome;
     private String parkingSlice;
     private IsolatedManagedSchemaMySqlTestDatabase parkingDatabase;
+    private HostedLifecycleRelay parkingStore;
+    private Process parkingReplica;
+    private boolean parkingIngest;
+    private final AtomicInteger parkMarkers = new AtomicInteger();
     private Path hookRoot;
     private boolean definitionApproval;
     private String shellDecision = "allow";
@@ -1582,7 +1587,40 @@ class HostedPublicWorkspaceIT {
         shellApprovalSettlesAfterParking(outcome, true, true);
     }
 
-    private void shellApprovalSettlesAfterParking(String outcome, boolean children, boolean publication) throws Exception {
+    @Test
+    @Timeout(200)
+    void parkedToolApprovalHasTheSamePublicEventsWithIngestAndStreamOnMySql() throws Exception {
+        Path root = temporary;
+        var stream = new HostedPublicWorkspaceIT();
+        stream.temporary = Files.createDirectory(root.resolve("stream"));
+        List<JsonNode> expected;
+        try {
+            expected = stream.runParkingParity(false);
+        } finally {
+            stream.stop();
+        }
+        temporary = Files.createDirectory(root.resolve("ingest"));
+        assertThat(runParkingParity(true)).containsExactlyElementsOf(expected);
+    }
+
+    private List<JsonNode> runParkingParity(boolean ingest) throws Exception {
+        parkingDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        parkingIngest = ingest;
+        parkingStore = new HostedLifecycleRelay();
+        parkingStore.fault(new HostedLifecycleRelay.Fault() {
+            @Override
+            public boolean after(HostedLifecycleRelay.Request request, int status) throws Exception {
+                if (request.path().endsWith("/events:ingest") && "parked".equals(json.readTree(request.body()).path("end").asText())) {
+                    assertThat(status).as("parked marker accepted by the Store").isEqualTo(200);
+                    parkMarkers.incrementAndGet();
+                }
+                return true;
+            }
+        });
+        return shellApprovalSettlesAfterParking("allow", false, false);
+    }
+
+    private List<JsonNode> shellApprovalSettlesAfterParking(String outcome, boolean children, boolean publication) throws Exception {
         assertThat(System.getProperty("mysql.url")).startsWith("jdbc:mysql:");
         parkedShellOutcome = outcome;
         shell = true;
@@ -1650,13 +1688,20 @@ class HostedPublicWorkspaceIT {
             assertThat(harness.pid()).isNotEqualTo(oldPid);
         }
 
+        int decisionPort = port;
+        if (parkingStore != null) {
+            assertThat(parkMarkers).hasValue(parkingIngest ? 1 : 0);
+            decisionPort = startParkingReplica(roots, harnessPort);
+            parkingStore.backend(URI.create("http://127.0.0.1:" + decisionPort));
+        }
+        final int actionPort = decisionPort;
         String actionRoute = route + "/actions/" + parked.actionId();
         switch (outcome) {
             case "allow", "deny" -> {
-                JsonNode action = request("GET", actionRoute, null, null, "actor", 200);
+                JsonNode action = request(actionPort, "GET", actionRoute, null, null, "actor", 200);
                 assertThat(action.path("tool_name").asText()).isEqualTo("run_shell_command");
                 var decision = parked.response(action, outcome);
-                String operation = request("POST", actionRoute + "/responses", decision, "decision", "actor", 202)
+                String operation = request(actionPort, "POST", actionRoute + "/responses", decision, "decision", "actor", 202)
                         .path("id").asText();
                 if (placements != null) {
                     await().atMost(Duration.ofSeconds(20)).untilAsserted(() -> {
@@ -1666,10 +1711,10 @@ class HostedPublicWorkspaceIT {
                     });
                     assertThat(oldLease).isGreaterThan(System.currentTimeMillis());
                 }
-                assertThat(request("POST", actionRoute + "/responses", decision, "decision", "actor", 202)
+                assertThat(request(actionPort, "POST", actionRoute + "/responses", decision, "decision", "actor", 202)
                         .path("id").asText()).isEqualTo(operation);
                 await().atMost(Duration.ofSeconds(40)).untilAsserted(() ->
-                        assertThat(request("GET", route + "/operations/" + operation, null, null, "actor", 200)
+                        assertThat(request(actionPort, "GET", route + "/operations/" + operation, null, null, "actor", 200)
                                 .at("/action_resolution/outcome").asText()).isEqualTo("decided"));
             }
             case "mode-change" -> request("POST", "/api/agent/web-shell/v1/session-approval/change",
@@ -1710,6 +1755,39 @@ class HostedPublicWorkspaceIT {
         if (placements != null) {
             assertPoolMembersAccepting(harnessPort);
         }
+        if (parkingStore == null) {
+            return List.of();
+        }
+        assertThat(parkingStore.failure()).isNull();
+        assertThat(parkingReplica.isAlive()).isTrue();
+        var events = request(actionPort, "GET", route + "/events", null, null, "actor", 200).path("data");
+        assertThat(events.valueStream().filter(event -> "item.tool_call.updated".equals(event.path("type").asText())).toList())
+                .isNotEmpty();
+        return HostedGateTestSupport.comparablePublicEvents(events.valueStream().toList());
+    }
+
+    private int startParkingReplica(List<Path> roots, int harnessPort) throws Exception {
+        Path ready = temporary.resolve("parking-replica-ready.json");
+        Path log = temporary.resolve("parking-replica.log");
+        Path config = temporary.resolve("parking-replica.json");
+        Path cli = Path.of(System.getProperty("qwen.cli.entry", "../../dist/cli.js")).toAbsolutePath();
+        var properties = new LinkedHashMap<String, String>();
+        for (String argument : controlPlaneArguments(cli, roots, harnessPort, 0, temporary.resolve("broker"), null)) {
+            int separator = argument.indexOf('=');
+            properties.put(argument.substring(2, separator), argument.substring(separator + 1));
+        }
+        Files.createFile(config, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+        json.writeValue(config.toFile(), Map.of("tenant", tenant, "properties", properties,
+                "ready", ready.toString(), "objects", temporary.resolve("unused-replica-objects").toString()));
+        parkingReplica = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
+                System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
+                HostedShellLifecycleFixtureMain.class.getName(), config.toString())
+                .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        await().atMost(Duration.ofSeconds(30)).until(() -> Files.exists(ready) || !parkingReplica.isAlive());
+        assertThat(parkingReplica.isAlive()).as("second Java: %s", Files.readString(log)).isTrue();
+        JsonNode address = json.readTree(Files.readString(ready));
+        assertThat(address.path("pid").asLong()).isEqualTo(parkingReplica.pid()).isNotEqualTo(ProcessHandle.current().pid());
+        return address.path("port").asInt();
     }
 
     private void assertPoolMembersAccepting(int harnessPort) {
@@ -2128,6 +2206,9 @@ class HostedPublicWorkspaceIT {
         if (pullQuestion) {
             pullSuccessorRelay = new HostedEventStreamRelay(poolSuccessorPort, this::waitForPullWriterBeforePushLoad);
         }
+        if (parkingStore != null) {
+            parkingStore.backend(URI.create("http://127.0.0.1:" + port));
+        }
         startSpring(cli, roots, harnessPort);
         if (pullQuestion) {
             // Both embedded Brokers run on this host and recover the same local Worker.
@@ -2485,6 +2566,22 @@ class HostedPublicWorkspaceIT {
 
     private ServletWebServerApplicationContext startControlPlane(Path cli, List<Path> roots, int harnessPort,
             int httpPort, Path brokerDirectory, String scanDelay) throws IOException {
+        return (ServletWebServerApplicationContext) new SpringApplicationBuilder(ManagedAgentServerApplication.class)
+                .initializers(context -> {
+                    context.getBeanFactory().registerSingleton("g0Authentication", authentication());
+                    if (shellLifecycleV2) {
+                        if (publicationObjects == null) {
+                            publicationObjects = new java.util.concurrent.ConcurrentHashMap<>();
+                        }
+                        HostedGateTestSupport.stubPublicationOss(context,
+                                publicationObjects, "publication-oss-fixture");
+                    }
+                })
+                .run(controlPlaneArguments(cli, roots, harnessPort, httpPort, brokerDirectory, scanDelay).toArray(String[]::new));
+    }
+
+    private List<String> controlPlaneArguments(Path cli, List<Path> roots, int harnessPort,
+            int httpPort, Path brokerDirectory, String scanDelay) throws IOException {
         boolean mysql = System.getProperty("mysql.url") != null;
         var isolatedDatabase = parkingDatabase == null ? poolDatabase : parkingDatabase;
         String databaseUrl = isolatedDatabase != null ? isolatedDatabase.url() : System.getProperty("mysql.url",
@@ -2505,8 +2602,8 @@ class HostedPublicWorkspaceIT {
                 "--spring.datasource.username=" + System.getProperty("mysql.user", "sa"),
                 "--spring.datasource.password=" + System.getProperty("mysql.password", ""),
                 "--qwen.managed-agent.session-store.enabled=true",
-                "--qwen.managed-agent.session-store.base-url=http://127.0.0.1:"
-                        + (storeRelay == null ? port : storeRelay.getAddress().getPort()),
+                "--qwen.managed-agent.session-store.base-url=" + (parkingStore != null ? parkingStore.uri()
+                        : "http://127.0.0.1:" + (storeRelay == null ? port : storeRelay.getAddress().getPort())),
                 "--qwen.managed-agent.session-store.workspace-id=unused-global-workspace",
                 "--qwen.managed-agent.harness.enabled=true",
                 "--qwen.managed-agent.harness.workspace-files-enabled=true",
@@ -2523,6 +2620,10 @@ class HostedPublicWorkspaceIT {
                 "--qwen.managed-agent.runtime-broker.node-executable="
                         + (holdRuntimeStartup ? temporary.resolve("worker-barrier-node") : node),
                 "--qwen.managed-agent.runtime-broker.worker-entry=" + worker));
+        if (parkingStore != null) {
+            arguments.addAll(List.of("--qwen.managed-agent.event-ingest.enabled=" + parkingIngest,
+                    "--qwen.managed-agent.event-transport.enabled=false"));
+        }
         if (poolDatabase != null) {
             int successorAddress = pullSuccessorRelay == null ? poolSuccessorPort : pullSuccessorRelay.port();
             arguments.addAll(List.of(
@@ -2603,18 +2704,7 @@ class HostedPublicWorkspaceIT {
             arguments.add(prefix + "storage-id=storage-" + i);
             arguments.add(prefix + "root=" + roots.get(i));
         }
-        return (ServletWebServerApplicationContext) new SpringApplicationBuilder(ManagedAgentServerApplication.class)
-                .initializers(context -> {
-                    context.getBeanFactory().registerSingleton("g0Authentication", authentication());
-                    if (shellLifecycleV2) {
-                        if (publicationObjects == null) {
-                            publicationObjects = new java.util.concurrent.ConcurrentHashMap<>();
-                        }
-                        HostedGateTestSupport.stubPublicationOss(context,
-                                publicationObjects, "publication-oss-fixture");
-                    }
-                })
-                .run(arguments.toArray(String[]::new));
+        return arguments;
     }
 
     private FilterRegistrationBean<Filter> authentication() {
@@ -3311,6 +3401,13 @@ class HostedPublicWorkspaceIT {
                 },
                 () -> { if (shellProbe != null) {
                     shellProbe.close();
+                } },
+                () -> { if (parkingReplica != null) {
+                    parkingReplica.destroyForcibly();
+                    assertThat(parkingReplica.waitFor(10, TimeUnit.SECONDS)).isTrue();
+                } },
+                () -> { if (parkingStore != null) {
+                    parkingStore.close();
                 } },
                 () -> { if (spring != null) {
                     spring.close();
