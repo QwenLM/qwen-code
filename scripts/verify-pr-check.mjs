@@ -1900,7 +1900,9 @@ function isMarkdownTableSeparator(line, expectedCols) {
 }
 
 function normalizeFullwidthSeverity(text) {
-  return text.replace(/Ｐ([０１])/g, (_, d) => (d === '０' ? 'P0' : 'P1'));
+  return text
+    .replace(/Ｐ([０１])/g, (_, d) => (d === '０' ? 'P0' : 'P1'))
+    .replace(/［(\s*(?:P0|P1|Critical|Blocker)\s*)］/gi, '[$1]');
 }
 
 function normalizeTableCellToken(cell) {
@@ -2936,86 +2938,292 @@ function extractBlockingFindingsFromSection(
         (LINE_LEADING_BLOCKING_TAG_RE.test(normalizedLine) &&
           !ZERO_OR_NONE_BLOCKING_LINE_RE.test(normalizedLine)))
     ) {
-      findings.push(buildFindingRecord(normalizedLine));
+      const listMatch = LIST_ITEM_RE.exec(line);
+      if (listMatch) {
+        const baseIndent = lineIndentWidth(listMatch[1]);
+        const baseQuoted = listMatch[1].includes('>');
+        const itemLines = [normalizedLine];
+        let k = i + 1;
+        while (
+          k < lines.length &&
+          !fenced[k] &&
+          !isBlankOrQuoteBlank(lines[k])
+        ) {
+          const nextLine = lines[k];
+          if (baseQuoted && !/^\s*>/.test(nextLine)) break;
+          if (LIST_ITEM_RE.test(nextLine) || startsMarkdownTableAt(k)) break;
+          const unquotedNext = nextLine.replace(/^\s*(?:>\s*)+/, '');
+          if (
+            /^\s*(?:#{1,6}(?:\s|$)|(?:[-*_]\s*){3,}$|<\/?(?:details|summary|div|section|hr|table|h[1-6]|pre|blockquote)\b)/i.test(
+              unquotedNext,
+            )
+          ) {
+            break;
+          }
+          const contLead = /^(\s*(?:>\s*)*)/.exec(nextLine)?.[1] ?? '';
+          if (lineIndentWidth(contLead) <= baseIndent) break;
+          const normNext = normalizeFullwidthSeverity(nextLine);
+          const strippedNext = normalizeFullwidthSeverity(
+            stripInlineCodeSpans(nextLine),
+          );
+          if (
+            BRACKET_BLOCKING_TAG_RE.test(strippedNext) ||
+            SEVERITY_KV_BLOCKING_TAG_RE.test(strippedNext) ||
+            LEADING_FORMATTED_BLOCKING_TAG_RE.test(normNext)
+          ) {
+            break;
+          }
+          itemLines.push(normNext);
+          k++;
+        }
+        findings.push(
+          buildFindingRecord(itemLines.join('\n'), {
+            excerptLine: normalizedLine,
+          }),
+        );
+        i = k - 1;
+      } else {
+        findings.push(buildFindingRecord(normalizedLine));
+      }
     }
   }
 
   return findings.length > 0 ? findings : summaryTableFindings;
 }
 
-// A finding's own statement, separated from any lead-in about earlier items.
-// An id written `R2-1: …` IS the current id (the last such id wins), and ids
-// after it are references. Without that form, a bare id followed by a fix
-// predicate (`R1-8 was fixed, but …`, `R1-8 已修复。…`, `R1-8 (fixed last round) …`)
-// is a lead-in: it is dropped, so neither its id nor its files can pair two
-// unrelated defects. `R1-1: Closed sessions …` keeps its id — the colon form
-// wins over the status word.
-const FIX_PREDICATE_AFTER_ID_RE =
-  /^[\s]*(?:(?:was|were|are|is|has been|have been|now)\s+)?(?:fixed|resolved|closed|verified|superseded)(?![\w-])|^[\s]*(?:已在|已在上一轮|已|在上一轮|上轮)?(?:修复|解决|关闭|验证|取代)/i;
+// A finding's own statement, separated from lead-ins and references about
+// earlier items. Lead-in clauses (`R1-8 was fixed. …`, `R1-8: fixed last round. …`,
+// `R1-8, R1-9 were fixed. …`, `R1-8 (fixed last round) …`, `R1-8 已修复。…`) are
+// stripped so neither their ids nor their files can pair unrelated defects.
+// A completed-fix predicate never matches an attributive adjective before a
+// noun (`R2-1: Closed sessions …`, `R2-1: 已关闭的会话…`), a bare CJK verb
+// (`R2-1: 关闭会话…`), or a full defect clause (`R2-1: Closed in background tabs
+// in export.ts lose state.`).
+const FIX_VERB_EN_SOURCE = String.raw`(?:fixed|resolved|closed|verified|superseded|addressed|patched|merged|landed)`;
+const FIX_MODIFIER_TOKEN_SOURCE =
+  String.raw`(?:` +
+  '`[^`\\n]+`' +
+  String.raw`|(?:[^\s,.;:!?—–)）\]】<]|\.(?!\s|$))+)`;
+const FIX_PREDICATE_AFTER_ID_RE = new RegExp(
+  [
+    // English with auxiliary or completion adverb: `was fixed`, `already resolved`.
+    String.raw`^\s*(?:(?:was|were|is|are|has\s+been|have\s+been|already|now)\s+)+${FIX_VERB_EN_SOURCE}(?![\w-])`,
+    // English terse form (`R1-8: fixed.`, `R1-8: fixed last round.`, `R1-8: fixed in legacy.ts.`):
+    // must end at a clause boundary after at most a brief status modifier (preposition/time adverb + 0-3 words).
+    String.raw`^\s*${FIX_VERB_EN_SOURCE}(?![\w-])(?:\s+(?:in|at|by|on|via|since|as|for|before|after|under|during|last|previous|earlier|previously|already|now|upstream|here|above|${FIX_VERB_EN_SOURCE})\b(?!-)(?:\s+${FIX_MODIFIER_TOKEN_SOURCE}){0,3})?\s*(?:$|[,.;:!?—–)）\]】\n])`,
+    // CJK must carry a completion/prior-round prefix and reach a clause boundary
+    // right after the completion verb (so `已关闭的会话…` / `已关闭会话时…` never match).
+    String.raw`^\s*(?:均已|都已|已经|已|在上一轮|上一轮(?:已|已经)?|上轮(?:已|已经)?|此前(?:已|已经)?|之前(?:已|已经)?|原(?:本)?已)(?:\s*(?:在|于|由|被)\s*(?:` +
+      '`[^`\\n]+`' +
+      String.raw`|[^\s，。；,;!！?？]{1,32}?)(?:\s*(?:中|里|内))?\s*)?(?:修复|解决|关闭|验证|取代|处理|合并|合入|修正)(?:了|过|完毕|完成)?(?:\s*(?:于|在)\s*(?:` +
+      '`[^`\\n]+`' +
+      String.raw`|(?:[^\s，。；,.!?！？)）\]】]|\.(?!\s|$))+))?\s*(?:$|[，。；,.!?！？—–)）\]】\n])`,
+  ].join('|'),
+  'i',
+);
 // ASCII `.`/`;` end a clause only before whitespace/end, so the dot inside
 // `legacy.ts` is not a sentence end; CJK `。`/`；` need no following space.
 const LEAD_IN_BOUNDARY_RE =
-  /[。；]|[.;](?=\s|$)|,\s*(?:but|however)\b|，\s*但/g;
+  /[。；\n]|[.;](?=\s|$)|,\s*(?:but|however|while|whereas|yet)\b|，\s*(?:但是?|不过|然而)|(?:^|\s)[—–](?:\s|$)|\s-\s/gi;
 
-const SEVERITY_LEAD_RE =
-  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:\[|【)?(?:P0|P1|Critical|Blocker)(?:\]|】)?(?:\*\*|__)?[:：]?\s*/i;
-
-// A reference tail names an earlier item (`See also R1-8: …`). Requiring the id
-// keeps prose that merely uses the word, e.g. "users cannot see `codec.ts`".
-const REFERENCE_TAIL_RE = new RegExp(
-  String.raw`(?:\b(?:see also|see|refs?|references?)\b|另见|参见|另請參見)[\s:：,，]*${FINDING_ID_TOKEN_SOURCE}[\s\S]*$`,
+const REF_MARKER_SOURCE = String.raw`(?:\b(?:see\s+also|see|refs?|references?|cf\.?)\b|另见|参见|另請參見|另見|參見|参考|參考|见|見)`;
+const PAREN_REF_OR_FIX_RE =
+  /\((?:[^()\n]|\([^()\n]*\))*\)|（(?:[^（）\n]|（[^（）\n]*）)*）|\[[^\]\n]*\](?!\()/g;
+const PAREN_REF_MARKER_LEAD_RE = new RegExp(
+  String.raw`^${REF_MARKER_SOURCE}(?:[\s:：,，]|$)`,
   'i',
 );
+const FINDING_ID_IN_TEXT_RE = new RegExp(
+  String.raw`(?<![A-Za-z0-9_-])${FINDING_ID_TOKEN_SOURCE}(?![A-Za-z0-9_-])`,
+  'i',
+);
+const INLINE_REF_HEAD_RE = new RegExp(
+  String.raw`(^|[.。;；,，:：—–\n]|\s-\s)\s*(?:\*\*|__|\*)?${REF_MARKER_SOURCE}[\s:：,，]*(?:\*\*|__|\*)?\s*(?:\[)?${FINDING_ID_TOKEN_SOURCE}(?![\w-])(?:\]\([^)]*\))?(?:[\s,，、;；/&]+(?:(?:and|和|与)\s*)?(?:\[)?${FINDING_ID_TOKEN_SOURCE}(?![\w-])(?:\]\([^)]*\))?)*`,
+  'i',
+);
+const LISTED_ID_ITEM_SOURCE = String.raw`(?:(?:and|和|与)\s*)?(?:\*\*|__|${'`'}|\[)?${FINDING_ID_TOKEN_SOURCE}(?![\w-])(?:\]\([^)]*\))?(?:\*\*|__|${'`'})?`;
+const LISTED_IDS_AFTER_RE = new RegExp(
+  String.raw`^(?:[\s,，、;；/&]*${LISTED_ID_ITEM_SOURCE})(?:[\s,，、;；/&]+${LISTED_ID_ITEM_SOURCE})*`,
+  'i',
+);
+const PAREN_FIX_LEAD_RE = new RegExp(
+  String.raw`^${FINDING_ID_TOKEN_SOURCE}\s*(?:\(([^()\n]*)\)|（([^）\n]*)）)`,
+  'i',
+);
+const LEADING_ID_LINK_RE = new RegExp(
+  String.raw`^(?:\*\*|__)*\[(${FINDING_ID_TOKEN_SOURCE})\]\([^)]*\)`,
+  'i',
+);
+const NOTE_PREFIX_RE =
+  /^\s*(?:note|context|background|fyi|ps|注|备注|说明)\s*[:：]\s*/i;
 
-function currentStatement(text) {
-  let rest = text.replace(SEVERITY_LEAD_RE, '').replace(REFERENCE_TAIL_RE, '');
-  // Strip leading clauses about earlier items, colon form included.
+function stripLeadingSeverity(text) {
+  let rest = normalizeFullwidthSeverity(
+    text.replace(/^[ \t]*(?:>[ \t]*)+/gm, '').trim(),
+  );
+  rest = rest.replace(/^(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)/, '').trim();
+  rest = rest.replace(/^(?:\*\*|__)+/, '').trim();
+  rest = rest
+    .replace(
+      /^(?:`?(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)`?|(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]?\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)(?![A-Za-z0-9_])|(?:\*\*|__|`)?(?:P0|P1)(?![A-Za-z0-9_])\.?|(?:\*\*|__|`)?(?:Critical|Blocker)(?![A-Za-z0-9_])(?:\*\*|__|`|\.?[:：—–-]|(?=\s*$)))(?:\*\*|__|`)?(?:\s*(?:[:：—–-、]|(?=\s)))?\s*/i,
+      '',
+    )
+    .trim();
+  return rest;
+}
+
+function unwrapLeadingIdMarkup(text) {
+  const linkMatch = LEADING_ID_LINK_RE.exec(text);
+  const unlinked = linkMatch
+    ? `${linkMatch[1]}${text.slice(linkMatch[0].length)}`
+    : text;
+  return unlinked.replace(/^(?:\*\*|__|`|\[|【)+/, '');
+}
+
+function parseIdFixClause(text) {
+  const cleaned = unwrapLeadingIdMarkup(text.replace(/^[\s\-*•—–]+/, ''));
+  const idMatch = LEADING_LEDGER_ID_RE.exec(cleaned);
+  if (!idMatch) return null;
+  const after = cleaned.slice(idMatch[0].length);
+  const afterIds = after.replace(LISTED_IDS_AFTER_RE, '');
+  const hasColon =
+    /[:：]/.test(idMatch[0]) || /^(?:\*\*|__|`|\]|】|\s)*[:：]/.test(afterIds);
+  const predicateTail = afterIds
+    .replace(/^(?:\*\*|__|`|\]|】|\s)*[:：]?/, '')
+    .replace(/^(?:\*\*|__|`)+\s*/, '');
+  if (!FIX_PREDICATE_AFTER_ID_RE.test(predicateTail)) return null;
+  return { predicateTail, hasColon };
+}
+
+function stripParentheticalReferences(text) {
+  return text.replace(PAREN_REF_OR_FIX_RE, (whole) => {
+    const inner = whole
+      .slice(1, -1)
+      .trim()
+      .replace(/^(?:\*\*|__|\*)+/, '')
+      .trim();
+    const withoutNote = inner.replace(NOTE_PREFIX_RE, '');
+    if (
+      PAREN_REF_MARKER_LEAD_RE.test(withoutNote) &&
+      FINDING_ID_IN_TEXT_RE.test(withoutNote)
+    ) {
+      return ' ';
+    }
+    if (parseIdFixClause(withoutNote)) return ' ';
+    return whole;
+  });
+}
+
+function stripInlineReferenceClauses(text) {
+  let out = '';
+  let remaining = text;
   for (;;) {
-    const trimmed = rest.replace(/^[\s\-*]+/, '');
-    const parenLead = new RegExp(
-      String.raw`^${FINDING_ID_TOKEN_SOURCE}\s*(?:\(([^)]*)\)|（([^）]*)）)`,
-      'i',
-    ).exec(trimmed);
+    const m = INLINE_REF_HEAD_RE.exec(remaining);
+    if (!m) break;
+    const leadSep = m[1];
+    const clauseStart = m.index + leadSep.length;
+    out += remaining.slice(0, clauseStart);
+    const afterHead = m.index + m[0].length;
+    // Stop at a closing bracket so an inline reference inside a mixed
+    // parenthetical (`(previous round, see R1-8) export.ts …`) never consumes
+    // text past the closing bracket.
+    const endMatch = /[,，。；\n)）\]】]|[.;](?=\s|$)/.exec(
+      remaining.slice(afterHead),
+    );
+    if (!endMatch) {
+      remaining = '';
+      break;
+    }
+    const keepBracket = /^[)）\]】]$/.test(endMatch[0]);
+    remaining = remaining.slice(
+      afterHead + endMatch.index + (keepBracket ? 0 : endMatch[0].length),
+    );
+  }
+  return out + remaining;
+}
+
+function stripTrailingFixNoteClauses(text) {
+  // Never drop the first clause (the finding itself); only strip later
+  // stand-alone notes like `. Note: R1-8: fixed in legacy.ts.` so their files
+  // and ids cannot pollute pairing.
+  const parts = text.split(/(?<=[。；\n])|(?<=[.;])(?=\s)/);
+  if (parts.length <= 1) return text;
+  const kept = [parts[0]];
+  for (let i = 1; i < parts.length; i++) {
+    const candidate = parts[i].replace(NOTE_PREFIX_RE, '').trim();
+    if (candidate && parseIdFixClause(candidate)) continue;
+    kept.push(parts[i]);
+  }
+  return kept.join('');
+}
+
+function currentStatement(text, { allowEmpty = false } = {}) {
+  let rest = stripInlineReferenceClauses(
+    stripParentheticalReferences(
+      stripLeadingSeverity(text.replace(/<br\s*\/?>/gi, '\n')),
+    ),
+  );
+  // Strip leading clauses about earlier items (`R1-8 was fixed. …`,
+  // `R1-8: fixed last round. …`, `R1-8, R1-9 were fixed. …`,
+  // `R1-8 (fixed last round), …`).
+  for (;;) {
+    const trimmed = rest.replace(/^[\s\-*•—–]+/, '');
+    const unwrapped = unwrapLeadingIdMarkup(trimmed);
+    const parenLead = PAREN_FIX_LEAD_RE.exec(unwrapped);
     if (
       parenLead &&
       FIX_PREDICATE_AFTER_ID_RE.test(parenLead[1] ?? parenLead[2] ?? '')
     ) {
-      rest = trimmed.slice(parenLead[0].length);
+      rest = unwrapped
+        .slice(parenLead[0].length)
+        .replace(
+          /^(?:[\s,，;；.。:：—–-]+(?:(?:but|however|while|whereas|yet|and)\b|但(?:是)?|不过|然而)?[\s,，:：]*)+/i,
+          '',
+        );
       continue;
     }
-    const idMatch = LEADING_LEDGER_ID_RE.exec(trimmed);
-    if (!idMatch) break;
-    const after = trimmed.slice(idMatch[0].length);
-    // `R1-8, R1-9 were fixed.` — the predicate may follow further listed ids.
-    const afterListedIds = after.replace(
-      new RegExp(
-        String.raw`^[\s,，、;；]*(?:(?:and|和|与)?\s*${FINDING_ID_TOKEN_SOURCE}[\s,，、;；]*)+`,
-        'i',
-      ),
-      '',
-    );
-    if (
-      !FIX_PREDICATE_AFTER_ID_RE.test(after.replace(/^[\s:：]+/, '')) &&
-      !FIX_PREDICATE_AFTER_ID_RE.test(afterListedIds)
-    ) {
-      break;
-    }
+    const parsedLead = parseIdFixClause(trimmed);
+    if (!parsedLead) break;
     LEAD_IN_BOUNDARY_RE.lastIndex = 0;
-    const b = LEAD_IN_BOUNDARY_RE.exec(after);
-    if (!b) return { text: '', id: null };
-    rest = after.slice(b.index + b[0].length);
+    const b = LEAD_IN_BOUNDARY_RE.exec(parsedLead.predicateTail);
+    const nextRest = b
+      ? parsedLead.predicateTail.slice(b.index + b[0].length)
+      : '';
+    // A colon-form clause with nothing after it is the finding itself, never a
+    // lead-in — refuse to erase it unless a table cell explicitly allows empty.
+    if (nextRest.trim() === '' && parsedLead.hasColon && !allowEmpty) break;
+    if (nextRest.trim() === '') return { text: '', id: null };
+    rest = nextRest;
   }
-  // The first colon-form id in the remaining statement is the current item.
-  for (const m of rest.matchAll(BODY_LEDGER_ID_CROSSREF_RE)) {
-    if (/^\s*[:：]/.test(rest.slice(m.index + m[0].length))) {
-      return {
-        text: rest.slice(m.index + m[0].length).replace(/^\s*[:：]\s*/, ''),
-        id: m[0].toLowerCase(),
-      };
-    }
+  const cleaned = unwrapLeadingIdMarkup(rest.replace(/^[\s\-*•—–]+/, ''));
+  const lead = LEADING_LEDGER_ID_RE.exec(cleaned);
+  if (lead) {
+    const id = lead[1].toLowerCase();
+    const afterLead = cleaned.slice(lead[0].length);
+    const body =
+      /[:：]/.test(lead[0]) || /^(?:\*\*|__|`|\]|】|\s)*[:：]/.test(afterLead)
+        ? afterLead
+            .replace(/^(?:\*\*|__|`|\]|】|\s)*[:：]?/, '')
+            .replace(/^(?:\*\*|__|`)+\s*/, '')
+        : rest;
+    return { text: stripTrailingFixNoteClauses(body), id };
   }
-  const lead = LEADING_LEDGER_ID_RE.exec(rest.replace(/^[\s\-*]+/, ''));
-  return { text: rest, id: lead ? lead[1].toLowerCase() : null };
+  const finalText = stripTrailingFixNoteClauses(rest);
+  // Allow an inline colon-form id inside the first non-parenthetical clause
+  // (`Closed orders R1-1: …`) without ever discarding text that precedes it.
+  const firstClause = finalText
+    .split(/[。；\n]|[.;](?=\s|$)/)[0]
+    .replace(PAREN_REF_OR_FIX_RE, ' ');
+  for (const m of firstClause.matchAll(BODY_LEDGER_ID_CROSSREF_RE)) {
+    const tail = firstClause.slice(m.index + m[0].length);
+    if (!/^(?:\*\*|__|`|\]\([^)]*\)|\]|】|\s)*[:：]/.test(tail)) continue;
+    const afterColon = tail
+      .replace(/^(?:\*\*|__|`|\]\([^)]*\)|\]|】|\s)*[:：]/, '')
+      .replace(/^(?:\*\*|__|`)+\s*/, '');
+    if (FIX_PREDICATE_AFTER_ID_RE.test(afterColon)) continue;
+    return { text: finalText, id: m[0].toLowerCase() };
+  }
+  return { text: finalText, id: null };
 }
 
 function isPairingToken(tok) {
@@ -3053,37 +3261,23 @@ function unwrapTableFindingIdCell(cell) {
   return normalizeTableCellToken(linkUnwrapped);
 }
 
-function extractLeadingFindingIdFromText(text) {
-  let rest = normalizeFullwidthSeverity(
-    text.replace(/^\s*(?:>\s*)+/, '').trim(),
-  );
-  rest = rest.replace(/^(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)/, '').trim();
-  rest = rest.replace(/^(?:\*\*|__)+/, '').trim();
-  const afterSeverity = rest
-    .replace(
-      /^(?:`?(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)`?|(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]?\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)|(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\.?(?:\*\*|__|`)?)(?:\*\*|__|`)?(?:\s*(?:[:：—–-、]|(?=\s)))?\s*/i,
-      '',
-    )
-    .trim();
-  return readLeadingLedgerId(afterSeverity) ?? readLeadingLedgerId(rest);
-}
-
 /**
  * Identity is claimed per source, not by one winning column: an explicit
- * `Finding ID` column, a generic `#`/`ID` column and the id leading the
- * description each state something, and two rows are distinct when ANY source
- * they both state disagrees. No single precedence order serves both directions —
- * a shared account id (`acct-42`) must not merge rows whose descriptions lead
- * `R1-1`/`R1-2`, and a shared annotation must not merge rows whose explicit
- * `Finding ID` cells read `BUG-1`/`BUG-2`.
+ * `Finding ID` column, a generic `#`/`ID` column and the current id leading a
+ * description cell each state something, and two rows are distinct when ANY
+ * source they both state disagrees. Description cells always go through
+ * `currentStatement` so a lead-in about an earlier item (`R1-8 was fixed. …`)
+ * never becomes the row's identity.
  */
-function collectFindingIdentity(firstLine, tableMeta) {
+function collectFindingIdentity(rawText, tableMeta) {
   if (!tableMeta) {
-    const id = extractLeadingFindingIdFromText(firstLine);
+    const cur = currentStatement(rawText);
     return {
-      leadingFindingId: id,
-      pairingFindingId: id,
-      identityClaims: id ? { description: id } : {},
+      leadingFindingId: cur.id,
+      pairingFindingId: cur.id,
+      identityClaims: cur.id ? { description: cur.id } : {},
+      currentText: cur.text,
+      ledgerIds: cur.id ? new Set([cur.id]) : new Set(),
     };
   }
   const {
@@ -3091,6 +3285,7 @@ function collectFindingIdentity(firstLine, tableMeta) {
     explicitFindingIdCols = [],
     genericIdCols = [],
     nonIdentityCols = new Set(),
+    referenceCols = new Set(),
   } = tableMeta;
   const claims = {};
   // A numbered ID column states the row's item number, exactly as a `1.` list
@@ -3126,12 +3321,34 @@ function collectFindingIdentity(firstLine, tableMeta) {
       break;
     }
   }
+  // Parse each non-reference cell once. Allow an auxiliary cell (e.g. a Notes
+  // column saying only `R1-8 was fixed in legacy.ts.`) to empty out, unless
+  // doing so would erase every description cell on the row.
+  let parsedCells = cells.map((cell, c) =>
+    referenceCols.has(c)
+      ? { text: '', id: null }
+      : currentStatement(cell ?? '', { allowEmpty: true }),
+  );
+  const hadRawDesc = cells.some(
+    (cell, c) => !nonIdentityCols.has(c) && (cell ?? '').trim() !== '',
+  );
+  const hasParsedDesc = parsedCells.some(
+    (p, c) => !nonIdentityCols.has(c) && p.text.trim() !== '',
+  );
+  if (hadRawDesc && !hasParsedDesc) {
+    parsedCells = cells.map((cell, c) =>
+      referenceCols.has(c)
+        ? { text: '', id: null }
+        : currentStatement(cell ?? '', { allowEmpty: false }),
+    );
+  }
+  const descriptionIds = [];
   for (let c = 0; c < cells.length; c++) {
     if (nonIdentityCols.has(c)) continue;
-    const id = extractLeadingFindingIdFromText(cells[c] ?? '');
+    const id = parsedCells[c].id;
     if (id) {
-      claims.description = id;
-      break;
+      if (!claims.description) claims.description = id;
+      descriptionIds.push(id);
     }
   }
   const canonical = [claims.explicit, claims.generic, claims.description].find(
@@ -3142,6 +3359,12 @@ function collectFindingIdentity(firstLine, tableMeta) {
   // row's current identifier whichever kind of column carried it so the two
   // current ids are still compared with each other.
   claims.idColumn = claims.explicit ?? claims.generic ?? null;
+  const ledgerIds = new Set(descriptionIds);
+  if (canonical) ledgerIds.add(canonical);
+  const currentText = parsedCells
+    .filter((_, c) => !referenceCols.has(c))
+    .map((p) => p.text)
+    .join(' | ');
   // A canonical ledger id always pairs. A custom id in an explicit finding-ID
   // column (`BUG-102`) pairs too, so a fold translating only some of the listed
   // items still matches its own item instead of being counted twice. A business
@@ -3151,6 +3374,8 @@ function collectFindingIdentity(firstLine, tableMeta) {
     leadingFindingId: canonical ?? null,
     pairingFindingId: canonical ?? claims.explicit ?? null,
     identityClaims: claims,
+    currentText,
+    ledgerIds,
   };
 }
 
@@ -3166,50 +3391,20 @@ function buildFindingRecord(
   const severity = severityMatch ? severityMatch[1].toUpperCase() : null;
   const numMatch = /^\s*(?:>\s*)*(\d+)[.)]\s+/.exec(normalizedFirstLine);
   const listNumber = numMatch ? Number(numMatch[1]) : null;
-  const collected = collectFindingIdentity(firstLine, tableMeta);
-  const identityClaims = collected.identityClaims;
+  const collected = collectFindingIdentity(rawText, tableMeta);
+  const {
+    identityClaims,
+    leadingFindingId,
+    pairingFindingId,
+    ledgerIds,
+    currentText,
+  } = collected;
 
   // Strip URLs, PR/comment citation tokens, and body ledger cross-references
   // (`R1-1`, `R2-F1`, `F1`, `P-F1`, `R-1`) before collecting pairing tokens so
   // cross-refs like "see R1-1" / "另见 R1-1" never falsely pair two distinct
   // findings. Only the finding's own leading identity participates in pairing.
-  // In a table row the pairing text also drops identifier and reference
-  // columns: a shared business account (`acct-42`) or a shared prior finding
-  // (`R1-8`) cannot make two rows the same finding, so only description-like
-  // cells contribute technical tokens.
-  // Strip lead-ins per cell: inside a row the lead-in is not at the start of
-  // the joined text, so a whole-row scan would never reach it.
-  const pairingText =
-    tableMeta?.cells && tableMeta.referenceCols
-      ? tableMeta.cells
-          .filter((_, idx) => !tableMeta.referenceCols.has(idx))
-          .map((cell) => currentStatement(cell).text)
-          .join(' | ')
-      : rawText;
-  // Pairing evidence comes from the CURRENT defect: a lead-in about an earlier
-  // item contributes neither its id nor its files, and ids after the current
-  // one are references ("see also"), not identity.
-  const current = currentStatement(pairingText);
-  // Prose identity comes from the CURRENT statement too: a lead-in id must not
-  // become the pairing token either. A table row prefers its column id and
-  // otherwise the id stated in its own description cell — reading the raw line
-  // would hand back the lead-in id instead.
-  const cellIds = [];
-  if (tableMeta?.cells && tableMeta.referenceCols) {
-    for (let idx = 0; idx < tableMeta.cells.length; idx++) {
-      if (tableMeta.referenceCols.has(idx)) continue;
-      const cid = currentStatement(tableMeta.cells[idx]).id;
-      if (cid) cellIds.push(cid);
-    }
-  }
-  const rowId = collected.leadingFindingId ?? cellIds[0] ?? null;
-  const leadingFindingId = tableMeta ? rowId : current.id;
-  const pairingFindingId = tableMeta
-    ? (collected.pairingFindingId ?? cellIds[0] ?? null)
-    : current.id;
-  const ledgerIds = new Set(cellIds);
-  if (current.id) ledgerIds.add(current.id);
-  const withoutUrls = current.text
+  const withoutUrls = currentText
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/(?:issuecomment-|discussion_r|pullrequestreview-)\d+/gi, ' ')
     .replace(BODY_LEDGER_ID_CROSSREF_RE, ' ');
@@ -3226,8 +3421,11 @@ function buildFindingRecord(
       descriptionTokens.add(tok);
     }
   }
+  // Keep explicit path prefixes (`./package.json`, `././a.json`, `../a.ts`,
+  // `/a.ts`, `.github/workflows/ci.yml`) intact and block re-matching bare
+  // basenames inside a path (`./package.json` must not also emit `package.json`).
   for (const m of withoutUrls.matchAll(
-    /\b[A-Za-z][A-Za-z0-9]*(?:[._/-][A-Za-z0-9]+)+\b/g,
+    /(?<![A-Za-z0-9_./\\-])(?:\.{1,2}\/|\/|\.[A-Za-z0-9_-]+\/)+(?:(?:[A-Za-z0-9._-]*[A-Za-z0-9_-]|\.\.?)\/)*[A-Za-z0-9._-]*[A-Za-z0-9_-]|(?<![A-Za-z0-9_./\\-])[A-Za-z][A-Za-z0-9]*(?:(?:\/(?:\.\.?\/)*|[._/-])[A-Za-z0-9]+)+\b/g,
   )) {
     const tok = m[0].toLowerCase();
     if (isPairingToken(tok)) {
@@ -3256,14 +3454,22 @@ function buildFindingRecord(
 }
 
 function sameSubjectToken(a, b) {
-  const norm = (x) => x.replace(/^\.\//, '');
+  const hasPathA = a.includes('/') || a.includes('\\');
+  const hasPathB = b.includes('/') || b.includes('\\');
+  const norm = (x) =>
+    x
+      .replace(/\\/g, '/')
+      .replace(/\/+/g, '/')
+      .replace(/^(?:\.\/)+/, '')
+      .replace(/\/(?:\.\/)+/g, '/');
   const x = norm(a);
   const y = norm(b);
   if (x === y) return true;
-  // A bare basename may be spelled with its directory on the other side
-  // (`codec.ts` vs `src/codec.ts`). Two DIFFERENT repository paths are never
-  // the same subject, even when one is a suffix of the other.
-  if (x.includes('/') && y.includes('/')) return false;
+  // Only a bare basename (no directory prefix in the original token) may match
+  // a spelled-out path (`codec.ts` vs `src/codec.ts` or `./src/codec.ts`). Two
+  // tokens that each state a path — including an explicit root path like
+  // `./package.json` vs `./packages/cli/package.json` — must match in full.
+  if (hasPathA && hasPathB) return false;
   return x.endsWith('/' + y) || y.endsWith('/' + x);
 }
 

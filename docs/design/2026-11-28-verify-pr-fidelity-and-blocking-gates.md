@@ -192,13 +192,24 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       and never merges two rows that each name technical subjects and share
       none of them, whatever their ids say.
       Two different repository paths are never the same subject — only a bare
-      basename may match a spelled-out directory (`codec.ts` vs `src/codec.ts`),
-      and `./` prefixes are normalised. A reference tail is truncated only when
-      it names an earlier item (`See also R1-8: fixed last round.`), so prose
-      that merely uses the word (`cannot see …`) keeps its statement; a
-      description cell keeps its own current id; and blanking fold content
-      preserves the blockquote prefix so a quoted history section still
-      encloses its folds.
+      basename (no directory prefix in the original token) may match a
+      spelled-out directory (`codec.ts` vs `src/codec.ts` or `./src/codec.ts`),
+      while explicit root paths (`./package.json` vs
+      `./packages/cli/package.json`) keep their path-ness before `./`
+      normalisation and never emit bare basenames from inside paths.
+      Parenthetical and inline references (`(see R1-8)`, `（另见 R1-8）`,
+      `See also R1-8: fixed last round.`) are excised only up to their bracket
+      or clause boundary and only when they name an earlier item, so mid-sentence
+      parentheticals keep the following defect text and prose that merely uses
+      the word (`cannot see …`) keeps its statement. Completed-fix predicates
+      require a grammatical fix clause (auxiliary/completion marker or brief
+      status modifier ending at a clause boundary), never an attributive
+      adjective or bare verb (`R2-1: Closed sessions …`, `R2-1: 已关闭的会话…`).
+      Table description cells and prose findings share the same
+      `currentStatement` parser so a lead-in id never leaks back when a cell
+      has no current id; multiline plain blocking list items retain their
+      indented continuations; and blanking fold content preserves the
+      blockquote prefix so a quoted history section still encloses its folds.
       Pairing evidence comes from the CURRENT defect only: a lead-in about an
       earlier item is stripped per cell and per prose line (its id, its files
       and its commit OID never pair), an id written `R2-1: …` is the current id

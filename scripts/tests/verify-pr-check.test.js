@@ -10004,30 +10004,174 @@ describe('current-statement boundary family', () => {
     '\n\n</details>';
   const hist = (h, rows) => h + '\n| --- | --- | --- |\n' + rows.join('\n');
   it('treats two different repository paths as different subjects', () => {
-    for (const pre of ['', './']) {
-      const body = fold(
-        '**[P1]** `' + pre + 'scripts/build.js` ignores compile failures.',
-        '**[P1]** `' +
-          pre +
-          'packages/sdk-typescript/scripts/build.js` omits type declarations.',
-      );
-      expect(extractBlockingFindings(body).length, pre).toBe(2);
+    for (const [left, right] of [
+      ['scripts/build.js', 'packages/sdk-typescript/scripts/build.js'],
+      ['./scripts/build.js', './packages/sdk-typescript/scripts/build.js'],
+      ['./package.json', './packages/cli/package.json'],
+      ['./package.json', 'packages/cli/package.json'],
+      ['././package.json', './packages/cli/package.json'],
+      ['./codec.ts', 'src/codec.ts'],
+      ['/package.json', '/packages/cli/package.json'],
+      ['.\\package.json', '.\\packages\\cli\\package.json'],
+    ]) {
+      expect(
+        extractBlockingFindings(
+          fold(
+            '**[P1]** `' + left + '` ignores compile failures.',
+            '**[P1]** `' + right + '` omits type declarations.',
+          ),
+        ).length,
+        left + ' vs ' + right,
+      ).toBe(2);
+      if (!left.includes('\\')) {
+        expect(
+          extractBlockingFindings(
+            fold(
+              '**[P1]** ' + left + ' ignores compile failures.',
+              '**[P1]** ' + right + ' omits type declarations.',
+            ),
+          ).length,
+          'bare ' + left + ' vs ' + right,
+        ).toBe(2);
+      }
     }
-    expect(
-      extractBlockingFindings(
-        fold(
-          '**[P1]** R2-1: `src/codec.ts` drops notes.',
-          '**[P1]** R2-1: `codec.ts` 导出丢备注。',
-        ),
-      ).length,
-    ).toBe(1);
+    for (const [left, right] of [
+      ['src/codec.ts', 'codec.ts'],
+      ['./src/codec.ts', 'codec.ts'],
+      ['./package.json', 'package.json'],
+      ['packages/cli/./package.json', 'packages/cli/package.json'],
+    ]) {
+      expect(
+        extractBlockingFindings(
+          fold(
+            '**[P1]** R2-1: `' + left + '` drops notes.',
+            '**[P1]** R2-1: `' + right + '` 导出丢备注。',
+          ),
+        ).length,
+        'same ' + left + ' vs ' + right,
+      ).toBe(1);
+    }
   });
-  it('keeps the current id stated inside a description cell', () => {
+  it('keeps the current id stated inside a description cell and drops lead-in ids when absent', () => {
     const body = fold(
       '| Severity | Finding |\n| --- | --- |\n| P1 | R1-8 已修复。R2-1: `codec.ts` 导出丢备注。 |',
       '| 严重度 | 发现 |\n| --- | --- |\n| P1 | R1-8 已修复。R2-2: `codec.ts` 重试重复下单。 |',
     );
     expect(extractBlockingFindings(body).length).toBe(2);
+
+    // Without a current id, a lead-in id in a description cell must not merge
+    // unrelated business findings across an unequal-length table.
+    const tableNvm = fold(
+      '| Severity | Finding |\n| --- | --- |\n' +
+        '| P1 | R1-8 was fixed. Exporting invoices drops notes. |\n' +
+        '| P1 | Saving settings loses keyboard focus. |',
+      '| 严重度 | 发现 |\n| --- | --- |\n' +
+        '| P1 | R1-8 已修复。重复导入会生成两份订单。 |',
+    );
+    expect(extractBlockingFindings(tableNvm).length).toBe(3);
+
+    // One-sided lead-in on a true translation must not trigger an identity conflict.
+    const oneSided = fold(
+      '**[P1]** R1-8 was fixed. R2-1: `codec.ts` drops notes.',
+      '**[P1]** R2-1: `codec.ts` 导出丢备注。',
+    );
+    expect(extractBlockingFindings(oneSided).length).toBe(1);
+  });
+  it('keeps text after mid-sentence parenthetical and inline references', () => {
+    for (const [en, zh] of [
+      [
+        'In export (see R1-8), `export.ts` drops notes.',
+        '重试时（另见 R1-8），`import.ts` 重复下单。',
+      ],
+      [
+        'On retry (from previous round, see R1-8) `export.ts` drops notes.',
+        '重试时（上轮问题，另见 R1-8）`import.ts` 重复下单。',
+      ],
+      [
+        'On retry (in `export.ts`, see R1-8) drops notes.',
+        '重试时（在 `import.ts` 中，另见 R1-8）重复下单。',
+      ],
+      [
+        'On retry (details: see R1-8) `export.ts` drops notes.',
+        '重试时（详情：另见 R1-8）`import.ts` 重复下单。',
+      ],
+      [
+        '`export.ts` drops notes. Note: R1-8: fixed in `legacy.ts`.',
+        '`import.ts` 重试重复下单。注：R1-8：已在 `legacy.ts` 修复。',
+      ],
+    ]) {
+      expect(
+        extractBlockingFindings(fold('**[P1]** ' + en, '**[P1]** ' + zh))
+          .length,
+        en,
+      ).toBe(2);
+    }
+    expect(
+      extractBlockingFindings(
+        fold(
+          '**[P1]** In export (see R1-8), `export.ts` drops notes.',
+          '**[P1]** 导出时（另见 R1-8），`export.ts` 丢备注。',
+        ),
+      ).length,
+    ).toBe(1);
+  });
+  it('distinguishes attributive status adjectives and CJK verbs from completed-fix lead-ins', () => {
+    for (const titleEn of [
+      'Closed sessions in `export.ts` lose notes.',
+      'Closed in background tabs in `export.ts` lose state. Users must reload.',
+      'Fixed width table in `export.ts` overflows.',
+      'Fixed in-memory cache in `export.ts` leaks.',
+      'Resolved symlinks in `export.ts` escape root.',
+      'Verified head check in `export.ts` skips detached HEAD.',
+    ]) {
+      const prose = fold(
+        '**[P1]** R1-8 was fixed. R2-1: ' + titleEn,
+        '**[P1]** R1-8 已修复。R2-2：`export.ts` 重试会重复创建订单。',
+      );
+      expect(extractBlockingFindings(prose).length, titleEn).toBe(2);
+    }
+    for (const titleZh of [
+      '关闭会话时 `export.ts` 丢备注。',
+      '已关闭的会话在 `export.ts` 丢备注。',
+      '已修复缓存导致 `export.ts` 崩溃。',
+    ]) {
+      const prose = fold(
+        '**[P1]** R1-8 was fixed. R2-1: `export.ts` drops notes.',
+        '**[P1]** R1-8 已修复。R2-2：' + titleZh,
+      );
+      expect(extractBlockingFindings(prose).length, titleZh).toBe(2);
+    }
+    // Multiline plain and blockquoted list items keep their indented continuations.
+    for (const prefix of ['', '> ']) {
+      const multi = fold(
+        prefix +
+          '- **[P1]** R1-8 was fixed.\n' +
+          prefix +
+          '  R2-1: Closed sessions in `export.ts` lose notes.',
+        prefix +
+          '- **[P1]** R1-8 已修复。\n' +
+          prefix +
+          '  R2-2: `export.ts` 重试重复下单。',
+      );
+      expect(extractBlockingFindings(multi).length, prefix || 'plain').toBe(2);
+    }
+    // Identifiers starting with `P1` (`P100`) are not severity labels.
+    expect(
+      extractBlockingFindings(
+        fold(
+          '| Severity | Finding |\n| --- | --- |\n| P1 | P100-err fails in export. |',
+          '| 严重度 | 发现 |\n| --- | --- |\n| P1 | P100-err 在导出时失败。 |',
+        ),
+      ).length,
+    ).toBe(1);
+    expect(
+      extractBlockingFindings(
+        fold(
+          '| Severity | Finding |\n| --- | --- |\n| P1 | P100-err fails in export. |',
+          '| 严重度 | 发现 |\n| --- | --- |\n| P1 | P200-err 在导入时失败。 |',
+        ),
+      ).length,
+    ).toBe(2);
   });
   it('never lets a trailing reference decide the current id', () => {
     for (const [en, zh] of [
