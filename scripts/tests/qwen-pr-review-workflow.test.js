@@ -3074,6 +3074,7 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
     prNumber = '42',
     runnerEnvironment = 'github-hosted',
     repository = 'QwenLM/qwen-code',
+    operatorForce = '',
   } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), 'qwen-review-sandbox-preflight-'));
     try {
@@ -3130,6 +3131,7 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
             GH_TOKEN: 'dummy-token',
             RUNNER_ENVIRONMENT: runnerEnvironment,
             GITHUB_REPOSITORY: repository,
+            QWEN_REVIEW_FORCE_HARDWARE: operatorForce,
             GITHUB_OUTPUT: githubOutput,
             GITHUB_STEP_SUMMARY: githubSummary,
           },
@@ -3278,6 +3280,30 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
     expect(r.summary).toContain('container_ready: true');
     expect(r.summary).toContain('force_hardware: 0');
     expect(r.summary).toContain('policy: tiered');
+  });
+
+  it('respects an operator-set FORCE_HARDWARE even when the container is ready (round-8 #7, replayed)', () => {
+    for (const operatorForce of ['1', 'true', 'YES', 'on']) {
+      const r = runSandboxPreflight({
+        dockerOk: true,
+        imageOk: true,
+        headRepo: 'QwenLM/qwen-code',
+        runnerEnvironment: 'self-hosted',
+        operatorForce,
+      });
+      expect(r.status).toBe(0);
+      expect(r.outputs.policy).toBe('tiered');
+      expect(r.outputs.force_hardware).toBe('1');
+      expect(r.outputs.force_hardware_cause).toBe('');
+    }
+    const unset = runSandboxPreflight({
+      dockerOk: true,
+      imageOk: true,
+      headRepo: 'QwenLM/qwen-code',
+      runnerEnvironment: 'self-hosted',
+      operatorForce: '0',
+    });
+    expect(unset.outputs.force_hardware).toBe('');
   });
 
   it('keeps hosted fork PRs on tiered + force_hardware=1 when docker is unavailable (never off, replayed)', () => {

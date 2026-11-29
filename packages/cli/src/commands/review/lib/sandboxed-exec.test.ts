@@ -1410,7 +1410,13 @@ describe('tiered sandbox, container hardening, and verifiable reap', () => {
     expect(literal).toBeDefined();
     const dir = mkdtempSync(join(tmpdir(), 'qwen-gate-fixture-plan-'));
     const planPath = join(dir, 'plan.json');
-    writeFileSync(planPath, (literal as string).replace('%s', join(dir, 'wt')));
+    // Parse first, then assign the worktree through JSON.stringify so win32
+    // backslash paths cannot break the literal's JSON escapes (round-8 #6).
+    const planObj = JSON.parse(
+      (literal as string).replace('%s', 'WT_PLACEHOLDER'),
+    ) as { worktree?: string };
+    planObj.worktree = join(dir, 'wt');
+    writeFileSync(planPath, JSON.stringify(planObj));
     const plan = JSON.parse(readFileSync(planPath, 'utf8'));
     // Pin the script literal's own completeness advertising: the reader only
     // consults diffStat when diffPath is null, so assert the literal directly.
@@ -1528,6 +1534,22 @@ describe('tiered sandbox, container hardening, and verifiable reap', () => {
       expect(verdict.reason).toContain('external-content-allowlist');
       expect(verdict.reason).toContain('trusted-shared-kernel');
     }
+  });
+
+  it('the host-phase refusal suffix also names the downgrade cause (round-8 #3)', () => {
+    const reason = refuseHostExecutionPhase({
+      policy: 'tiered',
+      env: { QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER: '1' },
+      trustContext: {
+        isLocal: false,
+        isCrossRepository: true,
+        authorAssociation: 'NONE',
+        changedFiles: [{ path: 'docs/guide.md' }],
+      },
+      fileSourced: () => false,
+    });
+    expect(reason).toContain('external-content-allowlist');
+    expect(reason).toContain('trusted-shared-kernel');
   });
 
   it('handOffRefused also rejects unsupported hand-offs under tiered and forceHardware', () => {

@@ -533,6 +533,16 @@ describe('external content-allowlist downgrade (operator opt-in)', () => {
     expect(res.downgradeReasons).toBeUndefined();
   });
 
+  it('an empty-string opt-in (the CI pin) does not downgrade (round-8 #4)', () => {
+    const res = classifyReviewTrust(
+      externalDocs([{ path: 'docs/guide.md' }]),
+      { QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER: '' },
+      noFileSource,
+    );
+    expect(res.executionClass).toBe('hardware-isolated');
+    expect(res.downgradeReasons).toBeUndefined();
+  });
+
   it('downgrades a complete docs-only external diff to shared-kernel with disclosure', () => {
     const res = classifyReviewTrust(
       externalDocs([{ path: 'docs/guide.md' }, { path: 'README.md' }]),

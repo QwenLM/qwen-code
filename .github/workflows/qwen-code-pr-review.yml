@@ -1202,7 +1202,13 @@ jobs:
             echo "::warning::the review sandbox image is not available on this runner; keeping policy='tiered' with force_hardware=1 (container tier disabled so unpinned tags are never used, fail-closed without host fallback)."
           else
             container_ready='true'
-            force_hardware=''
+            # Respect an operator-set emergency FORCE_HARDWARE on the runner:
+            # the step env below overrides runner env, so clearing it here
+            # would silently disable the operator switch (round-8 deferred #7).
+            case "$(printf '%s' "${QWEN_REVIEW_FORCE_HARDWARE:-}" | tr '[:upper:]' '[:lower:]')" in
+              1|true|yes|on) force_hardware='1' ;;
+              *) force_hardware='' ;;
+            esac
             force_hardware_cause=''
           fi
           # Fail closed for fork heads on the persistent pool (comment/

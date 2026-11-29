@@ -191,8 +191,8 @@ export function isReviewContentAllowlistedPath(rawPath: string): boolean {
  * Operator opt-in (default off) permitting the external content-allowlist
  * downgrade. File-sourced values — repository `.env` AND home-level
  * `~/.qwen/.env` — are ignored, so neither a reviewed repo nor a home dotfile
- * can silently grant the shared-kernel tier; operators must use the shell
- * environment or user settings.
+ * can silently grant the shared-kernel tier; operators must use the shell /
+ * runner environment — there is no user-settings route for this key.
  */
 export function externalContentContainerRequested(
   env: NodeJS.ProcessEnv = process.env,
