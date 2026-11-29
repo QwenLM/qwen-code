@@ -28,6 +28,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACK, GREETING } from '../verify-pr-vm-collector.mjs';
 import {
   copyIsolatedAsset,
+  discoverLocalVmDefaults,
   probeHostCapabilities,
   probeSeatbeltEnforcement,
   renderVfkitSeatbeltProfile,
@@ -1696,6 +1697,88 @@ describe('verify-pr-vm-host asset staging, rollback, and runner integration', ()
         }),
       ).toThrow(/exceeds Firecracker jailer maxFsizeBytes/);
       expect(existsSync(tinyLimitPlan.jailRoot)).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'discoverLocalVmDefaults resolves env overrides, PATH/standard non-symlink binaries, golden assets + manifest digest, and VMM UID/GID',
+    () => {
+      const root = makeTempDir('vh-disc-');
+      const pathDir = join(root, 'path-bin');
+      const stdDir = join(root, 'std-bin');
+      const assetsDir = join(root, 'vm-assets');
+      mkdirSync(pathDir, { mode: 0o755 });
+      mkdirSync(stdDir, { mode: 0o755 });
+      mkdirSync(assetsDir, { mode: 0o755 });
+
+      const fcReal = join(stdDir, 'firecracker');
+      const jailerReal = join(stdDir, 'jailer');
+      writeFileSync(fcReal, '#!/bin/sh\necho Firecracker v1.18.0\n', {
+        mode: 0o755,
+      });
+      writeFileSync(jailerReal, '#!/bin/sh\necho Jailer v1.18.0\n', {
+        mode: 0o755,
+      });
+      // Symlink in PATH must be skipped in favor of real regular executable in standardBinDirs
+      symlinkSync(fcReal, join(pathDir, 'firecracker'));
+
+      const kernel = join(assetsDir, 'golden-vmlinuz-virt');
+      const rootfs = join(assetsDir, 'golden-node22.ext4');
+      const manifest = join(assetsDir, 'golden-node22.manifest.json');
+      writeFileSync(kernel, 'kernel-data', { mode: 0o444 });
+      writeFileSync(rootfs, 'rootfs-data', { mode: 0o444 });
+      const expectedDigest = 'a'.repeat(64);
+      writeFileSync(
+        manifest,
+        `${JSON.stringify({ imageSha256: expectedDigest })}\n`,
+        { mode: 0o444 },
+      );
+
+      const d1 = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        env: {
+          PATH: pathDir,
+          QWEN_VERIFY_VMM_UID: '65534',
+          QWEN_VERIFY_VMM_GID: '104',
+        },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(d1.firecrackerBin).toBe(fcReal);
+      expect(d1.jailerBin).toBe(jailerReal);
+      expect(d1.vmmUid).toBe(65534);
+      expect(d1.vmmGid).toBe(104);
+      expect(d1.vmmGidSource).toBe('env');
+      expect(d1.kernelPath).toBe(kernel);
+      expect(d1.rootfsPath).toBe(rootfs);
+      expect(d1.manifestPath).toBe(manifest);
+      expect(d1.expectedRootfsSha256).toBe(expectedDigest);
+      expect(d1.manifestError).toBeNull();
+
+      // Malformed golden manifest surfaces explicit manifestError instead of failing open
+      const badManifest = join(root, 'bad-manifest.json');
+      writeFileSync(badManifest, '{bad-json', { mode: 0o444 });
+      const d2 = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        env: { PATH: '', QWEN_VERIFY_VM_MANIFEST: badManifest },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(d2.expectedRootfsSha256).toBeNull();
+      expect(d2.manifestError).toMatch(/not valid JSON/);
+
+      // Invalid QWEN_VERIFY_VMM_GID fails closed
+      expect(() =>
+        discoverLocalVmDefaults({
+          platform: 'linux',
+          env: { QWEN_VERIFY_VMM_GID: '0' },
+          homeDir: root,
+        }),
+      ).toThrow(/positive integer/);
     },
   );
 });
