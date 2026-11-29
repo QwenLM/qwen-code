@@ -3023,12 +3023,15 @@ jobs:
     #                                a Java module. curl --max-time caps
     #                                each download; `timeout 300` caps each
     #                                mvn install
+    #   webkit deps + binary         ≤ ~10m, and only when the diff touches
+    #                                packages/web-shell/. `timeout 300` caps
+    #                                both apt deps and binary download
     #   ------------------------------------
-    #   worst case                   ~203m  ⇒ 213 leaves 10m of headroom.
+    #   worst case                   ~213m  ⇒ 223 leaves 10m of headroom.
     #
     # Cost of the raise, stated so it is a decision and not a surprise: a
-    # verify run now occupies one ECS slot for up to ~3.5h instead of 1h.
-    timeout-minutes: 213
+    # verify run now occupies one ECS slot for up to ~3.7h instead of 1h.
+    timeout-minutes: 223
     # Dedicated verify pool (hz14-hz16, 60 slots). Its runners carry EXACTLY
     # ONE label, `ecs-verify-pr`: the default self-hosted/Linux/X64 set is not
     # on them, so the four-label form the triage and tmux jobs use would match
@@ -3216,6 +3219,12 @@ jobs:
           # cannot run the database-backed Java ITs this lane does not host.
           if grep -qE '^packages/(sdk-java|managed-agent-server)/' <<< "$files"; then
             echo "java=true" >> "$GITHUB_OUTPUT"
+          fi
+          # Same path gate for Playwright WebKit (~40 GTK/GStreamer apt
+          # libraries + browser binary): only PRs touching packages/web-shell/
+          # pay for it.
+          if grep -qE '^packages/web-shell/' <<< "$files"; then
+            echo "web_shell=true" >> "$GITHUB_OUTPUT"
           fi
           # Snapshot PR metadata for the token-free agent: the agent env
           # carries no GitHub credential, so everything it may cite (title,
@@ -3626,6 +3635,8 @@ jobs:
       # Install before checkout so PR-controlled .npmrc cannot affect npm.
       - name: 'Install verify runner tools'
         if: "steps.pr.outputs.decision == 'run'"
+        env:
+          WEB_SHELL: '${{ steps.pr.outputs.web_shell }}'
         run: |-
           set -euo pipefail
           # zip pairs with the base image's unzip so the install-script archive
@@ -3659,6 +3670,21 @@ jobs:
           else
             rm -f "${RUNNER_TEMP:?}/verify-chromium-deps-ok"
             echo "::warning::Chromium system deps install failed; the verification agent will produce a text-only report."
+          fi
+
+          # WebKit system dependencies (~40 GTK/GStreamer/font libraries) are
+          # installed separately and only when the diff touches
+          # packages/web-shell/, so a WebKit apt failure never breaks Chromium
+          # and non-web-shell PRs pay zero overhead. Always clear any stale
+          # marker on the persistent pool first.
+          rm -f "${RUNNER_TEMP:?}/verify-webkit-deps-ok"
+          if [ "${WEB_SHELL:-}" = 'true' ]; then
+            if (cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npx --yes playwright install-deps webkit); then
+              printf 'ok' > "${RUNNER_TEMP:?}/verify-webkit-deps-ok"
+            else
+              rm -f "${RUNNER_TEMP:?}/verify-webkit-deps-ok"
+              echo "::warning::WebKit system deps install failed; WebKit checks will be reported as not covered."
+            fi
           fi
 
       # Before checkout, as root, with no PR tree on disk — same supply-chain
@@ -4323,6 +4349,7 @@ jobs:
           # a browser it never installed.
           rm -rf "$RUNNER_TEMP/verify-results"
           rm -f "$RUNNER_TEMP/verify-chromium-path"
+          rm -f "$RUNNER_TEMP/verify-webkit-path"
           mkdir -p "$RUNNER_TEMP/verify-results"
           chown -R node:node "$GITHUB_WORKSPACE"
           # Make the pnpm store readable+writable by the build user so
@@ -5189,6 +5216,7 @@ jobs:
         env:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
+          WEB_SHELL: '${{ steps.pr.outputs.web_shell }}'
         run: |-
           set -uo pipefail
           # Download the browser binary for the Playwright package the
@@ -5227,6 +5255,30 @@ jobs:
             echo "Chromium available for evidence screenshots." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::warning::Chromium unavailable (system deps or browser download failed); the verification agent will produce a text-only report."
+          fi
+          # Path-gated WebKit binary for Web Shell PRs: resolve playwright
+          # through packages/web-shell's @playwright/test dependency so the
+          # downloaded WebKit revision always matches web-shell's Playwright
+          # runner, and install into the shared PW_PATH directory. Requires
+          # BOTH halves (verify-webkit-deps-ok + binary download) before
+          # writing verify-webkit-path.
+          if [ "${WEB_SHELL:-}" = 'true' ]; then
+            PW_WEBKIT_CLI="$(runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+              -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL \
+              -u GITHUB_TOKEN -u GH_TOKEN \
+              node -p "require('path').join(require('path').dirname(require.resolve('playwright/package.json', { paths: [require('path').dirname(require.resolve('@playwright/test/package.json', { paths: ['./packages/web-shell'] }))] })), 'cli.js')" 2>/dev/null || true)"
+            if [ -f "${RUNNER_TEMP:?}/verify-webkit-deps-ok" ] &&
+              [ -n "$PW_WEBKIT_CLI" ] &&
+              timeout -k 30 300 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+                -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL \
+                -u GITHUB_TOKEN -u GH_TOKEN \
+                PLAYWRIGHT_BROWSERS_PATH="$PW_PATH" \
+                node "$PW_WEBKIT_CLI" install webkit; then
+              printf '%s' "$PW_PATH" > "${RUNNER_TEMP:?}/verify-webkit-path"
+              echo "WebKit available for Web Shell verification." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::WebKit unavailable (system deps or browser download failed); WebKit checks will be reported as not covered."
+            fi
           fi
 
       - name: 'Prepare verify scratch directory'
@@ -5706,6 +5758,13 @@ jobs:
             QWEN_ENV+=(
               "PLAYWRIGHT_BROWSERS_PATH=$CHROMIUM_PATH"
               "QWEN_VERIFY_CHROMIUM=1"
+            )
+          fi
+          if WEBKIT_PATH="$(cat "${RUNNER_TEMP:?}/verify-webkit-path" 2>/dev/null)" &&
+             [ -n "$WEBKIT_PATH" ]; then
+            QWEN_ENV+=(
+              "PLAYWRIGHT_BROWSERS_PATH=$WEBKIT_PATH"
+              "QWEN_VERIFY_WEBKIT=1"
             )
           fi
           # env applies QWEN_ENV left to right, so this PATH overrides the

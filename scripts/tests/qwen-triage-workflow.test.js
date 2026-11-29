@@ -4567,14 +4567,15 @@ describe('qwen-triage verify hardening', () => {
   // identically named step, so verify-side regressions would pass silently.
   it('strips GitHub command files from every node-run verify command', () => {
     // Bound to the commands that run as node before the agent: npm ci and
-    // npm run build in the prepare step, the evidence browser download,
+    // npm run build in the prepare step, the evidence browser downloads
+    // (Chromium + path-gated WebKit CLI resolve and binary download),
     // the flake gate's four pre-sample git invocations — the .git
     // sanitize, git reset --hard, git clean -ffd, and the PINNED_OID
     // rev-parse (git filters run from PR-owned .git metadata) — and the
     // Java sibling install. The slice stops at the agent step, whose own
     // `runuser` launches qwen under `env -i` and needs no per-variable
     // stripping; the gate's per-sample invocation is a line-continuation
-    // shape this single-line match does not fold. Covering all eight by
+    // shape this single-line match does not fold. Covering all ten by
     // construction (not enumeration) is what catches a future node-run
     // command added without the strip.
     const prepare = verifyJob.slice(
@@ -4582,7 +4583,7 @@ describe('qwen-triage verify hardening', () => {
       verifyJob.indexOf('Run verification agent'),
     );
     const commands = prepare.match(/runuser -u node -- env[\s\S]*?\n/g) ?? [];
-    expect(commands.length).toBe(8);
+    expect(commands.length).toBe(10);
     expect(step('Run verification agent')).toContain(
       'runuser -u node -- env -i',
     );
@@ -7008,6 +7009,162 @@ describe('qwen-triage verify hardening round 2', () => {
       );
       expect(output).toBe('8\n9\n-1\n');
     }
+  });
+
+  it('documents the Web Shell path-gated WebKit container and iOS Safari / WebKit boundary', () => {
+    const flat = verifySkill.replace(/\s+/g, ' ');
+
+    const envStart = flat.indexOf(
+      '- **Browser binaries: Chromium when `QWEN_VERIFY_CHROMIUM=1`, and WebKit only when `QWEN_VERIFY_WEBKIT=1`.**',
+    );
+    const envEnd = flat.indexOf('- **PR metadata**', envStart);
+    expect(envStart).toBeGreaterThan(
+      flat.indexOf('## Environment contract (CI verify job)'),
+    );
+    expect(envEnd).toBeGreaterThan(envStart);
+    const browserEnvItem = flat.slice(envStart, envEnd);
+
+    expect(browserEnvItem).toContain('QWEN_VERIFY_CHROMIUM=1');
+    expect(browserEnvItem).toContain('QWEN_VERIFY_WEBKIT=1');
+    expect(browserEnvItem).toContain('PLAYWRIGHT_BROWSERS_PATH');
+    expect(browserEnvItem).toContain('scripts/verify-capture.mjs');
+    expect(browserEnvItem).toContain('never depend on this browser');
+    expect(browserEnvItem).toContain('packages/web-shell/');
+    expect(browserEnvItem).toContain('no iOS Simulator or Safari');
+    expect(browserEnvItem).toContain(
+      'do not install WebKit inside the lane container yourself',
+    );
+
+    const methodsStart = flat.indexOf(
+      '### Match the method to the artifact type',
+    );
+    const wsStart = flat.indexOf(
+      '- **Web Shell (`packages/web-shell/`)**:',
+      methodsStart,
+    );
+    const wsEnd = flat.indexOf(
+      '- **Native Android (`packages/mobile-shell/`)**',
+      wsStart,
+    );
+    expect(methodsStart).toBeGreaterThan(-1);
+    expect(wsStart).toBeGreaterThan(methodsStart);
+    expect(wsEnd).toBeGreaterThan(wsStart);
+    const webShellItem = flat.slice(wsStart, wsEnd);
+
+    expect(webShellItem).toContain('references/web-shell.md');
+    expect(webShellItem).toContain('Safari / iOS 16.4+');
+    expect(webShellItem).toContain('QWEN_VERIFY_WEBKIT=1');
+    expect(webShellItem).toContain(
+      "Never credit jsdom unit tests, Desktop Chromium, or Linux Playwright WebKit (`devices['iPhone 13']`) as real iOS Safari verification.",
+    );
+    expect(webShellItem).toContain('navigator.maxTouchPoints === 0');
+    expect(webShellItem).toContain('visualViewport');
+    expect(webShellItem).toContain('interactive-widget=resizes-content');
+    expect(webShellItem).toContain('@supports (-webkit-touch-callout: none)');
+    expect(webShellItem).toContain('env(safe-area-inset-*)');
+    expect(webShellItem).toContain('100dvh');
+    expect(webShellItem).toContain('rubber-band overscroll');
+    expect(webShellItem).toContain('iOS PWA standalone mode');
+    expect(webShellItem).toContain('Safari 16.4 floor compatibility');
+    expect(webShellItem).toContain(
+      "when the PR's central claim itself depends on real iOS Safari behaviour",
+    );
+    expect(webShellItem).toContain(
+      'the verdict is `inconclusive`, never `merge-ready`',
+    );
+    expect(webShellItem).toContain('`web-shell E2E Smoke`');
+    expect(webShellItem).toContain("`ci_profile == 'full'`");
+    expect(webShellItem).toContain('`mobile-webkit`');
+    expect(webShellItem).toContain("`testMatch: '**/*.mobile.spec.ts'`");
+    expect(webShellItem).toContain('`grep: /@smoke/`');
+    expect(webShellItem).toContain('`web-shell-visuals`');
+    expect(webShellItem).toContain('Desktop Chrome only');
+    expect(webShellItem).toContain('`web-shell-browser-regression`');
+    expect(webShellItem).toContain('`schedule` / `workflow_dispatch`');
+    expect(webShellItem).toContain('references/ios-browser.md');
+
+    const iosRecipe = readFileSync(
+      '.qwen/skills/verify-pr/references/ios-browser.md',
+      'utf8',
+    ).replace(/\s+/g, ' ');
+    for (const phrase of [
+      'Layer A — Engine-level WebKit',
+      'Layer B — iOS Simulator Mobile Safari',
+      'Layer C — Real iOS device',
+      'QWEN_VERIFY_WEBKIT=1',
+      '-p 127.0.0.1:<port>:<port>',
+      '--hostname 0.0.0.0',
+      'QWEN_SERVER_TOKEN',
+      '--no-open',
+      '/#token=<disposable-token>',
+      'qwen-daemon-token',
+      'xcrun simctl create',
+      'xcrun simctl bootstatus',
+      'xcrun simctl openurl',
+      'xcrun simctl io "$UDID" screenshot',
+      'xcrun simctl delete',
+      'qwen-code-shell-v1-*',
+      'import.meta.env.PROD',
+      'Connect Hardware Keyboard',
+      '--tls-cert',
+      '--tls-key',
+    ]) {
+      expect(iosRecipe).toContain(phrase);
+    }
+
+    // Cross-check Playwright configs, serve flags, and PWA contract so a
+    // future change prompts updating the skill and recipe.
+    const serveCommand = readFileSync(
+      'packages/cli/src/commands/serve.ts',
+      'utf8',
+    );
+    for (const flag of [
+      "'hostname'",
+      "'port'",
+      "'token'",
+      "'open'",
+      "'workspace'",
+      "'conversations-dir'",
+      "'tls-cert'",
+      "'tls-key'",
+    ]) {
+      expect(serveCommand).toContain(`.option(${flag}`);
+    }
+    const pwaReg = readFileSync(
+      'packages/web-shell/client/pwa-registration.ts',
+      'utf8',
+    );
+    expect(pwaReg).toContain('!production');
+    const swSource = readFileSync('packages/web-shell/client/sw.js', 'utf8');
+    expect(swSource).toContain("var SHELL_CACHE = 'qwen-code-shell-v1-'");
+
+    const pwConfig = readFileSync(
+      'packages/web-shell/playwright.config.ts',
+      'utf8',
+    );
+    const mobileWebkitBlock = pwConfig.match(
+      /\{[^{}]*name:\s*'mobile-webkit'(?:[^{}]|\{[^{}]*\})*\}/,
+    )?.[0];
+    expect(mobileWebkitBlock).toBeDefined();
+    expect(mobileWebkitBlock).toContain('grep: /@smoke/');
+    expect(mobileWebkitBlock).toContain("testMatch: '**/*.mobile.spec.ts'");
+    expect(mobileWebkitBlock).toContain("devices['iPhone 13']");
+
+    const visualsConfig = readFileSync(
+      'packages/web-shell/playwright.visuals.config.ts',
+      'utf8',
+    );
+    expect(visualsConfig).toContain("devices['Desktop Chrome']");
+    expect(visualsConfig).not.toMatch(/webkit/i);
+    const e2eWorkflow = parse(
+      readFileSync('.github/workflows/e2e.yml', 'utf8'),
+    );
+    const regressionIf = String(
+      e2eWorkflow.jobs['web-shell-browser-regression']?.if ?? '',
+    );
+    expect(regressionIf).toContain('schedule');
+    expect(regressionIf).toContain('workflow_dispatch');
+    expect(regressionIf).not.toContain('pull_request');
   });
 
   // The maintainer's publish round used to be a paragraph retyped every time
@@ -12759,10 +12916,151 @@ describe('qwen-triage verify Java toolchain', () => {
     expect(verifySkill).not.toContain('ships no JDK');
   });
 
-  it('keeps ten minutes of headroom above the java-inclusive worst case', () => {
+  it('keeps ten minutes of headroom above the java- and webkit-inclusive worst case', () => {
     const verify = job('verify');
-    expect(verify).toContain('213 leaves 10m of headroom');
-    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('213');
+    expect(verify).toContain('223 leaves 10m of headroom');
+    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('223');
+  });
+});
+
+describe('verify lane path-gated WebKit', () => {
+  it('classifies packages/web-shell/ paths in Resolve PR and snapshot metadata', () => {
+    const resolve = stepIn('verify', 'Resolve PR and snapshot metadata');
+    expect(resolve).toContain(
+      'if grep -qE \'^packages/web-shell/\' <<< "$files"; then',
+    );
+    expect(resolve).toContain('echo "web_shell=true" >> "$GITHUB_OUTPUT"');
+
+    // Run the exact path regex against touching and non-touching paths.
+    const matches = (files) => {
+      const out = execFileSync(
+        'bash',
+        [
+          '-c',
+          'if grep -qE \'^packages/web-shell/\' <<< "$FILES"; then echo yes; else echo no; fi',
+        ],
+        {
+          env: { PATH: process.env.PATH, FILES: files.join('\n') },
+          encoding: 'utf8',
+        },
+      );
+      return out.trim() === 'yes';
+    };
+    expect(matches(['packages/web-shell/client/App.tsx'])).toBe(true);
+    expect(
+      matches(['packages/cli/src/index.ts', 'packages/web-shell/package.json']),
+    ).toBe(true);
+    expect(matches(['packages/cli/src/index.ts'])).toBe(false);
+    expect(matches(['docs/packages/web-shell/guide.md'])).toBe(false);
+  });
+
+  it('installs WebKit system deps separately from Chromium and clears stale pool markers', () => {
+    const doc = parse(workflow);
+    const toolsStep = doc.jobs.verify.steps.find(
+      (s) => s.name === 'Install verify runner tools',
+    );
+    expect(toolsStep?.env?.WEB_SHELL).toBe('${{ steps.pr.outputs.web_shell }}');
+
+    const tools = toolsStep.run;
+    // Chromium install stays separate so a WebKit apt failure cannot degrade Chromium.
+    expect(tools).toMatch(/playwright install-deps chromium\b(?!.*webkit)/);
+    expect(tools).not.toContain('install --with-deps');
+    expect(tools).not.toMatch(/playwright@[\d.]/);
+
+    // Stale marker must be cleared unconditionally BEFORE the WEB_SHELL guard.
+    const clearIdx = tools.indexOf(
+      'rm -f "${RUNNER_TEMP:?}/verify-webkit-deps-ok"',
+    );
+    const guardIdx = tools.indexOf('if [ "${WEB_SHELL:-}" = \'true\' ]; then');
+    expect(clearIdx).toBeGreaterThan(-1);
+    expect(guardIdx).toBeGreaterThan(clearIdx);
+
+    const webkitBlock = tools.slice(guardIdx);
+    expect(webkitBlock).toContain(
+      'timeout -k 30 300 npx --yes playwright install-deps webkit',
+    );
+    expect(webkitBlock).toContain(
+      'printf \'ok\' > "${RUNNER_TEMP:?}/verify-webkit-deps-ok"',
+    );
+    expect(webkitBlock).toContain(
+      '::warning::WebKit system deps install failed',
+    );
+    expect(webkitBlock).not.toContain('exit 1');
+  });
+
+  it('clears stale WebKit path marker, downloads WebKit unprivileged, and hands QWEN_VERIFY_WEBKIT to the agent', () => {
+    const prepare = stepIn('verify', 'Install and build PR app');
+    expect(prepare).toContain('rm -f "$RUNNER_TEMP/verify-webkit-path"');
+
+    const doc = parse(workflow);
+    const browserStep = doc.jobs.verify.steps.find(
+      (s) => s.name === 'Install evidence browser',
+    );
+    expect(browserStep?.env?.WEB_SHELL).toBe(
+      '${{ steps.pr.outputs.web_shell }}',
+    );
+    expect(browserStep?.env?.GITHUB_TOKEN).toBe('');
+    expect(browserStep?.env?.GH_TOKEN).toBe('');
+
+    const browser = browserStep.run;
+    const guardIdx = browser.indexOf(
+      'if [ "${WEB_SHELL:-}" = \'true\' ]; then',
+    );
+    expect(guardIdx).toBeGreaterThan(-1);
+    const webkitBlock = browser.slice(guardIdx);
+
+    // Resolves playwright through packages/web-shell's @playwright/test pin,
+    // runs unprivileged as node with GitHub/Actions credentials stripped,
+    // requires both deps + download before writing verify-webkit-path, and
+    // never fails the job on CDN/apt errors.
+    expect(webkitBlock).toContain(
+      "require.resolve('@playwright/test/package.json', { paths: ['./packages/web-shell'] })",
+    );
+    expect(webkitBlock).toContain("require.resolve('playwright/package.json'");
+    expect(webkitBlock).toContain('runuser -u node -- env');
+    for (const stripped of [
+      '-u GITHUB_OUTPUT',
+      '-u GITHUB_STATE',
+      '-u GITHUB_ENV',
+      '-u GITHUB_PATH',
+      '-u GITHUB_STEP_SUMMARY',
+      '-u ACTIONS_RUNTIME_TOKEN',
+      '-u ACTIONS_RUNTIME_URL',
+      '-u ACTIONS_CACHE_URL',
+      '-u GITHUB_TOKEN',
+      '-u GH_TOKEN',
+    ]) {
+      expect(webkitBlock).toContain(stripped);
+    }
+    expect(webkitBlock).toContain('timeout -k 30 300 runuser -u node');
+    expect(webkitBlock).toContain('node "$PW_WEBKIT_CLI" install webkit');
+    const depsGate = webkitBlock.indexOf(
+      'if [ -f "${RUNNER_TEMP:?}/verify-webkit-deps-ok" ]',
+    );
+    const markerWrite = webkitBlock.indexOf(
+      'printf \'%s\' "$PW_PATH" > "${RUNNER_TEMP:?}/verify-webkit-path"',
+    );
+    const warnIdx = webkitBlock.indexOf('::warning::WebKit unavailable');
+    expect(depsGate).toBeGreaterThan(-1);
+    expect(markerWrite).toBeGreaterThan(depsGate);
+    expect(warnIdx).toBeGreaterThan(markerWrite);
+    expect(webkitBlock).not.toContain('exit 1');
+
+    // Run verification agent passes PLAYWRIGHT_BROWSERS_PATH + QWEN_VERIFY_WEBKIT=1
+    // in its own guard (independent of Chromium success), and tmux-testing does not.
+    const runStep = stepIn('verify', 'Run verification agent');
+    const chromiumIf = runStep.indexOf('verify-chromium-path');
+    const webkitIf = runStep.indexOf('verify-webkit-path');
+    expect(webkitIf).toBeGreaterThan(chromiumIf);
+    const webkitEnvBlock = runStep.slice(
+      webkitIf,
+      runStep.indexOf('fi', webkitIf) + 2,
+    );
+    expect(webkitEnvBlock).toContain('PLAYWRIGHT_BROWSERS_PATH=$WEBKIT_PATH');
+    expect(webkitEnvBlock).toContain('QWEN_VERIFY_WEBKIT=1');
+    expect(stepIn('tmux-testing', 'Run tmux real-user testing')).not.toContain(
+      'QWEN_VERIFY_WEBKIT',
+    );
   });
 });
 
