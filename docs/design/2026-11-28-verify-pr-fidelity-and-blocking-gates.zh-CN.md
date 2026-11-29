@@ -116,11 +116,11 @@
       `处置`/`复核状态`/`修复状态`、显式历史发现列 `Previous finding`/
       `Prior finding`/`历史发现`，或位于锚定的历史发现/上轮状态小节标题下且在
       后续标题或分隔线处重置——不再把通用 `#`/`ID`/`No.`/`编号` + `Status` 或
-      裸 `Resolution` 业务/账户/DNS/缺陷表误认作处置表；同时要求非严重度列无显式行内阻塞标签，且最新 `At <oid>` 列（若存在）与
+      裸 `Resolution` 业务/账户/DNS/缺陷表误认作处置表；同时要求非严重度列无显式行内阻塞标签，且决定性的 `At <oid>` 列与
       全部非空通用状态列均为明确终态 `fixed`/`resolved`/`verified`/
       `not-reproduced`/`superseded`/`declined-with-rationale`/`已修复`/
       `已解决`/`未复现`/`已被取代`/`已取代`/`已弃用`——不含易与业务状态冲突的裸
-      `declined`/`closed`/`passed`，避免后续 `At <oid>` 掩盖开放的 `Status`）
+      `declined`/`closed`/`passed`，避免 `At <oid>` 掩盖开放的 `Status`）
       应用终态豁免）、标题引导阻塞列表
       （`### Blockers`、`### Blockers (2)`、引语段后接列表、普通与引用块列表的
       CommonMark 懒续行、4 列制表符缩进子项、缩进代码块与段内 `>` 引用）以及行内/
@@ -131,13 +131,27 @@
       `**Critical** thinking ...` 等段首加粗保持 fail-closed，同时豁免
       `**Blockers:** None`、`1. None`、`P1.2`/`P1.0` 版本号与未加粗普通标题
       `### Critical paths ...`）中提取每条独立阻塞发现。
+    - 决定性的 `At <oid>` 列按本轮已绑定的 head 选取，而非按列序：
+      `extractBlockingFindings(body, { verifiedHead })` 经 `checkReviewThreads` /
+      `extractBlockingReviewItems` 收到宿主绑定的 head，选取 OID 与之前缀匹配的
+      列（无论位于左侧还是右侧）。只有单个 `At <oid>` 列时不存在列序歧义，仍由该
+      列判定，避免 head 前进后历史表变成永久债务；存在多列且无唯一 head 匹配
+      （head 未知、不在任何列中，或被多列同时引用）时 fail-closed——要求**每个**
+      `At <oid>` 列均为终态，父提交的 `fixed` 绝不能掩盖本轮 head 的 `reopened`。
     - 对 `<details><summary>中文说明</summary>` 执行一对一合并：仅使用非引用技术
       token（剔除 URL、PR/评论锚点、正文交叉引用编号如 `see R1-1`/`另见 R1-1` 与
       裸数字），沿用仓库 `ledger.ts` 前缀读取规则提取每条发现领起的身份编号
       （`R1-1`、`R2-F1`、`F1`、`P-F1`、`R-1`，兼容加粗内冒号 `**[P1] R1-1:**`、
       链接标签 `[R1-1](url)` 以及表格中位于任意列序的 `Finding ID`/`#`/`发现编号`
       列，同时排除 `Related`/`See also` 交叉引用列）判断冲突并禁止合并，且仅在两侧
-      条目数量完全相等时允许纯文本镜像吸收。
+      条目数量完全相等时允许纯文本镜像吸收。身份**按来源分别声明**（`explicit`
+      显式发现编号列、`generic` 通用 `#`/`ID` 列、`description` 描述领起编号），
+      两条发现只要任一双方都给出的来源不一致即判为不同——单一优先级顺序无法同时
+      满足两个方向：共用的账户号（`acct-42`）不得合并描述分别以 `R1-1`、`R1-2`
+      领起的两项，共用的批注也不得合并显式 `Finding ID` 列写着 `BUG-1`、`BUG-2`
+      的两项。带序号的编号列（`#`、`ID`、`No.`、`编号`、`Finding ID`）以该行条目
+      序号作为 generic 声明，故编号 `1` 与 `2` 的两行保持独立，而两种语言同为第
+      `1` 项的真实译文仍合并为一项；配对 token 优先取规范台账编号。
     - 扫描开放与已解决行内线程的**全部**评论（不再仅看 `comments[0]`，已解决的维护
       者阻塞线程标为 `resolved: true` 仍须交代）、阻塞 `changeRequests`、维护者
       `reviewBodies`（含 `COMMENTED`/`APPROVED`）及 `issueComments`，并仅豁免结论

@@ -110,7 +110,8 @@ const TABLE_SEVERITY_HEADER_RE =
   /^(?:severity|priority|level|优先级|严重度|严重程度|严重级别|级别|等级)$/i;
 const TABLE_COUNT_HEADER_RE =
   /^(?:count|total|found|findings|数量|个数|条数)$/i;
-const TABLE_AT_COMMIT_HEADER_RE = /^at\s+`?[0-9a-f]{7,40}`?$/i;
+const TABLE_AT_COMMIT_HEADER_RE = /^at\s+`?([0-9a-f]{7,40})`?$/i;
+const TABLE_ROW_ORDINAL_RE = /^\d{1,9}$/;
 const TABLE_STATUS_HEADER_RE =
   /^(?:status|state|verdict|resolution|(?:review|finding)[-_\s]+resolution|disposition|at\s+`?[0-9a-f]{7,40}`?|状态|结论|结果|处置|复核状态|修复状态)$/i;
 const TABLE_DISPOSITION_STATUS_HEADER_RE =
@@ -2323,8 +2324,16 @@ function lineIndentWidth(prefix) {
  * tables (any header), heading-led blocker lists (with CommonMark lazy and
  * indented continuations), and multiple inline/numbered blockers per comment.
  */
-function extractBlockingFindingsFromSection(lines, fenced) {
+function extractBlockingFindingsFromSection(
+  lines,
+  fenced,
+  { verifiedHead = null } = {},
+) {
   if (!Array.isArray(lines) || lines.length === 0) return [];
+  const headOid =
+    typeof verifiedHead === 'string' && OID.test(verifiedHead)
+      ? verifiedHead.toLowerCase()
+      : null;
   const findings = [];
   const summaryTableFindings = [];
 
@@ -2399,8 +2408,9 @@ function extractBlockingFindingsFromSection(lines, fenced) {
         if (TABLE_COUNT_HEADER_RE.test(normalized)) countCols.push(c);
         if (TABLE_STATUS_HEADER_RE.test(normalized)) {
           statusCols.push(c);
-          if (TABLE_AT_COMMIT_HEADER_RE.test(normalized)) {
-            atCommitStatusCols.push(c);
+          const atCommit = TABLE_AT_COMMIT_HEADER_RE.exec(normalized);
+          if (atCommit) {
+            atCommitStatusCols.push({ col: c, oid: atCommit[1].toLowerCase() });
           } else {
             generalStatusCols.push(c);
           }
@@ -2437,10 +2447,22 @@ function extractBlockingFindingsFromSection(lines, fenced) {
         ...statusCols,
         ...crossRefCols,
       ]);
-      const latestAtCommitCol =
-        atCommitStatusCols.length > 0
-          ? atCommitStatusCols[atCommitStatusCols.length - 1]
-          : -1;
+      // Column order says nothing about which commit is newer, so among several
+      // `At <oid>` columns the deciding one is the column naming this round's
+      // verified head. A lone column has no ordering to disambiguate and still
+      // decides (otherwise every historical table would become permanent debt
+      // once the head advances). With several columns and no unique head match
+      // — head unknown, absent, or quoted twice — every one must be terminal, so
+      // a parent commit's `fixed` cannot mask a `reopened` recorded for the head.
+      const headMatchedAtCols = headOid
+        ? atCommitStatusCols.filter((e) => sameCommit(headOid, e.oid))
+        : [];
+      const decidingAtCols =
+        headMatchedAtCols.length === 1
+          ? [headMatchedAtCols[0].col]
+          : atCommitStatusCols.length === 1
+            ? [atCommitStatusCols[0].col]
+            : atCommitStatusCols.map((e) => e.col);
       let r = i + 2;
       while (r < lines.length) {
         if (fenced[r] || isBlankOrQuoteBlank(lines[r])) break;
@@ -2488,15 +2510,26 @@ function extractBlockingFindingsFromSection(lines, fenced) {
         });
         // Skip rows ONLY in confirmed historical finding-disposition tables
         // whose other cells carry no explicit inline blocking tag AND whose
-        // effective status columns are terminal: the latest `At <oid>` column
-        // (when present) must be terminal AND every non-blank general status
-        // column (`Status`/`Resolution`/`Verdict`/etc.) must also be terminal
-        // so a later `At <oid>` cannot mask an open `Status`.
-        const latestAtCommitTerminal =
-          latestAtCommitCol === -1 ||
-          TABLE_FIXED_STATUS_CELL_RE.test(
-            normalizeTableCellToken(cells[latestAtCommitCol] ?? ''),
-          );
+        // effective status columns are terminal: every deciding `At <oid>`
+        // column (when present) must be terminal AND every non-blank general
+        // status column (`Status`/`Resolution`/`Verdict`/etc.) must also be
+        // terminal so an `At <oid>` cannot mask an open `Status`.
+        let hasTerminalAtCommit = false;
+        let hasNonTerminalAtCommit = false;
+        for (const c of decidingAtCols) {
+          if (
+            TABLE_FIXED_STATUS_CELL_RE.test(
+              normalizeTableCellToken(cells[c] ?? ''),
+            )
+          ) {
+            hasTerminalAtCommit = true;
+          } else {
+            hasNonTerminalAtCommit = true;
+          }
+        }
+        const atCommitTerminal =
+          decidingAtCols.length === 0 ||
+          (hasTerminalAtCommit && !hasNonTerminalAtCommit);
         let hasTerminalGeneralStatus = false;
         let hasNonTerminalGeneralStatus = false;
         for (const c of generalStatusCols) {
@@ -2510,8 +2543,8 @@ function extractBlockingFindingsFromSection(lines, fenced) {
         }
         const rowStatusTerminal =
           !hasNonTerminalGeneralStatus &&
-          latestAtCommitTerminal &&
-          (latestAtCommitCol !== -1 || hasTerminalGeneralStatus);
+          atCommitTerminal &&
+          (decidingAtCols.length > 0 || hasTerminalGeneralStatus);
         const isResolvedStatusRow =
           isDispositionTable && !hasInlineTagInRow && rowStatusTerminal;
         const isPureCountSummaryRow =
@@ -2840,52 +2873,78 @@ function extractLeadingFindingIdFromText(text) {
   return readLeadingLedgerId(afterSeverity) ?? readLeadingLedgerId(rest);
 }
 
-function extractLeadingFindingId(firstLine, tableMeta = null) {
-  if (tableMeta) {
-    const {
-      cells = [],
-      explicitFindingIdCols = [],
-      genericIdCols = [],
-      nonIdentityCols = new Set(),
-    } = tableMeta;
-    for (const c of explicitFindingIdCols) {
-      const unwrapped = unwrapTableFindingIdCell(cells[c]);
-      const id = readLeadingLedgerId(unwrapped);
-      if (id) return id;
-      if (
-        EXPLICIT_TABLE_FINDING_ID_TOKEN_RE.test(unwrapped) &&
-        !ZERO_OR_NONE_CELL_RE.test(unwrapped) &&
-        !GENERIC_SEVERITY_TOKENS.has(unwrapped.toLowerCase())
-      ) {
-        return unwrapped.toLowerCase();
-      }
-    }
-    for (const c of genericIdCols) {
-      const unwrapped = unwrapTableFindingIdCell(cells[c]);
-      const id = readLeadingLedgerId(unwrapped);
-      if (id) return id;
-      if (
-        GENERIC_ALPHANUM_ID_TOKEN_RE.test(unwrapped) &&
-        !NON_ID_SEVERITY_TOKENS.has(unwrapped.toLowerCase())
-      ) {
-        return unwrapped.toLowerCase();
-      }
-    }
-    for (let c = 0; c < cells.length; c++) {
-      if (nonIdentityCols.has(c)) continue;
-      const unwrapped = unwrapTableFindingIdCell(cells[c]);
-      if (STANDALONE_LEDGER_ID_RE.test(unwrapped)) {
-        return unwrapped.toLowerCase();
-      }
-    }
-    for (let c = 0; c < cells.length; c++) {
-      if (nonIdentityCols.has(c)) continue;
-      const id = extractLeadingFindingIdFromText(cells[c] ?? '');
-      if (id) return id;
-    }
-    return null;
+/**
+ * Identity is claimed per source, not by one winning column: an explicit
+ * `Finding ID` column, a generic `#`/`ID` column and the id leading the
+ * description each state something, and two rows are distinct when ANY source
+ * they both state disagrees. No single precedence order serves both directions —
+ * a shared account id (`acct-42`) must not merge rows whose descriptions lead
+ * `R1-1`/`R1-2`, and a shared annotation must not merge rows whose explicit
+ * `Finding ID` cells read `BUG-1`/`BUG-2`.
+ */
+function collectFindingIdentity(firstLine, tableMeta) {
+  if (!tableMeta) {
+    const id = extractLeadingFindingIdFromText(firstLine);
+    return {
+      leadingFindingId: id,
+      identityClaims: id ? { description: id } : {},
+    };
   }
-  return extractLeadingFindingIdFromText(firstLine);
+  const {
+    cells = [],
+    explicitFindingIdCols = [],
+    genericIdCols = [],
+    nonIdentityCols = new Set(),
+  } = tableMeta;
+  const claims = {};
+  // A numbered ID column states the row's item number, exactly as a `1.` list
+  // prefix does, so rows `1` and `2` stay distinct even citing the same file.
+  const rowOrdinal = (unwrapped) =>
+    TABLE_ROW_ORDINAL_RE.test(unwrapped) ? String(Number(unwrapped)) : null;
+  for (const c of explicitFindingIdCols) {
+    const unwrapped = unwrapTableFindingIdCell(cells[c]);
+    const custom =
+      EXPLICIT_TABLE_FINDING_ID_TOKEN_RE.test(unwrapped) &&
+      !ZERO_OR_NONE_CELL_RE.test(unwrapped) &&
+      !GENERIC_SEVERITY_TOKENS.has(unwrapped.toLowerCase())
+        ? unwrapped.toLowerCase()
+        : null;
+    const id =
+      readLeadingLedgerId(unwrapped) ?? rowOrdinal(unwrapped) ?? custom;
+    if (id) {
+      claims.explicit = id;
+      break;
+    }
+  }
+  for (const c of genericIdCols) {
+    const unwrapped = unwrapTableFindingIdCell(cells[c]);
+    const custom =
+      GENERIC_ALPHANUM_ID_TOKEN_RE.test(unwrapped) &&
+      !NON_ID_SEVERITY_TOKENS.has(unwrapped.toLowerCase())
+        ? unwrapped.toLowerCase()
+        : null;
+    const id =
+      readLeadingLedgerId(unwrapped) ?? rowOrdinal(unwrapped) ?? custom;
+    if (id) {
+      claims.generic = id;
+      break;
+    }
+  }
+  for (let c = 0; c < cells.length; c++) {
+    if (nonIdentityCols.has(c)) continue;
+    const id = extractLeadingFindingIdFromText(cells[c] ?? '');
+    if (id) {
+      claims.description = id;
+      break;
+    }
+  }
+  const canonical = [claims.explicit, claims.generic, claims.description].find(
+    (id) => id && STANDALONE_LEDGER_ID_RE.test(id),
+  );
+  return {
+    leadingFindingId: canonical ?? claims.explicit ?? claims.generic ?? null,
+    identityClaims: claims,
+  };
 }
 
 function buildFindingRecord(
@@ -2900,7 +2959,10 @@ function buildFindingRecord(
   const severity = severityMatch ? severityMatch[1].toUpperCase() : null;
   const numMatch = /^\s*(?:>\s*)*(\d+)[.)]\s+/.exec(normalizedFirstLine);
   const listNumber = numMatch ? Number(numMatch[1]) : null;
-  const leadingFindingId = extractLeadingFindingId(firstLine, tableMeta);
+  const { leadingFindingId, identityClaims } = collectFindingIdentity(
+    firstLine,
+    tableMeta,
+  );
 
   // Strip URLs, PR/comment citation tokens, and body ledger cross-references
   // (`R1-1`, `R2-F1`, `F1`, `P-F1`, `R-1`) before collecting pairing tokens so
@@ -2936,6 +2998,7 @@ function buildFindingRecord(
     listNumber,
     tokens,
     leadingFindingId,
+    identityClaims,
   };
 }
 
@@ -2967,6 +3030,11 @@ function findingsExplicitlyConflict(a, b) {
     a.leadingFindingId !== b.leadingFindingId
   ) {
     return true;
+  }
+  for (const source of ['explicit', 'generic', 'description']) {
+    const left = a.identityClaims[source];
+    const right = b.identityClaims[source];
+    if (left && right && left !== right) return true;
   }
   return false;
 }
@@ -3058,7 +3126,7 @@ function mergeBilingualFindings(mainFindings, translationFindings) {
  * merging 1-to-1 bilingual translations inside `<details><summary>中文说明</summary>`
  * while preserving any additional or disjoint findings unique to the fold.
  */
-export function extractBlockingFindings(body) {
+export function extractBlockingFindings(body, { verifiedHead = null } = {}) {
   if (typeof body !== 'string' || body.trim() === '') return [];
   const { lines, fenced } = scanMarkdownVisibility(body);
   const { mainLines, mainFenced, translationLines, translationFenced } =
@@ -3066,10 +3134,14 @@ export function extractBlockingFindings(body) {
   const mainFindings = extractBlockingFindingsFromSection(
     mainLines,
     mainFenced,
+    {
+      verifiedHead,
+    },
   );
   const translationFindings = extractBlockingFindingsFromSection(
     translationLines,
     translationFenced,
+    { verifiedHead },
   );
   return mergeBilingualFindings(mainFindings, translationFindings).map(
     ({ excerpt }) => ({ excerpt }),
@@ -3114,7 +3186,7 @@ function isIgnoredTopLevelReviewComment(comment) {
  */
 export function extractBlockingReviewItems(
   reviewData,
-  { coordinates = null } = {},
+  { coordinates = null, verifiedHead = null } = {},
 ) {
   const errors = [];
   const items = [];
@@ -3166,7 +3238,7 @@ export function extractBlockingReviewItems(
 
   const seenKeys = new Set();
   const pushFindings = (kind, url, author, body, { resolved = false } = {}) => {
-    const findings = extractBlockingFindings(body);
+    const findings = extractBlockingFindings(body, { verifiedHead });
     if (findings.length === 0) return false;
     for (let idx = 0; idx < findings.length; idx++) {
       const finding = idx + 1;
@@ -3219,7 +3291,7 @@ export function extractBlockingReviewItems(
     if (
       MAINTAINER_ASSOCIATIONS.has(request.association) &&
       !isIgnoredTopLevelReviewComment(request) &&
-      extractBlockingFindings(request.body).length > 0
+      extractBlockingFindings(request.body, { verifiedHead }).length > 0
     ) {
       if (requestUrl === '') {
         errors.push(
@@ -3250,7 +3322,8 @@ export function extractBlockingReviewItems(
     if (!requireAssociation(review, 'reviewBodies')) continue;
     if (!MAINTAINER_ASSOCIATIONS.has(review.association)) continue;
     if (isIgnoredTopLevelReviewComment(review)) continue;
-    if (extractBlockingFindings(review.body).length === 0) continue;
+    if (extractBlockingFindings(review.body, { verifiedHead }).length === 0)
+      continue;
     if (reviewUrl === '') {
       errors.push(
         '--review-threads contains a blocking review body with no url',
@@ -3296,7 +3369,8 @@ export function extractBlockingReviewItems(
       if (commentUrl !== '') knownUrls.add(commentUrl);
       if (!requireAssociation(comment, 'thread comment')) continue;
       if (!MAINTAINER_ASSOCIATIONS.has(comment.association)) continue;
-      if (extractBlockingFindings(comment.body).length === 0) continue;
+      if (extractBlockingFindings(comment.body, { verifiedHead }).length === 0)
+        continue;
       if (commentUrl === '') {
         errors.push(
           '--review-threads contains a blocking thread comment with no url',
@@ -3329,7 +3403,8 @@ export function extractBlockingReviewItems(
     if (!requireAssociation(comment, 'issueComments')) continue;
     if (!MAINTAINER_ASSOCIATIONS.has(comment.association)) continue;
     if (isIgnoredTopLevelReviewComment(comment)) continue;
-    if (extractBlockingFindings(comment.body).length === 0) continue;
+    if (extractBlockingFindings(comment.body, { verifiedHead }).length === 0)
+      continue;
     if (commentUrl === '') {
       errors.push(
         '--review-threads contains a blocking issue comment with no url',
@@ -3344,7 +3419,7 @@ export function extractBlockingReviewItems(
 
 export function checkReviewThreads(
   reviewThreadsText,
-  { coordinates = null } = {},
+  { coordinates = null, verifiedHead = null } = {},
 ) {
   let parsed;
   try {
@@ -3357,7 +3432,7 @@ export function checkReviewThreads(
       knownUrls: [],
     };
   }
-  return extractBlockingReviewItems(parsed, { coordinates });
+  return extractBlockingReviewItems(parsed, { coordinates, verifiedHead });
 }
 
 function reviewUrlTokens(url) {
@@ -4253,7 +4328,10 @@ export function checkArtifacts({
     ? null
     : (files.comment ?? null);
   if (reviewThreadsText !== null && reviewThreadsText !== undefined) {
-    const reviewCheck = checkReviewThreads(reviewThreadsText, { coordinates });
+    const reviewCheck = checkReviewThreads(reviewThreadsText, {
+      coordinates,
+      verifiedHead: expectedHead,
+    });
     errors.push(...reviewCheck.errors);
     if (reviewCheck.errors.length === 0) {
       if (reviewCheck.truncations.length > 0) {

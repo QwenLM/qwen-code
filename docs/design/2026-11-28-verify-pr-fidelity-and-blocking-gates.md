@@ -147,9 +147,9 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       to the section title and reset at subsequent headings or thematic breaks)
       — never generic `#`/`ID`/`No.`/`编号` + `Status` or bare `Resolution`
       domain/account/DNS/defect tables — no inline blocking tag in other
-      cells, terminal values on both the latest `At <oid>` column (when present)
-      and every non-blank general status column so a later `At <oid>` cannot
-      mask an open `Status`, and a narrow terminal disposition token (`fixed`,
+      cells, terminal values on both the deciding `At <oid>` column and every
+      non-blank general status column so an `At <oid>` cannot mask an open
+      `Status`, and a narrow terminal disposition token (`fixed`,
       `resolved`, `verified`, `not-reproduced`, `superseded`,
       `declined-with-rationale`, `已修复`, `已解决`, `未复现`, `已被取代`,
       `已取代`, `已弃用`, excluding bare domain states like
@@ -165,6 +165,16 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       intentionally failing closed on bold emphasis like `**Critical** thinking ...`
       while exempting `**Blockers:** None`, `1. None`, version numbers like
       `P1.2`/`P1.0`, and unbolded prose headings like `### Critical paths ...`).
+    - Bind the deciding `At <oid>` column to the round's verified head rather
+      than to column order: `extractBlockingFindings(body, { verifiedHead })`
+      receives the host-bound head through `checkReviewThreads` /
+      `extractBlockingReviewItems` and picks the column whose OID prefix-matches
+      that head, in either column position. A lone `At <oid>` column has no
+      ordering to disambiguate and still decides, so a historical table does not
+      become permanent debt once the head advances. With several columns and no
+      unique head match — head unknown, absent, or quoted twice — it fails
+      closed and requires **every** `At <oid>` column terminal, so a parent
+      commit's `fixed` can never mask a `reopened` recorded for the head.
     - Merge 1-to-1 bilingual translations inside `<details><summary>中文说明</summary>`
       using non-citation technical tokens only (stripping URLs, PR/comment
       anchors, body cross-reference finding IDs such as `see R1-1`/`另见 R1-1`,
@@ -175,6 +185,16 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       `Finding ID`/`#`/`发现编号` columns in any column position while ignoring
       `Related`/`See also` cross-reference columns) conflict, and allowing
       positional prose mirroring only when both sides have equal length.
+      Identity is claimed **per source** (`explicit` finding-ID column,
+      `generic` `#`/`ID` column, `description`-leading id) and two findings
+      conflict when any source they both state disagrees, because no single
+      precedence order serves both directions: a shared account id (`acct-42`)
+      must not merge rows whose descriptions lead `R1-1`/`R1-2`, and a shared
+      annotation must not merge rows whose explicit `Finding ID` cells read
+      `BUG-1`/`BUG-2`. A numbered ID column (`#`, `ID`, `No.`, `编号`,
+      `Finding ID`) supplies the row's item number as its generic claim, so rows
+      `1` and `2` stay distinct while two languages both numbering the same item
+      `1` still merge; a canonical ledger ID is preferred as the pairing token.
     - Collect blocking findings from **all** comments in every inline thread
       (including resolved maintainer blocking threads with `resolved: true`),
       blocking standing `changeRequests`, blocking maintainer `reviewBodies`

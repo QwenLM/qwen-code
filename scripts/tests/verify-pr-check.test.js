@@ -8528,17 +8528,72 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         '| # | Previous finding | Severity | At `9a77864b` | Evidence |\n| --- | --- | --- | --- | --- |\n| P-F1 | Table cell invisible | P1 | **fixed** (prev round) | verified |\n| P-F2 | Multi-finding collapse | P1 | **open** | still repros |',
         1,
       ],
-      // F2 + M5 witnesses: two real status columns (`At <prev>` then `At <head>`) pin
-      // "latest status column wins" in both directions, and all terminal status states
-      // (`fixed`, `superseded`, `declined-with-rationale`, `已修复`, `已取代`) skip cleanly
-      // while `open`, `reopened`, `worsened`, and `not-measured` stay blocking.
+      // F2 + M5 witnesses: with two `At <oid>` columns the deciding column is the
+      // one naming the round's verified head, in EITHER column order, and all
+      // terminal status states (`fixed`, `superseded`, `declined-with-rationale`,
+      // `已修复`, `已取代`) skip cleanly while `open`, `reopened`, `worsened`, and
+      // `not-measured` stay blocking.
       [
         '| # | Finding | Severity | At `d4d6ebd` | At `9a77864b` |\n| --- | --- | --- | --- | --- |\n| F1 | Regression | P1 | **fixed** | **reopened** |',
         1,
+        { verifiedHead: '9a77864bb4c04e0f4bb1c7fbc4a1e0d3f4a5b6c7' },
       ],
       [
         '| # | Finding | Severity | At `d4d6ebd` | At `9a77864b` |\n| --- | --- | --- | --- | --- |\n| F1 | Fixed now | P1 | **open** | **fixed** |',
         0,
+        { verifiedHead: '9a77864bb4c04e0f4bb1c7fbc4a1e0d3f4a5b6c7' },
+      ],
+      // #7252411732 #2: the head's `reopened` status must win even when its column
+      // sits LEFT of the parent commit's `fixed`, and swapping the columns (with
+      // each status travelling with its own SHA) must not change the outcome.
+      [
+        '| # | Previous finding | Severity | At `420f5075d1` | At `3511b654ee` |\n| --- | --- | --- | --- | --- |\n| R-1 | Reopened at head | P1 | **reopened** | **fixed** |',
+        1,
+        { verifiedHead: '420f5075d1be857dd1dca6204128ebf420404017' },
+      ],
+      [
+        '| # | Previous finding | Severity | At `3511b654ee` | At `420f5075d1` |\n| --- | --- | --- | --- | --- |\n| R-1 | Reopened at head | P1 | **fixed** | **reopened** |',
+        1,
+        { verifiedHead: '420f5075d1be857dd1dca6204128ebf420404017' },
+      ],
+      [
+        '| # | Previous finding | Severity | At `420f5075d1` | At `3511b654ee` |\n| --- | --- | --- | --- | --- |\n| R-1 | Fixed on both | P1 | **fixed** | **fixed** |',
+        0,
+        { verifiedHead: '420f5075d1be857dd1dca6204128ebf420404017' },
+      ],
+      // Head binding is fail-closed: an unbound round, a head absent from every
+      // column, and a head quoted twice all require EVERY `At <oid>` terminal.
+      [
+        '| # | Previous finding | Severity | At `3511b654ee` | At `420f5075d1` |\n| --- | --- | --- | --- | --- |\n| R-1 | Fixed now | P1 | **open** | **fixed** |',
+        1,
+      ],
+      [
+        '| # | Previous finding | Severity | At `3511b654ee` | At `420f5075d1` |\n| --- | --- | --- | --- | --- |\n| R-1 | Fixed now | P1 | **open** | **fixed** |',
+        1,
+        { verifiedHead: '9a77864bb4c04e0f4bb1c7fbc4a1e0d3f4a5b6c7' },
+      ],
+      [
+        '| # | Previous finding | Severity | At `420f5075` | At `420f5075d1` |\n| --- | --- | --- | --- | --- |\n| R-1 | Ambiguous head | P1 | **open** | **fixed** |',
+        1,
+        { verifiedHead: '420f5075d1be857dd1dca6204128ebf420404017' },
+      ],
+      [
+        '| # | Previous finding | Severity | At `420f5075d1` |\n| --- | --- | --- | --- |\n| R-1 | Single head column | P1 | **fixed** |',
+        0,
+        { verifiedHead: '420f5075d1be857dd1dca6204128ebf420404017' },
+      ],
+      // A lone column naming an older commit still decides: there is no column
+      // order to disambiguate, and re-gating it would turn every historical
+      // status table into permanent debt once the head advances.
+      [
+        '| # | Previous finding | Severity | At `3511b654ee` |\n| --- | --- | --- | --- |\n| R-1 | Fixed at parent | P1 | **fixed** |',
+        0,
+        { verifiedHead: '420f5075d1be857dd1dca6204128ebf420404017' },
+      ],
+      [
+        '| # | Previous finding | Severity | At `3511b654ee` |\n| --- | --- | --- | --- |\n| R-1 | Reopened at parent | P1 | **reopened** |',
+        1,
+        { verifiedHead: '420f5075d1be857dd1dca6204128ebf420404017' },
       ],
       [
         '| # | Previous finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Fixed blocker | P1 | **fixed** |\n| F2 | Resolved blocker | P1 | **已修复**（上一轮） |\n| F3 | Superseded blocker | P1 | **superseded** |\n| F4 | Declined blocker | P1 | **declined-with-rationale** |\n| F5 | Replaced blocker | P1 | 已取代 |',
@@ -8753,9 +8808,72 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         '| Severity | File | ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-1 | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 文件 | ID | 发现 |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-2 | 重试导入会重复创建订单。 |\n\n</details>',
         2,
       ],
+      // #7252411732 #1: a business identifier in a generic `ID` column must never
+      // outrank the canonical finding id leading the description, and a numbered
+      // ID column (`#`/`ID`/`Finding ID`) makes rows `1` and `2` distinct findings
+      // while two languages both numbering the same item `1` still merge.
+      [
+        '| Severity | Finding | ID |\n| --- | --- | --- |\n| P1 | R1-1: Export omits the invoice notes. | acct-42 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 发现 | ID |\n| --- | --- | --- |\n| P1 | R1-2: 重试导入会重复创建订单。 | acct-42 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Severity | Finding | ID |\n| --- | --- | --- |\n| P1 | R1-1: Export omits the invoice notes. | acct-42 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 发现 | ID |\n| --- | --- | --- |\n| P1 | R1-1: 导出时漏掉发票备注。 | acct-42 |\n\n</details>',
+        1,
+      ],
+      [
+        '| Severity | Finding | Account ID |\n| --- | --- | --- |\n| P1 | R1-1: Export omits the invoice notes. | acct-42 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 发现 | Account ID |\n| --- | --- | --- |\n| P1 | R1-2: 重试导入会重复创建订单。 | acct-42 |\n\n</details>',
+        2,
+      ],
+      [
+        '| # | Severity | Finding |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` export omits the invoice notes. |\n| 2 | P1 | `codec.ts` retry import creates a duplicate order. |',
+        2,
+      ],
+      [
+        '| # | Severity | Finding |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` export omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` 导出时漏掉发票备注。 |\n\n</details>',
+        1,
+      ],
+      [
+        '| # | Severity | Finding |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` export omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 2 | P1 | `codec.ts` 重试导入会重复创建订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` export omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 发现编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 2 | P1 | `codec.ts` 重试导入会重复创建订单。 |\n\n</details>',
+        2,
+      ],
+      // Item numbers are compared numerically in both column kinds, so `01` and
+      // `1` name the same item across languages.
+      [
+        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| 01 | P1 | `codec.ts` export omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 发现编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` 导出时漏掉发票备注。 |\n\n</details>',
+        1,
+      ],
+      [
+        '| # | Severity | Finding |\n| --- | --- | --- |\n| 01 | P1 | `codec.ts` export omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `codec.ts` 导出时漏掉发票备注。 |\n\n</details>',
+        1,
+      ],
+      // A canonical id in the ID column still outranks a different id leading the
+      // description, and a business `ID` value never becomes a pairing token.
+      [
+        '| ID | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | R1-2: `codec.ts` export omits the invoice notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-1 | P1 | R1-2: `codec.ts` 导出时漏掉发票备注。 |\n\n</details>',
+        1,
+      ],
+      // Identity is compared per source in BOTH directions: a shared annotation
+      // must not merge rows whose explicit `Finding ID` cells differ, and a shared
+      // explicit id must not merge rows whose descriptions lead different ids.
+      [
+        '| Notes | Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- | --- |\n| R1-1 | P1 | `codec.ts` | BUG-1 | Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| Notes | 严重度 | 文件 | 发现编号 | 发现 |\n| --- | --- | --- | --- | --- |\n| R1-1 | P1 | `codec.ts` | BUG-2 | 重试导入重复创建订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-1 | R1-1: Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 文件 | 发现编号 | 发现 |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-1 | R1-2: 重试导入重复创建订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-1 | R1-1: Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 文件 | 发现编号 | 发现 |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-1 | R1-1: 导出时丢备注。 |\n\n</details>',
+        1,
+      ],
     ];
-    for (const [body, expectedCount] of r1Entrances) {
-      expect(extractBlockingFindings(body)).toHaveLength(expectedCount);
+    for (const [body, expectedCount, opts] of r1Entrances) {
+      expect(extractBlockingFindings(body, opts)).toHaveLength(expectedCount);
     }
   });
 
