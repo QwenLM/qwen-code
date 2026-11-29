@@ -3773,6 +3773,40 @@ describe('useComposerCore tags', () => {
     expect(latest!.composerTags).toEqual([draftTag]);
   });
 
+  it('restores draft top tags after ArrowDown exits shell history', async () => {
+    const commandText = 'echo previous';
+    const draftText = 'git status';
+    const draftTag = {
+      id: 'file:draft.txt',
+      value: 'draft.txt',
+      serialized: '@draft.txt',
+    };
+    await mount();
+    act(() => latest!.setShellMode(true));
+    act(() => {
+      latest!.setText(commandText);
+      latest!.submitText();
+      latest!.setText(draftText);
+      latest!.addTags([draftTag]);
+    });
+
+    const editor = container!.querySelector('.cm-content')!;
+    const press = (key: 'ArrowUp' | 'ArrowDown') =>
+      act(() => {
+        editor.dispatchEvent(
+          new KeyboardEvent('keydown', { key, code: key, bubbles: true }),
+        );
+      });
+
+    press('ArrowUp');
+    expect(latest!.getText()).toBe(commandText);
+    expect(latest!.composerTags).toEqual([]);
+
+    press('ArrowDown');
+    expect(latest!.getText()).toBe(draftText);
+    expect(latest!.composerTags).toEqual([draftTag]);
+  });
+
   it('does not restore old draft tags after paging from a panel recall', async () => {
     await mount();
     act(() => {

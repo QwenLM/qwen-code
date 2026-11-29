@@ -4964,6 +4964,9 @@ export function useComposerCore(
             const prev = history.navigateUp(current);
             if (prev === null) return true;
             if (!isBrowsingHistory) restoreDeferredDraftReferences();
+            // Shell mode remembers the draft chips too, so ArrowDown can
+            // restore them when navigation returns to the draft.
+            rememberPromptHistoryDraftTags();
             historyBrowseActiveRef.current = true;
             restoreHistoryEntry(view, prev);
             return true;
@@ -5029,8 +5032,12 @@ export function useComposerCore(
           if (shellModeRef.current) {
             const next = history.navigateDown();
             if (next === null) return true;
-            historyBrowseActiveRef.current = history.isNavigating();
+            const returningToShellDraft = !history.isNavigating();
+            historyBrowseActiveRef.current = !returningToShellDraft;
             restoreHistoryEntry(view, next);
+            if (returningToShellDraft) {
+              restorePromptHistoryDraftTags();
+            }
             return true;
           }
           const next = canRecallHistory ? history.navigateDown() : null;
@@ -6216,7 +6223,7 @@ export function useComposerCore(
             }
             const prev = history.navigateUp(text);
             if (prev !== null) {
-              if (!shellModeRef.current) rememberPromptHistoryDraftTags();
+              rememberPromptHistoryDraftTags();
               historyBrowseActiveRef.current = true;
               applyMobileHistoryEntry(prev);
               return;
@@ -6225,13 +6232,10 @@ export function useComposerCore(
         } else if (canRecallHistory) {
           const next = history.navigateDown();
           if (next !== null) {
-            const returningToPromptDraft =
-              !shellModeRef.current && !history.isNavigating();
-            historyBrowseActiveRef.current = shellModeRef.current
-              ? history.isNavigating()
-              : !returningToPromptDraft;
+            const returningToDraft = !history.isNavigating();
+            historyBrowseActiveRef.current = !returningToDraft;
             applyMobileHistoryEntry(next);
-            if (returningToPromptDraft) {
+            if (returningToDraft) {
               restorePromptHistoryDraftTags();
             }
             return;
