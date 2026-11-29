@@ -112,7 +112,7 @@ function start(
   workUrl: URL,
   selfUrl: () => string,
   freeSlots: () => number = () => 3,
-  delays: { pauseMs?: number; refusedMs?: number } = {},
+  delays: { pauseMs?: number; retryCapMs?: number; refusedMs?: number } = {},
 ) {
   const stop = startHostedHarnessWorkPoll({
     workUrl,
@@ -256,6 +256,32 @@ describe('Hosted Harness work poll', () => {
       'qwen serve: Harness work poll failed: invalid reply',
       'qwen serve: Harness work poll recovered',
     ]);
+  });
+
+  it('doubles failed-poll backoff up to its cap', async () => {
+    const java = await controlPlane(() => ({ status: 503, body: {} }));
+    const self = await harness();
+    start(java.url, self.selfUrl, () => 3, {
+      pauseMs: 40,
+      retryCapMs: 100,
+    });
+
+    await vi.waitFor(
+      () => expect(java.polls.length).toBeGreaterThanOrEqual(6),
+      {
+        timeout: 3_000,
+      },
+    );
+    const polls = java.polls.slice(0, 6);
+    const backoffs = polls
+      .slice(1)
+      .map((poll, index) => poll.at - polls[index]!.at);
+    expect(backoffs[0]).toBeGreaterThanOrEqual(30);
+    expect(backoffs[1]).toBeGreaterThanOrEqual(70);
+    for (const backoff of backoffs.slice(2)) {
+      expect(backoff).toBeGreaterThanOrEqual(90);
+      expect(backoff).toBeLessThan(300);
+    }
   });
 
   it('retries a control plane it cannot reach', async () => {

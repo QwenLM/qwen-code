@@ -55,7 +55,7 @@ import {
   parseAllowOriginPatterns,
 } from './auth.js';
 import { gzipJsonResponses } from './gzip-response.js';
-import { isLoopbackBind } from './loopback-binds.js';
+import { formatHostForAuthority, isLoopbackBind } from './loopback-binds.js';
 import {
   CredentialStore,
   listenerIdentityOf,
@@ -2754,10 +2754,7 @@ export function createServeApp(
     const workUrl = process.env[HOSTED_HARNESS_WORK_URL_ENV];
     const { instanceId } = hostedHarness;
     if (workUrl !== undefined && instanceId !== undefined) {
-      const host =
-        opts.hostname.includes(':') && !opts.hostname.startsWith('[')
-          ? `[${opts.hostname}]`
-          : opts.hostname;
+      const host = formatHostForAuthority(opts.hostname);
       const stop = startHostedHarnessWorkPoll({
         workUrl: resolveHostedHarnessWorkUrl(workUrl),
         selfUrl: () => `http://${host}:${getPort()}`,

@@ -90,10 +90,12 @@ export function startHostedHarnessWorkPoll(options: {
   /** Cold-open slots a claim's load could take now; 0 while draining. */
   readonly freeSlots: () => number;
   readonly pauseMs?: number;
+  readonly retryCapMs?: number;
   readonly refusedMs?: number;
 }): () => Promise<void> {
   const { contract, token } = options;
   const pauseMs = options.pauseMs ?? 1_000;
+  const retryCapMs = options.retryCapMs ?? RETRY_CAP_MS;
   const refusedMs = options.refusedMs ?? 60_000;
   const pollUrl = new URL(POLL_PATH, options.workUrl);
   const stopping = new AbortController();
@@ -211,7 +213,7 @@ export function startHostedHarnessWorkPoll(options: {
       if ('failed' in outcome) {
         note(outcome.failed);
         await pause(retryMs);
-        retryMs = Math.min(retryMs * 2, RETRY_CAP_MS);
+        retryMs = Math.min(retryMs * 2, retryCapMs);
         continue;
       }
       note(undefined);

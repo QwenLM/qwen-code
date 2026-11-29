@@ -748,6 +748,23 @@ describe('idle suspension', () => {
     expect(statsOf(server).coldOpenStoreMs).toBeGreaterThanOrEqual(0);
   });
 
+  it('reports no free cold-open slots once the instance drains', async () => {
+    const server = await app(false, 'pod-a', true, { coldOpenLimit: 1 });
+    const freeSlots = () =>
+      (
+        server as Server & {
+          harnessRegistration: { freeColdOpenSlots: () => number };
+        }
+      ).harnessRegistration.freeColdOpenSlots();
+    expect(freeSlots()).toBe(1);
+    await headers(
+      supertest(server).post('/internal/hosted-harness/v1/instance:drain'),
+    )
+      .send({ operationId: randomUUID(), expectedBootId: BOOT_ID })
+      .expect(202);
+    expect(freeSlots()).toBe(0);
+  });
+
   it('a cap-refused create publishes nothing and leaves no opening debt', async () => {
     const server = await app(false, 'pod-a', true, { coldOpenLimit: 1 });
     let release!: () => void;
