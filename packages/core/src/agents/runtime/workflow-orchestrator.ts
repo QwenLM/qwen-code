@@ -90,6 +90,7 @@ import { resolveAgentExecutionBackend } from '../../subagents/execution-backend.
 import {
   GitWorktreeService,
   generateAgentWorktreeSlug,
+  worktreeHasWork,
   writeWorktreeSessionMarker,
 } from '../../services/gitWorktreeService.js';
 import { SyntheticOutputTool } from '../../tools/syntheticOutput.js';
@@ -1886,14 +1887,7 @@ async function cleanupWorkflowWorktree(
     worktreeRoot: isolation.worktreeRoot,
   });
   const [hasChanges, hasUnmerged] = await Promise.all([
-    wtService
-      .hasWorktreeChanges(isolation.path, { beforeRemoval: true })
-      .catch((error) => {
-        debugLogger.warn(
-          `[Workflow] hasWorktreeChanges failed for ${isolation.path}: ${error}`,
-        );
-        return true;
-      }),
+    worktreeHasWork(isolation.path, 'agent-completion'),
     wtService.hasUnmergedWorktreeCommits(isolation.slug).catch((error) => {
       debugLogger.warn(
         `[Workflow] hasUnmergedWorktreeCommits failed for ${isolation.slug}: ${error}`,

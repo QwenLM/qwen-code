@@ -2688,37 +2688,62 @@ describe('AgentTool', () => {
       { '.gitignore': 'reports/\n' },
     );
 
-    itInRepo(
-      'preserves an ignored report inside an initialized submodule',
-      async (repo) => {
+    for (const [title, initialize, writeReport] of [
+      [
+        'preserves an ignored report inside an initialized submodule',
+        true,
+        true,
+      ],
+      ['preserves a report inside an uninitialized submodule', false, true],
+      [
+        'removes a worktree with an empty uninitialized submodule',
+        false,
+        false,
+      ],
+    ] as const) {
+      itInRepo(title, async (repo) => {
         await withTempDir('qwen-report-submodule-', async (source) => {
           gitInit(source, { '.gitignore': 'result.csv\n' });
           const git = (cwd: string, ...args: string[]) =>
             execFileSync('git', ['-c', 'protocol.file.allow=always', ...args], {
               cwd,
-            });
+              encoding: 'utf8',
+            }).trim();
           git(repo, 'submodule', 'add', '-q', source, 'lib');
           git(repo, 'commit', '-qm', 'add submodule');
           vi.mocked(mockAgent.execute).mockImplementation(async () => {
             const worktree = childConfig().getWorkingDir();
-            git(worktree, 'submodule', 'update', '--init', '-q');
-            fs.writeFileSync(
-              path.join(worktree, 'lib/result.csv'),
-              'count\n7\n',
+            if (initialize)
+              git(worktree, 'submodule', 'update', '--init', '-q');
+            expect(fs.existsSync(path.join(worktree, 'lib/.git'))).toBe(
+              initialize,
             );
+            if (writeReport) {
+              fs.writeFileSync(
+                path.join(worktree, 'lib/result.csv'),
+                'count\n7\n',
+              );
+            }
           });
           const result = await run(fg({ isolation: 'worktree' }));
           const worktree = childConfig().getWorkingDir();
+          const branch = `worktree-${path.basename(worktree)}`;
           expect(result.error).toBeUndefined();
-          expect(textOf(result)).toContain(
-            `[worktree preserved: ${worktree} (branch `,
-          );
+          expect(fs.existsSync(worktree)).toBe(writeReport);
           expect(
-            fs.readFileSync(path.join(worktree, 'lib/result.csv'), 'utf8'),
-          ).toBe('count\n7\n');
+            git(repo, 'branch', '--format=%(refname:short)', '--list', branch),
+          ).toBe(writeReport ? branch : '');
+          if (writeReport) {
+            expect(textOf(result)).toContain(
+              `[worktree preserved: ${worktree} (branch ${branch})]`,
+            );
+            expect(
+              fs.readFileSync(path.join(worktree, 'lib/result.csv'), 'utf8'),
+            ).toBe('count\n7\n');
+          }
         });
-      },
-    );
+      });
+    }
 
     itInRepo(
       'cleans up an isolated worktree containing only a nested ignored directory link',

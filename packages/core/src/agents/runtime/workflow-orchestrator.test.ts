@@ -137,6 +137,7 @@ vi.mock('../../services/gitWorktreeService.js', async (importOriginal) => {
   return {
     ...actual,
     generateAgentWorktreeSlug: () => 'agent-deadbe1',
+    worktreeHasWork: vi.fn(async () => false),
     writeWorktreeSessionMarker: vi.fn(async () => {}),
     GitWorktreeService: vi.fn().mockImplementation(() => {
       const stub = worktreeStubs.makeStub();
@@ -4863,6 +4864,23 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
     await expect(isolated().result).rejects.toThrow(message);
   });
 
+  it('preserves the workflow checkout when the shared completion check finds work', async () => {
+    const { worktreeHasWork } = await import(
+      '../../services/gitWorktreeService.js'
+    );
+    vi.mocked(worktreeHasWork).mockResolvedValueOnce(true);
+    const removeUserWorktree = vi.fn();
+    await stubWorktree(() => ({ removeUserWorktree }));
+
+    const result = await isolated({ onCreate: ends('done') }).result;
+    const checkout = '/fake/repo/.qwen/worktrees/agent-deadbe1';
+    expect(worktreeHasWork).toHaveBeenCalledWith(checkout, 'agent-completion');
+    expect(String(result)).toContain(
+      `[worktree preserved: ${checkout} (branch worktree-agent-deadbe1)]`,
+    );
+    expect(removeUserWorktree).not.toHaveBeenCalled();
+  });
+
   // ─── isolation:'worktree' cleanup error branches ────────────────
   // R2 self-review (test-2, [major]): each removeUserWorktree outcome yields
   // its own preserved suffix, and none was tested.
@@ -4871,10 +4889,6 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
     [
       "isolation:'worktree' cleanup: removeUserWorktree failure preserves path+branch",
       () => ({
-        // Clean on both checks, so cleanup reaches the failing remove.
-        hasWorktreeChanges: vi
-          .fn(async () => false)
-          .mockImplementation(async () => false),
         removeUserWorktree: vi.fn(async () => ({
           success: false,
           error: 'simulated remove failure',
