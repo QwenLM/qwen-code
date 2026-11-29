@@ -21,6 +21,7 @@ import type { WebShellComposerInput } from '../customization';
 import type { CommandInfo } from '../adapters/types';
 import type { SkillInfo } from '../completions/slashCompletion';
 import { TOUCH_COMPOSER_QUERY } from './useIsTouchComposer';
+import { ArrowKeyHistoryContext } from '../WebShellContexts';
 import { createFakeIndexedDB } from '../test/fake-indexeddb';
 import { getComposerDraftSession } from './composer-draft-session';
 
@@ -167,6 +168,7 @@ async function mount({
   atWorkspaceCwd,
   expanded = false,
   shellModeEnabled,
+  arrowKeyHistoryEnabled,
   persistFileReferences,
   attachmentsEnabled,
   followupState,
@@ -185,6 +187,7 @@ async function mount({
   atWorkspaceCwd?: string;
   expanded?: boolean;
   shellModeEnabled?: boolean;
+  arrowKeyHistoryEnabled?: boolean;
   persistFileReferences?: boolean;
   attachmentsEnabled?: boolean;
   followupState?: UseComposerCoreOptions['followupState'];
@@ -204,9 +207,10 @@ async function mount({
   let currentComposerInput = composerInput;
   let currentComposerInputVersion = composerInput ? 1 : 0;
   let currentExpanded = expanded;
+  let currentArrowKeyHistoryEnabled = arrowKeyHistoryEnabled;
   let currentFollowupState = followupState;
   const render = () => {
-    root!.render(
+    const content = (
       <WebShellPortalRootContext.Provider value={null}>
         <I18nProvider language="en">
           <Harness
@@ -232,7 +236,18 @@ async function mount({
             onAcceptFollowup={onAcceptFollowup}
           />
         </I18nProvider>
-      </WebShellPortalRootContext.Provider>,
+      </WebShellPortalRootContext.Provider>
+    );
+    root!.render(
+      currentArrowKeyHistoryEnabled === undefined ? (
+        content
+      ) : (
+        <ArrowKeyHistoryContext.Provider
+          value={{ enabled: currentArrowKeyHistoryEnabled }}
+        >
+          {content}
+        </ArrowKeyHistoryContext.Provider>
+      ),
     );
   };
   await act(async () => {
@@ -240,6 +255,10 @@ async function mount({
   });
   return {
     onSubmit,
+    setArrowKeyHistoryEnabled(next: boolean | undefined) {
+      currentArrowKeyHistoryEnabled = next;
+      act(() => render());
+    },
     setComposerInput(next: WebShellComposerInput) {
       currentComposerInput = next;
       currentComposerInputVersion += 1;
@@ -1956,6 +1975,177 @@ describe('touch editing-row keys', () => {
     expect(el.scrollTop).toBe(600);
     styleSpy.mockRestore();
   });
+
+  it('cycles prompt history and restores the unsent draft via touch up/down keys', async () => {
+    mockTouchDevice();
+    localStorage.setItem(
+      'qwen-web-shell-history',
+      JSON.stringify(['first prompt', 'second prompt']),
+    );
+    await mount();
+
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('second prompt');
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('first prompt');
+    act(() => latest!.pressEditingKey('down'));
+    expect(latest!.mobileComposer!.value).toBe('second prompt');
+    act(() => latest!.pressEditingKey('down'));
+    expect(latest!.mobileComposer!.value).toBe('');
+
+    typeText('unsent draft');
+    textarea().setSelectionRange(12, 12);
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('second prompt');
+    act(() => latest!.pressEditingKey('down'));
+    expect(latest!.mobileComposer!.value).toBe('unsent draft');
+  });
+
+  it('clears draft composer tags on touch recall and restores them with the draft', async () => {
+    mockTouchDevice();
+    localStorage.setItem(
+      'qwen-web-shell-history',
+      JSON.stringify(['previous prompt']),
+    );
+    await mount();
+    typeText('draft prompt');
+    act(() => latest!.addTags([{ id: 'orders', value: 'orders' }]));
+    expect(latest!.composerTags.map((tag) => tag.id)).toEqual(['orders']);
+
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('previous prompt');
+    expect(latest!.composerTags).toHaveLength(0);
+
+    act(() => latest!.pressEditingKey('down'));
+    expect(latest!.mobileComposer!.value).toBe('draft prompt');
+    expect(latest!.composerTags.map((tag) => tag.id)).toEqual(['orders']);
+  });
+
+  it('saves the unsent draft to storage before the first touch recall', async () => {
+    mockTouchDevice();
+    localStorage.setItem(
+      'qwen-web-shell-history',
+      JSON.stringify(['older entry']),
+    );
+    await mount({ sessionId: 'session-a' });
+    typeText('unsent draft');
+    expect(localStorage.getItem(getSessionDraftKey('session-a'))).toBeNull();
+
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('older entry');
+    expect(localStorage.getItem(getSessionDraftKey('session-a'))).toBe(
+      'unsent draft',
+    );
+  });
+
+  it('moves caret across multiline draft rows before recalling history on touch up/down', async () => {
+    mockTouchDevice();
+    localStorage.setItem(
+      'qwen-web-shell-history',
+      JSON.stringify(['older entry']),
+    );
+    await mount();
+    const draft = 'line one\nline two';
+    typeText(draft);
+    textarea().setSelectionRange(draft.length, draft.length);
+
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe(draft);
+    expect(textarea().selectionStart).toBe(8);
+
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe(draft);
+    expect(textarea().selectionStart).toBe(0);
+
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('older entry');
+
+    act(() => latest!.pressEditingKey('down'));
+    expect(latest!.mobileComposer!.value).toBe(draft);
+  });
+
+  it('cycles shell history via touch up/down keys in shell mode', async () => {
+    mockTouchDevice();
+    localStorage.setItem(
+      'qwen-web-shell-history',
+      JSON.stringify(['prompt only']),
+    );
+    localStorage.setItem(
+      'qwen-web-shell-command-history',
+      JSON.stringify(['ls -la', 'git status']),
+    );
+    await mount({ shellModeEnabled: true });
+    act(() => latest!.setShellMode(true));
+
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('git status');
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('ls -la');
+    act(() => latest!.pressEditingKey('down'));
+    expect(latest!.mobileComposer!.value).toBe('git status');
+    act(() => latest!.pressEditingKey('down'));
+    expect(latest!.mobileComposer!.value).toBe('');
+  });
+
+  it('respects arrowKeyHistoryEnabled on touch up/down and restores draft if disabled mid-browse', async () => {
+    mockTouchDevice();
+    localStorage.setItem(
+      'qwen-web-shell-history',
+      JSON.stringify(['blocked entry']),
+    );
+    const mounted = await mount({ arrowKeyHistoryEnabled: false });
+
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('');
+
+    mounted.setArrowKeyHistoryEnabled(true);
+    typeText('my draft');
+    textarea().setSelectionRange(8, 8);
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('blocked entry');
+
+    mounted.setArrowKeyHistoryEnabled(false);
+    expect(latest!.mobileComposer!.value).toBe('my draft');
+  });
+
+  it('pages soft-wrapped single-line history entries in one tap while browsing', async () => {
+    mockTouchDevice();
+    const older = 'older prompt';
+    const wrapped = 'a'.repeat(24);
+    localStorage.setItem(
+      'qwen-web-shell-history',
+      JSON.stringify([older, wrapped]),
+    );
+    await mount();
+    const el = textarea();
+    el.style.border = '0';
+    Object.defineProperty(el, 'clientWidth', {
+      configurable: true,
+      value: 150,
+    });
+    const rectSpy = vi
+      .spyOn(Range.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: Range) {
+        return {
+          top: Math.floor(this.startOffset / 8) * 10,
+        } as DOMRect;
+      });
+    try {
+      act(() => latest!.pressEditingKey('up'));
+      expect(latest!.mobileComposer!.value).toBe(wrapped);
+      el.setSelectionRange(wrapped.length, wrapped.length);
+      // Even though `wrapped` wraps across 3 visual rows, one more Up steps
+      // straight to the older entry while paging history.
+      act(() => latest!.pressEditingKey('up'));
+      expect(latest!.mobileComposer!.value).toBe(older);
+      act(() => latest!.pressEditingKey('down'));
+      expect(latest!.mobileComposer!.value).toBe(wrapped);
+      act(() => latest!.pressEditingKey('down'));
+      expect(latest!.mobileComposer!.value).toBe('');
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
 });
 
 describe('mobile composer slash completion', () => {
@@ -2302,5 +2492,26 @@ describe('mobile composer slash completion', () => {
     act(() => latest!.pressEditingKey('slash'));
     expect(latest!.getText()).toBe('abc/');
     expect(latest!.slashMenu).toBeNull();
+  });
+
+  it('moves open mobile slashMenu selection on touch up/down instead of recalling history', async () => {
+    mockTouchDevice();
+    localStorage.setItem(
+      'qwen-web-shell-history',
+      JSON.stringify(['from history']),
+    );
+    await mount({ commands: sampleCommands, skills: sampleSkills });
+
+    act(() => latest!.pressEditingKey('slash'));
+    expect(latest!.slashMenu).not.toBeNull();
+    expect(latest!.slashMenu!.selectedIndex).toBe(0);
+
+    act(() => latest!.pressEditingKey('down'));
+    expect(latest!.slashMenu!.selectedIndex).toBe(1);
+    expect(latest!.getText()).toBe('/');
+
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.slashMenu!.selectedIndex).toBe(0);
+    expect(latest!.getText()).toBe('/');
   });
 });
