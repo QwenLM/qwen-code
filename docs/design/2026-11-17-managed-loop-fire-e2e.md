@@ -101,7 +101,13 @@ every-minute schedule fire on its own and drive a model turn?
    run mirror is its public lifecycle: `state: "completed"` settles from the
    wake turn's own committed result and proves the turn ran and completed.
 4. The fire's prompt must have reached the model in a streamed round whose
-   latest user text is the automation framing. The fake model answers that
+   client input is the automation framing. "Client input" is the newest user
+   message that is not **entirely** an injected context block: the runtime
+   appends its effective-permission snapshot as a trailing user message, so
+   reading the last user message plainly returns that block instead of the
+   turn (#18665). Only whole blocks are skipped — the wake round carries the
+   date reminder, the permission reminder and the framing as text parts of
+   **one** message, and keeping that mixed message is deliberate. The fake model answers that
    round with the wake marker and no tools, so the completed run proves the
    marker answer ran.
 5. The guard ties the two witnesses to one occurrence (decision D3) and the
@@ -117,7 +123,7 @@ every-minute schedule fire on its own and drive a model turn?
 
 The `--loop-fire` branch answers, in order: the classifier's block-schema side
 query with an allow (the same schema-match the skill arm uses); a wake round —
-the latest user text carries the `Scheduled automation:` framing header — with
+the client input carries the `Scheduled automation:` framing header — with
 the terminal marker content and no tool calls; a `/loop clear` round with
 `cron_delete` of the id the create result printed, then a confirmation; any
 other round with the `cron_create` fixture, then a confirmation once that
@@ -222,7 +228,7 @@ scheduleId)` so the meta-test can extract and execute it:
   mirror settles from the wake turn's own committed result, proving the
   harness-driven turn ran and completed (it does not ride the public turn
   event stream).
-- A streamed round's latest user message carries the framing with the minted
+- A streamed round's client input carries the framing with the minted
   id, `Trigger: scheduled`, the occurrence key and the prompt marker; the
   ledger row's `occurrence_key` appears verbatim in that framing.
 - The clear leg retires the minted id and the delete result states the
