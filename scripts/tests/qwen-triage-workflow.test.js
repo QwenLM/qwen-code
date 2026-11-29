@@ -7853,8 +7853,14 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(flat).toContain(
       '--trust-pr-head` after the maintainer approves that whole current head for this round',
     );
-    // The maintainer is the sole author of an other-fork approval comment;
-    // own and same-repository local trust deliberately needs no public URL.
+    expect(flat).toContain(
+      'records `basis` as `own-pr`, `same-repository`, or `external-fork` from the trusted snapshot',
+    );
+    expect(flat).toContain(
+      'does not require posting a public approval comment to the PR',
+    );
+    // Optional comment approvals still require the maintainer (never the round)
+    // to post the marked PR comment.
     expect(flat).toContain('**they**, never the round, post the PR comment');
     expect(flat).toContain('verify-pr-boundary-approval:');
     expect(flat).toContain('"round":<r from this --start>');
@@ -7900,7 +7906,7 @@ describe('qwen-triage verify hardening round 2', () => {
       'a self-chosen `container=<name>` string is a _declaration_, not an observed boundary',
     );
     expect(flat).toContain('"mode":"vm"');
-    expect(flat).toContain('Neither fact alone is an automatic waiver');
+    expect(flat).toContain('None of those origins is an automatic waiver');
     expect(flat).toContain(
       'a changed head or requested new round is a fresh decision',
     );
