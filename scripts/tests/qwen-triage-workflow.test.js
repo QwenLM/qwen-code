@@ -12826,6 +12826,18 @@ describe('qwen-triage automatic verify on push', () => {
     expect(precheck).toContain("github.event.action == 'ready_for_review'");
     expect(precheck).not.toContain('synchronize');
     expect(precheck).not.toContain('reopened');
+    // This skip has no arm of its own: its correctness rests entirely on
+    // authorize's fork clause reading the precheck DECISION, so a skipped
+    // precheck yields an empty decision and denies. Pin that dependency here
+    // rather than leaving it implicit — if the clause ever stops consulting
+    // the decision, a fork push would reach authorize unscreened.
+    const authorizeIf = doc().jobs.authorize.if;
+    expect(authorizeIf).toContain(
+      "needs.precheck-pr.outputs.decision == 'allow_triage'",
+    );
+    expect(authorizeIf).toContain(
+      'github.event.pull_request.head.repo.full_name == github.repository',
+    );
   });
 
   it('authorizes both trigger shapes from one output, with matching groups', () => {
