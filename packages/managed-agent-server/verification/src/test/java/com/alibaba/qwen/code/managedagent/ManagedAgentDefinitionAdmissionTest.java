@@ -429,7 +429,8 @@ class ManagedAgentDefinitionAdmissionTest {
         content.putObject("hook_catalog").put("catalog_id", "review")
                 .put("catalog_revision", 9_007_199_254_740_990L)
                 .put("definition_digest", "a".repeat(64));
-        String agentId = define(tenant, "create-at-ceiling", content.toString()).get("id").asText();
+        String atCeiling = content.toString();
+        String agentId = define(tenant, "create-at-ceiling", atCeiling).get("id").asText();
 
         content.withObjectProperty("hook_catalog").put("catalog_revision", 9_007_199_254_740_991L);
         String legacyJson = content.toString();
@@ -442,18 +443,30 @@ class ManagedAgentDefinitionAdmissionTest {
                 .andExpect(jsonPath("$.error.code").value("agent_definition_unsupported"))
                 .andExpect(jsonPath("$.error.field").value("hook_catalog"));
 
-        String legacyAgentId = "agent_" + "8".repeat(32);
+        String legacyAgentId = define(tenant, "legacy-create", atCeiling).get("id").asText();
         var legacyContent = mapper.convertValue(content,
                 new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
         var digests = new RequestDigests();
         String requestDigest = digests.digest(Map.of("operation", "create", "definition", legacyContent));
-        definitions.create(tenant, "legacy-create", requestDigest, legacyAgentId,
-                digests.digest(legacyContent).substring("sha256:".length()), legacyJson, 1L);
+        // Recreate a receipt and revision written before the pin ceiling existed.
+        jdbc.update("UPDATE ma_agent_definition SET digest=?, definition_json=? WHERE tenant_id=? AND agent_id=?",
+                digests.digest(legacyContent).substring("sha256:".length()), legacyJson, tenant, legacyAgentId);
+        jdbc.update("UPDATE ma_request_receipt SET request_digest=? WHERE tenant_id=? AND agent_id=?",
+                requestDigest, tenant, legacyAgentId);
         assertThat(define(tenant, "legacy-create", legacyJson).get("id").asText()).isEqualTo(legacyAgentId);
 
         register(tenant, "ws-a", "storage-a");
         grant(tenant, "ws-a", "actor", true);
         createBound(tenant, legacyAgentId, null, "session-for-legacy-pin").andExpect(status().isAccepted());
+
+        content.put("instructions", "Updated instructions");
+        String carried = content.toString();
+        assertThat(define(tenant, "carry-forward", legacyAgentId, carried).get("revision").asText()).isEqualTo("2");
+        content.withObjectProperty("hook_catalog").put("definition_digest", "b".repeat(64));
+        refusedPinUpdate(tenant, legacyAgentId, "changed-digest", content.toString(), "hook_catalog");
+        define(tenant, "remove-pin", legacyAgentId, FILES_DEFINITION);
+        refusedPinUpdate(tenant, legacyAgentId, "reintroduce", carried, "hook_catalog");
+        assertThat(define(tenant, "carry-forward", legacyAgentId, carried).get("revision").asText()).isEqualTo("2");
 
         content.remove("hook_catalog");
         content.putArray("mcp_servers").addObject().put("server_id", "docs")
@@ -467,6 +480,44 @@ class ManagedAgentDefinitionAdmissionTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("agent_definition_unsupported"))
                 .andExpect(jsonPath("$.error.field").value("mcp_servers"));
+    }
+
+    @Test
+    void legacyMcpPinsCanMoveWithinTheListButCannotBeCopiedOrRetargeted() throws Exception {
+        String tenant = tenant();
+        var content = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(FILES_DEFINITION);
+        var servers = content.putArray("mcp_servers");
+        var legacy = servers.addObject().put("server_id", "docs").put("server_revision", 1L)
+                .put("definition_digest", "a".repeat(64));
+        var other = servers.addObject().put("server_id", "search").put("server_revision", 1L)
+                .put("definition_digest", "b".repeat(64));
+        String agentId = define(tenant, "seed", content.toString()).get("id").asText();
+        legacy.put("server_revision", 9_007_199_254_740_991L);
+        var digests = new RequestDigests();
+        var legacyContent = mapper.convertValue(content,
+                new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+        jdbc.update("UPDATE ma_agent_definition SET digest=?, definition_json=? WHERE tenant_id=? AND agent_id=?",
+                digests.digest(legacyContent).substring("sha256:".length()), content.toString(), tenant, agentId);
+
+        servers.removeAll().add(other).add(legacy);
+        assertThat(define(tenant, "reorder", agentId, content.toString()).get("revision").asText()).isEqualTo("2");
+        servers.add(legacy.deepCopy());
+        refusedPinUpdate(tenant, agentId, "duplicate", content.toString(), "mcp_servers");
+        servers.remove(2);
+        legacy.put("server_id", "another-server");
+        refusedPinUpdate(tenant, agentId, "retarget", content.toString(), "mcp_servers");
+    }
+
+    private void refusedPinUpdate(String tenant, String agentId, String key, String definition, String field)
+            throws Exception {
+        mvc.perform(post("/v1/agents/" + agentId)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", key)
+                        .principal(actor(tenant, "actor"))
+                        .contentType(MediaType.APPLICATION_JSON).content(definition))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("agent_definition_unsupported"))
+                .andExpect(jsonPath("$.error.field").value(field));
     }
 
     @Test

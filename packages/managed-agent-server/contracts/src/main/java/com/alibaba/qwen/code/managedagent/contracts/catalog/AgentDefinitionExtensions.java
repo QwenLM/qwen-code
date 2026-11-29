@@ -122,24 +122,32 @@ public final class AgentDefinitionExtensions {
         return bytes;
     }
 
-    /** Only new writes reject over-ceiling pins. Other checks depend on the Session's profile. */
-    public static void requireWritablePinRevisions(List<Map<String, Object>> servers, Map<String, Object> hooks) {
-        if (servers != null) {
-            for (Map<String, Object> server : servers) {
-                if (server != null) {
-                    requireWritableRevision(server.get("server_revision"), "mcp_servers");
+    /** An update may carry the same legacy pin once for each occurrence in its predecessor. */
+    public static void requireWritablePinRevisions(Map<String, Object> content, Map<String, Object> previous) {
+        if (content.get("mcp_servers") instanceof List<?> servers) {
+            List<?> remaining = previous.get("mcp_servers") instanceof List<?> old
+                    ? new ArrayList<>(old) : new ArrayList<>();
+            for (Object server : servers) {
+                if (overCeiling(server, "server_revision")) {
+                    if (!remaining.remove(server)) {
+                        throw unsupported("mcp_servers");
+                    }
+                    pin(server, "server", "mcp_servers", true);
                 }
             }
         }
-        if (hooks != null) {
-            requireWritableRevision(hooks.get("catalog_revision"), "hook_catalog");
+        Object hooks = content.get("hook_catalog");
+        if (overCeiling(hooks, "catalog_revision")) {
+            if (!hooks.equals(previous.get("hook_catalog"))) {
+                throw unsupported("hook_catalog");
+            }
+            pin(hooks, "catalog", "hook_catalog", true);
         }
     }
 
-    private static void requireWritableRevision(Object value, String field) {
-        if (value instanceof Number revision && revision.doubleValue() > ManagedSessionStoreModels.MAX_SAFE_COUNTER) {
-            throw unsupported(field);
-        }
+    private static boolean overCeiling(Object pin, String key) {
+        return pin instanceof Map<?, ?> fields && fields.get(key) instanceof Number revision
+                && revision.doubleValue() > ManagedSessionStoreModels.MAX_SAFE_COUNTER;
     }
 
     public static List<Map<String, Object>> mcpServers(Object value, String profile) {
