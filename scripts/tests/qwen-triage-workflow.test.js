@@ -11383,19 +11383,19 @@ describe('qwen-triage verify round-3 hardening', () => {
   // `runuser` is stubbed to drop its own arguments and exec the rest (which
   // keeps the genuine `env -u ...` stripping in the path under test),
   // `chown` and `curl` are no-ops, and `npm` fails a set number of times.
-  const runPrepare = (jobName, { failures, resultsDir }) => {
+  // Shared scaffold for executing the real `Install and build PR app` step:
+  // writes the `runuser`/`chown`/`curl` stubs and runs `bash -c` against an
+  // isolated temp dir with `QWEN_SKIP_PREPARE` stripped from the inherited
+  // env so callers supply only their own `corepack`/`npm` stubs and fixtures.
+  const runPrepareScaffold = (jobName, resultsDir, setup) => {
     const script = stepIn(jobName, 'Install and build PR app')
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
-    expect(script).toBeTruthy();
-    const dir = mkdtempSync(join(tmpdir(), 'prepare-retry-'));
+    expect(script, jobName).toBeTruthy();
+    const dir = mkdtempSync(join(tmpdir(), 'prepare-step-'));
     try {
       const work = join(dir, 'work');
-      // Stands in for what a failed attempt leaves behind: the retry must
-      // clear it, since pnpm install (unlike npm ci) keeps node_modules.
-      mkdirSync(join(work, 'node_modules', 'stale'), { recursive: true });
-      const calls = join(dir, 'install-calls');
-      writeFileSync(calls, '');
+      mkdirSync(work, { recursive: true });
       writeFileSync(
         join(dir, 'runuser'),
         [
@@ -11406,6 +11406,48 @@ describe('qwen-triage verify round-3 hardening', () => {
         ].join('\n'),
         { mode: 0o755 },
       );
+      for (const noop of ['chown', 'curl']) {
+        writeFileSync(join(dir, noop), '#!/usr/bin/env bash\nexit 0\n', {
+          mode: 0o755,
+        });
+      }
+      const { extraEnv = {}, readExtra } = setup({ dir, work });
+      const out = join(dir, 'step-output');
+      writeFileSync(out, '');
+      const baseEnv = { ...process.env };
+      delete baseEnv.QWEN_SKIP_PREPARE;
+      const res = spawnSync('bash', ['-c', script], {
+        cwd: work,
+        encoding: 'utf8',
+        env: {
+          ...baseEnv,
+          PATH: `${dir}:${process.env.PATH}`,
+          RUNNER_TEMP: dir,
+          GITHUB_WORKSPACE: work,
+          GITHUB_OUTPUT: out,
+          GITHUB_STEP_SUMMARY: '/dev/null',
+          ...extraEnv,
+        },
+      });
+      return {
+        status: res.status,
+        stderr: res.stderr,
+        output: readFileSync(out, 'utf8'),
+        log: readFileSync(join(dir, resultsDir, 'prepare.log'), 'utf8'),
+        ...(readExtra ? readExtra() : {}),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const runPrepare = (jobName, { failures, resultsDir }) =>
+    runPrepareScaffold(jobName, resultsDir, ({ dir, work }) => {
+      // Stands in for what a failed attempt leaves behind: the retry must
+      // clear it, since pnpm install (unlike npm ci) keeps node_modules.
+      mkdirSync(join(work, 'node_modules', 'stale'), { recursive: true });
+      const calls = join(dir, 'install-calls');
+      writeFileSync(calls, '');
       writeFileSync(
         join(dir, 'corepack'),
         [
@@ -11427,41 +11469,19 @@ describe('qwen-triage verify round-3 hardening', () => {
       writeFileSync(join(dir, 'npm'), '#!/usr/bin/env bash\nexit 0\n', {
         mode: 0o755,
       });
-      for (const noop of ['chown', 'curl']) {
-        writeFileSync(join(dir, noop), '#!/usr/bin/env bash\nexit 0\n', {
-          mode: 0o755,
-        });
-      }
-      const out = join(dir, 'step-output');
-      writeFileSync(out, '');
-      const res = spawnSync('bash', ['-c', script], {
-        cwd: work,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          PATH: `${dir}:${process.env.PATH}`,
+      return {
+        extraEnv: {
           INSTALL_CALLS: calls,
           INSTALL_FAILURES: String(failures),
-          RUNNER_TEMP: dir,
-          GITHUB_WORKSPACE: work,
-          GITHUB_OUTPUT: out,
-          GITHUB_STEP_SUMMARY: '/dev/null',
         },
-      });
-      return {
-        status: res.status,
-        stderr: res.stderr,
-        output: readFileSync(out, 'utf8'),
-        attempts: readFileSync(calls, 'utf8').trim()
-          ? readFileSync(calls, 'utf8').trim().split('\n').length
-          : 0,
-        log: readFileSync(join(dir, resultsDir, 'prepare.log'), 'utf8'),
-        staleLeft: existsSync(join(work, 'node_modules', 'stale')),
+        readExtra: () => ({
+          attempts: readFileSync(calls, 'utf8').trim()
+            ? readFileSync(calls, 'utf8').trim().split('\n').length
+            : 0,
+          staleLeft: existsSync(join(work, 'node_modules', 'stale')),
+        }),
       };
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  };
+    });
 
   for (const [jobName, resultsDir] of [
     ['verify', 'verify-results'],
@@ -11508,6 +11528,123 @@ describe('qwen-triage verify round-3 hardening', () => {
       expect(build).not.toContain('while :;');
       expect(build).not.toContain('build_attempt');
     }
+  });
+
+  // Skipping scripts/prepare.js during `pnpm install` is load-bearing in BOTH
+  // lanes: without QWEN_SKIP_PREPARE=1, `pnpm install` invokes prepare.js
+  // which runs a full `npm run build` + `npm run bundle`, and then the step
+  // runs a SECOND full `npm run build` (~22-25m observed on hz14-hz16). Worse,
+  // a deterministic compile error fails inside `pnpm install`, triggering the
+  // ETXTBSY retry loop (wiping node_modules and compiling twice) and reporting
+  // `failure_phase=install` instead of `build`.
+  //
+  // The stub mirrors scripts/prepare.js: when `corepack pnpm install` runs
+  // without QWEN_SKIP_PREPARE=1/true, it invokes `npm run build` itself. The
+  // test deliberately does NOT inject QWEN_SKIP_PREPARE into the outer shell,
+  // so both the step `env:` declaration AND the explicit inline assignment on
+  // `pnpm install` are witnessed independently.
+  it('skips prepare build during pnpm install so build runs once and misattribution cannot happen', () => {
+    const parsed = parse(workflow);
+    for (const [jobName, resultsDir] of [
+      ['verify', 'verify-results'],
+      ['tmux-testing', 'tmux-results'],
+    ]) {
+      const prepareStep = parsed.jobs[jobName].steps.find(
+        (s) => s.name === 'Install and build PR app',
+      );
+      expect(prepareStep.env?.QWEN_SKIP_PREPARE, jobName).toBe('1');
+
+      const runWithPrepareModel = ({ buildFail }) => {
+        const res = runPrepareScaffold(jobName, resultsDir, ({ dir }) => {
+          const installLog = join(dir, 'install-calls');
+          const buildLog = join(dir, 'build-calls');
+          writeFileSync(installLog, '');
+          writeFileSync(buildLog, '');
+          writeFileSync(
+            join(dir, 'npm'),
+            [
+              '#!/usr/bin/env bash',
+              'if [ "$1 $2" = "run build" ]; then',
+              '  printf "build\\n" >> "$BUILD_CALLS"',
+              '  if [ "${STUB_BUILD_FAIL:-0}" = "1" ]; then exit 1; fi',
+              'fi',
+              'exit 0',
+            ].join('\n'),
+            { mode: 0o755 },
+          );
+          // Mirrors scripts/prepare.js: runs `npm run build` during install
+          // whenever QWEN_SKIP_PREPARE is not '1' or 'true'.
+          writeFileSync(
+            join(dir, 'corepack'),
+            [
+              '#!/usr/bin/env bash',
+              'if [ "$1 $2" = "pnpm install" ]; then',
+              '  printf "install\\n" >> "$INSTALL_CALLS"',
+              "  skip=\"$(printf '%s' \"${QWEN_SKIP_PREPARE:-}\" | tr '[:upper:]' '[:lower:]')\"",
+              '  if [ "$skip" != "1" ] && [ "$skip" != "true" ]; then',
+              '    npm run build || exit $?',
+              '  fi',
+              'fi',
+              'exit 0',
+            ].join('\n'),
+            { mode: 0o755 },
+          );
+          const count = (p) => {
+            const t = readFileSync(p, 'utf8').trim();
+            return t ? t.split('\n').length : 0;
+          };
+          return {
+            extraEnv: {
+              INSTALL_CALLS: installLog,
+              BUILD_CALLS: buildLog,
+              STUB_BUILD_FAIL: buildFail ? '1' : '0',
+            },
+            readExtra: () => ({
+              installs: count(installLog),
+              builds: count(buildLog),
+            }),
+          };
+        });
+        expect(res.status, `${jobName}: ${res.stderr}`).toBe(0);
+        return res;
+      };
+
+      // Healthy PR: install runs once, build runs ONCE (not twice).
+      const ok = runWithPrepareModel({ buildFail: false });
+      expect(ok.installs, `${jobName} healthy installs`).toBe(1);
+      expect(ok.builds, `${jobName} healthy builds`).toBe(1);
+      expect(ok.output, `${jobName} healthy verdict`).not.toContain('verdict=');
+
+      // Deterministic compile error: must NOT trigger the install retry loop,
+      // must compile only once, and must attribute failure_phase=build.
+      const brokenBuild = runWithPrepareModel({ buildFail: true });
+      expect(brokenBuild.installs, `${jobName} compile-err installs`).toBe(1);
+      expect(brokenBuild.builds, `${jobName} compile-err builds`).toBe(1);
+      expect(brokenBuild.output, `${jobName} compile-err verdict`).toContain(
+        'verdict=fail',
+      );
+      expect(brokenBuild.output, `${jobName} compile-err phase`).toContain(
+        'failure_phase=build',
+      );
+      expect(brokenBuild.output, `${jobName} compile-err phase`).not.toContain(
+        'failure_phase=install',
+      );
+      expect(brokenBuild.log, `${jobName} compile-err log`).not.toContain(
+        'retrying once',
+      );
+    }
+
+    // Skipping prepare also skips `npm run bundle`, so a fresh runner does not
+    // have `dist/cli.js`. The tmux skill must tell agents to run `npm run
+    // bundle` before launching `node dist/cli.js`.
+    const tmuxSkill = readFileSync(
+      '.qwen/skills/tmux-real-user-testing/SKILL.md',
+      'utf8',
+    );
+    const bundleIdx = tmuxSkill.indexOf('npm run bundle');
+    const cliBundleIdx = tmuxSkill.indexOf('node dist/cli.js');
+    expect(bundleIdx).toBeGreaterThan(-1);
+    expect(cliBundleIdx).toBeGreaterThan(bundleIdx);
   });
 
   // The verify comment's retry clause is rendered for real by the publish
@@ -12325,6 +12462,43 @@ describe('qwen-triage pnpm store producer', () => {
     for (const jobName of ['verify', 'tmux-testing']) {
       expect(stepIn(jobName, 'Restore pnpm store')).toContain(
         `actions/cache/restore@${sha}`,
+      );
+    }
+  });
+
+  it('re-seeds on a schedule and skips install/save when the cache entry is still present', () => {
+    const parsed = parse(cacheProducerWorkflow);
+    expect(parsed.on.schedule).toEqual([{ cron: '17 */6 * * *' }]);
+    expect(parsed.concurrency?.group).toBe('pnpm-store-producer');
+    expect(parsed.concurrency?.['cancel-in-progress']).toBe(false);
+
+    const steps = parsed.jobs.save.steps;
+    const lookupIdx = steps.findIndex((s) => s.id === 'lookup');
+    const populateIdx = steps.findIndex(
+      (s) => s.name === 'Populate pnpm store',
+    );
+    const saveIdx = steps.findIndex((s) =>
+      s.uses?.startsWith('actions/cache/save@'),
+    );
+    expect(lookupIdx).toBeGreaterThan(-1);
+    expect(lookupIdx).toBeLessThan(populateIdx);
+    const lookup = steps[lookupIdx];
+    const save = steps[saveIdx];
+    expect(lookup.uses).toBe(
+      'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
+    );
+    expect(lookup['continue-on-error']).toBe(true);
+    expect(lookup.with['lookup-only']).toBe(true);
+    expect(lookup.with.path).toBe(save.with.path);
+    expect(lookup.with.key).toBe(save.with.key);
+    for (const name of [
+      'Isolate the corepack cache',
+      'Populate pnpm store',
+      'Save pnpm store',
+    ]) {
+      const stepDef = steps.find((s) => s.name === name);
+      expect(stepDef?.if, name).toBe(
+        "steps.lookup.outputs.cache-hit != 'true'",
       );
     }
   });
