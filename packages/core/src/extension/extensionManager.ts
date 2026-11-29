@@ -4072,8 +4072,8 @@ export class ExtensionManager {
     signal?: AbortSignal,
     schedule: <T>(task: () => Promise<T>) => Promise<T> = async (task) =>
       await task(),
+    extensions: readonly Extension[] = this.getLoadedExtensions(),
   ): Promise<void> {
-    const extensions = this.getExtensionsForUpdate();
     const promises: Array<Promise<void>> = [];
     for (const extension of extensions) {
       if (!extension.installMetadata) {

@@ -116,6 +116,9 @@ export async function handleUpdate(args: UpdateArgs) {
             processed: true, // No need to process as we will force the update.
           });
         },
+        undefined,
+        undefined,
+        extensions,
       );
       let updateInfos = await extensionManager.updateAllUpdatableExtensions(
         extensionState,

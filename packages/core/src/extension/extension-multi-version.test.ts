@@ -285,12 +285,20 @@ describe('single-store multi-version extensions', () => {
     expect(
       manager.getLoadedExtensions().map((extension) => extension.id),
     ).toEqual([slot.id]);
-    expect(
-      manager.getExtensionsForUpdate().map((extension) => extension.id),
-    ).toEqual([primary.id]);
+    const checked = vi.fn();
+    await manager.checkForAllExtensionUpdates(checked);
+    expect(checked).toHaveBeenLastCalledWith(
+      'foo',
+      ExtensionUpdateState.NOT_UPDATABLE,
+    );
+    const candidates = manager.getExtensionsForUpdate();
+    expect(candidates.map((extension) => extension.id)).toEqual([primary.id]);
     const states = new Map<string, ExtensionUpdateStatus>();
-    await manager.checkForAllExtensionUpdates((name, status) =>
-      states.set(name, { status, processed: true }),
+    await manager.checkForAllExtensionUpdates(
+      (name, status) => states.set(name, { status, processed: true }),
+      undefined,
+      undefined,
+      candidates,
     );
     expect(states.get('foo')?.status).toBe(
       ExtensionUpdateState.UPDATE_AVAILABLE,
