@@ -355,7 +355,7 @@ const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   // Gemini 2.5 Pro, Flash and Flash-Lite: 64K. The image, TTS, live and
   // native-audio variants keep the 8K fallback below.
   [
-    /^gemini-2[.-]5-(?:pro|flash(?:-lite)?)(?!-(?:image|tts|live|native-audio))(?:-|$)/,
+    /^(?!.*-(?:image|tts|live|native-audio))gemini-2[.-]5-(?:pro|flash(?:-lite)?)(?:-|$)/,
     LIMITS['64k'],
   ],
   [/^gemini-/, LIMITS['8k']], // Gemini fallback (1.5, 2.0): 8K

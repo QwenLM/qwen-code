@@ -523,6 +523,13 @@ describe('tokenLimit with output type', () => {
         tokenLimit('gemini-2.5-flash-native-audio-preview-09-2025', 'output'),
       ).toBe(8192);
       expect(tokenLimit('gemini-2.5-flash-live-preview', 'output')).toBe(8192);
+      expect(tokenLimit('gemini-2.5-flash-lite-tts', 'output')).toBe(8192);
+      expect(
+        tokenLimit(
+          'gemini-2.5-flash-exp-native-audio-thinking-dialog',
+          'output',
+        ),
+      ).toBe(8192);
       expect(tokenLimit('gemini-2.5-flash-lite-preview-06-17', 'output')).toBe(
         65536,
       );

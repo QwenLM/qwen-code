@@ -1776,7 +1776,7 @@ describe('BaseLlmClient', () => {
       expect(sentBudget()).toBeUndefined();
     });
 
-    it('does not cap a Gemini side query at the stale 8k output row', async () => {
+    it('does not cap a Gemini side query at the 8k fallback output row', async () => {
       // The Gemini/Vertex wire (`llm-content-generator.ts`) and the OpenAI
       // Responses wire (`responses-pipeline.ts`) never consulted
       // `defaultOutputCeiling`, so they sent no output limit at all. Emitting
