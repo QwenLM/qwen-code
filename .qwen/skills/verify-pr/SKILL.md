@@ -251,19 +251,23 @@ requirement. The shapes:
   compatibility with already-installed watches, omitting `--execution`
   defaults to `container`; it never means host/VM and never mints a
   declaration without the in-boundary gate.
-- **Local trusted-head approval for the maintainer's own PR or a
-  same-repository collaboration PR:** pass the explicit `--trust-pr-head`
-  after the maintainer approves that whole current head for this round. The
-  command is their local approval; it does not need a public comment. Prepare
-  resolves `gh api user`, verifies that login has `admin | maintain | write`
-  on the target repository, and accepts only `author.login == that login` or
-  `isCrossRepository == false`. Neither fact alone is an automatic waiver.
-  The flag trusts collaborator commits on that head too, so a changed head or
-  requested new round is a fresh decision. Never add it because a PR title,
-  branch name or origin looks familiar, never infer it just from authorship,
-  and never let an unattended watch apply it to unknown future heads.
-- **Approval comment for any other fork:** first register an unused positive
-  round, even on a fresh round:
+- **Local trusted-head approval (own PR, same-repository PR, or external
+  fork PR):** pass the explicit `--trust-pr-head` after the maintainer
+  approves that whole current head for this round. Choosing to run on the
+  maintainer's own host or VM is a private local decision; it does not
+  require posting a public approval comment to the PR. Prepare resolves
+  `gh api user`, verifies that login has `admin | maintain | write` on the
+  target repository, and records `basis` as `own-pr`, `same-repository`, or
+  `external-fork` from the trusted snapshot. None of those origins is an
+  automatic waiver. The flag trusts every commit on that head (including
+  external or collaborator commits), so a changed head or requested new
+  round is a fresh decision. Never add it because a PR title, branch name
+  or origin looks familiar, never infer it just from authorship, and never
+  let an unattended watch apply it to unknown future heads.
+- **Optional approval comment on the PR (alternative to `--trust-pr-head`):**
+  when the maintainer prefers to record approval as a public PR comment
+  (for example, approving a run for another operator), first register an
+  unused positive round, even on a fresh round:
 
   ```text
   node <trusted-clone>/scripts/verify-pr-watch-state.mjs <n> --start --head <40hex> --round <r> --repo <owner>/<repo> --state-root "<trusted-dir>"
