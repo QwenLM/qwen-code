@@ -11374,19 +11374,19 @@ describe('qwen-triage verify round-3 hardening', () => {
   // `runuser` is stubbed to drop its own arguments and exec the rest (which
   // keeps the genuine `env -u ...` stripping in the path under test),
   // `chown` and `curl` are no-ops, and `npm` fails a set number of times.
-  const runPrepare = (jobName, { failures, resultsDir }) => {
+  // Shared scaffold for executing the real `Install and build PR app` step:
+  // writes the `runuser`/`chown`/`curl` stubs and runs `bash -c` against an
+  // isolated temp dir with `QWEN_SKIP_PREPARE` stripped from the inherited
+  // env so callers supply only their own `corepack`/`npm` stubs and fixtures.
+  const runPrepareScaffold = (jobName, resultsDir, setup) => {
     const script = stepIn(jobName, 'Install and build PR app')
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
-    expect(script).toBeTruthy();
-    const dir = mkdtempSync(join(tmpdir(), 'prepare-retry-'));
+    expect(script, jobName).toBeTruthy();
+    const dir = mkdtempSync(join(tmpdir(), 'prepare-step-'));
     try {
       const work = join(dir, 'work');
-      // Stands in for what a failed attempt leaves behind: the retry must
-      // clear it, since pnpm install (unlike npm ci) keeps node_modules.
-      mkdirSync(join(work, 'node_modules', 'stale'), { recursive: true });
-      const calls = join(dir, 'install-calls');
-      writeFileSync(calls, '');
+      mkdirSync(work, { recursive: true });
       writeFileSync(
         join(dir, 'runuser'),
         [
@@ -11397,6 +11397,48 @@ describe('qwen-triage verify round-3 hardening', () => {
         ].join('\n'),
         { mode: 0o755 },
       );
+      for (const noop of ['chown', 'curl']) {
+        writeFileSync(join(dir, noop), '#!/usr/bin/env bash\nexit 0\n', {
+          mode: 0o755,
+        });
+      }
+      const { extraEnv = {}, readExtra } = setup({ dir, work });
+      const out = join(dir, 'step-output');
+      writeFileSync(out, '');
+      const baseEnv = { ...process.env };
+      delete baseEnv.QWEN_SKIP_PREPARE;
+      const res = spawnSync('bash', ['-c', script], {
+        cwd: work,
+        encoding: 'utf8',
+        env: {
+          ...baseEnv,
+          PATH: `${dir}:${process.env.PATH}`,
+          RUNNER_TEMP: dir,
+          GITHUB_WORKSPACE: work,
+          GITHUB_OUTPUT: out,
+          GITHUB_STEP_SUMMARY: '/dev/null',
+          ...extraEnv,
+        },
+      });
+      return {
+        status: res.status,
+        stderr: res.stderr,
+        output: readFileSync(out, 'utf8'),
+        log: readFileSync(join(dir, resultsDir, 'prepare.log'), 'utf8'),
+        ...(readExtra ? readExtra() : {}),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const runPrepare = (jobName, { failures, resultsDir }) =>
+    runPrepareScaffold(jobName, resultsDir, ({ dir, work }) => {
+      // Stands in for what a failed attempt leaves behind: the retry must
+      // clear it, since pnpm install (unlike npm ci) keeps node_modules.
+      mkdirSync(join(work, 'node_modules', 'stale'), { recursive: true });
+      const calls = join(dir, 'install-calls');
+      writeFileSync(calls, '');
       writeFileSync(
         join(dir, 'corepack'),
         [
@@ -11418,41 +11460,19 @@ describe('qwen-triage verify round-3 hardening', () => {
       writeFileSync(join(dir, 'npm'), '#!/usr/bin/env bash\nexit 0\n', {
         mode: 0o755,
       });
-      for (const noop of ['chown', 'curl']) {
-        writeFileSync(join(dir, noop), '#!/usr/bin/env bash\nexit 0\n', {
-          mode: 0o755,
-        });
-      }
-      const out = join(dir, 'step-output');
-      writeFileSync(out, '');
-      const res = spawnSync('bash', ['-c', script], {
-        cwd: work,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          PATH: `${dir}:${process.env.PATH}`,
+      return {
+        extraEnv: {
           INSTALL_CALLS: calls,
           INSTALL_FAILURES: String(failures),
-          RUNNER_TEMP: dir,
-          GITHUB_WORKSPACE: work,
-          GITHUB_OUTPUT: out,
-          GITHUB_STEP_SUMMARY: '/dev/null',
         },
-      });
-      return {
-        status: res.status,
-        stderr: res.stderr,
-        output: readFileSync(out, 'utf8'),
-        attempts: readFileSync(calls, 'utf8').trim()
-          ? readFileSync(calls, 'utf8').trim().split('\n').length
-          : 0,
-        log: readFileSync(join(dir, resultsDir, 'prepare.log'), 'utf8'),
-        staleLeft: existsSync(join(work, 'node_modules', 'stale')),
+        readExtra: () => ({
+          attempts: readFileSync(calls, 'utf8').trim()
+            ? readFileSync(calls, 'utf8').trim().split('\n').length
+            : 0,
+          staleLeft: existsSync(join(work, 'node_modules', 'stale')),
+        }),
       };
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  };
+    });
 
   for (const [jobName, resultsDir] of [
     ['verify', 'verify-results'],
@@ -11525,30 +11545,12 @@ describe('qwen-triage verify round-3 hardening', () => {
       );
       expect(prepareStep.env?.QWEN_SKIP_PREPARE, jobName).toBe('1');
 
-      const script = stepIn(jobName, 'Install and build PR app')
-        .match(/run: \|-\n([\s\S]*)$/)?.[1]
-        .replace(/^ {10}/gm, '');
-      expect(script, jobName).toBeTruthy();
-
       const runWithPrepareModel = ({ buildFail }) => {
-        const dir = mkdtempSync(join(tmpdir(), 'prepare-skip-'));
-        try {
-          const work = join(dir, 'work');
-          mkdirSync(work, { recursive: true });
+        const res = runPrepareScaffold(jobName, resultsDir, ({ dir }) => {
           const installLog = join(dir, 'install-calls');
           const buildLog = join(dir, 'build-calls');
           writeFileSync(installLog, '');
           writeFileSync(buildLog, '');
-          writeFileSync(
-            join(dir, 'runuser'),
-            [
-              '#!/usr/bin/env bash',
-              'while [ "$#" -gt 0 ] && [ "$1" != \'--\' ]; do shift; done',
-              'shift || true',
-              'exec "$@"',
-            ].join('\n'),
-            { mode: 0o755 },
-          );
           writeFileSync(
             join(dir, 'npm'),
             [
@@ -11578,44 +11580,24 @@ describe('qwen-triage verify round-3 hardening', () => {
             ].join('\n'),
             { mode: 0o755 },
           );
-          for (const noop of ['chown', 'curl']) {
-            writeFileSync(join(dir, noop), '#!/usr/bin/env bash\nexit 0\n', {
-              mode: 0o755,
-            });
-          }
-          const out = join(dir, 'step-output');
-          writeFileSync(out, '');
-          const env = { ...process.env };
-          delete env.QWEN_SKIP_PREPARE;
-          const res = spawnSync('bash', ['-c', script], {
-            cwd: work,
-            encoding: 'utf8',
-            env: {
-              ...env,
-              PATH: `${dir}:${process.env.PATH}`,
-              INSTALL_CALLS: installLog,
-              BUILD_CALLS: buildLog,
-              STUB_BUILD_FAIL: buildFail ? '1' : '0',
-              RUNNER_TEMP: dir,
-              GITHUB_WORKSPACE: work,
-              GITHUB_OUTPUT: out,
-              GITHUB_STEP_SUMMARY: '/dev/null',
-            },
-          });
-          expect(res.status, `${jobName}: ${res.stderr}`).toBe(0);
           const count = (p) => {
             const t = readFileSync(p, 'utf8').trim();
             return t ? t.split('\n').length : 0;
           };
           return {
-            installs: count(installLog),
-            builds: count(buildLog),
-            output: readFileSync(out, 'utf8'),
-            log: readFileSync(join(dir, resultsDir, 'prepare.log'), 'utf8'),
+            extraEnv: {
+              INSTALL_CALLS: installLog,
+              BUILD_CALLS: buildLog,
+              STUB_BUILD_FAIL: buildFail ? '1' : '0',
+            },
+            readExtra: () => ({
+              installs: count(installLog),
+              builds: count(buildLog),
+            }),
           };
-        } finally {
-          rmSync(dir, { recursive: true, force: true });
-        }
+        });
+        expect(res.status, `${jobName}: ${res.stderr}`).toBe(0);
+        return res;
       };
 
       // Healthy PR: install runs once, build runs ONCE (not twice).
