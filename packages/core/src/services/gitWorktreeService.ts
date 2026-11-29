@@ -765,18 +765,19 @@ export async function worktreeHasPopulatedGitlink(
  * worktree checkout: Agent and Workflow completion, the CLI startup sweep
  * and the daemon's orphan reaper.
  *
- * The reapers use `--untracked-files=normal`. Completion reads individual
- * untracked entries and NUL-delimited paths so even a new symlink counts as
- * a deliverable and ignored link trees can be inspected by their raw names.
- * With `--ignored=matching`, tracked, untracked and ignored entries all count
- * as work, except disposable build output ({@link DISPOSABLE_IGNORED_ROOTS}),
- * symlinks (removing the checkout only unlinks them; the target lives
- * elsewhere — this is what keeps `worktree.symlinkDirectories` checkouts
- * reapable, nested values included, which git reports as a collapsed parent
- * holding nothing but links), and the session marker
- * ({@link WORKTREE_SESSION_FILE}) when git lists it as ignored (its exclude
- * rule) or untracked (a fixture without one). A marker the repository tracks
- * counts as work like any other tracked change: an edit to a tracked path is
+ * All status probes include `--ignored=matching`. A reaper normally uses
+ * `--untracked-files=normal`. With a recorded carried overlay it uses
+ * `--untracked-files=all -z` to compare each path with its carried state.
+ * Agent and Workflow completion also use `--untracked-files=all -z`.
+ *
+ * For ignored entries (`!!`), both policies can waive disposable output
+ * ({@link DISPOSABLE_IGNORED_ROOTS}), the session marker
+ * ({@link WORKTREE_SESSION_FILE}) and symlink-only paths. Completion preserves
+ * every untracked entry (`??`) and checks ignored directories recursively for
+ * links. Reapers may also waive untracked markers and symlink-only paths.
+ * For those directory checks, reapers inspect only immediate children.
+ *
+ * A tracked marker counts as work like any other tracked change: an edit is
  * indistinguishable from user work, and since `writeWorktreeSessionMarker`
  * overwrites a tracked marker unconditionally the daemon can be the author of
  * that edit, so such a preserve is permanent rather than transient. The argv
@@ -858,7 +859,12 @@ export async function worktreeHasWork(
         entry,
         completion ? 'agent-completion' : 'reaper',
       );
-      if (waived === null) return true;
+      if (waived === null) {
+        debugLogger.debug(
+          `worktreeHasWork: ${JSON.stringify(line)} blocks cleanup at ${worktreePath}`,
+        );
+        return true;
+      }
       // A waiver authorizes `git worktree remove --force` plus a branch
       // delete, and it destroys the very state that authorized it — so name
       // the entry while it can still be read. Stays at `debug` for the

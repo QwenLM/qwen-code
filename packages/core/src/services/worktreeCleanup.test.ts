@@ -195,6 +195,21 @@ describe('cleanupStaleAgentWorktrees', () => {
     ).resolves.toBeUndefined();
   });
 
+  it('logs the ignored report that blocks agent completion cleanup', async () => {
+    await addIgnoreRule('reports/r.csv');
+    const wtPath = await createAgentWorktree('agent-aabbccd');
+    await fs.mkdir(path.join(wtPath, 'reports'));
+    await fs.writeFile(path.join(wtPath, 'reports/r.csv'), 'count\n7\n');
+    worktreeServiceLogger.debug.mockClear();
+
+    await expect(worktreeHasWork(wtPath, 'agent-completion')).resolves.toBe(
+      true,
+    );
+    expect(worktreeServiceLogger.debug).toHaveBeenCalledWith(
+      expect.stringContaining('"!! reports/r.csv" blocks cleanup'),
+    );
+  });
+
   it('logs a debug breadcrumb naming the entry it deliberately kept', async () => {
     const wtPath = await createAgentWorktree('agent-aabbccd');
     await fs.writeFile(path.join(wtPath, 'sentinel.txt'), 'user work\n');
