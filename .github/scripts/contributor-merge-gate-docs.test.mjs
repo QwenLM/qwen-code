@@ -105,8 +105,19 @@ function skipRule(workflow) {
   const naIdx = naIndices[0];
 
   let naBranchIdx = -1;
+  let nestedIf = 0;
   for (let i = naIdx - 1; i >= 0; i -= 1) {
-    if (/^\s*(?:if|elif)\s+/.test(lines[i])) {
+    const trimmed = lines[i].trim();
+    if (trimmed === 'fi') {
+      nestedIf += 1;
+    } else if (/^if\s+/.test(trimmed)) {
+      if (nestedIf > 0) {
+        nestedIf -= 1;
+      } else {
+        naBranchIdx = i;
+        break;
+      }
+    } else if (nestedIf === 0 && /^elif\s+/.test(trimmed)) {
       naBranchIdx = i;
       break;
     }
@@ -128,7 +139,7 @@ function skipRule(workflow) {
 
   let endIdx = -1;
   for (let i = naIdx + 1; i < lines.length; i += 1) {
-    if (lines[i].trim() === 'fi' && lines[i].startsWith(indent)) {
+    if (lines[i].trimEnd() === `${indent}fi`) {
       endIdx = i;
       break;
     }
@@ -158,7 +169,7 @@ function skipRule(workflow) {
     extBranch,
     `n/a branch must be a negated grep -qvE over "$files", got: ${naLine}`,
   );
-  const extMatch = extBranch[1].match(/^\\\.\(([a-z0-9|]+)\)\$$/);
+  const extMatch = extBranch[1].match(/^(?:\\\.|\[\.\])\(([a-z0-9|]+)\)\$$/);
   assert.ok(extMatch, `extension allowlist not parsed out of: ${naLine}`);
   const extensions = extMatch[1].split('|');
 
@@ -189,7 +200,7 @@ function runSkipBlock(blockScript, files) {
     /echo\s+["']verdict=n\/a["']\s+>>\s+["']\$GITHUB_OUTPUT["']/;
   assert.match(blockScript, verdictRe, 'skip block sets verdict=n/a');
   const script = [
-    'set -uo pipefail',
+    'set -euo pipefail',
     'files="$FILES"',
     blockScript
       .replace(/echo\s+["']::notice::[^\n]*\n/g, '')
@@ -205,6 +216,11 @@ function runSkipBlock(blockScript, files) {
     env: { ...process.env, FILES: files },
   });
   assert.equal(proc.error ?? null, null, `bash failed: ${proc.error}`);
+  assert.equal(
+    proc.status,
+    0,
+    `skip block failed (${proc.status}): ${proc.stderr}`,
+  );
   return proc.stdout.trim().split('\n').pop();
 }
 
@@ -307,23 +323,33 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
     const autoBlock = auth.slice(autoStart, autoEnd);
     assert.match(
       autoBlock,
-      /opened\|synchronize\|reopened\|ready_for_review/,
+      /^\s*opened\|synchronize\|reopened\|ready_for_review\)\s*;;$/m,
       'automatic verify push/PR action set',
     );
     assert.match(
       autoBlock,
-      /PR_DRAFT.*true/,
+      /^\s*if \[ "\$PR_DRAFT" = 'true' \]; then$/m,
       'automatic verify skips draft PRs',
     );
     assert.match(
       autoBlock,
-      /PR_HEAD_REPO.*!=.*GITHUB_REPOSITORY/,
+      /^\s*if \[ "\$PR_HEAD_REPO" != "\$GITHUB_REPOSITORY" \]; then$/m,
       'automatic verify requires a same-repo branch',
     );
     assert.match(
       autoBlock,
-      /admin\|maintain\|write/,
+      /^\s*case "\$author_perm" in$/m,
+      'automatic verify checks author permission',
+    );
+    assert.match(
+      autoBlock,
+      /^\s*admin\|maintain\|write\)$/m,
       'automatic verify gates on write permission',
+    );
+    assert.match(
+      autoBlock,
+      /^\s*\*\) exit 0 ;;$/m,
+      'non-matching PR actions exit before verification',
     );
 
     const publish = jobLines(workflow, 'publish-verify').join('\n');
@@ -355,5 +381,19 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
       mergeGateSection(PAGES[0].file, PAGES[0].num),
       mergeGateSection(PAGES[1].file, PAGES[1].num),
     );
+  });
+
+  it('stays registered in both Linux CI helper batteries', () => {
+    const ci = read('.github/workflows/ci.yml');
+    for (const key of ['HELPER_TESTS_DEP_FREE', 'HELPER_TESTS']) {
+      const m = ci.match(new RegExp(`^ {2}${key}: '([^']+)'$`, 'm'));
+      assert.ok(m, `${key} list not found in ci.yml`);
+      assert.ok(
+        m[1]
+          .split(/\s+/)
+          .includes('.github/scripts/contributor-merge-gate-docs.test.mjs'),
+        `guard must be registered in ${key}`,
+      );
+    }
   });
 });
