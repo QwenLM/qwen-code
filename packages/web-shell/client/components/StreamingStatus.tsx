@@ -23,7 +23,8 @@ interface StreamingStatusProps {
    * When false, hide the rotating "witty" loading phrase and skip its rotation
    * timer entirely — the spinner, elapsed time, token count, and cancel hint
    * still render. Split-view panes pass false to keep each pane's composer
-   * status compact. Defaults to true (the main chat shows the phrase).
+   * status compact, and the main chat follows
+   * `ui.accessibility.enableLoadingPhrases` (off by default).
    */
   showPhrase?: boolean;
   /**

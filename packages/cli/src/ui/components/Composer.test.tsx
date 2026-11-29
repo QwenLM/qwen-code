@@ -271,7 +271,7 @@ describe('Composer', () => {
   });
 
   describe('Loading Indicator', () => {
-    it('renders LoadingIndicator with phrase when streaming', () => {
+    it('renders LoadingIndicator without phrase by default when streaming', () => {
       const uiState = createMockUIState({
         streamingState: StreamingState.Responding,
         currentLoadingPhrase: 'Analyzing',
@@ -282,7 +282,40 @@ describe('Composer', () => {
 
       const output = lastFrame();
       expect(output).toContain('LoadingIndicator');
+      expect(output).not.toContain('LoadingIndicator: Analyzing');
+    });
+
+    it('renders LoadingIndicator with phrase when enableLoadingPhrases is true', () => {
+      const uiState = createMockUIState({
+        streamingState: StreamingState.Responding,
+        currentLoadingPhrase: 'Analyzing',
+        elapsedTime: 1500,
+      });
+      const config = createMockConfig({
+        getAccessibility: vi.fn(() => ({ enableLoadingPhrases: true })),
+      });
+
+      const { lastFrame } = renderComposer(uiState, config);
+
+      const output = lastFrame();
       expect(output).toContain('LoadingIndicator: Analyzing');
+    });
+
+    it('hides LoadingIndicator phrase when enableLoadingPhrases is false', () => {
+      const uiState = createMockUIState({
+        streamingState: StreamingState.Responding,
+        currentLoadingPhrase: 'Analyzing',
+        elapsedTime: 1500,
+      });
+      const config = createMockConfig({
+        getAccessibility: vi.fn(() => ({ enableLoadingPhrases: false })),
+      });
+
+      const { lastFrame } = renderComposer(uiState, config);
+
+      const output = lastFrame();
+      expect(output).toContain('LoadingIndicator');
+      expect(output).not.toContain('LoadingIndicator: Analyzing');
     });
 
     it('passes the response token rate setting to LoadingIndicator', () => {
@@ -299,7 +332,7 @@ describe('Composer', () => {
 
       const { lastFrame } = renderComposer(uiState, config);
 
-      expect(lastFrame()).toContain('LoadingIndicator: Analyzing');
+      expect(lastFrame()).toContain('LoadingIndicator');
       expect(lastFrame()).toContain(': 550: start 500: chars 200');
       expect(lastFrame()).toContain(': show t/s');
     });

@@ -1593,6 +1593,20 @@ describe('web-shell settings alias drift', () => {
 });
 
 describe('Web Shell loading phrase settings', () => {
+  it('defaults to false when omitted from user and workspace settings', async () => {
+    const { app } = makeApp();
+    const response = await request(app).get('/workspace/settings');
+    expect(response.status).toBe(200);
+    expect(response.body.settings).toContainEqual(
+      expect.objectContaining({
+        key: 'ui.accessibility.enableLoadingPhrases',
+        type: 'boolean',
+        default: false,
+        values: { effective: false },
+      }),
+    );
+  });
+
   it('serves the effective value and user/workspace overrides', async () => {
     const { app } = makeApp({
       userSettings: { ui: { accessibility: { enableLoadingPhrases: true } } },
@@ -1606,7 +1620,7 @@ describe('Web Shell loading phrase settings', () => {
       expect.objectContaining({
         key: 'ui.accessibility.enableLoadingPhrases',
         type: 'boolean',
-        default: true,
+        default: false,
         values: { effective: false, user: true, workspace: false },
       }),
     );
@@ -1619,18 +1633,18 @@ describe('Web Shell loading phrase settings', () => {
       const response = await request(app).post('/workspace/settings').send({
         scope,
         key: 'ui.accessibility.enableLoadingPhrases',
-        value: false,
+        value: true,
       });
       expect(response.status).toBe(200);
       expect(persistSetting).toHaveBeenCalledWith(
         '/workspace',
         scope === 'user' ? SettingScope.User : SettingScope.Workspace,
         'ui.accessibility.enableLoadingPhrases',
-        false,
+        true,
       );
       expect(broadcastSettingsChanged).toHaveBeenCalledWith(
         'ui.accessibility.enableLoadingPhrases',
-        false,
+        true,
         scope,
         undefined,
       );
@@ -1645,7 +1659,7 @@ describe('Web Shell loading phrase settings', () => {
           merged: {
             ui: {
               accessibility: {
-                enableLoadingPhrases: cwd !== '/selected-workspace',
+                enableLoadingPhrases: cwd === '/selected-workspace',
               },
             },
           },
@@ -1659,7 +1673,8 @@ describe('Web Shell loading phrase settings', () => {
     expect(response.body.settings).toContainEqual(
       expect.objectContaining({
         key: 'ui.accessibility.enableLoadingPhrases',
-        values: { effective: false },
+        default: false,
+        values: { effective: true },
       }),
     );
     expect(loadSettings).toHaveBeenCalledWith('/selected-workspace', {

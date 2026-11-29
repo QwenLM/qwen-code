@@ -237,6 +237,10 @@ describe('SettingsSchema', () => {
         getSettingsSchema().ui?.properties?.accessibility.properties
           ?.enableLoadingPhrases.type,
       ).toBe('boolean');
+      expect(
+        getSettingsSchema().ui?.properties?.accessibility.properties
+          ?.enableLoadingPhrases.default,
+      ).toBe(false);
     });
 
     it('should have fileFiltering nested properties', () => {

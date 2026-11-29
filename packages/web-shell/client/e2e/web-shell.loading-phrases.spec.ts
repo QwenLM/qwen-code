@@ -27,7 +27,7 @@ for (const { enabled, theme } of [
         label: 'Enable Loading Phrases',
         category: 'UI',
         requiresRestart: true,
-        default: true,
+        default: false,
         values: { effective: enabled },
       });
     }
@@ -81,11 +81,11 @@ for (const { enabled, theme } of [
             .evaluate((element) => getComputedStyle(element).color),
         });
     };
-    await expectPresentation(enabled !== false);
+    await expectPresentation(enabled === true);
     await expect(status.locator('span').first()).not.toBeEmpty();
     await expect(status).toContainText('tokens');
     await expect(page.getByText(phrase, { exact: true })).toHaveCount(
-      enabled === false ? 0 : 1,
+      enabled === true ? 1 : 0,
     );
     await page.screenshot({
       path: testInfo.outputPath(`loading-phrases-${enabled}-${theme}.png`),
@@ -95,10 +95,10 @@ for (const { enabled, theme } of [
     await stream();
     await expect(meta).toBeVisible();
     await expect(page.getByText(phrase, { exact: true })).toHaveCount(
-      enabled === false ? 0 : 1,
+      enabled === true ? 1 : 0,
     );
 
-    const updated = enabled === false;
+    const updated = enabled !== true;
     scenario.settings.settings = scenario.settings.settings.filter(
       (setting) => setting.key !== key,
     );
@@ -108,7 +108,7 @@ for (const { enabled, theme } of [
       label: 'Enable Loading Phrases',
       category: 'UI',
       requiresRestart: true,
-      default: true,
+      default: false,
       values: { effective: updated },
     });
     await daemon.sendEvent({

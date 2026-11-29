@@ -1817,7 +1817,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
 
   // ink's Composer drops the phrase (not the row) when this setting is off.
   const showLoadingPhrases =
-    config.getAccessibility()?.enableLoadingPhrases !== false;
+    config.getAccessibility()?.enableLoadingPhrases === true;
 
   return (
     <OpenTuiErrorBoundary

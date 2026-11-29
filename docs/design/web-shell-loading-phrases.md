@@ -14,24 +14,26 @@ customization when disabled.
 
 Remove this key from the settings routes' terminal-only exclusion list. Reuse
 Web Shell's existing effective settings resource, as used by its other UI
-preferences, and pass `showPhrase={false}` to the main streaming status when
-its effective value is exactly `false`. Missing values retain today's default.
+preferences, and pass `showPhrase={true}` to the main streaming status only
+when its effective value is exactly `true`. Missing values default to `false`
+(hidden).
 
 | Effective setting | Host resolver            | Result                |
 | ----------------- | ------------------------ | --------------------- |
-| `false`           | Any                      | Hide rotating phrases |
-| `true` or absent  | Nonempty phrases         | Show host phrases     |
-| `true` or absent  | Empty array              | Hide rotating phrases |
-| `true` or absent  | Absent or nullish result | Show built-in phrases |
+| `false` or absent | Any                      | Hide rotating phrases |
+| `true`            | Nonempty phrases         | Show host phrases     |
+| `true`            | Empty array              | Hide rotating phrases |
+| `true`            | Absent or nullish result | Show built-in phrases |
 
 The existing status component already stops the phrase rotation timer when
 `showPhrase` is false. Spinner, elapsed time, token metrics, cancellation,
 and background task labels remain unchanged. Split panes already suppress
 phrases and keep that behavior.
 
-The setting remains a boolean with default `true` and its existing restart
-metadata, preserving terminal behavior. Add the `setting:loading-phrases`
-presentation alias and English/Chinese labels for the newly exposed settings row.
+The setting remains a boolean with global default `false` (matching terminal
+and Web Shell behavior) and its existing restart metadata. Add the
+`setting:loading-phrases` presentation alias and English/Chinese labels for the
+newly exposed settings row.
 
 ## Ownership and constraints
 

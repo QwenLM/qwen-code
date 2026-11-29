@@ -1350,8 +1350,8 @@ const SETTINGS_SCHEMA = {
             label: 'Enable Loading Phrases',
             category: 'UI',
             requiresRestart: true,
-            default: true,
-            description: 'Enable loading phrases (disable for accessibility)',
+            default: false,
+            description: 'Enable loading phrases (off by default)',
             showInDialog: true,
           },
           screenReader: {

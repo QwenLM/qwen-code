@@ -526,9 +526,9 @@
           "type": "object",
           "properties": {
             "enableLoadingPhrases": {
-              "description": "Enable loading phrases (disable for accessibility)",
+              "description": "Enable loading phrases (off by default)",
               "type": "boolean",
-              "default": true
+              "default": false
             },
             "screenReader": {
               "description": "Render output in plain-text to be more screen reader accessible",

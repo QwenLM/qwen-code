@@ -1386,13 +1386,28 @@ describe('OpenTuiApp shell wiring', () => {
     expect(mocks.state.loadingProps?.['showPhrase']).toBe(false);
   });
 
-  it('keeps both loading phrases when the setting says nothing', async () => {
+  it('drops both loading phrases by default when the setting says nothing', async () => {
     renderApp({ waitingToolCalls: [parkedCall] });
+    await settle();
+    expect(mocks.state.loadingProps?.['showPhrase']).toBe(false);
+
+    mocks.state.loadingProps = null;
+    renderApp();
+    await settle();
+    expect(screen.getByText('input-prompt')).toBeTruthy();
+    expect(mocks.state.loadingProps?.['showPhrase']).toBe(false);
+  });
+
+  it('keeps both loading phrases when the setting is explicitly enabled', async () => {
+    renderApp({
+      config: phraseConfig(true),
+      waitingToolCalls: [parkedCall],
+    });
     await settle();
     expect(mocks.state.loadingProps?.['showPhrase']).toBe(true);
 
     mocks.state.loadingProps = null;
-    renderApp();
+    renderApp({ config: phraseConfig(true) });
     await settle();
     expect(screen.getByText('input-prompt')).toBeTruthy();
     expect(mocks.state.loadingProps?.['showPhrase']).toBe(true);

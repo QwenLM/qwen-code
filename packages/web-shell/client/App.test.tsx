@@ -18665,7 +18665,7 @@ describe('App conversation indicator keep-alive (#9487)', () => {
                 label: 'Enable Loading Phrases',
                 category: 'UI',
                 requiresRestart: true,
-                default: true,
+                default: false,
                 values: { effective: enabled },
               },
             ];
@@ -18675,8 +18675,9 @@ describe('App conversation indicator keep-alive (#9487)', () => {
       const status = () =>
         container.querySelector('[data-testid="streaming-status"]');
       expect(status()?.getAttribute('data-show-phrase')).toBe(
-        String(enabled !== false),
+        String(enabled === true),
       );
+      const nextEnabled = enabled !== true;
       testState.settings = [
         {
           key: 'ui.accessibility.enableLoadingPhrases',
@@ -18684,14 +18685,14 @@ describe('App conversation indicator keep-alive (#9487)', () => {
           label: 'Enable Loading Phrases',
           category: 'UI',
           requiresRestart: true,
-          default: true,
-          values: { effective: enabled === false },
+          default: false,
+          values: { effective: nextEnabled },
         },
       ];
       rerender({ loadingPhrases });
       await flush();
       expect(status()?.getAttribute('data-show-phrase')).toBe(
-        String(enabled === false),
+        String(nextEnabled),
       );
     },
   );
