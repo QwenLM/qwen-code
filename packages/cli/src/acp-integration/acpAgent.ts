@@ -267,6 +267,7 @@ import {
   UserFeedbackRating,
 } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import { formatBtwToolCallNotice } from '../ui/utils/btw-view.js';
+import { persistSessionUsageOnClose } from '../utils/usage-persistence.js';
 import type { Stats } from 'node:fs';
 import { realpathSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
@@ -4819,6 +4820,46 @@ class QwenAgent implements Agent {
     }
   }
 
+  private finalizeSessionUsageOnTeardown(
+    sessionId: string,
+    session: Session,
+    cleanupErrors?: unknown[],
+  ): void {
+    let sessionConfig: ReturnType<Session['getConfig']> | undefined;
+    try {
+      sessionConfig =
+        typeof session?.getConfig === 'function'
+          ? session.getConfig()
+          : undefined;
+    } catch (error) {
+      cleanupErrors?.push(error);
+    }
+    let activeSessionId: string | undefined;
+    try {
+      activeSessionId = sessionConfig?.getSessionId?.();
+    } catch (error) {
+      cleanupErrors?.push(error);
+    }
+    const sessionIdsToFinalize =
+      activeSessionId && activeSessionId !== sessionId
+        ? [sessionId, activeSessionId]
+        : [sessionId];
+    for (const id of sessionIdsToFinalize) {
+      if (sessionConfig) {
+        try {
+          persistSessionUsageOnClose(sessionConfig, id);
+        } catch (error) {
+          cleanupErrors?.push(error);
+        }
+      }
+      try {
+        uiTelemetryService.removeSession(id);
+      } catch (error) {
+        cleanupErrors?.push(error);
+      }
+    }
+  }
+
   private async removeStoredSessionEntry(
     sessionId: string,
     session: Session,
@@ -4860,11 +4901,7 @@ class QwenAgent implements Agent {
     } catch (error) {
       cleanupErrors.push(error);
     }
-    try {
-      uiTelemetryService.removeSession(sessionId);
-    } catch (error) {
-      cleanupErrors.push(error);
-    }
+    this.finalizeSessionUsageOnTeardown(sessionId, session, cleanupErrors);
     try {
       await this.turnSkillLeases.collect(sessionId, true);
     } catch (error) {
@@ -5147,7 +5184,9 @@ class QwenAgent implements Agent {
     // into a new hold while the drain below is in progress, so this early read
     // is an optimization rather than the final authorization.
     if (opts?.onlyIfUnheld) {
-      const holds = session.collectActiveWorkHolds();
+      const holds = session.collectActiveWorkHolds({
+        includeScheduledTasks: true,
+      });
       if (holds.length > 0) {
         cancelClose();
         return { closed: false, holds };
@@ -5164,7 +5203,9 @@ class QwenAgent implements Agent {
           drainTimeoutMs,
           'close',
         );
-        const holds = session.collectActiveWorkHolds();
+        const holds = session.collectActiveWorkHolds({
+          includeScheduledTasks: true,
+        });
         if (holds.length > 0) {
           return { closed: false, holds };
         }
@@ -5253,7 +5294,9 @@ class QwenAgent implements Agent {
           // every active turn has settled, while both the close gate and the
           // history-mutation gate still block destructive races.
           if (opts?.onlyIfUnheld) {
-            const holds = session.collectActiveWorkHolds();
+            const holds = session.collectActiveWorkHolds({
+              includeScheduledTasks: true,
+            });
             if (holds.length > 0) {
               return { closed: false, holds };
             }
@@ -5577,6 +5620,12 @@ class QwenAgent implements Agent {
         }),
       ),
     );
+    // Any session whose budgeted close/drain threw before reaching
+    // removeStoredSessionEntry is still in `this.sessions`; sweep its live
+    // telemetry bucket per session so its delta is not lost on process exit.
+    for (const [sessionId, session] of [...this.sessions.entries()]) {
+      this.finalizeSessionUsageOnTeardown(sessionId, session);
+    }
     // Turn admission can return a peer item to the queue after the inbox's
     // first snapshot. Session disposal detaches those items as well.
     await Promise.all(this.pendingPeerExpiries);
@@ -6568,7 +6617,11 @@ class QwenAgent implements Agent {
       );
       const persistedSessionId = await profiler.time('existence_check', () =>
         this.runWithPinnedRuntimeBaseDir(settings, params.cwd, async () => {
-          const sessionService = new SessionService(params.cwd);
+          const worktreeRoot = settings?.merged?.worktree?.root;
+          const sessionService =
+            worktreeRoot !== undefined
+              ? new SessionService(params.cwd, { worktreeRoot })
+              : new SessionService(params.cwd);
           return resolvePersistedSessionIdForRestore(sessionService, sessionId);
         }),
       );
@@ -7027,7 +7080,11 @@ class QwenAgent implements Agent {
       );
       const persistedSessionId = await profiler.time('existence_check', () =>
         this.runWithPinnedRuntimeBaseDir(settings, params.cwd, async () => {
-          const sessionService = new SessionService(params.cwd);
+          const worktreeRoot = settings?.merged?.worktree?.root;
+          const sessionService =
+            worktreeRoot !== undefined
+              ? new SessionService(params.cwd, { worktreeRoot })
+              : new SessionService(params.cwd);
           return resolvePersistedSessionIdForRestore(sessionService, sessionId);
         }),
       );
@@ -7177,11 +7234,29 @@ class QwenAgent implements Agent {
       const sessionPath = config
         .getSessionService()
         .getWorktreeSessionPath(config.getSessionId());
-      const restored = await restoreWorktreeContext(
-        sessionPath,
-        (error) => debugLogger.warn(`ACP worktree restore warning: ${error}`),
-        config.getSessionId(),
-      );
+      const worktreeRoot = config.getWorktreeRoot?.();
+      const onWarn = (error: unknown) => {
+        debugLogger.warn(`ACP worktree restore warning: ${error}`);
+        if (
+          error instanceof Error &&
+          error.name === 'WorktreeRestoreRefusedError'
+        ) {
+          process.stderr.write(`⚠ ${error.message}\n`);
+        }
+      };
+      const restored =
+        worktreeRoot !== undefined
+          ? await restoreWorktreeContext(
+              sessionPath,
+              onWarn,
+              config.getSessionId(),
+              worktreeRoot,
+            )
+          : await restoreWorktreeContext(
+              sessionPath,
+              onWarn,
+              config.getSessionId(),
+            );
       if (restored.contextMessage) {
         session.pendingWorktreeNotice = restored.contextMessage;
       }
@@ -7215,17 +7290,24 @@ class QwenAgent implements Agent {
     // a multi-workspace daemon it may hold another workspace's
     // advanced.runtimeOutputDir and this listing would scan the wrong runtime
     // root (returning an empty/foreign list for this cwd).
-    const result = await this.runWithPinnedRuntimeBaseDirForRequest(cwd, () => {
-      const sessionService = new SessionService(cwd);
-      return sessionService.listSessions({
-        cursor: numericCursor,
-        size,
-        excludeSourceTypes: [
-          AGENT_HOST_SESSION_SOURCE_TYPE,
-          AGENT_SESSION_SOURCE_TYPE,
-        ],
-      });
-    });
+    const result = await this.runWithPinnedRuntimeBaseDirForRequest(
+      cwd,
+      (requestSettings) => {
+        const worktreeRoot = requestSettings?.merged?.worktree?.root;
+        const sessionService =
+          worktreeRoot !== undefined
+            ? new SessionService(cwd, { worktreeRoot })
+            : new SessionService(cwd);
+        return sessionService.listSessions({
+          cursor: numericCursor,
+          size,
+          excludeSourceTypes: [
+            AGENT_HOST_SESSION_SOURCE_TYPE,
+            AGENT_SESSION_SOURCE_TYPE,
+          ],
+        });
+      },
+    );
 
     const sessions: SessionInfo[] = result.items.map((item) => ({
       _meta: {
@@ -14515,16 +14597,30 @@ class QwenAgent implements Agent {
             'Invalid or missing taskId',
           );
         }
+        const source = params['source'];
+        if (source !== undefined && source !== 'cron' && source !== 'wakeup') {
+          throw RequestError.invalidParams(
+            undefined,
+            'source must be "cron" or "wakeup"',
+          );
+        }
         const taskKind = params['taskKind'];
         if (
           taskKind !== 'agent' &&
           taskKind !== 'shell' &&
           taskKind !== 'monitor' &&
-          taskKind !== 'workflow'
+          taskKind !== 'workflow' &&
+          taskKind !== 'cron'
         ) {
           throw RequestError.invalidParams(
             undefined,
-            'taskKind must be "agent", "shell", "monitor", or "workflow"',
+            'taskKind must be "agent", "shell", "monitor", "workflow", or "cron"',
+          );
+        }
+        if (taskKind !== 'cron' && source !== undefined) {
+          throw RequestError.invalidParams(
+            undefined,
+            'source is valid only for taskKind "cron"',
           );
         }
         debugLogger.info(
@@ -14629,6 +14725,52 @@ class QwenAgent implements Agent {
               `sessionTaskCancel completed sessionId=${sessionId} taskId=${taskId} taskKind=${taskKind} status=${task.status}`,
             );
             return { cancelled: true, status: task.status };
+          }
+          case 'cron': {
+            if (!config.isCronEnabled?.()) {
+              return { cancelled: false, reason: 'disabled' };
+            }
+            const scheduler = config.getCronScheduler?.();
+            const candidates =
+              scheduler
+                ?.list?.()
+                .filter(
+                  (item) =>
+                    item.id === taskId &&
+                    (source === undefined ||
+                      (source === 'wakeup'
+                        ? item.cronExpr === '@wakeup'
+                        : item.cronExpr !== '@wakeup')),
+                ) ?? [];
+            const job =
+              candidates.find((item) => !item.durable) ??
+              candidates.find((item) => item.durable);
+            if (!job) {
+              debugLogger.info(
+                `sessionTaskCancel skipped sessionId=${sessionId} taskId=${taskId} taskKind=${taskKind} source=${source ?? 'legacy'} reason=not_found`,
+              );
+              return { cancelled: false, reason: 'not_found' };
+            }
+            if (job.durable) {
+              debugLogger.info(
+                `sessionTaskCancel skipped sessionId=${sessionId} taskId=${taskId} taskKind=${taskKind} source=${source ?? 'legacy'} reason=not_session_scoped`,
+              );
+              return { cancelled: false, reason: 'not_session_scoped' };
+            }
+            if (
+              source === undefined &&
+              candidates.filter((item) => !item.durable).length > 1
+            ) {
+              return { cancelled: false, reason: 'ambiguous' };
+            }
+            const deleted =
+              job.cronExpr === '@wakeup'
+                ? scheduler!.cancelWakeup(taskId)
+                : scheduler!.cancelSessionCron(taskId);
+            debugLogger.info(
+              `sessionTaskCancel completed sessionId=${sessionId} taskId=${taskId} taskKind=${taskKind} deleted=${deleted}`,
+            );
+            return { cancelled: deleted };
           }
           default: {
             const exhaustive: never = taskKind;
@@ -15350,8 +15492,12 @@ class QwenAgent implements Agent {
         // same-id copy under the wrong root.
         const success = await this.runWithPinnedRuntimeBaseDirForRequest(
           cwd,
-          async () => {
-            const sessionService = new SessionService(cwd);
+          async (requestSettings) => {
+            const worktreeRoot = requestSettings?.merged?.worktree?.root;
+            const sessionService =
+              worktreeRoot !== undefined
+                ? new SessionService(cwd, { worktreeRoot })
+                : new SessionService(cwd);
             return sessionService.removeSession(sessionId);
           },
         );
@@ -15400,8 +15546,12 @@ class QwenAgent implements Agent {
         // Per-request settings for the same reason as deleteSession above.
         const success = await this.runWithPinnedRuntimeBaseDirForRequest(
           cwd,
-          async () => {
-            const sessionService = new SessionService(cwd);
+          async (requestSettings) => {
+            const worktreeRoot = requestSettings?.merged?.worktree?.root;
+            const sessionService =
+              worktreeRoot !== undefined
+                ? new SessionService(cwd, { worktreeRoot })
+                : new SessionService(cwd);
             return sessionService.renameSession(sessionId, title);
           },
         );
@@ -15693,8 +15843,12 @@ class QwenAgent implements Agent {
         } else {
           sessionData = await this.runWithPinnedRuntimeBaseDirForRequest(
             cwd,
-            async () => {
-              const sessionService = new SessionService(cwd);
+            async (requestSettings) => {
+              const worktreeRoot = requestSettings?.merged?.worktree?.root;
+              const sessionService =
+                worktreeRoot !== undefined
+                  ? new SessionService(cwd, { worktreeRoot })
+                  : new SessionService(cwd);
               return sessionService.loadSession(sessionId);
             },
           );
@@ -17471,13 +17625,16 @@ class QwenAgent implements Agent {
             ...(restoreOptions && sessionId
               ? {
                   sessionRestore: {
-                    projectionSource: (restoreSessionId) =>
-                      new SessionService(cwd, {
+                    projectionSource: (restoreSessionId) => {
+                      const worktreeRoot = settings?.merged?.worktree?.root;
+                      return new SessionService(cwd, {
                         runtimeBaseDir: Storage.getRuntimeBaseDir(),
+                        ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
                       }).readRestoreProjection(
                         restoreSessionId,
                         restoreOptions,
-                      ),
+                      );
+                    },
                   },
                 }
               : {}),
