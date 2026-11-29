@@ -64,7 +64,7 @@ SKILL_DIGEST_RE = re.compile(r"^[0-9a-f]{12}$")
 
 def resolve_vsock_script(explicit_path=None):
     if explicit_path:
-        path = Path(explicit_path)
+        path = Path(explicit_path).resolve()
         if not path.is_file():
             raise RuntimeError(f"vsock script not found: {path}")
         return path
@@ -345,12 +345,14 @@ def materialize_bundle(bundle_path, repo_dir, base_oid, head_oid):
 
 def _force_write_text(path, text):
     """Writes a harness-owned artifact even if a workload replaced the path
-    with a symlink or directory."""
+    with a symlink, directory, FIFO, or other special file."""
     p = Path(path)
-    if p.is_symlink() or p.is_file():
+    if p.is_symlink():
         p.unlink()
     elif p.is_dir():
         shutil.rmtree(p)
+    elif p.exists():
+        p.unlink()
     p.write_text(text, encoding="utf-8")
 
 
@@ -364,7 +366,6 @@ def write_runtime_log(
     bridge_url,
     model_probe_status,
     checks,
-    error_message=None,
 ):
     os.makedirs(artifacts_dir, mode=0o700, exist_ok=True)
     logs_dir = Path(artifacts_dir) / "logs"
@@ -387,7 +388,7 @@ def write_runtime_log(
         "bridgeUrl": bridge_url,
         "modelProbeStatus": model_probe_status,
         "checks": checks,
-        "error": error_message,
+        "error": None,
     }
     _force_write_text(
         logs_dir / "guest-runtime.json",
@@ -570,6 +571,7 @@ def run_guest_round(args):
         else Path(tempfile.mkdtemp(prefix="qc-guest-"))
     )
     work_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    work_root = work_root.resolve()
     inputs_dir = work_root / "inputs"
     repo_dir = work_root / "repo"
     repo_dir.mkdir(mode=0o700, exist_ok=True)
@@ -603,6 +605,12 @@ def run_guest_round(args):
     workload_path = args.workload
     if workload_path is None and os.path.isfile("/opt/qwen/workload.sh"):
         workload_path = "/opt/qwen/workload.sh"
+    if workload_path is not None and (
+        os.path.sep in workload_path
+        or (os.path.altsep and os.path.altsep in workload_path)
+        or os.path.exists(workload_path)
+    ):
+        workload_path = str(Path(workload_path).resolve())
 
     materialized = None
     bridge_proc = None

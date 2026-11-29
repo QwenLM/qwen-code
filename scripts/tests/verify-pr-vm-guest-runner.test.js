@@ -41,6 +41,8 @@ const GUEST_INIT_SH = fileURLToPath(
 const cleanups = [];
 
 function makeTempDir(prefix = 'vgr-') {
+  // Prefer /tmp over macOS's long /var/folders/... TMPDIR so Firecracker UDS
+  // paths stay well below Linux's 107-byte sun_path limit.
   const base = existsSync('/tmp') ? '/tmp' : tmpdir();
   const dir = realpathSync(mkdtempSync(join(base, prefix)));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -2039,6 +2041,150 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
         vi.doUnmock('../verify-pr-vm-collector.mjs');
         vi.resetModules();
       }
+    },
+    20_000,
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'resolves relative --work-dir and relative --workload to absolute paths so workloads running in work/repo can read inputs and write artifacts, and replaces pre-existing FIFOs in _force_write_text without blocking',
+    async () => {
+      const root = makeTempDir('vgr-rw-');
+      const repoDir = join(root, 'repo');
+      const { baseRefOid, headRefOid } = makeTwoCommitRepo(repoDir);
+      const ctx = makeHostContext(root, baseRefOid, headRefOid);
+
+      const goldenKernel = join(root, 'k');
+      const goldenRootfs = join(root, 'r');
+      writeFileSync(goldenKernel, 'k');
+      writeFileSync(goldenRootfs, 'r');
+
+      const cleanNet = join(root, 'net');
+      mkdirSync(join(cleanNet, 'lo'), { recursive: true });
+      const cleanMounts = join(root, 'mounts');
+      writeFileSync(cleanMounts, 'proc /proc proc rw 0 0\n');
+
+      // 1. _force_write_text replaces a pre-existing FIFO without blocking on open()
+      const fifoTarget = join(root, 'runtime-fifo.json');
+      const pyFifo = spawnSync(
+        'python3',
+        [
+          '-c',
+          `import importlib.util, os, pathlib; spec=importlib.util.spec_from_file_location("gr", ${JSON.stringify(GUEST_RUNNER_PY)}); mod=importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); p=pathlib.Path(${JSON.stringify(fifoTarget)}); os.mkfifo(p); mod._force_write_text(p, "ok-after-fifo\\n"); assert p.is_file() and not p.is_fifo() and p.read_text() == "ok-after-fifo\\n"`,
+        ],
+        { encoding: 'utf8', timeout: 5_000 },
+      );
+      expect(pyFifo.status, pyFifo.stderr).toBe(0);
+
+      // 2. Workload invoked with relative --work-dir "work" and relative --workload "./rel-wl.sh"
+      // reads $QWEN_VERIFY_INPUTS_DIR/manifest.json, confirms absolute paths & cwd==repo,
+      // and writes full checker-compliant merge-ready artifacts to $QWEN_VERIFY_ARTIFACTS_DIR.
+      const relWorkload = join(root, 'rel-wl.sh');
+      writeFileSync(
+        relWorkload,
+        [
+          '#!/bin/sh',
+          'set -eu',
+          'case "$QWEN_VERIFY_INPUTS_DIR" in /*) ;; *) echo "relative inputs dir: $QWEN_VERIFY_INPUTS_DIR" >&2; exit 31 ;; esac',
+          'case "$QWEN_VERIFY_ARTIFACTS_DIR" in /*) ;; *) echo "relative artifacts dir: $QWEN_VERIFY_ARTIFACTS_DIR" >&2; exit 32 ;; esac',
+          'case "$QWEN_VERIFY_WORKSPACE" in /*) ;; *) echo "relative workspace: $QWEN_VERIFY_WORKSPACE" >&2; exit 33 ;; esac',
+          'case "$HOME" in /*) ;; *) echo "relative HOME: $HOME" >&2; exit 34 ;; esac',
+          'test -f "$QWEN_VERIFY_INPUTS_DIR/manifest.json"',
+          'test "$(cat hello.txt)" = "head-v2-verified"',
+          "RUN_ID=$(python3 -c \"import json,os; print(json.load(open(os.path.join(os.environ['QWEN_VERIFY_INPUTS_DIR'], 'manifest.json')))['runId'])\")",
+          'printf "merge-ready · 1 passed · 0 failed · 1 total · %s\\n\\n## Methodology\\n\\n**Boundary.** microvm (runId=%s, from relative --work-dir).\\n" "$QWEN_VERIFY_HEAD_OID" "$RUN_ID" > "$QWEN_VERIFY_ARTIFACTS_DIR/report.md"',
+          'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/verdict.txt"',
+          'printf \'{"pass":1,"fail":0,"total":1}\\n\' > "$QWEN_VERIFY_ARTIFACTS_DIR/assertions.json"',
+          'printf "merge-ready\\n" > "$QWEN_VERIFY_ARTIFACTS_DIR/comment.md"',
+        ].join('\n') + '\n',
+        { mode: 0o755 },
+      );
+      chmodSync(relWorkload, 0o755);
+
+      const currentUid = process.getuid() > 0 ? process.getuid() : 65534;
+      const currentGid = process.getgid() > 0 ? process.getgid() : 65534;
+      const plan = buildFirecrackerLaunchPlan({
+        runId: 'relw',
+        jailBaseDir: join(root, 'j'),
+        firecrackerBin: '/opt/firecracker',
+        jailerBin: '/opt/jailer',
+        vmmUid: currentUid,
+        vmmGid: currentGid,
+        vsockPort: 52,
+        inputVsockPort: 53,
+      });
+
+      const vaultDir = join(root, 'vault');
+      let guestExitCode = null;
+      let guestStderr = '';
+      const res = await runHardwareRound({
+        contextPath: ctx.path,
+        contextSha256: ctx.sha256,
+        launcherDir: join(root, 'launcher'),
+        vaultDir,
+        approvedRoots: [root],
+        plan,
+        sourceKernelPath: goldenKernel,
+        sourceRootfsPath: goldenRootfs,
+        stageAssets: true,
+        applyChown: false,
+        runChecker: true,
+        roundInput: { repoDir, baseRefOid, headRefOid },
+        launchBackend: async ({ collectorSocketPath, inputSocketPath }) => {
+          const child = spawn(
+            'python3',
+            [
+              GUEST_RUNNER_PY,
+              '--vsock-script',
+              GUEST_VSOCK_PY,
+              '--work-dir',
+              'work',
+              '--unix-collector',
+              collectorSocketPath,
+              '--unix-input',
+              inputSocketPath,
+              '--workload',
+              './rel-wl.sh',
+              '--urandom-path',
+              join(root, 'ur'),
+              '--sys-net-dir',
+              cleanNet,
+              '--proc-mounts',
+              cleanMounts,
+            ],
+            { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] },
+          );
+          child.stderr.on('data', (d) => {
+            guestStderr += d.toString();
+          });
+          await new Promise((ok) =>
+            child.once('exit', (code) => {
+              guestExitCode = code;
+              ok();
+            }),
+          );
+          return {
+            workerPid: child.pid,
+            supervisorPid: child.pid,
+            workerExe: 'python3',
+            expectedExeTokens: ['python'],
+            child,
+          };
+        },
+      });
+
+      expect(guestExitCode, guestStderr).toBe(0);
+      expect(res.errors).toEqual([]);
+      expect(res.ok).toBe(true);
+      expect(res.checkExitCode).toBe(0);
+      expect(readFileSync(join(vaultDir, 'verdict.txt'), 'utf8').trim()).toBe(
+        'merge-ready',
+      );
+      expect(readFileSync(join(vaultDir, 'report.md'), 'utf8')).toContain(
+        'from relative --work-dir',
+      );
+      expect(
+        JSON.parse(readFileSync(join(vaultDir, 'boundary.json'), 'utf8')).mode,
+      ).toBe('microvm');
     },
     20_000,
   );
