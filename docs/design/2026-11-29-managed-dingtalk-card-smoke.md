@@ -16,6 +16,8 @@ Run an OpenAI-compatible fixture on loopback, using the integration tests' fake 
 
 Put the create marker before a line of 350 three-byte BMP characters `卡`. Start the next paragraph with the edit marker followed by 16,100 more copies of `卡` on one line. The reply exceeds the 49,152 UTF-8-byte limit, the first paragraph ends beyond the planner's 1 KiB line-break floor, and the full reply stays under the adapter's 20,000 UTF-16-unit card bound. The second marker appears near the start of the rendered content. A preflight calls `planChannelSegments` on the exact reply and verifies two segments, exclusive marker placement and lossless concatenation. Real provider or template limits are measured by the tenant run.
 
+The readback helper uses the public channel and delivery endpoints. It checks the baseline before the DM and applies one deadline to route admission and delivery settlement afterward.
+
 ## Acceptance and evidence
 
 Confirm the fresh channel starts with an empty route and delivery history. Send the run marker once in the bot's private chat. Match its logged platform event ID to the unique admitted route in `GET /v1/agent-channels`, then derive the original delivery ID as `<input_id>:reply`. Fetch that delivery by ID, check the channel ID and `delivered` state, and verify exactly two distinct segment IDs for ordinals 0 and 1. Both per-segment `provider_receipt` values must equal the delivery's deterministic `qwen-managed-` track ID.
@@ -34,7 +36,7 @@ In the test DingTalk tenant, configure and publish a dedicated application bot i
 
 ### Start the fixture and adapter
 
-Run the commands from the checkout root with Node.js 22 or later, Bash, curl and jq. Set `SMOKE_RUN_ID` to a fresh 8–32 character lowercase alphanumeric token and use the fixture's printed channel ID as `SMOKE_CHANNEL_ID`. The preflight exits without opening a socket. Keep the second command running in its own terminal.
+Run the commands from the checkout root with Node.js 22 or later and Bash. Set `SMOKE_RUN_ID` to a fresh 8–32 character lowercase alphanumeric token and use the fixture's printed channel ID as `SMOKE_CHANNEL_ID`. The preflight exits without opening a socket. Keep the second command running in its own terminal.
 
 ```bash
 node --import tsx integration-tests/helpers/managed-dingtalk-card-smoke.ts "$SMOKE_RUN_ID" --check
@@ -72,64 +74,18 @@ QWEN_HOME="$SMOKE_ADAPTER_HOME" QWEN_RUNTIME_DIR="$SMOKE_ADAPTER_HOME/runtime" \
 
 ### Correlate the Stream event and both card receipts
 
-Set `SMOKE_PUBLIC_URL` to the public listener origin. The curl example assumes a loopback open-mode test deployment. Set `SMOKE_PUBLIC_CURL_CONFIG` to a private file containing `header = "X-Qwen-Actor-Id: TEST_ACTOR_ID"`, using the name configured in `QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER` and a Workspace reader's actor ID. For signed deployments, implement `smoke_get` with the deployment's authenticated client that signs each exact request. Confirm the newly connected channel has no routes or deliveries. The list query assumes the dedicated channel appears on the first page. Follow `next_cursor` if the test tenant has more channels.
+Set `SMOKE_PUBLIC_URL` to the public listener origin. Export `SMOKE_TENANT`, `SMOKE_CHANNEL_ID` and a Workspace reader's `SMOKE_ACTOR` for the verifier. For a loopback open-mode deployment, set `QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER` to the server's configured trusted actor header name. For a signed deployment, inject the isolated test deployment's signing key locally with `SMOKE_PUBLIC_SIGNING_KEY`. The verifier signs each request.
+
+Before sending a DM, run the baseline check to confirm the newly connected channel has no routes or deliveries. Success prints `{"routes":0,"deliveries":0}`. The verifier follows pagination to find the channel and stops on a failed check.
 
 ```bash
-set -o pipefail
-
-smoke_get() {
-  curl --disable --fail --silent --show-error --max-time 5 \
-    --config "$SMOKE_PUBLIC_CURL_CONFIG" \
-    --header "X-Qwen-Tenant-Id: $SMOKE_TENANT" "$SMOKE_PUBLIC_URL$1"
-}
-
-smoke_get '/v1/agent-channels?limit=100' |
-  jq -e --arg channel "$SMOKE_CHANNEL_ID" '
-    [.data[] | select(.id == $channel)] as $channels |
-    ($channels | length) == 1 and
-    $channels[0].platform == "dingtalk" and
-    $channels[0].state == "connected" and
-    $channels[0].routes == []
-  ' &&
-  smoke_get "/v1/agent-channels/$SMOKE_CHANNEL_ID/deliveries?limit=2" |
-    jq -e '.data == []'
+node --import tsx integration-tests/helpers/managed-dingtalk-card-readback.ts --baseline
 ```
 
-Send the fixture's printed `dmText` exactly once in the bot's private chat. When the fixture prints `platformEventId`, set `SMOKE_EVENT_ID` to that value. Poll the read commands at short intervals for up to three minutes from sending the DM. The first command sets `SMOKE_DELIVERY_ID` on success. Wait for it to succeed before running the second. HTTP 404 while the delivery appears and intermediate states (`planned`, `sending`, `partial`) can be retried within that window. The delivery check prints the state before evaluating the receipts. Stop on another HTTP error, `unknown`, `rejected`, `cancelled`, receipt mismatch after `delivered`, or timeout. For another attempt use a new run ID and a fresh channel. Avoid resending a delivery with an uncertain outcome.
+Send the fixture's printed `dmText` exactly once in the bot's private chat. When the fixture prints `platformEventId`, set `SMOKE_EVENT_ID` to that value and run the verifier. It polls for the admitted route and original delivery for up to three minutes. It retries `delivery_not_found` and intermediate states (`planned`, `sending`, `partial`). A wrong route, failed terminal state, receipt mismatch, other HTTP error, or timeout fails the command. Success prints `delivered`, the two ordinals, the original `deliveryId` and the common `trackId` for local correlation. For another attempt use a new run ID and a fresh channel. Avoid resending a delivery with an uncertain outcome.
 
 ```bash
-SMOKE_DELIVERY_ID=$(
-  smoke_get '/v1/agent-channels?limit=100' |
-    jq -er --arg channel "$SMOKE_CHANNEL_ID" --arg event "$SMOKE_EVENT_ID" '
-      .data[] | select(.id == $channel and .platform == "dingtalk") |
-      .routes | select(length == 1) | .[0] |
-      select(.state == "admitted" and .platform_event_id == $event) |
-      .input_id | strings | select(length > 0) | . + ":reply"
-    '
-)
-```
-
-```bash
-SMOKE_DELIVERY_PATH=$(jq -nr --arg id "$SMOKE_DELIVERY_ID" '$id | @uri')
-SMOKE_TRACK_ID=$(
-  node --import tsx --input-type=module -e '
-    import { managedCardOutTrackId } from "./packages/channels/dingtalk/src/managed-dingtalk-adapter.ts";
-    console.log(managedCardOutTrackId(process.argv[1]));
-  ' "$SMOKE_DELIVERY_ID"
-)
-SMOKE_DELIVERY_JSON=$(
-  smoke_get "/v1/agent-channels/$SMOKE_CHANNEL_ID/deliveries/$SMOKE_DELIVERY_PATH"
-) &&
-  jq -r '.state' <<<"$SMOKE_DELIVERY_JSON" &&
-  jq -e --arg channel "$SMOKE_CHANNEL_ID" --arg id "$SMOKE_DELIVERY_ID" \
-    --arg track "$SMOKE_TRACK_ID" '
-    select(.object == "agent.channel.delivery" and .channel_id == $channel and
-           .id == $id and .state == "delivered") |
-    select([.segments[].ordinal] == [0, 1]) |
-    select([.segments[].segment_id] == [($id + ":0"), ($id + ":1")]) |
-    select([.segments[].provider_receipt] == [$track, $track]) |
-    {state, ordinals: [.segments[].ordinal]}
-  ' <<<"$SMOKE_DELIVERY_JSON"
+node --import tsx integration-tests/helpers/managed-dingtalk-card-readback.ts --wait "$SMOKE_EVENT_ID"
 ```
 
 View the real DingTalk DM. Confirm that exactly one new card with the published template title displays both markers and there is no separate text tail. Expand the card if needed. Capture a redacted screenshot or recording showing the two markers on that card. A terminal delivery with no corresponding card evidence leaves the live smoke unverified.
