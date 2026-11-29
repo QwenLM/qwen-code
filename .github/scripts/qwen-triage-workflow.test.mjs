@@ -1816,6 +1816,41 @@ describe('qwen-triage: pnpm store producer workflow', () => {
     assert.ok(push, 'must have a push trigger');
     assert.deepEqual(push.branches, ['main']);
     assert.deepEqual(push.paths, ['pnpm-lock.yaml']);
+    const schedule =
+      cacheProducerDoc.on.schedule ?? cacheProducerDoc[true]?.schedule;
+    assert.deepEqual(
+      schedule,
+      [{ cron: '17 */6 * * *' }],
+      'must keep the 6h re-seed cadence so 10 GB cache evictions self-heal quickly',
+    );
+  });
+
+  it('probes with lookup-only before installing and gates install/save on a miss', () => {
+    const lookupStep = saveJob.steps.find((s) => s.id === 'lookup');
+    const saveStep = saveJob.steps.find((s) =>
+      s.uses?.startsWith('actions/cache/save@'),
+    );
+    assert.ok(lookupStep, 'must have a lookup-only restore step');
+    assert.equal(
+      lookupStep.uses,
+      'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
+    );
+    assert.equal(lookupStep['continue-on-error'], true);
+    assert.equal(lookupStep.with['lookup-only'], true);
+    assert.equal(lookupStep.with.path, saveStep.with.path);
+    assert.equal(lookupStep.with.key, saveStep.with.key);
+    for (const name of [
+      'Isolate the corepack cache',
+      'Populate pnpm store',
+      'Save pnpm store',
+    ]) {
+      const stepDef = saveJob.steps.find((s) => s.name === name);
+      assert.equal(
+        stepDef?.if,
+        "steps.lookup.outputs.cache-hit != 'true'",
+        `${name} must run only on cache miss`,
+      );
+    }
   });
 
   it('saves with the same key and path the triage lanes restore', () => {
