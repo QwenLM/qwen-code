@@ -3133,12 +3133,9 @@ const BackgroundRoundCollapseRow = memo(function BackgroundRoundCollapseRow({
         </>
       )}
       {durationLabel && (
-        <>
-          <span aria-hidden="true">·</span>
-          <span className={turnCollapseStyles.backgroundRoundDuration}>
-            {durationLabel}
-          </span>
-        </>
+        <span className={turnCollapseStyles.backgroundRoundDuration}>
+          {durationLabel}
+        </span>
       )}
     </div>
   );
