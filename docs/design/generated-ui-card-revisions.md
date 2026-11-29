@@ -26,7 +26,8 @@ Goals:
 
 - A call can name the earlier card it revises.
 - Web Shell shows the earlier card as replaced by the newer version, with a
-  way to reach it, and the earlier card no longer runs or accepts input.
+  way to reach it, and the earlier card no longer shows a live view or accepts
+  input.
 - The relationship comes from the transcript, so it holds after reload, after
   reopening the session and in every browser.
 
@@ -81,8 +82,10 @@ A replaced card renders as a static entry instead of the App:
   way conversation search locates a message.
 
 The entry carries `data-generated-ui-replaced-by` with the newer card's tool
-call id. No frame, App or Worker runs for it, so it cannot accept input,
-send messages, save state or perform copy and download.
+call id and contains no frame. If the card was live, its activation parks
+hidden and inert, like any card that leaves the view, until it expires; a
+parked card cannot take input, send messages, save state or perform copy and
+download.
 
 Because the relationship is derived from the current messages, removing the
 newer card also removes the relationship:
@@ -91,8 +94,12 @@ newer card also removes the relationship:
   with the same retention and reopen behavior as any card that was out of
   view ([generated-ui-retention.md](generated-ui-retention.md)).
 - **Reload and reopen** recompute the same relationship from the transcript.
-- **Static transcript export and disabled sessions** show the replaced entry
-  without the App, like other cards there.
+- **Disabled sessions** show the replaced entry instead of the summary-only
+  fallback. Static transcript export renders through the same message list
+  and should show it too.
+
+Rewind, delete and static export follow from recomputing the relationship
+from the current messages; they are not exercised in a browser.
 
 The newer card itself shows nothing extra. Only cards whose results the list
 has loaded take part, so a revision of a card in history that is not loaded
@@ -129,6 +136,10 @@ unchanged. The reference comparator's follow-ups pass the latest card id as
 - **A wrong `revises`** that names another live card replaces that card. The
   entry keeps its summary and the newer card is one click away; rewinding the
   turn restores it.
+- **A stale id.** A revision that names an older version replaces only that
+  version, so the newest version stays live next to the new card. The skill
+  asks for the latest version's id, and in the live comparator run each
+  follow-up named the latest one.
 - **Parking.** A replaced card that was live parks like any unmounted card and
   counts toward the four parked instances until it expires.
 
