@@ -6960,7 +6960,12 @@ jobs:
                        then (.fail|floor|tostring)
                        else empty end' "$ROUND_DIR_PROBE/assertions.json" 2>/dev/null || true
               )"
-              if [ -z "$ROUND_FAIL_COUNT" ] || [ "$ROUND_FAIL_COUNT" != '0' ]; then
+              if [ -z "$ROUND_FAIL_COUNT" ]; then
+                # No usable tally at all: say so, rather than inventing a
+                # number or dropping the claim with no explanation.
+                ROUND_VERDICT_UNTRUSTED='unreadable'
+                ROUND_VERDICT=''
+              elif [ "$ROUND_FAIL_COUNT" != '0' ]; then
                 ROUND_VERDICT_UNTRUSTED="$ROUND_FAIL_COUNT"
                 ROUND_VERDICT=''
               fi
@@ -6989,16 +6994,20 @@ jobs:
             printf 'The verification round did produce a report before the job ended'
             if [ -n "$ROUND_VERDICT" ]; then
               printf ' (agent verdict: `%s`)' "$ROUND_VERDICT"
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'unreadable' ]; then
+              printf '. The agent reported `merge-ready`, but `assertions.json` recorded no usable tally, so that claim was not trusted'
             elif [ -n "$ROUND_VERDICT_UNTRUSTED" ]; then
-              printf '. The agent reported `merge-ready`, but `assertions.json` recorded %s failures, so that claim was not trusted' "${ROUND_VERDICT_UNTRUSTED:-an unreadable number of}"
+              printf '. The agent reported `merge-ready`, but `assertions.json` recorded %s failures, so that claim was not trusted' "$ROUND_VERDICT_UNTRUSTED"
             fi
             printf '. It is embedded below and in the run artifact; the job-level failure is a separate fact from the verification result.\n\n'
             printf '<details>\n<summary>中文 — 本轮在作业结束前已生成报告</summary>\n\n'
             printf '验证轮次在作业结束前已生成报告'
             if [ -n "$ROUND_VERDICT" ]; then
               printf '（agent 判定：`%s`）' "$ROUND_VERDICT"
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'unreadable' ]; then
+              printf '。agent 报称 `merge-ready`，但 `assertions.json` 未记录可用的计数，因此该主张未被采信'
             elif [ -n "$ROUND_VERDICT_UNTRUSTED" ]; then
-              printf '。agent 报称 `merge-ready`，但 `assertions.json` 记录了 %s 项失败，因此该主张未被采信' "${ROUND_VERDICT_UNTRUSTED:-数量不可读的}"
+              printf '。agent 报称 `merge-ready`，但 `assertions.json` 记录了 %s 项失败，因此该主张未被采信' "$ROUND_VERDICT_UNTRUSTED"
             fi
             printf '。报告内嵌于下方，并保存在运行产物中；作业层面的失败与验证结果是两件独立的事实。\n\n'
             printf '</details>\n\n'

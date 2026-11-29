@@ -9318,6 +9318,9 @@ describe('qwen-triage verify publish fidelity', () => {
         AGENT_VERDICT: 'merge-ready',
       });
       expect(invalidAssert).not.toContain('agent verdict: `merge-ready`');
+      expect(invalidAssert).toContain(
+        'recorded no usable tally, so that claim was not trusted',
+      );
       writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
       const agreed = render(dir, {
         NAME: 'rec-agreed',
