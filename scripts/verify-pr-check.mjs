@@ -3191,7 +3191,9 @@ function buildFindingRecord(
   // one are references ("see also"), not identity.
   const current = currentStatement(pairingText);
   // Prose identity comes from the CURRENT statement too: a lead-in id must not
-  // become the pairing token either. Table rows keep their column-based id.
+  // become the pairing token either. A table row prefers its column id and
+  // otherwise the id stated in its own description cell — reading the raw line
+  // would hand back the lead-in id instead.
   const cellIds = [];
   if (tableMeta?.cells && tableMeta.referenceCols) {
     for (let idx = 0; idx < tableMeta.cells.length; idx++) {
