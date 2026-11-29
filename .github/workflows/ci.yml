@@ -2862,6 +2862,14 @@ jobs:
         run: |-
           corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only
 
+      # The scripts group executes workflow shell steps from vitest, and some
+      # of them use bash 4 expansions the 3.2 system bash rejects.
+      - name: 'Select a bash 4 for workflow step tests'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && matrix.group == 'scripts' }}"
+        run: |-
+          brew install bash
+          echo '/opt/homebrew/bin' >> "$GITHUB_PATH"
+
       - name: 'Hosted portable process smoke'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && matrix.group == 'scripts' }}"
         timeout-minutes: 5

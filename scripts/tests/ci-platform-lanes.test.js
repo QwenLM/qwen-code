@@ -82,6 +82,25 @@ describe('complete macOS test groups', () => {
     );
   });
 
+  it('runs the scripts group on a bash 4 for workflow step tests', () => {
+    // macOS system bash is 3.2; the scripts suite executes workflow steps
+    // that rely on bash 4 expansions, so the group needs a newer one on PATH.
+    const job = ci.jobs.test_macos_shards;
+    const bash = job.steps.find(
+      (candidate) =>
+        candidate.name === 'Select a bash 4 for workflow step tests',
+    );
+    expect(bash).toBeDefined();
+    expect(bash.run).toContain('brew install bash');
+    expect(bash.run).toContain('>> "$GITHUB_PATH"');
+    expect(bash.if).toContain("matrix.group == 'scripts'");
+    expect(job.steps.indexOf(bash)).toBeLessThan(
+      job.steps.findIndex(
+        (candidate) => candidate.name === 'Run tests and generate reports',
+      ),
+    );
+  });
+
   it('keeps the original check name and rejects incomplete matrix results', () => {
     const aggregate = ci.jobs.test_macos;
     expect(aggregate.name).toBe('Test (macos-latest, Node 22.x)');

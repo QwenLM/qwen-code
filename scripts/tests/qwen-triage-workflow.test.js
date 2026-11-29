@@ -139,6 +139,17 @@ function ecsProxyEnvOnKillSwitch() {
   };
 }
 
+// The alias step uses `${name^^}`, so executing the body verbatim needs bash 4.
+// The macOS scripts lane gets that by installing Homebrew bash; probing here
+// would silently drop `expectLowercaseProxyBootstrap` on any other bash 3.2
+// host, which is exactly the setup the step must be proven to work on.
+function bashMajorVersion() {
+  const major = spawnSync('bash', ['-c', 'printf %s "${BASH_VERSINFO[0]}"'], {
+    encoding: 'utf8',
+  });
+  return Number.parseInt(major.stdout, 10) || 0;
+}
+
 function expectLowercaseProxyBootstrap(configuredJob) {
   const bootstrap = configuredJob.steps.find(
     (candidate) => candidate.name === 'Configure lowercase proxy aliases',
@@ -12125,28 +12136,31 @@ describe('qwen-triage pnpm store producer', () => {
     }
   });
 
-  it('passes the optional host proxy into every shared ECS container', () => {
-    const workflows = parse(workflow);
-    const producers = [cacheProducerWorkflow, mavenRepoProducerWorkflow].map(
-      (text) => parse(text),
-    );
-    // An unset variable stays empty so existing directly connected runners
-    // retain their behavior; protected hosts opt in with these repo vars.
-    // `triage` is the only lane with the kill-switch fallback, so it is the
-    // only one whose proxy must collapse on the hosted arm.
-    for (const jobName of ['triage', 'tmux-testing', 'verify']) {
-      expect(workflows.jobs[jobName].env).toEqual(
-        jobName === 'triage' ? ecsProxyEnvOnKillSwitch() : ecsProxyEnv(),
+  it.skipIf(bashMajorVersion() < 4)(
+    'passes the optional host proxy into every shared ECS container',
+    () => {
+      const workflows = parse(workflow);
+      const producers = [cacheProducerWorkflow, mavenRepoProducerWorkflow].map(
+        (text) => parse(text),
       );
-      expect(workflows.jobs[jobName].container.env).toBeUndefined();
-      expectLowercaseProxyBootstrap(workflows.jobs[jobName]);
-    }
-    for (const producer of producers) {
-      expect(producer.jobs.save.env).toEqual(ecsProxyEnv());
-      expect(producer.jobs.save.container.env).toBeUndefined();
-      expectLowercaseProxyBootstrap(producer.jobs.save);
-    }
-  });
+      // An unset variable stays empty so existing directly connected runners
+      // retain their behavior; protected hosts opt in with these repo vars.
+      // `triage` is the only lane with the kill-switch fallback, so it is the
+      // only one whose proxy must collapse on the hosted arm.
+      for (const jobName of ['triage', 'tmux-testing', 'verify']) {
+        expect(workflows.jobs[jobName].env).toEqual(
+          jobName === 'triage' ? ecsProxyEnvOnKillSwitch() : ecsProxyEnv(),
+        );
+        expect(workflows.jobs[jobName].container.env).toBeUndefined();
+        expectLowercaseProxyBootstrap(workflows.jobs[jobName]);
+      }
+      for (const producer of producers) {
+        expect(producer.jobs.save.env).toEqual(ecsProxyEnv());
+        expect(producer.jobs.save.container.env).toBeUndefined();
+        expectLowercaseProxyBootstrap(producer.jobs.save);
+      }
+    },
+  );
 
   it('keeps the container bridge out of model traffic and PR test workloads', () => {
     const workflows = parse(workflow);
