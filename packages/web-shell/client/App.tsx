@@ -17216,12 +17216,18 @@ export function App({
     async (language: string): Promise<boolean> => {
       if (sessionWriteBlocked) return false;
       const owner = { current: sessionOwnerGuard.capture() };
+      const goalBlocked = isGoalGateBlocked();
       if (
         streamingStateRef.current !== 'idle' ||
         sessionHasActivePromptRef.current ||
-        isGoalGateBlocked()
+        goalBlocked
       ) {
-        pushToast('error', t('language.outputBusy'));
+        // A Goal blocks an idle session too, and while its state hydrates, so
+        // "try again when it's idle" would name a wait that never ends.
+        pushToast(
+          'error',
+          t(goalBlocked ? 'language.outputGoalBlocked' : 'language.outputBusy'),
+        );
         return false;
       }
       // Only the language command rewrites output-language.md and refreshes

@@ -54511,6 +54511,12 @@ describe('App session callbacks', () => {
       },
     ],
     [
+      'a streaming turn',
+      () => {
+        testState.streamingState = 'responding';
+      },
+    ],
+    [
       'a Goal',
       () => {
         mockConnection.goalState = activeGoalSnapshot('keep working');
@@ -54552,16 +54558,32 @@ describe('App session callbacks', () => {
       () => {
         testState.sessionHasActivePrompt = true;
       },
+      "The output language can't be changed while the session is busy. Try again when it's idle.",
+    ],
+    [
+      'a streaming turn',
+      () => {
+        testState.streamingState = 'responding';
+      },
+      "The output language can't be changed while the session is busy. Try again when it's idle.",
     ],
     [
       'a Goal',
       () => {
         mockConnection.goalState = activeGoalSnapshot('keep working');
       },
+      "The output language can't be changed while a Goal owns this session or its state is still loading.",
+    ],
+    [
+      'a hydrating Goal state',
+      () => {
+        mockConnection.goalState = undefined;
+      },
+      "The output language can't be changed while a Goal owns this session or its state is still loading.",
     ],
   ])(
     'rejects a settings output language change during %s without a slash-command error',
-    async (_label, setup) => {
+    async (_label, setup, expectedToast) => {
       const onToast = vi.fn();
       setup();
       const { container } = renderApp({ onToast });
@@ -54581,9 +54603,8 @@ describe('App session callbacks', () => {
       await flush();
 
       expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
-      expect(onToast).toHaveBeenCalledWith(
-        'error',
-        "The output language can't be changed while the session is busy. Try again when it's idle.",
+      expect(onToast.mock.calls.filter(([level]) => level === 'error')).toEqual(
+        [['error', expectedToast]],
       );
     },
   );

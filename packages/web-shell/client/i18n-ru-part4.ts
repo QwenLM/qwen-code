@@ -343,6 +343,8 @@ export const RU_PART4: Record<
   'language.set': 'Задать язык UI',
   'language.outputBusy':
     'Нельзя изменить язык вывода, пока сессия занята. Повторите попытку в режиме ожидания.',
+  'language.outputGoalBlocked':
+    'Нельзя изменить язык вывода, пока сессией владеет цель или загружается её состояние.',
   'language.refreshFailed':
     'Язык UI сохранён, но не удалось применить его полностью.',
   'language.usage':
