@@ -1300,7 +1300,8 @@ describe('ExtensionStore', () => {
       [liveWorkspace]: 'disabled',
     });
     expect(
-      store.getActivation(result.snapshot, live.id, 'demo', liveWorkspace).effective,
+      store.getActivation(result.snapshot, live.id, 'demo', liveWorkspace)
+        .effective,
     ).toBe('disabled');
   });
 
