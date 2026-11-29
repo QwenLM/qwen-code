@@ -6274,9 +6274,10 @@ jobs:
           # or evaluates it with nothing to read. `pr_number` falls back to the
           # event, so it would read non-empty under the second behaviour and the
           # silence rule would never fire.
-          # The resolve step writes head_oid BEFORE any live status comment is
-          # posted, so a non-empty value is exactly the set of rounds that may
-          # own a "running" notice and still owe the PR a terminal update.
+          # This is a SIGNAL, not sole authority: a runner force-killed after
+          # the cancellation timeout can leave an already-posted `running`
+          # comment while its job outputs never reach the API. So the silence
+          # rule below ALSO checks `OWN_RUNNING` after the ownership lookup.
           VERIFY_JOB_HEAD_OID: '${{ needs.verify.outputs.head_oid }}'
           VERDICT: '${{ needs.verify.outputs.verdict }}'
           VERIFY_MODEL: '${{ needs.verify.outputs.model }}'
@@ -6316,31 +6317,12 @@ jobs:
             echo "::warning::No PR number resolved; cannot post a verification comment."
             exit 0
           fi
-          # An automatic round owes the PR nothing when there was nothing to
-          # verify: draft, merge conflicts, docs-only, an uncomputed merge ref,
-          # or an author who no longer holds write. A /verify comment is an
-          # explicit request and still gets the reason. Failures and real
-          # verdicts are NOT silenced — an infra break on an automatic round is
-          # exactly what a maintainer needs to see, which is why an unreadable
-          # permission fails the verify job instead of landing here as a skip.
-          # None of these outcomes posted a live status comment (that is written
-          # only on decision=run), so exiting here cannot strand a "running"
-          # notice.
-          #
-          # The job must also have SUCCEEDED. A docs-only round writes
-          # verdict=n/a and then still runs the always() cleanup steps on the
-          # persistent pool; if one of those fails the job is red while the
-          # verdict stays n/a. Without this conjunct that real failure was
-          # silenced, and the PR showed nothing at all.
-          if [ "${AUTOMATIC_ROUND:-false}" = 'true' ] &&
-            [ "${VERIFY_RESULT:-}" = 'success' ] &&
-            { [ "${VERDICT:-}" = 'skipped' ] || [ "${VERDICT:-}" = 'n/a' ]; }; then
-            echo "Automatic round had nothing to verify (verdict=${VERDICT}); no notice posted." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          # The "superseded before it started" silence lives AFTER the ownership
-          # lookup below, not here: it must not exit before this run's own
-          # comment has been looked for. See the note there.
+          # Both automatic-round silence rules ("nothing to verify" on
+          # success + skipped/n/a, and "superseded before it started" on
+          # cancelled + empty head_oid) live AFTER the ownership lookup below,
+          # not here: neither may exit before checking whether this run still
+          # owns a `running` status comment from an earlier attempt (or from a
+          # force-killed worker) that must be finalized. See the note there.
           BODY_FILE="${RUNNER_TEMP:-/tmp}/verify-comment.md"
           # Every body keeps the run marker the status step wrote, so this
           # job, re-run after it published, finds its own comment again
@@ -7346,13 +7328,16 @@ jobs:
           # widened the filter to every user's comments), and read the
           # machine markers only from a header: a report, or a value a PR
           # run produced, can quote one further down.
+          STATUS_MARKER='<!-- qwen-triage:verify-state=running -->'
           OWN_ID=''
           OWN_SUBSTANTIVE=''
           OWN_FLAKY=''
-          # Did the lookup actually run and answer? An empty OWN_ID means two
-          # different things — "confirmed this run owns nothing" and "could not
-          # find out" — and only the first may silence a round. The supersede
-          # silence below requires this flag.
+          OWN_RUNNING=''
+          # Did the lookup actually run and answer? An empty OWN_ID or
+          # OWN_RUNNING means two different things — "confirmed this run owns
+          # nothing (or nothing still running)" and "could not find out" — and
+          # only the first may silence a round (both in the automatic-round
+          # silence and in the closed-PR guard below).
           OWN_LOOKUP_OK=false
           if ! BOT_LOGIN="$(gh api user --jq '.login')" || [ -z "$BOT_LOGIN" ]; then
             echo "::warning::Could not resolve the bot identity; posting a fresh comment instead of reusing one."
@@ -7363,30 +7348,79 @@ jobs:
               --method GET \
               --paginate \
               -F per_page=100 \
-              | jq -sr --arg bot "$BOT_LOGIN" --arg run "$RUN_MARKER" --arg sub "$SUBSTANTIVE_MARKER" --arg flaky "$FLAKY_MARKER" \
+              | jq -sr --arg bot "$BOT_LOGIN" --arg run "$RUN_MARKER" --arg sub "$SUBSTANTIVE_MARKER" --arg flaky "$FLAKY_MARKER" --arg running "$STATUS_MARKER" \
                 'def header: split("\n\n")[0] | split("\n");
                  [.[][] | select((.body | startswith("<!-- qwen-triage:verify -->")) and .user.login == $bot)
                     | (.body | header) as $h | select(any($h[]; . == $run))
-                    | "\(.id)\t\(any($h[]; . == $sub))\t\(any($h[]; . == $flaky))"]
+                    | "\(.id)\t\(any($h[]; . == $sub))\t\(any($h[]; . == $flaky))\t\(any($h[]; . == $running))"]
                  | last // empty'
           )"; then
             OWN_LOOKUP_OK=true
             OWN_ID="${OWN_META%%$'\t'*}"
             OWN_META="${OWN_META#*$'\t'}"
             OWN_SUBSTANTIVE="${OWN_META%%$'\t'*}"
-            OWN_FLAKY="${OWN_META#*$'\t'}"
+            OWN_META="${OWN_META#*$'\t'}"
+            OWN_FLAKY="${OWN_META%%$'\t'*}"
+            OWN_RUNNING="${OWN_META#*$'\t'}"
           elif [ -n "$BOT_LOGIN" ]; then
             echo "::warning::Failed to look up this run's comment; will create a new one."
           fi
-          # A notice never replaces a body that carries findings. Re-run on
-          # its own, this job cannot download results (the artifact name
-          # carries the attempt), so its "results unavailable" notice would
-          # otherwise replace the round's report; it is posted beside it.
+          # A notice never replaces a body that carries findings — neither a
+          # substantive report nor an earlier attempt's `flaky` demotion
+          # notice (which names non-deterministic tests without carrying the
+          # substantive marker). Re-run on its own, this job cannot download
+          # results (the artifact name carries the attempt), so its "results
+          # unavailable" or plain "cancelled" notice would otherwise overwrite
+          # the round's evidence; it is posted beside it instead (or silenced
+          # below if this is an automatic round with nothing new to say).
           BODY_SUBSTANTIVE="$(
             jq -Rrs --arg sub "$SUBSTANTIVE_MARKER" 'split("\n\n")[0] | split("\n") | any(.[]; . == $sub)' "$BODY_FILE" || true
           )"
-          if [ "$OWN_SUBSTANTIVE" = true ] && [ "$BODY_SUBSTANTIVE" != true ]; then
+          if [ "$BODY_SUBSTANTIVE" != true ] &&
+            { [ "$OWN_SUBSTANTIVE" = true ] ||
+              { [ "$OWN_FLAKY" = true ] && [ "${FLAKE_VERDICT:-}" != flaky ]; }; }; then
             OWN_ID=''
+          fi
+          # Automatic rounds owe the PR nothing in two cases, unless this run
+          # still owns a `running` status comment that must be finalized:
+          #   1. Nothing to verify AND the job succeeded (`skipped` / `n/a`).
+          #      Requiring `success` keeps a failing always() cleanup step on
+          #      a docs-only round from being swallowed.
+          #   2. Superseded before it started: `cancelled` with an empty
+          #      fallback-free `head_oid` output.
+          #
+          # Both sit HERE, after the ownership lookup, for three reasons:
+          #   - A runner force-killed after the cancellation timeout can leave
+          #     an already-posted `running` comment while its job outputs never
+          #     reach the API; similarly, a re-run whose prior attempt's
+          #     publisher failed can leave a `running` comment even when this
+          #     attempt finishes `success + n/a`. Checking `OWN_RUNNING` lets
+          #     both fall through to the PATCH that finalizes that comment.
+          #   - Conversely, a re-run of the same run ID whose prior attempt
+          #     already published a terminal comment (such as a `flaky` warning
+          #     or a report) has `OWN_RUNNING != true`. Keying on `OWN_ID`
+          #     used to PATCH that prior comment with "cancelled", wiping out
+          #     its verdict and `verify-flaky` marker; keying on `OWN_RUNNING`
+          #     leaves any already-terminal comment untouched and exits
+          #     silently.
+          #   - Requiring `OWN_LOOKUP_OK = true` ensures a failed identity
+          #     resolve or comment listing never silences a round whose
+          #     `running` comment we could not see.
+          # A `flaky` verdict or a requested /verify is never silenced here.
+          if [ "${AUTOMATIC_ROUND:-false}" = 'true' ] &&
+            [ "$OWN_LOOKUP_OK" = true ] &&
+            [ "$OWN_RUNNING" != true ] &&
+            [ "${FLAKE_VERDICT:-}" != flaky ]; then
+            if [ "${VERIFY_RESULT:-}" = 'success' ] &&
+              { [ "${VERDICT:-}" = 'skipped' ] || [ "${VERDICT:-}" = 'n/a' ]; }; then
+              echo "Automatic round had nothing to verify (verdict=${VERDICT}); no notice posted." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "${VERIFY_RESULT:-}" = 'cancelled' ] &&
+              [ -z "${VERIFY_JOB_HEAD_OID:-}" ]; then
+              echo "Automatic round was superseded before it started; no notice posted." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           fi
           # A round can queue for hours: a notice with no status of its own
           # to finalize is noise on a PR that closed meanwhile. A flaky
@@ -7394,40 +7428,13 @@ jobs:
           # main, unless this run's own report already carries it. An
           # attempt whose own live status is missing (that post is
           # best-effort) finds an earlier attempt's report instead, which
-          # can predate the verdict. A failed lookup posts.
-          if [ -z "$OWN_ID" ] && [ "$BODY_SUBSTANTIVE" != true ] &&
+          # can predate the verdict. A failed lookup — either of the PR state
+          # OR of this run's comments — posts rather than risking stranding a
+          # `running` comment it could not see.
+          if [ "$OWN_LOOKUP_OK" = true ] && [ -z "$OWN_ID" ] && [ "$BODY_SUBSTANTIVE" != true ] &&
             { [ "${FLAKE_VERDICT:-}" != flaky ] || [ "$OWN_FLAKY" = true ]; } &&
             [ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state' 2>/dev/null || true)" = closed ]; then
             echo "PR #${PR_NUMBER} closed before this round published; notice not posted (verdict=${VERDICT})." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          # Superseded BEFORE it started: the per-PR group replaced this pending
-          # job with a newer push's, so it ran no step and its verdict is empty
-          # while its result is `cancelled`. The terminal branches above would
-          # otherwise render that as "incomplete — cancelled" — one stray notice
-          # per push in a burst, on a PR where nothing actually failed.
-          #
-          # Three extra conditions, and they are why this sits HERE rather than
-          # at the top of the step. The fallback-free `head_oid` output says the
-          # resolve step never pinned a head, but a runner force-killed after the
-          # cancellation timeout can leave an already-posted `running` comment
-          # while its job outputs never reach the API. Exiting on the output
-          # alone would strand that comment as "running" forever. OWN_ID is the
-          # authority: it is this run's own bot-owned comment, found by the run
-          # marker above. If one exists it must be finalized, so the round falls
-          # through to the PATCH below.
-          # And an empty OWN_ID is only an answer if the lookup ANSWERED: on a
-          # failed identity resolve or a failed listing it is empty because
-          # nothing was found out, not because nothing is there. OWN_LOOKUP_OK
-          # separates those, so silence requires confirmed absence — the same
-          # "a failed lookup posts" discipline the closed-PR guard above keeps.
-          # A requested /verify is never silenced here either.
-          if [ "${AUTOMATIC_ROUND:-false}" = 'true' ] &&
-            [ "${VERIFY_RESULT:-}" = 'cancelled' ] &&
-            [ -z "${VERIFY_JOB_HEAD_OID:-}" ] &&
-            [ "$OWN_LOOKUP_OK" = true ] &&
-            [ -z "$OWN_ID" ]; then
-            echo "Automatic round was superseded before it started; no notice posted." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           # A failed PATCH (comment deleted, or ownership changed under us)

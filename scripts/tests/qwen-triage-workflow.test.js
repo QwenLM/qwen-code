@@ -13265,7 +13265,7 @@ describe('qwen-triage automatic verify on push', () => {
           'for a in "$@"; do case "$a" in body=@*) cp "${a#body=@}" "$BODY_OUT";; esac; done',
           'case "$all" in',
           '  *"api user"*) [ -n "${STUB_FAIL_USER:-}" ] && exit 1; echo qwen-code-ci-bot; exit 0 ;;',
-          '  */pulls/7999*) echo open; exit 0 ;;',
+          '  */pulls/7999*) echo "${STUB_PR_STATE:-open}"; exit 0 ;;',
           '  *"-X PATCH"*) echo "PATCH $all" >> "$CALLS"; exit 0 ;;',
           '  *comments*--method*GET*) [ -n "${STUB_FAIL_LIST:-}" ] && exit 1; cat "$LISTING"; exit 0 ;;',
           '  *issues/*/comments*) echo "POST $all" >> "$CALLS"; exit 0 ;;',
@@ -13458,7 +13458,213 @@ describe('qwen-triage automatic verify on push', () => {
           ...failure,
         });
         expect(blind, JSON.stringify(failure)).toContain('POST');
+        // Same discipline when PR is closed: a failed comment lookup must NOT
+        // let the closed-PR branch exit silently, or a `running` comment we
+        // could not see is stranded on the closed PR.
+        for (const auto of ['true', 'false']) {
+          const blindClosed = run({
+            AUTOMATIC_ROUND: auto,
+            VERDICT: '',
+            VERIFY_RESULT: 'cancelled',
+            DOWNLOAD_OUTCOME: 'failure',
+            VERIFY_JOB_HEAD_OID: '',
+            STUB_PR_STATE: 'closed',
+            ...failure,
+          });
+          expect(
+            blindClosed,
+            `closed auto=${auto} ${JSON.stringify(failure)}`,
+          ).toContain('POST');
+        }
+        // And on success + skipped/n/a, a failed lookup cannot confirm no
+        // prior `running` comment exists.
+        for (const verdict of ['skipped', 'n/a']) {
+          const blindSkip = run({
+            AUTOMATIC_ROUND: 'true',
+            VERDICT: verdict,
+            VERIFY_RESULT: 'success',
+            DOWNLOAD_OUTCOME: 'failure',
+            ...failure,
+          });
+          expect(blindSkip, `${verdict} ${JSON.stringify(failure)}`).toContain(
+            'POST',
+          );
+        }
       }
+
+      // Control arms for the closed-PR lookup fix:
+      // 1) Confirmed absence on a closed PR still stays silent for a manual
+      //    cancelled notice (preserves the original closed-PR noise guard).
+      const confirmedClosedManual = run(
+        {
+          AUTOMATIC_ROUND: 'false',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+          STUB_PR_STATE: 'closed',
+        },
+        [],
+      );
+      expect(confirmedClosedManual).toBe('');
+      // 2) An owned `running` comment on a closed PR is still finalized.
+      const closedOwnRunning = run(
+        {
+          AUTOMATIC_ROUND: 'true',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+          STUB_PR_STATE: 'closed',
+        },
+        ownRunning,
+      );
+      expect(closedOwnRunning).toContain('PATCH');
+      expect(closedOwnRunning).toContain('/issues/comments/555');
+
+      // Two-attempt re-run with a REAL attempt-1 flaky warning body:
+      // Attempt 1 observed `flaky` and failed, posting a comment that carries
+      // `verify-flaky` WITHOUT `verify-substantive` and WITHOUT `running`.
+      const attempt1 = run({
+        AUTOMATIC_ROUND: 'true',
+        VERDICT: '',
+        VERIFY_RESULT: 'failure',
+        FLAKE_VERDICT: 'flaky',
+        DOWNLOAD_OUTCOME: 'failure',
+      });
+      expect(attempt1).toContain('POST');
+      const flakyBody = readFileSync(bodyOut, 'utf8');
+      // Pin the precondition: the body genuinely enters the non-substantive,
+      // non-running, flaky-header shape.
+      expect(flakyBody).toContain('<!-- qwen-triage:verify-flaky -->');
+      expect(flakyBody).not.toContain(
+        '<!-- qwen-triage:verify-substantive -->',
+      );
+      expect(flakyBody).not.toContain(
+        '<!-- qwen-triage:verify-state=running -->',
+      );
+      const ownFlakyComment = [
+        {
+          id: 555,
+          user: { login: 'qwen-code-ci-bot' },
+          body: flakyBody,
+        },
+      ];
+
+      // Attempt 2 shares GITHUB_RUN_ID=1 and is replaced while queued: it must
+      // stay silent and NEVER PATCH-overwrite attempt 1's flaky warning.
+      const rerunQueuedCancel = run(
+        {
+          AUTOMATIC_ROUND: 'true',
+          GITHUB_RUN_ATTEMPT: '2',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+        },
+        ownFlakyComment,
+      );
+      expect(rerunQueuedCancel).toBe('');
+
+      // Attempt 2 finishes `success + n/a` or `skipped` after attempt 1's
+      // flaky warning: still silent, leaving the warning intact.
+      for (const verdict of ['skipped', 'n/a']) {
+        const rerunSkipOverFlaky = run(
+          {
+            AUTOMATIC_ROUND: 'true',
+            GITHUB_RUN_ATTEMPT: '2',
+            VERDICT: verdict,
+            VERIFY_RESULT: 'success',
+            DOWNLOAD_OUTCOME: 'failure',
+          },
+          ownFlakyComment,
+        );
+        expect(rerunSkipOverFlaky, verdict).toBe('');
+      }
+
+      // Even when attempt 2 DOES publish a plain notice (manual /verify, or
+      // mid-flight cancel with head_oid set), it must POST beside the flaky
+      // warning rather than PATCH-overwriting it.
+      for (const env of [
+        { AUTOMATIC_ROUND: 'false', VERIFY_JOB_HEAD_OID: '' },
+        { AUTOMATIC_ROUND: 'true', VERIFY_JOB_HEAD_OID: 'oid-C' },
+      ]) {
+        const plainOverFlaky = run(
+          {
+            GITHUB_RUN_ATTEMPT: '2',
+            VERDICT: '',
+            VERIFY_RESULT: 'cancelled',
+            DOWNLOAD_OUTCOME: 'failure',
+            ...env,
+          },
+          ownFlakyComment,
+        );
+        expect(plainOverFlaky, JSON.stringify(env)).toContain('POST');
+        expect(plainOverFlaky, JSON.stringify(env)).not.toContain('PATCH');
+      }
+
+      // Same-shape re-run where attempt 1 left a `running` comment behind
+      // (its publisher failed) and attempt 2 finishes `success + skipped/n/a`:
+      // must PATCH the stranded `running` comment instead of exiting early.
+      for (const verdict of ['skipped', 'n/a']) {
+        const finalizeRunningOnSkip = run(
+          {
+            AUTOMATIC_ROUND: 'true',
+            GITHUB_RUN_ATTEMPT: '2',
+            VERDICT: verdict,
+            VERIFY_RESULT: 'success',
+            DOWNLOAD_OUTCOME: 'failure',
+          },
+          ownRunning,
+        );
+        expect(finalizeRunningOnSkip, verdict).toContain('PATCH');
+        expect(finalizeRunningOnSkip, verdict).toContain(
+          '/issues/comments/555',
+        );
+        expect(readFileSync(bodyOut, 'utf8')).not.toContain(
+          '<!-- qwen-triage:verify-state=running -->',
+        );
+      }
+
+      // Attempt 1 posted a flaky warning (555), attempt 2 started and posted
+      // its own `running` comment (600), and was force-killed while cancelled:
+      // must PATCH 600 and leave 555 untouched.
+      const rerunAfterFlakyKilled = run(
+        {
+          AUTOMATIC_ROUND: 'true',
+          GITHUB_RUN_ATTEMPT: '2',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+        },
+        [
+          ownFlakyComment[0],
+          {
+            id: 600,
+            user: { login: 'qwen-code-ci-bot' },
+            body: '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=1 -->\n<!-- qwen-triage:verify-state=running -->\n\nrunning',
+          },
+        ],
+      );
+      expect(rerunAfterFlakyKilled).toContain('PATCH');
+      expect(rerunAfterFlakyKilled).toContain('/issues/comments/600');
+      expect(rerunAfterFlakyKilled).not.toContain('/issues/comments/555');
+
+      // A `flaky` verdict is never silenced by the automatic-round guard even
+      // if `head_oid` is empty and no `running` comment exists.
+      const flakyNoHead = run(
+        {
+          AUTOMATIC_ROUND: 'true',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          FLAKE_VERDICT: 'flaky',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+        },
+        [],
+      );
+      expect(flakyNoHead).toContain('POST');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
