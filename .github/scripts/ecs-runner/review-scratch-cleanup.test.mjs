@@ -34,10 +34,14 @@ test('review scratch cleanup runs after artifacts and only removes its own direc
   const output = join(root, 'output');
   const env = { ...process.env, RUNNER_TEMP: root, GITHUB_OUTPUT: output };
   const run = (script, extra = {}) =>
-    spawnSync('bash', ['-e', '-c', script], {
-      env: { ...env, ...extra },
-      encoding: 'utf8',
-    });
+    spawnSync(
+      'bash',
+      ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', script],
+      {
+        env: { ...env, ...extra },
+        encoding: 'utf8',
+      },
+    );
   try {
     assert.equal(run(prepare.run).status, 0);
     const scratch = readFileSync(output, 'utf8').trim().slice(4);
@@ -90,11 +94,55 @@ test('review scratch cleanup runs after artifacts and only removes its own direc
     symlinkSync(sibling, scratch);
     assert.equal(run(cleanup.run, { REVIEW_SCRATCH: scratch }).status, 0);
     assert.equal(existsSync(join(sibling, 'keep')), true);
+    // Sudo escalation rung: when user-mode rm fails (e.g. foreign-owned
+    // residue), passwordless sudo repairs ownership/permissions via find and
+    // lets the follow-up rm succeed without traversing symlinks.
+    const sudoScratch = join(root, 'qwen-review-scratch.sudorepair');
+    const sudoBin = join(root, 'sudo-bin');
+    const sudoLog = join(root, 'sudo.log');
+    const sudoFlag = join(root, 'sudo-repaired');
+    mkdirSync(sudoScratch);
+    mkdirSync(sudoBin);
+    writeFileSync(sudoLog, '');
+    writeFileSync(
+      join(sudoBin, 'sudo'),
+      [
+        '#!/bin/bash',
+        'printf "%s\\n" "$*" >> "$SUDO_LOG"',
+        'if [ "${1:-}" = "-n" ] && [ "${2:-}" = "true" ]; then exit 0; fi',
+        'if [ "${1:-}" = "-n" ]; then shift; fi',
+        'touch "$SUDO_FLAG"',
+        'exit 0',
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(sudoBin, 'rm'),
+      [
+        '#!/bin/bash',
+        'if [ ! -f "$SUDO_FLAG" ]; then exit 1; fi',
+        'exec /bin/rm "$@"',
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+    const sudoCleanup = run(cleanup.run, {
+      REVIEW_SCRATCH: sudoScratch,
+      PATH: `${sudoBin}:${process.env.PATH}`,
+      SUDO_LOG: sudoLog,
+      SUDO_FLAG: sudoFlag,
+    });
+    assert.equal(sudoCleanup.status, 0);
+    assert.equal(existsSync(sudoScratch), false);
+    assert.match(sudoCleanup.stdout, /after sudo ownership\/permission repair/);
+    const sudoCalls = readFileSync(sudoLog, 'utf8');
+    assert.match(sudoCalls, /-n find .* -exec chown -h /);
+    assert.match(sudoCalls, /-n find .* -type d -exec chmod u\+rwx /);
     const failedScratch = join(root, 'qwen-review-scratch.failed');
     const bin = join(root, 'bin');
     mkdirSync(failedScratch);
     mkdirSync(bin);
     writeFileSync(join(bin, 'rm'), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'sudo'), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
     const failedCleanup = run(cleanup.run, {
       REVIEW_SCRATCH: failedScratch,
       PATH: `${bin}:${process.env.PATH}`,
