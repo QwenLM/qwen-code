@@ -11,8 +11,12 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.DisabledIfSystemProperty;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.CleanupMode;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
@@ -36,9 +40,17 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.reservePort;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -47,6 +59,7 @@ class HostedProcessCrashIT {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final List<String> CASES = List.of("harness-prepare", "harness-start", "harness-unknown",
             "harness-result", "spring-kill", "worker-kill", "worker-stop", "recovery-settlement");
+    private enum EventDelivery { STREAM, INGEST, CANCEL }
     @TempDir(cleanup = CleanupMode.ON_SUCCESS)
     private Path temporary;
 
@@ -100,9 +113,78 @@ class HostedProcessCrashIT {
         source.setConnectionProperties(timeouts);
         JdbcTemplate jdbc = new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(source);
         jdbc.setQueryTimeout(10);
-        try (var fixture = new CoordinatorRestartFixture(jdbc)) {
+        try (var fixture = new CoordinatorRestartFixture(jdbc, "coordinator-only")) {
             fixture.run();
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisabledIfSystemProperty(named = "qwen.fg6c.case", matches = ".+")
+    @Timeout(210)
+    void harnessIngestResumesPublicSseAfterAdmittingJavaDiesAndAckIsLostOnMySql(boolean retract) throws Exception {
+        var jdbc = eventIngestDatabase();
+        List<JsonNode> streamed;
+        try (var baseline = new CoordinatorRestartFixture(jdbc, "stream-baseline")) {
+            streamed = baseline.runEventDelivery(EventDelivery.STREAM, retract);
+        }
+        try (var ingest = new CoordinatorRestartFixture(jdbc, "ingest-failover")) {
+            assertThat(ingest.runEventDelivery(EventDelivery.INGEST, retract)).containsExactlyElementsOf(streamed);
+        }
+    }
+
+    @Test
+    @DisabledIfSystemProperty(named = "qwen.fg6c.case", matches = ".+")
+    @Timeout(150)
+    void replicaCancelsHarnessOwnedTurnOnceAfterAdmittingJavaDiesOnMySql() throws Exception {
+        try (var fixture = new CoordinatorRestartFixture(eventIngestDatabase(), "ingest-cancel")) {
+            fixture.runEventDelivery(EventDelivery.CANCEL, false);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisabledIfSystemProperty(named = "qwen.fg6c.case", matches = ".+")
+    @Timeout(120)
+    void replicaRecoversTheTurnAfterHarnessDeathOnMySql(boolean beforeIngest) throws Exception {
+        try (var fixture = new CoordinatorRestartFixture(eventIngestDatabase(), "ingest-harness-death")) {
+            fixture.runHarnessRecovery(beforeIngest);
+        }
+    }
+
+    @Test
+    @DisabledIfSystemProperty(named = "qwen.fg6c.case", matches = ".+")
+    @Timeout(160)
+    void blockedSettlementHasTheSamePublicOutcomeWithIngestAndStreamOnMySql() throws Exception {
+        var jdbc = eventIngestDatabase();
+        List<JsonNode> expected;
+        try (var stream = new CoordinatorRestartFixture(jdbc, "stream-block")) {
+            expected = stream.runRecoveryBlock(false);
+        }
+        try (var ingest = new CoordinatorRestartFixture(jdbc, "ingest-block")) {
+            assertThat(ingest.runRecoveryBlock(true)).containsExactlyElementsOf(expected);
+        }
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "qwen.p4.measure", matches = "true")
+    @Timeout(180)
+    void measuresIngestAndStreamingUnderTheSameLoadOnMySql() throws Exception {
+        var jdbc = eventIngestDatabase();
+        for (boolean ingest : List.of(false, true)) {
+            try (var fixture = new CoordinatorRestartFixture(jdbc, ingest ? "ingest-load" : "stream-load")) {
+                fixture.measureEventDelivery(ingest);
+            }
+        }
+    }
+
+    private JdbcTemplate eventIngestDatabase() {
+        var source = new DriverManagerDataSource(required("mysql.url"), required("mysql.user"),
+                System.getProperty("mysql.password", ""));
+        JdbcTemplate jdbc = new com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate(source);
+        jdbc.setQueryTimeout(10);
+        assertThat(jdbc.queryForObject("SELECT VERSION()", String.class)).startsWith("8.4.");
+        return jdbc;
     }
 
     private final class CoordinatorRestartFixture implements AutoCloseable {
@@ -119,12 +201,496 @@ class HostedProcessCrashIT {
         private Process driver;
         private ObjectNode driverReady;
         private int boots;
+        private boolean recoverHarness;
+        private HostedLifecycleRelay store;
+        private HostedEventStreamRelay harnessStream;
 
-        private CoordinatorRestartFixture(JdbcTemplate jdbc) throws Exception {
+        private CoordinatorRestartFixture(JdbcTemplate jdbc, String name) throws Exception {
             this.jdbc = jdbc;
-            root = Files.createDirectory(temporary.resolve("coordinator-only")).toRealPath();
+            root = Files.createDirectory(temporary.resolve(name)).toRealPath();
             assertThat(cli).isRegularFile();
             port = reservePort();
+        }
+
+        private void startP4(boolean ingest, boolean retract) throws Exception {
+            startDriver(retract);
+            store = new HostedLifecycleRelay();
+            harnessStream = new HostedEventStreamRelay(URI.create(driverReady.path("harnessUrl").asText()).getPort());
+            store.backend(URI.create("http://127.0.0.1:" + port));
+            spring = startSpring(root, port, "http://127.0.0.1:" + harnessStream.port(), store.uri(), ingest, "100ms");
+        }
+
+        private Process startReplica(int replicaPort, boolean ingest) throws Exception {
+            return startReplica(replicaPort, ingest, "100ms");
+        }
+
+        private Process startReplica(int replicaPort, boolean ingest, String scanDelay) throws Exception {
+            return startSpring(Files.createDirectory(root.resolve("replica")), replicaPort,
+                    "http://127.0.0.1:" + harnessStream.port(), store.uri(), ingest, scanDelay);
+        }
+
+        private List<JsonNode> runEventDelivery(EventDelivery delivery, boolean retract) throws Exception {
+            boolean ingest = delivery != EventDelivery.STREAM;
+            boolean cancel = delivery == EventDelivery.CANCEL;
+            startP4(ingest, retract);
+            int readPort = reservePort();
+            // B is ready before we hold the ACK. Its sweep must leave initial dispatch to A.
+            Process survivor = startReplica(readPort, ingest, "5m");
+            assertThat(spring.isAlive()).isTrue();
+            assertThat(survivor.pid()).isNotEqualTo(spring.pid());
+
+            var dropped = new CompletableFuture<HostedLifecycleRelay.Request>();
+            var retried = new CompletableFuture<Integer>();
+            var reorder = new AtomicReference<URI>();
+            var gapRejected = new AtomicBoolean();
+            var cutover = new CountDownLatch(1);
+            if (ingest) {
+                store.fault(new HostedLifecycleRelay.Fault() {
+                    @Override
+                    public boolean before(HostedLifecycleRelay.Request request) throws Exception {
+                        URI receiver = reorder.get();
+                        if (receiver == null || gapRejected.get() || !request.path().endsWith("/events:ingest")) {
+                            return true;
+                        }
+                        var batch = (ObjectNode) JSON.readTree(request.body());
+                        var events = batch.path("events");
+                        if (events.size() < 2) {
+                            return true;
+                        }
+                        long after = batch.path("afterSequence").asLong();
+                        // Send a real suffix from the committed journal ahead of the batch that fills its gap.
+                        var early = batch.deepCopy();
+                        early.put("afterSequence", events.get(0).path("id").asLong());
+                        early.withArray("events").remove(0);
+                        HttpResponse<String> reply = sendIngest(receiver, request, early);
+                        assertThat(reply.statusCode()).as("out-of-order suffix: %s", reply.body()).isEqualTo(409);
+                        JsonNode error = JSON.readTree(reply.body()).path("error");
+                        assertThat(error.path("code").asText()).isEqualTo("managed_event_ingest_cursor_mismatch");
+                        assertThat(error.path("cursor").asLong(-1)).isEqualTo(after);
+                        gapRejected.set(true);
+                        return true;
+                    }
+
+                    @Override
+                    public boolean after(HostedLifecycleRelay.Request request, int status) throws Exception {
+                        if (!request.path().endsWith("/events:ingest") || status != 200) {
+                            return true;
+                        }
+                        if (JSON.readTree(request.body()).path("events").valueStream().noneMatch(event ->
+                                "RESTART_".equals(event.at("/data/update/content/text").asText()))) {
+                            return true;
+                        }
+                        if (dropped.complete(request)) {
+                            assertThat(cutover.await(45, TimeUnit.SECONDS)).as("Store cutover after commit").isTrue();
+                            return false;
+                        }
+                        assertThat(request.body()).isEqualTo(dropped.join().body());
+                        retried.complete(status);
+                        return true;
+                    }
+                });
+            }
+            try {
+                String session = api("POST", "/v1/agents/sessions", "p4-create", """
+                        {"agent_id":"qwen-code","input":[]}
+                        """, 202).path("id").asText();
+                String route = "/v1/agents/sessions/" + session + "/events";
+                String turn = api("POST", route, "p4-turn", """
+                        {"type":"agent.session.input.message",
+                         "input":[{"type":"input_text","text":"COORDINATOR_ONLY"}]}
+                        """, 202).path("turn_id").asText();
+                var prefix = publicSse(port, route, 0, event -> "RESTART_".equals(event.at("/data/text").asText()));
+                long cursor = prefix.getLast().path("sequence").asLong();
+                if (ingest) {
+                    dropped.get(10, TimeUnit.SECONDS);
+                    String owner = jdbc.queryForObject("SELECT dispatch_owner FROM ma_turn WHERE turn_id = ?", String.class, turn);
+                    assertThat(owner).startsWith("harness:");
+                    spring.destroyForcibly();
+                    assertThat(spring.waitFor(10, TimeUnit.SECONDS)).isTrue();
+                    assertThat(survivor.isAlive()).isTrue();
+                    store.backend(URI.create("http://127.0.0.1:" + readPort));
+                    cutover.countDown();
+                    assertThat(retried.get(10, TimeUnit.SECONDS)).isEqualTo(200);
+                    assertThat(jdbc.queryForObject("SELECT dispatch_owner FROM ma_turn WHERE turn_id = ?", String.class, turn))
+                            .isEqualTo(owner);
+                    if (!cancel && !retract) {
+                        reorder.set(URI.create("http://127.0.0.1:" + readPort));
+                    }
+                } else {
+                    store.backend(URI.create("http://127.0.0.1:" + readPort));
+                }
+                if (ingest) {
+                    assertThat(harnessStream.eventStreams()).isZero();
+                }
+                if (cancel) {
+                    api(readPort, "POST", route, "p4-cancel", JSON.writeValueAsString(Map.of(
+                            "type", "agent.session.cancel", "turn_id", turn)), 202);
+                } else {
+                    control("POST", "/release");
+                }
+                var suffix = publicSse(readPort, route, cursor, event -> event.path("terminal").asBoolean());
+                var frames = new ArrayList<>(prefix);
+                frames.addAll(suffix);
+                assertThat(frames.stream().map(event -> event.path("sequence").asLong()).toList())
+                        .isSorted().doesNotHaveDuplicates();
+                var publicEvents = api(readPort, "GET", route, null, null, 200).path("data");
+                if (retract) {
+                    assertThat(suffix.stream().map(event -> event.path("type").asText()).toList())
+                            .containsSubsequence("stream.reconciled", "item.output_text.delta", "turn.completed");
+                    assertThat(publicEvents.valueStream().filter(event -> event.path("sequence").asLong() == cursor).toList())
+                            .singleElement().satisfies(event -> assertThat(event.at("/data/text").asText()).isEmpty());
+                }
+                assertThat(publicEvents.valueStream().filter(event -> {
+                    long sequence = event.path("sequence").asLong();
+                    return (!retract || sequence > cursor) && sequence <= frames.getLast().path("sequence").asLong();
+                }).toList()).containsExactlyElementsOf(retract ? suffix : frames);
+                assertThat(publicEvents.valueStream().filter(event -> event.path("terminal").asBoolean()).toList())
+                        .singleElement().satisfies(event -> {
+                            assertThat(event.path("turn_id").asText()).isEqualTo(turn);
+                            assertThat(event.path("type").asText()).isEqualTo(cancel ? "turn.cancelled" : "turn.completed");
+                        });
+                assertThat(frames.stream().filter(event -> "item.output_text.delta".equals(event.path("type").asText()))
+                        .map(event -> event.at("/data/text").asText()).toList())
+                        .containsExactlyElementsOf(cancel ? List.of("RESTART_")
+                                : List.of("RESTART_", retract ? "REPLAY_OK" : "OK"));
+                assertThat(driverState().path("primaryRequests").asInt()).isEqualTo(retract ? 2 : 1);
+                assertThat(driverState().path("harnessAlive").asBoolean()).isTrue();
+                assertThat(harnessStream.faults()).isEmpty();
+                assertThat(store.failure()).isNull();
+                if (reorder.get() != null) {
+                    assertThat(gapRejected).as("a committed suffix arrived before the missing prefix").isTrue();
+                }
+                if (delivery == EventDelivery.INGEST) {
+                    assertThat(harnessStream.eventStreams()).isZero();
+                } else if (delivery == EventDelivery.STREAM) {
+                    assertThat(harnessStream.eventStreams()).isPositive();
+                }
+                return HostedGateTestSupport.comparablePublicEvents(frames);
+            } finally {
+                cutover.countDown();
+            }
+        }
+
+        private HttpResponse<String> sendIngest(URI replica, HostedLifecycleRelay.Request recorded, JsonNode body)
+                throws Exception {
+            var request = HttpRequest.newBuilder(replica.resolve(recorded.path())).timeout(Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body)));
+            recorded.headers().forEach((name, values) -> {
+                if (name.equalsIgnoreCase("X-Qwen-Tenant-Id") || name.equalsIgnoreCase("X-Qwen-Managed-Writer-Token")) {
+                    request.header(name, values.getFirst());
+                }
+            });
+            return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        }
+
+        private void runHarnessRecovery(boolean beforeIngest) throws Exception {
+            recoverHarness = true;
+            startP4(true, false);
+            int replicaPort = reservePort();
+            Process replica = startReplica(replicaPort, true);
+            URI replicaUrl = URI.create("http://127.0.0.1:" + replicaPort);
+            store.backend(replicaUrl);
+            JsonNode original = driverState();
+            var captured = new CompletableFuture<HostedLifecycleRelay.Request>();
+            var dropped = new AtomicBoolean();
+            store.fault(new HostedLifecycleRelay.Fault() {
+                @Override
+                public boolean before(HostedLifecycleRelay.Request request) throws Exception {
+                    if (!request.path().endsWith("/events:ingest")) {
+                        return true;
+                    }
+                    JsonNode batch = JSON.readTree(request.body());
+                    if (!original.path("harnessBoot").equals(batch.path("writerId"))
+                            || batch.path("events").valueStream().noneMatch(event ->
+                                    "RESTART_".equals(event.at("/data/update/content/text").asText()))) {
+                        return true;
+                    }
+                    if (beforeIngest) {
+                        dropped.set(true);
+                        captured.complete(request);
+                    }
+                    return !beforeIngest;
+                }
+
+                @Override
+                public boolean after(HostedLifecycleRelay.Request request, int status) throws Exception {
+                    if (!beforeIngest && status == 200 && request.path().endsWith("/events:ingest")
+                            && JSON.readTree(request.body()).path("events").valueStream().anyMatch(event ->
+                                    "RESTART_".equals(event.at("/data/update/content/text").asText()))) {
+                        captured.complete(request);
+                    }
+                    return true;
+                }
+            });
+            String session = api("POST", "/v1/agents/sessions", "p4-recover-create", """
+                    {"agent_id":"qwen-code","input":[]}
+                    """, 202).path("id").asText();
+            String route = "/v1/agents/sessions/" + session + "/events";
+            String turn = api("POST", route, "p4-recover-turn", """
+                    {"type":"agent.session.input.message",
+                     "input":[{"type":"input_text","text":"COORDINATOR_ONLY"}]}
+                    """, 202).path("turn_id").asText();
+            var stale = captured.get(25, TimeUnit.SECONDS);
+            var batch = JSON.readTree(stale.body());
+            var head = jdbc.queryForMap("SELECT writer_generation, committed_sequence FROM ma_session_head"
+                    + " WHERE tenant_id = ? AND harness_session_id = ?", tenant, session);
+            assertThat(((Number) head.get("committed_sequence")).longValue()).isGreaterThanOrEqualTo(batch.path("throughSequence").asLong());
+            long lease = jdbc.queryForObject("SELECT dispatch_lease_until FROM ma_turn WHERE turn_id = ?", Long.class, turn);
+            assertThat(lease).isGreaterThan(System.currentTimeMillis());
+            assertThat(harnessStream.eventStreams()).isZero();
+            long publicCursor = 0;
+            if (beforeIngest) {
+                assertThat(dropped).isTrue();
+                assertThat(api(replicaPort, "GET", route, null, null, 200).path("data").toString()).doesNotContain("RESTART_");
+            } else {
+                publicCursor = publicSse(replicaPort, route, 0, event -> "RESTART_".equals(event.at("/data/text").asText()))
+                        .getLast().path("sequence").asLong();
+            }
+            JsonNode successor = control("POST", "/replace-harness");
+            assertThat(successor.path("harnessPid")).isNotEqualTo(original.path("harnessPid"));
+            assertThat(successor.path("harnessBoot")).isNotEqualTo(original.path("harnessBoot"));
+            var resumed = publicSse(replicaPort, route, publicCursor, event -> event.path("terminal").asBoolean());
+            assertThat(resumed.getLast().path("type").asText()).isEqualTo("turn.completed");
+            assertThat(resumed.getLast().path("turn_id").asText()).isEqualTo(turn);
+            if (!beforeIngest) {
+                assertThat(resumed.stream().map(event -> event.path("type").asText()).toList())
+                        .containsSubsequence("stream.reconciled", "item.output_text.delta", "turn.completed");
+            }
+            assertThat(jdbc.queryForObject("SELECT completed_at FROM ma_turn WHERE turn_id = ?", Long.class, turn))
+                    .isGreaterThanOrEqualTo(lease);
+            var publicEvents = api(replicaPort, "GET", route, null, null, 200).path("data");
+            assertThat(publicEvents.valueStream().filter(event -> event.path("terminal").asBoolean()).toList()).hasSize(1);
+            assertThat(publicEvents.valueStream().filter(event -> "item.output_text.delta".equals(event.path("type").asText()))
+                    .map(event -> event.at("/data/text").asText()).filter(value -> !value.isEmpty()).toList())
+                    .containsExactly("REPLAY_OK");
+            assertThat(jdbc.queryForObject("SELECT writer_generation FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?",
+                    Long.class, tenant, session)).isGreaterThan(((Number) head.get("writer_generation")).longValue());
+            var refusal = sendIngest(replicaUrl, stale, batch);
+            assertThat(refusal.statusCode()).as("old writer's ingest: %s", refusal.body()).isEqualTo(409);
+            assertThat(JSON.readTree(refusal.body()).at("/error/code").asText()).isEqualTo("managed_session_writer_conflict");
+            assertThat(driverState().path("primaryRequests").asInt()).isEqualTo(2);
+            assertThat(spring.isAlive()).isTrue();
+            assertThat(replica.isAlive()).isTrue();
+            assertThat(harnessStream.eventStreams()).isPositive();
+            assertThat(store.failure()).isNull();
+        }
+
+        private List<JsonNode> runRecoveryBlock(boolean ingest) throws Exception {
+            startP4(ingest, false);
+            int replicaPort = reservePort();
+            Process replica = startReplica(replicaPort, ingest);
+            store.backend(URI.create("http://127.0.0.1:" + replicaPort));
+            var marker = new CompletableFuture<JsonNode>();
+            store.fault(new HostedLifecycleRelay.Fault() {
+                @Override
+                public boolean after(HostedLifecycleRelay.Request request, int status) throws Exception {
+                    if (request.path().endsWith("/events:ingest")) {
+                        JsonNode batch = JSON.readTree(request.body());
+                        if ("recovery_blocked".equals(batch.path("end").asText())) {
+                            assertThat(status).as("recovery-block marker accepted by the Store").isEqualTo(200);
+                            marker.complete(batch);
+                        }
+                    }
+                    return true;
+                }
+            });
+            String session = api("POST", "/v1/agents/sessions", "p4-block-create", """
+                    {"agent_id":"qwen-code","input":[]}
+                    """, 202).path("id").asText();
+            assertThat(tenant).matches("[a-f0-9-]{36}");
+            assertThat(session).matches("[a-f0-9-]{36}");
+            String trigger = "p4_settle_" + tenant.replace("-", "");
+            jdbc.execute("CREATE TRIGGER " + trigger + " BEFORE INSERT ON ma_session_journal_tx FOR EACH ROW BEGIN IF"
+                    + " NEW.tenant_id = '" + tenant + "' AND NEW.session_id = '" + session + "'"
+                    + " AND NEW.operation = 'settleTurn'"
+                    + " THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'P4 fixture rejected settlement'; END IF; END");
+            try {
+                String route = "/v1/agents/sessions/" + session + "/events";
+                String turn = api("POST", route, "p4-block-turn", """
+                        {"type":"agent.session.input.message",
+                         "input":[{"type":"input_text","text":"COORDINATOR_ONLY"}]}
+                        """, 202).path("turn_id").asText();
+                publicSse(replicaPort, route, 0, event -> "RESTART_".equals(event.at("/data/text").asText()));
+                control("POST", "/release");
+                await(() -> "hosted_harness_recovery_blocked".equals(jdbc.queryForObject(
+                        "SELECT error_code FROM ma_turn WHERE turn_id = ?", String.class, turn)), 40, "durable recovery block");
+                var blocked = jdbc.queryForMap("SELECT status, dispatch_owner, dispatch_lease_until, harness_last_event_id"
+                        + " FROM ma_turn WHERE turn_id = ?", turn);
+                assertThat(blocked).containsEntry("status", "RUNNING").containsEntry("dispatch_owner", null)
+                        .containsEntry("dispatch_lease_until", null);
+                if (ingest) {
+                    JsonNode end = marker.get(5, TimeUnit.SECONDS);
+                    assertThat(end.path("turnId").asText()).isEqualTo(turn);
+                    assertThat(end.path("throughSequence").asLong())
+                            .isEqualTo(((Number) blocked.get("harness_last_event_id")).longValue());
+                    assertThat(harnessStream.eventStreams()).isZero();
+                } else {
+                    assertThat(marker).isNotCompleted();
+                    assertThat(harnessStream.eventStreams()).isPositive();
+                }
+                JsonNode events = api(replicaPort, "GET", route, null, null, 200).path("data");
+                assertThat(events.valueStream().noneMatch(event -> event.path("terminal").asBoolean())).isTrue();
+                assertThat(driverState().path("primaryRequests").asInt()).isEqualTo(1);
+                assertThat(replica.isAlive()).isTrue();
+                assertThat(store.failure()).isNull();
+                return HostedGateTestSupport.comparablePublicEvents(events.valueStream().toList());
+            } finally {
+                jdbc.execute("DROP TRIGGER " + trigger);
+            }
+        }
+
+        private void measureEventDelivery(boolean ingest) throws Exception {
+            startP4(ingest, false);
+            int replicaPort = reservePort();
+            startReplica(replicaPort, ingest);
+            store.backend(URI.create("http://127.0.0.1:" + replicaPort));
+            try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+                // Warm both replicas and the Harness before recording server-wide DB counters.
+                measureTurn(port, replicaPort, createLoadSession(port, "warm-a"));
+                measureTurn(replicaPort, port, createLoadSession(replicaPort, "warm-b"));
+                int concurrency = 6;
+                int waves = 2;
+                var firstTextMillis = new ArrayList<Long>();
+                var requests = new LongAdder();
+                var batches = new LongAdder();
+                var measuring = new AtomicBoolean();
+                store.fault(new HostedLifecycleRelay.Fault() {
+                    @Override
+                    public boolean before(HostedLifecycleRelay.Request request) {
+                        if (measuring.get()) {
+                            requests.increment();
+                            if (request.path().endsWith("/events:ingest")) {
+                                batches.increment();
+                            }
+                        }
+                        return true;
+                    }
+                });
+                int streams = harnessStream.eventStreams();
+                long waits = 0;
+                long waitMillis = 0;
+                long measuredNanos = 0;
+                for (int wave = 0; wave < waves; wave++) {
+                    var go = new CountDownLatch(1);
+                    var turns = new ArrayList<Future<Long>>();
+                    for (int index = 0; index < concurrency; index++) {
+                        int writer = index % 2 == 0 ? port : replicaPort;
+                        int reader = index % 2 == 0 ? replicaPort : port;
+                        String session = createLoadSession(writer, wave + "-" + index);
+                        turns.add(workers.submit(() -> {
+                            assertThat(go.await(30, TimeUnit.SECONDS)).isTrue();
+                            return measureTurn(writer, reader, session);
+                        }));
+                    }
+                    long waitsBefore = mysqlCounter("Innodb_row_lock_waits");
+                    long waitMillisBefore = mysqlCounter("Innodb_row_lock_time");
+                    measuring.set(true);
+                    long started = System.nanoTime();
+                    go.countDown();
+                    for (Future<Long> turn : turns) {
+                        firstTextMillis.add(turn.get(30, TimeUnit.SECONDS));
+                    }
+                    measuredNanos += System.nanoTime() - started;
+                    measuring.set(false);
+                    waits += mysqlCounter("Innodb_row_lock_waits") - waitsBefore;
+                    waitMillis += mysqlCounter("Innodb_row_lock_time") - waitMillisBefore;
+                }
+                double seconds = measuredNanos / 1_000_000_000.0;
+                int opened = harnessStream.eventStreams() - streams;
+                assertThat(requests.sum()).isPositive();
+                if (ingest) {
+                    assertThat(batches.sum()).isPositive();
+                    assertThat(opened).isZero();
+                } else {
+                    assertThat(batches.sum()).isZero();
+                    assertThat(opened).isGreaterThanOrEqualTo(waves * concurrency);
+                }
+                assertThat(store.failure()).isNull();
+                assertThat(harnessStream.faults()).isEmpty();
+                var sorted = firstTextMillis.stream().sorted().toList();
+                var metrics = new LinkedHashMap<String, Object>();
+                metrics.put("mode", ingest ? "ingest" : "stream");
+                metrics.put("concurrency", concurrency);
+                metrics.put("turns", sorted.size());
+                metrics.put("measuredSeconds", seconds);
+                metrics.put("storeRequests", requests.sum());
+                metrics.put("storeRequestsPerSecond", requests.sum() / seconds);
+                metrics.put("ingestRequests", batches.sum());
+                metrics.put("privateStreams", opened);
+                metrics.put("rowLockWaits", waits);
+                metrics.put("rowLockWaitMillis", waitMillis);
+                metrics.put("firstTextP50Millis", sorted.get((int) Math.ceil(sorted.size() * .50) - 1));
+                metrics.put("firstTextP95Millis", sorted.get((int) Math.ceil(sorted.size() * .95) - 1));
+                metrics.put("firstTextSamplesMillis", sorted);
+                System.out.println("P4_MATCHED_LOAD " + JSON.writeValueAsString(metrics));
+            }
+        }
+
+        private long mysqlCounter(String name) {
+            return jdbc.queryForObject("SHOW GLOBAL STATUS LIKE '" + name + "'", (row, index) -> row.getLong(2));
+        }
+
+        private String createLoadSession(int replica, String key) {
+            return api(replica, "POST", "/v1/agents/sessions", "p4-measure-" + key, """
+                    {"agent_id":"qwen-code","input":[]}
+                    """, 202).path("id").asText();
+        }
+
+        private long measureTurn(int writer, int reader, String session) throws Exception {
+            String route = "/v1/agents/sessions/" + session + "/events";
+            long started = System.nanoTime();
+            String turn = api(writer, "POST", route, "p4-measure-turn-" + session, """
+                    {"type":"agent.session.input.message",
+                     "input":[{"type":"input_text","text":"P4_MATCHED_LOAD"}]}
+                    """, 202).path("turn_id").asText();
+            var firstText = new AtomicLong();
+            var events = publicSse(reader, route, 0, event -> {
+                if ("item.output_text.delta".equals(event.path("type").asText())) {
+                    firstText.compareAndSet(0, System.nanoTime() - started);
+                }
+                return event.path("terminal").asBoolean();
+            });
+            assertThat(events.getLast().path("type").asText()).isEqualTo("turn.completed");
+            assertThat(events.getLast().path("turn_id").asText()).isEqualTo(turn);
+            assertThat(events.stream().filter(event -> "item.output_text.delta".equals(event.path("type").asText()))
+                    .map(event -> event.at("/data/text").asText()).collect(java.util.stream.Collectors.joining()))
+                    .isEqualTo("L0|L1|L2|L3|L4|L5|L6|L7|");
+            assertThat(firstText.get()).isPositive();
+            return TimeUnit.NANOSECONDS.toMillis(firstText.get());
+        }
+
+        private List<JsonNode> publicSse(int replica, String route, long cursor,
+                Predicate<JsonNode> stop) throws Exception {
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + replica + route))
+                    .timeout(Duration.ofSeconds(20)).header("Accept", "text/event-stream")
+                    .header("X-Qwen-Tenant-Id", tenant).header("X-Qwen-Actor-Id", "actor")
+                    .header("Last-Event-ID", Long.toString(cursor)).build();
+            var response = http.send(request, HttpResponse.BodyHandlers.ofLines());
+            try (var lines = response.body()) {
+                assertThat(response.statusCode()).isEqualTo(200);
+                var frames = new ArrayList<JsonNode>();
+                var iterator = lines.iterator();
+                String id = "";
+                String type = "";
+                while (iterator.hasNext()) {
+                    String line = iterator.next();
+                    if (line.startsWith("id:")) {
+                        id = line.substring(3).strip();
+                    } else if (line.startsWith("event:")) {
+                        type = line.substring(6).strip();
+                    } else if (line.startsWith("data:")) {
+                        JsonNode frame = JSON.readTree(line.substring(5));
+                        assertThat(frame.path("sequence").asText()).isEqualTo(id);
+                        assertThat(frame.path("type").asText()).isEqualTo(type);
+                        frames.add(frame);
+                        if (stop.test(frame)) {
+                            return frames;
+                        }
+                    }
+                }
+                throw new AssertionError("Public SSE closed before reaching the expected event: " + frames);
+            }
         }
 
         private void run() throws Exception {
@@ -227,9 +793,14 @@ class HostedProcessCrashIT {
         }
 
         private void startDriver() throws Exception {
+            startDriver(false);
+        }
+
+        private void startDriver(boolean retract) throws Exception {
             Path config = root.resolve("coordinator-driver.json");
             Path ready = root.resolve("coordinator-driver-ready.json");
-            JSON.writeValue(config.toFile(), Map.of("readyPath", ready.toString()));
+            JSON.writeValue(config.toFile(), Map.of("readyPath", ready.toString(), "retractFirstAttempt", retract,
+                    "recoverHarness", recoverHarness));
             Path log = root.resolve("coordinator-driver.log");
             driver = new ProcessBuilder(node, "--import", "tsx",
                     "integration-tests/helpers/hosted-coordinator-restart-driver.ts", config.toString())
@@ -242,29 +813,46 @@ class HostedProcessCrashIT {
         }
 
         private void startSpring() throws Exception {
-            Path readiness = root.resolve("ready.json");
+            spring = startSpring(root, port, driverReady.path("harnessUrl").asText(), null, false, "100ms");
+        }
+
+        private Process startSpring(Path directory, int serverPort, String harnessUrl, URI store, boolean ingest, String scanDelay)
+                throws Exception {
+            Path readiness = directory.resolve("ready.json");
             Files.deleteIfExists(readiness);
             String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
             Path log = root.resolve("coordinator-spring-" + ++boots + ".log");
             ProcessBuilder builder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                    "-cp", classpath, HostedProcessCrashFixtureMain.class.getName(), root.toString(), node,
-                    cli.toString(), tenant, "coordinator-only", Integer.toString(port),
-                    driverReady.path("harnessUrl").asText()).redirectErrorStream(true).redirectOutput(log.toFile());
+                    "-cp", classpath, HostedProcessCrashFixtureMain.class.getName(), directory.toString(), node,
+                    cli.toString(), tenant, "coordinator-only", Integer.toString(serverPort),
+                    harnessUrl).redirectErrorStream(true).redirectOutput(log.toFile());
             builder.environment().put("FG6C_MYSQL_URL", required("mysql.url"));
             builder.environment().put("FG6C_MYSQL_USER", required("mysql.user"));
             builder.environment().put("FG6C_MYSQL_PASSWORD", System.getProperty("mysql.password", ""));
-            spring = builder.start();
-            processes.add(spring.toHandle());
-            await(() -> Files.exists(readiness) || !spring.isAlive(), 90, "coordinator Spring readiness");
-            assertThat(spring.isAlive()).as("Spring failed: %s", Files.readString(log)).isTrue();
+            if (store != null) {
+                builder.environment().put("FG6C_STORE_URL", store.toString());
+                builder.environment().put("FG6C_EVENT_INGEST", Boolean.toString(ingest));
+                builder.environment().put("FG6C_HARNESS_RECOVERY", Boolean.toString(recoverHarness));
+                builder.environment().put("FG6C_SCAN_DELAY", scanDelay);
+            }
+            Process process = builder.start();
+            processes.add(process.toHandle());
+            await(() -> Files.exists(readiness) || !process.isAlive(), 90, "coordinator Spring readiness");
+            assertThat(process.isAlive()).as("Spring failed: %s", Files.readString(log)).isTrue();
             assertThat(JSON.readTree(Files.readString(readiness)).path("storeUrl").asText())
-                    .isEqualTo("http://127.0.0.1:" + port);
+                    .isEqualTo("http://127.0.0.1:" + serverPort);
+            return process;
         }
 
         private JsonNode api(String method, String route, String idempotencyKey,
                 String body, int expected) {
+            return api(port, method, route, idempotencyKey, body, expected);
+        }
+
+        private JsonNode api(int serverPort, String method, String route, String idempotencyKey,
+                String body, int expected) {
             try {
-                HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + route))
+                HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + serverPort + route))
                         .timeout(java.time.Duration.ofSeconds(10))
                         .header("X-Qwen-Tenant-Id", tenant).header("X-Qwen-Actor-Id", "actor")
                         .header("Accept", "application/json")
@@ -319,7 +907,7 @@ class HostedProcessCrashIT {
         private JsonNode control(String method, String route) {
             try {
                 HttpRequest request = HttpRequest.newBuilder(URI.create(driverReady.path("controlUrl").asText() + route))
-                        .timeout(java.time.Duration.ofSeconds(10))
+                        .timeout(java.time.Duration.ofSeconds(30))
                         .method(method, HttpRequest.BodyPublishers.noBody()).build();
                 HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
                 assertThat(response.statusCode()).as("driver %s %s: %s", method, route, response.body())
@@ -332,6 +920,12 @@ class HostedProcessCrashIT {
 
         @Override
         public void close() throws Exception {
+            if (store != null) {
+                store.close();
+            }
+            if (harnessStream != null) {
+                harnessStream.close();
+            }
             if (driver != null && driver.isAlive()) {
                 processes.addAll(driver.descendants().toList());
                 if (driverReady == null) {
