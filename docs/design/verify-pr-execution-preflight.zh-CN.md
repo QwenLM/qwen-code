@@ -55,7 +55,7 @@ coordinate path 的 `--execution` 默认为 `container`，使旧 watch prompt �
 - 该用户对目标仓库有 `write`、`maintain` 或 `admin` 权限；
 - 写出声明前，干净检出的 HEAD 与可信 `headRefOid` 精确相同。
 
-prepare 根据可信 PR 元数据记录 `basis`：`own-pr`（作者是当前用户）、`same-repository`（`isCrossRepository` 为 false）或 `external-fork`（`isCrossRepository` 为 true 且作者是他人）。这些来源本身都不会自动选择宿主执行。显式标志信任当前完整 head 在本轮运行，包括外部贡献者或合作者写的提交。head 与 round 绑定阻止记录被静默沿用。运营方用认证 login 表示，不设置 `--by`。无人值守 watch 不得自行添加该标志。
+prepare 根据可信 PR 元数据记录 `basis`：`own-pr`（作者是当前用户）、`same-repository`（`isCrossRepository` 为 false）或 `external-fork`（`isCrossRepository` 为 true 且快照带有非空 `author.login` 且不同于当前用户；作者缺失、`null` 或空白时，prepare 与 checker 两侧均 fail closed 拒绝）。这些来源本身都不会自动选择宿主执行。显式标志信任当前完整 head 在本轮运行，包括外部贡献者或合作者写的提交。head 与 round 绑定阻止记录被静默沿用。运营方用认证 login 表示，不设置 `--by`。无人值守 watch 不得自行添加该标志。
 
 ### 可选的 PR 批准评论
 
@@ -102,7 +102,7 @@ prepare 像现在一样先验证当前检出再写入。VM 或宿主批准有效
 解析当前 head
 → 每个新的评论批准 head/round 都注册；watch / re-verification 在批准等待前注册（R17-2）
 → 选择 container / vm / host
-→ vm / host 选择显式本地信任，或注册并请求他人 fork 的批准评论
+→ vm / host 对任意 PR 选择显式本地信任，或可选地注册并请求带标记的批准评论
 → 用匹配的 execution 与批准参数运行 prepare
 → 只有相关边界/批准门禁通过后才执行 PR 代码
 ```
@@ -115,7 +115,7 @@ prepare 像现在一样先验证当前检出再写入。VM 或宿主批准有效
 
 无人值守 watch 不得编造宿主批准。它选择容器，或停下等待维护者，不能为未来未知 head 持久保存 `--trust-pr-head`。未带 `--execution` 的旧持久 watch prompt 保持容器默认值：既不会在 cursor 交付后被拒绝，也不会被提升为未经批准的宿主轮次。
 
-请求本地信任时说明：作者或仓库匹配不是自动豁免，标志信任的是当前完整 head。索要他人 fork 的批准时说明：评论记录不可信代码将在哪里运行；它位于 PR 可写产物树之外；不是代码评审或合并批准；并且在执行前而不是只在发布时检查。
+请求本地信任时说明：PR 来源（本人、同仓或外部 fork）不是自动豁免，标志信任的是当前完整 head。索要可选评论批准时说明：评论记录不可信代码将在哪里运行；它位于 PR 可写产物树之外；不是代码评审或合并批准；并且在执行前而不是只在发布时检查。
 
 ## 涉及文件
 
@@ -141,7 +141,8 @@ prepare 像现在一样先验证当前检出再写入。VM 或宿主批准有效
 - **除向后兼容的容器调用外，显式选择执行方式。**无人值守 watch 退出本地信任。只有宿主/VM 必须选择新模式；省略参数保留旧容器行为，但不宣称容器 gate 已通过。
 - **批准随现有可信 context 保存。**第二个宿主文件、摘要参数和 containment 实现会重复已经审计的信任路径。容器与 CI 快照不含 `executionApproval`；共享坐标只增加 `isCrossRepository`。
 - **强制绑定 head、round 与一个注册身份。**只匹配 PR、head/round 会让已完成的批准在另一个可信 state root 中新的 `--start` 后被复用。标记评论必须携带当前 in-flight 注册持有的精确 nonce；新短 head 注册走同一规范化查找，无 nonce 的 legacy 注册 fail closed，而不是猜测身份。
-- **远端验证权限与本地信任来源。**对每次本地信任批准（含外部 fork）直接查询仓库 `write`/`maintain`/`admin` 权限；prepare 记录精确 PR 来源（`own-pr`、`same-repository` 或 `external-fork`），checker 按可信快照复验 `basis`。这些来源各自都不构成隐式豁免。
+- **远端验证权限与本地信任来源。**对每次本地信任批准（含外部 fork）直接查询仓库 `write`/`maintain`/`admin` 权限；prepare 记录精确 PR 来源（`own-pr`、`same-repository` 或 `external-fork`，其中 `external-fork` 要求可识别的非空 `author.login`），checker 按可信快照复验 `basis`。这些来源各自都不构成隐式豁免。
+- **外部 fork 采用私有宿主持有批准是有意权衡。**将 `--trust-pr-head` 扩展到外部 fork，意味着维护者在自有工作站或 VM 上运行时，有意用 `--context-out` 中私有的、经摘要绑定的宿主持有 `executionApproval` 替代公开可独立审计的 PR 评论记录。在自有边界运行已审计的 head 属于维护者个人的本地风控决定，不应为此向外部 PR 线程写入内部审批噪音；需要公开评论留痕时，仍可使用可选的 `--approval <permalink>`。
 - **发布仍是审计。**预检不替代 checker；副本对账抓住 PR 一侧替换声明的行为。
 - **本改动有意拒绝旧宿主/VM 产物，而不是拒绝旧容器调用。**新流程可以显式指定容器，旧流程继续工作；宿主与 VM 调用方必须提供新批准字段，评论批准还需可信注册。CI 自有记录不使用这份契约。
 - **预检不是 containment。**文档不得把它描述成后续命令确实运行在所选边界内的证明，也不得声称能防御绕过 prepare 的调用方。

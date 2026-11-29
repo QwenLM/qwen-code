@@ -1970,13 +1970,27 @@ function localTrustApproval(options, snapshot, owner, name) {
   }
   const allowed = maintainerPermission(owner, name, login);
   if (allowed.error) return allowed;
-  const own = snapshot.author?.login === login;
+  const authorLogin =
+    typeof snapshot.author?.login === 'string' &&
+    snapshot.author.login.trim() !== ''
+      ? snapshot.author.login
+      : null;
+  const own = authorLogin !== null && authorLogin === login;
   const sameRepository = snapshot.isCrossRepository === false;
-  const externalFork = snapshot.isCrossRepository === true;
+  const externalFork =
+    snapshot.isCrossRepository === true &&
+    authorLogin !== null &&
+    authorLogin !== login;
   if (!own && !sameRepository && !externalFork) {
+    if (snapshot.isCrossRepository !== true) {
+      return {
+        error:
+          'PR snapshot did not report boolean isCrossRepository; cannot classify local-trust basis',
+      };
+    }
     return {
       error:
-        'PR snapshot did not report boolean isCrossRepository; cannot classify local-trust basis',
+        'PR snapshot has no identified author login; cannot classify external-fork local-trust basis',
     };
   }
   const basis = own

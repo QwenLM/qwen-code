@@ -2251,6 +2251,46 @@ describe('executionApproval host binding', () => {
     ).toEqual([
       expect.stringMatching(/local-trust executionApproval does not match/),
     ]);
+    // Missing, null, or non-boolean isCrossRepository cannot satisfy external-fork
+    for (const badCross of [undefined, null, 'true']) {
+      const badCtx = {
+        ...snapshot(extForkClaim),
+        author: { login: 'someone-else' },
+      };
+      if (badCross === undefined) {
+        delete badCtx.isCrossRepository;
+      } else {
+        badCtx.isCrossRepository = badCross;
+      }
+      expect(
+        executionApprovalErrors(JSON.stringify(extForkClaim), badCtx, verified),
+      ).toEqual([
+        expect.stringMatching(/local-trust executionApproval does not match/),
+      ]);
+    }
+    // Missing, null, empty, or blank author login cannot satisfy external-fork
+    for (const badAuthor of [
+      undefined,
+      null,
+      {},
+      { login: '' },
+      { login: '   ' },
+    ]) {
+      const badCtx = {
+        ...snapshot(extForkClaim),
+        isCrossRepository: true,
+      };
+      if (badAuthor === undefined) {
+        delete badCtx.author;
+      } else {
+        badCtx.author = badAuthor;
+      }
+      expect(
+        executionApprovalErrors(JSON.stringify(extForkClaim), badCtx, verified),
+      ).toEqual([
+        expect.stringMatching(/local-trust executionApproval does not match/),
+      ]);
+    }
   });
 
   it('validates the comment record instead of only comparing JSON', () => {

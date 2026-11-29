@@ -2403,6 +2403,78 @@ describe.skipIf(process.platform === 'win32')(
       expect(existsSync(join(hostDir, 'pr.json'))).toBe(false);
     });
 
+    it('refuses external-fork local trust when snapshot has no identified author login', () => {
+      for (const badAuthor of [
+        null,
+        undefined,
+        {},
+        { login: '' },
+        { login: '   ' },
+      ]) {
+        const { dir, base, head } = makeRepo();
+        const snapshot = {
+          ...snapshotFor({ base, head }),
+          isCrossRepository: true,
+        };
+        if (badAuthor === undefined) {
+          delete snapshot.author;
+        } else {
+          snapshot.author = badAuthor;
+        }
+        const env = installFakeGh(snapshot, reviewPages(), {
+          user: { login: 'maintainer' },
+          permissions: { maintainer: { permission: 'admin' } },
+        });
+        const { artifactArgs, hostDir } = command();
+        const result = runPrepare(dir, artifactArgs, env);
+        expect(result.status).toBe(3);
+        expect(result.stderr).toMatch(/no identified author login/);
+        expect(existsSync(join(dir, 'tmp'))).toBe(false);
+        expect(existsSync(join(hostDir, 'pr.json'))).toBe(false);
+      }
+    });
+
+    it('accepts local-trust VM with attestation on an external fork without a public comment', () => {
+      const { dir, base, head } = makeRepo();
+      const env = installFakeGh(
+        {
+          ...snapshotFor({ base, head }),
+          author: { login: 'someone-else' },
+          isCrossRepository: true,
+        },
+        reviewPages(),
+        {
+          user: { login: 'maintainer' },
+          permissions: { maintainer: { permission: 'admin' } },
+        },
+      );
+      const { artifactArgs } = command({ execution: 'vm', round: 1 });
+      const result = runPrepare(dir, artifactArgs, env);
+      expect(result.status).toBe(0);
+      const declaration = JSON.parse(
+        readFileSync(join(artifactsFrom(result), 'boundary.json'), 'utf8'),
+      );
+      expect(declaration).toMatchObject({
+        mode: 'vm',
+        source: 'local-trust',
+        basis: 'external-fork',
+        by: 'maintainer',
+        attestation: 'nothing mounted, no host credentials',
+        head,
+        round: 1,
+      });
+      expect(declaration).not.toHaveProperty('approval');
+      expect(declaration).not.toHaveProperty('registrationNonce');
+      const { checked, noContext, noDigest } = checkPrepared(
+        result,
+        head,
+        artifactArgs,
+      );
+      expect(checked.status, checked.stdout).toBe(0);
+      expect(noContext.status).toBe(1);
+      expect(noDigest.status).toBe(1);
+    });
+
     it('refuses local trust when the maintainer lacks target write permission', () => {
       const { dir, base, head } = makeRepo();
       const env = installFakeGh(

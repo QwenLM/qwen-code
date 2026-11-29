@@ -108,12 +108,14 @@ through `gh` that:
 
 Prepare records `basis` from the trusted PR metadata as `own-pr` (author is
 the current user), `same-repository` (`isCrossRepository` is false), or
-`external-fork` (`isCrossRepository` is true and author is another user).
-None of those origins alone selects host execution. The explicit flag trusts
-the whole current head for this round, including external or collaborator
-commits. Head and round binding prevent a record from silently carrying
-forward. The operator is represented by the authenticated login, not a `--by`
-argument. An unattended watch may not add this flag on its own.
+`external-fork` (`isCrossRepository` is true and the snapshot carries an
+identified non-empty `author.login` distinct from the current user; a missing,
+`null`, or blank author fails closed in both prepare and checker). None of
+those origins alone selects host execution. The explicit flag trusts the whole
+current head for this round, including external or collaborator commits. Head
+and round binding prevent a record from silently carrying forward. The
+operator is represented by the authenticated login, not a `--by` argument. An
+unattended watch may not add this flag on its own.
 
 ### Optional approval comment
 
@@ -298,7 +300,7 @@ The local instructions keep the existing register-ahead delivery rule:
 resolve the current head
 → register every new comment-backed head/round, and all watch / re-verification rounds before an approval wait (R17-2)
 → choose container / vm / host
-→ for vm / host choose explicit local trust or register and request a fork approval comment
+→ for vm / host choose explicit local trust for any PR, or optionally register and request a marked approval comment
 → run prepare with the matching execution and approval arguments
 → execute PR code only after the relevant boundary / approval gate passes
 ```
@@ -342,12 +344,12 @@ future heads. A persisted legacy watch prompt without `--execution` remains
 on the container default: it is neither rejected after cursor delivery nor
 promoted into an unapproved host round.
 
-The local-trust request explains that author or repository matching is not
-an automatic waiver and that the flag trusts the complete current head. The
-fork approval request explains that the comment records where untrusted code
-will run, is external to the PR-writable artifact tree, is not a code review
-or merge approval, and is checked before execution rather than only at
-publication.
+The local-trust request explains that PR origin (own, same-repository, or
+external fork) is not an automatic waiver and that the flag trusts the
+complete current head. The comment-approval request explains that the comment
+records where untrusted code will run, is external to the PR-writable artifact
+tree, is not a code review or merge approval, and is checked before execution
+rather than only at publication.
 
 ## Files affected
 
@@ -405,9 +407,18 @@ publication.
 - **Permission and local-trust provenance are verified remotely.** Repository
   permission (`write`, `maintain`, or `admin`) is queried directly for every
   local-trust approval, including external forks. Prepare records the exact
-  PR provenance (`own-pr`, `same-repository`, or `external-fork`) and the
-  checker re-validates that `basis` against the trusted snapshot; none of
-  those origins creates an implicit waiver.
+  PR provenance (`own-pr`, `same-repository`, or `external-fork`, requiring an
+  identified non-empty `author.login` for `external-fork`) and the checker
+  re-validates that `basis` against the trusted snapshot; none of those
+  origins creates an implicit waiver.
+- **Private host-held approval is intentional for external forks.** Extending
+  `--trust-pr-head` to external forks deliberately replaces the public,
+  independently auditable PR-comment trail with a private host-held,
+  digest-bound `executionApproval` inside `--context-out` when a maintainer
+  runs on their own workstation or VM. Running an audited head on one's own
+  boundary is the maintainer's local risk decision and does not require
+  polluting an external PR thread; `--approval <permalink>` remains available
+  whenever a public comment record is desired.
 - **Publication remains an audit.** Preflight does not replace the checker.
   The copy comparison catches PR-side replacement of the declaration.
 - **The change intentionally rejects old host/VM artifacts, not old container
