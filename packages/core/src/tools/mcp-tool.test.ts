@@ -1163,6 +1163,49 @@ describe('DiscoveredMCPTool', () => {
     });
   });
 
+  describe('CF-2026-0008 hardening: App invocations never replay', () => {
+    it('rejects replay for an App invocation that reaches the replay chain (fail-safe by structure)', async () => {
+      let calls = 0;
+      const client: McpDirectClient = {
+        callTool: vi.fn(async () => {
+          calls++;
+          return textResult('should-not-happen');
+        }),
+      } as unknown as McpDirectClient;
+      const config = {
+        isTrustedFolder: () => true,
+        getToolRegistry: () => ({
+          discoverToolsForServer: vi.fn(async () => undefined),
+          ensureTool: vi.fn(async () => null),
+        }),
+      };
+      const tool = mkTool({
+        client,
+        trust: true,
+        config,
+        annotations: { readOnlyHint: true },
+        appUri: 'ui://demo/dashboard',
+      });
+      const invocation = tool.build({ param: 'test' }) as unknown as {
+        handleReconnectOnError: (e: unknown, s: AbortSignal) => Promise<never>;
+        onAppResult?: unknown;
+      };
+      // The replay chain is unreachable for App calls today (App catch is
+      // repair-and-rethrow). This test pins the contract so a future caller
+      // that routes an App invocation into the chain still fails safe:
+      // repair may run, replay must not.
+      expect(invocation.onAppResult).toBeUndefined();
+      invocation.onAppResult = (r: unknown) => r;
+      await expect(
+        invocation.handleReconnectOnError(
+          new Error('ECONNRESET'),
+          new AbortController().signal,
+        ),
+      ).rejects.toThrow();
+      expect(calls).toBe(0);
+    });
+  });
+
   describe('DiscoveredMCPToolInvocation', () => {
     it('should return the stringified params from getDescription', () => {
       const params = { param: 'testValue', param2: 'anotherOne' };
