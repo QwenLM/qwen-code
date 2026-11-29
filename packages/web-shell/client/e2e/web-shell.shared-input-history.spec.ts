@@ -181,6 +181,19 @@ test('refreshes an open mobile history from another desktop client @smoke', asyn
       .getByRole('button', { name: 'close', exact: true })
       .click();
     await expectEditorText(editor(mobile), 'draft-not-submitted');
+
+    // Touch editing-row Up/Down buttons also page shared history and restore the draft.
+    const mobileUp = mobile.locator('[data-web-shell-mobile-caret-up]');
+    const mobileDown = mobile.locator('[data-web-shell-mobile-caret-down]');
+    await mobileUp.click();
+    await expectEditorText(editor(mobile), 'desktop-followup');
+    await mobileUp.click();
+    await expectEditorText(editor(mobile), 'desktop-original');
+    await mobileDown.click();
+    await expectEditorText(editor(mobile), 'desktop-followup');
+    await mobileDown.click();
+    await expectEditorText(editor(mobile), 'draft-not-submitted');
+
     const persisted = await fetch(`${daemon.base}/workspace/input-history`, {
       headers: { Authorization: `Bearer ${token}` },
     });

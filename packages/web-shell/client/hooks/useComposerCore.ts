@@ -5650,21 +5650,27 @@ export function useComposerCore(
       shellMode ||
       searchMode ||
       !historyBrowseActiveRef.current ||
-      !view
+      (!view && !isTouchComposer)
     ) {
       return;
     }
     const draft = endNavigation();
     if (draft === null) return;
     historyBrowseActiveRef.current = false;
-    restorePromptHistoryEntry(view, draft);
+    if (view) {
+      restorePromptHistoryEntry(view, draft);
+    } else {
+      setMobileText(draft);
+    }
     restorePromptHistoryDraftTags();
   }, [
     arrowKeyHistoryEnabled,
     endNavigation,
+    isTouchComposer,
     restorePromptHistoryDraftTags,
     restorePromptHistoryEntry,
     searchMode,
+    setMobileText,
     shellMode,
   ]);
 
@@ -6064,11 +6070,10 @@ export function useComposerCore(
   }, []);
 
   // Touch editing-row keys. The direction keys stay live without a
-  // suggestion (caret navigation the soft keyboard lacks); Right doubles as
-  // the desktop ArrowRight follow-up accept, replacing the draft with the
-  // completion exactly like the CodeMirror keymap. Slash inserts literally:
-  // the textarea backend has no slash menu, so the key is a character
-  // convenience and command browsing stays in the add drawer.
+  // suggestion (caret navigation the soft keyboard lacks); Up/Down mirror
+  // desktop ArrowUp/ArrowDown for prompt/shell history recall at single-line
+  // or document-edge boundaries, and Right doubles as the desktop ArrowRight
+  // follow-up accept.
   const pressEditingKey = useCallback(
     (key: 'up' | 'down' | 'right' | 'slash') => {
       if (!isTouchComposer || composingRef.current) return;
@@ -6125,6 +6130,20 @@ export function useComposerCore(
         revealCaret(el, text, target);
         return;
       }
+      const canRecallHistory =
+        shellModeRef.current || arrowKeyHistoryEnabledRef.current;
+      const history = shellModeRef.current
+        ? shellHistoryActionsRef.current
+        : historyActionsRef.current;
+      const isBrowsingHistory =
+        canRecallHistory && historyBrowseActiveRef.current;
+      if (!isBrowsingHistory && slashMenuRef.current) {
+        moveSlashCompletionSelection(key);
+        return;
+      }
+      if (isBrowsingHistory) {
+        closeSlashMenu();
+      }
       // Up/down: only the visual lines around the caret are measured, and
       // the preferred column is written here alone — a horizontal or slash
       // move clears it above and must not write the pre-move column back.
@@ -6136,10 +6155,93 @@ export function useComposerCore(
           ? (verticalLineStartRef.current ?? caret)
           : caret;
       const lineStarts = visualLineStartsAround(el, text, anchor);
+      const currentIndex = lineIndexAt(lineStarts, anchor);
+      const hasPrevRow = currentIndex > 0;
+      const hasNextRow =
+        currentIndex + 1 < lineStarts.length &&
+        !(
+          currentIndex + 1 === lineStarts.length - 1 &&
+          lineStarts[currentIndex + 1] === text.length &&
+          text[text.length - 1] !== '\n'
+        );
+      const isSingleVisualLine = !hasPrevRow && !hasNextRow;
+      const isPagingHistory = isBrowsingHistory && history.isNavigating();
+      const atHistoryBoundary =
+        start === end &&
+        ((isPagingHistory && !text.includes('\n')) ||
+          isSingleVisualLine ||
+          (key === 'up'
+            ? !hasPrevRow && caret === 0
+            : !hasNextRow && caret === text.length));
+
+      if (atHistoryBoundary) {
+        const applyMobileHistoryEntry = (nextText: string) => {
+          verticalColumnRef.current = null;
+          verticalLineStartRef.current = null;
+          verticalLayoutKeyRef.current = null;
+          closeSlashMenu();
+          setMobileText(nextText);
+          const restoreCaret = () => {
+            if (!el.isConnected) return;
+            programmaticSelectionRef.current = [
+              nextText.length,
+              nextText.length,
+            ];
+            el.setSelectionRange(nextText.length, nextText.length);
+            revealCaret(el, nextText, nextText.length);
+          };
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(restoreCaret);
+          } else {
+            window.setTimeout(restoreCaret, 0);
+          }
+          el.focus();
+        };
+
+        if (key === 'up') {
+          if (
+            !shellModeRef.current &&
+            queuedMessagesRef.current.length > 0 &&
+            onPopQueuedMessagesRef.current?.()
+          ) {
+            return;
+          }
+          if (canRecallHistory) {
+            if (!isBrowsingHistory) {
+              saveCurrentDraftRef.current();
+              void syncRemoteHistoryRef.current(
+                shellModeRef.current ? 'shell' : 'prompt',
+              );
+            }
+            const prev = history.navigateUp(text);
+            if (prev !== null) {
+              if (!isBrowsingHistory) restoreDeferredDraftReferences();
+              if (!shellModeRef.current) rememberPromptHistoryDraftTags();
+              historyBrowseActiveRef.current = true;
+              applyMobileHistoryEntry(prev);
+              return;
+            }
+          }
+        } else if (canRecallHistory) {
+          const next = history.navigateDown();
+          if (next !== null) {
+            const returningToPromptDraft =
+              !shellModeRef.current && !history.isNavigating();
+            historyBrowseActiveRef.current = shellModeRef.current
+              ? history.isNavigating()
+              : !returningToPromptDraft;
+            applyMobileHistoryEntry(next);
+            if (returningToPromptDraft) {
+              restorePromptHistoryDraftTags();
+            }
+            return;
+          }
+        }
+      }
+
       const column =
         verticalColumnRef.current ??
         caretGraphemeColumn(text, anchor, lineStarts);
-      const currentIndex = lineIndexAt(lineStarts, anchor);
       const targetIndex = Math.max(
         0,
         Math.min(lineStarts.length - 1, currentIndex + (key === 'up' ? -1 : 1)),
@@ -6164,7 +6266,16 @@ export function useComposerCore(
       // Reveal after focus: focus-linked styles can change the layout.
       revealCaret(el, text, target);
     },
-    [insertText, isTouchComposer, setMobileText],
+    [
+      closeSlashMenu,
+      insertText,
+      isTouchComposer,
+      moveSlashCompletionSelection,
+      rememberPromptHistoryDraftTags,
+      restoreDeferredDraftReferences,
+      restorePromptHistoryDraftTags,
+      setMobileText,
+    ],
   );
 
   const resetVerticalColumn = useCallback(() => {
