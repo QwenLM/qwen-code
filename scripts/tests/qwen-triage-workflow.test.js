@@ -1579,9 +1579,12 @@ describe('qwen-triage verify workflow', () => {
       [
         '#!/usr/bin/env bash',
         'if [ "$1" = pr ]; then',
-        '  # gh pr view <n> ... --json headRefOid: the sponsorship snapshot.',
         '  [ "$3" = "99" ] && exit 1',
-        '  echo deadbeefcafe',
+        '  case "$7" in',
+        '    author) printf "%s\\n" "$TEST_PR_AUTHOR" ;;',
+        '    headRefOid) echo deadbeefcafe ;;',
+        '    *) exit 1 ;;',
+        '  esac',
         '  exit 0',
         'fi',
         'u="${2##*collaborators/}"; u="${u%%/*}"',
@@ -1622,6 +1625,7 @@ describe('qwen-triage verify workflow', () => {
           TMUX_PR: '',
           VERIFY_PR: verifyPr,
           DISPATCH_USER: dispatcher,
+          TEST_PR_AUTHOR: isDispatch ? (scenario.author ?? '') : author,
         },
         encoding: 'utf8',
       });
