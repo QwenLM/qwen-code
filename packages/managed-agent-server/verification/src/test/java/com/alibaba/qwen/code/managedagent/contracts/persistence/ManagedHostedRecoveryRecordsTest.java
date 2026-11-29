@@ -53,6 +53,23 @@ class ManagedHostedRecoveryRecordsTest {
         assertThatThrownBy(validate).hasMessageContaining("exactly");
     }
 
+    @Test
+    void rejectsHookResultsInMemoryOnlyContinuation() {
+        ObjectNode body = nativeContinuation("context_search")
+                .putNull("runtime").put("stage", "final").putNull("actionId");
+        ObjectNode call = (ObjectNode) body.path("calls").get(0);
+        call.putNull("actionId");
+        ObjectNode memoryCall = (ObjectNode) call.get("call");
+        memoryCall.remove("prompt_id");
+        memoryCall.putObject("args");
+        assertThatCode(() -> validateNativeContinuation(body)).doesNotThrowAnyException();
+
+        call.putArray("hookResults").addObject()
+                .put("event", "PreToolUse").put("resultDigest", "b".repeat(64));
+        assertThatThrownBy(() -> validateNativeContinuation(body))
+                .hasMessage("Memory continuation cannot name Runtime work.");
+    }
+
     private ObjectNode cleanup() {
         ObjectNode body = json.createObjectNode().put("v", 1).put("promptId", "prompt")
                 .put("runtimeSessionId", "prompt").put("bindingId", "binding")
