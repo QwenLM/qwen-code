@@ -179,6 +179,8 @@ test('uses github_ci_only for each allowed GitHub CI helper file', () => {
       '.github/scripts/update-ecs-runner-qwen-workflow.test.mjs',
       '.github/workflows/qwen-pr-safety-precheck.yml',
       '.github/workflows/update-ecs-runner-qwen.yml',
+      'CONTRIBUTING.md',
+      'docs/developers/contributing.md',
       'docs/users/features/headless.md',
     ].sort(),
   );
@@ -230,6 +232,27 @@ test('routes test-read docs pages to full or github_ci_only instead of docs_only
     ]),
     'full',
   );
+  // Both contributor guides are read by contributor-merge-gate-docs.test.mjs
+  // in the dep-free helper lane, so a page-only edit must not drop to docs_only.
+  for (const guide of ['CONTRIBUTING.md', 'docs/developers/contributing.md']) {
+    assert.equal(classifyChangedFiles([guide]), 'github_ci_only', guide);
+    assert.equal(
+      classifyChangedFiles([guide, 'docs/usage.md']),
+      'github_ci_only',
+      guide,
+    );
+    assert.equal(
+      classifyChangedFiles([
+        {
+          filename: 'docs/developers/contributing-next.md',
+          previous_filename: guide,
+          status: 'renamed',
+        },
+      ]),
+      'full',
+      guide,
+    );
+  }
 });
 
 test('uses github_ci_only, not docs_only, for CODEOWNERS changes', () => {
