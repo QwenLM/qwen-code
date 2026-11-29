@@ -82,10 +82,8 @@ function parseTokenCounts(text: string): {
   // SGLang says "maximum context length of N tokens. You requested a total of
   // M tokens: K tokens from the input messages and ...". SGLang's total also
   // counts the completion budget, so its input count is the better anchor.
-  // The count must follow in the same fragment: fields are joined by newlines,
-  // and a count from a sibling field belongs to a different request.
   const openAiMatch = text.match(
-    /maximum context length (?:is|of)\s*(\d[\d,]{0,31})\s*tokens?[^\n]*?(?:resulted in|requested(?: a total of)?|used)\s*(\d[\d,]{0,31})\s*tokens?(?::\s*(\d[\d,]{0,31})\s*tokens? from the input messages)?/i,
+    /maximum context length (?:is|of)\s*(\d[\d,]{0,31})\s*tokens?[\s\S]*?(?:resulted in|requested(?: a total of)?|used)\s*(\d[\d,]{0,31})\s*tokens?(?::\s*(\d[\d,]{0,31})\s*tokens? from the input messages)?/i,
   );
   if (openAiMatch) {
     return {
@@ -332,13 +330,28 @@ export function getContextLengthExceededInfo(
   // compaction path. A fragment counts as evidence only if it names a
   // context-length failure and is not itself a timeout message.
   const isExceeded = fragments.some(isOverflowText);
-  const counts = isExceeded ? parseTokenCounts(message) : {};
+  // Counts are read from the rejection fragment itself, like
+  // statedContextWindows: a count in a sibling field belongs to another
+  // request.
+  const counts = isExceeded ? overflowCounts(fragments) : {};
 
   return {
     isExceeded,
     message,
     ...counts,
   };
+}
+
+function overflowCounts(
+  fragments: string[],
+): ReturnType<typeof parseTokenCounts> {
+  for (const fragment of fragments.filter(isOverflowText)) {
+    const counts = parseTokenCounts(fragment);
+    if (counts.limitTokens !== undefined || counts.actualTokens !== undefined) {
+      return counts;
+    }
+  }
+  return {};
 }
 
 /** A fragment that names a context-length failure and is not a timeout. */

@@ -351,6 +351,17 @@ describe('contextLengthError', () => {
       expect(info.limitTokens).toBe(32768);
     });
 
+    it('still parses a rejection that wraps across lines in one field', () => {
+      const info = getContextLengthExceededInfo(
+        new Error(
+          "Requested token count exceeds the model's maximum context length of 32768 tokens.\nYou requested a total of 40000 tokens: 39000 tokens from the input messages and 1000 tokens for the completion.",
+        ),
+      );
+
+      expect(info.actualTokens).toBe(39000);
+      expect(info.limitTokens).toBe(32768);
+    });
+
     it('reads the limit from the total-token wording when no count follows', () => {
       const info = getContextLengthExceededInfo(
         new Error(
