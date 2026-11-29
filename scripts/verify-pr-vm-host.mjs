@@ -47,8 +47,16 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  join,
+  resolve,
+  sep,
+} from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isPathWithinApprovedRoots } from './verify-pr-vm-lifecycle.mjs';
 
@@ -57,6 +65,15 @@ const COPY_CHUNK_BYTES = 1024 * 1024;
 const DEFAULT_SANDBOX_EXEC = '/usr/bin/sandbox-exec';
 const DEFAULT_CODESIGN = '/usr/bin/codesign';
 const DEFAULT_ENV_BIN = '/usr/bin/env';
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const LINUX_STANDARD_BIN_DIRS = ['/usr/local/bin', '/opt/qwen-verify/bin'];
+const DARWIN_STANDARD_BIN_DIRS = ['/opt/homebrew/bin', '/usr/local/bin'];
+const DEFAULT_KERNEL_FILENAMES = ['golden-vmlinuz', 'golden-vmlinuz-virt'];
+const DEFAULT_ROOTFS_FILENAMES = ['golden-node22.ext4', 'golden-rootfs.ext4'];
+const DEFAULT_INITRAMFS_FILENAMES = [
+  'golden-initramfs.cpio.gz',
+  'golden-initramfs.img',
+];
 
 let stagingSeq = 0;
 
@@ -724,6 +741,263 @@ function probeMacVfkit({
     seatbeltEnforcing,
     seatbeltProbe,
     reasons,
+  };
+}
+
+function parsePositiveEnvInt(label, rawValue) {
+  if (rawValue === undefined || rawValue === null || rawValue === '') {
+    return null;
+  }
+  const trimmed = String(rawValue).trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) {
+    throw new Error(`${label} must be a positive integer`);
+  }
+  const num = Number(trimmed);
+  if (!Number.isSafeInteger(num) || num <= 0) {
+    throw new Error(`${label} must be a positive safe integer`);
+  }
+  return num;
+}
+
+function findLocalBinary(binaryName, { explicitPath, envPath, fallbackDirs }) {
+  if (typeof explicitPath === 'string' && explicitPath.trim() !== '') {
+    return explicitPath.trim();
+  }
+  const fromPath = findInPath(binaryName, envPath);
+  if (fromPath && isRegularExecutable(fromPath).ok) {
+    return fromPath;
+  }
+  for (const dir of fallbackDirs) {
+    if (!dir) continue;
+    const candidate = join(dir, binaryName);
+    if (isRegularExecutable(candidate).ok) {
+      return candidate;
+    }
+  }
+  return fromPath;
+}
+
+function findSingleLinkRegularAsset(searchDirs, fileNames) {
+  for (const dir of searchDirs) {
+    if (!dir) continue;
+    for (const name of fileNames) {
+      const candidate = resolve(dir, name);
+      try {
+        const st = lstatSync(candidate);
+        if (!st.isSymbolicLink() && st.isFile() && st.nlink === 1) {
+          return candidate;
+        }
+      } catch {
+        // Try next candidate.
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Discovers local microVM binaries, Linux non-root VMM UID/GID (auto-matching
+ * `/dev/kvm`'s non-zero group when group-rw), and golden kernel/rootfs/manifest
+ * assets from explicit overrides, environment variables, `PATH`, and standard
+ * host locations without relaxing the non-symlink regular-file policy.
+ */
+export function discoverLocalVmDefaults({
+  platform = process.platform,
+  arch = process.arch,
+  env = process.env,
+  homeDir = null,
+  kvmDevice = '/dev/kvm',
+  firecrackerBin = null,
+  jailerBin = null,
+  vfkitBin = null,
+  kernelPath = null,
+  rootfsPath = null,
+  initramfsPath = null,
+  manifestPath = null,
+  vmmUid = null,
+  vmmGid = null,
+  standardBinDirs = null,
+  assetSearchDirs = null,
+} = {}) {
+  let resolvedHome = homeDir;
+  if (resolvedHome === null) {
+    try {
+      resolvedHome = homedir();
+    } catch {
+      resolvedHome = '';
+    }
+  }
+  const envPath = typeof env.PATH === 'string' ? env.PATH : '';
+  const binDirs =
+    standardBinDirs ??
+    (platform === 'darwin'
+      ? DARWIN_STANDARD_BIN_DIRS
+      : LINUX_STANDARD_BIN_DIRS);
+
+  const resolvedFirecracker =
+    platform === 'linux'
+      ? findLocalBinary('firecracker', {
+          explicitPath: firecrackerBin ?? env.QWEN_VERIFY_FIRECRACKER_BIN,
+          envPath,
+          fallbackDirs: binDirs,
+        })
+      : null;
+  const resolvedJailer =
+    platform === 'linux'
+      ? findLocalBinary('jailer', {
+          explicitPath: jailerBin ?? env.QWEN_VERIFY_JAILER_BIN,
+          envPath,
+          fallbackDirs: binDirs,
+        })
+      : null;
+  const resolvedVfkit =
+    platform === 'darwin'
+      ? findLocalBinary('vfkit', {
+          explicitPath: vfkitBin ?? env.QWEN_VERIFY_VFKIT_BIN,
+          envPath,
+          fallbackDirs: binDirs,
+        })
+      : null;
+
+  const resolvedVmmUid =
+    vmmUid ??
+    parsePositiveEnvInt('QWEN_VERIFY_VMM_UID', env.QWEN_VERIFY_VMM_UID) ??
+    65534;
+  let resolvedVmmGid =
+    vmmGid ??
+    parsePositiveEnvInt('QWEN_VERIFY_VMM_GID', env.QWEN_VERIFY_VMM_GID);
+  let vmmGidSource =
+    vmmGid !== null
+      ? 'explicit'
+      : env.QWEN_VERIFY_VMM_GID
+        ? 'env'
+        : 'default-nobody';
+  if (resolvedVmmGid === null) {
+    resolvedVmmGid = 65534;
+    if (platform === 'linux') {
+      try {
+        const st = lstatSync(kvmDevice);
+        if (
+          !st.isSymbolicLink() &&
+          st.isCharacterDevice() &&
+          Number.isInteger(st.gid) &&
+          st.gid > 0 &&
+          (st.mode & 0o060) === 0o060
+        ) {
+          resolvedVmmGid = st.gid;
+          vmmGidSource = 'kvm-device-group';
+        }
+      } catch {
+        // Keep 65534 when /dev/kvm is absent or unreadable.
+      }
+    }
+  }
+
+  const dirs = [];
+  if (Array.isArray(assetSearchDirs)) {
+    for (const d of assetSearchDirs) {
+      if (typeof d === 'string' && d.trim() !== '') dirs.push(resolve(d));
+    }
+  } else {
+    if (
+      typeof env.QWEN_VERIFY_VM_ASSETS_DIR === 'string' &&
+      env.QWEN_VERIFY_VM_ASSETS_DIR.trim() !== ''
+    ) {
+      dirs.push(resolve(env.QWEN_VERIFY_VM_ASSETS_DIR.trim()));
+    }
+    if (resolvedHome) {
+      dirs.push(join(resolvedHome, '.local', 'share', 'qwen-verify', 'vm'));
+    }
+    dirs.push('/var/lib/qwen-verify/vm');
+  }
+
+  const resolvedKernel =
+    (typeof kernelPath === 'string' && kernelPath.trim() !== ''
+      ? resolve(kernelPath.trim())
+      : null) ??
+    (typeof env.QWEN_VERIFY_VM_KERNEL === 'string' &&
+    env.QWEN_VERIFY_VM_KERNEL.trim() !== ''
+      ? resolve(env.QWEN_VERIFY_VM_KERNEL.trim())
+      : null) ??
+    findSingleLinkRegularAsset(dirs, DEFAULT_KERNEL_FILENAMES);
+
+  const resolvedRootfs =
+    (typeof rootfsPath === 'string' && rootfsPath.trim() !== ''
+      ? resolve(rootfsPath.trim())
+      : null) ??
+    (typeof env.QWEN_VERIFY_VM_ROOTFS === 'string' &&
+    env.QWEN_VERIFY_VM_ROOTFS.trim() !== ''
+      ? resolve(env.QWEN_VERIFY_VM_ROOTFS.trim())
+      : null) ??
+    findSingleLinkRegularAsset(dirs, DEFAULT_ROOTFS_FILENAMES);
+
+  const resolvedInitramfs =
+    (typeof initramfsPath === 'string' && initramfsPath.trim() !== ''
+      ? resolve(initramfsPath.trim())
+      : null) ??
+    (typeof env.QWEN_VERIFY_VM_INITRAMFS === 'string' &&
+    env.QWEN_VERIFY_VM_INITRAMFS.trim() !== ''
+      ? resolve(env.QWEN_VERIFY_VM_INITRAMFS.trim())
+      : null) ??
+    findSingleLinkRegularAsset(dirs, DEFAULT_INITRAMFS_FILENAMES);
+
+  let resolvedManifest =
+    (typeof manifestPath === 'string' && manifestPath.trim() !== ''
+      ? resolve(manifestPath.trim())
+      : null) ??
+    (typeof env.QWEN_VERIFY_VM_MANIFEST === 'string' &&
+    env.QWEN_VERIFY_VM_MANIFEST.trim() !== ''
+      ? resolve(env.QWEN_VERIFY_VM_MANIFEST.trim())
+      : null);
+  if (!resolvedManifest && resolvedRootfs) {
+    const stem = basename(resolvedRootfs, extname(resolvedRootfs));
+    resolvedManifest = findSingleLinkRegularAsset(
+      [dirname(resolvedRootfs), ...dirs],
+      [`${stem}.manifest.json`, 'golden-manifest.json'],
+    );
+  }
+
+  let expectedRootfsSha256 = null;
+  let manifestError = null;
+  if (resolvedManifest) {
+    const read = readSingleLinkFile(resolvedManifest);
+    if (read.error) {
+      manifestError = `golden manifest unreadable (${read.error})`;
+    } else {
+      try {
+        const parsed = JSON.parse(read.text);
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          typeof parsed.imageSha256 === 'string' &&
+          SHA256_RE.test(parsed.imageSha256)
+        ) {
+          expectedRootfsSha256 = parsed.imageSha256;
+        } else {
+          manifestError = 'golden manifest missing valid 64-hex imageSha256';
+        }
+      } catch {
+        manifestError = 'golden manifest is not valid JSON';
+      }
+    }
+  }
+
+  return {
+    platform,
+    arch,
+    firecrackerBin: resolvedFirecracker,
+    jailerBin: resolvedJailer,
+    vfkitBin: resolvedVfkit,
+    vmmUid: resolvedVmmUid,
+    vmmGid: resolvedVmmGid,
+    vmmGidSource,
+    assetSearchDirs: dirs,
+    kernelPath: resolvedKernel,
+    rootfsPath: resolvedRootfs,
+    initramfsPath: resolvedInitramfs,
+    manifestPath: resolvedManifest,
+    expectedRootfsSha256,
+    manifestError,
   };
 }
 

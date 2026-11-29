@@ -78,6 +78,7 @@ export const TEST_READ_MARKDOWN = new Set([
   '.qwen/skills/deflake/SKILL.md',
   '.qwen/skills/e2e-testing/SKILL.md',
   '.qwen/skills/prepare-pr/SKILL.md',
+  '.qwen/skills/tmux-real-user-testing/SKILL.md',
   '.qwen/skills/triage/SKILL.md',
   '.qwen/skills/triage/references/issue-workflow.md',
   '.qwen/skills/triage/references/pr-workflow.md',
