@@ -150,6 +150,8 @@ if [[ "$all" == *"pulls/\${PR_NUMBER}"* ]]; then
   if [ "\${STUB_PR_STATE:-closed}" = "fail" ]; then exit 1; fi
   # Transient blip on the first read only; the retry must recover.
   if [ -n "\${STUB_STATE_FAIL_ONCE:-}" ] && [ "$n" = "1" ]; then exit 1; fi
+  # Pre-flight succeeds, every later read is unreadable.
+  if [ -n "\${STUB_STATE_FAIL_AFTER_FIRST:-}" ] && [ "$n" -gt 1 ]; then exit 1; fi
   # Reopen mid-sweep: closed for the pre-flight, open from the second read.
   if [ -n "\${STUB_REOPEN_AFTER_FIRST:-}" ] && [ "$n" -gt 1 ]; then echo open; exit 0; fi
   echo "\${STUB_PR_STATE:-closed}"
@@ -417,6 +419,16 @@ exit 0
       const midReopen = invoke({ STUB_REOPEN_AFTER_FIRST: '1' });
       expect(midReopen.cancelledIds).toEqual([]);
       expect(midReopen.summary).toContain('reopened while cancelling');
+
+      // R2-4: an UNREADABLE re-check mid-sweep skips that candidate and keeps
+      // going; it must not be reported as a reopen nor abandon the sweep.
+      const midUnreadable = invoke({ STUB_STATE_FAIL_AFTER_FIRST: '1' });
+      expect(midUnreadable.cancelledIds).toEqual([]);
+      expect(midUnreadable.stdout).toContain(
+        '::warning::Could not confirm PR #42 state before cancelling run',
+      );
+      expect(midUnreadable.summary).not.toContain('reopened while cancelling');
+      expect(midUnreadable.stateCalls).toBeGreaterThan(6);
 
       // Malformed / empty PR_NUMBER must refuse without any cancel call.
       const bad = invoke({ PR_NUMBER: '42; rm -rf /' });
