@@ -211,8 +211,8 @@ public class SessionRecoveryService {
                 return view("ready", "ready", turn, true, false, false);
             }
         }
-        RecoveryStatus evidence = evidence(session, turn);
-        boolean unattached = evidence == null && publicView
+        RecoveryStatus evidence = active ? null : evidence(session, turn);
+        boolean unattached = evidence == null && !active && publicView
                 && harness.cachedRecoveryAttachment(session.tenantId(), session.sessionId()) == null;
         if (unattached) {
             evidence = unattachedEvidence(session, turn);
