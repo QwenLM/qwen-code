@@ -9290,11 +9290,12 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         '**[P1]** R1-1: Closed, cancelled, and expired orders in `orders.ts` double-charge.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1: `orders.ts` 中已关闭、已取消与已过期订单重复扣款。\n\n</details>',
         1,
       ],
-      // A clause of only function words is NOT a status note: the required
-      // status word is missing, so the id still pairs the two sides.
+      // Positive-evidence default: the same id on both sides does NOT merge
+      // rows whose technical subjects are disjoint — different files are
+      // different defects, whatever the id or the fix-note says.
       [
         '**[P1]** R1-1: in the previous round. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1: in the previous round. `import.ts` retry duplicates.\n\n</details>',
-        1,
+        2,
       ],
       // #7254772792 #2: a translation fold inherits the historical section it
       // sits in, and its own heading still overrides that inheritance.
@@ -9694,5 +9695,142 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
     expect(reproducedCheck.errors).toEqual(
       expect.arrayContaining([expect.stringMatching(/marked reproduced/)]),
     );
+  });
+});
+
+// Shape cross-product, not repro-plus-mirror: expectations are derived from
+// intent (different technical subjects or different stated ids => distinct;
+// same subject and compatible ids => one translation), so a regression anywhere
+// in the dimension space fails here instead of waiting for a sampled repro.
+describe('bilingual pairing shape cross-product', () => {
+  const fold = (en, zh) =>
+    `${en}\n\n<details>\n<summary>中文说明</summary>\n\n${zh}\n\n</details>`;
+  const LEADINS = [
+    ['', ''],
+    ['R1-8 was fixed. ', 'R1-8 已修复。'],
+    ['R1-8 was fixed, but ', 'R1-8 已修复，但'],
+    ['R1-8 was fixed; ', 'R1-8 已修复；'],
+    ['R1-8 (fixed last round) ', 'R1-8（已修复）'],
+    ['R1-8: fixed last round. ', 'R1-8: 已修复。'],
+    ['R1-8 was fixed in 9a77864b. ', 'R1-8 已在 9a77864b 修复。'],
+    ['R1-8 was fixed in `9a77864b`. ', 'R1-8 已在 `9a77864b` 修复。'],
+    ['R1-8 was fixed in the previous round. ', 'R1-8 已在上一轮修复。'],
+    ['R1-8, R1-9 were fixed. ', 'R1-8、R1-9 已修复。'],
+    ['Closed, cancelled, and expired orders ', '已关闭、已取消与已过期订单'],
+    ['Closed sessions ', '已关闭的会话'],
+  ];
+  const IDS = [
+    ['R1-1: ', 'R1-1: ', false],
+    ['R1-1: ', 'R1-2: ', true],
+    ['', '', false],
+  ];
+  const SUBJECTS = [
+    ['in `export.ts` lose notes', '在 `export.ts` 导出丢备注', false],
+    ['in `export.ts` lose notes', '在 `import.ts` 重试重复创建订单', true],
+    ['lose the invoice notes', '丢失发票备注', false],
+  ];
+  it('never merges distinct subjects or distinct stated ids across the prose shape space', () => {
+    let cases = 0;
+    for (const [leadEn, leadZh] of LEADINS) {
+      for (const [idEn, idZh, idConflict] of IDS) {
+        for (const [subEn, subZh, subConflict] of SUBJECTS) {
+          const want = idConflict || subConflict ? 2 : 1;
+          const body = fold(
+            `**[P1]** ${leadEn}${idEn}${subEn}.`,
+            `**[P1]** ${leadZh}${idZh}${subZh}。`,
+          );
+          expect(
+            extractBlockingFindings(body).length,
+            JSON.stringify({ leadEn, idEn, idZh, subZh, want }),
+          ).toBe(want);
+          cases += 1;
+        }
+      }
+    }
+    expect(cases).toBe(108);
+  });
+
+  it('keeps id-column roles and section context consistent across the table shape space', () => {
+    const HEADERS = [
+      [
+        'finding-id',
+        '| Finding ID | Severity | Finding |',
+        '| 发现编号 | 严重度 | 发现 |',
+        true,
+      ],
+      [
+        'underscore',
+        '| finding_id | Severity | Finding |',
+        '| finding_id | 严重度 | 发现 |',
+        true,
+      ],
+      [
+        'prior-only',
+        '| Previous finding | Severity | Finding |',
+        '| 历史发现 | 严重度 | 发现 |',
+        'history',
+      ],
+      [
+        'business',
+        '| Severity | Account ID | Finding |',
+        '| 严重度 | Account ID | 发现 |',
+        false,
+      ],
+    ];
+    const SEP = '| --- | --- | --- |';
+    const SUBJECTS = [
+      ['`export.ts` drops notes', '`export.ts` 导出丢备注', false],
+      ['`export.ts` drops notes', '`import.ts` 重试重复创建订单', true],
+    ];
+    const IDS = [
+      ['BUG-1', 'BUG-1', false],
+      ['BUG-1', 'BUG-2', true],
+    ];
+    const SECTIONS = [
+      ['', false],
+      ['## Previous findings (still open)\n\n', true],
+    ];
+    let cases = 0;
+    for (const [, hEn, hZh, idRole] of HEADERS) {
+      for (const [idEn, idZh, idConflict] of IDS) {
+        for (const [subEn, subZh, subConflict] of SUBJECTS) {
+          for (const [pre, inHistory] of SECTIONS) {
+            const identifies =
+              idRole === true || (idRole === 'history' && inHistory);
+            const want = subConflict || (identifies && idConflict) ? 2 : 1;
+            const rowEn = hEn.includes('Account ID')
+              ? `| P1 | ${idEn} | ${subEn} |`
+              : `| ${idEn} | P1 | ${subEn} |`;
+            const rowZh = hZh.includes('Account ID')
+              ? `| P1 | ${idZh} | ${subZh} |`
+              : `| ${idZh} | P1 | ${subZh} |`;
+            const body = fold(
+              `${pre}${hEn}\n${SEP}\n${rowEn}`,
+              `${hZh}\n${SEP}\n${rowZh}`,
+            );
+            expect(
+              extractBlockingFindings(body).length,
+              JSON.stringify({ hEn, idEn, idZh, subZh, pre, want }),
+            ).toBe(want);
+            cases += 1;
+          }
+        }
+      }
+    }
+    expect(cases).toBe(32);
+  });
+
+  it('initialises each translation fold from its own enclosing section', () => {
+    // #7255165584 #3: a heading inside the FIRST fold must not decide the
+    // section state of the SECOND fold.
+    const body =
+      '### 当前发现\n\n<details>\n<summary>中文说明</summary>\n\n| 发现 | 严重度 |\n| --- | --- |\n| 无关项 | P1 |\n\n</details>\n\n' +
+      '## Previous findings (still open)\n\n| Previous finding | Severity | Finding |\n| --- | --- | --- |\n' +
+      '| R1-1 | P1 | `codec.ts` drops notes. |\n| R1-2 | P1 | `codec.ts` retry duplicates. |\n\n' +
+      '<details>\n<summary>中文说明</summary>\n\n| 历史发现 | 严重度 | 发现 |\n| --- | --- | --- |\n' +
+      '| R1-2 | P1 | `codec.ts` 重试重复创建订单。 |\n| R1-3 | P1 | `codec.ts` 把空金额存为零。 |\n\n</details>';
+    const found = extractBlockingFindings(body);
+    expect(found.length).toBeGreaterThanOrEqual(3);
+    expect(found.some((f) => f.excerpt.includes('R1-3'))).toBe(true);
   });
 });

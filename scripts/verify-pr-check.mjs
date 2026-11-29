@@ -148,27 +148,6 @@ const LEADING_LEDGER_ID_RE = new RegExp(
   String.raw`^(${FINDING_ID_TOKEN_SOURCE})(?:(?:\*\*|__|${'`'}|\]|】)*(?:[,;:，、；：]|[()（）]|(?:[)—–.\-]|\])(?=(?:\*\*|__|${'`'}|\]|】)*(?:\s|$))|(?=\s|$)))`,
   'i',
 );
-// `R1-8, R1-9 were fixed` is a fix-note about several earlier items, not the
-// identity of the new finding that follows it, so a shared pair of old ids
-// must not merge two independent reports.
-const MULTI_ID_LIST_HEAD_RE = new RegExp(
-  String.raw`^(?:[\s,，、;；]|\band\b|和|与)*${FINDING_ID_TOKEN_SOURCE}(?![A-Za-z0-9_-])`,
-  'i',
-);
-// A historical-status NOTE about the id (`R1-8 was fixed in the previous
-// round.`, `R1-8 已在上一轮修复。`, `R1-8 (fixed last round)`, `R1-8（已修复）`)
-// names an earlier item, not this finding. The clause after the id — up to the
-// first sentence terminator, never a comma, which also separates an enumeration
-// inside a description — must consist ONLY of status words and function words.
-// That keeps `R1-1: Closed, cancelled, and expired orders …` and
-// `R1-1: Closed sessions in …` as descriptions: they carry other subjects.
-const STATUS_NOTE_WORDS_RE =
-  /\b(?:fixed|resolved|closed|verified|superseded|was|were|are|is|has|have|been|now|already|previously|in|at|on|by|the|a|an|last|previous|prior|round|time|and|of|since|ago|this|that|it|as|from)\b/gi;
-const STATUS_NOTE_CJK_RE =
-  /已修复|已解决|已关闭|已验证|已被取代|修复|解决|关闭|验证|取代|已经|已|在|于|上一轮|上轮|了|中/g;
-const STATUS_NOTE_REQUIRED_RE =
-  /\b(?:fixed|resolved|closed|verified|superseded)\b|已修复|已解决|已关闭|已验证|已被取代|修复|解决|关闭|验证|取代/i;
-const STATUS_NOTE_RESIDUE_RE = /[\s,，、;；:：.。()（）`'"“”\-—–\d]/g;
 const BODY_LEDGER_ID_CROSSREF_RE = new RegExp(
   `(?<![A-Za-z0-9_-])${FINDING_ID_TOKEN_SOURCE}(?![A-Za-z0-9_-])`,
   'gi',
@@ -2289,6 +2268,8 @@ function splitTranslationDetailsBlocks(lines, fenced) {
   const translationLines = [];
   const translationFenced = [];
   const translationSectionStates = [];
+  const translationFoldIds = [];
+  let foldSerial = 0;
   const enclosingSection = historySectionStates(lines, fenced);
   let inTranslationDepth = 0;
 
@@ -2310,6 +2291,7 @@ function splitTranslationDetailsBlocks(lines, fenced) {
       if (inTranslationDepth > 0) {
         translationLines.push(line);
         translationSectionStates.push(enclosingSection.states[i]);
+        translationFoldIds.push(foldSerial);
         translationFenced.push(true);
       } else {
         mainLines.push(line);
@@ -2319,6 +2301,7 @@ function splitTranslationDetailsBlocks(lines, fenced) {
     }
     const unquoted = line.replace(/^\s*(?:>\s*)+/, '');
     if (inTranslationDepth === 0) {
+      foldSerial += 1;
       const inlineDetails =
         /^\s*<details\b[^>]*>\s*(<summary>[\s\S]*?<\/summary>)([\s\S]*)$/i.exec(
           unquoted,
@@ -2332,6 +2315,7 @@ function splitTranslationDetailsBlocks(lines, fenced) {
           if (inner.trim() !== '') {
             translationLines.push(inner);
             translationSectionStates.push(enclosingSection.states[i]);
+            translationFoldIds.push(foldSerial);
             translationFenced.push(false);
           }
           continue;
@@ -2341,6 +2325,7 @@ function splitTranslationDetailsBlocks(lines, fenced) {
           if (restAfterSummary.trim() !== '') {
             translationLines.push(restAfterSummary);
             translationSectionStates.push(enclosingSection.states[i]);
+            translationFoldIds.push(foldSerial);
             translationFenced.push(false);
           }
           continue;
@@ -2385,6 +2370,7 @@ function splitTranslationDetailsBlocks(lines, fenced) {
         if (beforeClose.trim() !== '') {
           translationLines.push(beforeClose);
           translationSectionStates.push(enclosingSection.states[i]);
+          translationFoldIds.push(foldSerial);
           translationFenced.push(false);
         }
         if (afterClose.trim() !== '') {
@@ -2395,6 +2381,7 @@ function splitTranslationDetailsBlocks(lines, fenced) {
       }
       translationLines.push(line);
       translationSectionStates.push(enclosingSection.states[i]);
+      translationFoldIds.push(foldSerial);
       translationFenced.push(false);
       continue;
     }
@@ -2407,6 +2394,7 @@ function splitTranslationDetailsBlocks(lines, fenced) {
     translationLines,
     translationFenced,
     translationSectionStates,
+    translationFoldIds,
   };
 }
 
@@ -2942,22 +2930,14 @@ function extractBlockingFindingsFromSection(
 function isPairingToken(tok) {
   if (!tok || GENERIC_SEVERITY_TOKENS.has(tok)) return false;
   if (/^\d+$/.test(tok) || /^#\d+$/.test(tok)) return false;
+  // A bare commit OID identifies a revision, not a defect: two findings that
+  // only share the commit an earlier item was fixed in are still distinct.
+  if (/^[0-9a-f]{7,40}$/.test(tok)) return false;
   if (tok.includes('://') || tok.includes('/pull/')) return false;
   if (/(?:issuecomment-|discussion_r|pullrequestreview-)\d+/.test(tok)) {
     return false;
   }
   return true;
-}
-
-function isHistoricalStatusNote(text) {
-  const clause = text.split(/[.。!?)）]/, 1)[0];
-  if (!STATUS_NOTE_REQUIRED_RE.test(clause)) return false;
-  const residue = clause
-    .replace(/\b[0-9a-f]{7,40}\b/gi, '')
-    .replace(STATUS_NOTE_WORDS_RE, '')
-    .replace(STATUS_NOTE_CJK_RE, '')
-    .replace(STATUS_NOTE_RESIDUE_RE, '');
-  return residue === '';
 }
 
 function readLeadingLedgerId(text) {
@@ -2970,10 +2950,6 @@ function readLeadingLedgerId(text) {
   // never prefixes of longer hyphen runs (`R1-1-extra`).
   const match = LEADING_LEDGER_ID_RE.exec(cleaned);
   if (!match) return null;
-  const rest = cleaned.slice(match[0].length);
-  if (MULTI_ID_LIST_HEAD_RE.test(rest) || isHistoricalStatusNote(rest)) {
-    return null;
-  }
   return match[1].toLowerCase();
 }
 
@@ -3116,28 +3092,47 @@ function buildFindingRecord(
           .filter((_, idx) => !tableMeta.referenceCols.has(idx))
           .join(' | ')
       : rawText;
+  // A lead-in about an earlier item must not shadow this finding's own id:
+  // identity is the SET of ids the row states, so a shared prior reference plus
+  // differing own ids still reads as two findings.
+  const ledgerIds = new Set();
+  for (const m of pairingText.matchAll(BODY_LEDGER_ID_CROSSREF_RE)) {
+    // `R1-1.5` is a decimal, not the id `R1-1`.
+    if (/^\.\d/.test(pairingText.slice(m.index + m[0].length))) continue;
+    ledgerIds.add(m[0].toLowerCase());
+  }
   const withoutUrls = pairingText
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/(?:issuecomment-|discussion_r|pullrequestreview-)\d+/gi, ' ')
     .replace(BODY_LEDGER_ID_CROSSREF_RE, ' ');
 
   const tokens = new Set();
+  const descriptionTokens = new Set();
   if (pairingFindingId && isPairingToken(pairingFindingId)) {
     tokens.add(pairingFindingId);
   }
   for (const m of withoutUrls.matchAll(/`([^`\n]+)`/g)) {
     const tok = m[1].trim().toLowerCase();
-    if (isPairingToken(tok)) tokens.add(tok);
+    if (isPairingToken(tok)) {
+      tokens.add(tok);
+      descriptionTokens.add(tok);
+    }
   }
   for (const m of withoutUrls.matchAll(
     /\b[A-Za-z][A-Za-z0-9]*(?:[._/-][A-Za-z0-9]+)+\b/g,
   )) {
     const tok = m[0].toLowerCase();
-    if (isPairingToken(tok)) tokens.add(tok);
+    if (isPairingToken(tok)) {
+      tokens.add(tok);
+      descriptionTokens.add(tok);
+    }
   }
   for (const m of withoutUrls.matchAll(/\b[A-Z]\d+(?:-[A-Z]?\d+)?\b/g)) {
     const tok = m[0].toLowerCase();
-    if (isPairingToken(tok)) tokens.add(tok);
+    if (isPairingToken(tok)) {
+      tokens.add(tok);
+      descriptionTokens.add(tok);
+    }
   }
 
   return {
@@ -3145,6 +3140,8 @@ function buildFindingRecord(
     severity,
     listNumber,
     tokens,
+    descriptionTokens,
+    ledgerIds,
     leadingFindingId,
     identityClaims,
   };
@@ -3165,6 +3162,25 @@ function severitiesCompatible(a, b) {
 }
 
 function findingsExplicitlyConflict(a, b) {
+  // Positive-evidence default: two rows that each name technical subjects and
+  // share none of them are different findings, even when an id, a prior-item
+  // reference or a fix-note commit matches. Recognising "this id is only a
+  // historical note" is not required — contradictory descriptions decide it.
+  const leftIds = a.ledgerIds ?? new Set();
+  const rightIds = b.ledgerIds ?? new Set();
+  if (leftIds.size > 0 && rightIds.size > 0) {
+    if (leftIds.size !== rightIds.size) return true;
+    for (const id of leftIds) if (!rightIds.has(id)) return true;
+  }
+  const leftDesc = a.descriptionTokens ?? new Set();
+  const rightDesc = b.descriptionTokens ?? new Set();
+  if (
+    leftDesc.size > 0 &&
+    rightDesc.size > 0 &&
+    tokenOverlapCount(leftDesc, rightDesc) === 0
+  ) {
+    return true;
+  }
   if (
     a.listNumber !== null &&
     b.listNumber !== null &&
@@ -3283,6 +3299,7 @@ export function extractBlockingFindings(body, { verifiedHead = null } = {}) {
     translationLines,
     translationFenced,
     translationSectionStates,
+    translationFoldIds,
   } = splitTranslationDetailsBlocks(lines, fenced);
   const mainFindings = extractBlockingFindingsFromSection(
     mainLines,
@@ -3291,11 +3308,30 @@ export function extractBlockingFindings(body, { verifiedHead = null } = {}) {
       verifiedHead,
     },
   );
-  const translationFindings = extractBlockingFindingsFromSection(
-    translationLines,
-    translationFenced,
-    { verifiedHead, inheritedSectionStates: translationSectionStates },
-  );
+  // Each fold is parsed on its own: a heading inside one fold must not decide
+  // the section state of the next, which inherits its own enclosing heading.
+  const translationFindings = [];
+  for (let start = 0; start < translationLines.length; ) {
+    const foldId = translationFoldIds[start];
+    let end = start;
+    while (
+      end < translationLines.length &&
+      translationFoldIds[end] === foldId
+    ) {
+      end += 1;
+    }
+    translationFindings.push(
+      ...extractBlockingFindingsFromSection(
+        translationLines.slice(start, end),
+        translationFenced.slice(start, end),
+        {
+          verifiedHead,
+          inheritedSectionStates: translationSectionStates.slice(start, end),
+        },
+      ),
+    );
+    start = end;
+  }
   return mergeBilingualFindings(mainFindings, translationFindings).map(
     ({ excerpt }) => ({ excerpt }),
   );
