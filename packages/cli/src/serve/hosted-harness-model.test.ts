@@ -3229,6 +3229,32 @@ it('ends the turn when a Stop hook returns continue: false without a block', asy
   ).toHaveLength(1);
 });
 
+it('continues the turn with a Stop hook additionalContext', async () => {
+  const model = config([{ type: LlmEventType.Finished }]);
+  const hooks = hostedHooks();
+  let stops = 0;
+  hooks.fire.mockImplementation(async (event) =>
+    event === HookEventName.Stop && ++stops === 1
+      ? {
+          hookSpecificOutput: {
+            hookEventName: 'Stop',
+            additionalContext: 'Run the tests before finishing.',
+          },
+        }
+      : undefined,
+  );
+  await runHostedHarnessTextTurn({ ...input, hooks: hooks.session });
+  expect(model.sendMessageStream).toHaveBeenCalledTimes(2);
+  expect(model.sendMessageStream.mock.calls[1]?.[0]).toEqual([
+    { text: 'Run the tests before finishing.' },
+  ]);
+  expect(
+    hooks.fire.mock.calls
+      .filter(([event]) => event === HookEventName.Stop)
+      .map(([, , fields]) => fields['stop_hook_active']),
+  ).toEqual([false, true]);
+});
+
 describe('Hosted Harness resume and retraction', () => {
   beforeEach(() => vi.clearAllMocks());
 

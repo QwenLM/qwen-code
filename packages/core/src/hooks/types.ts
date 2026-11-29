@@ -707,6 +707,20 @@ export class StopHookOutput extends DefaultHookOutput {
     }
     return `Stop hook feedback:\n${this.stopReason}`;
   }
+
+  /**
+   * The instruction that keeps the agent working, if any: the reason of a
+   * block, or else `additionalContext` unless `continue: false` ends the turn.
+   */
+  getContinuationReason(): string | undefined {
+    if (this.isBlockingDecision()) {
+      return this.getEffectiveReason();
+    }
+    if (this.shouldStopExecution()) {
+      return undefined;
+    }
+    return this.getAdditionalContext()?.trim() || undefined;
+  }
 }
 
 /**

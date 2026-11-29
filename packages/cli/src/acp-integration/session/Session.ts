@@ -9976,8 +9976,9 @@ export class Session implements SessionContext {
           await this.messageEmitter.emitAgentMessage(stopOutput.systemMessage);
         }
 
-        if (stopOutput?.isBlockingDecision()) {
-          externalReason = stopOutput.getEffectiveReason();
+        const stopContinuation = stopOutput?.getContinuationReason();
+        if (stopContinuation !== undefined) {
+          externalReason = stopContinuation;
           stopHookIterationCount++;
           stopHookReasons = [...stopHookReasons, externalReason];
           stopHookCount = response.stopHookCount ?? 1;

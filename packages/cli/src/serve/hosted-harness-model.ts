@@ -76,6 +76,7 @@ import {
   HookEventName,
   createHookOutput,
   type HookInput,
+  type StopHookOutput,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 
 const HOSTED_EXPLICIT_HOOK_EVENTS = new Set<string>([
@@ -1627,11 +1628,12 @@ async function runPreparedHostedHarnessTextTurn(
           stop_hook_active: stopHookActive,
           last_assistant_message: text,
         });
-        if (stopped?.isBlockingDecision()) {
+        const continuation = (
+          stopped as StopHookOutput | undefined
+        )?.getContinuationReason();
+        if (continuation !== undefined) {
           stopHookActive = true;
-          request = [
-            { text: stopped.getEffectiveReason() || 'Continue working.' },
-          ];
+          request = [{ text: continuation || 'Continue working.' }];
           continue;
         }
         const display = await fire(
