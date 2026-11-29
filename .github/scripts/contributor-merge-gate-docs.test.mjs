@@ -6,7 +6,9 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -24,12 +26,24 @@ const NA_COPIES = [
   {
     lang: 'en',
     marker: 'Deep verification applies to changes it can execute.',
-    anyDepth: 'at any depth',
+    required: [
+      'ends in',
+      'lowercase',
+      'at any depth',
+      'An automatic round posts no comment',
+      '`@qwen-code /verify`',
+    ],
   },
   {
     lang: 'zh',
     marker: '深度验证只针对它能执行的改动。',
-    anyDepth: '任意层级',
+    required: [
+      '结尾',
+      '小写',
+      '任意层级',
+      '自动轮次不会为这类 PR 发布评论',
+      '`@qwen-code /verify`',
+    ],
   },
 ];
 const WRITE_COPIES = [
@@ -43,6 +57,13 @@ const WRITE_COPIES = [
     marker: '**如果你对本仓库有 write 权限**',
     terms: ['不是 draft', '分支在本仓库', '每次 push'],
   },
+];
+const STRIPPED_GITHUB_VARS = [
+  'GITHUB_OUTPUT',
+  'GITHUB_ENV',
+  'GITHUB_PATH',
+  'GITHUB_STATE',
+  'GITHUB_STEP_SUMMARY',
 ];
 
 function jobLines(workflow, name) {
@@ -146,6 +167,20 @@ function skipRule(workflow) {
   }
   assert.ok(endIdx >= 0, 'closing fi for verdict=n/a block not found');
 
+  const producerWindow = lines
+    .slice(Math.max(0, startIdx - 10), startIdx)
+    .join('\n');
+  assert.match(
+    producerWindow,
+    /gh api .*pulls\/\$\{PR_NUMBER\}\/files.*--paginate/,
+    'skip-block file-list producer must paginate the full PR file list',
+  );
+  assert.match(
+    producerWindow,
+    /\.filename/,
+    'skip-block file-list producer must extract .filename',
+  );
+
   const blockLines = lines.slice(startIdx, endIdx + 1);
   const branchHeaders = [];
   for (let i = 0; i < blockLines.length; i += 1) {
@@ -163,12 +198,13 @@ function skipRule(workflow) {
 
   const naLine = branchHeaders[naPos].line.trim();
   const extBranch = naLine.match(
-    /^elif\s+!\s+grep\s+-qvE\s+'([^']+)'\s+<<<\s+"\$files";\s*then$/,
+    /^elif\s+!\s+grep\s+-qvE\s+'([^']+)'\s+<<<\s+"\$([a-zA-Z_][a-zA-Z0-9_]*)";\s*then$/,
   );
   assert.ok(
     extBranch,
-    `n/a branch must be a negated grep -qvE over "$files", got: ${naLine}`,
+    `n/a branch must be a negated grep -qvE over a quoted path-list var, got: ${naLine}`,
   );
+  const listVar = extBranch[2];
   const extMatch = extBranch[1].match(/^(?:\\\.|\[\.\])\(([a-z0-9|]+)\)\$$/);
   assert.ok(extMatch, `extension allowlist not parsed out of: ${naLine}`);
   const extensions = extMatch[1].split('|');
@@ -179,9 +215,14 @@ function skipRule(workflow) {
   for (let i = 0; i < naPos; i += 1) {
     const header = branchHeaders[i].line.trim();
     const pathBranch = header.match(
-      /^(?:if|elif)\s+grep\s+-qE\s+'([^']+)'\s+<<<\s+"\$files";\s*then$/,
+      /^(?:if|elif)\s+grep\s+-qE\s+'([^']+)'\s+<<<\s+"\$([a-zA-Z_][a-zA-Z0-9_]*)";\s*then$/,
     );
     assert.ok(pathBranch, `unexpected branch before n/a check: ${header}`);
+    assert.equal(
+      pathBranch[2],
+      listVar,
+      `exclusion branch reads "$${pathBranch[2]}" while n/a branch reads "$${listVar}"`,
+    );
     for (const alt of splitTopLevelAlternation(pathBranch[1])) {
       const m = alt.match(/^\(\^\|\/\)([^()|]+)\/$/);
       assert.ok(
@@ -192,36 +233,47 @@ function skipRule(workflow) {
     }
   }
 
-  return { extensions, prefixes, blockScript: blockLines.join('\n') };
+  return { extensions, prefixes, listVar, blockScript: blockLines.join('\n') };
 }
 
-function runSkipBlock(blockScript, files) {
-  const verdictRe =
-    /echo\s+["']verdict=n\/a["']\s+>>\s+["']\$GITHUB_OUTPUT["']/;
-  assert.match(blockScript, verdictRe, 'skip block sets verdict=n/a');
-  const script = [
-    'set -euo pipefail',
-    'files="$FILES"',
-    blockScript
-      .replace(/echo\s+["']::notice::[^\n]*\n/g, '')
-      .replace(verdictRe, 'echo NA')
-      .replace(
-        /echo\s+["']decision=na["']\s+>>\s+["']\$GITHUB_OUTPUT["']/g,
-        ':',
-      ),
-    'echo RUN',
-  ].join('\n');
-  const proc = spawnSync('bash', ['-c', script], {
-    encoding: 'utf8',
-    env: { ...process.env, FILES: files },
-  });
-  assert.equal(proc.error ?? null, null, `bash failed: ${proc.error}`);
-  assert.equal(
-    proc.status,
-    0,
-    `skip block failed (${proc.status}): ${proc.stderr}`,
-  );
-  return proc.stdout.trim().split('\n').pop();
+function runSkipBlock(blockScript, listVar, files) {
+  const dir = mkdtempSync(join(tmpdir(), 'qwen-merge-gate-guard-'));
+  const outFile = join(dir, 'github-output.txt');
+  writeFileSync(outFile, '', 'utf8');
+  const childEnv = { ...process.env };
+  for (const key of STRIPPED_GITHUB_VARS) delete childEnv[key];
+  childEnv.GITHUB_OUTPUT = outFile;
+  childEnv.PR_NUMBER = '18653';
+  childEnv.FILES = files;
+  try {
+    const script = [
+      'set -euo pipefail',
+      `${listVar}="$FILES"`,
+      blockScript,
+    ].join('\n');
+    const proc = spawnSync('bash', ['-c', script], {
+      encoding: 'utf8',
+      env: childEnv,
+    });
+    assert.equal(proc.error ?? null, null, `bash failed: ${proc.error}`);
+    assert.equal(
+      proc.status,
+      0,
+      `skip block failed (${proc.status}): ${proc.stderr}`,
+    );
+    const output = readFileSync(outFile, 'utf8');
+    if (output.trim() === '') return 'RUN';
+    assert.match(output, /^verdict=n\/a$/m, 'n/a skip must write verdict=n/a');
+    assert.match(output, /^decision=na$/m, 'n/a skip must write decision=na');
+    assert.match(
+      proc.stdout,
+      /^::notice::/m,
+      'n/a skip must emit a ::notice:: line',
+    );
+    return 'NA';
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function paragraph(page, marker) {
@@ -233,13 +285,25 @@ function paragraph(page, marker) {
 }
 
 function mergeGateSection(page, num) {
-  const text = read(page);
-  const start = text.indexOf(`#### ${num}. Meet the Merge Gate`);
+  const lines = read(page).split('\n');
+  const start = lines.findIndex((l) =>
+    l.startsWith(`#### ${num}. Meet the Merge Gate`),
+  );
   assert.ok(start >= 0, `${page} carries section ${num}`);
-  const end = text.indexOf('</details>', start);
-  assert.ok(end >= 0, `${page} closes its Chinese disclosure block`);
-  return text
-    .slice(start, end + '</details>'.length)
+  let inDetails = false;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (/^<details>/.test(lines[i])) inDetails = true;
+    else if (/^<\/details>/.test(lines[i])) inDetails = false;
+    else if (!inDetails && /^#{1,4} /.test(lines[i])) {
+      end = i;
+      break;
+    }
+  }
+  return lines
+    .slice(start, end)
+    .join('\n')
+    .trim()
     .replace(`#### ${num}.`, '#### N.')
     .replace(`**${num}. `, '**N. ');
 }
@@ -247,20 +311,20 @@ function mergeGateSection(page, num) {
 const tokens = (para, re) => [...para.matchAll(re)].map((m) => m[1]).sort();
 
 describe('contributor merge-gate skip rule stays bound to the lane', () => {
-  it('parses non-empty rules and executes the live skip block semantically', () => {
+  it('parses non-empty rules and executes the live skip block unmodified', () => {
     const workflow = read('.github/workflows/qwen-triage.yml');
-    const { extensions, prefixes, blockScript } = skipRule(workflow);
+    const { extensions, prefixes, listVar, blockScript } = skipRule(workflow);
     assert.ok(extensions.length > 0, 'inert extensions parsed');
     assert.ok(prefixes.length > 0, 'path-exclusion prefixes parsed');
 
     for (const ext of extensions) {
       assert.equal(
-        runSkipBlock(blockScript, `docs/sample.${ext}`),
+        runSkipBlock(blockScript, listVar, `docs/sample.${ext}`),
         'NA',
         `.${ext} must classify n/a`,
       );
       assert.equal(
-        runSkipBlock(blockScript, `docs/sample.${ext.toUpperCase()}`),
+        runSkipBlock(blockScript, listVar, `docs/sample.${ext.toUpperCase()}`),
         'RUN',
         `uppercase .${ext.toUpperCase()} must stay eligible`,
       );
@@ -269,29 +333,61 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
       'LICENSE',
       'packages/desktop/src-tauri/icons/icon.ico',
       'packages/core/src/index.ts',
+      'esbuild.config.js',
+      'eslint.config.js',
+      'package.json',
+      'Dockerfile',
+      '.npmrc',
     ]) {
       assert.equal(
-        runSkipBlock(blockScript, nonInert),
+        runSkipBlock(blockScript, listVar, nonInert),
         'RUN',
         `${nonInert} must not classify n/a`,
       );
     }
     for (const prefix of prefixes) {
       assert.equal(
-        runSkipBlock(blockScript, `${prefix}README.md`),
+        runSkipBlock(blockScript, listVar, `${prefix}README.md`),
         'RUN',
         `root ${prefix} must override inert extension`,
       );
       assert.equal(
-        runSkipBlock(blockScript, `packages/example/${prefix}README.md`),
+        runSkipBlock(
+          blockScript,
+          listVar,
+          `packages/example/${prefix}README.md`,
+        ),
         'RUN',
         `nested ${prefix} must override inert extension`,
       );
     }
+    assert.equal(
+      runSkipBlock(blockScript, listVar, 'docs/a.md\ndocs/b.png'),
+      'NA',
+      'multi-file all-inert list must classify n/a',
+    );
+    assert.equal(
+      runSkipBlock(
+        blockScript,
+        listVar,
+        'docs/a.md\npackages/core/src/index.ts',
+      ),
+      'RUN',
+      'multi-file list mixing docs and code must stay eligible',
+    );
+    assert.equal(
+      runSkipBlock(
+        blockScript,
+        listVar,
+        'docs/a.md\npackages/cua-driver/scripts/README.md',
+      ),
+      'RUN',
+      'multi-file list mixing docs and nested scripts must stay eligible',
+    );
   });
 
   for (const { file: page } of PAGES) {
-    for (const { lang, marker, anyDepth } of NA_COPIES) {
+    for (const { lang, marker, required } of NA_COPIES) {
       it(`${page} (${lang}) matches the lane's skip rule, anchoring, and comment form`, () => {
         const workflow = read('.github/workflows/qwen-triage.yml');
         const { extensions, prefixes } = skipRule(workflow);
@@ -301,25 +397,31 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
           [...extensions].sort(),
         );
         assert.deepEqual(tokens(para, /`([^`]+\/)`/g), [...prefixes].sort());
-        assert.ok(
-          para.includes(anyDepth),
-          `${page} (${lang}) must state any-depth matching ("${anyDepth}")`,
-        );
-        assert.ok(
-          para.includes('`@qwen-code /verify`'),
-          `${page} (${lang}) must name the invocable "@qwen-code /verify" comment form`,
-        );
+        for (const phrase of required) {
+          assert.ok(
+            para.includes(phrase),
+            `${page} (${lang}) must state "${phrase}"`,
+          );
+        }
       });
     }
   }
 
   it('keeps the automatic-verify trigger and silent n/a publisher aligned with all four copies', () => {
     const workflow = read('.github/workflows/qwen-triage.yml');
+    const onBlock = workflow.slice(0, workflow.indexOf('\njobs:'));
+    assert.match(
+      onBlock,
+      /pull_request_target:\s*\n\s*types:\s*\['opened',\s*'synchronize',\s*'reopened',\s*'ready_for_review'\]/,
+      'pull_request_target trigger must list all four automatic-verify events',
+    );
+
     const auth = jobLines(workflow, 'authorize').join('\n');
-    const autoStart = auth.indexOf('VERIFY_ON_PUSH_DISABLED');
-    assert.ok(autoStart >= 0, 'automatic verify block start not found');
+    const autoGate = `if [ "$VERIFY_ON_PUSH_DISABLED" = 'true' ]; then`;
+    const autoStart = auth.indexOf(autoGate);
+    assert.ok(autoStart >= 0, 'automatic verify gate start not found');
     const autoEnd = auth.indexOf('case "$EVENT_NAME" in', autoStart);
-    assert.ok(autoEnd > autoStart, 'automatic verify block end not found');
+    assert.ok(autoEnd > autoStart, 'automatic verify gate end not found');
     const autoBlock = auth.slice(autoStart, autoEnd);
     assert.match(
       autoBlock,
@@ -328,23 +430,18 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
     );
     assert.match(
       autoBlock,
-      /^\s*if \[ "\$PR_DRAFT" = 'true' \]; then$/m,
-      'automatic verify skips draft PRs',
+      /^\s*if \[ "\$PR_DRAFT" = 'true' \]; then\n[\s\S]*?^\s*exit 0\n^\s*fi$/m,
+      'automatic verify skips draft PRs and exits',
     );
     assert.match(
       autoBlock,
-      /^\s*if \[ "\$PR_HEAD_REPO" != "\$GITHUB_REPOSITORY" \]; then$/m,
-      'automatic verify requires a same-repo branch',
+      /^\s*if \[ "\$PR_HEAD_REPO" != "\$GITHUB_REPOSITORY" \]; then\n[\s\S]*?^\s*exit 0\n^\s*fi$/m,
+      'automatic verify requires a same-repo branch and exits',
     );
     assert.match(
       autoBlock,
-      /^\s*case "\$author_perm" in$/m,
-      'automatic verify checks author permission',
-    );
-    assert.match(
-      autoBlock,
-      /^\s*admin\|maintain\|write\)$/m,
-      'automatic verify gates on write permission',
+      /^\s*case "\$author_perm" in\n^\s*admin\|maintain\|write\)\n[\s\S]*?^\s*echo "verify_lane=true" >> "\$GITHUB_OUTPUT"$/m,
+      'automatic verify gates verify_lane=true on write permission',
     );
     assert.match(
       autoBlock,
@@ -352,15 +449,32 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
       'non-matching PR actions exit before verification',
     );
 
-    const publish = jobLines(workflow, 'publish-verify').join('\n');
-    const silentMatch = publish.match(
-      /if\s+\[\s+"?\$\{AUTOMATIC_ROUND[^]*?exit 0/,
+    const publishLines = jobLines(workflow, 'publish-verify');
+    const silentStartIdx = publishLines.findIndex((l) =>
+      /^\s*if \[ "\$\{AUTOMATIC_ROUND:-false\}" = 'true' \]/.test(l),
     );
-    assert.ok(silentMatch, 'automatic n/a publisher block not found');
+    assert.ok(silentStartIdx >= 0, 'automatic n/a publisher gate not found');
+    const silentIndent = publishLines[silentStartIdx].match(/^(\s*)/)[1];
+    let silentEndIdx = -1;
+    for (let i = silentStartIdx + 1; i < publishLines.length; i += 1) {
+      if (publishLines[i].trimEnd() === `${silentIndent}fi`) {
+        silentEndIdx = i;
+        break;
+      }
+    }
+    assert.ok(silentEndIdx > silentStartIdx, 'silent publisher fi not found');
+    const silentBlock = publishLines
+      .slice(silentStartIdx, silentEndIdx + 1)
+      .join('\n');
     assert.match(
-      silentMatch[0],
-      /VERDICT[\s\S]*?n\/a[\s\S]*?no notice posted/,
-      'automatic n/a round posts no comment',
+      silentBlock,
+      /\[ "\$\{VERDICT:-\}" = 'n\/a' \][^\n]*\n[^\n]*no notice posted[^\n]*\n\s*exit 0$/m,
+      'automatic n/a round must log no notice posted and immediately exit 0',
+    );
+    assert.doesNotMatch(
+      silentBlock,
+      /\bgh (?:api|pr comment)\b/,
+      'silent automatic n/a block must not post to GitHub',
     );
 
     for (const { file: page } of PAGES) {
