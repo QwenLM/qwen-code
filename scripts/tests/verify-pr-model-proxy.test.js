@@ -2898,6 +2898,8 @@ describe('local container recipe pins', () => {
         '~/.config/gcloud',
         '~/.config/qwen-verify/review-openai-key',
         '~/.cache/qwen-verify/pr<n>/pr.json',
+        '~/.local/share/qwen-verify/vm/',
+        '/var/lib/qwen-verify/vm/',
       ]);
       const isBenignInlinePathCitation = (text) =>
         benignInlinePathCitations.has(text) ||
