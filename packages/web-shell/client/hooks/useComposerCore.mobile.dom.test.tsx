@@ -2001,6 +2001,43 @@ describe('touch editing-row keys', () => {
     expect(latest!.mobileComposer!.value).toBe('unsent draft');
   });
 
+  it('clears draft composer tags on touch recall and restores them with the draft', async () => {
+    mockTouchDevice();
+    localStorage.setItem(
+      'qwen-web-shell-history',
+      JSON.stringify(['previous prompt']),
+    );
+    await mount();
+    typeText('draft prompt');
+    act(() => latest!.addTags([{ id: 'orders', value: 'orders' }]));
+    expect(latest!.composerTags.map((tag) => tag.id)).toEqual(['orders']);
+
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('previous prompt');
+    expect(latest!.composerTags).toHaveLength(0);
+
+    act(() => latest!.pressEditingKey('down'));
+    expect(latest!.mobileComposer!.value).toBe('draft prompt');
+    expect(latest!.composerTags.map((tag) => tag.id)).toEqual(['orders']);
+  });
+
+  it('saves the unsent draft to storage before the first touch recall', async () => {
+    mockTouchDevice();
+    localStorage.setItem(
+      'qwen-web-shell-history',
+      JSON.stringify(['older entry']),
+    );
+    await mount({ sessionId: 'session-a' });
+    typeText('unsent draft');
+    expect(localStorage.getItem(getSessionDraftKey('session-a'))).toBeNull();
+
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('older entry');
+    expect(localStorage.getItem(getSessionDraftKey('session-a'))).toBe(
+      'unsent draft',
+    );
+  });
+
   it('moves caret across multiline draft rows before recalling history on touch up/down', async () => {
     mockTouchDevice();
     localStorage.setItem(

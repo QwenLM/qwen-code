@@ -6386,8 +6386,35 @@ describe('ChatEditor mobile composer actions', () => {
         ['Tab', 'Esc', '←', '→'].includes(button.textContent ?? ''),
       ),
     ).toBe(false);
-    await clickButton('Input history');
+    const drawer = document.querySelector('[data-web-shell-mobile-add-menu]')!;
+    const historyRow = Array.from(drawer.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Input history',
+    )!;
+    await act(async () => {
+      historyRow.click();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
     expect(composerCoreState.openHistorySearch).toHaveBeenCalledOnce();
+  });
+
+  it('keeps Input history one tap away when the add menu owns the toolbar', async () => {
+    mobileComposer();
+    const container = renderChatEditor({ visibleToolbarActions: ['addMenu'] });
+    const history = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-mobile-history]',
+    )!;
+    expect(history.getAttribute('aria-label')).toBe('Input history');
+    expect(
+      history.closest('[data-web-shell-mobile-editing-keys]'),
+    ).not.toBeNull();
+    await act(async () => {
+      history.click();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(composerCoreState.openHistorySearch).toHaveBeenCalledOnce();
+    expect(
+      document.querySelector('[data-web-shell-mobile-add-menu]'),
+    ).toBeNull();
   });
 
   it('hides the mobile Shell entry for Managed while retaining the ordinary default', () => {
@@ -6621,18 +6648,19 @@ describe('ChatEditor mobile composer actions', () => {
       document
         .querySelector('[data-web-shell-mobile-editing-actions]')!
         .querySelectorAll('button'),
-    ).toHaveLength(6);
+    ).toHaveLength(7);
     const historyButton = document.querySelector<HTMLButtonElement>(
       'button[aria-label="Input history"]',
     )!;
     const shellButton = document.querySelector<HTMLButtonElement>(
       'button[aria-label="Shell mode"]',
     )!;
-    for (const button of [historyButton, shellButton]) {
-      expect(
-        button.closest('[data-web-shell-mobile-editing-actions]'),
-      ).toBeNull();
-    }
+    expect(
+      historyButton.closest('[data-web-shell-mobile-editing-actions]'),
+    ).not.toBeNull();
+    expect(
+      shellButton.closest('[data-web-shell-mobile-editing-actions]'),
+    ).toBeNull();
 
     const expectMousedownPrevented = (button: HTMLButtonElement) => {
       const pointerDown = new Event('pointerdown', {
@@ -7286,7 +7314,7 @@ describe('ChatEditor mobile composer actions', () => {
           '[data-web-shell-mobile-editing-actions]',
         )!;
 
-      // Wide (iPad): inline workspace + full git branch alongside the 6 keys.
+      // Wide (iPad): inline workspace + full git branch alongside the 7 keys.
       expect(actions().getAttribute('data-mobile-layout')).toBe('wide');
       expect(
         actions().querySelector('[class*="mobileContextRow"]'),
@@ -7318,7 +7346,7 @@ describe('ChatEditor mobile composer actions', () => {
         container.querySelector('[data-web-shell-composer-context-row]'),
       ).toBeNull();
 
-      // Narrow (phone 3A): top row has only the 6 editing keys; workspace + git
+      // Narrow (phone 3A): top row has only the 7 editing keys; workspace + git
       // move below the composer while blurred and hide while focused.
       containerWidth = 390;
       act(() => fireResize(observers, surface));

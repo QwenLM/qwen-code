@@ -3511,7 +3511,7 @@
   display: block;
 }
 
-/* Keep the 6 editing keys strictly on one row alongside any inline context. */
+/* Keep the 7 editing keys strictly on one row alongside any inline context. */
 .mobileEditingKeys {
   display: flex;
   align-items: center;
@@ -3632,7 +3632,10 @@
     }
   }
 
-  @container (max-width: 260px) {
+  /* The compact tier has to cover every width where seven 34px keys plus
+     their 2px gaps would not fit the row: that runs up to a 280px container
+     (a 320px phone), not just the 260px the six-key row needed. */
+  @container (max-width: 280px) {
     .editorShell[data-web-shell-mobile-composer] .mobileEditingActions {
       gap: 1px;
       padding-block: 4px;
@@ -3656,7 +3659,7 @@
 
     .editorShell[data-web-shell-mobile-composer] .mobileEditingActionBtn {
       width: auto;
-      min-width: 26px;
+      min-width: 24px;
       flex: 1 1 0;
     }
 

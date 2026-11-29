@@ -6180,6 +6180,7 @@ export function useComposerCore(
           verticalLineStartRef.current = null;
           verticalLayoutKeyRef.current = null;
           closeSlashMenu();
+          clearRestoredComposerTags();
           setMobileText(nextText);
           const restoreCaret = () => {
             if (!el.isConnected) return;
@@ -6215,7 +6216,6 @@ export function useComposerCore(
             }
             const prev = history.navigateUp(text);
             if (prev !== null) {
-              if (!isBrowsingHistory) restoreDeferredDraftReferences();
               if (!shellModeRef.current) rememberPromptHistoryDraftTags();
               historyBrowseActiveRef.current = true;
               applyMobileHistoryEntry(prev);
@@ -6267,12 +6267,12 @@ export function useComposerCore(
       revealCaret(el, text, target);
     },
     [
+      clearRestoredComposerTags,
       closeSlashMenu,
       insertText,
       isTouchComposer,
       moveSlashCompletionSelection,
       rememberPromptHistoryDraftTags,
-      restoreDeferredDraftReferences,
       restorePromptHistoryDraftTags,
       setMobileText,
     ],
