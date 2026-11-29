@@ -14753,3 +14753,217 @@ process.exit(0);
     },
   );
 });
+
+describe('qwen-triage workflow-command containment', () => {
+  // Every agent in this workflow streams its whole transcript to stdout and
+  // the runner scans each line for workflow commands. The legacy `##[cmd]`
+  // form is matched with IndexOf, i.e. ANYWHERE in the line, so a tool result
+  // that merely quotes a file containing one is EXECUTED. Run 46283853224
+  // (PR #18686): the verify agent read qwen-code-pr-review.yml, whose comment
+  // carries a literal `##[add-matcher]${...}`; the runner took the rest of the
+  // JSON line as a matcher path, and `Unable to process command` sets
+  // CommandResult=Failed — the step red despite a 59-minute round that exited
+  // 0 with a merge-ready report, and publish-verify announced "produced no
+  // report". All three lanes read PR-authored files, so all three need the
+  // bracket, not just the one that happened to trip it.
+  const LANES = [
+    ['triage', 'Run Qwen Triage', 'triage'],
+    ['tmux-testing', 'Run tmux real-user testing', 'tmux'],
+    ['verify', 'Run verification agent', 'verify'],
+  ];
+
+  const RESUME = String.raw`          printf '\n::%s::\n' "$stop_token"`;
+  const SET_E = '\n          set -e\n';
+
+  // Verbatim slice of the production bracket: token mint, stop echo, the real
+  // pipeline, the status capture and the resume. Extracted rather than
+  // reimplemented so a reworded or relocated line cannot pass by construction.
+  function bracketSlice(jobName, stepName, lane) {
+    const body = stepIn(jobName, stepName);
+    const start = body.indexOf(`          stop_token="qwen-${lane}-stop-`);
+    expect(start, `${lane}: token mint`).toBeGreaterThan(-1);
+    const resume = body.indexOf(RESUME, start);
+    expect(resume, `${lane}: resume`).toBeGreaterThan(start);
+    const end = body.indexOf(SET_E, resume);
+    expect(end, `${lane}: set -e after resume`).toBeGreaterThan(resume);
+    return body.slice(start, end + SET_E.length).replace(/^ {10}/gm, '');
+  }
+
+  // The runner only recognises the `::cmd::` form after TrimStart, so both
+  // ends of the bracket are located as WHOLE lines: a resume glued onto a
+  // partial transcript line is inert text, and a substring search would
+  // report a bracket the runner never closed.
+  function bracketOf(raw) {
+    const lines = raw.split('\n');
+    const stopIdx = lines.findIndex((l) => l.startsWith('::stop-commands::'));
+    const token =
+      stopIdx === -1
+        ? undefined
+        : lines[stopIdx].slice('::stop-commands::'.length);
+    return {
+      token,
+      lines,
+      stopAt: stopIdx === -1 ? -1 : raw.indexOf(lines[stopIdx]),
+      resumeAt: token ? raw.indexOf(`\n::${token}::\n`) : -1,
+    };
+  }
+
+  function runBracket(jobName, stepName, lane, opts = {}) {
+    const slice = bracketSlice(jobName, stepName, lane);
+    const dir = mkdtempSync(join(tmpdir(), `triage-stopcmd-${lane}-`));
+    try {
+      const bin = join(dir, 'bin');
+      const temp = join(dir, 'temp');
+      mkdirSync(bin);
+      mkdirSync(temp);
+      const writeExe = (name, lines) => {
+        const p = join(bin, name);
+        writeFileSync(p, lines.join('\n') + '\n');
+        chmodSync(p, 0o755);
+      };
+      // GNU timeout's two leading operands, then the command; runuser's
+      // `-u node --`. Everything after them (env -i, the agent, tee) is real.
+      writeExe('timeout', ['#!/bin/bash', 'shift 2', 'exec "$@"']);
+      writeExe('runuser', ['#!/bin/bash', 'shift 3', 'exec "$@"']);
+      writeExe('qwen', [
+        '#!/bin/bash',
+        // A tool result quoting a file that contains a workflow command.
+        'printf \'%s\\n\' \'{"type":"user","content":"core.info(`##[add-matcher]${x}`)"}\'',
+        'if [ "${QWEN_STUB_PARTIAL:-0}" = 1 ]; then',
+        // SIGKILL mid-write: no trailing newline on the last line.
+        '  printf \'%s\' \'{"type":"result","partial":"91- trunc\'',
+        'else',
+        '  printf \'%s\\n\' \'{"type":"result","subtype":"success"}\'',
+        'fi',
+        'exit "${QWEN_STUB_RC:-0}"',
+      ]);
+      const stubPath = `${bin}:/usr/bin:/bin`;
+      const driver = [
+        // Same flags the three production steps open with.
+        'set -euo pipefail',
+        `export PATH="${stubPath}"`,
+        'RUNNER_TEMP="$1"',
+        'AGENT_BUDGET_M=120',
+        'NUMBER=1',
+        'PR_NUMBER=1',
+        'REPOSITORY=o/r',
+        // The verify lane's --append-system-prompt expands it; under `set -u`
+        // an unset one aborts the pipeline before the agent ever runs.
+        'VERIFY_SCRATCH="$RUNNER_TEMP/qwen-verify-scratch.TEST1234"',
+        'mkdir -p "$RUNNER_TEMP/triage-results" "$RUNNER_TEMP/tmux-results" "$RUNNER_TEMP/verify-results"',
+        `QWEN_ENV=("PATH=${stubPath}" "QWEN_STUB_RC=${opts.rc ?? 0}" "QWEN_STUB_PARTIAL=${opts.partial ? 1 : 0}")`,
+        'QWEN_CMD=(qwen)',
+        slice,
+        'echo "captured=$EXIT_CODE"',
+      ].join('\n');
+      const r = spawnSync('bash', ['-c', driver, '_', temp], {
+        encoding: 'utf8',
+        timeout: 60000,
+      });
+      return { raw: r.stdout ?? '' };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it.each(LANES)(
+    '%s brackets a quoted workflow command so it stays inert',
+    (jobName, stepName, lane) => {
+      const r = runBracket(jobName, stepName, lane);
+      expect(r.raw).toContain('captured=0');
+
+      const { token, stopAt, resumeAt } = bracketOf(r.raw);
+      expect(token, lane).toBeTruthy();
+      // A fixed token could be resumed by anything the agent chose to print.
+      expect(token).not.toBe('stop-commands');
+      expect(token.length).toBeGreaterThan(16);
+
+      // The dangerous line must land strictly INSIDE the bracket.
+      const injected = r.raw.indexOf('##[add-matcher]');
+      expect(injected).toBeGreaterThan(stopAt);
+      expect(resumeAt).toBeGreaterThan(injected);
+    },
+  );
+
+  it.each(LANES)(
+    '%s resumes on its own line when the agent is killed mid-write',
+    (jobName, stepName, lane) => {
+      // `--kill-after` SIGKILLs the agent, so its last stream-json line can
+      // reach stdout without a trailing newline. An `echo`d resume would be
+      // appended to that fragment, where the runner never sees it at a line
+      // start: parsing stays off for the rest of the job, losing every later
+      // ::error:: and ::warning:: on the exact path the guard exists for.
+      const r = runBracket(jobName, stepName, lane, {
+        rc: 137,
+        partial: true,
+      });
+      const { token, lines } = bracketOf(r.raw);
+      expect(token, lane).toBeTruthy();
+      // The agent's truncated line really is truncated, or this proves nothing.
+      expect(lines.some((l) => l.endsWith('"91- trunc'))).toBe(true);
+      expect(lines).toContain(`::${token}::`);
+    },
+  );
+
+  it.each(LANES)(
+    '%s resumes and still reports the agent status on a non-zero exit',
+    (jobName, stepName, lane) => {
+      // printf clobbers PIPESTATUS. A resume moved ahead of the capture would
+      // read its own status and report every timeout or crash as a clean run,
+      // so the failure paths are asserted on the CAPTURED code, not just on
+      // the presence of a resume line.
+      for (const rc of [42, 124]) {
+        const r = runBracket(jobName, stepName, lane, { rc });
+        expect(r.raw, `${lane} rc=${rc}`).toContain(`captured=${rc}`);
+        const { token, resumeAt } = bracketOf(r.raw);
+        expect(token, `${lane} rc=${rc}`).toBeTruthy();
+        expect(resumeAt, `${lane} rc=${rc}`).toBeGreaterThan(-1);
+      }
+    },
+  );
+
+  it.each(LANES)(
+    '%s mints a different token on every invocation',
+    (jobName, stepName, lane) => {
+      // A constant token is one the transcript has already had the chance to
+      // print, which would let the agent resume parsing mid-round. Two runs
+      // of the same lane are compared because a single run cannot tell a
+      // minted token from a hardcoded one that merely looks random.
+      const a = bracketOf(runBracket(jobName, stepName, lane).raw).token;
+      const b = bracketOf(runBracket(jobName, stepName, lane).raw).token;
+      expect(a, lane).toBeTruthy();
+      expect(b, lane).toBeTruthy();
+      expect(a).not.toBe(b);
+    },
+  );
+
+  it.each(LANES)(
+    '%s mints the token before the agent and resumes after the capture',
+    (jobName, stepName, lane) => {
+      // Pinned on the source as well: the ordering symptom is a silent
+      // misclassification, and indexOf returns -1 for a deleted or reworded
+      // anchor, which satisfies every ordering comparison below.
+      const body = stepIn(jobName, stepName);
+      const stop = body.indexOf(`stop_token="qwen-${lane}-stop-`);
+      const echo = body.indexOf('echo "::stop-commands::${stop_token}"');
+      const agent = body.indexOf('--output-format stream-json');
+      const capture =
+        lane === 'verify'
+          ? body.indexOf('PIPE_STATUS=("${PIPESTATUS[@]}")')
+          : body.indexOf('EXIT_CODE=${PIPESTATUS[0]}');
+      const resume = body.indexOf(RESUME);
+      for (const [name, at] of Object.entries({
+        stop,
+        echo,
+        agent,
+        capture,
+        resume,
+      })) {
+        expect(at, `${lane}: ${name}`).toBeGreaterThan(-1);
+      }
+      expect(stop).toBeLessThan(echo);
+      expect(echo).toBeLessThan(agent);
+      expect(resume).toBeGreaterThan(capture);
+    },
+  );
+});
