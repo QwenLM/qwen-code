@@ -2453,7 +2453,7 @@ test('verify runs the online preflight and reads the API', async (t) => {
   assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 2);
   assert.equal(
     host.output.at(-1),
-    '--turn needs --actor <id> to create a Session.',
+    '--turn needs --actor <id> to create a Session in open auth mode.',
   );
   assert.equal(host.requests.length, requestCount);
 
@@ -3882,11 +3882,12 @@ test('verify leaves signed APIs to the ingress', async (t) => {
   );
   assert.ok(!host.requests.some(({ url }) => url.includes('/v1/')));
   // --turn says it ran no Turn, rather than leaving the row out.
-  assert.equal(await host.upgrade(...VERIFY_TURN), 0);
+  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 0);
   assert.equal(
     rowsOf(host.output).turn,
     'SKIP no Turn without the Session read above',
   );
+  assert.ok(!host.requests.some(({ url }) => url.includes('/v1/')));
   // verify reads no API under signed auth, so an API port fetch would refuse
   // is no reason to refuse it; the health endpoint is checked all the same.
   host.resolved = {
