@@ -39,6 +39,11 @@ const RESERVED_TOOL_NAMES = new Set([
   'cron_delete',
   'team_create',
   'team_delete',
+  'task_create',
+  'task_list',
+  'task_update',
+  'request_shutdown',
+  'team_plan_approval',
   'managed_automation_gate',
 ]);
 
@@ -116,6 +121,8 @@ function normalizeSchemaNode(
     throw new Error('Invalid Hosted Turn host action schema type.');
   if (root && type !== 'object')
     throw new Error('Root Hosted Turn host action schema must be an object.');
+  if (type !== 'string' && Object.hasOwn(raw, 'enum'))
+    throw new Error('Host action schema enum requires a string type.');
 
   for (const key of Object.keys(raw)) {
     if (!ALLOWED_SCHEMA_KEYWORDS.has(key))
@@ -323,9 +330,10 @@ function validateValueAgainstSchema(
         throw new Error(`${path} must be a valid string.`);
       const minLength = schema['minLength'];
       const maxLength = schema['maxLength'];
-      if (typeof minLength === 'number' && value.length < minLength)
+      const length = [...value].length;
+      if (typeof minLength === 'number' && length < minLength)
         throw new Error(`${path} must be at least ${minLength} characters.`);
-      if (typeof maxLength === 'number' && value.length > maxLength)
+      if (typeof maxLength === 'number' && length > maxLength)
         throw new Error(`${path} must be at most ${maxLength} characters.`);
       const allowed = schema['enum'];
       if (Array.isArray(allowed) && !allowed.includes(value))

@@ -10952,18 +10952,12 @@ export class HostedWorkspaceToolTurn {
     signal: AbortSignal,
   ): Promise<Part[]> {
     const spec = this.hostActionMap.get(request.call.name);
-    let parts: Part[];
-    let executionStatus: 'success' | 'error' = 'error';
-    let attribution: Record<string, unknown> = {
+    const response: Record<string, unknown> = {
       callId: request.call.callId,
+      executionStatus: 'error',
     };
     if (!spec || !request.argsDigest) {
-      parts = convertToFunctionErrorResponse(
-        request.call.name,
-        request.call.callId,
-        [],
-        'The host action is not authorized for this Turn.',
-      );
+      response['error'] = 'The host action is not authorized for this Turn.';
     } else {
       try {
         signal.throwIfAborted();
@@ -10980,55 +10974,40 @@ export class HostedWorkspaceToolTurn {
           signal,
         );
         signal.throwIfAborted();
-        const summaryText = result.text ?? JSON.stringify(result.output);
-        attribution = {
-          ...result.output,
-          turnId: result.turnId,
-          callId: result.callId,
-        };
+        response['output'] = result.output;
+        response['turnId'] = result.turnId;
         if (result.isError) {
-          parts = convertToFunctionErrorResponse(
-            request.call.name,
-            request.call.callId,
-            summaryText ? [{ text: summaryText }] : [],
-            result.text ?? 'The host action reported an error.',
-          );
+          response['error'] =
+            result.text ?? 'The host action reported an error.';
         } else {
-          parts = convertToFunctionResponse(
-            request.call.name,
-            request.call.callId,
-            [{ text: summaryText }],
-          );
-          executionStatus = 'success';
+          if (result.text !== undefined) response['text'] = result.text;
+          response['executionStatus'] = 'success';
         }
       } catch (cause) {
         if (signal.aborted) throw cause;
-        const message =
+        response['error'] =
           cause instanceof HostedWorkspaceBrokerRejection
             ? (cause.reason ?? cause.message)
             : cause instanceof Error
               ? cause.message
               : 'The host action failed.';
-        parts = convertToFunctionErrorResponse(
-          request.call.name,
-          request.call.callId,
-          [],
-          message,
-        );
       }
     }
-    for (const part of parts) {
-      if (part.functionResponse) {
-        part.functionResponse.response = {
-          ...part.functionResponse.response,
-          ...attribution,
-          executionStatus,
-        };
-      }
-    }
+    let parts: Part[] = [
+      {
+        functionResponse: {
+          id: request.call.callId,
+          name: request.call.name,
+          response,
+        },
+      },
+    ];
     if (!this.messageFitsInline('tool_result', parts, model))
-      throw new Error(
-        'Hosted turn host action result exceeds the inline Session Store limit.',
+      parts = convertToFunctionErrorResponse(
+        request.call.name,
+        request.call.callId,
+        [],
+        'Host action result exceeds the inline limit. Reconcile its outcome with the host.',
       );
     await this.commit('tool_result', parts, model);
     return parts;

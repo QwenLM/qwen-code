@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelopes;
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionExecutor;
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionInvocation;
 import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionReceipt;
@@ -36,7 +37,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
@@ -258,6 +258,8 @@ public class JdbcHostTurnActionStore implements HostTurnActionStore {
                         && existing.resultJson() != null) {
                     return wireResponse(harnessSessionId, readStoredEnvelope(existing.resultJson()), true);
                 }
+                throw new RuntimeBrokerException(409, "host_action_outcome_unknown",
+                        "Host action has no settled receipt. Reconcile its outcome with the host before retrying.", false);
             } else {
                 long now = clock.millis();
                 independentTx.executeWithoutResult(status -> ManagedReceipts.insert(
@@ -307,12 +309,23 @@ public class JdbcHostTurnActionStore implements HostTurnActionStore {
                 stored.put("text", outcome.text());
             }
             stored.put("output", outcome.output());
-            String resultJson = writeJson(stored);
-            if (resultJson.getBytes(StandardCharsets.UTF_8).length > HostTurnActionResult.MAX_RESULT_BYTES) {
-                throw new RuntimeBrokerException(502, "host_action_result_too_large",
-                        "Host action result exceeds the inline Session limit.", false);
+            String resultJson;
+            try {
+                resultJson = writeJson(stored);
+            } catch (IllegalArgumentException invalidResult) {
+                resultJson = null;
             }
             String finalState = outcome.isError() ? "FAILED" : "COMPLETED";
+            if (resultJson == null
+                    || resultJson.getBytes(StandardCharsets.UTF_8).length > HostTurnActionResult.MAX_RESULT_BYTES) {
+                stored.put("isError", true);
+                stored.put("text", "The host action result could not be delivered. Reconcile its outcome with the host.");
+                stored.put("output", Map.of());
+                resultJson = writeJson(stored);
+                finalState = "FAILED";
+            }
+            String receiptJson = resultJson;
+            String receiptState = finalState;
             long settledAt = clock.millis();
             String receiptKey = ManagedSchemaKeys.receiptKey(
                     ReceiptNamespace.HOST_TURN_ACTION, tenantId,
@@ -320,8 +333,8 @@ public class JdbcHostTurnActionStore implements HostTurnActionStore {
             independentTx.executeWithoutResult(status -> jdbc.update(
                     "UPDATE ma_request_receipt SET state = ?, result_json = ?, gmt_modified = ?"
                             + " WHERE receipt_key = ? AND namespace = ? AND tenant_id = ?",
-                    finalState,
-                    resultJson,
+                    receiptState,
+                    receiptJson,
                     settledAt,
                     receiptKey,
                     ReceiptNamespace.HOST_TURN_ACTION.name(),
@@ -348,14 +361,11 @@ public class JdbcHostTurnActionStore implements HostTurnActionStore {
         }
         String fallbackPromptId = prompts.getFirst();
         return jdbc.query(
-                "SELECT idempotency_key, operation, state, result_json, turn_id, gmt_create, gmt_modified"
+                "SELECT idempotency_key, operation, state, result_json, gmt_create, gmt_modified"
                         + " FROM ma_request_receipt WHERE namespace = ? AND tenant_id = ? AND session_id = ?"
+                        + " AND turn_id = ?"
                         + " ORDER BY gmt_create ASC, id ASC",
                 (row, index) -> {
-                    String rowTurnId = ManagedSchemaRows.identity(row, "turn_id");
-                    if (!turnId.equals(rowTurnId)) {
-                        return null;
-                    }
                     String key = ManagedSchemaRows.identity(row, "idempotency_key");
                     String prefix = turnId + ":";
                     String callId = key != null && key.startsWith(prefix)
@@ -388,7 +398,8 @@ public class JdbcHostTurnActionStore implements HostTurnActionStore {
                 },
                 ReceiptNamespace.HOST_TURN_ACTION.name(),
                 tenantId,
-                sessionId).stream().filter(Objects::nonNull).toList();
+                sessionId,
+                ManagedSchemaKeys.identity(turnId));
     }
 
     private void verifySessionWriterFence(String tenantId, String workspaceId, String sessionId,
@@ -407,12 +418,9 @@ public class JdbcHostTurnActionStore implements HostTurnActionStore {
                 tenantId,
                 sessionId,
                 workspaceId);
-        if (heads.isEmpty()) {
-            return;
-        }
-        HeadRow head = heads.getFirst();
+        HeadRow head = heads.size() == 1 ? heads.getFirst() : null;
         long now = clock.millis();
-        if (writerId == null || writerGeneration == null
+        if (head == null || writerId == null || writerGeneration == null
                 || !"ACTIVE".equals(head.state())
                 || !writerId.equals(head.writerId())
                 || writerGeneration.longValue() != head.writerGeneration()
@@ -483,29 +491,7 @@ public class JdbcHostTurnActionStore implements HostTurnActionStore {
     }
 
     private byte[] canonicalBytes(Object value) {
-        try {
-            return json.writeValueAsBytes(canonicalize(value));
-        } catch (JsonProcessingException failure) {
-            throw new IllegalArgumentException("Value cannot be canonicalized", failure);
-        }
-    }
-
-    private static Object canonicalize(Object value) {
-        if (value instanceof Map<?, ?> map) {
-            Map<String, Object> sorted = new TreeMap<>();
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                sorted.put(String.valueOf(entry.getKey()), canonicalize(entry.getValue()));
-            }
-            return sorted;
-        }
-        if (value instanceof List<?> list) {
-            List<Object> ordered = new ArrayList<>(list.size());
-            for (Object item : list) {
-                ordered.add(canonicalize(item));
-            }
-            return ordered;
-        }
-        return value;
+        return ManagedEventEnvelopes.canonicalJson(json.valueToTree(value)).getBytes(StandardCharsets.UTF_8);
     }
 
     private static String requiredId(Map<String, Object> body, String key, int maxLength) {

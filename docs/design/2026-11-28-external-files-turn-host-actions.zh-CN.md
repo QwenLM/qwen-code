@@ -66,12 +66,14 @@
 - `JdbcHostTurnActionStore` 校验会话 profile、活跃 Turn 状态、动作授权与 JSON Schema 参数，并在单调用串行锁及 `ma_request_receipt` 协调下执行：
   - 若同一 `(turnId, callId)` 已有结算回执（`COMPLETED` 或 `FAILED`）且 `requestDigest` 一致，直接重放已保存的 `HostTurnActionResult`，不再二次调用 `HostTurnActionExecutor`。
   - 若同一 `(turnId, callId)` 的 `requestDigest` 不一致，以 `409 runtime_idempotency_conflict` 拒绝。
-  - 当宿主动作执行完成但 HTTP 响应中断时，`HostedWorkspaceBroker` 的自动重试会命中已结算回执并将原始 `commentId` 返回给当前 Turn。
+  - 只有成功插入 `PENDING` 的进程会调用执行器。后续匹配的回调若查到未结算回执，返回 `409 host_action_outcome_unknown`。宿主可按 `updatedAt` 找出长期未结算的回执，再用调用标识到自己的服务确认结果。回执年龄无法确定副作用是否已发生。
+  - 结果无法序列化或超出大小上限时，结算为有大小限制的错误回执。错误描述的是结果投递问题，副作用由宿主单独对账。
+  - `HostedWorkspaceBroker` 在传输失败或超时时用同一调用标识重试。HTTP 响应中断后，已结算的回执会返回原始结果。Broker 明确拒绝时直接把错误交给调用方。
 
 ### 4. TypeScript Harness Turn 通道（`packages/cli/src/serve/`）
 
 - `turn.ts` 与 `takeover-routes.ts` 仅在 `hosted-workspace-external-files/1` 上接受 `hostActions`，将其写入 `input.accepted` 的 `managed-admission` 资源，在重复 Prompt 重放时校验一致性，并传入 `HostedWorkspaceToolTurn`。
-- `HostedWorkspaceToolTurn` 在外部 Files 上继续关闭 `mcp`、`hooks`、`shell`、`publication` 与 `client-files`；仅在携带 `hostActions` 的 Turn 上声明对应 `FunctionDeclaration`；按 `inputSchema` 校验模型入参；纯宿主动作批次跳过外部 Worker 预热与挂载获取；除非命中显式 `permissionRules` 的 `deny` 或 `ask`，否则按宿主预授权直接放行；并将 `{ ...output, turnId, callId, executionStatus }` 随 `tool_result` 持久化提交。
+- `HostedWorkspaceToolTurn` 在外部 Files 上继续关闭 `mcp`、`hooks`、`shell`、`publication` 与 `client-files`；仅在携带 `hostActions` 的 Turn 上声明对应 `FunctionDeclaration`；按 `inputSchema` 校验模型入参；纯宿主动作批次跳过外部 Worker 预热与挂载获取；除非命中显式 `permissionRules` 的 `deny` 或 `ask`，否则按宿主预授权直接放行；并将结构化的 `{ output, turnId, callId, executionStatus }` 随 `tool_result` 持久化提交。
 
 ## 设计决策与理由
 

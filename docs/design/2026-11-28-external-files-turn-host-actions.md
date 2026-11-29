@@ -66,12 +66,14 @@ Add `com.alibaba.qwen.code.managedagent.contracts.hostaction`:
 - `JdbcHostTurnActionStore` validates session profile, active turn state, action membership, and JSON Schema arguments, then coordinates execution under per-call serialization and `ma_request_receipt`:
   - A settled receipt (`COMPLETED` or `FAILED`) with a matching `requestDigest` replays the stored `HostTurnActionResult` without invoking `HostTurnActionExecutor` again.
   - A mismatched `requestDigest` for the same `(turnId, callId)` fails with `409 runtime_idempotency_conflict`.
-  - Transport retries from `HostedWorkspaceBroker` after an interrupted HTTP reply hit the settled receipt and deliver the original `commentId` back to the turn.
+  - Only the process that inserts `PENDING` invokes the executor. A matching callback that finds an unsettled receipt returns `409 host_action_outcome_unknown`. The host can use `updatedAt` to find stale receipts and reconcile them against its own service using the invocation identity. Receipt age alone cannot establish whether the side effect happened.
+  - A result that cannot be serialized or exceeds the result budget settles a bounded error receipt. Its error describes result delivery, and the host reconciles the side effect independently.
+  - `HostedWorkspaceBroker` retries transport failures and timeouts with the same call identity. A settled receipt delivers the original result after an interrupted reply. Broker rejections are returned to the caller.
 
 ### 4. TypeScript Harness turn lane (`packages/cli/src/serve/`)
 
 - `turn.ts` and `takeover-routes.ts` validate `hostActions` only for `hosted-workspace-external-files/1`, persist them in the `managed-admission` resource of `input.accepted`, verify equality on duplicate prompt replay, and pass them to `HostedWorkspaceToolTurn`.
-- `HostedWorkspaceToolTurn` keeps `mcp`, `hooks`, `shell`, `publication`, and `client-files` closed on external Files, advertises authorized `hostActions` declarations only on turns that carry them, validates model arguments against `inputSchema`, skips external worker warmup/acquisition for host-action-only batches, treats host-registered actions as turn-authorized unless denied/prompted by explicit `permissionRules`, and commits `tool_result` with `{ ...output, turnId, callId, executionStatus }`.
+- `HostedWorkspaceToolTurn` keeps `mcp`, `hooks`, `shell`, `publication`, and `client-files` closed on external Files, advertises authorized `hostActions` declarations only on turns that carry them, validates model arguments against `inputSchema`, skips external worker warmup/acquisition for host-action-only batches, treats host-registered actions as turn-authorized unless denied/prompted by explicit `permissionRules`, and commits `tool_result` with the structured `{ output, turnId, callId, executionStatus }`.
 
 ## Design decisions and rationale
 

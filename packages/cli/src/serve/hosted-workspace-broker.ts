@@ -648,8 +648,8 @@ export class HostedWorkspaceBroker {
       } catch (cause) {
         lastError = cause;
         const retryable =
-          !(cause instanceof HostedWorkspaceBrokerRejection) ||
-          cause.status >= 500;
+          cause instanceof TypeError ||
+          (cause instanceof DOMException && cause.name === 'TimeoutError');
         if (!retryable || attempt === 2 || signal?.aborted) {
           throw cause;
         }

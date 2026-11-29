@@ -1,5 +1,8 @@
 package com.alibaba.qwen.code.managedagent.contracts.hostaction;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -23,17 +26,20 @@ public record HostTurnActionSpec(
         String contextRef) {
     public static final int MAX_ACTIONS_PER_TURN = 16;
     public static final int MAX_TOTAL_BYTES = 65_536;
+    private static final int MAX_WIRE_BYTES = 48 * 1024;
     public static final int MAX_DESCRIPTION_BYTES = 4_096;
     public static final int MAX_SCHEMA_BYTES = 16_384;
     public static final int MAX_CONTEXT_REF_LENGTH = 512;
 
     private static final Pattern NAME_PATTERN = Pattern.compile("^[A-Za-z_][A-Za-z0-9_-]{0,63}$");
+    private static final ObjectMapper JSON = new ObjectMapper();
     private static final Set<String> RESERVED_TOOL_NAMES = Set.of(
             "read_file", "write_file", "edit", "glob", "skill",
             "run_shell_command", "web_fetch", "todo_write", "agent",
             "workflow", "send_message", "ask_user_question", "exit_plan_mode",
             "monitor", "loop_wakeup", "cron_create", "cron_list", "cron_delete",
-            "team_create", "team_delete", "managed_automation_gate");
+            "team_create", "team_delete", "task_create", "task_list", "task_update",
+            "request_shutdown", "team_plan_approval", "managed_automation_gate");
     private static final Set<String> ALLOWED_SCHEMA_TYPES = Set.of(
             "string", "number", "integer", "boolean", "array", "object");
 
@@ -113,6 +119,9 @@ public record HostTurnActionSpec(
             }
             copy.add(spec);
         }
+        if (jsonBytes(copy.stream().map(HostTurnActionSpec::wireDeclaration).toList()) > MAX_WIRE_BYTES) {
+            throw new IllegalArgumentException("Host action declarations exceed the Harness wire limit");
+        }
         return Collections.unmodifiableList(copy);
     }
 
@@ -142,8 +151,7 @@ public record HostTurnActionSpec(
             throw new IllegalArgumentException("Host action inputSchema is required for " + actionName);
         }
         Map<String, Object> normalized = normalizeSchemaNode(raw, true, 0);
-        int approxBytes = estimateJsonBytes(normalized);
-        if (approxBytes > MAX_SCHEMA_BYTES) {
+        if (jsonBytes(normalized) > MAX_SCHEMA_BYTES) {
             throw new IllegalArgumentException("Host action inputSchema exceeds byte bound for " + actionName);
         }
         return normalized;
@@ -231,6 +239,9 @@ public record HostTurnActionSpec(
                 result.put("enum", Collections.unmodifiableList(values));
             }
         }
+        if (!"string".equals(type) && node.containsKey("enum")) {
+            throw new IllegalArgumentException("Host action schema enum requires a string type");
+        }
         for (Object key : node.keySet()) {
             if (!(key instanceof String keyName) || !Set.of("type", "description", "properties",
                     "required", "additionalProperties", "items", "minLength", "maxLength", "enum").contains(keyName)) {
@@ -267,10 +278,11 @@ public record HostTurnActionSpec(
                 }
                 Integer min = (Integer) schema.get("minLength");
                 Integer max = (Integer) schema.get("maxLength");
-                if (min != null && text.length() < min) {
+                int length = text.codePointCount(0, text.length());
+                if (min != null && length < min) {
                     throw new IllegalArgumentException(path + " must be at least " + min + " characters");
                 }
-                if (max != null && text.length() > max) {
+                if (max != null && length > max) {
                     throw new IllegalArgumentException(path + " must be at most " + max + " characters");
                 }
                 @SuppressWarnings("unchecked")
@@ -388,31 +400,11 @@ public record HostTurnActionSpec(
         throw new IllegalArgumentException("Unsupported JSON value at " + path);
     }
 
-    private static int estimateJsonBytes(Object value) {
-        if (value == null) {
-            return 4;
+    private static int jsonBytes(Object value) {
+        try {
+            return JSON.writeValueAsString(value).getBytes(StandardCharsets.UTF_8).length;
+        } catch (JsonProcessingException error) {
+            throw new IllegalArgumentException("Host action schema is not serializable", error);
         }
-        if (value instanceof String text) {
-            return text.getBytes(StandardCharsets.UTF_8).length + 2;
-        }
-        if (value instanceof Boolean || value instanceof Number) {
-            return value.toString().length();
-        }
-        if (value instanceof List<?> list) {
-            int sum = 2;
-            for (Object item : list) {
-                sum += estimateJsonBytes(item) + 1;
-            }
-            return sum;
-        }
-        if (value instanceof Map<?, ?> map) {
-            int sum = 2;
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                sum += estimateJsonBytes(String.valueOf(entry.getKey()))
-                        + estimateJsonBytes(entry.getValue()) + 2;
-            }
-            return sum;
-        }
-        return 16;
     }
 }

@@ -25,6 +25,10 @@ import {
   installHostedHarnessContractMiddleware,
 } from './hosted-harness-contract.js';
 import { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
+import {
+  parseHostedTurnHostActions,
+  validateHostedTurnHostActionArgs,
+} from './hosted-turn-host-actions.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 
 const POST_PR_COMMENT_ACTION = {
@@ -43,6 +47,39 @@ const POST_PR_COMMENT_ACTION = {
 function promptDigest(prompt: unknown): string {
   return `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`;
 }
+
+it.each([
+  'task_create',
+  'task_list',
+  'task_update',
+  'request_shutdown',
+  'team_plan_approval',
+])('rejects reserved host action name %s', (name) => {
+  expect(() =>
+    parseHostedTurnHostActions([{ ...POST_PR_COMMENT_ACTION, name }]),
+  ).toThrow('name');
+});
+
+it('enforces host action string bounds in Unicode code points', () => {
+  const [spec] = parseHostedTurnHostActions([
+    {
+      ...POST_PR_COMMENT_ACTION,
+      inputSchema: {
+        ...POST_PR_COMMENT_ACTION.inputSchema,
+        properties: { body: { type: 'string', minLength: 2, maxLength: 2 } },
+      },
+    },
+  ])!;
+  expect(
+    validateHostedTurnHostActionArgs(spec, { body: '😀😀' }).error,
+  ).toBeUndefined();
+  expect(
+    validateHostedTurnHostActionArgs(spec, { body: '😀' }).error,
+  ).toContain('at least');
+  expect(
+    validateHostedTurnHostActionArgs(spec, { body: '😀😀😀' }).error,
+  ).toContain('at most');
+});
 
 describe('turn-scoped host actions on external Files sessions', () => {
   useHostedTextSession();
@@ -98,10 +135,10 @@ describe('turn-scoped host actions on external Files sessions', () => {
               callId: parsed['callId'],
               actionName: parsed['actionName'],
               isError: false,
-              text: 'Posted comment ic-9001',
               output: {
                 commentId: 'ic-9001',
                 url: 'https://github.example/org/repo/pull/42#issuecomment-9001',
+                details: 'x'.repeat(40 * 1024),
               },
             },
           };
@@ -251,7 +288,7 @@ describe('turn-scoped host actions on external Files sessions', () => {
         | Record<string, unknown>
         | undefined;
       return {
-        text: `Done: ${(observedHostResponse?.['commentId'] as string) ?? 'missing'}`,
+        text: 'Done',
         model: 'test-model',
       };
     });
@@ -334,9 +371,13 @@ describe('turn-scoped host actions on external Files sessions', () => {
         arguments: { body: 'Reviewed artifacts and wrote summary.' },
       });
       expect(observedHostResponse).toMatchObject({
-        commentId: 'ic-9001',
+        output: {
+          commentId: 'ic-9001',
+          details: 'x'.repeat(40 * 1024),
+        },
         turnId: 'turn-18578',
         callId: 'call-comment-1',
+        executionStatus: 'success',
       });
     } finally {
       await headers(supertest(listener).delete(`/session/${SESSION_ID}`));
@@ -446,7 +487,7 @@ describe('turn-scoped host actions on external Files sessions', () => {
             {
               callId: 'bad-call',
               name: 'post_pr_comment',
-              args: { body: '', unexpected: true },
+              args: { body: 'valid comment', unexpected: true },
               isClientInitiated: false,
               prompt_id: 'annotated-turn',
             },
@@ -456,7 +497,7 @@ describe('turn-scoped host actions on external Files sessions', () => {
               functionCall: {
                 id: 'bad-call',
                 name: 'post_pr_comment',
-                args: { body: '', unexpected: true },
+                args: { body: 'valid comment', unexpected: true },
               },
             },
           ],
@@ -524,7 +565,7 @@ describe('turn-scoped host actions on external Files sessions', () => {
       'glob',
       'post_pr_comment',
     ]);
-    expect(String(invalidArgsError)).toContain('body');
+    expect(invalidArgsError).toEqual(expect.stringContaining('unexpected'));
     expect(executeSpy).not.toHaveBeenCalled();
 
     await headers(supertest(server).delete(`/session/${filesSessionId}`));

@@ -55,6 +55,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -75,7 +76,7 @@ class ExternalFilesTurnHostActionsTest {
                 "maxLength", 4000);
         Map<String, Object> schema = new LinkedHashMap<>();
         schema.put("type", "object");
-        schema.put("properties", Map.of("body", bodyProp));
+        schema.put("properties", Map.of("body", bodyProp, "score", Map.of("type", "number")));
         schema.put("required", List.of("body"));
         schema.put("additionalProperties", false);
         return new HostTurnActionSpec(
@@ -86,6 +87,28 @@ class ExternalFilesTurnHostActionsTest {
     }
 
     @Test
+    void rejectsSchemasThatTheHarnessCannotAdmit() {
+        var oversized = Map.of("type", "object", "properties",
+                Map.of("value", Map.of("type", "string", "enum", List.of("\"".repeat(9_000)))));
+        assertThatThrownBy(() -> new HostTurnActionSpec("action", "description", oversized, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("byte bound");
+        var declarations = IntStream.range(0, 5)
+                .mapToObj(index -> new HostTurnActionSpec("action_" + index, "description",
+                        Map.of("type", "object", "properties", Map.of("value",
+                                Map.of("type", "string", "enum", List.of("x".repeat(10_000))))), null))
+                .toList();
+        assertThatThrownBy(() -> HostTurnActionSpec.validateList(declarations))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("wire limit");
+        var numericEnum = Map.of("type", "object", "properties",
+                Map.of("value", Map.of("type", "integer", "enum", List.of(1))));
+        assertThatThrownBy(() -> new HostTurnActionSpec("action", "description", numericEnum, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("enum requires a string");
+    }
+
+    @Test
     void admitsExternalFilesHostActionsExecutesViaBrokerReplaysIdempotentlyAndFencesWriters() throws Exception {
         List<Map<String, Object>> capturedPrompts = new CopyOnWriteArrayList<>();
         HttpServer harnessStub = startHarnessStub(capturedPrompts, true);
@@ -93,6 +116,9 @@ class ExternalFilesTurnHostActionsTest {
         List<HostTurnActionInvocation> invocations = new CopyOnWriteArrayList<>();
         HostTurnActionExecutor executor = invocation -> {
             invocations.add(invocation);
+            if (invocation.callId().equals("call-oversize")) {
+                return HostTurnActionResult.success(Map.of("details", "x".repeat(49 * 1024)));
+            }
             return HostTurnActionResult.success(
                     "Posted comment ic-4201",
                     Map.of("commentId", "ic-4201", "contextEcho", String.valueOf(invocation.contextRef())));
@@ -155,17 +181,26 @@ class ExternalFilesTurnHostActionsTest {
                         assertThat(rawWire).doesNotContain("task-run:pr-42");
 
                         String promptId = String.valueOf(promptPayload.get("promptId"));
-                        Map<String, Object> args = Map.of("body", "All checks green; LGTM.");
+                        Map<String, Object> args = Map.of("body", "All checks green; LGTM.", "score", 1e-7);
                         String argsDigest = "sha256:" + DigestUtils.sha256Hex(
-                                JSON.writeValueAsBytes(new TreeMap<>(args)));
+                                "{\"body\":\"All checks green; LGTM.\",\"score\":1e-7}");
+                        Map<String, Object> firstPayload = Map.of("promptId", promptId, "callId", "call-comment-1",
+                                "actionName", "post_pr_comment", "arguments", args, "argsDigest", argsDigest);
+                        HttpResponse noWriter = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), firstPayload);
+                        assertThat(noWriter.status()).isEqualTo(409);
+                        assertThat(noWriter.body()).containsEntry("code", "managed_session_writer_conflict");
+                        assertThat(invocations).isEmpty();
+                        long now = System.currentTimeMillis();
+                        jdbc.update("INSERT INTO ma_session_head (tenant_id, workspace_id, session_id,"
+                                        + " harness_session_id, head_kind, state, writer_generation, writer_id,"
+                                        + " writer_lease_until, journal_revision, committed_sequence,"
+                                        + " activation_epoch, gmt_create, gmt_modified)"
+                                        + " VALUES (?, 'ws-ext', ?, ?, 'MANAGED_SESSION', 'ACTIVE', 2,"
+                                        + " 'writer-current', ?, 1, 1, 1, ?, ?)",
+                                tenant, created.sessionId(), created.sessionId(), now + 60_000L, now, now);
 
                         // First Broker callback executes the host action and persists the receipt.
-                        HttpResponse first = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), Map.of(
-                                "promptId", promptId,
-                                "callId", "call-comment-1",
-                                "actionName", "post_pr_comment",
-                                "arguments", args,
-                                "argsDigest", argsDigest));
+                        HttpResponse first = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), firstPayload);
                         assertThat(first.status()).isEqualTo(200);
                         assertThat(first.body()).containsEntry("turnId", created.turnId())
                                 .containsEntry("promptId", promptId)
@@ -211,16 +246,6 @@ class ExternalFilesTurnHostActionsTest {
                         assertThat(invocations).hasSize(1);
 
                         // Writer-generation fencing rejects stale writer leases before invoking executor.
-                        long now = System.currentTimeMillis();
-                        jdbc.update("DELETE FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?",
-                                tenant, created.sessionId());
-                        jdbc.update("INSERT INTO ma_session_head (tenant_id, workspace_id, session_id,"
-                                        + " harness_session_id, head_kind, state, writer_generation, writer_id,"
-                                        + " writer_lease_until, journal_revision, committed_sequence,"
-                                        + " activation_epoch, gmt_create, gmt_modified)"
-                                        + " VALUES (?, 'ws-ext', ?, ?, 'MANAGED_SESSION', 'ACTIVE', 2,"
-                                        + " 'writer-current', ?, 1, 1, 1, ?, ?)",
-                                tenant, created.sessionId(), created.sessionId(), now + 60_000L, now, now);
                         Map<String, Object> fencedPayload = new LinkedHashMap<>();
                         fencedPayload.put("promptId", promptId);
                         fencedPayload.put("callId", "call-comment-2");
@@ -246,6 +271,24 @@ class ExternalFilesTurnHostActionsTest {
                         assertThat(receipts.getFirst().callId()).isEqualTo("call-comment-1");
                         assertThat(receipts.getFirst().state()).isEqualTo("COMPLETED");
                         assertThat(receipts.getFirst().result().output()).containsEntry("commentId", "ic-4201");
+
+                        fencedPayload.put("callId", "call-oversize");
+                        HttpResponse oversized = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), fencedPayload);
+                        assertThat(oversized.status()).isEqualTo(200);
+                        assertThat(oversized.body()).containsEntry("isError", true).containsEntry("replayed", false);
+                        HttpResponse oversizedReplay = postHostAction(
+                                broker.getBaseUri(), tenant, created.sessionId(), fencedPayload);
+                        assertThat(oversizedReplay.status()).isEqualTo(200);
+                        assertThat(oversizedReplay.body()).containsEntry("isError", true).containsEntry("replayed", true);
+                        assertThat(invocations).hasSize(3);
+
+                        jdbc.update("UPDATE ma_request_receipt SET state = 'PENDING', result_json = NULL"
+                                        + " WHERE namespace = 'HOST_TURN_ACTION' AND tenant_id = ? AND idempotency_key = ?",
+                                tenant, created.turnId() + ":call-oversize");
+                        HttpResponse pending = postHostAction(broker.getBaseUri(), tenant, created.sessionId(), fencedPayload);
+                        assertThat(pending.status()).isEqualTo(409);
+                        assertThat(pending.body()).containsEntry("code", "host_action_outcome_unknown");
+                        assertThat(invocations).hasSize(3);
                     });
         } finally {
             harnessStub.stop(0);
@@ -538,6 +581,8 @@ class ExternalFilesTurnHostActionsTest {
         envelope.put("harnessSessionId", sessionId);
         envelope.put("tenantId", tenantId);
         envelope.put("workspaceId", "ws-ext");
+        envelope.put("writerId", "writer-current");
+        envelope.put("writerGeneration", 2L);
         envelope.putAll(payload);
         URI uri = baseUri.resolve("/internal/runtime-broker/v1/harness-sessions/"
                 + sessionId + "/host-actions/execute");
