@@ -6,7 +6,14 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -27,6 +34,7 @@ const NA_COPIES = [
     lang: 'en',
     marker: 'Deep verification applies to changes it can execute.',
     required: [
+      'previous path of any rename',
       'ends in',
       'lowercase',
       'at any depth',
@@ -38,6 +46,7 @@ const NA_COPIES = [
     lang: 'zh',
     marker: '深度验证只针对它能执行的改动。',
     required: [
+      '重命名文件的原路径',
       '结尾',
       '小写',
       '任意层级',
@@ -85,6 +94,16 @@ function jobLines(workflow, name) {
   return lines.slice(start, end).filter((l) => !/^\s*#/.test(l));
 }
 
+function hasGrepFlags(flagStr, requiredSorted) {
+  const groups = flagStr.trim().split(/\s+/);
+  const letters = new Set();
+  for (const g of groups) {
+    if (!/^-[a-zA-Z]+$/.test(g)) return false;
+    for (const ch of g.slice(1)) letters.add(ch);
+  }
+  return [...letters].sort().join('') === requiredSorted;
+}
+
 function splitTopLevelAlternation(pattern) {
   const parts = [];
   let depth = 0;
@@ -112,17 +131,12 @@ function splitTopLevelAlternation(pattern) {
   return parts;
 }
 
-function skipRule(workflow) {
-  const lines = jobLines(workflow, 'verify');
+function extractSkipRule(lines, anchorRe, label) {
   const naIndices = [];
   for (let i = 0; i < lines.length; i += 1) {
-    if (/\bverdict=n\/a\b/.test(lines[i])) naIndices.push(i);
+    if (anchorRe.test(lines[i])) naIndices.push(i);
   }
-  assert.equal(
-    naIndices.length,
-    1,
-    'exactly one verdict=n/a assignment inside the verify job',
-  );
+  assert.equal(naIndices.length, 1, `exactly one ${label} anchor in job`);
   const naIdx = naIndices[0];
 
   let naBranchIdx = -1;
@@ -143,7 +157,7 @@ function skipRule(workflow) {
       break;
     }
   }
-  assert.ok(naBranchIdx >= 0, 'enclosing if/elif for verdict=n/a not found');
+  assert.ok(naBranchIdx >= 0, `enclosing if/elif for ${label} not found`);
   const indent = lines[naBranchIdx].match(/^(\s*)/)[1];
 
   let startIdx = naBranchIdx;
@@ -155,7 +169,7 @@ function skipRule(workflow) {
         break;
       }
     }
-    assert.ok(startIdx >= 0, 'opening if for verdict=n/a block not found');
+    assert.ok(startIdx >= 0, `opening if for ${label} block not found`);
   }
 
   let endIdx = -1;
@@ -165,21 +179,7 @@ function skipRule(workflow) {
       break;
     }
   }
-  assert.ok(endIdx >= 0, 'closing fi for verdict=n/a block not found');
-
-  const producerWindow = lines
-    .slice(Math.max(0, startIdx - 10), startIdx)
-    .join('\n');
-  assert.match(
-    producerWindow,
-    /gh api .*pulls\/\$\{PR_NUMBER\}\/files.*--paginate/,
-    'skip-block file-list producer must paginate the full PR file list',
-  );
-  assert.match(
-    producerWindow,
-    /\.filename/,
-    'skip-block file-list producer must extract .filename',
-  );
+  assert.ok(endIdx >= 0, `closing fi for ${label} block not found`);
 
   const blockLines = lines.slice(startIdx, endIdx + 1);
   const branchHeaders = [];
@@ -193,20 +193,23 @@ function skipRule(workflow) {
   const naPos = branchHeaders.findIndex((b) => b.isNa);
   assert.ok(
     naPos > 0,
-    'behavioural-path exclusion must precede the inert-extension n/a branch',
+    `${label}: behavioural-path exclusion must precede the inert-extension branch`,
   );
 
   const naLine = branchHeaders[naPos].line.trim();
   const extBranch = naLine.match(
-    /^elif\s+!\s+grep\s+-qvE\s+'([^']+)'\s+<<<\s+"\$([a-zA-Z_][a-zA-Z0-9_]*)";\s*then$/,
+    /^elif\s+!\s+grep\s+((?:-[a-zA-Z]+\s+)+)'([^']+)'\s+<<<\s+"\$([a-zA-Z_][a-zA-Z0-9_]*)";\s*then$/,
   );
   assert.ok(
-    extBranch,
-    `n/a branch must be a negated grep -qvE over a quoted path-list var, got: ${naLine}`,
+    extBranch && hasGrepFlags(extBranch[1], 'Eqv'),
+    `${label}: n/a branch must be a negated grep -qvE (any equivalent flag order) over a quoted path-list var, got: ${naLine}`,
   );
-  const listVar = extBranch[2];
-  const extMatch = extBranch[1].match(/^(?:\\\.|\[\.\])\(([a-z0-9|]+)\)\$$/);
-  assert.ok(extMatch, `extension allowlist not parsed out of: ${naLine}`);
+  const listVar = extBranch[3];
+  const extMatch = extBranch[2].match(/^(?:\\\.|\[\.\])\(([a-z0-9|]+)\)\$$/);
+  assert.ok(
+    extMatch,
+    `${label}: extension allowlist not parsed out of: ${naLine}`,
+  );
   const extensions = extMatch[1].split('|');
 
   // Collect exclusions from every branch preceding the n/a check so a new
@@ -215,36 +218,81 @@ function skipRule(workflow) {
   for (let i = 0; i < naPos; i += 1) {
     const header = branchHeaders[i].line.trim();
     const pathBranch = header.match(
-      /^(?:if|elif)\s+grep\s+-qE\s+'([^']+)'\s+<<<\s+"\$([a-zA-Z_][a-zA-Z0-9_]*)";\s*then$/,
+      /^(?:if|elif)\s+grep\s+((?:-[a-zA-Z]+\s+)+)'([^']+)'\s+<<<\s+"\$([a-zA-Z_][a-zA-Z0-9_]*)";\s*then$/,
     );
-    assert.ok(pathBranch, `unexpected branch before n/a check: ${header}`);
+    assert.ok(
+      pathBranch && hasGrepFlags(pathBranch[1], 'Eq'),
+      `${label}: unexpected branch before n/a check: ${header}`,
+    );
     assert.equal(
-      pathBranch[2],
+      pathBranch[3],
       listVar,
-      `exclusion branch reads "$${pathBranch[2]}" while n/a branch reads "$${listVar}"`,
+      `${label}: exclusion branch reads "$${pathBranch[3]}" while n/a branch reads "$${listVar}"`,
     );
-    for (const alt of splitTopLevelAlternation(pathBranch[1])) {
+    for (const alt of splitTopLevelAlternation(pathBranch[2])) {
       const m = alt.match(/^\(\^\|\/\)([^()|]+)\/$/);
       assert.ok(
         m,
-        `path-exclusion branch must anchor at any depth with (^|/).../: ${alt} (from ${header})`,
+        `${label}: path-exclusion branch must anchor at any depth with (^|/).../: ${alt} (from ${header})`,
       );
       prefixes.push(`${m[1].replace(/\\(.)/g, '$1')}/`);
     }
   }
 
-  return { extensions, prefixes, listVar, blockScript: blockLines.join('\n') };
+  return {
+    extensions,
+    prefixes,
+    listVar,
+    startIdx,
+    endIdx,
+    blockScript: blockLines.join('\n'),
+  };
+}
+
+function skipRule(workflow) {
+  const verifyLines = jobLines(workflow, 'verify');
+  const parsed = extractSkipRule(verifyLines, /\bverdict=n\/a\b/, 'verify');
+
+  // Locate the live PR-files producer right above the verify skip block so the
+  // end-to-end producer+skip test executes the actual workflow jq & pagination.
+  let producerStart = -1;
+  for (
+    let i = parsed.startIdx - 1;
+    i >= Math.max(0, parsed.startIdx - 12);
+    i -= 1
+  ) {
+    if (/gh api .*pulls\/\$\{PR_NUMBER\}\/files/.test(verifyLines[i])) {
+      producerStart = i;
+      break;
+    }
+  }
+  assert.ok(
+    producerStart >= 0,
+    'skip-block file-list producer (gh api pulls/${PR_NUMBER}/files) not found',
+  );
+  const producerAndBlockScript = verifyLines
+    .slice(producerStart, parsed.endIdx + 1)
+    .join('\n');
+
+  return { ...parsed, producerAndBlockScript };
+}
+
+function makeIsolatedEnv(outFile, extra = {}) {
+  const childEnv = { ...process.env };
+  for (const key of STRIPPED_GITHUB_VARS) delete childEnv[key];
+  return {
+    ...childEnv,
+    GITHUB_OUTPUT: outFile,
+    GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+    PR_NUMBER: '18653',
+    ...extra,
+  };
 }
 
 function runSkipBlock(blockScript, listVar, files) {
   const dir = mkdtempSync(join(tmpdir(), 'qwen-merge-gate-guard-'));
   const outFile = join(dir, 'github-output.txt');
   writeFileSync(outFile, '', 'utf8');
-  const childEnv = { ...process.env };
-  for (const key of STRIPPED_GITHUB_VARS) delete childEnv[key];
-  childEnv.GITHUB_OUTPUT = outFile;
-  childEnv.PR_NUMBER = '18653';
-  childEnv.FILES = files;
   try {
     const script = [
       'set -euo pipefail',
@@ -253,13 +301,96 @@ function runSkipBlock(blockScript, listVar, files) {
     ].join('\n');
     const proc = spawnSync('bash', ['-c', script], {
       encoding: 'utf8',
-      env: childEnv,
+      env: makeIsolatedEnv(outFile, { FILES: files }),
     });
     assert.equal(proc.error ?? null, null, `bash failed: ${proc.error}`);
     assert.equal(
       proc.status,
       0,
       `skip block failed (${proc.status}): ${proc.stderr}`,
+    );
+    const output = readFileSync(outFile, 'utf8');
+    if (output.trim() === '') return 'RUN';
+    assert.match(output, /^verdict=n\/a$/m, 'n/a skip must write verdict=n/a');
+    assert.match(output, /^decision=na$/m, 'n/a skip must write decision=na');
+    assert.match(
+      proc.stdout,
+      /^::notice::/m,
+      'n/a skip must emit a ::notice:: line',
+    );
+    return 'NA';
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function runProducerAndSkip(producerAndBlockScript, pages) {
+  const jqCheck = spawnSync('jq', ['--version'], { encoding: 'utf8' });
+  assert.equal(
+    jqCheck.status,
+    0,
+    `jq must be available to verify the live producer jq program: ${jqCheck.stderr}`,
+  );
+  const dir = mkdtempSync(join(tmpdir(), 'qwen-merge-gate-producer-'));
+  const binDir = join(dir, 'bin');
+  mkdirSync(binDir);
+  const outFile = join(dir, 'github-output.txt');
+  const pagesFile = join(dir, 'pages.json');
+  writeFileSync(outFile, '', 'utf8');
+  writeFileSync(pagesFile, JSON.stringify(pages), 'utf8');
+
+  // Node stub for `gh api --paginate --jq <expr>` backed by real `jq`, so
+  // regressions in pagination, jq `.[]` vs `.[0]`, or `previous_filename` fail
+  // through the exact workflow lines.
+  const ghStub = join(binDir, 'gh');
+  writeFileSync(
+    ghStub,
+    `#!${process.execPath}
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+if (args[0] !== 'api' || !args.some((a) => a.includes('pulls/18653/files'))) {
+  process.stderr.write('unexpected gh invocation: ' + args.join(' ') + '\\n');
+  process.exit(2);
+}
+const paginate = args.includes('--paginate');
+let jqExpr = null;
+for (let i = 0; i < args.length; i += 1) {
+  if (args[i] === '--jq' || args[i] === '-q') jqExpr = args[i + 1] ?? null;
+  else if (args[i].startsWith('--jq=')) jqExpr = args[i].slice('--jq='.length);
+}
+const pages = JSON.parse(fs.readFileSync(process.env.GH_STUB_PAGES, 'utf8'));
+const served = paginate ? pages : pages.slice(0, 1);
+const stream = served.map((p) => JSON.stringify(p)).join('\\n') + '\\n';
+if (!jqExpr) {
+  process.stdout.write(stream);
+  process.exit(0);
+}
+const res = spawnSync('jq', ['-r', jqExpr], { input: stream, encoding: 'utf8' });
+if (res.status !== 0) {
+  process.stderr.write(res.stderr || 'jq failed\\n');
+  process.exit(res.status || 1);
+}
+process.stdout.write(res.stdout);
+`,
+    'utf8',
+  );
+  chmodSync(ghStub, 0o755);
+
+  try {
+    const script = ['set -euo pipefail', producerAndBlockScript].join('\n');
+    const proc = spawnSync('bash', ['-c', script], {
+      encoding: 'utf8',
+      env: makeIsolatedEnv(outFile, {
+        GH_STUB_PAGES: pagesFile,
+        PATH: `${binDir}:${process.env.PATH || ''}`,
+      }),
+    });
+    assert.equal(proc.error ?? null, null, `bash failed: ${proc.error}`);
+    assert.equal(
+      proc.status,
+      0,
+      `producer+skip failed (${proc.status}): ${proc.stderr}`,
     );
     const output = readFileSync(outFile, 'utf8');
     if (output.trim() === '') return 'RUN';
@@ -284,21 +415,41 @@ function paragraph(page, marker) {
   return text.slice(start, end === -1 ? undefined : end);
 }
 
+function extractProseExtensions(para) {
+  // Accept backticked `.md`, braced `{.md,.txt,…}`, or plain `.md, .txt` while
+  // excluding directory tokens like `.qwen/` and `.github/workflows/`.
+  return [
+    ...para.matchAll(
+      /(?:^|[\s`{(,，、])\.([a-z0-9]+)(?=[`}),，、.。;；\s]|$)/g,
+    ),
+  ]
+    .map((m) => m[1])
+    .sort();
+}
+
 function mergeGateSection(page, num) {
   const lines = read(page).split('\n');
   const start = lines.findIndex((l) =>
     l.startsWith(`#### ${num}. Meet the Merge Gate`),
   );
   assert.ok(start >= 0, `${page} carries section ${num}`);
-  let inDetails = false;
+  let detailsDepth = 0;
+  let inFence = false;
   let end = lines.length;
   for (let i = start + 1; i < lines.length; i += 1) {
-    if (/^<details>/.test(lines[i])) inDetails = true;
-    else if (/^<\/details>/.test(lines[i])) inDetails = false;
-    else if (!inDetails && /^#{1,4} /.test(lines[i])) {
+    const line = lines[i];
+    if (/^```/.test(line.trim())) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const opens = (line.match(/<details\b/g) || []).length;
+    const closes = (line.match(/<\/details>/g) || []).length;
+    if (detailsDepth === 0 && opens === 0 && /^#{1,3} /.test(line)) {
       end = i;
       break;
     }
+    detailsDepth = Math.max(0, detailsDepth + opens - closes);
   }
   return lines
     .slice(start, end)
@@ -311,11 +462,34 @@ function mergeGateSection(page, num) {
 const tokens = (para, re) => [...para.matchAll(re)].map((m) => m[1]).sort();
 
 describe('contributor merge-gate skip rule stays bound to the lane', () => {
-  it('parses non-empty rules and executes the live skip block unmodified', () => {
+  it('parses non-empty rules, aligns authorize pre-screen, and executes skip & producer unmodified', () => {
     const workflow = read('.github/workflows/qwen-triage.yml');
-    const { extensions, prefixes, listVar, blockScript } = skipRule(workflow);
+    const {
+      extensions,
+      prefixes,
+      listVar,
+      blockScript,
+      producerAndBlockScript,
+    } = skipRule(workflow);
     assert.ok(extensions.length > 0, 'inert extensions parsed');
     assert.ok(prefixes.length > 0, 'path-exclusion prefixes parsed');
+
+    // Keep authorize's docs-only pre-screen aligned with verify's skip rule.
+    const authRule = extractSkipRule(
+      jobLines(workflow, 'authorize'),
+      /Automatic verify skipped: PR #\$\{PR_NUMBER\} changes docs\/assets only/,
+      'authorize pre-screen',
+    );
+    assert.deepEqual(
+      [...authRule.extensions].sort(),
+      [...extensions].sort(),
+      'authorize pre-screen extensions must match verify',
+    );
+    assert.deepEqual(
+      [...authRule.prefixes].sort(),
+      [...prefixes].sort(),
+      'authorize pre-screen exclusions must match verify',
+    );
 
     for (const ext of extensions) {
       assert.equal(
@@ -384,6 +558,43 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
       'RUN',
       'multi-file list mixing docs and nested scripts must stay eligible',
     );
+
+    // End-to-end producer + skip block execution via stub `gh` + real `jq`.
+    assert.equal(
+      runProducerAndSkip(producerAndBlockScript, [
+        [{ filename: 'docs/a.md' }],
+        [{ filename: 'docs/b.png' }],
+      ]),
+      'NA',
+      'two-page docs-only PR must classify n/a',
+    );
+    assert.equal(
+      runProducerAndSkip(producerAndBlockScript, [
+        [{ filename: 'docs/a.md' }],
+        [{ filename: 'packages/core/src/index.ts' }],
+      ]),
+      'RUN',
+      'code file on page 2 must stay eligible (requires --paginate)',
+    );
+    assert.equal(
+      runProducerAndSkip(producerAndBlockScript, [
+        [{ filename: 'docs/a.md' }, { filename: 'packages/core/src/index.ts' }],
+      ]),
+      'RUN',
+      'second file on page 1 must stay eligible (catches .[0] jq regression)',
+    );
+    assert.equal(
+      runProducerAndSkip(producerAndBlockScript, [
+        [
+          {
+            filename: 'docs/foo.md',
+            previous_filename: 'packages/core/src/foo.ts',
+          },
+        ],
+      ]),
+      'RUN',
+      'renaming code to docs must stay eligible via previous_filename',
+    );
   });
 
   for (const { file: page } of PAGES) {
@@ -392,10 +603,7 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
         const workflow = read('.github/workflows/qwen-triage.yml');
         const { extensions, prefixes } = skipRule(workflow);
         const para = paragraph(page, marker);
-        assert.deepEqual(
-          tokens(para, /`\.([a-z0-9]+)`/g),
-          [...extensions].sort(),
-        );
+        assert.deepEqual(extractProseExtensions(para), [...extensions].sort());
         assert.deepEqual(tokens(para, /`([^`]+\/)`/g), [...prefixes].sort());
         for (const phrase of required) {
           assert.ok(
