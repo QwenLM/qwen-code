@@ -429,11 +429,7 @@ WebShell 提供两种接入形态：
 
 ### 1. 独立接入（自带 Provider）
 
-加载状态文案遵循有效设置 `ui.accessibility.enableLoadingPhrases`。设为
-`false` 时隐藏内置和宿主自定义文案，保留加载动画、计时和取消提示。设为
-`true` 或未配置时，可以通过 `loadingPhrases={() => ['自定义文案']}` 定制文案，
-或返回空数组隐藏文案；该属性适用于 `WebShell` 和 `WebShellWithProviders`。
-设置行的展示别名为 `setting:loading-phrases`。
+加载状态栏仅展示加载动画、计时、token 指标、取消提示及后台任务标签，不再显示轮换加载文案。`loadingPhrases` 属性已弃用并会被忽略。
 
 适合只需要嵌入一个终端视图的场景。组件内部自建
 `DaemonWorkspaceProvider` + `DaemonSessionProvider`。
@@ -460,6 +456,12 @@ export function QwenCodePanel() {
   );
 }
 ```
+
+嵌入宿主可以通过 `sessionAdapter` 接管独立会话的创建、恢复和常规 prompt 提交。
+适配器客户端必须提供 `capabilities()`，可按需提供品牌。宿主通过实时事件和恢复历史
+提供已受理的用户消息，并在最后一批会话事件发出后结束 `completion`。导航离开后的
+提交在受理时解除客户端附着。继续会话等操作直接使用会话客户端，工作区会话沿用
+daemon 路由。详见[独立会话适配器设计](../../docs/design/web-shell-session-adapter.zh-CN.md)。
 
 ### 2. 共享 Provider 接入（纯消费者）
 

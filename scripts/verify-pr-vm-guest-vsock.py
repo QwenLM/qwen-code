@@ -30,7 +30,8 @@ import threading
 GREETING = b"guest-vsock-ready"
 ACK = b"host-vsock-ack"
 MAX_MANIFEST_BYTES = 256 * 1024
-MAX_BUNDLE_BYTES = 128 * 1024 * 1024
+DEFAULT_MAX_BUNDLE_BYTES = 512 * 1024 * 1024
+MAX_BUNDLE_BYTES = DEFAULT_MAX_BUNDLE_BYTES
 MAX_BRIDGE_CONNECTIONS = 64
 CHUNK_SIZE = 64 * 1024
 # Host collector defaults: maxChunkBytes=2048, maxFrameBytes=4096.
@@ -99,6 +100,10 @@ def fetch_framed_item(args, command, max_bytes, out_file=None):
                     digest.update(chunk)
                     fp.write(chunk)
                     remaining -= len(chunk)
+            try:
+                sock.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
             trailing = sock.recv(1)
             if trailing:
                 raise RuntimeError("unexpected trailing bytes after declared payload")
@@ -114,6 +119,10 @@ def fetch_framed_item(args, command, max_bytes, out_file=None):
             digest.update(chunk)
             buf.extend(chunk)
             remaining -= len(chunk)
+        try:
+            sock.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
         trailing = sock.recv(1)
         if trailing:
             raise RuntimeError("unexpected trailing bytes after declared payload")
@@ -130,9 +139,10 @@ def positive_safe_integer(value):
     )
 
 
-def validate_input_manifest(manifest):
-    def invalid(field):
-        raise RuntimeError(f"invalid manifest field: {field}")
+def validate_input_manifest(manifest, max_bundle_bytes=MAX_BUNDLE_BYTES):
+    def invalid(field, detail=None):
+        suffix = f" ({detail})" if detail else ""
+        raise RuntimeError(f"invalid manifest field: {field}{suffix}")
 
     def require_hex(field, length):
         value = manifest.get(field)
@@ -179,8 +189,14 @@ def validate_input_manifest(manifest):
     require_hex("bundleSha256", 64)
     require_hex("entropyHex", 64)
     bundle_bytes = manifest.get("bundleBytes")
-    if not positive_safe_integer(bundle_bytes) or bundle_bytes > MAX_BUNDLE_BYTES:
+    if not positive_safe_integer(bundle_bytes):
         invalid("bundleBytes")
+    if bundle_bytes > max_bundle_bytes:
+        invalid(
+            "bundleBytes",
+            f"declared {bundle_bytes} exceeds max {max_bundle_bytes} "
+            "(--max-bundle-bytes)",
+        )
     manifest["bundleBytes"] = int(bundle_bytes)
 
     if "modelProxy" not in manifest:
@@ -206,6 +222,16 @@ def validate_input_manifest(manifest):
 
 
 def cmd_fetch_inputs(args):
+    # guest-runner calls this helper with its own Namespace, which omits the
+    # CLI-only flag; the default keeps that path on the guest ceiling.
+    max_bundle_bytes = getattr(args, "max_bundle_bytes", DEFAULT_MAX_BUNDLE_BYTES)
+    if max_bundle_bytes <= 0:
+        raise ValueError(f"--max-bundle-bytes must be positive (got {max_bundle_bytes})")
+    if max_bundle_bytes > MAX_BUNDLE_BYTES:
+        raise ValueError(
+            f"--max-bundle-bytes {max_bundle_bytes} exceeds guest ceiling "
+            f"{MAX_BUNDLE_BYTES}"
+        )
     os.makedirs(args.out, mode=0o700, exist_ok=True)
     _, _, manifest_bytes = fetch_framed_item(
         args, "GET manifest", MAX_MANIFEST_BYTES
@@ -214,7 +240,7 @@ def cmd_fetch_inputs(args):
         manifest = json.loads(manifest_bytes.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"invalid manifest JSON/UTF-8: {exc}") from exc
-    validate_input_manifest(manifest)
+    validate_input_manifest(manifest, max_bundle_bytes)
 
     tmp_bundle = os.path.join(args.out, f".round.bundle.tmp.{os.getpid()}")
     tmp_manifest = os.path.join(args.out, f".manifest.json.tmp.{os.getpid()}")
@@ -227,7 +253,7 @@ def cmd_fetch_inputs(args):
     promoted = []
     try:
         size, sha, _ = fetch_framed_item(
-            args, "GET bundle", MAX_BUNDLE_BYTES, out_file=tmp_bundle
+            args, "GET bundle", max_bundle_bytes, out_file=tmp_bundle
         )
         if size != manifest["bundleBytes"] or sha != manifest["bundleSha256"]:
             raise RuntimeError(
@@ -469,6 +495,11 @@ def main(argv=None):
     p_fetch = sub.add_parser("fetch-inputs")
     add_transport(p_fetch, 53)
     p_fetch.add_argument("--out", required=True)
+    p_fetch.add_argument(
+        "--max-bundle-bytes",
+        type=int,
+        default=DEFAULT_MAX_BUNDLE_BYTES,
+    )
 
     p_bridge = sub.add_parser("model-bridge")
     add_transport(p_bridge, 54)

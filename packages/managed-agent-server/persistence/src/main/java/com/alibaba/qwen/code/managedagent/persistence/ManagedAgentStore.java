@@ -11,22 +11,14 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalChangeResult;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelChangeResult;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
-import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptions;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.AcceptanceVerdict;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.EventPage;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
@@ -37,21 +29,16 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ParkedOperation;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayFloorTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutation;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationCommand;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationKind;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SyncRename;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Lazy;
@@ -66,21 +53,18 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
-import java.util.Collection;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 @Repository
 @Qualifier("managedAgentTransactionManager")
-public class ManagedAgentStore implements AgentStateStore {
+public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentStateStore {
     private final AgentEventJournal eventJournal;
-    private final AgentSessionQueries sessionQueries;
     private final AgentMessageProjection messageProjection;
     private final AgentSessionPolicies sessionPolicies;
     private final AgentSessionCommands sessionCommands;
+    private final AgentSessionQueries sessionQueries;
     private final AgentLifecycleOperations lifecycleOperations;
     private final AgentSessionAdmissions sessionAdmissions;
     private final AgentTurnExecution turnExecution;
@@ -135,35 +119,24 @@ public class ManagedAgentStore implements AgentStateStore {
             @Nullable JdbcSessionWorktreeStore sessionWorktrees,
             @Lazy @Nullable JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
             @Nullable JdbcJournalPacks journalPacks) {
-        String approvalMode = properties.getHarness().getApprovalMode().toLowerCase(Locale.ROOT);
-        String agentRevision = properties.getAgentRevision();
-        List<String> definitionToolProfiles = properties.getDefinitionToolProfiles();
-        List<String> definitionModels = properties.getDefinitionModels();
-        List<WebShellModelOption> modelCatalog = ManagedSessionModelConfigs.catalog(properties);
-        boolean workspaceFilesEnabled = properties.getHarness().isWorkspaceFilesEnabled();
-        boolean workspaceShellEnabled = properties.getHarness().isWorkspaceShellEnabled();
-        boolean workspaceChildAgentsEnabled = properties.admitsPublicChildAgents();
-        boolean managedExtensionExecutionEnabled = properties.getExtensions().isEnabled() && properties.getManagedExtensions().isEnabled();
-        long lifecycleHandoffMillis = properties.getSessionStore().getWriterLeaseDuration().toMillis();
-        List<? extends ManagedAgentSettings.RuntimeBroker.WorkspaceMount> workspaceMounts = properties.getRuntimeBroker().getWorkspaceMounts();
-        WorkspaceCreationRoots createdRoots = new WorkspaceCreationRoots(jdbc, properties);
-        if (StringUtils.isBlank(agentRevision)
-                || agentRevision.length() > 128) {
-            throw new IllegalArgumentException("qwen.managed-agent.agent-revision must contain 1-128 characters");
-        }
+        this(new ManagedStoreAssembly(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules,
+                worktreeFiles, creationSkills, extensionPackages, lifecycle, definitions,
+                sessionWorktrees, configRecords, modelConfigs, journalPacks));
+    }
 
-        AgentStoreRows storeRows = new AgentStoreRows(harnessRules, jdbc, objectMapper);
-        this.eventJournal = new AgentEventJournal(storeRows, jdbc, clock, eventPublisher);
-        this.sessionQueries = new AgentSessionQueries(storeRows, worktreeFiles, jdbc, modelCatalog);
-        this.messageProjection = new AgentMessageProjection(eventJournal, storeRows, jdbc, objectMapper, clock);
-        this.sessionPolicies = new AgentSessionPolicies(eventJournal, sessionQueries, storeRows, worktreeFiles, harnessRules, configRecords, jdbc, objectMapper, clock, approvalMode, workspaces, agentRevision, definitionToolProfiles, definitionModels, modelCatalog, definitions, creationSkills, workspaceFilesEnabled, workspaceShellEnabled);
-        this.sessionCommands = new AgentSessionCommands(eventJournal, sessionPolicies, storeRows, worktreeFiles, jdbc, clock, workspaces, workspaceFilesEnabled, workspaceShellEnabled);
-        this.lifecycleOperations = new AgentLifecycleOperations(eventJournal, sessionCommands, sessionPolicies, sessionQueries, storeRows, jdbc, lifecycle, objectMapper, clock, workspaces, workspaceFilesEnabled, lifecycleHandoffMillis);
-        this.sessionAdmissions = new AgentSessionAdmissions(eventJournal, sessionCommands, sessionPolicies, storeRows, configRecords, jdbc, clock, approvalMode, workspaces, agentRevision, modelCatalog, definitions, creationSkills, sessionWorktrees, extensionPackages, workspaceFilesEnabled, workspaceShellEnabled, workspaceChildAgentsEnabled, managedExtensionExecutionEnabled, workspaceMounts, createdRoots, modelConfigs);
-        this.turnExecution = new AgentTurnExecution(eventJournal, messageProjection, sessionCommands, storeRows, jdbc, objectMapper, clock, journalPacks);
-        this.turnHandOff = new AgentTurnHandOff(turnExecution, jdbc, clock);
-        this.actionParking = new AgentActionParking(storeRows, jdbc, clock);
-        this.executionOperations = new AgentExecutionOperations(eventJournal, lifecycleOperations, sessionPolicies, sessionQueries, storeRows, worktreeFiles, jdbc, clock, workspaces, workspaceFilesEnabled, journalPacks);
+    private ManagedAgentStore(ManagedStoreAssembly assembly) {
+        super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.eventJournal());
+        this.eventJournal = assembly.eventJournal();
+        this.messageProjection = assembly.messageProjection();
+        this.sessionPolicies = assembly.sessionPolicies();
+        this.sessionCommands = assembly.sessionCommands();
+        this.sessionQueries = assembly.sessionQueries();
+        this.lifecycleOperations = assembly.lifecycleOperations();
+        this.sessionAdmissions = assembly.sessionAdmissions();
+        this.turnExecution = assembly.turnExecution();
+        this.turnHandOff = assembly.turnHandOff();
+        this.actionParking = assembly.actionParking();
+        this.executionOperations = assembly.executionOperations();
     }
 
     @Override
@@ -426,16 +399,6 @@ public class ManagedAgentStore implements AgentStateStore {
     }
 
     @Override
-    public boolean hasCompletedWorkspaceClose(String tenantId, String sessionId) {
-        return sessionQueries.hasCompletedWorkspaceClose(tenantId, sessionId);
-    }
-
-    @Override
-    public Set<String> completedWorkspaceCloses(String tenantId, List<String> sessionIds) {
-        return sessionQueries.completedWorkspaceCloses(tenantId, sessionIds);
-    }
-
-    @Override
     @Transactional
     public SessionMutation unarchiveWorkspaceSession(String tenantId, String sessionId, String actorId, String scopedKey, String requestDigest) {
         return lifecycleOperations.unarchiveWorkspaceSession(tenantId, sessionId, actorId, scopedKey, requestDigest);
@@ -570,16 +533,6 @@ public class ManagedAgentStore implements AgentStateStore {
     }
 
     @Override
-    public boolean hasExecutionRegistryFacts(String tenantId, String sessionId) {
-        return sessionQueries.hasExecutionRegistryFacts(tenantId, sessionId);
-    }
-
-    @Override
-    public Set<String> sessionsWithExecutionRegistryFacts(String tenantId, Collection<String> sessionIds) {
-        return sessionQueries.sessionsWithExecutionRegistryFacts(tenantId, sessionIds);
-    }
-
-    @Override
     public Optional<OperationRecord> findOperation(String tenantId, String sessionId, String operationId) {
         return lifecycleOperations.findOperation(tenantId, sessionId, operationId);
     }
@@ -657,94 +610,12 @@ public class ManagedAgentStore implements AgentStateStore {
         lifecycleOperations.markOperationAnswered(tenantId, sessionId, operationId, owner, claimGeneration);
     }
 
-    public Admission replayCommand(String tenantId, String operation, String idempotencyKey, String requestDigest) {
-        return sessionCommands.replayCommand(tenantId, operation, idempotencyKey, requestDigest);
-    }
-
-    public Optional<CommandRecord> findCommand(String tenantId, String operation, String idempotencyKey) {
-        return sessionCommands.findCommand(tenantId, operation, idempotencyKey);
-    }
-
-    public Optional<SessionRecord> findSession(String tenantId, String sessionId) {
-        return sessionQueries.findSession(tenantId, sessionId);
-    }
-
-    public Optional<SessionRecord> findSessionById(String sessionId) {
-        return sessionQueries.findSessionById(sessionId);
-    }
-
-    public SessionPage listSessions(String tenantId, String actorId, Long beforeCreatedAt, String beforeSessionId, int limit) {
-        return sessionQueries.listSessions(tenantId, actorId, beforeCreatedAt, beforeSessionId, limit, "all", "");
-    }
-
-    public SessionPage listSessions(String tenantId, String actorId, Long beforeCreatedAt, String beforeSessionId, int limit, String archiveState) {
-        return sessionQueries.listSessions(tenantId, actorId, beforeCreatedAt, beforeSessionId,
-                limit, archiveState, "");
-    }
-
-    public SessionPage listSessions(String tenantId, String actorId, Long beforeCreatedAt, String beforeSessionId, int limit, String archiveState, String titleQuery) {
-        return sessionQueries.listSessions(tenantId, actorId, beforeCreatedAt, beforeSessionId, limit, archiveState, titleQuery);
-    }
-
-    public Map<String, WebShellLifecycleOperation>
-            findLatestLifecycleOperations(String tenantId, List<String> sessionIds) {
-        return sessionQueries.findLatestLifecycleOperations(tenantId, sessionIds);
-    }
-
-    public Optional<TurnRecord> findTurn(String tenantId, String sessionId, String turnId) {
-        return sessionQueries.findTurn(tenantId, sessionId, turnId);
-    }
-
-    public Map<String, TurnSummary> findActiveTurns(String tenantId, List<String> sessionIds) {
-        return sessionQueries.findActiveTurns(tenantId, sessionIds);
-    }
-
-    public Map<String, TurnSummary> findLatestTurns(String tenantId, List<String> sessionIds) {
-        return sessionQueries.findLatestTurns(tenantId, sessionIds);
-    }
-
-    @Override
-    public Map<String, WebShellModelContext> findModelContexts(
-            String tenantId, List<String> sessionIds) {
-        return sessionQueries.findModelContexts(tenantId, sessionIds);
-    }
-
-    @Override
-    public List<WebShellModelOption> modelOptions() {
-        return sessionQueries.modelOptions();
-    }
-
-    @Override
-    public Map<String, WebShellModelSelection> findModelSelections(String tenantId, List<String> sessionIds) {
-        return sessionQueries.findModelSelections(tenantId, sessionIds);
-    }
-
-    @Override
-    public WebShellModelSelection findTurnModelSelection(String tenantId, String sessionId, String promptId) {
-        return sessionQueries.findTurnModelSelection(tenantId, sessionId, promptId);
-    }
-
     @Override
     @Transactional
     public WebShellModelChangeResult changeSessionModel(String tenantId, String actorId,
             String sessionId, String key, String digest, String modelId, long expectedRevision,
             boolean supported) {
         return sessionPolicies.changeSessionModel(tenantId, actorId, sessionId, key, digest, modelId, expectedRevision, supported);
-    }
-
-    @Override
-    public Map<String, WebShellApprovalSelection> findApprovalSelections(String tenantId, List<String> sessionIds) {
-        return sessionQueries.findApprovalSelections(tenantId, sessionIds);
-    }
-
-    @Override
-    public Set<String> findApprovalOwners(String tenantId, String actorId, List<String> sessionIds) {
-        return sessionQueries.findApprovalOwners(tenantId, actorId, sessionIds);
-    }
-
-    @Override
-    public WebShellApprovalSelection findTurnApprovalSelection(String tenantId, String sessionId, String promptId) {
-        return sessionQueries.findTurnApprovalSelection(tenantId, sessionId, promptId);
     }
 
     @Override
@@ -783,37 +654,6 @@ public class ManagedAgentStore implements AgentStateStore {
             boolean supported, boolean agentDefinitionSupported, Boolean requestedPlanMode, boolean planModeSupported,
             boolean liveSupported, Map<String, List<String>> requestedRules, boolean rulesSupported, boolean autoSupported) {
         return sessionPolicies.changeSessionApproval(tenantId, actorId, sessionId, key, digest, mode, expectedRevision, supported, agentDefinitionSupported, requestedPlanMode, planModeSupported, liveSupported, requestedRules, rulesSupported, autoSupported);
-    }
-
-    @Override
-    public TurnPage listTurns(String tenantId, String sessionId, Long beforeCreatedAt, String beforeTurnId, int limit) {
-        return sessionQueries.listTurns(tenantId, sessionId, beforeCreatedAt, beforeTurnId, limit);
-    }
-
-    @Override
-    public Optional<TurnSummary> findTurnSummary(String tenantId, String sessionId, String turnId) {
-        return sessionQueries.findTurnSummary(tenantId, sessionId, turnId);
-    }
-
-    public List<EventRecord> findEvents(String tenantId, String sessionId, long afterSequence, int limit) {
-        return eventJournal.findEvents(tenantId, sessionId, afterSequence, limit);
-    }
-
-    public Map<SessionKey, Long> findEventTails(Collection<SessionKey> sessions) {
-        return eventJournal.findEventTails(sessions);
-    }
-
-    public Map<String, EventRecord> findLatestEnvironmentEvents(
-            String tenantId, Map<String, TurnSummary> latestTurns) {
-        return eventJournal.findLatestEnvironmentEvents(tenantId, latestTurns);
-    }
-
-    public List<EventRecord> findControlEvents(String tenantId, String sessionId, long throughSequence) {
-        return eventJournal.findControlEvents(tenantId, sessionId, throughSequence);
-    }
-
-    public EventPage findTranscriptEvents(String tenantId, String sessionId, Long beforeSequence, int limit) {
-        return eventJournal.findTranscriptEvents(tenantId, sessionId, beforeSequence, limit);
     }
 
     @Override
@@ -1052,15 +892,6 @@ public class ManagedAgentStore implements AgentStateStore {
             String sessionId, String type, Map<String, Object> data,
             String sourceKey) {
         eventJournal.appendLiveSessionEventIfAbsent(tenantId, sessionId, type, data, sourceKey);
-    }
-
-    @Override
-    public Optional<String> findLastVisibleStatusBeforeDelete(String tenantId, String sessionId) {
-        return sessionQueries.findLastVisibleStatusBeforeDelete(tenantId, sessionId);
-    }
-
-    public SessionRecord requireSession(String tenantId, String sessionId) {
-        return sessionQueries.requireSession(tenantId, sessionId);
     }
 
     public static ContextBinding readBinding(ResultSet result)

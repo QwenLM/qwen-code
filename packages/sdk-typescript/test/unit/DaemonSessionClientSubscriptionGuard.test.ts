@@ -17,8 +17,12 @@ describe('DaemonSessionClient event subscription cleanup', () => {
     'does not release the active subscription after %s',
     async (cleanupVariant) => {
       let connections = 0;
-      const subscribeEvents = vi.fn(async function* () {
+      const subscribeEvents = vi.fn(async function* (
+        _sessionId: string,
+        opts: Parameters<DaemonClient['subscribeEvents']>[1],
+      ) {
         connections++;
+        opts.onSseStreamAccepted?.(`stream-${connections}`);
         try {
           yield {
             id: connections,
@@ -68,6 +72,11 @@ describe('DaemonSessionClient event subscription cleanup', () => {
         await expect(third.next()).rejects.toThrow('subscription active');
         expect(subscribeEvents).toHaveBeenCalledTimes(1);
         expect(connections).toBe(1);
+
+        const controller = new AbortController();
+        const readiness = session.waitForEventStream(controller.signal);
+        controller.abort(new DOMException('Cancelled', 'AbortError'));
+        await expect(readiness).resolves.toBeUndefined();
       } finally {
         await Promise.allSettled([
           third?.return(),
