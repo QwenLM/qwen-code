@@ -3,7 +3,6 @@
 -- Do not add V2+ migrations or increment the database schema version before that release.
 -- Development catalogs must be recreated when the baseline changes; no upgrade path is maintained.
 -- No old-schema upgrade or compatibility objects are provided.
--- Generated-column comments stay on a continuation line because validation reads the expression line.
 
 CREATE TABLE ma_session (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
@@ -30,9 +29,8 @@ CREATE TABLE ma_session (
     agent_revision VARCHAR(128) NOT NULL DEFAULT '1' COMMENT 'Pinned Agent definition revision.',
     approval_mode VARCHAR(32) NOT NULL DEFAULT 'yolo' COMMENT 'Initial approval policy captured when the Session was created.',
     tool_profile VARCHAR(64) DEFAULT 'hosted-workspace-files/1' COMMENT 'Hosted tool capability profile admitted for the Session.',
-    creator_actor_key VARBINARY(2048) NULL COMMENT 'Raw identity of the actor that created the Session.',
-    owner_actor_key VARBINARY(2048) NULL COMMENT 'Raw identity of the actor that owns the Session.',
-    principal_created TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether an unbound Session was created with a principal; survives ownership revocation and receipt retention.',
+    creator_actor_key VARCHAR(36) NULL COMMENT 'Raw identity of the actor that created the Session.',
+    owner_actor_key VARCHAR(36) NULL COMMENT 'Raw identity of the actor that owns the Session.',
     memory_store_id VARCHAR(64) NULL COMMENT 'Immutable optional personal memory Store binding.',
     owner_only TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether only the Session owner may access this Session.',
     CONSTRAINT ck_ma_session_memory CHECK ((owner_only = 0 AND memory_store_id IS NULL) OR (owner_only = 1 AND owner_actor_key IS NOT NULL)),
@@ -81,7 +79,7 @@ CREATE TABLE ma_session (
     harness_claim_reserved_until BIGINT UNSIGNED COMMENT 'Database time in Unix epoch milliseconds until which only the claiming poller may take over the current placement; cleared by writer acquisition.',
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT uk_ma_session_id UNIQUE (id),
-    CONSTRAINT ck_ma_session_boolean_values CHECK ((is_recovery_protected >= 0 AND is_recovery_protected <= 1) AND (is_resource_gc_completed >= 0 AND is_resource_gc_completed <= 1) AND (is_plan_enabled >= 0 AND is_plan_enabled <= 1) AND (principal_created >= 0 AND principal_created <= 1))
+    CONSTRAINT ck_ma_session_boolean_values CHECK ((is_recovery_protected >= 0 AND is_recovery_protected <= 1) AND (is_resource_gc_completed >= 0 AND is_resource_gc_completed <= 1) AND (is_plan_enabled >= 0 AND is_plan_enabled <= 1))
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Managed Session identity, lifecycle, Workspace binding, and execution preferences.';
 
 CREATE INDEX idx_ma_harness_owner ON ma_session (harness_instance_id, harness_owner_boot_id, harness_placement_state, tenant_id, session_id);
@@ -91,24 +89,6 @@ CREATE INDEX idx_ma_harness_claim_demand ON ma_session (harness_claim_requested_
 CREATE INDEX idx_ma_session_retirement ON ma_session (retired_at, is_recovery_protected);
 
 CREATE INDEX idx_ma_session_storage_scope ON ma_session (tenant_id, workspace_storage_id, is_resource_gc_completed, session_id);
-
--- Ownership of a non-Workspace Session: exactly one immutable row per
--- unbound Session, written in the Session creation transaction. The owner is
--- the full verified principal (tenant, user and DataAgent business actor);
--- actor_present distinguishes a present business actor from none. Legacy
--- Sessions without this row remain invisible to ownership-enforcing paths.
-CREATE TABLE ma_session_principal (
-    tenant_id VARCHAR(36) NOT NULL,
-    session_id VARCHAR(64) NOT NULL,
-    version BIGINT NOT NULL,
-    user_id VARCHAR(512) NOT NULL,
-    actor_present BOOLEAN NOT NULL,
-    actor_subject_id VARCHAR(512),
-    gmt_create BIGINT UNSIGNED NOT NULL,
-    CONSTRAINT uk_ma_session_principal_business_key UNIQUE (tenant_id, session_id),
-    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
-    CONSTRAINT pk_ma_session_principal_id PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
 
 CREATE TABLE ma_user_message_queue (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
@@ -130,7 +110,7 @@ CREATE TABLE ma_user_message (
     message_id VARCHAR(64) NOT NULL COMMENT 'Stable identity of the queued user input.',
     sequence_number BIGINT UNSIGNED NOT NULL COMMENT 'FIFO position of the input within the Session.',
     revision BIGINT UNSIGNED NOT NULL COMMENT 'Input revision used to reject stale edits or withdrawals.',
-    actor_id VARBINARY(2048) NOT NULL COMMENT 'Actor identity associated with this record.',
+    actor_id VARCHAR(36) NOT NULL COMMENT 'Actor identity associated with this record.',
     input_json LONGTEXT NOT NULL COMMENT 'Serialized user input blocks.',
     state VARCHAR(32) NOT NULL COMMENT 'Input queue state, including queued, claimed, consumed, or recovery_blocked.',
     context_revision BIGINT UNSIGNED COMMENT 'Session context revision captured when the input was queued.',
@@ -149,7 +129,7 @@ CREATE TABLE ma_user_message_command (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
     session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity.',
     idempotency_key VARCHAR(128) NOT NULL COMMENT 'Original key identifying retries of the same queue command.',
-    actor_id CHAR(64) NOT NULL COMMENT 'SHA-256 of the actor, idempotency key and optional principal subject.',
+    actor_id VARCHAR(36) NOT NULL COMMENT 'Raw actor identity associated with this record.',
     request_digest CHAR(71) NOT NULL COMMENT 'Request digest used to reject conflicting retries.',
     result_json LONGTEXT NOT NULL COMMENT 'Serialized queue snapshot returned for this command and its retries.',
     CONSTRAINT uk_ma_user_message_command_business_key UNIQUE (tenant_id, session_id, actor_id, idempotency_key),
@@ -643,7 +623,7 @@ CREATE INDEX idx_ma_artifact_page ON ma_artifact (scope_ref, creation_sequence, 
 CREATE TABLE ma_memory_store (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
     memory_store_id VARCHAR(64) NOT NULL COMMENT 'Opaque personal MemoryStore identity.',
-    owner_actor_key VARBINARY(2048) NOT NULL COMMENT 'Raw authenticated owner actor identity.',
+    owner_actor_key VARCHAR(36) NOT NULL COMMENT 'Raw authenticated owner actor identity.',
     namespace VARCHAR(128) NOT NULL COMMENT 'Opaque provider user_id selected only by the server.',
     gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Creation time in Unix epoch milliseconds.',
     CONSTRAINT uk_ma_memory_store_identity UNIQUE (tenant_id, memory_store_id),
@@ -676,7 +656,7 @@ CREATE TABLE ma_request_receipt (
     idempotency_key VARCHAR(128) NOT NULL COMMENT 'Original key identifying retries of the same request.',
     idempotency_digest CHAR(64) NOT NULL COMMENT 'Digest of the idempotency key used in unique indexes.',
     request_digest VARCHAR(80) NOT NULL COMMENT 'Request digest used to reject conflicting retries.',
-    actor_id VARBINARY(4100) COMMENT 'Raw actor identity or two 512-character UTF-8 principal components plus three separators.',
+    actor_id VARCHAR(36) COMMENT 'Raw actor identity associated with this record.',
     operation VARCHAR(64) COMMENT 'Command operation associated with this receipt.',
     state VARCHAR(32) NOT NULL COMMENT 'Admission or settlement state of the request.',
     is_workspace_bound TINYINT UNSIGNED COMMENT 'Whether the Session creation request binds a Workspace.',
@@ -724,8 +704,7 @@ CREATE TABLE ma_operation (
     target_id VARBINARY(512) NOT NULL COMMENT 'Original identity of the operation target.',
     storage_id VARCHAR(256) COMMENT 'Raw logical storage identity used for indexed lookup and coordination.',
     physical_id VARBINARY(512) COMMENT 'Canonical physical storage identity reference shared by logical aliases.',
-    actor_id VARBINARY(2048) COMMENT 'Raw actor identity used for authorization and idempotency.',
-    legacy_actor_digest CHAR(64) COMMENT 'SHA-256 of raw actor identity for legacy operation uniqueness.',
+    actor_id VARCHAR(36) COMMENT 'Raw actor identity used for authorization and idempotency.',
     idempotency_key VARCHAR(128) COMMENT 'Original key identifying retries of the same request.',
     idempotency_digest CHAR(64) COMMENT 'Digest of the idempotency key used in unique indexes.',
     request_digest VARCHAR(80) NOT NULL COMMENT 'Request digest used to reject conflicting retries.',
@@ -772,7 +751,7 @@ CREATE TABLE ma_operation (
     CONSTRAINT uk_ma_operation_business_key UNIQUE (operation_ref),
     CONSTRAINT uk_ma_publication_operation UNIQUE (scope_kind, scope_id, publication_id, publication_command_id),
     CONSTRAINT uk_ma_operation_public_request UNIQUE (scope_kind, scope_id, operation_kind, target_id, actor_digest, idempotency_digest),
-    CONSTRAINT uk_ma_operation_request UNIQUE (scope_kind, scope_id, operation_kind, target_id, legacy_actor_digest, idempotency_digest),
+    CONSTRAINT uk_ma_operation_request UNIQUE (scope_kind, scope_id, operation_kind, target_id, actor_id, idempotency_digest),
     CONSTRAINT ck_ma_operation_generation CHECK (claim_generation >= 0 AND attempt_count >= 0),
     CONSTRAINT ck_ma_operation_kind CHECK ((CASE operation_kind WHEN 'CLOSE' THEN 5 WHEN 'ARCHIVE' THEN 7 WHEN 'DELETE' THEN 6 WHEN 'UNARCHIVE' THEN 9 WHEN 'RENAME' THEN 6 WHEN 'CWD_CHANGE' THEN 10 WHEN 'CONTEXT_COMPRESSION' THEN 19 WHEN 'ACTION_RESPONSE' THEN 15 WHEN 'TASK_CANCEL' THEN 11 WHEN 'CHILD_SESSION_START' THEN 19 WHEN 'CHILD_SESSION_CLOSE' THEN 19 WHEN 'CHILD_WORKSPACE' THEN 15 WHEN 'SESSION_WORKTREE' THEN 16 WHEN 'OUTPUT_UPLOAD' THEN 13 WHEN 'OUTPUT_VERIFY' THEN 13 WHEN 'OUTPUT_FINISH' THEN 13 WHEN 'OBJECT_PUT' THEN 10 WHEN 'TOOL_RESULT_PROJECTION' THEN 22 WHEN 'SESSION_RESOURCE_GC' THEN 19 WHEN 'CAPTURE_GC' THEN 10 WHEN 'WORKSPACE_OPERATOR_RECOVERY' THEN 27 WHEN 'WORKSPACE_RECOVERY' THEN 18 WHEN 'STORAGE_MIGRATION' THEN 17 WHEN 'CHANNEL_INGRESS' THEN 15 WHEN 'PR_WATCH_INJECT' THEN 15 WHEN 'WORKSPACE_CREATE' THEN 16 WHEN 'SUBMIT_INPUT' THEN 12 WHEN 'CANCEL' THEN 6 WHEN 'WORKSPACE_RETIREMENT' THEN 20 WHEN 'WORKSPACE_UPLOAD' THEN 16 ELSE -1 END = CHAR_LENGTH(operation_kind))),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
@@ -879,7 +858,7 @@ CREATE INDEX idx_ma_workspace_parent ON ma_workspace (tenant_id, parent_workspac
 CREATE TABLE ma_workspace_access (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
     workspace_id VARCHAR(128) NOT NULL COMMENT 'Workspace identity within the tenant.',
-    actor_id VARBINARY(2048) NOT NULL COMMENT 'Raw actor identity receiving this Workspace grant.',
+    actor_id VARCHAR(36) NOT NULL COMMENT 'Raw actor identity receiving this Workspace grant.',
     CONSTRAINT uk_ma_workspace_access_business_key UNIQUE (tenant_id, workspace_id, actor_id),
     role VARCHAR(16) NOT NULL COMMENT 'Workspace access role: READER, OPERATOR, or OWNER.',
     CONSTRAINT ck_ma_access_role CHECK (CASE role WHEN 'READER' THEN 6 WHEN 'OPERATOR' THEN 8 WHEN 'OWNER' THEN 5 ELSE -1 END = CHAR_LENGTH(role)),
@@ -892,7 +871,7 @@ CREATE INDEX idx_ma_workspace_access_actor ON ma_workspace_access (tenant_id, ac
 CREATE TABLE ma_extension_source_import (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
     workspace_id VARCHAR(128) NOT NULL COMMENT 'Workspace identity within the tenant.',
-    actor_id VARBINARY(2048) NOT NULL COMMENT 'Raw actor identity owning the source import.',
+    actor_id VARCHAR(36) NOT NULL COMMENT 'Raw actor identity owning the source import.',
     operation_id VARCHAR(128) NOT NULL COMMENT 'Actor-scoped import operation identity.',
     request_digest CHAR(64) NOT NULL COMMENT 'Source reference and target request fingerprint.',
     request_json LONGTEXT NOT NULL COMMENT 'Original exact source reference and target, without locations or credentials.',
@@ -942,7 +921,7 @@ CREATE TABLE ma_extension_settings (
 CREATE TABLE ma_extension_operation (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
     workspace_id VARCHAR(128) NOT NULL COMMENT 'Workspace identity within the tenant.',
-    actor_id VARBINARY(2048) NOT NULL COMMENT 'Raw identity of the actor owning the extension operation.',
+    actor_id VARCHAR(36) NOT NULL COMMENT 'Raw identity of the actor owning the extension operation.',
     operation_id VARCHAR(128) NOT NULL COMMENT 'Stable operation identity.',
     extension_id VARCHAR(128) NOT NULL COMMENT 'Workspace extension identity.',
     operation_kind VARCHAR(16) NOT NULL COMMENT 'Extension mutation type: publish or settings.',
@@ -1320,7 +1299,7 @@ CREATE TABLE ma_side_query (
     query_id VARCHAR(64) NOT NULL COMMENT 'Public actor-private side query identity.',
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
     session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity.',
-    actor_id VARBINARY(2048) NOT NULL COMMENT 'Raw authenticated actor identity.',
+    actor_id VARCHAR(36) NOT NULL COMMENT 'Raw authenticated actor identity.',
     actor_scope_ref VARBINARY(550) NOT NULL COMMENT 'Canonical actor and Session identity reference.',
     kind VARCHAR(16) NOT NULL COMMENT 'Query kind: btw or recap.',
     trigger_kind VARCHAR(16) NOT NULL COMMENT 'Admission trigger: manual or automatic.',
@@ -1369,7 +1348,7 @@ CREATE TABLE ma_schedule (
     schedule_id VARCHAR(64) NOT NULL COMMENT 'Automation schedule identity within the tenant.',
     session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity.',
     workspace_id VARCHAR(512) NOT NULL COMMENT 'Workspace identity within the tenant.',
-    actor_id VARBINARY(2048) NOT NULL COMMENT 'Actor identity associated with this record.',
+    actor_id VARCHAR(36) NOT NULL COMMENT 'Actor identity associated with this record.',
     record_revision BIGINT UNSIGNED NOT NULL COMMENT 'Revision of the private schedule domain record.',
     definition_revision BIGINT UNSIGNED NOT NULL COMMENT 'Revision of the associated immutable definition.',
     definition_digest CHAR(64) NOT NULL COMMENT 'Digest of the immutable schedule definition.',
@@ -1492,7 +1471,7 @@ CREATE TABLE ma_session_worktree (
     storage_id VARCHAR(256) NOT NULL COMMENT 'Logical storage identity.',
     physical_id VARBINARY(512) NOT NULL COMMENT 'Canonical physical storage identity reference shared by logical aliases.',
     worktree_id CHAR(32) NOT NULL COMMENT 'Stable identity of the Session-owned Git worktree.',
-    owner_actor_key VARBINARY(2048) NOT NULL COMMENT 'Raw actor identity owning the Session worktree.',
+    owner_actor_key VARCHAR(36) NOT NULL COMMENT 'Raw actor identity owning the Session worktree.',
     state VARCHAR(16) NOT NULL COMMENT 'Worktree lifecycle state: PREPARING, READY, FAILED, BLOCKED, REMOVING, or REMOVED.',
     revision BIGINT UNSIGNED NOT NULL COMMENT 'Monotonic worktree state revision.',
     plan_json LONGTEXT NOT NULL COMMENT 'Frozen worktree creation or removal plan.',
@@ -1527,7 +1506,7 @@ CREATE INDEX idx_ma_extension_operation_workspace ON ma_extension_operation (ten
 CREATE TABLE ma_client_files_binding (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
     session_id VARCHAR(64) NOT NULL COMMENT 'Managed Session identity.',
-    actor_id VARBINARY(2048) NOT NULL COMMENT 'Authenticated actor that registered the client directory.',
+    actor_id VARCHAR(36) NOT NULL COMMENT 'Authenticated actor that registered the client directory.',
     generation BIGINT UNSIGNED NOT NULL COMMENT 'Monotonic registration generation fencing stale connections.',
     state VARCHAR(16) NOT NULL COMMENT 'Binding lifecycle state: active or closed.',
     server_id VARCHAR(128) NOT NULL COMMENT 'Client-hosted MCP server name exposed to the Session.',

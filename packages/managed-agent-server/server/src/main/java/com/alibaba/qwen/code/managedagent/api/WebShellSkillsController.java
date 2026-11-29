@@ -3,7 +3,6 @@ package com.alibaba.qwen.code.managedagent.api;
 import com.alibaba.qwen.code.managedagent.catalog.ManagedSkillCatalogService;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionSkills;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import jakarta.validation.Valid;
 import org.springframework.http.CacheControl;
@@ -23,11 +22,7 @@ public class WebShellSkillsController {
     @PostMapping("/api/agent/web-shell/v1/session-skills/query")
     public ResponseEntity<WebShellSessionSkills> query(TenantContext tenant,
             @Valid @RequestBody WebShellSessionRequest request) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(principal == null
-                        ? skills.get(tenant.tenantId(),
-                                tenant.requireActorId(), request.sessionId())
-                        : skills.get(principal, request.sessionId()));
+                .body(skills.get(tenant.tenantId(), tenant.requireActorId(), request.sessionId()));
     }
 }

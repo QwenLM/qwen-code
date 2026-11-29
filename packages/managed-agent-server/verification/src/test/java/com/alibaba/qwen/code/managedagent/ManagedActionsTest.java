@@ -1446,16 +1446,8 @@ class ManagedActionsTest {
     @Test
     void hostedSessionsAnswerThroughTheirRecordedCreator() throws Exception {
         String tenant = tenant();
-        // Creation now requires a trusted actor; the legacy row-less state
-        // is a historical one, so the fixture drops the ownership row.
         String anonymous = hostedSession(tenant, "creator");
-        jdbc.update("DELETE FROM ma_session_principal"
-                + " WHERE tenant_id = ? AND session_id = ?", tenant, anonymous);
-        jdbc.update("UPDATE ma_request_receipt SET actor_id = NULL"
-                + " WHERE tenant_id = ? AND session_id = ?"
-                + " AND namespace = 'SESSION_COMMAND'"
-                + " AND operation = 'CREATE_SESSION'", tenant, anonymous);
-        jdbc.update("UPDATE ma_session SET creator_actor_key = NULL,"
+        jdbc.update("UPDATE ma_session SET owner_only = 0, creator_actor_key = NULL,"
                 + " owner_actor_key = NULL WHERE tenant_id = ?"
                 + " AND session_id = ?", tenant, anonymous);
         ActionJournal open = action(tenant, anonymous,
@@ -1471,12 +1463,7 @@ class ManagedActionsTest {
         String owned = hostedSession(tenant, "owner");
         ActionJournal journal = action(tenant, owned,
                 System.currentTimeMillis(), 9007199254740991L);
-        // The ownership row is the sole authority, so the action surface
-        // answers a foreign caller exactly as the by-id read does — 404 —
-        // while the row-less arm above keeps the store's own 403 for a
-        // genuinely recorded creator. A caller that presents no identity is
-        // rejected before the session is looked up, because the answer would
-        // otherwise be attributed to nobody.
+        // Action responses inherit the private Session's read boundary.
         mvc.perform(auth(post(path(owned, journal.id) + "/responses"),
                 tenant, "other")
                         .header("Idempotency-Key", "foreign-answer")
@@ -1489,8 +1476,8 @@ class ManagedActionsTest {
                         .header("Idempotency-Key", "anonymous-answer")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(response("allow")))
-                .andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.error.code").value("actor_required"));
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("session_not_found"));
         readAccepted(auth(post(path(owned, journal.id) + "/responses"),
                 tenant, "owner")
                         .header("Idempotency-Key", "owner-answer")
@@ -1573,15 +1560,6 @@ class ManagedActionsTest {
                                         .content("{\"agent_id\":\"qwen-code\",\"input\":[]}"))
                         .path("id")
                         .asText();
-        // The fixture's recorded creator is the SQL "owner" below; drop the
-        // create-time ownership row so the action surface reads it as the
-        // historical creator-recorded state it models.
-        jdbc.update("DELETE FROM ma_session_principal"
-                + " WHERE tenant_id = ? AND session_id = ?", tenant, session);
-        jdbc.update("UPDATE ma_request_receipt SET actor_id = NULL"
-                + " WHERE tenant_id = ? AND session_id = ?"
-                + " AND namespace = 'SESSION_COMMAND'"
-                + " AND operation = 'CREATE_SESSION'", tenant, session);
         String key = UUID.randomUUID().toString();
         jdbc.update("INSERT INTO ma_request_receipt (receipt_key,namespace,tenant_id,scope_kind,scope_ref,scope_id,"
                         + "idempotency_key,idempotency_digest,request_digest,actor_id,session_id,state,gmt_create,gmt_modified)"
@@ -1591,7 +1569,7 @@ class ManagedActionsTest {
                 com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.receiptScopeRef(tenant, "owner"), "owner", key,
                 com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(key), "sha256:test",
                 "owner", session, System.currentTimeMillis(), System.currentTimeMillis());
-        jdbc.update("UPDATE ma_session SET creator_actor_key=?, owner_actor_key=NULL"
+        jdbc.update("UPDATE ma_session SET owner_only=0, creator_actor_key=?, owner_actor_key=NULL"
                 + " WHERE tenant_id=? AND session_id=?",
                 "owner", tenant, session);
         return session;

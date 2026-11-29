@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptS
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 
@@ -26,6 +27,19 @@ final class ManagedReceipts {
 
     static String scope(String tenant, String scopeId) {
         return ManagedIdentityRefs.receiptScopeRef(tenant, scopeId);
+    }
+
+    /** Raw actor bytes bind into the VARCHAR actor column as text; empty means unattributed. */
+    private static String actorText(byte[] actor) {
+        if (actor == null) {
+            return null;
+        }
+        return actor.length == 0
+                ? "" : new String(actor, StandardCharsets.UTF_8);
+    }
+
+    private static byte[] actorBytes(String actor) {
+        return actor == null ? null : actor.getBytes(StandardCharsets.UTF_8);
     }
 
     static Receipt find(
@@ -52,7 +66,7 @@ final class ManagedReceipts {
                                 ManagedSchemaRows.identity(row, "turn_id"),
                                 row.getString("state"),
                                 row.getString("session_status_before"),
-                                row.getBytes("actor_id"),
+                                actorBytes(row.getString("actor_id")),
                                 row.getObject("is_workspace_bound", Boolean.class),
                                 row.getLong("gmt_create"), row.getLong("gmt_modified"),
                                 row.getString("operation"), row.getString("result_json"),
@@ -107,7 +121,7 @@ final class ManagedReceipts {
                 ManagedSchemaKeys.key(key),
                 digest,
                 operation,
-                actor,
+                actorText(actor),
                 session,
                 turn == null ? null : ManagedSchemaKeys.identity(turn),
                 state,

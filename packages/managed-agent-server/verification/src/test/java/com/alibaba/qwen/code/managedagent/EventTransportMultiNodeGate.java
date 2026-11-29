@@ -768,11 +768,6 @@ public class EventTransportMultiNodeGate {
                     URI.create("http://127.0.0.1:" + node.springPort + path))
                     .timeout(Duration.ofSeconds(20))
                     .header("X-Qwen-Tenant-Id", tenant)
-                    // Session creation and every row-bearing Session surface
-                    // refuse an actorless request since the ownership
-                    // migration; this gate's in-process stand-in supplies the
-                    // trusted actor header, so the gate authenticates the same
-                    // way the other packaged-HTTP lanes do.
                     .header("X-Qwen-Actor-Id", "mq3-gate")
                     .header("Accept", "application/json")
                     .method(method, body == null ? HttpRequest.BodyPublishers.noBody()

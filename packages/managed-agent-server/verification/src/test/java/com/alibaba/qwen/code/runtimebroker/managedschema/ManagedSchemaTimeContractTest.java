@@ -56,8 +56,7 @@ class ManagedSchemaTimeContractTest {
             "ma_schedule_occurrence=slot,next_retry_at,gmt_create,gmt_modified",
             "ma_client_files_binding=expires_at,gmt_create,gmt_modified",
             "ma_client_files_request=expires_at,gmt_create,gmt_modified",
-            "ma_terminal_ticket=expires_at,gmt_create",
-            "ma_session_principal=gmt_create");
+            "ma_terminal_ticket=expires_at,gmt_create");
 
     @Test
     void canonicalSchemaUsesCreationAndModificationNamesWithoutLegacyAliases() {
@@ -83,7 +82,7 @@ class ManagedSchemaTimeContractTest {
                 });
             }
         }
-        assertEquals(93, count);
+        assertEquals(92, count);
         assertAll(checks);
     }
 

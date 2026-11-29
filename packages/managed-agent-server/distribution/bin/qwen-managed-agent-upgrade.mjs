@@ -112,7 +112,8 @@ Options:
   --timeout <seconds>      stop, start, verify: how long to wait
   --actor <id>             verify: read Sessions as this actor, through the server's
                            trusted actor header
-  --turn                   verify: create a Session and run one Turn, which calls the model`;
+  --turn                   verify: create a Session and run one Turn as --actor,
+                           which calls the model`;
 
 class Refusal extends Error {}
 
@@ -1889,7 +1890,7 @@ async function phaseCheck(system, deployment, options) {
     ...manual('harness-env'),
     ...manual('unit-files'),
     `${self} start${planFlags(options, [...units, 'server-url'])}`,
-    `${self} verify --tenant <tenant> [--turn]${planFlags(options, [...units, 'server-url'])}, then reopen ingress (manual).`,
+    `${self} verify --tenant <tenant> [--actor <id> --turn]${planFlags(options, [...units, 'server-url'])}, then reopen ingress (manual).`,
   ];
   system.out('');
   if (failed(rows)) {
