@@ -165,6 +165,15 @@ test('supports touch single-trigger Action Sheet, details, group subpage, dialog
   // Active session must not have switched.
   expect(page.url()).toContain('/session/sess-current');
 
+  await expect(sheet).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await expect(sidebar).toBeVisible();
+  await expect(moreButton).toBeFocused();
+
+  await moreButton.tap();
+  await expect(sheet).toBeVisible();
+
   // Navigate to the in-sheet Group subpage and assign a group.
   await sheet.getByRole('button', { name: 'Group' }).tap();
   const mobileGroup = sheet.getByRole('menuitemradio', { name: 'Mobile' });

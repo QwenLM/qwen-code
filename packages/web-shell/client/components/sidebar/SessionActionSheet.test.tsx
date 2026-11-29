@@ -249,17 +249,16 @@ describe('SessionActionSheet', () => {
     expect(sheet).not.toBeNull();
     expect(sheet.style.touchAction).toBe('pan-y');
 
-    await act(async () => {
+    act(() => {
       sheet.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
       );
-      await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
     expect(
       portalRoot.querySelector('[data-web-shell-session-action-sheet]'),
     ).toBeNull();
-    expect(document.activeElement).toBe(trigger);
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
     trigger.remove();
   });
 
