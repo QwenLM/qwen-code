@@ -607,6 +607,60 @@ class SessionRecoveryServiceTest {
         verify(harness, never()).recheckRecoveryCleanup(anyString(), anyString(), anyString());
     }
 
+    // The public view of an active Turn that already has a journaled native
+    // terminal must not let a warm replica's Harness observation decide it:
+    // settlement pending follows the journal on both replicas.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anActiveTurnWithAJournaledNativeTerminalReadsSettlementPendingOnBothReplicas(boolean warm) {
+        turn("RUNNING", AgentStateStore.RUNTIME_RECOVERY_BLOCKED);
+        terminalEvent("boot:epoch:7");
+        if (warm) {
+            when(harness.inspectRecovery("tenant", "session", "private-prompt"))
+                    .thenReturn(new RecoveryStatus("ready", null, "private-prompt", true, true, true));
+        }
+        var recovery = service.query("tenant", "actor", "session");
+        assertThat(recovery.state()).isEqualTo("recovering");
+        assertThat(recovery.reasonCode()).isEqualTo("turn_settlement_pending");
+        assertThat(recovery.nextTurnAllowed()).isFalse();
+        assertThat(service.projection(session, "actor")).isEqualTo(recovery);
+        verify(harness, never()).inspectRecovery(anyString(), anyString(), anyString());
+    }
+
+    // The durable native terminal outranks a Harness report on both replicas,
+    // so the settlement reason cannot depend on who can see the attachment.
+    @Test
+    void aJournaledNativeTerminalOutranksAHarnessReportOnTheActiveTurn() {
+        turn("RUNNING", AgentStateStore.RUNTIME_RECOVERY_BLOCKED);
+        terminalEvent("boot:epoch:7");
+        when(harness.inspectRecovery("tenant", "session", "private-prompt"))
+                .thenReturn(new RecoveryStatus("cleanup_pending", "runtime_cleanup_pending",
+                        "private-prompt", true, true, false));
+        var recovery = service.query("tenant", "actor", "session");
+        assertThat(recovery.state()).isEqualTo("recovering");
+        assertThat(recovery.reasonCode()).isEqualTo("turn_settlement_pending");
+        assertThat(recovery.nextTurnAllowed()).isFalse();
+    }
+
+    // Without a journaled terminal, an active Turn's view is the same on both
+    // replicas even when one of them can read a verifiable Harness settlement:
+    // the recheck endpoint is the only endpoint backed by live evidence.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anActiveTurnWithoutAJournaledTerminalDoesNotUseHarnessEvidence(boolean warm) {
+        turn("RUNNING", AgentStateStore.HARNESS_RECOVERY_BLOCKED);
+        if (warm) {
+            when(harness.inspectRecovery("tenant", "session", "private-prompt"))
+                    .thenReturn(new RecoveryStatus("cleanup_pending", "runtime_cleanup_pending",
+                            "private-prompt", true, true, false));
+        }
+        var recovery = service.query("tenant", "actor", "session");
+        assertThat(recovery.state()).isEqualTo("awaiting_evidence");
+        assertThat(recovery.reasonCode()).isEqualTo("recovery_evidence_unavailable");
+        assertThat(recovery.nextTurnAllowed()).isFalse();
+        verify(harness, never()).inspectRecovery(anyString(), anyString(), anyString());
+    }
+
     @Test
     void aColdHistoricalFailureOnlyOffersAProofCheckedCleanupRecheck() {
         turn("FAILED", "managed_runtime_recovery_blocked");
