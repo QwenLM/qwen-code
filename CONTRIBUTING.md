@@ -70,15 +70,16 @@ In the PR description, explain the "why" behind your changes and link to the rel
 
 A PR merges when the automated review has no unresolved **Critical** findings and deep verification reports **`merge-ready`**, on top of green CI and maintainer approval. Both results come from skills that ship with the project: `/review` is bundled with the CLI, and `/verify-pr` lives in `.qwen/skills/verify-pr/`.
 
-Deep verification applies to changes it can execute. A PR is treated as `n/a` and needs no verification round only when every changed file ends in one of the lowercase extensions `.md`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.gif`, or `.svg`, and no changed path is under `.qwen/`, `.github/workflows/`, or `scripts/`. An automatic round posts no comment for such a PR; a `/verify` request does.
+Deep verification applies to changes it can execute. A PR is treated as `n/a` and needs no verification round only when every changed file ends in one of the lowercase extensions `.md`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.gif`, or `.svg`, and no changed path is under `.qwen/`, `.github/workflows/`, or `scripts/`. An automatic round posts no comment for such a PR; a `@qwen-code /verify` comment does.
 
 **If you have write access to this repository**, CI produces both for you — the review bot runs on your PR automatically, and a deep-verification round runs on every push to a non-draft PR whose branch lives in this repository. You do not need to run them locally.
 
 **If you are contributing from a fork**, the verification lane can only be sponsored by someone with write access, so every round waits on a maintainer. Running both skills yourself before requesting review is the fastest way to get merged: you fix findings in your own loop instead of waiting for a bot round-trip.
 
-Build and start the CLI in your clone:
+Install, build, and start the CLI in your clone:
 
 ```bash
+corepack pnpm install --frozen-lockfile
 npm run build
 npm start
 ```
@@ -105,15 +106,16 @@ By default, a local `/verify-pr` run keeps its report on disk (`--publish` is a 
 
 PR 能合入的条件是：自动评审没有未解决的 **Critical** 发现，深度验证给出 **`merge-ready`**，再加上 CI 全绿和维护者批准。这两个结果都来自随项目一起发布的 skill：`/review` 内置在 CLI 里，`/verify-pr` 位于 `.qwen/skills/verify-pr/`。
 
-深度验证只针对它能执行的改动。只有当每个改动文件都以小写扩展名 `.md`、`.txt`、`.png`、`.jpg`、`.jpeg`、`.gif` 或 `.svg` 结尾，且没有改动路径位于 `.qwen/`、`.github/workflows/`、`scripts/` 之下时，PR 才会被视为 `n/a`，不需要再跑一轮验证。自动轮次不会为这类 PR 发布评论；评论请求 `/verify` 的轮次会。
+深度验证只针对它能执行的改动。只有当每个改动文件都以小写扩展名 `.md`、`.txt`、`.png`、`.jpg`、`.jpeg`、`.gif` 或 `.svg` 结尾，且没有改动路径位于 `.qwen/`、`.github/workflows/`、`scripts/` 之下时，PR 才会被视为 `n/a`，不需要再跑一轮验证。自动轮次不会为这类 PR 发布评论；评论 `@qwen-code /verify` 触发的轮次会。
 
 **如果你对本仓库有 write 权限**，CI 会替你产出这两个结果——评审 bot 会自动评审你的 PR，只要分支在本仓库且 PR 不是 draft，每次 push 都会自动跑一轮深度验证。你不需要在本地跑。
 
 **如果你从 fork 提交贡献**，验证 lane 只能由有 write 权限的人发起，因此每一轮都要等维护者。在请求评审之前自己先跑这两个 skill，是最快的合入路径：你在自己的循环里修掉发现，而不是等 bot 往返。
 
-在你的 clone 里构建并启动 CLI：
+在你的 clone 里安装、构建并启动 CLI：
 
 ```bash
+corepack pnpm install --frozen-lockfile
 npm run build
 npm start
 ```
