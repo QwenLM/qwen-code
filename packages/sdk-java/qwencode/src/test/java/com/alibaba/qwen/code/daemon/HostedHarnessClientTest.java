@@ -15,8 +15,14 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
+import java.net.Authenticator;
+import java.net.CookieHandler;
 import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -24,9 +30,12 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Delayed;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
@@ -42,6 +51,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -95,6 +106,28 @@ class HostedHarnessClientTest {
         if (serverExecutor != null) {
             serverExecutor.shutdownNow();
         }
+    }
+
+    @Test
+    void anInjectedHttpClientCarriesNegotiationAndSessionCalls() {
+        server.createContext("/session", exchange ->
+                sendSessionJson(exchange, 200, sessionJson()));
+        List<String> sent = new CopyOnWriteArrayList<>();
+        HttpClient transport = new RecordingHttpClient(
+                HttpClient.newHttpClient(), sent);
+        try (HostedHarnessClient client = HostedHarnessClient.builder()
+                .baseUri(baseUri)
+                .bearerToken("harness-token")
+                .capabilityDigest(DIGEST)
+                .heartbeatInterval(Duration.ZERO)
+                .httpClient(transport)
+                .build()) {
+            assertEquals(BOOT_ID, client.capabilities().getBootId());
+            assertNotNull(createSession(client));
+        }
+        assertEquals(List.of("GET /capabilities", "POST /session"), sent);
+        assertThrows(IllegalArgumentException.class,
+                () -> HostedHarnessClient.builder().httpClient(null));
     }
 
     @Test
@@ -8140,6 +8173,73 @@ class HostedHarnessClientTest {
     private static HarnessSessionRef mockRef() {
         return new HarnessSessionRef(SESSION_ID, CLIENT_ID, BOOT_ID,
                 "/workspace", null, null, null);
+    }
+
+    /** Delegates to a real client and records each exchange it carries. */
+    private static final class RecordingHttpClient extends HttpClient {
+        private final HttpClient delegate;
+        private final List<String> sent;
+
+        RecordingHttpClient(HttpClient delegate, List<String> sent) {
+            this.delegate = delegate;
+            this.sent = sent;
+        }
+
+        @Override public Optional<CookieHandler> cookieHandler() {
+            return delegate.cookieHandler();
+        }
+
+        @Override public Optional<Duration> connectTimeout() {
+            return delegate.connectTimeout();
+        }
+
+        @Override public Redirect followRedirects() {
+            return delegate.followRedirects();
+        }
+
+        @Override public Optional<ProxySelector> proxy() {
+            return delegate.proxy();
+        }
+
+        @Override public SSLContext sslContext() {
+            return delegate.sslContext();
+        }
+
+        @Override public SSLParameters sslParameters() {
+            return delegate.sslParameters();
+        }
+
+        @Override public Optional<Authenticator> authenticator() {
+            return delegate.authenticator();
+        }
+
+        @Override public Version version() {
+            return delegate.version();
+        }
+
+        @Override public Optional<Executor> executor() {
+            return delegate.executor();
+        }
+
+        @Override public <T> HttpResponse<T> send(HttpRequest request,
+                HttpResponse.BodyHandler<T> handler)
+                throws IOException, InterruptedException {
+            sent.add(request.method() + " " + request.uri().getPath());
+            return delegate.send(request, handler);
+        }
+
+        @Override public <T> CompletableFuture<HttpResponse<T>> sendAsync(
+                HttpRequest request, HttpResponse.BodyHandler<T> handler) {
+            sent.add(request.method() + " " + request.uri().getPath());
+            return delegate.sendAsync(request, handler);
+        }
+
+        @Override public <T> CompletableFuture<HttpResponse<T>> sendAsync(
+                HttpRequest request, HttpResponse.BodyHandler<T> handler,
+                HttpResponse.PushPromiseHandler<T> pushPromises) {
+            sent.add(request.method() + " " + request.uri().getPath());
+            return delegate.sendAsync(request, handler, pushPromises);
+        }
     }
 
     private HostedHarnessClient newClient() {
