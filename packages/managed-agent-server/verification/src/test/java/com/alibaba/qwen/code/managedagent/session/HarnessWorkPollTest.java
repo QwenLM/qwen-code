@@ -6,6 +6,9 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,11 +28,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -39,6 +44,7 @@ class HarnessWorkPollTest {
     private static final List<String> FEATURES =
             List.of("work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1");
     private final HarnessPlacementStore placements = mock(HarnessPlacementStore.class);
+    private final HarnessRequestStore requests = mock(HarnessRequestStore.class);
     private final HarnessConnector harness = mock(HarnessConnector.class);
     private HarnessWorkPoll work;
     private Runnable demand;
@@ -48,7 +54,7 @@ class HarnessWorkPollTest {
         var properties = new ManagedAgentProperties();
         properties.getHarness().setToken("test-token");
         properties.getHarness().setCapabilityDigest(DIGEST);
-        work = new HarnessWorkPoll(placements, harness, properties);
+        work = new HarnessWorkPoll(placements, requests, harness, properties);
         var listener = ArgumentCaptor.forClass(Runnable.class);
         verify(harness).onClaimDemand(listener.capture());
         demand = listener.getValue();
@@ -77,6 +83,82 @@ class HarnessWorkPollTest {
                     .extracting("code").isEqualTo("harness_work_poller_refused");
         }
         verifyNoInteractions(placements);
+    }
+
+    @Test
+    void aHolderChannelPollerReceivesItsRequestsWithinTheReplyCaps() throws Exception {
+        var request = new Request("t", "held", "request-1", 7, 99,
+                new Exchange("POST", "/session/held/decision", Map.of("Content-Type", "application/json"), new byte[3]));
+        when(requests.deliver("boot-b", 32, 16L << 20)).thenReturn(List.of(request));
+
+        assertThat(work.poll("test-token", poll(1, 0)).get(5, TimeUnit.SECONDS).requests()).isEmpty();
+        verify(requests, never()).deliver(anyString(), anyInt(), anyLong());
+
+        var reply = work.poll("test-token", holderPoll(20_000)).get(5, TimeUnit.SECONDS);
+        assertThat(reply.claims()).isEmpty();
+        assertThat(reply.requests()).singleElement().satisfies(item -> {
+            assertThat(item.requestId()).isEqualTo("request-1");
+            assertThat(item.tenantId()).isEqualTo("t");
+            assertThat(item.sessionId()).isEqualTo("held");
+            assertThat(item.placementEpoch()).isEqualTo(7);
+            assertThat(item.method()).isEqualTo("POST");
+            assertThat(item.path()).isEqualTo("/session/held/decision");
+            assertThat(item.headers()).containsEntry("Content-Type", "application/json");
+            assertThat(item.body()).hasSize(3);
+            assertThat(item.deadline()).isEqualTo(99);
+        });
+        verify(requests, never()).undeliver(anyString(), any());
+    }
+
+    @Test
+    void requestsDeliveredForAPollThatEndedFirstReturnToTheQueue() throws Exception {
+        var request = new Request("t", "held", "request-1", 7, 99, new Exchange("GET", "/x", Map.of(), null));
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        when(requests.deliver("boot-b", 32, 16L << 20)).thenAnswer(call -> {
+            if (calls.getAndIncrement() > 0) {
+                return List.of();
+            }
+            entered.countDown();
+            assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+            return List.of(request);
+        });
+        var first = work.poll("test-token", holderPoll(20_000));
+        assertThat(entered.await(5, TimeUnit.SECONDS)).isTrue();
+        var second = work.poll("test-token", holderPoll(20_000));
+        assertThat(first.get(5, TimeUnit.SECONDS)).isEqualTo(HarnessWorkPoll.Reply.EMPTY);
+
+        release.countDown();
+        verify(requests, timeout(5_000)).undeliver("boot-b", List.of(request));
+        assertThat(second).isNotDone();
+    }
+
+    @Test
+    void aReplyNeedsTheHarnessTokenAValidStatusAndAnOpenRequest() {
+        var reply = new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 200, null, new byte[] {1});
+        for (Runnable refused : List.<Runnable>of(
+                () -> work.reply("wrong-token", "request-1", reply),
+                () -> work.reply(null, "request-1", reply),
+                () -> work.reply("test-token", "request-1",
+                        new HarnessWorkPoll.RequestReply("t", "pod-b", null, 200, Map.of(), null)))) {
+            assertThatThrownBy(refused::run).isInstanceOf(ManagedAgentException.class)
+                    .extracting("code").isEqualTo("harness_work_poller_refused");
+        }
+        assertThatThrownBy(() -> work.reply("test-token", "request-1",
+                new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 99, Map.of(), null)))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_request_reply_invalid");
+        verifyNoInteractions(requests);
+
+        assertThatThrownBy(() -> work.reply("test-token", "request-1", reply))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_request_not_open");
+        when(requests.reply(eq("t"), eq("request-1"), eq("boot-b"), any())).thenReturn(true);
+        work.reply("test-token", "request-1", reply);
+        var answer = ArgumentCaptor.forClass(HarnessRequestStore.Reply.class);
+        verify(requests, times(2)).reply(eq("t"), eq("request-1"), eq("boot-b"), answer.capture());
+        assertThat(answer.getValue().status()).isEqualTo(200);
+        assertThat(answer.getValue().headers()).isEmpty();
+        assertThat(answer.getValue().body()).containsExactly(1);
     }
 
     @Test
@@ -436,6 +518,12 @@ class HarnessWorkPollTest {
 
         assertThat(first).isNotDone();
         assertThat(second).isNotDone();
+    }
+
+    private static HarnessWorkPoll.Poll holderPoll(long waitMillis) {
+        var features = new ArrayList<>(FEATURES);
+        features.add("holder-channel/1");
+        return new HarnessWorkPoll.Poll("pod-b", "boot-b", DIGEST, features, 0, waitMillis);
     }
 
     private static HarnessWorkPoll.Poll poll(int freeSlots, long waitMillis) {
