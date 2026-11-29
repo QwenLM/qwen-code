@@ -1290,14 +1290,19 @@ function getModelFacingToolName(request: ToolCallRequestInfo): string {
 // an LLM-facing prompt directive (injected into the model prompt, not rendered
 // in the TUI). The width-1 glyph rationale used elsewhere in this change does
 // not apply here — these are not terminal strings to "fix" for column width.
-/** Directive injected when a tool call repeatedly fails validation. */
 /** Directive for a repeated tool_call envelope refusal (the bridge could not
- *  resolve the envelope — the remedy is a different call shape, not a schema
- *  fix, so the generic validation directive would misdiagnose it). */
+ *  resolve the envelope). Every refusal's own message states its remedy
+ *  (exact name, re-run tool_search, call directly, ...), so this directive
+ *  points back at that remedy instead of prescribing one — a generic "call
+ *  the target tool directly" would contradict the refusals whose remedy is
+ *  a different call shape (an ambiguous or hidden target cannot be called
+ *  directly). */
 const BRIDGE_REFUSAL_RETRY_LOOP_DIRECTIVE =
   '\n\n⚠ RETRY LOOP DETECTED: This tool_call envelope has been refused multiple times. ' +
-  'STOP retrying the bridge: call the target tool directly instead of using tool_call.';
+  'STOP resending the same envelope. Follow the remedy stated in the refusal above; ' +
+  'if it cannot be satisfied, explain the issue to the user instead of retrying.';
 
+/** Directive injected when a tool call repeatedly fails validation. */
 const RETRY_LOOP_STOP_DIRECTIVE =
   '\n\n⚠ RETRY LOOP DETECTED: This tool call has failed validation multiple times. ' +
   'STOP retrying the same approach. Re-examine the tool schema and parameter requirements, then try a ' +
@@ -3691,10 +3696,9 @@ export class CoreToolScheduler {
               canonicalToolName(reqInfo.name),
               truncated ? 'truncation' : 'incomplete-args',
             );
-            // The budget note is appended after the rejectionMessage key was
-            // recorded, for the same reason as the directive below: the
-            // numbers vary call-to-call, so folding them into the key would
-            // reset the retry count at every truncation (#16417).
+            // The budget note is appended after the count was recorded: its
+            // numbers vary call-to-call and never belong in the (tool, cause
+            // class) counter key (#16417).
             // The "size each part" guidance is emitted only when the usage
             // corroborates the cut (used ≥ half the limit) — a provider can
             // cut far below the configured ceiling (#16417's own DeepSeek
@@ -3715,10 +3719,9 @@ export class CoreToolScheduler {
                       `each part well under that limit.`
                     : '')
                 : '';
-            // The directive is appended after the rejectionMessage key was
-            // recorded: recordRetryableToolError prunes the tool's other keys,
-            // so folding the directive into the key would reset the count at
-            // the threshold. And the incomplete-args arm must not reuse
+            // The directive is appended after the count was recorded; its
+            // text never belongs in the (tool, cause class) counter key. The
+            // incomplete-args arm must not reuse
             // RETRY_LOOP_STOP_DIRECTIVE: this guard rejects before
             // buildInvocation, so validation never ran and "failed validation
             // ... re-examine the tool schema" would misdiagnose the cause.
@@ -3863,15 +3866,15 @@ export class CoreToolScheduler {
               'validation',
             );
 
-            // The threshold directive replaces targetMessage but must keep
-            // the cause-matched guidance: on a provider-side argument-fusion
-            // failure the guidance names the real remedy ("issue one tool
-            // call per turn ..."), and dropping it at exactly the turn the
-            // counter exists for would blame the tool's schema instead.
+            // The threshold directive must keep the cause-matched guidance
+            // (displayError already carries it) and interpolate its MESSAGE,
+            // not the Error object: a stringified Error prefixes "Error: ",
+            // doubling the diagnostic marker on exactly the turn meant to
+            // give clean, actionable guidance.
             const finalError =
               count >= VALIDATION_RETRY_LOOP_THRESHOLD
                 ? new Error(
-                    `${displayError ?? targetMessage}${RETRY_LOOP_STOP_DIRECTIVE}`,
+                    `${displayError.message}${RETRY_LOOP_STOP_DIRECTIVE}`,
                   )
                 : displayError;
 

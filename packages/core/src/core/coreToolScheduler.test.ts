@@ -54,7 +54,11 @@ import { writeFile as fsWriteFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { SkillTool } from '../tools/skill.js';
 import { StructuredToolError } from '../tools/priorReadEnforcement.js';
-import { ToolNames, ToolNamesMigration } from '../tools/tool-names.js';
+import {
+  ToolNames,
+  ToolDisplayNames,
+  ToolNamesMigration,
+} from '../tools/tool-names.js';
 import { ExitPlanModeTool } from '../tools/exitPlanMode.js';
 import { createMemoryScopedAgentConfig } from '../memory/memory-scoped-agent-config.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
@@ -2103,7 +2107,7 @@ describe('CoreToolScheduler', () => {
     expectStatus(third, 'error');
     expect(third.response.error?.message).toContain('RETRY LOOP DETECTED');
     expect(third.response.error?.message).toContain(
-      'call the target tool directly',
+      'Follow the remedy stated in the refusal above',
     );
   });
 
@@ -2111,6 +2115,11 @@ describe('CoreToolScheduler', () => {
     // The registry holds `foo` and `Foo`; an envelope naming `FOO` is
     // ambiguous by case. That refusal names neither tool's schema, so it
     // must not share the real `foo` tool's validation counter.
+    // NOTE: the two envelope calls naming `foo` below are refusals too —
+    // `foo` is visible, so the bridge refuses them ("call it directly") and
+    // keys them `foo:bridge-refusal`. They exercise the class separation
+    // (refusal vs validation), not foo's validation counter; the direct
+    // validation failure at the end is what owns that counter.
     const { scheduler, onAllToolCallsComplete } =
       createSchedulerForLegacyToolTests({
         toolsByName: toolMap(
@@ -2130,8 +2139,8 @@ describe('CoreToolScheduler', () => {
     expectStatus(refusal, 'error');
     expect(refusal.response.error?.message).toContain('matches more than one');
 
-    // Two direct failures of the real `foo` tool: its own counter reaches 2
-    // and stays there — the refusal must not have pre-tripped it.
+    // Two envelope calls naming `foo`: refused as already-visible (class
+    // `bridge-refusal`), so they must not trip any loop directive either.
     for (const id of ['foo-1', 'foo-2']) {
       const completed = await completeBridgeCall(
         scheduler,
@@ -2145,6 +2154,181 @@ describe('CoreToolScheduler', () => {
         'RETRY LOOP DETECTED',
       );
     }
+  });
+
+  it('keeps the joined ambiguity counter alive across a successful Foo call (#13073)', async () => {
+    // The ambiguity refusal's counter key is the joined candidate set
+    // ("Foo,foo"), so clearing the real `Foo` tool's own counters (a
+    // successful Foo call) must not reset the refusal count. Keying the
+    // refusal on one candidate ("Foo") would let that clear delete the
+    // count and the refusal would never reach the threshold. The success
+    // rides in the SAME batch as the second refusal so the batch-start
+    // prune sees the refusal's target before the clear runs.
+    const { scheduler, onAllToolCallsComplete } =
+      createSchedulerForLegacyToolTests({
+        toolsByName: toolMap(
+          new MockTool({ name: ToolNames.TOOL_CALL }),
+          new MockTool({ name: 'foo', params: URL_REQUIRED_PARAMS }),
+          new MockTool({ name: 'Foo', params: URL_REQUIRED_PARAMS }),
+        ),
+      });
+
+    const ambiguityRefusal = async (callId: string) => {
+      const completed = await completeBridgeCall(
+        scheduler,
+        onAllToolCallsComplete,
+        callId,
+        'FOO',
+        'p-amb',
+      );
+      expectStatus(completed, 'error');
+      expect(completed.response.error?.message).toContain(
+        'matches more than one',
+      );
+      return completed;
+    };
+
+    await ambiguityRefusal('amb-1');
+
+    // Mixed batch: the refusal (count 2) + a successful direct `Foo` call
+    // whose success-clear wipes Foo's own counters — the joined refusal key
+    // survives it ("Foo,foo" is not Foo's bucket).
+    onAllToolCallsComplete.mockClear();
+    await scheduler.schedule(
+      [
+        toolRequest(
+          'amb-2-envelope',
+          ToolNames.TOOL_CALL,
+          { name: 'FOO', arguments: {} },
+          'p-amb-mixed',
+        ),
+        toolRequest(
+          'foo-success',
+          'Foo',
+          { url: 'https://example.com' },
+          'p-amb-mixed',
+        ),
+      ],
+      new AbortController().signal,
+    );
+    await vi.waitFor(() => {
+      expect(onAllToolCallsComplete).toHaveBeenCalled();
+    });
+    const mixed = firstBatch(onAllToolCallsComplete);
+    const mixedRefusal = mixed.find(
+      (call) => call.request.name === ToolNames.TOOL_CALL,
+    );
+    const mixedSuccess = mixed.find((call) => call.request.name === 'Foo');
+    expectStatus(mixedRefusal, 'error');
+    expect(mixedRefusal.response.error?.message).toContain(
+      'matches more than one',
+    );
+    expect(mixedRefusal.response.error?.message).not.toContain(
+      'RETRY LOOP DETECTED',
+    );
+    expectStatus(mixedSuccess, 'success');
+
+    // The count survived the clear: the very next refusal is the third.
+    const third = await ambiguityRefusal('amb-3');
+    expectStatus(third, 'error');
+    expect(third.response.error?.message).toContain('RETRY LOOP DETECTED');
+  });
+
+  it("keeps envelope refusals out of the target's validation counter (#13073)", async () => {
+    // Two already-visible refusals for `foo` + one real validation failure:
+    // the cause classes are separate, so the validation failure is the FIRST
+    // strike and must not carry the stop directive. Collapsing
+    // `bridge-refusal` back into `validation` would put foo at the threshold
+    // here and tell the model to stop retrying over refusals that never
+    // touched foo's schema.
+    const { scheduler, onAllToolCallsComplete } =
+      createSchedulerForLegacyToolTests({
+        toolsByName: toolMap(
+          new MockTool({ name: ToolNames.TOOL_CALL }),
+          new MockTool({ name: 'foo', params: URL_REQUIRED_PARAMS }),
+        ),
+      });
+
+    for (const callId of ['vis-1', 'vis-2']) {
+      const completed = await completeBridgeCall(
+        scheduler,
+        onAllToolCallsComplete,
+        callId,
+        'foo',
+        'p-vis',
+      );
+      expectStatus(completed, 'error');
+      expect(completed.response.error?.message).toContain(
+        'Call it directly instead of using tool_call',
+      );
+      expect(completed.response.error?.message).not.toContain(
+        'RETRY LOOP DETECTED',
+      );
+    }
+
+    onAllToolCallsComplete.mockClear();
+    await scheduler.schedule(
+      toolRequest('foo-direct', 'foo', {}, 'prompt-foo-direct'),
+      new AbortController().signal,
+    );
+    const direct = firstBatch(onAllToolCallsComplete)[0];
+    expectStatus(direct, 'error');
+    expect(direct.response.error?.message).toContain(
+      "must have required property 'url'",
+    );
+    expect(direct.response.error?.message).not.toContain('RETRY LOOP DETECTED');
+  });
+
+  it('clears the canonical retry counter when an aliased call succeeds (#13073)', async () => {
+    // `FindFiles` is a legacy alias of `Glob`: failures keyed under the
+    // canonical name must be cleared by a success arriving through the alias
+    // spelling too. Clearing by the raw request name would leave the count
+    // alive and fire the directive on the first failure after a success.
+    // (The map carries both spellings because the harness registry looks up
+    // by exact name; production resolves the alias through
+    // `canonicalToolName` before the lookup.)
+    const glob = new MockTool({
+      name: ToolDisplayNames.GLOB,
+      params: URL_REQUIRED_PARAMS,
+    });
+    const { scheduler, onAllToolCallsComplete } =
+      createSchedulerForLegacyToolTests({
+        toolsByName: toolMap(
+          new MockTool({ name: ToolNames.TOOL_CALL }),
+          glob,
+        ).set('FindFiles', glob),
+      });
+
+    const fail = async (callId: string) => {
+      onAllToolCallsComplete.mockClear();
+      await scheduler.schedule(
+        toolRequest(callId, 'FindFiles', {}, 'prompt-alias-fail'),
+        new AbortController().signal,
+      );
+      const completed = firstBatch(onAllToolCallsComplete)[0];
+      expectStatus(completed, 'error');
+      return completed;
+    };
+    const succeed = async (callId: string) => {
+      onAllToolCallsComplete.mockClear();
+      await scheduler.schedule(
+        toolRequest(
+          callId,
+          'FindFiles',
+          { url: 'https://example.com' },
+          'prompt-alias-ok',
+        ),
+        new AbortController().signal,
+      );
+      const completed = firstBatch(onAllToolCallsComplete)[0];
+      expectStatus(completed, 'success');
+    };
+
+    await fail('alias-1');
+    await fail('alias-2');
+    await succeed('alias-3');
+    const after = await fail('alias-4');
+    expect(after.response.error?.message).not.toContain('RETRY LOOP DETECTED');
   });
 
   it('names the target when a bridged call fails its own validation (#12889)', async () => {
@@ -2222,13 +2406,14 @@ describe('CoreToolScheduler', () => {
   });
 
   it('prunes the bridge-keyed retry counter across a successful bridged execution', async () => {
-    // R1-18: invalid envelopes record under the model-facing name
-    // (`tool_call:<msg>`), but a resolved envelope is renamed to the TARGET
-    // before the batch-start prune runs, so the prune alone clears a stale
-    // `tool_call:` count across a successful bridged execution. Without it
-    // (e.g. presence keyed by model-facing name) the count of 2 survives and
-    // the next two identical failures inject RETRY LOOP DETECTED prematurely,
-    // while the direct-tool isolation test (whose names never diverge) passes.
+    // R1-18: invalid envelopes record under the bridge target's identity
+    // (`<targetName>:<causeClass>`; unresolved envelopes keep the wrapper
+    // name), but a resolved envelope is renamed to the TARGET before the
+    // batch-start prune runs, so the prune alone clears a stale counter
+    // across a successful bridged execution. Without it (e.g. presence keyed
+    // by model-facing name) the count of 2 survives and the next two
+    // identical failures inject RETRY LOOP DETECTED prematurely, while the
+    // direct-tool isolation test (whose names never diverge) passes.
     const execute = vi.fn().mockResolvedValue({
       llmContent: [{ text: 'issue created' }],
       returnDisplay: 'issue created',
@@ -10408,6 +10593,57 @@ describe('CoreToolScheduler truncated output protection', () => {
         ToolErrorType.INVALID_TOOL_PARAMS,
       );
     }
+  });
+
+  it('keeps the cause-matched guidance on the threshold turn without an Error prefix', async () => {
+    const readTool = new MockTool({
+      name: 'mockReadThresholdGuidance',
+      kind: Kind.Read,
+      params: {
+        type: 'object',
+        properties: { path: { type: 'string' } },
+        required: ['path'],
+      },
+    });
+    const { scheduler, onAllToolCallsComplete } =
+      createTruncationTestScheduler(readTool);
+
+    const messages: string[] = [];
+    for (const callId of ['1', '2', '3']) {
+      await scheduler.schedule(
+        [
+          {
+            callId,
+            name: 'mockReadThresholdGuidance',
+            args: {},
+            isClientInitiated: false,
+            prompt_id: `prompt-id-${callId}`,
+            hadIncompleteArguments: true,
+          },
+        ],
+        new AbortController().signal,
+      );
+      await vi.waitFor(() => {
+        expect(onAllToolCallsComplete).toHaveBeenCalled();
+      });
+      const completedCalls = onAllToolCallsComplete.mock
+        .calls[0][0] as ToolCall[];
+      expectStatus(completedCalls[0], 'error');
+      messages.push(completedCalls[0].response.error?.message ?? '');
+      onAllToolCallsComplete.mockClear();
+    }
+
+    expect(messages[0]).not.toContain('RETRY LOOP DETECTED');
+    expect(messages[1]).not.toContain('RETRY LOOP DETECTED');
+    expect(messages[2]).toContain('RETRY LOOP DETECTED');
+    // The guidance survives the threshold turn (the counter exists for this
+    // cause; dropping its remedy would blame the tool's schema) ...
+    expect(messages[2]).toContain('malformed generation');
+    // ... and the message interpolates the error TEXT, not the Error object:
+    // a stringified Error would prefix "Error: " and double the diagnostic
+    // marker on the one turn meant to give clean guidance.
+    expect(messages[2].startsWith('Error: ')).toBe(false);
+    expect(messages[2]).toContain("required property 'path'");
   });
 
   it('should allow Kind.Edit tool calls when wasOutputTruncated is false', async () => {
