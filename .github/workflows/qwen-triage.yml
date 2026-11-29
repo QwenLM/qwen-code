@@ -2931,9 +2931,15 @@ jobs:
     # push queues behind the in-flight round instead of discarding a report
     # that may be minutes from posting. A group holds one running plus one
     # pending job and a newer pending REPLACES the older one, so a burst of
-    # pushes leaves exactly one queued round — the newest. The queued round
-    # then re-reads the head in 'Resolve PR and snapshot metadata' and skips if
-    # it moved again, so no round is spent on a head a later round owns.
+    # pushes leaves exactly one queued round.
+    #
+    # "Newer" means newer to the GROUP, not newer as a push: each push runs its
+    # own authorize, so the queue order is authorize-completion order. The
+    # surviving round can therefore carry an older event head than the push
+    # whose round it replaced. That is why the resolve step does NOT skip on a
+    # moved head — it verifies the LIVE head, so whichever round survives
+    # covers what is on the PR now. See the note there for the lost-head case
+    # a freshness skip produced.
     concurrency:
       group: >-
         ${{
@@ -3067,10 +3073,6 @@ jobs:
           RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
           VERIFY_TRUST: '${{ needs.authorize.outputs.verify_trust }}'
           SPONSORED_OID: '${{ needs.authorize.outputs.verify_head_oid }}'
-          # The head this round was started for. Empty on comment/dispatch
-          # events, which have no pull_request payload — a sponsored round
-          # pins its own OID above instead.
-          EVENT_HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
           # Screen credentials, used ONLY by this trusted step — no PR
           # code has executed yet, and the diff it reads is data, not code.
           REVIEW_OPENAI_API_KEY: '${{ secrets.REVIEW_OPENAI_API_KEY }}'
@@ -3085,7 +3087,7 @@ jobs:
           # Same mergeability settling loop as the tmux job: refs/pull/N/merge
           # is only current once GitHub has computed mergeability.
           for attempt in 1 2 3 4 5; do
-            data="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state,isDraft,mergeable,headRefOid)"
+            data="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state,isDraft,mergeable)"
             mergeable="$(jq -r '.mergeable' <<< "$data")"
             [ "$mergeable" != "UNKNOWN" ] && break
             echo "::notice::Mergeability for PR #${PR_NUMBER} not computed yet; retry ${attempt}/5."
@@ -3122,27 +3124,23 @@ jobs:
             echo "skip_reason=GitHub had not computed the PR merge ref after several retries — try again shortly" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # An automatic round can outlive its own head: the per-PR concurrency
-          # group queues it behind an in-flight round, and by the time it starts
-          # a newer push may own the PR. That newer push has its own round, so
-          # spending a full model budget here would verify a head nobody is
-          # waiting for. Skip before the file list, the risk screen and the
-          # checkout — the cheapest point at which the answer is known.
+          # NO freshness skip here, deliberately. An earlier revision skipped
+          # when the live head had moved past this run's event head, to avoid
+          # spending a round on a head "a newer round owns". That loses the
+          # newest head entirely: every push runs its OWN authorize job, so
+          # verify jobs enter the per-PR group in authorize-COMPLETION order,
+          # not push order. With A running and pushes B then C, C's authorize
+          # can finish first and queue first; B's then finishes and REPLACES
+          # the pending C. B gets the runner, sees the head is already C, and
+          # skips — and C has no job left. The PR ends up with only A's report.
           #
-          # This is a FRESHNESS guard, not a trust pin: the author's write
-          # permission is re-checked below either way, and a trusted head may
-          # move freely. Empty on comment/dispatch events, which pin their own
-          # sponsorship OID instead.
-          if [ -n "${EVENT_HEAD_SHA:-}" ]; then
-            current_head="$(jq -r '.headRefOid // empty' <<< "$data")"
-            if [ -n "$current_head" ] && [ "$current_head" != "$EVENT_HEAD_SHA" ]; then
-              echo "::notice::Skipping verification: PR #${PR_NUMBER} moved from ${EVENT_HEAD_SHA} to ${current_head} while this run queued."
-              echo "decision=skip" >> "$GITHUB_OUTPUT"
-              echo "verdict=skipped" >> "$GITHUB_OUTPUT"
-              echo "skip_reason=a newer push superseded this round's head; the round for that head verifies it" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
+          # So an automatic round targets the LIVE head, not its event head:
+          # pr.json below snapshots headRefOid live, the checkout takes
+          # refs/pull/N/merge, the pin step checks the checkout against that
+          # snapshot, and the author's write is re-checked against the same
+          # live state. Whichever round reaches a runner verifies what is on
+          # the PR now. Accepted cost: a superseded round can verify the newest
+          # head redundantly with a later round — the price of never losing it.
           # Paginate the full file list for the docs-only call: gh pr view
           # caps its files field, and a capped list must never decide anything.
           files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[].filename')"
@@ -3219,15 +3217,27 @@ jobs:
             AUTHOR="$(jq -r '.author.login // empty' "$RUNNER_TEMP/verify-context/pr.json")"
             if [ -z "$AUTHOR" ] ||
                ! AUTHOR_PERM="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${AUTHOR}/permission" --jq '.permission')"; then
+              # An unreadable permission is an INFRASTRUCTURE failure, not a
+              # skip: nothing was decided about this PR. Failing the step routes
+              # it to publish-verify's infrastructure notice — the one terminal
+              # branch that says "no report, see the run". Exiting 0 with
+              # verdict=skipped used to post a benign skip notice, and once the
+              # automatic lane silenced skips it posted NOTHING: a transient
+              # API error dropped a round without a trace on the PR. No verdict
+              # is written here on purpose — the empty verdict is what selects
+              # the infrastructure branch ahead of every verdict-specific one.
               echo "::error::Could not re-verify the PR author's permission at execution time; refusing to run."
               echo "decision=skip" >> "$GITHUB_OUTPUT"
-              echo "verdict=skipped" >> "$GITHUB_OUTPUT"
-              echo "skip_reason=the PR author's write permission could not be re-verified at execution time" >> "$GITHUB_OUTPUT"
-              exit 0
+              exit 1
             fi
             case "$AUTHOR_PERM" in
               admin|maintain|write) ;;
               *)
+                # Distinct from the arm above: the API ANSWERED, and the answer
+                # is that this author no longer qualifies for the lane. That is
+                # a real skip, so an automatic round stays silent (the lane is
+                # only for write authors) while a requested /verify still gets
+                # the reason and the re-sponsorship hint.
                 echo "::error::PR author ${AUTHOR} no longer has write access (${AUTHOR_PERM}); refusing to execute their code on the persistent pool."
                 echo "decision=skip" >> "$GITHUB_OUTPUT"
                 echo "verdict=skipped" >> "$GITHUB_OUTPUT"
@@ -6257,6 +6267,17 @@ jobs:
           # SILENCE on the nothing-to-verify outcomes below; every outcome
           # that carries a verdict, a finding or a failure still posts.
           AUTOMATIC_ROUND: "${{ github.event_name == 'pull_request_target' }}"
+          # Did this round reach a runner and get as far as pinning a head?
+          # `head_oid` is deliberately chosen over `pr_number`: it has NO event
+          # fallback, so it is empty whenever the resolve step did not write it
+          # — whether GitHub skips output evaluation for a queued-cancelled job
+          # or evaluates it with nothing to read. `pr_number` falls back to the
+          # event, so it would read non-empty under the second behaviour and the
+          # silence rule would never fire.
+          # The resolve step writes head_oid BEFORE any live status comment is
+          # posted, so a non-empty value is exactly the set of rounds that may
+          # own a "running" notice and still owe the PR a terminal update.
+          VERIFY_JOB_HEAD_OID: '${{ needs.verify.outputs.head_oid }}'
           VERDICT: '${{ needs.verify.outputs.verdict }}'
           VERIFY_MODEL: '${{ needs.verify.outputs.model }}'
           VERIFY_CLI_VERSION: '${{ needs.verify.outputs.cli_version }}'
@@ -6297,15 +6318,32 @@ jobs:
           fi
           # An automatic round owes the PR nothing when there was nothing to
           # verify: draft, merge conflicts, docs-only, an uncomputed merge ref,
-          # or a head a newer push already owns. A /verify comment is an
+          # or an author who no longer holds write. A /verify comment is an
           # explicit request and still gets the reason. Failures and real
           # verdicts are NOT silenced — an infra break on an automatic round is
-          # exactly what a maintainer needs to see. None of these outcomes
-          # posted a live status comment (that is written only on decision=run),
-          # so exiting here cannot strand a "running" notice.
+          # exactly what a maintainer needs to see, which is why an unreadable
+          # permission fails the verify job instead of landing here as a skip.
+          # None of these outcomes posted a live status comment (that is written
+          # only on decision=run), so exiting here cannot strand a "running"
+          # notice.
           if [ "${AUTOMATIC_ROUND:-false}" = 'true' ] &&
             { [ "${VERDICT:-}" = 'skipped' ] || [ "${VERDICT:-}" = 'n/a' ]; }; then
             echo "Automatic round had nothing to verify (verdict=${VERDICT}); no notice posted." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Superseded BEFORE it started: the per-PR group replaced this pending
+          # job with a newer push's, so it never reached a runner, ran no step
+          # and posted no live status. Its verdict is empty and its result is
+          # `cancelled`, which the terminal branches below would otherwise
+          # render as "incomplete — cancelled" — one stray notice per push in a
+          # burst, on a PR where nothing actually failed. The fallback-free job
+          # output is the discriminator: a round that STARTED and was then
+          # cancelled has it set, keeps its notice, and still finalizes its own
+          # live status. A requested /verify is never silenced here either.
+          if [ "${AUTOMATIC_ROUND:-false}" = 'true' ] &&
+            [ "${VERIFY_RESULT:-}" = 'cancelled' ] &&
+            [ -z "${VERIFY_JOB_HEAD_OID:-}" ]; then
+            echo "Automatic round was superseded before it started; no notice posted." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           BODY_FILE="${RUNNER_TEMP:-/tmp}/verify-comment.md"

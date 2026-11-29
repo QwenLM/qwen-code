@@ -12878,9 +12878,12 @@ describe('qwen-triage automatic verify on push', () => {
     expect(prStep.env.PR_NUMBER).toBe(
       '${{ github.event.issue.number || github.event.pull_request.number }}',
     );
-    expect(prStep.env.EVENT_HEAD_SHA).toBe(
-      '${{ github.event.pull_request.head.sha }}',
-    );
+    // The resolve step must NOT receive the event head. An automatic round
+    // targets the LIVE head, because the per-PR group's queue order is
+    // authorize-completion order, not push order — the surviving round can
+    // carry an older event head than the push whose round it replaced. An
+    // event-head input here is the shape that produced the lost-head bug.
+    expect(prStep.env.EVENT_HEAD_SHA).toBeUndefined();
     const publish = doc().jobs['publish-verify'].steps.find(
       (s) => s.name === 'Post verification report comment',
     );
@@ -12890,6 +12893,15 @@ describe('qwen-triage automatic verify on push', () => {
     expect(publish.env.AUTOMATIC_ROUND).toBe(
       "${{ github.event_name == 'pull_request_target' }}",
     );
+    // A FALLBACK-FREE output is the only robust signal for "superseded before
+    // it started". pr_number falls back to the event, so it would read
+    // non-empty if GitHub ever evaluates outputs for a queued-cancelled job,
+    // and the silence rule would never fire. head_oid has no fallback, and the
+    // resolve step writes it before any live status comment exists.
+    expect(publish.env.VERIFY_JOB_HEAD_OID).toBe(
+      '${{ needs.verify.outputs.head_oid }}',
+    );
+    expect(verify.outputs.head_oid).toBe('${{ steps.pr.outputs.head_oid }}');
   });
 
   // The gate itself, executed: the real permission step runs against a stubbed
@@ -13052,16 +13064,26 @@ describe('qwen-triage automatic verify on push', () => {
     }
   });
 
-  // The freshness guard, executed against the real resolve step. A queued
-  // round whose head moved must skip BEFORE the file list, the risk screen and
-  // the checkout — the call log is what proves the ordering, not the reason
-  // string.
-  it('skips a queued round whose head a newer push already owns', () => {
+  // The lost-head regression, executed against the real resolve step.
+  //
+  // Every push runs its OWN authorize, so verify jobs enter the per-PR group
+  // in authorize-COMPLETION order, not push order. With A running and pushes B
+  // then C, C can queue first and B's later-arriving job REPLACES the pending
+  // C. B then gets the runner while the live head is already C. A round that
+  // skipped on "my event head is stale" left C with no job at all — the PR
+  // ended up carrying only A's report.
+  //
+  // The property that makes the ordering irrelevant: the resolve step's
+  // decision and its pinned head depend ONLY on the live head. The harness
+  // supplies a stale event head in the environment as well, so an
+  // implementation that reads one is killed here even though production no
+  // longer sets it.
+  it('verifies the live head regardless of which push spawned the round', () => {
     const script = stepIn('verify', 'Resolve PR and snapshot metadata')
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
     expect(script).toBeTruthy();
-    const dir = mkdtempSync(join(tmpdir(), 'verify-head-fresh-'));
+    const dir = mkdtempSync(join(tmpdir(), 'verify-live-head-'));
     try {
       const calls = join(dir, 'calls');
       writeFileSync(
@@ -13070,12 +13092,15 @@ describe('qwen-triage automatic verify on push', () => {
           '#!/usr/bin/env bash',
           'printf \'%s\\n\' "$*" >> "$CALLS"',
           'case "$*" in',
-          '  *"--json state,isDraft,mergeable,headRefOid"*)',
+          '  *"--json state,isDraft,mergeable"*)',
           '    printf \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s"}\\n\' "$STUB_HEAD" ;;',
           '  *pulls/*/files*) echo packages/core/src/x.ts ;;',
           '  *"--json number,title"*)',
           '    printf \'{"headRefOid":"%s","author":{"login":"maintainer"}}\' "$STUB_HEAD" ;;',
-          '  *collaborators/*) echo write ;;',
+          '  *collaborators/*)',
+          '    if [ -n "${STUB_PERM_FAIL:-}" ]; then exit 1; fi',
+          '    printf \'%s\\n\' "${STUB_PERM:-write}"',
+          '    exit 0 ;;',
           '  *"api user"*) echo bot ;;',
           '  *comments*) echo "[]" ;;',
           '  *) exit 0 ;;',
@@ -13084,7 +13109,7 @@ describe('qwen-triage automatic verify on push', () => {
         { mode: 0o755 },
       );
       let n = 0;
-      const run = ({ eventHead, currentHead }) => {
+      const run = ({ eventHead, liveHead, env = {} }) => {
         const temp = join(dir, `t${n}`);
         const out = join(dir, `out-${n}`);
         mkdirSync(temp, { recursive: true });
@@ -13098,7 +13123,7 @@ describe('qwen-triage automatic verify on push', () => {
             ...process.env,
             PATH: `${dir}:${process.env.PATH}`,
             CALLS: calls,
-            STUB_HEAD: currentHead,
+            STUB_HEAD: liveHead,
             GH_TOKEN: 'x',
             GITHUB_REPOSITORY: 'QwenLM/qwen-code',
             GITHUB_RUN_ID: '1',
@@ -13113,9 +13138,9 @@ describe('qwen-triage automatic verify on push', () => {
             REVIEW_OPENAI_API_KEY: 'k',
             REVIEW_OPENAI_BASE_URL: 'http://127.0.0.1:1/v1',
             OPENAI_MODEL: 'screen-model',
+            ...env,
           },
         });
-        expect(res.status, res.stderr).toBe(0);
         const lines = readFileSync(out, 'utf8').trim().split('\n');
         const val = (k) =>
           lines
@@ -13123,31 +13148,60 @@ describe('qwen-triage automatic verify on push', () => {
             .pop()
             ?.slice(k.length + 1) ?? '';
         return {
+          status: res.status,
+          stderr: res.stderr,
           decision: val('decision'),
           verdict: val('verdict'),
-          reason: val('skip_reason'),
+          headOid: val('head_oid'),
           calls: readFileSync(calls, 'utf8'),
         };
       };
 
-      const moved = run({ eventHead: 'oid-old', currentHead: 'oid-new' });
-      expect(moved.decision).toBe('skip');
-      expect(moved.verdict).toBe('skipped');
-      expect(moved.reason).toContain('superseded');
-      // Nothing expensive was spent: no file list, no metadata snapshot.
-      expect(moved.calls).not.toContain('/files');
-      expect(moved.calls).not.toContain('--json number,title');
+      // B's round survives the queue while C owns the PR. It must RUN and pin
+      // C — not skip. The stale event head is present in the environment, so
+      // an implementation that consults one fails this arm.
+      const stale = run({ eventHead: 'oid-B', liveHead: 'oid-C' });
+      expect(stale.status, stale.stderr).toBe(0);
+      expect(stale.decision).toBe('run');
+      expect(stale.headOid).toBe('oid-C');
+      expect(stale.calls).toContain('/files');
 
-      // The head this round was started for is still current: it runs, and it
-      // does reach the file list — the arm above is not skipping everything.
-      const current = run({ eventHead: 'oid-1', currentHead: 'oid-1' });
+      // Same live head, no event head at all: identical outcome. The decision
+      // is a function of the live head only, which is what makes the queue
+      // order unable to lose a head.
+      const noEvent = run({ eventHead: '', liveHead: 'oid-C' });
+      expect(noEvent.status, noEvent.stderr).toBe(0);
+      expect(noEvent.decision).toBe('run');
+      expect(noEvent.headOid).toBe('oid-C');
+
+      // And when the round's own head IS current, same answer again.
+      const current = run({ eventHead: 'oid-C', liveHead: 'oid-C' });
       expect(current.decision).toBe('run');
-      expect(current.calls).toContain('/files');
+      expect(current.headOid).toBe('oid-C');
 
-      // A comment/dispatch round carries no event head, so the guard is inert
-      // and the sponsorship pin remains the only head control.
-      const comment = run({ eventHead: '', currentHead: 'oid-new' });
-      expect(comment.decision).toBe('run');
+      // An unreadable permission is INFRASTRUCTURE, not a skip: the step must
+      // fail so publish-verify's infrastructure notice fires. Exiting 0 with
+      // verdict=skipped is what the automatic silence rule would swallow,
+      // dropping a round with no trace on the PR.
+      const apiDown = run({
+        eventHead: '',
+        liveHead: 'oid-C',
+        env: { STUB_PERM_FAIL: '1' },
+      });
+      expect(apiDown.status).not.toBe(0);
+      expect(apiDown.verdict).toBe('');
+      expect(apiDown.decision).toBe('skip');
+
+      // The API ANSWERED and the author lost write: a real skip, exit 0, and
+      // the reason names the re-sponsorship path. Distinct from the arm above.
+      const lostWrite = run({
+        eventHead: '',
+        liveHead: 'oid-C',
+        env: { STUB_PERM: 'read' },
+      });
+      expect(lostWrite.status, lostWrite.stderr).toBe(0);
+      expect(lostWrite.decision).toBe('skip');
+      expect(lostWrite.verdict).toBe('skipped');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -13251,6 +13305,41 @@ describe('qwen-triage automatic verify on push', () => {
         DOWNLOAD_OUTCOME: 'failure',
       });
       expect(decided).toContain('POST');
+
+      // Superseded BEFORE it started: the group replaced this pending job, so
+      // it ran no step, posted no live status, and pinned no head. A burst of
+      // pushes must not leave one "incomplete — cancelled" notice each.
+      const neverStarted = run({
+        AUTOMATIC_ROUND: 'true',
+        VERDICT: '',
+        VERIFY_RESULT: 'cancelled',
+        DOWNLOAD_OUTCOME: 'failure',
+        VERIFY_JOB_HEAD_OID: '',
+      });
+      expect(neverStarted).toBe('');
+
+      // Cancelled MID-FLIGHT: the head was pinned, so a live status comment may
+      // exist and the round still owes the PR its terminal notice. Same event
+      // shape, same empty verdict — only the fallback-free output separates
+      // them.
+      const midFlight = run({
+        AUTOMATIC_ROUND: 'true',
+        VERDICT: '',
+        VERIFY_RESULT: 'cancelled',
+        DOWNLOAD_OUTCOME: 'failure',
+        VERIFY_JOB_HEAD_OID: 'oid-C',
+      });
+      expect(midFlight).toContain('POST');
+
+      // A requested /verify is never silenced, started or not.
+      const askedCancel = run({
+        AUTOMATIC_ROUND: 'false',
+        VERDICT: '',
+        VERIFY_RESULT: 'cancelled',
+        DOWNLOAD_OUTCOME: 'failure',
+        VERIFY_JOB_HEAD_OID: '',
+      });
+      expect(askedCancel).toContain('POST');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

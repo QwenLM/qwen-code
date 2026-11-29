@@ -43,15 +43,26 @@ The fork precheck (`precheck-pr`) is scoped to `opened`/`ready_for_review`. The 
 
 ### Supersede policy
 
-Same as `qwen-code-pr-review.yml`'s: the per-PR concurrency group keeps `cancel-in-progress: false`, so a push queues behind the in-flight round instead of discarding a report that may be minutes from posting. A group holds one running plus one pending job and a newer pending replaces the older one, so a burst of pushes leaves exactly one queued round — the newest.
+Same as `qwen-code-pr-review.yml`'s: the per-PR concurrency group keeps `cancel-in-progress: false`, so a push queues behind the in-flight round instead of discarding a report that may be minutes from posting. A group holds one running plus one pending job and a newer pending replaces the older one, so a burst of pushes leaves exactly one queued round.
 
-The queued round then compares `github.event.pull_request.head.sha` against the live head in `Resolve PR and snapshot metadata` and skips if it moved. This is a **freshness** guard, not a trust pin: it runs before the file list, the risk screen and the checkout, so a superseded round costs one API call. A trusted head may still move freely between the check and the checkout; the author's write permission is what authorizes it, and that is re-checked.
+**"Newer" means newer to the group, not newer as a push.** Every push runs its own `authorize` job, so verify jobs enter the group in authorize-completion order. With A running and pushes B then C, C's authorize can finish first and queue first; B's then finishes and replaces the pending C. B gets the runner while the live head is already C.
+
+An earlier revision of this PR skipped a round whose event head was stale, on the theory that "a newer round owns that head". Under the ordering above that is false — C's round was the one replaced — and the newest head ended up with **no round at all**, leaving only A's report on the PR.
+
+So an automatic round targets the **live head**, not its event head. `Resolve PR and snapshot metadata` snapshots `headRefOid` live, the checkout takes `refs/pull/N/merge`, the pin step checks the checkout against that snapshot, and the author's write is re-checked against the same live state. Whichever round reaches a runner verifies what is on the PR now, so queue order cannot lose a head. Accepted cost: a superseded round can verify the newest head redundantly with a later round.
 
 ### Report noise
 
 Each round keeps its own comment (the existing per-run marker discipline), so an active PR accumulates one report per round — the same shape `/review` produces.
 
-What an automatic round must **not** do is leave a "not run" notice on every draft push, docs-only typo fix, conflict, or superseded head. `publish-verify` therefore exits silently when `AUTOMATIC_ROUND` is true and the verdict is `skipped` or `n/a`. A requested round still gets the reason, and an automatic round that **failed** or produced a real verdict still posts. None of the silenced outcomes wrote a live status comment (that is written only on `decision=run`), so silence cannot strand a "running" notice.
+`publish-verify` stays silent for an automatic round in exactly two situations:
+
+1. **Nothing to verify** — verdict `skipped` or `n/a` (draft, conflicts, docs-only, uncomputed merge ref, an author who no longer holds write).
+2. **Superseded before it started** — result `cancelled` _and_ `needs.verify.outputs.head_oid` empty. A pending job replaced by a newer push runs no step and posts no live status; without this arm every push in a burst left an "incomplete — cancelled" notice on a PR where nothing failed.
+
+The discriminator for (2) must be a **fallback-free** output. `head_oid` is `${{ steps.pr.outputs.head_oid }}` with no event fallback, so it is empty whenever the resolve step did not write it — under either behaviour GitHub might have for a queued-cancelled job's outputs. `pr_number` falls back to the event number, so it would read non-empty if outputs are evaluated, and the rule would never fire. The resolve step writes `head_oid` **before** any live status comment, so a non-empty value is exactly the set of rounds that may own a "running" notice: those keep their notice and finalize their own status. A requested `/verify` is never silenced in either case.
+
+Silence must not swallow an infrastructure failure. An unreadable author permission at execution time therefore **fails the verify job** with no verdict, which routes to the existing infrastructure notice ("no report, see the run"). Exiting 0 with `verdict=skipped` — the previous behaviour — became invisible once (1) existed. The distinct case where the API _answered_ and the author has lost write stays a real skip.
 
 ### Runner routing
 
@@ -78,15 +89,25 @@ The meta-test that previously pinned producer/consumer `runs-on` equality now pi
 
 ## Verification
 
-- `scripts/tests/qwen-triage-workflow.test.js`: **230 passed, 11 skipped**. Six new arms cover the trigger surface, the two-shape authorization and its concurrency group, PR-number threading, the gate matrix, the freshness guard and the publisher's silence rule.
-- The gate matrix, the freshness guard and the silence rule **execute the real step scripts** against a stubbed `gh`, not a re-statement of them. The gate matrix holds a write commenter and a read author in one scenario, which is what proves the two lanes gate on different principals.
-- **Whole-file revert arm**: restoring `qwen-triage.yml` from the base commit turns all six new arms red; the file was then restored byte-identically (`cmp`).
-- **Single-point mutation**: disabling only the freshness guard (`if false`) is killed by `expected 'run' to be 'skip'` — the arm witnesses the guard itself, not just the stub's field list.
+- `scripts/tests/qwen-triage-workflow.test.js`: **230 passed, 11 skipped**. Six arms cover the trigger surface, the two-shape authorization and its concurrency group, PR-number threading, the gate matrix, live-head targeting and the publisher's silence rule.
+- The gate matrix, the live-head arm and the silence rule **execute the real step scripts** against a stubbed `gh`, not a re-statement of them. The gate matrix holds a write commenter and a read author in one scenario, which is what proves the two lanes gate on different principals.
+- The live-head arm supplies a **stale event head in the environment** as well as the live head, so an implementation that consults an event head is killed even though production no longer sets one. It also carries the two permission arms: an unreadable permission must exit non-zero with no verdict, while a confirmed loss of write exits 0 as a real skip.
+- **Whole-file revert arm**: restoring `qwen-triage.yml` from the base commit turns all six arms red; restoring it from this PR's _first_ revision (`61de6c7c`) turns exactly the three review-fix arms red — `expected 'skip' to be 'run'` (the lost-head bug), `expected 'POST …' to be ''` (the stray cancelled notice) and the event-head pin. The file was restored byte-identically (`cmp`) each time.
+- **Single-point mutation**: reverting only the permission arm to `exit 0` + `verdict=skipped` is killed by `expected +0 not to be +0`, so that arm witnesses the infra routing itself rather than riding on an earlier assertion in the same test.
 - `node scripts/lint.js --actionlint`: exit 0. `check-workflow-size.sh` and `check-ci-budget.mjs` both hold (no new jobs, no timeout change).
 - `scripts/tests/qwen-runner-checkout-workflow.test.js`: 26 passed. Its pool derivation now reads the label list from `.github/actionlint.yaml` instead of matching one pool's name, so `verify` stays covered after the move and a future pool joins automatically.
 - `.github/scripts/qwen-triage-workflow.test.mjs`: **498 passed, 42 failed — byte-identical to the base commit's result on this machine** (the 42 are the flakiness-gate harnesses, which need GNU tools the macOS scripts lane lacks). Zero new failures. Two pins were re-derived there:
   - the cache-version pin, same invariant as the vitest one;
   - `retires author_can_write`, which asserted `perm.env.PR_AUTHOR === undefined` as a proxy for "automatic triage does not gate on the author". `PR_AUTHOR` is back for the verify lane, so the proxy is replaced by the invariant itself: inside the PR branch, both triage decisions are emitted **before** the first author lookup and nothing after it writes `should_run`. The executed counterpart asserts `should_run` stays true for a read author and for an unreadable permission.
+
+### Cross-workflow surfaces checked
+
+A `Qwen Triage` run on every push touches four consumers of this workflow's runs and comments. All four were read; none is affected:
+
+- `qwen-autofix.yml`'s `LOOP_OWNED_LANES` lists `Qwen Triage` and is used as an **exclusion** (`IN($looplanes[]) | not`), so the new runs are ignored by the loop's red/green accounting — they cannot hold it pending or wake it.
+- The loop's trusted-feedback scan excludes comments by bot login. Verify reports are posted by `qwen-code-review-bot` (measured on that account's report comments on PR #18614), which is the `REVIEW_BOT` it filters on. Note the `<!-- qwen-triage:verify -->` marker does **not** match its `qwen-triage ` (space-terminated) pattern — the login filter is what does the work, so a change of publishing identity would turn every report into "trusted human feedback".
+- `ci-flaky-rerun.mjs` targets `Qwen Code CI` only.
+- `qwen-triage-finalize.yml` fires on a `workflow_run` list that does not include `Qwen Triage`.
 
 ### Known limits
 
@@ -95,7 +116,7 @@ The meta-test that previously pinned producer/consumer `runs-on` equality now pi
 
 ## Affected files
 
-- `.github/workflows/qwen-triage.yml` — trigger types, `precheck-pr` action scope, `authorize` lane decision, `verify` `if`/concurrency/routing/PR number/freshness guard, `publish-verify` PR number and silence rule.
+- `.github/workflows/qwen-triage.yml` — trigger types, `precheck-pr` action scope, `authorize` lane decision, `verify` `if`/concurrency/routing/PR number/live-head targeting, the execution-time permission arm's infra routing, `publish-verify` PR number and the two silence rules.
 - `.github/actionlint.yaml` — declare `ecs-verify-pr`.
 - `.github/workflows/.size-baseline` — bump `qwen-triage.yml` for the added rationale.
 - `scripts/tests/qwen-triage-workflow.test.js` — two routing pins re-derived, six new arms.

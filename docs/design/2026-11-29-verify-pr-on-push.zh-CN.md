@@ -43,15 +43,26 @@ fork 预检（`precheck-pr`）被收窄到 `opened`/`ready_for_review`。自动�
 
 ### 取代策略
 
-与 `qwen-code-pr-review.yml` 相同：按 PR 的 concurrency group 保持 `cancel-in-progress: false`，所以一次 push 排在在飞轮次之后，而不是丢弃一份可能几分钟后就要发布的报告。一个 group 只容纳一个运行中加一个排队中的 job，且更新的排队者会取代更旧的那个，所以一串连续 push 最终只留下一个排队轮次——最新的那个。
+与 `qwen-code-pr-review.yml` 相同：按 PR 的 concurrency group 保持 `cancel-in-progress: false`，所以一次 push 排在在飞轮次之后，而不是丢弃一份可能几分钟后就要发布的报告。一个 group 只容纳一个运行中加一个排队中的 job，且更新的排队者会取代更旧的那个，所以一串连续 push 最终只留下一个排队轮次。
 
-排队轮次随后在 `Resolve PR and snapshot metadata` 里把 `github.event.pull_request.head.sha` 与实时 head 比对，若已移动就跳过。这是一道**新鲜度**守卫，不是信任钉扎：它跑在文件清单、风险筛与 checkout 之前，所以被取代的一轮只花一次 API 调用。trusted head 在这道检查与 checkout 之间仍可能移动；授权它的是作者的 write 权限，而那一项会被重新检查。
+**「更新」指的是对 group 更新，不是 push 更新。** 每个 push 各跑自己的 `authorize` job，所以 verify job 进入 group 的顺序是**授权完成顺序**。设 A 在跑，依次推送 B、C：C 的授权可能先完成、先入队；B 的随后完成，就取代仍在排队的 C。等 B 拿到 runner 时，实时 head 已经是 C。
+
+本 PR 的上一版会让「事件 head 已过期」的轮次跳过，理由是「那个 head 由更新的轮次负责」。在上述顺序下这个理由是假的——被取代的正是 C 的轮次——于是最新 head **一轮都没有**，PR 上只剩 A 的报告。
+
+所以自动轮次瞄准的是**实时 head**，不是它的事件 head。`Resolve PR and snapshot metadata` 实时快照 `headRefOid`，checkout 取 `refs/pull/N/merge`，钉扎步骤把 checkout 与该快照比对，作者的 write 也对着同一份实时状态复核。无论哪个轮次拿到 runner，验的都是 PR 此刻的代码，因此入队顺序不可能漏掉 head。已接受的代价：被取代的轮次可能与后续轮次重复验证同一个最新 head。
 
 ### 报告噪声
 
 每一轮保留自己的评论（沿用既有的 per-run marker 纪律），所以活跃 PR 上每轮累积一份报告——与 `/review` 产出的形态相同。
 
-自动轮次**不该**做的，是在每次 draft push、纯文档错别字修复、冲突或被取代的 head 上留一条「未运行」通告。因此 `publish-verify` 在 `AUTOMATIC_ROUND` 为真且判定是 `skipped` 或 `n/a` 时静默退出。被请求的轮次仍然给出原因，而**失败**或产出真实判定的自动轮次仍然发布。被静默的这些结局都没有写过实时状态评论（那只在 `decision=run` 时写），所以静默不会搁浅一条「正在运行」的通告。
+`publish-verify` 对自动轮次只在两种情形静默：
+
+1. **没什么可验** —— 判定为 `skipped` 或 `n/a`（draft、冲突、纯文档、merge ref 未算出、作者已不再持 write）。
+2. **尚未开始就被取代** —— result 为 `cancelled` **且** `needs.verify.outputs.head_oid` 为空。被更新的 push 挤出队列的 pending job 一个步骤都没跑、也没发过实时状态；没有这一条，一串 push 里每个被挤出的任务都会在一个并无失败的 PR 上留一条「incomplete — cancelled」。
+
+情形 2 的判别信号必须是一个**无回退**的输出。`head_oid` 是 `${{ steps.pr.outputs.head_oid }}`，没有事件回退，所以只要 resolve 步骤没写过它，它就是空——无论 GitHub 对「排队即被取消」的 job 的 outputs 采取哪种行为都成立。`pr_number` 会回退到事件里的编号，一旦 outputs 被求值它就非空，这条规则将永远不触发。resolve 步骤写 `head_oid` 的时刻**早于**任何实时状态评论，所以「非空」恰好就是可能拥有一条「正在运行」通告的那批轮次：它们保留通告并收尾自己的状态。被请求的 `/verify` 在两种情形下都不静默。
+
+静默不得吞掉基础设施故障。因此执行期读不到作者权限时**让 verify job 失败**且不写判定，从而走既有的基础设施通告（「无报告，见 run」）。此前的 `exit 0` + `verdict=skipped` 在有了情形 1 之后就变得不可见。与之区分的是 API **给出了答案**、确认作者已失去 write 的情形，那仍是真正的 skip。
 
 ### runner 路由
 
@@ -78,15 +89,25 @@ getCacheVersion(paths, compressionMethod, enableCrossOsArchive)
 
 ## 验证
 
-- `scripts/tests/qwen-triage-workflow.test.js`：**230 通过，11 跳过**。六条新臂覆盖触发面、两形态授权及其 concurrency group、PR 号穿线、闸矩阵、新鲜度守卫、以及发布器静默规则。
-- 闸矩阵、新鲜度守卫与静默规则都是**执行真实步骤脚本**对着打桩的 `gh` 跑，不是对逻辑的重述。闸矩阵在同一场景里同时放入「有 write 的评论者」与「只有 read 的作者」，这正是证明两条车道闸在不同主体上的那一对。
-- **整文件回退臂**：把 `qwen-triage.yml` 还原成基线提交后，六条新臂全部变红；随后文件逐字节还原（`cmp`）。
-- **单点变异**：只禁用新鲜度守卫（`if false`）被 `expected 'run' to be 'skip'` 击杀——该臂见证的是守卫本身，而不只是打桩的字段列表。
+- `scripts/tests/qwen-triage-workflow.test.js`：**230 通过，11 跳过**。六条臂覆盖触发面、两形态授权及其 concurrency group、PR 号穿线、闸矩阵、实时 head 瞄准、以及发布器静默规则。
+- 闸矩阵、实时 head 臂与静默规则都是**执行真实步骤脚本**对着打桩的 `gh` 跑，不是对逻辑的重述。闸矩阵在同一场景里同时放入「有 write 的评论者」与「只有 read 的作者」，这正是证明两条车道闸在不同主体上的那一对。
+- 实时 head 臂在环境里**同时塞入一个过期的事件 head**与实时 head，所以即便生产端已不再设置事件 head，任何去读它的实现仍会被击杀。该臂还承载两条权限臂：读不到权限必须非零退出且不写判定；确认失去 write 则 exit 0 作为真正的 skip。
+- **整文件回退臂**：还原成基线提交后六条臂全部变红；还原成本 PR 的**第一版**（`61de6c7c`）则恰好打红三条评审修复臂——`expected 'skip' to be 'run'`（漏验 head）、`expected 'POST …' to be ''`（多余的取消通告）、以及事件 head 钉扎。每次都逐字节还原（`cmp`）。
+- **单点变异**：只把权限臂改回 `exit 0` + `verdict=skipped`，被 `expected +0 not to be +0` 击杀——该臂见证的是基础设施路由本身，而不是搭同一条测试里更早断言的便车。
 - `node scripts/lint.js --actionlint`：exit 0。`check-workflow-size.sh` 与 `check-ci-budget.mjs` 均通过（没有新增 job，没有改 timeout）。
 - `scripts/tests/qwen-runner-checkout-workflow.test.js`：26 通过。它的池派生现在从 `.github/actionlint.yaml` 读标签清单，而不是匹配某一个池的名字，所以 `verify` 迁池后仍被覆盖，未来新增的池也会自动加入。
 - `.github/scripts/qwen-triage-workflow.test.mjs`：**498 通过、42 失败——与基线提交在本机的结果逐条相同**（那 42 条是抖动门 harness，需要 macOS scripts 车道没有的 GNU 工具）。零新增失败。该套件里重新推导了两条钉扎：
   - 缓存 version 钉扎，与 vitest 那条同一个不变量；
   - `retires author_can_write`，它此前以 `perm.env.PR_AUTHOR === undefined` 作为「自动 triage 不以作者为闸」的代理断言。`PR_AUTHOR` 为 verify 车道回来了，所以代理被换成不变量本身：在 PR 分支内，两个 triage 判定都在第一次作者查询**之前**输出，且其后不再写 `should_run`。执行式对照臂断言「作者只有 read」与「权限读不到」两种情形下 `should_run` 仍为 true。
+
+### 已核查的跨 workflow 面
+
+每次 push 都产生一个 `Qwen Triage` run，会触及本 workflow 的 run 与评论的四个消费方。四个都读过，均不受影响：
+
+- `qwen-autofix.yml` 的 `LOOP_OWNED_LANES` 含 `Qwen Triage`，且用作**排除**（`IN($looplanes[]) | not`），所以新 run 被循环的红/绿 accounting 忽略——既不会把它挂在 pending，也不会唤醒它。
+- 循环的可信反馈扫描按 bot 登录名排除评论。verify 报告由 `qwen-code-review-bot` 发出（在该账号于 PR #18614 上的报告评论上实测），正是它过滤的 `REVIEW_BOT`。注意 `<!-- qwen-triage:verify -->` 这个 marker **不**匹配它的 `qwen-triage `（以空格结尾）模式——起作用的是登录名过滤器，所以一旦发布身份变更，每份报告都会变成「可信人类反馈」。
+- `ci-flaky-rerun.mjs` 只针对 `Qwen Code CI`。
+- `qwen-triage-finalize.yml` 的 `workflow_run` 触发清单不含 `Qwen Triage`。
 
 ### 已知边界
 
@@ -95,7 +116,7 @@ getCacheVersion(paths, compressionMethod, enableCrossOsArchive)
 
 ## 涉及文件
 
-- `.github/workflows/qwen-triage.yml` —— 触发类型、`precheck-pr` 的 action 收窄、`authorize` 的车道判定、`verify` 的 `if`/concurrency/路由/PR 号/新鲜度守卫、`publish-verify` 的 PR 号与静默规则。
+- `.github/workflows/qwen-triage.yml` —— 触发类型、`precheck-pr` 的 action 收窄、`authorize` 的车道判定、`verify` 的 `if`/concurrency/路由/PR 号/实时 head 瞄准、执行期权限臂的基础设施路由、`publish-verify` 的 PR 号与两条静默规则。
 - `.github/actionlint.yaml` —— 声明 `ecs-verify-pr`。
 - `.github/workflows/.size-baseline` —— 为新增的论证文字 bump `qwen-triage.yml` 条目。
 - `scripts/tests/qwen-triage-workflow.test.js` —— 两条路由钉扎重新推导，六条新臂。
