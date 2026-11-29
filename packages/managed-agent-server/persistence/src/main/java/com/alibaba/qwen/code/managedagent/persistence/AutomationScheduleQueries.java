@@ -66,6 +66,10 @@ final class AutomationScheduleQueries {
                 hasMore);
     }
 
+    // MySQL's utf8mb4_bin (the table default of ma_workspace_access and ma_schedule) is PAD SPACE,
+    // so the plain equality alone folds a trailing-space identity onto its unpadded twin. Keep both
+    // conjuncts: the plain equality first so the indexed seek survives (a binary value probing a
+    // VARCHAR index drops that column from the lookup), the cast second so the match is byte-exact.
     private static String workspaceMatch(String column, String identity, boolean h2) {
         String indexedEquality = column + " = " + identity;
         return h2 ? indexedEquality : indexedEquality
