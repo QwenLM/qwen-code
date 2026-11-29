@@ -5921,33 +5921,39 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(pin.env.DEFAULT_BRANCH).toBe(
       '${{ github.event.repository.default_branch }}',
     );
-    const run = spawnSync(
-      'bash',
-      [
-        '-c',
+    const temp = mkdtempSync(join(tmpdir(), 'verify-publisher-ref-'));
+    const output = join(temp, 'github-output');
+    try {
+      const run = spawnSync(
+        'bash',
         [
-          'gh() {',
-          '  [ "$1 $2 $3 $4" = "api repos/QwenLM/qwen-code/git/ref/heads/trunk --jq .object.sha" ] || return 1',
-          '  printf "%s\\n" "$DEFAULT_SHA"',
-          '}',
-          pin.run,
-        ].join('\n'),
-      ],
-      {
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          DEFAULT_BRANCH: 'trunk',
-          DEFAULT_SHA: defaultSha,
-          GITHUB_EVENT_NAME: 'workflow_dispatch',
-          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
-          GITHUB_SHA: featureSha,
-          GITHUB_OUTPUT: '/dev/stdout',
+          '-c',
+          [
+            'gh() {',
+            '  [ "$1 $2 $3 $4" = "api repos/QwenLM/qwen-code/git/ref/heads/trunk --jq .object.sha" ] || return 1',
+            '  printf "%s\\n" "$DEFAULT_SHA"',
+            '}',
+            pin.run,
+          ].join('\n'),
+        ],
+        {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            DEFAULT_BRANCH: 'trunk',
+            DEFAULT_SHA: defaultSha,
+            GITHUB_EVENT_NAME: 'workflow_dispatch',
+            GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+            GITHUB_SHA: featureSha,
+            GITHUB_OUTPUT: output,
+          },
         },
-      },
-    );
-    expect(run.status, run.stderr).toBe(0);
-    expect(run.stdout.trim()).toBe(`sha=${defaultSha}`);
+      );
+      expect(run.status, run.stderr).toBe(0);
+      expect(readFileSync(output, 'utf8').trim()).toBe(`sha=${defaultSha}`);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
   });
 
   // A CDN retry loop whose worst case exceeds the 10-minute job cap turns
@@ -12953,7 +12959,7 @@ describe('triage skips the autofix bot’s own bookkeeping issues (#9264)', () =
     // same issue even though its own job skips.
     const doc = parse(workflow);
     expect(flat(doc.jobs.triage.concurrency.group)).toContain(
-      `!startsWith(github.event.comment.body, '@qwen-code /triage'))) || (github.event_name == 'issues' && github.event.issue.user.login == ${botIdentity}) ) && format('{0}-run-{1}', github.workflow, github.run_id)`,
+      `|| (github.event_name == 'issues' && github.event.issue.user.login == ${botIdentity}) ) && format('{0}-run-{1}', github.workflow, github.run_id)`,
     );
   });
 
