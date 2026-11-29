@@ -95,11 +95,11 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     public boolean externalFilesAllowed(ContextBinding binding) {
-        return externalFilesAvailable() && externalBindingCurrent(binding);
+        return externalFilesAvailable() && externalBindingCurrent(binding, false);
     }
 
     public boolean externalShellAllowed(ContextBinding binding) {
-        return externalShellAvailable() && externalBindingCurrent(binding);
+        return externalShellAvailable() && externalBindingCurrent(binding, true);
     }
 
     /**
@@ -109,11 +109,10 @@ public class JdbcManagedWorkspaceRegistry
      * Shell still requires its own flag and negotiation.
      */
     public boolean externalExecutionAllowed(ContextBinding binding) {
-        return externalFilesAllowed(binding)
-                || externalShellAvailable() && externalBindingCurrent(binding);
+        return externalFilesAllowed(binding) || externalShellAllowed(binding);
     }
 
-    private boolean externalBindingCurrent(ContextBinding binding) {
+    private boolean externalBindingCurrent(ContextBinding binding, boolean requireDurableStorage) {
         if (binding == null || properties == null || externalRegistrations == null
                 || !".".equals(binding.getCwdRelative())
                 || !WorkspaceExecutionProfile.CONTEXT_CONFIG_REF.equals(binding.getContextConfigRef())) {
@@ -129,6 +128,7 @@ public class JdbcManagedWorkspaceRegistry
         }
         var registered = externalRegistrations.find(binding.getTenantId(), binding.getStorageId()).orElse(null);
         return registered != null && binding.getWorkspaceId().equals(registered.tenantWorkspaceId())
+                && (!requireDurableStorage || !registered.ephemeral())
                 && properties.getRuntimeBroker().getExternalProviderId().equals(registered.providerId());
     }
 

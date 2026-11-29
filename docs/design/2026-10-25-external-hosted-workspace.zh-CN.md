@@ -278,12 +278,11 @@ remote191 上指定的公开 files/close E2E（`ExternalPublicFilesE2E`，随第
 
 ### 边界
 
-新增一个独立档案 `hosted-workspace-external-shell/1`，声明 `read_file`、`write_file`、`edit`、`glob`，以及**仅前台**的 `run_shell_command`；Session 钉住 skill 目录时，Turn 另加只读内容的 `skill` 工具。它绝不是 `hosted-workspace-external-files/1` 的重新解释：那个档案继续拒绝所有 Shell 调用，两者靠各自的 capability digest 区分；等 Shell 通道铸造 `EXTERNAL_SHELL_HANDLE_VERSION` 之后两者才不共用 part/handle 版本（目前两者都仍铸造版本 1）。
- 文件档案仍拒绝 Shell 调用。
+新增一个独立档案 `hosted-workspace-external-shell/1`，声明 `read_file`、`write_file`、`edit`、`glob`，以及**仅前台**的 `run_shell_command`；Session 钉住 skill 目录时，Turn 另加只读内容的 `skill` 工具。文件档案仍拒绝 Shell 调用。
 
-它的 capability 是自己的：`sha256("managed-workspace-execution/1;external-shell/1")`，与 terminal capability 一样从规范字符串派生，两侧钉同一个 hex。它的 resource-handle 版本是 **2**，与 files 档案的 **1** 区分开；启动恢复同时接受 1 和 2，这样本切片之前准入的 worker 代次仍可恢复，而新供给一律写 2，`validateHandle` 精确比对。
+两侧都使用 `sha256("managed-workspace-execution/1;external-shell/1")` 作为 Shell 的 capability digest。启动恢复识别两种 resource-handle 版本。按已保存的请求校验时，外部 Shell 要求版本 **2**，外部文件档案要求版本 **1**。
 
-准入要求：选中的 kind 是 `external-workspace`、session 隔离、持久化的已登记外部存储（临时 sandbox 目录直接拒绝——它拿不出 drain 证明）、显式预留 `captureBytes`，以及协商到位的 feature token。它由自己的开关控制——`QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED`，默认 **false**——与 files 开关相互独立，因此打开 files 绝不会顺带打开 Shell。
+准入要求使用 `external-workspace`、Session 隔离和已登记的持久化外部存储，并显式预留 `captureBytes`、协商 feature token。部署须启用外部文件能力和工具结果发布，并使用 `default` 或 `auto-edit` 审批模式。Shell 由独立开关 `QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED` 启用，默认值为 **false**。
 
 本档案上仍然关闭的能力：后台 Shell（`is_background`）、`monitor`、`web_fetch`、hooks/extensions、MCP、子 agent/workspace/snapshot、teams、messages、session commands、plan mode、rewind、memory、automations、channels。Harness 在 Session 准入处拒绝，Broker 在每次 dispatch 再拒一次，worker 自己的前台 ledger 门第三次拒绝。这三道拒绝刻意相互独立：任何一道单独成立就能让这个 placement 保持诚实。Session skills 是唯一例外：钉住 skill 目录的 Turn 声明与 files 档案相同的只读内容 `skill` 工具，目录内容从 Session 的定义引用提供。
 
