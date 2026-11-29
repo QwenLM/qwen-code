@@ -476,13 +476,14 @@ describe('qwen resolve workflow', () => {
   it('isolates review agent state per run', () => {
     const cleanStep = step(reviewJob, 'Clean stale agent state');
     const agentStep = step(reviewJob, 'Run review');
+    const homeAssignment = 'QWEN_HOME="${RUNNER_TEMP:?}/qwen-home"';
 
-    expect(cleanStep).toContain('QWEN_HOME="${RUNNER_TEMP:?}/qwen-home"');
+    expect(cleanStep).toContain(homeAssignment);
     expect(cleanStep).toContain('rm -rf "$QWEN_HOME"');
     expect(cleanStep).toContain('mkdir -p "$QWEN_HOME"');
     expect(cleanStep).toContain('rm -f /tmp/stage-*.md');
     expect(cleanStep).toContain('echo "stale agent state cleaned"');
-    expect(agentStep).toContain("QWEN_HOME: '${{ runner.temp }}/qwen-home'");
+    expect(agentStep).toContain(`export ${homeAssignment}`);
   });
 
   it('allows maintainers to extend review timeout from /review comments', () => {
