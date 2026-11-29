@@ -922,15 +922,11 @@ export function createManager(config, dependencies = {}) {
             signal: controller.signal,
           }).then(
             (output) => {
-              try {
-                const status = output.trim();
-                observation.result =
-                  /^\d+$/.test(status) && Number(status) <= 255
-                    ? { code: Number(status) }
-                    : {};
-              } catch (error) {
-                observation.failure = { error };
-              }
+              const status = output.trim();
+              observation.result =
+                /^\d+$/.test(status) && Number(status) <= 255
+                  ? { code: Number(status) }
+                  : {};
             },
             () => {
               observation.result = {};
@@ -943,8 +939,7 @@ export function createManager(config, dependencies = {}) {
           while (Date.now() < stopAt) {
             // Subscribe once per wait client; polling must not retain a new
             // Promise reaction on a healthy container every second.
-            if (!watching.result && !watching.failure) await wait(1000);
-            if (watching.failure) throw watching.failure.error;
+            if (!watching.result) await wait(1000);
             const result = watching.result;
             if (result) {
               if (result.code !== undefined) {
