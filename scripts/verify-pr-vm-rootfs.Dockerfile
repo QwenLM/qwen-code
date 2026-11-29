@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Production golden rootfs recipe for NIC-less `/verify-pr` microVMs.
-# Build this OCI image in a trusted pipeline, then convert it offline to a
+# Build this OCI image in a trusted pipeline (pinning both the base image
+# digest and the CLI version for reproducibility), then convert it offline to a
 # sanitized read-only ext4 golden image (without loop mounting) via:
 #
 #   docker build -f scripts/verify-pr-vm-rootfs.Dockerfile \
+#     --build-arg BASE_IMAGE=node:22-bookworm@sha256:<pinned-digest> \
 #     --build-arg QWEN_CLI_SPEC=@qwen-code/qwen-code@<pinned-version> \
 #     -t qwen-verify-golden:node22 .
 #   node scripts/verify-pr-vm-image.mjs build-golden \

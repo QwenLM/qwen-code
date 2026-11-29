@@ -1630,15 +1630,116 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
         /hardlink target traverses symlink ancestor/,
       );
 
+      function makePaxRecord(key, value) {
+        const body = ` ${key}=${value}\n`;
+        let len = Buffer.byteLength(body, 'utf8') + 1;
+        while (Buffer.byteLength(`${len}${body}`, 'utf8') !== len) {
+          len = Buffer.byteLength(`${len}${body}`, 'utf8');
+        }
+        return `${len}${body}`;
+      }
+
       const paxGlobalTar = join(root, 'pax-global.tar');
-      const paxPayload = '20 path=../evil.txt\n';
       writeSyntheticTar(paxGlobalTar, [
-        { name: 'pax_global_header', typeflag: 'g', data: paxPayload },
+        {
+          name: 'pax_global_header',
+          typeflag: 'g',
+          data: makePaxRecord('path', '../evil.txt'),
+        },
         { name: 'benign.txt', typeflag: '0', data: 'ok' },
       ]);
       expect(() => validateRootfsTarArchive(paxGlobalTar)).toThrow(
-        /PAX global header must not override path or linkpath/,
+        /PAX global header must not override path/,
       );
+
+      // F1 regression: PAX global `size` shifts GNU tar stride to smuggle a char device
+      const paxGlobalSizeTar = join(root, 'pax-global-size.tar');
+      writeSyntheticTar(paxGlobalSizeTar, [
+        {
+          name: 'pax_global_header',
+          typeflag: 'g',
+          data: makePaxRecord('size', '512'),
+        },
+        { name: 'a.txt', typeflag: '0', data: '' },
+        { name: 'dev/mem', typeflag: '3', data: '' },
+      ]);
+      expect(() => validateRootfsTarArchive(paxGlobalSizeTar)).toThrow(
+        /PAX global header must not override size/,
+      );
+
+      // PAX global/per-file xattr & sparse extensions and malformed records fail closed
+      const paxXattrTar = join(root, 'pax-xattr.tar');
+      writeSyntheticTar(paxXattrTar, [
+        {
+          name: 'pax_x',
+          typeflag: 'x',
+          data: makePaxRecord('SCHILY.xattr.security.capability', 'cap_root'),
+        },
+        { name: 'bin/tool', typeflag: '0', data: 'ok' },
+      ]);
+      expect(() => validateRootfsTarArchive(paxXattrTar)).toThrow(
+        /disallowed key SCHILY\.xattr\.security\.capability/,
+      );
+
+      const paxSparseTar = join(root, 'pax-sparse.tar');
+      writeSyntheticTar(paxSparseTar, [
+        {
+          name: 'pax_x',
+          typeflag: 'x',
+          data: makePaxRecord('GNU.sparse.major', '1'),
+        },
+        { name: 'bin/tool', typeflag: '0', data: 'ok' },
+      ]);
+      expect(() => validateRootfsTarArchive(paxSparseTar)).toThrow(
+        /disallowed key GNU\.sparse\.major/,
+      );
+
+      const paxMalformedTar = join(root, 'pax-malformed.tar');
+      writeSyntheticTar(paxMalformedTar, [
+        { name: 'pax_x', typeflag: 'x', data: 'not-a-valid-pax-record\n' },
+        { name: 'a.txt', typeflag: '0', data: 'ok' },
+      ]);
+      expect(() => validateRootfsTarArchive(paxMalformedTar)).toThrow(
+        /malformed PAX record/,
+      );
+
+      const paxBadSizeTar = join(root, 'pax-bad-size.tar');
+      writeSyntheticTar(paxBadSizeTar, [
+        {
+          name: 'pax_x',
+          typeflag: 'x',
+          data: makePaxRecord('size', 'abc'),
+        },
+        { name: 'a.txt', typeflag: '0', data: 'ok' },
+      ]);
+      expect(() => validateRootfsTarArchive(paxBadSizeTar)).toThrow(
+        /invalid PAX size override/,
+      );
+
+      // Benign PAX global comment (e.g. git archive) and real tar --format=pax/ustar/gnu remain accepted
+      const paxBenignTar = join(root, 'pax-benign.tar');
+      writeSyntheticTar(paxBenignTar, [
+        {
+          name: 'pax_global_header',
+          typeflag: 'g',
+          data: makePaxRecord('comment', 'deadbeef01'),
+        },
+        { name: 'hello.txt', typeflag: '0', data: 'ok' },
+      ]);
+      expect(validateRootfsTarArchive(paxBenignTar).entryCount).toBe(1);
+      for (const fmt of ['ustar', 'pax', 'gnu']) {
+        const fmtTar = join(root, `benign-${fmt}.tar`);
+        const fmtRes = spawnSync(
+          'tar',
+          [`--format=${fmt}`, '-cf', fmtTar, '-C', stage, 'usr/bin/git'],
+          { encoding: 'utf8' },
+        );
+        if (fmtRes.status === 0) {
+          expect(validateRootfsTarArchive(fmtTar).entryCount).toBeGreaterThan(
+            0,
+          );
+        }
+      }
 
       const sparseTar = join(root, 'sparse.tar');
       writeSyntheticTar(sparseTar, [
@@ -1648,12 +1749,51 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
         /disallowed special entry/,
       );
 
+      const stackedPaxTar = join(root, 'stacked-pax.tar');
+      writeSyntheticTar(stackedPaxTar, [
+        {
+          name: 'pax_x1',
+          typeflag: 'x',
+          data: makePaxRecord('comment', 'first'),
+        },
+        {
+          name: 'pax_x2',
+          typeflag: 'x',
+          data: makePaxRecord('comment', 'second'),
+        },
+        { name: 'a.txt', typeflag: '0', data: 'ok' },
+      ]);
+      expect(() => validateRootfsTarArchive(stackedPaxTar)).toThrow(
+        /stacked metadata header/,
+      );
+
+      const badChecksumTar = join(root, 'bad-checksum.tar');
+      const badCsumHdr = Buffer.alloc(512, 0);
+      badCsumHdr.write('corrupt.bin', 0, 100, 'utf8');
+      badCsumHdr.write('0000644\0', 100, 8, 'ascii');
+      badCsumHdr.write('00000000000\0', 124, 12, 'ascii');
+      badCsumHdr.write('000001\0 ', 148, 8, 'ascii');
+      badCsumHdr[156] = '0'.charCodeAt(0);
+      writeFileSync(badChecksumTar, badCsumHdr);
+      expect(() => validateRootfsTarArchive(badChecksumTar)).toThrow(
+        /checksum mismatch/,
+      );
+
       const truncTar = join(root, 'trunc.tar');
       const truncHdr = Buffer.alloc(512, 0);
       truncHdr.write('truncated.bin', 0, 100, 'utf8');
       truncHdr.write('0000644\0', 100, 8, 'ascii');
       truncHdr.write('00000002000\0', 124, 12, 'ascii'); // 1024 bytes declared, 0 present
+      truncHdr.fill(0x20, 148, 156);
       truncHdr[156] = '0'.charCodeAt(0);
+      let truncSum = 0;
+      for (let i = 0; i < 512; i += 1) truncSum += truncHdr[i];
+      truncHdr.write(
+        `${truncSum.toString(8).padStart(6, '0')}\0 `,
+        148,
+        8,
+        'ascii',
+      );
       writeFileSync(truncTar, truncHdr);
       expect(() => validateRootfsTarArchive(truncTar)).toThrow(
         /truncated tar archive entry payload/,

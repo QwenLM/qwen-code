@@ -39,13 +39,20 @@ import subprocess
 import sys
 import tarfile
 import time
+import urllib.parse
 
 SCHEMA_VERSION = "verify-pr-guest-workload-v1"
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,199}$")
 OID_RE = re.compile(r"^[0-9a-f]{40}$")
-TOP_LEVEL_ALLOWED = frozenset(
-    {"report.md", "verdict.txt", "assertions.json", "mutations.json", "comment.md"}
+TOP_LEVEL_CONTRACTED = (
+    "verdict.txt",
+    "assertions.json",
+    "report.md",
+    "comment.md",
+    "mutations.json",
 )
+TOP_LEVEL_ALLOWED = frozenset(TOP_LEVEL_CONTRACTED)
+REDACTED_TOKEN_PLACEHOLDER = "<redacted-round-token>"
 AUTHORITY_FILENAMES = frozenset(
     {"boundary.json", "boundary-gate.json", "execution-record.json"}
 )
@@ -552,19 +559,66 @@ def validate_collected_triad(artifacts_dir):
     return errors
 
 
-def _read_tail_sanitized(file_path, max_bytes):
+def collect_round_tokens(manifest, env=None):
+    """Collects per-round bearer/path tokens that must never appear in collected artifacts."""
+    tokens = []
+    if isinstance(manifest, dict):
+        for section in ("modelProxy", "depGateway"):
+            sub = manifest.get(section)
+            if isinstance(sub, dict):
+                tok = sub.get("token")
+                if isinstance(tok, str) and tok.strip():
+                    tokens.append(tok.strip())
+    source_env = env if env is not None else os.environ
+    api_key = (source_env.get("OPENAI_API_KEY") or "").strip()
+    if api_key:
+        tokens.append(api_key)
+    dep_url = (source_env.get("QWEN_VERIFY_DEP_GATEWAY_URL") or "").strip()
+    m = re.search(r"/t/([^/\s?#]+)", dep_url)
+    if m and m.group(1):
+        tokens.append(m.group(1))
+    # Deduplicate and include URL-encoded forms, sorted longest-first.
+    expanded = set()
+    for tok in tokens:
+        if len(tok) >= 4:
+            expanded.add(tok)
+            encoded = urllib.parse.quote(tok, safe="")
+            if encoded:
+                expanded.add(encoded)
+    return tuple(sorted(expanded, key=len, reverse=True))
+
+
+def redact_round_tokens(text, redact_tokens=()):
+    """Scrubs all per-round model/dependency tokens from collected text/logs."""
+    if not text or not redact_tokens:
+        return text, False
+    out = text
+    for tok in redact_tokens:
+        if tok and tok in out:
+            out = out.replace(tok, REDACTED_TOKEN_PLACEHOLDER)
+    return out, (out != text)
+
+
+def _read_tail_sanitized(file_path, max_bytes, redact_tokens=()):
     if not file_path or not _is_regular_file_nofollow(file_path):
         return None
     size = os.lstat(file_path).st_size
     if size == 0:
         return None
+    # Read an extra 256-byte overlap before redacting so a per-round token
+    # straddling the truncation boundary is still redacted cleanly.
+    overlap = 256
     with open(file_path, "rb") as fp:
         truncated = size > max_bytes
         if truncated:
-            fp.seek(size - max_bytes)
-        raw = fp.read(max_bytes)
+            seek_pos = max(0, size - (max_bytes + overlap))
+            fp.seek(seek_pos)
+            raw = fp.read(max_bytes + overlap)
+        else:
+            raw = fp.read(max_bytes)
     text = raw.decode("utf-8", errors="replace")
     cleaned, _ = sanitize_collector_text(text)
+    cleaned, _ = redact_round_tokens(cleaned, redact_tokens)
     if truncated:
         prefix = f"[truncated to last {max_bytes} bytes of {size} bytes]\n"
         budget = max_bytes - len(prefix.encode("utf-8"))
@@ -600,10 +654,11 @@ def collect_and_sanitize_artifacts(
     max_files=DEFAULT_MAX_COLLECTOR_FILES,
     max_file_bytes=DEFAULT_MAX_FILE_BYTES,
     max_total_bytes=DEFAULT_MAX_TOTAL_BYTES,
+    redact_tokens=(),
 ):
     """Copies collector-allowed regular files from `source_dir` into
-    `artifacts_dir`, stripping ANSI/control bytes and refusing symlinks or
-    host authority filenames.
+    `artifacts_dir`, stripping ANSI/control bytes, scrubbing per-round tokens,
+    and refusing symlinks or host authority filenames.
     """
     art = Path(artifacts_dir)
     art.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -617,6 +672,7 @@ def collect_and_sanitize_artifacts(
         dropped_total += 1
         if len(dropped) < MAX_LOGGED_DROPPED:
             safe_entry, _ = sanitize_collector_text(str(raw_entry))
+            safe_entry, _ = redact_round_tokens(safe_entry, redact_tokens)
             dropped.append(safe_entry[:256])
 
     if source_dir is None:
@@ -661,8 +717,9 @@ def collect_and_sanitize_artifacts(
             out_bytes = data
         else:
             text = data.decode("utf-8", errors="replace")
-            cleaned, changed = sanitize_collector_text(text)
-            if changed:
+            cleaned, ctrl_changed = sanitize_collector_text(text)
+            cleaned, tok_changed = redact_round_tokens(cleaned, redact_tokens)
+            if ctrl_changed or tok_changed:
                 sanitized.append(rel_name)
             out_bytes = cleaned.encode("utf-8")
             if len(out_bytes) > max_file_bytes:
@@ -678,12 +735,37 @@ def collect_and_sanitize_artifacts(
         byte_budget -= len(out_bytes)
         collected.append(rel_name)
 
-    # 1. Top-level contracted files first (highest priority)
+    # 1a. Probe the 5 contracted top-level files directly by name first so a
+    # spam-filled directory (> MAX_SCANDIR_ENTRIES) can never push report.md /
+    # verdict.txt / assertions.json / mutations.json out of the scandir window.
+    probed_top = set()
+    for name in TOP_LEVEL_CONTRACTED:
+        candidate = src / name
+        try:
+            st = os.lstat(candidate)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            probed_top.add(name)
+            record_drop(f"{name}:stat-failed")
+            continue
+        probed_top.add(name)
+        if stat.S_ISLNK(st.st_mode):
+            record_drop(f"{name}:symlink")
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            record_drop(f"{name}:non-regular")
+            continue
+        try_stage(name, candidate, "text")
+
+    # 1b. Scan remaining top-level entries up to the DoS cap for audit diagnostics
     top_entries, top_trunc = _bounded_scandir(src)
     if top_trunc:
         record_drop(f".:directory-scan-truncated-at-{MAX_SCANDIR_ENTRIES}")
     for entry in top_entries:
         name = entry.name
+        if name in probed_top:
+            continue
         try:
             st = os.lstat(entry.path)
         except OSError:
@@ -702,10 +784,7 @@ def collect_and_sanitize_artifacts(
         if name.lower() in AUTHORITY_FILENAMES:
             record_drop(f"{name}:authority-file")
             continue
-        if name not in TOP_LEVEL_ALLOWED:
-            record_drop(f"{name}:disallowed-filename")
-            continue
-        try_stage(name, Path(entry.path), "text")
+        record_drop(f"{name}:disallowed-filename")
 
     # 2. evidence/<NN>-<kebab>.png
     ev_dir = src / "evidence"
@@ -779,6 +858,7 @@ def write_fallback_inconclusive(
     cli_version="unknown",
     skill_sha="000000000000",
     model="",
+    redact_tokens=(),
 ):
     """Writes a `verify-pr-check`-compliant `inconclusive` fallback triad.
 
@@ -801,6 +881,7 @@ def write_fallback_inconclusive(
         else:
             _safe_remove_path(entry.path)
     clean_reason, _ = sanitize_collector_text(str(reason))
+    clean_reason, _ = redact_round_tokens(clean_reason, redact_tokens)
     clean_reason = " ".join(clean_reason.replace("`", "'").split())[:500] or "unknown"
     head_oid = manifest["headRefOid"]
     base_oid = manifest["baseRefOid"]
@@ -931,6 +1012,7 @@ def _write_summary_and_logs(
     stderr_log_path=None,
     max_files=DEFAULT_MAX_COLLECTOR_FILES,
     max_total_bytes=DEFAULT_MAX_TOTAL_BYTES,
+    redact_tokens=(),
 ):
     art = Path(artifacts_dir)
     logs_dir = art / "logs"
@@ -938,6 +1020,7 @@ def _write_summary_and_logs(
 
     raw_summary = json.dumps(summary, indent=2) + "\n"
     clean_summary, _ = sanitize_collector_text(raw_summary)
+    clean_summary, _ = redact_round_tokens(clean_summary, redact_tokens)
     summary_bytes = clean_summary.encode("utf-8")
     (logs_dir / "workload-summary.json").write_bytes(summary_bytes)
 
@@ -959,7 +1042,9 @@ def _write_summary_and_logs(
         ("agent-stderr.log", stderr_log_path),
         ("agent-stdout.log", stdout_log_path),
     ):
-        text = _read_tail_sanitized(src_path, DEFAULT_MAX_AGENT_LOG_BYTES)
+        text = _read_tail_sanitized(
+            src_path, DEFAULT_MAX_AGENT_LOG_BYTES, redact_tokens=redact_tokens
+        )
         if not text:
             continue
         encoded = text.encode("utf-8")
@@ -989,6 +1074,7 @@ def run_workload():
 
     manifest = json.loads((inputs_dir / "manifest.json").read_text(encoding="utf-8"))
     proxy = manifest.get("modelProxy") if isinstance(manifest.get("modelProxy"), dict) else {}
+    round_tokens = collect_round_tokens(manifest, os.environ)
 
     model = (
         proxy.get("model")
@@ -1035,8 +1121,9 @@ def run_workload():
     }
 
     def fail_closed(reason, *, stdout_log=None, stderr_log=None):
+        redacted_reason, _ = redact_round_tokens(str(reason), round_tokens)
         summary["usedFallback"] = True
-        summary["fallbackReason"] = reason
+        summary["fallbackReason"] = redacted_reason
         env_skill = (os.environ.get("QWEN_VERIFY_SKILL_DIGEST") or "").strip()
         fallback_skill = (
             summary["skillSha256"]
@@ -1046,16 +1133,18 @@ def run_workload():
         write_fallback_inconclusive(
             artifacts_dir,
             manifest=manifest,
-            reason=reason,
+            reason=redacted_reason,
             cli_version=summary["cliVersion"],
             skill_sha=fallback_skill,
             model=model,
+            redact_tokens=round_tokens,
         )
         _write_summary_and_logs(
             artifacts_dir,
             summary=summary,
             stdout_log_path=stdout_log,
             stderr_log_path=stderr_log,
+            redact_tokens=round_tokens,
         )
         # Return 0 so guest-runner uploads our trusted inconclusive fallback and
         # agent diagnostic logs instead of discarding artifacts_dir on rc != 0;
@@ -1244,6 +1333,7 @@ def run_workload():
         source_dir,
         artifacts_dir,
         reserved_log_slots=3,  # workload-summary.json + stdout + stderr
+        redact_tokens=round_tokens,
     )
     summary["collectedFiles"] = stage_info["collected"]
     summary["droppedFiles"] = stage_info["dropped"]
@@ -1275,6 +1365,7 @@ def run_workload():
         summary=summary,
         stdout_log_path=stdout_log_path,
         stderr_log_path=stderr_log_path,
+        redact_tokens=round_tokens,
     )
     return 0
 

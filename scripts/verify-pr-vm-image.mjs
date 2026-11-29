@@ -1562,24 +1562,49 @@ function readTarString(buf, offset, length) {
   return (nul === -1 ? slice : slice.subarray(0, nul)).toString('utf8');
 }
 
+function isDisallowedPaxKey(key, isGlobal) {
+  if (
+    key === 'hdrcharset' ||
+    key.startsWith('GNU.sparse.') ||
+    key.startsWith('GNU.dumpdir') ||
+    key.includes('.xattr.') ||
+    key.includes('.acl.')
+  ) {
+    return true;
+  }
+  if (isGlobal && (key === 'path' || key === 'linkpath' || key === 'size')) {
+    return true;
+  }
+  return false;
+}
+
 function parsePaxRecords(data) {
   const out = {};
   let pos = 0;
   while (pos < data.length) {
     const sp = data.indexOf(0x20, pos);
-    if (sp === -1) break;
-    const len = Number.parseInt(data.subarray(pos, sp).toString('ascii'), 10);
-    if (!Number.isSafeInteger(len) || len <= 0 || pos + len > data.length) {
-      break;
+    if (sp === -1) {
+      throw new Error('malformed PAX record: missing length delimiter');
     }
-    const record = data
-      .subarray(sp + 1, pos + len)
-      .toString('utf8')
-      .replace(/\n$/, '');
+    const lenStr = data.subarray(pos, sp).toString('ascii');
+    if (!/^[1-9]\d*$/.test(lenStr)) {
+      throw new Error(`malformed PAX record length: ${JSON.stringify(lenStr)}`);
+    }
+    const len = Number(lenStr);
+    if (
+      !Number.isSafeInteger(len) ||
+      len <= sp - pos + 1 ||
+      pos + len > data.length ||
+      data[pos + len - 1] !== 0x0a
+    ) {
+      throw new Error(`malformed PAX record framing at offset ${pos}`);
+    }
+    const record = data.subarray(sp + 1, pos + len - 1).toString('utf8');
     const eq = record.indexOf('=');
-    if (eq > 0) {
-      out[record.slice(0, eq)] = record.slice(eq + 1);
+    if (eq <= 0) {
+      throw new Error('malformed PAX record: missing keyword=value separator');
     }
+    out[record.slice(0, eq)] = record.slice(eq + 1);
     pos += len;
   }
   return out;
@@ -1609,6 +1634,32 @@ function normalizeTarMemberPath(rawPath, label) {
   }
   return parts;
 }
+
+function verifyTarHeaderChecksum(header) {
+  const raw = header
+    .subarray(148, 156)
+    .toString('ascii')
+    .replace(/\0.*$/, '')
+    .trim();
+  if (!/^[0-7]+$/.test(raw)) {
+    throw new Error('tar archive header has invalid checksum');
+  }
+  const declared = Number.parseInt(raw, 8);
+  let unsignedSum = 0;
+  let signedSum = 0;
+  for (let i = 0; i < 512; i += 1) {
+    const b = i >= 148 && i < 156 ? 0x20 : header[i];
+    unsignedSum += b;
+    signedSum += b < 128 ? b : b - 256;
+  }
+  if (declared !== unsignedSum && declared !== signedSum) {
+    throw new Error(
+      `tar archive header checksum mismatch (declared=${declared}, computed=${unsignedSum})`,
+    );
+  }
+}
+
+const POSIX_USTAR_MAGIC = Buffer.from('ustar\0', 'ascii');
 
 /**
  * Streams through POSIX ustar / PAX / GNU tar headers without reading file
@@ -1650,13 +1701,40 @@ export function validateRootfsTarArchive(tarPath) {
       }
       if (allZero) break;
 
+      verifyTarHeaderChecksum(header);
+
       const typeflag = String.fromCharCode(header[156]);
+      if (
+        (typeflag === 'x' ||
+          typeflag === 'g' ||
+          typeflag === 'L' ||
+          typeflag === 'K') &&
+        paxNext !== null
+      ) {
+        throw new Error(
+          `tar archive contains stacked metadata header (${typeflag}) after unconsumed PAX header`,
+        );
+      }
+      if (typeflag === 'L' && gnuLongName !== null) {
+        throw new Error('tar archive contains duplicate GNU long name header');
+      }
+      if (typeflag === 'K' && gnuLongLink !== null) {
+        throw new Error('tar archive contains duplicate GNU long link header');
+      }
       let size = parseTarSize(header, 124, 12);
       if (paxNext && paxNext.size !== undefined) {
-        const paxSize = Number(paxNext.size);
-        if (Number.isSafeInteger(paxSize) && paxSize >= 0) {
-          size = paxSize;
+        if (!/^(?:0|[1-9]\d*)$/.test(paxNext.size)) {
+          throw new Error(
+            `invalid PAX size override: ${JSON.stringify(paxNext.size)}`,
+          );
         }
+        const paxSize = Number(paxNext.size);
+        if (!Number.isSafeInteger(paxSize) || paxSize < 0) {
+          throw new Error(
+            `PAX size override exceeds safe integer: ${paxNext.size}`,
+          );
+        }
+        size = paxSize;
       }
       const paddedSize = Math.ceil(size / 512) * 512;
       if (offset + paddedSize > fileSize) {
@@ -1675,15 +1753,18 @@ export function validateRootfsTarArchive(tarPath) {
           }
         }
         const parsedPax = parsePaxRecords(paxBuf);
-        if (typeflag === 'x') {
+        const isGlobal = typeflag === 'g';
+        for (const key of Object.keys(parsedPax)) {
+          if (isDisallowedPaxKey(key, isGlobal)) {
+            throw new Error(
+              isGlobal
+                ? `tar archive PAX global header must not override ${key}`
+                : `tar archive PAX extended header contains disallowed key ${key}`,
+            );
+          }
+        }
+        if (!isGlobal) {
           paxNext = parsedPax;
-        } else if (
-          parsedPax.path !== undefined ||
-          parsedPax.linkpath !== undefined
-        ) {
-          throw new Error(
-            'tar archive PAX global header must not override path or linkpath',
-          );
         }
         offset += paddedSize;
         continue;
@@ -1708,7 +1789,8 @@ export function validateRootfsTarArchive(tarPath) {
       }
 
       const rawName = readTarString(header, 0, 100);
-      const prefix = readTarString(header, 345, 155);
+      const isPosixUstar = header.subarray(257, 263).equals(POSIX_USTAR_MAGIC);
+      const prefix = isPosixUstar ? readTarString(header, 345, 155) : '';
       const rawLink = readTarString(header, 157, 100);
       const name =
         paxNext?.path ??

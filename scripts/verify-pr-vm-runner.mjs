@@ -2069,7 +2069,9 @@ export async function runHardwareRound({
         allowedHosts: depGateway.allowedHosts ?? [],
         allowedPorts: depGateway.allowedPorts ?? null,
         allowInsecureHttp: depGateway.allowInsecureHttp === true,
-        allowBlockedIpsForTest: depGateway.allowBlockedIpsForTest === true,
+        // Never populated by CLI `run --config`; programmatic in-process tests only.
+        unsafeDisableIpGuardForTest:
+          depGateway.unsafeDisableIpGuardForTest === true,
         ...(depGateway.resolveHost
           ? { resolveHost: depGateway.resolveHost }
           : {}),

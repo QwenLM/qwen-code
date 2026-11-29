@@ -11,9 +11,11 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
@@ -289,7 +291,7 @@ describe('verify-pr-vm-dep-gateway IP, URL, and DNS-rebinding guards (D3 / §12.
       nonce,
       tokenFile,
       allowInsecureHttp: true,
-      allowBlockedIpsForTest: false,
+      unsafeDisableIpGuardForTest: false,
       mirrors: {
         npm: {
           baseUrl: `http://npm.mirror.test:${upstreamPort}`,
@@ -315,7 +317,7 @@ describe('verify-pr-vm-dep-gateway IP, URL, and DNS-rebinding guards (D3 / §12.
         return [{ address: '127.0.0.1', family: 4 }];
       },
     });
-    // Because 127.0.0.1 is blocked by default when allowBlockedIpsForTest=false,
+    // Because 127.0.0.1 is blocked by default when unsafeDisableIpGuardForTest=false,
     // verify that real IP blocking denies even allowlisted hosts resolving to 127.0.0.1!
     const gwStrictPort = await listenServer(gw);
     const blockedLoopback = await fetch(
@@ -336,7 +338,7 @@ describe('verify-pr-vm-dep-gateway IP, URL, and DNS-rebinding guards (D3 / §12.
       nonce,
       tokenFile,
       allowInsecureHttp: true,
-      allowBlockedIpsForTest: true,
+      unsafeDisableIpGuardForTest: true,
       mirrors: {
         npm: {
           baseUrl: `http://npm.mirror.test:${upstreamPort}`,
@@ -725,17 +727,26 @@ Path(${JSON.stringify(observedPath)}).write_text(json.dumps({
 }))
 
 out = Path(os.environ["QWEN_VERIFY_OUTPUT_DIR"])
-out.mkdir(parents=True, exist_ok=True)
+(out / "logs").mkdir(parents=True, exist_ok=True)
 head = os.environ["QWEN_VERIFY_HEAD_OID"]
+dep_url = os.environ["QWEN_VERIFY_DEP_GATEWAY_URL"]
+api_tok = os.environ["OPENAI_API_KEY"]
+# Simulate npm/CLI leaking both the tokenized dependency URL and model token
+# into stderr, stdout, logs, and report prose — every collected artifact must scrub them.
+sys.stderr.write(f"npm ERR! request to {reg}/missing failed (url={dep_url}) key={api_tok}\\n")
+print(f"stdout trace registry={reg} auth={api_tok}")
+(out / "logs" / "npm-debug.log").write_text(f"fetch {reg}/tiny-pkg token={api_tok}\\n")
 (out / "verdict.txt").write_text("merge-ready\\n")
 (out / "assertions.json").write_text(json.dumps({"pass": 1, "fail": 0, "total": 1}) + "\\n")
-(out / "report.md").write_text(f"merge-ready · 1 passed · 0 failed · 1 total · {head}\\n\\n## Methodology\\n\\n**Boundary.** Hardware-isolated microVM with host allowlist dep-gateway.\\n")
+(out / "report.md").write_text(f"merge-ready · 1 passed · 0 failed · 1 total · {head}\\n\\n## Methodology\\n\\n**Boundary.** Hardware-isolated microVM with host allowlist dep-gateway (debug: {reg}).\\n")
 (out / "comment.md").write_text(f"merge-ready · 1 passed · 0 failed · 1 total · \`{head}\`\\n\\n## Methodology\\n\\n**Boundary.** Hardware-isolated microVM.\\n\\n_— qwen3-coder-plus via Qwen Code /verify-pr (v0.29.0; skill 000000000000)_\\n")
 `,
         { mode: 0o755 },
       );
       chmodSync(fakeCli, 0o755);
 
+      let capturedDepToken = null;
+      let capturedModelToken = null;
       const res = await runHardwareRound({
         contextPath,
         contextSha256,
@@ -760,7 +771,7 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
         },
         depGateway: {
           allowInsecureHttp: true,
-          allowBlockedIpsForTest: true,
+          unsafeDisableIpGuardForTest: true,
           mirrors: {
             npm: {
               baseUrl: `http://npm.mirror.test:${npmPort}`,
@@ -773,8 +784,11 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
           collectorSocketPath,
           inputSocketPath,
           proxyInfo,
+          depGatewayInfo,
           depSocketPath,
         }) => {
+          capturedModelToken = proxyInfo.token;
+          capturedDepToken = depGatewayInfo.token;
           const child = spawn(
             'python3',
             [
@@ -851,6 +865,42 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       );
       expect(runtimeLog.hasDepGateway).toBe(true);
       expect(runtimeLog.depGatewayHealth.ok).toBe(true);
+
+      // Triage Stage 2/3 regression: neither the dependency path token nor the
+      // model proxy token may appear anywhere in the collected artifact vault.
+      expect(capturedDepToken).toBeTruthy();
+      expect(capturedModelToken).toBeTruthy();
+      const collectAllFiles = (dir) => {
+        const out = [];
+        for (const name of readdirSync(dir)) {
+          const full = join(dir, name);
+          if (statSync(full).isDirectory()) out.push(...collectAllFiles(full));
+          else out.push(full);
+        }
+        return out;
+      };
+      const vaultFiles = collectAllFiles(vaultDir);
+      expect(vaultFiles.length).toBeGreaterThanOrEqual(6);
+      let sawRedactedPlaceholder = false;
+      for (const file of vaultFiles) {
+        const content = readFileSync(file, 'utf8');
+        expect(content, `dep token leaked into ${file}`).not.toContain(
+          capturedDepToken,
+        );
+        expect(content, `model token leaked into ${file}`).not.toContain(
+          capturedModelToken,
+        );
+        if (content.includes('<redacted-round-token>')) {
+          sawRedactedPlaceholder = true;
+        }
+      }
+      expect(sawRedactedPlaceholder).toBe(true);
+      expect(
+        readFileSync(join(vaultDir, 'logs', 'agent-stderr.log'), 'utf8'),
+      ).toContain('<redacted-round-token>');
+      expect(
+        readFileSync(join(vaultDir, 'logs', 'npm-debug.log'), 'utf8'),
+      ).toContain('<redacted-round-token>');
 
       // 32-bit AF_VSOCK port alignment (1..0xFFFFFFFE): 70000 accepted, 0xFFFFFFFF rejected
       const highPortManifest = buildInputManifest({

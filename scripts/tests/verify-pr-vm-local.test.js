@@ -646,11 +646,12 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       expect(existsSync(nestedOut)).toBe(false);
 
       // 5. Tampered golden rootfs fails closed against manifest imageSha256 before launching VM
+      chmodSync(manifest, 0o644);
       writeFileSync(
         manifest,
         `${JSON.stringify({ imageSha256: 'f'.repeat(64) })}\n`,
-        { mode: 0o444 },
       );
+      chmodSync(manifest, 0o444);
       const resBadDigest = await runLocalMicrovmRound({
         pr: 18600,
         repo: 'QwenLM/qwen-code',
@@ -677,11 +678,12 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       );
 
       // 6. --skip-prepare refuses --context inside --pr-clone, and --dep-npm-mirror refuses plaintext http://
+      chmodSync(manifest, 0o644);
       writeFileSync(
         manifest,
         `${JSON.stringify({ imageSha256: sha256Text('golden-rootfs-bytes') })}\n`,
-        { mode: 0o444 },
       );
+      chmodSync(manifest, 0o444);
       const inCloneCtx = join(repoDir, 'forged-ctx.json');
       writeFileSync(inCloneCtx, badCtxText, { mode: 0o600 });
       const resInCloneCtx = await runLocalMicrovmRound({

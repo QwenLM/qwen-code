@@ -18,19 +18,19 @@
 ## 2. 安全要求（D3 与 §12.4）
 
 1. **只读固定能力，绝不做任意代理：**
-   - 仅接受 `GET` 与 `HEAD`（`POST`、`PUT`、`PATCH`、`DELETE` 及 `CONNECT` 隧道一律以 `405` / `403` 拒绝）。
+   - 仅接受不带请求体的 `GET` 与 `HEAD`（`POST`、`PUT`、`PATCH`、`DELETE`、带请求体的 `GET`/`HEAD`、`CONNECT` 与 `Upgrade` 隧道一律以 `405` / `400` / `403` 拒绝）。
    - 仅允许访问显式配置的受信任只读镜像（默认涵盖 npm/npmmirror/Maven/Playwright 官方镜像）及其白名单重定向域名。
-   - 转发上游前一律剥离 `Authorization`、`Proxy-Authorization`、`Cookie` 等敏感请求头。
-2. **单轮令牌与销毁吊销：**
-   - 提供免鉴权 `/__health`（返回单轮 `nonce`，不触达任何外网）与路径令牌路由 `/t/<token>/<route>/<path>`（及可选经 `Proxy-Authorization`/`X-Qwen-Dep-Token` 鉴权的白名单绝对 URI `GET`/`HEAD`）。路径令牌天然兼容 `npm_config_registry`、Maven 镜像与 `PLAYWRIGHT_DOWNLOAD_HOST`，无需向 PR 可读的 `.npmrc` 写入凭据，且转发上游前会剥离 `/t/<token>` 前缀。
-   - 复用与 `verify-pr-model-proxy.mjs` 相同的宿主 `tokenFile` 吊销机制（一旦标记 revoked、文件缺失、为符号链接或畸形即 fail-closed 拒绝）。
+   - 转发时一律剥离 `Authorization`、`Proxy-Authorization`、`Cookie` 敏感请求头及动态 `Connection` hop-by-hop 响应头。
+2. **单轮令牌、销毁吊销与产物脱敏：**
+   - 提供免鉴权 `/__health`（返回单轮 `nonce`，不触达任何外网）与路径令牌路由 `/t/<token>/<route>/<path>`（及可选经 `Proxy-Authorization`/`X-Qwen-Dep-Token` 鉴权的白名单绝对 URI `GET`/`HEAD`）。路径令牌天然兼容 `npm_config_registry`、Maven 镜像与 `PLAYWRIGHT_DOWNLOAD_HOST`，无需向 PR 可读的 `.npmrc` 写入凭据；转发上游前会剥离 `/t/<token>` 前缀，且 `guest-workload.py` 会从全部收集报告、汇总与 agent 日志中擦除单轮模型/依赖令牌（含跨尾部截断边界出现）。
+   - 复用与 `verify-pr-model-proxy.mjs` 相同的宿主 `tokenFile` 吊销机制（入口与每次重定向跳转前均复查；一旦标记 revoked、文件缺失、为符号链接或畸形即 fail-closed 拒绝）。
 3. **在 VM 外部强制校验端口、全部解析地址、重定向与 DNS rebinding：**
-   - 默认强制 `https:` 与端口 `443`（明文 `http:` 与自定义端口仅在本地测试显式开启 `allowInsecureHttp: true` 时允许）。
+   - 默认强制 `https:` 与端口 `443`（明文 `http:` 与 `unsafeDisableIpGuardForTest` 仅用于进程内回环单元测试夹具，绝不通过 CLI 或环境变量暴露）。
    - 拒绝在主机名白名单中使用裸 IP 字面量，规范化大小写与尾点，每跳仅做一次 `dns.lookup(hostname, { all: true, verbatim: true })`。
    - 若返回的**任意一个**地址不是公网单播地址，整次请求立即 fail-closed 拒绝：
      - IPv4：`0.0.0.0/8`、`10.0.0.0/8`、`100.64.0.0/10`（CGNAT，含阿里云元数据 `100.100.100.200`）、`127.0.0.0/8`、`169.254.0.0/16`（链路本地，含云元数据 `169.254.169.254`）、`172.16.0.0/12`、`192.0.0.0/24`、`192.0.2.0/24`、`192.168.0.0/16`、`198.18.0.0/15`、`198.51.100.0/24`、`203.0.113.0/24`、`224.0.0.0/4`、`240.0.0.0/4`。
-     - IPv6：`::/128`、`::1/128`、`::ffff:0:0/96`（IPv4 映射）、`::/96`（IPv4 兼容）、`64:ff9b::/96` 与 `64:ff9b:1::/48`（NAT64）、`100::/64`、`2001::/32`（Teredo）、`2001:db8::/32`、`2002::/16`（6to4）、`fc00::/7`（ULA，含 `fd00:ec2::254`）、`fe80::/10`（链路本地）、`ff00::/8`（组播）以及任意带 zone ID（`%iface`）的地址。
-   - **免疫 DNS rebinding：** 通过 `node:https` / `node:http` 的自定义 `lookup` 回调直连已校验的 pinned IP，并将 TLS `servername` 锁定为白名单域名且保持 `rejectUnauthorized: true`，消除二次解析 TOCTOU 窗口。
+     - IPv6：`::/128`、`::1/128`、`::ffff:0:0/96`（IPv4 映射）、`::/96`（IPv4 兼容）、`64:ff9b::/96` 与 `64:ff9b:1::/48`（NAT64）、`100::/64`、`2001::/23`（IETF 特殊用途段，含 Teredo/Benchmarking/ORCHID）、`2001:db8::/32`、`2002::/16`（6to4）、`fc00::/7`（ULA，含 `fd00:ec2::254`）、`fe80::/10`（链路本地）、`ff00::/8`（组播）以及任意带 zone ID（`%iface`）的地址。
+   - **免疫 DNS rebinding：** 禁用连接池（`agent: false`），通过 `node:https` / `node:http` 的自定义 `lookup` 回调直连已校验的 pinned IP，并将 TLS `servername` 锁定为白名单域名且保持 `rejectUnauthorized: true`，消除二次解析 TOCTOU 窗口。
    - **逐跳重定向校验：** 手动处理 `301`/`302`/`303`/`307`/`308`（上限 `maxRedirects = 5`），每一跳均重新执行协议、端口、白名单、一次性全地址 DNS 校验与 pinned-IP 直连。
 4. **有界并发、请求、字节、时间与审计计数：**
    - 限制 `maxConnections`（默认 `16`）、`maxRequests`（默认 `500`）、`maxResponseBytes`（默认 `128 MiB`）、`maxTotalBytes`（默认 `512 MiB`）、`requestTimeoutMs`（默认 `60_000`）与 `idleTimeoutMs`（默认 `30_000`）。

@@ -766,6 +766,15 @@ time.sleep(60)
       let alive = true;
       try {
         process.kill(grandchildPid, 0);
+        // Inside containers without a dedicated init reaper, a SIGKILL'd
+        // grandchild can remain as a zombie ('Z') until PID 1 reaps it.
+        if (existsSync(`/proc/${grandchildPid}/stat`)) {
+          const statLine = readFileSync(`/proc/${grandchildPid}/stat`, 'utf8');
+          const rparen = statLine.lastIndexOf(')');
+          const state =
+            rparen !== -1 ? statLine.slice(rparen + 2, rparen + 3) : '';
+          if (state === 'Z' || state === 'X') alive = false;
+        }
       } catch (err) {
         if (err.code === 'ESRCH') alive = false;
       }
@@ -832,6 +841,11 @@ print(json.dumps({
         );
       }
 
+      // Create a log file whose per-round token straddles the tail-truncation cut
+      const bigLog = join(root, 'straddle.log');
+      const tok = 'tok-secret-0123456789abcdef0123456789abcdef';
+      writeFileSync(bigLog, `${'A'.repeat(1000)}${tok}${'B'.repeat(900)}\n`);
+
       const pyOut = execFileSync(
         'python3',
         [
@@ -844,23 +858,37 @@ stage = mod.collect_and_sanitize_artifacts(${JSON.stringify(srcDir)}, ${JSON.str
 errs = mod.validate_collected_triad(${JSON.stringify(artDir)})
 mod._write_summary_and_logs(${JSON.stringify(artDir)}, summary={"droppedFiles": stage["dropped"], "droppedCount": stage["droppedCount"]})
 raw = open(${JSON.stringify(join(artDir, 'logs', 'workload-summary.json'))}, "rb").read()
+tail_txt = mod._read_tail_sanitized(${JSON.stringify(bigLog)}, 1020, redact_tokens=(${JSON.stringify(tok)},))
 print(json.dumps({
+  "collected": sorted(stage["collected"]),
   "droppedLen": len(stage["dropped"]),
   "droppedCount": stage["droppedCount"],
   "hasDelByte": (0x7f in raw),
   "summaryBytes": len(raw),
   "triadErrors": errs,
+  "tailHasFullTok": (${JSON.stringify(tok)} in tail_txt),
+  "tailHasHalfTok": ("456789abcdef0123456789abcdef" in tail_txt),
+  "tailHasPlaceholder": ("<redacted-round-token>" in tail_txt),
 }))`,
         ],
         { encoding: 'utf8' },
       );
       const res = JSON.parse(pyOut);
+      expect(res.collected).toEqual([
+        'assertions.json',
+        'mutations.json',
+        'report.md',
+        'verdict.txt',
+      ]);
       expect(res.droppedLen).toBeLessThanOrEqual(128);
       expect(res.droppedCount).toBeGreaterThan(128);
       expect(res.hasDelByte).toBe(false);
       expect(res.summaryBytes).toBeLessThan(64 * 1024);
       expect(res.triadErrors.join(';')).toMatch(/coverageClaim/);
       expect(res.triadErrors.join(';')).toMatch(/rows/);
+      expect(res.tailHasFullTok).toBe(false);
+      expect(res.tailHasHalfTok).toBe(false);
+      expect(res.tailHasPlaceholder).toBe(true);
     },
   );
 });

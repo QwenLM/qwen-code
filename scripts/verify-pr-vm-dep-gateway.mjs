@@ -369,7 +369,8 @@ export async function resolveAndValidateHost(
   hostname,
   {
     resolveHost = (h) => dnsLookup(h, { all: true, verbatim: true }),
-    allowBlockedIpsForTest = false,
+    // Strictly for in-process loopback test fixtures; never exposed via CLI or env.
+    unsafeDisableIpGuardForTest = false,
   } = {},
 ) {
   let records;
@@ -401,7 +402,7 @@ export async function resolveAndValidateHost(
         reason: `dns-invalid-address:${address}`,
       };
     }
-    if (!allowBlockedIpsForTest) {
+    if (!unsafeDisableIpGuardForTest) {
       const check = isBlockedIpAddress(address);
       if (check.blocked) {
         return {
@@ -570,7 +571,8 @@ export function createDependencyGateway({
   allowedHosts: extraAllowedHosts = [],
   allowedPorts = null,
   allowInsecureHttp = false,
-  allowBlockedIpsForTest = false,
+  // Strictly for in-process loopback test fixtures; never exposed via CLI or env.
+  unsafeDisableIpGuardForTest = false,
   resolveHost = (h) => dnsLookup(h, { all: true, verbatim: true }),
   maxConnections = DEFAULT_MAX_CONNECTIONS,
   maxRequests = DEFAULT_MAX_REQUESTS,
@@ -727,7 +729,7 @@ export function createDependencyGateway({
 
       const dnsCheck = await resolveAndValidateHost(urlCheck.hostname, {
         resolveHost,
-        allowBlockedIpsForTest,
+        unsafeDisableIpGuardForTest,
       });
       if (settled || req.destroyed || res.destroyed) return;
       if (!dnsCheck.ok) {
