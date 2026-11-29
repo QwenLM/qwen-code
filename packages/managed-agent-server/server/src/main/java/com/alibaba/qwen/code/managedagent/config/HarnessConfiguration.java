@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.harness.HarnessDiscovery;
 import com.alibaba.qwen.code.managedagent.harness.HarnessPoolConnector;
@@ -18,6 +19,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -37,6 +39,18 @@ public class HarnessConfiguration {
         return new SdkHarnessRules();
     }
 
+    public HarnessConnector hostedHarnessConnector(
+            ManagedAgentProperties properties,
+            AgentStateStore sessions,
+            JdbcWorkspaceExecutionStore workspaceExecution,
+            JdbcManagedActionStore actions, JdbcManagedAgentDefinitionStore definitions,
+            JdbcManagedSessionStore resources, JdbcSshWorkspaceStore ssh, JdbcHarnessPlacementStore placements,
+            JdbcManagedSessionSkills skills, ObjectMapper json,
+            JdbcManagedExtensionRecordStore extensionRecords, boolean workPull) {
+        return hostedHarnessConnector(properties, sessions, workspaceExecution, actions, definitions,
+                resources, ssh, placements, skills, json, extensionRecords, workPull, null);
+    }
+
     @Bean(destroyMethod = "close")
     @ConditionalOnProperty(
             prefix = "qwen.managed-agent.harness",
@@ -50,8 +64,10 @@ public class HarnessConfiguration {
             JdbcManagedSessionStore resources, JdbcSshWorkspaceStore ssh, JdbcHarnessPlacementStore placements,
             JdbcManagedSessionSkills skills, @Qualifier("managedAgentObjectMapper") ObjectMapper json,
             JdbcManagedExtensionRecordStore extensionRecords,
-            @Value("${qwen.managed-agent.harness-pull.enabled:false}") boolean workPull) {
+            @Value("${qwen.managed-agent.harness-pull.enabled:false}") boolean workPull,
+            ObjectProvider<HostTurnActionStore> hostActions) {
         BrokerSecurity.checkHarnessTransport(properties);
+        var hostActionStore = hostActions == null ? null : hostActions.getIfAvailable();
         var pool = properties.getHarness().getPool();
         if (workPull && !pool.isEnabled()) {
             throw new IllegalStateException(
@@ -80,6 +96,7 @@ public class HarnessConfiguration {
                             var connector = new QwenHostedHarnessConnector(properties, sessions, workspaceExecution,
                                     actions, definitions, resources, ssh);
                             connector.configureExtensionResources(extensionRecords, json);
+                            connector.configureHostActions(hostActionStore);
                             return connector;
                         }, skills);
                 if (workPull) {
@@ -94,6 +111,7 @@ public class HarnessConfiguration {
         var connector = new QwenHostedHarnessConnector(properties, sessions, workspaceExecution, actions, definitions, resources, ssh);
         connector.configureSessionSkills(skills);
         connector.configureExtensionResources(extensionRecords, json);
+        connector.configureHostActions(hostActionStore);
         return new SdkHarnessBoundary(connector);
     }
 

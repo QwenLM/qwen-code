@@ -135,6 +135,8 @@ public interface HarnessConnector extends AutoCloseable {
 
     public default boolean supportsClientFiles() { return false; }
 
+    public default boolean supportsTurnHostActions() { return false; }
+
     /**
      * Session-aware client-files admission: must answer the same question the
      * register route answers, so the capability is never advertised for a
@@ -336,7 +338,7 @@ public interface HarnessConnector extends AutoCloseable {
     public SourceStream stream(String tenantId, String sessionId, long lastEventId,
             String eventEpoch);
 
-    /** Reads only an existing original attachment; it must never load or take over execution. */
+    /** A cold observation may passively load the original boot, but must never drive continuation. */
     public default SourceStream observeStream(String tenantId, String sessionId, String bootId,
             long lastEventId, String eventEpoch) {
         throw new UnsupportedOperationException("Read-only Harness observation is unavailable");
@@ -431,6 +433,11 @@ public interface HarnessConnector extends AutoCloseable {
      * writes. A connector without attachments holds nothing.
      */
     public default List<AttachedSession> attachedSessions() {
+        return List.of();
+    }
+
+    /** Boot identities this connector can observe without taking over a placement. */
+    public default List<String> observationBootIds() {
         return List.of();
     }
 

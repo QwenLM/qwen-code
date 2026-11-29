@@ -10087,6 +10087,19 @@ class HostedHarnessClientTest {
     }
 
     @Test
+    void refusesHostActionsWithoutTheNegotiatedCapability() {
+        server.createContext("/session", exchange -> sendSessionJson(exchange, 200, sessionJson()));
+        Map<String, Object> block = Map.of("type", "text", "text", "hello");
+        try (HostedHarnessClient client = newClient()) {
+            var request = SubmitHarnessTurn.builder().session(createSession(client)).promptId(PROMPT_ID)
+                    .addContent(block).payloadDigest(SubmitHarnessTurn.computePayloadDigest(List.of(block)))
+                    .hostActions(List.of(Map.of("name", "post_comment"))).build();
+            assertEquals("Hosted Turn host actions are unavailable",
+                    assertThrows(DaemonException.class, () -> client.submitTurn(request)).getMessage());
+        }
+    }
+
+    @Test
     void refusesApprovalSelectionWhenTheHostDidNotAdvertiseIt() {
         server.createContext("/session", exchange -> sendSessionJson(exchange, 200, sessionJson()));
         Map<String, Object> block = Map.of("type", "text", "text", "hello");

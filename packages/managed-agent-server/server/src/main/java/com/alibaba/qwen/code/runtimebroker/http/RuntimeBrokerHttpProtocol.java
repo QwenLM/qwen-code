@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.http;
 
+import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
@@ -51,14 +52,17 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     private final RuntimeBrokerService service;
     private final byte[] authorization;
     private final ExecutorService executor;
+    private final HostTurnActionStore hostActions;
 
-    RuntimeBrokerHttpProtocol(String token, RuntimeBrokerService service) {
+    RuntimeBrokerHttpProtocol(String token, RuntimeBrokerService service,
+            HostTurnActionStore hostActions) {
         if (service == null) {
             throw new IllegalArgumentException("service is required");
         }
         this.authorization = ("Bearer " + BrokerValues.requireId(token, "token"))
                 .getBytes(StandardCharsets.UTF_8);
         this.service = service;
+        this.hostActions = hostActions;
         this.executor = new ThreadPoolExecutor(MAXIMUM_HTTP_THREADS, MAXIMUM_HTTP_THREADS,
                 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(MAXIMUM_QUEUED_REQUESTS),
                 Thread.ofPlatform().daemon().name("runtime-broker-http-", 0).factory(),
@@ -115,6 +119,31 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
                 exchange.setResponseHeader("Cache-Control", "no-store");
                 complete(exchange, service.extensionControl(sessionId, binding, generation,
                         requiredObject(body, "operation", "extension metadata control")), result -> result);
+                return;
+            }
+            if ("POST".equals(exchange.getRequestMethod()) && relative.startsWith("/harness-sessions/")
+                    && relative.endsWith("/host-actions/execute")) {
+                String harnessSessionId = pathId(relative.substring("/harness-sessions/".length(),
+                        relative.length() - "/host-actions/execute".length()));
+                Map<String, Object> body = requestBody(exchange, "host action execute request");
+                requireProtocol(body);
+                JsonCodec.requiredString(body, "requestId", "host action execute request");
+                String bodySessionId = JsonCodec.requiredString(
+                        body, "harnessSessionId", "host action execute request");
+                if (!harnessSessionId.equals(bodySessionId)
+                        || lifecycleAuthority(exchange) != null
+                        || !Set.of("protocolVersion", "requestId", "harnessSessionId", "tenantId",
+                                "workspaceId", "writerId", "writerGeneration", "promptId", "callId",
+                                "actionName", "arguments", "argsDigest").containsAll(body.keySet())) {
+                    throw new RuntimeBrokerException(400, "runtime_request_invalid",
+                            "host action execute request is invalid", false);
+                }
+                if (hostActions == null) {
+                    throw new RuntimeBrokerException(503, "host_action_executor_unavailable",
+                            "Host action execution is unavailable", false);
+                }
+                exchange.setResponseHeader("Cache-Control", "no-store");
+                sendJson(exchange, 200, hostActions.executeFromBroker(harnessSessionId, body));
                 return;
             }
             if ("POST".equals(exchange.getRequestMethod()) && relative.startsWith("/harness-sessions/")

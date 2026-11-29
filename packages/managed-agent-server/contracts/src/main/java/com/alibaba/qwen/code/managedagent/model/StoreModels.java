@@ -398,6 +398,10 @@ public final class StoreModels {
             String turnId) {
     }
 
+    public record HarnessObservationTarget(String tenantId, String sessionId, String turnId,
+            String bootId, String eventEpoch, long placementEpoch) {
+    }
+
     public record ProjectedEvent(String type, Map<String, Object> data,
             boolean terminal, String terminalStatus, String errorCode,
             String errorMessage) {

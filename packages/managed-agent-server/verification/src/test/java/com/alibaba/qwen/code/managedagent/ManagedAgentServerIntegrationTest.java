@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessObservationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MessagePage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
@@ -1531,7 +1532,7 @@ class ManagedAgentServerIntegrationTest {
         if ("hosted_harness_recovery_blocked".equals(recoveryCode)) {
             long due = store.findTurn(tenant, session.sessionId(), turn.turnId()).orElseThrow().retryAfter();
             assertThat(store.findDispatchable(due - 1, 100)).doesNotContain(target);
-            assertThat(store.findDispatchable(due, 100)).contains(target);
+            assertThat(store.findDispatchable(due, 100)).doesNotContain(target);
             assertThat(store.claimTurn(tenant, session.sessionId(), turn.turnId(),
                     "too-soon", Duration.ofMinutes(1))).isEmpty();
             assertThatThrownBy(() -> store.beginOperation(tenant, session.sessionId(),
@@ -1592,7 +1593,11 @@ class ManagedAgentServerIntegrationTest {
         assertThat(store.markTurnRecoveryBlocked(tenant, session.sessionId(), turn.turnId(), "first",
                 "hosted_harness_recovery_blocked", "Awaiting original result")).isTrue();
         jdbc.update("UPDATE ma_turn SET retry_after=0 WHERE tenant_id=?", tenant);
-        var recheck = store.claimTurn(tenant, session.sessionId(), turn.turnId(), "observer", Duration.ofMinutes(1))
+        assertThat(store.claimTurn(tenant, session.sessionId(), turn.turnId(), "observer", Duration.ofMinutes(1)))
+                .isEmpty();
+        var observation = new HarnessObservationTarget(
+                tenant, session.sessionId(), turn.turnId(), "boot", "epoch", 0);
+        var recheck = store.claimHarnessObservation(observation, "observer", Duration.ofMinutes(1))
                 .orElseThrow();
         assertThat(recheck.retryCount()).isZero();
         var terminal = List.of(new HarnessEvent(2, "boot:epoch:2",

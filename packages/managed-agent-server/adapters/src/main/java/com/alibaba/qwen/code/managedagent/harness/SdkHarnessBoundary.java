@@ -173,6 +173,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsTurnHostActions() {
+        return call(delegate::supportsTurnHostActions);
+    }
+
+    @Override
     public boolean supportsClientFiles(SessionRecord session) {
         return call(() -> delegate.supportsClientFiles(session));
     }
@@ -470,6 +475,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public List<AttachedSession> attachedSessions() {
         return call(delegate::attachedSessions);
+    }
+
+    @Override
+    public List<String> observationBootIds() {
+        return call(delegate::observationBootIds);
     }
 
     @Override

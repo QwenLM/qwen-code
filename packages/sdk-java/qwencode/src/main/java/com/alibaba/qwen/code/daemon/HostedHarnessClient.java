@@ -583,6 +583,10 @@ public final class HostedHarnessClient implements AutoCloseable {
         }
         ensureOpen();
         HarnessSessionRef session = requireSessionRef(request.getSession());
+        if (request.getHostActions() != null && !request.getHostActions().isEmpty()
+                && !capabilities().getFeatures().contains("hosted-turn-host-actions/1")) {
+            throw new DaemonException("Hosted Turn host actions are unavailable");
+        }
         if (request.getModelSelection() != null
                 && !capabilities().getFeatures().contains("model-selection/1")) {
             throw new DaemonException("Hosted model selection is unavailable");

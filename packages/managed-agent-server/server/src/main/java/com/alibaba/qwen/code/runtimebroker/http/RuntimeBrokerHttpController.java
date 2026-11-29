@@ -1,11 +1,13 @@
 package com.alibaba.qwen.code.runtimebroker.http;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.hostaction.HostTurnActionStore;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import jakarta.servlet.AsyncContext;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -29,9 +31,9 @@ public final class RuntimeBrokerHttpController implements AutoCloseable {
     private final AtomicBoolean closing = new AtomicBoolean();
 
     public RuntimeBrokerHttpController(ManagedAgentProperties properties,
-            RuntimeBrokerService service) {
+            RuntimeBrokerService service, ObjectProvider<HostTurnActionStore> hostActions) {
         this.protocol = new RuntimeBrokerHttpProtocol(
-                properties.getRuntimeBroker().getToken(), service);
+                properties.getRuntimeBroker().getToken(), service, hostActions.getIfAvailable());
     }
 
     @RequestMapping({ROUTE_PREFIX, ROUTE_PREFIX + "/**"})

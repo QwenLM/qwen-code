@@ -24,6 +24,7 @@ public final class SubmitHarnessTurn {
     private final Map<String, Object> modelSelection;
     private final Map<String, Object> approvalSelection;
     private final String ingestTurnId;
+    private final List<Map<String, Object>> hostActions;
 
     private SubmitHarnessTurn(Builder builder) {
         if (builder.session == null) {
@@ -52,6 +53,7 @@ public final class SubmitHarnessTurn {
         this.modelSelection = builder.modelSelection;
         this.approvalSelection = builder.approvalSelection;
         this.ingestTurnId = builder.ingestTurnId;
+        this.hostActions = builder.hostActions;
     }
 
     public static Builder builder() {
@@ -126,6 +128,8 @@ public final class SubmitHarnessTurn {
 
     Map<String, Object> getApprovalSelection() { return approvalSelection; }
 
+    public List<Map<String, Object>> getHostActions() { return hostActions; }
+
     List<Map<String, Object>> getPromptContent() { return promptContent; }
 
     Map<String, Object> toJson() {
@@ -145,6 +149,9 @@ public final class SubmitHarnessTurn {
         if (ingestTurnId != null) {
             result.put("eventDelivery", Map.of("mode", "ingest", "turnId", ingestTurnId));
         }
+        if (hostActions != null) {
+            result.put("hostActions", hostActions);
+        }
         return result;
     }
 
@@ -158,6 +165,7 @@ public final class SubmitHarnessTurn {
         private Map<String, Object> modelSelection;
         private Map<String, Object> approvalSelection;
         private String ingestTurnId;
+        private List<Map<String, Object>> hostActions;
 
         private Builder() {
         }
@@ -264,6 +272,23 @@ public final class SubmitHarnessTurn {
                         "deadline must be between 1 and 2147483647 milliseconds");
             }
             this.deadlineMillis = millis;
+            return this;
+        }
+
+        public Builder hostActions(List<Map<String, Object>> actions) {
+            if (actions == null || actions.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "hostActions must not be empty");
+            }
+            List<Map<String, Object>> copied = new ArrayList<>(actions.size());
+            for (Map<String, Object> action : actions) {
+                if (action == null || action.isEmpty()) {
+                    throw new IllegalArgumentException(
+                            "hostAction entry must not be empty");
+                }
+                copied.add(JsonSupport.immutableObject(action));
+            }
+            this.hostActions = Collections.unmodifiableList(copied);
             return this;
         }
 

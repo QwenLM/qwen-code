@@ -308,6 +308,27 @@ async function fixture(
   );
 }
 
+it.each([409, 502])(
+  'does not retry an explicit host action HTTP %s',
+  async (code) => {
+    const handle = vi.fn(() => ({
+      code,
+      body: { code: 'host_action_refused' },
+    }));
+    const broker = await fixture(handle);
+    await expect(
+      broker.executeHostAction({
+        promptId: 'prompt',
+        callId: 'call',
+        actionName: 'post_comment',
+        arguments: {},
+        argsDigest: 'digest',
+      }),
+    ).rejects.toMatchObject({ status: code, code: 'host_action_refused' });
+    expect(handle).toHaveBeenCalledTimes(1);
+  },
+);
+
 function runtimeResponse(provisionerKind?: unknown) {
   return {
     ...identity,
