@@ -1888,6 +1888,17 @@ describe('qwen-triage: container proxy env', () => {
       assert.ok(step, `${jobName} must publish the lowercase aliases`);
       assert.ok(step.run.includes("printf '%s_proxy=%s\\n'"), jobName);
     }
+    // triage alone falls back to ubuntu-latest under the kill-switch, where
+    // nothing listens on the host bridge: its proxy must ride the same guard
+    // so the emergency path degrades to a direct connection, not a refusal.
+    for (const key of Object.keys(expected)) {
+      assert.ok(
+        doc.jobs.triage.env[key]?.includes(
+          "vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'",
+        ),
+        `triage ${key} must be gated on the kill-switch`,
+      );
+    }
     for (const producer of [cacheProducerDoc, mavenRepoProducerDoc]) {
       assert.deepEqual(producer.jobs.save.env, expected);
     }

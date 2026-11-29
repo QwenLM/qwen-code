@@ -125,6 +125,20 @@ function ecsProxyEnv() {
   };
 }
 
+// `triage` shares its runs-on kill-switch with the proxy: under
+// MAINTAINER_ECS_RUNNER_DISABLED it runs on ubuntu-latest, which has no host
+// bridge, so the endpoint must collapse to empty rather than refuse.
+function ecsProxyEnvOnKillSwitch() {
+  const gate = (name) =>
+    `\${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && vars.${name} || '' }}`;
+  return {
+    HTTP_PROXY: gate('QWEN_ECS_CONTAINER_PROXY'),
+    HTTPS_PROXY: gate('QWEN_ECS_CONTAINER_PROXY'),
+    ALL_PROXY: gate('QWEN_ECS_CONTAINER_PROXY'),
+    NO_PROXY: gate('QWEN_ECS_CONTAINER_NO_PROXY'),
+  };
+}
+
 function expectLowercaseProxyBootstrap(configuredJob) {
   const bootstrap = configuredJob.steps.find(
     (candidate) => candidate.name === 'Configure lowercase proxy aliases',
@@ -12118,8 +12132,12 @@ describe('qwen-triage pnpm store producer', () => {
     );
     // An unset variable stays empty so existing directly connected runners
     // retain their behavior; protected hosts opt in with these repo vars.
+    // `triage` is the only lane with the kill-switch fallback, so it is the
+    // only one whose proxy must collapse on the hosted arm.
     for (const jobName of ['triage', 'tmux-testing', 'verify']) {
-      expect(workflows.jobs[jobName].env).toEqual(ecsProxyEnv());
+      expect(workflows.jobs[jobName].env).toEqual(
+        jobName === 'triage' ? ecsProxyEnvOnKillSwitch() : ecsProxyEnv(),
+      );
       expect(workflows.jobs[jobName].container.env).toBeUndefined();
       expectLowercaseProxyBootstrap(workflows.jobs[jobName]);
     }
