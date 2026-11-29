@@ -28,7 +28,11 @@ import {
   parseContextUsageMessage,
 } from './ContextUsageMessage';
 import type { DaemonContextMemoryDetail } from '@qwen-code/web-shell/daemon-react-sdk';
-import { StatsMessage, parseStatsMessage } from './StatsMessage';
+import {
+  StatsMessage,
+  formatDuration,
+  parseStatsMessage,
+} from './StatsMessage';
 import { StatusMessage, parseStatusMessage } from './StatusMessage';
 import { useDaemonStatusCards } from './daemon-status-cards-context';
 import { GoalStatusMessage, parseGoalStatusMessage } from './GoalStatusMessage';
@@ -198,16 +202,56 @@ export const SystemMessage = memo(function SystemMessage({
   }, [content, flashCopied]);
   if (source === 'background_notification_turn_started') {
     const turn = parseBackgroundTurn(data);
-    const backgroundTask = (
-      data as
-        | {
-            backgroundTask?: {
-              status?: string;
-              fromSession?: { sessionId?: unknown; workspaceCwd?: unknown };
-            };
-          }
-        | undefined
-    )?.backgroundTask;
+    const recordData = data as
+      | {
+          durationMs?: unknown;
+          backgroundTask?: {
+            status?: string;
+            description?: string;
+            commandLabel?: string;
+            fromSession?: { sessionId?: unknown; workspaceCwd?: unknown };
+          };
+        }
+      | undefined;
+    const backgroundTask = recordData?.backgroundTask;
+    const rawDescription =
+      typeof backgroundTask?.description === 'string'
+        ? backgroundTask.description.trim()
+        : '';
+    const rawCommandLabel =
+      typeof backgroundTask?.commandLabel === 'string'
+        ? backgroundTask.commandLabel.trim()
+        : '';
+    const displayLabel =
+      turn?.label ??
+      (rawDescription || rawCommandLabel || undefined) ??
+      turn?.kind ??
+      content;
+    const detailsTurn =
+      turn && !turn.label && displayLabel !== turn.kind
+        ? { ...turn, label: displayLabel }
+        : turn;
+    const durationMs =
+      typeof recordData?.durationMs === 'number' &&
+      Number.isFinite(recordData.durationMs) &&
+      recordData.durationMs > 0
+        ? recordData.durationMs
+        : undefined;
+    // Only format wall-clock time for real epoch timestamps (year 2000+),
+    // keeping small synthetic fixture timestamps clean.
+    const clockText =
+      turn && turn.startedAt >= 946_684_800_000
+        ? (() => {
+            const d = new Date(turn.startedAt);
+            return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+          })()
+        : undefined;
+    const timingMeta = [
+      durationMs !== undefined ? formatDuration(durationMs) : undefined,
+      clockText,
+    ]
+      .filter(Boolean)
+      .join(' · ');
     // A reply from another session opens that session, not task details.
     const fromSession = backgroundTask?.fromSession;
     const openFromSession =
@@ -218,7 +262,7 @@ export const SystemMessage = memo(function SystemMessage({
               ...(typeof fromSession.workspaceCwd === 'string'
                 ? { workspaceCwd: fromSession.workspaceCwd }
                 : {}),
-              title: turn.label ?? turn.kind,
+              title: displayLabel,
             })
         : undefined;
     const taskStatus = backgroundTask?.status;
@@ -271,12 +315,17 @@ export const SystemMessage = memo(function SystemMessage({
         <span aria-hidden="true" className="text-muted-foreground">
           ·
         </span>
-        <span
-          className="min-w-0 flex-1 truncate"
-          title={turn?.label ?? turn?.kind ?? content}
-        >
-          {turn?.label ?? turn?.kind ?? content}
+        <span className="min-w-0 flex-1 truncate" title={displayLabel}>
+          {displayLabel}
         </span>
+        {timingMeta && (
+          <span
+            className="shrink-0 text-xs text-muted-foreground tabular-nums"
+            data-background-turn-meta
+          >
+            {timingMeta}
+          </span>
+        )}
         <span className="ml-auto flex shrink-0 items-center gap-2">
           {onLocateBackgroundSource && turn?.toolUseId && (
             <Button
@@ -292,14 +341,18 @@ export const SystemMessage = memo(function SystemMessage({
           )}
           {/* A peer turn has no task behind it to show the details of. */}
           {(openFromSession ||
-            (backgroundDetails && turn && turn.kind !== 'peer')) && (
+            (backgroundDetails &&
+              detailsTurn &&
+              detailsTurn.kind !== 'peer')) && (
             <Button
               type="button"
               variant="ghost"
               size="sm"
               className="h-auto gap-1 p-0 font-normal text-muted-foreground hover:bg-transparent hover:text-foreground"
               onClick={() =>
-                openFromSession ? openFromSession() : backgroundDetails?.(turn!)
+                openFromSession
+                  ? openFromSession()
+                  : backgroundDetails?.(detailsTurn!)
               }
             >
               <FileTextIcon size={12} aria-hidden="true" />

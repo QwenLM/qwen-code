@@ -89,9 +89,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // (component CSS 1,911,270 bytes). Adding the Web Shell /autofix-pr entry
 // point EN/ZH-CN catalog entries (#18607) brings the merged tree from its
 // 2,159,198-byte base build to 2,165,146 bytes (+5,948 bytes; component CSS
-// unchanged at 1,911,270 bytes). Retain the house warning and hard-ceiling
-// margins of 713 and 1,713 bytes (2,165,859 / 2,166,859).
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_165_146;
+// unchanged at 1,911,270 bytes). Adding consecutive background wakeup round
+// folding, shell task identity/timing cues, and their EN/ZH-CN catalog entries
+// on top of 0884e1edf76 brings the merged tree to 2,174,749 bytes (+9,603
+// bytes; component CSS 1,914,693 bytes; third-party input mix unchanged and
+// FORBIDDEN_DOCUMENT_INPUTS passes). Retain the house warning and hard-ceiling
+// margins of 713 and 1,713 bytes (2,175,462 / 2,176,462).
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_174_749;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

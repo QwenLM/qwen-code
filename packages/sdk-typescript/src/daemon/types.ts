@@ -3952,6 +3952,7 @@ export interface DaemonSessionShellTaskStatus {
   pid?: number;
   exitCode?: number;
   error?: string;
+  toolUseId?: string;
 }
 
 export interface DaemonSessionMonitorTaskStatus {
@@ -4258,6 +4259,8 @@ export interface DaemonSessionTaskRuntimeStatus {
   taskId: string;
   /** Null when the task is unknown/evicted or is not a shell task. */
   runtime: DaemonSessionShellTaskRuntime | null;
+  /** Reconstructed terminal shell task metadata when evicted from memory. */
+  task?: DaemonSessionShellTaskStatus;
 }
 
 export interface DaemonSessionAgentsStatus {

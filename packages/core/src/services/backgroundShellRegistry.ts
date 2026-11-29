@@ -19,6 +19,7 @@
  */
 
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 import type { TaskBase, TaskRegistration } from '../agents/tasks/types.js';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
@@ -204,6 +205,8 @@ export interface ShellTask extends TaskBase {
    * window; always equals `outputFile`.
    */
   outputPath: string;
+  /** Tool call ID that launched or promoted this background shell. */
+  toolUseId?: string;
 }
 
 /**
@@ -220,13 +223,14 @@ export type BackgroundShellEntry = ShellTask;
  *     `AgentTaskRegistration` / `MonitorTaskRegistration`, which require
  *     callers to pass `outputFile` directly — this is a one-release
  *     transitional concession until `outputPath` is removed)
- *   - synthesizes `description` from `command` (shells have no separate
- *     human label).
+ *   - falls back `description` to `command` when no human label was supplied.
  */
 export type ShellTaskRegistration = Omit<
   TaskRegistration<ShellTask>,
   'description' | 'outputFile'
->;
+> & {
+  description?: string;
+};
 
 /**
  * Derives the status sidecar path from an entry's output path:
@@ -240,6 +244,132 @@ export function statusFilePathFor(outputFile: string): string {
     : `${outputFile}.status`;
 }
 
+export interface PersistedShellTaskSidecar {
+  id: string;
+  status: Exclude<BackgroundShellStatus, 'running'>;
+  command: string;
+  description: string;
+  cwd: string;
+  startTime: number;
+  endTime?: number;
+  pid?: number;
+  exitCode?: number;
+  error?: string;
+  toolUseId?: string;
+  outputFile: string;
+}
+
+const VALID_SHELL_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+const MAX_STATUS_SIDECAR_BYTES = 64 * 1024;
+
+function parseSidecarTimestamp(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value !== 'string') return undefined;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/**
+ * Reads a persisted terminal shell status sidecar (`shell-<id>.status`) from
+ * the session's background-shells directory when the entry has been evicted
+ * from the in-memory registry past {@link MAX_RETAINED_TERMINAL_SHELLS}.
+ *
+ * Refuses symlinks, path traversal, oversized files, and non-terminal
+ * (`running`) sidecars so orphaned files from crashed processes cannot expose
+ * live controls or probe reused PIDs.
+ */
+export function readEvictedShellTaskFromDisk(
+  outputDir: string,
+  shellId: string,
+): PersistedShellTaskSidecar | null {
+  if (!VALID_SHELL_ID_PATTERN.test(shellId)) return null;
+  const resolvedDir = path.resolve(outputDir);
+  const outputFile = path.resolve(resolvedDir, `shell-${shellId}.output`);
+  const statusPath = statusFilePathFor(outputFile);
+  if (path.dirname(statusPath) !== resolvedDir) return null;
+
+  let fd: number | undefined;
+  try {
+    fd = openSyncNoFollow(statusPath);
+    const stat = fs.fstatSync(fd);
+    if (
+      !stat.isFile() ||
+      stat.size <= 0 ||
+      stat.size > MAX_STATUS_SIDECAR_BYTES
+    ) {
+      return null;
+    }
+    const buf = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const read = fs.readSync(fd, buf, offset, stat.size - offset, offset);
+      if (read <= 0) break;
+      offset += read;
+    }
+    const parsed = JSON.parse(
+      buf.subarray(0, offset).toString('utf8'),
+    ) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    const status = parsed['status'];
+    if (
+      parsed['id'] !== shellId ||
+      (status !== 'completed' && status !== 'failed' && status !== 'cancelled')
+    ) {
+      return null;
+    }
+    const command = parsed['command'];
+    const cwd = parsed['cwd'];
+    const startTime = parseSidecarTimestamp(parsed['startTime']);
+    if (
+      typeof command !== 'string' ||
+      typeof cwd !== 'string' ||
+      startTime === undefined
+    ) {
+      return null;
+    }
+    const endTime = parseSidecarTimestamp(parsed['endTime']);
+    const rawDescription =
+      typeof parsed['description'] === 'string'
+        ? parsed['description'].trim()
+        : '';
+    return {
+      id: shellId,
+      status,
+      command,
+      description: rawDescription || command,
+      cwd,
+      startTime,
+      ...(endTime !== undefined ? { endTime } : {}),
+      ...(typeof parsed['pid'] === 'number' && Number.isFinite(parsed['pid'])
+        ? { pid: parsed['pid'] }
+        : {}),
+      ...(typeof parsed['exitCode'] === 'number' &&
+      Number.isFinite(parsed['exitCode'])
+        ? { exitCode: parsed['exitCode'] }
+        : {}),
+      ...(typeof parsed['error'] === 'string'
+        ? { error: parsed['error'] }
+        : {}),
+      ...(typeof parsed['toolUseId'] === 'string' && parsed['toolUseId']
+        ? { toolUseId: parsed['toolUseId'] }
+        : {}),
+      outputFile,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close errors on read-only fd.
+      }
+    }
+  }
+}
+
 /** Fires when a new entry is registered. */
 export type BackgroundShellRegisterCallback = (entry: ShellTask) => void;
 
@@ -249,6 +379,7 @@ export interface ShellNotificationMeta {
   exitCode?: number;
   todoWorkChainId?: string;
   sourceTurnId?: string;
+  toolUseId?: string;
 }
 
 export type BackgroundShellNotificationCallback = (
@@ -333,9 +464,8 @@ export class BackgroundShellRegistry {
     const entry = registration as ShellTask;
     entry.id = registration.shellId;
     entry.kind = 'shell';
-    // Shells have no separate description field; the command serves as
-    // the human label rendered in the dialog/pill.
-    entry.description = registration.command;
+    const trimmedDescription = registration.description?.trim();
+    entry.description = trimmedDescription || registration.command;
     entry.outputFile = registration.outputPath;
     entry.outputOffset = 0;
     entry.notified = false;
@@ -479,6 +609,10 @@ export class BackgroundShellRegistry {
       startTime: new Date(entry.startTime).toISOString(),
       updatedAt: new Date().toISOString(),
     };
+    if (entry.description && entry.description !== entry.command) {
+      payload['description'] = entry.description;
+    }
+    if (entry.toolUseId !== undefined) payload['toolUseId'] = entry.toolUseId;
     if (entry.pid !== undefined) payload['pid'] = entry.pid;
     if (entry.endTime !== undefined) {
       payload['endTime'] = new Date(entry.endTime).toISOString();
@@ -544,7 +678,9 @@ export class BackgroundShellRegistry {
         : entry.status === 'failed'
           ? 'failed'
           : 'was cancelled';
-    const commandLabel = truncateNotificationLabel(entry.command);
+    const commandLabel = truncateNotificationLabel(
+      entry.description || entry.command,
+    );
     const commandForModel = truncateCommandForModel(entry.command);
     const displayText = `Background shell "${commandLabel}" ${statusText}.`;
 
@@ -591,6 +727,7 @@ export class BackgroundShellRegistry {
       exitCode: entry.exitCode,
       todoWorkChainId: entry.todoWorkChainId,
       sourceTurnId: entry.sourceTurnId,
+      toolUseId: entry.toolUseId,
     };
 
     try {

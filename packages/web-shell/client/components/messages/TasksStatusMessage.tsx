@@ -267,7 +267,7 @@ function rowLabel(
       // a background parent blocks that parent, not the user).
       return blocking ? `[blocking] ${task.label}` : task.label;
     case 'shell':
-      return `[shell] ${task.command}`;
+      return `[shell] ${task.description || task.command}`;
     case 'monitor':
       return `[monitor] ${task.description}`;
     case 'workflow':
@@ -1470,7 +1470,10 @@ export function ShellTaskDetail({
       <div className={styles.monitorOverview}>
         <div className={styles.monitorHeadingRow}>
           <div className={styles.monitorDescription}>
-            {t('tasks.kind.shell')}
+            {currentTask.description &&
+            currentTask.description.trim() !== currentTask.command.trim()
+              ? currentTask.description
+              : t('tasks.kind.shell')}
           </div>
           <div className={styles.monitorStatusActions}>
             <Badge
@@ -1691,7 +1694,17 @@ function formatClockTime(timestamp: number, language: string): string {
  * truncates it, so use the executable's basename (`/opt/homebrew/.../mariadbd`
  * becomes `mariadbd`) and fall back to the first line.
  */
-export function shellTaskPanelTitle(command: string): string {
+export function shellTaskPanelTitle(
+  command: string,
+  description?: string,
+): string {
+  const normalizedDesc = description?.replace(/\s+/g, ' ').trim();
+  const normalizedCmd = command.replace(/\s+/g, ' ').trim();
+  if (normalizedDesc && normalizedDesc !== normalizedCmd) {
+    return normalizedDesc.length > 48
+      ? `${normalizedDesc.slice(0, 47)}…`
+      : normalizedDesc;
+  }
   const firstLine = command.split(/\r?\n/, 1)[0]?.trim() ?? '';
   const tokens = firstLine.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
   let index = 0;

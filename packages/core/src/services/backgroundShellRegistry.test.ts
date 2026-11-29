@@ -23,6 +23,7 @@ import {
   BackgroundShellRegistry,
   MAX_NOTIFICATION_OUTPUT_TAIL_BYTES,
   MAX_RETAINED_TERMINAL_SHELLS,
+  readEvictedShellTaskFromDisk,
   statusFilePathFor,
   type ShellTaskRegistration,
 } from './backgroundShellRegistry.js';
@@ -1051,7 +1052,148 @@ describe('BackgroundShellRegistry', () => {
       expect(() => reg.register(e)).not.toThrow();
       expect(() => reg.complete('a', 0, 2000)).not.toThrow();
     });
+
+    it('preserves human description and toolUseId on entries, notifications, and sidecars', () => {
+      const cb = vi.fn();
+      reg.setNotificationCallback(cb);
+      const e = makeDirEntry({
+        shellId: 'bg_stage20',
+        command: 'sleep 590\ngh run view 123',
+        description: '  Capture review-pr completion (stage 20)  ',
+        toolUseId: 'call_stage20',
+      });
+      reg.register(e);
+      const registered = reg.get('bg_stage20');
+      expect(registered?.description).toBe(
+        'Capture review-pr completion (stage 20)',
+      );
+      expect(registered?.toolUseId).toBe('call_stage20');
+
+      reg.complete('bg_stage20', 0, 2000);
+      expect(cb).toHaveBeenCalledTimes(1);
+      const [displayText, modelText, meta] = cb.mock.calls[0]!;
+      expect(displayText).toContain('Capture review-pr completion (stage 20)');
+      expect(modelText).toContain('Capture review-pr completion (stage 20)');
+      expect(meta.toolUseId).toBe('call_stage20');
+
+      const status = readStatus(e.statusPath);
+      expect(status['description']).toBe(
+        'Capture review-pr completion (stage 20)',
+      );
+      expect(status['toolUseId']).toBe('call_stage20');
+    });
+
+    it('falls back description to command when description is blank', () => {
+      const e = makeDirEntry({
+        shellId: 'bg_blank',
+        command: 'echo hi',
+        description: '   ',
+      });
+      reg.register(e);
+      expect(reg.get('bg_blank')?.description).toBe('echo hi');
+      expect(readStatus(e.statusPath)).not.toHaveProperty('description');
+    });
   });
+});
+
+describe('readEvictedShellTaskFromDisk', () => {
+  let tmpDirs: string[] = [];
+  const makeTempDir = (): string => {
+    const d = mkdtempSync(join(tmpdir(), 'bg-shell-evict-test-'));
+    tmpDirs.push(d);
+    return d;
+  };
+  afterEach(() => {
+    for (const d of tmpDirs) rmSync(d, { recursive: true, force: true });
+    tmpDirs = [];
+  });
+
+  it('reads a terminal status sidecar with description and toolUseId', () => {
+    const dir = makeTempDir();
+    const outputFile = join(dir, 'shell-bg_old1.output');
+    writeFileSync(
+      statusFilePathFor(outputFile),
+      JSON.stringify({
+        id: 'bg_old1',
+        status: 'completed',
+        command: 'sleep 590 && gh run view',
+        description: 'Capture review-pr completion (stage 1)',
+        toolUseId: 'call_stage1',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+        endTime: '2026-11-29T05:30:00.000Z',
+        pid: 12345,
+        exitCode: 0,
+      }),
+    );
+    const parsed = readEvictedShellTaskFromDisk(dir, 'bg_old1');
+    expect(parsed).toEqual({
+      id: 'bg_old1',
+      status: 'completed',
+      command: 'sleep 590 && gh run view',
+      description: 'Capture review-pr completion (stage 1)',
+      toolUseId: 'call_stage1',
+      cwd: '/repo',
+      startTime: Date.parse('2026-11-29T05:20:00.000Z'),
+      endTime: Date.parse('2026-11-29T05:30:00.000Z'),
+      pid: 12345,
+      exitCode: 0,
+      outputFile,
+    });
+  });
+
+  it('refuses non-terminal (running), traversal, mismatched-id, and oversized sidecars', () => {
+    const dir = makeTempDir();
+    writeFileSync(
+      join(dir, 'shell-bg_run.status'),
+      JSON.stringify({
+        id: 'bg_run',
+        status: 'running',
+        command: 'sleep 10',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+      }),
+    );
+    expect(readEvictedShellTaskFromDisk(dir, 'bg_run')).toBeNull();
+    expect(readEvictedShellTaskFromDisk(dir, '../escape')).toBeNull();
+    expect(readEvictedShellTaskFromDisk(dir, 'a/b')).toBeNull();
+    expect(readEvictedShellTaskFromDisk(dir, '')).toBeNull();
+
+    writeFileSync(
+      join(dir, 'shell-bg_mismatch.status'),
+      JSON.stringify({
+        id: 'bg_other',
+        status: 'completed',
+        command: 'echo hi',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+      }),
+    );
+    expect(readEvictedShellTaskFromDisk(dir, 'bg_mismatch')).toBeNull();
+
+    writeFileSync(join(dir, 'shell-bg_huge.status'), ' '.repeat(70 * 1024));
+    expect(readEvictedShellTaskFromDisk(dir, 'bg_huge')).toBeNull();
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a symlinked status sidecar',
+    () => {
+      const dir = makeTempDir();
+      const target = join(dir, 'real.json');
+      writeFileSync(
+        target,
+        JSON.stringify({
+          id: 'bg_link',
+          status: 'completed',
+          command: 'echo hi',
+          cwd: '/repo',
+          startTime: '2026-11-29T05:20:00.000Z',
+        }),
+      );
+      symlinkSync(target, join(dir, 'shell-bg_link.status'));
+      expect(readEvictedShellTaskFromDisk(dir, 'bg_link')).toBeNull();
+    },
+  );
 });
 
 describe('statusFilePathFor', () => {

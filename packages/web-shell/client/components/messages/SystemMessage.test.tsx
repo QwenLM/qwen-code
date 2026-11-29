@@ -1233,3 +1233,69 @@ describe('SystemMessage — DaemonStatusCardsContext boundary', () => {
     expect(withoutCards.textContent).toContain('mcp-sentinel');
   });
 });
+
+describe('SystemMessage background shell label and timing metadata', () => {
+  it('falls back to backgroundTask.commandLabel and shows duration and clock time for real timestamps', () => {
+    const startedAt = new Date(2026, 10, 29, 16, 42, 0).getTime();
+    const onOpenBackground = vi.fn();
+    const container = render(
+      <SubagentDetailsProvider
+        onOpen={vi.fn()}
+        onOpenBackground={onOpenBackground}
+      >
+        <SystemMessage
+          content="shell"
+          variant="info"
+          source="background_notification_turn_started"
+          data={{
+            turnId: 'turn-20',
+            taskId: 'bg_ec44372e',
+            kind: 'shell',
+            startedAt,
+            durationMs: 591_000,
+            backgroundTask: {
+              status: 'completed',
+              commandLabel: 'sleep 590 # stage 20 gh run view',
+            },
+          }}
+        />
+      </SubagentDetailsProvider>,
+    );
+
+    expect(container.textContent).toContain('sleep 590 # stage 20 gh run view');
+    const meta = container.querySelector('[data-background-turn-meta]');
+    expect(meta?.textContent).toContain('9m 51s');
+    expect(meta?.textContent).toContain('16:42');
+
+    const detailsBtn = container.querySelector('button');
+    expect(detailsBtn).not.toBeNull();
+    act(() => detailsBtn!.click());
+    expect(onOpenBackground).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: 'bg_ec44372e',
+        label: 'sleep 590 # stage 20 gh run view',
+      }),
+    );
+  });
+
+  it('omits wall-clock metadata for small synthetic timestamps without durationMs', () => {
+    const container = render(
+      <SystemMessage
+        content="shell"
+        variant="info"
+        source="background_notification_turn_started"
+        data={{
+          turnId: 'turn-1',
+          taskId: 'bg_1',
+          kind: 'shell',
+          label: 'Check CI',
+          startedAt: 100,
+          backgroundTask: { status: 'completed' },
+        }}
+      />,
+    );
+
+    expect(container.textContent).toContain('Check CI');
+    expect(container.querySelector('[data-background-turn-meta]')).toBeNull();
+  });
+});

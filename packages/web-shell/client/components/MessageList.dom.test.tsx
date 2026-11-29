@@ -7868,4 +7868,118 @@ describe('MessageList — turn collapse (DOM)', () => {
     });
     expect(parallelAgentsSummary(c)).toBeNull();
   });
+
+  it('collapses 3+ consecutive background shell rounds into a toggleable summary row and auto-expands on Source locate', () => {
+    function makeRound(n: number): Message[] {
+      const startedAt =
+        new Date(2026, 10, 29, 13, 0, 0).getTime() + n * 600_000;
+      const label = `Capture review-pr completion (stage ${n})`;
+      return [
+        {
+          id: `bg-start-${n}`,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: label,
+          timestamp: startedAt,
+          backgroundTurn: {
+            turnId: `bg-turn-${n}`,
+            taskId: `bg_${n}`,
+            kind: 'shell',
+            label,
+            toolUseId: n > 1 ? `call_stage_${n - 1}` : 'call_stage_0',
+            startedAt,
+          },
+          data: {
+            turnId: `bg-turn-${n}`,
+            taskId: `bg_${n}`,
+            kind: 'shell',
+            label,
+            toolUseId: n > 1 ? `call_stage_${n - 1}` : 'call_stage_0',
+            startedAt,
+            backgroundTask: { status: 'completed' },
+          },
+        },
+        {
+          id: `tool-stage-${n}`,
+          role: 'tool_group',
+          tools: [
+            {
+              callId: `call_stage_${n}`,
+              toolName: 'run_shell_command',
+              kind: 'execute',
+              status: 'completed',
+              title: label,
+              rawOutput: `Background shell bg_${n + 1} started (pid 900${n}).`,
+            },
+          ],
+        },
+        asstMsg(`asst-stage-${n}`, `Stage ${n} waiting`),
+      ];
+    }
+
+    const messages: Message[] = [
+      userMsg('u1'),
+      ...makeRound(1),
+      ...makeRound(2),
+      ...makeRound(3),
+      ...makeRound(4),
+    ];
+
+    const listRef = createRef<MessageListHandle>();
+    const container = mount(messages, listRef, {
+      terminalBackgroundShellTaskIds: new Set(['bg_1', 'bg_2', 'bg_3', 'bg_4']),
+    });
+
+    const summaryRow = container.querySelector<HTMLElement>(
+      '[data-background-round-collapse]',
+    );
+    expect(summaryRow).not.toBeNull();
+    expect(summaryRow?.getAttribute('aria-expanded')).toBe('false');
+    expect(summaryRow?.textContent).toContain('3 background shell rounds');
+    expect(summaryRow?.textContent).toContain(
+      'Capture review-pr completion (stage 3)',
+    );
+    // Earlier rounds are hidden; latest round (stage 4) stays visible.
+    expect(
+      container.querySelector('[data-testid="msg-asst-stage-1"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="msg-asst-stage-3"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="msg-bg-start-4"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="msg-asst-stage-4"]'),
+    ).not.toBeNull();
+
+    // Locating call_stage_3 inside the collapsed group (e.g. via stage 4's
+    // Source button) auto-expands the group so the launching tool mounts.
+    act(() => {
+      expect(listRef.current?.scrollToMessage('', 'call_stage_3')).toBe(true);
+    });
+
+    const expandedSummary = container.querySelector<HTMLElement>(
+      '[data-background-round-collapse]',
+    );
+    expect(expandedSummary?.getAttribute('aria-expanded')).toBe('true');
+    expect(
+      container.querySelector('[data-testid="msg-asst-stage-1"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="msg-tool-stage-3"]'),
+    ).not.toBeNull();
+
+    // Clicking the summary row collapses the group back.
+    act(() => expandedSummary!.click());
+    expect(
+      container
+        .querySelector('[data-background-round-collapse]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('false');
+    expect(
+      container.querySelector('[data-testid="msg-asst-stage-1"]'),
+    ).toBeNull();
+  });
 });
