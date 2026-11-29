@@ -3381,6 +3381,25 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
     }
   });
 
+  it('pins the preflight truthy vocabulary to the CLI TRUTHY_ENV_VALUES (round-6 verify S3)', () => {
+    // The normalization is one implementation (node -e), but the truthy
+    // vocabulary is a literal on each side; a one-sided extension must red
+    // this test instead of silently disarming the switch one level up.
+    const cliVocab = trustSource.match(
+      /const TRUTHY_ENV_VALUES = new Set\(\[([^\]]+)\]\)/,
+    )?.[1];
+    expect(cliVocab).toBeTruthy();
+    const cliMembers = [...cliVocab.matchAll(/'([^']+)'/g)]
+      .map((m) => m[1])
+      .sort();
+    const shellPattern = preflight.run.match(
+      /^\s*([a-z0-9|]+)\) force_hardware='1' ;;$/m,
+    )?.[1];
+    expect(shellPattern).toBeTruthy();
+    expect(cliMembers.length).toBeGreaterThan(0);
+    expect(shellPattern.split('|').sort()).toEqual(cliMembers);
+  });
+
   it('keeps hosted fork PRs on tiered + force_hardware=1 when docker is unavailable (never off, replayed)', () => {
     const r = runSandboxPreflight({
       dockerOk: false,
