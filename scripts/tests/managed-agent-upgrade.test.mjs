@@ -2412,7 +2412,9 @@ test('verify says what the health endpoint answered instead of UP', async (t) =>
 });
 
 test('verify runs the online preflight and reads the API', async (t) => {
-  const { host, target } = await backedUp(t);
+  const { host, target } = await backedUp(t, {
+    serverEnv: ['QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER=X-Actor'],
+  });
   assert.equal(await host.upgrade('install', '--backup', target), 0);
   assert.equal(await host.upgrade('verify'), 1);
   assert.match(host.output.join('\n'), /not running; run start first/);
@@ -2445,6 +2447,13 @@ test('verify runs the online preflight and reads the API', async (t) => {
         };
   };
   host.resolved = { trustedActorHeader: 'X-Actor' };
+  const requestCount = host.requests.length;
+  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 2);
+  assert.equal(
+    host.output.at(-1),
+    '--turn needs --actor <id> to create a Session.',
+  );
+  assert.equal(host.requests.length, requestCount);
   assert.equal(await rum(host, '--turn'), 0);
   const rows = rowsOf(host.output);
   assert.equal(rows.session, 'PASS read Session s/1 and 2 item(s)');
@@ -2523,17 +2532,6 @@ test('verify runs the online preflight and reads the API', async (t) => {
     ['0', '4'],
   );
 
-  // A Turn is a new Session outside a Workspace, which belongs to the actor
-  // that created it: without --actor the create is refused, so verify says it
-  // made no Session instead of failing on the 401.
-  host.requests = [];
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 0);
-  assert.equal(rowsOf(host.output).turn, 'SKIP no Turn without --actor');
-  assert.match(
-    host.output.find((line) => line.includes('fix: pass --actor'))?.trim(),
-    /^fix: pass --actor <id> --turn$/,
-  );
-  assert.ok(!host.requests.some(({ init }) => init.method === 'POST'));
 });
 
 test('start and verify reach the listeners the server resolves', async (t) => {
@@ -3605,7 +3603,9 @@ test('verify sanitizes a malicious health body over a real socket', async (t) =>
 });
 
 test('verify says why an API read failed, in text the endpoint cannot steer', async (t) => {
-  const { host, target } = await backedUp(t);
+  const { host, target } = await backedUp(t, {
+    serverEnv: ['QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER=X-Actor'],
+  });
   assert.equal(await host.upgrade('install', '--backup', target), 0);
   host.responses['GET /actuator/health'] = { status: 'UP' };
   assert.equal(await host.upgrade('start'), 0);
@@ -3881,7 +3881,8 @@ test('verify leaves signed APIs to the ingress', async (t) => {
   );
   assert.ok(!host.requests.some(({ url }) => url.includes('/v1/')));
   // --turn says it ran no Turn, rather than leaving the row out.
-  assert.equal(await host.upgrade('verify', '--tenant', 'acme', '--turn'), 0);
+  host.resolved = { trustedActorHeader: 'X-Actor' };
+  assert.equal(await rum(host, '--turn'), 0);
   assert.equal(
     rowsOf(host.output).turn,
     'SKIP no Turn without the Session read above',
@@ -4643,7 +4644,9 @@ test('check refuses a new script Flyway would not run', async (t) => {
 });
 
 test('verify bounds every request and retries a poll the restart failed', async (t) => {
-  const { host, target } = await backedUp(t);
+  const { host, target } = await backedUp(t, {
+    serverEnv: ['QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER=X-Actor'],
+  });
   assert.equal(await host.upgrade('install', '--backup', target), 0);
   host.responses['GET /actuator/health'] = { status: 'UP' };
   assert.equal(await host.upgrade('start'), 0);
@@ -4837,7 +4840,9 @@ test('verify takes the auth mode from the configuration the server resolves', as
 });
 
 test('verify fails a read whose body breaks off after a success status', async (t) => {
-  const { host, target } = await backedUp(t);
+  const { host, target } = await backedUp(t, {
+    serverEnv: ['QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER=X-Actor'],
+  });
   assert.equal(await host.upgrade('install', '--backup', target), 0);
   host.responses['GET /actuator/health'] = { status: 'UP' };
   assert.equal(await host.upgrade('start'), 0);

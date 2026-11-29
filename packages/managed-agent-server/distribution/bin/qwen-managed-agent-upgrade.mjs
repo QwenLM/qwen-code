@@ -95,7 +95,7 @@ Run each phase as root from the new distribution, in this order:
   backup --to <dir>        dump MySQL and archive the Runtime state and configuration
   install --backup <dir>   install this release and switch the distribution link
   start                    start the Harness, run --check, start the control plane
-  verify [--tenant <id>] [--actor <id>] [--turn]
+  verify [--tenant <id> [--actor <id> [--turn]]]
                            run --check --online and read the API
 
 Options:
@@ -3341,7 +3341,7 @@ async function phaseVerify(system, deployment, options) {
       'session',
       'FAIL',
       '--actor needs a trusted actor header, which the server does not name',
-      'set QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER, or leave --actor out',
+      `set QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER, or omit ${options.turn ? '--actor and --turn' : '--actor'}`,
     );
   }
   const urls = await listeners(system, deployment, options, {
@@ -3476,6 +3476,10 @@ export async function runUpgrade(argv, system = createSystem()) {
   }
   if ((values.turn || values.actor) && !values.tenant) {
     system.err(`--${values.turn ? 'turn' : 'actor'} needs --tenant.`);
+    return 2;
+  }
+  if (values.turn && !values.actor?.trim()) {
+    system.err('--turn needs --actor <id> to create a Session.');
     return 2;
   }
   const options = {
