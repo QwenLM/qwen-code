@@ -266,7 +266,8 @@ const MarkdownDisplayInternal: React.FC<MarkdownDisplayProps> = ({
       tableClampRows,
       {
         showLineNumbers: settings?.merged.ui?.showLineNumbers ?? true,
-        ...(isPending ? {} : { renderVisualBlocks, measureCompletedTableRows }),
+        renderVisualBlocks,
+        ...(isPending ? {} : { measureCompletedTableRows }),
       },
     );
     if (keptLines < allLines.length) {

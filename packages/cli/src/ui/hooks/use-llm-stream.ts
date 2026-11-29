@@ -868,7 +868,15 @@ export const useLlmStream = (
     pasteExpansions?: ReadonlyMap<string, string>,
   ) => void,
   isCommandCancellationBlocked?: () => boolean,
+  renderVisualBlocks = true,
 ) => {
+  const pendingHeightOptions = {
+    showLineNumbers: settings?.merged?.ui?.showLineNumbers ?? true,
+    renderVisualBlocks,
+  };
+  const pendingHeightOptionsRef = useRef(pendingHeightOptions);
+  pendingHeightOptionsRef.current = pendingHeightOptions;
+
   const [workflowKeywordActive, setWorkflowKeywordActive] = useState(false);
   const workflowConfigRef = useRef(config);
   workflowConfigRef.current = config;
@@ -2583,6 +2591,7 @@ export const useLlmStream = (
           commitWidth,
           commitRowBudget,
           tableClampRows,
+          pendingHeightOptionsRef.current,
         );
         if (!clipped) break;
         // Back up to the last blank line at or before the kept prefix — the only
