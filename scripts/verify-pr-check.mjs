@@ -155,12 +155,14 @@ const MULTI_ID_LIST_HEAD_RE = new RegExp(
   String.raw`^(?:[\s,，、;；]|\band\b|和|与)*${FINDING_ID_TOKEN_SOURCE}(?![A-Za-z0-9_-])`,
   'i',
 );
-// `R1-8 was fixed. export.ts drops notes` makes the id the SUBJECT of a fix
-// predicate, so it names an earlier item, not this finding. Only a bare
-// predicate right after the id counts: a delimiter (`R1-2，…`, `R1-1: …`) keeps
-// the identity, and `fixed-rate` is not the predicate `fixed`.
-const FIX_NOTE_PREDICATE_RE =
-  /^\s*(?:(?:was|were|are|is|has been|have been|now)\s+)?(?:fixed|resolved|closed|verified|superseded|已修复|已解决|已关闭|已验证|已被取代)(?![\w-])/i;
+// A historical-status PHRASE about the id (`R1-8 was fixed.`,
+// `R1-8 (fixed last round)`, `R1-8: fixed last round.`, `R1-8（已修复）`) names an
+// earlier item, not this finding. The phrase must END the clause after an
+// optional bounded qualifier, which is what separates it from a description
+// that merely opens with the same word (`R1-1: Closed sessions in …` keeps its
+// id), and `fixed-rate` is not the status `fixed`.
+const FIX_NOTE_STATUS_RE =
+  /^[\s(:：（]*(?:(?:was|were|are|is|has been|have been|now)\s+)?(?:fixed|resolved|closed|verified|superseded|已修复|已解决|已关闭|已验证|已被取代)(?![\w-])\s*(?:(?:last|previous)\s+(?:round|time)|previously|already|上轮|上一轮|(?:in|于)\s*`?[0-9a-f]{7,40}`?)*\s*(?:[.)）。;；,，、]|$)/i;
 const BODY_LEDGER_ID_CROSSREF_RE = new RegExp(
   `(?<![A-Za-z0-9_-])${FINDING_ID_TOKEN_SOURCE}(?![A-Za-z0-9_-])`,
   'gi',
@@ -2472,13 +2474,15 @@ function extractBlockingFindingsFromSection(
         (hasDispositionStatusHeader ||
           inPreviousFindingSection ||
           hasExplicitPreviousFindingHeader);
-      // In a DISPOSITION table whose only id column is `Previous finding`, that
-      // column states the item the row dispositions, so it IS the row identity.
-      // In an ordinary findings table — and whenever a separate finding-ID
-      // column exists — the same header only references an earlier item and
-      // must stay out of identity and pairing.
+      // In a historical-findings section, or in a disposition table, a lone
+      // `Previous finding` column states the item the row is about, so it IS the
+      // row identity — a section titled `Previous findings (still open)` carries
+      // no status column yet still enumerates items by id. In an ordinary
+      // findings table, and whenever a separate finding-ID column exists, the
+      // same header only references an earlier item and stays out of identity
+      // and pairing.
       const identityIdCols =
-        isDispositionTable &&
+        (isDispositionTable || inPreviousFindingSection) &&
         explicitFindingIdCols.length === 0 &&
         genericIdCols.length === 0
           ? [...explicitFindingIdCols, ...previousFindingCols]
@@ -2906,17 +2910,7 @@ function readLeadingLedgerId(text) {
   const match = LEADING_LEDGER_ID_RE.exec(cleaned);
   if (!match) return null;
   const rest = cleaned.slice(match[0].length);
-  // A delimiter after the id (`R1-1: Closed sessions …`) separates it from the
-  // description, so the description's first word is never a fix predicate about
-  // the id. Only a bare id followed by the predicate (`R1-8 was fixed`) is a
-  // note; trailing emphasis closers are not a delimiter.
-  const consumedDelimiter = match[0]
-    .slice(match[1].length)
-    .replace(/(?:\*\*|__|`|\]|】)+$/, '');
-  if (
-    MULTI_ID_LIST_HEAD_RE.test(rest) ||
-    (consumedDelimiter === '' && FIX_NOTE_PREDICATE_RE.test(rest))
-  ) {
+  if (MULTI_ID_LIST_HEAD_RE.test(rest) || FIX_NOTE_STATUS_RE.test(rest)) {
     return null;
   }
   return match[1].toLowerCase();

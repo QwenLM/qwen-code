@@ -9107,6 +9107,77 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         '**[P1]** **R1-8** was fixed. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** **R1-8** 已修复。`import.ts` 重试重复创建订单。\n\n</details>',
         2,
       ],
+      // #7254132874 #1: a historical-status PHRASE ends its clause, whatever
+      // delimiter precedes it — parentheses, colon or nothing — while a
+      // description that merely opens with the same word keeps its id.
+      [
+        '**[P1]** R1-8 (fixed last round) `export.ts` drops notes on export.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8（已修复）`import.ts` 重试产生重复订单。\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** R1-8: fixed last round. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8: 已修复。`import.ts` 重试产生重复订单。\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** R1-8: resolved in 9a77864b. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8: 已解决。`import.ts` 重试产生重复订单。\n\n</details>',
+        2,
+      ],
+      // Both sides carrying the qualifier isolates the qualifier clause: without
+      // it both rows would keep `R1-8` and merge on that shared id.
+      [
+        '**[P1]** R1-8 (fixed last round) `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8 (fixed last round) `import.ts` 重试重复创建订单。\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** R1-8: resolved in 9a77864b. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8: resolved in 9a77864b. `import.ts` 重试重复创建订单。\n\n</details>',
+        2,
+      ],
+      // A CJK status phrase ends at `。`, which is not a word character: the
+      // `(?![\w-])` guard admits it where a `\b` boundary would not.
+      [
+        '**[P1]** R1-8 已修复。`export.ts` 导出丢备注。\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8 已修复。`import.ts` 重试重复创建订单。\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** R1-8 (fixed last round) `export.ts` drops notes on export.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8（已修复）`export.ts` 导出时丢备注。\n\n</details>',
+        1,
+      ],
+      [
+        '**[P1]** R1-1: 已修复的重试逻辑在 `retry.ts` 仍重复创建订单。\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2: `retry.ts` 导出时丢备注。\n\n</details>',
+        2,
+      ],
+      // #7254132874 #2: a historical-findings section keeps the row id even with
+      // no status column (`Previous findings (still open)`), while an ordinary
+      // table's prior column stays a reference and a separate finding-ID column
+      // still wins inside such a section.
+      [
+        '## Previous findings (still open)\n\n| Previous finding | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | `codec.ts` drops notes. |\n| R1-2 | P1 | `codec.ts` retry duplicates orders. |\n\n<details>\n<summary>中文说明</summary>\n\n## 历史发现（仍未解决）\n\n| 历史发现 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-2 | P1 | `codec.ts` 重试重复创建订单。 |\n| R1-3 | P1 | `codec.ts` 把空金额存为零。 |\n\n</details>',
+        3,
+      ],
+      [
+        '## Previous findings (still open)\n\n| Finding ID | Prior finding | Severity | Finding |\n| --- | --- | --- | --- |\n| BUG-1 | R1-8 | P1 | `export.ts` drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n## 历史发现（仍未解决）\n\n| 发现编号 | 历史发现 | 严重度 | 发现 |\n| --- | --- | --- | --- |\n| BUG-2 | R1-8 | P1 | `import.ts` 重试重复创建订单。 |\n\n</details>',
+        2,
+      ],
+      // Cross-rule interactions: a business column beside the historical id, a
+      // generic `#` column outranking the prior column inside a history section,
+      // a description opening with `Resolved` + noun, and the section state
+      // resetting at a later heading.
+      [
+        '## Previous findings (still open)\n\n| Previous finding | Account ID | Severity | Finding |\n| --- | --- | --- | --- |\n| R1-1 | acct-42 | P1 | `codec.ts` drops notes. |\n| R1-2 | acct-42 | P1 | `codec.ts` retry duplicates. |\n\n<details>\n<summary>中文说明</summary>\n\n## 历史发现（仍未解决）\n\n| 历史发现 | Account ID | 严重度 | 发现 |\n| --- | --- | --- | --- |\n| R1-2 | acct-42 | P1 | `codec.ts` 重试重复。 |\n| R1-3 | acct-42 | P1 | `codec.ts` 空金额存零。 |\n\n</details>',
+        3,
+      ],
+      [
+        '## Previous findings (still open)\n\n| # | Prior finding | Severity | Finding |\n| --- | --- | --- | --- |\n| 1 | R1-8 | P1 | `codec.ts` export drops notes. |\n| 2 | R1-8 | P1 | `codec.ts` retry duplicates. |\n\n<details>\n<summary>中文说明</summary>\n\n## 历史发现（仍未解决）\n\n| 编号 | 历史发现 | 严重度 | 发现 |\n| --- | --- | --- | --- |\n| 1 | R1-8 | P1 | `codec.ts` 导出丢备注。 |\n| 2 | R1-8 | P1 | `codec.ts` 重试重复。 |\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** R1-1: Resolved orders in `orders.ts` lose the refund line.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2: `orders.ts` 重试时丢失退款行。\n\n</details>',
+        2,
+      ],
+      [
+        '## Previous findings (still open)\n\n| Previous finding | Severity | Finding |\n| --- | --- | --- |\n| R1-8 | P1 | `export.ts` drops notes. |\n\n### New findings\n\n| Prior finding | Severity | Finding |\n| --- | --- | --- |\n| R1-8 | P1 | `import.ts` 重试重复创建订单。 |',
+        2,
+      ],
     ];
     for (const [body, expectedCount, opts] of r1Entrances) {
       expect(extractBlockingFindings(body, opts)).toHaveLength(expectedCount);
