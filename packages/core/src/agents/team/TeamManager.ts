@@ -286,7 +286,7 @@ export class TeamManager {
    * model still gets the whole report.
    */
   private leaderMessageCallback:
-    | ((message: string, display: string) => void)
+    | ((message: string, display: string, onExpired?: () => void) => void)
     | null = null;
   private leaderInboxCanPoll?: () => boolean;
 
@@ -1017,6 +1017,7 @@ export class TeamManager {
    * inbox the file is quarantined and an empty batch returned.
    */
   private async consumeLeaderInbox(): Promise<MailboxMessage[]> {
+    if (this.leaderInboxCanPoll?.() === false) return [];
     let snapshot: MailboxMessage[];
     try {
       snapshot = await readInbox(this.teamFile.name, LEADER_NAME);
@@ -1026,6 +1027,7 @@ export class TeamManager {
     if (!snapshot.some((m) => !m.read)) {
       return [];
     }
+    if (this.leaderInboxCanPoll?.() === false) return [];
     try {
       return await consumeUnread(this.teamFile.name, LEADER_NAME);
     } catch (err) {
@@ -1069,13 +1071,17 @@ export class TeamManager {
    * to the leader's conversation. Called by the CLI layer.
    * Pass `null` to detach a previously-installed callback. Hosts that pause
    * delivery can leave messages unread by supplying a polling predicate.
+   * A host that discards an accepted message must call its `onExpired` hook.
    */
   setLeaderMessageCallback(
-    cb: ((message: string, display: string) => void) | null,
+    cb:
+      | ((message: string, display: string, onExpired?: () => void) => void)
+      | null,
     canPoll?: () => boolean,
   ): void {
     this.leaderMessageCallback = cb
-      ? (message, display) => runOutsideAgentContext(() => cb(message, display))
+      ? (message, display, onExpired) =>
+          runOutsideAgentContext(() => cb(message, display, onExpired))
       : null;
     this.leaderInboxCanPoll = cb ? canPoll : undefined;
   }
@@ -1151,6 +1157,13 @@ export class TeamManager {
         callback(
           this.formatPlanApprovalEnvelope(requestId, normalizedRequest),
           `**${member.name}** requested plan approval`,
+          () =>
+            this.rejectPlanApprovalRequest(
+              requestId,
+              new Error(
+                'Plan approval request expired before the leader could review it.',
+              ),
+            ),
         );
       } catch (error) {
         this.rejectPlanApprovalRequest(
@@ -1219,8 +1232,8 @@ export class TeamManager {
   private async pollLeaderInbox(): Promise<void> {
     // Capture the callback before consuming: consumeLeaderInbox marks
     // messages read, so consuming without a sink would silently drop
-    // them. A stale-but-non-null callback is safe to call (callbacks
-    // only append to an array).
+    // them. If its host changes during the read or before the queued turn
+    // starts, the captured callback reports expiry instead of dropping text.
     const callback = this.leaderMessageCallback;
     if (!callback || this.leaderInboxCanPoll?.() === false) {
       return;
@@ -1239,9 +1252,26 @@ export class TeamManager {
       return;
     }
 
+    let expired = false;
     callback(
       this.formatLeaderEnvelope(newMessages).join('\n\n'),
       this.formatLeaderDisplay(newMessages),
+      () => {
+        if (expired) return;
+        expired = true;
+        for (const from of new Set(
+          newMessages.map((message) => message.from),
+        )) {
+          this.fireAndForget(
+            'expireLeaderReport',
+            this.sendMessage(
+              from,
+              'Your report expired before the leader could read it. The leader can no longer accept this queued report. Wait for fresh instructions before resending it.',
+              LEADER_NAME,
+            ),
+          );
+        }
+      },
     );
   }
 
@@ -1431,7 +1461,11 @@ export class TeamManager {
 
         // Resolve when a message is delivered.
         const origCb = this.leaderMessageCallback;
-        const wrappedCallback = (msg: string, display: string) => {
+        const wrappedCallback = (
+          msg: string,
+          display: string,
+          onExpired?: () => void,
+        ) => {
           // Restore early so a second message doesn't re-enter the
           // wrapper after we've already finished. Same identity-
           // check as in finish() — don't stomp on an externally-set
@@ -1439,7 +1473,7 @@ export class TeamManager {
           if (this.leaderMessageCallback === wrappedCallback) {
             this.leaderMessageCallback = origCb;
           }
-          origCb?.(msg, display);
+          origCb?.(msg, display, onExpired);
           finish('message');
         };
         this.leaderMessageCallback = wrappedCallback;

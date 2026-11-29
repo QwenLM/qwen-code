@@ -1627,6 +1627,48 @@ describe('TeamCoordinationHarness', () => {
   // ─── Leader inbox: race + envelope hardening ────────────────
 
   describe('leader inbox', () => {
+    it('notifies the sender when a consumed leader report expires', async () => {
+      const h = await createHarness();
+      const worker = await h.spawnTeammate('worker');
+      const callback = vi.fn();
+      h.teamManager.setLeaderMessageCallback(callback);
+      await h.teamManager.sendMessage('leader', 'report', 'worker');
+      await h.teamManager.drainLeaderInbox();
+      const expire = callback.mock.calls[0]![2] as () => void;
+      expire();
+      expire();
+      await vi.waitFor(() =>
+        expect(worker.getReceivedMessages()).toHaveLength(1),
+      );
+      expect(worker.getReceivedMessages()[0]).toContain(
+        'expired before the leader could read it',
+      );
+    });
+
+    it('keeps messages unread for both readers while the host pauses delivery', async () => {
+      const h = await createHarness();
+      await h.spawnTeammate('worker');
+      let paused = true;
+      const callback = vi.fn();
+      h.teamManager.setLeaderMessageCallback(callback, () => !paused);
+      await h.teamManager.sendMessage(
+        'leader',
+        'wait for the leader',
+        'worker',
+      );
+
+      await h.teamManager.drainLeaderInbox();
+      expect(await h.teamManager.getLeaderMessages()).toEqual([]);
+      expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(false);
+      expect(callback).not.toHaveBeenCalled();
+
+      paused = false;
+      await h.teamManager.drainLeaderInbox();
+      expect(callback).toHaveBeenCalledOnce();
+      expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(true);
+      expect(await h.teamManager.getLeaderMessages()).toEqual([]);
+    });
+
     // 'worker' reports `text` (+ optional summary) to the leader; returns
     // what the leader-message callback saw after one drain.
     async function drainReport(text: string, summary?: string) {

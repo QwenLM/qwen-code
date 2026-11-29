@@ -1784,7 +1784,7 @@ export interface BackgroundNotificationQueueItem {
   sentMessageContext?: string;
   taskId: string;
   status: string;
-  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer';
+  kind: 'agent' | 'monitor' | 'shell' | 'workflow' | 'peer' | 'teammate';
   toolUseId?: string;
   todoWorkChainId?: string;
   label?: string;
@@ -1811,6 +1811,7 @@ interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
   admissionRetries?: number;
   peer?: { sessionId: string; delivery: PeerQueuedDelivery };
   team?: TeamInboxBinding;
+  onExpired?: () => void;
 }
 
 /**
@@ -5193,7 +5194,10 @@ export class Session implements SessionContext {
       this.cronAbortController ||
       this.cronCompletion ||
       this.notificationQueue.some(
-        (item) => item.kind === 'monitor' || item.kind === 'peer',
+        (item) =>
+          item.kind === 'monitor' ||
+          item.kind === 'peer' ||
+          item.kind === 'teammate',
       ) ||
       (this.notificationCompletion &&
         this.currentAgentNotificationTaskId === null &&
@@ -13785,7 +13789,11 @@ export class Session implements SessionContext {
     }
     previous?.manager.setLeaderMessageCallback(null);
     this.#teamInbox = manager ? { manager, sessionId } : undefined;
-    const queue = this.notificationQueue.filter((item) => !item.team);
+    const queue = this.notificationQueue.filter((item) => {
+      if (!item.team) return true;
+      item.onExpired?.();
+      return false;
+    });
     if (queue.length !== this.notificationQueue.length) {
       this.notificationQueue = queue;
       if (!this.disposed) this.#activeWorkChanged();
@@ -13795,9 +13803,12 @@ export class Session implements SessionContext {
 
     const isCurrent = () => this.#ownsTeamMessage(team);
     team.manager.setLeaderMessageCallback(
-      (modelText, displayText) => {
+      (modelText, displayText, onExpired) => {
         // The poll may have started before a team replacement or /clear.
-        if (!isCurrent()) return;
+        if (!isCurrent() || !this.#canAcceptMessage('teammate')) {
+          onExpired?.();
+          return;
+        }
         // Teammate messages, like session peers, start their own turn and
         // have no completed subagent task for the client to open.
         this.notificationQueue.push({
@@ -13805,20 +13816,19 @@ export class Session implements SessionContext {
           displayText,
           taskId: randomUUID(),
           status: 'completed',
-          kind: 'peer',
+          kind: 'teammate',
           label: truncateNotificationLabel(displayText),
           continuesTodoStopGuardWorkChain: false,
           team,
+          onExpired,
         });
         this.#activeWorkChanged();
         void this.#drainNotificationQueue();
       },
       () =>
         isCurrent() &&
-        !this.closing &&
-        !this.notificationsPaused &&
-        this.notificationQueue.filter((item) => item.kind === 'peer').length <
-          MAX_BACKGROUND_NOTIFICATION_QUEUE,
+        !this.pendingPrompt &&
+        this.#canAcceptMessage('teammate'),
     );
   };
 
@@ -13827,6 +13837,16 @@ export class Session implements SessionContext {
       !this.disposed &&
       team === this.#teamInbox &&
       team.sessionId === this.config.getSessionId()
+    );
+  }
+
+  #canAcceptMessage(kind: 'peer' | 'teammate'): boolean {
+    return (
+      !this.disposed &&
+      !this.closing &&
+      !this.notificationsPaused &&
+      this.notificationQueue.filter((item) => item.kind === kind).length <
+        MAX_BACKGROUND_NOTIFICATION_QUEUE
     );
   }
 
@@ -14057,7 +14077,7 @@ export class Session implements SessionContext {
 
   #enqueueBackgroundNotification(item: QueuedBackgroundNotification): void {
     const backgroundQueue = this.notificationQueue.filter(
-      (queued) => queued.kind !== 'peer',
+      (queued) => queued.kind !== 'peer' && queued.kind !== 'teammate',
     );
     while (backgroundQueue.length >= MAX_BACKGROUND_NOTIFICATION_QUEUE) {
       // While the todo-stop guard defers unrelated automatic turns, a queued
@@ -14144,13 +14164,7 @@ export class Session implements SessionContext {
     displayText: string,
     delivery: PeerQueuedDelivery,
   ): boolean {
-    if (this.disposed || this.closing || this.notificationsPaused) return false;
-    if (
-      this.notificationQueue.filter((item) => item.kind === 'peer').length >=
-      MAX_BACKGROUND_NOTIFICATION_QUEUE
-    ) {
-      return false;
-    }
+    if (!this.#canAcceptMessage('peer')) return false;
     // Persist and display the message when its turn takes it. An early
     // completion record would replay as pending after the queue is gone.
     this.notificationQueue.push({
@@ -14553,8 +14567,10 @@ export class Session implements SessionContext {
   }
 
   #deferBackgroundAdmission(item: QueuedBackgroundNotification): void {
-    if (this.disposed || (item.team && !this.#ownsTeamMessage(item.team)))
+    if (this.disposed || (item.team && !this.#ownsTeamMessage(item.team))) {
+      item.onExpired?.();
       return;
+    }
     this.notificationQueue.unshift(item);
     this.notificationAdmissionDeferred = true;
     if (this.notificationsPaused) return;
@@ -14850,7 +14866,9 @@ export class Session implements SessionContext {
         try {
           await this.assertCanStartTurn();
           if (ac.signal.aborted) {
-            this.notificationQueue.unshift(item);
+            if (item.team && !this.#ownsTeamMessage(item.team))
+              item.onExpired?.();
+            else this.notificationQueue.unshift(item);
             return;
           }
           if (channelTask?.signal.aborted) {
@@ -14899,12 +14917,15 @@ export class Session implements SessionContext {
           admitted = true;
           if (!channelTask) this.backgroundTurn = turn;
           if (item.team && !this.#ownsTeamMessage(item.team)) {
+            item.onExpired?.();
             await finishBackgroundNotificationTurn('cancelled', true);
             return;
           }
           if (ac.signal.aborted) {
             delete item.turn;
-            this.notificationQueue.unshift(item);
+            if (item.team && !this.#ownsTeamMessage(item.team))
+              item.onExpired?.();
+            else this.notificationQueue.unshift(item);
             await finishBackgroundNotificationTurn('cancelled', true);
             return;
           }

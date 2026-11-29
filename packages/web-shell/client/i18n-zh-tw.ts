@@ -2757,6 +2757,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'background.running': '後臺任務執行中',
   'background.task': '後臺任務',
   'background.peer': '跨會話訊息',
+  'background.teammate': '隊友訊息',
   'background.details': '檢視詳情',
   'background.processing': (v) => `正在處理 ${v?.label ?? ''} 結果`,
   'background.source': '來源',
