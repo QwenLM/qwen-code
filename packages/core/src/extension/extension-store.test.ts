@@ -523,6 +523,7 @@ describe('ExtensionStore', () => {
     );
     const store = makeStore();
     await fsp.writeFile(enablementPath, '{}');
+    await shiftProjectionMtime(10_000);
 
     const snapshot = await store.ensureInitialized([identity]);
 
@@ -1129,7 +1130,7 @@ describe('ExtensionStore', () => {
     ).toBe('disabled');
   });
 
-  it('clears a sibling rule that would keep it enabled at user scope', async () => {
+  it('keeps primary path rules when rejecting a user-scope toggle of a workspace slot', async () => {
     const primary = { id: 'a'.repeat(64), name: 'DotNet' };
     const sibling = {
       id: 'b'.repeat(64),
@@ -1139,28 +1140,27 @@ describe('ExtensionStore', () => {
     const store = makeStore();
     await store.ensureInitialized([primary, sibling]);
     await store.setDefaultActivation(primary, 'disabled');
-    // No workspace override: the rule is the sibling's only claim to run, and
-    // `getActivation` applies rules after the default and lets them win.
-    await store.setLegacyPathActivation(sibling, workspacePath('a'), 'enabled');
-    await store.setLegacyPathActivation(
-      sibling,
-      workspacePath('vendor'),
-      'disabled',
+    const snapshot = await store.setLegacyPathActivation(
+      primary,
+      workspacePath('a'),
+      'enabled',
     );
-
-    const snapshot = await store.setDefaultActivation(primary, 'enabled');
-    expect(snapshot.extensions[sibling.id]?.legacyPathRules).toEqual([
-      expect.stringContaining('/vendor/'),
-    ]);
-
+    const projection = await readProjection();
+    for (const activation of ['enabled', 'disabled'] as const) {
+      await expect(
+        store.setLegacyPathActivation(sibling, workspacePath('a'), activation),
+      ).rejects.toThrow('Use --scope workspace');
+    }
+    expect(await store.readSnapshot()).toEqual(snapshot);
+    expect(await readProjection()).toEqual(projection);
     expect(
       store.getActivation(
         snapshot,
-        sibling.id,
-        sibling.name,
+        primary.id,
+        primary.name,
         workspacePath('a'),
       ).effective,
-    ).toBe('disabled');
+    ).toBe('enabled');
   });
 
   it('selects the version a workspace runs, not a sibling it disabled', async () => {
@@ -1194,7 +1194,7 @@ describe('ExtensionStore', () => {
     ).toBe(primary.id);
   });
 
-  it('applies same-name exclusivity to default and workspace batch enables', async () => {
+  it('rejects a workspace slot default enable and keeps batch workspace enables exclusive', async () => {
     const primary = { id: 'a'.repeat(64), name: 'Demo' };
     const versioned = {
       id: 'b'.repeat(64),
@@ -1208,9 +1208,10 @@ describe('ExtensionStore', () => {
     });
     await store.ensureInitialized([primary, versioned]);
 
-    const user = await store.setDefaultActivations([versioned], 'enabled');
-    expect(user.extensions[primary.id]?.defaultActivation).toBe('disabled');
-    expect(store.getWorkspaceExtensionId(user, 'Demo', ws)).toBe(versioned.id);
+    await expect(
+      store.setDefaultActivations([versioned], 'enabled'),
+    ).rejects.toThrow('Use --scope workspace');
+    await store.setWorkspaceActivation(versioned, ws, 'enabled');
 
     const workspace = await store.setWorkspaceActivations(
       [primary],

@@ -1150,7 +1150,12 @@ export class ExtensionManager {
   ): Promise<ExtensionStoreMutationResult> {
     const endMutation = this.beginMutation('setExtensionDefaultActivations');
     try {
-      const identities = this.resolveBatchExtensionIdentities(names);
+      const identities = this.resolveBatchExtensionIdentities(
+        names,
+        this.getAllLoadedExtensions().filter(
+          (extension) => !extension.versionSlot,
+        ),
+      );
       const snapshot = await this.extensionStore.setDefaultActivations(
         identities,
         activation,
@@ -1254,12 +1259,10 @@ export class ExtensionManager {
 
   private resolveBatchExtensionIdentities(
     names: readonly string[],
+    extensions = this.getLoadedExtensions(),
   ): ExtensionIdentity[] {
     const loadedByName = new Map(
-      this.getLoadedExtensions().map((extension) => [
-        extension.name.toLowerCase(),
-        extension,
-      ]),
+      extensions.map((extension) => [extension.name.toLowerCase(), extension]),
     );
     return names.map((name) => {
       const loaded = loadedByName.get(name.toLowerCase());
@@ -3705,7 +3708,29 @@ export class ExtensionManager {
         throw error;
       }
       const warnings: NonNullable<CommittedExtensionMutation['warnings']> = [];
-      onCommitted?.(snapshot.generation);
+      let latestSnapshot = snapshot;
+      if (prepared.versionSlot && prepared.operation === 'install') {
+        try {
+          const result = await this.extensionStore.pruneUnusedVersions();
+          latestSnapshot = result.snapshot;
+          warnings.push(...(result.warnings ?? []));
+        } catch (error) {
+          warnings.push({
+            code: 'extension_version_prune_failed',
+            error: getErrorMessage(error),
+          });
+          // Pruning can advance the store before a later removal fails.
+          latestSnapshot = await this.extensionStore
+            .readSnapshot()
+            .catch(() => snapshot);
+        }
+        for (const [id, policy] of Object.entries(snapshot.extensions)) {
+          if (policy.versionSlot && !latestSnapshot.extensions[id]) {
+            this.dropCachedExtension(id);
+          }
+        }
+      }
+      onCommitted?.(latestSnapshot.generation);
       try {
         await prepared.commitSettings?.();
       } catch (error) {
@@ -3729,22 +3754,10 @@ export class ExtensionManager {
           extension.installDir = prepared.destinationDirectory;
         }
         this.extensionCache?.set(extensionCacheKey(extension), extension);
-        let latestSnapshot = snapshot;
-        if (prepared.versionSlot && prepared.operation === 'install') {
-          const prunedResult = await this.extensionStore
-            .pruneUnusedVersions()
-            .catch(() => undefined);
-          if (prunedResult) {
-            for (const pruned of prunedResult.pruned) {
-              this.dropCachedExtension(pruned.id);
-            }
-            latestSnapshot = prunedResult.snapshot;
-          }
-        }
         this.applyStoreActivation(latestSnapshot);
       } catch (error) {
         this.dropCachedExtension(prepared.identity.id);
-        this.applyStoreActivation(snapshot);
+        this.applyStoreActivation(latestSnapshot);
         warnings.push({
           code: 'extension_reload_failed',
           error: getErrorMessage(error),
@@ -3792,7 +3805,7 @@ export class ExtensionManager {
       return {
         identity: prepared.identity,
         version: prepared.version,
-        generation: snapshot.generation,
+        generation: latestSnapshot.generation,
         ...(extension ? { extension } : {}),
         ...(warnings.length > 0 ? { warnings } : {}),
       };

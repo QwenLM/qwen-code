@@ -476,6 +476,14 @@ function setWorkspaceOverride(
   }
 }
 
+function assertPrimaryActivation(policy: ExtensionPolicy): void {
+  if (policy.versionSlot) {
+    throw new ExtensionConflictError(
+      `Extension "${policy.name}" is installed at workspace scope. Use --scope workspace to change its activation.`,
+    );
+  }
+}
+
 function releaseWorkspaceReplacements(
   snapshot: ExtensionStoreSnapshot,
   versionId: string,
@@ -1885,6 +1893,7 @@ export class ExtensionStore {
         : undefined;
     const activePolicy = snapshot.extensions[activeExtensionId];
     if (canonicalWs === undefined && activePolicy) {
+      assertPrimaryActivation(activePolicy);
       for (const [workspace, replacement] of Object.entries(
         activePolicy.workspaceReplacements ?? {},
       )) {
@@ -2312,6 +2321,7 @@ export class ExtensionStore {
     activation: ExtensionActivation,
   ): Promise<ExtensionStoreSnapshot> {
     return await this.mutate(identity, (policy, snapshot) => {
+      assertPrimaryActivation(policy);
       setLegacyPathActivation(policy, scopePath, activation);
       // A user-scope enable is a standing "this version is the one that runs",
       // so the sibling loses its rules here as well as on the default path.

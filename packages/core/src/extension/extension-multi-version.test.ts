@@ -234,15 +234,19 @@ describe('single-store multi-version extensions', () => {
   it('does not pin the invoking workspace during a user-scope activation', async () => {
     const { sourcesDir, wsA, wsB, store, makeManager } = await setupHarness();
     const source = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');
+    const slot = await createLocalExtensionSource(sourcesDir, 'foo', '2.0.0');
     const a = await makeManager(wsA);
-    const installed = await a.installExtension(
-      { type: 'local', source },
+    const installed = await a.installExtension({ type: 'local', source });
+    await a.installExtension(
+      { type: 'local', source: slot },
       undefined,
       undefined,
       wsA,
       undefined,
       { scope: 'workspace', workspacePath: wsA },
     );
+    const global = await a.setExtensionDefaultActivations(['foo'], 'enabled');
+    expect(global.extensions[installed.id]?.defaultActivation).toBe('enabled');
     await a.enableExtension('foo', SettingScope.User, wsB);
     const canonicalB = canonicalizeWorkspacePath(wsB);
     let snapshot = await store.readSnapshot();
@@ -499,14 +503,17 @@ describe('single-store multi-version extensions', () => {
     await mgrA.enableExtension('foo', SettingScope.Workspace, wsA);
 
     // Switching wsA to v3 automatically prunes unreferenced v2.
-    const v3 = await mgrA.installExtension(
-      { type: 'local', source: srcV3 },
-      async () => undefined,
-      undefined,
-      wsA,
-      undefined,
-      { scope: 'workspace', workspacePath: wsA },
-    );
+    const prepared = await mgrA.prepareExtensionInstall({
+      installMetadata: { type: 'local', source: srcV3 },
+      cwd: wsA,
+      initialActivation: { scope: 'workspace', workspacePath: wsA },
+    });
+    const onCommitted = vi.fn();
+    const committed = await mgrA.commitPreparedExtension(prepared, onCommitted);
+    const { generation } = await mgrA.getExtensionStoreSnapshot();
+    expect(committed.generation).toBe(generation);
+    expect(onCommitted).toHaveBeenCalledExactlyOnceWith(generation);
+    const v3 = committed.extension!;
     expect(fsSync.existsSync(v3.path)).toBe(true);
     expect(fsSync.existsSync(v2.path)).toBe(false);
 

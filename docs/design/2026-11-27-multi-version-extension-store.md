@@ -89,7 +89,7 @@ Copied versioned artifacts omit the source's root settings and install sidecars.
 
 User-scoped settings for versioned installs are shared across versions of the same extension name. Non-sensitive values live in `extension-store/user-settings/<name>/.env`; sensitive values use a stable Keychain namespace based on that settings directory, not the version ID. Switching, uninstalling, or pruning version slots retains these user settings. Workspace settings still override user settings and remain isolated by version and workspace. Installation prompts only for settings missing from both layers. Primary installs retain their existing settings storage.
 
-User-scope activation keeps the existing home-rooted path-rule semantics and does not create an exact override for the invoking workspace. Update commands prefer the primary install for each name even when the workspace runs a versioned override.
+User-scope activation applies to primary installs and keeps the existing home-rooted path-rule semantics. To enable or disable a versioned slot, use workspace scope. Update commands prefer the primary install for each name even when the workspace runs a versioned override.
 
 ### Version Pruning and Garbage Collection
 
