@@ -106,6 +106,7 @@ describe('AgentComposer', () => {
           authType?: string;
           baseUrl?: string;
           contextWindowSize?: number;
+          nominalModelCapabilities?: { contextWindowSize: number };
         };
       }
     | undefined;
@@ -391,6 +392,22 @@ describe('AgentComposer', () => {
       render(<AgentComposer agentId="agent-1" />);
 
       expect(agentFooterProps.contextWindowSize).toBe(1_048_576);
+    });
+
+    it('displays the resolved window when the router sends a different model', () => {
+      agentModel = 'deepseek-ai/DeepSeek-V4.1-Flash:deepinfra';
+      agentRuntimeView = {
+        contentGeneratorConfig: {
+          authType: 'openai',
+          baseUrl: 'https://router.huggingface.co/v1',
+          contextWindowSize: 262_144,
+          nominalModelCapabilities: { contextWindowSize: 1_048_576 },
+        },
+      };
+
+      render(<AgentComposer agentId="agent-1" />);
+
+      expect(agentFooterProps.contextWindowSize).toBe(262_144);
     });
 
     it("reads the session's window from inside the agent's runtime frame", async () => {

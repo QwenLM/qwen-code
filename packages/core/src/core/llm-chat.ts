@@ -7189,12 +7189,18 @@ export class LlmChat {
           params,
         ));
       }
+      // Scale the unmeasured overhead on small fallback windows so the pad
+      // alone cannot exhaust the window. Still count a larger system prompt.
+      const overheadPad = Math.min(
+        ESTIMATE_CLAMP_OVERHEAD_PAD,
+        Math.floor(window / 3),
+      );
       const estimatedPromptTokens =
         fallbackUsesHuggingFace && promptSource?.messages
           ? 0
           : estimateContentTokens(requestContents, imageTokenEstimate) +
             Math.max(
-              ESTIMATE_CLAMP_OVERHEAD_PAD,
+              overheadPad,
               Math.ceil(systemPrompt.length / TOKEN_TO_CHAR_RATIO),
             );
       if (promptSource?.messages) {

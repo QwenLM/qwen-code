@@ -27,7 +27,10 @@ import { reportError } from '../utils/errorReporting.js';
 import { retryWithBackoff, isUnattendedMode } from '../utils/retry.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { getFunctionCalls } from '../utils/generateContentResponseUtilities.js';
-import { CHARS_PER_TOKEN } from '../services/tokenEstimation.js';
+import {
+  CHARS_PER_TOKEN,
+  estimateDenseTextTokensWithScriptAllowance,
+} from '../services/tokenEstimation.js';
 import { ModelsConfig } from '../models/modelsConfig.js';
 import { resolveModelConfig } from '../models/modelConfigResolver.js';
 import { DEFAULT_OPENAI_BASE_URL } from './openaiContentGenerator/constants.js';
@@ -1563,13 +1566,17 @@ describe('BaseLlmClient', () => {
     // carried, priced the way the budget prices it: the declaration is read
     // back off the mock rather than rebuilt so the assertion measures the
     // production shape, not a copy that could drift from it.
-    const sentToolsTokens = (generator = mockGenerateContent) => {
+    const sentToolsTokens = (
+      generator = mockGenerateContent,
+      estimateText?: (text: string) => number,
+    ) => {
       const tools = (
         generator.mock.calls.at(-1)?.[0] as
           | { config?: { tools?: unknown } }
           | undefined
       )?.config?.tools;
-      return Math.ceil(JSON.stringify(tools).length / CHARS_PER_TOKEN);
+      const text = JSON.stringify(tools);
+      return estimateText?.(text) ?? Math.ceil(text.length / CHARS_PER_TOKEN);
     };
 
     const askText = (
@@ -1622,18 +1629,50 @@ describe('BaseLlmClient', () => {
       expect(100_000 + 31_072).toBeLessThanOrEqual(131_072);
     });
 
+    it('leaves room for token-dense CSV on a verified Hugging Face route', async () => {
+      const model = 'MiniMaxAI/MiniMax-M2.5:digitalocean';
+      mockConfig.getModel.mockReturnValue(model);
+      mockConfig.getContentGeneratorConfig.mockReturnValue({
+        model,
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://router.huggingface.co/v1',
+        contextWindowSize: 65_536,
+      });
+      const row =
+        '2026-10-21T08:01:00Z,2021,1986,32,3,54.57,67.39,92.68,195.38,18884129,35051762\n';
+
+      await askText(model, 0, {
+        contents: [userText(row.repeat(600))],
+        systemInstruction: 'Report the main result.',
+      });
+
+      // The MiniMax tokenizer counts about 29K input tokens for this CSV.
+      expect(sentBudget()).toBeGreaterThan(256);
+      expect(sentBudget()).toBeLessThanOrEqual(65_536 - 29_000);
+
+      // A nearly full prompt still needs an explicit budget on the wire.
+      await askText(model, 56_000);
+      expect(sentBudget()).toBe(7_152);
+
+      await askText(model, 63_000, {
+        config: { thinkingConfig: { includeThoughts: true } },
+      });
+      expect(sentBudget()).toBe(1_902);
+      expect(sentThinking()).toEqual({ includeThoughts: true });
+    });
+
     it.each([
       [
         'deepseek-ai/DeepSeek-V4.1-Flash:featherless',
         'MiniMaxAI/MiniMax-M2.5:digitalocean',
-        44_286,
+        34_286,
         undefined,
       ],
       [
         'MiniMaxAI/MiniMax-M2.5:digitalocean',
         'deepseek-ai/DeepSeek-V4.1-Flash:featherless',
         undefined,
-        44_286,
+        34_286,
       ],
     ])(
       'budgets ordinary and isolated side queries on their Hugging Face routes (%s -> %s)',
@@ -1665,7 +1704,11 @@ describe('BaseLlmClient', () => {
         expect(sentBudget()).toBe(
           normalBudget === undefined
             ? undefined
-            : normalBudget - sentToolsTokens(),
+            : normalBudget -
+                sentToolsTokens(
+                  mockGenerateContent,
+                  estimateDenseTextTokensWithScriptAllowance,
+                ),
         );
       },
     );

@@ -8172,6 +8172,40 @@ describe('LlmChat', async () => {
       model: digitalOceanModel,
       contextWindowSize: 65_536,
     };
+
+    it('keeps the caller budget for a short prompt on a small fallback', async () => {
+      const fallbackModel = 'ordinary-small';
+      const fallback = vi
+        .fn()
+        .mockImplementation(async () => textStream('fallback answer'));
+      wireFallbacks(
+        [fallbackModel],
+        vi.fn().mockResolvedValue(
+          fallbackRoute(fallbackModel, fallback, {
+            model: fallbackModel,
+            authType: AuthType.USE_OPENAI,
+            baseUrl: 'https://compatible.example/v1',
+            contextWindowSize: 8_192,
+          }),
+        ),
+        widePrimary,
+      );
+      streamMock().mockRejectedValueOnce(tpmCapacityError());
+
+      await drain(
+        await chat.sendMessageStream(
+          widePrimary.model,
+          {
+            message: 'Count from one to five.',
+            config: { maxOutputTokens: 1_024 },
+          },
+          'small-fallback',
+        ),
+      );
+
+      expect(fallback.mock.calls[0][0].config.maxOutputTokens).toBe(1_024);
+    });
+
     const unverifiedModel = 'deepseek-ai/DeepSeek-V4.1-Flash:fastest';
     it.each([
       {

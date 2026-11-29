@@ -48,11 +48,14 @@ import {
 import {
   CHARS_PER_TOKEN,
   estimateContentTokens,
+  estimateDenseTextTokensWithScriptAllowance,
 } from '../services/tokenEstimation.js';
 import {
   defaultOutputCeiling,
+  getHuggingFaceRoute,
   hasExplicitOutputLimit,
   isHuggingFaceRouterUrl,
+  outputClampMargin,
   parsePositiveIntegerEnvValue,
   tokenLimit,
 } from './tokenLimits.js';
@@ -81,11 +84,12 @@ function splitModelBaseUrl(model: string): { model: string; baseUrl?: string } {
  */
 function estimateSystemInstructionTokens(
   systemInstruction: GenerateContentConfig['systemInstruction'],
+  estimateText?: (text: string) => number,
 ): number {
   if (!systemInstruction) return 0;
   const value = systemInstruction as Content | Part | Part[] | string;
   if (typeof value === 'string') {
-    return Math.ceil(value.length / CHARS_PER_TOKEN);
+    return estimateText?.(value) ?? Math.ceil(value.length / CHARS_PER_TOKEN);
   }
   // Same shape-narrowing order `appendSystemInstruction` uses: a bare `Part`
   // has every field optional, so `'parts' in value` alone cannot tell it apart
@@ -102,7 +106,11 @@ function estimateSystemInstructionTokens(
   } else {
     parts = [value as Part];
   }
-  return estimateContentTokens([{ role: 'user', parts }]);
+  return estimateContentTokens(
+    [{ role: 'user', parts }],
+    undefined,
+    estimateText,
+  );
 }
 
 /**
@@ -113,11 +121,15 @@ function estimateSystemInstructionTokens(
  * leaves zero slack for the declaration riding along on the same request,
  * which is the unretried 400 the budget exists to prevent (#13208). The wire
  * form of a declaration is JSON whichever provider format it is translated
- * to, so charge its serialized size at the same ratio as the other terms.
+ * to, so estimate its serialized size the same way as the other terms.
  */
-function estimateToolTokens(tools: Tool[] | undefined): number {
+function estimateToolTokens(
+  tools: Tool[] | undefined,
+  estimateText?: (text: string) => number,
+): number {
   if (!tools || tools.length === 0) return 0;
-  return Math.ceil(JSON.stringify(tools).length / CHARS_PER_TOKEN);
+  const text = JSON.stringify(tools);
+  return estimateText?.(text) ?? Math.ceil(text.length / CHARS_PER_TOKEN);
 }
 
 /**
@@ -128,9 +140,13 @@ function estimateToolTokens(tools: Tool[] | undefined): number {
  * room term that skips it exact-fits the window while the request carrying that
  * budget overshoots it by the schema's size (#13208).
  */
-function estimateResponseSchemaTokens(schema: unknown): number {
+function estimateResponseSchemaTokens(
+  schema: unknown,
+  estimateText?: (text: string) => number,
+): number {
   if (schema === undefined) return 0;
-  return Math.ceil(JSON.stringify(schema).length / CHARS_PER_TOKEN);
+  const text = JSON.stringify(schema);
+  return estimateText?.(text) ?? Math.ceil(text.length / CHARS_PER_TOKEN);
 }
 
 /**
@@ -262,16 +278,30 @@ function budgetOutputTokensForWindow(
     resolvedContextWindowSize,
     contentGeneratorConfig?.contextWindowSize,
   ].find((v): v is number => typeof v === 'number' && v > 0);
-  const room =
-    (declaredWindow ?? tokenLimit(budgetModel, 'input', baseUrl)) -
+  const window = declaredWindow ?? tokenLimit(budgetModel, 'input', baseUrl);
+  const verifiedHuggingFaceRoute = getHuggingFaceRoute(
+    budgetModel,
+    baseUrl,
+  )?.limits;
+  const estimateText = verifiedHuggingFaceRoute
+    ? estimateDenseTextTokensWithScriptAllowance
+    : undefined;
+  const available =
+    window -
     // The operator's resolved estimate, not `DEFAULT_IMAGE_TOKEN_ESTIMATE`:
     // every other estimator on the send path uses it, and pricing a kept image
     // low here over-states the room, which is the 400 this budget exists to
     // prevent.
-    estimateContentTokens(contents, imageTokenEstimate) -
-    estimateSystemInstructionTokens(requestConfig.systemInstruction) -
-    estimateToolTokens(options?.tools) -
-    estimateResponseSchemaTokens(requestConfig.responseJsonSchema);
+    estimateContentTokens(contents, imageTokenEstimate, estimateText) -
+    estimateSystemInstructionTokens(
+      requestConfig.systemInstruction,
+      estimateText,
+    ) -
+    estimateToolTokens(options?.tools, estimateText) -
+    estimateResponseSchemaTokens(
+      requestConfig.responseJsonSchema,
+      estimateText,
+    );
 
   // A window the measured prompt all but fills is not this layer's to paper
   // over: `max_tokens: 12` would send a request that can only answer with a
@@ -282,7 +312,18 @@ function budgetOutputTokensForWindow(
   // that can still carry an answer, and it has to sit below the 3 192 the
   // tight-window case pins: `MIN_CLAMPED_OUTPUT_TOKENS` (4 000) is a floor that
   // can itself exceed a tight window, which is what this path must not do.
-  if (room < 256) return requestConfig;
+  const minimumOutput = 256;
+  if (available < minimumOutput) return requestConfig;
+
+  // On verified routes, reserve room for tokenization and framing differences.
+  // Keep the reserve proportional to the space that the prompt leaves.
+  const room = verifiedHuggingFaceRoute
+    ? Math.max(
+        minimumOutput,
+        available -
+          Math.min(outputClampMargin(window), Math.floor(available / 4)),
+      )
+    : available;
 
   const ceiling = explicitCeiling ?? defaultOutputCeiling(budgetModel, baseUrl);
   // Only the window term is this layer's business: when it does not bind,
@@ -314,7 +355,13 @@ function budgetOutputTokensForWindow(
   // and loud rather than silently discarding the reasoning the caller asked
   // for.
   const thinking = requestConfig.thinkingConfig;
-  if (!thinking || thinking.includeThoughts === false) {
+  // Hugging Face Chat uses the same cap for reasoning and visible output.
+  if (
+    !thinking ||
+    thinking.includeThoughts === false ||
+    (verifiedHuggingFaceRoute &&
+      contentGeneratorConfig?.authType === AuthType.USE_OPENAI)
+  ) {
     return { ...requestConfig, maxOutputTokens: room };
   }
   const thinkingBudget = Math.min(
