@@ -409,8 +409,16 @@ export function WorkspaceMenu({
                   />
                   <span className="min-w-0 truncate" title={summary.branch}>
                     {summary.branch}
-                    {summary.gitSummary ? ` · ${summary.gitSummary}` : ''}
                   </span>
+                </div>
+              )}
+              {summary.gitSummary && (
+                <div
+                  className="pl-5 text-xs text-muted-foreground"
+                  title={summary.gitSummary}
+                  data-web-shell-workspace-menu-git-summary
+                >
+                  {summary.gitSummary}
                 </div>
               )}
             </div>

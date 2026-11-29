@@ -9,14 +9,14 @@ import {
 
 export const LONG_PRESS_DELAY_MS = 450;
 export const LONG_PRESS_MOVE_THRESHOLD_PX = 10;
-const SUPPRESS_CLICK_TIMEOUT_MS = 600;
+const RELEASE_CLICK_SUPPRESS_MS = 400;
 
 const INTERACTIVE_DESCENDANT_SELECTOR =
   'button, a, input, textarea, select, [data-no-long-press]';
 
 export interface UseLongPressOptions {
   enabled: boolean;
-  onLongPress: () => void;
+  onLongPress: (target: HTMLElement) => void;
   delayMs?: number;
   moveThresholdPx?: number;
 }
@@ -45,9 +45,11 @@ export function useLongPress({
   const timerRef = useRef<number | undefined>(undefined);
   const suppressResetTimerRef = useRef<number | undefined>(undefined);
   const activePointerIdRef = useRef<number | null>(null);
+  const pressedElementRef = useRef<HTMLElement | null>(null);
   const startPointRef = useRef<{ x: number; y: number } | null>(null);
   const suppressNextClickRef = useRef(false);
   const detachInterruptListenersRef = useRef<(() => void) | null>(null);
+  const detachReleaseGuardRef = useRef<(() => void) | null>(null);
   const onLongPressRef = useRef(onLongPress);
   onLongPressRef.current = onLongPress;
 
@@ -61,11 +63,78 @@ export function useLongPress({
     detachInterruptListenersRef.current = null;
   }, []);
 
+  const disarmReleaseGuard = useCallback(() => {
+    suppressNextClickRef.current = false;
+    clearSuppressTimer();
+    detachReleaseGuardRef.current?.();
+    detachReleaseGuardRef.current = null;
+  }, [clearSuppressTimer]);
+
+  const armReleaseGuard = useCallback(
+    (pointerId: number) => {
+      disarmReleaseGuard();
+      suppressNextClickRef.current = true;
+
+      // Keep the guard armed until the triggering finger releases (no matter
+      // how long it stays held) and intercept the trailing synthetic click at
+      // window capture so it cannot activate buttons inside a newly portaled
+      // Action Sheet underneath the finger.
+      const onWindowPointerRelease = (event: PointerEvent) => {
+        if (event.pointerId !== pointerId) return;
+        clearSuppressTimer();
+        suppressResetTimerRef.current = window.setTimeout(() => {
+          disarmReleaseGuard();
+        }, RELEASE_CLICK_SUPPRESS_MS);
+      };
+      const onWindowPointerDown = () => {
+        disarmReleaseGuard();
+      };
+      const onWindowKeyDown = () => {
+        disarmReleaseGuard();
+      };
+      const onWindowClickCapture = (event: MouseEvent) => {
+        if (!suppressNextClickRef.current) return;
+        disarmReleaseGuard();
+        event.preventDefault();
+        event.stopPropagation();
+      };
+      const onWindowContextMenuCapture = (event: MouseEvent) => {
+        if (!suppressNextClickRef.current) return;
+        event.preventDefault();
+      };
+
+      window.addEventListener('pointerup', onWindowPointerRelease, true);
+      window.addEventListener('pointercancel', onWindowPointerRelease, true);
+      window.addEventListener('pointerdown', onWindowPointerDown, true);
+      window.addEventListener('keydown', onWindowKeyDown, true);
+      window.addEventListener('click', onWindowClickCapture, true);
+      window.addEventListener('contextmenu', onWindowContextMenuCapture, true);
+      detachReleaseGuardRef.current = () => {
+        window.removeEventListener('pointerup', onWindowPointerRelease, true);
+        window.removeEventListener(
+          'pointercancel',
+          onWindowPointerRelease,
+          true,
+        );
+        window.removeEventListener('pointerdown', onWindowPointerDown, true);
+        window.removeEventListener('keydown', onWindowKeyDown, true);
+        window.removeEventListener('click', onWindowClickCapture, true);
+        window.removeEventListener(
+          'contextmenu',
+          onWindowContextMenuCapture,
+          true,
+        );
+      };
+    },
+    [clearSuppressTimer, disarmReleaseGuard],
+  );
+
   const cancel = useCallback(() => {
     window.clearTimeout(timerRef.current);
     timerRef.current = undefined;
     detachInterruptListeners();
     activePointerIdRef.current = null;
+    pressedElementRef.current = null;
     startPointRef.current = null;
     setPressing(false);
   }, [detachInterruptListeners]);
@@ -73,18 +142,17 @@ export function useLongPress({
   useEffect(() => {
     if (!enabled) {
       cancel();
-      suppressNextClickRef.current = false;
-      clearSuppressTimer();
+      disarmReleaseGuard();
     }
-  }, [cancel, clearSuppressTimer, enabled]);
+  }, [cancel, disarmReleaseGuard, enabled]);
 
   useEffect(
     () => () => {
       window.clearTimeout(timerRef.current);
-      window.clearTimeout(suppressResetTimerRef.current);
       detachInterruptListeners();
+      disarmReleaseGuard();
     },
-    [detachInterruptListeners],
+    [detachInterruptListeners, disarmReleaseGuard],
   );
 
   const onPointerDown = useCallback(
@@ -98,31 +166,48 @@ export function useLongPress({
       ) {
         return;
       }
-      suppressNextClickRef.current = false;
-      clearSuppressTimer();
+      disarmReleaseGuard();
       cancel();
-      activePointerIdRef.current = event.pointerId;
+      const pointerId = event.pointerId;
+      const pressedEl = event.currentTarget;
+      activePointerIdRef.current = pointerId;
+      pressedElementRef.current = pressedEl;
       startPointRef.current = { x: event.clientX, y: event.clientY };
       setPressing(true);
-      const handleInterrupt = () => cancel();
-      window.addEventListener('blur', handleInterrupt);
-      window.addEventListener('scroll', handleInterrupt, true);
+      const handleBlur = () => cancel();
+      // Cancel only when the window, document, or an ancestor of the pressed
+      // row scrolls; sibling scrollers (e.g. a streaming transcript) must not
+      // break a sidebar long press.
+      const handleScroll = (scrollEvent: Event) => {
+        const scrollTarget =
+          (typeof scrollEvent.composedPath === 'function'
+            ? scrollEvent.composedPath()[0]
+            : undefined) ?? scrollEvent.target;
+        const currentPressed = pressedElementRef.current;
+        if (
+          currentPressed &&
+          scrollTarget instanceof Node &&
+          scrollTarget !== document &&
+          !scrollTarget.contains(currentPressed)
+        ) {
+          return;
+        }
+        cancel();
+      };
+      window.addEventListener('blur', handleBlur);
+      window.addEventListener('scroll', handleScroll, true);
       detachInterruptListenersRef.current = () => {
-        window.removeEventListener('blur', handleInterrupt);
-        window.removeEventListener('scroll', handleInterrupt, true);
+        window.removeEventListener('blur', handleBlur);
+        window.removeEventListener('scroll', handleScroll, true);
       };
       timerRef.current = window.setTimeout(() => {
         timerRef.current = undefined;
         detachInterruptListeners();
         activePointerIdRef.current = null;
+        pressedElementRef.current = null;
         startPointRef.current = null;
         setPressing(false);
-        suppressNextClickRef.current = true;
-        clearSuppressTimer();
-        suppressResetTimerRef.current = window.setTimeout(() => {
-          suppressNextClickRef.current = false;
-          suppressResetTimerRef.current = undefined;
-        }, SUPPRESS_CLICK_TIMEOUT_MS);
+        armReleaseGuard(pointerId);
         if (
           typeof navigator !== 'undefined' &&
           typeof navigator.vibrate === 'function'
@@ -133,10 +218,17 @@ export function useLongPress({
             // Ignore blocked vibration attempts on browsers that restrict it.
           }
         }
-        onLongPressRef.current();
+        onLongPressRef.current(pressedEl);
       }, delayMs);
     },
-    [cancel, clearSuppressTimer, delayMs, detachInterruptListeners, enabled],
+    [
+      armReleaseGuard,
+      cancel,
+      delayMs,
+      detachInterruptListeners,
+      disarmReleaseGuard,
+      enabled,
+    ],
   );
 
   const onPointerMove = useCallback(
@@ -184,12 +276,11 @@ export function useLongPress({
   const onClickCapture = useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
       if (!suppressNextClickRef.current) return;
-      suppressNextClickRef.current = false;
-      clearSuppressTimer();
+      disarmReleaseGuard();
       event.preventDefault();
       event.stopPropagation();
     },
-    [clearSuppressTimer],
+    [disarmReleaseGuard],
   );
 
   const onContextMenu = useCallback(

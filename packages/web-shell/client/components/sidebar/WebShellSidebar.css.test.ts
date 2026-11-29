@@ -248,6 +248,10 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(sidebarCss).toMatch(
       /\.sidebar\.mobileOpen\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionMetaSlot[\s\S]*?\.sessionAttention[\s\S]*?opacity:\s*1;/,
     );
+    // Long-press scale feedback honors prefers-reduced-motion.
+    expect(sidebarCss).toMatch(
+      /@media\s+\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.sessionRow\[data-pressing='true'\]\s*\{[^}]*transform:\s*none;[^}]*transition:\s*none;/,
+    );
   });
 });
 

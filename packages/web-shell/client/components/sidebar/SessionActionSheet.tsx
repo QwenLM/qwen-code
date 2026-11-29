@@ -90,8 +90,11 @@ export interface SessionActionSheetProps {
 
 type SheetPage = 'root' | 'group';
 
+// Stay above `.mobileDrawer` (z-50) while open, then drop behind modal
+// dialogs (z-50) and release pointer events as soon as the closing animation
+// begins so handed-off rename/delete dialogs are immediately interactive.
 const ACTION_SHEET_Z_CLASS =
-  'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+2)]';
+  'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+2)] data-[state=closed]:z-[calc(var(--web-shell-dialog-backdrop-z-index,50)-1)] data-[state=closed]:pointer-events-none';
 
 function getGroupDotClass(color: DaemonSessionGroupColor): string | undefined {
   if (color.startsWith('#')) return styles.groupColorCustom;

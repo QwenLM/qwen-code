@@ -385,7 +385,7 @@ interface ActionSheetTarget {
 
 interface SessionRowContainerProps extends HTMLAttributes<HTMLDivElement> {
   longPressEnabled: boolean;
-  onLongPress?: () => void;
+  onLongPress?: (rowEl: HTMLElement) => void;
 }
 
 const SessionRowContainer = forwardRef<
@@ -407,7 +407,7 @@ const SessionRowContainer = forwardRef<
 ) {
   const { pressing, handlers } = useLongPress({
     enabled: longPressEnabled && Boolean(onLongPress),
-    onLongPress: () => onLongPress?.(),
+    onLongPress: (rowEl) => onLongPress?.(rowEl),
   });
   return (
     <div
@@ -1565,6 +1565,8 @@ export function WebShellSidebar({
   const [narrowViewport, setNarrowViewport] = useState(
     () => window.matchMedia('(max-width: 280px)').matches,
   );
+  const isNarrowSidebar =
+    narrowViewport || (containerWidth !== undefined && containerWidth <= 280);
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return;
     const viewport = window.matchMedia('(max-width: 280px)');
@@ -6582,7 +6584,15 @@ export function WebShellSidebar({
           // ignores mouse pointers) so hybrid-pointer iPads with an attached
           // trackpad still get long-press when tapped by hand.
           longPressEnabled={!isEditing && touchActionSheetAvailable}
-          onLongPress={() => openRowActionSheet(null)}
+          onLongPress={(rowEl) => {
+            const trigger =
+              Array.from(
+                rowEl.querySelectorAll<HTMLElement>(
+                  `.${styles.sessionActions} button`,
+                ),
+              ).at(-1) ?? rowEl;
+            openRowActionSheet(trigger);
+          }}
           className={cx(
             styles.sessionRow,
             tree &&
@@ -6742,7 +6752,7 @@ export function WebShellSidebar({
                     '--session-actions-width': `${
                       useActionSheet
                         ? Number(touchActionSheetAvailable) *
-                          (narrowViewport ? 26 : 36)
+                          (isNarrowSidebar ? 26 : 36)
                         : sessionActionCount * 26
                     }px`,
                   } as CSSProperties
@@ -7143,7 +7153,7 @@ export function WebShellSidebar({
       inlineActionItems,
       isTouchActions,
       useActionSheet,
-      narrowViewport,
+      isNarrowSidebar,
       actionSheetTarget?.identity,
       livePresence,
       startRename,
@@ -8831,12 +8841,7 @@ export function WebShellSidebar({
         data-compact={
           containerWidth !== undefined && containerWidth <= 760 ? '' : undefined
         }
-        data-narrow={
-          narrowViewport ||
-          (containerWidth !== undefined && containerWidth <= 280)
-            ? ''
-            : undefined
-        }
+        data-narrow={isNarrowSidebar ? '' : undefined}
         style={sidebarStyle}
       >
         {groupMenu && (

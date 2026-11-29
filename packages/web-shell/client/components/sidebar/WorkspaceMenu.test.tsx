@@ -399,7 +399,11 @@ describe('WorkspaceMenu', () => {
     expect(summary).not.toBeNull();
     expect(summary?.textContent).toContain('/repo/demo');
     expect(summary?.textContent).toContain('feat/touch');
-    expect(summary?.textContent).toContain('2 modified');
+    const gitSummary = summary?.querySelector(
+      '[data-web-shell-workspace-menu-git-summary]',
+    );
+    expect(gitSummary?.textContent).toBe('2 modified');
+    expect(gitSummary?.getAttribute('title')).toBe('2 modified');
     expect(items.every((item) => item.className.includes('min-h-11'))).toBe(
       true,
     );

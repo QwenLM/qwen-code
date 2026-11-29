@@ -977,6 +977,13 @@ button.livePendingSession:hover {
     background-color 120ms ease;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .sessionRow[data-pressing='true'] {
+    transform: none;
+    transition: none;
+  }
+}
+
 /* A parent row keeps its chevron left of the title; a child row aligns its
    title under the parent's, so the lineage reads as one block. */
 .sessionRow.sessionTreeRow {

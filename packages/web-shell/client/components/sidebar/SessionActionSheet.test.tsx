@@ -294,5 +294,11 @@ describe('SessionActionSheet', () => {
       'Cannot archive the active session',
       'Stop the active turn before deleting',
     ]);
+    expect(sheet.className).toContain(
+      'data-[state=closed]:pointer-events-none',
+    );
+    expect(sheet.className).toContain(
+      'data-[state=closed]:z-[calc(var(--web-shell-dialog-backdrop-z-index,50)-1)]',
+    );
   });
 });

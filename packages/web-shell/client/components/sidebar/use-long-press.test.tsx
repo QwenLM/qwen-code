@@ -276,4 +276,89 @@ describe('useLongPress', () => {
     });
     expect(onLongPress).not.toHaveBeenCalled();
   });
+
+  it('ignores sibling container scroll (e.g. streaming transcript) while still firing long press', () => {
+    const onLongPress = vi.fn();
+    const siblingScroller = document.createElement('div');
+    document.body.appendChild(siblingScroller);
+
+    try {
+      act(() => {
+        root.render(<Harness onLongPress={onLongPress} onRowClick={vi.fn()} />);
+      });
+
+      const row = container.querySelector('[data-testid="row"]') as HTMLElement;
+      act(() => {
+        row.dispatchEvent(createPointerEvent('pointerdown'));
+        vi.advanceTimersByTime(150);
+        siblingScroller.dispatchEvent(new Event('scroll'));
+        vi.advanceTimersByTime(150);
+        siblingScroller.dispatchEvent(new Event('scroll'));
+        vi.advanceTimersByTime(200);
+      });
+      expect(onLongPress).toHaveBeenCalledTimes(1);
+    } finally {
+      siblingScroller.remove();
+    }
+  });
+
+  it('swallows the release click on a portaled sheet button even after a long hold, then allows the next intentional tap', () => {
+    const onLongPress = vi.fn();
+    const onSheetAction = vi.fn();
+    const portaledButton = document.createElement('button');
+    portaledButton.type = 'button';
+    portaledButton.textContent = 'Delete';
+    portaledButton.addEventListener('click', onSheetAction);
+    document.body.appendChild(portaledButton);
+
+    try {
+      act(() => {
+        root.render(<Harness onLongPress={onLongPress} onRowClick={vi.fn()} />);
+      });
+
+      const row = container.querySelector('[data-testid="row"]') as HTMLElement;
+      act(() => {
+        row.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 7 }));
+        vi.advanceTimersByTime(500);
+      });
+      expect(onLongPress).toHaveBeenCalledTimes(1);
+
+      // Hold the finger down for 1.5s past the long-press trigger (longer than
+      // any fixed timeout), then release onto a newly mounted sheet button.
+      act(() => {
+        vi.advanceTimersByTime(1500);
+        window.dispatchEvent(createPointerEvent('pointerup', { pointerId: 7 }));
+        portaledButton.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(onSheetAction).not.toHaveBeenCalled();
+
+      // The user's next intentional tap starts with a fresh pointerdown and runs.
+      act(() => {
+        portaledButton.dispatchEvent(
+          createPointerEvent('pointerdown', { pointerId: 8 }),
+        );
+        portaledButton.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(onSheetAction).toHaveBeenCalledTimes(1);
+
+      // Keyboard activation after a long press also disarms the release guard.
+      act(() => {
+        row.dispatchEvent(createPointerEvent('pointerdown', { pointerId: 9 }));
+        vi.advanceTimersByTime(500);
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+        portaledButton.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(onSheetAction).toHaveBeenCalledTimes(2);
+    } finally {
+      portaledButton.remove();
+    }
+  });
 });

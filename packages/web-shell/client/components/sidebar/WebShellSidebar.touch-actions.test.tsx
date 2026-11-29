@@ -603,4 +603,71 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     expect(sheet.textContent).not.toContain('sidebar.standaloneWorkspaceLabel');
     expect(sheet.textContent).not.toContain('/private/standalone/standalone-1');
   });
+
+  it('swallows the long-press release click on a portaled sheet button and restores focus on Escape', async () => {
+    vi.useFakeTimers();
+    setTouchMedia(true);
+    renderSidebar();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const row = Array.from(
+      container.querySelectorAll<HTMLElement>('[class*="sessionRow"]'),
+    ).find((el) => el.textContent?.includes('Alpha touch session'))!;
+    const title = row.querySelector('[data-web-shell-session-title]')!;
+    const moreBtn = row.querySelector<HTMLButtonElement>(
+      'button[aria-label="More actions"]',
+    )!;
+
+    act(() => {
+      title.dispatchEvent(makePointerEvent('pointerdown', { pointerId: 11 }));
+      vi.advanceTimersByTime(500);
+    });
+
+    const sheet = portalRoot.querySelector<HTMLElement>(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    expect(sheet).not.toBeNull();
+
+    // Release click hit-tested against Pin inside the freshly mounted sheet
+    // must be swallowed rather than running Pin immediately.
+    const pinButton = Array.from(sheet.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Pin'),
+    )!;
+    act(() => {
+      window.dispatchEvent(makePointerEvent('pointerup', { pointerId: 11 }));
+      pinButton.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(workspaceActions.updateSessionOrganization).not.toHaveBeenCalled();
+
+    // Dismissing the long-press sheet via Escape restores focus to the row's
+    // More trigger rather than dropping focus to document.body.
+    act(() => {
+      sheet.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    act(() => {
+      vi.runAllTimers();
+    });
+    expect(document.activeElement).toBe(moreBtn);
+  });
+
+  it('aligns --session-actions-width with containerWidth <= 280px data-narrow', async () => {
+    setTouchMedia(true);
+    renderSidebar({ containerWidth: 260 });
+    await flushSidebar();
+
+    const aside = container.querySelector('aside')!;
+    expect(aside.hasAttribute('data-narrow')).toBe(true);
+    const metaSlot = container.querySelector<HTMLElement>(
+      '[class*="sessionMetaSlot"]',
+    )!;
+    expect(metaSlot.style.getPropertyValue('--session-actions-width')).toBe(
+      '26px',
+    );
+  });
 });
