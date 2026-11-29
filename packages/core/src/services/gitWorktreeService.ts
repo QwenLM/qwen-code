@@ -3960,6 +3960,7 @@ export class GitWorktreeService {
     }
 
     let gitAddStarted = false;
+    let checkoutCreatedByThisCall = false;
     let customExcludeRuleAdded = false;
     try {
       const worktreesDir = this.getUserWorktreesDir();
@@ -4034,6 +4035,7 @@ export class GitWorktreeService {
           ? ['worktree', 'add', '--detach', worktreePath, base]
           : ['worktree', 'add', '-b', branchName, worktreePath, base],
       );
+      checkoutCreatedByThisCall = true;
 
       // Configure core.hooksPath so commits inside the worktree run the
       // main repo's hooks (the new worktree's .git directory has no hooks
@@ -4178,12 +4180,12 @@ export class GitWorktreeService {
       };
       return { success: true, worktree, carriedPaths, carriedEntries };
     } catch (error) {
+      if (checkoutCreatedByThisCall) {
+        await this.removeWorktree(
+          path.join(this.getUserWorktreesDir(), slug),
+        ).catch(() => undefined);
+      }
       if (customExcludeRuleAdded) {
-        if (gitAddStarted) {
-          await this.removeWorktree(
-            path.join(this.getUserWorktreesDir(), slug),
-          ).catch(() => undefined);
-        }
         await this.removeCustomWorktreeExcludeRule(slug).catch(() => undefined);
       }
       if (!gitAddStarted) signal?.throwIfAborted();

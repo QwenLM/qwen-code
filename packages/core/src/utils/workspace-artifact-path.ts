@@ -33,13 +33,30 @@ function isLinkedWorktreeOfBase(
   candidateBaseDir: string,
 ): boolean {
   try {
-    // A linked git worktree stores a `.git` file pointing at the common repo's
-    // `worktrees/<name>` directory, whereas a regular repository has a `.git`
-    // directory. Also verify the matched base directory actually owns `.git`.
-    if (!fs.lstatSync(path.join(candidateWorktreeDir, '.git')).isFile()) {
+    // A linked git worktree stores a `.git` file whose gitdir points at
+    // `<base>/.git/worktrees/<name>`. Submodules also have `.git` files but
+    // their gitdir points at `.git/modules/…`, so verify the target actually
+    // lives under the base's worktrees/ layout to avoid widening the bound
+    // root for submodules or unrelated repositories.
+    const gitFileStat = fs.lstatSync(path.join(candidateWorktreeDir, '.git'));
+    if (!gitFileStat.isFile()) {
       return false;
     }
-    return fs.existsSync(path.join(candidateBaseDir, '.git'));
+    if (!fs.existsSync(path.join(candidateBaseDir, '.git'))) {
+      return false;
+    }
+    const gitFileContent = fs
+      .readFileSync(path.join(candidateWorktreeDir, '.git'), 'utf8')
+      .trim();
+    const gitdirMatch = gitFileContent.match(/^gitdir:\s*(.+)$/);
+    if (!gitdirMatch?.[1]) return false;
+    const resolvedGitdir = path.resolve(candidateWorktreeDir, gitdirMatch[1]);
+    const baseGitDir = path.join(candidateBaseDir, '.git');
+    const worktreesDir = path.join(baseGitDir, 'worktrees');
+    return (
+      resolvedGitdir.startsWith(worktreesDir + path.sep) ||
+      resolvedGitdir.startsWith(worktreesDir + '/')
+    );
   } catch {
     return false;
   }

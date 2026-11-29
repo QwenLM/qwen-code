@@ -29,7 +29,6 @@ import {
   getWorktreeRootPrefixes,
   parseWorktreeRoot,
   validateWorktreeRoot,
-  type ParsedWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import type { BridgeSessionExecutionSnapshot } from '@qwen-code/acp-bridge/bridgeTypes';
 import { isWithinRoot } from '../config/path-comparison.js';
@@ -414,10 +413,9 @@ export function recoverBranchWorktreePreparations(args: {
   const recovery = (async () => {
     const entries = await fs.readdir(chatsDir).catch(() => []);
     if (!entries.some((name) => name.startsWith('.branch-worktree-'))) return;
-    let fallbackWorktreeRoot: ParsedWorktreeRoot | undefined;
     let fallbackRootError: string | undefined;
     try {
-      fallbackWorktreeRoot = parseWorktreeRoot(args.worktreeRoot);
+      parseWorktreeRoot(args.worktreeRoot);
     } catch (error) {
       fallbackRootError =
         error instanceof Error ? error.message : String(error);
@@ -456,7 +454,7 @@ export function recoverBranchWorktreePreparations(args: {
       const effectiveRoot =
         journal.worktreeRoot !== undefined
           ? parseWorktreeRoot(journal.worktreeRoot)
-          : fallbackWorktreeRoot;
+          : parseWorktreeRoot(undefined);
       if (effectiveRoot === undefined) {
         args.warn?.('branch worktree recovery skipped: invalid worktree.root', {
           workspace: args.workspaceCwd,

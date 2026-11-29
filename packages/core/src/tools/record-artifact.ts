@@ -177,14 +177,7 @@ class RecordArtifactInvocation extends BaseToolInvocation<
     locator: WorkspaceLocatorSuccess,
   ): Promise<ToolResult> {
     const worktreeRoot = this.config.getWorktreeRoot?.();
-    const resolvedCwd = await resolveExistingDir(this.config.getTargetDir());
-    const inWorktree = locator.workspaceRoot !== resolvedCwd;
-    if (
-      pathHasSkippedDirectoryComponent(
-        locator.workspacePath,
-        inWorktree ? worktreeRoot : undefined,
-      )
-    ) {
+    if (pathHasSkippedDirectoryComponent(locator.workspacePath, worktreeRoot)) {
       const message = [
         `Failed to record artifact: "${locator.workspacePath}" is a skipped directory and cannot be recorded.`,
         WORKSPACE_PATH_HINT,

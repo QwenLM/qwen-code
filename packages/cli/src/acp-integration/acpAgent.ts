@@ -7235,8 +7235,15 @@ class QwenAgent implements Agent {
         .getSessionService()
         .getWorktreeSessionPath(config.getSessionId());
       const worktreeRoot = config.getWorktreeRoot?.();
-      const onWarn = (error: unknown) =>
+      const onWarn = (error: unknown) => {
         debugLogger.warn(`ACP worktree restore warning: ${error}`);
+        if (
+          error instanceof Error &&
+          error.name === 'WorktreeRestoreRefusedError'
+        ) {
+          process.stderr.write(`⚠ ${error.message}\n`);
+        }
+      };
       const restored =
         worktreeRoot !== undefined
           ? await restoreWorktreeContext(
