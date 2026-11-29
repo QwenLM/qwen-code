@@ -3561,25 +3561,41 @@ class QwenHostedHarnessConnectorTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"cold", "attachment-generation", "client-generation"})
-    void readOnlyObservationNeverLoadsAMissingOrChangedAttachment(String mode) {
+    void observationPassivelyReattachesColdCacheAndKeepsBootFencing(String mode) {
         Object[] fixture = refetchFixture();
         QwenHostedHarnessConnector connector = (QwenHostedHarnessConnector) fixture[0];
         HostedHarnessClient original = (HostedHarnessClient) fixture[1];
         HostedHarnessClient client = (HostedHarnessClient) fixture[2];
-        if (!"cold".equals(mode)) {
+        boolean cold = "cold".equals(mode);
+        if (!cold) {
             connector.createOrLoad("tenant-a", SESSION_ID, true);
             clearInvocations(original, client);
         }
         if ("client-generation".equals(mode)) {
             when(client.capabilities().getBootId()).thenReturn(NEW_BOOT_ID);
         }
+        HarnessEventStream events = mock(HarnessEventStream.class);
+        when(events.getEventEpoch()).thenReturn("epoch");
+        when(client.streamEvents(any())).thenReturn(events);
         String boot = "attachment-generation".equals(mode) ? NEW_BOOT_ID : BOOT_ID;
-        assertThatThrownBy(() -> connector.observeStream("tenant-a", SESSION_ID, boot, 42, "epoch"))
-                .isInstanceOf(IllegalStateException.class).hasMessageContaining("unavailable");
+        if (cold) {
+            try (var stream = connector.observeStream("tenant-a", SESSION_ID, boot, 42, "epoch")) {
+                assertThat(stream.eventEpoch()).isEqualTo("epoch");
+            }
+            var request = ArgumentCaptor.forClass(LoadHarnessSession.class);
+            verify(original).loadSession(request.capture());
+            assertThat(ReflectionTestUtils.getField(request.getValue(), "passiveManagedRuntimeRecovery")).isEqualTo(true);
+            assertThat(ReflectionTestUtils.getField(request.getValue(), "driveRuntimeRecovery")).isEqualTo(false);
+            verify(client, never()).continueManagedRuntime(any(), any(), any(), any());
+        } else {
+            assertThatThrownBy(() -> connector.observeStream("tenant-a", SESSION_ID, boot, 42, "epoch"))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("unavailable");
+        }
         for (HostedHarnessClient candidate : List.of(original, client)) {
-            verify(candidate, never()).loadSession(any());
             verify(candidate, never()).createSession(any());
-            verify(candidate, never()).streamEvents(any());
+            if (!cold) {
+                verify(candidate, never()).streamEvents(any());
+            }
         }
     }
 
