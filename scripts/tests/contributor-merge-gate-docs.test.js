@@ -27,8 +27,8 @@ function laneRule() {
   const pathLine = workflow
     .split('\n')
     .find((l) => l.includes("if grep -qE '(^|/)"));
-  expect(extLine, 'workflow extension allowlist line').toBeTruthy();
-  expect(pathLine, 'workflow path-exclusion line').toBeTruthy();
+  if (!extLine) throw new Error('workflow extension allowlist line not found');
+  if (!pathLine) throw new Error('workflow path-exclusion line not found');
 
   const extensions = extLine.match(/\\\.\(([a-z|]+)\)\$/)[1].split('|');
   const prefixes = [...pathLine.matchAll(/\(\^\|\/\)([^|']+)\/(?=[|'])/g)].map(
