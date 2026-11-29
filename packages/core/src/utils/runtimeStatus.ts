@@ -257,7 +257,15 @@ export async function getRuntimeStatusPathState(
   sessionId: string,
 ): Promise<RuntimeStatusPathState> {
   const status = await readRuntimeStatus(statusPath);
-  if (!status || status.sessionId !== sessionId) return 'missing';
+  if (!status) {
+    try {
+      await fs.lstat(statusPath);
+      return 'unknown';
+    } catch (error) {
+      return isNodeError(error) && error.code === 'ENOENT' ? 'missing' : 'unknown';
+    }
+  }
+  if (status.sessionId.toLowerCase() !== sessionId.toLowerCase()) return 'unknown';
   if (status.hostname !== os.hostname()) return 'unknown';
   if (status.pidNs !== null && status.pidNs !== readPidNamespaceId()) {
     return 'unknown';
