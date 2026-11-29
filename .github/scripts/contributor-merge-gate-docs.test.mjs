@@ -4,31 +4,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
-const read = (p) => readFileSync(join(root, p), 'utf8');
+const root = fileURLToPath(new URL('../..', import.meta.url));
+const read = (p) => readFileSync(root + p, 'utf8');
 
 // The contributor guide restates the lane's skip rule in four prose copies
 // (two pages, two languages). Nothing else binds them to the workflow, so a
 // widened gate would leave a page publishing a rule the lane no longer uses.
 const PAGES = ['CONTRIBUTING.md', 'docs/developers/contributing.md'];
-const EN_MARKER = 'Deep verification applies to changes it can execute.';
-const ZH_MARKER = '深度验证只针对它能执行的改动。';
+const COPIES = [
+  ['en', 'Deep verification applies to changes it can execute.'],
+  ['zh', '深度验证只针对它能执行的改动。'],
+];
 
 function laneRule() {
-  const workflow = read('.github/workflows/qwen-triage.yml');
-  const extLine = workflow
-    .split('\n')
-    .find((l) => l.includes("grep -qvE '\\.(md|"));
-  const pathLine = workflow
-    .split('\n')
-    .find((l) => l.includes("if grep -qE '(^|/)"));
-  if (!extLine) throw new Error('workflow extension allowlist line not found');
-  if (!pathLine) throw new Error('workflow path-exclusion line not found');
+  const lines = read('.github/workflows/qwen-triage.yml').split('\n');
+  const extLine = lines.find((l) => l.includes("grep -qvE '\\.(md|"));
+  const pathLine = lines.find((l) => l.includes("if grep -qE '(^|/)"));
+  assert.ok(extLine, 'workflow extension allowlist line not found');
+  assert.ok(pathLine, 'workflow path-exclusion line not found');
 
   const extensions = extLine.match(/\\\.\(([a-z|]+)\)\$/)[1].split('|');
   const prefixes = [...pathLine.matchAll(/\(\^\|\/\)([^|']+)\/(?=[|'])/g)].map(
@@ -40,7 +38,7 @@ function laneRule() {
 function paragraph(page, marker) {
   const text = read(page);
   const start = text.indexOf(marker);
-  expect(start, `${page} carries "${marker}"`).toBeGreaterThanOrEqual(0);
+  assert.ok(start >= 0, `${page} carries "${marker}"`);
   const end = text.indexOf('\n\n', start);
   return text.slice(start, end === -1 ? undefined : end);
 }
@@ -51,19 +49,16 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
   const { extensions, prefixes } = laneRule();
 
   it('reads a non-empty rule out of the workflow', () => {
-    expect(extensions.length).toBeGreaterThan(0);
-    expect(prefixes.length).toBe(3);
+    assert.ok(extensions.length > 0);
+    assert.equal(prefixes.length, 3);
   });
 
   for (const page of PAGES) {
-    for (const [lang, marker] of [
-      ['en', EN_MARKER],
-      ['zh', ZH_MARKER],
-    ]) {
+    for (const [lang, marker] of COPIES) {
       it(`${page} (${lang}) lists exactly the lane's extensions and exclusions`, () => {
         const para = paragraph(page, marker);
-        expect(tokens(para, /`\.([a-z]+)`/g)).toEqual([...extensions].sort());
-        expect(tokens(para, /`([^`]+\/)`/g)).toEqual([...prefixes].sort());
+        assert.deepEqual(tokens(para, /`\.([a-z]+)`/g), [...extensions].sort());
+        assert.deepEqual(tokens(para, /`([^`]+\/)`/g), [...prefixes].sort());
       });
     }
   }
