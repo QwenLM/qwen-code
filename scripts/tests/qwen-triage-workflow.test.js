@@ -53,6 +53,7 @@ import {
   REVIEW_STATE_QUERY,
   reviewState,
 } from '../../scripts/verify-pr-prepare.mjs';
+import { managedAgentCoverage } from '../../.github/scripts/managed-agent-gate-scope.mjs';
 
 const verifySkill = readFileSync('.qwen/skills/verify-pr/SKILL.md', 'utf8');
 const hasGnuRealpath =
@@ -6783,9 +6784,15 @@ describe('qwen-triage verify hardening round 2', () => {
 
     // #12754: the sandbox lane had no JDK and left roughly 900 Java lines
     // unexecuted.
-    expect(flat).toContain('Java-centred PRs');
-    expect(flat).toContain('Measure `command -v java` first');
-    expect(flat).toContain(
+    // Scoped to its own bullet: the Scope selection runtime rule repeats the
+    // verdict fragment and would otherwise satisfy this guard on its own.
+    const javaBulletStart = flat.indexOf('**Java-centred PRs**');
+    const javaBulletEnd = flat.indexOf('## Artifact contract', javaBulletStart);
+    expect(javaBulletStart).toBeGreaterThan(-1);
+    expect(javaBulletEnd).toBeGreaterThan(javaBulletStart);
+    const javaBullet = flat.slice(javaBulletStart, javaBulletEnd);
+    expect(javaBullet).toContain('Measure `command -v java` first');
+    expect(javaBullet).toContain(
       'the verdict is `inconclusive`, never `merge-ready`',
     );
 
@@ -8573,6 +8580,227 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(labelsAt(publishStep.indexOf(trust))).toEqual(new Set(VERDICTS));
     expect(labelsAt(publishStep.lastIndexOf(marker))).toEqual(
       new Set(VERDICTS),
+    );
+  });
+
+  // The rules sit in Scope selection, the plan the agent follows, and each
+  // instance is checked against the repository so the example cannot rot.
+  function scopeRule(start, end) {
+    const flat = verifySkill.replace(/\s+/g, ' ');
+    const scopeStart = flat.indexOf('## Scope selection');
+    const scopeEnd = flat.indexOf('## Method', scopeStart);
+    expect(scopeStart).toBeGreaterThan(-1);
+    expect(scopeEnd).toBeGreaterThan(scopeStart);
+    const scope = flat.slice(scopeStart, scopeEnd);
+    const from = scope.indexOf(start);
+    expect(from).toBeGreaterThan(-1);
+    const to = end ? scope.indexOf(end, from) : scope.length;
+    expect(to).toBeGreaterThan(from);
+    return scope.slice(from, to);
+  }
+
+  // A green battery on a substitute runtime (H2 for MySQL, a stub for the
+  // real process, one OS for another) is not a test of a claim that lives in
+  // the real runtime.
+  it('tests a claim only on the runtime it depends on', () => {
+    const rule = scopeRule(
+      '**A claim is tested only on the runtime it depends on.**',
+      '**Name every triggered suite the round cannot run.**',
+    );
+    for (const runtime of [
+      'the database engine',
+      'the real process or service',
+      'the operating system',
+      'the device or API level',
+      'the network peer',
+    ]) {
+      expect(rule).toContain(runtime);
+    }
+    expect(rule).toContain(
+      'is a secondary signal, not a test of that claim, however green',
+    );
+    expect(rule).toContain(
+      'A stand-in for a peer the claim does not depend on stays a fine harness',
+    );
+    expect(rule).toContain(
+      'say that a substitute does not establish some behaviour, that settles it',
+    );
+    expect(rule).toContain(
+      'counts as tested only when the round ran the real runtime inside its boundary, and the report names that runtime beside the result',
+    );
+    expect(rule).toContain(
+      'when it is the central claim the verdict is `inconclusive`, never `merge-ready`',
+    );
+
+    const moduleAgents = readFileSync(
+      'packages/managed-agent-server/AGENTS.md',
+      'utf8',
+    ).replace(/\s+/g, ' ');
+    expect(moduleAgents).toContain(
+      'H2 tests alone do not establish MySQL or process-recovery behavior',
+    );
+    expect(rule).toContain(
+      '`packages/managed-agent-server/AGENTS.md` states that H2 does not establish MySQL or process-recovery behaviour',
+    );
+    expect(rule).toContain(
+      'a claim about SQL, transactions, locking, writer leases or recovery is not tested by the H2 battery',
+    );
+    // Every profile the instance names must exist, whatever its suffix; the
+    // four that carry the MySQL and Hosted runtime must stay named.
+    const profileClause =
+      rule.match(/its real runtime is the (.+?) profiles\./)?.[1] ?? '';
+    const profiles = [...profileClause.matchAll(/`([a-z0-9-]+)`/g)].map(
+      (match) => match[1],
+    );
+    for (const name of [
+      'mysql-integration',
+      'hosted-harness-mysql',
+      'hosted-harness-gates',
+      'o4-mysql-gates',
+    ]) {
+      expect(profiles).toContain(name);
+    }
+    const verificationPom = readFileSync(
+      'packages/managed-agent-server/verification/pom.xml',
+      'utf8',
+    );
+    for (const profile of profiles) {
+      expect(verificationPom).toContain(`<id>${profile}</id>`);
+    }
+  });
+
+  it('names every triggered suite the round cannot run', () => {
+    const rule = scopeRule(
+      '**Name every triggered suite the round cannot run.**',
+      '**Module instructions bind the round, its budget included.**',
+    );
+    expect(rule).toContain(
+      'A toolchain or service missing from the round is never evidence that nothing needed it',
+    );
+    expect(rule).toContain(
+      "**base** revision's workflow `on:` path filters, job conditions and any scope script",
+    );
+    expect(rule).toContain('(`git show <base>:<path>`). The base is the floor');
+    // Reading only the base would miss a suite the PR adds; reading only the
+    // head would let the PR narrow a filter and hide one.
+    expect(rule).toContain(
+      "the head's copies, which the PR can edit, may add a suite but never remove one",
+    );
+    expect(rule).toContain('with its workflow and job');
+
+    // The instance holds only while the lane's JDK trigger stays narrower
+    // than the daemon coverage that runs a JDK job in sdk-java.yml.
+    const resolve = stepIn('verify', 'Resolve PR and snapshot metadata');
+    const javaTrigger = resolve.match(
+      /grep -qE '([^']+)' <<<.*\n\s*echo "java=true"/,
+    )?.[1];
+    expect(javaTrigger).toBe('^packages/(sdk-java|managed-agent-server)/');
+    expect(rule).toContain(
+      'the verify lane provisions a JDK only for diffs under `packages/sdk-java/` and `packages/managed-agent-server/`',
+    );
+    const laneJdk = new RegExp(javaTrigger);
+    for (const dir of [
+      'packages/cli/src/serve/',
+      'packages/core/src/managed-runtime/',
+    ]) {
+      expect(rule).toContain(`\`${dir}\``);
+      expect(managedAgentCoverage([`${dir}index.ts`])).toBe('daemon');
+      expect(laneJdk.test(`${dir}index.ts`)).toBe(false);
+    }
+    expect(rule).toContain(
+      '`daemon` coverage that runs the `Real daemon E2E / Java 11` job in `sdk-java.yml`',
+    );
+    expect(rule).toContain(
+      'so a round with no JDK lists that job under _Not covered_ for a diff under those paths even when no Java changed',
+    );
+    const daemonJob = parse(sdkJavaWorkflow).jobs['daemon-e2e'];
+    expect(daemonJob.name).toBe('Real daemon E2E / Java 11');
+    expect(daemonJob.if).toBe(
+      "${{ inputs.tier != 'fast' || inputs.coverage == 'daemon' || inputs.coverage == 'both' }}",
+    );
+
+    // The script reads NUL-separated paths, so a round that feeds it a
+    // newline list misreads a mixed diff as needing nothing.
+    expect(rule).toContain(
+      'Run a scope script the way its workflow invokes it, input format included',
+    );
+    expect(rule).toContain(
+      'splits its input on NUL: the gate pipes it the output of `git diff --name-only --no-renames -z`',
+    );
+    expect(
+      readFileSync('.github/workflows/managed-agent-gate.yml', 'utf8'),
+    ).toContain(
+      'git diff --name-only --no-renames -z "${base}" HEAD | node .github/scripts/managed-agent-gate-scope.mjs',
+    );
+    const classify = (input) =>
+      spawnSync('node', ['.github/scripts/managed-agent-gate-scope.mjs'], {
+        input,
+        encoding: 'utf8',
+      }).stdout.trim();
+    const mixed = ['docs/design/x.md', 'packages/cli/src/serve/a.ts'];
+    expect(classify(mixed.join('\0'))).toBe('daemon');
+    expect(classify(mixed.join('\n'))).toBe('none');
+    expect(rule).toContain(
+      'classified as `daemon` that way, and as `none` from a newline-separated list',
+    );
+  });
+
+  // The module caps local verification "including invoked skills" unless the
+  // user explicitly sets another budget, so a bare invocation cannot lift it.
+  it('keeps a module budget cap the user has not lifted', () => {
+    const rule = scopeRule(
+      '**Module instructions bind the round, its budget included.**',
+    );
+    expect(rule).toContain(
+      'Invoking this skill is a request for verification, not a budget statement',
+    );
+    expect(rule).toContain(
+      'a cap the user has not lifted governs the verification it covers, a budget the user states for the round replaces it',
+    );
+    expect(rule).toContain(
+      'the round never grants itself more than the environment contract allows',
+    );
+    expect(rule).toContain(
+      'Whatever the governing budget left out goes under _Not covered_, and the methodology names that budget',
+    );
+    expect(rule).toContain("The module's evidence rules bind too");
+    expect(rule).toContain(
+      "the round follows the base revision's copy, reviews the head's edit as part of the diff, and says so in the report",
+    );
+    expect(verifySkill.replace(/\s+/g, ' ')).not.toContain(
+      'invoking this skill is that budget',
+    );
+
+    const moduleAgents = readFileSync(
+      'packages/managed-agent-server/AGENTS.md',
+      'utf8',
+    ).replace(/\s+/g, ' ');
+    expect(moduleAgents).toContain('including invoked skills');
+    expect(moduleAgents).toContain(
+      'Unless the user explicitly sets another budget',
+    );
+  });
+
+  // A rule that asks for report content the structure contract never lists
+  // can be met in full while the report still omits it.
+  it('asks the report structure for what the runtime rules require', () => {
+    const flat = verifySkill.replace(/\s+/g, ' ');
+    const start = flat.indexOf('### report.md structure');
+    const end = flat.indexOf('## Hard rules', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const structure = flat.slice(start, end);
+    expect(structure).toContain(
+      '**Central claim + A/B table** (cells, oracles, the runtime each cell ran on, head vs control counts)',
+    );
+    expect(structure).toContain(
+      'one row per claim whose real runtime the round did not run, naming the lane or profile that owns that runtime',
+    );
+    expect(structure).toContain(
+      'one row per CI suite the diff triggers that the round could not run, naming its workflow and job',
+    );
+    expect(structure).toContain(
+      "the time budget that governed the round (the environment contract's, a module cap, or one the user stated)",
     );
   });
 });
