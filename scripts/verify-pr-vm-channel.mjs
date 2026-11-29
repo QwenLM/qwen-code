@@ -70,6 +70,57 @@ export const DEFAULT_TRANSFER_IDLE_TIMEOUT_MS = 60_000;
 // file instead of being captured in one spawnSync stdout Buffer.
 export const IN_MEMORY_BUNDLE_CAP_BYTES = 128 * 1024 * 1024;
 
+// Child-process writer for the streaming branch: it caps the file at
+// `maxBundleBytes + 1`, kills the generator once the cap is crossed, and
+// forwards generator stderr. Exit code 42 means the budget was crossed; 43
+// means the output write failed.
+const CAPPED_BUNDLE_WRITER_SOURCE = `
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const [outPath, maxText, ...gitArgs] = process.argv.slice(1);
+const max = Number(maxText);
+const out = fs.openSync(outPath, 'w', 0o600);
+const child = spawn('git', gitArgs, {
+  env: process.env,
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+let bytes = 0;
+let capped = false;
+let writeError = null;
+child.stdout.on('data', (chunk) => {
+  if (capped || writeError) return;
+  const room = max + 1 - bytes;
+  if (room <= 0) {
+    capped = true;
+    child.kill('SIGKILL');
+    return;
+  }
+  const take = chunk.length > room ? chunk.subarray(0, room) : chunk;
+  try {
+    fs.writeSync(out, take);
+    bytes += take.length;
+  } catch (error) {
+    writeError = error;
+    child.kill('SIGKILL');
+    return;
+  }
+  if (bytes > max) {
+    capped = true;
+    child.kill('SIGKILL');
+  }
+});
+child.stderr.on('data', (chunk) => process.stderr.write(chunk));
+child.on('close', (code) => {
+  try { fs.closeSync(out); } catch (error) {}
+  if (writeError) {
+    process.stderr.write('capped-writer: ' + writeError.message + '\\n');
+    process.exit(43);
+  }
+  if (capped) process.exit(42);
+  process.exit(code === 0 ? 0 : code === null ? 1 : code);
+});
+`;
+
 const HEX40 = /^[0-9a-f]{40}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const PYTHON_ONLY_BLANKS = new Set([
@@ -292,39 +343,46 @@ export function createRoundInputBundle({
       });
       writeFileSync(tmpOut, bundleBytes, { mode: 0o600 });
     } else {
-      // Stream straight to the output file: capturing a large budget in one
-      // spawnSync stdout Buffer multiplies peak RSS with the payload. The
-      // size/digest check below still enforces maxBundleBytes before rename.
-      const outFd = openSync(tmpOut, 'w', 0o600);
-      try {
-        const res = spawnSync('git', [...HARDENED_GIT_PREFIX, ...bundleArgs], {
+      // Stream through a capped child: the writer stops at maxBundleBytes + 1
+      // and kills the generator, so transient disk use is bounded by the
+      // budget instead of the produced bundle. Exit 42 lets the explicit size
+      // check below raise the public budget error.
+      const res = spawnSync(
+        process.execPath,
+        [
+          '-e',
+          CAPPED_BUNDLE_WRITER_SOURCE,
+          tmpOut,
+          String(maxBundleBytes),
+          ...HARDENED_GIT_PREFIX,
+          ...bundleArgs,
+        ],
+        {
           env: {
             ...process.env,
             GIT_TERMINAL_PROMPT: '0',
             GIT_CONFIG_NOSYSTEM: '1',
           },
-          stdio: ['ignore', outFd, 'pipe'],
+          stdio: ['ignore', 'ignore', 'pipe'],
           encoding: 'utf8',
           maxBuffer: 64 * 1024,
-        });
-        if (res.error) {
-          if (res.error.code === 'ENOBUFS') {
-            const error = new Error(
-              `ENOBUFS: bundle size or diagnostic output exceeds allowed range (1..${maxBundleBytes})`,
-            );
-            error.cause = res.error;
-            error.code = res.error.code;
-            throw error;
-          }
-          throw res.error;
-        }
-        if (res.status !== 0) {
-          throw new Error(
-            `git bundle failed (exit ${res.status}): ${String(res.stderr || '').trim()}`,
+        },
+      );
+      if (res.error) {
+        if (res.error.code === 'ENOBUFS') {
+          const error = new Error(
+            `ENOBUFS: bundle size or diagnostic output exceeds allowed range (1..${maxBundleBytes})`,
           );
+          error.cause = res.error;
+          error.code = res.error.code;
+          throw error;
         }
-      } finally {
-        closeSync(outFd);
+        throw res.error;
+      }
+      if (res.status !== 0 && res.status !== 42) {
+        throw new Error(
+          `git bundle failed (exit ${res.status}): ${String(res.stderr || '').trim()}`,
+        );
       }
     }
     chmodSync(tmpOut, 0o600);

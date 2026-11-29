@@ -31,6 +31,7 @@ import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/per
 import { createModelProxy } from '../../scripts/verify-pr-model-proxy.mjs';
 import {
   DEFAULT_MAX_BUNDLE_BYTES,
+  IN_MEMORY_BUNDLE_CAP_BYTES,
   INPUT_SCHEMA_VERSION,
   buildInputManifest,
   createRoundInputBundle,
@@ -308,20 +309,97 @@ describe('verify-pr-vm-channel input packaging and manifest', () => {
         `allowed range (1..${maxBundleBytes})`,
       );
       expect(existsSync(join(root, 'stream-oversize.bundle'))).toBe(false);
+      expect(
+        readdirSync(root).filter((name) => name.includes('.tmp.')),
+      ).toEqual([]);
 
+      expect(IN_MEMORY_BUNDLE_CAP_BYTES).toBe(128 * 1024 * 1024);
       const okPath = join(root, 'stream-ok.bundle');
       const ok = createRoundInputBundle({
         repoDir,
         baseRefOid,
         headRefOid,
         outPath: okPath,
-        maxBundleBytes: 128 * 1024 * 1024 + 1,
-        inMemoryBundleCapBytes: 0,
+        maxBundleBytes: IN_MEMORY_BUNDLE_CAP_BYTES + 1,
       });
-      expect(ok.bundleBytes).toBeGreaterThan(0);
+      expect(ok.bundleBytes).toBeGreaterThan(2 * 1024 * 1024);
       expect(ok.bundleSha256).toBe(
         createHash('sha256').update(readFileSync(okPath)).digest('hex'),
       );
+      const unbundleDir = join(root, 'unbundle-check');
+      expect(
+        spawnSync('git', ['init', '-q', '--bare', unbundleDir], {
+          encoding: 'utf8',
+        }).status,
+      ).toBe(0);
+      const unbundle = spawnSync(
+        'git',
+        ['-C', unbundleDir, 'bundle', 'unbundle', okPath],
+        { encoding: 'utf8' },
+      );
+      expect(unbundle.status, unbundle.stderr).toBe(0);
+
+      // A stub git that writes a prefix and exits non-zero must not promote a
+      // truncated bundle or leave a temporary file behind.
+      const realGit = spawnSync('sh', ['-c', 'command -v git'], {
+        encoding: 'utf8',
+      }).stdout.trim();
+      const stubBin = join(root, 'stub-bin');
+      mkdirSync(stubBin);
+      writeFileSync(
+        join(stubBin, 'git'),
+        `#!/bin/sh\ncase "$*" in\n  *"bundle create"*)\n    if [ "$STUB_MODE" = "stderr" ]; then\n      i=0; while [ $i -lt 700 ]; do echo "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" >&2; i=$((i+1)); done\n      exit 1\n    fi\n    printf 'partial-bundle-prefix'; exit 1;;\nesac\nexec "${realGit}" "$@"\n`,
+        { mode: 0o755 },
+      );
+      const oldPath = process.env.PATH;
+      process.env.PATH = `${stubBin}:${oldPath}`;
+      try {
+        process.env.STUB_MODE = 'prefix';
+        let nonzero;
+        try {
+          createRoundInputBundle({
+            repoDir,
+            baseRefOid,
+            headRefOid,
+            outPath: join(root, 'stub-nonzero.bundle'),
+            maxBundleBytes: IN_MEMORY_BUNDLE_CAP_BYTES + 1,
+          });
+        } catch (error) {
+          nonzero = error;
+        }
+        expect(nonzero).toBeInstanceOf(Error);
+        expect(nonzero.message).toMatch(/git bundle failed \(exit 1\)/);
+        expect(existsSync(join(root, 'stub-nonzero.bundle'))).toBe(false);
+        expect(
+          readdirSync(root).filter((name) => name.includes('.tmp.')),
+        ).toEqual([]);
+
+        process.env.STUB_MODE = 'stderr';
+        let stderrOverflow;
+        try {
+          createRoundInputBundle({
+            repoDir,
+            baseRefOid,
+            headRefOid,
+            outPath: join(root, 'stub-stderr.bundle'),
+            maxBundleBytes: IN_MEMORY_BUNDLE_CAP_BYTES + 1,
+          });
+        } catch (error) {
+          stderrOverflow = error;
+        }
+        expect(stderrOverflow).toBeInstanceOf(Error);
+        expect(stderrOverflow.code).toBe('ENOBUFS');
+        expect(stderrOverflow.message).toContain(
+          `allowed range (1..${IN_MEMORY_BUNDLE_CAP_BYTES + 1})`,
+        );
+        expect(existsSync(join(root, 'stub-stderr.bundle'))).toBe(false);
+        expect(
+          readdirSync(root).filter((name) => name.includes('.tmp.')),
+        ).toEqual([]);
+      } finally {
+        process.env.PATH = oldPath;
+        delete process.env.STUB_MODE;
+      }
     },
   );
 
@@ -1191,7 +1269,9 @@ describe('verify-pr-vm-channel input server, revocation, replacement protection,
         '10',
       ]);
       expect(tooSmall.status).toBe(1);
-      expect(tooSmall.stderr).toMatch(/exceeds max 10/);
+      expect(tooSmall.stderr).toMatch(
+        /invalid manifest field: bundleBytes .*exceeds max 10/,
+      );
 
       const nonPositive = await runAsync('python3', [
         GUEST_VSOCK_PY,

@@ -46,13 +46,18 @@ process.exit(result.status ?? 1);
     process.env.REAL_GIT_PATH = process.env.PATH;
     process.env.PATH = `${fixtureBin}:${process.env.PATH}`;
     childProcess.spawnSync = (command, args, options) => {
-      const createIndex = args?.indexOf('create');
-      if (
+      const isGitBundle =
         command === 'git' &&
         args?.includes('bundle') &&
-        createIndex >= 0 &&
-        args[createIndex + 1] === '-'
-      ) {
+        args?.includes('create') &&
+        args?.includes('-');
+      const isCappedWriter =
+        command === process.execPath &&
+        args?.[0] === '-e' &&
+        args?.includes('bundle') &&
+        args?.includes('create') &&
+        args?.includes('-');
+      if (isGitBundle || isCappedWriter) {
         bundleBuffers.push(options.maxBuffer);
         const result = originalSpawnSync(command, args, options);
         observedStderrBytes.push(result.stderr?.length ?? 0);
@@ -177,7 +182,7 @@ process.exit(result.status ?? 1);
         }),
       });
     }
-    const repoBudget = DEFAULT_MAX_BUNDLE_BYTES + 1;
+    const repoBudget = DEFAULT_MAX_BUNDLE_BYTES;
     const expectedBuffers = [
       32 * 1024 + 64 * 1024,
       repoBudget <= IN_MEMORY_BUNDLE_CAP_BYTES
