@@ -586,7 +586,7 @@ jobs:
           set -euo pipefail
           for name in http https all no; do
             upper="${name^^}_PROXY"
-            printf '%s_PROXY=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
           done
 
       - name: 'Install triage tools'
@@ -1099,7 +1099,7 @@ jobs:
               chmod +x "$proxy_bin/git"
             fi
             export PATH="$proxy_bin:$PATH"
-            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
           }
           configure_qwen_network
 
@@ -1877,7 +1877,7 @@ jobs:
           set -euo pipefail
           for name in http https all no; do
             upper="${name^^}_PROXY"
-            printf '%s_PROXY=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
           done
 
       - name: 'Install PR resolver tools'
@@ -2227,7 +2227,7 @@ jobs:
             fi
 
             export PATH="$proxy_bin:$PATH"
-            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
             echo "openai_host=${openai_host}"
             echo "qwen_http_proxy=disabled"
             if [ -n "${QWEN_CI_HTTPS_PROXY}${QWEN_CI_https_proxy}${QWEN_CI_HTTP_PROXY}${QWEN_CI_http_proxy}" ]; then
@@ -2956,7 +2956,7 @@ jobs:
           set -euo pipefail
           for name in http https all no; do
             upper="${name^^}_PROXY"
-            printf '%s_PROXY=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
           done
 
       - name: 'Install PR resolver tools'
@@ -2981,6 +2981,12 @@ jobs:
         id: 'pr'
         env:
           GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
+          HTTP_PROXY: ''
+          HTTPS_PROXY: ''
+          ALL_PROXY: ''
+          http_proxy: ''
+          https_proxy: ''
+          all_proxy: ''
           PR_NUMBER: '${{ github.event.issue.number }}'
           RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
           VERIFY_TRUST: '${{ needs.authorize.outputs.verify_trust }}'
@@ -3441,7 +3447,17 @@ jobs:
           esac
           temurin_url="https://github.com/adoptium/temurin21-binaries/releases/download/jdk-${TEMURIN_VERSION//+/%2B}/OpenJDK21U-jdk_${temurin_arch}_linux_hotspot_${TEMURIN_VERSION//+/_}.tar.gz"
           maven_url="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          if curl -fsSL --retry 3 --retry-delay 2 --max-time 300 --continue-at - -o "$work/jdk.tar.gz" "$temurin_url" \
+          jdk_downloaded=false
+          for attempt in 1 2 3 4; do
+            if curl -fsSL --max-time 300 --continue-at - -o "$work/jdk.tar.gz" "$temurin_url"; then
+              jdk_downloaded=true
+              break
+            fi
+            if [ "$attempt" -lt 4 ]; then
+              sleep 2
+            fi
+          done
+          if "$jdk_downloaded" \
             && echo "${temurin_sha}  $work/jdk.tar.gz" | sha256sum --check --status \
             && curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "$work/maven.tar.gz" "$maven_url" \
             && echo "${MAVEN_SHA512}  $work/maven.tar.gz" | sha512sum --check --status \
@@ -5170,7 +5186,7 @@ jobs:
             fi
 
             export PATH="$proxy_bin:$PATH"
-            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
+            unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
             echo "openai_host=${openai_host}"
             echo "qwen_http_proxy=disabled"
             if [ -n "${QWEN_CI_HTTPS_PROXY}${QWEN_CI_https_proxy}${QWEN_CI_HTTP_PROXY}${QWEN_CI_http_proxy}" ]; then

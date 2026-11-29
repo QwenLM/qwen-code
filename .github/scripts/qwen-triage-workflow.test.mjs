@@ -1886,19 +1886,33 @@ describe('qwen-triage: container proxy env', () => {
     for (const jobName of ['triage', 'tmux-testing', 'verify']) {
       const step = doc.jobs[jobName].steps.find((s) => s.name === bootstrap);
       assert.ok(step, `${jobName} must publish the lowercase aliases`);
-      assert.match(step.run, />> "\$GITHUB_ENV"/, jobName);
+      assert.ok(step.run.includes("printf '%s_proxy=%s\\n'"), jobName);
     }
     for (const producer of [cacheProducerDoc, mavenRepoProducerDoc]) {
       assert.deepEqual(producer.jobs.save.env, expected);
     }
     // The gate re-execs through `env -i` with an explicit allowlist, so the
     // job-level proxy vars cannot reach the PR test code it samples.
-    const reExec = (verifyJob.steps
-      .find((s) => s.id === 'flake')
-      .run.match(/exec \/usr\/bin\/env -i[^\n]*(?:\\\n[^\n]*)*/) ?? [''])[0];
-    assert.ok(reExec, 'the gate must re-exec through env -i');
-    for (const key of Object.keys(expected)) {
-      assert.doesNotMatch(reExec, new RegExp(`\\b${key}=`), key);
+    for (const stepName of [
+      'Record changed test files for the flakiness gate',
+      'Stage flakiness gate log for upload',
+    ]) {
+      for (const step of [
+        verifyJob.steps.find((s) => s.name === stepName),
+        verifyJob.steps.find((s) => s.id === 'flake'),
+      ]) {
+        const start = step.run.indexOf('exec /usr/bin/env -i');
+        const end = step.run.indexOf('--flake-clean-child', start);
+        assert.ok(
+          start >= 0 && end > start,
+          `${stepName} must re-exec through env -i`,
+        );
+        assert.doesNotMatch(
+          step.run.slice(start, end),
+          /[A-Za-z_]*PROXY=/i,
+          `${stepName} must exclude all proxy aliases`,
+        );
+      }
     }
   });
 });
@@ -2420,18 +2434,15 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
       gatePreKill !== -1 && gateReExec !== -1 && gatePreKill < gateReExec,
       'node survivors must be killed (and their absence verified) BEFORE the re-exec snapshot re-reads this script from disk',
     );
-    // Actions merges workflow- and job-level env into every step. The step
-    // env above re-pins every key the gate accepts, so a job-level key is
-    // safe only while it cannot override one of those pins; the gate's
-    // `env -i` re-exec forwards an allowlist that excludes proxy vars.
+    // The gate runs before its scrubbed re-exec, so additions to the job
+    // environment are part of its security boundary, not inert overrides.
     assert.equal(doc.env, undefined, 'no workflow-level env may appear');
-    assert.equal(
-      Object.keys(verifyJob.env ?? {}).find((key) =>
-        Object.hasOwn(flakeStep.env, key),
-      ),
-      undefined,
-      'no verify-job-level env may shadow a gate step env key',
-    );
+    assert.deepEqual(Object.keys(verifyJob.env ?? {}).sort(), [
+      'ALL_PROXY',
+      'HTTPS_PROXY',
+      'HTTP_PROXY',
+      'NO_PROXY',
+    ]);
     // Keys AND the one non-blank value: FLAKE_ROUNDS must come from the
     // repo variable, not a hardcoded count or a PR-influenced expression.
     assert.equal(

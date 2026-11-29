@@ -51,7 +51,7 @@ jobs:
           set -euo pipefail
           for name in http https all no; do
             upper="${name^^}_PROXY"
-            printf '%s_PROXY=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
           done
 
       - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
@@ -82,7 +82,17 @@ jobs:
           rm -rf -- "$prefix"
           work="$(mktemp -d)"
           maven_url="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          curl -fsSL --retry 3 --retry-delay 2 --max-time 300 --continue-at - -o "$work/jdk.tar.gz" "$temurin_url"
+          jdk_downloaded=false
+          for attempt in 1 2 3 4; do
+            if curl -fsSL --max-time 300 --continue-at - -o "$work/jdk.tar.gz" "$temurin_url"; then
+              jdk_downloaded=true
+              break
+            fi
+            if [ "$attempt" -lt 4 ]; then
+              sleep 2
+            fi
+          done
+          "$jdk_downloaded" || exit 1
           echo "${temurin_sha}  $work/jdk.tar.gz" | sha256sum --check --status
           curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "$work/maven.tar.gz" "$maven_url"
           echo "${MAVEN_SHA512}  $work/maven.tar.gz" | sha512sum --check --status

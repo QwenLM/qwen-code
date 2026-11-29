@@ -50,7 +50,7 @@ jobs:
           set -euo pipefail
           for name in http https all no; do
             upper="${name^^}_PROXY"
-            printf '%s_PROXY=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
+            printf '%s_proxy=%s\n' "$name" "${!upper}" >> "$GITHUB_ENV"
           done
 
       - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
@@ -77,6 +77,8 @@ jobs:
       # --ignore-scripts: only the store is saved, and no lifecycle script
       # writes to it.
       - name: 'Populate pnpm store'
+        env:
+          NODE_USE_ENV_PROXY: '1'
         run: 'corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only --store-dir "$RUNNER_TEMP/pnpm-store"'
 
       - name: 'Save pnpm store'
