@@ -6417,6 +6417,18 @@ describe('ChatEditor mobile composer actions', () => {
     ).toBeNull();
   });
 
+  it('renders one Input history control, not a toolbar copy, without the add menu', () => {
+    mobileComposer();
+    const container = renderChatEditor({ visibleToolbarActions: [] });
+    const controls = container.querySelectorAll(
+      'button[aria-label="Input history"]',
+    );
+    expect(controls).toHaveLength(1);
+    expect(
+      controls[0]!.closest('[data-web-shell-mobile-editing-keys]'),
+    ).not.toBeNull();
+  });
+
   it('hides the mobile Shell entry for Managed while retaining the ordinary default', () => {
     mobileComposer();
     const container = renderChatEditor({
