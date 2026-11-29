@@ -168,8 +168,9 @@ function makeFixture(
   } as unknown as WorkspaceRuntime;
   const runtimes = [runtime];
   if (!runtime.primary) {
-    const primaryWorkspaceCwd = path.join(root, 'primary-workspace');
-    mkdirSync(primaryWorkspaceCwd, { recursive: true });
+    const primaryWorkspaceDir = path.join(root, 'primary-workspace');
+    mkdirSync(primaryWorkspaceDir, { recursive: true });
+    const primaryWorkspaceCwd = realpathSync(primaryWorkspaceDir);
     runtimes.unshift({
       ...runtime,
       workspaceId: randomUUID(),
