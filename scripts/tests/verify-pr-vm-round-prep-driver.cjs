@@ -92,7 +92,11 @@ process.exit(result.status ?? 1);
     git(['commit', '-q', '-am', 'head']);
     const headRefOid = git(['rev-parse', 'HEAD']);
     process.env.FIXTURE_GIT_STDERR_BYTES = String(diagnosticBytes);
-    const { DEFAULT_MAX_BUNDLE_BYTES, createRoundInputBundle } = await import(
+    const {
+      DEFAULT_MAX_BUNDLE_BYTES,
+      IN_MEMORY_BUNDLE_CAP_BYTES,
+      createRoundInputBundle,
+    } = await import(
       pathToFileURL(
         resolve(join(process.argv[2], 'scripts', 'verify-pr-vm-channel.mjs')),
       ).href
@@ -173,9 +177,12 @@ process.exit(result.status ?? 1);
         }),
       });
     }
+    const repoBudget = DEFAULT_MAX_BUNDLE_BYTES + 1;
     const expectedBuffers = [
       32 * 1024 + 64 * 1024,
-      DEFAULT_MAX_BUNDLE_BYTES + 64 * 1024,
+      repoBudget <= IN_MEMORY_BUNDLE_CAP_BYTES
+        ? repoBudget + 64 * 1024
+        : 64 * 1024,
     ];
     const repoBundle = join(root, 'repo-launcher', 'round-input.bundle');
     const pass =

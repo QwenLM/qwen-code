@@ -139,9 +139,10 @@ def positive_safe_integer(value):
     )
 
 
-def validate_input_manifest(manifest):
-    def invalid(field):
-        raise RuntimeError(f"invalid manifest field: {field}")
+def validate_input_manifest(manifest, max_bundle_bytes=MAX_BUNDLE_BYTES):
+    def invalid(field, detail=None):
+        suffix = f" ({detail})" if detail else ""
+        raise RuntimeError(f"invalid manifest field: {field}{suffix}")
 
     def require_hex(field, length):
         value = manifest.get(field)
@@ -188,8 +189,14 @@ def validate_input_manifest(manifest):
     require_hex("bundleSha256", 64)
     require_hex("entropyHex", 64)
     bundle_bytes = manifest.get("bundleBytes")
-    if not positive_safe_integer(bundle_bytes) or bundle_bytes > MAX_BUNDLE_BYTES:
+    if not positive_safe_integer(bundle_bytes):
         invalid("bundleBytes")
+    if bundle_bytes > max_bundle_bytes:
+        invalid(
+            "bundleBytes",
+            f"declared {bundle_bytes} exceeds max {max_bundle_bytes} "
+            "(--max-bundle-bytes)",
+        )
     manifest["bundleBytes"] = int(bundle_bytes)
 
     if "modelProxy" not in manifest:
@@ -215,9 +222,14 @@ def validate_input_manifest(manifest):
 
 
 def cmd_fetch_inputs(args):
-    max_bundle_bytes = getattr(args, "max_bundle_bytes", DEFAULT_MAX_BUNDLE_BYTES)
+    max_bundle_bytes = args.max_bundle_bytes
     if max_bundle_bytes <= 0:
         raise ValueError(f"--max-bundle-bytes must be positive (got {max_bundle_bytes})")
+    if max_bundle_bytes > MAX_BUNDLE_BYTES:
+        raise ValueError(
+            f"--max-bundle-bytes {max_bundle_bytes} exceeds guest ceiling "
+            f"{MAX_BUNDLE_BYTES}"
+        )
     os.makedirs(args.out, mode=0o700, exist_ok=True)
     _, _, manifest_bytes = fetch_framed_item(
         args, "GET manifest", MAX_MANIFEST_BYTES
@@ -226,7 +238,7 @@ def cmd_fetch_inputs(args):
         manifest = json.loads(manifest_bytes.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"invalid manifest JSON/UTF-8: {exc}") from exc
-    validate_input_manifest(manifest)
+    validate_input_manifest(manifest, max_bundle_bytes)
 
     tmp_bundle = os.path.join(args.out, f".round.bundle.tmp.{os.getpid()}")
     tmp_manifest = os.path.join(args.out, f".manifest.json.tmp.{os.getpid()}")

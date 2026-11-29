@@ -277,6 +277,55 @@ describe('verify-pr-vm-channel input packaging and manifest', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
+    'streams large-budget bundles without an in-memory capture and still enforces the budget',
+    () => {
+      const { root, repoDir, baseRefOid } = makeFixtureRepo();
+      writeFileSync(
+        join(repoDir, 'incompressible.bin'),
+        randomBytes(2 * 1024 * 1024),
+      );
+      git(['add', 'incompressible.bin'], repoDir);
+      git(['commit', '-q', '-m', 'add incompressible data'], repoDir);
+      const headRefOid = git(['rev-parse', 'HEAD'], repoDir);
+      const maxBundleBytes = 1 << 20;
+
+      let streamError;
+      try {
+        createRoundInputBundle({
+          repoDir,
+          baseRefOid,
+          headRefOid,
+          outPath: join(root, 'stream-oversize.bundle'),
+          maxBundleBytes,
+          inMemoryBundleCapBytes: 0,
+        });
+      } catch (error) {
+        streamError = error;
+      }
+      expect(streamError).toBeInstanceOf(Error);
+      expect(streamError.code).toBe('ENOBUFS');
+      expect(streamError.message).toContain(
+        `allowed range (1..${maxBundleBytes})`,
+      );
+      expect(existsSync(join(root, 'stream-oversize.bundle'))).toBe(false);
+
+      const okPath = join(root, 'stream-ok.bundle');
+      const ok = createRoundInputBundle({
+        repoDir,
+        baseRefOid,
+        headRefOid,
+        outPath: okPath,
+        maxBundleBytes: 128 * 1024 * 1024 + 1,
+        inMemoryBundleCapBytes: 0,
+      });
+      expect(ok.bundleBytes).toBeGreaterThan(0);
+      expect(ok.bundleSha256).toBe(
+        createHash('sha256').update(readFileSync(okPath)).digest('hex'),
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'refuses aliased or nested materialize directories before git initialization',
     () => {
       const { root, repoDir, baseRefOid, headRefOid } = makeFixtureRepo();
@@ -1027,12 +1076,13 @@ describe('verify-pr-vm-channel input server, revocation, replacement protection,
       const { manifest } = buildInputManifest({
         runId: 'vz-full-close',
         repo: 'QwenLM/qwen-code',
-        pr: 18445,
+        prNumber: 18445,
         baseRefOid,
         headRefOid,
         bundleBytes: created.bundleBytes,
         bundleSha256: created.bundleSha256,
       });
+      expect(manifest.prNumber).toBe(18445);
       const inSock = join(root, 'in.sock');
       const srv = startInputServer({
         socketPath: inSock,
@@ -1156,6 +1206,19 @@ describe('verify-pr-vm-channel input server, revocation, replacement protection,
       expect(nonPositive.status).toBe(1);
       expect(nonPositive.stderr).toMatch(/--max-bundle-bytes must be positive/);
 
+      const overCeiling = await runAsync('python3', [
+        GUEST_VSOCK_PY,
+        'fetch-inputs',
+        '--unix',
+        inSock,
+        '--out',
+        join(root, 'out-ceiling'),
+        '--max-bundle-bytes',
+        String(DEFAULT_MAX_BUNDLE_BYTES + 1),
+      ]);
+      expect(overCeiling.status).toBe(1);
+      expect(overCeiling.stderr).toMatch(/exceeds guest ceiling/);
+
       const exactOk = await runAsync('python3', [
         GUEST_VSOCK_PY,
         'fetch-inputs',
@@ -1193,6 +1256,122 @@ describe('verify-pr-vm-channel input server, revocation, replacement protection,
       expect(
         JSON.parse(split.subarray(splitNl + 1).toString('utf8')).runId,
       ).toBe('vz-full-close');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects a half-closed mid-command peer with ERR unexpected-eof and releases the slot',
+    async () => {
+      const { repoDir, baseRefOid, headRefOid } = makeFixtureRepo();
+      const root = mkdtempSync('/tmp/qc-chan-eof-');
+      cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+      const bundlePath = join(root, 'round.bundle');
+      const created = createRoundInputBundle({
+        repoDir,
+        baseRefOid,
+        headRefOid,
+        outPath: bundlePath,
+      });
+      const { manifest } = buildInputManifest({
+        runId: 'eof-mid-command',
+        repo: 'QwenLM/qwen-code',
+        prNumber: 18445,
+        baseRefOid,
+        headRefOid,
+        bundleBytes: created.bundleBytes,
+        bundleSha256: created.bundleSha256,
+      });
+      const inSock = join(root, 'in.sock');
+      const srv = startInputServer({
+        socketPath: inSock,
+        manifest,
+        bundlePath,
+        maxReads: 4,
+        maxConcurrent: 1,
+        commandTimeoutMs: 200,
+      });
+      await srv.ready;
+      cleanups.push(() => srv.close());
+      const before = srv.getStats().rejectedInvalid;
+
+      const reply = await new Promise((resolve, reject) => {
+        const sock = net.createConnection({ path: inSock });
+        const chunks = [];
+        sock.on('data', (chunk) => chunks.push(chunk));
+        sock.once('error', reject);
+        sock.once('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+        sock.on('connect', () => {
+          sock.write('GET man');
+          sock.end();
+        });
+      });
+      expect(reply).toBe('ERR unexpected-eof\n');
+      expect(srv.getStats().rejectedInvalid).toBe(before + 1);
+
+      // The in-flight slot must be free for a complete request.
+      const ok = await fetchRoundInputFromSocket({
+        socketPath: inSock,
+        outDir: join(root, 'out'),
+      });
+      expect(ok.manifest.runId).toBe('eof-mid-command');
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'reclaims a stalled GET bundle reader via the transfer idle timeout and serves the next client',
+    async () => {
+      const root = mkdtempSync('/tmp/qc-chan-stall-');
+      cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+      const bundle = Buffer.alloc(16 * 1024 * 1024, 0x61);
+      const bundlePath = join(root, 'big.bundle');
+      writeFileSync(bundlePath, bundle);
+      const { manifest } = buildInputManifest({
+        runId: 'stalled-reader',
+        repo: 'QwenLM/qwen-code',
+        prNumber: 18445,
+        baseRefOid: 'a'.repeat(40),
+        headRefOid: 'b'.repeat(40),
+        bundleBytes: bundle.length,
+        bundleSha256: createHash('sha256').update(bundle).digest('hex'),
+      });
+      const inSock = join(root, 'in.sock');
+      const srv = startInputServer({
+        socketPath: inSock,
+        manifest,
+        bundlePath,
+        maxReads: 4,
+        maxConcurrent: 1,
+        transferIdleTimeoutMs: 200,
+      });
+      await srv.ready;
+      cleanups.push(() => srv.close());
+
+      const stalled = net.createConnection({ path: inSock });
+      stalled.on('error', () => {});
+      await once(stalled, 'connect');
+      const header = new Promise((resolve) => {
+        let text = '';
+        stalled.on('data', (chunk) => {
+          text += chunk.toString('latin1');
+          const nl = text.indexOf('\n');
+          if (nl !== -1) resolve(text.slice(0, nl));
+        });
+      });
+      stalled.write('GET bundle\n');
+      expect(await header).toBe(`OK ${bundle.length}`);
+      stalled.pause();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+
+      const second = await new Promise((resolve, reject) => {
+        const sock = net.createConnection({ path: inSock });
+        const chunks = [];
+        sock.on('data', (chunk) => chunks.push(chunk));
+        sock.once('error', reject);
+        sock.once('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+        sock.on('connect', () => sock.write('GET manifest\n'));
+      });
+      expect(second.split('\n')[0]).toMatch(/^OK \d+$/);
+      stalled.destroy();
     },
   );
   // Node uses Windows named pipes, not the AF_UNIX peer required here.

@@ -8,6 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  createReadStream,
   existsSync,
   linkSync,
   mkdirSync,
@@ -3021,6 +3022,24 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
       expect(res.ok, JSON.stringify(res.errors)).toBe(true);
       expect(res.sourceRootfsUnchanged).toBe(true);
       expect(res.checkExitCode).toBe(0);
+
+      // Independent oracle: hash the 2 GiB sparse rootfs through a different
+      // transport and compare it with the host-held record. A read loop that
+      // stops after its first chunk yields a truncated digest on every
+      // sha256RegularFile comparison but fails this assertion.
+      const expectedRootfsDigest = await new Promise((resolve, reject) => {
+        const hash = createHash('sha256');
+        createReadStream(bigRootfs)
+          .on('data', (chunk) => hash.update(chunk))
+          .on('error', reject)
+          .on('end', () => resolve(hash.digest('hex')));
+      });
+      const record = JSON.parse(readFileSync(res.executionRecordPath, 'utf8'));
+      expect(record.rootfsDigest).toMatch(/^[0-9a-f]{64}$/);
+      expect(record.rootfsDigest).toBe(expectedRootfsDigest);
+      expect(record.kernelDigest).toBe(
+        createHash('sha256').update('kernel').digest('hex'),
+      );
     },
   );
 });

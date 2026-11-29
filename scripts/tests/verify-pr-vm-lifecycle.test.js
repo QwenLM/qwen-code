@@ -781,4 +781,77 @@ describe('verify-pr-vm-lifecycle finalize -> verify-pr-check end-to-end', () => 
       );
     },
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'treats a worker that dies between identity and the liveness recheck as already absent (both guards)',
+    () => {
+      const root = makeTmpDir('verify-pr-live-dead-guard-');
+      const live = spawn(
+        process.execPath,
+        ['-e', 'setTimeout(() => {}, 60000); /* guard-live-dead */'],
+        { stdio: 'ignore', detached: true },
+      );
+      children.push(live);
+      let calls = 0;
+      const probes = {
+        state: () => {
+          calls += 1;
+          return calls === 1
+            ? { alive: true, zombie: false }
+            : { alive: false, zombie: false };
+        },
+        identity: () => ({
+          exe: 'foreign-process',
+          cmdline: 'foreign-process',
+        }),
+      };
+
+      // Guard 1: a process group is recorded, so the first mismatch branch runs.
+      const grouped = join(root, 'grouped.json');
+      writeOwnershipRecord(grouped, {
+        schemaVersion: 'verify-pr-ownership-v1',
+        runId: 'guard-grouped',
+        backend: 'vfkit',
+        worker: {
+          pid: live.pid,
+          expectedExeTokens: ['vfkit'],
+          processGroupId: live.pid,
+        },
+      });
+      const groupedRep = reapOwnership(grouped, {
+        approvedRoots: [root],
+        probes,
+      });
+      expect(groupedRep.status).toBe('reaped');
+      expect(groupedRep.errors).toEqual([]);
+      expect(groupedRep.processes).toContainEqual({
+        label: 'worker',
+        pid: live.pid,
+        action: 'already-absent',
+      });
+      // The guard must return before the process-group kill path.
+      expect(inspectPidState(live.pid).alive).toBe(true);
+
+      // Guard 2: no process group, so the later mismatch branch runs.
+      calls = 0;
+      const plain = join(root, 'plain.json');
+      writeOwnershipRecord(plain, {
+        schemaVersion: 'verify-pr-ownership-v1',
+        runId: 'guard-plain',
+        backend: 'vfkit',
+        worker: { pid: live.pid, expectedExeTokens: ['vfkit'] },
+      });
+      const plainRep = reapOwnership(plain, {
+        approvedRoots: [root],
+        probes,
+      });
+      expect(plainRep.status).toBe('reaped');
+      expect(plainRep.errors).toEqual([]);
+      expect(plainRep.processes).toContainEqual({
+        label: 'worker',
+        pid: live.pid,
+        action: 'already-absent',
+      });
+    },
+  );
 });

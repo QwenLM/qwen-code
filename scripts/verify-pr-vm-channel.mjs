@@ -65,6 +65,10 @@ export const DEFAULT_MAX_MANIFEST_BYTES = 256 * 1024;
 export const DEFAULT_MAX_INPUT_READS = 4;
 export const DEFAULT_COMMAND_TIMEOUT_MS = 5_000;
 export const DEFAULT_MAX_COMMAND_BYTES = 128;
+export const DEFAULT_TRANSFER_IDLE_TIMEOUT_MS = 60_000;
+// Above this payload budget, `git bundle create` writes straight to the output
+// file instead of being captured in one spawnSync stdout Buffer.
+export const IN_MEMORY_BUNDLE_CAP_BYTES = 128 * 1024 * 1024;
 
 const HEX40 = /^[0-9a-f]{40}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -200,6 +204,7 @@ export function createRoundInputBundle({
   headRefOid,
   outPath,
   maxBundleBytes = DEFAULT_MAX_BUNDLE_BYTES,
+  inMemoryBundleCapBytes = IN_MEMORY_BUNDLE_CAP_BYTES,
 }) {
   if (typeof repoDir !== 'string' || repoDir.trim() === '') {
     throw new Error('repoDir must be a non-empty path');
@@ -210,6 +215,14 @@ export function createRoundInputBundle({
   assertHex40('baseRefOid', baseRefOid);
   assertHex40('headRefOid', headRefOid);
   assertPositiveSafeInt('maxBundleBytes', maxBundleBytes);
+  if (
+    !Number.isSafeInteger(inMemoryBundleCapBytes) ||
+    inMemoryBundleCapBytes < 0
+  ) {
+    throw new Error(
+      'inMemoryBundleCapBytes must be a non-negative safe integer',
+    );
+  }
 
   try {
     const existing = lstatSync(outPath);
@@ -260,24 +273,60 @@ export function createRoundInputBundle({
       join(scratchBare, 'refs', 'verify', 'head'),
       `${headRefOid}\n`,
     );
-    const bundleBytes = runHardenedGit(
-      [
-        '--git-dir',
-        scratchBare,
-        'bundle',
-        'create',
-        '-',
-        'refs/verify/base',
-        'refs/verify/head',
-      ],
-      // Bound stderr within the total spawnSync cap without enlarging the payload.
-      {
+    const bundleArgs = [
+      '--git-dir',
+      scratchBare,
+      'bundle',
+      'create',
+      '-',
+      'refs/verify/base',
+      'refs/verify/head',
+    ];
+    if (maxBundleBytes <= inMemoryBundleCapBytes) {
+      const bundleBytes = runHardenedGit(bundleArgs, {
+        // Bound stderr within the total spawnSync cap without enlarging the
+        // payload.
         maxBuffer: maxBundleBytes + 64 * 1024,
         payloadLimit: maxBundleBytes,
         encoding: null,
-      },
-    );
-    writeFileSync(tmpOut, bundleBytes, { mode: 0o600 });
+      });
+      writeFileSync(tmpOut, bundleBytes, { mode: 0o600 });
+    } else {
+      // Stream straight to the output file: capturing a large budget in one
+      // spawnSync stdout Buffer multiplies peak RSS with the payload. The
+      // size/digest check below still enforces maxBundleBytes before rename.
+      const outFd = openSync(tmpOut, 'w', 0o600);
+      try {
+        const res = spawnSync('git', [...HARDENED_GIT_PREFIX, ...bundleArgs], {
+          env: {
+            ...process.env,
+            GIT_TERMINAL_PROMPT: '0',
+            GIT_CONFIG_NOSYSTEM: '1',
+          },
+          stdio: ['ignore', outFd, 'pipe'],
+          encoding: 'utf8',
+          maxBuffer: 64 * 1024,
+        });
+        if (res.error) {
+          if (res.error.code === 'ENOBUFS') {
+            const error = new Error(
+              `ENOBUFS: bundle size or diagnostic output exceeds allowed range (1..${maxBundleBytes})`,
+            );
+            error.cause = res.error;
+            error.code = res.error.code;
+            throw error;
+          }
+          throw res.error;
+        }
+        if (res.status !== 0) {
+          throw new Error(
+            `git bundle failed (exit ${res.status}): ${String(res.stderr || '').trim()}`,
+          );
+        }
+      } finally {
+        closeSync(outFd);
+      }
+    }
     chmodSync(tmpOut, 0o600);
     const { digest, bytes } = sha256FileChunked(tmpOut);
     if (bytes === 0 || bytes > maxBundleBytes) {
@@ -461,11 +510,13 @@ export function startInputServer({
   vmmGid = null,
   maxReads = DEFAULT_MAX_INPUT_READS,
   commandTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
+  transferIdleTimeoutMs = DEFAULT_TRANSFER_IDLE_TIMEOUT_MS,
   maxCommandBytes = DEFAULT_MAX_COMMAND_BYTES,
   maxConcurrent = 4,
 }) {
   assertPositiveSafeInt('maxReads', maxReads);
   assertPositiveSafeInt('commandTimeoutMs', commandTimeoutMs);
+  assertPositiveSafeInt('transferIdleTimeoutMs', transferIdleTimeoutMs);
   assertPositiveSafeInt('maxCommandBytes', maxCommandBytes);
   assertPositiveSafeInt('maxConcurrent', maxConcurrent);
   if (
@@ -596,6 +647,17 @@ export function startInputServer({
     }
   };
 
+  // Bounds a peer that stops draining: the command timer is cleared before the
+  // response starts, and the forced close above is gated on `finish`, which a
+  // backpressured stream never reaches. Node resets this idle timer on I/O, so
+  // a slow-but-progressing transfer is not cut.
+  const armTransferIdleTimeout = (socket) => {
+    socket.setTimeout(transferIdleTimeoutMs, () => {
+      socket.setTimeout(0);
+      if (!socket.destroyed) socket.destroy();
+    });
+  };
+
   // Flush the rejection message cleanly before closing so the kernel does not
   // turn unread client bytes into an immediate RST/EPIPE. Release the
   // concurrency slot immediately so a half-closed socket cannot falsely reject
@@ -670,18 +732,11 @@ export function startInputServer({
 
     const finish = () => {
       clearTimeout(timer);
+      socket.setTimeout(0);
       inFlightSockets.delete(socket);
       openSockets.delete(socket);
     };
     socket.once('close', finish);
-    socket.once('end', () => {
-      if (!handled) {
-        handled = true;
-        clearTimeout(timer);
-        stats.rejectedInvalid += 1;
-        endAndClose(socket, 'ERR unexpected-eof\n');
-      }
-    });
 
     const reject = (code, statKey) => {
       handled = true;
@@ -689,6 +744,12 @@ export function startInputServer({
       stats[statKey] += 1;
       endAndClose(socket, `ERR ${code}\n`);
     };
+
+    socket.once('end', () => {
+      if (!handled) {
+        reject('unexpected-eof', 'rejectedInvalid');
+      }
+    });
 
     socket.on('data', (chunk) => {
       if (handled) return;
@@ -722,6 +783,7 @@ export function startInputServer({
 
       if (line === 'GET manifest') {
         stats.servedManifest += 1;
+        armTransferIdleTimeout(socket);
         socket.write(`OK ${encodedManifest.length}\n`);
         socket.end(encodedManifest, () => {
           inFlightSockets.delete(socket);
@@ -762,6 +824,7 @@ export function startInputServer({
           return;
         }
         stats.servedBundle += 1;
+        armTransferIdleTimeout(socket);
         socket.write(`OK ${fdStat.size}\n`);
         const rs = createPinnedBundleStream(bundleFd, fdStat.size);
         rs.on('end', () => {
