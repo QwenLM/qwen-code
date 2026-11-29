@@ -423,6 +423,53 @@ class ManagedAgentDefinitionAdmissionTest {
     }
 
     @Test
+    void definitionWritesRejectOverCeilingPinsButLegacyRevisionsStillAdmitSessions() throws Exception {
+        String tenant = tenant();
+        var content = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(FILES_DEFINITION);
+        content.putObject("hook_catalog").put("catalog_id", "review")
+                .put("catalog_revision", 9_007_199_254_740_990L)
+                .put("definition_digest", "a".repeat(64));
+        String agentId = define(tenant, "create-at-ceiling", content.toString()).get("id").asText();
+
+        content.withObjectProperty("hook_catalog").put("catalog_revision", 9_007_199_254_740_991L);
+        String legacyJson = content.toString();
+        mvc.perform(post("/v1/agents/" + agentId)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", "update-over-ceiling")
+                        .principal(actor(tenant, "actor"))
+                        .contentType(MediaType.APPLICATION_JSON).content(legacyJson))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("agent_definition_unsupported"))
+                .andExpect(jsonPath("$.error.field").value("hook_catalog"));
+
+        String legacyAgentId = "agent_" + "8".repeat(32);
+        var legacyContent = mapper.convertValue(content,
+                new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+        var digests = new RequestDigests();
+        String requestDigest = digests.digest(Map.of("operation", "create", "definition", legacyContent));
+        definitions.create(tenant, "legacy-create", requestDigest, legacyAgentId,
+                digests.digest(legacyContent).substring("sha256:".length()), legacyJson, 1L);
+        assertThat(define(tenant, "legacy-create", legacyJson).get("id").asText()).isEqualTo(legacyAgentId);
+
+        register(tenant, "ws-a", "storage-a");
+        grant(tenant, "ws-a", "actor", true);
+        createBound(tenant, legacyAgentId, null, "session-for-legacy-pin").andExpect(status().isAccepted());
+
+        content.remove("hook_catalog");
+        content.putArray("mcp_servers").addObject().put("server_id", "docs")
+                .put("server_revision", 9_007_199_254_740_991L)
+                .put("definition_digest", "a".repeat(64));
+        mvc.perform(post("/v1/agents")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", "create-over-ceiling")
+                        .principal(actor(tenant, "actor"))
+                        .contentType(MediaType.APPLICATION_JSON).content(content.toString()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("agent_definition_unsupported"))
+                .andExpect(jsonPath("$.error.field").value("mcp_servers"));
+    }
+
+    @Test
     void unknownAgentOrRevisionAnswers404AcrossTenants() throws Exception {
         String tenant = tenant();
         String agentId = define(tenant, "create", MODEL_ONLY_DEFINITION)

@@ -122,6 +122,26 @@ public final class AgentDefinitionExtensions {
         return bytes;
     }
 
+    /** Only new writes reject over-ceiling pins. Other checks depend on the Session's profile. */
+    public static void requireWritablePinRevisions(List<Map<String, Object>> servers, Map<String, Object> hooks) {
+        if (servers != null) {
+            for (Map<String, Object> server : servers) {
+                if (server != null) {
+                    requireWritableRevision(server.get("server_revision"), "mcp_servers");
+                }
+            }
+        }
+        if (hooks != null) {
+            requireWritableRevision(hooks.get("catalog_revision"), "hook_catalog");
+        }
+    }
+
+    private static void requireWritableRevision(Object value, String field) {
+        if (value instanceof Number revision && revision.doubleValue() > ManagedSessionStoreModels.MAX_SAFE_COUNTER) {
+            throw unsupported(field);
+        }
+    }
+
     public static List<Map<String, Object>> mcpServers(Object value, String profile) {
         return mcpServers(value, profile, false);
     }

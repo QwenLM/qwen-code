@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.catalog;
 
+import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.AgentDefinition;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.AgentDefinitionRequest;
@@ -57,7 +58,7 @@ public class ManagedAgentDefinitionService {
         ManagedAgentService.validateIdempotencyKey(idempotencyKey);
         Map<String, Object> content = content(request);
         String requestDigest = requestDigest("create", null, content);
-        return result(tenantId, idempotencyKey, requestDigest,
+        return result(tenantId, null, idempotencyKey, requestDigest, request,
                 () -> store.create(tenantId, idempotencyKey, requestDigest,
                         newAgentId(), contentDigest(content), json(content),
                         System.currentTimeMillis()));
@@ -69,7 +70,7 @@ public class ManagedAgentDefinitionService {
         requireAgentId(agentId);
         Map<String, Object> content = content(request);
         String requestDigest = requestDigest("update", agentId, content);
-        return result(tenantId, idempotencyKey, requestDigest,
+        return result(tenantId, agentId, idempotencyKey, requestDigest, request,
                 () -> store.update(tenantId, idempotencyKey, requestDigest,
                         agentId, contentDigest(content), json(content),
                         System.currentTimeMillis()));
@@ -97,8 +98,22 @@ public class ManagedAgentDefinitionService {
      * Runs a write. When a concurrent request committed first, the same
      * request replays that request's result instead of conflicting.
      */
-    private Result result(String tenantId, String idempotencyKey,
-            String requestDigest, Supplier<Admission> write) {
+    private Result result(String tenantId, String agentId, String idempotencyKey,
+            String requestDigest, AgentDefinitionRequest request,
+            Supplier<Admission> write) {
+        try {
+            AgentDefinitionExtensions.requireWritablePinRevisions(request.mcpServers(), request.hookCatalog());
+        } catch (ManagedAgentException unsupported) {
+            // An original-key replay of a legacy pin is a read of its receipt.
+            var replay = store.replayCommitted(tenantId, idempotencyKey, requestDigest);
+            if (replay.isPresent()) {
+                return new Result(publicDefinition(replay.get().revision()), true);
+            }
+            if (agentId != null && store.latest(tenantId, agentId).isEmpty()) {
+                throw ManagedAgentDefinitionStore.notFound();
+            }
+            throw unsupported;
+        }
         Admission admission;
         try {
             admission = write.get();
