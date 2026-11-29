@@ -21,7 +21,7 @@ import { buildPlanReport, stringifyPlanReport } from './report.js';
 
 describe('forceHardwareRequested', () => {
   it('accepts operator env truthy values and ignores file-sourced repo values', () => {
-    for (const val of ['1', 'true', 'YES', ' on ']) {
+    for (const val of ['1', 'true', 'YES', ' on ', '\u00A01\u00A0']) {
       expect(
         forceHardwareRequested(
           { QWEN_REVIEW_FORCE_HARDWARE: val },
@@ -29,9 +29,16 @@ describe('forceHardwareRequested', () => {
         ),
       ).toBe(true);
     }
-    expect(
-      forceHardwareRequested({ QWEN_REVIEW_FORCE_HARDWARE: '0' }, () => false),
-    ).toBe(false);
+    // `.trim()` strips only leading/trailing whitespace: interior whitespace
+    // stays unrecognized, matching the CI preflight (round-10 verify #1).
+    for (const val of ['o n', 'y es', 't rue', 'ture', '0']) {
+      expect(
+        forceHardwareRequested(
+          { QWEN_REVIEW_FORCE_HARDWARE: val },
+          () => false,
+        ),
+      ).toBe(false);
+    }
     expect(
       forceHardwareRequested(
         { QWEN_REVIEW_FORCE_HARDWARE: '1' },

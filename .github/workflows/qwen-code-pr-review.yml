@@ -1205,10 +1205,20 @@ jobs:
             # Respect an operator-set emergency FORCE_HARDWARE on the runner:
             # the step env below overrides runner env, so clearing it here
             # would silently disable the operator switch (round-8 deferred #7).
-            # Trim as well as lowercase, mirroring the CLI's `.trim()` (R9-1).
-            case "$(printf '%s' "${QWEN_REVIEW_FORCE_HARDWARE:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+            # Mirror the CLI's `.trim().toLowerCase()` exactly (R9-1): only
+            # leading/trailing whitespace is stripped, so interior/Unicode
+            # whitespace behaves identically on both sides (round-10 #1).
+            force_value="$(node -e 'process.stdout.write((process.env.QWEN_REVIEW_FORCE_HARDWARE ?? "").trim().toLowerCase())')"
+            case "$force_value" in
               1|true|yes|on) force_hardware='1' ;;
-              *) force_hardware='' ;;
+              0|false|no|off|'') force_hardware='' ;;
+              *)
+                force_hardware=''
+                # A typo'd emergency switch must not silently no-op
+                # (round-10 #2); literal newlines are flattened so the value
+                # stays on one annotation line.
+                echo "::warning::QWEN_REVIEW_FORCE_HARDWARE='$(printf '%s' "$force_value" | tr '\n\r' '  ')' is not 1/true/yes/on; the emergency switch stays OFF."
+                ;;
             esac
             force_hardware_cause=''
           fi

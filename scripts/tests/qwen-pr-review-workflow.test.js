@@ -3312,8 +3312,18 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
   });
 
   it('respects an operator-set FORCE_HARDWARE even when the container is ready (round-8 #7, replayed)', () => {
-    // R9-1: whitespace-padded values must trim like the CLI's `.trim()`.
-    for (const operatorForce of ['1', 'true', 'YES', 'on', ' 1 ', '\tTRUE\n']) {
+    // R9-1: whitespace-padded values must trim like the CLI's `.trim()`,
+    // including Unicode whitespace (round-10 #1).
+    for (const operatorForce of [
+      '1',
+      'true',
+      'YES',
+      'on',
+      ' 1 ',
+      '\tTRUE\n',
+      '\u00A01\u00A0',
+      '\u2003ON\u2003',
+    ]) {
       const r = runSandboxPreflight({
         dockerOk: true,
         imageOk: true,
@@ -3325,6 +3335,7 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
       expect(r.outputs.policy).toBe('tiered');
       expect(r.outputs.force_hardware).toBe('1');
       expect(r.outputs.force_hardware_cause).toBe('');
+      expect(r.stdout).not.toContain('::warning::');
     }
     const unset = runSandboxPreflight({
       dockerOk: true,
@@ -3334,6 +3345,40 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
       operatorForce: '0',
     });
     expect(unset.outputs.force_hardware).toBe('');
+    expect(unset.stdout).not.toContain('::warning::');
+  });
+
+  it('mirrors the CLI trim exactly and warns on unrecognized FORCE_HARDWARE values (round-10 verify, replayed)', () => {
+    // Interior whitespace is NOT stripped: the CLI's `.trim()` rejects these,
+    // so the preflight must not rewrite them into truthy values (#1). A typo
+    // must surface a warning instead of silently no-oping (#2).
+    for (const operatorForce of ['o n', 'y es', 't rue', 'ture', '1 1']) {
+      const r = runSandboxPreflight({
+        dockerOk: true,
+        imageOk: true,
+        headRepo: 'QwenLM/qwen-code',
+        runnerEnvironment: 'self-hosted',
+        operatorForce,
+      });
+      expect(r.status).toBe(0);
+      expect(r.outputs.force_hardware).toBe('');
+      expect(r.outputs.force_hardware_cause).toBe('');
+      expect(r.stdout).toContain('::warning::');
+      expect(r.stdout).toContain('emergency switch stays OFF');
+    }
+    // Explicit off values are recognized falsy, not typos: no warning.
+    for (const operatorForce of ['0', 'false', 'OFF', ' no ']) {
+      const r = runSandboxPreflight({
+        dockerOk: true,
+        imageOk: true,
+        headRepo: 'QwenLM/qwen-code',
+        runnerEnvironment: 'self-hosted',
+        operatorForce,
+      });
+      expect(r.status).toBe(0);
+      expect(r.outputs.force_hardware).toBe('');
+      expect(r.stdout).not.toContain('::warning::');
+    }
   });
 
   it('keeps hosted fork PRs on tiered + force_hardware=1 when docker is unavailable (never off, replayed)', () => {
