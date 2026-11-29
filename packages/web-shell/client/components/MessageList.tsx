@@ -92,6 +92,12 @@ import {
 } from './messages/toolFormatting';
 import { McpAppSessionContext } from '../mcpAppHostContext';
 import { getMcpAppDisplay } from './messages/McpApp';
+import {
+  collectCardRevisions,
+  GeneratedUiRevisionsContext,
+  type GeneratedUiRevision,
+  type GeneratedUiRevisions,
+} from '../generated-ui/revisions';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
@@ -3059,6 +3065,24 @@ function LoadingTranscriptSkeleton({ label }: { label: string }) {
   );
 }
 
+function McpAppListContexts({
+  sessionId,
+  revisions,
+  children,
+}: {
+  sessionId: string | undefined;
+  revisions: GeneratedUiRevisions;
+  children: ReactNode;
+}) {
+  return (
+    <McpAppSessionContext.Provider value={sessionId}>
+      <GeneratedUiRevisionsContext.Provider value={revisions}>
+        {children}
+      </GeneratedUiRevisionsContext.Provider>
+    </McpAppSessionContext.Provider>
+  );
+}
+
 export const MessageList = memo(
   forwardRef<MessageListHandle, MessageListProps>(function MessageList(
     {
@@ -5199,6 +5223,25 @@ export const MessageList = memo(
       [scrollToMessage, resumeBottomFollow],
     );
 
+    // Keyed by content so streaming updates elsewhere keep the same value.
+    const generatedUiRevisionKey = useMemo(
+      () => JSON.stringify([...collectCardRevisions(messages)]),
+      [messages],
+    );
+    const generatedUiRevisions = useMemo<GeneratedUiRevisions>(
+      () => ({
+        replacedBy: new Map(
+          JSON.parse(generatedUiRevisionKey) as Array<
+            [string, GeneratedUiRevision]
+          >,
+        ),
+        locate: ({ messageId, callId }) => {
+          scrollToMessage(messageId, callId);
+        },
+      }),
+      [generatedUiRevisionKey, scrollToMessage],
+    );
+
     // Flush a deferred scroll once the expanded turn's rows are visible.
     useEffect(() => {
       const pending = pendingScrollRef.current;
@@ -6360,7 +6403,10 @@ export const MessageList = memo(
     };
 
     return (
-      <McpAppSessionContext.Provider value={mcpAppSessionId}>
+      <McpAppListContexts
+        sessionId={mcpAppSessionId}
+        revisions={generatedUiRevisions}
+      >
         <div className={styles.listFrame}>
           <SessionTimeline
             action={timelineAction}
@@ -6475,7 +6521,7 @@ export const MessageList = memo(
             )}
           </div>
         </div>
-      </McpAppSessionContext.Provider>
+      </McpAppListContexts>
     );
   }),
 );
