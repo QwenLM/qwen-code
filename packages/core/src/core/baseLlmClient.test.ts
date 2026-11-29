@@ -1780,13 +1780,13 @@ describe('BaseLlmClient', () => {
       // The Gemini/Vertex wire (`llm-content-generator.ts`) and the OpenAI
       // Responses wire (`responses-pipeline.ts`) never consulted
       // `defaultOutputCeiling`, so they sent no output limit at all. Emitting
-      // one unconditionally would cap every `gemini-2.5-*` side query at 8_192
-      // (`OUTPUT_PATTERNS`'s `[/^gemini-/, LIMITS['8k']]` row) against a
-      // 65_536 backend default — `/summary`, web-fetch extraction and the
-      // vision bridge truncated with no `finishReason` to reveal it.
-      useWindow('gemini-2.5-pro', 1_000_000);
+      // one unconditionally would cap every side query on a model that falls
+      // to `OUTPUT_PATTERNS`'s `[/^gemini-/, LIMITS['8k']]` row at 8_192, even
+      // where the backend allows more — `/summary`, web-fetch extraction and
+      // the vision bridge truncated with no `finishReason` to reveal it.
+      useWindow('gemini-2.0-flash', 1_000_000);
 
-      await askText('gemini-2.5-pro', 100);
+      await askText('gemini-2.0-flash', 100);
 
       expect(sentBudget()).not.toBe(8_192);
       expect(sentBudget()).toBeUndefined();

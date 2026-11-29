@@ -514,6 +514,20 @@ describe('tokenLimit with output type', () => {
       expect(defaultOutputCeiling('gemini-2.5-pro')).toBe(64000);
     });
 
+    it('should keep the non-text Gemini 2.5 variants on the 8K fallback', () => {
+      expect(tokenLimit('gemini-2.5-flash-image', 'output')).toBe(8192);
+      expect(tokenLimit('gemini-2.5-flash-image-preview', 'output')).toBe(8192);
+      expect(tokenLimit('gemini-2.5-flash-preview-tts', 'output')).toBe(8192);
+      expect(tokenLimit('gemini-2.5-pro-preview-tts', 'output')).toBe(8192);
+      expect(
+        tokenLimit('gemini-2.5-flash-native-audio-preview-09-2025', 'output'),
+      ).toBe(8192);
+      expect(tokenLimit('gemini-2.5-flash-live-preview', 'output')).toBe(8192);
+      expect(tokenLimit('gemini-2.5-flash-lite-preview-06-17', 'output')).toBe(
+        65536,
+      );
+    });
+
     it('should keep Gemini 2.5 Computer Use at its 64,000 output limit', () => {
       expect(
         tokenLimit('gemini-2.5-computer-use-preview-10-2025', 'output'),
