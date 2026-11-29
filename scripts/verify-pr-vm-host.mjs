@@ -100,8 +100,10 @@ export function profileSatisfies(actualProfile, requiredProfile = 'standard') {
   ) {
     return false;
   }
-  const caps = PROFILE_CAPABILITIES[actualProfile];
-  return caps ? caps.has(requiredProfile) : false;
+  if (!Object.hasOwn(PROFILE_CAPABILITIES, actualProfile)) {
+    return false;
+  }
+  return PROFILE_CAPABILITIES[actualProfile].has(requiredProfile);
 }
 const DEFAULT_INITRAMFS_FILENAMES = [
   'golden-initramfs.cpio.gz',
@@ -853,12 +855,15 @@ export function discoverLocalVmDefaults({
   standardBinDirs = null,
   assetSearchDirs = null,
 } = {}) {
-  const rootfsCandidates = PROFILE_ROOTFS_FILENAMES[profile];
-  if (!rootfsCandidates) {
+  if (
+    typeof profile !== 'string' ||
+    !Object.hasOwn(PROFILE_ROOTFS_FILENAMES, profile)
+  ) {
     throw new Error(
       `unknown golden rootfs profile ${JSON.stringify(profile)} (expected ${Object.keys(PROFILE_ROOTFS_FILENAMES).join(' | ')})`,
     );
   }
+  const rootfsCandidates = PROFILE_ROOTFS_FILENAMES[profile];
   let resolvedHome = homeDir;
   if (resolvedHome === null) {
     try {
@@ -961,12 +966,8 @@ export function discoverLocalVmDefaults({
       : null) ??
     findSingleLinkRegularAsset(dirs, DEFAULT_KERNEL_FILENAMES);
 
-  const profileRootfsEnvKey =
-    profile !== 'standard'
-      ? `QWEN_VERIFY_VM_ROOTFS_${profile.toUpperCase()}`
-      : null;
+  const profileRootfsEnvKey = `QWEN_VERIFY_VM_ROOTFS_${profile.toUpperCase()}`;
   const profileRootfsEnvVal =
-    profileRootfsEnvKey &&
     typeof env[profileRootfsEnvKey] === 'string' &&
     env[profileRootfsEnvKey].trim() !== ''
       ? resolve(env[profileRootfsEnvKey].trim())

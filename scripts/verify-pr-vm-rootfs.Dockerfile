@@ -6,8 +6,9 @@
 # digest and the CLI version for reproducibility), then convert it offline to a
 # sanitized read-only ext4 golden image (without loop mounting).
 #
-# Multi-target profiles (default final stage is `standard` for backward compat):
-#   --target standard  Node 22 + Git + Python 3 + qwen CLI (default)
+# Multi-target profiles (under BuildKit / DOCKER_BUILDKIT=1 the final stage
+# `standard` is the default target; on the classic builder pass `--target standard`):
+#   --target standard  Node 22 + Git + Python 3 + qwen CLI (default under BuildKit)
 #   --target java      standard + Temurin JDK 21 + Apache Maven 3.9.11
 #   --target browser   standard + Debian Chromium + fonts (+ optional Playwright)
 #   --target full      java + browser combined
@@ -96,6 +97,10 @@ RUN mkdir -p /opt/qwen /opt/poc /work \
 # ---------------------------------------------------------------------------
 FROM base AS java
 
+ARG JDK_RELEASE_TAG=jdk-21.0.13.1%2B2
+ARG JDK_VERSION_TAG=21.0.13.1_2
+ARG JDK_SHA256_X64=bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e
+ARG JDK_SHA256_AARCH64=8c72816a6b308842d5ed1f13e5826b69c567da4784f7238d7e800efa71fe54b1
 ARG JDK_DOWNLOAD_URL=
 ARG JDK_SHA256=
 ARG MAVEN_VERSION=3.9.11
@@ -108,23 +113,27 @@ ENV MAVEN_HOME=/opt/maven
 RUN set -eu; \
     ARCH="$(dpkg --print-architecture)"; \
     case "${ARCH}" in \
-      amd64) ADOPTIUM_ARCH="x64" ;; \
-      arm64) ADOPTIUM_ARCH="aarch64" ;; \
+      amd64) ADOPTIUM_ARCH="x64"; DEFAULT_JDK_SHA256="${JDK_SHA256_X64}" ;; \
+      arm64) ADOPTIUM_ARCH="aarch64"; DEFAULT_JDK_SHA256="${JDK_SHA256_AARCH64}" ;; \
       *) echo "unsupported architecture for java profile: ${ARCH}" >&2; exit 1 ;; \
     esac; \
-    JDK_URL="${JDK_DOWNLOAD_URL:-https://api.adoptium.net/v3/binary/latest/21/ga/linux/${ADOPTIUM_ARCH}/jdk/hotspot/normal/eclipse}"; \
+    if [ -n "${JDK_DOWNLOAD_URL}" ]; then \
+      JDK_URL="${JDK_DOWNLOAD_URL}"; \
+      EXPECTED_JDK_SHA256="${JDK_SHA256:?pin JDK_SHA256 when overriding JDK_DOWNLOAD_URL}"; \
+    else \
+      JDK_URL="https://github.com/adoptium/temurin21-binaries/releases/download/${JDK_RELEASE_TAG}/OpenJDK21U-jdk_${ADOPTIUM_ARCH}_linux_hotspot_${JDK_VERSION_TAG}.tar.gz"; \
+      EXPECTED_JDK_SHA256="${JDK_SHA256:-${DEFAULT_JDK_SHA256}}"; \
+      : "${EXPECTED_JDK_SHA256:?pin JDK tarball SHA-256 checksum}"; \
+    fi; \
     MVN_URL="${MAVEN_DOWNLOAD_URL:-https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz}"; \
+    EXPECTED_MAVEN_SHA512="${MAVEN_SHA512:?pin MAVEN_SHA512 checksum}"; \
     mkdir -p /opt/java/openjdk /opt/maven; \
     curl -fsSL --retry 3 --retry-delay 2 "${JDK_URL}" -o /tmp/jdk.tar.gz; \
-    if [ -n "${JDK_SHA256}" ]; then \
-      echo "${JDK_SHA256}  /tmp/jdk.tar.gz" | sha256sum -c -; \
-    fi; \
+    echo "${EXPECTED_JDK_SHA256}  /tmp/jdk.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/jdk.tar.gz -C /opt/java/openjdk --strip-components=1; \
     rm -f /tmp/jdk.tar.gz; \
     curl -fsSL --retry 3 --retry-delay 2 "${MVN_URL}" -o /tmp/maven.tar.gz; \
-    if [ -n "${MAVEN_SHA512}" ]; then \
-      echo "${MAVEN_SHA512}  /tmp/maven.tar.gz" | sha512sum -c -; \
-    fi; \
+    echo "${EXPECTED_MAVEN_SHA512}  /tmp/maven.tar.gz" | sha512sum -c -; \
     tar -xzf /tmp/maven.tar.gz -C /opt/maven --strip-components=1; \
     rm -f /tmp/maven.tar.gz; \
     ln -sf /opt/java/openjdk/bin/java /usr/local/bin/java; \

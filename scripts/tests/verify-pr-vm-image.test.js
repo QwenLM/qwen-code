@@ -1607,6 +1607,14 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       writeSyntheticTar(leadBsTar, [{ name: '\\etc\\evil', data: 'bad' }]);
       expect(() => validateRootfsTarArchive(leadBsTar)).toThrow(/absolute/);
 
+      const badSymBsTar = join(root, 'bad-sym-bs.tar');
+      writeSyntheticTar(badSymBsTar, [
+        { name: 'evil', typeflag: '2', linkname: '\\etc\\passwd' },
+      ]);
+      expect(() => validateRootfsTarArchive(badSymBsTar)).toThrow(
+        /invalid symlink target/,
+      );
+
       const absTar = join(root, 'abs.tar');
       writeSyntheticTar(absTar, [{ name: '/etc/evil', data: 'bad' }]);
       expect(() => validateRootfsTarArchive(absTar)).toThrow(/absolute/);
@@ -2113,7 +2121,83 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       expect(JSON.parse(readFileSync(fullManifest, 'utf8')).profile).toBe(
         'full',
       );
+
+      // R1-10: prototype-key profile names must fail closed
+      expect(() =>
+        verifyGoldenRootfsTools(javaTree, { profile: 'toString' }),
+      ).toThrow(/unknown golden rootfs profile/);
+      expect(() =>
+        buildGoldenExt4Image({
+          sourceTarPath: fullTar,
+          outputImagePath: join(approved, 'proto.ext4'),
+          approvedRoots: [approved],
+          profile: 'constructor',
+          mkfsExt4Bin: fakeMkfs,
+          tempParentDir: root,
+        }),
+      ).toThrow(/unknown golden rootfs profile/);
+
+      // R1-19 & M15: omitted imageSizeMib applies per-profile default size (4096 MiB for java)
+      const javaDefaultOut = join(approved, 'golden-java-default-size.ext4');
+      const builtJavaDefault = buildGoldenExt4Image({
+        sourceTarPath: fullTar,
+        outputImagePath: javaDefaultOut,
+        approvedRoots: [approved],
+        profile: 'java',
+        mkfsExt4Bin: fakeMkfs,
+        tempParentDir: root,
+      });
+      expect(builtJavaDefault.imageBytes).toBe(4096 * 1024 * 1024);
     },
-    20_000,
+    45_000,
   );
+
+  it('pins multi-target Dockerfile stage order, pinned JDK SHA-256, and sdk-java.yml Maven SHA-512', () => {
+    const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+    const dockerfile = readFileSync(
+      join(repoRoot, 'scripts', 'verify-pr-vm-rootfs.Dockerfile'),
+      'utf8',
+    );
+    const sdkJavaYml = readFileSync(
+      join(repoRoot, '.github', 'workflows', 'sdk-java.yml'),
+      'utf8',
+    );
+
+    const stages = [];
+    for (const m of dockerfile.matchAll(/^FROM\s+(\S+)\s+AS\s+(\w+)\s*$/gm)) {
+      stages.push({ from: m[1], name: m[2] });
+    }
+    expect(stages.map((s) => s.name)).toEqual([
+      'base',
+      'java',
+      'browser',
+      'full',
+      'standard',
+    ]);
+    expect(stages.at(-1).name).toBe('standard');
+    expect(stages.find((s) => s.name === 'full')?.from).toBe('java');
+
+    const ymlMavenSha = sdkJavaYml.match(
+      /MAVEN_SHA512:\s*['"]?([0-9a-f]{128})['"]?/,
+    )?.[1];
+    const dockerMavenSha = dockerfile.match(
+      /^ARG\s+MAVEN_SHA512=([0-9a-f]{128})$/m,
+    )?.[1];
+    expect(ymlMavenSha).toMatch(/^[0-9a-f]{128}$/);
+    expect(dockerMavenSha).toBe(ymlMavenSha);
+    expect(dockerfile).toMatch(/\$\{MAVEN_SHA512:\?/);
+
+    const jdkShaX64 = dockerfile.match(
+      /^ARG\s+JDK_SHA256_X64=([0-9a-f]{64})$/m,
+    )?.[1];
+    const jdkShaArm64 = dockerfile.match(
+      /^ARG\s+JDK_SHA256_AARCH64=([0-9a-f]{64})$/m,
+    )?.[1];
+    expect(jdkShaX64).toMatch(/^[0-9a-f]{64}$/);
+    expect(jdkShaArm64).toMatch(/^[0-9a-f]{64}$/);
+    expect(dockerfile).not.toContain('latest/21/ga');
+    expect(dockerfile).toMatch(/\$\{JDK_SHA256:\?/);
+    expect(dockerfile).toContain('sha256sum -c -');
+    expect(dockerfile).toContain('sha512sum -c -');
+  });
 });

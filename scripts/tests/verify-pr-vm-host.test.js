@@ -1799,6 +1799,19 @@ describe('verify-pr-vm-host asset staging, rollback, and runner integration', ()
       expect(profileSatisfies('standard', 'java')).toBe(false);
       expect(profileSatisfies('minimal', 'standard')).toBe(false);
       expect(profileSatisfies(null, 'standard')).toBe(false);
+      // R1-10: prototype property names must never bypass profileSatisfies
+      expect(profileSatisfies('constructor', 'standard')).toBe(false);
+      expect(profileSatisfies('toString', 'java')).toBe(false);
+      expect(PROFILE_ROOTFS_FILENAMES.java).toEqual([
+        'golden-java21.ext4',
+        'golden-java.ext4',
+        'golden-full.ext4',
+      ]);
+      expect(PROFILE_ROOTFS_FILENAMES.browser).toEqual([
+        'golden-browser.ext4',
+        'golden-chromium.ext4',
+        'golden-full.ext4',
+      ]);
 
       const javaImg = join(assetsDir, 'golden-java21.ext4');
       const javaMan = join(assetsDir, 'golden-java21.manifest.json');
@@ -1865,11 +1878,75 @@ describe('verify-pr-vm-host asset staging, rollback, and runner integration', ()
       });
       expect(dEnvJava.rootfsPath).toBe(customJavaImg);
 
-      // Unknown profile fails closed
+      // R1-4: QWEN_VERIFY_VM_ROOTFS_STANDARD works for profile 'standard'
+      const customStdImg = join(root, 'custom-std.ext4');
+      writeFileSync(customStdImg, 'custom-std', { mode: 0o444 });
+      const dEnvStd = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'standard',
+        env: {
+          PATH: '',
+          QWEN_VERIFY_VM_ROOTFS: rootfs,
+          QWEN_VERIFY_VM_ROOTFS_STANDARD: customStdImg,
+        },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(dEnvStd.rootfsPath).toBe(customStdImg);
+
+      // R1-16: generic QWEN_VERIFY_VM_ROOTFS outranks profile filename discovery when per-profile env is unset
+      const dGenericPrecedence = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        env: {
+          PATH: '',
+          QWEN_VERIFY_VM_ROOTFS: rootfs,
+        },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [assetsDir],
+      });
+      expect(dGenericPrecedence.rootfsPath).toBe(rootfs);
+
+      // R1-9: java profile falls back to golden-full.ext4 on a full-only host
+      const fullOnlyDir = join(root, 'full-only-assets');
+      mkdirSync(fullOnlyDir, { mode: 0o755 });
+      const fullOnlyImg = join(fullOnlyDir, 'golden-full.ext4');
+      const fullOnlyMan = join(fullOnlyDir, 'golden-full.manifest.json');
+      writeFileSync(fullOnlyImg, 'full-only', { mode: 0o444 });
+      writeFileSync(
+        fullOnlyMan,
+        `${JSON.stringify({ profile: 'full', imageSha256: fullSha })}\n`,
+        { mode: 0o444 },
+      );
+      const dJavaFallbackFull = discoverLocalVmDefaults({
+        platform: 'linux',
+        arch: 'arm64',
+        profile: 'java',
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [stdDir],
+        assetSearchDirs: [fullOnlyDir],
+      });
+      expect(dJavaFallbackFull.rootfsPath).toBe(fullOnlyImg);
+      expect(dJavaFallbackFull.manifestProfile).toBe('full');
+
+      // Unknown and prototype-key profiles fail closed
       expect(() =>
         discoverLocalVmDefaults({
           platform: 'linux',
           profile: 'unknown-profile',
+          env: { PATH: '' },
+          homeDir: root,
+        }),
+      ).toThrow(/unknown golden rootfs profile/);
+      expect(() =>
+        discoverLocalVmDefaults({
+          platform: 'linux',
+          profile: 'toString',
           env: { PATH: '' },
           homeDir: root,
         }),

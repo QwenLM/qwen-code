@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildInputManifest } from '../verify-pr-vm-channel.mjs';
 import {
+  DEFAULT_ALLOWED_MIRRORS,
   DEFAULT_DEP_VSOCK_PORT,
   createDependencyGateway,
   isBlockedIpAddress,
@@ -745,6 +746,7 @@ Path(${JSON.stringify(observedPath)}).write_text(json.dumps({
     "replaceHost": os.environ.get("npm_config_replace_registry_host"),
     "mavenOpts": os.environ.get("MAVEN_OPTS"),
     "home": os.environ.get("HOME"),
+    "mavenUrl": maven_url,
     "okStatus": ok_status,
     "okBody": ok_body,
     "hasM2MirrorAll": "<mirrorOf>*</mirrorOf>" in m2_text,
@@ -904,6 +906,9 @@ print(f"stdout trace registry={reg} auth={api_tok}")
       expect(obs.okBody).toBe('{"name":"tiny-pkg","version":"1.0.0"}');
       expect(obs.hasM2MirrorAll).toBe(true);
       expect(obs.mavenOpts).toBe(`-Duser.home=${obs.home}`);
+      // M16: pin the generated Maven mirror route against DEFAULT_ALLOWED_MIRRORS
+      expect(DEFAULT_ALLOWED_MIRRORS).toHaveProperty('maven');
+      expect(obs.mavenUrl.endsWith('/maven')).toBe(true);
       expect(obs.mavenStatus).toBe(200);
       expect(obs.mavenBody).toContain('<artifactId>demo</artifactId>');
       expect(obs.badRouteStatus).toBe(403);
@@ -1026,6 +1031,31 @@ print(f"stdout trace registry={reg} auth={api_tok}")
       expect(badUidRes.errors.join(' ')).toMatch(
         /depGateway\.vmmUid must be a positive integer/,
       );
+
+      // M12: XML escaping in write_maven_settings round-trips &, <, and quotes cleanly
+      const xmlTestHome = join(root, 'xml-escape-home');
+      mkdirSync(xmlTestHome, { mode: 0o700 });
+      const xmlProbe = spawnSync(
+        'python3',
+        [
+          '-c',
+          [
+            'import importlib.util, sys, xml.etree.ElementTree as ET',
+            'spec = importlib.util.spec_from_file_location("gw", sys.argv[1])',
+            'mod = importlib.util.module_from_spec(spec)',
+            'spec.loader.exec_module(mod)',
+            'url = "http://127.0.0.1:18080/t/abc&def<ghi>\\"jkl/maven"',
+            'p = mod.write_maven_settings(sys.argv[2], maven_mirror_url=url)',
+            'root = ET.parse(p).getroot()',
+            'got = root.find(".//{http://maven.apache.org/SETTINGS/1.0.0}mirror/{http://maven.apache.org/SETTINGS/1.0.0}url").text',
+            'assert got == url, f"mismatch: {got!r} != {url!r}"',
+          ].join('\n'),
+          GUEST_WORKLOAD_PY,
+          xmlTestHome,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(xmlProbe.status, xmlProbe.stderr).toBe(0);
     },
     30_000,
   );

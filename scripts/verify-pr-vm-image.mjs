@@ -1512,7 +1512,10 @@ export function verifyGoldenRootfsTools(
   const spec =
     requiredTools !== null
       ? { allOf: requiredTools, anyOfGroups: [] }
-      : PROFILE_REQUIRED_TOOLS[profile];
+      : typeof profile === 'string' &&
+          Object.hasOwn(PROFILE_REQUIRED_TOOLS, profile)
+        ? PROFILE_REQUIRED_TOOLS[profile]
+        : null;
   if (!spec) {
     throw new Error(
       `unknown golden rootfs profile ${JSON.stringify(profile)} (expected ${Object.keys(PROFILE_REQUIRED_TOOLS).join(' | ')})`,
@@ -1878,6 +1881,17 @@ export function validateRootfsTarArchive(tarPath) {
             }
           }
         } else if (typeflag === '2') {
+          if (
+            typeof linkname !== 'string' ||
+            linkname.length === 0 ||
+            /[\0\r\n]/.test(linkname) ||
+            linkname.startsWith('\\') ||
+            /(?:^|\\)\.\.(?:$|\\)/.test(linkname)
+          ) {
+            throw new Error(
+              `tar archive contains invalid symlink target for ${name}: ${JSON.stringify(linkname)}`,
+            );
+          }
           symlinkPaths.add(normPath);
         }
         entryCount += 1;
@@ -2055,13 +2069,19 @@ export function buildGoldenExt4Image({
   if (!Array.isArray(approvedRoots) || approvedRoots.length === 0) {
     throw new Error('buildGoldenExt4Image requires non-empty approvedRoots');
   }
-  if (requiredTools === null && !PROFILE_REQUIRED_TOOLS[profile]) {
+  if (
+    requiredTools === null &&
+    (typeof profile !== 'string' ||
+      !Object.hasOwn(PROFILE_REQUIRED_TOOLS, profile))
+  ) {
     throw new Error(`unknown golden rootfs profile ${JSON.stringify(profile)}`);
   }
   const resolvedImageSizeMib =
     imageSizeMib ??
-    PROFILE_DEFAULT_SIZE_MIB[profile] ??
-    DEFAULT_GOLDEN_IMAGE_SIZE_MIB;
+    (typeof profile === 'string' &&
+    Object.hasOwn(PROFILE_DEFAULT_SIZE_MIB, profile)
+      ? PROFILE_DEFAULT_SIZE_MIB[profile]
+      : DEFAULT_GOLDEN_IMAGE_SIZE_MIB);
   if (
     !Number.isSafeInteger(resolvedImageSizeMib) ||
     resolvedImageSizeMib < MIN_IMAGE_SIZE_MIB ||

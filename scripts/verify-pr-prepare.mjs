@@ -829,12 +829,12 @@ export function parseArgs(argv) {
   return options;
 }
 
-const GIT_SAFE_ENV_OVERRIDES = {
+export const GIT_SAFE_ENV_OVERRIDES = Object.freeze({
   // Never trigger partial-clone promisor lazy-fetch (which can execute
   // remote.*.uploadpack on the host) or honor PR-writable refs/replace/*.
   GIT_NO_LAZY_FETCH: '1',
   GIT_NO_REPLACE_OBJECTS: '1',
-};
+});
 
 function run(command, args, options = {}) {
   const env =
