@@ -112,6 +112,8 @@ A `Qwen Triage` run on every push touches four consumers of this workflow's runs
 ### Known limits
 
 - `pull_request_target` resolves the workflow from the **base** branch, so this change cannot execute its own lane on its own PR. The first live round is post-merge; the pre-merge evidence is the executed step harnesses above.
+- **A queued manual `/verify` can be displaced by a later push.** Both shapes share the per-PR group, and a newer pending job replaces the older one regardless of which was requested. The displaced request gets an "incomplete — cancelled" notice (it is not an automatic round, so it is not silenced) and must be re-commented. Giving explicit requests priority would need a second group, which would let two rounds share one workspace — not acceptable.
+- **A push landing inside a round's own resolve→checkout window fails that round.** `Pin agent inputs from base` compares `HEAD^2` against the head the resolve step snapshotted and exits 1 on a mismatch, so the round posts the infrastructure notice rather than executing code nobody checked. That check is deliberate and stays. More rounds means more such windows, so a rapid push sequence can produce one spurious "infrastructure failure" notice; the following round verifies the newest head normally.
 - The pool's provisioning is not finished: hz15 has 19 of 20 runner units without the egress proxy drop-in, and all three hosts lack the apt-mirror drop-in and the `.env` npm mirror lines on the new units. A round landing there still works — the Docker daemon has its own proxy config — but installs run against the upstream registry instead of the mirror. `QWEN_VERIFY_ON_PUSH_DISABLED=true` is the brake if that needs to wait.
 
 ## Affected files

@@ -112,6 +112,8 @@ getCacheVersion(paths, compressionMethod, enableCrossOsArchive)
 ### 已知边界
 
 - `pull_request_target` 从**基线**分支解析 workflow，所以本次改动无法在它自己的 PR 上执行自己的车道。第一次真实轮次在合入之后；合入前的证据是上面那些执行式步骤 harness。
+- **排队中的手动 `/verify` 可能被随后的 push 挤掉。** 两种形态共用按 PR 的 group，更新的排队者会取代更旧的，与谁是被请求的无关。被挤掉的请求会收到一条「incomplete — cancelled」通告（它不是自动轮次，因此不静默），需要重新评论。要让显式请求优先就得另开一个 group，而那会让两个轮次共用同一个工作区——不可接受。
+- **push 落在某轮自己的 resolve→checkout 窗口内会让该轮失败。** `Pin agent inputs from base` 用 `HEAD^2` 与 resolve 步骤快照的 head 比对，不一致就 exit 1，于是该轮发基础设施通告，而不是执行没人核过的代码。这道检查是刻意的，保留。轮次变多意味着这种窗口也变多，所以一串快速 push 可能产生一条名不副实的「基础设施故障」通告；下一轮会正常验证最新 head。
 - 该机群的 provisioning 尚未完成：hz15 有 20 个 runner unit 中的 19 个缺出口代理 drop-in，三台主机的新 unit 都缺 apt 镜像 drop-in 与 `.env` 的 npm 镜像两行。落到那里的轮次仍然能跑——Docker daemon 有自己的代理配置——但安装会走上游 registry 而不是镜像。若需要等待，`QWEN_VERIFY_ON_PUSH_DISABLED=true` 就是刹车。
 
 ## 涉及文件
