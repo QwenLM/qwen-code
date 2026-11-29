@@ -1,4 +1,4 @@
-import { isShellResultDisplay } from '@qwen-code/sdk/daemon';
+import { isShellResultDisplay } from '../../../utils/shell-result-display';
 import { SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX } from '@qwen-code/qwen-code-core/tools/shell-output-framing.js';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
