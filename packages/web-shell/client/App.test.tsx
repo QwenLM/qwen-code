@@ -54627,8 +54627,9 @@ describe('App session callbacks', () => {
     'applies a settings UI language change during %s',
     async (_label, setup) => {
       const onToast = vi.fn();
+      const onLanguageResolved = vi.fn();
       setup();
-      const { container } = renderApp({ onToast });
+      const { container } = renderApp({ onToast, onLanguageResolved });
       await flush();
       testState.prompt = '/settings';
       await clickSubmit(container);
@@ -54649,6 +54650,10 @@ describe('App session callbacks', () => {
         'workspace',
         expect.any(String),
       );
+      // The switch has to reach the interface, not just the write: the
+      // optimistic apply is what the user sees while the turn keeps running.
+      expect(onLanguageResolved).toHaveBeenCalledWith('en');
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
       expect(onToast).not.toHaveBeenCalledWith('error', expect.anything());
     },
   );
