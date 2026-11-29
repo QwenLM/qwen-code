@@ -119,8 +119,13 @@ const TABLE_DISPOSITION_STATUS_HEADER_RE =
 const TABLE_EXPLICIT_PREVIOUS_FINDING_HEADER_RE =
   /^(?:previous[- ]findings?|prior[- ]findings?|历史发现|上轮发现|原发现)$/i;
 const TABLE_EXPLICIT_FINDING_ID_HEADER_RE =
-  /^(?:finding[-_\s]*(?:#|id)|item[-_\s]*(?:#|id)|review[-_\s]*(?:#|id)|issue[-_\s]*(?:#|id)|ledger[-_\s]*(?:#|id)|发现编号|问题编号)$/i;
+  /^(?:(?:finding|item|review|issue|ledger|bug|defect|case)[-\s]*(?:#|id)|发现编号|问题编号|缺陷编号)$/i;
 const TABLE_GENERIC_ID_HEADER_RE = /^(?:#|id|no\.?|编号|序号)$/i;
+// Any other `… ID`/`… 编号` header names a business object (account, tenant,
+// order), not the finding: its value must not decide identity or pairing, so
+// renaming `ID` to `Account ID` cannot change how many defects a row states.
+const TABLE_BUSINESS_ID_HEADER_RE =
+  /^(?:.*[-_\s](?:id|no\.?)|.*(?:编号|号)|accounts?|tenants?|customers?|users?|账户|账号|帐号|租户|客户|用户)$/i;
 const TABLE_CROSS_REF_HEADER_RE =
   /^(?:related|see\s+also|refs|references?|cross[- ]?refs?|links?|关联|相关|另见|参考)$/i;
 const PREVIOUS_FINDING_SECTION_TITLE_RE =
@@ -143,6 +148,19 @@ const LEADING_LEDGER_ID_RE = new RegExp(
   String.raw`^(${FINDING_ID_TOKEN_SOURCE})(?:(?:\*\*|__|${'`'}|\]|】)*(?:[,;:，、；：]|[()（）]|(?:[)—–.\-]|\])(?=(?:\*\*|__|${'`'}|\]|】)*(?:\s|$))|(?=\s|$)))`,
   'i',
 );
+// `R1-8, R1-9 were fixed` is a fix-note about several earlier items, not the
+// identity of the new finding that follows it, so a shared pair of old ids
+// must not merge two independent reports.
+const MULTI_ID_LIST_HEAD_RE = new RegExp(
+  String.raw`^(?:[\s,，、;；]|\band\b|和|与)*${FINDING_ID_TOKEN_SOURCE}(?![A-Za-z0-9_-])`,
+  'i',
+);
+// `R1-8 was fixed. export.ts drops notes` makes the id the SUBJECT of a fix
+// predicate, so it names an earlier item, not this finding. Only a bare
+// predicate right after the id counts: a delimiter (`R1-2，…`, `R1-1: …`) keeps
+// the identity, and `fixed-rate` is not the predicate `fixed`.
+const FIX_NOTE_PREDICATE_RE =
+  /^\s*(?:(?:was|were|are|is|has been|have been|now)\s+)?(?:fixed|resolved|closed|verified|superseded|已修复|已解决|已关闭|已验证|已被取代)(?![\w-])/i;
 const BODY_LEDGER_ID_CROSSREF_RE = new RegExp(
   `(?<![A-Za-z0-9_-])${FINDING_ID_TOKEN_SOURCE}(?![A-Za-z0-9_-])`,
   'gi',
@@ -2409,6 +2427,7 @@ function extractBlockingFindingsFromSection(
       const genericIdCols = [];
       const crossRefCols = [];
       const previousFindingCols = [];
+      const businessIdCols = [];
       let hasDispositionStatusHeader = false;
       let hasExplicitPreviousFindingHeader = false;
       for (let c = 0; c < headerCells.length; c++) {
@@ -2435,6 +2454,8 @@ function extractBlockingFindingsFromSection(
           explicitFindingIdCols.push(c);
         } else if (TABLE_GENERIC_ID_HEADER_RE.test(normalized)) {
           genericIdCols.push(c);
+        } else if (TABLE_BUSINESS_ID_HEADER_RE.test(normalized)) {
+          businessIdCols.push(c);
         }
         if (TABLE_CROSS_REF_HEADER_RE.test(normalized)) {
           crossRefCols.push(c);
@@ -2451,14 +2472,27 @@ function extractBlockingFindingsFromSection(
         (hasDispositionStatusHeader ||
           inPreviousFindingSection ||
           hasExplicitPreviousFindingHeader);
+      // A disposition table whose only id column is `Previous finding` states
+      // the item that row dispositions, so that column IS the row identity;
+      // alongside a separate finding-ID column the same header only references
+      // an earlier item and must stay out of identity and pairing.
+      const identityIdCols =
+        explicitFindingIdCols.length === 0 && genericIdCols.length === 0
+          ? [...explicitFindingIdCols, ...previousFindingCols]
+          : explicitFindingIdCols;
+      const referencedPreviousCols = previousFindingCols.filter(
+        (c) => !identityIdCols.includes(c),
+      );
       // Reference and identifier columns never state the finding's own
-      // description identity and never feed bilingual pairing: a shared prior
-      // finding (`R1-8`), a shared cross-reference, or a shared business account
-      // (`acct-42`) cannot make two rows the same finding.
+      // description identity and never feed bilingual pairing: a referenced
+      // prior finding (`R1-8`), a cross-reference, or a business account
+      // (`acct-42`, under `ID` or `Account ID` alike) cannot make two rows the
+      // same finding.
       const referenceCols = new Set([
         ...crossRefCols,
-        ...previousFindingCols,
-        ...explicitFindingIdCols,
+        ...referencedPreviousCols,
+        ...businessIdCols,
+        ...identityIdCols,
         ...genericIdCols,
       ]);
       const nonIdentityCols = new Set([
@@ -2586,7 +2620,7 @@ function extractBlockingFindingsFromSection(
           const entry = buildFindingRecord(rowLine, {
             tableMeta: {
               cells,
-              explicitFindingIdCols,
+              explicitFindingIdCols: identityIdCols,
               genericIdCols,
               nonIdentityCols: rowNonIdentityCols,
               referenceCols,
@@ -2867,7 +2901,12 @@ function readLeadingLedgerId(text) {
   // after the severity marker, never cross-references later in the body and
   // never prefixes of longer hyphen runs (`R1-1-extra`).
   const match = LEADING_LEDGER_ID_RE.exec(cleaned);
-  return match ? match[1].toLowerCase() : null;
+  if (!match) return null;
+  const rest = cleaned.slice(match[0].length);
+  if (MULTI_ID_LIST_HEAD_RE.test(rest) || FIX_NOTE_PREDICATE_RE.test(rest)) {
+    return null;
+  }
+  return match[1].toLowerCase();
 }
 
 function unwrapTableFindingIdCell(cell) {
@@ -2908,6 +2947,7 @@ function collectFindingIdentity(firstLine, tableMeta) {
     const id = extractLeadingFindingIdFromText(firstLine);
     return {
       leadingFindingId: id,
+      pairingFindingId: id,
       identityClaims: id ? { description: id } : {},
     };
   }
@@ -2967,12 +3007,14 @@ function collectFindingIdentity(firstLine, tableMeta) {
   // row's current identifier whichever kind of column carried it so the two
   // current ids are still compared with each other.
   claims.idColumn = claims.explicit ?? claims.generic ?? null;
-  // Only a canonical ledger id is a pairing token: a business identifier in an
-  // ID column (`acct-42`) states an affected account, not a finding identity,
-  // and must not let two disjoint findings merge. Conflicts between custom
-  // identifiers are decided by the claims above.
+  // A canonical ledger id always pairs. A custom id in an explicit finding-ID
+  // column (`BUG-102`) pairs too, so a fold translating only some of the listed
+  // items still matches its own item instead of being counted twice. A business
+  // identifier in a generic ID column (`acct-42`) states an affected account,
+  // not a finding identity, and never pairs.
   return {
     leadingFindingId: canonical ?? null,
+    pairingFindingId: canonical ?? claims.explicit ?? null,
     identityClaims: claims,
   };
 }
@@ -2989,10 +3031,8 @@ function buildFindingRecord(
   const severity = severityMatch ? severityMatch[1].toUpperCase() : null;
   const numMatch = /^\s*(?:>\s*)*(\d+)[.)]\s+/.exec(normalizedFirstLine);
   const listNumber = numMatch ? Number(numMatch[1]) : null;
-  const { leadingFindingId, identityClaims } = collectFindingIdentity(
-    firstLine,
-    tableMeta,
-  );
+  const { leadingFindingId, pairingFindingId, identityClaims } =
+    collectFindingIdentity(firstLine, tableMeta);
 
   // Strip URLs, PR/comment citation tokens, and body ledger cross-references
   // (`R1-1`, `R2-F1`, `F1`, `P-F1`, `R-1`) before collecting pairing tokens so
@@ -3014,8 +3054,8 @@ function buildFindingRecord(
     .replace(BODY_LEDGER_ID_CROSSREF_RE, ' ');
 
   const tokens = new Set();
-  if (leadingFindingId && isPairingToken(leadingFindingId)) {
-    tokens.add(leadingFindingId);
+  if (pairingFindingId && isPairingToken(pairingFindingId)) {
+    tokens.add(pairingFindingId);
   }
   for (const m of withoutUrls.matchAll(/`([^`\n]+)`/g)) {
     const tok = m[1].trim().toLowerCase();

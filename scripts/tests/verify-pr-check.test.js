@@ -8986,6 +8986,89 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         '### Fixes for earlier review items found in the audit\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Bug | P1 | fixed |',
         1,
       ],
+      // #7253428634 #1: when `Previous finding` is the ONLY id column it states
+      // the item that row dispositions, so the two lists are compared by that
+      // id (3 distinct items here, 2 when both sides list the same items).
+      // Alongside a separate finding-ID column it stays a mere reference.
+      [
+        '| Previous finding | Severity | Status |\n| --- | --- | --- |\n| R1-1 | P1 | reopened |\n| R1-2 | P1 | reopened |\n\n<details>\n<summary>中文说明</summary>\n\n| 历史发现 | 严重度 | 状态 |\n| --- | --- | --- |\n| R1-2 | P1 | reopened |\n| R1-3 | P1 | reopened |\n\n</details>',
+        3,
+      ],
+      [
+        '| Previous finding | Severity | Status |\n| --- | --- | --- |\n| R1-1 | P1 | reopened |\n| R1-2 | P1 | reopened |\n\n<details>\n<summary>中文说明</summary>\n\n| 历史发现 | 严重度 | 状态 |\n| --- | --- | --- |\n| R1-1 | P1 | reopened |\n| R1-2 | P1 | reopened |\n\n</details>',
+        2,
+      ],
+      // #7253428634 #2: a sentence-initial fix-note listing several earlier ids
+      // (`R1-8, R1-9 were fixed` / `R1-8、R1-9 已修复`) is not the new finding's
+      // identity, while a single leading id plus a comma still is.
+      [
+        '**[P1]** R1-8, R1-9 were fixed. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8、R1-9 已修复。`import.ts` 重试重复创建订单。\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** `export.ts` drops notes (R1-8, R1-9 were fixed).\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** `import.ts` 重试重复创建订单（R1-8、R1-9 已修复）。\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** R1-8 and R1-9 were fixed. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8 和 R1-9 已修复。`import.ts` 重试重复创建订单。\n\n</details>',
+        2,
+      ],
+      // A single id as the SUBJECT of a fix predicate is a note too, while a
+      // delimiter after the id keeps the identity and `fixed-rate` is not the
+      // predicate `fixed`.
+      [
+        '**[P1]** R1-8 was fixed. `export.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-8 已修复。`import.ts` 重试重复创建订单。\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** R1-1: `codec.ts` drops notes. Also check `retry.ts`.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2: `codec.ts` 重试重复创建订单。另见 `retry.ts`。\n\n</details>',
+        2,
+      ],
+      [
+        '| Severity | Finding |\n| --- | --- |\n| P1 | R1-1 fixed-rate billing charges twice in `billing.ts`. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 发现 |\n| --- | --- |\n| P1 | R1-2 固定费率计费在 `billing.ts` 中重复扣款。 |\n\n</details>',
+        2,
+      ],
+      // #7253428634 #3: a business `… ID` header (`Account ID`) is excluded from
+      // pairing exactly like the bare `ID`, so renaming the column cannot change
+      // the number of distinct defects; a true translation still merges.
+      [
+        '| Severity | Account ID | Finding |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` 导出丢备注。 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | Account ID | 发现 |\n| --- | --- | --- |\n| P1 | acct-42 | `import.ts` 重试生成重复订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Severity | Account ID | Finding |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | Account ID | 发现 |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` 导出丢备注。 |\n\n</details>',
+        1,
+      ],
+      [
+        '| Severity | 账户编号 | Finding |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` 导出丢备注。 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 账户编号 | 发现 |\n| --- | --- | --- |\n| P1 | acct-42 | `import.ts` 重试生成重复订单。 |\n\n</details>',
+        2,
+      ],
+      // #7253428634 #4 (P2): a custom id in an explicit finding-ID column pairs a
+      // translation of the same item, so a fold translating only some listed
+      // items is not counted twice; `Bug ID`/`缺陷编号` are finding-id headers too.
+      [
+        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| BUG-101 | P1 | Export omits the invoice notes. |\n| BUG-102 | P1 | Retry import creates a duplicate order. |\n\n<details>\n<summary>中文说明</summary>\n\n| 发现编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| BUG-102 | P1 | 重试导入会重复创建订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| BUG-101 | P1 | Export omits the invoice notes. |\n| BUG-102 | P1 | Retry import creates a duplicate order. |\n\n<details>\n<summary>中文说明</summary>\n\n| 发现编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| BUG-101 | P1 | 导出时漏掉发票备注。 |\n| BUG-102 | P1 | 重试导入会重复创建订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Bug ID | Severity | Finding |\n| --- | --- | --- |\n| BUG-1 | P1 | `codec.ts` export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 缺陷编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| BUG-2 | P1 | `codec.ts` 导出丢备注。 |\n\n</details>',
+        2,
+      ],
+      // Canonical ids conflict ACROSS sources too: a prose-led `R1-1` and a
+      // table's explicit `R1-2` share no claim kind, so the canonical leading id
+      // is what keeps them apart.
+      [
+        '**[P1]** R1-1: `codec.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| R1-2 | P1 | `codec.ts` 重试重复创建订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '**[P1]** R1-1: `codec.ts` drops notes.\n\n<details>\n<summary>中文说明</summary>\n\n| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | `codec.ts` 导出丢备注。 |\n\n</details>',
+        1,
+      ],
     ];
     for (const [body, expectedCount, opts] of r1Entrances) {
       expect(extractBlockingFindings(body, opts)).toHaveLength(expectedCount);
