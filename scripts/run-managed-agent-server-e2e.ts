@@ -4641,7 +4641,8 @@ try {
     } else {
       await Promise.all([
         crashChild(harness.child, `${hostedHarnessLabel} (original)`),
-        inflightFailover || continuationFailover
+        // A replacement Broker can adopt the registered worker if it survives.
+        durableLocalProcess
           ? crashProcess(spring.child, 'Spring Managed Agent Server (original)')
           : crashChild(spring.child, 'Spring Managed Agent Server (original)'),
       ]);

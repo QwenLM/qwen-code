@@ -2905,6 +2905,10 @@ describe('managed-agent-server e2e runner', () => {
       ),
       'both Spring launch sites must use the same durable local-process setting',
     ).toHaveLength(2);
+    expect(
+      source,
+      'durable failover must preserve the Runtime worker during Broker replacement',
+    ).toMatch(/durableLocalProcess\s*\?\s*crashProcess\(spring\.child,/);
   });
 
   // The frozen control-plane arm proves #12952 Q2's binding half only if the
