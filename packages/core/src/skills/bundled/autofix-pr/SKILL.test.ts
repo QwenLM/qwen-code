@@ -607,10 +607,10 @@ describe('bundled autofix-pr skill', () => {
     expect(config.description).toContain('[--no-resolve]');
     const brief = body.split('```markdown')[1]?.split('```')[0] ?? '';
     expect(brief).toContain('## Audit until clean');
-    expect(brief).toContain('git fetch --no-tags <remote> <baseRefName>');
-    expect(brief).toContain('git merge-base "$BASE_SHA" HEAD');
-    expect(brief).toContain('git diff "$MERGE_BASE"');
-    expect(brief).not.toContain('git diff "$MERGE_BASE"..HEAD');
+    expect(brief).toContain(
+      'git fetch --no-tags <remote> <baseRefName> && git diff "$(git merge-base "$(git rev-parse FETCH_HEAD)" HEAD)"',
+    );
+    expect(brief).not.toContain('git diff "$MERGE_BASE"');
     expect(brief).toContain('git ls-files --others --exclude-standard');
     expect(brief).toContain('Undirected audit');
     expect(brief).toContain('Adversarial audit');
@@ -627,6 +627,15 @@ describe('bundled autofix-pr skill', () => {
     expect(body).toContain('"resolve": true');
     expect(body).toContain('resolveReviewThread');
     expect(body).toContain('!hasPreviousPage');
+    expect(body).toContain('if `realEnv` names uncovered local prerequisites');
+    expect(body).toContain(
+      'if `lagging` is true, state that CI could not be read yet',
+    );
+    expect(body).toContain('if `commits` is empty and `verified` is false');
+    expect(body).toContain('Inspect `resolveSkipped` in `reply`');
+    expect(body).toContain('`head_mismatch`');
+    expect(body).toContain('`recheck_failed`');
+    expect(body).toContain('`request_failed`');
     expect(body).toContain('after 20 pushes');
     expect(body).toContain('within 255 minutes');
     expect(body).not.toContain('after 10 pushes');

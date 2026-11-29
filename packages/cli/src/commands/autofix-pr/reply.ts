@@ -19,6 +19,7 @@ import {
   ensureAuthenticated,
   gh,
   ghWithInput,
+  ghWithInputRetried,
   setGhHost,
 } from '../review/lib/gh.js';
 import {
@@ -165,10 +166,22 @@ export function parsePlan(raw: unknown): Required<ReplyPlan> {
   if (plan['replies'] !== undefined && !Array.isArray(plan['replies'])) {
     throw new TypeError('replies must be an array');
   }
+  const knownReplyKeys = new Set(['replyTo', 'body', 'handled', 'resolve']);
   const replies = ((plan['replies'] as unknown[] | undefined) ?? []).map(
     (entry, index) => {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+        throw new TypeError(`replies[${index}] must be a JSON object`);
+      }
       const reply = entry as Record<string, unknown>;
-      const replyTo = reply?.['replyTo'];
+      const unknownReplyKeys = Object.keys(reply).filter(
+        (key) => !knownReplyKeys.has(key),
+      );
+      if (unknownReplyKeys.length > 0) {
+        throw new TypeError(
+          `unknown field(s) in replies[${index}]: ${unknownReplyKeys.join(', ')}`,
+        );
+      }
+      const replyTo = reply['replyTo'];
       if (!Number.isSafeInteger(replyTo) || (replyTo as number) < 1) {
         throw new TypeError(
           `replies[${index}].replyTo must be a positive integer (the thread's \`replyTo\` from snapshot)`,
@@ -479,8 +492,10 @@ function resolveReviewThread(threadId: string):
       reason: 'graphql_error' | 'not_resolved' | 'request_failed';
     } {
   try {
+    // Idempotent mutation (resolving an already-resolved thread is a no-op),
+    // so use the transient-error-retrying transport rather than `ghWithInput`.
     const response = JSON.parse(
-      ghWithInput(
+      ghWithInputRetried(
         JSON.stringify({
           query: RESOLVE_REVIEW_THREAD_MUTATION,
           variables: { threadId },

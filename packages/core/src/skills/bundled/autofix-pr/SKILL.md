@@ -1,6 +1,6 @@
 ---
 name: autofix-pr
-description: Watch a pull request and fix it from a worktree of its own (or, with --in-place, the user's own checkout) - CI failures, review feedback from trusted authors and merge conflicts are fixed, audited in undirected and adversarial passes, verified in a local real environment, pushed to the PR branch and answered on the PR (resolving fixed review threads unless --no-resolve) under the user's git and gh identity. Usage - /autofix-pr [<pr>|<pr-url>] [--once] [--watch] [--in-place] [--audit] [--every <minutes>] [--no-reply] [--no-resolve] [--yes] [instructions], /autofix-pr status [<pr>], /autofix-pr resume [<pr>], /autofix-pr stop [<pr>].
+description: Watch and fix a PR in its own worktree (or --in-place checkout): fixes CI, trusted reviews, and conflicts; audits and verifies locally; pushes, replies, and resolves fixed threads under your git/gh identity. Usage - /autofix-pr [<pr>|<pr-url>] [--once] [--watch] [--in-place] [--audit] [--every <minutes>] [--no-reply] [--no-resolve] [--yes] [instructions], /autofix-pr status [<pr>], /autofix-pr resume [<pr>], /autofix-pr stop [<pr>].
 argument-hint: '[<pr>|<pr-url>] [--once] [--watch] [--in-place] [--audit] [--every <minutes>] [--no-reply] [--no-resolve] [--yes] [instructions] | status [<pr>] | resume [<pr>] | stop [<pr>]'
 allowedTools:
   - read_file(/.qwen/tmp/autofix-pr-*)
@@ -116,7 +116,10 @@ When this session has the `autofix_pr` tool, run `"${QWEN_CODE_CLI:-qwen}" autof
 2. Act on `action`:
    - **`stop`** (merged or closed) → Section "Stop", then one line: the outcome and the pushes made.
    - **`wait`** → nothing external changed.
-     - With `--audit`: **do not stop** — proceed to steps 4–9 as a proactive audit-and-verify round (no external events in `## Events`; the agent refreshes the PR base ref, pins its merge base with `HEAD`, and runs the full undirected + adversarial audit and local real-environment verification over that PR diff). If the audit finds nothing to change (`commits` is empty and `verified` is true), skip `push` and `reply`, run step 8 cleanup when applicable, and report one line (for example `autofix-pr owner/repo#123: audit clean and real-env verified, no changes pushed`). If the audit fixes issues and produces verified commits, push and post the summary as usual.
+     - With `--audit`: **do not stop** — proceed to steps 4–9 as a proactive audit-and-verify round (no external events in `## Events`; the agent refreshes the PR base ref and runs the full undirected + adversarial audit and local real-environment verification over the PR working-tree diff). Derive the final report line directly from `commits`, `verified`, `realEnv`, and `lagging`:
+       - if `commits` is empty and `verified` is true: skip `push` and `reply`, run step 8 cleanup when applicable, and report one line that states what actually happened — only say `audit clean and real-env verified, no changes pushed` when `lagging` is false and `realEnv` succeeded with no uncovered items; if `realEnv` names uncovered local prerequisites, include them explicitly instead of claiming real-env verification passed; if `lagging` is true, state that CI could not be read yet and never claim nothing needs fixing;
+       - if `commits` is empty and `verified` is false: skip `push` and `reply`, follow step 6's unverified handling (discard in worktree mode; stop and ask in `--in-place` mode), run step 8 cleanup when applicable, and report that audit/verification failed and nothing was pushed;
+       - if `commits` is non-empty and `verified` is true: push and post the summary as usual.
      - Otherwise: in a scheduled round, end the turn with no message at all. With `--once`, say in one line that nothing needs fixing (CI still running, if `ci_pending` lists checks), then step 8. In the round of a start or a resume, say that line and go back to the step that ran the round. `untrusted_comment` events are never acted on.
    - **`resync`** (someone pushed since step 1) → run `sync <n>` again, then `snapshot` again, and act on its new `action`. If that is `resync` once more, someone keeps pushing: Section "Stop" with the reason "someone else is pushing to this PR".
    - **`fix`** → steps 3–9.
@@ -215,15 +218,18 @@ When this session has the `autofix_pr` tool, run `"${QWEN_CODE_CLI:-qwen}" autof
    ## Audit until clean
 
    Before choosing the audit diff, refresh the PR base ref first —
-   `prepare` and `sync` fetch the PR head, not the base — and pin the
-   fetched base SHA so stale cached `<remote>/<baseRefName>` refs never
-   pull unrelated upstream commits into the audit: run
-   `git fetch --no-tags <remote> <baseRefName> && BASE_SHA=$(git rev-parse FETCH_HEAD) && MERGE_BASE=$(git merge-base "$BASE_SHA" HEAD)`.
-   Then compare the working tree directly against the pinned merge base
-   with `git diff "$MERGE_BASE"` (covering committed, staged, and unstaged
-   changes from this round) and also inspect every untracked file listed by
-   `git ls-files --others --exclude-standard` before declaring a pass clean,
-   in repeated passes combining two lenses:
+   `prepare` and `sync` fetch the PR head, not the base — and compute and
+   consume the merge base in **the same shell command** (never store a
+   merge base in a shell variable across separate shell calls, which run in
+   separate processes where the variable is unset): run
+   `git fetch --no-tags <remote> <baseRefName> && git diff "$(git merge-base "$(git rev-parse FETCH_HEAD)" HEAD)"`
+   to compare the working tree directly against the freshly fetched merge
+   base (covering committed, staged, and unstaged changes from this round).
+   On each subsequent pass or targeted diff, recompute the merge base
+   inline from the `FETCH_HEAD` file (or re-fetch first) in that command,
+   and also inspect every untracked file listed by
+   `git ls-files --others --exclude-standard` before declaring a pass
+   clean, in repeated passes combining two lenses:
 
    1. **Undirected audit**: read the entire diff and nearby callers without
       a preset checklist. Look for missed sibling call sites, dead switches
@@ -353,9 +359,10 @@ When this session has the `autofix_pr` tool, run `"${QWEN_CODE_CLI:-qwen}" autof
    - Each thread gets at most one entry, and each comment id appears once in the whole plan.
    - Never list an `untrusted_comment` id: the helper refuses it.
    - `reply` posts only to threads the PR has right now with a new trusted comment and appends the marker that keeps later rounds from answering their own replies. A refusal with `next: fix_plan`, or the tool's refusal of the plan's path, lists what was wrong; fix the plan and run it again — what was already posted is skipped. `next: retry` is a post that failed on its way: run the same plan again. `next: stop` is no plan's fault: Section "Stop".
+   - Inspect `resolveSkipped` in `reply`'s output: if any entry has a transient reason (`head_mismatch` when GitHub's API briefly lags a push, `recheck_failed`, or `request_failed`), run `autofix-pr reply` **once more with the same plan** (posted replies are skipped/adopted and only thread resolution retries). Any thread still in `resolveSkipped` after that stays open and must be named (with its `replyTo` and `reason`) in step 9's report line.
 
 8. With `--once`, `--audit`, or a one-shot `--in-place` start (without `--watch` or `--every`), end the watch this start created or resumed from a stop, or one of a PR whose author cannot push: when `prepare` answered `resumed: false` with neither `tookOver` nor `recreated`, or `wasEnded`, or `authorCanPush: false`, run `"${QWEN_CODE_CLI:-qwen}" autofix-pr cleanup <n>` (a worktree still holding work is kept, and the report says why). The next start then begins from the PR's history instead of finding a watch owned by this session. A watch that was already running stays as it is.
-9. Report one line, for example `autofix-pr owner/repo#123: fixed "Test ubuntu" and 2 review comments (2 threads resolved), audited clean + real-env verified, pushed 3f2a1c0; 1 comment needs a human`. In a scheduled round this line is the only message.
+9. Report one line, for example `autofix-pr owner/repo#123: fixed "Test ubuntu" and 2 review comments (2 threads resolved), audited clean + real-env verified, pushed 3f2a1c0; 1 comment needs a human` (and name any threads still in `resolveSkipped` with their reason, or any uncovered `realEnv` items). In a scheduled round this line is the only message.
 
 ## In-place (`--in-place`)
 

@@ -75,7 +75,10 @@ Non-goals (first version):
 
 - Running when no Qwen Code session is open (no cloud runner, no webhooks).
 - PRs in repositories without a matching local remote.
-- Resolving review threads. Reviewers keep that decision.
+- Unresolving review threads, or resolving review threads outside
+  `autofix-pr reply`'s fail-closed verified-push path (extended in
+  [`2026-11-28-autofix-pr-audit-and-resolve.md`](2026-11-28-autofix-pr-audit-and-resolve.md);
+  v1 left all resolution to reviewers).
 - Opening new PRs or rewriting PR titles and descriptions.
 - Approving, merging or closing the PR, changing its review state, or turning
   on auto-merge. Getting the PR ready to merge is the whole job; the
@@ -651,7 +654,7 @@ equal the ones the state file recorded, so an edited state file cannot
 redirect a push. Every value of the state file that reaches git — the
 remote, the push target, the head ref, the SHAs — is checked when the file
 is read; one starting with `-` would be taken as an option. A watch that has
-used its pushes (10, Section 10) answers `stop` without asking anything. A
+used its pushes (20, Section 10) answers `stop` without asking anything. A
 `HEAD` equal to the known head has nothing to push.
 
 Then it runs
@@ -1434,7 +1437,7 @@ a stop and a claim wait so themselves, and the session's own writes into
 the worktree ask until then. The heartbeat counts no refresh as
 late before it starts. A helper takes the marker as
 fresh when it was refreshed within the last 90 seconds and its attempt
-started neither more than a minute ahead of the clock nor more than 45
+started neither more than a minute ahead of the clock nor more than 255
 minutes ago. While it
 is fresh:
 
@@ -1450,7 +1453,7 @@ is fresh:
   whose `status` shows a fresh one ends without a message.
 
 The session stops the agent when it runs past the attempt time limit
-(Section 10, 30 minutes from when the attempt opened); such an attempt stays
+(Section 10, 240 minutes from when the attempt opened); such an attempt stays
 the round's to claim, as an agent that was stopped. When the grant ends
 (Section 6.13: `attended`, a failed launch check) it stops the agent and
 drops the attempt: the next round redoes the fix in the foreground, asking
@@ -1460,7 +1463,7 @@ seconds for its body to settle (outside the helpers' queue; also when the
 agent had ended already, as its grace can end it first), ends the attempt
 and then cleans up; a refusal of the helper that ends it keeps the attempt
 for the next stop. The session drops the
-attempt, and with it the marker's refreshes, when no claim came within 40
+attempt, and with it the marker's refreshes, when no claim came within 250
 minutes of the attempt's opening — a notification waits for the session to
 be idle, so the deadline does not run from the agent's end — and when the
 session or its process ends, or its conversation is reset (`/clear`,
@@ -1788,7 +1791,10 @@ Replies are on by default; `--no-reply` turns them off.
 - Replies use the language of the comment they answer; the summary uses the
   language of the PR's title, which `snapshot` reports (`title`).
 - Every body ends with `<!-- qwen-autofix-pr:v1 -->`.
-- Review threads are never resolved by the tool.
+- Review threads are resolved only by `autofix-pr reply`, fail-closed after a
+  verified round push (unless `--no-resolve` or `--no-reply`), and are never
+  unresolved (see
+  [`2026-11-28-autofix-pr-audit-and-resolve.md`](2026-11-28-autofix-pr-audit-and-resolve.md)).
 
 ## 10. Scheduling, budgets and lifecycle
 
@@ -1847,9 +1853,9 @@ Budgets, stored in the state file:
 | Fix pushes per failing check without turning green | 3       | left for a person until it passes or someone else pushes |
 | Re-runs per check per head SHA                     | 1       | treat the next failure as real                           |
 | Fix attempts per review comment                    | 1       | never offered again                                      |
-| Pushes per start                                   | 10      | stop the loop                                            |
+| Pushes per start                                   | 20      | stop the loop                                            |
 | Consecutive external head moves                    | 2       | stop the loop                                            |
-| Minutes one background fix may run                 | 30      | stop its agent, discard it                               |
+| Minutes one background fix may run                 | 240     | stop its agent, discard it                               |
 
 Stop conditions: the PR is merged or closed; `/autofix-pr stop`; a budget in
 the table says stop; the cron job expires. Every stop but the scheduled task's expiry (7 days by default: `experimental.cronRecurringMaxAgeDays`, or `QWEN_CODE_CRON_MAX_AGE_DAYS`), which ends the watch without a round, runs `cleanup` and

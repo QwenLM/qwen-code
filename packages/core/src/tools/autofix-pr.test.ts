@@ -1397,6 +1397,36 @@ describe('background fixes', () => {
     });
   });
 
+  it('propagates resolve: false from schedule through recordTask, followUp, and fix-end', async () => {
+    vi.stubEnv('FAKE_RESOLVE', '0');
+    await granted();
+    expect(watchTask('session-a', 12)).toEqual({
+      task: 'feedc0ffee12',
+      reply: false,
+      resolve: false,
+      instructions: 'keep the API',
+    });
+    const fix = await launched();
+    expect(fix.followUp()?.split('\n').at(-1)).toBe(
+      `after-fix o/r#12 --task feedc0ffee12 --attempt ${fix.attempt} --no-reply --no-resolve -- keep the API`,
+    );
+    fix.end({ status: 'completed', report: '{"verified":true}' });
+    const claiming = run({
+      command: 'fix-end',
+      pr: 12,
+      task: 'feedc0ffee12',
+      attempt: fix.attempt,
+    });
+    await vi.advanceTimersByTimeAsync(15_000);
+    const ended = JSON.parse((await claiming).llmContent as string);
+    expect(ended.watch).toEqual({
+      task: 'feedc0ffee12',
+      reply: false,
+      resolve: false,
+      instructions: 'keep the API',
+    });
+  });
+
   it('opens an attempt through fix-start, once per worktree, on the task this session scheduled', async () => {
     await granted();
     const fix = await launched();

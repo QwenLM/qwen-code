@@ -357,22 +357,24 @@ function graphql(fields, typed) {
     query.includes('PullRequestReviewThread') &&
     typeof fields.id === 'string'
   ) {
+    const tree = selection(query);
     const thread = world.threads.find((t) => t.id === fields.id);
-    if (!thread) return { data: { node: null } };
-    return {
-      data: {
-        node: {
-          ...threadNode(thread),
-          pullRequest: {
-            number: pr.number,
-            state: pr.state,
-            headRefOid: headSha(),
-            author: { login: pr.author },
-            repository: { nameWithOwner: `${world.owner}/${world.repo}` },
-          },
-        },
-      },
+    const data = {
+      node: thread
+        ? {
+            __typename: 'PullRequestReviewThread',
+            ...threadNode(thread),
+            pullRequest: {
+              number: pr.number,
+              state: pr.state,
+              headRefOid: headSha(),
+              author: { login: pr.author },
+              repository: { nameWithOwner: `${world.owner}/${world.repo}` },
+            },
+          }
+        : null,
     };
+    return { data: project(data, tree, '') };
   }
   if (query.includes('$number: Int!') && !typed.has('number')) {
     fail('GraphQL: Variable $number of type Int! was provided invalid value');

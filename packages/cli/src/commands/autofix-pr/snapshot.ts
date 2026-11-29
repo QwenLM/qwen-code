@@ -29,6 +29,9 @@ import {
 } from 'node:fs';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { dirname } from 'node:path';
+import remarkGfm from 'remark-gfm';
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
   ensureAuthenticated,
@@ -1168,65 +1171,90 @@ function startupFailures(suites: CheckSuite[]): FailedCheck[] {
   return failed;
 }
 
-function stripInlineCodeSpans(text: string): string {
-  let out = '';
-  let i = 0;
-  while (i < text.length) {
-    if (text[i] === '`') {
-      let ticks = 0;
-      while (i + ticks < text.length && text[i + ticks] === '`') ticks += 1;
-      const delim = '`'.repeat(ticks);
-      let close = text.indexOf(delim, i + ticks);
-      while (
-        close !== -1 &&
-        ((close > 0 && text[close - 1] === '`') || text[close + ticks] === '`')
-      ) {
-        close = text.indexOf(delim, close + 1);
-      }
-      if (close !== -1) {
-        i = close + ticks;
-        continue;
-      }
-      out += delim;
-      i += ticks;
-      continue;
-    }
-    out += text[i];
-    i += 1;
+interface MdastNode {
+  type: string;
+  value?: string;
+  checked?: boolean | null;
+  children?: MdastNode[];
+}
+
+const approvalMarkdownParser = unified().use(remarkParse).use(remarkGfm);
+
+function mdastHasNonWhitespaceText(node: MdastNode): boolean {
+  if (node.type === 'text' || node.type === 'inlineCode') {
+    return /\S/.test(node.value ?? '');
   }
-  return out;
+  return Array.isArray(node.children)
+    ? node.children.some(mdastHasNonWhitespaceText)
+    : false;
+}
+
+function mdastPlainText(node: MdastNode): string {
+  if (node.type === 'text' || node.type === 'inlineCode') {
+    return node.value ?? '';
+  }
+  return Array.isArray(node.children)
+    ? node.children.map(mdastPlainText).join('')
+    : '';
+}
+
+function mdastHasDeferredMarker(node: MdastNode): boolean {
+  if (
+    node.type === 'code' ||
+    node.type === 'inlineCode' ||
+    node.type === 'blockquote'
+  ) {
+    return false;
+  }
+  if (
+    node.type === 'html' &&
+    /<!--\s*qwen-review-deferred\s*-->/i.test(node.value ?? '')
+  ) {
+    return true;
+  }
+  return Array.isArray(node.children)
+    ? node.children.some(mdastHasDeferredMarker)
+    : false;
+}
+
+function mdastListHasUncheckedTask(list: MdastNode): boolean {
+  for (const item of list.children ?? []) {
+    if (item.type !== 'listItem') continue;
+    if (item.checked === false && mdastHasNonWhitespaceText(item)) return true;
+    for (const child of item.children ?? []) {
+      if (child.type === 'list' && mdastListHasUncheckedTask(child)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
  * Whether an `APPROVED` review body carries a deferred checklist that should
- * be surfaced for accounting, while plain approvals ("LGTM", prose-only
- * acceptance, or quoted code examples) remain quiet.
+ * be surfaced for accounting, decided from its CommonMark + GFM AST so
+ * indented code blocks, over-long closing fences, inline code spans, and
+ * quoted blockquotes are handled accurately while plain approvals stay quiet.
  */
 export function approvalHasDeferredChecklist(body: string): boolean {
   if (!body.trim()) return false;
-  // Strip fenced code blocks so checklist or marker examples inside fences stay quiet.
-  const withoutFences = body.replace(
-    /(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g,
-    '$1',
-  );
-  if (!withoutFences.trim()) return false;
-  // Strip inline code only for the HTML marker check so prose quoting
-  // `<!-- qwen-review-deferred -->` stays quiet, while task items whose entire
-  // label is inline code (e.g. `- [ ] `updateFoo()``) still count as content.
-  const withoutInlineCode = stripInlineCodeSpans(withoutFences);
-  if (/<!--\s*qwen-review-deferred\s*-->/i.test(withoutInlineCode)) return true;
-  // Unchecked Markdown task list item (`- [ ] ...`, `* [ ] ...`, `1. [ ] ...`,
-  // `1) [ ] ...`), requiring at least one non-whitespace, non-backtick char.
-  for (const match of withoutFences.matchAll(
-    /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+\[\s\][ \t]+([^\n]+)/gm,
-  )) {
-    if (/[^\s`]/.test(match[1]!)) return true;
-  }
-  // Explicit "Deferred ..." heading or lead-in line followed by list items.
-  for (const match of withoutFences.matchAll(
-    /(?:^|\n)[ \t]*(?:#{1,6}[ \t]+|[*_]{1,2})?deferred\b[^\n]*:?(?:[*_]{1,2})?[ \t]*\n+(?:[ \t]*\n)*[ \t]*(?:[-*+]|\d+[.)])[ \t]+([^\n]+)/gi,
-  )) {
-    if (/[^\s`]/.test(match[1]!)) return true;
+  const root = approvalMarkdownParser.parse(body) as unknown as MdastNode;
+  const children = root.children ?? [];
+  for (let i = 0; i < children.length; i += 1) {
+    const node = children[i]!;
+    if (node.type === 'code' || node.type === 'blockquote') continue;
+    if (mdastHasDeferredMarker(node)) return true;
+    if (node.type === 'list' && mdastListHasUncheckedTask(node)) return true;
+    if (
+      (node.type === 'heading' || node.type === 'paragraph') &&
+      /^\s*deferred\b/i.test(mdastPlainText(node)) &&
+      children[i + 1]?.type === 'list' &&
+      (children[i + 1]!.children ?? []).some(
+        (item) => item.type === 'listItem' && mdastHasNonWhitespaceText(item),
+      )
+    ) {
+      return true;
+    }
   }
   return false;
 }

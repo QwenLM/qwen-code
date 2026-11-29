@@ -1318,6 +1318,47 @@ describe.skipIf(process.platform === 'win32')(
         'ghe.example.com',
       );
       const wt = prep['worktreePath'] as string;
+      // Schedule CLI boundary: `schedule --no-resolve` maps argv to watch.resolve === false
+      // and emits `--no-resolve` in the tick prompt (then restore default schedule).
+      const [schedNoRes] = await cli(
+        'schedule',
+        '7',
+        '--every',
+        '2',
+        '--no-resolve',
+      );
+      expect(schedNoRes).toMatchObject({
+        resolve: false,
+        prompt: expect.stringContaining('--no-resolve'),
+      });
+      const [statusNoRes] = await cli('status', '7');
+      expect(
+        (statusNoRes['watches'] as Array<{ watch?: { resolve?: boolean } }>)[0]
+          ?.watch?.resolve,
+      ).toBe(false);
+      await cli('schedule', '7', '--every', '2');
+
+      // Verify fake-gh projects the PullRequestReviewThread query strictly:
+      // omitting `headRefOid` from the selection omits it from the response.
+      const projected = JSON.parse(
+        execFileSync(
+          'gh',
+          [
+            'api',
+            'graphql',
+            '-f',
+            'query=query($id: ID!){ node(id: $id){ ... on PullRequestReviewThread { id pullRequest { state } } } }',
+            '-f',
+            'id=PRRT_FIXED',
+          ],
+          {
+            encoding: 'utf8',
+            env: { ...process.env, GH_HOST: 'ghe.example.com' },
+          },
+        ),
+      ) as { data: { node: { pullRequest: Record<string, unknown> } } };
+      expect(projected.data.node.pullRequest).toEqual({ state: 'OPEN' });
+
       const [snap] = await cli('snapshot', '7');
       expect(snap).toMatchObject({ action: 'fix' });
 

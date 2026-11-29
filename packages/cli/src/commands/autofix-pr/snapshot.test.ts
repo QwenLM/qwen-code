@@ -1162,6 +1162,8 @@ describe('buildSnapshot', () => {
       'Approved.\n\n- [ ] Follow up on retry metric in a later PR';
     const inlineCodeTaskBody = 'Approved.\n\n- [ ] `updateFoo()`';
     const orderedTaskBody = 'Approved.\n\n1. [ ] `updateBar()`';
+    const overlongFenceThenRealTask =
+      'Approved!\n\n````md\n```\n- [ ] example\n```\n`````\n\n- [ ] real follow-up';
     const headingBody =
       'Approved!\n\n### Deferred items\n- Consolidate error strings';
     const proseOnly =
@@ -1169,6 +1171,10 @@ describe('buildSnapshot', () => {
     const quotedInline =
       'Looks good, glad `` `<!-- qwen-review-deferred -->` `` is now handled!';
     const emptyCodeTask = 'Approved.\n\n- [ ] `   `';
+    const indentedMarker = 'Approved.\n\n    <!-- qwen-review-deferred -->\n';
+    const indentedTask = 'Approved.\n\n    - [ ] indented code example\n';
+    const blockquotedTask =
+      'Approved!\n\n> <!-- qwen-review-deferred -->\n> - [ ] quoted task';
     const quotedFence =
       'Approved!\n\n```md\n<!-- qwen-review-deferred -->\n### Deferred\n- [ ] `updateFoo()`\n1. [ ] example\n```';
 
@@ -1193,6 +1199,18 @@ describe('buildSnapshot', () => {
               body: emptyCodeTask,
               state: 'APPROVED',
             }),
+            comment('R_INDENTED_MARKER', 'a', 'MEMBER', {
+              body: indentedMarker,
+              state: 'APPROVED',
+            }),
+            comment('R_INDENTED_TASK', 'a', 'MEMBER', {
+              body: indentedTask,
+              state: 'APPROVED',
+            }),
+            comment('R_BLOCKQUOTE', 'a', 'MEMBER', {
+              body: blockquotedTask,
+              state: 'APPROVED',
+            }),
             comment('R_FENCED_CODE', 'a', 'MEMBER', {
               body: quotedFence,
               state: 'APPROVED',
@@ -1212,6 +1230,10 @@ describe('buildSnapshot', () => {
             }),
             comment('R_ORDERED_TASK', 'alice', 'MEMBER', {
               body: orderedTaskBody,
+              state: 'APPROVED',
+            }),
+            comment('R_OVERLONG_FENCE', 'alice', 'MEMBER', {
+              body: overlongFenceThenRealTask,
               state: 'APPROVED',
             }),
             comment('R_HEADING', 'bob', 'COLLABORATOR', {
@@ -1269,6 +1291,16 @@ describe('buildSnapshot', () => {
         type: 'review',
         state: 'APPROVED',
         deferredOnly: true,
+        id: 'R_OVERLONG_FENCE',
+        author: 'alice',
+        trust: 'member',
+        body: overlongFenceThenRealTask,
+        url: 'https://github.com/o/r/pull/7#R_OVERLONG_FENCE',
+      },
+      {
+        type: 'review',
+        state: 'APPROVED',
+        deferredOnly: true,
         id: 'R_HEADING',
         author: 'bob',
         trust: 'collaborator',
@@ -1297,6 +1329,18 @@ describe('buildSnapshot', () => {
             }),
             comment('R_EMPTY_CODE_TASK', 'a', 'MEMBER', {
               body: emptyCodeTask,
+              state: 'APPROVED',
+            }),
+            comment('R_INDENTED_MARKER', 'a', 'MEMBER', {
+              body: indentedMarker,
+              state: 'APPROVED',
+            }),
+            comment('R_INDENTED_TASK', 'a', 'MEMBER', {
+              body: indentedTask,
+              state: 'APPROVED',
+            }),
+            comment('R_BLOCKQUOTE', 'a', 'MEMBER', {
+              body: blockquotedTask,
               state: 'APPROVED',
             }),
             comment('R_FENCED_CODE', 'a', 'MEMBER', {

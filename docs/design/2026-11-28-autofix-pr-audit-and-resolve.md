@@ -50,22 +50,22 @@ workflow before committing:
    - Account for every actionable item across inline `review_thread` comments,
      findings/deferred checklists in `review` bodies (including `APPROVED`
      reviews carrying a deferred checklist such as
-     `<!-- qwen-review-deferred -->`, surfaced by `snapshot` with
-     `deferredOnly: true` while keeping plain approvals quiet and preserving
-     the items' deferred status), and verification reports or maintainer
-     follow-ups in trusted `issue_comment` entries, while recognizing purely
-     procedural bot status notices (e.g., CI-pending downgrades) that require
-     no code change.
+     `<!-- qwen-review-deferred -->` or unchecked task items, detected from
+     the body's CommonMark + GFM AST via `remark-parse` + `remark-gfm` so
+     indented code blocks, over-long fences, inline code, and blockquotes are
+     classified accurately, surfaced with `deferredOnly: true` while keeping
+     plain approvals quiet and preserving the items' deferred status), and
+     verification reports or maintainer follow-ups in trusted `issue_comment`
+     entries, while recognizing purely procedural bot status notices (e.g.,
+     CI-pending downgrades) that require no code change.
 2. **Multi-round undirected & adversarial audit (`## Audit until clean`)**:
-   - **Fresh base diff (including working tree and untracked files)**: before
-     choosing the audit diff, run `git fetch --no-tags <remote> <baseRefName>`,
-     pin `BASE_SHA=$(git rev-parse FETCH_HEAD)`, and compute
-     `MERGE_BASE=$(git merge-base "$BASE_SHA" HEAD)` so stale local
-     `<remote>/<baseRefName>` refs never pull unrelated upstream commits into
-     the audit. Compare the working tree directly against `"$MERGE_BASE"` with
-     `git diff "$MERGE_BASE"` (covering committed, staged, and unstaged
-     changes) and inspect every untracked file from
-     `git ls-files --others --exclude-standard`.
+   - **Fresh base diff in one shell call (including working tree and untracked
+     files)**: compute and consume the merge base in one command —
+     `git fetch --no-tags <remote> <baseRefName> && git diff "$(git merge-base "$(git rev-parse FETCH_HEAD)" HEAD)"`
+     — never carrying a shell variable across separate shell-tool calls, so
+     stale cached `<remote>/<baseRefName>` refs never pull unrelated upstream
+     commits and committed, staged, and unstaged changes are all covered,
+     alongside `git ls-files --others --exclude-standard` for untracked files.
    - **Undirected audit**: read that full diff and untracked files plus nearby
      callers without a preset checklist to catch missed sibling call sites,
      unwired switches, contract/docs drift, and merge side effects.
@@ -161,13 +161,19 @@ call raw `gh api` or GraphQL mutations directly.
      (`actionable(buildSnapshot(freshPr, state)).threads` has no id outside
      `done`; otherwise skips with `new_comment_in_thread`, catching follow-ups
      that arrived while reply POSTs were in flight).
-  8. GraphQL `resolveReviewThread` runs via `ghWithInput` over stdin JSON
-     (`gh api --method POST graphql --input -`, avoiding flag injection), checks
-     `!errors?.length` and post-checks
-     `data.resolveReviewThread.thread.isResolved === true`. Any failure
-     (`graphql_error`, `not_resolved`, `request_failed`) is isolated into
-     `resolveSkipped` without losing posted replies or state, and retrying the
-     same plan resolves idempotently without reposting.
+  8. GraphQL `resolveReviewThread` is idempotent and runs via
+     `ghWithInputRetried` over stdin JSON
+     (`gh api --method POST graphql --input -`, avoiding flag injection and
+     retrying transient 5xx errors while keeping non-retrying `ghWithInput`
+     for non-idempotent comment POSTs), checks `!errors?.length` and
+     post-checks `data.resolveReviewThread.thread.isResolved === true`. Any
+     failure (`graphql_error`, `not_resolved`, `request_failed`) is isolated
+     into `resolveSkipped` without losing posted replies or state; the skill
+     retries `reply` once with the same plan on transient skip reasons
+     (`head_mismatch`, `recheck_failed`, `request_failed`) and names any
+     still-skipped threads in the final report line. `parsePlan` also rejects
+     unknown keys inside `replies[]` entries so typos such as `resolved: true`
+     fail fast instead of silently dropping resolution.
 - `ReplyOutcome` reports `resolvedThreads: string[]` and
   `resolveSkipped: Array<{ replyTo: number; reason: ResolveSkipReason }>`.
 

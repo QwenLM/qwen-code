@@ -33,9 +33,9 @@
 1. **全量事件清账（`## What to do`）**：
    - 处理冲突与 `baseBehind` 合并时，保留双方有效改动并核对跨文件契约、schema、版本号与棘轮上限。
    - 区分聚合汇总 CI job 与实际失败子 job，准确分辨 PR 缺陷与外部基础设施/runner 负载 flake/base 基线自坏。
-   - 覆盖行内 `review_thread`、`review` 正文中的 findings/deferred 清单（包括携带 `<!-- qwen-review-deferred -->` 等 deferred 清单的 `APPROVED` review，由 `snapshot` 标记 `deferredOnly: true` 透出清账，同时保持纯 approval 静默并保留条目的非阻断 deferred 状态），以及可信 `issue_comment` 中的验证报告（如 `Verdict: findings`、`F1..Fn`）和维护者追问；同时区分纯程序性 bot 状态提示（如 CI-pending downgrade），避免无意义改代码。
+   - 覆盖行内 `review_thread`、`review` 正文中的 findings/deferred 清单（包括携带 `<!-- qwen-review-deferred -->` 或未勾选任务项的 `APPROVED` review，通过 `remark-parse` + `remark-gfm` 解析 CommonMark + GFM AST 判定，准确排除缩进代码块、超长闭合围栏误吞、行内代码与引用块，以 `deferredOnly: true` 透出清账并保持纯 approval 静默及条目非阻断 deferred 状态），以及可信 `issue_comment` 中的验证报告（如 `Verdict: findings`、`F1..Fn`）和维护者追问；同时区分纯程序性 bot 状态提示（如 CI-pending downgrade），避免无意义改代码。
 2. **多轮无方向审计与对抗审计（`## Audit until clean`）**：
-   - **刷新并固定 base 起点（覆盖工作树与未跟踪文件）**：选择审计 diff 前，先执行 `git fetch --no-tags <remote> <baseRefName>`，固定 `BASE_SHA=$(git rev-parse FETCH_HEAD)` 并计算 `MERGE_BASE=$(git merge-base "$BASE_SHA" HEAD)`，避免陈旧的本地 `<remote>/<baseRefName>` 缓存把无关上游提交混入审计范围；再以 `git diff "$MERGE_BASE"` 直接对比工作树（涵括已提交、暂存与未暂存改动）并审阅 `git ls-files --others --exclude-standard` 列出的全部未跟踪新文件。
+   - **单条命令刷新并计算工作树 diff（覆盖未跟踪文件）**：在同一条 shell 命令内完成抓取与对比——`git fetch --no-tags <remote> <baseRefName> && git diff "$(git merge-base "$(git rev-parse FETCH_HEAD)" HEAD)"`——绝不跨独立 shell 调用依赖环境变量，既避免陈旧 `<remote>/<baseRefName>` 引入无关上游提交，也同时涵盖已提交、暂存与未暂存改动，并配合 `git ls-files --others --exclude-standard` 审阅未跟踪新文件。
    - **无方向审计**：不带预设检查表通读上述完整 diff、未跟踪文件与邻近调用方，排查漏改调用点、未接线的死开关、契约/文档（含仓库要求的双语设计文档）漂移与合并副作用。
    - **对抗审计**：假设现有实现与测试都有错，主动用边界输入、路径/平台边缘情形、并发/重启/断连/失败清理、旧格式兼容等反例攻击，并检验测试是否真承重（删或破坏修复能否打红测试，而非 mock 假绿）。
    - **收敛门控**：每修一个 PR 范围内的真实缺陷，补回归测试、重跑受影响检查并重置干净计数。非平凡代码改动需**连续 2 轮干净**（上限 5 轮，超限未收敛则停止扩改并如实报告残余风险）；纯文档/极小配置改动 1 轮仔细干净通读即可。
@@ -68,7 +68,7 @@ resolve 线程的写操作严格收敛在确定性 helper
   5. 线程存在且有合法 GraphQL id（否则 `thread_not_found`）、当前处于未关闭状态（已关闭则幂等跳过并记 `already_resolved`，绝不调用 `unresolveReviewThread`），且评论历史完整（`!thread.comments.pageInfo.hasPreviousPage`，超过 100 条截断历史时 fail-closed 跳过并记 `incomplete_history`）。
   6. 实时复检的线程上存在与本计划回复 `bodyHash` 匹配的 `isOwnReply` 评论，且 `reply.handled` 全部已入 `done`（否则 `not_replied`）。校验 `bodyHash` 可防止后续推送轮次误关闭先前回复过 `"Needs a human decision"` 的旧线程。
   7. 实时复检的线程内不存在未进入 `done` 的新可信追问评论（`actionable(buildSnapshot(freshPr, state)).threads` 无漏项，否则 `new_comment_in_thread`，可捕获回复 POST 期间新到达的追问）。
-  8. GraphQL `resolveReviewThread` 通过 `ghWithInput` 走 stdin JSON（`gh api --method POST graphql --input -`，杜绝参数注入），校验 `!errors?.length` 并后验 `data.resolveReviewThread.thread.isResolved === true`。单条失败（`graphql_error`、`not_resolved`、`request_failed`）隔离记录进 `resolveSkipped`，绝不丢失已发回复与已持久化状态；重跑同一计划可幂等补完 resolve 且不重复发帖。
+  8. 幂等 GraphQL `resolveReviewThread` 通过带瞬时重试的 `ghWithInputRetried` 走 stdin JSON（`gh api --method POST graphql --input -`，杜绝参数注入并自动重试瞬时 5xx，非幂等发评仍保留 `ghWithInput`），校验 `!errors?.length` 并后验 `data.resolveReviewThread.thread.isResolved === true`。单条失败（`graphql_error`、`not_resolved`、`request_failed`）隔离记录进 `resolveSkipped`，绝不丢失已发回复与已持久化状态；skill 遇瞬时跳过原因（`head_mismatch`、`recheck_failed`、`request_failed`）用同一计划再试一次 `reply` 并在最终单行汇报中点名仍被跳过的线程。`parsePlan` 同时在 `replies[]` 条目层拒绝未知字段，避免 `resolved: true` 等拼写错误静默漏关。
 - `ReplyOutcome` 新增 `resolvedThreads: string[]` 与 `resolveSkipped: Array<{ replyTo: number; reason: ResolveSkipReason }>`。
 
 ### 2.4 放宽长周期 PR 与重型实测预算
