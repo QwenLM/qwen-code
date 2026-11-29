@@ -516,6 +516,9 @@ describe('external content-allowlist downgrade (operator opt-in)', () => {
       'README',
       'CHANGELOG',
       'CONTRIBUTING',
+      // round-9 #4: the traversal guard must reject .md paths escaping docs/.
+      'docs/../guide.md',
+      'docs/../../guide.md',
       '',
     ]) {
       expect(isReviewContentAllowlistedPath(p)).toBe(false);
@@ -537,6 +540,16 @@ describe('external content-allowlist downgrade (operator opt-in)', () => {
     const res = classifyReviewTrust(
       externalDocs([{ path: 'docs/guide.md' }]),
       { QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER: '' },
+      noFileSource,
+    );
+    expect(res.executionClass).toBe('hardware-isolated');
+    expect(res.downgradeReasons).toBeUndefined();
+  });
+
+  it('an empty changed-file list does not vacuously downgrade (round-9 #5)', () => {
+    const res = classifyReviewTrust(
+      { isCrossRepository: true, authorAssociation: 'NONE', changedFiles: [] },
+      OPT_IN,
       noFileSource,
     );
     expect(res.executionClass).toBe('hardware-isolated');

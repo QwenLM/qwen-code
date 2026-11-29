@@ -332,6 +332,9 @@ export function classifyReviewTrust(
     !forceHardware &&
     input.partialFileList !== true &&
     input.changedFiles !== undefined &&
+    // An empty diff is zero evidence, not provably-non-executable content;
+    // keep it fail-closed instead of a vacuous every() grant (round-9 #5).
+    input.changedFiles.length > 0 &&
     externalContentContainerRequested(env, fileSourced) &&
     detectReviewMandatoryEscalations(input.changedFiles).length === 0 &&
     input.changedFiles.every(

@@ -3059,6 +3059,21 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
   const forceHardwareEnvName = trustSource.match(
     /env\['(QWEN_REVIEW_FORCE_HARDWARE)'\]/,
   )?.[1];
+  // round-9 #8/#10: derive the opt-in / cause key names and the cause VALUE
+  // vocabulary from the CLI source so a CLI-side rename reds this test instead
+  // of leaving CI mislabelling every outage as an operator decision.
+  const optInEnvName = trustSource.match(
+    /env\['(QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER)'\]/,
+  )?.[1];
+  const causeEnvName = trustSource.match(
+    /env\['(QWEN_REVIEW_FORCE_HARDWARE_CAUSE)'\]/,
+  )?.[1];
+  const causeValue = trustSource.match(
+    /cause === '([a-z-]+)'\s*\n\s*\? 'container-tier-unavailable'/,
+  )?.[1];
+  const gate = doc.jobs['review-pr'].steps.find(
+    (s) => s.name === 'Ensure tiered-capable review CLI',
+  );
   const policies = source
     .match(/const POLICIES[^=]*=\s*\[([^\]]+)\]/)?.[1]
     ?.split(',')
@@ -3175,6 +3190,20 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
     // R3-3: CI pins the operator content-allowlist opt-in OFF so a stale
     // runner/service env cannot silently grant external PRs the container tier.
     expect(review.env.QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER).toBe('');
+    // round-9 #8/#10: the pinned keys and the cause VALUE must be the ones the
+    // CLI actually reads / compares, derived from its source above.
+    expect(optInEnvName).toBe('QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER');
+    expect(causeEnvName).toBe('QWEN_REVIEW_FORCE_HARDWARE_CAUSE');
+    expect(causeValue).toBe('container-unavailable');
+    expect(preflight.run).toContain(`force_hardware_cause='${causeValue}'`);
+    // round-9 #11: preflight, gate and consumer share one `if:` so a skipped
+    // preflight cannot leave QWEN_REVIEW_SANDBOX empty and fall back to off.
+    expect(gate.if).toBe(preflight.if);
+    expect(review.if).toBe(preflight.if);
+    // round-9 #9: the payload-less lookup knob is wired from the context step.
+    expect(preflight.env.PR_NUMBER).toBe(
+      '${{ steps.context.outputs.pr_number }}',
+    );
     expect(policies).toContain('tiered');
   });
 
@@ -3283,7 +3312,8 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
   });
 
   it('respects an operator-set FORCE_HARDWARE even when the container is ready (round-8 #7, replayed)', () => {
-    for (const operatorForce of ['1', 'true', 'YES', 'on']) {
+    // R9-1: whitespace-padded values must trim like the CLI's `.trim()`.
+    for (const operatorForce of ['1', 'true', 'YES', 'on', ' 1 ', '\tTRUE\n']) {
       const r = runSandboxPreflight({
         dockerOk: true,
         imageOk: true,
@@ -3406,7 +3436,7 @@ describe('review CLI capability gate (production cutover blocker)', () => {
     'utf8',
   );
 
-  const cliStub = (behavior, version) => {
+  const cliStub = (behavior, version, logPath) => {
     const body =
       behavior === 'new'
         ? `printf '%s\\n' '{"ok":false,"executionBoundary":{"policy":"tiered","executionClass":"hardware-isolated","backend":"refused"}}' > "$out"\nexit 0\n`
@@ -3417,6 +3447,11 @@ describe('review CLI capability gate (production cutover blocker)', () => {
             : `printf '%s\\n' '{"ok":true}' > "$out"\nprintf executed > "$wt/canary-marker"\nexit 0\n`;
     return (
       `#!/bin/sh\n` +
+      // round-9 #13: the stub records the probe environment it actually saw,
+      // so the tiered/force-hardware wiring is pinned by behaviour, not text.
+      (logPath
+        ? `echo "probe-env S=\${QWEN_REVIEW_SANDBOX:-} F=\${QWEN_REVIEW_FORCE_HARDWARE:-}" >> ${JSON.stringify(logPath)}\n`
+        : '') +
       `if [ "$1" = "--version" ]; then echo '${version}'; exit 0; fi\n` +
       `out=''; wt=''; prev=''\n` +
       `for a in "$@"; do\n` +
@@ -3432,6 +3467,7 @@ describe('review CLI capability gate (production cutover blocker)', () => {
     version = '0.28.3',
     upgradeBehavior = null,
     buildOk = true,
+    installOk = true,
     builtBehavior = 'new',
   } = {}) => {
     const dir = mkdtempSync(join(tmpdir(), 'qwen-review-cli-gate-'));
@@ -3442,12 +3478,15 @@ describe('review CLI capability gate (production cutover blocker)', () => {
       mkdirSync(runnerTemp, { recursive: true });
       const callLog = join(dir, 'calls.log');
       writeFileSync(callLog, '');
-      writeFileSync(join(binDir, 'qwen'), cliStub(cliBehavior, version));
+      writeFileSync(
+        join(binDir, 'qwen'),
+        cliStub(cliBehavior, version, callLog),
+      );
       chmodSync(join(binDir, 'qwen'), 0o755);
       if (upgradeBehavior) {
         writeFileSync(
           join(dir, 'qwen-upgraded'),
-          cliStub(upgradeBehavior, '99.0.0'),
+          cliStub(upgradeBehavior, '99.0.0', callLog),
         );
       }
       writeFileSync(
@@ -3463,7 +3502,7 @@ describe('review CLI capability gate (production cutover blocker)', () => {
       chmodSync(join(binDir, 'npm'), 0o755);
       writeFileSync(
         join(binDir, 'corepack'),
-        `#!/bin/sh\necho "corepack $*" >> ${JSON.stringify(callLog)}\nexit ${buildOk ? 0 : 1}\n`,
+        `#!/bin/sh\necho "corepack $*" >> ${JSON.stringify(callLog)}\nexit ${installOk ? 0 : 1}\n`,
       );
       chmodSync(join(binDir, 'corepack'), 0o755);
       // macOS hosts lack GNU timeout; the step only needs its exec semantics.
@@ -3556,7 +3595,10 @@ describe('review CLI capability gate (production cutover blocker)', () => {
   it('accepts a CLI that refuses the tiered probe without executing the canary', () => {
     const r = runGate({ cliBehavior: 'new' });
     expect(r.status).toBe(0);
-    expect(r.calls).toBe('');
+    // round-9 #13: the stub saw the tiered + force-hardware probe environment.
+    expect(r.calls).toContain('probe-env S=tiered F=1');
+    expect(r.calls).not.toContain('npm ');
+    expect(r.calls).not.toContain('corepack');
     expect(r.githubPath).toBe('');
     expect(r.summary).toContain('behaviour probe passed');
   });
@@ -3615,6 +3657,22 @@ describe('review CLI capability gate (production cutover blocker)', () => {
       '::error::review CLI capability gate: the base-checkout build still does not implement',
     );
     expect(r.githubPath).toContain('.qwen-review-cli-bin');
+  });
+
+  it('refuses with the install-specific message when pnpm install fails (round-9 #12)', () => {
+    const r = runGate({ cliBehavior: 'old', installOk: false, buildOk: true });
+    expect(r.status).toBe(1);
+    expect(r.stdout + r.stderr).toContain(
+      '::error::review CLI capability gate: pnpm install of the base checkout failed',
+    );
+  });
+
+  it('refuses with the build-specific message when the base build fails (round-9 #12)', () => {
+    const r = runGate({ cliBehavior: 'old', installOk: true, buildOk: false });
+    expect(r.status).toBe(1);
+    expect(r.stdout + r.stderr).toContain(
+      '::error::review CLI capability gate: base-checkout build failed',
+    );
   });
 
   it('upgrades to a capable published release without building when one exists', () => {

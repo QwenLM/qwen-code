@@ -1205,7 +1205,8 @@ jobs:
             # Respect an operator-set emergency FORCE_HARDWARE on the runner:
             # the step env below overrides runner env, so clearing it here
             # would silently disable the operator switch (round-8 deferred #7).
-            case "$(printf '%s' "${QWEN_REVIEW_FORCE_HARDWARE:-}" | tr '[:upper:]' '[:lower:]')" in
+            # Trim as well as lowercase, mirroring the CLI's `.trim()` (R9-1).
+            case "$(printf '%s' "${QWEN_REVIEW_FORCE_HARDWARE:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
               1|true|yes|on) force_hardware='1' ;;
               *) force_hardware='' ;;
             esac
@@ -1365,14 +1366,16 @@ jobs:
           # #9556 stays open. Mechanism: cli lib/sandboxed-exec.ts.
           QWEN_REVIEW_SANDBOX: '${{ steps.review_sandbox.outputs.policy }}'
           # Step-output bound so $GITHUB_ENV cannot clear it: `'1'` whenever
-          # container readiness failed (preventing fallback to an unpinned tag),
-          # empty when a digest-pinned container image was resolved.
+          # container readiness failed OR an operator set FORCE_HARDWARE on the
+          # runner (preventing fallback to an unpinned tag / honouring the
+          # emergency switch); empty only when a digest-pinned image resolved
+          # and no operator override is set.
           QWEN_REVIEW_FORCE_HARDWARE: '${{ steps.review_sandbox.outputs.force_hardware }}'
           QWEN_REVIEW_FORCE_HARDWARE_CAUSE: '${{ steps.review_sandbox.outputs.force_hardware_cause }}'
           # Pin the operator content-allowlist opt-in OFF in CI (R3-3): a stale
           # runner/service environment must not silently grant external PRs the
-          # shared-kernel tier. Operators enable it via their own shell/user
-          # settings for local runs, never through this workflow.
+          # shared-kernel tier. Operators enable it via their own shell / runner
+          # environment for local runs, never through this workflow.
           QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER: ''
           # The digest-bound image the resolver pulled, through its step
           # OUTPUT: later steps can append $GITHUB_ENV, so only the expression
