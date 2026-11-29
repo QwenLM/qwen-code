@@ -418,20 +418,33 @@ with the pool empty, fork captures still queue, as do the fork arms of
 remains separate work under #16514. The fleet-wide kill-switch is not a usable
 lever here either — it would move every other ECS lane to hosted as well.
 
-Two properties make this lane differ from the managed lanes it now mirrors, and
-both are deliberate:
+Three things follow from joining the fleet:
 
-- The ceiling does NOT split on trust. Only the pool image bakes Chromium and
-  sets `PLAYWRIGHT_BROWSERS_PATH`, so a fleet render pays the browser download
-  the pool skips on top of the same two render passes. Both self-hosted arms
-  keep 90 and hosted keeps 45 until a fleet render is measured; pricing the
-  fleet at the hosted 45 would cancel its first render.
+- The ceiling does NOT split on trust, unlike managed-host's. Only the pool image
+  bakes Chromium and sets `PLAYWRIGHT_BROWSERS_PATH`, so a fleet render can pay a
+  browser download the pool skips on top of the same two render passes. Both
+  self-hosted arms keep 90 and hosted keeps 45; the first fleet run confirmed
+  that pricing (measured below).
 - The capture inherits the fleet's reused workspace, so it adopts the standard
   pre-checkout pair and joins the checkout matrix. Adding that row exposed a
   gap in the shared guard: it pinned the heal step's NAME but not its `if`, so a
   heal gated on `github-hosted` — never running on the fleet it exists for —
   kept every row green. The guard now pins the gate too, which covers the
   managed and tui-parity rows as well.
+- `RUNNER_TEMP` outlives the job as well, and both render passes write to FIXED
+  paths under it (`web-shell-visuals/`, `web-shell-before/`). Healing
+  `$GITHUB_WORKSPACE` does not cover them. Without a clear, a capture landing on
+  a runner an earlier capture used would diff this head against that run's
+  baseline and upload its screenshots, GIFs and recordings as this PR's preview:
+  the after pass is `continue-on-error`, the base pass is skipped whenever the
+  merge-base lookup or the base checkout/install fails, and the compose step has
+  no `if:`, so nothing downstream refuses an inherited set. The lane now clears
+  both dirs unconditionally before either render — the shape `serve-ab.yml`
+  already uses for the same reason. Neither arm this lane ran on before had that
+  exposure (fresh container, fresh VM), which is why no clearing step existed.
+  The routing suite derives the dir set from the captures' own
+  `WEB_SHELL_VISUALS_OUTPUT_DIR` rather than a hardcoded pair, so a renamed or
+  newly added output dir cannot escape the clear.
 
 Font metrics stay unaccepted, exactly as before — this routing neither fixes nor
 worsens that. The pool's own hosts were ARM64 too, so aarch64 rendering is not
@@ -443,12 +456,20 @@ selector lands on aarch64 there as well. The fleet is not font-less —
 with the hosted render, and the apt step can still degrade to fallback fonts
 while the job stays green.
 
-What this change does add is an unmeasured browser acquisition. The fleet has no
-baked Chromium and nothing in its provisioning sets `PLAYWRIGHT_BROWSERS_PATH`,
-so the install step takes its `else` branch and the first capture on each runner
-pays `playwright install --with-deps chromium` through the fleet's egress. That
-is the same download the pool image was built to avoid, and it is why the
-90-minute ceiling stays on both arms. No fleet capture has been measured yet.
+First fleet measurement — run 46266832914, job 141358577155 on
+`ecs-qwen-hz9-17`, the run this change triggered on itself: 4 seconds from run
+creation to a runner, against an unbounded queue on every run since 2026-11-24.
+`Install Playwright Chromium` took 9s, because that runner's
+`~/.cache/ms-playwright` was already warm: the fleet has no baked Chromium and
+nothing in its provisioning sets `PLAYWRIGHT_BROWSERS_PATH`, so the step takes
+its `else` branch and `playwright install --with-deps chromium` finds everything
+present. The download is therefore paid only by a runner that has never
+rendered, not by every fleet capture. Head install 17m34s, after render 13m34s,
+base install 15m20s, base render 12m28s: the job finished `success` in 61m31s
+(13:19:26Z–14:20:57Z), the lane's first complete capture since 2026-11-24. That
+is well past the hosted 45-minute ceiling, so splitting the ceiling on trust
+would have cancelled this very run; 90 stays on both arms, with 28m29s of
+headroom on the measured shape.
 
 ## References
 

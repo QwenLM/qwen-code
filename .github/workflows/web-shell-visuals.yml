@@ -73,8 +73,9 @@ jobs:
     # self-hosted arms get 90 and the hosted fallback keeps 45. Unlike the
     # managed-host ceiling this one deliberately does NOT split on trust: only
     # the pool image bakes Chromium and sets PLAYWRIGHT_BROWSERS_PATH, so a fleet
-    # render pays the browser download the pool skips on top of the same two
-    # render passes. 90 stays until a fleet render is measured.
+    # render can pay a browser download the pool skips on top of the same two
+    # render passes. The first fleet run (job 141358577155) took 61m31s end to
+    # end, so the hosted 45 would have cancelled it.
     # runner.environment is not available here; key off the same kill-switch
     # term runs-on reads.
     # Rationale and measurements: docs/design/2026-11-07-ephemeral-container-runners.md.
@@ -188,6 +189,22 @@ jobs:
           port="$(node -e "const net=require('node:net');const server=net.createServer();server.listen(0,'127.0.0.1',()=>{console.log(server.address().port);server.close();});")"
           echo "PLAYWRIGHT_PORT=${port}" >> "${GITHUB_ENV}"
           echo "Using web-shell Playwright port ${port}"
+
+      # Unconditional, and BEFORE either render: on the persistent fleet
+      # `${RUNNER_TEMP}` outlives a job, and both output dirs sit at fixed paths
+      # under it. Nothing else clears them — the after pass is continue-on-error,
+      # the base pass is skipped whenever the merge-base lookup or the base
+      # checkout/install fails, and the compose step has no `if:` — so an
+      # inherited capture set would be diffed as THIS PR's baseline and uploaded
+      # as its preview, with another PR's image in the `PR base (before)` panel.
+      # gifs/ and video/ are only mkdir -p'd, so stale recordings would be
+      # converted and uploaded too. Same shape as serve-ab.yml's own
+      # `Clear stale capture dirs`; `:?` keeps an unset variable from turning the
+      # target into `/web-shell-visuals`.
+      - name: 'Clear stale capture dirs'
+        run: |-
+          set -euo pipefail
+          rm -rf -- "${RUNNER_TEMP:?}/web-shell-before" "${RUNNER_TEMP:?}/web-shell-visuals"
 
       # continue-on-error: a single failing/timing-out scenario must NOT discard
       # the whole preview. Playwright writes each PNG/webm as its test passes, so

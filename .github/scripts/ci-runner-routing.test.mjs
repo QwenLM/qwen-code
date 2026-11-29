@@ -1318,9 +1318,10 @@ describe('credential-free jobs on the disposable pool', () => {
     // runs-on — runner.environment is not available in timeout-minutes —
     // keyed off the same switch term: self-hosted (not disabled) 90, else 45.
     // Unlike managed-host it deliberately does NOT split on trust: only the
-    // pool image bakes Chromium, so the fleet arm pays a browser download the
+    // pool image bakes Chromium, so the fleet arm can pay a browser download the
     // pool skips and needs the same headroom. Splitting it here would price the
-    // fleet at the hosted 45 and cancel its first render.
+    // fleet at the hosted 45 — and the first fleet run (job 141358577155) took
+    // 61m31s end to end, so that ceiling would have cancelled it.
     assert.equal(
       String(doc.jobs.capture['timeout-minutes']),
       "${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && 90 || 45 }}",
@@ -1335,6 +1336,53 @@ describe('credential-free jobs on the disposable pool', () => {
     assert.equal(renders.length, 2);
     for (const s of renders) {
       assert.match(String(s.run), /--workers=2/);
+    }
+    // Both passes write to FIXED paths under runner.temp, which on the
+    // persistent fleet outlives the job. Derive the dir set from the captures'
+    // own env rather than hardcoding a pair, so a renamed or newly added output
+    // dir cannot escape the clearing step. The clear must be UNCONDITIONAL (a
+    // gate reopens the hole on exactly the arm that needs it) and sit above both
+    // renders: the after pass is continue-on-error, the base pass is skipped on a
+    // failed merge-base/checkout/install, and compose has no `if:` — so an
+    // inherited capture set would be diffed as THIS PR's baseline and uploaded
+    // as its preview. serve-ab.yml carries the same step for the same reason.
+    const outputDirs = new Set();
+    for (const s of steps) {
+      const dir = s.env?.WEB_SHELL_VISUALS_OUTPUT_DIR;
+      if (dir === undefined) continue;
+      const under = String(dir).match(/^\$\{\{\s*runner\.temp\s*\}\}\/(.+)$/);
+      assert.ok(under, `capture output must live under runner.temp: ${dir}`);
+      outputDirs.add(under[1]);
+    }
+    assert.equal(
+      outputDirs.size,
+      2,
+      'expected the after and before output dirs',
+    );
+    const clear = steps.find((s) => {
+      const run = String(s.run || '');
+      return run.includes('rm -rf') && run.includes('RUNNER_TEMP');
+    });
+    assert.ok(
+      clear,
+      'the capture must clear inherited runner.temp output dirs',
+    );
+    assert.equal(
+      clear.if,
+      undefined,
+      'the clear must be unconditional — gating it reopens the stale-baseline hole',
+    );
+    for (const dir of outputDirs) {
+      assert.ok(
+        String(clear.run).includes(`"\${RUNNER_TEMP:?}/${dir}"`),
+        `the clear must remove ${dir}, with the :? guard against an unset variable`,
+      );
+    }
+    for (const s of renders) {
+      assert.ok(
+        steps.indexOf(clear) < steps.indexOf(s),
+        `the clear must precede ${s.name}`,
+      );
     }
     // The slim image needs the DejaVu baseline and ffmpeg at runtime; the
     // install must stay best-effort so its own failure degrades the
