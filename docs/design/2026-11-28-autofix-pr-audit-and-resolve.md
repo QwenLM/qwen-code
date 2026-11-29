@@ -60,12 +60,13 @@ workflow before committing:
      CI-pending downgrades) that require no code change.
 2. **Multi-round undirected & adversarial audit (`## Audit until clean`)**:
    - **Fresh base diff in one shell call (including working tree and untracked
-     files)**: compute and consume the merge base in one command —
-     `git fetch --no-tags <remote> <baseRefName> && git diff "$(git merge-base "$(git rev-parse FETCH_HEAD)" HEAD)"`
-     — never carrying a shell variable across separate shell-tool calls, so
-     stale cached `<remote>/<baseRefName>` refs never pull unrelated upstream
-     commits and committed, staged, and unstaged changes are all covered,
-     alongside `git ls-files --others --exclude-standard` for untracked files.
+     files)**: print and consume the merge base in one command —
+     `git fetch --no-tags <remote> <baseRefName> && git merge-base "$(git rev-parse FETCH_HEAD)" HEAD && git diff "$(git merge-base "$(git rev-parse FETCH_HEAD)" HEAD)"`
+     — never carrying a shell variable across separate shell-tool calls and
+     pinning the printed literal 40-char merge-base SHA (`git diff <merge-base-sha>`)
+     for subsequent passes (never reading shared `FETCH_HEAD` without
+     re-fetching `<remote> <baseRefName>` in the same command), alongside
+     `git ls-files --others --exclude-standard` for untracked files.
    - **Undirected audit**: read that full diff and untracked files plus nearby
      callers without a preset checklist to catch missed sibling call sites,
      unwired switches, contract/docs drift, and merge side effects.
@@ -105,9 +106,13 @@ workflow before committing:
   proactive undirected + adversarial audit and local real-environment
   verification over the full PR diff.
 - If the audit finds nothing to change (`commits` empty and `verified: true`),
-  the round skips `push` and `reply` and reports a single clean summary line.
-  If verified fixes are committed, they flow through the standard `sync` →
-  `push` → `reply` pipeline.
+  the round skips `push` and `reply` and derives its report line from `audit`,
+  `realEnv`, and `lagging` — reporting clean + real-env verified only when
+  `audit` converged clean, `lagging` is false, and `realEnv` has no uncovered
+  items, and otherwise naming residual audit risk, uncovered local
+  prerequisites, or unread lagging CI explicitly. If verified fixes are
+  committed, they flow through the standard `sync` → `push` → `reply`
+  pipeline.
 
 ### 2.3 Fail-Closed Thread Resolution in `autofix-pr reply` (`--no-resolve`)
 
@@ -133,12 +138,16 @@ call raw `gh api` or GraphQL mutations directly.
   3. `state.pushedShas.includes(head)`, the round's prepared snapshot
      (`autofix-pr-<n>-snapshot.json` or background-fix
      `autofix-pr-<n>-fix-snapshot.json`) exists with `headSha !== head` and a
-     non-empty `roundId`, **and** `state.lastPush` (captured by `push` from
-     the initiating snapshot _before_ running `git push` or pre-push hooks,
-     and cleared by `withKnownHead` whenever `sync` or `prepare` adopts a
-     different head) matches both `head` and `roundId` — proving this round
-     itself pushed `head`, even across rollbacks to an earlier pushed SHA or a
-     snapshot replaced while `git push` was paused in a hook (`not_pushed`).
+     non-empty `roundId`, **and** `state.lastPush` matches both `head` and
+     `roundId`. `snapshot` and `fix-end` print `roundId` and the caller passes
+     it to `push --snapshot-round <roundId>`; `push` verifies at entry (before
+     any network call or `git push`/pre-push hook) that the passed id still
+     equals the active snapshot's `roundId` on disk, and withholds `lastPush`
+     whenever `--snapshot-round` is omitted or already superseded by a newer
+     snapshot. `withKnownHead` also clears `lastPush` whenever `sync` or
+     `prepare` adopts a different head — proving this round itself pushed
+     `head`, even across concurrent snapshots before or during `push` or
+     branch rollbacks to an earlier pushed SHA (`not_pushed`).
   4. Immediately before resolving each candidate (after posting replies and
      persisting state), re-read the candidate `PullRequestReviewThread` and its
      parent PR (`number`, `repository.nameWithOwner`, `state`, `headRefOid`,
@@ -161,17 +170,21 @@ call raw `gh api` or GraphQL mutations directly.
      (`actionable(buildSnapshot(freshPr, state)).threads` has no id outside
      `done`; otherwise skips with `new_comment_in_thread`, catching follow-ups
      that arrived while reply POSTs were in flight).
-  8. GraphQL `resolveReviewThread` is idempotent and runs via
-     `ghWithInputRetried` over stdin JSON
-     (`gh api --method POST graphql --input -`, avoiding flag injection and
-     retrying transient 5xx errors while keeping non-retrying `ghWithInput`
-     for non-idempotent comment POSTs), checks `!errors?.length` and
-     post-checks `data.resolveReviewThread.thread.isResolved === true`. Any
-     failure (`graphql_error`, `not_resolved`, `request_failed`) is isolated
-     into `resolveSkipped` without losing posted replies or state; the skill
-     retries `reply` once with the same plan on transient skip reasons
-     (`head_mismatch`, `recheck_failed`, `request_failed`) and names any
-     still-skipped threads in the final report line. `parsePlan` also rejects
+  8. GraphQL `resolveReviewThread` runs as a single-attempt `ghWithInput` call
+     over stdin JSON (`gh api --method POST graphql --input -`, avoiding flag
+     injection), checks `!errors?.length`, and post-checks
+     `data.resolveReviewThread.thread.isResolved === true`. On a transient
+     transport failure (`isTransientGhError`), `reply` retries at most once by
+     **re-running the atomic `node(id)` live query and every live guard
+     (gates 4–7)** before issuing a second mutation — so a head push or
+     collaborator follow-up arriving between attempts aborts fail-closed
+     instead of resolving past it. Any remaining failure (`graphql_error`,
+     `not_resolved`, `request_failed`) is isolated into `resolveSkipped`
+     without losing posted replies or state; the skill retries `reply` once
+     with the same plan on transient skip reasons (`head_mismatch`,
+     `recheck_failed`, `request_failed`), unions `resolvedThreads` across runs,
+     and names any threads still in `resolveSkipped` (excluding
+     `already_resolved`) in the final report line. `parsePlan` also rejects
      unknown keys inside `replies[]` entries so typos such as `resolved: true`
      fail fast instead of silently dropping resolution.
 - `ReplyOutcome` reports `resolvedThreads: string[]` and
@@ -216,10 +229,12 @@ The safety invariants (`FIX_CLAIM_DEADLINE_MS = FIX_TIME_LIMIT_MS + 10 min`,
    full review body / trusted `issue_comment` accounting, `--audit` on `wait`,
    `resolve: true` only for pushed fixes, `--no-resolve`, and updated budgets.
 2. `reply.test.ts` verifies positive GraphQL thread resolution and every
-   fail-closed skip reason (`no_post`, `disabled`, `not_pushed`,
-   `head_mismatch`, `already_resolved`, `not_replied`, `new_comment_in_thread`,
-   `graphql_error`, `not_resolved`, `request_failed`), plus idempotent retry
-   and `watch.resolve === false` enforcement.
+   member of the 14-value `ResolveSkipReason` union (`no_post`, `disabled`,
+   `not_pushed`, `recheck_failed`, `pr_not_open`, `head_mismatch`,
+   `thread_not_found`, `already_resolved`, `incomplete_history`, `not_replied`,
+   `new_comment_in_thread`, `graphql_error`, `not_resolved`, `request_failed`),
+   plus live-rechecked transient retry, idempotent retry, and
+   `watch.resolve === false` enforcement.
 3. `chain.integration.test.ts` proves the full `prepare` → `snapshot` → fix →
    `push` → `reply` flow resolves fixed threads on `fake-gh`, leaves declined
    threads open, and leaves fixed threads open under `--no-resolve`.

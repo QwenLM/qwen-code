@@ -1117,7 +1117,7 @@ describe.skipIf(process.platform === 'win32')(
         await expect(cli('schedule', '7')).rejects.toMatchObject({
           refused: 'failed',
           next: 'report',
-          message: expect.stringMatching(/only --once is available/),
+          message: expect.stringMatching(/only --once or --audit is available/),
         });
         expect(await cli('cleanup', '7')).toMatchObject([{ removed: true }]);
       }
@@ -1359,15 +1359,45 @@ describe.skipIf(process.platform === 'win32')(
       ) as { data: { node: { pullRequest: Record<string, unknown> } } };
       expect(projected.data.node.pullRequest).toEqual({ state: 'OPEN' });
 
+      // fake-gh must reject unresolveReviewThread as unsupported (not match resolveReviewThread).
+      let unresolveStatus: number | null = null;
+      try {
+        execFileSync(
+          'gh',
+          ['api', '--method', 'POST', 'graphql', '--input', '-'],
+          {
+            input: JSON.stringify({
+              query:
+                'mutation($threadId:ID!){unresolveReviewThread(input:{threadId:$threadId}){thread{id isResolved}}}',
+              variables: { threadId: 'PRRT_FIXED' },
+            }),
+            encoding: 'utf8',
+            stdio: ['pipe', 'pipe', 'pipe'],
+            env: {
+              ...process.env,
+              GH_HOST: 'ghe.example.com',
+              FAKE_GH_LOG: join(dir, 'unresolve-probe.log'),
+            },
+          },
+        );
+      } catch (err) {
+        unresolveStatus = (err as { status?: number }).status ?? null;
+      }
+      expect(unresolveStatus).toBe(2);
+
       const [snap] = await cli('snapshot', '7');
       expect(snap).toMatchObject({ action: 'fix' });
+      const snap1RoundId = snap['roundId'] as string;
+      expect(snap1RoundId).toMatch(/^[A-Za-z0-9-]+$/);
 
       const fixedSha = agentCommits(
         wt,
         'export const sum = (a, b) => a + b;\n',
         'Fix sum',
       );
-      expect(await cli('push', '7')).toMatchObject([
+      expect(
+        await cli('push', '7', '--snapshot-round', snap1RoundId),
+      ).toMatchObject([
         {
           pushed: true,
           sha: fixedSha,
@@ -1432,12 +1462,15 @@ describe.skipIf(process.platform === 'win32')(
       });
       const [snap2] = await cli('snapshot', '7');
       expect(snap2).toMatchObject({ action: 'fix' });
+      const snap2RoundId = snap2['roundId'] as string;
       const sha2 = agentCommits(
         wt,
         'export const sum = (a, b) => a + b;\n\n',
         'Add trailing newline',
       );
-      expect(await cli('push', '7')).toMatchObject([
+      expect(
+        await cli('push', '7', '--snapshot-round', snap2RoundId),
+      ).toMatchObject([
         {
           pushed: true,
           sha: sha2,
@@ -1532,6 +1565,84 @@ describe.skipIf(process.platform === 'win32')(
         ),
       ).toBe(false);
 
+      // Two-snapshot interleaving before push (P1 #2): Round 1 snapshots at sha2
+      // (seeing PRRT_805), Round 2 snapshots at sha2 after PRRT_806 arrives, then
+      // Round 1 commits and pushes with Round 1's --snapshot-round -> push succeeds
+      // but withholds lastPush, so Round 2 cannot resolve PRRT_806 without pushing.
+      updateWorld((world) => {
+        world.threads.push({
+          id: 'PRRT_805',
+          path: 'sum.js',
+          line: 1,
+          comments: [
+            {
+              id: 'PRRC_805',
+              databaseId: 805,
+              author: 'alice',
+              authorAssociation: 'MEMBER',
+              body: 'Round 1 item.',
+            },
+          ],
+        });
+      });
+      const [snapR1] = await cli('snapshot', '7');
+      const r1RoundId = snapR1['roundId'] as string;
+      updateWorld((world) => {
+        world.threads.push({
+          id: 'PRRT_806',
+          path: 'sum.js',
+          line: 1,
+          comments: [
+            {
+              id: 'PRRC_806',
+              databaseId: 806,
+              author: 'alice',
+              authorAssociation: 'MEMBER',
+              body: 'Round 2 item.',
+            },
+          ],
+        });
+      });
+      const [snapR2] = await cli('snapshot', '7');
+      expect(snapR2['roundId']).not.toBe(r1RoundId);
+      const sha3 = agentCommits(
+        wt,
+        'export const sum = (a, b) => Number(a) + Number(b);\n',
+        'Round 1 fix',
+      );
+      expect(
+        await cli('push', '7', '--snapshot-round', r1RoundId),
+      ).toMatchObject([{ pushed: true, sha: sha3 }]);
+      writeFileSync(
+        planPath,
+        JSON.stringify({
+          replies: [
+            {
+              replyTo: 806,
+              body: `Claimed fixed in ${sha3.slice(0, 7)}.`,
+              handled: ['PRRC_806'],
+              resolve: true,
+            },
+          ],
+        }),
+      );
+      const [repliedInterleaved] = await cli('reply', '7', planPath);
+      expect(repliedInterleaved).toMatchObject({
+        resolvedThreads: [],
+        resolveSkipped: [{ replyTo: 806, reason: 'not_pushed' }],
+      });
+      const worldAfterInterleave = JSON.parse(
+        readFileSync(worldPath, 'utf8'),
+      ) as {
+        threads: Array<{ id: string; isResolved?: boolean }>;
+      };
+      expect(
+        Boolean(
+          worldAfterInterleave.threads.find((t) => t.id === 'PRRT_806')
+            ?.isResolved,
+        ),
+      ).toBe(false);
+
       expect(await cli('cleanup', '7')).toMatchObject({
         0: { removed: true },
       });
@@ -1539,6 +1650,7 @@ describe.skipIf(process.platform === 'win32')(
         [head, fixedSha],
         [fixedSha, sha2],
         [sha2, otherSha],
+        [sha2, sha3],
       ]);
     });
   },

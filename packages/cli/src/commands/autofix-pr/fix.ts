@@ -346,6 +346,8 @@ export type FixEndResult =
       startedAt: string;
       /** The snapshot of the round the attempt belongs to. */
       snapshot: string;
+      /** The `roundId` recorded on the claimed snapshot (if present). */
+      roundId?: string;
       brief: string;
     }
   /** Not claimed: the round's snapshot is gone, so no round goes on from
@@ -381,11 +383,25 @@ export function runFixEnd(args: FixEndArgs): FixEndResult {
       renameSync(paths.snapshotPath, snapshot);
     }
     rmSync(paths.fixPath, { force: true });
+    let roundId: string | undefined;
+    if (!args.abandon && isRegularFile(snapshot)) {
+      try {
+        const parsed = JSON.parse(readFileSync(snapshot, 'utf8')) as {
+          roundId?: unknown;
+        } | null;
+        if (typeof parsed?.roundId === 'string' && parsed.roundId.length > 0) {
+          roundId = parsed.roundId;
+        }
+      } catch {
+        // Leave roundId omitted when the claimed snapshot cannot be parsed.
+      }
+    }
     return {
       attempt: marker.attempt.attempt,
       head: marker.attempt.head,
       startedAt: marker.attempt.startedAt,
       snapshot,
+      ...(roundId ? { roundId } : {}),
       brief: briefPath(paths, args.pr),
     };
   });

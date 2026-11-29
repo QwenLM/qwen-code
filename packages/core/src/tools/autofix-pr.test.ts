@@ -288,6 +288,10 @@ describe('autofixPrArgs', () => {
       ],
     ],
     [{ command: 'schedule', pr: 5, again: true }, ['schedule', '5', '--again']],
+    [
+      { command: 'push', pr: 5, task: 't1', snapshot_round: 'round-abc-123' },
+      ['push', '5', '--task=t1', '--snapshot-round=round-abc-123'],
+    ],
     [{ command: 'sync', pr: 5, discard: false }, ['sync', '5']],
     [{ command: 'status' }, ['status']],
   ])('builds %j', (params, args) => {
@@ -303,6 +307,20 @@ describe('autofixPrArgs', () => {
       expect(validateAutofixPrParams(params)).not.toBeNull();
       expect(() => autofixPrArgs(params)).toThrow(/would read as an option/);
     }
+    expect(
+      validateAutofixPrParams({
+        command: 'push',
+        pr: 5,
+        snapshot_round: '-bad',
+      }),
+    ).not.toBeNull();
+    expect(
+      validateAutofixPrParams({
+        command: 'push',
+        pr: 5,
+        snapshot_round: 'round-abc-123',
+      }),
+    ).toBeNull();
   });
 });
 

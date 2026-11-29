@@ -558,7 +558,10 @@ function api() {
     if (method === 'POST' && stdin) {
       const payload = JSON.parse(stdin);
       const query = String(payload.query ?? '');
-      if (query.includes('resolveReviewThread')) {
+      if (/\bunresolveReviewThread\b/.test(query)) {
+        unsupported('GraphQL mutation unresolveReviewThread');
+      }
+      if (/\bresolveReviewThread\b/.test(query)) {
         const threadId = payload.variables?.threadId;
         const thread = world.threads.find((t) => t.id === threadId);
         if (!thread) {

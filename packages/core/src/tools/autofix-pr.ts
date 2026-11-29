@@ -98,6 +98,7 @@ export interface AutofixPrParams {
   instructions?: boolean;
   again?: boolean;
   attempt?: string;
+  snapshot_round?: string;
 }
 
 type OptionName = Exclude<keyof AutofixPrParams, 'command' | 'pr'>;
@@ -107,7 +108,7 @@ const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
   prepare: ['repo', 'host', 'take_over', 'in_place', 'watch'],
   snapshot: ['repo', 'host', 'task'],
   'ci-log': ['run_id', 'lines', 'task'],
-  push: ['task'],
+  push: ['task', 'snapshot_round'],
   sync: ['discard', 'task'],
   reply: ['plan', 'no_post', 'no_resolve', 'task'],
   rerun: ['run_id', 'task'],
@@ -151,6 +152,8 @@ const STRING_SHAPES: Readonly<Partial<Record<OptionName, RegExp>>> = {
   run_id: /^\d{1,15}$/,
   // The id the session opened a background fix's attempt with.
   attempt: /^[0-9a-f]{12}$/,
+  // The roundId printed by the initiating snapshot / fix-end.
+  snapshot_round: /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/,
 };
 
 /** Every helper finishes well within this; `push` gives hooks nine minutes. */
@@ -268,6 +271,7 @@ export function autofixPrArgs(params: AutofixPrParams): string[] {
   value('every', params.every);
   value('task', params.task);
   value('attempt', params.attempt);
+  value('snapshot-round', params.snapshot_round);
   flag('take-over', params.take_over);
   flag('in-place', params.in_place);
   flag('watch', params.watch);
@@ -1594,6 +1598,11 @@ export class AutofixPrTool extends BaseDeclarativeTool<
             type: 'string',
             description:
               "The background fix's attempt, from its completion notification (fix-end): --attempt.",
+          },
+          snapshot_round: {
+            type: 'string',
+            description:
+              'push --snapshot-round (the roundId from the initiating snapshot or fix-end).',
           },
         },
         required: ['command'],

@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import * as yaml from 'yaml';
 import {
   buildPermissionCheckContext,
   evaluatePermissionRules,
@@ -602,14 +603,32 @@ describe('bundled autofix-pr skill', () => {
   });
 
   it('documents built-in audit, real-environment verification, --audit, fail-closed thread resolution, and updated budgets', () => {
+    const skillPath = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      'SKILL.md',
+    );
+    const raw = fs.readFileSync(skillPath, 'utf8');
+    // Strict YAML frontmatter check (R2-9): unquoted `: ` in description would
+    // fail yaml.parse and leak single quotes into argumentHint via fallback.
+    const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    expect(fmMatch).not.toBeNull();
+    const doc = yaml.parseDocument(fmMatch![1]!);
+    expect(doc.errors).toEqual([]);
+
     const { config, body } = loadSkill();
     expect(config.description).toContain('[--audit]');
     expect(config.description).toContain('[--no-resolve]');
+    expect(config.argumentHint).toBeDefined();
+    expect(config.argumentHint!.startsWith("'")).toBe(false);
+    expect(config.argumentHint!.endsWith("'")).toBe(false);
+
     const brief = body.split('```markdown')[1]?.split('```')[0] ?? '';
     expect(brief).toContain('## Audit until clean');
     expect(brief).toContain(
-      'git fetch --no-tags <remote> <baseRefName> && git diff "$(git merge-base "$(git rev-parse FETCH_HEAD)" HEAD)"',
+      'git fetch --no-tags <remote> <baseRefName> && git merge-base "$(git rev-parse FETCH_HEAD)" HEAD && git diff "$(git merge-base "$(git rev-parse FETCH_HEAD)" HEAD)"',
     );
+    expect(brief).toContain('`git diff <merge-base-sha>`');
+    expect(brief).not.toContain('from the `FETCH_HEAD` file');
     expect(brief).not.toContain('git diff "$MERGE_BASE"');
     expect(brief).toContain('git ls-files --others --exclude-standard');
     expect(brief).toContain('Undirected audit');
@@ -617,25 +636,73 @@ describe('bundled autofix-pr skill', () => {
     expect(brief).toContain('2 consecutive clean passes');
     expect(brief).toContain('## Verify in a real environment, then commit');
     expect(brief).toContain('Local real-environment verification');
+    expect(brief).toContain(
+      'An explicitly reported\n      unavailable local real-environment prerequisite does not block\n      committing',
+    );
     expect(brief).toMatch(/local `\/review` skill or\s+`qwen review run`/);
     expect(brief).toContain('Verdict: findings');
     expect(brief).toContain('deferredOnly: true');
     expect(brief).toContain('preserve their deferred status');
+    expect(brief).toContain('`outcome: "declined"`');
+    expect(brief).toContain('Kept deferred');
     expect(brief).toMatch(/`review` body/);
-    expect(body).toContain('--audit');
-    expect(body).toContain('--no-resolve');
+
+    // Section-sliced assertions for Start, Round, After a background fix, and Resume.
+    const startSection = body.split('## Start')[1]?.split('## Round')[0] ?? '';
+    expect(startSection).toContain(
+      'adding `--no-reply` if given, `--no-resolve` if given',
+    );
+    expect(startSection).toContain(
+      'Unless `--once`, `--audit`, or a one-shot `--in-place` start',
+    );
+
+    const roundSection =
+      body.split('## Round')[1]?.split('## In-place')[0] ?? '';
+    expect(roundSection).toContain('keep its printed `roundId`');
+    expect(roundSection).toContain(
+      'autofix-pr push <n> --snapshot-round <roundId>',
+    );
+    expect(roundSection).toContain(
+      'Derive the final report line directly from `commits`, `verified`, `audit`, `realEnv`, and `lagging`',
+    );
+    expect(roundSection).toContain(
+      'if `audit` did not converge within the pass cap',
+    );
+    expect(roundSection).toContain(
+      'if `realEnv` names uncovered local prerequisites',
+    );
+    expect(roundSection).toContain(
+      'if `lagging` is true, state that CI could not be read yet',
+    );
+    expect(roundSection).toContain(
+      'if `commits` is empty and `verified` is false',
+    );
+    expect(roundSection).toContain(
+      'With a fresh `--once` or `--audit` (not resuming an existing running watch), there is no gate',
+    );
+    expect(roundSection).toContain(
+      'adding `--no-post` with `--no-reply` and `--no-resolve` if given (or when `watch.resolve` is false)',
+    );
+    expect(roundSection).toContain('Inspect `resolveSkipped` in `reply`');
+    expect(roundSection).toContain('other than `already_resolved`');
+    expect(roundSection).toContain(
+      'unioning `resolvedThreads` across any `reply` retry',
+    );
+
+    const afterFixSection =
+      body.split('## After a background fix')[1]?.split('## Status')[0] ?? '';
+    expect(afterFixSection).toContain('`roundId`');
+    expect(afterFixSection).toContain('--snapshot-round');
+
+    const resumeSection = body.split('## Resume')[1] ?? '';
+    expect(resumeSection).toContain('effective resolution (`reply && resolve`');
+    expect(resumeSection).toContain(
+      '`--no-resolve` when its printed `resolve` is false',
+    );
+
     expect(body).toContain('"resolve": true');
     expect(body).toContain('resolveReviewThread');
     expect(body).toContain('!hasPreviousPage');
-    expect(body).toContain('if `realEnv` names uncovered local prerequisites');
-    expect(body).toContain(
-      'if `lagging` is true, state that CI could not be read yet',
-    );
-    expect(body).toContain('if `commits` is empty and `verified` is false');
-    expect(body).toContain('Inspect `resolveSkipped` in `reply`');
-    expect(body).toContain('`head_mismatch`');
-    expect(body).toContain('`recheck_failed`');
-    expect(body).toContain('`request_failed`');
     expect(body).toContain('after 20 pushes');
     expect(body).toContain('within 255 minutes');
     expect(body).not.toContain('after 10 pushes');

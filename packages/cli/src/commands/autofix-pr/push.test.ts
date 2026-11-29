@@ -158,13 +158,13 @@ describe('runPush (real git, bare remote)', () => {
     rmSync(base, { recursive: true, force: true });
   });
 
-  it('pushes a fast-forward of the known head and records it tied to the round snapshot', () => {
+  it('pushes a fast-forward of the known head and records lastPush only when --snapshot-round matches the active snapshot', () => {
     writeFileSync(
       paths.snapshotPath,
       JSON.stringify({ headSha: featSha, roundId: 'round-push-1', events: [] }),
     );
     const fix = commitIn(paths.worktreePath, 'fix.txt');
-    expect(runPush(7)).toEqual({
+    expect(runPush(7, undefined, 'round-push-1')).toEqual({
       pushed: true,
       sha: fix,
       pushes: 1,
@@ -177,15 +177,31 @@ describe('runPush (real git, bare remote)', () => {
       pushCount: 1,
       lastPush: { sha: fix, snapshotRoundId: 'round-push-1' },
     });
-    // The second push builds on the first and clears lastPush when no snapshot roundId exists.
-    rmSync(paths.snapshotPath);
+    // Omitting --snapshot-round still pushes but withholds lastPush (fail-closed).
     const again = commitIn(paths.worktreePath, 'fix2.txt');
     expect(runPush(7)).toMatchObject({ pushed: true, sha: again, pushes: 2 });
     expect(state().pushedShas).toEqual([fix, again]);
     expect(state().lastPush).toBeUndefined();
+
+    // Passing round-1 after round-2 already replaced snapshot.json before push
+    // starts also withholds lastPush so neither round can mis-authorize resolution.
+    writeFileSync(
+      paths.snapshotPath,
+      JSON.stringify({ headSha: again, roundId: 'round-push-2', events: [] }),
+    );
+    const third = commitIn(paths.worktreePath, 'fix3.txt');
+    expect(runPush(7, undefined, 'round-push-1')).toMatchObject({
+      pushed: true,
+      sha: third,
+      pushes: 3,
+    });
+    expect(state().lastPush).toBeUndefined();
+    expect(() => runPush(7, undefined, '--bad')).toThrow(
+      /--snapshot-round must be a valid round id/,
+    );
   });
 
-  it('binds lastPush to the snapshot roundId captured before git push even if snapshot.json is replaced during a pre-push hook', () => {
+  it('binds lastPush to the initiating --snapshot-round even if snapshot.json is replaced during a pre-push hook', () => {
     writeFileSync(
       paths.snapshotPath,
       JSON.stringify({ headSha: featSha, roundId: 'round-1', events: [] }),
@@ -203,7 +219,10 @@ describe('runPush (real git, bare remote)', () => {
     run(repo, 'config', 'core.hooksPath', hooksDir);
 
     const fix = commitIn(paths.worktreePath, 'hook-race.txt');
-    expect(runPush(7)).toMatchObject({ pushed: true, sha: fix });
+    expect(runPush(7, undefined, 'round-1')).toMatchObject({
+      pushed: true,
+      sha: fix,
+    });
     // Push receipt stays bound to round-1 so round-2 (now in snapshot.json) cannot resolve threads.
     expect(state().lastPush).toEqual({
       sha: fix,

@@ -70,7 +70,7 @@ export function scheduledTask(
   if (!SESSION_ID_RE.test(state.sessionId)) {
     throw new Error(
       state.sessionId === ''
-        ? `PR #${state.prNumber} was prepared outside a Qwen Code session; a watch needs one (use --once).`
+        ? `PR #${state.prNumber} was prepared outside a Qwen Code session; a watch needs one (use --once or --audit).`
         : `the session id ${JSON.stringify(state.sessionId)} cannot be named in a command as it is.`,
     );
   }
@@ -170,13 +170,13 @@ export function runSchedule(
       );
     }
     // Running someone else's code with the user's credentials in reach is
-    // confirmed for one round at a time (`--once` / one-shot `--in-place`),
-    // never for a watch; a state that does not say the author can push is no
-    // permission either.
+    // confirmed for one round at a time (`--once` / `--audit` / one-shot
+    // `--in-place`), never for a watch; a state that does not say the author
+    // can push is no permission either.
     if (state.authorCanPush !== true) {
       const hint = state.inPlace
-        ? 'only --once (or a one-shot --in-place, without --watch or --every)'
-        : 'only --once';
+        ? 'only --once, --audit, or a one-shot --in-place (without --watch or --every)'
+        : 'only --once or --audit';
       throw new Error(
         `PR #${args.pr}'s author cannot push to the repository; ${hint} is available for it.`,
       );

@@ -364,10 +364,11 @@ Event rules:
   `postedCommentIds`, and it is not one of the tool's replies: a comment by
   the viewer whose body ends with the reply marker (Section 9). A marker
   anywhere else — someone quoting a reply — does not hide a comment.
-  Resolved threads, empty or pending reviews, approvals (their body accepts
-  the PR; their inline comments still arrive as threads) and dismissed
-  reviews (a dismissed review was withdrawn) are skipped; outdated threads
-  are kept with `outdated: true`.
+  Resolved threads, empty or pending reviews, plain approvals (their body
+  accepts the PR; their inline comments still arrive as threads, while
+  approvals carrying a deferred checklist surface as `review` events with
+  `deferredOnly: true`) and dismissed reviews (a dismissed review was
+  withdrawn) are skipped; outdated threads are kept with `outdated: true`.
 - A head SHA that differs from `lastKnownHeadSha` is `head_moved_externally`
   when the branch itself (`git ls-remote` on the push target) has left the
   known head too — a rollback to a head the watch pushed earlier included;
@@ -421,7 +422,7 @@ Event rules:
   it re-ran), not listed while other checks of the commit still run (a job
   that needs another, a status posted once CI ends), or no answer from
   GitHub or past a read's 4 commits — stays
-  on the entry (`unanswered`, at most 10, as many as a watch's pushes) and
+  on the entry (`unanswered`, at most 20, as many as a watch's pushes) and
   is asked about again on its next push: a pass found there then leaves
   only the pushes counted since a round next saw the check fail, and a
   failure found there spends nothing — only a result known when a push is
@@ -692,15 +693,24 @@ A push also records the PR's base branch as GitHub names it then, as `sync`
 does: a PR can be retargeted while a watch runs, and the round's brief
 merges the recorded base.
 
-### 6.5 `reply <pr> <plan.json> [--no-post]`
+### 6.5 `reply <pr> <plan.json> [--no-post] [--no-resolve]`
 
-Posts the replies in a plan the skill writes (Section 9) and records what the
-round handled. The plan:
+Posts the replies in a plan the skill writes (Section 9), resolves threads
+marked `"resolve": true` fail-closed when posting and resolving are enabled
+(reporting `resolvedThreads` and `resolveSkipped`; `--no-post`/`--no-reply`
+skip resolution before `--no-resolve`; see
+[`2026-11-28-autofix-pr-audit-and-resolve.md`](2026-11-28-autofix-pr-audit-and-resolve.md)),
+and records what the round handled. The plan:
 
 ```json
 {
   "replies": [
-    { "replyTo": 1001, "body": "Fixed in 3f2a1c0: ...", "handled": ["PRRC_x"] }
+    {
+      "replyTo": 1001,
+      "body": "Fixed in 3f2a1c0: ...",
+      "handled": ["PRRC_x"],
+      "resolve": true
+    }
   ],
   "summary": { "body": "...", "handled": ["IC_y"] },
   "handled": ["PRR_z"],
@@ -1792,8 +1802,9 @@ Replies are on by default; `--no-reply` turns them off.
   language of the PR's title, which `snapshot` reports (`title`).
 - Every body ends with `<!-- qwen-autofix-pr:v1 -->`.
 - Review threads are resolved only by `autofix-pr reply`, fail-closed after a
-  verified round push (unless `--no-resolve` or `--no-reply`), and are never
-  unresolved (see
+  verified round push (skipped under `--no-post`/`--no-reply` or
+  `--no-resolve`), and the tool never unresolves (reopens) a review thread
+  (see
   [`2026-11-28-autofix-pr-audit-and-resolve.md`](2026-11-28-autofix-pr-audit-and-resolve.md)).
 
 ## 10. Scheduling, budgets and lifecycle
@@ -1974,7 +1985,7 @@ Delivery plan:
    `allowedTools` name a round's helpers and those run without asking;
    `unattended` (Section 6.13) lets the fix agent of a confirmed watch run
    its commands without asking too, and such a watch's fix agent runs in the
-   background (Section 6.14), stopped at the 30-minute limit of Section 10.
+   background (Section 6.14), stopped at the 240-minute limit of Section 10.
    The Web Shell shows each watch on its task's card and on a PR watches
    page, and stops one in the session that owns it (Section 6.15).
    Delivered later (2026-10-31): the budget of fix pushes per failing check

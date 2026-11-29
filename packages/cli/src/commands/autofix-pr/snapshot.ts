@@ -2609,12 +2609,13 @@ export function runSnapshot(args: SnapshotArgs): void {
   // characters, and GitHub takes bodies of 65,536.
   // With the task whose round took it: only that round's fix may run in
   // the background (`fix-start`).
+  const roundId = randomUUID();
   atomicWriteFileSync(
     paths.snapshotPath,
     `${JSON.stringify(
       {
         ...snapshot,
-        roundId: randomUUID(),
+        roundId,
         readAt,
         ...(args.task === undefined ? {} : { task: args.task }),
       },
@@ -2631,6 +2632,7 @@ export function runSnapshot(args: SnapshotArgs): void {
       events: events.length,
       eventTypes: [...new Set(events.map((event) => event.type))],
       snapshot: paths.snapshotPath,
+      roundId,
     }),
   );
 }

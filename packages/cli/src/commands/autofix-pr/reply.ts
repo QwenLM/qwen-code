@@ -19,7 +19,7 @@ import {
   ensureAuthenticated,
   gh,
   ghWithInput,
-  ghWithInputRetried,
+  isTransientGhError,
   setGhHost,
 } from '../review/lib/gh.js';
 import {
@@ -490,12 +490,14 @@ function resolveReviewThread(threadId: string):
   | {
       resolved: false;
       reason: 'graphql_error' | 'not_resolved' | 'request_failed';
+      transient?: boolean;
     } {
   try {
-    // Idempotent mutation (resolving an already-resolved thread is a no-op),
-    // so use the transient-error-retrying transport rather than `ghWithInput`.
+    // Single-attempt write: any transient retry happens in the caller AFTER
+    // re-running `fetchLiveThread` and every live guard, so a head move or
+    // collaborator follow-up arriving during backoff cannot be closed past.
     const response = JSON.parse(
-      ghWithInputRetried(
+      ghWithInput(
         JSON.stringify({
           query: RESOLVE_REVIEW_THREAD_MUTATION,
           variables: { threadId },
@@ -522,8 +524,12 @@ function resolveReviewThread(threadId: string):
       return { resolved: true };
     }
     return { resolved: false, reason: 'not_resolved' };
-  } catch {
-    return { resolved: false, reason: 'request_failed' };
+  } catch (err) {
+    return {
+      resolved: false,
+      reason: 'request_failed',
+      transient: isTransientGhError(err),
+    };
   }
 }
 
@@ -996,108 +1002,121 @@ function replyLocked(
           });
           continue;
         }
-        const liveResult = fetchLiveThread(initialThread.id);
-        if (!liveResult.ok) {
-          outcome.resolveSkipped.push({
-            replyTo: reply.replyTo,
-            reason: 'recheck_failed',
-          });
-          continue;
-        }
-        const live = liveResult.thread;
-        if (
-          !live ||
-          live.id !== initialThread.id ||
-          live.pullRequest.number !== args.pr ||
-          live.pullRequest.repository?.nameWithOwner?.toLowerCase() !==
-            expectedRepo ||
-          live.root?.nodes?.[0]?.databaseId !== reply.replyTo
-        ) {
-          outcome.resolveSkipped.push({
-            replyTo: reply.replyTo,
-            reason: 'thread_not_found',
-          });
-          continue;
-        }
-        if (live.pullRequest.state !== 'OPEN') {
-          outcome.resolveSkipped.push({
-            replyTo: reply.replyTo,
-            reason: 'pr_not_open',
-          });
-          continue;
-        }
-        if (live.pullRequest.headRefOid !== head) {
-          outcome.resolveSkipped.push({
-            replyTo: reply.replyTo,
-            reason: 'head_mismatch',
-          });
-          continue;
-        }
-        if (live.isResolved) {
-          outcome.resolveSkipped.push({
-            replyTo: reply.replyTo,
-            reason: 'already_resolved',
-          });
-          continue;
-        }
-        if (live.comments.pageInfo.hasPreviousPage) {
-          outcome.resolveSkipped.push({
-            replyTo: reply.replyTo,
-            reason: 'incomplete_history',
-          });
-          continue;
-        }
-        const replyBodyHash = bodyHash(reply.body);
-        const replied = live.comments.nodes.some(
-          (node) =>
-            isOwnReply(node, state.viewer) &&
-            bodyHash(node.body) === replyBodyHash,
-        );
-        if (!replied || !reply.handled.every((id) => done.has(id))) {
-          outcome.resolveSkipped.push({
-            replyTo: reply.replyTo,
-            reason: 'not_replied',
-          });
-          continue;
-        }
-        const liveThreadNode: PrData['reviewThreads']['nodes'][number] = {
-          id: live.id,
-          isResolved: live.isResolved,
-          isOutdated: initialThread.isOutdated,
-          path: initialThread.path,
-          line: initialThread.line,
-          root: live.root,
-          comments: live.comments,
-        };
-        const singleThreadPr: PrData = {
-          ...pr,
-          state: live.pullRequest.state,
-          headRefOid: live.pullRequest.headRefOid,
-          author: live.pullRequest.author,
-          reviewThreads: {
-            pageInfo: { hasNextPage: false },
-            nodes: [liveThreadNode],
-          },
-          reviews: { pageInfo: { hasPreviousPage: false }, nodes: [] },
-          comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
-        };
-        const freshOffer = actionable(buildSnapshot(singleThreadPr, state));
-        const threadOpen = freshOffer.threads.get(reply.replyTo);
-        if (threadOpen && [...threadOpen].some((id) => !done.has(id))) {
-          outcome.resolveSkipped.push({
-            replyTo: reply.replyTo,
-            reason: 'new_comment_in_thread',
-          });
-          continue;
-        }
-        const resolved = resolveReviewThread(live.id);
-        if (resolved.resolved) {
-          outcome.resolvedThreads.push(live.id);
-        } else {
+        // Retry at most once on a transient mutation transport error, always
+        // re-running `fetchLiveThread` and every live guard before attempting
+        // the mutation again.
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const liveResult = fetchLiveThread(initialThread.id);
+          if (!liveResult.ok) {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'recheck_failed',
+            });
+            break;
+          }
+          const live = liveResult.thread;
+          if (
+            !live ||
+            live.id !== initialThread.id ||
+            live.pullRequest.number !== args.pr ||
+            live.pullRequest.repository?.nameWithOwner?.toLowerCase() !==
+              expectedRepo ||
+            live.root?.nodes?.[0]?.databaseId !== reply.replyTo
+          ) {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'thread_not_found',
+            });
+            break;
+          }
+          if (live.pullRequest.state !== 'OPEN') {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'pr_not_open',
+            });
+            break;
+          }
+          if (live.pullRequest.headRefOid !== head) {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'head_mismatch',
+            });
+            break;
+          }
+          if (live.isResolved) {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'already_resolved',
+            });
+            break;
+          }
+          if (live.comments.pageInfo.hasPreviousPage) {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'incomplete_history',
+            });
+            break;
+          }
+          const replyBodyHash = bodyHash(reply.body);
+          const replied = live.comments.nodes.some(
+            (node) =>
+              isOwnReply(node, state.viewer) &&
+              bodyHash(node.body) === replyBodyHash,
+          );
+          if (!replied || !reply.handled.every((id) => done.has(id))) {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'not_replied',
+            });
+            break;
+          }
+          const liveThreadNode: PrData['reviewThreads']['nodes'][number] = {
+            id: live.id,
+            isResolved: live.isResolved,
+            isOutdated: initialThread.isOutdated,
+            path: initialThread.path,
+            line: initialThread.line,
+            root: live.root,
+            comments: live.comments,
+          };
+          const singleThreadPr: PrData = {
+            ...pr,
+            state: live.pullRequest.state,
+            headRefOid: live.pullRequest.headRefOid,
+            author: live.pullRequest.author,
+            reviewThreads: {
+              pageInfo: { hasNextPage: false },
+              nodes: [liveThreadNode],
+            },
+            reviews: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+            comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+          };
+          const freshOffer = actionable(buildSnapshot(singleThreadPr, state));
+          const threadOpen = freshOffer.threads.get(reply.replyTo);
+          if (threadOpen && [...threadOpen].some((id) => !done.has(id))) {
+            outcome.resolveSkipped.push({
+              replyTo: reply.replyTo,
+              reason: 'new_comment_in_thread',
+            });
+            break;
+          }
+          const resolved = resolveReviewThread(live.id);
+          if (resolved.resolved) {
+            outcome.resolvedThreads.push(live.id);
+            break;
+          }
+          if (
+            resolved.reason === 'request_failed' &&
+            resolved.transient === true &&
+            attempt === 0
+          ) {
+            continue;
+          }
           outcome.resolveSkipped.push({
             replyTo: reply.replyTo,
             reason: resolved.reason,
           });
+          break;
         }
       }
     }
