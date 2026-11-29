@@ -1324,6 +1324,62 @@ describe('SessionDetailsTooltip', () => {
     act(() => root.unmount());
   });
 
+  it('ignores touch pointerenter while keeping pen and mouse hover working', async () => {
+    vi.useFakeTimers();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionDetailsTooltip
+            session={{ sessionId: 'touch-session', workspaceCwd: '/work/repo' }}
+            label="Touch Session"
+            time=""
+            completedUnread={false}
+          >
+            <button type="button">Touch Session</button>
+          </SessionDetailsTooltip>
+        </I18nProvider>,
+      );
+    });
+
+    const trigger = container.querySelector('button')!;
+    const touchEnter = new MouseEvent('pointerover', { bubbles: true });
+    Object.defineProperty(touchEnter, 'pointerType', { value: 'touch' });
+    await act(async () => {
+      trigger.dispatchEvent(touchEnter);
+      vi.advanceTimersByTime(400);
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    const penEnter = new MouseEvent('pointerover', { bubbles: true });
+    Object.defineProperty(penEnter, 'pointerType', { value: 'pen' });
+    await act(async () => {
+      trigger.dispatchEvent(penEnter);
+      vi.advanceTimersByTime(300);
+    });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // Close and confirm mouse hover also opens.
+    await act(async () => {
+      trigger.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    const mouseEnter = new MouseEvent('pointerover', { bubbles: true });
+    Object.defineProperty(mouseEnter, 'pointerType', { value: 'mouse' });
+    await act(async () => {
+      trigger.dispatchEvent(mouseEnter);
+      vi.advanceTimersByTime(300);
+    });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+    act(() => root.unmount());
+    container.remove();
+  });
+
   it('shows autofix-pr actions on open PR rows and hides them for merged or read-only rows', async () => {
     vi.useFakeTimers();
     const startInNewSession = vi.fn().mockResolvedValue(undefined);
