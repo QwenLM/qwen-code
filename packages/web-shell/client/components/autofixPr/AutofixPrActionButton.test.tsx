@@ -300,4 +300,55 @@ describe('AutofixPrActionButton', () => {
       sessionTitle: 'Autofix PR #42',
     });
   });
+
+  it('surfaces cross-clone needsHuman count over a fixing clone and suppresses actions when any clone sees merged', () => {
+    const fixingClone = makeWatch({
+      fix: { attempt: '0123456789ab', startedAt: null, fresh: true },
+      needsHuman: [],
+    });
+    const waitingClone = makeWatch({
+      checkedRecently: false,
+      needsHuman: [
+        { sha: 'a'.repeat(40), at: '2026-11-28T00:00:00Z', text: 'Decision A' },
+        { sha: 'a'.repeat(40), at: '2026-11-28T00:01:00Z', text: 'Decision B' },
+      ],
+    });
+    const lists = new Map([
+      ['a', { available: true, root: '/clones/a', watches: [fixingClone] }],
+      ['b', { available: true, root: '/clones/b', watches: [waitingClone] }],
+    ]);
+    const crossCloneCtx: AutofixPrContextValue = {
+      watchIndex: indexAutofixPrWatches(lists),
+      lists,
+      error: null,
+      loaded: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+      canStartInWorkspace: () => true,
+      startInNewSession: vi.fn().mockResolvedValue(undefined),
+      openWatch: vi.fn().mockResolvedValue(undefined),
+    };
+    const btn = renderButton(crossCloneCtx);
+    expect(btn?.textContent).toBe('Needs you (2)');
+    expect(btn?.dataset.autofixPrState).toBe('needsHuman');
+
+    act(() => root?.unmount());
+    const mergedLists = new Map([
+      [
+        'a',
+        {
+          available: true,
+          root: '/clones/a',
+          watches: [makeWatch({ stopped: 'merged', checkedRecently: false })],
+        },
+      ],
+      ['b', { available: true, root: '/clones/b', watches: [makeWatch()] }],
+    ]);
+    expect(
+      renderButton({
+        ...crossCloneCtx,
+        watchIndex: indexAutofixPrWatches(mergedLists),
+        lists: mergedLists,
+      }),
+    ).toBeNull();
+  });
 });

@@ -256,6 +256,20 @@ describe('SessionPrBadge', () => {
     expect(
       mergedBadge.querySelector('[data-autofix-pr-badge-state]'),
     ).toBeNull();
+
+    // Deferred #2: when latest is merged and an older bound PR is open & watched,
+    // never announce the merged PR as "Merged · Watching".
+    const mixedBadge = renderBadge(
+      [pr(9500, 'open'), pr(9501, 'merged')],
+      false,
+      makeAutofixCtx([makeWatch({ pr: 9500 })]),
+    );
+    expect(
+      mixedBadge.querySelector('[data-autofix-pr-badge-state]'),
+    ).toBeNull();
+    expect(
+      mixedBadge.querySelector('a')?.getAttribute('aria-label'),
+    ).not.toContain('Watching');
   });
 });
 

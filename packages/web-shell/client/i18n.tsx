@@ -2274,7 +2274,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Runs /autofix-pr ${v?.pr ?? ''} in a new session to start watching again`,
   'autofixPrWatches.cleanUp': 'Clean up',
   'autofixPrWatches.cleanUpHint': (v) =>
-    `Runs /autofix-pr stop ${v?.pr ?? ''} to remove this ended watch`,
+    `Runs /autofix-pr stop ${v?.pr ?? ''} in the owning session to clean up this watch`,
+  'autofixPrWatches.cleanUpNewSessionHint': (v) =>
+    `Runs /autofix-pr stop ${v?.pr ?? ''} in a new session to clean up this watch`,
+  'autofixPrWatches.stopNewSessionHint': (v) =>
+    `Runs /autofix-pr stop ${v?.pr ?? ''} in a new session to stop this watch`,
   'autofixPrWatches.resumeFailed': 'Could not resume the watch',
   'autofixPrWatches.startFailed': 'Could not start /autofix-pr',
   'autofixPr.action.start': 'Autofix',
@@ -2311,6 +2315,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'e.g. Keep the public API unchanged',
   'autofixPr.dialog.cancel': 'Cancel',
   'autofixPr.dialog.submit': 'Start autofix',
+  'autofixPr.dialog.openWatch': 'Open watch',
+  'autofixPr.dialog.alreadyWatched':
+    'This pull request already has an active watch.',
   'autofixPr.error.workspaceUnavailable':
     'The selected workspace is unavailable or untrusted.',
   'autofixPr.menu.start': (v) => `Autofix PR #${v?.number ?? ''}`,

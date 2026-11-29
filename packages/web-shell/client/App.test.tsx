@@ -58944,24 +58944,214 @@ describe('App PR watches from another context', () => {
       'Autofix PR #55',
     );
 
-    // Unmounting while a latch waits settles cleanly instead of hanging.
+    // Unmounting while a latch waits rejects with AbortError instead of hanging.
     mockConnection.sessionId = 'stuck-again';
-    let unmountSettled = false;
+    let unmountErr: unknown;
     let unmountPromise!: Promise<void>;
     await act(async () => {
       unmountPromise = onStartWatch({
         prompt: '/autofix-pr https://github.com/o/r/pull/56',
         workspaceCwd: '/tmp/project',
         sessionTitle: 'Autofix PR #56',
-      }).then(() => {
-        unmountSettled = true;
+      }).catch((err) => {
+        unmountErr = err;
       });
       await Promise.resolve();
       await Promise.resolve();
     });
     unmount();
     await unmountPromise;
-    expect(unmountSettled).toBe(true);
+    expect(unmountErr).toBeInstanceOf(DOMException);
+    expect((unmountErr as DOMException).name).toBe('AbortError');
+    vi.useRealTimers();
+  });
+
+  it('rejects a waiting autofix start with AbortError when runTaskManually supersedes it, preserves winning title on same-PR supersede, and localizes timeout error', async () => {
+    vi.useFakeTimers();
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    mockConnection.sessionId = 'existing-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    mockSessionActions.createSession.mockResolvedValue({
+      sessionId: 'new-autofix-session',
+    });
+    mockSessionActions.sendPrompt.mockImplementation(
+      (_text: string, opts?: { onAdmitted?: () => void }) => {
+        opts?.onAdmitted?.();
+        return Promise.resolve();
+      },
+    );
+
+    const { container, rerender } = renderApp({ language: 'zh-CN' });
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    const { onStartWatch, onRunPrompt } = testState.latestPrWatchesProps!;
+
+    // R2-1: runTaskManually superseding a waiting onStartWatch rejects it immediately with AbortError.
+    let supersededByBoundErr: unknown;
+    let firstWaiting!: Promise<void>;
+    await act(async () => {
+      firstWaiting = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/40',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #40',
+      }).catch((err) => {
+        supersededByBoundErr = err;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      void onRunPrompt!(
+        '/autofix-pr stop 12',
+        'other-session',
+        '/tmp/project',
+      ).catch(() => {});
+      await Promise.resolve();
+    });
+    await firstWaiting;
+    expect(supersededByBoundErr).toBeInstanceOf(DOMException);
+    expect((supersededByBoundErr as DOMException).name).toBe('AbortError');
+
+    // R2-6 + R2-8: superseding a waiting start for the SAME PR #42 rejects the
+    // first with AbortError without clearing the winning run's carried title
+    // and without showing a failure toast.
+    mockConnection.sessionId = 'existing-session';
+    mockSessionActions.renameSession.mockClear();
+    let firstSamePrErr: unknown;
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    await act(async () => {
+      p1 = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #42',
+      }).catch((err) => {
+        firstSamePrErr = err;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      p2 = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #42',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await p1;
+    expect(firstSamePrErr).toBeInstanceOf(DOMException);
+    expect((firstSamePrErr as DOMException).name).toBe('AbortError');
+    expect(document.body.textContent).not.toContain(
+      'superseded by another run',
+    );
+
+    mockConnection.sessionId = undefined;
+    rerender();
+    await flush();
+    await p2;
+    expect(mockSessionActions.renameSession).toHaveBeenCalledWith(
+      'Autofix PR #42',
+    );
+
+    // R2-9: timeout rejects with localized zh-CN copy instead of raw English.
+    mockConnection.sessionId = 'stuck-zh';
+    rerender();
+    let zhTimeoutErr: unknown;
+    await act(async () => {
+      const p = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/91',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #91',
+      }).catch((err) => {
+        zhTimeoutErr = err;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      vi.advanceTimersByTime(31_000);
+      await p;
+    });
+    expect(zhTimeoutErr).toBeInstanceOf(Error);
+    expect((zhTimeoutErr as Error).message).toBe('启动 /autofix-pr 失败');
+    expect((zhTimeoutErr as Error).message).not.toContain('Timed out');
+
+    // B2 concurrency: if Run 1's clearSession resolves AFTER Run 2 starts,
+    // Run 1 aborts without clobbering Run 2's latch or carried title.
+    let resolveClear1!: () => void;
+    mockSessionActions.clearSession
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveClear1 = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(undefined);
+    mockSessionActions.renameSession.mockClear();
+    mockSessionActions.sendPrompt.mockClear();
+    mockConnection.sessionId = 'slow-clear';
+    rerender();
+
+    let slowRun1Err: unknown;
+    let slowRun1!: Promise<void>;
+    let fastRun2!: Promise<void>;
+    await act(async () => {
+      slowRun1 = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #42',
+      }).catch((err) => {
+        slowRun1Err = err;
+      });
+      await Promise.resolve();
+    });
+    await act(async () => {
+      fastRun2 = onStartWatch!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/42 --once',
+        workspaceCwd: '/tmp/project',
+        sessionTitle: 'Autofix PR #42',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      resolveClear1();
+      await slowRun1;
+    });
+    expect(slowRun1Err).toBeInstanceOf(DOMException);
+    expect((slowRun1Err as DOMException).name).toBe('AbortError');
+
+    mockConnection.sessionId = undefined;
+    rerender();
+    await flush();
+    await fastRun2;
+    expect(mockSessionActions.renameSession).toHaveBeenCalledWith(
+      'Autofix PR #42',
+    );
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+      '/autofix-pr https://github.com/o/r/pull/42 --once',
+      expect.any(Object),
+    );
+    vi.clearAllTimers();
     vi.useRealTimers();
   });
 });

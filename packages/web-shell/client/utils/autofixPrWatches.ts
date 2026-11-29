@@ -159,15 +159,21 @@ export function buildAutofixPrStartCommand(
 
 /**
  * Build the restart command for an existing `ended` or `unscheduled` watch,
- * preserving `--in-place --watch` for in-place watches so `prepare` does not
- * reject with an in-place mismatch.
+ * preserving `--in-place --watch` for in-place watches plus any recorded
+ * interval (`--every`), reply opt-out (`--no-reply`), and instructions.
  */
 export function buildAutofixPrRestartCommand(
-  watch: Pick<DaemonAutofixPrWatch, 'url' | 'pr' | 'inPlace'>,
+  watch: Pick<DaemonAutofixPrWatch, 'url' | 'pr' | 'inPlace' | 'watch'>,
 ): string {
+  const config = watch.watch;
   return buildAutofixPrStartCommand({
     pr: watch.url || watch.pr,
     ...(watch.inPlace ? { inPlaceWatch: true } : {}),
+    ...(config && config.every !== DEFAULT_AUTOFIX_PR_WATCH_EVERY
+      ? { every: config.every }
+      : {}),
+    ...(config && config.reply === false ? { noReply: true } : {}),
+    ...(config?.instructions ? { instructions: config.instructions } : {}),
   });
 }
 
@@ -264,15 +270,21 @@ export interface IndexedAutofixPrWatch {
 }
 
 const PHASE_PRIORITY: Record<AutofixPrWatchPhase, number> = {
+  // PR-level terminal states outrank every per-clone live state so a merged or
+  // closed PR observed by one clone is never reported as live by a lagging one.
+  merged: 9,
+  closed: 8,
   fixing: 7,
   watching: 6,
   abandonedFix: 5,
   idle: 4,
   unscheduled: 3,
   ended: 2,
-  merged: 1,
-  closed: 0,
 };
+
+function isTerminalWatchPhase(phase: AutofixPrWatchPhase): boolean {
+  return phase === 'merged' || phase === 'closed';
+}
 
 function watchPendingNeedsHumanCount(watch: DaemonAutofixPrWatch): number {
   return watch.ended === null && watch.stopped === null
@@ -285,7 +297,8 @@ function watchPendingNeedsHumanCount(watch: DaemonAutofixPrWatch): number {
  * every PR surface can look up live watch state in O(1). Linked checkouts
  * sharing the same clone `root` are deduplicated, while independent clones of
  * the same repository retain the higher-priority phase winner and accumulate
- * `needsHumanCount` and `activeCloneCount` across distinct clones.
+ * `needsHumanCount` and `activeCloneCount` across distinct clones (zeroed
+ * whenever any clone observes the PR as merged or closed).
  */
 export function indexAutofixPrWatches(
   lists: ReadonlyMap<string, DaemonAutofixPrWatchList>,
@@ -309,17 +322,27 @@ export function indexAutofixPrWatches(
       const cloneActive = isNewClone && isWatchActivePhase(phase) ? 1 : 0;
       const existing = index.get(key);
       if (!existing) {
+        const terminal = isTerminalWatchPhase(phase);
         index.set(key, {
           watch,
           phase,
           workspaceKey,
           ...(workspaceCwd ? { workspaceCwd } : {}),
-          needsHumanCount: cloneNeedsHuman,
-          activeCloneCount: cloneActive,
+          needsHumanCount: terminal ? 0 : cloneNeedsHuman,
+          activeCloneCount: terminal ? 0 : cloneActive,
         });
       } else {
-        const totalNeedsHuman = existing.needsHumanCount + cloneNeedsHuman;
-        const totalActiveClones = existing.activeCloneCount + cloneActive;
+        const winningPhase =
+          PHASE_PRIORITY[phase] > PHASE_PRIORITY[existing.phase]
+            ? phase
+            : existing.phase;
+        const terminal = isTerminalWatchPhase(winningPhase);
+        const totalNeedsHuman = terminal
+          ? 0
+          : existing.needsHumanCount + cloneNeedsHuman;
+        const totalActiveClones = terminal
+          ? 0
+          : existing.activeCloneCount + cloneActive;
         if (PHASE_PRIORITY[phase] > PHASE_PRIORITY[existing.phase]) {
           index.set(key, {
             watch,

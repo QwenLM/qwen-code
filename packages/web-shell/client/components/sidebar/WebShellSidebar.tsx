@@ -6402,6 +6402,7 @@ export function WebShellSidebar({
                       pr: entry.watch.pr,
                       url: entry.watch.url || canonicalPrUrl,
                       inPlace: entry.watch.inPlace,
+                      watch: entry.watch.watch,
                     })
                   : buildAutofixPrStartCommand({ pr: canonicalPrUrl });
                 return [

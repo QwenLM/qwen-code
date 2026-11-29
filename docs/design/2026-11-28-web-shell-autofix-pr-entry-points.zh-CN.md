@@ -27,10 +27,10 @@ Web Shell 已经具备 `/autofix-pr` 的监视状态展示能力（`GET /autofix
 
 - `canStartInWorkspace(workspaceCwd)`：校验工作区信任状态与 `lockedWorkspaceCwd` 范围。
 - `isWatchStateReady(workspaceCwd)`：仅在监视状态无错误加载完成（且目标工作区列表已落盘）后，才对未监视 PR 露出「自动修复」启动按钮。
-- `startInNewSession({ prompt, workspaceCwd, sessionTitle })`：在目标工作区创建独立会话，待空草稿状态提交渲染后自动提交 `/autofix-pr` 指令，并在超时、被取代、中止或卸载路径上清除携带的 `pendingManualTitleRef`。
+- `startInNewSession({ prompt, workspaceCwd, sessionTitle })`：在目标工作区创建独立会话，待空草稿状态提交渲染后自动提交 `/autofix-pr` 指令，按写入时的对象身份而非显示名字符串在超时、被取代、中止或卸载路径上清除 `pendingManualTitleRef`，主动取代/卸载使用 `AbortError`（UI 边界静默不弹报错），超时文案走本地化翻译。
 - `openWatch(entry)`：在各可操作工作区的定时任务中定位该监视的宿主会话并直接跳转；若该监视由外部 CLI 终端持有，则回退打开「PR 监视」页面。
 
-`indexAutofixPrWatches` 对共享同一克隆 `root` 的多个关联 worktree 去重，同时跨同一仓库的独立克隆累计 `needsHumanCount` 与 `activeCloneCount`。`AutofixPrWatchesDialog` 处于 `AutofixPrContext` 内时复用共享状态（打开页面时立即触发一次 `reload()`），在独立渲染或单元测试场景下保留本地 `useAutofixPrWatches` 回退。
+`indexAutofixPrWatches` 对共享同一克隆 `root` 的多个关联 worktree 去重，将 PR 级终态（`merged` / `closed`）排在所有单克隆活动态之上（任一克隆观测到终态即归零活跃与 `needsHuman` 计数），并在仍活跃时跨独立克隆累计 `needsHumanCount` 与 `activeCloneCount`。`AutofixPrWatchesDialog` 与 `ScheduledTasksDialog` 处于 `AutofixPrContext` 内时均复用共享监视状态（消除重复 15 秒轮询），在独立渲染或单元测试场景下保留本地 `useAutofixPrWatches` 回退。
 
 ### 2. 状态感知 PR 行尾操作按钮（`AutofixPrActionButton`）
 
@@ -46,10 +46,10 @@ Web Shell 已经具备 `/autofix-pr` 的监视状态展示能力（`GET /autofix
 1. **`SessionDetailsTooltip`**（一次覆盖侧边栏会话 hover、对话顶栏标题 hover 与会话总览详情）：在每条开放 PR 行尾展示紧凑型 `AutofixPrActionButton`，点击后关闭浮层且不抢回焦点，点击固定模式仍将初始焦点落在「复制会话 ID」按钮上，并对 `readOnly`（未信任工作区）行隐藏操作按钮。
 2. **`GitHubPrsDialog`**（`GitDialog` 的 PR 列表页签）：将每行拆分为左侧原有 GitHub 链接（`<a>`）和右侧 `AutofixPrActionButton`，对 `checks === 'failing'` 或 `reviewDecision === 'changes_requested'` 的 PR 高亮展示，点击后关闭 `GitDialog`。
 3. **`GitDialog` 创建 PR 后的即时接力**：PR 创建成功提示条右侧直接露出高亮的 `AutofixPrActionButton`，方便提交完 PR 后顺手一键开启 `/autofix-pr` 监视并关闭 `GitDialog`。
-4. **`AutofixPrWatchesDialog` + `StartAutofixPrDialog`**：只要存在至少一个受信任可操作工作区，即在「PR 监视」页顶部与空态新增 **添加 PR 监视** 按钮，弹出提交期间锁定关闭（`dismissible={!submitting}`）的配置弹窗，支持工作区选择（切换工作区时清空 PR 输入）、工作区开放 PR 快捷点选（标注已在监视中的 PR）、PR 链接或 `#编号` 输入（兼容 `/files`、`/checks` 等 PR 子页面链接并规范化）、模式切换（`持续监视` / `--once`）、与 CLI 一致的检查间隔校验（`--every` 限定为 `1, 2, 5, 10, 15, 30, 60` 分钟）、是否回复评论（`--no-reply`）与附加指令；同时为卡片补齐 **恢复监视**、**重新开始**（保留 `inPlace: true` 的 `--in-place --watch`）、**清理监视** 一键按钮，单飞执行期间跨卡片禁用操作按钮，并保留外部 CLI 活跃监视的 `outsideDaemon` 提示。
+4. **`AutofixPrWatchesDialog` + `StartAutofixPrDialog`**：只要存在至少一个受信任可操作工作区，即在「PR 监视」页呈现唯一的 **添加 PR 监视** 按钮（空态放空态区、非空放页头），弹出提交期间锁定关闭（`dismissible={!submitting}`）的配置弹窗，支持消歧后的同名工作区选择（切换工作区时清空 PR 输入）、带 `aria-labelledby` 无障碍名称的开放 PR 点选与模式单选组、PR 链接或 `#编号` 输入（兼容 `/files`、`/checks` 等 PR 子页面链接并规范化）、已活跃监视 PR 检测（按钮切为 **查看监视** 直达而不发起会被拒绝的重复启动）、模式切换（`持续监视` / `--once`）、与 CLI 一致的检查间隔校验（`--every` 限定为 `1, 2, 5, 10, 15, 30, 60` 分钟）、是否回复评论（`--no-reply`）与附加指令；有主与无主卡片统一走阶段动作矩阵（**恢复监视**、保留 `--in-place --watch` 与已记录 `--every`/`--no-reply`/instructions 的 **重新开始**、以及 `merged`/`closed`/`ended`/`unscheduled` 行的 **清理监视**），单飞执行期间跨卡片禁用操作按钮，区分宿主会话与新会话 tooltip 文案，且外部会话提示仅保留给仍在运行的外部监视（排除已合入/关闭行）。
 5. **侧边栏导航角标、`SessionPrBadge` 状态指示与会话 `...` 菜单**：
    - 左侧「PR 监视」导航项在存在未结束监视的 `needsHuman` 待决定项时显示警告角标计数（折叠态与 rail 布局下在图标右上角显示提醒点），否则在存在活跃监视时显示活跃数量角标/圆点。
-   - `SessionPrBadge` 对处于监视或待决定状态的开放 PR 显示紧凑状态圆点（绿色监视中、蓝色 `--status-running-fg` 脉冲修复中、琥珀色重试/待决定）并同步补充 `aria-label` / `title` 无障碍文案，不破坏 `#N (+M)` 紧凑宽度。
+   - `SessionPrBadge` 仅在当前展示的 `latest` PR 为开放状态时显示紧凑状态圆点（绿色监视中、蓝色 `--status-running-fg` 脉冲修复中、琥珀色重试/待决定）并同步补充 `aria-label` / `title` 无障碍文案，避免把已合入/已关闭的最新 PR 播报为监视中。
    - 会话 `...` 更多菜单为每条开放 PR 提供状态感知菜单项（`自动修复 PR #<n>`、`恢复监视 PR #<n>` 或 `查看 PR #<n> 监视（<状态>）`），兼顾移动端、触屏与键盘可达性。
 
 ## 关键设计决策与权衡

@@ -2224,7 +2224,11 @@ export const ZH: Messages = {
     `在新会话中运行 /autofix-pr ${v?.pr ?? ''} 以重新开始监视`,
   'autofixPrWatches.cleanUp': '清理监视',
   'autofixPrWatches.cleanUpHint': (v) =>
-    `运行 /autofix-pr stop ${v?.pr ?? ''} 以清理已结束的监视`,
+    `在该监视所属的会话中运行 /autofix-pr stop ${v?.pr ?? ''} 以清理该监视`,
+  'autofixPrWatches.cleanUpNewSessionHint': (v) =>
+    `在新会话中运行 /autofix-pr stop ${v?.pr ?? ''} 以清理该监视`,
+  'autofixPrWatches.stopNewSessionHint': (v) =>
+    `在新会话中运行 /autofix-pr stop ${v?.pr ?? ''} 以停止该监视`,
   'autofixPrWatches.resumeFailed': '恢复监视失败',
   'autofixPrWatches.startFailed': '启动 /autofix-pr 失败',
   'autofixPr.action.start': '自动修复',
@@ -2259,6 +2263,8 @@ export const ZH: Messages = {
   'autofixPr.dialog.instructionsPlaceholder': '例如：不要修改公共 API',
   'autofixPr.dialog.cancel': '取消',
   'autofixPr.dialog.submit': '启动自动修复',
+  'autofixPr.dialog.openWatch': '查看监视',
+  'autofixPr.dialog.alreadyWatched': '该拉取请求已有正在运行的监视。',
   'autofixPr.error.workspaceUnavailable': '所选工作区不可用或未受信任。',
   'autofixPr.menu.start': (v) => `自动修复 PR #${v?.number ?? ''}`,
   'autofixPr.menu.resume': (v) => `恢复监视 PR #${v?.number ?? ''}`,

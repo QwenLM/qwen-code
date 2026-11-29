@@ -189,6 +189,37 @@ describe('buildAutofixPrStartCommand', () => {
     expect(buildAutofixPrRestartCommand(watch({ inPlace: false }))).toBe(
       '/autofix-pr https://github.com/o/r/pull/12',
     );
+    // R2-18: preserve non-default every, --no-reply, and instructions on restart.
+    expect(
+      buildAutofixPrRestartCommand(
+        watch({
+          inPlace: false,
+          watch: {
+            every: 30,
+            reply: false,
+            instructions: 'keep public API stable',
+            task: 'feedc0ffee12',
+          },
+        }),
+      ),
+    ).toBe(
+      '/autofix-pr https://github.com/o/r/pull/12 --every 30 --no-reply keep public API stable',
+    );
+    expect(
+      buildAutofixPrRestartCommand(
+        watch({
+          inPlace: true,
+          watch: {
+            every: 30,
+            reply: false,
+            instructions: 'keep public API stable',
+            task: 'feedc0ffee12',
+          },
+        }),
+      ),
+    ).toBe(
+      '/autofix-pr https://github.com/o/r/pull/12 --in-place --watch --no-reply keep public API stable',
+    );
     expect(nonEmptyCwd('  ')).toBeUndefined();
     expect(nonEmptyCwd('/w/a')).toBe('/w/a');
   });
@@ -308,6 +339,41 @@ describe('indexAutofixPrWatches and helpers', () => {
     expect(
       findWatchForPr(index, 'https://github.com/other/repo/pull/12'),
     ).toBeUndefined();
+  });
+
+  it('ranks PR terminal states (merged/closed) above per-clone live watches across clones', () => {
+    const mergedCloneA = watch({
+      stopped: 'merged',
+      checkedRecently: false,
+      needsHuman: [],
+    });
+    const laggingWatchingCloneB = watch({
+      checkedRecently: true,
+      needsHuman: [
+        { sha: 'a'.repeat(40), at: '2026-11-28T00:00:00Z', text: 'Stale' },
+      ],
+    });
+    const index = indexAutofixPrWatches(
+      new Map([
+        ['a', { available: true, root: '/clones/a', watches: [mergedCloneA] }],
+        [
+          'b',
+          {
+            available: true,
+            root: '/clones/b',
+            watches: [laggingWatchingCloneB],
+          },
+        ],
+      ]),
+    );
+    const entry = findWatchForPr(index, 'https://github.com/o/r/pull/12');
+    expect(entry?.phase).toBe('merged');
+    expect(entry?.activeCloneCount).toBe(0);
+    expect(entry?.needsHumanCount).toBe(0);
+    expect(summarizeAutofixPrWatches(index)).toEqual({
+      activeCount: 0,
+      needsHumanCount: 0,
+    });
   });
 
   it('distinguishes active watch phases and open PR states', () => {

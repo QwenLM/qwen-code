@@ -450,7 +450,11 @@ export const RU_PART3: Record<
     `Запускает /autofix-pr ${v?.pr ?? ''} в новой сессии для повторного наблюдения`,
   'autofixPrWatches.cleanUp': 'Очистить',
   'autofixPrWatches.cleanUpHint': (v) =>
-    `Запускает /autofix-pr stop ${v?.pr ?? ''} для удаления завершённого наблюдения`,
+    `Запускает /autofix-pr stop ${v?.pr ?? ''} в сессии-владельце для очистки наблюдения`,
+  'autofixPrWatches.cleanUpNewSessionHint': (v) =>
+    `Запускает /autofix-pr stop ${v?.pr ?? ''} в новой сессии для очистки наблюдения`,
+  'autofixPrWatches.stopNewSessionHint': (v) =>
+    `Запускает /autofix-pr stop ${v?.pr ?? ''} в новой сессии для остановки наблюдения`,
   'autofixPrWatches.resumeFailed': 'Не удалось возобновить наблюдение',
   'autofixPrWatches.startFailed': 'Не удалось запустить /autofix-pr',
   'autofixPr.action.start': 'Автоисправление',
@@ -487,6 +491,9 @@ export const RU_PART3: Record<
     'например: Не менять публичный API',
   'autofixPr.dialog.cancel': 'Отмена',
   'autofixPr.dialog.submit': 'Запустить автоисправление',
+  'autofixPr.dialog.openWatch': 'Открыть наблюдение',
+  'autofixPr.dialog.alreadyWatched':
+    'Для этого пулл-реквеста уже идёт активное наблюдение.',
   'autofixPr.error.workspaceUnavailable':
     'Выбранная рабочая область недоступна или не является доверенной.',
   'autofixPr.menu.start': (v) => `Автоисправить PR #${v?.number ?? ''}`,

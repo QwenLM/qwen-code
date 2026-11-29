@@ -367,4 +367,184 @@ describe('StartAutofixPrDialog', () => {
     });
     expect(onClose).toHaveBeenCalledOnce();
   });
+
+  it('disambiguates duplicate-basename workspaces, labels listbox/radiogroup, resolves bare #N to open PR URL, opens active watches, and shows onStart errors', async () => {
+    const workRepo: DaemonWorkspaceCapability = {
+      id: 'w1',
+      cwd: '/work/qwen-code',
+      primary: true,
+      trusted: true,
+      kind: 'ordinary',
+    };
+    const tmpRepo: DaemonWorkspaceCapability = {
+      id: 'w2',
+      cwd: '/tmp/qwen-code',
+      primary: false,
+      trusted: true,
+      kind: 'ordinary',
+    };
+    workspaceGitHubPullRequests.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/work/qwen-code',
+      available: true,
+      pullRequests: [
+        {
+          number: 42,
+          title: 'Unwatched PR',
+          url: 'https://github.com/o/r/pull/42',
+          author: 'alice',
+          headRefName: 'feat/a',
+          state: 'open',
+          reviewDecision: 'approved',
+          checks: 'passing',
+          updatedAt: 1_700_000_000,
+        },
+        {
+          number: 43,
+          title: 'Actively watched PR',
+          url: 'https://github.com/o/r/pull/43',
+          author: 'bob',
+          headRefName: 'feat/b',
+          state: 'open',
+          reviewDecision: 'approved',
+          checks: 'passing',
+          updatedAt: 1_700_000_000,
+        },
+      ],
+    });
+    const watchIndex = indexAutofixPrWatches(
+      new Map([
+        [
+          '',
+          {
+            available: true,
+            watches: [
+              {
+                pr: 43,
+                repo: 'o/r',
+                host: 'github.com',
+                url: 'https://github.com/o/r/pull/43',
+                headRefName: 'feat/b',
+                headSha: 'a'.repeat(40),
+                pushes: 0,
+                maxPushes: 10,
+                session: 's-watch',
+                preparedAt: null,
+                lastCheck: null,
+                checkedRecently: true,
+                lastRound: null,
+                stopped: null,
+                watch: {
+                  every: 2,
+                  reply: true,
+                  instructions: '',
+                  task: 'feedc0ffee12',
+                },
+                ended: null,
+                needsHuman: [],
+                worktreeExists: true,
+                fix: null,
+              },
+            ],
+          },
+        ],
+      ]),
+    );
+    const onStart = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('daemon busy'))
+      .mockResolvedValueOnce(undefined);
+    const onOpenWatch = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <StartAutofixPrDialog
+            workspaces={[workRepo, tmpRepo]}
+            defaultWorkspaceCwd="/work/qwen-code"
+            watchIndex={watchIndex}
+            onStart={onStart}
+            onOpenWatch={onOpenWatch}
+            onClose={onClose}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    // R2-15: duplicate-basename workspaces carry distinct option labels while keeping raw cwd values.
+    const wsOptions = Array.from(
+      document.querySelectorAll<HTMLOptionElement>('select option'),
+    );
+    expect(wsOptions.map((o) => o.value)).toEqual([
+      '/work/qwen-code',
+      '/tmp/qwen-code',
+    ]);
+    expect(wsOptions[0]?.textContent).not.toBe(wsOptions[1]?.textContent);
+
+    // R2-16: listbox and radiogroup carry accessible names via aria-labelledby.
+    const listbox = document.querySelector('[role="listbox"]')!;
+    const radiogroup = document.querySelector('[role="radiogroup"]')!;
+    const lbLabelId = listbox.getAttribute('aria-labelledby');
+    const rgLabelId = radiogroup.getAttribute('aria-labelledby');
+    expect(lbLabelId).toBeTruthy();
+    expect(rgLabelId).toBeTruthy();
+    expect(document.getElementById(lbLabelId!)?.textContent).toBe(
+      'Open pull requests',
+    );
+    expect(document.getElementById(rgLabelId!)?.textContent).toBe('Mode');
+
+    const prInput = document.querySelector<HTMLInputElement>(
+      'input[placeholder*="PR URL"]',
+    )!;
+    const form = document.querySelector('form')!;
+    const submitBtn = () =>
+      document.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+
+    // R2-17: selecting actively watched PR #43 switches submit to Open watch and skips onStart.
+    const prOptions = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+    );
+    act(() => {
+      prOptions[1]!.click();
+    });
+    expect(submitBtn().textContent).toBe('Open watch');
+    await act(async () => {
+      form.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(onStart).not.toHaveBeenCalled();
+    expect(onOpenWatch).toHaveBeenCalledWith(
+      expect.objectContaining({ phase: 'watching' }),
+    );
+    expect(onClose).toHaveBeenCalledOnce();
+    onClose.mockClear();
+
+    // R2-4: bare #42 resolves to the matching open PR URL; onStart rejection shows alert and keeps modal open.
+    act(() => {
+      setInputValue(prInput, '#42');
+    });
+    expect(submitBtn().textContent).toBe('Start autofix');
+    await act(async () => {
+      form.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(onStart).toHaveBeenCalledWith({
+      prompt: '/autofix-pr https://github.com/o/r/pull/42',
+      workspaceCwd: '/work/qwen-code',
+      sessionTitle: 'Autofix PR #42',
+    });
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      'daemon busy',
+    );
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

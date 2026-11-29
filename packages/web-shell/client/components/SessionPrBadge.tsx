@@ -8,7 +8,10 @@ import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../i18n';
 import { useExternalLinkOpener } from '../hooks/useExternalLinkOpener';
 import { isExternalOpenUrl } from '../utils/externalOpen';
-import { summarizeSessionPrWatchStatus } from '../utils/autofixPrWatches';
+import {
+  isPrOpenForAutofix,
+  summarizeSessionPrWatchStatus,
+} from '../utils/autofixPrWatches';
 import { useAutofixPrOptional } from './autofixPr/AutofixPrContext';
 import { SessionPrStateIcon, sessionPrStateLabel } from './SessionPrStateIcon';
 import styles from './SessionPrBadge.module.css';
@@ -63,9 +66,10 @@ export function SessionPrBadge({
       })
     : t('sidebar.sessionPr', { number: latest.number });
   const stateSuffix = sessionPrStateLabel(t, latest.state);
-  const watchStatus = autofixPr
-    ? summarizeSessionPrWatchStatus(autofixPr.watchIndex, openable)
-    : null;
+  const watchStatus =
+    autofixPr && isPrOpenForAutofix(latest.state)
+      ? summarizeSessionPrWatchStatus(autofixPr.watchIndex, openable)
+      : null;
   const watchLabel = watchStatus
     ? watchStatus.status === 'needsHuman'
       ? t('autofixPr.action.needsHuman', {

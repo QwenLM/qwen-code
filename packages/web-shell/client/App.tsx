@@ -20317,11 +20317,12 @@ export function App({
     targetCwd: string;
     invocation: number;
     runtimeClient: typeof workspace.client;
-    carriedManualTitle?: string;
+    carriedManualTitleToken?: { displayName: string };
     resolve: () => void;
     reject: (err: unknown) => void;
     timer?: ReturnType<typeof setTimeout>;
   } | null>(null);
+  const autofixNewSessionAttemptRef = useRef(0);
   const clearPendingBoundRun = useCallback((sessionId: string) => {
     const cur = pendingBoundRunRef.current;
     if (cur && cur.sessionId === sessionId) {
@@ -20707,18 +20708,20 @@ export function App({
         pendingBoundRunRef.current = null;
         prev.reject(new Error('superseded by another run'));
       }
+      autofixNewSessionAttemptRef.current += 1;
       const prevNew = pendingNewSessionRunRef.current;
       if (prevNew) {
         if (prevNew.timer !== undefined) clearTimeout(prevNew.timer);
         if (
-          prevNew.carriedManualTitle &&
-          pendingManualTitleRef.current?.displayName ===
-            prevNew.carriedManualTitle
+          prevNew.carriedManualTitleToken &&
+          pendingManualTitleRef.current === prevNew.carriedManualTitleToken
         ) {
           pendingManualTitleRef.current = undefined;
         }
         pendingNewSessionRunRef.current = null;
-        prevNew.reject(new Error('superseded by another run'));
+        prevNew.reject(
+          new DOMException('New session run was superseded', 'AbortError'),
+        );
       }
       return new Promise<void>((resolve, reject) => {
         const pending: NonNullable<typeof pendingBoundRunRef.current> = {
@@ -20814,10 +20817,10 @@ export function App({
     workspace.client,
   ]);
   const disarmCarriedAutofixTitle = useCallback(
-    (carriedManualTitle?: string) => {
+    (carriedManualTitleToken?: { displayName: string }) => {
       if (
-        carriedManualTitle &&
-        pendingManualTitleRef.current?.displayName === carriedManualTitle
+        carriedManualTitleToken &&
+        pendingManualTitleRef.current === carriedManualTitleToken
       ) {
         pendingManualTitleRef.current = undefined;
       }
@@ -20829,7 +20832,7 @@ export function App({
       const cur = pendingNewSessionRunRef.current;
       if (cur && (invocation === undefined || cur.invocation === invocation)) {
         if (cur.timer !== undefined) clearTimeout(cur.timer);
-        disarmCarriedAutofixTitle(cur.carriedManualTitle);
+        disarmCarriedAutofixTitle(cur.carriedManualTitleToken);
         pendingNewSessionRunRef.current = null;
       }
     },
@@ -20840,7 +20843,7 @@ export function App({
       const cur = pendingNewSessionRunRef.current;
       if (!cur) return;
       if (cur.timer !== undefined) clearTimeout(cur.timer);
-      disarmCarriedAutofixTitle(cur.carriedManualTitle);
+      disarmCarriedAutofixTitle(cur.carriedManualTitleToken);
       pendingNewSessionRunRef.current = null;
       cur.reject(
         new DOMException('New session run owner was unmounted', 'AbortError'),
@@ -20868,9 +20871,7 @@ export function App({
       if (pending.timer === undefined) {
         pending.timer = setTimeout(() => {
           clearPendingNewSessionRun(pending.invocation);
-          pending.reject(
-            new Error('Timed out waiting for new session to prepare'),
-          );
+          pending.reject(new Error(t('autofixPrWatches.startFailed')));
         }, BOUND_RUN_SWITCH_TIMEOUT_MS);
       }
       return;
@@ -20882,11 +20883,16 @@ export function App({
         pending.resolve();
       },
       (error: unknown) => {
-        disarmCarriedAutofixTitle(pending.carriedManualTitle);
+        disarmCarriedAutofixTitle(pending.carriedManualTitleToken);
         pending.reject(error);
       },
     );
-  }, [clearPendingNewSessionRun, disarmCarriedAutofixTitle, enqueueManualRun]);
+  }, [
+    clearPendingNewSessionRun,
+    disarmCarriedAutofixTitle,
+    enqueueManualRun,
+    t,
+  ]);
   useEffect(() => {
     tryFireNewSessionRun();
   }, [
@@ -21041,21 +21047,38 @@ export function App({
         pendingBoundRunRef.current = null;
         prevBound.reject(new Error('superseded by another run'));
       }
+      const startAttempt = ++autofixNewSessionAttemptRef.current;
       const prevNew = pendingNewSessionRunRef.current;
       if (prevNew) {
         if (prevNew.timer !== undefined) clearTimeout(prevNew.timer);
-        disarmCarriedAutofixTitle(prevNew.carriedManualTitle);
+        disarmCarriedAutofixTitle(prevNew.carriedManualTitleToken);
         pendingNewSessionRunRef.current = null;
-        prevNew.reject(new Error('superseded by another run'));
+        prevNew.reject(
+          new DOMException('New session run was superseded', 'AbortError'),
+        );
       }
-      const created = await createNewSession(
+      const prevTitleBeforeCreate = pendingManualTitleRef.current;
+      const createPromise = createNewSession(
         { kind: 'workspace', cwd: targetCwd },
         request.sessionTitle
           ? { carryManualTitle: request.sessionTitle }
           : undefined,
       );
+      // Capture the exact object identity that `createNewSession` synchronously
+      // installed before its first `await`, so an overlapping run can neither
+      // claim nor clear another run's title object.
+      const carriedManualTitleToken =
+        request.sessionTitle &&
+        pendingManualTitleRef.current !== prevTitleBeforeCreate
+          ? pendingManualTitleRef.current
+          : undefined;
+      const created = await createPromise;
+      if (autofixNewSessionAttemptRef.current !== startAttempt) {
+        disarmCarriedAutofixTitle(carriedManualTitleToken);
+        throw new DOMException('New session run was superseded', 'AbortError');
+      }
       if (!created) {
-        disarmCarriedAutofixTitle(request.sessionTitle);
+        disarmCarriedAutofixTitle(carriedManualTitleToken);
         return;
       }
       onSessionIdChange?.(undefined);
@@ -21067,7 +21090,7 @@ export function App({
             targetCwd,
             invocation,
             runtimeClient: boundRunRuntimeClientRef.current,
-            carriedManualTitle: request.sessionTitle,
+            carriedManualTitleToken,
             resolve,
             reject,
           };
@@ -21075,10 +21098,7 @@ export function App({
           tryFireNewSessionRun();
         });
       } catch (error) {
-        disarmCarriedAutofixTitle(request.sessionTitle);
-        if (error instanceof DOMException && error.name === 'AbortError') {
-          return;
-        }
+        disarmCarriedAutofixTitle(carriedManualTitleToken);
         throw error;
       }
     },
@@ -21096,6 +21116,9 @@ export function App({
       try {
         await startAutofixPrInNewSession(request);
       } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          return;
+        }
         reportError(error, t('autofixPrWatches.startFailed'));
       }
     },

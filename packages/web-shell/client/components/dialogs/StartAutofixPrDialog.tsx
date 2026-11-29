@@ -29,7 +29,10 @@ import {
   type AutofixPrStartMode,
   type IndexedAutofixPrWatch,
 } from '../../utils/autofixPrWatches';
-import { workspaceLabelForCwd } from '../../utils/workspace';
+import {
+  disambiguateWorkspaceLabels,
+  workspaceLabel,
+} from '../../utils/workspace';
 import type { AutofixPrStartSessionRequest } from '../autofixPr/AutofixPrContext';
 import { DialogShell } from './DialogShell';
 import { Button } from '../ui/button';
@@ -41,6 +44,8 @@ export interface StartAutofixPrDialogProps {
   defaultWorkspaceCwd?: string;
   watchIndex?: ReadonlyMap<string, IndexedAutofixPrWatch>;
   onStart: (request: AutofixPrStartSessionRequest) => Promise<void> | void;
+  /** Open an already-active watch instead of starting a duplicate one. */
+  onOpenWatch?: (entry: IndexedAutofixPrWatch) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -51,10 +56,18 @@ export function StartAutofixPrDialog({
   defaultWorkspaceCwd,
   watchIndex,
   onStart,
+  onOpenWatch,
   onClose,
 }: StartAutofixPrDialogProps) {
   const { t } = useI18n();
   const { client } = useWorkspace();
+  const labeledWorkspaces = useMemo(
+    () =>
+      disambiguateWorkspaceLabels(
+        workspaces.map((ws) => ({ ...ws, label: workspaceLabel(ws) })),
+      ),
+    [workspaces],
+  );
   const initialCwd = useMemo(() => {
     if (
       defaultWorkspaceCwd &&
@@ -83,9 +96,24 @@ export function StartAutofixPrDialog({
   const aliveRef = useRef(true);
   const workspaceSelectId = useId();
   const prInputId = useId();
+  const openPrsLabelId = useId();
+  const modeLabelId = useId();
   const everyInputId = useId();
   const everyListId = useId();
   const instructionsInputId = useId();
+
+  const selectedActiveWatch = useMemo(() => {
+    if (!watchIndex) return undefined;
+    const parsed = parseAutofixPrInput(prInput);
+    if (!parsed) return undefined;
+    const url =
+      parsed.kind === 'url'
+        ? parsed.url
+        : openPrs?.find((candidate) => candidate.number === parsed.number)?.url;
+    if (!url) return undefined;
+    const entry = findWatchForPr(watchIndex, url);
+    return entry && isWatchActivePhase(entry.phase) ? entry : undefined;
+  }, [openPrs, prInput, watchIndex]);
 
   useEffect(() => {
     aliveRef.current = true;
@@ -124,6 +152,34 @@ export function StartAutofixPrDialog({
 
   const handleSubmit = async () => {
     if (submitting) return;
+    if (selectedActiveWatch) {
+      if (!onOpenWatch) {
+        setError(t('autofixPr.dialog.alreadyWatched'));
+        return;
+      }
+      setError(null);
+      setSubmitting(true);
+      try {
+        await onOpenWatch(selectedActiveWatch);
+        if (aliveRef.current) onClose();
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          if (aliveRef.current) onClose();
+          return;
+        }
+        if (aliveRef.current) {
+          setError(
+            err instanceof Error && err.message
+              ? err.message
+              : t('autofixPrWatches.startFailed'),
+          );
+        }
+      } finally {
+        if (aliveRef.current) setSubmitting(false);
+      }
+      return;
+    }
+
     const parsed = parseAutofixPrInput(prInput);
     if (!parsed) {
       setError(t('autofixPr.dialog.prInvalid'));
@@ -172,6 +228,10 @@ export function StartAutofixPrDialog({
       });
       if (aliveRef.current) onClose();
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        if (aliveRef.current) onClose();
+        return;
+      }
       if (aliveRef.current) {
         setError(
           err instanceof Error && err.message
@@ -216,9 +276,9 @@ export function StartAutofixPrDialog({
                 setError(null);
               }}
             >
-              {workspaces.map((ws) => (
+              {labeledWorkspaces.map((ws) => (
                 <option key={ws.id} value={ws.cwd}>
-                  {workspaceLabelForCwd(ws.cwd, workspaces)}
+                  {ws.label}
                 </option>
               ))}
             </select>
@@ -254,10 +314,14 @@ export function StartAutofixPrDialog({
 
         {workspaceCwd && (loadingPrs || (openPrs && openPrs.length > 0)) && (
           <div className={styles.field}>
-            <span className={styles.label}>
+            <span id={openPrsLabelId} className={styles.label}>
               {t('autofixPr.dialog.openPrs')}
             </span>
-            <div className={styles.prPicker} role="listbox">
+            <div
+              className={styles.prPicker}
+              role="listbox"
+              aria-labelledby={openPrsLabelId}
+            >
               {loadingPrs ? (
                 <div className={styles.prPickerStatus}>
                   {t('autofixPr.dialog.loadingPrs')}
@@ -329,8 +393,14 @@ export function StartAutofixPrDialog({
         )}
 
         <div className={styles.field}>
-          <span className={styles.label}>{t('autofixPr.dialog.mode')}</span>
-          <div className={styles.modeGroup} role="radiogroup">
+          <span id={modeLabelId} className={styles.label}>
+            {t('autofixPr.dialog.mode')}
+          </span>
+          <div
+            className={styles.modeGroup}
+            role="radiogroup"
+            aria-labelledby={modeLabelId}
+          >
             <button
               type="button"
               role="radio"
@@ -406,6 +476,12 @@ export function StartAutofixPrDialog({
           />
         </div>
 
+        {selectedActiveWatch && !onOpenWatch && !error && (
+          <p role="status" className={styles.error}>
+            {t('autofixPr.dialog.alreadyWatched')}
+          </p>
+        )}
+
         {error && (
           <p role="alert" className={styles.error}>
             {error}
@@ -421,8 +497,17 @@ export function StartAutofixPrDialog({
           >
             {t('autofixPr.dialog.cancel')}
           </Button>
-          <Button type="submit" disabled={submitting || !prInput.trim()}>
-            {t('autofixPr.dialog.submit')}
+          <Button
+            type="submit"
+            disabled={
+              submitting ||
+              !prInput.trim() ||
+              (selectedActiveWatch !== undefined && !onOpenWatch)
+            }
+          >
+            {selectedActiveWatch && onOpenWatch
+              ? t('autofixPr.dialog.openWatch')
+              : t('autofixPr.dialog.submit')}
           </Button>
         </div>
       </form>

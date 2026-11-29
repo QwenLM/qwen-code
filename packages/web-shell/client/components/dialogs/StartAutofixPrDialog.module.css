@@ -69,7 +69,7 @@
   border-bottom: 0;
 }
 
-.prOption:hover {
+.prOption:hover:not(.prOptionSelected) {
   background: var(--accent);
 }
 
@@ -140,7 +140,7 @@
   cursor: pointer;
 }
 
-.modeOption:hover {
+.modeOption:hover:not(.modeOptionActive) {
   background: var(--accent);
   color: var(--foreground);
 }

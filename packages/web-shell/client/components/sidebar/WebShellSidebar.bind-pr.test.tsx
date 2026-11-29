@@ -991,4 +991,145 @@ describe('WebShellSidebar bind PR', () => {
     menu = await openSessionMenu();
     expect(menuItem(menu, 'Autofix PR #201')).toBeUndefined();
   });
+
+  it('distinguishes Needs you, Fixing, and Retrying active watch statuses in the session overflow menu', async () => {
+    const lists = new Map([
+      [
+        '',
+        {
+          available: true,
+          watches: [
+            {
+              pr: 301,
+              repo: 'o/r',
+              host: 'github.com',
+              url: 'https://github.com/o/r/pull/301',
+              headRefName: 'feat/needs',
+              headSha: 'a'.repeat(40),
+              pushes: 1,
+              maxPushes: 10,
+              session: 's-needs',
+              preparedAt: null,
+              lastCheck: null,
+              checkedRecently: true,
+              lastRound: null,
+              stopped: null,
+              watch: {
+                every: 2,
+                reply: true,
+                instructions: '',
+                task: 'feedc0ffee31',
+              },
+              ended: null,
+              needsHuman: [
+                {
+                  sha: 'a'.repeat(40),
+                  at: '2026-11-28T00:00:00Z',
+                  text: 'Need A',
+                },
+                {
+                  sha: 'a'.repeat(40),
+                  at: '2026-11-28T00:01:00Z',
+                  text: 'Need B',
+                },
+              ],
+              worktreeExists: true,
+              fix: null,
+            },
+            {
+              pr: 302,
+              repo: 'o/r',
+              host: 'github.com',
+              url: 'https://github.com/o/r/pull/302',
+              headRefName: 'feat/fix',
+              headSha: 'a'.repeat(40),
+              pushes: 1,
+              maxPushes: 10,
+              session: 's-fix',
+              preparedAt: null,
+              lastCheck: null,
+              checkedRecently: true,
+              lastRound: null,
+              stopped: null,
+              watch: {
+                every: 2,
+                reply: true,
+                instructions: '',
+                task: 'feedc0ffee32',
+              },
+              ended: null,
+              needsHuman: [],
+              worktreeExists: true,
+              fix: { attempt: '0123456789ab', startedAt: null, fresh: true },
+            },
+            {
+              pr: 303,
+              repo: 'o/r',
+              host: 'github.com',
+              url: 'https://github.com/o/r/pull/303',
+              headRefName: 'feat/retry',
+              headSha: 'a'.repeat(40),
+              pushes: 1,
+              maxPushes: 10,
+              session: 's-retry',
+              preparedAt: null,
+              lastCheck: null,
+              checkedRecently: true,
+              lastRound: null,
+              stopped: null,
+              watch: {
+                every: 2,
+                reply: true,
+                instructions: '',
+                task: 'feedc0ffee33',
+              },
+              ended: null,
+              needsHuman: [],
+              worktreeExists: true,
+              fix: { attempt: '0123456789ab', startedAt: null, fresh: false },
+            },
+          ],
+        },
+      ],
+    ]);
+    const ctx: AutofixPrContextValue = {
+      watchIndex: indexAutofixPrWatches(lists, new Map([['', '/tmp/project']])),
+      lists,
+      error: null,
+      loaded: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+      canStartInWorkspace: () => true,
+      startInNewSession: vi.fn().mockResolvedValue(undefined),
+      openWatch: vi.fn().mockResolvedValue(undefined),
+    };
+    active.sessions = [
+      makeSession('s-statuses', {
+        prs: [
+          {
+            number: 301,
+            url: 'https://github.com/o/r/pull/301',
+            state: 'open',
+          },
+          {
+            number: 302,
+            url: 'https://github.com/o/r/pull/302',
+            state: 'open',
+          },
+          {
+            number: 303,
+            url: 'https://github.com/o/r/pull/303',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar({ autofixCtx: ctx });
+    await flushSidebar();
+
+    const menu = await openSessionMenu();
+    expect(menuItem(menu, 'PR #301 watch (Needs you (2))')).not.toBeUndefined();
+    expect(menuItem(menu, 'PR #302 watch (Fixing)')).not.toBeUndefined();
+    expect(menuItem(menu, 'PR #303 watch (Retrying)')).not.toBeUndefined();
+  });
 });

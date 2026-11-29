@@ -481,6 +481,43 @@ describe('WorkspaceSection label', () => {
     expect(
       tooltip?.querySelector('[data-testid="autofix-pr-action"]'),
     ).toBeNull();
+    // Positive control: the exact same permissiveCtx renders Autofix when readOnly is absent.
+    const { SessionDetailsTooltip } = await import('./SessionDetailsTooltip');
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={permissiveCtx}>
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'session-trusted-pr',
+                workspaceCwd: '/tmp/danger',
+                clientCount: 1,
+                prs: [
+                  {
+                    number: 77,
+                    url: 'https://github.com/o/r/pull/77',
+                    state: 'open',
+                  },
+                ],
+              }}
+              label="Trusted PR session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Trusted PR session</button>
+            </SessionDetailsTooltip>
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    const trustedTrigger = container.querySelector<HTMLElement>('button')!;
+    act(() => {
+      trustedTrigger.dispatchEvent(new Event('pointerover', { bubbles: true }));
+      vi.advanceTimersByTime(300);
+    });
+    expect(
+      document.querySelector('[data-testid="autofix-pr-action"]')?.textContent,
+    ).toBe('Autofix');
     vi.useRealTimers();
   });
 
