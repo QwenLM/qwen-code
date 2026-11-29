@@ -87,10 +87,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // merging the overload-indicator slice (#18054) adds the EN/ZH-CN overload
 // catalog entries (+483 bytes), bringing the merged tree to 2,160,929 bytes
 // (component CSS 1,911,270 bytes). Adding the Web Shell /autofix-pr entry
-// point EN/ZH-CN catalog entries (#18607) adds +4,217 bytes (component CSS
-// unchanged at 1,911,270 bytes), bringing the merged tree to 2,165,146 bytes.
-// Retain the house warning and hard-ceiling margins of 713 and 1,713 bytes
-// (2,165,859 / 2,166,859).
+// point EN/ZH-CN catalog entries (#18607) brings the merged tree from its
+// 2,159,198-byte base build to 2,165,146 bytes (+5,948 bytes; component CSS
+// unchanged at 1,911,270 bytes). Retain the house warning and hard-ceiling
+// margins of 713 and 1,713 bytes (2,165,859 / 2,166,859).
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_165_146;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes

@@ -182,6 +182,15 @@ describe('buildAutofixPrStartCommand', () => {
         inPlaceWatch: true,
         every: 5,
       }),
+    ).toBe(
+      '/autofix-pr https://github.com/o/r/pull/12 --in-place --watch --every 5',
+    );
+    expect(
+      buildAutofixPrStartCommand({
+        pr: 'https://github.com/o/r/pull/12',
+        inPlaceWatch: true,
+        every: 3,
+      }),
     ).toBe('/autofix-pr https://github.com/o/r/pull/12 --in-place --watch');
     expect(buildAutofixPrRestartCommand(watch({ inPlace: true }))).toBe(
       '/autofix-pr https://github.com/o/r/pull/12 --in-place --watch',
@@ -189,7 +198,8 @@ describe('buildAutofixPrStartCommand', () => {
     expect(buildAutofixPrRestartCommand(watch({ inPlace: false }))).toBe(
       '/autofix-pr https://github.com/o/r/pull/12',
     );
-    // R2-18: preserve non-default every, --no-reply, and instructions on restart.
+    // R2-18 + F1: preserve non-default every, --no-reply, and instructions on restart
+    // for both worktree and in-place watches.
     expect(
       buildAutofixPrRestartCommand(
         watch({
@@ -218,7 +228,7 @@ describe('buildAutofixPrStartCommand', () => {
         }),
       ),
     ).toBe(
-      '/autofix-pr https://github.com/o/r/pull/12 --in-place --watch --no-reply keep public API stable',
+      '/autofix-pr https://github.com/o/r/pull/12 --in-place --watch --every 30 --no-reply keep public API stable',
     );
     expect(nonEmptyCwd('  ')).toBeUndefined();
     expect(nonEmptyCwd('/w/a')).toBe('/w/a');

@@ -136,6 +136,12 @@ export function buildAutofixPrStartCommand(
   const parts = ['/autofix-pr', target];
   if (options.inPlaceWatch) {
     parts.push('--in-place', '--watch');
+    if (
+      options.every !== undefined &&
+      isValidAutofixPrWatchInterval(options.every)
+    ) {
+      parts.push('--every', String(options.every));
+    }
   } else {
     const mode = options.mode ?? 'watch';
     if (mode === 'once') {
