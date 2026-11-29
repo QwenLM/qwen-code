@@ -6783,9 +6783,15 @@ describe('qwen-triage verify hardening round 2', () => {
 
     // #12754: the sandbox lane had no JDK and left roughly 900 Java lines
     // unexecuted.
-    expect(flat).toContain('Java-centred PRs');
-    expect(flat).toContain('Measure `command -v java` first');
-    expect(flat).toContain(
+    // Scoped to its own bullet: the Scope selection runtime rule repeats the
+    // verdict fragment and would otherwise satisfy this guard on its own.
+    const javaBulletStart = flat.indexOf('**Java-centred PRs**');
+    const javaBulletEnd = flat.indexOf('## Artifact contract', javaBulletStart);
+    expect(javaBulletStart).toBeGreaterThan(-1);
+    expect(javaBulletEnd).toBeGreaterThan(javaBulletStart);
+    const javaBullet = flat.slice(javaBulletStart, javaBulletEnd);
+    expect(javaBullet).toContain('Measure `command -v java` first');
+    expect(javaBullet).toContain(
       'the verdict is `inconclusive`, never `merge-ready`',
     );
 
@@ -8574,10 +8580,11 @@ describe('qwen-triage verify hardening round 2', () => {
   // instance is checked against the repository so the example cannot rot.
   function scopeRule(start, end) {
     const flat = verifySkill.replace(/\s+/g, ' ');
-    const scope = flat.slice(
-      flat.indexOf('## Scope selection'),
-      flat.indexOf('## Method'),
-    );
+    const scopeStart = flat.indexOf('## Scope selection');
+    const scopeEnd = flat.indexOf('## Method', scopeStart);
+    expect(scopeStart).toBeGreaterThan(-1);
+    expect(scopeEnd).toBeGreaterThan(scopeStart);
+    const scope = flat.slice(scopeStart, scopeEnd);
     const from = scope.indexOf(start);
     expect(from).toBeGreaterThan(-1);
     const to = end ? scope.indexOf(end, from) : scope.length;
@@ -8631,15 +8638,21 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(rule).toContain(
       'a claim about SQL, transactions, locking, writer leases or recovery is not tested by the H2 battery',
     );
-    const profiles = [...rule.matchAll(/`([a-z0-9-]+)`/g)]
-      .map((match) => match[1])
-      .filter((name) => /-(integration|mysql|gates)$/.test(name));
-    expect(profiles).toEqual([
+    // Every profile the instance names must exist, whatever its suffix; the
+    // four that carry the MySQL and Hosted runtime must stay named.
+    const profileClause =
+      rule.match(/its real runtime is the (.+?) profiles\./)?.[1] ?? '';
+    const profiles = [...profileClause.matchAll(/`([a-z0-9-]+)`/g)].map(
+      (match) => match[1],
+    );
+    for (const name of [
       'mysql-integration',
       'hosted-harness-mysql',
       'hosted-harness-gates',
       'o4-mysql-gates',
-    ]);
+    ]) {
+      expect(profiles).toContain(name);
+    }
     const verificationPom = readFileSync(
       'packages/managed-agent-server/verification/pom.xml',
       'utf8',
@@ -8652,7 +8665,7 @@ describe('qwen-triage verify hardening round 2', () => {
   it('names every triggered suite the round cannot run', () => {
     const rule = scopeRule(
       '**Name every triggered suite the round cannot run.**',
-      "**Module instructions bind the evidence, not the round's budget.**",
+      '**Module instructions bind the round, its budget included.**',
     );
     expect(rule).toContain(
       'A toolchain or service missing from the round is never evidence that nothing needed it',
@@ -8693,11 +8706,10 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(rule).toContain(
       'so a round with no JDK lists that job under _Not covered_ for a diff under those paths even when no Java changed',
     );
-    const daemonJob = sdkJavaWorkflow.slice(
-      sdkJavaWorkflow.indexOf('\n  daemon-e2e:\n'),
-    );
-    expect(daemonJob).toMatch(
-      /^\n {2}daemon-e2e:\n {4}if: "\$\{\{ inputs\.tier != 'fast' \|\| inputs\.coverage == 'daemon' \|\| inputs\.coverage == 'both' \}\}"\n {4}name: 'Real daemon E2E \/ Java 11'\n/,
+    const daemonJob = parse(sdkJavaWorkflow).jobs['daemon-e2e'];
+    expect(daemonJob.name).toBe('Real daemon E2E / Java 11');
+    expect(daemonJob.if).toBe(
+      "${{ inputs.tier != 'fast' || inputs.coverage == 'daemon' || inputs.coverage == 'both' }}",
     );
 
     // The script reads NUL-separated paths, so a round that feeds it a
@@ -8726,19 +8738,30 @@ describe('qwen-triage verify hardening round 2', () => {
     );
   });
 
-  it('lets module instructions bind the evidence but not the round budget', () => {
+  // The module caps local verification "including invoked skills" unless the
+  // user explicitly sets another budget, so a bare invocation cannot lift it.
+  it('keeps a module budget cap the user has not lifted', () => {
     const rule = scopeRule(
-      "**Module instructions bind the evidence, not the round's budget.**",
+      '**Module instructions bind the round, its budget included.**',
     );
     expect(rule).toContain(
-      'When such a cap yields to a budget the user sets, invoking this skill is that budget',
+      'Invoking this skill is a request for verification, not a budget statement',
     );
     expect(rule).toContain(
-      'a cap that admits no exception is followed, and what it left out goes under _Not covered_',
+      'a cap the user has not lifted governs the verification it covers, a budget the user states for the round replaces it',
     );
-    expect(rule).toContain("The module's evidence rules still bind");
+    expect(rule).toContain(
+      'the round never grants itself more than the environment contract allows',
+    );
+    expect(rule).toContain(
+      'Whatever the governing budget left out goes under _Not covered_, and the methodology names that budget',
+    );
+    expect(rule).toContain("The module's evidence rules bind too");
     expect(rule).toContain(
       "the round follows the base revision's copy, reviews the head's edit as part of the diff, and says so in the report",
+    );
+    expect(verifySkill.replace(/\s+/g, ' ')).not.toContain(
+      'invoking this skill is that budget',
     );
 
     const moduleAgents = readFileSync(
@@ -8748,6 +8771,29 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(moduleAgents).toContain('including invoked skills');
     expect(moduleAgents).toContain(
       'Unless the user explicitly sets another budget',
+    );
+  });
+
+  // A rule that asks for report content the structure contract never lists
+  // can be met in full while the report still omits it.
+  it('asks the report structure for what the runtime rules require', () => {
+    const flat = verifySkill.replace(/\s+/g, ' ');
+    const start = flat.indexOf('### report.md structure');
+    const end = flat.indexOf('## Hard rules', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const structure = flat.slice(start, end);
+    expect(structure).toContain(
+      '**Central claim + A/B table** (cells, oracles, the runtime each cell ran on, head vs control counts)',
+    );
+    expect(structure).toContain(
+      'one row per claim whose real runtime the round did not run, naming the lane or profile that owns that runtime',
+    );
+    expect(structure).toContain(
+      'one row per CI suite the diff triggers that the round could not run, naming its workflow and job',
+    );
+    expect(structure).toContain(
+      "the time budget that governed the round (the environment contract's, a module cap, or one the user stated)",
     );
   });
 });

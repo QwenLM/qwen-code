@@ -1755,17 +1755,18 @@ its input on NUL: the gate pipes it the output of
 touching `packages/cli/src/serve/` and design docs classified as `daemon`
 that way, and as `none` from a newline-separated list.
 
-**Module instructions bind the evidence, not the round's budget.** A nested
-`AGENTS.md` may cap local verification time for everyday changes, sometimes
-naming invoked skills. When such a cap yields to a budget the user sets,
-invoking this skill is that budget, and the round runs on the environment
-contract's budget; a cap that admits no exception is followed, and what it
-left out goes under _Not covered_. The module's evidence rules still bind —
-which checks a change requires, environment preflight, isolated dependency
-caches, which full profiles stay with CI — and they feed the runtime rule
-above. When the diff edits those instructions, the round follows the base
-revision's copy, reviews the head's edit as part of the diff, and says so in
-the report.
+**Module instructions bind the round, its budget included.** A nested
+`AGENTS.md` may cap local verification time, sometimes naming invoked skills.
+Invoking this skill is a request for verification, not a budget statement: a
+cap the user has not lifted governs the verification it covers, a budget the
+user states for the round replaces it, and the round never grants itself
+more than the environment contract allows. Whatever the governing budget
+left out goes under _Not covered_, and the methodology names that budget.
+The module's evidence rules bind too — which checks a change requires,
+environment preflight, isolated dependency caches, which full profiles stay
+with CI — and they feed the runtime rule above. When the diff edits those
+instructions, the round follows the base revision's copy, reviews the head's
+edit as part of the diff, and says so in the report.
 
 ## Method
 
@@ -2997,7 +2998,8 @@ the report what the count holds.
    fold and scroll the entire report to reach the one section written for
    them. Cite the tables below by name instead of restating their numbers in
    prose: a number written twice is a number that can disagree with itself.
-3. **Central claim + A/B table** (cells, oracles, head vs control counts).
+3. **Central claim + A/B table** (cells, oracles, the runtime each cell ran
+   on, head vs control counts).
    Reference the capture of those cells here by its filename — a table with
    no witness beside it is the shape every report has had so far.
 4. **Existing review findings**, from `review-threads.json`: one row per
@@ -3074,7 +3076,11 @@ the report what the count holds.
    or a detached linked worktree after `git worktree prune`) so the suggested
    fix does not seed the next round's defect.
 7. **Not covered** — every claim, surface, or gate you skipped. A silent cap
-   reads as "covered everything"; never allow that. When something failed to
+   reads as "covered everything"; never allow that. It also carries one row
+   per claim whose real runtime the round did not run, naming the lane or
+   profile that owns that runtime, and one row per CI suite the diff
+   triggers that the round could not run, naming its workflow and job (both
+   from Scope selection). When something failed to
    run rather than being skipped by choice, **prove it was environmental
    before saying so**: boot the identical thing on base and on head and show
    both fail the same way (an A/A control). "The dev harness renders blank —
@@ -3097,8 +3103,10 @@ the report what the count holds.
    the issue reported, not the model-side degradation that produces it" —
    because a reader otherwise credits the report with an end-to-end
    reproduction it never had.
-8. **Methodology** — one paragraph: environment, how each harness drove the
-   code, where the raw logs live. Open it with a `**Boundary.**` line naming
+8. **Methodology** — one paragraph: environment, the time budget that
+   governed the round (the environment contract's, a module cap, or one the
+   user stated), how each harness drove the code, where the raw logs live.
+   Open it with a `**Boundary.**` line naming
    the boundary the round ran in — the image and network policy, or the
    maintainer's recorded waiver. Write it from what you know at report
    time: on the CI path and the container recipe the operator writes
