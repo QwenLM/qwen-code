@@ -222,7 +222,9 @@ def validate_input_manifest(manifest, max_bundle_bytes=MAX_BUNDLE_BYTES):
 
 
 def cmd_fetch_inputs(args):
-    max_bundle_bytes = args.max_bundle_bytes
+    # guest-runner calls this helper with its own Namespace, which omits the
+    # CLI-only flag; the default keeps that path on the guest ceiling.
+    max_bundle_bytes = getattr(args, "max_bundle_bytes", DEFAULT_MAX_BUNDLE_BYTES)
     if max_bundle_bytes <= 0:
         raise ValueError(f"--max-bundle-bytes must be positive (got {max_bundle_bytes})")
     if max_bundle_bytes > MAX_BUNDLE_BYTES:
