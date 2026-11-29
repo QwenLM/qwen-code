@@ -1019,6 +1019,38 @@ describe('ExtensionStore', () => {
     expect(await store.readSnapshot()).toEqual(declared);
   });
 
+  it('does not import legacy global activation into versioned slots during a batch mutation', async () => {
+    const { store, identity } = await initStore('a'.repeat(64));
+    const versioned = {
+      id: 'b'.repeat(64),
+      name: identity.name,
+      versionSlot: '2.0.0',
+    };
+    await store.ensureInitialized([identity, versioned]);
+    await store.setDefaultActivation(identity, 'disabled');
+    await writeProjection({ demo: rules('/*') });
+    await shiftProjectionMtime(10_000);
+
+    const snapshot = await store.setDefaultActivations(
+      [{ id: 'c'.repeat(64), name: 'unrelated' }],
+      'disabled',
+    );
+
+    expect(snapshot.extensions[identity.id]?.defaultActivation).toBe('enabled');
+    expect(snapshot.extensions[versioned.id]?.defaultActivation).toBe(
+      'disabled',
+    );
+    expect(snapshot.extensions[versioned.id]?.legacyPathRules).toBeUndefined();
+    expect(
+      store.getActivation(
+        snapshot,
+        versioned.id,
+        versioned.name,
+        workspacePath('other'),
+      ).effective,
+    ).toBe('disabled');
+  });
+
   it('rejects an empty batch without materializing store state', async () => {
     const legacy = { demo: rules('!/work/*', '/work/enabled/*') };
     await writeProjection(legacy);
@@ -1061,6 +1093,11 @@ describe('ExtensionStore', () => {
     await store.ensureInitialized([primary, sibling]);
     await store.setDefaultActivation(primary, 'disabled');
     await store.setWorkspaceActivation(sibling, workspacePath('a'), 'enabled');
+    await store.setWorkspaceActivation(
+      primary,
+      workspacePath('explicit'),
+      'disabled',
+    );
 
     const snapshot = await store.setDefaultActivation(primary, 'enabled');
 
@@ -1068,6 +1105,28 @@ describe('ExtensionStore', () => {
       defaultActivation: 'disabled',
       workspaceOverrides: { [workspacePath('a')]: 'disabled' },
     });
+    expect(
+      store.getActivation(
+        snapshot,
+        primary.id,
+        primary.name,
+        workspacePath('a'),
+      ).effective,
+    ).toBe('enabled');
+    expect(
+      store.getWorkspaceExtensionId(snapshot, primary.name, workspacePath('a')),
+    ).toBe(primary.id);
+    expect(
+      snapshot.extensions[primary.id]?.workspaceReplacements,
+    ).toBeUndefined();
+    expect(
+      store.getActivation(
+        snapshot,
+        primary.id,
+        primary.name,
+        workspacePath('explicit'),
+      ).effective,
+    ).toBe('disabled');
   });
 
   it('clears a sibling rule that would keep it enabled at user scope', async () => {

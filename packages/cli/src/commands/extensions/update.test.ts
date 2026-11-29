@@ -19,7 +19,7 @@ const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
 vi.mock('./utils.js', () => ({
   getExtensionManager: vi.fn().mockResolvedValue({
-    getLoadedExtensions: mockGetLoadedExtensions,
+    getExtensionsForUpdate: mockGetLoadedExtensions,
     updateExtension: mockUpdateExtension,
     checkForAllExtensionUpdates: mockCheckForAllExtensionUpdates,
     updateAllUpdatableExtensions: mockUpdateAllUpdatableExtensions,

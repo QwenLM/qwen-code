@@ -162,6 +162,7 @@ export interface ExtensionSettingsPathOptions {
   workspaceDir?: string;
   extensionDir?: string;
   workspaceEnvFilePath?: string;
+  userSettingsDir?: string;
 }
 
 const getKeychainStorageName = (
@@ -170,6 +171,9 @@ const getKeychainStorageName = (
   scope: ExtensionSettingScope,
   options?: ExtensionSettingsPathOptions,
 ): string => {
+  if (scope === ExtensionSettingScope.USER && options?.userSettingsDir) {
+    return `Qwen Code Extensions ${extensionName} user ${path.resolve(options.userSettingsDir)}`;
+  }
   const base = `Qwen Code Extensions ${extensionName} ${extensionId}`;
   if (scope === ExtensionSettingScope.WORKSPACE) {
     const workspaceDir = options?.workspaceDir ?? process.cwd();
@@ -192,8 +196,9 @@ const getEnvFilePath = (
       )
     );
   }
-  if (options?.extensionDir) {
-    return path.join(options.extensionDir, EXTENSION_SETTINGS_FILENAME);
+  const userDir = options?.userSettingsDir ?? options?.extensionDir;
+  if (userDir) {
+    return path.join(userDir, EXTENSION_SETTINGS_FILENAME);
   }
   return new ExtensionStorage(extensionName).getEnvFilePath();
 };
@@ -345,12 +350,7 @@ export async function prepareWorkspaceExtensionSettings(
   validateExtensionSettingEnvVars(config.settings);
   if (!config.settings?.length) return;
   const scope = ExtensionSettingScope.WORKSPACE;
-  const existing = await getScopedEnvContents(
-    config,
-    extensionId,
-    scope,
-    options,
-  );
+  const existing = await getEnvContents(config, extensionId, options);
   const answers = new Map<string, string>();
   for (const setting of config.settings) {
     if (!Object.hasOwn(existing, setting.envVar)) {
@@ -444,7 +444,10 @@ export async function getScopedEnvContents(
   const keychain = new HybridTokenStorage(serviceName);
   const selector =
     scope === ExtensionSettingScope.USER
-      ? await readSettingsSelector(extensionName, options?.extensionDir)
+      ? await readSettingsSelector(
+          extensionName,
+          options?.userSettingsDir ?? options?.extensionDir,
+        )
       : undefined;
   const settingsStorage = selector
     ? createSelectedStorage(serviceName, selector.backend)
@@ -550,7 +553,10 @@ export async function updateSetting(
   if (settingToUpdate.sensitive) {
     const selector =
       scope === ExtensionSettingScope.USER
-        ? await readSettingsSelector(extensionName, options?.extensionDir)
+        ? await readSettingsSelector(
+            extensionName,
+            options?.userSettingsDir ?? options?.extensionDir,
+          )
         : undefined;
     const settingsStorage = selector
       ? createSelectedStorage(serviceName, selector.backend)

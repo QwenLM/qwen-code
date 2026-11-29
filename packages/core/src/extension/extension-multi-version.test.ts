@@ -9,11 +9,20 @@ import * as fsSync from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ExtensionManager, SettingScope } from './extensionManager.js';
-import { ExtensionStore } from './extension-store.js';
+import {
+  ExtensionManager,
+  ExtensionUpdateState,
+  SettingScope,
+  type ExtensionUpdateStatus,
+} from './extensionManager.js';
+import {
+  canonicalizeWorkspacePath,
+  ExtensionStore,
+} from './extension-store.js';
 import {
   ExtensionSettingScope,
   getScopedEnvContents,
+  updateSetting,
 } from './extensionSettings.js';
 
 // User-scope activation is recorded as a recursive rule rooted at the home
@@ -191,7 +200,7 @@ describe('single-store multi-version extensions', () => {
       undefined,
       { scope: 'workspace', workspacePath: wsB },
     );
-    await mgrB.disableExtension('foo', SettingScope.User, wsB);
+    await mgrB.disableExtension('foo', SettingScope.Workspace, wsB);
     await Promise.all([mgrA.refreshCache(), mgrB.refreshCache()]);
     expect(mgrA.getLoadedExtensions().filter((e) => e.isActive)).toHaveLength(
       1,
@@ -212,14 +221,156 @@ describe('single-store multi-version extensions', () => {
         .map((e) => e.version),
     ).toEqual(['3.0.0']);
     await mgrA.uninstallExtensionById(v1.id, false);
-    await mgrB.disableExtension('foo', SettingScope.User, wsB);
+    await mgrB.disableExtension('foo', SettingScope.Workspace, wsB);
     expect(
       mgrB.getAllLoadedExtensions().filter((e) => e.isActive),
     ).toHaveLength(0);
-    await mgrB.enableExtension('foo', SettingScope.User, wsB);
+    await mgrB.enableExtension('foo', SettingScope.Workspace, wsB);
     expect(mgrB.getLoadedExtensions()).toMatchObject([
       { version: '3.0.0', isActive: true },
     ]);
+  });
+
+  it('does not pin the invoking workspace during a user-scope activation', async () => {
+    const { sourcesDir, wsA, wsB, store, makeManager } = await setupHarness();
+    const source = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');
+    const a = await makeManager(wsA);
+    const installed = await a.installExtension(
+      { type: 'local', source },
+      undefined,
+      undefined,
+      wsA,
+      undefined,
+      { scope: 'workspace', workspacePath: wsA },
+    );
+    await a.enableExtension('foo', SettingScope.User, wsB);
+    const canonicalB = canonicalizeWorkspacePath(wsB);
+    let snapshot = await store.readSnapshot();
+    expect(
+      snapshot.extensions[installed.id]?.workspaceOverrides[canonicalB],
+    ).toBeUndefined();
+    await a.disableExtension('foo', SettingScope.User, wsB);
+    snapshot = await store.readSnapshot();
+    expect(
+      snapshot.extensions[installed.id]?.workspaceOverrides[canonicalB],
+    ).toBeUndefined();
+    expect(
+      store.getActivation(snapshot, installed.id, installed.name, wsA)
+        .effective,
+    ).toBe('enabled');
+  });
+
+  it('updates the primary while the runtime continues to select a workspace version', async () => {
+    const { sourcesDir, wsA, makeManager } = await setupHarness();
+    const source = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');
+    const slotSource = await createLocalExtensionSource(
+      sourcesDir,
+      'foo',
+      '2.0.0',
+    );
+    const manager = await makeManager(wsA);
+    const primary = await manager.installExtension({ type: 'local', source });
+    const slot = await manager.installExtension(
+      { type: 'local', source: slotSource },
+      undefined,
+      undefined,
+      wsA,
+      undefined,
+      { scope: 'workspace', workspacePath: wsA },
+    );
+    await fs.writeFile(
+      path.join(source, 'qwen-extension.json'),
+      JSON.stringify({ name: 'foo', version: '1.1.0' }),
+    );
+    expect(
+      manager.getLoadedExtensions().map((extension) => extension.id),
+    ).toEqual([slot.id]);
+    expect(
+      manager.getExtensionsForUpdate().map((extension) => extension.id),
+    ).toEqual([primary.id]);
+    const states = new Map<string, ExtensionUpdateStatus>();
+    await manager.checkForAllExtensionUpdates((name, status) =>
+      states.set(name, { status, processed: true }),
+    );
+    expect(states.get('foo')?.status).toBe(
+      ExtensionUpdateState.UPDATE_AVAILABLE,
+    );
+    const updates = await manager.updateAllUpdatableExtensions(
+      states,
+      () => {},
+      false,
+    );
+    expect(updates).toMatchObject([{ name: 'foo', updatedVersion: '1.1.0' }]);
+    expect(
+      manager.getLoadedExtensions().map((extension) => extension.id),
+    ).toEqual([slot.id]);
+  });
+
+  it('keeps user settings when replacing and pruning a versioned artifact', async () => {
+    const { sourcesDir, wsA, makeManager } = await setupHarness();
+    const settings = [
+      { name: 'Mode', description: 'Mode', envVar: 'APP_MODE' },
+    ];
+    const firstSource = await createLocalExtensionSource(
+      sourcesDir,
+      'foo',
+      '1.0.0',
+      { settings },
+    );
+    const nextSource = await createLocalExtensionSource(
+      sourcesDir,
+      'foo',
+      '2.0.0',
+      { settings },
+    );
+    const manager = await makeManager(wsA);
+    const first = await manager.installExtension(
+      { type: 'local', source: firstSource },
+      undefined,
+      undefined,
+      wsA,
+      undefined,
+      { scope: 'workspace', workspacePath: wsA },
+    );
+    const options = {
+      userSettingsDir: manager.getUserSettingsDirectory('foo'),
+    };
+    await updateSetting(
+      first.config,
+      first.id,
+      'APP_MODE',
+      async () => 'shared-user',
+      ExtensionSettingScope.USER,
+      options,
+    );
+    const prompt = vi.fn(async () => 'unexpected-workspace-override');
+    const next = await manager.installExtension(
+      { type: 'local', source: nextSource },
+      undefined,
+      prompt,
+      wsA,
+      undefined,
+      { scope: 'workspace', workspacePath: wsA },
+    );
+    expect(prompt).not.toHaveBeenCalled();
+    expect(fsSync.existsSync(first.installDir ?? first.path)).toBe(false);
+    expect(
+      await getScopedEnvContents(
+        next.config,
+        next.id,
+        ExtensionSettingScope.USER,
+        options,
+      ),
+    ).toEqual({ APP_MODE: 'shared-user' });
+    await manager.uninstallExtensionById(next.id, false);
+    expect(
+      await getScopedEnvContents(
+        next.config,
+        next.id,
+        ExtensionSettingScope.USER,
+        options,
+      ),
+    ).toEqual({ APP_MODE: 'shared-user' });
   });
 
   it('rejects an unqualified uninstall from a workspace that selected neither version', async () => {

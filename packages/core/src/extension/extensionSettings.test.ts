@@ -126,6 +126,50 @@ describe('extensionSettings', () => {
   });
   const userContents = (config: ExtensionConfig) =>
     getScopedEnvContents(config, ID, ExtensionSettingScope.USER);
+
+  it('shares user secrets across version ids while keeping workspace secrets isolated', async () => {
+    const config = extConfig([setting(1, { sensitive: true })]);
+    const options = {
+      userSettingsDir: path.join(
+        tempHomeDir,
+        'extension-store',
+        'user-settings',
+        config.name,
+      ),
+      workspaceDir: tempWorkspaceDir,
+      workspaceEnvFilePath: path.join(tempHomeDir, 'workspace.env'),
+    };
+    await updateSetting(
+      config,
+      'version-a',
+      'VAR1',
+      async () => 'user-secret',
+      ExtensionSettingScope.USER,
+      options,
+    );
+    await updateSetting(
+      config,
+      'version-a',
+      'VAR1',
+      async () => 'workspace-secret',
+      ExtensionSettingScope.WORKSPACE,
+      options,
+    );
+    expect(
+      await getScopedEnvContents(
+        config,
+        'version-b',
+        ExtensionSettingScope.USER,
+        options,
+      ),
+    ).toEqual({ VAR1: 'user-secret' });
+    expect(await getEnvContents(config, 'version-a', options)).toEqual({
+      VAR1: 'workspace-secret',
+    });
+    expect(await getEnvContents(config, 'version-b', options)).toEqual({
+      VAR1: 'user-secret',
+    });
+  });
   /** Prepare settings into `envFile` with keychain mutations deferred until commit. */
   const stage = (
     config: ExtensionConfig,

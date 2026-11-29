@@ -87,6 +87,10 @@ Because multiple workspaces can share an immutable version slot under `extension
 
 Copied versioned artifacts omit the source's root settings and install sidecars. For content-addressed sources, symlink targets contribute to the digest when the install copies their contents.
 
+User-scoped settings for versioned installs are shared across versions of the same extension name. Non-sensitive values live in `extension-store/user-settings/<name>/.env`; sensitive values use a stable Keychain namespace based on that settings directory, not the version ID. Switching, uninstalling, or pruning version slots retains these user settings. Workspace settings still override user settings and remain isolated by version and workspace. Installation prompts only for settings missing from both layers. Primary installs retain their existing settings storage.
+
+User-scope activation keeps the existing home-rooted path-rule semantics and does not create an exact override for the invoking workspace. Update commands prefer the primary install for each name even when the workspace runs a versioned override.
+
 ### Version Pruning and Garbage Collection
 
 - **Automatic cleanup on version switch**: After committing a new versioned workspace install, `ExtensionStore.pruneUnusedVersions()` removes any versioned slot (`policy.versionSlot !== undefined`) that has `defaultActivation === 'disabled'`, no workspace or skill-workspace references, and no legacy path rules. Primary installs in `<QWEN_HOME>/extensions/<name>/` are never auto-pruned.

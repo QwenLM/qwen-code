@@ -43,7 +43,7 @@ const updateWarningOutput = (info: ExtensionUpdateInfo) =>
 
 export async function handleUpdate(args: UpdateArgs) {
   const extensionManager = await getExtensionManager();
-  const extensions = extensionManager.getLoadedExtensions();
+  const extensions = extensionManager.getExtensionsForUpdate();
 
   if (args.name) {
     try {

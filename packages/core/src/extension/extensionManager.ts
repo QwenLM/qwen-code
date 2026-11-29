@@ -815,7 +815,6 @@ export class ExtensionManager {
           { id: extension.id, name: extension.name },
           scopePath,
           'enabled',
-          this.isVersionedExtensionFamily(extension) ? currentDir : undefined,
         );
       }
       onCommitted?.(snapshot.generation);
@@ -867,7 +866,6 @@ export class ExtensionManager {
           { id: extension.id, name: extension.name },
           scopePath,
           'disabled',
-          this.isVersionedExtensionFamily(extension) ? currentDir : undefined,
         );
       }
       onCommitted?.(snapshot.generation);
@@ -929,6 +927,10 @@ export class ExtensionManager {
     workspacePath: string = this.workspaceDir,
   ): string {
     return this.extensionStore.workspaceEnvFilePath(extensionId, workspacePath);
+  }
+
+  getUserSettingsDirectory(extensionName: string): string {
+    return this.extensionStore.userSettingsDirectory(extensionName);
   }
 
   async pruneUnusedVersions(
@@ -1352,13 +1354,6 @@ export class ExtensionManager {
     return (
       candidates.find((extension) => extension.isActive) ??
       candidates.findLast((extension) => extension.versionSlot)
-    );
-  }
-
-  private isVersionedExtensionFamily(extension: Extension): boolean {
-    return this.getAllLoadedExtensions().some(
-      (candidate) =>
-        candidate.name === extension.name && !!candidate.versionSlot,
     );
   }
 
@@ -2003,6 +1998,19 @@ export class ExtensionManager {
       this.getAllLoadedExtensions(),
       this.storeSnapshot,
     );
+  }
+
+  getExtensionsForUpdate(): Extension[] {
+    const byName = new Map(
+      this.getLoadedExtensions().map((extension) => [
+        extension.name,
+        extension,
+      ]),
+    );
+    for (const extension of this.getAllLoadedExtensions()) {
+      if (!extension.versionSlot) byName.set(extension.name, extension);
+    }
+    return [...byName.values()];
   }
 
   selectWorkspaceExtensions(
@@ -3193,6 +3201,8 @@ export class ExtensionManager {
                 requestSetting || this.requestSetting || promptForSetting,
                 {
                   workspaceDir: initialActivation.workspacePath,
+                  userSettingsDir:
+                    this.extensionStore.userSettingsDirectory(newExtensionName),
                   workspaceEnvFilePath:
                     this.extensionStore.workspaceEnvFilePath(
                       extensionId,
@@ -3246,6 +3256,10 @@ export class ExtensionManager {
               extensionDir: previous?.installDir ?? destinationPath,
               ...(previous?.versionSlot
                 ? {
+                    userSettingsDir:
+                      this.extensionStore.userSettingsDirectory(
+                        newExtensionName,
+                      ),
                     workspaceEnvFilePath:
                       this.extensionStore.workspaceEnvFilePath(
                         extensionId,
@@ -4059,7 +4073,7 @@ export class ExtensionManager {
     schedule: <T>(task: () => Promise<T>) => Promise<T> = async (task) =>
       await task(),
   ): Promise<void> {
-    const extensions = this.getLoadedExtensions();
+    const extensions = this.getExtensionsForUpdate();
     const promises: Array<Promise<void>> = [];
     for (const extension of extensions) {
       if (!extension.installMetadata) {
@@ -4174,7 +4188,7 @@ export class ExtensionManager {
     callback: (extensionName: string, state: ExtensionUpdateState) => void,
     enableExtensionReloading: boolean = true,
   ): Promise<ExtensionUpdateInfo[]> {
-    const extensions = this.getLoadedExtensions();
+    const extensions = this.getExtensionsForUpdate();
     return (
       await Promise.all(
         extensions

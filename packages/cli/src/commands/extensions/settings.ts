@@ -65,6 +65,9 @@ const setCommand: CommandModule<object, SetArgs> = {
               extension.id,
               workspaceDir,
             ),
+            userSettingsDir: extensionManager.getUserSettingsDirectory(
+              extension.name,
+            ),
           }
         : {}),
     };
@@ -121,6 +124,9 @@ const listCommand: CommandModule<object, ListArgs> = {
             workspaceEnvFilePath: extensionManager.getWorkspaceEnvFilePath(
               extension.id,
               workspaceDir,
+            ),
+            userSettingsDir: extensionManager.getUserSettingsDirectory(
+              extension.name,
             ),
           }
         : {}),
