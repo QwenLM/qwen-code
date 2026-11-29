@@ -14987,4 +14987,43 @@ describe('qwen-triage workflow-command containment', () => {
       expect(resume).toBeGreaterThan(capture);
     },
   );
+
+  it('keeps the unbroken legacy marker out of the workflow and this file', () => {
+    // Without this, restoring the marker to a single literal would keep every
+    // other test green while turning these two files back into the trigger:
+    // a round that quotes them streams their bytes into the same scanner, and
+    // the legacy form matches mid-line. Run 46318837199 red that way. Prose
+    // spells the marker with a space; runtime uses assemble it (see MARKER).
+    // The `::cmd::` form is exempt because it needs a line start, which is why
+    // `echo "::error::…"` in the step bodies is harmless when quoted.
+    const registered = [
+      'add-mask',
+      'add-matcher',
+      'add-path',
+      'debug',
+      'echo',
+      'endgroup',
+      'error',
+      'group',
+      'notice',
+      'remove-matcher',
+      'save-state',
+      'set-env',
+      'set-output',
+      'stop-commands',
+      'warning',
+    ];
+    const legacy = new RegExp('##\\[(' + registered.join('|') + ')\\]');
+    for (const path of [
+      '.github/workflows/qwen-triage.yml',
+      'scripts/tests/qwen-triage-workflow.test.js',
+    ]) {
+      const text = readFileSync(path, 'utf8');
+      const hit = text.match(legacy);
+      expect(hit, `${path} carries an executable marker`).toBe(null);
+    }
+    // The assembled form still has to produce the real marker, or the guard
+    // tests above would be asserting against a string nothing ever emits.
+    expect(MARKER).toBe('##[' + 'add-matcher]');
+  });
 });
