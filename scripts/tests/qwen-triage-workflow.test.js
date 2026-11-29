@@ -14200,4 +14200,145 @@ describe('qwen-triage automatic verify on push', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // Pre-screening docs/assets-only PRs inside `authorize` avoids spawning a
+  // verify container + ubuntu-latest publish-verify job just to exit silently.
+  // Its regexes must stay byte-identical to verify's Resolve PR step, and any
+  // API error or 3,000-file truncation must fail open to the verify lane.
+  it('pre-screens docs-only PRs in authorize with rules identical to Resolve PR', () => {
+    const authScript = step('Check principal write permission')
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    expect(authScript && resolveScript).toBeTruthy();
+
+    // Pin rule parity between authorize and verify/Resolve PR.
+    const extractRules = (src) => ({
+      behavioral: src.match(/grep -qE '([^']+)'/)?.[1],
+      inert: src.match(/grep -qvE '([^']+)'/)?.[1],
+    });
+    const authRules = extractRules(authScript);
+    const resolveRules = extractRules(resolveScript);
+    expect(authRules.behavioral).toBeTruthy();
+    expect(authRules.inert).toBeTruthy();
+    expect(authRules).toEqual(resolveRules);
+
+    const dir = mkdtempSync(join(tmpdir(), 'verify-auth-docs-'));
+    try {
+      const filesOut = join(dir, 'files.txt');
+      writeFileSync(
+        join(dir, 'gh'),
+        [
+          '#!/usr/bin/env bash',
+          'case "$*" in',
+          '  *collaborators/*) echo write; exit 0 ;;',
+          '  *pulls/*/files*)',
+          '    if [ -n "${STUB_FILES_FAIL:-}" ]; then exit 1; fi',
+          '    cat "$FILES_OUT"; exit 0 ;;',
+          'esac',
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      let n = 0;
+      const run = (files, env = {}) => {
+        const temp = join(dir, `t${n}`);
+        const out = join(dir, `out-${n}`);
+        mkdirSync(temp, { recursive: true });
+        n += 1;
+        writeFileSync(out, '');
+        writeFileSync(filesOut, files.join('\n') + (files.length ? '\n' : ''));
+        const res = spawnSync('bash', ['-c', authScript], {
+          cwd: temp,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${dir}:${process.env.PATH}`,
+            FILES_OUT: filesOut,
+            GH_TOKEN: 'x',
+            GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+            GITHUB_OUTPUT: out,
+            GITHUB_STEP_SUMMARY: '/dev/null',
+            RUNNER_TEMP: temp,
+            EVENT_NAME: 'pull_request_target',
+            PR_ACTION: 'synchronize',
+            PR_NUMBER: '7',
+            PR_AUTHOR: 'maintainer',
+            PR_DRAFT: 'false',
+            PR_HEAD_REPO: 'QwenLM/qwen-code',
+            IS_PR: 'false',
+            ISSUE_NUMBER: '',
+            ISSUE_AUTHOR: '',
+            COMMENT_USER: '',
+            COMMENT_BODY: '',
+            TMUX_PR: '',
+            VERIFY_ON_PUSH_DISABLED: '',
+            ...env,
+          },
+        });
+        expect(res.status, res.stderr).toBe(0);
+        const lines = readFileSync(out, 'utf8').trim().split('\n');
+        const val = (k) =>
+          lines
+            .filter((l) => l.startsWith(`${k}=`))
+            .pop()
+            ?.slice(k.length + 1) ?? '';
+        return {
+          shouldRun: val('should_run'),
+          lane: val('verify_lane'),
+          trust: val('verify_trust'),
+        };
+      };
+
+      // Pure docs/assets: skipped on synchronize and opened, without touching
+      // triage's should_run=true on opened.
+      const docsSync = run(['docs/guide.md', 'README.txt', 'assets/fig.png']);
+      expect(docsSync.lane).toBe('');
+      expect(docsSync.trust).toBe('');
+      expect(docsSync.shouldRun).toBe('false');
+
+      const docsOpened = run(['docs/guide.md'], { PR_ACTION: 'opened' });
+      expect(docsOpened.lane).toBe('');
+      expect(docsOpened.shouldRun).toBe('true');
+
+      // Behavioral markdown/YAML paths and code files MUST NOT be skipped.
+      for (const list of [
+        ['.qwen/skills/verify-pr/SKILL.md'],
+        ['.github/workflows/ci.yml'],
+        ['scripts/notes.md'],
+        ['docs/a.md', 'packages/core/src/x.ts'],
+      ]) {
+        const r = run(list);
+        expect(r.lane, list.join(',')).toBe('true');
+        expect(r.trust, list.join(',')).toBe('trusted');
+      }
+
+      // API failure and GitHub's 3,000-file truncation both fail open so a
+      // code PR is never silently dropped.
+      expect(run([], { STUB_FILES_FAIL: '1' }).lane).toBe('true');
+      const capped = Array.from({ length: 3000 }, (_, i) => `docs/f${i}.md`);
+      expect(run(capped).lane).toBe('true');
+
+      // Manual `@qwen-code /verify` on a docs-only PR is unaffected: an
+      // explicit requester still gets the `not run — n/a` notice.
+      const manualDocs = run(['docs/guide.md'], {
+        EVENT_NAME: 'issue_comment',
+        PR_ACTION: '',
+        PR_AUTHOR: '',
+        PR_HEAD_REPO: '',
+        PR_DRAFT: '',
+        IS_PR: 'true',
+        ISSUE_NUMBER: '7',
+        ISSUE_AUTHOR: 'maintainer',
+        COMMENT_USER: 'maintainer',
+        COMMENT_BODY: '@qwen-code /verify',
+      });
+      expect(manualDocs.shouldRun).toBe('true');
+      expect(manualDocs.lane).toBe('true');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

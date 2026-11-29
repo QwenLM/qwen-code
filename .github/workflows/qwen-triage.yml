@@ -300,6 +300,25 @@ jobs:
             fi
             case "$author_perm" in
               admin|maintain|write)
+                # Pre-screen docs/assets-only PRs BEFORE spawning the verify
+                # container and the ubuntu-latest publish-verify job (which
+                # would otherwise run just to exit silently on verdict=n/a).
+                # Uses the exact same path + extension rules as verify's
+                # Resolve PR step (pinned identical by test). Any API error,
+                # empty listing, or 3,000-file API cap fails open to the
+                # verify lane so a code PR is never silently skipped here.
+                if pr_files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[].filename' 2>/dev/null)" &&
+                  [ -n "$pr_files" ]; then
+                  file_count="$(printf '%s\n' "$pr_files" | wc -l | tr -d ' ')"
+                  if [ "$file_count" -lt 3000 ]; then
+                    if grep -qE '(^|/)\.qwen/|(^|/)\.github/workflows/|(^|/)scripts/' <<< "$pr_files"; then
+                      :
+                    elif ! grep -qvE '\.(md|txt|png|jpg|jpeg|gif|svg)$' <<< "$pr_files"; then
+                      echo "Automatic verify skipped: PR #${PR_NUMBER} changes docs/assets only (${file_count} file(s))." >> "$GITHUB_STEP_SUMMARY"
+                      exit 0
+                    fi
+                  fi
+                fi
                 # 'trusted' is the same control set a maintainer's own /verify
                 # gets: the author's write IS the authorization, and the verify
                 # job re-checks it at execution time. No sponsorship OID pin —
