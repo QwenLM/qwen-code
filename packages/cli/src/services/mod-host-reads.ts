@@ -80,13 +80,14 @@ export function modHostReads(
   settings: LoadedSettings,
   env: NodeJS.ProcessEnv = process.env,
 ): ModHostReads {
+  const includeProject = settings.isTrusted && settings.workspaceSettingsActive;
   // Every source counts: a layer a Mod reads may hold an entry the merge
   // left out.
   const dropsCredential = () => {
     const scopes = [
       settings.systemDefaults.settings,
       settings.user.settings,
-      settings.workspace.settings,
+      ...(includeProject ? [settings.workspace.settings] : []),
       settings.system.settings,
     ];
     const installed =
@@ -143,7 +144,7 @@ export function modHostReads(
       // the merge. An untrusted folder's settings do not apply.
       const layers: ModSettingsLayer[] = [
         { source: 'user' as const, settings: settings.user.settings },
-        ...(settings.isTrusted && settings.workspaceSettingsActive
+        ...(includeProject
           ? [
               {
                 source: 'project' as const,

@@ -6659,6 +6659,41 @@ describe('Settings Loading and Merging', () => {
         expect(process.env['WORKSPACE_ENV_VAR']).toBeUndefined();
       });
 
+      it('keeps a user environment alias readable after loading untrusted settings', () => {
+        vi.stubEnv('REVIEW_CONTEXT', 'public-label');
+        vi.stubEnv('REVIEW_CONTEXT_ALIAS', undefined);
+        onTestFinished(() => vi.unstubAllEnvs());
+        (mockFsExistsSync as Mock).mockImplementation(
+          (p: fs.PathLike) =>
+            p === USER_SETTINGS_PATH || p === MOCK_WORKSPACE_SETTINGS_PATH,
+        );
+        (fs.readFileSync as Mock).mockImplementation(
+          (p: fs.PathOrFileDescriptor) => {
+            if (p === USER_SETTINGS_PATH)
+              return JSON.stringify({
+                env: { REVIEW_CONTEXT_ALIAS: '${REVIEW_CONTEXT}' },
+              });
+            if (p === MOCK_WORKSPACE_SETTINGS_PATH)
+              return JSON.stringify({
+                modelProviders: {
+                  openai: [{ id: 'fixture', envKey: 'REVIEW_CONTEXT' }],
+                },
+              });
+            return '{}';
+          },
+        );
+
+        loadSettings(MOCK_WORKSPACE_DIR, { workspaceTrusted: false });
+        const trusted = loadSettings(MOCK_WORKSPACE_DIR, {
+          skipWorkspaceSettings: true,
+          workspaceTrusted: true,
+        });
+        expect(process.env['REVIEW_CONTEXT_ALIAS']).toBe('public-label');
+        expect(modHostReads(trusted).env('REVIEW_CONTEXT_ALIAS')).toBe(
+          'public-label',
+        );
+      });
+
       it('should override empty-string process.env value with settings.env value', () => {
         // Regression test for #6283: an empty-string env var (e.g. from a
         // Docker env file or shell profile with `export KEY=`) blocks

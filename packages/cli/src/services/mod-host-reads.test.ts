@@ -175,6 +175,20 @@ describe('modHostReads', () => {
     });
   });
 
+  it('classifies references from MCP environment entries and headers', () => {
+    expect(
+      credentialFieldReferences({
+        mcpServers: {
+          stdio: { env: { AUTH: '${MCP_INPUT}' } },
+          http: {
+            headers: { 'X-Auth': '$MCP_HEADER' },
+            httpUrl: '$MCP_URL',
+          },
+        },
+      }),
+    ).toEqual(new Set(['MCP_INPUT', 'MCP_HEADER']));
+  });
+
   it('redacts built-in channel credentials and classifies their references', () => {
     const channels = {
       callback: {
@@ -220,12 +234,19 @@ describe('modHostReads', () => {
   });
 
   it("leaves out an untrusted folder's settings and the empty sources", () => {
-    const settings = { workspace: { general: { vimMode: true } } };
-    expect(modHostReads(loaded(settings, false), {}).settings().layers).toEqual(
-      [],
-    );
+    const settings = {
+      workspace: {
+        general: { vimMode: true },
+        modelProviders: { openai: [{ envKey: 'PROJECT_LABEL' }] },
+      },
+    };
+    const reads = modHostReads(loaded(settings, false), {
+      PROJECT_LABEL: 'public',
+    });
+    expect(reads.settings().layers).toEqual([]);
+    expect(reads.env('PROJECT_LABEL')).toBe('public');
     expect(modHostReads(loaded(settings), {}).settings().layers).toEqual([
-      { source: 'project', settings: { general: { vimMode: true } } },
+      { source: 'project', settings: settings.workspace },
     ]);
   });
 });

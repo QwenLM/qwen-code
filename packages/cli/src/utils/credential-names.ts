@@ -86,10 +86,11 @@ export function credentialFieldReferences(
   const servers = settings['mcpServers'];
   if (servers && typeof servers === 'object') {
     for (const server of Object.values(servers) as unknown[]) {
-      if (server && typeof server === 'object' && 'headers' in server) {
-        collectStringSettings(server.headers, (_key, value) =>
-          addReferences(value),
-        );
+      if (!server || typeof server !== 'object') continue;
+      for (const [key, entries] of Object.entries(server)) {
+        if (key === 'env' || key === 'headers') {
+          collectStringSettings(entries, (_key, value) => addReferences(value));
+        }
       }
     }
   }

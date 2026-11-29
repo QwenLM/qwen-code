@@ -890,7 +890,7 @@ function mergeSettings(
       ]),
     );
   }
-  registerEnvironmentAliases(merged, [systemDefaults, user, workspace, system]);
+  registerEnvironmentAliases(merged, activeScopes);
   return merged;
 }
 

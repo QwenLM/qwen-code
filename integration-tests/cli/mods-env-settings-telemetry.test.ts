@@ -153,7 +153,7 @@ describe('a Mod reading the environment and settings in headless runs', () => {
 
   it('answers without credentials and sends no model request', async () => {
     const before = server.requests.length;
-    const { stdout } = await run(
+    const { stdout, stderr } = await run(
       process.execPath,
       [
         bundle,
@@ -203,12 +203,10 @@ describe('a Mod reading the environment and settings in headless runs', () => {
       'settings-secret',
       'fixture-home-value',
       'fixture-workspace-value',
-    ])
+    ]) {
       expect(stdout).not.toContain(secret);
-    expect(
-      server.requests
-        .slice(before)
-        .filter((request) => request.body['stream'] === true),
-    ).toHaveLength(0);
+      expect(stderr).not.toContain(secret);
+    }
+    expect(server.requests.slice(before)).toHaveLength(0);
   });
 });
