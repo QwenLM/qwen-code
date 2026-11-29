@@ -136,7 +136,7 @@ describe('qwen pr review runner routing', () => {
         step.uses?.startsWith('actions/checkout@'),
       );
       expect(checkout.with.ref).toBe(
-        '${{ github.event.repository.default_branch }}',
+        "${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}",
       );
     }
   });
@@ -3770,7 +3770,7 @@ describe('checkout self-heal', () => {
       'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10',
     );
     expect(first.with.ref).toBe(
-      '${{ github.event.repository.default_branch }}',
+      "${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}",
     );
     expect(first.with['fetch-depth']).toBe(0);
   });

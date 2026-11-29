@@ -260,7 +260,7 @@ jobs:
       - name: 'Checkout trusted publisher scripts'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
-          ref: '${{ github.event.repository.default_branch }}'
+          ref: "${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}"
           persist-credentials: false
       - name: 'Resolve PR trust before executing its code'
         id: 'trust'
@@ -869,7 +869,7 @@ jobs:
         continue-on-error: true
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
-          ref: '${{ github.event.repository.default_branch }}'
+          ref: "${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}"
           fetch-depth: 0
           persist-credentials: false
 
@@ -912,7 +912,7 @@ jobs:
         if: "steps.checkout.outcome == 'failure'"
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
-          ref: '${{ github.event.repository.default_branch }}'
+          ref: "${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}"
           fetch-depth: 0
           persist-credentials: false
 
@@ -3801,7 +3801,7 @@ jobs:
       - name: 'Checkout trusted publisher scripts'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
-          ref: '${{ github.event.repository.default_branch }}'
+          ref: "${{ github.event_name == 'workflow_dispatch' && github.sha || github.event.repository.default_branch }}"
           persist-credentials: false
       - name: 'Download the untrusted review artifact'
         # A failed review stages nothing (the upload side is best-effort), so
