@@ -124,15 +124,23 @@ const TABLE_GENERIC_ID_HEADER_RE = /^(?:#|id|no\.?|编号|序号)$/i;
 const TABLE_CROSS_REF_HEADER_RE =
   /^(?:related|see\s+also|refs|references?|cross[- ]?refs?|links?|关联|相关|另见|参考)$/i;
 const PREVIOUS_FINDING_SECTION_TITLE_RE =
-  /^(?:previous[- ](?:findings?|rounds?)|prior[- ](?:findings?|rounds?)|历史发现|上轮发现|上一轮)(?:\s*(?:statuses?|summary|disposition|table|状态|处置|汇总|复核))?(?:\s*(?:\([^)]*\)|（[^）]*）))?\s*[:：]?\s*$/i;
+  /^(?:previous[- ](?:findings?|rounds?)|prior[- ](?:findings?|rounds?)|previously\s+(?:addressed|handled|resolved|fixed|verified|closed)\s+(?:findings?|items?|issues?)|earlier\s+(?:review\s+|round\s+)?(?:findings?|items?|issues?)|历史发现|历史问题|上轮发现|上轮问题|已处理(?:的)?(?:发现|问题)|上一轮)(?:\s*(?:statuses?|summary|disposition|table|状态|处置|汇总|复核))?(?:\s*(?:\([^)]*\)|（[^）]*）))?\s*[:：]?\s*$/i;
 const PREVIOUS_FINDING_SECTION_HEADING_RE = new RegExp(
   String.raw`^\s*(?:>\s*)*#{1,6}\s+${PREVIOUS_FINDING_SECTION_TITLE_RE.source.slice(1)}`,
   'i',
 );
 const FINDING_ID_TOKEN_SOURCE = String.raw`(?:R\d+-(?:F)?\d+|(?:[PNR]-)?F\d+|R-\d+)`;
 const STANDALONE_LEDGER_ID_RE = new RegExp(`^${FINDING_ID_TOKEN_SOURCE}$`, 'i');
+// The id is terminated by any sentence delimiter (`:` `：` `，` `、` `;` `；`
+// `(` `（`), with or without a following space (CJK usage adds none), while a
+// trailing `-` `—` `–` `.` `)` `]` must still be followed by space/end so a
+// longer hyphen run (`R1-1-extra`) or a decimal (`R1-1.5`) never reads as the
+// shorter id. Deliberately wider than `ledger.ts` `LEDGER_ID_READBACK`, which
+// anchors threads in the review CLI and so must refuse prose lists like
+// "R3-2, R3-4 were fixed"; here an extra identity only forbids a merge, which
+// is the safe direction.
 const LEADING_LEDGER_ID_RE = new RegExp(
-  String.raw`^(${FINDING_ID_TOKEN_SOURCE})(?:(?:\*\*|__|${'`'}|\]|】)*(?:[:.)\]—–-](?=(?:\*\*|__|${'`'}|\]|】)*(?:\s|$))|[：）（]|(?=\s|$)))`,
+  String.raw`^(${FINDING_ID_TOKEN_SOURCE})(?:(?:\*\*|__|${'`'}|\]|】)*(?:[,;:，、；：]|[()（）]|(?:[)—–.\-]|\])(?=(?:\*\*|__|${'`'}|\]|】)*(?:\s|$))|(?=\s|$)))`,
   'i',
 );
 const BODY_LEDGER_ID_CROSSREF_RE = new RegExp(
@@ -2400,6 +2408,7 @@ function extractBlockingFindingsFromSection(
       const explicitFindingIdCols = [];
       const genericIdCols = [];
       const crossRefCols = [];
+      const previousFindingCols = [];
       let hasDispositionStatusHeader = false;
       let hasExplicitPreviousFindingHeader = false;
       for (let c = 0; c < headerCells.length; c++) {
@@ -2420,6 +2429,7 @@ function extractBlockingFindingsFromSection(
         }
         if (TABLE_EXPLICIT_PREVIOUS_FINDING_HEADER_RE.test(normalized)) {
           hasExplicitPreviousFindingHeader = true;
+          previousFindingCols.push(c);
         }
         if (TABLE_EXPLICIT_FINDING_ID_HEADER_RE.test(normalized)) {
           explicitFindingIdCols.push(c);
@@ -2441,11 +2451,21 @@ function extractBlockingFindingsFromSection(
         (hasDispositionStatusHeader ||
           inPreviousFindingSection ||
           hasExplicitPreviousFindingHeader);
+      // Reference and identifier columns never state the finding's own
+      // description identity and never feed bilingual pairing: a shared prior
+      // finding (`R1-8`), a shared cross-reference, or a shared business account
+      // (`acct-42`) cannot make two rows the same finding.
+      const referenceCols = new Set([
+        ...crossRefCols,
+        ...previousFindingCols,
+        ...explicitFindingIdCols,
+        ...genericIdCols,
+      ]);
       const nonIdentityCols = new Set([
         ...severityCols,
         ...countCols,
         ...statusCols,
-        ...crossRefCols,
+        ...referenceCols,
       ]);
       // Column order says nothing about which commit is newer, so among several
       // `At <oid>` columns the deciding one is the column naming this round's
@@ -2569,6 +2589,7 @@ function extractBlockingFindingsFromSection(
               explicitFindingIdCols,
               genericIdCols,
               nonIdentityCols: rowNonIdentityCols,
+              referenceCols,
             },
           });
           if (isPureCountSummaryRow) {
@@ -2941,8 +2962,17 @@ function collectFindingIdentity(firstLine, tableMeta) {
   const canonical = [claims.explicit, claims.generic, claims.description].find(
     (id) => id && STANDALONE_LEDGER_ID_RE.test(id),
   );
+  // Two languages may name the current id column differently (`Finding ID` vs
+  // `编号`), which lands them in different claim kinds; `idColumn` states the
+  // row's current identifier whichever kind of column carried it so the two
+  // current ids are still compared with each other.
+  claims.idColumn = claims.explicit ?? claims.generic ?? null;
+  // Only a canonical ledger id is a pairing token: a business identifier in an
+  // ID column (`acct-42`) states an affected account, not a finding identity,
+  // and must not let two disjoint findings merge. Conflicts between custom
+  // identifiers are decided by the claims above.
   return {
-    leadingFindingId: canonical ?? claims.explicit ?? claims.generic ?? null,
+    leadingFindingId: canonical ?? null,
     identityClaims: claims,
   };
 }
@@ -2968,7 +2998,17 @@ function buildFindingRecord(
   // (`R1-1`, `R2-F1`, `F1`, `P-F1`, `R-1`) before collecting pairing tokens so
   // cross-refs like "see R1-1" / "另见 R1-1" never falsely pair two distinct
   // findings. Only the finding's own leading identity participates in pairing.
-  const withoutUrls = rawText
+  // In a table row the pairing text also drops identifier and reference
+  // columns: a shared business account (`acct-42`) or a shared prior finding
+  // (`R1-8`) cannot make two rows the same finding, so only description-like
+  // cells contribute technical tokens.
+  const pairingText =
+    tableMeta?.cells && tableMeta.referenceCols
+      ? tableMeta.cells
+          .filter((_, idx) => !tableMeta.referenceCols.has(idx))
+          .join(' | ')
+      : rawText;
+  const withoutUrls = pairingText
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/(?:issuecomment-|discussion_r|pullrequestreview-)\d+/gi, ' ')
     .replace(BODY_LEDGER_ID_CROSSREF_RE, ' ');
@@ -3031,7 +3071,7 @@ function findingsExplicitlyConflict(a, b) {
   ) {
     return true;
   }
-  for (const source of ['explicit', 'generic', 'description']) {
+  for (const source of ['idColumn', 'explicit', 'generic', 'description']) {
     const left = a.identityClaims[source];
     const right = b.identityClaims[source];
     if (left && right && left !== right) return true;

@@ -121,87 +121,98 @@ the certified head `2490bb3f` using real `e2fsprogs`:
   - Export `extractBlockingFindings(body)`, `hasBlockingSeverityTag(body)`,
     `extractBlockingReviewItems(reviewData, { coordinates })`,
     `checkReviewThreads(text, { coordinates })`, and
-    `reportMentionsReviewFinding(text, url, finding, findingCount, opts)`:
-    - Fail closed on malformed payloads, missing `issueComments` array, missing
-      comment/review `association`, or any review/comment URL targeting a
-      different repo/PR than trusted `--context` coordinates (blocking cross-PR
-      replay).
-    - Use a single CommonMark-aware visibility and code-block scanner
-      (`scanMarkdownVisibility`) so Type-2 HTML comment blocks end at the first
-      `-->` even on fence-looking lines without leaking fence state, CommonMark
-      §4.4 indented code blocks (4+ columns at top level or 4+ columns beyond an
-      active list item's content column) are skipped without interrupting
-      paragraphs or misclassifying list continuations, inline code spans honor
-      backslash escapes, and `<details><summary>中文说明</summary>` folds handle
-      `> `-prefixed lines and one-line nested `<details>...</details>` tags
-      cleanly.
-    - Detect every distinct blocking finding (`P0`, `P1`, `Critical`, `Blocker`)
-      across tables (any column header carrying a standalone severity cell, plus
-      annotated severity cells like `P1 (critical)` / `P1（严重）` under
-      severity/priority headers, while exempting pure count-summary rows such as
-      `| Severity | Count |` with `| [P1] | 0 |` and confirmed historical
-      finding-disposition table rows — requiring an unambiguous disposition
-      column (`At <oid>`, `Disposition`, `Review resolution`, `处置`,
-      `复核状态`, `修复状态`), an explicit `Previous finding`/`Prior finding`/
-      `历史发现` column, or a previous-finding/round section heading (anchored
-      to the section title and reset at subsequent headings or thematic breaks)
-      — never generic `#`/`ID`/`No.`/`编号` + `Status` or bare `Resolution`
-      domain/account/DNS/defect tables — no inline blocking tag in other
-      cells, terminal values on both the deciding `At <oid>` column and every
-      non-blank general status column so an `At <oid>` cannot mask an open
-      `Status`, and a narrow terminal disposition token (`fixed`,
-      `resolved`, `verified`, `not-reproduced`, `superseded`,
-      `declined-with-rationale`, `已修复`, `已解决`, `未复现`, `已被取代`,
-      `已取代`, `已弃用`, excluding bare domain states like
-      `declined`/`closed`/`passed`)), heading-led blocker
-      lists (`### Blockers`, `### Blockers (2)`, intro paragraph + untagged
-      bullets, CommonMark lazy continuations inside both unquoted and
-      blockquoted lists, 4-column tab-stop sub-bullets, indented fenced code
-      blocks, and inline `>` quotes within the section), and inline/heading
-      declarations (`**Severity:** P1`, `**Priority:** P1`, `**Priority** P1`,
-      `**优先级** P1`, `**P1** ...`, `**P1.** ...`, `- P1 ...`, `- P1. ...`,
-      `- P1、...`, `### P1 ...`, `### P1. ...`, `1. P1（紧急）...`, fullwidth
-      `Ｐ０`/`Ｐ１`, `### **P1** text`,
-      intentionally failing closed on bold emphasis like `**Critical** thinking ...`
-      while exempting `**Blockers:** None`, `1. None`, version numbers like
-      `P1.2`/`P1.0`, and unbolded prose headings like `### Critical paths ...`).
-    - Bind the deciding `At <oid>` column to the round's verified head rather
-      than to column order: `extractBlockingFindings(body, { verifiedHead })`
-      receives the host-bound head through `checkReviewThreads` /
-      `extractBlockingReviewItems` and picks the column whose OID prefix-matches
-      that head, in either column position. A lone `At <oid>` column has no
-      ordering to disambiguate and still decides, so a historical table does not
-      become permanent debt once the head advances. With several columns and no
-      unique head match — head unknown, absent, or quoted twice — it fails
-      closed and requires **every** `At <oid>` column terminal, so a parent
-      commit's `fixed` can never mask a `reopened` recorded for the head.
-    - Merge 1-to-1 bilingual translations inside `<details><summary>中文说明</summary>`
-      using non-citation technical tokens only (stripping URLs, PR/comment
-      anchors, body cross-reference finding IDs such as `see R1-1`/`另见 R1-1`,
-      and bare numbers), rejecting merges when explicit item numbers or
-      prefix-anchored leading finding IDs (`R1-1`, `R2-F1`, `F1`, `P-F1`, `R-1`,
-      aligned with `ledger.ts` `LEDGER_ID_READBACK`, supporting bold-wrapped
-      colons `**[P1] R1-1:**`, Markdown link labels `[R1-1](url)`, and table
-      `Finding ID`/`#`/`发现编号` columns in any column position while ignoring
-      `Related`/`See also` cross-reference columns) conflict, and allowing
-      positional prose mirroring only when both sides have equal length.
-      Identity is claimed **per source** (`explicit` finding-ID column,
-      `generic` `#`/`ID` column, `description`-leading id) and two findings
-      conflict when any source they both state disagrees, because no single
-      precedence order serves both directions: a shared account id (`acct-42`)
-      must not merge rows whose descriptions lead `R1-1`/`R1-2`, and a shared
-      annotation must not merge rows whose explicit `Finding ID` cells read
-      `BUG-1`/`BUG-2`. A numbered ID column (`#`, `ID`, `No.`, `编号`,
-      `Finding ID`) supplies the row's item number as its generic claim, so rows
-      `1` and `2` stay distinct while two languages both numbering the same item
-      `1` still merge; a canonical ledger ID is preferred as the pairing token.
-    - Collect blocking findings from **all** comments in every inline thread
-      (including resolved maintainer blocking threads with `resolved: true`),
-      blocking standing `changeRequests`, blocking maintainer `reviewBodies`
-      (including `COMMENTED` and `APPROVED` reviews), and blocking maintainer
-      `issueComments`, while exempting only `Verdict: merge-ready` `/verify-pr`
-      reports (never `Verdict: blocked`, `findings`, or `inconclusive`) and
-      leading bot lifecycle/status headers.
+    `reportMentionsReviewFinding(text, url, finding, findingCount, opts)`: - Fail closed on malformed payloads, missing `issueComments` array, missing
+    comment/review `association`, or any review/comment URL targeting a
+    different repo/PR than trusted `--context` coordinates (blocking cross-PR
+    replay). - Use a single CommonMark-aware visibility and code-block scanner
+    (`scanMarkdownVisibility`) so Type-2 HTML comment blocks end at the first
+    `-->` even on fence-looking lines without leaking fence state, CommonMark
+    §4.4 indented code blocks (4+ columns at top level or 4+ columns beyond an
+    active list item's content column) are skipped without interrupting
+    paragraphs or misclassifying list continuations, inline code spans honor
+    backslash escapes, and `<details><summary>中文说明</summary>` folds handle
+    `> `-prefixed lines and one-line nested `<details>...</details>` tags
+    cleanly. - Detect every distinct blocking finding (`P0`, `P1`, `Critical`, `Blocker`)
+    across tables (any column header carrying a standalone severity cell, plus
+    annotated severity cells like `P1 (critical)` / `P1（严重）` under
+    severity/priority headers, while exempting pure count-summary rows such as
+    `| Severity | Count |` with `| [P1] | 0 |` and confirmed historical
+    finding-disposition table rows — requiring an unambiguous disposition
+    column (`At <oid>`, `Disposition`, `Review resolution`, `处置`,
+    `复核状态`, `修复状态`), an explicit `Previous finding`/`Prior finding`/
+    `历史发现` column, or a previous-finding/round section heading (anchored
+    to the section title — `Previous findings`, `Previous round statuses`,
+    `Earlier review items`, `Earlier findings`, `Previously addressed
+findings`, `历史发现`, `历史问题`, `已处理问题`, `上轮发现` — and reset at
+    subsequent headings or thematic breaks)
+    — never generic `#`/`ID`/`No.`/`编号` + `Status` or bare `Resolution`
+    domain/account/DNS/defect tables — no inline blocking tag in other
+    cells, terminal values on both the deciding `At <oid>` column and every
+    non-blank general status column so an `At <oid>` cannot mask an open
+    `Status`, and a narrow terminal disposition token (`fixed`,
+    `resolved`, `verified`, `not-reproduced`, `superseded`,
+    `declined-with-rationale`, `已修复`, `已解决`, `未复现`, `已被取代`,
+    `已取代`, `已弃用`, excluding bare domain states like
+    `declined`/`closed`/`passed`)), heading-led blocker
+    lists (`### Blockers`, `### Blockers (2)`, intro paragraph + untagged
+    bullets, CommonMark lazy continuations inside both unquoted and
+    blockquoted lists, 4-column tab-stop sub-bullets, indented fenced code
+    blocks, and inline `>` quotes within the section), and inline/heading
+    declarations (`**Severity:** P1`, `**Priority:** P1`, `**Priority** P1`,
+    `**优先级** P1`, `**P1** ...`, `**P1.** ...`, `- P1 ...`, `- P1. ...`,
+    `- P1、...`, `### P1 ...`, `### P1. ...`, `1. P1（紧急）...`, fullwidth
+    `Ｐ０`/`Ｐ１`, `### **P1** text`,
+    intentionally failing closed on bold emphasis like `**Critical** thinking ...`
+    while exempting `**Blockers:** None`, `1. None`, version numbers like
+    `P1.2`/`P1.0`, and unbolded prose headings like `### Critical paths ...`). - Bind the deciding `At <oid>` column to the round's verified head rather
+    than to column order: `extractBlockingFindings(body, { verifiedHead })`
+    receives the host-bound head through `checkReviewThreads` /
+    `extractBlockingReviewItems` and picks the column whose OID prefix-matches
+    that head, in either column position. A lone `At <oid>` column has no
+    ordering to disambiguate and still decides, so a historical table does not
+    become permanent debt once the head advances. With several columns and no
+    unique head match — head unknown, absent, or quoted twice — it fails
+    closed and requires **every** `At <oid>` column terminal, so a parent
+    commit's `fixed` can never mask a `reopened` recorded for the head. - Merge 1-to-1 bilingual translations inside `<details><summary>中文说明</summary>`
+    using non-citation technical tokens only (stripping URLs, PR/comment
+    anchors, body cross-reference finding IDs such as `see R1-1`/`另见 R1-1`,
+    and bare numbers), rejecting merges when explicit item numbers or
+    prefix-anchored leading finding IDs (`R1-1`, `R2-F1`, `F1`, `P-F1`, `R-1`,
+    aligned with `ledger.ts` `LEDGER_ID_READBACK` except that the checker also
+    terminates an id at `,` `，` `、` `;` `；` `:` with or without a following
+    space — an extra identity only forbids a merge here, whereas the review
+    CLI's readback must refuse prose lists like `R3-2, R3-4 were fixed`;
+    a trailing `-` `—` `.` `)` `]` still needs space/end so `R1-1-extra`
+    reads as no identity — supporting bold-wrapped
+    colons `**[P1] R1-1:**`, Markdown link labels `[R1-1](url)`, and table
+    `Finding ID`/`#`/`发现编号` columns in any column position while ignoring
+    `Related`/`See also` cross-reference columns) conflict, and allowing
+    positional prose mirroring only when both sides have equal length.
+    Identity is claimed **per source** (`explicit` finding-ID column,
+    `generic` `#`/`ID` column, `description`-leading id) and two findings
+    conflict when any source they both state disagrees, because no single
+    precedence order serves both directions: a shared account id (`acct-42`)
+    must not merge rows whose descriptions lead `R1-1`/`R1-2`, and a shared
+    annotation must not merge rows whose explicit `Finding ID` cells read
+    `BUG-1`/`BUG-2`. A numbered ID column (`#`, `ID`, `No.`, `编号`,
+    `Finding ID`) supplies the row's item number as its generic claim, so rows
+    `1` and `2` stay distinct while two languages both numbering the same item
+    `1` still merge. An additional `idColumn` claim (`explicit` else `generic`)
+    compares the current identifier across languages even when they name the
+    column differently (`Finding ID` vs `编号`). Identifier and reference
+    columns — explicit/generic ID, `Related`/`关联`, and `Prior finding`/
+    `历史发现` — neither yield a description id nor feed pairing tokens, so a
+    shared business account (`acct-42`) or a shared prior finding (`R1-8`)
+    cannot merge two disjoint findings; only a canonical ledger ID is a
+    pairing token. Known residual: two findings in the same file with no
+    distinguishing identifier and only shared file tokens still merge, since
+    that shape is indistinguishable from a true translation. - Collect blocking findings from **all** comments in every inline thread
+    (including resolved maintainer blocking threads with `resolved: true`),
+    blocking standing `changeRequests`, blocking maintainer `reviewBodies`
+    (including `COMMENTED` and `APPROVED` reviews), and blocking maintainer
+    `issueComments`, while exempting only `Verdict: merge-ready` `/verify-pr`
+    reports (never `Verdict: blocked`, `findings`, or `inconclusive`) and
+    leading bot lifecycle/status headers.
   - Validate optional `assertions.json` `reviewCoverage` entries of shape
     `{ url, finding?, status, evidence | reason }` where `status` is one of
     `reproduced | not-reproduced | not-measured | no-defect-claimed`:

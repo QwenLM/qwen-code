@@ -8631,7 +8631,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         0,
       ],
       [
-        '## Previous round statuses (verified head `40cb9fb2`)\n\n| # | Finding | Severity | Status |\n| --- | --- | --- |\n| F1 | Old bug | P1 | **fixed** |',
+        '## Previous round statuses (verified head `40cb9fb2`)\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Old bug | P1 | **fixed** |',
         0,
       ],
       [
@@ -8869,6 +8869,121 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       ],
       [
         '| Severity | File | Finding ID | Finding |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-1 | R1-1: Export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 文件 | 发现编号 | 发现 |\n| --- | --- | --- | --- |\n| P1 | `codec.ts` | BUG-1 | R1-1: 导出时丢备注。 |\n\n</details>',
+        1,
+      ],
+      // #7252840164 #1: a shared prior-finding column (`Prior finding`/`历史发现`
+      // = `R1-8`) is a historical reference, never the row's own identity and
+      // never a pairing token, and current ids in differently named columns
+      // (`Finding ID` vs `编号`) are still compared with each other.
+      [
+        '| Finding ID | Prior finding | Severity | Finding |\n| --- | --- | --- | --- |\n| BUG-1 | R1-8 | P1 | `export.ts` drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 历史发现 | 严重度 | 发现 |\n| --- | --- | --- | --- |\n| BUG-2 | R1-8 | P1 | `import.ts` 重试生成重复订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Finding ID | Prior finding | Severity | Finding |\n| --- | --- | --- | --- |\n| BUG-1 | R1-8 | P1 | `export.ts` drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 历史发现 | 严重度 | 发现 |\n| --- | --- | --- | --- |\n| BUG-1 | R1-8 | P1 | `export.ts` 导出丢备注。 |\n\n</details>',
+        1,
+      ],
+      [
+        '| Finding ID | Prior finding | Severity | Finding |\n| --- | --- | --- | --- |\n| BUG-1 | R1-8 | P1 | R1-9: `export.ts` drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 历史发现 | 严重度 | 发现 |\n| --- | --- | --- | --- |\n| BUG-1 | R1-8 | P1 | R1-10: `import.ts` 重试重复。 |\n\n</details>',
+        2,
+      ],
+      // #7252840164 #2: a shared business account in an ID column is not a
+      // pairing token, so two disjoint P1 findings stay distinct with or without
+      // the column, while a true translation of the same finding still merges.
+      [
+        '| Severity | ID | Finding |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` 导出丢备注。 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | ID | 发现 |\n| --- | --- | --- |\n| P1 | acct-42 | `import.ts` 重试生成重复订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Severity | ID | Finding |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` 导出丢备注。 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | ID | 发现 |\n| --- | --- | --- |\n| P1 | acct-42 | `export.ts` export drops notes. |\n\n</details>',
+        1,
+      ],
+      [
+        '| Severity | Finding |\n| --- | --- |\n| P1 | `export.ts` 导出丢备注。 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | 发现 |\n| --- | --- |\n| P1 | `import.ts` 重试生成重复订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | `codec.ts` export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-1 | P1 | `codec.ts` 导出丢备注。 |\n\n</details>',
+        1,
+      ],
+      // An ID column never shadows the description's own id: the same id in the
+      // column with different ids leading the descriptions is still a conflict,
+      // for a generic `ID`/`编号` header and an explicit `Finding ID` alike.
+      [
+        '| ID | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | R1-2: `codec.ts` export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-1 | P1 | R1-3: `codec.ts` 重试导入重复创建订单。 |\n\n</details>',
+        2,
+      ],
+      [
+        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| R1-1 | P1 | R1-2: `codec.ts` export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 发现编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| R1-1 | P1 | R1-3: `codec.ts` 重试导入重复创建订单。 |\n\n</details>',
+        2,
+      ],
+      // The current id is compared across differently named columns even when the
+      // rows share every other token (`Finding ID` vs the generic `编号`).
+      [
+        '| Finding ID | Severity | Finding |\n| --- | --- | --- |\n| BUG-1 | P1 | `codec.ts` export drops notes. |\n\n<details>\n<summary>中文说明</summary>\n\n| 编号 | 严重度 | 发现 |\n| --- | --- | --- |\n| BUG-2 | P1 | `codec.ts` 导出丢备注。 |\n\n</details>',
+        2,
+      ],
+      // A business value that the whole-row technical-word patterns would match
+      // (`acct_42`) is excluded from pairing just like `acct-42`.
+      [
+        '| Severity | ID | Finding |\n| --- | --- | --- |\n| P1 | acct_42 | `export.ts` 导出丢备注。 |\n\n<details>\n<summary>中文说明</summary>\n\n| 严重度 | ID | 发现 |\n| --- | --- | --- |\n| P1 | acct_42 | `import.ts` 重试生成重复订单。 |\n\n</details>',
+        2,
+      ],
+      // #7252501065 F3: every sentence delimiter after a leading id terminates it,
+      // with or without a following space, so `R1-2，…` / `R1-2、…` / `R1-2, …` /
+      // `R1-2; …` / `R1-2:…` still conflict with the EN `R1-1`, while the same id
+      // with any delimiter is still a translation.
+      ...['：', '，', '、', ', ', '; ', ':', '；'].map((sep) => [
+        `**[P1]** R1-1: \`codec.ts\` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2${sep}\`codec.ts\` 重试导入会重复创建订单。\n\n</details>`,
+        2,
+      ]),
+      [
+        '**[P1]** R1-1: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1，`codec.ts` 导出时丢备注。\n\n</details>',
+        1,
+      ],
+      [
+        '**[P1]** R1-1, `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-2, `codec.ts` 重试导入会重复创建订单。\n\n</details>',
+        2,
+      ],
+      // A longer hyphen run still reads as no identity (`R1-1-extra` is not
+      // `R1-1`), so it cannot conflict with the EN id; the rows then pair by
+      // their shared file token like any unnumbered same-file pair.
+      [
+        '**[P1]** R1-2: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1-extra: `codec.ts` 导出时丢备注。\n\n</details>',
+        1,
+      ],
+      // A decimal after the id (`R1-1.5`) is not a terminator either: no
+      // identity, so it cannot conflict with the EN id.
+      [
+        '**[P1]** R1-2: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[P1]** R1-1.5: `codec.ts` 导出时丢备注。\n\n</details>',
+        1,
+      ],
+      // #7252501065 F4: a historical `# | Finding | Severity | Status` table under a
+      // synonymous previous-finding heading is exempt again (ATX and CJK), while a
+      // current-round heading (`## Review items`) or prose mentioning earlier items
+      // stays gated.
+      [
+        '## Earlier review items\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Old bug | P1 | **fixed** |',
+        0,
+      ],
+      [
+        '## Previously addressed findings\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Old bug | P1 | **fixed** |\n| F2 | Still open | P1 | **open** |',
+        1,
+      ],
+      [
+        '## Earlier findings (3511b654 → 420f5075)\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Old bug | P1 | **fixed** |',
+        0,
+      ],
+      [
+        '## 历史问题\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | 旧问题 | P1 | **fixed** |',
+        0,
+      ],
+      [
+        '## Review items\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Bug | P1 | fixed |',
+        1,
+      ],
+      [
+        '### Fixes for earlier review items found in the audit\n\n| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Bug | P1 | fixed |',
         1,
       ],
     ];

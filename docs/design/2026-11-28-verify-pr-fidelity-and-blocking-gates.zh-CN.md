@@ -114,7 +114,10 @@
       `| Severity | Count |` + `| [P1] | 0 |`，且仅对可确认为历史发现处置表的行
       （含明确处置/提交状态列 `At <oid>`/`Disposition`/`Review resolution`/
       `处置`/`复核状态`/`修复状态`、显式历史发现列 `Previous finding`/
-      `Prior finding`/`历史发现`，或位于锚定的历史发现/上轮状态小节标题下且在
+      `Prior finding`/`历史发现`，或位于锚定的历史发现/上轮状态小节标题下
+      （`Previous findings`、`Previous round statuses`、`Earlier review items`、
+      `Earlier findings`、`Previously addressed findings`、`历史发现`、`历史问题`、
+      `已处理问题`、`上轮发现`）且在
       后续标题或分隔线处重置——不再把通用 `#`/`ID`/`No.`/`编号` + `Status` 或
       裸 `Resolution` 业务/账户/DNS/缺陷表误认作处置表；同时要求非严重度列无显式行内阻塞标签，且决定性的 `At <oid>` 列与
       全部非空通用状态列均为明确终态 `fixed`/`resolved`/`verified`/
@@ -141,7 +144,11 @@
     - 对 `<details><summary>中文说明</summary>` 执行一对一合并：仅使用非引用技术
       token（剔除 URL、PR/评论锚点、正文交叉引用编号如 `see R1-1`/`另见 R1-1` 与
       裸数字），沿用仓库 `ledger.ts` 前缀读取规则提取每条发现领起的身份编号
-      （`R1-1`、`R2-F1`、`F1`、`P-F1`、`R-1`，兼容加粗内冒号 `**[P1] R1-1:**`、
+      （`R1-1`、`R2-F1`、`F1`、`P-F1`、`R-1`；与 `ledger.ts` `LEDGER_ID_READBACK`
+      的差别仅在于 checker 还接受 `,` `，` `、` `;` `；` `:` 作为编号终止符且其后
+      可无空格——这里多识别一个身份只会禁止合并，而评审 CLI 的回读必须拒绝
+      「R3-2, R3-4 已修复」这类散文列表；结尾的 `-` `—` `.` `)` `]` 仍要求其后为
+      空白或行尾，故 `R1-1-extra` 不读出身份。兼容加粗内冒号 `**[P1] R1-1:**`、
       链接标签 `[R1-1](url)` 以及表格中位于任意列序的 `Finding ID`/`#`/`发现编号`
       列，同时排除 `Related`/`See also` 交叉引用列）判断冲突并禁止合并，且仅在两侧
       条目数量完全相等时允许纯文本镜像吸收。身份**按来源分别声明**（`explicit`
@@ -151,7 +158,13 @@
       领起的两项，共用的批注也不得合并显式 `Finding ID` 列写着 `BUG-1`、`BUG-2`
       的两项。带序号的编号列（`#`、`ID`、`No.`、`编号`、`Finding ID`）以该行条目
       序号作为 generic 声明，故编号 `1` 与 `2` 的两行保持独立，而两种语言同为第
-      `1` 项的真实译文仍合并为一项；配对 token 优先取规范台账编号。
+      `1` 项的真实译文仍合并为一项。另设 `idColumn` 声明（`explicit` 优先、否则
+      `generic`），使两种语言以不同表头（`Finding ID` 与 `编号`）给出当前编号时仍
+      互相比较。编号列与引用列——显式/通用编号列、`Related`/`关联`、`Prior finding`/
+      `历史发现`——既不产出描述编号也不参与配对 token，故共用的账户号（`acct-42`）
+      或共用的历史发现（`R1-8`）都不能合并两项互不相干的发现；只有规范台账编号才是
+      配对 token。已知残余：同一文件内两条无可区分编号的发现若仅共用文件 token 仍
+      会合并，因为该形态与真实译文无法区分。
     - 扫描开放与已解决行内线程的**全部**评论（不再仅看 `comments[0]`，已解决的维护
       者阻塞线程标为 `resolved: true` 仍须交代）、阻塞 `changeRequests`、维护者
       `reviewBodies`（含 `COMMENTED`/`APPROVED`）及 `issueComments`，并仅豁免结论
