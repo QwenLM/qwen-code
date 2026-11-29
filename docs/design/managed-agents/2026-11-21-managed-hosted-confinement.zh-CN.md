@@ -70,7 +70,7 @@ provisioner 记录 `LAUNCHING`，检查准确的单元，再按字面 argv 启�
 
 Hosted Connector 在创建、加载与恢复时传递已保存的隔离 profile，包括禁用启动后。活跃附件的 Harness 只启用 v2 前台 Shell 结果通道，并在预热和工具准入前核对 Broker 的确切能力。Harness 与 Java 独立识别该 profile，并纳入生命周期 v2 协商。清理附件不预热，也无需探查当前启动能力。控制面门禁和封闭的 Worker 路由也约束旧 Harness，阻止选定 Runtime 降级。清理和取消沿用保存的作用域，准入不扩大。模型只看到 Shell 声明，其他名称在分配执行预留、解析可扩展工具或执行宿主辅助操作之前被拒绝。Broker 与选定 Worker 在分派前独立执行允许清单，包括直接提交的 Tool v2 请求。保存的 Session 必须位于根目录 "."。Shell 不接受选择目录、后台或监控模式。Harness 为隔离路径关闭文件历史的绑定和恢复，也不读取项目指令文件。前台 Shell 继续使用保存的审批模式（default 或 auto-edit）、审批提示和仅 owner 可答复审批的规则。该模式不提供 Plan 或动态审批切换。准入时不支持的操作返回 `managed_runtime_confinement_denied`。请求未声明的 Worker 端点时沿用原有的路由未找到响应。
 
-隔离 Worker 只开放证明、安装、激活、Tool v2 执行、结果、取消及确认路由。激活路由的 release 操作关闭逻辑 Session，无需发起 Provider 请求。Provider 分派、Tool v3/v4、文件及撤销、MCP、Hook、后台及发布、扩展、Monitor 和终端等路由不能在隔离 Worker 执行，也不能为该 Session 切换到其他 Worker 执行。Worker 通过 Bubblewrap 让固定的 `/bin/sh -c` 作为新 PID namespace 的 PID 1 执行。Bubblewrap 等待该 namespace 的 init 退出才报告关联状态，Linux 在退出过程中收割该空间的剩余进程。Worker 保留有界的 v2 输出，仅在结果确认后回传。普通非零退出码属于 Shell 结果。若在交给启动器前已确定拒绝，可用已有的 v2 settled 响应承载类型化的未启动结果。中断、缺失或不可读且无法排除已执行的结果进入已有的未知状态，不得重放。启动器的原始诊断不会回传。
+隔离 Worker 只开放证明、安装、激活、Tool v2 执行、结果、取消及确认路由。激活路由的 release 操作关闭逻辑 Session，无需发起 Provider 请求。Provider 分派、Tool v3/v4、文件及撤销、MCP、Hook、后台及发布、扩展、Monitor 和终端等路由不能在隔离 Worker 执行，也不能为该 Session 切换到其他 Worker 执行。Worker 通过 Bubblewrap 让固定的 `/bin/sh -c` 作为新 PID namespace 的 PID 1 执行。Bubblewrap 等待该 namespace 的 init 退出才报告关联状态，Linux 在退出过程中收割该空间的剩余进程。Worker 保留有界的 v2 输出，仅在结果确认后回传。普通非零退出码属于 Shell 结果。若在交给启动器前已确定拒绝，可用已有的 v2 settled 响应承载类型化的未启动结果。取消或超时时，Bubblewrap 在放行命令前将原 namespace init 的 PID 写入私有文件。Worker 在有界时限内等待 Linux 确认 init 已回收，证明该 namespace 的后代进程也已停止，再将调用结算为已取消。已经产生的 Workspace 修改可能保留。缺少停止证明时仍将结果记为未知，并禁止重放。启动器的原始诊断不会回传。
 
 后续开放文件等其他操作时，从冻结的准入结果取得读写模式，将获准的 Workspace 相对路径映射到私有视图，并从不可变镜像选择受信文件 Worker 和解释器。准入与路由审查需覆盖 `Config.includeDirectories`、文件历史和撤销、工具准备、checkpoint、恢复及可执行扩展初始化。继续拒绝尚未支持的 Hook、MCP、扩展和 LSP，并为每种支持的部署验证实际镜像与工具链。类型化拒绝应帮助运维修复配置或将输入移入 Workspace，同时避免泄露宿主路径。
 
@@ -84,11 +84,11 @@ Hosted Connector 在创建、加载与恢复时传递已保存的隔离 profile�
 
 ### Core 私有根
 
-在 Linux 上以非 root Worker 身份，使用非 setuid 的 Bubblewrap 和静态 BusyBox，对编译后的 Core 适配器和 relay 运行定向单测及 `node --test scripts/tests/managed-private-root-bwrap-linux.test.mjs`。记录发行版、内核、架构及 Bubblewrap 版本。前提缺失或测试跳过时不能通过验收。
+在 Linux 上以非 root Worker 身份，使用非 setuid 的 Bubblewrap、静态 BusyBox 和 binutils，对编译后的 Core 适配器和 relay 运行定向单测及 `node --test scripts/tests/managed-private-root-bwrap-linux.test.mjs`。如果静态可执行文件位于其他路径，设置 `QWEN_TEST_STATIC_BUSYBOX`。Native Linux CLI boundary 作业运行同一测试。记录发行版、内核、架构及 Bubblewrap 版本。前提缺失或测试跳过时不能通过验收。
 
 - 用双向 Workspace 读写正向对照核对同级和宿主哨兵不可见，覆盖绝对和相对符号链接。检查镜像和 Workspace 的只读模式、每次启动的新 tmpfs、固定 cwd 和环境、管道输入和已确认的非零退出。在两种 Workspace 访问模式下拒绝直接及符号链接别名重叠。
 - 使用测试自行启动且在沙箱检查前后都存活的外部进程。先验证信号 0 探测和同一客户端可以连接外部监听端口，随后要求私有根内的隔离断言已确认成功，且外部监听端没有收到该连接。检查父环境哨兵不可见、payload 无法写入状态描述符，并用可创建 user namespace 的外部正向对照验证内部禁止嵌套。
-- 观察 payload 的启动标记后再发送带后台接管理由的中止信号。启动和结算等待均设时限。要求结果为取消、回执为中断，无后台接管，且 relay 控制目录已清理。该结果验证执行器本地取消与清理。
+- 观察 payload 的启动标记后再发送带后台接管理由的中止信号。启动和结算等待均设时限。要求收到取消结果和 namespace 停止证明，且没有后台接管，relay 控制目录已清理。该结果验证执行器本地取消与清理。
 - 缺少启动器时拒绝启动。用合格环境中的正常 payload 和可写入标记的宿主可执行文件作正向对照，验证镜像内缺少可执行文件或 namespace 不可用时没有已确认的退出或 payload 标记。单独运行 namespace 拒绝场景并核对内核或 bwrap 的启动诊断。以相同隔离设置核对前后的公开 `serve` 沙箱拒绝。
 
 该项验收覆盖受测的执行器配置。Hosted 接线、Broker 的停止与恢复及其他部署工具链各自需要对应的验收。

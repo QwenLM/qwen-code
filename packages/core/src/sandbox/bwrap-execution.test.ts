@@ -423,6 +423,64 @@ describe.skipIf(process.platform === 'win32')('bwrap execution adapter', () => {
     expect(launch).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { record: '{"child-pid":23456}\n', stopped: true },
+    { record: '{"child-pid":23456', stopped: false },
+    { record: undefined, stopped: false },
+  ])(
+    'requires a complete init record before observing stop (%j)',
+    async ({ record, stopped }) => {
+      const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+        throw Object.assign(new Error('No such process'), { code: 'ESRCH' });
+      });
+      vi.spyOn(ShellExecutionService, 'executeLaunch').mockImplementation(
+        async (launch) => {
+          if (record !== undefined) {
+            writeFileSync(`${launch.args[2]}.namespace-init`, record);
+          }
+          const handle = launchHandle(null);
+          return {
+            ...handle,
+            result: handle.result.then((result) => ({
+              ...result,
+              aborted: true,
+            })),
+          };
+        },
+      );
+      const handle = await runPrivateRoot();
+      await expect(handle.settled).resolves.toEqual({
+        state: 'interrupted',
+        ...(stopped ? { namespaceStopped: true } : {}),
+      });
+      if (stopped) expect(probe).toHaveBeenCalledExactlyOnceWith(23456, 0);
+      else expect(probe).not.toHaveBeenCalled();
+    },
+  );
+
+  it('leaves a live namespace unconfirmed after the stop observation budget', async () => {
+    const probe = vi.spyOn(process, 'kill').mockReturnValue(true);
+    vi.spyOn(ShellExecutionService, 'executeLaunch').mockImplementation(
+      async (launch) => {
+        writeFileSync(
+          `${launch.args[2]}.namespace-init`,
+          '{"child-pid":23456}\n',
+        );
+        const handle = launchHandle(null);
+        return {
+          ...handle,
+          result: handle.result.then((result) => ({
+            ...result,
+            aborted: true,
+          })),
+        };
+      },
+    );
+    const handle = await runPrivateRoot();
+    await expect(handle.settled).resolves.toEqual({ state: 'interrupted' });
+    expect(probe).toHaveBeenCalledWith(23456, 0);
+  });
+
   it('allows a temporary root that contains disjoint sandbox roots', async () => {
     process.env['TMPDIR'] = root;
     mockLaunch({ state: 'confirmed', exitCode: 0 });

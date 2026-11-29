@@ -93,6 +93,15 @@ describe('runPrivateRootShell', () => {
     });
   });
 
+  it('settles a started cancellation only after the original namespace stops', async () => {
+    mockLaunch({ state: 'interrupted', namespaceStopped: true });
+    await expect(run()).resolves.toEqual({
+      executionStatus: 'cancelled',
+      responseParts: [],
+      error: { message: 'Shell was cancelled. Partial changes may remain.' },
+    });
+  });
+
   it('returns the confirmed output on a successful exit', async () => {
     mockLaunch({ state: 'confirmed', exitCode: 0 }, false, 'workspace');
     await expect(run()).resolves.toEqual({

@@ -26,6 +26,31 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { executePrivateRootBwrap } from '../../packages/core/dist/src/sandbox/private-root-bwrap.js';
 
 const busybox = '/bin/busybox';
+const hostBusybox = process.env['QWEN_TEST_STATIC_BUSYBOX'] ?? busybox;
+
+function assertStaticBusybox() {
+  const diagnostic =
+    'Private-root acceptance needs static BusyBox (install busybox-static or set QWEN_TEST_STATIC_BUSYBOX to its absolute path).';
+  assert.ok(path.isAbsolute(hostBusybox), diagnostic);
+  let elf;
+  try {
+    elf = execFileSync(
+      'readelf',
+      ['--program-headers', '--dynamic', '--wide', hostBusybox],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, LC_ALL: 'C' },
+      },
+    );
+  } catch (error) {
+    throw new Error(
+      diagnostic + ' Inspecting the binary requires binutils readelf.',
+      { cause: error },
+    );
+  }
+  assert.doesNotMatch(elf, /^\s*INTERP\s|\(NEEDED\)/m, diagnostic);
+  execFileSync(hostBusybox, ['true'], { timeout: 3000 });
+}
 
 const shell = (script, ...args) => ({
   executable: busybox,
@@ -45,6 +70,7 @@ test(
   async (t) => {
     assert.equal(process.platform, 'linux');
     assert.notEqual(process.getuid(), 0);
+    assertStaticBusybox();
     t.diagnostic(
       execFileSync('/usr/bin/bwrap', ['--version'], {
         encoding: 'utf8',
@@ -68,7 +94,7 @@ test(
         mkdir(path.join(rootfs, name)),
       ),
     );
-    await copyFile(busybox, path.join(rootfs, busybox));
+    await copyFile(hostBusybox, path.join(rootfs, busybox));
     const hostFile = path.join(root, 'host-marker');
     await writeFile(hostFile, 'host');
     for (const workspace of [first, second]) {
@@ -181,7 +207,7 @@ test(
         });
         assert.equal(
           execFileSync(
-            busybox,
+            hostBusybox,
             ['sh', '-c', 'printf "%s" "$QWEN_TEST_PRIVATE_ROOT_PARENT"'],
             { encoding: 'utf8' },
           ),
@@ -194,6 +220,7 @@ test(
         /bin/busybox cat marker
         if (printf changed > marker) 2>/dev/null; then exit 20; fi
         if (printf forged >&3) 2>/dev/null; then exit 21; fi
+        if (printf forged >&4) 2>/dev/null; then exit 26; fi
         [ ! -e /proc ] && [ -z "\${QWEN_TEST_PRIVATE_ROOT_PARENT+x}" ] || exit 22
         [ "$HOME:$TMPDIR:$TMP:$TEMP" = /tmp:/tmp:/tmp:/tmp ] || exit 23
         [ "$PATH:$LANG" = /usr/bin:/bin:C ] || exit 25
@@ -226,7 +253,7 @@ test(
     await t.test(
       'isolates network and PIDs and refuses nested user namespaces',
       async () => {
-        const outer = spawn(busybox, ['sleep', '30'], { stdio: 'ignore' });
+        const outer = spawn(hostBusybox, ['sleep', '30'], { stdio: 'ignore' });
         const exited = once(outer, 'exit');
         t.after(async () => {
           outer.kill();
@@ -235,7 +262,7 @@ test(
         await once(outer, 'spawn');
         assert.ok(outer.pid > 2);
         process.kill(outer.pid, 0);
-        execFileSync(busybox, ['unshare', '-U', busybox, 'true'], {
+        execFileSync(hostBusybox, ['unshare', '-U', hostBusybox, 'true'], {
           timeout: 3000,
         });
 
@@ -249,7 +276,7 @@ test(
         await once(server, 'listening');
         const port = String(server.address().port);
         const client = ['nc', '-w', '1', '127.0.0.1', port];
-        const connection = spawn(busybox, client, {
+        const connection = spawn(hostBusybox, client, {
           stdio: ['ignore', 'pipe', 'inherit'],
         });
         t.after(() => connection.kill());
@@ -283,20 +310,27 @@ test(
         const stop = new AbortController();
         const startupDeadline = AbortSignal.timeout(5000);
         const handle = await launch(
-          shell('printf started > running; exec /bin/busybox sleep 60'),
+          shell('/bin/busybox sleep 60 & printf started > running; wait'),
           {},
           AbortSignal.any([stop.signal, startupDeadline]),
         );
         const marker = path.join(first, 'running');
-        while (!existsSync(marker))
+        for (;;) {
+          const contents = await readFile(marker, 'utf8').catch((error) => {
+            if (error.code !== 'ENOENT') throw error;
+          });
+          if (contents === 'started') break;
           await delay(15, undefined, { signal: startupDeadline });
-        assert.equal(await readFile(marker, 'utf8'), 'started');
+        }
         assert.equal((await readdir(state)).length, 1);
         stop.abort({ kind: 'background' });
         const result = await handle.result;
         assert.equal(result.aborted, true);
         assert.notEqual(result.promoted, true);
-        assert.deepEqual(result.sandboxStatus, { state: 'interrupted' });
+        assert.deepEqual(result.sandboxStatus, {
+          state: 'interrupted',
+          namespaceStopped: true,
+        });
         assert.deepEqual(await readdir(state), []);
       },
     );
@@ -317,10 +351,8 @@ test(
           { code: 'ENOENT' },
         );
         const result = await run(command);
-        assert.deepEqual(result.sandboxStatus, {
-          state: 'unconfirmed',
-          payloadExitObserved: false,
-        });
+        assert.deepEqual(result.sandboxStatus, { state: 'unconfirmed' });
+        assert.match(result.output, /bwrap:.*execvp.*\/bin\/sh/);
         assert.equal(existsSync(marker), false);
       },
     );

@@ -20,6 +20,7 @@ import type {
 } from '../services/shellExecutionService.js';
 import { isSubpath } from '../utils/paths.js';
 import { getJsInterpreterCommand } from '../utils/runtime-info.js';
+import { BWRAP_RECORD_NAMESPACE_INIT } from './bwrap-status.js';
 import {
   executeSandboxRelay,
   sandboxAsset,
@@ -212,14 +213,18 @@ async function launchPrivateRootBwrap(
           ...args,
         ],
         cwd: path.dirname(statusPath),
-        env: { PATH: '/usr/bin:/bin', LANG: 'C' },
+        env: {
+          PATH: '/usr/bin:/bin',
+          LANG: 'C',
+          [BWRAP_RECORD_NAMESPACE_INIT]: '1',
+        },
         stdin,
       }),
       onOutput,
       cancel.signal,
       false,
       { maxBufferedOutputBytes: 64 * 1024 },
-      { onLaunchAttempt },
+      { onLaunchAttempt, verifyBwrapNamespaceStop: true },
     );
     return {
       ...handle,

@@ -14,6 +14,8 @@ export type BwrapStatus = SandboxStatus;
 export { MAX_STATUS_BYTES, sandboxStatusError };
 export type { SandboxStatus };
 
+export const BWRAP_RECORD_NAMESPACE_INIT = 'QWEN_BWRAP_RECORD_NAMESPACE_INIT';
+
 export function parseBwrapStatus(
   wire: string,
   exitCode: number | null,

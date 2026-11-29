@@ -1070,6 +1070,39 @@ describe('confined Shell executor', () => {
       false,
     );
   });
+
+  it('allows handback after verified cancellation settles the original call', async () => {
+    const started = deferred();
+    const stopped = deferred();
+    const cancelled = {
+      executionStatus: 'cancelled' as const,
+      responseParts: [],
+    };
+    const runtime = executor(
+      undefined,
+      vi.fn(async () => {
+        started.resolve();
+        await stopped.promise;
+        return cancelled;
+      }),
+    );
+    const run = runtime.execute(reference, 'run_shell_command', input);
+    await started.promise;
+    expect(runtime.cancel(reference)).toMatchObject({
+      state: 'cancel_requested',
+    });
+    expect(runtime.closeConfinedSessionAdmission(reference.sessionId)).toBe(
+      false,
+    );
+    stopped.resolve();
+    await expect(run).resolves.toEqual(cancelled);
+    expect(runtime.acknowledge(reference)).toMatchObject({
+      state: 'acknowledged',
+    });
+    expect(runtime.closeConfinedSessionAdmission(reference.sessionId)).toBe(
+      true,
+    );
+  });
 });
 
 const capture = {

@@ -142,6 +142,17 @@ export async function runPrivateRootShell(
         error: { message: 'Shell was cancelled before execution.' },
       };
     }
+    if (
+      status.state === 'interrupted' &&
+      result.aborted &&
+      status.namespaceStopped
+    ) {
+      return {
+        executionStatus: 'cancelled',
+        responseParts: [],
+        error: { message: 'Shell was cancelled. Partial changes may remain.' },
+      };
+    }
     if (status.state !== 'confirmed') return undefined;
     const { exitCode } = status;
     return {

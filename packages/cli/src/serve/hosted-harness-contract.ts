@@ -47,7 +47,7 @@ export function createHostedHarnessContract(
   bootId: string = randomUUID(),
   lifecycleV2Profiles: readonly string[] = (
     process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ??
-    `hosted-workspace-files/1,hosted-workspace-shell/1,${CONFINED_SHELL_PROFILE}`
+    'hosted-workspace-files/1,hosted-workspace-shell/1,hosted-workspace-confined-shell/1'
   )
     .split(',')
     .filter(Boolean),
