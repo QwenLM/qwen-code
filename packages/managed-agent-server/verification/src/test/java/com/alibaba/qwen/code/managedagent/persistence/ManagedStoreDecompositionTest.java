@@ -229,7 +229,7 @@ class ManagedStoreDecompositionTest {
             for (var field : arm.getDeclaredFields()) {
                 assertThat(Modifier.isFinal(field.getModifiers())).as(field.toString()).isTrue();
                 assertThat(field.getType()).isIn(AgentSessionAdmissions.class, AgentSessionCommands.class,
-                        AgentSessionQueries.class);
+                        AgentSessionQueries.class, AgentEventJournal.class);
             }
         }
         assertThat(entryPopulation(readArm)).containsExactlyInAnyOrderElementsOf(List.of(
@@ -240,7 +240,11 @@ class ManagedStoreDecompositionTest {
                 "findLatestLifecycleOperations/2:-", "findTurn/3:-", "findActiveTurns/2:-",
                 "findLatestTurns/2:-", "findModelContexts/2:-", "modelOptions/0:-",
                 "findModelSelections/2:-", "findTurnModelSelection/3:-",
-                "findApprovalSelections/2:-", "findApprovalOwners/3:-", "findTurnApprovalSelection/3:-"));
+                "findApprovalSelections/2:-", "findApprovalOwners/3:-", "findTurnApprovalSelection/3:-",
+                "hasExecutionRegistryFacts/2:-", "sessionsWithExecutionRegistryFacts/2:-", "listTurns/5:-",
+                "findTurnSummary/3:-", "findLastVisibleStatusBeforeDelete/2:-", "requireSession/2:-",
+                "findEvents/4:-", "findEventTails/1:-", "findLatestEnvironmentEvents/2:-",
+                "findControlEvents/3:-", "findTranscriptEvents/4:-"));
         assertThat(entryPopulation(superclass)).containsExactlyInAnyOrderElementsOf(List.of(
                 "insertSessionCommand/10::REQUIRED:DEFAULT:false",
                 "insertSessionCommand/11::REQUIRED:DEFAULT:false",

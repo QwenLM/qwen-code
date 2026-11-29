@@ -1891,10 +1891,7 @@ export interface WebShellProps {
   /** Custom Markdown behavior for assistant content only. */
   markdown?: WebShellMarkdownCustomization;
   /**
-   * Override the witty phrases cycled while a prompt is streaming. Receives the
-   * resolved UI language; return phrases to replace the built-in defaults, an
-   * empty array to hide the phrase, or `undefined`/`null` to keep the defaults.
-   * `ui.accessibility.enableLoadingPhrases: false` hides even custom phrases.
+   * @deprecated Rotating loading phrases have been removed; this prop is ignored.
    */
   loadingPhrases?: LoadingPhrasesResolver;
   /** When provided, all toast notifications are forwarded to this callback and the built-in ToastHost is hidden. */
@@ -4076,7 +4073,6 @@ export function App({
   overscan,
   conversationSearchThreshold = 10,
   markdown,
-  loadingPhrases,
   onAgentTasksChange,
   onTranscriptChange,
   onSessionArtifactsChange,
@@ -4292,11 +4288,24 @@ export function App({
       // The fullscreen artifact surface owns Escape too (it shrinks back);
       // a force-hidden drawer must not swallow the key first.
       if (artifactPanelFullscreenRef.current) return;
+      // An open session action sheet or sidebar dropdown menu portals outside
+      // [data-sidebar-shell] and may leave focus on the underlying trigger, so
+      // let Escape dismiss the overlay first instead of closing the drawer.
+      const sidebarRoot = sidebarLayoutRef.current?.getRootNode();
+      const openOverlaySelector =
+        '[data-web-shell-session-action-sheet][data-state="open"], [data-slot="dropdown-menu-content"][data-state="open"]';
+      if (
+        document.querySelector(openOverlaySelector) !== null ||
+        (sidebarRoot instanceof ShadowRoot &&
+          sidebarRoot.querySelector(openOverlaySelector) !== null)
+      ) {
+        return;
+      }
       const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
       if (
         target instanceof Element &&
         target.closest(
-          '[data-web-shell-sidebar-more], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual], [data-slot="dropdown-menu-content"], [data-web-shell-session-group-menu]',
+          '[data-web-shell-session-action-sheet], [data-web-shell-sidebar-more], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual], [data-slot="dropdown-menu-content"], [data-web-shell-session-group-menu]',
         )
       ) {
         return;
@@ -4327,7 +4336,7 @@ export function App({
       if (
         el instanceof Element &&
         el.closest(
-          '[data-web-shell-dialog], [data-web-shell-sidebar-more], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual], [data-slot="dropdown-menu-content"], [data-web-shell-session-group-menu]',
+          '[data-web-shell-dialog], [data-web-shell-session-action-sheet], [data-web-shell-sidebar-more], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual], [data-slot="dropdown-menu-content"], [data-web-shell-session-group-menu]',
         )
       ) {
         return;
@@ -4472,7 +4481,6 @@ export function App({
       markdownTableMode,
       overscan,
       markdown,
-      loadingPhrases,
       fileUploadEnabled,
       fileUploadDirectory,
       fileDropAction,
@@ -4517,7 +4525,6 @@ export function App({
       markdownTableMode,
       overscan,
       markdown,
-      loadingPhrases,
       fileUploadEnabled,
       fileUploadDirectory,
       fileDropAction,
@@ -16440,14 +16447,18 @@ export function App({
     workspaceSettings.find(
       (setting) => setting.key === 'ui.showResponseTokensPerSecond',
     )?.values.effective === true;
-  const enableLoadingPhrases =
-    workspaceSettings.find(
-      (setting) => setting.key === 'ui.accessibility.enableLoadingPhrases',
-    )?.values.effective !== false;
   const defaultWorktreeForNewSessions =
     workspaceSettings.find(
       (setting) => setting.key === 'worktree.defaultForNewSessions',
     )?.values.effective === true;
+  const effectiveWorktreeRootRaw = workspaceSettings.find(
+    (setting) => setting.key === 'worktree.root',
+  )?.values.effective;
+  const effectiveWorktreeRoot =
+    typeof effectiveWorktreeRootRaw === 'string' &&
+    effectiveWorktreeRootRaw.trim().length > 0
+      ? effectiveWorktreeRootRaw.trim()
+      : undefined;
   const handleGitModeIntentChange = useCallback((intent: SessionGitIntent) => {
     gitModeIntentTouchedRef.current = true;
     gitModeIntentRef.current = intent;
@@ -29543,7 +29554,6 @@ export function App({
                         sessionHasActivePrompt ? (
                           suppressFailedPromptRetryStreaming ? null : (
                             <StreamingStatus
-                              showPhrase={enableLoadingPhrases}
                               showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
                               startedAt={
                                 failedPromptRetry?.startedAt ??
@@ -29812,6 +29822,9 @@ export function App({
                             : undefined,
                           onGitModeIntentChange: gitModeEligible
                             ? handleGitModeIntentChange
+                            : undefined,
+                          gitWorktreeRoot: gitModeEligible
+                            ? effectiveWorktreeRoot
                             : undefined,
                           gitStatus: workspaceContextActive
                             ? selectedWorkspaceGitStatus
