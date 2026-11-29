@@ -216,7 +216,7 @@ function args(over: Record<string, unknown> = {}) {
     userAuthorized: false,
     dryRun: false,
     ...over,
-  } as never;
+  };
 }
 
 /**
