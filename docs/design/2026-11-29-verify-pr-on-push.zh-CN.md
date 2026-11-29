@@ -35,7 +35,10 @@ workflow 里写明了它为什么不自动，理由是 **agent 预算，不是�
 2. `vars.QWEN_VERIFY_ON_PUSH_DISABLED != 'true'`；
 3. PR 不是 draft；
 4. head 仓库是 `QwenLM/qwen-code`；
-5. 作者的 collaborator 权限是 `admin`、`maintain` 或 `write`。
+5. 作者的 collaborator 权限是 `admin`、`maintain` 或 `write`；
+6. PR 不是「仅文档/静态资源」。`.qwen/`、`.github/workflows/`、`scripts/` 仍然豁免，因为它们是可执行指令；并且计入 `previous_filename`，所以把代码或 workflow 文件重命名成 `.md` 仍会开启车道。
+
+第 6 条按同一套路径与扩展名规则判定两次：一次在 `authorize`，赶在 verify 容器与 `ubuntu-latest` 发布 job 被拉起之前；另一次在 `verify` 的 `Resolve PR` step，对这类 PR 上的手动 `/verify` 报 `n/a`。两处都用 `--paginate` 读 `pulls/{N}/files`。`authorize` 那次读取由自己的 30s 超时（`DOCS_PRESCREEN_TIMEOUT`）兜住，远低于该 job 的 5 分钟上限；任何 API 错误、超时、空列表或 GitHub 的 3,000 文件上限都**失败放行**为 `verify_lane=true`，因此不完整的列表绝不做判定。
 
 任何一条不成立都只关闭**车道**，绝不关闭 triage：读不到权限或解析不出作者，不该把静态分析一起带下去，也绝不允许代码在未分类状态下执行。拒绝时不输出任何信任级别。
 
