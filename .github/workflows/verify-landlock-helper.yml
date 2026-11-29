@@ -75,10 +75,10 @@ jobs:
       - name: 'Verify stdin transport ownership'
         working-directory: 'packages/core'
         run: 'npx vitest run src/sandbox/bwrap-relay.test.ts'
-      - name: 'Verify the private-root Workspace adapter'
-        run: 'node --test scripts/tests/managed-private-root-bwrap-linux.test.mjs'
-      - name: 'Verify public CLI and ordinary agent tool boundaries'
-        run: 'node --import tsx/esm scripts/tests/native-sandbox-cli.mjs --linux'
+      - name: 'Verify Linux sandbox'
+        run: |-
+          node --test scripts/tests/managed-private-root-bwrap-linux.test.mjs
+          node --import tsx/esm scripts/tests/native-sandbox-cli.mjs --linux
       - name: 'Upload native CLI evidence'
         if: 'always()'
         uses: 'actions/upload-artifact@v4'
