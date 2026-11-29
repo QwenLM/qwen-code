@@ -424,6 +424,10 @@ export function GitDialog({
           const selected = commitFiles.filter((file) =>
             selectedPaths.has(file.path),
           );
+          if (commitFiles.length > 0 && selected.length === 0) {
+            setCommitStatus({ msg: t('gitCommit.selectFiles'), type: 'error' });
+            return;
+          }
           let kept = selected;
           let pairing: typeof commitFiles | undefined;
           try {

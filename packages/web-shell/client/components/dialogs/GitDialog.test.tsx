@@ -819,6 +819,32 @@ describe('GitDialog', () => {
     // The refresh must not resurrect rows the user cleared: the next Commit
     // click has to stay empty rather than commit both files.
     expect(checkboxes().map((box) => box.checked)).toEqual([false, false]);
+    const textarea = document.body.querySelector<HTMLTextAreaElement>(
+      '[data-web-shell-dialog] textarea',
+    )!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )!.set!.call(textarea, 'commit selected files');
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const commit = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-dialog] button',
+      ),
+    ).find(
+      (button) =>
+        button.textContent?.trim() === 'Commit' &&
+        button.getAttribute('role') !== 'tab',
+    )!;
+    const reads = workspaceGitDiff.mock.calls.length;
+    await act(async () => commit.click());
+    await flush();
+    expect(document.body.textContent).toContain(
+      'Select at least one file to commit.',
+    );
+    expect(workspaceGitDiff).toHaveBeenCalledTimes(reads);
     expect(workspaceGitCommit).not.toHaveBeenCalled();
   });
 
