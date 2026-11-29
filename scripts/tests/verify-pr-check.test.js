@@ -8510,6 +8510,35 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       ['**优先级**：P1 — 派生镜像丢失文件', 1],
       ['**Priority:** P2 — minor nit', 0],
       ['This is high priority for P1 teams.', 0],
+      // F1, F2, and M2 from #issuecomment-7250676117:
+      // 7 additional severity spellings + negative controls.
+      ['**P1** export drops notes', 1],
+      ['**P1.** export drops notes', 1],
+      ['1. Ｐ１ 某个问题', 1],
+      ['**Priority** P1 something broke', 1],
+      ['**优先级** P1 某个问题', 1],
+      ['- P1 something broke', 1],
+      ['1. P1（紧急）某个问题', 1],
+      ['- Critical paths in the runtime should be fast.', 0],
+      ['**Priority** P2 something minor', 0],
+      ['- P2 minor nit', 0],
+      ['1. Ｐ２ 某个小问题', 0],
+      // F2: follow-up status table fixed rows are skipped while open/reopened rows stay gated.
+      [
+        '| # | Previous finding | Severity | At `9a77864b` | Evidence |\n| --- | --- | --- | --- | --- |\n| P-F1 | Table cell invisible | P1 | **fixed** (prev round) | verified |\n| P-F2 | Multi-finding collapse | P1 | **open** | still repros |',
+        1,
+      ],
+      [
+        '| # | Finding | Severity | Prev | Current |\n| --- | --- | --- | --- | --- |\n| F1 | Regression | P1 | **fixed** | **reopened** |',
+        1,
+      ],
+      [
+        '| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Fixed blocker | P1 | **fixed** |\n| F2 | Resolved blocker | P1 | **已修复**（上一轮） |',
+        0,
+      ],
+      // M2 witness: annotated severity cells under Priority / 优先级 headers pin TABLE_SEVERITY_HEADER_RE.
+      ['| Priority | Item |\n| --- | --- |\n| P1 (critical) | broken |', 1],
+      ['| 优先级 | 问题 |\n| --- | --- |\n| P1（严重） | 丢失文件 |', 1],
     ];
     for (const [body, expectedCount] of r1Entrances) {
       expect(extractBlockingFindings(body)).toHaveLength(expectedCount);

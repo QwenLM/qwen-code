@@ -89,15 +89,19 @@ const BRACKET_BLOCKING_TAG_RE =
 const LEADING_BACKTICK_BRACKET_TAG_RE =
   /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?`(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)`/i;
 const LEADING_FORMATTED_BLOCKING_TAG_RE =
-  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)(?:\*\*(?:P0|P1|Critical|Blocker)\*\*|__(?:P0|P1|Critical|Blocker)__|`(?:P0|P1|Critical|Blocker)`)(?:\s+\S)/i;
+  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*(?:P0|P1|Critical|Blocker)\.?\*\*|__(?:P0|P1|Critical|Blocker)\.?__|`(?:P0|P1|Critical|Blocker)`)(?:\s+\S)/i;
+const LIST_P0_P1_TAG_RE =
+  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+)(?:P0|P1)(?:\s+\S|[（(])/i;
 const TRANSLATION_SUMMARY_RE =
   /^\s*<summary>\s*(?:中文说明|中文|Chinese(?:\s+(?:summary|translation))?)\s*<\/summary>\s*$/i;
 const LINE_LEADING_BLOCKING_TAG_RE =
-  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker|Blockers)(?:\*\*|__|`)?(?:\s*(?:[:：—–-]|$|\())/i;
+  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker|Blockers)(?:\*\*|__|`)?(?:\s*(?:[:：—–-]|$|\(|（))/i;
 const BLOCKING_SECTION_HEADING_RE =
   /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?(?:P0|P1|Critical|Blocker|Blockers)(?:\*\*|__)?(?:\s*\(\s*[1-9]\d*\s*\))?\s*[:：]?\s*$/i;
 const SEVERITY_KV_BLOCKING_TAG_RE =
   /(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
+const LEADING_SEVERITY_KV_NO_COLON_RE =
+  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)(?:\*\*|__)?\s+(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
 const ZERO_OR_NONE_BLOCKING_LINE_RE =
   /(?:[:：—–-]\s*(?:\*\*|__)?\s*(?:none|0|n\/a|无)\s*(?:\*\*|__)?\s*$|\(\s*0\s*\)\s*$)/i;
 const NONE_ONLY_LINE_RE =
@@ -106,9 +110,13 @@ const TABLE_SEVERITY_HEADER_RE =
   /^(?:severity|priority|level|优先级|严重度|严重程度|严重级别|级别|等级)$/i;
 const TABLE_COUNT_HEADER_RE =
   /^(?:count|total|found|findings|数量|个数|条数)$/i;
+const TABLE_STATUS_HEADER_RE =
+  /^(?:status|state|verdict|resolution|at\s+`?[0-9a-f]{7,40}`?|状态|结论|结果|处置)$/i;
+const TABLE_FIXED_STATUS_CELL_RE =
+  /^(?:\*\*|__|`)?(?:fixed|resolved|closed|verified|passed|not[- ]reproduced|已修复|已解决|已关闭|未复现)(?:\*\*|__|`)?(?:\s*(?:\([^)]*\)|（[^）]*）))?$/i;
 const STANDALONE_BLOCKING_SEVERITY_RE = /^(?:P0|P1|Critical|Blocker)$/i;
 const ANNOTATED_BLOCKING_SEVERITY_RE =
-  /^(?:P0|P1|Critical|Blocker)(?:\s*(?:\([^)]*\)|[:：—–-]\s*\S.*))?$/i;
+  /^(?:P0|P1|Critical|Blocker)(?:\s*(?:\([^)]*\)|（[^）]*）|[:：—–-]\s*\S.*))?$/i;
 const ZERO_OR_NONE_CELL_RE = /^(?:0|none|n\/a|无|-|—)?$/i;
 const NUMERIC_OR_ZERO_COUNT_CELL_RE = /^(?:\d+|none|n\/a|无|-|—)?$/i;
 const LIST_ITEM_RE = /^(\s*(?:>\s*)?)(?:[-*+]\s+|\d+[.)]\s+)/;
@@ -1828,8 +1836,12 @@ function isMarkdownTableSeparator(line, expectedCols) {
   return cells.every((cell) => TABLE_SEPARATOR_CELL_RE.test(cell));
 }
 
+function normalizeFullwidthSeverity(text) {
+  return text.replace(/Ｐ([０１])/g, (_, d) => (d === '０' ? 'P0' : 'P1'));
+}
+
 function normalizeTableCellToken(cell) {
-  let text = cell.trim();
+  let text = normalizeFullwidthSeverity(cell.trim());
   for (let pass = 0; pass < 4; pass++) {
     const prev = text;
     text = text
@@ -2294,10 +2306,12 @@ function extractBlockingFindingsFromSection(lines, fenced) {
       const headerCells = splitMarkdownTableRow(lines[i]);
       const severityCols = [];
       const countCols = [];
+      const statusCols = [];
       for (let c = 0; c < headerCells.length; c++) {
         const normalized = normalizeTableCellToken(headerCells[c]);
         if (TABLE_SEVERITY_HEADER_RE.test(normalized)) severityCols.push(c);
         if (TABLE_COUNT_HEADER_RE.test(normalized)) countCols.push(c);
+        if (TABLE_STATUS_HEADER_RE.test(normalized)) statusCols.push(c);
       }
       let r = i + 2;
       while (r < lines.length) {
@@ -2318,6 +2332,15 @@ function extractBlockingFindingsFromSection(lines, fenced) {
             severityCellIndices.add(c);
           }
         }
+        // Skip rows in previous-finding status tables whose latest status
+        // column explicitly reports the finding as fixed/resolved/verified.
+        const latestStatusCol =
+          statusCols.length > 0 ? statusCols[statusCols.length - 1] : -1;
+        const isResolvedStatusRow =
+          latestStatusCol !== -1 &&
+          TABLE_FIXED_STATUS_CELL_RE.test(
+            normalizeTableCellToken(cells[latestStatusCol] ?? ''),
+          );
         const rowHasCountValues =
           countCols.length > 0 &&
           countCols.every((c) =>
@@ -2336,7 +2359,9 @@ function extractBlockingFindingsFromSection(lines, fenced) {
         // pure zero-count summary row rather than an independent inline tag.
         const hasInlineTagInRow = cells.some((cell, idx) => {
           if (severityCellIndices.has(idx)) return false;
-          const cleaned = stripInlineCodeSpans(cell);
+          const cleaned = normalizeFullwidthSeverity(
+            stripInlineCodeSpans(cell),
+          );
           return (
             BRACKET_BLOCKING_TAG_RE.test(cleaned) ||
             SEVERITY_KV_BLOCKING_TAG_RE.test(cleaned)
@@ -2349,7 +2374,11 @@ function extractBlockingFindingsFromSection(lines, fenced) {
           countCols.every((c) =>
             ZERO_OR_NONE_CELL_RE.test(normalizeTableCellToken(cells[c] ?? '')),
           );
-        if (!isZeroCountSummary && (hasSeverityCell || hasInlineTagInRow)) {
+        if (
+          !isResolvedStatusRow &&
+          !isZeroCountSummary &&
+          (hasSeverityCell || hasInlineTagInRow)
+        ) {
           const entry = buildFindingRecord(rowLine);
           if (isPureCountSummaryRow) {
             summaryTableFindings.push(entry);
@@ -2363,7 +2392,8 @@ function extractBlockingFindingsFromSection(lines, fenced) {
       continue;
     }
 
-    const stripped = stripInlineCodeSpans(line);
+    const normalizedLine = normalizeFullwidthSeverity(line);
+    const stripped = normalizeFullwidthSeverity(stripInlineCodeSpans(line));
 
     // 2. Blocking section heading (e.g. "**Blockers**", "### Blockers (2)",
     // "### Critical"): skip if followed by None/0, defer to an immediately
@@ -2590,14 +2620,16 @@ function extractBlockingFindingsFromSection(lines, fenced) {
     // 3. Inline / bulleted / numbered / heading blocking line.
     if (
       !ZERO_OR_NONE_BLOCKING_LINE_RE.test(stripped) &&
-      (LEADING_BACKTICK_BRACKET_TAG_RE.test(line) ||
-        LEADING_FORMATTED_BLOCKING_TAG_RE.test(line) ||
+      (LEADING_BACKTICK_BRACKET_TAG_RE.test(normalizedLine) ||
+        LEADING_FORMATTED_BLOCKING_TAG_RE.test(normalizedLine) ||
+        LIST_P0_P1_TAG_RE.test(normalizedLine) ||
         BRACKET_BLOCKING_TAG_RE.test(stripped) ||
         SEVERITY_KV_BLOCKING_TAG_RE.test(stripped) ||
-        (LINE_LEADING_BLOCKING_TAG_RE.test(line) &&
-          !ZERO_OR_NONE_BLOCKING_LINE_RE.test(line)))
+        LEADING_SEVERITY_KV_NO_COLON_RE.test(stripped) ||
+        (LINE_LEADING_BLOCKING_TAG_RE.test(normalizedLine) &&
+          !ZERO_OR_NONE_BLOCKING_LINE_RE.test(normalizedLine)))
     ) {
-      findings.push(buildFindingRecord(line));
+      findings.push(buildFindingRecord(normalizedLine));
     }
   }
 

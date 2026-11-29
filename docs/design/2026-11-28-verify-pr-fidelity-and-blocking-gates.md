@@ -137,16 +137,18 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       cleanly.
     - Detect every distinct blocking finding (`P0`, `P1`, `Critical`, `Blocker`)
       across tables (any column header carrying a standalone severity cell, plus
-      annotated severity cells like `P1 (critical)`, while exempting only pure
-      count-summary rows such as `| Severity | Count |` with `| [P1] | 0 |`
-      excluding the severity cell from independent inline-tag checks),
-      heading-led blocker lists (`### Blockers`, `### Blockers (2)`, intro
-      paragraph + untagged bullets, CommonMark lazy continuations inside both
-      unquoted and blockquoted lists, 4-column tab-stop sub-bullets, indented
-      fenced code blocks, and inline `>` quotes within the section), and
-      inline/heading declarations (`**Severity:** P1`, `**Priority:** P1`,
-      `**优先级**：P1`, `### **P1** text`, while exempting `**Blockers:** None`
-      and `1. None`).
+      annotated severity cells like `P1 (critical)` / `P1（严重）` under
+      severity/priority headers, while exempting pure count-summary rows such as
+      `| Severity | Count |` with `| [P1] | 0 |` and previous-finding status
+      table rows whose latest status column explicitly marks them `fixed` /
+      `resolved` / `已修复`), heading-led blocker lists (`### Blockers`,
+      `### Blockers (2)`, intro paragraph + untagged bullets, CommonMark lazy
+      continuations inside both unquoted and blockquoted lists, 4-column
+      tab-stop sub-bullets, indented fenced code blocks, and inline `>` quotes
+      within the section), and inline/heading declarations (`**Severity:** P1`,
+      `**Priority:** P1`, `**Priority** P1`, `**优先级** P1`, `**P1** ...`,
+      `**P1.** ...`, `- P1 ...`, `1. P1（紧急）...`, fullwidth `Ｐ０`/`Ｐ１`,
+      `### **P1** text`, while exempting `**Blockers:** None` and `1. None`).
     - Merge 1-to-1 bilingual translations inside `<details><summary>中文说明</summary>`
       using non-citation technical tokens only (stripping URLs, PR/comment
       anchors, and bare numbers), rejecting merges when explicit item numbers or
