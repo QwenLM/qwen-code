@@ -57,10 +57,15 @@ fork 预检（`precheck-pr`）被收窄到 `opened`/`ready_for_review`。自动�
 
 `publish-verify` 对自动轮次只在两种情形静默：
 
-1. **没什么可验** —— 判定为 `skipped` 或 `n/a`（draft、冲突、纯文档、merge ref 未算出、作者已不再持 write）。
-2. **尚未开始就被取代** —— result 为 `cancelled` **且** `needs.verify.outputs.head_oid` 为空。被更新的 push 挤出队列的 pending job 一个步骤都没跑、也没发过实时状态；没有这一条，一串 push 里每个被挤出的任务都会在一个并无失败的 PR 上留一条「incomplete — cancelled」。
+1. **没什么可验，且作业成功** —— result 为 `success` **且**判定为 `skipped` 或 `n/a`（draft、冲突、纯文档、merge ref 未算出、作者已不再持 write）。`success` 这个合取项是承重的：纯文档轮次先写 `verdict=n/a`，**之后**仍会在常驻池上跑 `always()` 的清理步骤。其中一步失败时作业是红的而判定仍是 `n/a`——没有这个合取项，那次真实失败就被静默，PR 上什么都看不到。
+2. **尚未开始就被取代，且本轮不拥有任何评论** —— result 为 `cancelled`、`needs.verify.outputs.head_oid` 为空，**且**归属查询没找到本轮的评论。被更新的 push 挤出队列的 pending job 一个步骤都没跑；没有这一条，一串 push 里每个被挤出的任务都会在一个并无失败的 PR 上留一条「incomplete — cancelled」。
 
-情形 2 的判别信号必须是一个**无回退**的输出。`head_oid` 是 `${{ steps.pr.outputs.head_oid }}`，没有事件回退，所以只要 resolve 步骤没写过它，它就是空——无论 GitHub 对「排队即被取消」的 job 的 outputs 采取哪种行为都成立。`pr_number` 会回退到事件里的编号，一旦 outputs 被求值它就非空，这条规则将永远不触发。resolve 步骤写 `head_oid` 的时刻**早于**任何实时状态评论，所以「非空」恰好就是可能拥有一条「正在运行」通告的那批轮次：它们保留通告并收尾自己的状态。被请求的 `/verify` 在两种情形下都不静默。
+有两条性质让情形 2 安全，两条都是评审发现的：
+
+- 判别输出必须**无回退**。`head_oid` 是 `${{ steps.pr.outputs.head_oid }}`，没有事件回退，所以只要 resolve 步骤没写过它，它就是空——无论 GitHub 对「排队即被取消」的 job 的 outputs 采取哪种行为都成立。`pr_number` 会回退到事件里的编号，一旦 outputs 被求值它就非空，这条规则将永远不触发。
+- 但**仅凭这个输出不足以决定静默**。runner 在取消超时后被强制终止时，可能已发出的 `running` 评论还在，而作业输出没能回传。只凭输出就退出，会把那条评论永远搁浅在「正在运行」。所以这个判定放在既有的 bot 身份 + run marker 查询**之后**，以 `OWN_ID` 为准：拥有评论的轮次继续走 PATCH 收尾它，只有一无所有的轮次才静默。
+
+被请求的 `/verify` 在两种情形下都不静默。
 
 静默不得吞掉基础设施故障。因此执行期读不到作者权限时**让 verify job 失败**且不写判定，从而走既有的基础设施通告（「无报告，见 run」）。此前的 `exit 0` + `verdict=skipped` 在有了情形 1 之后就变得不可见。与之区分的是 API **给出了答案**、确认作者已失去 write 的情形，那仍是真正的 skip。
 
@@ -95,6 +100,7 @@ getCacheVersion(paths, compressionMethod, enableCrossOsArchive)
 - 实时 head 臂在环境里**同时塞入一个过期的事件 head**与实时 head，所以即便生产端已不再设置事件 head，任何去读它的实现仍会被击杀。该臂还承载两条权限臂：读不到权限必须非零退出且不写判定；确认失去 write 则 exit 0 作为真正的 skip。
 - **整文件回退臂**：还原成基线提交后七条臂全部变红；还原成本 PR 的**第一版**（`61de6c7c`）则恰好打红三条评审修复臂——`expected 'skip' to be 'run'`（漏验 head）、`expected 'POST …' to be ''`（多余的取消通告）、以及事件 head 钉扎。每次都逐字节还原（`cmp`）。
 - **单点变异**：只把权限臂改回 `exit 0` + `verdict=skipped`，被 `expected +0 not to be +0` 击杀——该臂见证的是基础设施路由本身，而不是搭同一条测试里更早断言的便车。
+- **第二轮变异**，每条评审修复各一：去掉静默规则 1 的 `success` 合取项，被 `skipped: expected '' to contain 'POST'` 击杀（变红的纯文档轮次必须发布）；去掉规则 2 的 `OWN_ID` 合取项，被 `expected '' to contain 'PATCH'` 击杀（被强制终止但拥有 `running` 评论的轮次必须收尾它）。另有对照臂：别的轮次的 `running` 评论——同样输入、本轮无评论，重新静默。
 - `node scripts/lint.js --actionlint`：exit 0。`check-workflow-size.sh` 与 `check-ci-budget.mjs` 均通过（没有新增 job，没有改 timeout）。
 - `scripts/tests/qwen-runner-checkout-workflow.test.js`：26 通过。它的池派生现在从 `.github/actionlint.yaml` 读标签清单，而不是匹配某一个池的名字，所以 `verify` 迁池后仍被覆盖，未来新增的池也会自动加入。
 - `.github/scripts/qwen-triage-workflow.test.mjs`：**498 通过、42 失败——与基线提交在本机的结果逐条相同**（那 42 条是抖动门 harness，需要 macOS scripts 车道没有的 GNU 工具）。零新增失败。该套件里重新推导了两条钉扎：

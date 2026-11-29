@@ -13277,11 +13277,14 @@ describe('qwen-triage automatic verify on push', () => {
       const work = join(dir, 'work');
       mkdirSync(work, { recursive: true });
       let n = 0;
-      const run = (env) => {
+      // `comments` is the PR's comment listing for this arm, so an arm can
+      // supply this run's own live status and exercise the ownership lookup.
+      const run = (env, comments = []) => {
         const temp = join(dir, `t${n}`);
         mkdirSync(temp, { recursive: true });
         n += 1;
         writeFileSync(calls, '');
+        writeFileSync(listing, JSON.stringify(comments));
         const res = spawnSync('bash', ['-c', script], {
           cwd: work,
           encoding: 'utf8',
@@ -13376,6 +13379,67 @@ describe('qwen-triage automatic verify on push', () => {
         VERIFY_JOB_HEAD_OID: '',
       });
       expect(askedCancel).toContain('POST');
+
+      // A docs-only round writes verdict=n/a and THEN runs the always()
+      // cleanup steps on the persistent pool. If one of those fails the job is
+      // red while the verdict stays n/a — a real failure that must not be
+      // silenced. Same verdict as the silent arm above; only the job result
+      // differs.
+      for (const verdict of ['skipped', 'n/a']) {
+        const redCleanup = run({
+          AUTOMATIC_ROUND: 'true',
+          VERDICT: verdict,
+          VERIFY_RESULT: 'failure',
+          DOWNLOAD_OUTCOME: 'failure',
+        });
+        expect(redCleanup, verdict).toContain('POST');
+      }
+
+      // A runner force-killed after the cancellation timeout can leave an
+      // already-posted `running` comment while its job outputs never reach the
+      // API: cancelled, empty verdict, empty head_oid — the never-started shape
+      // — yet this run OWNS a comment. It must be finalized, not stranded as
+      // "running" forever. The ownership lookup is the authority.
+      const ownRunning = [
+        {
+          id: 555,
+          user: { login: 'qwen-code-ci-bot' },
+          body: '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=1 -->\n<!-- qwen-triage:verify-state=running -->\n\nrunning',
+        },
+      ];
+      const forceKilled = run(
+        {
+          AUTOMATIC_ROUND: 'true',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+        },
+        ownRunning,
+      );
+      expect(forceKilled).toContain('PATCH');
+      expect(forceKilled).toContain('/issues/comments/555');
+
+      // Another round's live status is not this run's to finalize: with no
+      // comment of its own, the same inputs are silent again.
+      const foreignRunning = [
+        {
+          id: 777,
+          user: { login: 'qwen-code-ci-bot' },
+          body: '<!-- qwen-triage:verify -->\n<!-- qwen-triage:verify-run=2 -->\n<!-- qwen-triage:verify-state=running -->\n\nrunning',
+        },
+      ];
+      const notOurs = run(
+        {
+          AUTOMATIC_ROUND: 'true',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+        },
+        foreignRunning,
+      );
+      expect(notOurs).toBe('');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -13520,7 +13584,14 @@ describe('qwen-triage automatic verify on push', () => {
           work,
         );
       };
-      const posted = () => readFileSync(calls, 'utf8');
+      // Only the write calls count as "posted". The publisher also READS the
+      // bot identity and the comment listing before deciding whether to stay
+      // silent, and those reads are not a notice on the PR.
+      const posted = () =>
+        readFileSync(calls, 'utf8')
+          .split('\n')
+          .filter((l) => l.startsWith('POST ') || l.startsWith('PATCH '))
+          .join('\n');
 
       // --- the P1 scenario, end to end -------------------------------
       // authorize opens the lane; the surviving round carries push B's event

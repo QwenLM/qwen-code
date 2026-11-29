@@ -6326,26 +6326,21 @@ jobs:
           # None of these outcomes posted a live status comment (that is written
           # only on decision=run), so exiting here cannot strand a "running"
           # notice.
+          #
+          # The job must also have SUCCEEDED. A docs-only round writes
+          # verdict=n/a and then still runs the always() cleanup steps on the
+          # persistent pool; if one of those fails the job is red while the
+          # verdict stays n/a. Without this conjunct that real failure was
+          # silenced, and the PR showed nothing at all.
           if [ "${AUTOMATIC_ROUND:-false}" = 'true' ] &&
+            [ "${VERIFY_RESULT:-}" = 'success' ] &&
             { [ "${VERDICT:-}" = 'skipped' ] || [ "${VERDICT:-}" = 'n/a' ]; }; then
             echo "Automatic round had nothing to verify (verdict=${VERDICT}); no notice posted." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # Superseded BEFORE it started: the per-PR group replaced this pending
-          # job with a newer push's, so it never reached a runner, ran no step
-          # and posted no live status. Its verdict is empty and its result is
-          # `cancelled`, which the terminal branches below would otherwise
-          # render as "incomplete — cancelled" — one stray notice per push in a
-          # burst, on a PR where nothing actually failed. The fallback-free job
-          # output is the discriminator: a round that STARTED and was then
-          # cancelled has it set, keeps its notice, and still finalizes its own
-          # live status. A requested /verify is never silenced here either.
-          if [ "${AUTOMATIC_ROUND:-false}" = 'true' ] &&
-            [ "${VERIFY_RESULT:-}" = 'cancelled' ] &&
-            [ -z "${VERIFY_JOB_HEAD_OID:-}" ]; then
-            echo "Automatic round was superseded before it started; no notice posted." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
+          # The "superseded before it started" silence lives AFTER the ownership
+          # lookup below, not here: it must not exit before this run's own
+          # comment has been looked for. See the note there.
           BODY_FILE="${RUNNER_TEMP:-/tmp}/verify-comment.md"
           # Every body keeps the run marker the status step wrote, so this
           # job, re-run after it published, finds its own comment again
@@ -7398,6 +7393,29 @@ jobs:
             { [ "${FLAKE_VERDICT:-}" != flaky ] || [ "$OWN_FLAKY" = true ]; } &&
             [ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state' 2>/dev/null || true)" = closed ]; then
             echo "PR #${PR_NUMBER} closed before this round published; notice not posted (verdict=${VERDICT})." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # Superseded BEFORE it started: the per-PR group replaced this pending
+          # job with a newer push's, so it ran no step and its verdict is empty
+          # while its result is `cancelled`. The terminal branches above would
+          # otherwise render that as "incomplete — cancelled" — one stray notice
+          # per push in a burst, on a PR where nothing actually failed.
+          #
+          # Two conditions, and the second one is why this sits HERE rather than
+          # at the top of the step. The fallback-free `head_oid` output says the
+          # resolve step never pinned a head, but a runner force-killed after the
+          # cancellation timeout can leave an already-posted `running` comment
+          # while its job outputs never reach the API. Exiting on the output
+          # alone would strand that comment as "running" forever. OWN_ID is the
+          # authority: it is this run's own bot-owned comment, found by the run
+          # marker above. If one exists it must be finalized, so the round falls
+          # through to the PATCH below; only a run that owns nothing is silent.
+          # A requested /verify is never silenced here either.
+          if [ "${AUTOMATIC_ROUND:-false}" = 'true' ] &&
+            [ "${VERIFY_RESULT:-}" = 'cancelled' ] &&
+            [ -z "${VERIFY_JOB_HEAD_OID:-}" ] &&
+            [ -z "$OWN_ID" ]; then
+            echo "Automatic round was superseded before it started; no notice posted." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           # A failed PATCH (comment deleted, or ownership changed under us)
