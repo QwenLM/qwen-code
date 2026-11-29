@@ -48,10 +48,13 @@ import {
 } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeToolCall } from '../../integration-tests/fake-openai-server.js';
+import { ApprovalMode } from '../../packages/core/src/config/approval-mode.js';
 import {
   SYSTEM_REMINDER_CLOSE,
   SYSTEM_REMINDER_OPEN,
+  wrapSystemReminder,
 } from '../../packages/core/src/core/environmentContext.js';
+import { getPermissionContextSnapshot } from '../../packages/core/src/core/permission-context.js';
 import { QWEN_SERVER_TOKEN_ENV } from '../../packages/cli/src/serve/channel-worker-env.js';
 import { HOSTED_HARNESS_CAPABILITY_DIGEST_ENV } from '../../packages/cli/src/serve/hosted-harness-contract.js';
 import { validateHostedHarnessProfile } from '../../packages/cli/src/serve/hosted-harness-profile.js';
@@ -3766,6 +3769,16 @@ describe('managed-agent-server e2e runner', () => {
     expect(source).toMatch(/const unionMarker = 'LoopWakeup';/);
     expect(source).toMatch(/managed-loop-skill-\$\{variant\}\.json/);
     expect(source).toMatch(/Loop sidecar discriminators drifted/);
+    // The client-input predicate is only useful if the round classifiers
+    // actually call it. Restoring an inline "last user message" loop inside
+    // any of the three sites would bring the regression back with every
+    // executed test still green, so the wiring is pinned here too.
+    expect(
+      source.match(/const text = latestClientUserText\(messages\);/g),
+    ).toHaveLength(2);
+    expect(source).toMatch(
+      /const latestUserText = \(request: \{ body: Record<string, unknown> \}\) =>\s*latestClientUserText\(request\.body\['messages'\]\);/,
+    );
     // The classifier decision is executed, not inventoried: the whole
     // lookup → narrowing → gate → answer lives in loopClassifierResponse and
     // is driven against hostile bodies below. What remains structural is the
@@ -4029,11 +4042,13 @@ describe('managed-agent-server e2e runner', () => {
       'SYSTEM_REMINDER_OPEN',
       'SYSTEM_REMINDER_CLOSE',
     )(SYSTEM_REMINDER_OPEN, SYSTEM_REMINDER_CLOSE);
-    const reminder = (body) =>
-      `${SYSTEM_REMINDER_OPEN}\n${body}\n${SYSTEM_REMINDER_CLOSE}`;
-    const permissions = reminder(
-      'Effective permissions (runtime snapshot; supersedes earlier permission-mode context):\nThe current runtime approval mode is `default`.',
-    );
+    const reminder = (body) => wrapSystemReminder(body);
+    // The real snapshot, from the producer that appends it: a change to the
+    // envelope or the body is felt here instead of drifting past a copy.
+    const permissions = getPermissionContextSnapshot(
+      [],
+      ApprovalMode.DEFAULT,
+    ).text;
     const user = (content) => ({ role: 'user', content });
     const parts = (text) => [{ type: 'text', text }];
     const CLIENT = '/loop list';
@@ -4083,6 +4098,12 @@ describe('managed-agent-server e2e runner', () => {
     const framing =
       'Scheduled automation: check the deploy\nTrigger: scheduled';
     expect(latestClientUserText([user(parts(framing))])).toBe(framing);
+    // Each half of the whole-block test excludes its own shape: an opener
+    // with no closer, and a closer with no opener, are both the client's text.
+    const openOnly = `${SYSTEM_REMINDER_OPEN}\nnot a closed block`;
+    expect(latestClientUserText([user(parts(openOnly))])).toBe(openOnly);
+    const closeOnly = `${CLIENT}\n${SYSTEM_REMINDER_CLOSE}`;
+    expect(latestClientUserText([user(parts(closeOnly))])).toBe(closeOnly);
     // Only a whole block is injected context. Client text that merely mentions
     // the tag is the client's own input.
     const mentions = `why does ${SYSTEM_REMINDER_OPEN} appear in my prompt?`;
