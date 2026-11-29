@@ -4707,47 +4707,30 @@ export const ChatEditor = memo(
             {isMobile &&
               !isSimple &&
               !mobileVoiceActive &&
-              !showAddMenuAction && (
-                <>
-                  <button
-                    type="button"
-                    className={styles.toolBtn}
-                    disabled={disabled}
-                    aria-label={t('composerMobile.history')}
-                    title={t('composerMobile.history')}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      core.searchState.openHistorySearch();
-                    }}
-                  >
-                    <HistoryIcon />
-                  </button>
-                  {shellModeEnabled && (
-                    <button
-                      type="button"
-                      className={styles.toolBtn}
-                      disabled={disabled}
-                      aria-label={t(
-                        core.shellMode
-                          ? 'quickActions.exitShellMode'
-                          : 'quickActions.shellMode',
-                      )}
-                      title={t(
-                        core.shellMode
-                          ? 'quickActions.exitShellMode'
-                          : 'quickActions.shellMode',
-                      )}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        core.toggleShellMode();
-                      }}
-                    >
-                      <span aria-hidden="true">!</span>
-                    </button>
+              !showAddMenuAction &&
+              shellModeEnabled && (
+                <button
+                  type="button"
+                  className={styles.toolBtn}
+                  disabled={disabled}
+                  aria-label={t(
+                    core.shellMode
+                      ? 'quickActions.exitShellMode'
+                      : 'quickActions.shellMode',
                   )}
-                </>
+                  title={t(
+                    core.shellMode
+                      ? 'quickActions.exitShellMode'
+                      : 'quickActions.shellMode',
+                  )}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    core.toggleShellMode();
+                  }}
+                >
+                  <span aria-hidden="true">!</span>
+                </button>
               )}
             {!isSimple && toolbarSecondary}
             {modeToggle}
@@ -5476,6 +5459,21 @@ export const ChatEditor = memo(
                     onClick={() => core.pressEditingKey('slash')}
                   >
                     <SlashIcon />
+                  </button>
+                  {/* Beside the Up/Down recall keys: the Add drawer buries
+                      this below every attachment and reference page, which
+                      is too deep for the only entry to past prompts. */}
+                  <button
+                    type="button"
+                    className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
+                    disabled={disabled}
+                    aria-label={t('composerMobile.history')}
+                    title={t('composerMobile.history')}
+                    data-web-shell-mobile-history
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => core.searchState.openHistorySearch()}
+                  >
+                    <HistoryIcon />
                   </button>
                   <div className={styles.mobileEditingTail}>
                     <button
