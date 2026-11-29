@@ -4135,7 +4135,11 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
       'delay-automatic-review',
       'review-pr',
       'review-trust',
+      'publish-review',
     ]);
+    expect(job.if).toContain("needs.publish-review.result != 'success' &&");
+    expect(job.if).toContain("needs.publish-review.result == 'failure' ||");
+    expect(job.if).not.toContain('needs.review-pr.outputs.review_failed');
     // Failure-keyed, not != 'success': resolve dispatch runs skip review-pr
     // BY DESIGN and would otherwise mint false-alarm fallbacks.
     expect(job.if).toContain("needs.review-pr.result == 'failure'");
@@ -4169,7 +4173,9 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
       "needs.delay-automatic-review.result == 'failure'",
     );
     expect(job.if).toContain("needs.precheck-pr.result == 'failure'");
-    expect(job.if).not.toContain("!= 'success'");
+    expect(job.if.match(/needs\.[\w-]+\.result != 'success'/g)).toEqual([
+      "needs.publish-review.result != 'success'",
+    ]);
     expect(job.if).toContain("github.repository == 'QwenLM/qwen-code'");
     // On pull_request_target and issue_comment events review_mode is null,
     // so collapsing this disjunction would skip the job exactly where dead
@@ -7107,7 +7113,13 @@ describe('review supersede salvage (#10110)', () => {
     // renames, this cross-pin fails instead of the signal silently dying
     // (the elapsed threshold would still salvage, but later than intended).
     expect(run).toContain(
-      'COMPOSED_ARTIFACT="${GITHUB_WORKSPACE}/.qwen/tmp/qwen-review-pr-${PR_NUMBER}-composed.json"',
+      'COMPOSED_ARTIFACT="${AGENT_WORKSPACE}/.qwen/tmp/qwen-review-pr-${PR_NUMBER}-composed.json"',
+    );
+    expect(run).toContain(
+      'composed_reader=(/usr/sbin/runuser -u node -- "${composed_reader[@]}")',
+    );
+    expect(run).toContain(
+      '/usr/sbin/runuser -u node -- /bin/rm -rf -- "$COMPOSED_ARTIFACT"',
     );
     const cli = readFileSync('packages/cli/src/commands/review/run.ts', 'utf8');
     expect(cli).toContain('`qwen-review-pr-${cls.number}-composed.json`');

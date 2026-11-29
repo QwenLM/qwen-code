@@ -1969,7 +1969,7 @@ jobs:
           # keep the two in sync). Its existence means the findings are final
           # and posting is minutes out; the run's Step 9 cleanup sweeps it, so
           # the watcher LATCHES the first sighting.
-          COMPOSED_ARTIFACT="${GITHUB_WORKSPACE}/.qwen/tmp/qwen-review-pr-${PR_NUMBER}-composed.json"
+          COMPOSED_ARTIFACT="${AGENT_WORKSPACE}/.qwen/tmp/qwen-review-pr-${PR_NUMBER}-composed.json"
           SALVAGE_ELAPSED_PERCENT="${SALVAGE_ELAPSED_PERCENT_VAR:-}"
           case "$SALVAGE_ELAPSED_PERCENT" in
             ''|*[!0-9]*) SALVAGE_ELAPSED_PERCENT=50 ;;
@@ -2535,8 +2535,12 @@ jobs:
             # The rewrite is best-effort for the same reason the watcher's
             # writes are: a vanished SALVAGE_DIR must degrade to the
             # START_TS fallback, not a red abort of the retry.
-            "${QWEN_CI_REAL_RM:-rm}" -rf "${SALVAGE_DIR}/compose-seen" \
-              "${COMPOSED_ARTIFACT:-}" "${SALVAGE_DIR}/attempt-start"
+            "${QWEN_CI_REAL_RM:-rm}" -rf "${SALVAGE_DIR}/compose-seen" "${SALVAGE_DIR}/attempt-start"
+            if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
+              /usr/sbin/runuser -u node -- /bin/rm -rf -- "$COMPOSED_ARTIFACT"
+            else
+              "${QWEN_CI_REAL_RM:-rm}" -rf "${COMPOSED_ARTIFACT:-}"
+            fi
             write_signal "${SALVAGE_DIR}/attempt-start" \
               "$("${QWEN_CI_REAL_DATE:-date}" +%s)" || true
           }
@@ -2577,6 +2581,10 @@ jobs:
           SALVAGE_POLL_SECONDS=60
           supersede_watcher() {
             local live_head compose_seen elapsed attempt_start run_elapsed attempt_budget attempt_pgid
+            local -a composed_reader=("${QWEN_CI_REAL_NODE:-node}")
+            if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
+              composed_reader=(/usr/sbin/runuser -u node -- "${composed_reader[@]}")
+            fi
             while "${QWEN_CI_REAL_SLEEP:-sleep}" "$SALVAGE_POLL_SECONDS"; do
               # Self-bound stays per RUN: the watcher must stop acting past
               # the whole budget even though eligibility is per attempt.
@@ -2605,7 +2613,7 @@ jobs:
               # into node's heap on every poll — a legit verdict is bounded
               # by the compose budget, far under the cap.
               if [ ! -f "${SALVAGE_DIR}/compose-seen" ] && [ -f "$COMPOSED_ARTIFACT" ] \
-                && "${QWEN_CI_REAL_TIMEOUT:-timeout}" 5 "${QWEN_CI_REAL_NODE:-node}" -e 'const fs=require("fs");const fd=fs.openSync(process.argv[1],"r");if(fs.fstatSync(fd).size>2097152)process.exit(1);const v=JSON.parse(fs.readFileSync(fd,"utf8"));if(typeof v!=="object"||v===null||Array.isArray(v))process.exit(1);' "$COMPOSED_ARTIFACT" 2>/dev/null; then
+                && "${QWEN_CI_REAL_TIMEOUT:-timeout}" 5 "${composed_reader[@]}" -e 'const fs=require("fs");const fd=fs.openSync(process.argv[1],"r");if(fs.fstatSync(fd).size>2097152)process.exit(1);const v=JSON.parse(fs.readFileSync(fd,"utf8"));if(typeof v!=="object"||v===null||Array.isArray(v))process.exit(1);' "$COMPOSED_ARTIFACT" 2>/dev/null; then
                 write_signal "${SALVAGE_DIR}/compose-seen" '' || true
               fi
               # QWEN_CI_REAL_GH pin (full rationale at live_head_moved):
@@ -3843,11 +3851,13 @@ jobs:
         'delay-automatic-review',
         'review-pr',
         'review-trust',
+        'publish-review',
       ]
     if: |-
       always() &&
-      ((needs.review-pr.result == 'failure' &&
-        (needs.review-trust.outputs.untrusted != 'true' || needs.review-pr.outputs.review_failed != 'true')) ||
+      needs.publish-review.result != 'success' &&
+      (needs.review-pr.result == 'failure' ||
+       needs.publish-review.result == 'failure' ||
        (needs.review-pr.result == 'cancelled' &&
         needs.authorize.result != 'cancelled' &&
         needs.delay-automatic-review.result != 'cancelled') ||
