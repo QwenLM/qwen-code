@@ -25,7 +25,7 @@ function sleepSync(ms: number): void {
 const TRANSIENT_RE =
   /HTTP 5\d{2}|server is currently unavailable|service unavailable|bad gateway|internal server error/i;
 
-function isTransientGhError(err: unknown): boolean {
+export function isTransientGhError(err: unknown): boolean {
   const stderr =
     typeof (err as { stderr?: unknown }).stderr === 'string'
       ? ((err as { stderr: string }).stderr as string)

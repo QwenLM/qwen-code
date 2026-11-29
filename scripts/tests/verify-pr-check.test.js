@@ -2064,7 +2064,7 @@ describe('executionApproval host binding', () => {
     executionApproval,
   });
 
-  it('accepts matching comment and local-trust records including same-repository trust', () => {
+  it('accepts matching comment and local-trust records including same-repository and external-fork trust', () => {
     const comment = commentApproval();
     expect(
       executionApprovalErrors(
@@ -2074,17 +2074,16 @@ describe('executionApproval host binding', () => {
       ),
     ).toEqual([]);
     expect(checkBoundary(JSON.stringify(comment)).errors).toEqual([]);
-    for (const [cross, basis] of [
-      [true, 'own-pr'],
-      [false, 'same-repository'],
+    for (const [cross, basis, author] of [
+      [true, 'own-pr', 'maintainer'],
+      [false, 'same-repository', 'colleague'],
+      [true, 'external-fork', 'someone-else'],
     ]) {
       const local = localTrustApproval({ basis });
       const context = {
         ...snapshot(local),
         isCrossRepository: cross,
-        ...(basis === 'same-repository'
-          ? { author: { login: 'colleague' } }
-          : {}),
+        author: { login: author },
       };
       expect(
         executionApprovalErrors(JSON.stringify(local), context, verified),
@@ -2199,14 +2198,99 @@ describe('executionApproval host binding', () => {
     }
   });
 
-  it('rejects local trust by another fork even when artifact and record agree', () => {
-    const local = localTrustApproval();
-    const forged = { ...snapshot(local), author: { login: 'someone-else' } };
+  it('rejects mismatched local-trust basis even when artifact and record agree', () => {
+    const ownClaim = localTrustApproval({ basis: 'own-pr' });
+    const otherFork = {
+      ...snapshot(ownClaim),
+      author: { login: 'someone-else' },
+      isCrossRepository: true,
+    };
     expect(
-      executionApprovalErrors(JSON.stringify(local), forged, verified),
+      executionApprovalErrors(JSON.stringify(ownClaim), otherFork, verified),
     ).toEqual([
       expect.stringMatching(/local-trust executionApproval does not match/),
     ]);
+
+    const sameRepoClaim = localTrustApproval({ basis: 'same-repository' });
+    expect(
+      executionApprovalErrors(
+        JSON.stringify(sameRepoClaim),
+        { ...snapshot(sameRepoClaim), isCrossRepository: true },
+        verified,
+      ),
+    ).toEqual([
+      expect.stringMatching(/local-trust executionApproval does not match/),
+    ]);
+
+    const extForkClaim = localTrustApproval({ basis: 'external-fork' });
+    // Own fork cannot claim external-fork
+    expect(
+      executionApprovalErrors(
+        JSON.stringify(extForkClaim),
+        {
+          ...snapshot(extForkClaim),
+          author: { login: 'maintainer' },
+          isCrossRepository: true,
+        },
+        verified,
+      ),
+    ).toEqual([
+      expect.stringMatching(/local-trust executionApproval does not match/),
+    ]);
+    // Same-repository PR cannot claim external-fork
+    expect(
+      executionApprovalErrors(
+        JSON.stringify(extForkClaim),
+        {
+          ...snapshot(extForkClaim),
+          author: { login: 'someone-else' },
+          isCrossRepository: false,
+        },
+        verified,
+      ),
+    ).toEqual([
+      expect.stringMatching(/local-trust executionApproval does not match/),
+    ]);
+    // Missing, null, or non-boolean isCrossRepository cannot satisfy external-fork
+    for (const badCross of [undefined, null, 'true']) {
+      const badCtx = {
+        ...snapshot(extForkClaim),
+        author: { login: 'someone-else' },
+      };
+      if (badCross === undefined) {
+        delete badCtx.isCrossRepository;
+      } else {
+        badCtx.isCrossRepository = badCross;
+      }
+      expect(
+        executionApprovalErrors(JSON.stringify(extForkClaim), badCtx, verified),
+      ).toEqual([
+        expect.stringMatching(/local-trust executionApproval does not match/),
+      ]);
+    }
+    // Missing, null, empty, or blank author login cannot satisfy external-fork
+    for (const badAuthor of [
+      undefined,
+      null,
+      {},
+      { login: '' },
+      { login: '   ' },
+    ]) {
+      const badCtx = {
+        ...snapshot(extForkClaim),
+        isCrossRepository: true,
+      };
+      if (badAuthor === undefined) {
+        delete badCtx.author;
+      } else {
+        badCtx.author = badAuthor;
+      }
+      expect(
+        executionApprovalErrors(JSON.stringify(extForkClaim), badCtx, verified),
+      ).toEqual([
+        expect.stringMatching(/local-trust executionApproval does not match/),
+      ]);
+    }
   });
 
   it('validates the comment record instead of only comparing JSON', () => {

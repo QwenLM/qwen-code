@@ -2898,6 +2898,8 @@ describe('local container recipe pins', () => {
         '~/.config/gcloud',
         '~/.config/qwen-verify/review-openai-key',
         '~/.cache/qwen-verify/pr<n>/pr.json',
+        '~/.local/share/qwen-verify/vm/',
+        '/var/lib/qwen-verify/vm/',
       ]);
       const isBenignInlinePathCitation = (text) =>
         benignInlinePathCitations.has(text) ||
@@ -10239,6 +10241,7 @@ describe('local container recipe pins', () => {
                 'Before step 4 runs any PR-authored plugin, extension or seed',
                 'verify-pr-prepare.mjs <n> --repo <owner>/<repo> --execution host --round <r> --reason <text> --context-out <host snapshot> (--trust-pr-head | --approval <url> --state-root "<trusted-dir>")',
                 'Local trust uses `--trust-pr-head` without a state root.',
+                'It covers own, same-repository, and external-fork PR heads without requiring a public approval comment.',
                 "maintainer comment whose marker carries that current registration's nonce",
                 'prepare revalidates that registration under the watch-state lock',
                 '`--approval` and `--state-root` therefore travel together',
@@ -10259,6 +10262,7 @@ describe('local container recipe pins', () => {
                 '在 step 4 执行任何 PR 编写的插件、扩展或预置之前',
                 'verify-pr-prepare.mjs <n> --repo <owner>/<repo> --execution host --round <r> --reason <text> --context-out <host snapshot> (--trust-pr-head | --approval <url> --state-root "<trusted-dir>")',
                 'local-trust 用 `--trust-pr-head` 且不带 state root',
+                '覆盖本人、同仓及外部 fork PR head（无需公开审批评论）',
                 'current registration 的 nonce',
                 'prepare 在 watch-state 锁内复核',
                 '`--approval` 与 `--state-root` 必须一起给出',

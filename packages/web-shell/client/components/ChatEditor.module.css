@@ -393,6 +393,32 @@
   padding: 6px;
 }
 
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu]) {
+  width: min(
+    var(--radix-popover-trigger-width),
+    var(--radix-popover-content-available-width),
+    calc(100vw - 16px)
+  );
+  max-width: min(
+    var(--radix-popover-trigger-width),
+    var(--radix-popover-content-available-width),
+    calc(100vw - 16px)
+  );
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashList {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+:global([data-web-shell-slash-menu][data-web-shell-mobile-slash-menu])
+  .slashItem {
+  min-height: 44px;
+  justify-content: center;
+  padding: 8px 12px;
+}
+
 :global([data-web-shell-slash-detail]) {
   z-index: calc(var(--web-shell-popover-z-index, 1000) + 1);
   width: min(320px, calc(100vw - 24px));
@@ -536,7 +562,8 @@
 .slashPanel {
   max-height: min(
     460px,
-    calc(var(--radix-popover-content-available-height) - 20px)
+    calc(var(--radix-popover-content-available-height) - 20px),
+    var(--slash-panel-viewport-max-height, 460px)
   );
   overflow: hidden;
   cursor: default;
@@ -3484,7 +3511,7 @@
   display: block;
 }
 
-/* Keep the 6 editing keys strictly on one row alongside any inline context. */
+/* Keep the 7 editing keys strictly on one row alongside any inline context. */
 .mobileEditingKeys {
   display: flex;
   align-items: center;
@@ -3605,9 +3632,17 @@
     }
   }
 
-  @container (max-width: 260px) {
+  /* The compact tier has to cover every width where seven 34px keys plus
+     their 2px gaps would not fit the row: that runs up to a 280px container
+     (a 320px phone), not just the 260px the six-key row needed.
+
+     Gaps go to zero here so seven 24px keys leave slack instead of filling
+     the row to the last pixel: at 240px the six 1px gaps plus the tail margin
+     put the content 1px over the row, which Chromium rounded away and WebKit
+     turned into a 1.66px spill past the composer box. */
+  @container (max-width: 280px) {
     .editorShell[data-web-shell-mobile-composer] .mobileEditingActions {
-      gap: 1px;
+      gap: 0;
       padding-block: 4px;
       margin-block: -4px;
     }
@@ -3618,18 +3653,18 @@
     }
 
     .editorShell[data-web-shell-mobile-composer] .mobileEditingKeys {
-      gap: 1px;
+      gap: 0;
     }
 
     .editorShell[data-web-shell-mobile-composer] .mobileEditingTail {
       flex: 2 1 0;
-      gap: 1px;
-      margin-inline-start: 1px;
+      gap: 0;
+      margin-inline-start: 0;
     }
 
     .editorShell[data-web-shell-mobile-composer] .mobileEditingActionBtn {
       width: auto;
-      min-width: 26px;
+      min-width: 24px;
       flex: 1 1 0;
     }
 
