@@ -57,7 +57,7 @@ import { validateSocketPathLength } from './verify-pr-vm-collector.mjs';
 export const INPUT_SCHEMA_VERSION = 'verify-pr-input-v1';
 export const DEFAULT_INPUT_VSOCK_PORT = 53;
 export const DEFAULT_MODEL_VSOCK_PORT = 54;
-export const DEFAULT_MAX_BUNDLE_BYTES = 128 * 1024 * 1024;
+export const DEFAULT_MAX_BUNDLE_BYTES = 512 * 1024 * 1024;
 export const DEFAULT_MAX_MANIFEST_BYTES = 256 * 1024;
 export const DEFAULT_MAX_INPUT_READS = 4;
 export const DEFAULT_COMMAND_TIMEOUT_MS = 5_000;
@@ -505,19 +505,38 @@ export function startInputServer({
   let socketIdentity = null;
   let closed = false;
 
+  // Drain unread client bytes so close() never turns into an RST, and force a
+  // full close shortly after the write side flushes: Apple VZ / vfkit vsock
+  // bridges do not forward a one-way SHUT_WR half-close as guest EOF.
+  const scheduleCloseAfterFinish = (socket) => {
+    socket.resume();
+    let guard = null;
+    const armDestroy = () => {
+      if (socket.destroyed) return;
+      guard = setTimeout(() => {
+        if (!socket.destroyed) socket.destroy();
+      }, 150);
+      guard.unref?.();
+    };
+    socket.once('close', () => {
+      socket.off('finish', armDestroy);
+      if (guard) clearTimeout(guard);
+    });
+    if (socket.writableFinished) {
+      armDestroy();
+    } else {
+      socket.once('finish', armDestroy);
+    }
+  };
+
   // Flush the rejection message cleanly before closing so the kernel does not
   // turn unread client bytes into an immediate RST/EPIPE. Release the
   // concurrency slot immediately so a half-closed socket cannot falsely reject
   // the next sequential request under maxConcurrent=1.
   const endAndClose = (socket, message) => {
     inFlightSockets.delete(socket);
-    socket.resume();
     socket.end(message);
-    const guard = setTimeout(() => {
-      if (!socket.destroyed) socket.destroy();
-    }, 150);
-    guard.unref?.();
-    socket.once('close', () => clearTimeout(guard));
+    scheduleCloseAfterFinish(socket);
   };
 
   const createPinnedBundleStream = (fd, totalBytes) => {
@@ -556,7 +575,7 @@ export function startInputServer({
     });
   };
 
-  const server = net.createServer((socket) => {
+  const server = net.createServer({ allowHalfOpen: true }, (socket) => {
     openSockets.add(socket);
     socket.once('error', () => {
       inFlightSockets.delete(socket);
@@ -588,6 +607,14 @@ export function startInputServer({
       openSockets.delete(socket);
     };
     socket.once('close', finish);
+    socket.once('end', () => {
+      if (!handled) {
+        handled = true;
+        clearTimeout(timer);
+        stats.rejectedInvalid += 1;
+        endAndClose(socket, 'ERR unexpected-eof\n');
+      }
+    });
 
     const reject = (code, statKey) => {
       handled = true;
@@ -632,6 +659,7 @@ export function startInputServer({
         socket.end(encodedManifest, () => {
           inFlightSockets.delete(socket);
         });
+        scheduleCloseAfterFinish(socket);
         return;
       }
 
@@ -679,6 +707,7 @@ export function startInputServer({
         socket.on('close', () => {
           rs.destroy();
         });
+        scheduleCloseAfterFinish(socket);
         rs.pipe(socket);
         return;
       }

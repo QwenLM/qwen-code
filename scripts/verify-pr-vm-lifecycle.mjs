@@ -204,10 +204,11 @@ export function inspectPidState(pid) {
   return { alive: true, zombie: false };
 }
 
-/** Returns observed `{ exe, cmdline }` for `pid`, or `null` if absent. */
+/** Returns observed `{ exe, cmdline }` for a live `pid`, or `null` if absent/zombie. */
 export function inspectPidIdentity(pid) {
   if (!Number.isInteger(pid) || pid <= 1) return null;
   if (process.platform === 'linux') {
+    if (!inspectPidState(pid).alive) return null;
     if (!existsSync(`/proc/${pid}`)) return null;
     let exe = '';
     let cmdline = '';
@@ -223,13 +224,22 @@ export function inspectPidIdentity(pid) {
     } catch {
       // Ignore unreadable cmdline.
     }
+    if (exe === '' && cmdline === '' && !inspectPidState(pid).alive) {
+      return null;
+    }
     return { exe, cmdline };
   }
-  const ps = spawnSync('ps', ['-p', String(pid), '-o', 'comm=,args='], {
+  const ps = spawnSync('ps', ['-p', String(pid), '-o', 'state=,comm=,args='], {
     encoding: 'utf8',
   });
   if (ps.status !== 0 || ps.stdout.trim() === '') return null;
-  const line = ps.stdout.trim();
+  const raw = ps.stdout.trim();
+  const firstSpace = raw.search(/\s/);
+  if (firstSpace === -1) return null;
+  const state = raw.slice(0, firstSpace);
+  if (state.startsWith('Z')) return null;
+  const line = raw.slice(firstSpace + 1).trim();
+  if (!line) return null;
   const space = line.indexOf(' ');
   const exe = space === -1 ? line : line.slice(0, space);
   const cmdline = space === -1 ? line : line.slice(space + 1).trim();
@@ -358,6 +368,10 @@ function stopVerifiedPid(entry, label, report, { graceMs, killWaitMs }) {
   ) {
     const observed = inspectPidIdentity(pid);
     if (observed && !identityMatches(observed, expectedTokens)) {
+      if (!inspectPidState(pid).alive) {
+        report.processes.push({ label, pid, action: 'already-absent' });
+        return;
+      }
       report.errors.push(
         `pid-identity-mismatch:${label}:${pid}:observed=${observed.exe}`,
       );
@@ -385,6 +399,10 @@ function stopVerifiedPid(entry, label, report, { graceMs, killWaitMs }) {
     return;
   }
   if (!identityMatches(observed, expectedTokens)) {
+    if (!inspectPidState(pid).alive) {
+      report.processes.push({ label, pid, action: 'already-absent' });
+      return;
+    }
     report.errors.push(
       `pid-identity-mismatch:${label}:${pid}:observed=${observed.exe}`,
     );

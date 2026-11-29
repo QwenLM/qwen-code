@@ -23,10 +23,15 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   chmodSync,
   chownSync,
+  closeSync,
+  constants as fsConstants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   realpathSync,
   unlinkSync,
   writeFileSync,
@@ -935,13 +940,40 @@ function sha256RegularFile(filePath) {
   if (st.isSymbolicLink() || !st.isFile()) {
     return { error: 'non-regular-or-symlink', digest: null };
   }
-  return {
-    error: null,
-    dev: st.dev,
-    ino: st.ino,
-    nlink: st.nlink,
-    digest: createHash('sha256').update(readFileSync(filePath)).digest('hex'),
-  };
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = openSync(filePath, flags);
+  } catch (error) {
+    if (error.code === 'ELOOP') {
+      return { error: 'non-regular-or-symlink', digest: null };
+    }
+    return { error: `unreadable:${error.code ?? 'EIO'}`, digest: null };
+  }
+  try {
+    const fdStat = fstatSync(fd);
+    if (!fdStat.isFile()) {
+      return { error: 'non-regular-or-symlink', digest: null };
+    }
+    const hash = createHash('sha256');
+    const buf = Buffer.allocUnsafe(1024 * 1024);
+    while (true) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      hash.update(n === buf.length ? buf : buf.subarray(0, n));
+    }
+    return {
+      error: null,
+      dev: fdStat.dev,
+      ino: fdStat.ino,
+      nlink: fdStat.nlink,
+      digest: hash.digest('hex'),
+    };
+  } catch (error) {
+    return { error: `unreadable:${error.code ?? 'EIO'}`, digest: null };
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function removeOwnedSocket(filePath, identity) {
