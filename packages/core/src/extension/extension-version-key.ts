@@ -47,7 +47,7 @@ export async function computeDirectoryContentHash(
   rootDir: string,
   skipSymlinks = false,
 ): Promise<string> {
-  const files: string[] = [];
+  const hash = crypto.createHash('sha256');
   const ancestors = new Set<string>();
   const walk = async (currentDir: string, relPrefix: string): Promise<void> => {
     const realDir = await fsp.realpath(currentDir);
@@ -71,23 +71,19 @@ export async function computeDirectoryContentHash(
           })
         : entry;
       if (stats?.isDirectory()) {
+        hash.update(`dir:${relPath}\0`);
         await walk(fullPath, relPath);
       } else if (stats?.isFile()) {
-        files.push(relPath);
+        const mode = (await fsp.stat(fullPath)).mode & 0o111;
+        const content = await fsp.readFile(fullPath);
+        hash.update(`file:${relPath}\0${mode}\0${content.byteLength}\0`);
+        hash.update(content);
+        hash.update('\0');
       }
     }
     ancestors.delete(realDir);
   };
   await walk(rootDir, '');
-  const hash = crypto.createHash('sha256');
-  for (const relPath of files) {
-    hash.update(`file:${relPath}\0`);
-    const content = await fsp.readFile(path.join(rootDir, relPath));
-    hash.update(String(content.byteLength));
-    hash.update('\0');
-    hash.update(content);
-    hash.update('\0');
-  }
   return hash.digest('hex');
 }
 

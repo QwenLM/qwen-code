@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import * as dotenv from 'dotenv';
 import * as path from 'node:path';
 import { ExtensionStorage } from './storage.js';
+import { canonicalizeWorkspacePath } from './extension-store.js';
 import type { ExtensionConfig } from './extensionManager.js';
 import prompts from 'prompts';
 import { EXTENSION_SETTINGS_FILENAME } from './variables.js';
@@ -167,11 +168,12 @@ const getKeychainStorageName = (
   extensionName: string,
   extensionId: string,
   scope: ExtensionSettingScope,
-  workspaceDir?: string,
+  options?: ExtensionSettingsPathOptions,
 ): string => {
   const base = `Qwen Code Extensions ${extensionName} ${extensionId}`;
   if (scope === ExtensionSettingScope.WORKSPACE) {
-    return `${base} ${workspaceDir ?? process.cwd()}`;
+    const workspaceDir = options?.workspaceDir ?? process.cwd();
+    return `${base} ${options?.workspaceEnvFilePath ? canonicalizeWorkspacePath(workspaceDir) : workspaceDir}`;
   }
   return base;
 };
@@ -334,6 +336,42 @@ export async function maybePromptForSettings(
   );
 }
 
+export async function prepareWorkspaceExtensionSettings(
+  config: ExtensionConfig,
+  extensionId: string,
+  requestSetting: (setting: ExtensionSetting) => Promise<string>,
+  options: ExtensionSettingsPathOptions,
+): Promise<(() => Promise<void>) | undefined> {
+  validateExtensionSettingEnvVars(config.settings);
+  if (!config.settings?.length) return;
+  const scope = ExtensionSettingScope.WORKSPACE;
+  const existing = await getScopedEnvContents(
+    config,
+    extensionId,
+    scope,
+    options,
+  );
+  const answers = new Map<string, string>();
+  for (const setting of config.settings) {
+    if (!Object.hasOwn(existing, setting.envVar)) {
+      answers.set(setting.envVar, await requestSetting(setting));
+    }
+  }
+  if (!answers.size) return;
+  return async () => {
+    for (const [key, value] of answers) {
+      await updateSetting(
+        config,
+        extensionId,
+        key,
+        async () => value,
+        scope,
+        options,
+      );
+    }
+  };
+}
+
 async function applyOrDeferKeychainMutations(
   mutations: ReadonlyArray<() => Promise<void>>,
   defer: boolean,
@@ -401,7 +439,7 @@ export async function getScopedEnvContents(
     extensionName,
     extensionId,
     scope,
-    options?.workspaceDir,
+    options,
   );
   const keychain = new HybridTokenStorage(serviceName);
   const selector =
@@ -505,7 +543,7 @@ export async function updateSetting(
     extensionName,
     extensionId,
     scope,
-    options?.workspaceDir,
+    options,
   );
   const keychain = new HybridTokenStorage(serviceName);
 

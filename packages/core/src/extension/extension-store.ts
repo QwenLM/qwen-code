@@ -126,13 +126,14 @@ export interface PruneUnusedVersionsOptions {
   removeMissingWorkspaces?: boolean;
   dryRun?: boolean;
   workspaceExists?: (workspacePath: string) => boolean;
-  identity?: ExtensionIdentity;
+  uninstall?: { identity: ExtensionIdentity; workspacePath: string };
 }
 
 export interface PruneUnusedVersionsResult {
   snapshot: ExtensionStoreSnapshot;
   pruned: PrunedExtensionVersion[];
   removedWorkspaceRefs: number;
+  warnings?: Array<{ code: string; error: string }>;
 }
 
 export type ExtensionStoreEmptiness =
@@ -362,7 +363,7 @@ function normalizeRulePath(workspacePath: string): string {
   return normalized;
 }
 
-function canonicalizeWorkspacePath(workspacePath: string): string {
+export function canonicalizeWorkspacePath(workspacePath: string): string {
   const resolved = path.resolve(workspacePath);
   try {
     return fs.realpathSync.native(resolved);
@@ -626,7 +627,11 @@ export class ExtensionStore {
     policy: Pick<ExtensionPolicy, 'name' | 'artifactDirectory' | 'versionSlot'>,
   ): string {
     if (policy.versionSlot) {
-      return path.join(this.versionsDir, policy.name, policy.versionSlot);
+      return path.join(
+        this.versionsDir,
+        policy.artifactDirectory ?? policy.name,
+        policy.versionSlot,
+      );
     }
     return path.join(
       this.extensionsDir,
@@ -677,8 +682,11 @@ export class ExtensionStore {
           );
         });
       if (!hasOverride) {
-        if (activation.effective === 'enabled' && policy.versionSlot) {
-          defaultEnabledId ??= id;
+        if (
+          activation.effective === 'enabled' &&
+          (!defaultEnabledId || !policy.versionSlot)
+        ) {
+          defaultEnabledId = id;
         }
         continue;
       }
@@ -938,17 +946,23 @@ export class ExtensionStore {
     // under two names, and both must keep working: the store already keys its
     // policies by that id, and each extension reads its own manifest defaults.
     // Identities may share a name too — the primary copy and a versioned
-    // sibling do — so only a case-variant clash is a conflict here.
+    // sibling do, but only one primary directory can own that name.
     const loadedByName = new Map<string, ExtensionIdentity>();
     for (const identity of extensions) {
       assertIdentity(identity);
       const existing = loadedByName.get(identity.name.toLowerCase());
-      if (existing && existing.name !== identity.name) {
+      if (
+        existing &&
+        (existing.name !== identity.name ||
+          (!existing.versionSlot && !identity.versionSlot))
+      ) {
         throw new ExtensionConflictError(
           `Extension name "${identity.name}" conflicts with "${existing.name}".`,
         );
       }
-      loadedByName.set(identity.name.toLowerCase(), identity);
+      if (!existing || !identity.versionSlot) {
+        loadedByName.set(identity.name.toLowerCase(), identity);
+      }
     }
     const existing = await this.readSnapshotUnlocked();
     const legacy = await this.readLegacyProjection();
@@ -1800,10 +1814,15 @@ export class ExtensionStore {
             otherPolicy.workspaceOverrides[wsPath] = 'disabled';
           }
         }
-        // `getActivation` applies legacy path rules after the default and lets
-        // them win, so a sibling whose enablement lives in an include rule
-        // stays enabled — and both versions register — unless the rules go too.
-        delete otherPolicy.legacyPathRules;
+        // Include rules would re-enable the displaced version over its default.
+        const exclusions = otherPolicy.legacyPathRules?.filter(
+          (rule) => Override.fromFileRule(rule).isDisable,
+        );
+        if (exclusions?.length) {
+          otherPolicy.legacyPathRules = exclusions;
+        } else {
+          delete otherPolicy.legacyPathRules;
+        }
       }
     }
   }
@@ -1899,9 +1918,45 @@ export class ExtensionStore {
       const snapshot =
         (await this.readSnapshotUnlocked()) ?? this.emptySnapshot();
       const targetSnapshot = structuredClone(snapshot);
+      const { uninstall } = options;
       let removedWorkspaceRefs = 0;
+      let detachedWorkspaceEnv: string | undefined;
 
-      if (!options.identity && options.removeMissingWorkspaces) {
+      if (uninstall) {
+        const { id, name } = uninstall.identity;
+        const policy = targetSnapshot.extensions[id];
+        if (policy?.versionSlot && !policy.declarationOnly) {
+          const workspace = canonicalizeWorkspacePath(uninstall.workspacePath);
+          const hasWorkspaceRef = Object.hasOwn(
+            policy.workspaceOverrides,
+            workspace,
+          );
+          const hasSkillRef =
+            policy.skillWorkspaceOverrides &&
+            Object.hasOwn(policy.skillWorkspaceOverrides, workspace);
+          if (
+            policy.defaultActivation === 'enabled' ||
+            policy.legacyPathRules?.some(
+              (rule) => !Override.fromFileRule(rule).isDisable,
+            ) ||
+            (!hasWorkspaceRef &&
+              !hasSkillRef &&
+              (Object.keys(policy.workspaceOverrides).length ||
+                Object.keys(policy.skillWorkspaceOverrides ?? {}).length))
+          ) {
+            throw new ExtensionConflictError(
+              `Extension "${name}" is not installed exclusively at workspace scope here.`,
+            );
+          }
+          if (hasWorkspaceRef || hasSkillRef) {
+            delete policy.workspaceOverrides[workspace];
+            delete policy.skillWorkspaceOverrides?.[workspace];
+            removedWorkspaceRefs = 1;
+            detachedWorkspaceEnv = this.workspaceEnvFilePath(id, workspace);
+          }
+        }
+      }
+      if (!uninstall && options.removeMissingWorkspaces) {
         for (const policy of Object.values(targetSnapshot.extensions)) {
           for (const wsPath of Object.keys(policy.workspaceOverrides)) {
             if (!workspaceExists(wsPath)) {
@@ -1922,9 +1977,9 @@ export class ExtensionStore {
           }
         }
       }
-      if (!options.identity) {
-        const policies = Object.values(targetSnapshot.extensions);
-        for (const policy of policies) {
+      if (!uninstall) {
+        const policies = Object.entries(targetSnapshot.extensions);
+        for (const [id, policy] of policies) {
           if (
             !policy.versionSlot ||
             policy.defaultActivation !== 'disabled' ||
@@ -1941,11 +1996,16 @@ export class ExtensionStore {
               activation === 'disabled' &&
               workspaceExists(wsPath) &&
               policies.some(
-                (other) =>
-                  other !== policy &&
+                ([otherId, other]) =>
+                  otherId !== id &&
                   !other.declarationOnly &&
-                  other.name === policy.name &&
-                  other.workspaceOverrides[wsPath] === 'enabled',
+                  other.name.toLowerCase() === policy.name.toLowerCase() &&
+                  this.getActivation(
+                    targetSnapshot,
+                    otherId,
+                    other.name,
+                    wsPath,
+                  ).effective === 'enabled',
               )
             ) {
               delete policy.workspaceOverrides[wsPath];
@@ -1957,18 +2017,20 @@ export class ExtensionStore {
 
       const pruned: PrunedExtensionVersion[] = [];
       for (const [id, policy] of Object.entries(targetSnapshot.extensions)) {
-        if (options.identity && options.identity.id !== id) continue;
+        if (uninstall && uninstall.identity.id !== id) continue;
         if (!policy.versionSlot || policy.declarationOnly) continue;
         const hasWorkspaceRefs =
           Object.keys(policy.workspaceOverrides).length > 0;
         const hasSkillWorkspaceRefs = Object.values(
           policy.skillWorkspaceOverrides ?? {},
         ).some((states) => Object.keys(states).length > 0);
-        const hasLegacyRules = (policy.legacyPathRules?.length ?? 0) > 0;
+        const hasLegacyRules =
+          !uninstall && (policy.legacyPathRules?.length ?? 0) > 0;
         if (
-          (policy.defaultActivation === 'disabled' || options.identity) &&
-          (options.identity ||
-            (!hasWorkspaceRefs && !hasSkillWorkspaceRefs && !hasLegacyRules))
+          policy.defaultActivation === 'disabled' &&
+          !hasWorkspaceRefs &&
+          !hasSkillWorkspaceRefs &&
+          !hasLegacyRules
         ) {
           const directory = this.resolveArtifactDirectory(policy);
           pruned.push({
@@ -1988,21 +2050,26 @@ export class ExtensionStore {
         return { snapshot, pruned: [], removedWorkspaceRefs: 0 };
       }
 
-      for (const item of pruned) {
-        await fsp.rm(path.join(this.storeDir, 'workspace-env', item.id), {
-          recursive: true,
-          force: true,
-        });
-        await fsp.rm(this.agentPluginDataRoot(item.id), {
-          recursive: true,
-          force: true,
-        });
-      }
+      const warnings: NonNullable<PruneUnusedVersionsResult['warnings']> = [];
+      const cleanPrivateData = async (target: string) => {
+        try {
+          await fsp.rm(target, { recursive: true, force: true });
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          warnings.push({
+            code: 'extension_private_data_cleanup_failed',
+            error: message,
+          });
+          debugLogger.warn('Extension private data cleanup failed:', error);
+        }
+      };
       let committedSnapshot = snapshot;
-      if (removedWorkspaceRefs > 0) {
+      if (removedWorkspaceRefs > 0 && !(uninstall && pruned.length > 0)) {
         targetSnapshot.generation = snapshot.generation + 1;
         await this.writeSnapshotUnlocked(targetSnapshot);
         committedSnapshot = targetSnapshot;
+        if (detachedWorkspaceEnv) await cleanPrivateData(detachedWorkspaceEnv);
       }
       for (const { id, name, directory } of pruned) {
         committedSnapshot = await this.artifactCommitOperation({
@@ -2010,12 +2077,15 @@ export class ExtensionStore {
           identity: { id, name },
           destinationDirectory: directory,
         })();
+        await cleanPrivateData(path.join(this.storeDir, 'workspace-env', id));
+        await cleanPrivateData(this.agentPluginDataRoot(id));
       }
 
       return {
         snapshot: committedSnapshot,
         pruned,
         removedWorkspaceRefs,
+        ...(warnings.length ? { warnings } : {}),
       };
     });
   }

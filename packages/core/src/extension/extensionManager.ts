@@ -82,6 +82,7 @@ import {
 import {
   getEnvContents,
   maybePromptForSettings,
+  prepareWorkspaceExtensionSettings,
   promptForSetting,
   type PreparedExtensionSettingsMutation,
   validateExtensionSettingEnvVars,
@@ -1305,6 +1306,7 @@ export class ExtensionManager {
    */
   private resolveUninstallIdentifier(
     extensionIdentifier: string,
+    workspaceDir: string,
   ): Extension | undefined {
     const identifier = extensionIdentifier.toLowerCase();
     const matches = this.getAllLoadedExtensions().filter(
@@ -1312,26 +1314,16 @@ export class ExtensionManager {
         installed.config.name.toLowerCase() === identifier ||
         installed.installMetadata?.source.toLowerCase() === identifier,
     );
-    if (matches.length === 0) {
-      return this.findExtensionForMutation(
-        extensionIdentifier,
-        SettingScope.Workspace,
-      );
-    }
-    if (matches.length === 1) return matches[0];
+    if (matches.length <= 1) return matches[0];
     const name = matches[0]!.name;
     const selectedId = this.storeSnapshot
       ? this.extensionStore.getWorkspaceExtensionId(
           this.storeSnapshot,
           name,
-          this.workspaceDir,
+          workspaceDir,
         )
       : undefined;
-    return (
-      matches.find((installed) => installed.id === selectedId) ??
-      this.findExtensionForMutation(name, SettingScope.Workspace) ??
-      matches[0]
-    );
+    return matches.find((installed) => installed.id === selectedId);
   }
 
   private findExtensionForMutation(
@@ -3160,10 +3152,7 @@ export class ExtensionManager {
         let destinationPath: string;
         if (isIdempotentReuse && previous?.versionSlot) {
           versionSlot = previous.versionSlot;
-          destinationPath = this.extensionStore.resolveVersionedDirectory(
-            previous.name,
-            previous.versionSlot,
-          );
+          destinationPath = previous.installDir ?? previous.path;
         } else if (useVersionedSlot) {
           const currentSnapshot = await this.extensionStore.readSnapshot();
           const occupiedSlots = new Set<string>();
@@ -3196,6 +3185,22 @@ export class ExtensionManager {
             `Extension "${newExtensionName}" changed its stable id during update.`,
           );
         }
+        const commitWorkspaceSettings =
+          initialActivation.scope === 'workspace' && useVersionedSlot
+            ? await prepareWorkspaceExtensionSettings(
+                newExtensionConfig,
+                extensionId,
+                requestSetting || this.requestSetting || promptForSetting,
+                {
+                  workspaceDir: initialActivation.workspacePath,
+                  workspaceEnvFilePath:
+                    this.extensionStore.workspaceEnvFilePath(
+                      extensionId,
+                      initialActivation.workspacePath,
+                    ),
+                },
+              )
+            : undefined;
         if (isIdempotentReuse && prepareOnly) {
           signal?.throwIfAborted();
           const cleanupPaths = [
@@ -3219,6 +3224,7 @@ export class ExtensionManager {
             destinationDirectory: destinationPath,
             versionSlot,
             idempotentReuse: true,
+            commitSettings: commitWorkspaceSettings,
             currentDir,
             cleanupPaths,
             settingsActivated: true,
@@ -3274,23 +3280,13 @@ export class ExtensionManager {
           }
         }
 
-        if (isUpdate) {
+        if (!useVersionedSlot) {
           preparedSettings = await maybePromptForSettings(
             newExtensionConfig,
             extensionId,
             requestSetting || this.requestSetting || promptForSetting,
             previousExtensionConfig,
             previousSettings,
-            path.join(stagingPath, EXTENSION_SETTINGS_FILENAME),
-            true,
-          );
-        } else {
-          preparedSettings = await maybePromptForSettings(
-            newExtensionConfig,
-            extensionId,
-            requestSetting || this.requestSetting || promptForSetting,
-            undefined,
-            undefined,
             path.join(stagingPath, EXTENSION_SETTINGS_FILENAME),
             true,
           );
@@ -3372,12 +3368,14 @@ export class ExtensionManager {
             ...(versionSlot ? { versionSlot } : {}),
             currentDir,
             cleanupPaths,
-            ...(preparedSettings
-              ? {
-                  commitSettings: preparedSettings.commit,
-                  discardSettings: preparedSettings.discard,
-                }
-              : {}),
+            ...(commitWorkspaceSettings
+              ? { commitSettings: commitWorkspaceSettings }
+              : preparedSettings
+                ? {
+                    commitSettings: preparedSettings.commit,
+                    discardSettings: preparedSettings.discard,
+                  }
+                : {}),
             ...(preparedGitCredential
               ? {
                   credentialStorage: preparedGitCredential.storageType,
@@ -3856,7 +3854,6 @@ export class ExtensionManager {
     const endMutation = this.beginMutation('uninstallExtension');
     try {
       const currentDir = cwd ?? this.workspaceDir;
-      const telemetryConfig = this.getTelemetryConfig(currentDir);
       const extension = isUpdate
         ? this.getLoadedExtensions().find(
             (installed) =>
@@ -3865,7 +3862,7 @@ export class ExtensionManager {
               installed.installMetadata?.source.toLowerCase() ===
                 extensionIdentifier.toLowerCase(),
           )
-        : this.resolveUninstallIdentifier(extensionIdentifier);
+        : this.resolveUninstallIdentifier(extensionIdentifier, currentDir);
       const policy = extension
         ? (await this.extensionStore.readSnapshot()).extensions[extension.id]
         : undefined;
@@ -3886,7 +3883,7 @@ export class ExtensionManager {
             ? path.join(this.configDir, extension.name)
             : extension.path),
         isUpdate,
-        telemetryConfig,
+        currentDir,
         onCommitted,
         extension.installMetadata?.credentialPersistence === 'stored',
       );
@@ -3922,7 +3919,7 @@ export class ExtensionManager {
         { id: extensionId, name: policy.name },
         destinationDirectory,
         isUpdate,
-        this.getTelemetryConfig(cwd ?? this.workspaceDir),
+        cwd ?? this.workspaceDir,
         onCommitted,
         installMetadata?.credentialPersistence === 'stored',
       );
@@ -3935,7 +3932,7 @@ export class ExtensionManager {
     identity: { id: string; name: string },
     destinationDirectory: string,
     isUpdate: boolean,
-    telemetryConfig: Config,
+    workspaceDir: string,
     onCommitted?: ExtensionCommitCallback,
     hasStoredGitCredential = false,
   ): Promise<ExtensionStoreMutationResult> {
@@ -3951,26 +3948,32 @@ export class ExtensionManager {
       }
     }
     const policy = snapshot.extensions[identity.id];
-    const uninstallSnapshot =
+    const pruned =
       policy?.versionSlot && !isUpdate
-        ? (await this.pruneUnusedVersions({ identity })).snapshot
-        : await this.extensionStore.commitArtifact({
-            operation: 'uninstall',
-            identity,
-            destinationDirectory,
-          });
+        ? await this.pruneUnusedVersions({
+            uninstall: { identity, workspacePath: workspaceDir },
+          })
+        : undefined;
+    const uninstallSnapshot =
+      pruned?.snapshot ??
+      (await this.extensionStore.commitArtifact({
+        operation: 'uninstall',
+        identity,
+        destinationDirectory,
+      }));
     onCommitted?.(uninstallSnapshot.generation);
-    this.dropCachedExtension(identity.id);
+    const artifactRemoved = !uninstallSnapshot.extensions[identity.id];
+    if (artifactRemoved) this.dropCachedExtension(identity.id);
     if (isUpdate) return uninstallSnapshot;
-    const warnings: NonNullable<ExtensionStoreMutationResult['warnings']> = [];
-    if (deleteGitCredential) {
+    const warnings = pruned?.warnings ?? [];
+    if (artifactRemoved && deleteGitCredential) {
       try {
         await deleteGitCredential();
       } catch (error) {
         credentialCleanupError = error;
       }
     }
-    if (credentialCleanupError) {
+    if (artifactRemoved && credentialCleanupError) {
       warnings.push({
         code: 'extension_credential_cleanup_failed',
         error: getErrorMessage(credentialCleanupError),
@@ -4008,7 +4011,7 @@ export class ExtensionManager {
       });
     }
     logExtensionUninstall(
-      telemetryConfig,
+      this.getTelemetryConfig(workspaceDir),
       new ExtensionUninstallEvent(identity.name, 'success'),
     );
     return warnings.length > 0

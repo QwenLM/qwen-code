@@ -83,7 +83,7 @@ To upgrade a workspace, install the new version with `--scope workspace`. In-pla
 
 ### Per-Workspace Settings Isolation
 
-Because multiple workspaces can share an immutable version slot under `extension-versions/<name>/<slot>/`, workspace-scoped `.env` files for versioned extensions are written to `<QWEN_HOME>/extension-store/workspace-env/<extensionId>/<sha256(canonicalWorkspace)>.env`, and Keychain namespaces are keyed by `(extensionName, extensionId, canonicalWorkspaceDir)`.
+Because multiple workspaces can share an immutable version slot under `extension-versions/<name>/<slot>/`, initial setup prompts and workspace-scoped settings use `<QWEN_HOME>/extension-store/workspace-env/<extensionId>/<sha256(canonicalWorkspace)>.env` and a Keychain namespace keyed by `(extensionName, extensionId, canonicalWorkspaceDir)`. A workspace reusing an existing artifact supplies any settings it has not set yet.
 
 Copied versioned artifacts omit the source's root settings and install sidecars. For content-addressed sources, symlink targets contribute to the digest when the install copies their contents.
 
@@ -97,7 +97,7 @@ Copied versioned artifacts omit the source's root settings and install sidecars.
 - `qwen extensions install <source> --scope workspace`: Installs into a versioned slot (or idempotently reuses an existing identical slot) and activates it exclusively for the current workspace.
 - `qwen extensions link <path> --scope workspace`: Links a local branch into a versioned slot scoped to the current workspace.
 - `qwen extensions list [--all]`: Defaults to primary extensions plus versions active in the current workspace; `--all` shows all installed versions and their bound workspaces (flagging missing workspace paths).
-- `qwen extensions uninstall <name> [--version <version|slot|idPrefix>]`: Supports targeting a specific version slot without wiping shared preferences while another version remains.
+- `qwen extensions uninstall <name> [--version <version|slot|idPrefix>]`: Removes the current workspace's binding to a versioned install. The artifact remains available to other workspaces and is reclaimed when the last reference goes away. A displaced version can be selected again with an explicit enable or install. The selector tries exact version, exact slot, then a hexadecimal ID prefix of at least eight characters.
 - `qwen extensions prune [--dry-run] [--keep-missing-workspaces=false]`: Reclaims unreferenced versioned slots. Disabling missing-workspace preservation also removes stale workspace references.
 
 ## Constraints and Risks

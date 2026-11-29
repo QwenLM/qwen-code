@@ -18,6 +18,7 @@ const mockUninstallExtensionById = vi.hoisted(() =>
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 const mockLoadSettings = vi.hoisted(() => vi.fn());
+const extensionId = vi.hoisted(() => '23456789abcdef00'.repeat(4));
 
 vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
   const actual =
@@ -29,7 +30,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
       uninstallExtension: mockUninstallExtension,
       getAllLoadedExtensions: () => [
         {
-          id: 'demo-id',
+          id: extensionId,
           name: 'demo',
           version: '2.0.0',
           installMetadata: { source: 'https://example.com/demo.zip' },
@@ -78,7 +79,7 @@ describe('extensions uninstall command', () => {
       .fail(false)
       .locale('en');
     await parser.parseAsync('uninstall demo --version 2.0.0');
-    expect(mockUninstallExtensionById).toHaveBeenCalledWith('demo-id', false);
+    expect(mockUninstallExtensionById).toHaveBeenCalledWith(extensionId, false);
   });
 
   it('matches a source URL when uninstalling a specific version', async () => {
@@ -86,7 +87,23 @@ describe('extensions uninstall command', () => {
       name: 'https://example.com/demo.zip',
       version: '2.0.0',
     });
-    expect(mockUninstallExtensionById).toHaveBeenCalledWith('demo-id', false);
+    expect(mockUninstallExtensionById).toHaveBeenCalledWith(extensionId, false);
+  });
+
+  it('does not turn a short version selector into an ID match', async () => {
+    const exit = vi
+      .spyOn(process, 'exit')
+      .mockImplementation(() => undefined as never);
+    try {
+      await handleUninstall({ name: 'demo', version: '2' });
+      expect(mockUninstallExtensionById).not.toHaveBeenCalled();
+      expect(mockWriteStderrLine).toHaveBeenCalledWith(
+        'Extension "demo" matching version "2" not found.',
+      );
+      expect(exit).toHaveBeenCalledWith(1);
+    } finally {
+      exit.mockRestore();
+    }
   });
 
   it('prints committed uninstall warnings', async () => {

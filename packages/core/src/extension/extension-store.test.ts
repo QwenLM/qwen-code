@@ -470,7 +470,7 @@ describe('ExtensionStore', () => {
     ).toMatchObject({ effective: 'enabled', source: 'legacy_path_rule' });
   });
 
-  it('keeps a versioned policy when artifact cleanup fails', async () => {
+  it('keeps a versioned policy and its private data when the artifact swap fails', async () => {
     const id = 'e4'.repeat(32);
     const identity = { id, name: 'demo', versionSlot: '1.0.0' };
     const store = makeStore();
@@ -480,13 +480,24 @@ describe('ExtensionStore', () => {
     );
     await fsp.mkdir(directory, { recursive: true });
     const snapshot = await store.ensureInitialized([identity]);
-    vi.spyOn(fsp, 'rm').mockImplementationOnce(async () => {
-      throw Object.assign(new Error('locked'), { code: 'EPERM' });
-    });
-
-    await expect(store.pruneUnusedVersions()).rejects.toThrow('locked');
+    const envPath = store.workspaceEnvFilePath(id, workspacePath('a'));
+    const pluginData = store.agentPluginDataRoot(id);
+    await fsp.mkdir(path.dirname(envPath), { recursive: true });
+    await fsp.writeFile(envPath, 'TOKEN=retained');
+    await fsp.mkdir(pluginData, { recursive: true });
+    renameFault.inspect = (src) =>
+      src === directory
+        ? Object.assign(new Error('locked'), { code: 'EACCES' })
+        : undefined;
+    try {
+      await expect(store.pruneUnusedVersions()).rejects.toThrow('locked');
+    } finally {
+      renameFault.inspect = undefined;
+    }
     expect(await store.readSnapshot()).toEqual(snapshot);
     expect(fs.existsSync(directory)).toBe(true);
+    expect(await fsp.readFile(envPath, 'utf8')).toBe('TOKEN=retained');
+    expect(fs.existsSync(pluginData)).toBe(true);
 
     await store.pruneUnusedVersions();
     expect((await store.readSnapshot()).extensions[id]).toBeUndefined();
@@ -523,7 +534,27 @@ describe('ExtensionStore', () => {
     expect(snapshot.extensions[identity.id]?.legacyPathRules).toBeUndefined();
   });
 
-  it('retains an explicit uninstall policy when private data cleanup fails', async () => {
+  it('keeps the versioned artifact path when its manifest name changes', async () => {
+    const store = makeStore();
+    const identity = {
+      id: 'e7'.repeat(32),
+      name: 'demo',
+      versionSlot: '2.0.0',
+    };
+    const directory = path.join(root, 'extension-versions', 'demo', '2.0.0');
+    await fsp.mkdir(directory, { recursive: true });
+    await store.ensureInitialized([identity]);
+    const renamed = { ...identity, name: 'Demo' };
+
+    await store.ensureInitialized([renamed]);
+    const result = await store.pruneUnusedVersions({
+      uninstall: { identity: renamed, workspacePath: workspacePath('a') },
+    });
+    expect(result.pruned[0]?.directory).toBe(directory);
+    expect(fs.existsSync(directory)).toBe(false);
+  });
+
+  it('reports private cleanup failures after the uninstall commits', async () => {
     const identity = {
       id: 'e6'.repeat(32),
       name: 'demo',
@@ -535,21 +566,28 @@ describe('ExtensionStore', () => {
       identity.versionSlot,
     );
     await fsp.mkdir(directory, { recursive: true });
-    const snapshot = await store.ensureInitialized([identity]);
-    vi.spyOn(fsp, 'rm').mockImplementation(async (target) => {
-      if (String(target).includes('workspace-env')) {
-        throw new Error('env locked');
-      }
-    });
+    await store.ensureInitialized([identity]);
+    const rm = fsp.rm.bind(fsp);
+    const spy = vi
+      .spyOn(fsp, 'rm')
+      .mockImplementation(async (target, options) => {
+        if (String(target).includes('workspace-env')) {
+          throw new Error('env locked');
+        }
+        await rm(target, options);
+      });
 
-    await expect(store.pruneUnusedVersions({ identity })).rejects.toThrow(
-      'env locked',
-    );
-    expect(await store.readSnapshot()).toEqual(snapshot);
-    expect(fs.existsSync(directory)).toBe(true);
-
-    vi.restoreAllMocks();
-    await store.pruneUnusedVersions({ identity });
+    try {
+      const result = await store.pruneUnusedVersions({
+        uninstall: { identity, workspacePath: workspacePath('a') },
+      });
+      expect(result.warnings).toEqual([
+        { code: 'extension_private_data_cleanup_failed', error: 'env locked' },
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.existsSync(directory)).toBe(false);
     expect(
       (await store.readSnapshot()).extensions[identity.id],
     ).toBeUndefined();
@@ -1014,7 +1052,11 @@ describe('ExtensionStore', () => {
 
   it('disables workspace sibling activations when enabling the primary by default', async () => {
     const primary = { id: 'a'.repeat(64), name: 'DotNet' };
-    const sibling = { id: 'b'.repeat(64), name: 'DotNet' };
+    const sibling = {
+      id: 'b'.repeat(64),
+      name: 'DotNet',
+      versionSlot: '2.0.0',
+    };
     const store = makeStore();
     await store.ensureInitialized([primary, sibling]);
     await store.setDefaultActivation(primary, 'disabled');
@@ -1030,15 +1072,27 @@ describe('ExtensionStore', () => {
 
   it('clears a sibling rule that would keep it enabled at user scope', async () => {
     const primary = { id: 'a'.repeat(64), name: 'DotNet' };
-    const sibling = { id: 'b'.repeat(64), name: 'DotNet' };
+    const sibling = {
+      id: 'b'.repeat(64),
+      name: 'DotNet',
+      versionSlot: '2.0.0',
+    };
     const store = makeStore();
     await store.ensureInitialized([primary, sibling]);
     await store.setDefaultActivation(primary, 'disabled');
     // No workspace override: the rule is the sibling's only claim to run, and
     // `getActivation` applies rules after the default and lets them win.
     await store.setLegacyPathActivation(sibling, workspacePath('a'), 'enabled');
+    await store.setLegacyPathActivation(
+      sibling,
+      workspacePath('vendor'),
+      'disabled',
+    );
 
     const snapshot = await store.setDefaultActivation(primary, 'enabled');
+    expect(snapshot.extensions[sibling.id]?.legacyPathRules).toEqual([
+      expect.stringContaining('/vendor/'),
+    ]);
 
     expect(
       store.getActivation(
@@ -1068,6 +1122,17 @@ describe('ExtensionStore', () => {
     expect(
       store.getWorkspaceExtensionId(snapshot, 'DotNet', workspacePath('a')),
     ).toBe(running.id);
+
+    const primary = { id: 'c'.repeat(64), name: 'DotNet' };
+    await store.ensureInitialized([running, left, primary]);
+    const fallback = await store.setWorkspaceActivation(
+      running,
+      workspacePath('a'),
+      'disabled',
+    );
+    expect(
+      store.getWorkspaceExtensionId(fallback, 'DotNet', workspacePath('a')),
+    ).toBe(primary.id);
   });
 
   it('applies same-name exclusivity to default and workspace batch enables', async () => {
@@ -1123,6 +1188,13 @@ describe('ExtensionStore', () => {
     const first = { id: 'a'.repeat(64), name: 'demo' };
     const second = { id: 'b'.repeat(64), name: 'demo' };
     const store = makeStore();
+    await expect(
+      store.ensureInitialized([
+        first,
+        { ...second, versionSlot: '2.0.0' },
+        second,
+      ]),
+    ).rejects.toBeInstanceOf(ExtensionConflictError);
     await store.ensureInitialized([first]);
     await install(store, first, { version: '1.0.0' });
 

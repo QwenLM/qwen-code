@@ -51,14 +51,24 @@ export async function handleUninstall(args: UninstallArgs) {
           : extensionManager.getLoadedExtensions();
       const lowerName = args.name.toLowerCase();
       const selector = args.version.toLowerCase();
-      const matches = allLoaded.filter(
+      const candidates = allLoaded.filter(
         (ext) =>
-          (ext.name.toLowerCase() === lowerName ||
-            ext.installMetadata?.source.toLowerCase() === lowerName) &&
-          (ext.version.toLowerCase() === selector ||
-            ext.versionSlot?.toLowerCase() === selector ||
-            ext.id.toLowerCase().startsWith(selector)),
+          ext.name.toLowerCase() === lowerName ||
+          ext.installMetadata?.source.toLowerCase() === lowerName,
       );
+      let matches = candidates.filter(
+        (ext) => ext.version.toLowerCase() === selector,
+      );
+      if (!matches.length) {
+        matches = candidates.filter(
+          (ext) => ext.versionSlot?.toLowerCase() === selector,
+        );
+      }
+      if (!matches.length && /^[a-f0-9]{8,64}$/.test(selector)) {
+        matches = candidates.filter((ext) =>
+          ext.id.toLowerCase().startsWith(selector),
+        );
+      }
       if (matches.length === 0) {
         throw new Error(
           `Extension "${args.name}" matching version "${args.version}" not found.`,
@@ -106,7 +116,7 @@ export const uninstallCommand: CommandModule = {
       })
       .option('version', {
         describe: t(
-          'Specific version, version slot, or id prefix to uninstall when multiple versions are installed.',
+          'Exact version, version slot, or extension ID prefix (at least 8 characters) to uninstall.',
         ),
         type: 'string',
         requiresArg: true,

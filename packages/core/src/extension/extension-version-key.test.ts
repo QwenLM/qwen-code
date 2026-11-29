@@ -118,6 +118,22 @@ describe('extension-version-key', () => {
     },
   );
 
+  it.skipIf(process.platform === 'win32')(
+    'distinguishes executable files and empty directories in copied sources',
+    async () => {
+      const source = await makeTempDir();
+      const script = path.join(source, 'run.sh');
+      await fs.writeFile(script, '#!/bin/sh\n');
+      await fs.chmod(script, 0o644);
+      const plain = await computeDirectoryContentHash(source);
+      await fs.chmod(script, 0o755);
+      const executable = await computeDirectoryContentHash(source);
+      expect(executable).not.toBe(plain);
+      await fs.mkdir(path.join(source, 'empty'));
+      expect(await computeDirectoryContentHash(source)).not.toBe(executable);
+    },
+  );
+
   it('derives 64-char hex ids and readable collision-free version slots', () => {
     const baseId = 'a'.repeat(64);
     const id1 = getVersionedExtensionId(baseId, 'npm:default:demo@1.0.0');

@@ -83,7 +83,7 @@ npm 和内容键中的清单名称，以及 Git 和 GitHub Release 键中的来�
 
 ### 按 Workspace 隔离配置
 
-由于多个工作区可能共享 `extension-versions/<name>/<slot>/` 下的同一份不可变代码产物，版本化扩展的工作区级 `.env` 存放在 `<QWEN_HOME>/extension-store/workspace-env/<extensionId>/<sha256(canonicalWorkspace)>.env`，敏感配置 Keychain 命名空间绑定 `(extensionName, extensionId, canonicalWorkspaceDir)`。
+由于多个工作区可能共享 `extension-versions/<name>/<slot>/` 下的同一份不可变代码产物，版本化扩展的安装提示和工作区设置使用 `<QWEN_HOME>/extension-store/workspace-env/<extensionId>/<sha256(canonicalWorkspace)>.env`，敏感配置 Keychain 命名空间绑定 `(extensionName, extensionId, canonicalWorkspaceDir)`。工作区复用既有产物时，可在安装过程中填写自己尚未设置的配置。
 
 复制版本化产物时会跳过源目录根部的设置文件和安装元数据。对内容寻址的来源，如果安装会复制符号链接指向的内容，就将这些内容纳入摘要。
 
@@ -97,7 +97,7 @@ npm 和内容键中的清单名称，以及 Git 和 GitHub Release 键中的来�
 - `qwen extensions install <source> --scope workspace`：安装到版本槽位（若完全同版已存在则幂等复用），并仅为当前工作区互斥激活。
 - `qwen extensions link <path> --scope workspace`：将本地源码分支链接到当前工作区专属的版本槽位。
 - `qwen extensions list [--all]`：默认展示全局主副本及当前工作区激活的版本；`--all` 展示全机所有已安装版本及其绑定的工作区（并标注已缺失目录）。
-- `qwen extensions uninstall <name> [--version <version|slot|idPrefix>]`：支持按版本/槽位/ID 前缀精确卸载，且在仍有其他同名副本时保留共享偏好。
+- `qwen extensions uninstall <name> [--version <version|slot|idPrefix>]`：移除当前工作区对版本化安装的绑定，其他工作区仍可使用同一产物，最后一个引用移除后才回收。要重新选择被替换的版本，可以显式启用或安装。选择器依次匹配精确版本、精确槽位和至少八位的十六进制 ID 前缀。
 - `qwen extensions prune [--dry-run] [--keep-missing-workspaces=false]`：回收无引用版本槽位；只有关闭缺失工作区保留行为时，才同时删除失效工作区引用。
 
 ## 约束与风险

@@ -14,7 +14,6 @@ import { ExtensionStore } from './extension-store.js';
 import {
   ExtensionSettingScope,
   getScopedEnvContents,
-  updateSetting,
 } from './extensionSettings.js';
 
 // User-scope activation is recorded as a recursive rule rooted at the home
@@ -223,6 +222,37 @@ describe('single-store multi-version extensions', () => {
     ]);
   });
 
+  it('rejects an unqualified uninstall from a workspace that selected neither version', async () => {
+    const { sourcesDir, wsA, wsB, wsC, makeManager } = await setupHarness();
+    const first = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');
+    const second = await createLocalExtensionSource(sourcesDir, 'foo', '2.0.0');
+    const a = await makeManager(wsA);
+    const b = await makeManager(wsB);
+    const v1 = await a.installExtension(
+      { type: 'local', source: first },
+      undefined,
+      undefined,
+      wsA,
+      undefined,
+      { scope: 'workspace', workspacePath: wsA },
+    );
+    const v2 = await b.installExtension(
+      { type: 'local', source: second },
+      undefined,
+      undefined,
+      wsB,
+      undefined,
+      { scope: 'workspace', workspacePath: wsB },
+    );
+    const c = await makeManager(wsC);
+
+    await expect(c.uninstallExtension('foo', false)).rejects.toThrow(
+      'Use uninstall --version',
+    );
+    expect(fsSync.existsSync(v1.path)).toBe(true);
+    expect(fsSync.existsSync(v2.path)).toBe(true);
+  });
+
   it('reuses identical versioned artifacts idempotently across workspaces without duplicating directories', async () => {
     const { versionsDir, sourcesDir, wsA, wsB, wsC, makeManager } =
       await setupHarness();
@@ -421,7 +451,7 @@ describe('single-store multi-version extensions', () => {
     const sharedA = await mgrA.installExtension(
       { type: 'local', source: sharedSrc },
       async () => undefined,
-      undefined,
+      async () => 'alpha',
       wsA,
       undefined,
       { scope: 'workspace', workspacePath: wsA },
@@ -429,35 +459,10 @@ describe('single-store multi-version extensions', () => {
     await mgrB.installExtension(
       { type: 'local', source: sharedSrc },
       async () => undefined,
-      undefined,
+      async () => 'beta',
       wsB,
       undefined,
       { scope: 'workspace', workspacePath: wsB },
-    );
-
-    await updateSetting(
-      sharedA.config,
-      sharedA.id,
-      'APP_MODE',
-      async () => 'alpha',
-      ExtensionSettingScope.WORKSPACE,
-      {
-        workspaceDir: wsA,
-        extensionDir: sharedA.path,
-        workspaceEnvFilePath: mgrA.getWorkspaceEnvFilePath(sharedA.id, wsA),
-      },
-    );
-    await updateSetting(
-      sharedA.config,
-      sharedA.id,
-      'APP_MODE',
-      async () => 'beta',
-      ExtensionSettingScope.WORKSPACE,
-      {
-        workspaceDir: wsB,
-        extensionDir: sharedA.path,
-        workspaceEnvFilePath: mgrB.getWorkspaceEnvFilePath(sharedA.id, wsB),
-      },
     );
 
     const envA = await getScopedEnvContents(
@@ -482,12 +487,20 @@ describe('single-store multi-version extensions', () => {
     );
     expect(envA['APP_MODE']).toBe('alpha');
     expect(envB['APP_MODE']).toBe('beta');
+    expect(fsSync.existsSync(path.join(sharedA.path, '.env'))).toBe(false);
     await mgrA.uninstallExtensionById(sharedA.id, false);
     expect(
-      fsSync.existsSync(
-        path.dirname(mgrA.getWorkspaceEnvFilePath(sharedA.id, wsA)),
-      ),
+      fsSync.existsSync(mgrA.getWorkspaceEnvFilePath(sharedA.id, wsA)),
     ).toBe(false);
+    expect(fsSync.existsSync(sharedA.path)).toBe(true);
+    await mgrB.refreshCache();
+    expect(mgrB.getLoadedExtensions()).toContainEqual(
+      expect.objectContaining({ id: sharedA.id, isActive: true }),
+    );
+    expect(
+      await fs.readFile(mgrB.getWorkspaceEnvFilePath(sharedA.id, wsB), 'utf8'),
+    ).toContain('beta');
+    await mgrB.uninstallExtensionById(sharedA.id, false);
     expect(fsSync.existsSync(sharedA.path)).toBe(false);
   });
 });

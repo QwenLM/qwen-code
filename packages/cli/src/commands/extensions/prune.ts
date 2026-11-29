@@ -23,6 +23,9 @@ export async function handlePrune(args: PruneArgs = {}) {
       dryRun: args.dryRun === true,
       removeMissingWorkspaces: !keepMissingWorkspaces,
     });
+    for (const warning of result.warnings ?? []) {
+      writeStderrLine(`${warning.code}: ${warning.error}`);
+    }
     if (result.pruned.length === 0 && result.removedWorkspaceRefs === 0) {
       writeStdoutLine(t('No unused extension versions to prune.'));
       return;
