@@ -12003,6 +12003,20 @@ describe('qwen-triage tmux lane parity', () => {
 });
 
 describe('qwen-triage pnpm store producer', () => {
+  it('resumes JDK downloads after the measured slow-link timeout', () => {
+    const producerStep = parse(mavenRepoProducerWorkflow).jobs.save.steps.find(
+      (candidate) => candidate.name === 'Install Java toolchain',
+    );
+    const verifyStep = parse(workflow).jobs.verify.steps.find(
+      (candidate) => candidate.name === 'Install Java toolchain',
+    );
+    for (const installStep of [producerStep, verifyStep]) {
+      expect(installStep.run).toContain(
+        '--retry 3 --retry-delay 2 --max-time 300 --continue-at - -o "$work/jdk.tar.gz"',
+      );
+    }
+  });
+
   it('passes the optional host proxy into every shared ECS container', () => {
     const workflows = parse(workflow);
     const producers = [cacheProducerWorkflow, mavenRepoProducerWorkflow].map(

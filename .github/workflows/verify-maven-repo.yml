@@ -82,7 +82,7 @@ jobs:
           rm -rf -- "$prefix"
           work="$(mktemp -d)"
           maven_url="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "$work/jdk.tar.gz" "$temurin_url"
+          curl -fsSL --retry 3 --retry-delay 2 --max-time 300 --continue-at - -o "$work/jdk.tar.gz" "$temurin_url"
           echo "${temurin_sha}  $work/jdk.tar.gz" | sha256sum --check --status
           curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "$work/maven.tar.gz" "$maven_url"
           echo "${MAVEN_SHA512}  $work/maven.tar.gz" | sha512sum --check --status
