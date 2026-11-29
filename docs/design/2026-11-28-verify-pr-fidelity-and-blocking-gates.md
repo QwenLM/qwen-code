@@ -139,24 +139,30 @@ the certified head `2490bb3f` using real `e2fsprogs`:
       across tables (any column header carrying a standalone severity cell, plus
       annotated severity cells like `P1 (critical)` / `P1（严重）` under
       severity/priority headers, while exempting pure count-summary rows such as
-      `| Severity | Count |` with `| [P1] | 0 |` and previous-finding status
-      table rows whose latest status column explicitly marks them terminal
-      (`fixed`, `resolved`, `superseded`, `declined-with-rationale`, `已修复`,
-      `已取代`)), heading-led blocker lists (`### Blockers`,
-      `### Blockers (2)`, intro paragraph + untagged bullets, CommonMark lazy
-      continuations inside both unquoted and blockquoted lists, 4-column
-      tab-stop sub-bullets, indented fenced code blocks, and inline `>` quotes
-      within the section), and inline/heading declarations (`**Severity:** P1`,
-      `**Priority:** P1`, `**Priority** P1`, `**优先级** P1`, `**P1** ...`,
-      `**P1.** ...`, `- P1 ...`, `### P1 ...`, `1. P1（紧急）...`, fullwidth
-      `Ｐ０`/`Ｐ１`, `### **P1** text`, intentionally failing closed on bold
-      emphasis like `**Critical** thinking ...` while exempting
-      `**Blockers:** None`, `1. None`, and unbolded prose headings like
-      `### Critical paths ...`).
+      `| Severity | Count |` with `| [P1] | 0 |` and confirmed historical
+      finding-disposition table rows — requiring an unambiguous disposition
+      column (`At <oid>`, `Resolution`, `处置`), a previous-finding section
+      heading, or an explicit `#`/`Previous finding` column paired with a status
+      column, no inline blocking tag in other cells, and a narrow terminal
+      disposition token (`fixed`, `resolved`, `verified`, `not-reproduced`,
+      `superseded`, `declined-with-rationale`, `已修复`, `已取代`, excluding bare
+      domain states like `declined`/`closed`/`passed`)), heading-led blocker
+      lists (`### Blockers`, `### Blockers (2)`, intro paragraph + untagged
+      bullets, CommonMark lazy continuations inside both unquoted and
+      blockquoted lists, 4-column tab-stop sub-bullets, indented fenced code
+      blocks, and inline `>` quotes within the section), and inline/heading
+      declarations (`**Severity:** P1`, `**Priority:** P1`, `**Priority** P1`,
+      `**优先级** P1`, `**P1** ...`, `**P1.** ...`, `- P1 ...`, `### P1 ...`,
+      `1. P1（紧急）...`, fullwidth `Ｐ０`/`Ｐ１`, `### **P1** text`,
+      intentionally failing closed on bold emphasis like `**Critical** thinking ...`
+      while exempting `**Blockers:** None`, `1. None`, and unbolded prose
+      headings like `### Critical paths ...`).
     - Merge 1-to-1 bilingual translations inside `<details><summary>中文说明</summary>`
       using non-citation technical tokens only (stripping URLs, PR/comment
-      anchors, and bare numbers), rejecting merges when explicit item numbers or
-      repository ledger IDs (`R1-1`, `R2-F1`, `F1`) conflict, and allowing
+      anchors, body cross-reference finding IDs such as `see R1-1`/`另见 R1-1`,
+      and bare numbers), rejecting merges when explicit item numbers or
+      prefix-anchored leading repository ledger IDs (`R1-1`, `R2-F1`, `F1`,
+      aligned with `ledger.ts` `LEDGER_ID_READBACK`) conflict, and allowing
       positional prose mirroring only when both sides have equal length.
     - Collect blocking findings from **all** comments in every inline thread
       (including resolved maintainer blocking threads with `resolved: true`),

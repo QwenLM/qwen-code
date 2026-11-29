@@ -8559,6 +8559,44 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       ['| Priority | Item |\n| --- | --- |\n| P1 (critical) | broken |', 1],
       ['| 优先级 | 问题 |\n| --- | --- |\n| P1（严重） | 丢失文件 |', 1],
       ['| Priority | Detail |\n| --- | --- |\n| Ｐ１ | 丢失文件 |', 1],
+      // #7251653766 #1: business-domain `Status` tables (`Severity | Status | Finding`)
+      // and bare domain values like `declined` must NEVER be skipped as historical
+      // finding-disposition rows, and any row with an explicit inline `[P1]` stays blocking.
+      [
+        'Note: `Status` is returned by the payment service.\n\n| Severity | Status | Finding |\n| --- | --- | --- |\n| P1 | declined | [P1] Retrying a declined payment charges the customer twice. |',
+        1,
+      ],
+      [
+        '| Severity | Status | Finding |\n| --- | --- | --- |\n| P1 | fixed | Fixed-rate billing charges twice when tax is zero. |',
+        1,
+      ],
+      [
+        '| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | Payment retry | P1 | declined |',
+        1,
+      ],
+      [
+        '| # | Finding | Severity | Status |\n| --- | --- | --- | --- |\n| F1 | [P1] Explicit inline blocker | P1 | **fixed** |',
+        1,
+      ],
+      // #7251653766 #2: body cross-references (`另见 R1-1` / `see R1-1`) must NEVER
+      // mask conflicting prefix-anchored leading finding IDs (`R1-1` vs `R1-2`) or
+      // falsely pair disjoint unnumbered items via cross-reference tokens.
+      [
+        '**[Critical]** R1-1: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[Critical]** R1-2: `codec.ts` 重试时重复创建订单（另见 R1-1）。\n\n</details>',
+        2,
+      ],
+      [
+        '**[Critical]** R1-1：`codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[Critical]** R1-2：`codec.ts` 重试时重复创建订单（另见 R1-1）。\n\n</details>',
+        2,
+      ],
+      [
+        '**[Critical]** R1-1: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[Critical]** R1-1: `codec.ts` 导出时丢备注。\n\n</details>',
+        1,
+      ],
+      [
+        '**[Critical]** R1-1: `alpha.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n- **[Critical]** `beta.ts` 重试时重复创建订单（另见 R1-1）。\n\n</details>',
+        2,
+      ],
     ];
     for (const [body, expectedCount] of r1Entrances) {
       expect(extractBlockingFindings(body)).toHaveLength(expectedCount);

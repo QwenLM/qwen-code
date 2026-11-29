@@ -111,20 +111,25 @@
       `<details>...</details>` 而不卡死深度。
     - 在 Markdown 表格（任意列头下的独立严重度单元格及 `Priority`/`优先级` 列下
       的 `P1 (critical)` / `P1（严重）` 带注记严重度单元格；豁免纯计数行如
-      `| Severity | Count |` + `| [P1] | 0 |`，并豁免跟进轮状态表中最新状态列明确
-      标为终态 `fixed`/`resolved`/`superseded`/`declined-with-rationale`/
-      `已修复`/`已取代` 的历史行）、标题引导阻塞列表（`### Blockers`、
-      `### Blockers (2)`、引语段后接列表、普通与引用块列表的 CommonMark 懒续行、4 列
-      制表符缩进子项、缩进代码块与段内 `>` 引用）以及行内/标题声明（`**Severity:** P1`、
-      `**Priority:** P1`、`**Priority** P1`、`**优先级** P1`、`**P1** ...`、
-      `**P1.** ...`、`- P1 ...`、`### P1 ...`、`1. P1（紧急）...`、全角
-      `Ｐ０`/`Ｐ１`、`### **P1** text`，刻意对 `**Critical** thinking ...` 等段首加粗
-      保持 fail-closed，同时豁免 `**Blockers:** None`、`1. None` 与未加粗普通标题
-      `### Critical paths ...`）中提取每条独立阻塞发现。
+      `| Severity | Count |` + `| [P1] | 0 |`，且仅对可确认为历史发现处置表的行
+      （含明确处置/提交状态列 `At <oid>`/`Resolution`/`处置`、位于历史发现小标题
+      下，或同时含 `#`/`Previous finding` 列与状态列，且非严重度列无显式行内阻塞
+      标签、最新状态列为明确终态 `fixed`/`resolved`/`verified`/`not-reproduced`/
+      `superseded`/`declined-with-rationale`/`已修复`/`已取代`——不含易与业务状态
+      冲突的裸 `declined`/`closed`/`passed`）应用终态豁免）、标题引导阻塞列表
+      （`### Blockers`、`### Blockers (2)`、引语段后接列表、普通与引用块列表的
+      CommonMark 懒续行、4 列制表符缩进子项、缩进代码块与段内 `>` 引用）以及行内/
+      标题声明（`**Severity:** P1`、`**Priority:** P1`、`**Priority** P1`、
+      `**优先级** P1`、`**P1** ...`、`**P1.** ...`、`- P1 ...`、`### P1 ...`、
+      `1. P1（紧急）...`、全角 `Ｐ０`/`Ｐ１`、`### **P1** text`，刻意对
+      `**Critical** thinking ...` 等段首加粗保持 fail-closed，同时豁免
+      `**Blockers:** None`、`1. None` 与未加粗普通标题 `### Critical paths ...`）
+      中提取每条独立阻塞发现。
     - 对 `<details><summary>中文说明</summary>` 执行一对一合并：仅使用非引用技术
-      token（剔除 URL、PR/评论锚点与裸数字），禁止合并显式编号或仓库台账 ID
-      （`R1-1`、`R2-F1`、`F1`）冲突的条目，且仅在两侧条目数量完全相等时允许纯文本
-      镜像吸收。
+      token（剔除 URL、PR/评论锚点、正文交叉引用编号如 `see R1-1`/`另见 R1-1` 与
+      裸数字），沿用仓库 `ledger.ts` 前缀读取规则仅取每条发现领起的台账身份编号
+      （`R1-1`、`R2-F1`、`F1`）判断冲突并禁止合并，且仅在两侧条目数量完全相等时允
+      许纯文本镜像吸收。
     - 扫描开放与已解决行内线程的**全部**评论（不再仅看 `comments[0]`，已解决的维护
       者阻塞线程标为 `resolved: true` 仍须交代）、阻塞 `changeRequests`、维护者
       `reviewBodies`（含 `COMMENTED`/`APPROVED`）及 `issueComments`，并仅豁免结论
