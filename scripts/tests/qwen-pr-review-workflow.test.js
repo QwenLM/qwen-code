@@ -128,7 +128,9 @@ describe('qwen pr review runner routing', () => {
       contents: 'read',
       'pull-requests': 'read',
     });
-    expect(review.defaults.run.shell).toBe('bash');
+    expect(review.defaults.run.shell).toBe(
+      '/bin/bash --noprofile --norc -e -o pipefail {0}',
+    );
     for (const name of ['review-trust', 'publish-review']) {
       const checkout = jobs[name].steps.find((step) =>
         step.uses?.startsWith('actions/checkout@'),
@@ -4019,7 +4021,9 @@ describe('checkout self-heal', () => {
     }
     expect(wipe.shell).toBeUndefined();
     expect(doc.defaults?.run?.shell).toBeUndefined();
-    expect(doc.jobs['review-pr'].defaults?.run?.shell).toBeUndefined();
+    expect(doc.jobs['review-pr'].defaults?.run?.shell).toBe(
+      '/bin/bash --noprofile --norc -e -o pipefail {0}',
+    );
     for (const step of steps.slice(0, nameIndex(WIPE))) {
       if (step.uses !== undefined) {
         expect(step.uses).toBe(
