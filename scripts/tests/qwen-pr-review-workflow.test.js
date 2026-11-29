@@ -3366,6 +3366,23 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
       expect(r.stdout).toContain('::warning::');
       expect(r.stdout).toContain('emergency switch stays OFF');
     }
+    // A newline-bearing typo is flattened into a single warning line; the
+    // injected ::error:: text stays inside the message, never an annotation
+    // (round-12 deferral witness).
+    const injected = runSandboxPreflight({
+      dockerOk: true,
+      imageOk: true,
+      headRepo: 'QwenLM/qwen-code',
+      runnerEnvironment: 'self-hosted',
+      operatorForce: 'false\n::error::pwned',
+    });
+    expect(injected.status).toBe(0);
+    expect(injected.outputs.force_hardware).toBe('');
+    const annotationLines = injected.stdout.split('\n');
+    expect(
+      annotationLines.filter((l) => l.startsWith('::warning::')),
+    ).toHaveLength(1);
+    expect(annotationLines.some((l) => l.startsWith('::error::'))).toBe(false);
     // Explicit off values are recognized falsy, not typos: no warning.
     for (const operatorForce of ['0', 'false', 'OFF', ' no ']) {
       const r = runSandboxPreflight({
