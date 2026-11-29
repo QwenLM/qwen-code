@@ -80,6 +80,7 @@ import type { Config } from '../config/config.js';
 import type {
   ContentGenerator,
   ContentGeneratorConfig,
+  ContentGeneratorConfigSources,
   InputModalities,
   PromptCacheSharingParameters,
 } from './contentGenerator.js';
@@ -4438,6 +4439,7 @@ export class LlmChat {
           ? {
               contentGenerator: exactRoute.contentGenerator,
               contentGeneratorConfig: exactRoute.contentGeneratorConfig,
+              configSources: exactRoute.configSources,
               retryAuthType: exactRoute.retryAuthType,
               retryErrorCodes: exactRoute.retryErrorCodes,
               allowPersistentRetry:
@@ -6157,6 +6159,7 @@ export class LlmChat {
     overrides?: {
       contentGenerator: ContentGenerator;
       contentGeneratorConfig?: ContentGeneratorConfig;
+      configSources?: ContentGeneratorConfigSources;
       retryAuthType?: string;
       retryErrorCodes?: readonly number[];
       allowPersistentRetry?: boolean;
@@ -6279,6 +6282,9 @@ export class LlmChat {
           runtimeView: {
             contentGenerator: generator,
             contentGeneratorConfig: { ...actualConfig, model: dispatchedModel },
+            ...(overrides?.configSources && {
+              configSources: overrides.configSources,
+            }),
           },
         }),
       };
