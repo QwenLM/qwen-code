@@ -62,6 +62,64 @@ Your PR should have a clear, descriptive title and a detailed description of the
 
 In the PR description, explain the "why" behind your changes and link to the relevant issue (e.g., `Fixes #123`).
 
+#### 7. Meet the Merge Gate Before Requesting Review
+
+A PR merges when the automated review has no unresolved **Critical** findings and deep verification reports **`merge-ready`**, on top of green CI and maintainer approval. Both results come from skills that ship with the project: `/review` is bundled with the CLI, and `/verify-pr` lives in `.qwen/skills/verify-pr/`.
+
+**If you have write access to this repository**, CI produces both for you — the review bot runs on your PR automatically, and a deep-verification round runs on every push to a non-draft PR whose branch lives in this repository. You do not need to run them locally.
+
+**If you are contributing from a fork**, the verification lane can only be sponsored by someone with write access, so every round waits on a maintainer. Running both skills yourself before requesting review is the fastest way to get merged: you fix findings in your own loop instead of waiting for a bot round-trip.
+
+Build and start the CLI in your clone:
+
+```bash
+npm run build
+npm start
+```
+
+Then invoke the skills in the session:
+
+```text
+/review <pr-number>
+/verify-pr <pr-number> --repo QwenLM/qwen-code
+```
+
+- `/review` reports Critical and Suggestion findings. Fix every Critical and re-run until none remain.
+- `/verify-pr` writes `tmp/pr<n>-verify-<ts>/report.md` and a verdict — `merge-ready`, `findings`, `blocked`, or `inconclusive`. Aim for `merge-ready`.
+- Keep an `upstream` remote pointing at `QwenLM/qwen-code`, and pass `--repo` to `/verify-pr`: in a fork layout `origin` is your fork, where the same PR number is a different PR.
+
+A local round posts nothing (`--publish` is a maintainer path). Paste the verdict and the report's summary into your PR description so reviewers can see the change was already exercised.
+
+**中文说明**
+
+**7. 提评审前先达到合并门禁**
+
+PR 能合入的条件是：自动评审没有未解决的 **Critical** 发现，深度验证给出 **`merge-ready`**，再加上 CI 全绿和维护者批准。这两个结果都来自随项目一起发布的 skill：`/review` 内置在 CLI 里，`/verify-pr` 位于 `.qwen/skills/verify-pr/`。
+
+**如果你对本仓库有 write 权限**，CI 会替你产出这两个结果——评审 bot 会自动评审你的 PR，只要分支在本仓库且 PR 不是 draft，每次 push 都会自动跑一轮深度验证。你不需要在本地跑。
+
+**如果你从 fork 提交贡献**，验证 lane 只能由有 write 权限的人发起，因此每一轮都要等维护者。在请求评审之前自己先跑这两个 skill，是最快的合入路径：你在自己的循环里修掉发现，而不是等 bot 往返。
+
+在你的 clone 里构建并启动 CLI：
+
+```bash
+npm run build
+npm start
+```
+
+然后在会话里调用：
+
+```text
+/review <pr-number>
+/verify-pr <pr-number> --repo QwenLM/qwen-code
+```
+
+- `/review` 给出 Critical 与 Suggestion 发现。修掉每一条 Critical，重跑直到没有为止。
+- `/verify-pr` 产出 `tmp/pr<n>-verify-<ts>/report.md` 和一个判定——`merge-ready`、`findings`、`blocked` 或 `inconclusive`。目标是 `merge-ready`。
+- 保留指向 `QwenLM/qwen-code` 的 `upstream` remote，并给 `/verify-pr` 传 `--repo`：fork 布局下 `origin` 是你的 fork，同一个 PR 编号在那里是另一个 PR。
+
+本地轮次不会发布任何评论（`--publish` 是维护者路径）。把判定和报告摘要贴进 PR 描述，让评审者看到改动已经被实际验证过。
+
 ## Development Setup and Workflow
 
 This section guides contributors on how to build, modify, and understand the development setup of this project.
