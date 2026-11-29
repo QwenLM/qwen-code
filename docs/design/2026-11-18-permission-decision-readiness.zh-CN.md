@@ -53,8 +53,9 @@
 daemon 确实协调的事情是「谁」可以回答，而不是他们看到了什么。serve 能力注册表
 （`packages/cli/src/serve/capabilities.ts`）广播 `permission_mediation`，模式为
 `first-responder`、`designated`、`consensus` 和 `local-only`；`/capabilities`
-信封在运行时上报当前生效的策略，而 `permission_partial_vote` 与
-`permission_forbidden` 就是现成的拒绝信号。决策的*形状*由中心而非按客户端决定的
+信封在运行时上报当前生效的策略。现成的拒绝信号是 `permission_forbidden`，也就是
+告知某个客户端它无权作答；`permission_partial_vote` 则是 consensus 模式下的投票
+进度，在决策形成之前发出，并不是拒绝信号。决策的*形状*由中心而非按客户端决定的
 地方只有两处有限的先例：`coreToolScheduler.ts` 里的 `hideAlwaysAllow`，以及
 `packages/core/src/core/plan-mode-shell-policy.ts`。
 

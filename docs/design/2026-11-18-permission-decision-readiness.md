@@ -64,9 +64,11 @@ What the daemon does coordinate is _who_ may answer, never what they were shown.
 The serve capability registry (`packages/cli/src/serve/capabilities.ts`)
 advertises `permission_mediation` with the modes `first-responder`,
 `designated`, `consensus` and `local-only`; the `/capabilities` envelope reports
-the policy in force at runtime, and `permission_partial_vote` and
-`permission_forbidden` are the existing refusal signals. The only places a
-decision's _shape_ is settled centrally rather than per client are narrow
+the policy in force at runtime, and `permission_forbidden` is the existing
+refusal signal — a client told it may not answer — while
+`permission_partial_vote` is consensus vote progress that fires before
+resolution. The only places a decision's _shape_ is settled centrally rather
+than per client are narrow
 precedents: `hideAlwaysAllow` in `coreToolScheduler.ts`, and
 `packages/core/src/core/plan-mode-shell-policy.ts`.
 
