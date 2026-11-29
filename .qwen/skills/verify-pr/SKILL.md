@@ -46,7 +46,7 @@ Two entry paths share the contract below.
 `/verify-pr <n>` proves the change and posts nothing. `--publish` adds the
 report comment and its image evidence; `--watch` installs a standing trigger.
 After a local verification round, whether it will publish or not, run
-`node <trusted-clone>/scripts/verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" <artifact dir>`
+`node <trusted-clone>/scripts/verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" --review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json --review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" <artifact dir>`
 from a checkout the PR cannot write; it applies the
 consistency rules the publisher enforces in CI. After a published comment,
 when this round registered (watch rounds and comment-backed rounds), complete
@@ -1451,7 +1451,7 @@ artifact directory and post that file: it is what the read-back below
 compares against, and it gives the checker a place to verify the footer
 actually landed. The local path has no publisher enforcing the fail/mismatch
 rule, so run
-`node <trusted-clone>/scripts/verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" <artifact dir>`
+`node <trusted-clone>/scripts/verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" --review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json --review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" <artifact dir>`
 and clear its
 errors and its verdict-shape and footer warnings before publishing (a
 missing footer is legitimate only when the model could not be resolved),
@@ -3040,19 +3040,18 @@ the report what the count holds.
    Reference the capture of those cells here by its filename — a table with
    no witness beside it is the shape every report has had so far.
 4. **Existing review findings**, from `review-threads.json`: one row per
-   unresolved thread, per blocking thread, and per standing change request.
-   A thread is **blocking** when its first comment is tagged Critical,
-   Blocker, P0 or P1 and that comment's `association` is `OWNER`, `MEMBER`
-   or `COLLABORATOR`. A blocking thread is **open** when it is unresolved,
-   or when its first comment's `review` is a standing change request's
-   `url`, resolved or not: resolving a thread is a claim, not a measurement,
-   and a change request stands until its reviewer approves or it is
-   dismissed, the rule GitHub's own review decision applies. A change
-   request's row says what its body asks for. It does not hold the verdict
-   by itself, because a body carries no severity the round can read the same
-   way twice; a blocker its body names with no thread of its own is counted
-   with the blocking threads that are not open. Each row gives the reviewer,
-   the claim in a few words, and its status at the verified head:
+   unresolved thread, per blocking thread (including resolved maintainer
+   blocking threads, because resolving is the author's claim rather than a
+   measurement), per formal review body carrying a blocking tag (`reviewBodies`,
+   including `COMMENTED` and `APPROVED` reviews), and per standing change
+   request. A thread comment or review body is **blocking** when any comment
+   in the thread (not only the first) or the review body is tagged Critical,
+   Blocker, P0, or P1 and its `association` is `OWNER`, `MEMBER`, or
+   `COLLABORATOR`. A standing change request's body or any formal review body
+   that carries one of those blocking tags requires its own `reviewCoverage`
+   entry and blocks `merge-ready` while `not-measured`; an untagged change
+   request still gets a row describing what it asks for. Each row gives the
+   reviewer, the claim in a few words, and its status at the verified head:
    `reproduced` (a failed assertion attributed to `pr`, judged like any
    other), `not reproduced` (name the measurement), `not measured` (say
    why), or `no defect claimed`. In a follow-up round, a finding the
@@ -3074,37 +3073,51 @@ the report what the count holds.
    review bot, at the head that round certified, still could not rule out
    R1-26's residual. `review-threads.json` also carries `issueComments`
    (non-minimized top-level comments from `OWNER`, `MEMBER`, or `COLLABORATOR`
-   authors, fetched with `last: 100`) and `issueCommentCount`: exclude
-   `/verify-pr` reports (lines carrying the `/verify-pr` attribution footer or
-   verify marker) and bot lifecycle/fallback comments (`qwen-review-fallback`,
-   stale/triage/release notices), and treat every remaining top-level comment
-   tagged Critical, Blocker, P0, or P1 as an **open blocking review item** on
-   par with open blocking review threads — list one row per distinct finding,
-   measure each at the verified head, and rule out `merge-ready` (degrading to
-   `inconclusive` when nothing else failed) if any remains `not measured`.
+   authors, fetched with `last: 100`), `issueCommentCount`, `reviewBodies`
+   (non-empty maintainer formal review bodies across all review states, fetched
+   with `last: 100`), and `reviewCount`: exclude `merge-ready` `/verify-pr`
+   reports (carrying the `/verify-pr` attribution footer or verify header
+   together with `Verdict: merge-ready`; reports concluding `findings`,
+   `blocked`, or `inconclusive` remain in scope) and bot lifecycle/fallback
+   comments (`qwen-review-fallback`, stale/triage/release notices), and treat
+   every remaining top-level comment tagged Critical, Blocker, P0, or P1
+   as an **open blocking review item** on par with open blocking review
+   threads — list one row per distinct finding, measure each at the verified head, and
+   rule out `merge-ready` (degrading to `inconclusive` when nothing else
+   failed) if any remains `not measured`.
    When `issueCommentCount > 100`, disclose under _Not covered_ that only the
-   latest 100 top-level comments were snapshotted.
+   latest 100 top-level comments were snapshotted (and similarly when
+   `reviewCount` exceeds 100 or a thread's `commentCount` exceeds its fetched
+   comments, `verify-pr-check.mjs` refuses `merge-ready` on truncation).
    When `verify-pr-check.mjs` is invoked with `--review-threads` (required on
    local `--publish` rounds whenever `prepare` wrote `review-threads.json`,
    which `prepare` also binds via `reviewSha256` inside the host `pr.json`
-   snapshot to reject cross-PR or stale empty snapshots), record every open
-   blocking inline thread, blocking standing change-request body, and blocking
-   maintainer top-level comment (including severity-column table rows and each
-   distinct blocker inside a multi-finding comment) in `assertions.json` under
-   `reviewCoverage` as an entry carrying `url`, optional positive integer
-   `finding` (required per finding whenever one comment lists multiple distinct
-   blockers), `status`, and `evidence` or `reason`, where `status` is one of
-   `reproduced`, `not-reproduced`, `not-measured`, or `no-defect-claimed`
-   (`evidence` required for `reproduced` and `not-reproduced`; `reason`
-   required for `not-measured` and `no-defect-claimed`, such as an author's
-   fix-summary reply quoting `[P1]`): `verify-pr-check.mjs` refuses
-   `merge-ready` when any blocking finding is omitted, marked `reproduced` or
-   `not-measured`, or lacks a matching URL/comment-ID reference — plus the
-   explicit finding number (for example `finding 2` or `第 2 项`, or a compact
-   combined list such as `findings 1, 2` / `第 1、2 项`) when one comment has
-   multiple blockers — in both `report.md` and `comment.md` (when present) when
-   marked `not-reproduced`, and also refuses `merge-ready` when host `pr.json`
-   recorded `reviewSha256` as `null` (review fetch failed).
+   snapshot to reject cross-PR or stale empty snapshots; omitting
+   `--review-threads` when host `pr.json` carries a `reviewSha256` digest also
+   refuses `merge-ready`), record every blocking inline thread comment (open or
+   resolved), blocking formal review body or standing change-request body, and
+   blocking maintainer top-level comment (including severity-column table rows
+   and each distinct blocker inside a multi-finding comment) in
+   `assertions.json` under `reviewCoverage` as an entry carrying `url`,
+   optional positive integer `finding` (required per finding whenever one
+   comment lists multiple distinct blockers), `status`, and `evidence` or
+   `reason`, where `status` is one of `reproduced`, `not-reproduced`,
+   `not-measured`, or `no-defect-claimed` (`evidence` required for `reproduced`
+   and `not-reproduced`; `reason` required for `not-measured` and
+   `no-defect-claimed`; on open blocking items, `no-defect-claimed` is bounded
+   to comments authored by the PR author such as fix-summary replies quoting
+   `[P1]`, while maintainer-authored open blockers require `not-reproduced`
+   with evidence and published citations, and resolved maintainer blocking
+   threads accept either `not-reproduced` or `no-defect-claimed` with
+   resolving-commit rationale): `verify-pr-check.mjs` refuses `merge-ready`
+   when any blocking finding is omitted, marked `reproduced` or `not-measured`,
+   or lacks a matching URL/comment-ID reference — plus the explicit finding
+   number (for example `finding 2` or `第 2 项`, or a compact combined list
+   such as `findings 1, 2` / `第 1、2 项`) when one comment has multiple
+   blockers — in both `report.md` and `comment.md` (when present) when marked
+   `not-reproduced`, and also refuses `merge-ready` when host `pr.json`
+   recorded `reviewSha256` as `null` (review fetch failed) or when the review
+   snapshot is truncated.
 5. **Corrections**, when an earlier review round or bot comment described
    the code inaccurately (a wrong ARIA role, a wrong mechanism, a
    misattributed cause). State the correct fact with its evidence and label

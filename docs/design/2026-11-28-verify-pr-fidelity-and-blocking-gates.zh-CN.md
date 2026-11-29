@@ -78,60 +78,64 @@
 
 ### 2. 阻塞评审覆盖机械门禁
 
-- **`scripts/verify-pr-prepare.mjs`**：对 `prepare` 写入的 `review-threads.json`
-  精确字节计算 `reviewSha256`（GraphQL 拉取失败时为 `null`），在计算
-  `contextSha256` 前将 `reviewSha256` 写入宿主侧 `pr.json` 上下文快照，并在
-  `review` 行之后打印 `  review-sha256  <64-hex>`（拉取失败未写文件时省略）。将
-  `reviewSha256` 绑定到宿主 `pr.json` 后，即使两个 PR 的空评审快照逐字节相同，也
-  无法用其他 PR 或旧轮次的快照与摘要冒名顶替。
+- **`scripts/verify-pr-prepare.mjs` 与 `.github/workflows/qwen-triage.yml`**：
+  同步扩展 `REVIEW_STATE_QUERY` 与 `reviewState()`（与工作流 `jq` 过滤器保持严
+  格一致），增抓 `reviews(last: 100) { totalCount nodes { ... } }` 并输出
+  `reviewCount` 与 `reviewBodies`（涵盖 `COMMENTED`、`APPROVED`、
+  `CHANGES_REQUESTED` 与 `DISMISSED` 的全部非空维护者正式评审正文）。对写入的
+  `review-threads.json` 精确字节计算 `reviewSha256`（GraphQL 拉取失败时为
+  `null`），在计算 `contextSha256` 前写入宿主 `pr.json` 上下文快照，并打印
+  `  review-sha256  <64-hex>`（失败未写文件时省略），阻断跨 PR/旧轮次空快照替
+  换。
 - **`scripts/verify-pr-check.mjs`**：
   - 新增 `--review-threads <snapshot>` 与 `--review-threads-sha256 <64-hex>`，施加
     与 `--context` / `--guard` 相同的宿主信任边界校验（拒绝 PR 可写树内路径、文件
     系统根信任根、硬链接、符号链接、非普通文件、摘要不匹配、`--require-guard` 下
-    缺摘要，以及私自植入在 PR 可写产物目录内的 `review-threads.json`）。当已绑定
-    的宿主 `--context` 携带 `reviewSha256` 时，对 `--review-threads` 摘要不一致、
-    `reviewSha256` 为 `null` 却传入 `--review-threads`、`--require-guard` 下存在
-    64 位十六进制 `reviewSha256` 却省略 `--review-threads`，以及 `reviewSha256` 为
-    `null` 时尝试发布 `merge-ready` 均 fail-closed 拒绝。
+    缺摘要、缺少宿主 `--context` 或 `--context` 缺少 `reviewSha256`，以及私自植入
+    在 PR 可写产物目录内的 `review-threads.json`）。当宿主 `--context` 携带
+    `reviewSha256` 摘要却省略 `--review-threads`（即使未传 `--require-guard`）、
+    `reviewSha256` 为 `null`（评审状态未知），或快照发生窗口截断
+    （`issueCommentCount > 100`、`reviewCount > 100` 或线程
+    `commentCount > comments.length`）时，均拒绝 `merge-ready`。
   - 导出 `extractBlockingFindings(body)`、`hasBlockingSeverityTag(body)`、
-    `extractBlockingReviewItems(reviewData, { coordinates })` 与
-    `checkReviewThreads(text, { coordinates })`：
-    - 对畸形 JSON/结构，以及与可信 `--context` 坐标不匹配的跨 PR URL fail-closed
-      拒绝（防止跨 PR 重放）。
-    - 在 Markdown 代码围栏之外提取每一条独立的阻塞发现（`P0`、`P1`、`Critical`、
-      `Blocker`），涵盖 Markdown 表格严重度列中的独立单元格（仅对无独立文字描述列、
-      无行内阻塞标签且计数列全为数值/零值的纯计数汇总行应用零计数豁免或汇总回退，
-      确保 `Severity | Findings` 及含 `—`/`0` 计数列的
-      `Severity | Count | Description` 逐条保留）、以标题引导的阻塞列表
-      （`**Blockers**`，按 CommonMark 规则在顶格懒续行、缩进续段、子列表项与缩进
-      代码块后保持同一标题作用域）以及同一评论内的多个编号/列表阻塞项；对
-      `<details><summary>中文说明</summary>` 执行一对一对应合并，明确禁止合并编
-      号或发现代号冲突的条目，并保留折叠区内独有或主题不重合的额外发现，同时忽略
-      正文行内反引号提及（如 `` `[P1]` ``）、闭合 HTML 注释、零项/无项标题
-      （`**Blockers**: None`、`### Critical (0)`、`### Blockers\nNone`）与普通
-      叙述语句。
-    - 收集未决阻塞行内线程（`resolved !== true` 或所属评审位于未解除
-      `changeRequests` 中）、带阻塞标签的未解除 `changeRequests` 正文，以及带阻塞
-      标签的 `OWNER`/`MEMBER`/`COLLABORATOR` 顶层 `issueComments`（单条评论含多个
-      阻塞发现时输出独立的 `finding: 1..N` 条目），同时排除 `/verify-pr` 自身报告
-      （首段含 `Verdict:` 且末行匹配 `/verify-pr` 签名）及开头带机器人生命周期/状态
-      注释头的评论。
-  - 校验 `assertions.json` 中的可选字段 `reviewCoverage`（元素形态
-    `{ url, finding?, status, evidence | reason }`，`status` 取值
-    `reproduced | not-reproduced | not-measured | no-defect-claimed`，禁止重复
-    `(url, finding)` 键或对同一 URL 混用带序号与不带序号条目，
-    `reproduced`/`not-reproduced` 须带非空 `evidence`，
-    `not-measured`/`no-defect-claimed` 须带非空 `reason`）：
-    - 当一条评论包含多个阻塞发现时，强制要求逐项提供 `{ url, finding: 1..N }` 记
-      录，单条不带 `finding` 的 `{ url }` 无法放行多发现评论。
-    - 若 `verdict` 为 `merge-ready`，任何未决阻塞发现被遗漏、标为 `reproduced` 或
-      `not-measured`、或标为 `not-reproduced` 却未在 **`report.md` 与 `comment.md`
-      （存在时）两处可见正文中同时**引用其 URL/片段/评论 ID（多发现评论还须按发
-      现编号核对披露，支持 `finding 2`、`findings 1, 2, and 3` 或 `第 1、2 项`
-      等写法，并对同一行内以句号、逗号或相邻锚点分隔的多条评论隔离归属），均
-      fail-closed 报错拒绝。
-    - 若 `verdict` 非 `merge-ready`（`inconclusive`、`findings`、`blocked`），遗漏
-      项降级为告警，避免阻塞部分完成或失败轮次的报告发布。
+    `extractBlockingReviewItems(reviewData, { coordinates })`、
+    `checkReviewThreads(text, { coordinates })` 与
+    `reportMentionsReviewFinding(text, url, finding, findingCount, opts)`：
+    - 对畸形 JSON/结构、缺失 `issueComments` 数组、缺失 `association` 字段，以及与
+      可信 `--context` 坐标不匹配的跨 PR URL 均 fail-closed 拒绝。
+    - 使用统一的 CommonMark 可见性与围栏扫描器（`scanMarkdownVisibility`）：Type-2
+      块级 HTML 注释在首个 `-->` 终止（即使该行形似围栏）且不泄漏围栏状态，行内代码
+      跨度遵循反斜杠转义，`<details><summary>中文说明</summary>` 兼容 `> ` 引用前缀
+      与单行嵌套 `<details>...</details>` 而不卡死深度。
+    - 在 Markdown 表格（任意列头下的独立严重度单元格及 `P1 (critical)` 等带注记严重
+      度单元格；仅对无描述列且排除严重度单元格后无独立行内标签的纯计数行如
+      `| Severity | Count |` + `| [P1] | 0 |` 豁免）、标题引导阻塞列表（`### Blockers`、
+      `### Blockers (2)`、引语段后接列表、普通与引用块列表的 CommonMark 懒续行、4 列
+      制表符缩进子项、缩进代码块与段内 `>` 引用）以及行内/标题声明（`**Severity:** P1`、
+      `### **P1** text`，同时豁免 `**Blockers:** None` 与 `1. None`）中提取每条独立阻塞
+      发现。
+    - 对 `<details><summary>中文说明</summary>` 执行一对一合并：仅使用非引用技术
+      token（剔除 URL、PR/评论锚点与裸数字），禁止合并显式编号或仓库台账 ID
+      （`R1-1`、`R2-F1`、`F1`）冲突的条目，且仅在两侧条目数量完全相等时允许纯文本
+      镜像吸收。
+    - 扫描开放与已解决行内线程的**全部**评论（不再仅看 `comments[0]`，已解决的维护
+      者阻塞线程标为 `resolved: true` 仍须交代）、阻塞 `changeRequests`、维护者
+      `reviewBodies`（含 `COMMENTED`/`APPROVED`）及 `issueComments`，并仅豁免结论
+      为 `Verdict: merge-ready` 的 `/verify-pr` 报告（`blocked`/`findings`/
+      `inconclusive` 报告不再豁免）与机器人生命周期注释头。
+  - 校验 `assertions.json` 的 `reviewCoverage`：
+    - 多发现评论强制要求逐项 `{ url, finding: 1..N }`；
+    - 存在快照时允许对非阻塞已关闭线程诚实标注 `not-measured`（但仍无条件拒绝任意
+      `reproduced` 或对应真实阻塞项的 `not-measured`）；
+    - 当宿主 `--context` 提供 `prAuthor` 时，开放阻塞项的 `no-defect-claimed` 仅限
+      PR 作者本人评论（如作者修复总结回复），非作者维护者的开放阻塞项必须实测为
+      `not-reproduced` 并附证据与发布引用；已解决的维护者阻塞线程允许
+      `not-reproduced` 或 `no-defect-claimed` + 理由；
+    - 对 `not-reproduced` 项在 **`report.md` 与 `comment.md`（存在时）两处可见正文**
+      核对引用（忽略粘贴的门禁报错行与 HTML 注释），支持原子 Markdown 链接标签
+      `[finding 2](urlB)`、牛津逗号、发现编号在前的逗号并列子句、外层发现小标题
+      `### Finding 2 of 2`、真实 GFM 表格掩码（避免普通段落中的 `a|b` 截断）以及基于
+      快照已知锚点集合的隔离（不把 8 位日期 `20251129` 误判为外来锚点）。
 
 ### 3. Skill 规程加固（`.qwen/skills/verify-pr/SKILL.md`）
 

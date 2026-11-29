@@ -6842,30 +6842,45 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
 
     const res = extractBlockingReviewItems(snapshot, { coordinates: COORDS });
     expect(res.errors).toEqual([]);
-    expect(res.items.map((item) => [item.kind, item.url])).toEqual([
+    // Resolved maintainer blocking thread (discussion_r100003) is still surfaced
+    // with resolved=true so clicking Resolve cannot silently bypass the gate (R1-11).
+    expect(
+      res.items.map((item) => [item.kind, item.url, item.resolved]),
+    ).toEqual([
       [
         'change-request',
         'https://github.com/QwenLM/qwen-code/pull/18581#pullrequestreview-900001',
+        false,
       ],
       [
         'thread',
         'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100001',
+        false,
       ],
       [
         'thread',
         'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100002',
+        false,
+      ],
+      [
+        'thread',
+        'https://github.com/QwenLM/qwen-code/pull/18581#discussion_r100003',
+        true,
       ],
       [
         'issue-comment',
         'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
+        false,
       ],
       [
         'issue-comment',
         'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239531608',
+        false,
       ],
       [
         'issue-comment',
         'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239998370',
+        false,
       ],
     ]);
 
@@ -7171,11 +7186,28 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         }),
       );
 
+      const reviewText = JSON.stringify({
+        threads: [],
+        changeRequests: [],
+        issueComments: [
+          {
+            author: 'wenshao',
+            association: 'OWNER',
+            url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
+            body: '1. **[P1] 非 root 派生改写 UID/GID**',
+          },
+        ],
+      });
+      const reviewPath = join(hostDir, 'review-threads.json');
+      writeFileSync(reviewPath, reviewText);
+      const reviewSha = sha256(reviewText);
+
       const ctxText = JSON.stringify({
         repo: 'QwenLM/qwen-code',
         pr: 18581,
         baseRefOid: BASE_OID,
         headRefOid: HEAD_OID,
+        reviewSha256: reviewSha,
       });
       const ctxPath = join(hostDir, 'pr.json');
       writeFileSync(ctxPath, ctxText);
@@ -7199,22 +7231,6 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       const guardPath = join(guardDir, 'guard-verdict.json');
       writeFileSync(guardPath, guardText);
       const guardSha = sha256(guardText);
-
-      const reviewText = JSON.stringify({
-        threads: [],
-        changeRequests: [],
-        issueComments: [
-          {
-            author: 'wenshao',
-            association: 'OWNER',
-            url: 'https://github.com/QwenLM/qwen-code/pull/18581#issuecomment-7239376491',
-            body: '1. **[P1] 非 root 派生改写 UID/GID**',
-          },
-        ],
-      });
-      const reviewPath = join(hostDir, 'review-threads.json');
-      writeFileSync(reviewPath, reviewText);
-      const reviewSha = sha256(reviewText);
 
       const run = (extraArgs) =>
         spawnSync(
@@ -7359,17 +7375,39 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       });
       const reviewPath2 = join(hostDir, 'review-threads-2.json');
       writeFileSync(reviewPath2, withNewP1);
-      const blockedRes = run([
-        '--require-guard',
-        '--guard',
-        guardPath,
-        '--guard-sha256',
-        guardSha,
-        '--review-threads',
-        reviewPath2,
-        '--review-threads-sha256',
-        sha256(withNewP1),
-      ]);
+      const reviewSha2 = sha256(withNewP1);
+      const ctxText2 = JSON.stringify({
+        repo: 'QwenLM/qwen-code',
+        pr: 18581,
+        baseRefOid: BASE_OID,
+        headRefOid: HEAD_OID,
+        reviewSha256: reviewSha2,
+      });
+      const ctxPath2 = join(hostDir, 'pr-2.json');
+      writeFileSync(ctxPath2, ctxText2);
+      const blockedRes = spawnSync(
+        process.execPath,
+        [
+          SCRIPT,
+          '--context',
+          ctxPath2,
+          '--context-sha256',
+          sha256(ctxText2),
+          '--context-root',
+          cloneDir,
+          '--require-guard',
+          '--guard',
+          guardPath,
+          '--guard-sha256',
+          guardSha,
+          '--review-threads',
+          reviewPath2,
+          '--review-threads-sha256',
+          reviewSha2,
+          roundDir,
+        ],
+        { encoding: 'utf8' },
+      );
       expect(blockedRes.status).toBe(1);
       expect(blockedRes.stdout).toMatch(
         /merge-ready omits open blocking issue-comment .*issuecomment-7239998370/,
@@ -7907,6 +7945,79 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         /merge-ready is not allowed when host --context recorded reviewSha256=null/,
       );
 
+      // Passing --review-threads under reviewSha256=null, without --context, or with a
+      // --context missing reviewSha256 must all fail closed (R1-3 / R1-10).
+      const reviewUnderNull = spawnSync(
+        process.execPath,
+        [
+          SCRIPT,
+          '--context',
+          nullCtxPath,
+          '--context-sha256',
+          nullCtxSha,
+          '--context-root',
+          cloneDir,
+          '--review-threads',
+          emptyReviewPath,
+          '--review-threads-sha256',
+          emptyReviewSha,
+          roundDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(reviewUnderNull.status).toBe(1);
+      expect(reviewUnderNull.stdout).toMatch(
+        /bound host --context snapshot recorded reviewSha256=null/,
+      );
+
+      const reviewWithoutContext = spawnSync(
+        process.execPath,
+        [
+          SCRIPT,
+          '--review-threads',
+          emptyReviewPath,
+          '--review-threads-sha256',
+          emptyReviewSha,
+          roundDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(reviewWithoutContext.status).toBe(1);
+      expect(reviewWithoutContext.stdout).toMatch(
+        /--review-threads requires a bound host --context snapshot/,
+      );
+
+      const noKeyCtxText = JSON.stringify({
+        repo: 'QwenLM/qwen-code',
+        pr: 18581,
+        baseRefOid: BASE_OID,
+        headRefOid: HEAD_OID,
+      });
+      const noKeyCtxPath = join(hostDir, 'pr-no-review-key.json');
+      writeFileSync(noKeyCtxPath, noKeyCtxText);
+      const reviewMissingKey = spawnSync(
+        process.execPath,
+        [
+          SCRIPT,
+          '--context',
+          noKeyCtxPath,
+          '--context-sha256',
+          sha256(noKeyCtxText),
+          '--context-root',
+          cloneDir,
+          '--review-threads',
+          emptyReviewPath,
+          '--review-threads-sha256',
+          emptyReviewSha,
+          roundDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(reviewMissingKey.status).toBe(1);
+      expect(reviewMissingKey.stdout).toMatch(
+        /--review-threads requires host --context .* to carry reviewSha256/,
+      );
+
       writeFileSync(join(roundDir, 'verdict.txt'), 'inconclusive\n');
       writeFileSync(
         join(roundDir, 'report.md'),
@@ -8210,7 +8321,9 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
     expect(lazyFindings[0].excerpt).toContain('First blocker title');
     expect(lazyFindings[1].excerpt).toContain('Second blocker title');
 
-    // Paragraph-interrupting ATX heading and unindented blockquote without blank line still terminate ### Blockers.
+    // Paragraph-interrupting ATX heading terminates ### Blockers, while a
+    // column-0 quote line inside the section (quoting item 1's error log)
+    // keeps following list items inside the section (R1-1).
     const interruptedByHeading = [
       '### Blockers',
       '1. Real blocker',
@@ -8220,7 +8333,12 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
     expect(extractBlockingFindings(interruptedByHeading)).toHaveLength(1);
     expect(
       extractBlockingFindings(
-        '### Blockers\n1. Real blocker\n> standalone quote\n2. Later non-blocker',
+        '### Blockers\n1. Real blocker\n> error log for item 1\n2. Second blocker',
+      ),
+    ).toHaveLength(2);
+    expect(
+      extractBlockingFindings(
+        '### Blockers\n1. Real blocker\n> trailing quote only',
       ),
     ).toHaveLength(1);
 
@@ -8291,5 +8409,465 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
         3,
       ),
     ).toBe(true);
+  });
+
+  it('addresses all 5 #7242507211 findings and all 14 R1-1 Markdown extraction entrances (table-driven)', () => {
+    // 7242507211 #1: Repo ledger IDs R1-1 vs R1-2 citing the same file (`codec.ts`) must NOT merge.
+    expect(
+      extractBlockingFindings(
+        '**[Critical]** R1-1: `codec.ts` drops export notes.\n\n<details>\n<summary>中文说明</summary>\n\n**[Critical]** R1-2: `codec.ts` 重试导入会重复创建订单。\n\n</details>',
+      ),
+    ).toHaveLength(2);
+
+    // 7242507211 #2: CommonMark lazy continuation inside a blockquoted blocker list keeps item 2.
+    expect(
+      extractBlockingFindings(
+        '> ### Blockers\n>\n> 1. Export loses notes\nwhen there is a blank line.\n> 2. Retry creates duplicate orders.',
+      ),
+    ).toHaveLength(2);
+
+    // 7242507211 #4: Pure count table `| Severity | Count |` with `| [P1] | 0 |` yields 0 items.
+    expect(
+      extractBlockingFindings(
+        '| Severity | Count |\n| --- | --- |\n| [P1] | 0 |',
+      ),
+    ).toEqual([]);
+
+    // 7242507211 #3 & #5: Atomic Markdown link labels `[finding 2](urlB)` and
+    // two parallel English findings-first clauses separated by `, and`.
+    const urlA =
+      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7240861153';
+    const urlB =
+      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7241663536';
+    const linkOverlap = `[review A](${urlA}) finding 1 and [finding 2](${urlB})`;
+    expect(reportMentionsReviewFinding(linkOverlap, urlA, 1, 2)).toBe(true);
+    expect(reportMentionsReviewFinding(linkOverlap, urlA, 2, 2)).toBe(false);
+    expect(reportMentionsReviewFinding(linkOverlap, urlB, 2, 2)).toBe(true);
+
+    const parallelFindingsFirst = `findings 1, 2, and 3 of [review A](${urlA}), and findings 1, 2, and 3 of [review B](${urlB})`;
+    for (const k of [1, 2, 3]) {
+      expect(
+        reportMentionsReviewFinding(parallelFindingsFirst, urlA, k, 3),
+      ).toBe(true);
+      expect(
+        reportMentionsReviewFinding(parallelFindingsFirst, urlB, k, 3),
+      ).toBe(true);
+    }
+
+    // All 14 R1-1 extraction entrances (table-driven).
+    const r1Entrances = [
+      ['**Severity:** P1 — hard-link loss on derive', 1],
+      ['| 影响 | 描述 |\n|---|---|\n| P1 | 派生镜像会静默丢失源文件 |', 1],
+      ['### Blockers (2)\n- a\n- b', 2],
+      ['**Blockers:** None', 0],
+      ['### **P1** text without separator', 1],
+      ['| Severity | Detail |\n|---|---|\n| P1 (critical) | Drops FIFO |', 1],
+      ['### Blockers\n\nTwo issues block merge:\n\n- bug a\n- bug b', 2],
+      ['### Blockers\n\n1. First bug\n> quoted error line\n2. Second bug', 2],
+      [
+        '1. **[P1] `a.ts` drops notes.**\n\n<details>\n<summary>中文说明</summary>\n\n1. **[P1] `a.ts` 丢备注。**\n<details><summary>note</summary>x</details>\n\n</details>\n\n2. **[P1] `b.ts` leaks token.**',
+        2,
+      ],
+      [
+        '### Blockers\n\n- Top blocker\n\t- Tab-indented detail\n- Second blocker',
+        2,
+      ],
+      ['### Blockers\n\n1. None', 0],
+      [
+        '### Blockers\n\n| Severity | Detail |\n|---|---|\n| P1 | Drops FIFO |',
+        1,
+      ],
+      [
+        '<!--\n```bash\n-->\n\n1. **[P1] Visible blocker after comment containing fence.**',
+        1,
+      ],
+      [
+        '> 1. **[P1] `a.ts` drops notes.**\n>\n> <details>\n> <summary>中文说明</summary>\n>\n> 1. **[P1] `a.ts` 丢备注。**\n>\n> </details>',
+        1,
+      ],
+    ];
+    for (const [body, expectedCount] of r1Entrances) {
+      expect(extractBlockingFindings(body)).toHaveLength(expectedCount);
+    }
+  });
+
+  it('closes R1-2..R1-7 and R1-9..R1-12: all thread comments, truncation, reviewBodies, merge-ready-only report exemption, bilingual anti-absorption, citation edge cases, closed-thread not-measured, non-author no-defect-claimed, and fail-closed shape pins', () => {
+    const u1 =
+      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-123456';
+    const u2 =
+      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7241663536';
+
+    // R1-2: [P1] in thread.comments[1] yields 1 item; truncation refuses merge-ready;
+    // missing issueComments or missing association fails closed.
+    const replyP1Snap = {
+      threads: [
+        {
+          resolved: false,
+          commentCount: 2,
+          comments: [
+            {
+              author: 'reviewer1',
+              association: 'MEMBER',
+              url: 'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r111',
+              review: null,
+              body: 'Nit: rename variable.',
+            },
+            {
+              author: 'maintainer1',
+              association: 'OWNER',
+              url: 'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r112',
+              review: null,
+              body: '[P1] Second comment in thread uncovers real data loss.',
+            },
+          ],
+        },
+      ],
+      changeRequests: [],
+      issueComments: [],
+    };
+    const replyP1Res = extractBlockingReviewItems(replyP1Snap, {
+      coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 },
+    });
+    expect(replyP1Res.errors).toEqual([]);
+    expect(replyP1Res.items.map((i) => i.url)).toEqual([
+      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r112',
+    ]);
+
+    const truncatedCheck = checkArtifacts({
+      files: makePassingFiles({
+        report: `PR #18609 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.`,
+      }),
+      evidence: ['01-ab.png'],
+      expectedHead: HEAD_OID,
+      coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 },
+      reviewThreadsText: JSON.stringify({
+        threads: [],
+        changeRequests: [],
+        issueComments: [],
+        issueCommentCount: 130,
+      }),
+    });
+    expect(truncatedCheck.errors).toEqual(
+      expect.arrayContaining([expect.stringMatching(/snapshot is truncated/)]),
+    );
+
+    expect(
+      extractBlockingReviewItems({ threads: [], changeRequests: [] }).errors,
+    ).toContain('--review-threads snapshot issueComments must be an array');
+    expect(
+      extractBlockingReviewItems({
+        threads: [],
+        changeRequests: [],
+        issueComments: [{ author: 'm', url: u2, body: '[P1] missing assoc' }],
+      }).errors,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/missing required association string/),
+      ]),
+    );
+
+    // R1-3: expectedReviewSha256 digest with omitted reviewThreadsText refuses merge-ready even without --require-guard.
+    const omittedSnapshot = checkArtifacts({
+      files: makePassingFiles(),
+      evidence: ['01-ab.png'],
+      expectedHead: HEAD_OID,
+      expectedReviewSha256: 'b'.repeat(64),
+    });
+    expect(omittedSnapshot.errors).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/merge-ready requires --review-threads/),
+      ]),
+    );
+
+    // R1-4: Type-2 HTML comment closed on fence-looking line hides URL; pasted checker error
+    // cannot satisfy citation; 8-digit date 20251129 is NOT a foreign anchor; section-headed
+    // `### Finding 2 of 2` passes; `a|b` in wrapped prose passes; 6-digit id isolates cleanly;
+    // escaped backtick \`[P1]\` renders as visible blocker.
+    expect(
+      reportMentionsReviewFinding(
+        `<!--\n${u2} findings 1 and 2\n\`\`\` -->\nClean summary.`,
+        u2,
+        1,
+        2,
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `  error report.md does not reference verified blocking issue-comment ${u2} (finding 2 of 2)`,
+        u2,
+        2,
+        2,
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${u2} on 20251129 (findings 1 and 2).`,
+        u2,
+        2,
+        2,
+        { knownUrls: [u2] },
+      ),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewFinding(
+        `### Finding 2 of 2\n\nCitation: ${u2}`,
+        u2,
+        2,
+        2,
+        { knownUrls: [u2] },
+      ),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewFinding(
+        `Verified ${u2} handling a|b\nfor findings 1 and 2.`,
+        u2,
+        2,
+        2,
+        { knownUrls: [u2] },
+      ),
+    ).toBe(true);
+    expect(
+      reportMentionsReviewFinding(
+        `${u2} findings 1 and 2. ${u1} finding 1.`,
+        u1,
+        2,
+        2,
+        { knownUrls: [u1, u2] },
+      ),
+    ).toBe(false);
+    expect(
+      extractBlockingFindings(
+        'Literal \\`[P1]\\` escaped backticks still block.',
+      ),
+    ).toHaveLength(1);
+
+    // R1-5: Shared URL / bare number 18609 must NOT absorb disjoint fold blocker;
+    // reversed 2x2 fold stays 2 (no phantom); 2 EN + 1 unrelated prose fold item stays 3.
+    expect(
+      extractBlockingFindings(
+        `1. **[P1] \`verify-pr-prepare.mjs\` leaks nonce (see ${u2}).**\n\n<details>\n<summary>中文说明</summary>\n\n1. **[P1] \`verify-pr-guard.mjs\` drops push (see ${u2}).**\n\n</details>`,
+      ),
+    ).toHaveLength(2);
+    expect(
+      extractBlockingFindings(
+        '1. **[P1] Issue 18609 breaks parser.**\n\n<details>\n<summary>中文说明</summary>\n\n1. **[P1] 问题 18609 导致数据丢失。**\n\n</details>',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        '1. **[P1] Issue 18609 breaks `alpha.ts`.**\n\n<details>\n<summary>中文说明</summary>\n\n1. **[P1] 问题 18609 导致 `beta.ts` 数据丢失。**\n\n</details>',
+      ),
+    ).toHaveLength(2);
+    expect(
+      extractBlockingFindings(
+        '1. **[P1] `alpha.ts` drops FIFO.**\n2. **[P1] `beta.ts` splits links.**\n\n<details>\n<summary>中文说明</summary>\n\n- **[P1] `beta.ts` 拆散硬链接。**\n- **[P1] `alpha.ts` 丢弃 FIFO。**\n\n</details>',
+      ),
+    ).toHaveLength(2);
+    expect(
+      extractBlockingFindings(
+        '1. **[P1] Export drops notes.**\n2. **[P1] Import duplicates rows.**\n\n<details>\n<summary>中文说明</summary>\n\n- **[P1] 仅写在中文里的第三条独立问题。**\n\n</details>',
+      ),
+    ).toHaveLength(3);
+
+    // R1-6: `/verify-pr` report with Verdict: blocked carrying [P1] MUST NOT be exempted.
+    const blockedReportSnap = {
+      threads: [],
+      changeRequests: [],
+      issueComments: [
+        {
+          author: 'wenshao',
+          association: 'OWNER',
+          url: u2,
+          body: 'PR #18609 — **Verdict: blocked**\n\n1. **[P1] Real blocker found by verifier.**\n\n_— claude-opus-4-7 via Qwen Code /verify-pr (v0.29.0; skill b101e34406e5)_',
+        },
+      ],
+    };
+    expect(
+      extractBlockingReviewItems(blockedReportSnap, {
+        coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 },
+      }).items,
+    ).toHaveLength(1);
+
+    // R1-7: COMMENTED review body carrying [P1] yields 1 review-body item and refuses uncovered merge-ready.
+    const commentedReviewSnap = {
+      threads: [],
+      changeRequests: [],
+      reviewBodies: [
+        {
+          author: 'colleague',
+          association: 'MEMBER',
+          state: 'COMMENTED',
+          url: 'https://github.com/QwenLM/qwen-code/pull/18609#pullrequestreview-555555',
+          body: '[P1] data loss on resume',
+        },
+      ],
+      issueComments: [],
+    };
+    const r7Check = checkArtifacts({
+      files: makePassingFiles({
+        report: `PR #18609 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.`,
+      }),
+      evidence: ['01-ab.png'],
+      expectedHead: HEAD_OID,
+      coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 },
+      reviewThreadsText: JSON.stringify(commentedReviewSnap),
+    });
+    expect(r7Check.errors).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /merge-ready omits open blocking review-body .*pullrequestreview-555555/,
+        ),
+      ]),
+    );
+
+    // R1-9: Closed non-blocking thread recorded `not-measured` passes merge-ready when all open blockers are `not-reproduced`.
+    const r9Check = checkArtifacts({
+      files: makePassingFiles({
+        report: `PR #18609 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.\n\nVerified ${u2}.`,
+        assertions: JSON.stringify({
+          pass: 10,
+          fail: 0,
+          total: 10,
+          reviewCoverage: [
+            { url: u2, status: 'not-reproduced', evidence: 'verified' },
+            {
+              url: 'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r200002',
+              status: 'not-measured',
+              reason: 'closed non-blocking nit thread',
+            },
+          ],
+        }),
+      }),
+      evidence: ['01-ab.png'],
+      expectedHead: HEAD_OID,
+      coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 },
+      reviewThreadsText: JSON.stringify({
+        threads: [
+          {
+            resolved: true,
+            comments: [
+              {
+                author: 'reviewer1',
+                association: 'MEMBER',
+                url: 'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r200002',
+                review: null,
+                body: 'Nit: typo in comment.',
+              },
+            ],
+          },
+        ],
+        changeRequests: [],
+        issueComments: [
+          {
+            author: 'reviewer1',
+            association: 'MEMBER',
+            url: u2,
+            body: '[P1] open blocker',
+          },
+        ],
+      }),
+    });
+    expect(r9Check.errors).toEqual([]);
+
+    // R1-12: Open MEMBER [P1] cannot be dismissed as `no-defect-claimed` when prAuthor differs,
+    // while PR-author's own comment quoting [P1] can still use `no-defect-claimed`.
+    const r12Refused = checkArtifacts({
+      files: makePassingFiles({
+        report: `PR #18609 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.`,
+        assertions: JSON.stringify({
+          pass: 10,
+          fail: 0,
+          total: 10,
+          reviewCoverage: [
+            {
+              url: u2,
+              status: 'no-defect-claimed',
+              reason: 'addressed by design',
+            },
+          ],
+        }),
+      }),
+      evidence: ['01-ab.png'],
+      expectedHead: HEAD_OID,
+      coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 },
+      prAuthor: 'wenshao',
+      reviewThreadsText: JSON.stringify({
+        threads: [],
+        changeRequests: [],
+        issueComments: [
+          {
+            author: 'other-maintainer',
+            association: 'MEMBER',
+            url: u2,
+            body: '[P1] real bug',
+          },
+        ],
+      }),
+    });
+    expect(r12Refused.errors).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(
+          /cannot dismiss open blocking issue-comment .* as no-defect-claimed/,
+        ),
+      ]),
+    );
+
+    // R1-10: Pin remaining fail-closed branches (non-PR URL, non-object/non-array/missing-url shapes,
+    // `reproduced` under merge-ready, and --review-threads passed under reviewSha256=null or without --context).
+    expect(
+      extractBlockingReviewItems(
+        {
+          threads: [],
+          changeRequests: [],
+          issueComments: [
+            {
+              author: 'm',
+              association: 'OWNER',
+              url: 'https://example.com/not-a-pr',
+              body: '[P1] bad url',
+            },
+          ],
+        },
+        { coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 } },
+      ).errors,
+    ).toEqual(expect.arrayContaining([expect.stringMatching(/non-PR URL/)]));
+    expect(extractBlockingReviewItems(null).errors).toContain(
+      '--review-threads snapshot must be a JSON object',
+    );
+    expect(
+      extractBlockingReviewItems({
+        threads: 'bad',
+        changeRequests: 'bad',
+        issueComments: 'bad',
+      }).errors,
+    ).toHaveLength(3);
+    expect(
+      extractBlockingReviewItems({
+        threads: [],
+        changeRequests: [],
+        issueComments: [
+          { author: 'm', association: 'OWNER', url: '', body: '[P1] no url' },
+        ],
+      }).errors,
+    ).toContain(
+      '--review-threads contains a blocking issue comment with no url',
+    );
+    const reproducedCheck = checkArtifacts({
+      files: makePassingFiles({
+        assertions: JSON.stringify({
+          pass: 10,
+          fail: 0,
+          total: 10,
+          reviewCoverage: [
+            { url: u2, status: 'reproduced', evidence: 'still fails' },
+          ],
+        }),
+      }),
+      evidence: ['01-ab.png'],
+      expectedHead: HEAD_OID,
+    });
+    expect(reproducedCheck.errors).toEqual(
+      expect.arrayContaining([expect.stringMatching(/marked reproduced/)]),
+    );
   });
 });

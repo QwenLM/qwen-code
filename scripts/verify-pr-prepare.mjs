@@ -549,14 +549,16 @@ const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 // The CI lane's verify job runs this query and reshapes it with jq into the
 // same review-threads.json; a test runs both over the same pages.
 export const REVIEW_STATE_QUERY =
-  'query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100) { nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } comments(last: 100) { totalCount nodes { createdAt updatedAt url body author { login } authorAssociation isMinimized } } reviewThreads(first: 50, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated path line originalLine comments(first: 50) { totalCount nodes { createdAt url body author { login } authorAssociation originalCommit { oid } pullRequestReview { url } } } } } } } }';
+  'query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100) { nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } reviews(last: 100) { totalCount nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } comments(last: 100) { totalCount nodes { createdAt updatedAt url body author { login } authorAssociation isMinimized } } reviewThreads(first: 50, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated path line originalLine comments(first: 50) { totalCount nodes { createdAt url body author { login } authorAssociation originalCommit { oid } pullRequestReview { url } } } } } } } }';
 
 /**
  * Reshapes `gh api graphql --paginate --slurp` pages of REVIEW_STATE_QUERY into
  * the review state a round reads: every review thread, resolved ones included
  * (resolving is the author's claim, not a measurement), each reviewer's
- * standing CHANGES_REQUESTED review, and non-minimized top-level PR comments
- * from OWNER/MEMBER/COLLABORATOR reviewers (so top-level `[P1]` / `Critical`
+ * standing CHANGES_REQUESTED review, non-empty formal review bodies from
+ * OWNER/MEMBER/COLLABORATOR reviewers across all review states (including
+ * COMMENTED and APPROVED), and non-minimized top-level PR comments from
+ * OWNER/MEMBER/COLLABORATOR reviewers (so top-level `[P1]` / `Critical`
  * reviews are visible without exposing untrusted commenter prose). Null when
  * the pages are not that query's answer.
  */
@@ -572,8 +574,15 @@ export function reviewState(pages) {
         !isObject(pull) ||
         !Array.isArray(pull?.reviewThreads?.nodes) ||
         !Array.isArray(pull?.latestOpinionatedReviews?.nodes) ||
+        !Array.isArray(pull?.reviews?.nodes) ||
         !Array.isArray(pull?.comments?.nodes) ||
         !pull.latestOpinionatedReviews.nodes.every(
+          (review) =>
+            isObject(review) &&
+            isObjectOrNull(review.author) &&
+            isObjectOrNull(review.commit),
+        ) ||
+        !pull.reviews.nodes.every(
           (review) =>
             isObject(review) &&
             isObjectOrNull(review.author) &&
@@ -629,6 +638,22 @@ export function reviewState(pages) {
         commit: review.commit?.oid ?? null,
         url: review.url ?? null,
         body: review.body ?? null,
+      })),
+    reviewCount: pulls[0].reviews.totalCount ?? null,
+    reviewBodies: pulls[0].reviews.nodes
+      .filter(
+        (review) =>
+          MAINTAINER_ASSOCIATIONS.has(review.authorAssociation) &&
+          typeof review.body === 'string' &&
+          review.body.trim() !== '',
+      )
+      .map((review) => ({
+        ...who(review),
+        state: review.state ?? null,
+        submittedAt: review.submittedAt ?? null,
+        commit: review.commit?.oid ?? null,
+        url: review.url ?? null,
+        body: review.body,
       })),
     issueCommentCount: pulls[0].comments.totalCount ?? null,
     issueComments: pulls[0].comments.nodes

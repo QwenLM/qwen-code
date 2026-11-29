@@ -357,11 +357,45 @@ function reviewPages() {
       },
     ],
   };
+  const reviews = {
+    totalCount: 4,
+    nodes: [
+      ...opinionated.nodes,
+      {
+        state: 'COMMENTED',
+        submittedAt: '2026-11-01T02:30:00Z',
+        url: 'https://github.com/QwenLM/qwen-code/pull/42#pullrequestreview-3',
+        body: '[P1] data loss on resume',
+        author: { login: 'colleague' },
+        authorAssociation: 'MEMBER',
+        commit: { oid: OID('b') },
+      },
+      {
+        state: 'COMMENTED',
+        submittedAt: '2026-11-01T02:35:00Z',
+        url: 'https://github.com/QwenLM/qwen-code/pull/42#pullrequestreview-4',
+        body: '   ',
+        author: { login: 'colleague' },
+        authorAssociation: 'MEMBER',
+        commit: { oid: OID('b') },
+      },
+      {
+        state: 'COMMENTED',
+        submittedAt: '2026-11-01T02:40:00Z',
+        url: 'https://github.com/QwenLM/qwen-code/pull/42#pullrequestreview-5',
+        body: '[P0] outsider review body',
+        author: { login: 'outsider' },
+        authorAssociation: 'NONE',
+        commit: { oid: OID('b') },
+      },
+    ],
+  };
   const page = (nodes, hasNextPage) => ({
     data: {
       repository: {
         pullRequest: {
           latestOpinionatedReviews: opinionated,
+          reviews,
           comments,
           reviewThreads: {
             pageInfo: { hasNextPage, endCursor: hasNextPage ? 'c1' : 'c2' },
@@ -383,6 +417,26 @@ function reviewPages() {
       ],
       false,
     ),
+  ];
+}
+
+function cleanReviewPages() {
+  return [
+    {
+      data: {
+        repository: {
+          pullRequest: {
+            latestOpinionatedReviews: { nodes: [] },
+            reviews: { totalCount: 0, nodes: [] },
+            comments: { totalCount: 0, nodes: [] },
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    },
   ];
 }
 
@@ -1491,6 +1545,36 @@ describe('reviewState', () => {
         body: 'Blocking: the retry drops the cursor.',
       },
     ]);
+    expect(state.reviewCount).toBe(4);
+    expect(state.reviewBodies).toEqual([
+      {
+        author: 'maintainer',
+        association: 'COLLABORATOR',
+        state: 'CHANGES_REQUESTED',
+        submittedAt: '2026-11-01T01:00:00Z',
+        commit: OID('a'),
+        url: 'https://github.com/QwenLM/qwen-code/pull/42#pullrequestreview-1',
+        body: 'Blocking: the retry drops the cursor.',
+      },
+      {
+        author: 'colleague',
+        association: 'MEMBER',
+        state: 'APPROVED',
+        submittedAt: '2026-11-01T02:00:00Z',
+        commit: OID('b'),
+        url: 'https://github.com/QwenLM/qwen-code/pull/42#pullrequestreview-2',
+        body: 'LGTM',
+      },
+      {
+        author: 'colleague',
+        association: 'MEMBER',
+        state: 'COMMENTED',
+        submittedAt: '2026-11-01T02:30:00Z',
+        commit: OID('b'),
+        url: 'https://github.com/QwenLM/qwen-code/pull/42#pullrequestreview-3',
+        body: '[P1] data loss on resume',
+      },
+    ]);
     // Only non-minimized OWNER/MEMBER/COLLABORATOR top-level comments survive,
     // while totalCount preserves whether `last: 100` truncated older comments.
     expect(state.issueCommentCount).toBe(105);
@@ -1511,7 +1595,7 @@ describe('reviewState', () => {
   // text only after running the new query against a real PR.
   it('sends the query that was checked against the live API', () => {
     expect(REVIEW_STATE_QUERY).toBe(
-      'query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100) { nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } comments(last: 100) { totalCount nodes { createdAt updatedAt url body author { login } authorAssociation isMinimized } } reviewThreads(first: 50, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated path line originalLine comments(first: 50) { totalCount nodes { createdAt url body author { login } authorAssociation originalCommit { oid } pullRequestReview { url } } } } } } } }',
+      'query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100) { nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } reviews(last: 100) { totalCount nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } comments(last: 100) { totalCount nodes { createdAt updatedAt url body author { login } authorAssociation isMinimized } } reviewThreads(first: 50, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated path line originalLine comments(first: 50) { totalCount nodes { createdAt url body author { login } authorAssociation originalCommit { oid } pullRequestReview { url } } } } } } } }',
     );
   });
 
@@ -1529,6 +1613,9 @@ describe('reviewState', () => {
       [{ data: { repository: { pullRequest: [] } } }],
       withPull({ reviewThreads: null }),
       withPull({ latestOpinionatedReviews: null }),
+      withPull({ reviews: null }),
+      withPull({ reviews: { totalCount: 1, nodes: [null] } }),
+      withPull({ reviews: { totalCount: 1, nodes: [[]] } }),
       withPull({ comments: null }),
       withPull({
         reviewThreads: {
@@ -1760,6 +1847,23 @@ describe.skipIf(process.platform === 'win32')(
       writeFileSync(join(artifacts, 'evidence', '01-ab-cells.png'), 'png');
       const contextPath =
         artifactArgs[artifactArgs.indexOf('--context-out') + 1];
+      const clonedReviewPath = join(
+        dirname(artifacts),
+        'verify-context',
+        'pr42-review-threads.json',
+      );
+      const hostReviewPath = join(dirname(contextPath), 'review-threads.json');
+      const reviewArgs = [];
+      if (existsSync(clonedReviewPath)) {
+        const reviewBytes = readFileSync(clonedReviewPath);
+        writeFileSync(hostReviewPath, reviewBytes);
+        reviewArgs.push(
+          '--review-threads',
+          hostReviewPath,
+          '--review-threads-sha256',
+          createHash('sha256').update(reviewBytes).digest('hex'),
+        );
+      }
       const runCheck = (args) =>
         spawnSync(process.execPath, [CHECK_SCRIPT, ...args, artifacts], {
           env: { ...gitEnv, QWEN_VERIFY_CONTEXT: '' },
@@ -1770,6 +1874,7 @@ describe.skipIf(process.platform === 'win32')(
         contextPath,
         '--context-sha256',
         createHash('sha256').update(readFileSync(contextPath)).digest('hex'),
+        ...reviewArgs,
       ]);
       const noContext = runCheck([]);
       const noDigest = runCheck(['--context', contextPath]);
@@ -1881,7 +1986,7 @@ describe.skipIf(process.platform === 'win32')(
           author: { login: 'maintainer' },
           isCrossRepository: true,
         },
-        reviewPages(),
+        cleanReviewPages(),
         trust
           ? {
               user: { login: 'maintainer' },
@@ -1937,6 +2042,17 @@ describe.skipIf(process.platform === 'win32')(
         JSON.stringify({ pass: 1, fail: 0, total: 1 }),
       );
       writeFileSync(join(artifacts, 'evidence', '01-ab-cells.png'), 'png');
+      const clonedReviewPath = join(
+        dirname(artifacts),
+        'verify-context',
+        'pr42-review-threads.json',
+      );
+      const hostReviewPath = join(dirname(contextPath), 'review-threads.json');
+      const reviewBytes = readFileSync(clonedReviewPath);
+      writeFileSync(hostReviewPath, reviewBytes);
+      const reviewSha256 = createHash('sha256')
+        .update(reviewBytes)
+        .digest('hex');
       const originalCheck = () =>
         spawnSync(
           process.execPath,
@@ -1946,6 +2062,10 @@ describe.skipIf(process.platform === 'win32')(
             contextPath,
             '--context-sha256',
             contextSha256,
+            '--review-threads',
+            hostReviewPath,
+            '--review-threads-sha256',
+            reviewSha256,
             artifacts,
           ],
           { env: { ...gitEnv, QWEN_VERIFY_CONTEXT: '' }, encoding: 'utf8' },
@@ -2013,6 +2133,10 @@ describe.skipIf(process.platform === 'win32')(
           contextPath,
           '--context-sha256',
           newDigest,
+          '--review-threads',
+          hostReviewPath,
+          '--review-threads-sha256',
+          reviewSha256,
           artifacts,
         ],
         { env: { ...gitEnv, QWEN_VERIFY_CONTEXT: '' }, encoding: 'utf8' },
@@ -2313,7 +2437,7 @@ describe.skipIf(process.platform === 'win32')(
           author: { login: 'maintainer' },
           isCrossRepository: true,
         },
-        reviewPages(),
+        cleanReviewPages(),
         {
           user: { login: 'maintainer' },
           permissions: { maintainer: { permission: 'maintain' } },
@@ -2403,15 +2527,20 @@ describe.skipIf(process.platform === 'win32')(
         head,
       });
       const body = marker({ mode: 'vm', head, registrationNonce });
-      const env = installFakeGh(snapshotFor({ base, head }), reviewPages(), {
-        comment: {
-          id: 900001,
-          issue_url: 'https://api.github.com/repos/QwenLM/qwen-code/issues/42',
-          body,
-          user: { login: 'approver' },
+      const env = installFakeGh(
+        snapshotFor({ base, head }),
+        cleanReviewPages(),
+        {
+          comment: {
+            id: 900001,
+            issue_url:
+              'https://api.github.com/repos/QwenLM/qwen-code/issues/42',
+            body,
+            user: { login: 'approver' },
+          },
+          permissions: { approver: { permission: 'admin' } },
         },
-        permissions: { approver: { permission: 'admin' } },
-      });
+      );
       const result = runPrepare(dir, artifactArgs, env);
       expect(result.status).toBe(0);
       const declaration = JSON.parse(
@@ -3550,7 +3679,7 @@ describe.skipIf(process.platform === 'win32')(
             author: { login: 'maintainer' },
             isCrossRepository: true,
           },
-          reviewPages(),
+          cleanReviewPages(),
           trust
             ? {
                 user: { login: 'maintainer' },

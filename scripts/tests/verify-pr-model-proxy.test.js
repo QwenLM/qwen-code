@@ -8964,7 +8964,7 @@ describe('local container recipe pins', () => {
       ['prepare', invocation],
       [
         'check',
-        'node <trusted-clone>/scripts/verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" <artifact dir>',
+        'node <trusted-clone>/scripts/verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" --review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json --review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" <artifact dir>',
       ],
       [
         'watch-state start',
@@ -10580,10 +10580,28 @@ describe('local container recipe pins', () => {
     expect(skill).toContain(
       "sed -n 's/^  review-sha256  //p' ~/.cache/qwen-verify/pr<n>/prepare.log > ~/.cache/qwen-verify/pr<n>/review-threads.sha256",
     );
+    // Pin --review-threads + --review-threads-sha256 PER RECIPE (inline publish
+    // check, container --require-guard recipe, and runner-backed VM recipe) so
+    // dropping the flag pair from any single recipe fails this test (R1-10).
     expect(skill).toContain(
+      'node <trusted-clone>/scripts/verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" --review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json --review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" <artifact dir>',
+    );
+    const containerPublishBlock = skill.match(
+      /node <trusted-clone>\/scripts\/verify-pr-check\.mjs \\\n\s+--context ~\/\.cache\/qwen-verify\/pr<n>\/pr\.json \\\n\s+--context-sha256 "\$\(cat ~\/\.cache\/qwen-verify\/pr<n>\/pr\.sha256\)" \\\n\s+--context-root "<pr-clone>" \\\n[\s\S]*?"\$rd"/,
+    );
+    expect(containerPublishBlock?.[0]).toContain(
       '--review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json \\',
     );
-    expect(skill).toContain(
+    expect(containerPublishBlock?.[0]).toContain(
+      '--review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" \\',
+    );
+    const vmPublishBlock = skill.match(
+      /node <trusted-clone>\/scripts\/verify-pr-check\.mjs \\\n\s+--context ~\/\.cache\/qwen-verify\/pr<n>\/pr\.json \\\n\s+--context-sha256 "\$\(cat ~\/\.cache\/qwen-verify\/pr<n>\/pr\.sha256\)" \\\n\s+--execution-record <execution-record> \\\n[\s\S]*?<artifact-dir>/,
+    );
+    expect(vmPublishBlock?.[0]).toContain(
+      '--review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json \\',
+    );
+    expect(vmPublishBlock?.[0]).toContain(
       '--review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" \\',
     );
     expect(flat).toContain(

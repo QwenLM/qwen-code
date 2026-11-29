@@ -80,37 +80,45 @@ const GUARD_ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
 const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const CI_VERIFY_FOOTER = /^— _Qwen Code · sandboxed verification_$/;
 const IGNORED_BOT_COMMENT_HEADER =
-  /^\s*<!--\s*(?:qwen-verify|qwen-triage\s+lifecycle|qwen-review-fallback|qwen-release-comment|qwen-autofix|pr-ui-verify|qwen-pr-precheck|qwen-review-ack|qwen-resolve-result|td-patrol|qwen:web-shell-visuals|pr-evidence)\b/i;
+  /^\s*<!--\s*(?:qwen-triage:verify-state=running|qwen-triage\s+lifecycle|qwen-review-fallback|qwen-release-comment|qwen-autofix|pr-ui-verify|qwen-pr-precheck|qwen-review-ack|qwen-resolve-result|td-patrol|qwen:web-shell-visuals|pr-evidence)\b/i;
+const VERIFY_REPORT_HEADER_RE = /^\s*<!--\s*qwen-verify\b/i;
 const PR_URL_COORDINATES_RE =
   /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[#/?].*)?$/;
 const BRACKET_BLOCKING_TAG_RE =
   /(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)(?!\()/i;
 const LEADING_BACKTICK_BRACKET_TAG_RE =
   /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?`(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)`/i;
+const LEADING_FORMATTED_BLOCKING_TAG_RE =
+  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)(?:\*\*(?:P0|P1|Critical|Blocker)\*\*|__(?:P0|P1|Critical|Blocker)__|`(?:P0|P1|Critical|Blocker)`)(?:\s+\S)/i;
 const TRANSLATION_SUMMARY_RE =
   /^\s*<summary>\s*(?:中文说明|中文|Chinese(?:\s+(?:summary|translation))?)\s*<\/summary>\s*$/i;
 const LINE_LEADING_BLOCKING_TAG_RE =
   /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker|Blockers)(?:\*\*|__|`)?(?:\s*(?:[:：—–-]|$|\())/i;
-const BARE_BLOCKING_HEADING_RE =
-  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?(?:P0|P1|Critical|Blocker|Blockers)(?:\*\*|__)?\s*$/i;
+const BLOCKING_SECTION_HEADING_RE =
+  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?(?:\*\*|__)?(?:P0|P1|Critical|Blocker|Blockers)(?:\*\*|__)?(?:\s*\(\s*[1-9]\d*\s*\))?\s*[:：]?\s*$/i;
 const SEVERITY_KV_BLOCKING_TAG_RE =
-  /\bseverity\s*[:=]\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
+  /\bseverity\s*(?:\*\*|__)?\s*[:=]\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:P0|P1|Critical|Blocker)\b/i;
 const ZERO_OR_NONE_BLOCKING_LINE_RE =
-  /(?:[:：—–-]\s*(?:none|0|n\/a|无)\s*$|\(\s*0\s*\)\s*$)/i;
+  /(?:[:：—–-]\s*(?:\*\*|__)?\s*(?:none|0|n\/a|无)\s*(?:\*\*|__)?\s*$|\(\s*0\s*\)\s*$)/i;
 const NONE_ONLY_LINE_RE =
-  /^\s*(?:>\s*)?(?:[-*+]\s+)?(?:none|0|n\/a|无)\.?\s*$/i;
+  /^\s*(?:>\s*)?(?:[-*+]\s+|\d+[.)]\s+)?(?:none|0|n\/a|无)\.?\s*$/i;
 const TABLE_SEVERITY_HEADER_RE =
   /^(?:severity|priority|level|优先级|严重度|严重程度|严重级别|级别|等级)$/i;
 const TABLE_COUNT_HEADER_RE =
   /^(?:count|total|found|findings|数量|个数|条数)$/i;
 const STANDALONE_BLOCKING_SEVERITY_RE = /^(?:P0|P1|Critical|Blocker)$/i;
+const ANNOTATED_BLOCKING_SEVERITY_RE =
+  /^(?:P0|P1|Critical|Blocker)(?:\s*(?:\([^)]*\)|[:：—–-]\s*\S.*))?$/i;
 const ZERO_OR_NONE_CELL_RE = /^(?:0|none|n\/a|无|-|—)?$/i;
 const NUMERIC_OR_ZERO_COUNT_CELL_RE = /^(?:\d+|none|n\/a|无|-|—)?$/i;
 const LIST_ITEM_RE = /^(\s*(?:>\s*)?)(?:[-*+]\s+|\d+[.)]\s+)/;
 const TABLE_SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
 const REVIEW_ANCHOR_TOKEN_RE =
   /(?:issuecomment-|discussion_r|pullrequestreview-)\d+/g;
+const PASTED_CHECKER_ERROR_LINE_RE =
+  /^\s*(?:error\s+)?(?:report\.md does not reference verified blocking|comment\.md does not reference verified blocking|merge-ready omits open blocking|merge-ready with blocking review item)/i;
 const GENERIC_SEVERITY_TOKENS = new Set(['p0', 'p1', 'critical', 'blocker']);
+const GRAPHQL_WINDOW_LIMIT = 100;
 
 /**
  * Who caused a failed assertion. `pr` is the only one that can stamp a defect
@@ -1725,36 +1733,44 @@ function coordinatesMismatch(url, coordinates) {
   return null;
 }
 
+function countPrecedingBackslashes(line, pos) {
+  let count = 0;
+  for (let i = pos - 1; i >= 0 && line[i] === '\\'; i--) count++;
+  return count;
+}
+
+function findInlineCodeSpanEnd(line, start) {
+  let tickLen = 0;
+  while (start + tickLen < line.length && line[start + tickLen] === '`') {
+    tickLen++;
+  }
+  const closer = '`'.repeat(tickLen);
+  let searchFrom = start + tickLen;
+  while (searchFrom < line.length) {
+    const candidate = line.indexOf(closer, searchFrom);
+    if (candidate === -1) return { tickLen, end: -1 };
+    const beforeOk = candidate === 0 || line[candidate - 1] !== '`';
+    const afterOk =
+      candidate + tickLen === line.length || line[candidate + tickLen] !== '`';
+    if (beforeOk && afterOk) {
+      return { tickLen, end: candidate + tickLen };
+    }
+    searchFrom = candidate + 1;
+  }
+  return { tickLen, end: -1 };
+}
+
 function stripInlineCodeSpans(line) {
   let out = '';
   let i = 0;
   while (i < line.length) {
-    if (line[i] === '`') {
-      let tickLen = 0;
-      while (i + tickLen < line.length && line[i + tickLen] === '`') {
-        tickLen++;
-      }
-      const closer = '`'.repeat(tickLen);
-      let searchFrom = i + tickLen;
-      let closeIdx = -1;
-      while (searchFrom < line.length) {
-        const candidate = line.indexOf(closer, searchFrom);
-        if (candidate === -1) break;
-        const beforeOk = candidate === 0 || line[candidate - 1] !== '`';
-        const afterOk =
-          candidate + tickLen === line.length ||
-          line[candidate + tickLen] !== '`';
-        if (beforeOk && afterOk) {
-          closeIdx = candidate;
-          break;
-        }
-        searchFrom = candidate + 1;
-      }
-      if (closeIdx !== -1) {
-        i = closeIdx + tickLen;
+    if (line[i] === '`' && countPrecedingBackslashes(line, i) % 2 === 0) {
+      const { tickLen, end } = findInlineCodeSpanEnd(line, i);
+      if (end !== -1) {
+        i = end;
         continue;
       }
-      out += closer;
+      out += '`'.repeat(tickLen);
       i += tickLen;
       continue;
     }
@@ -1831,138 +1847,32 @@ function normalizeTableCellToken(cell) {
   return text;
 }
 
-function stripHtmlCommentsOutsideFences(body) {
-  const lines = normalizeNewlines(body).split('\n');
-  // Precompute whether a line is inside a fenced code block so we can safely
-  // check for a closing `-->` outside fences before entering an HTML comment.
-  const fenced = new Array(lines.length).fill(false);
+/**
+ * Single CommonMark-aware visibility & fence scanner used across finding
+ * extraction, bilingual fold splitting, and citation verification:
+ * - Type-2 HTML comment blocks (`<!--` at line start after <=3 spaces or quote
+ *   prefix) run until the first line containing `-->`, even if that line looks
+ *   like a code fence, and never leak a fence delimiter from inside the comment.
+ * - Inline HTML comments outside fences and outside balanced backtick code
+ *   spans are stripped only when a closing `-->` exists on a non-fenced line.
+ */
+function scanMarkdownVisibility(body) {
+  const rawLines = normalizeNewlines(body).split('\n');
+  const lines = [];
+  const fenced = [];
   let fenceChar = null;
   let fenceLen = 0;
   let fenceQuoted = false;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (fenceChar !== null && fenceQuoted && !/^\s*>/.test(line)) {
-      fenceChar = null;
-      fenceLen = 0;
-      fenceQuoted = false;
-    }
-    const fenceMatch = /^(\s*(?:>\s*)?)(`{3,}|~{3,})/.exec(line);
-    if (fenceMatch) {
-      const prefix = fenceMatch[1];
-      const marker = fenceMatch[2];
-      const rest = line.slice(fenceMatch[0].length);
-      if (fenceChar === null) {
-        if (marker[0] !== '`' || !rest.includes('`')) {
-          fenceChar = marker[0];
-          fenceLen = marker.length;
-          fenceQuoted = prefix.includes('>');
-          fenced[i] = true;
-          continue;
-        }
-      } else if (
-        marker[0] === fenceChar &&
-        marker.length >= fenceLen &&
-        rest.trim() === ''
-      ) {
-        fenceChar = null;
-        fenceLen = 0;
-        fenceQuoted = false;
-        fenced[i] = true;
-        continue;
-      }
-    }
-    fenced[i] = fenceChar !== null;
-  }
+  let inBlockComment = false;
+  let inInlineComment = false;
 
-  const hasClosingMarker = (startLine, startCol) => {
-    if (lines[startLine].indexOf('-->', startCol) !== -1) return true;
-    for (let j = startLine + 1; j < lines.length; j++) {
-      if (!fenced[j] && lines[j].includes('-->')) return true;
-    }
-    return false;
-  };
-
-  const out = [];
-  let inHtmlComment = false;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (fenced[i]) {
-      out.push(line);
-      continue;
-    }
-    let pos = 0;
-    let rebuilt = '';
-    while (pos < line.length) {
-      if (inHtmlComment) {
-        const endIdx = line.indexOf('-->', pos);
-        if (endIdx === -1) {
-          pos = line.length;
-        } else {
-          inHtmlComment = false;
-          pos = endIdx + 3;
-        }
-        continue;
-      }
-      // Preserve balanced inline backtick code spans verbatim so a span like
-      // `` `<!-- qwen-verify` `` never opens an HTML comment.
-      if (line[pos] === '`') {
-        let tickLen = 0;
-        while (pos + tickLen < line.length && line[pos + tickLen] === '`') {
-          tickLen++;
-        }
-        const closer = '`'.repeat(tickLen);
-        let searchFrom = pos + tickLen;
-        let closeIdx = -1;
-        while (searchFrom < line.length) {
-          const candidate = line.indexOf(closer, searchFrom);
-          if (candidate === -1) break;
-          const beforeOk = candidate === 0 || line[candidate - 1] !== '`';
-          const afterOk =
-            candidate + tickLen === line.length ||
-            line[candidate + tickLen] !== '`';
-          if (beforeOk && afterOk) {
-            closeIdx = candidate;
-            break;
-          }
-          searchFrom = candidate + 1;
-        }
-        if (closeIdx !== -1) {
-          rebuilt += line.slice(pos, closeIdx + tickLen);
-          pos = closeIdx + tickLen;
-          continue;
-        }
-        rebuilt += closer;
-        pos += tickLen;
-        continue;
-      }
-      if (line.startsWith('<!--', pos) && hasClosingMarker(i, pos + 4)) {
-        inHtmlComment = true;
-        pos += 4;
-        continue;
-      }
-      rebuilt += line[pos];
-      pos++;
-    }
-    out.push(rebuilt);
-  }
-  return out.join('\n');
-}
-
-function splitTranslationDetailsBlocks(body) {
-  const lines = normalizeNewlines(body).split('\n');
-  const mainLines = [];
-  const translationLines = [];
-  let fenceChar = null;
-  let fenceLen = 0;
-  let fenceQuoted = false;
-  let inTranslationDepth = 0;
-  const hasClosingDetails = (fromIndex) => {
-    let depth = 1;
+  const hasNonFencedInlineCloser = (startLine, startCol) => {
+    if (rawLines[startLine].indexOf('-->', startCol) !== -1) return true;
     let fChar = null;
     let fLen = 0;
     let fQuoted = false;
-    for (let j = fromIndex; j < lines.length; j++) {
-      const l = lines[j];
+    for (let j = startLine + 1; j < rawLines.length; j++) {
+      const l = rawLines[j];
       if (fChar !== null && fQuoted && !/^\s*>/.test(l)) {
         fChar = null;
         fLen = 0;
@@ -1976,6 +1886,7 @@ function splitTranslationDetailsBlocks(body) {
             fChar = fm[2][0];
             fLen = fm[2].length;
             fQuoted = fm[1].includes('>');
+            continue;
           }
         } else if (
           fm[2][0] === fChar &&
@@ -1985,70 +1896,224 @@ function splitTranslationDetailsBlocks(body) {
           fChar = null;
           fLen = 0;
           fQuoted = false;
+          continue;
         }
-        continue;
       }
       if (fChar !== null) continue;
-      if (/^\s*<details\b[^>]*>/i.test(l)) depth++;
-      if (/<\/details>\s*$/i.test(l)) {
-        depth--;
-        if (depth === 0) return true;
-      }
+      if (l.includes('-->')) return true;
     }
     return false;
   };
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    if (inBlockComment) {
+      const endIdx = line.indexOf('-->');
+      if (endIdx !== -1) {
+        inBlockComment = false;
+        // CommonMark Type-2 HTML block consumes the entire closing line; strip it.
+      }
+      lines.push('');
+      fenced.push(false);
+      continue;
+    }
+
     if (fenceChar !== null && fenceQuoted && !/^\s*>/.test(line)) {
       fenceChar = null;
       fenceLen = 0;
       fenceQuoted = false;
     }
-    const fenceMatch = /^(\s*(?:>\s*)?)(`{3,}|~{3,})/.exec(line);
-    if (fenceMatch) {
-      const prefix = fenceMatch[1];
-      const marker = fenceMatch[2];
-      const rest = line.slice(fenceMatch[0].length);
-      if (fenceChar === null) {
-        if (marker[0] !== '`' || !rest.includes('`')) {
-          fenceChar = marker[0];
-          fenceLen = marker.length;
-          fenceQuoted = prefix.includes('>');
+
+    if (!inInlineComment) {
+      const fenceMatch = /^(\s*(?:>\s*)?)(`{3,}|~{3,})/.exec(line);
+      if (fenceMatch) {
+        const prefix = fenceMatch[1];
+        const marker = fenceMatch[2];
+        const rest = line.slice(fenceMatch[0].length);
+        if (fenceChar === null) {
+          if (marker[0] !== '`' || !rest.includes('`')) {
+            fenceChar = marker[0];
+            fenceLen = marker.length;
+            fenceQuoted = prefix.includes('>');
+            lines.push(line);
+            fenced.push(true);
+            continue;
+          }
+        } else if (
+          marker[0] === fenceChar &&
+          marker.length >= fenceLen &&
+          rest.trim() === ''
+        ) {
+          fenceChar = null;
+          fenceLen = 0;
+          fenceQuoted = false;
+          lines.push(line);
+          fenced.push(true);
+          continue;
         }
-      } else if (
-        marker[0] === fenceChar &&
-        marker.length >= fenceLen &&
-        rest.trim() === ''
-      ) {
-        fenceChar = null;
-        fenceLen = 0;
-        fenceQuoted = false;
       }
-      (inTranslationDepth > 0 ? translationLines : mainLines).push(line);
-      continue;
     }
+
     if (fenceChar !== null) {
-      (inTranslationDepth > 0 ? translationLines : mainLines).push(line);
+      lines.push(line);
+      fenced.push(true);
       continue;
     }
-    if (inTranslationDepth === 0) {
-      const inlineDetails =
-        /^\s*<details\b[^>]*>\s*(<summary>[\s\S]*<\/summary>)\s*$/i.exec(line);
-      if (
-        inlineDetails &&
-        TRANSLATION_SUMMARY_RE.test(inlineDetails[1]) &&
-        hasClosingDetails(i + 1)
-      ) {
-        inTranslationDepth = 1;
+
+    // CommonMark §4.6 Type-2 HTML comment block: `<!--` at start of line
+    // (after optional quote prefix and up to 3 spaces) hides through the first
+    // line containing `-->`, regardless of any fence-looking characters.
+    if (!inInlineComment && /^(?:>\s*)* {0,3}<!--/.test(line)) {
+      const openIdx = line.indexOf('<!--');
+      const sameLineEnd = line.indexOf('-->', openIdx + 4);
+      if (sameLineEnd !== -1) {
+        const prefix = line.slice(0, openIdx);
+        const suffix = line.slice(sameLineEnd + 3);
+        lines.push(`${prefix}${suffix}`);
+        fenced.push(false);
         continue;
       }
-      if (/^\s*<details\b[^>]*>\s*$/i.test(line)) {
+      // Check if a closing `-->` exists anywhere later (CommonMark Type-2
+      // ends at first `-->`, or EOF if unclosed — keep unclosed literal only
+      // when inline; for block-level `<!--` on its own line with a closer
+      // anywhere later, enter block comment mode).
+      let hasBlockCloser = false;
+      for (let j = i + 1; j < rawLines.length; j++) {
+        if (rawLines[j].includes('-->')) {
+          hasBlockCloser = true;
+          break;
+        }
+      }
+      if (hasBlockCloser) {
+        inBlockComment = true;
+        lines.push('');
+        fenced.push(false);
+        continue;
+      }
+    }
+
+    let pos = 0;
+    let rebuilt = '';
+    while (pos < line.length) {
+      if (inInlineComment) {
+        const endIdx = line.indexOf('-->', pos);
+        if (endIdx === -1) {
+          pos = line.length;
+        } else {
+          inInlineComment = false;
+          pos = endIdx + 3;
+        }
+        continue;
+      }
+      if (line[pos] === '`' && countPrecedingBackslashes(line, pos) % 2 === 0) {
+        const { tickLen, end } = findInlineCodeSpanEnd(line, pos);
+        if (end !== -1) {
+          rebuilt += line.slice(pos, end);
+          pos = end;
+          continue;
+        }
+        rebuilt += '`'.repeat(tickLen);
+        pos += tickLen;
+        continue;
+      }
+      if (
+        line.startsWith('<!--', pos) &&
+        hasNonFencedInlineCloser(i, pos + 4)
+      ) {
+        inInlineComment = true;
+        pos += 4;
+        continue;
+      }
+      rebuilt += line[pos];
+      pos++;
+    }
+    lines.push(rebuilt);
+    fenced.push(false);
+  }
+  return { lines, fenced, visibleText: lines.join('\n') };
+}
+
+function countDetailsTagDelta(unquotedLine) {
+  const opens = (unquotedLine.match(/<details\b[^>]*>/gi) ?? []).length;
+  const closes = (unquotedLine.match(/<\/details>/gi) ?? []).length;
+  return { opens, closes };
+}
+
+function splitTranslationDetailsBlocks(lines, fenced) {
+  const mainLines = [];
+  const mainFenced = [];
+  const translationLines = [];
+  const translationFenced = [];
+  let inTranslationDepth = 0;
+
+  const hasClosingDetails = (fromIndex) => {
+    let depth = 1;
+    for (let j = fromIndex; j < lines.length; j++) {
+      if (fenced[j]) continue;
+      const unquoted = lines[j].replace(/^\s*(?:>\s*)+/, '');
+      const { opens, closes } = countDetailsTagDelta(unquoted);
+      depth += opens - closes;
+      if (depth <= 0) return true;
+    }
+    return false;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (fenced[i]) {
+      if (inTranslationDepth > 0) {
+        translationLines.push(line);
+        translationFenced.push(true);
+      } else {
+        mainLines.push(line);
+        mainFenced.push(true);
+      }
+      continue;
+    }
+    const unquoted = line.replace(/^\s*(?:>\s*)+/, '');
+    if (inTranslationDepth === 0) {
+      const inlineDetails =
+        /^\s*<details\b[^>]*>\s*(<summary>[\s\S]*?<\/summary>)([\s\S]*)$/i.exec(
+          unquoted,
+        );
+      if (inlineDetails && TRANSLATION_SUMMARY_RE.test(inlineDetails[1])) {
+        const restAfterSummary = inlineDetails[2];
+        const { opens, closes } = countDetailsTagDelta(restAfterSummary);
+        const netAfterLine = 1 + opens - closes;
+        if (netAfterLine <= 0) {
+          const inner = restAfterSummary.replace(/<\/details>\s*$/i, '');
+          if (inner.trim() !== '') {
+            translationLines.push(inner);
+            translationFenced.push(false);
+          }
+          continue;
+        }
+        if (hasClosingDetails(i + 1)) {
+          inTranslationDepth = netAfterLine;
+          if (restAfterSummary.trim() !== '') {
+            translationLines.push(restAfterSummary);
+            translationFenced.push(false);
+          }
+          continue;
+        }
+      }
+      if (/^\s*<details\b[^>]*>\s*$/i.test(unquoted)) {
         let nextIdx = i + 1;
-        while (nextIdx < lines.length && lines[nextIdx].trim() === '')
+        while (
+          nextIdx < lines.length &&
+          !fenced[nextIdx] &&
+          lines[nextIdx].replace(/^\s*(?:>\s*)+/, '').trim() === ''
+        ) {
           nextIdx++;
+        }
+        const nextUnquoted =
+          nextIdx < lines.length
+            ? lines[nextIdx].replace(/^\s*(?:>\s*)+/, '')
+            : '';
         if (
           nextIdx < lines.length &&
-          TRANSLATION_SUMMARY_RE.test(lines[nextIdx]) &&
+          !fenced[nextIdx] &&
+          TRANSLATION_SUMMARY_RE.test(nextUnquoted) &&
           hasClosingDetails(nextIdx + 1)
         ) {
           inTranslationDepth = 1;
@@ -2057,20 +2122,39 @@ function splitTranslationDetailsBlocks(body) {
         }
       }
     } else if (inTranslationDepth > 0) {
-      if (/^\s*<details\b[^>]*>/i.test(line)) {
-        inTranslationDepth++;
-      } else if (/<\/details>\s*$/i.test(line)) {
-        inTranslationDepth--;
-        if (inTranslationDepth === 0) continue;
+      const { opens, closes } = countDetailsTagDelta(unquoted);
+      inTranslationDepth += opens - closes;
+      if (inTranslationDepth <= 0) {
+        inTranslationDepth = 0;
+        // Preserve any trailing text after the closing `</details>` on the same line.
+        const lastClose = unquoted.toLowerCase().lastIndexOf('</details>');
+        const beforeClose = lastClose > 0 ? unquoted.slice(0, lastClose) : '';
+        const afterClose =
+          lastClose !== -1
+            ? unquoted.slice(lastClose + '</details>'.length)
+            : '';
+        if (beforeClose.trim() !== '') {
+          translationLines.push(beforeClose);
+          translationFenced.push(false);
+        }
+        if (afterClose.trim() !== '') {
+          mainLines.push(afterClose);
+          mainFenced.push(false);
+        }
+        continue;
       }
       translationLines.push(line);
+      translationFenced.push(false);
       continue;
     }
     mainLines.push(line);
+    mainFenced.push(false);
   }
   return {
-    mainBody: mainLines.join('\n'),
-    translationBody: translationLines.join('\n'),
+    mainLines,
+    mainFenced,
+    translationLines,
+    translationFenced,
   };
 }
 
@@ -2083,170 +2167,190 @@ function compactFindingExcerpt(line) {
 }
 
 function lineIndentWidth(prefix) {
-  return prefix.replace(/>/g, ' ').length;
+  let width = 0;
+  for (const ch of prefix) {
+    if (ch === '\t') {
+      width += 4 - (width % 4);
+    } else {
+      width += 1;
+    }
+  }
+  return width;
 }
 
 /**
  * Extracts each distinct blocking finding (P0, P1, Critical, Blocker) from a
- * Markdown review/comment body outside fenced code blocks, including
- * severity-column Markdown tables, heading-led blocker bullet lists, and
- * multiple numbered/bulleted findings inside one comment.
+ * pre-scanned `(lines, fenced)` Markdown section, including severity-column
+ * tables (any header), heading-led blocker lists (with CommonMark lazy and
+ * indented continuations), and multiple inline/numbered blockers per comment.
  */
-function extractBlockingFindingsFromSection(body) {
-  if (typeof body !== 'string' || body.trim() === '') return [];
-  const lines = normalizeNewlines(body).split('\n');
+function extractBlockingFindingsFromSection(lines, fenced) {
+  if (!Array.isArray(lines) || lines.length === 0) return [];
   const findings = [];
   const summaryTableFindings = [];
-  let fenceChar = null;
-  let fenceLen = 0;
-  let fenceQuoted = false;
 
-  const updateFence = (line) => {
-    if (fenceChar !== null && fenceQuoted && !/^\s*>/.test(line)) {
-      fenceChar = null;
-      fenceLen = 0;
-      fenceQuoted = false;
-    }
-    const fenceMatch = /^(\s*(?:>\s*)?)(`{3,}|~{3,})/.exec(line);
-    if (!fenceMatch) return false;
-    const prefix = fenceMatch[1];
-    const marker = fenceMatch[2];
-    const rest = line.slice(fenceMatch[0].length);
-    if (fenceChar === null) {
-      // CommonMark forbids backticks in a backtick fence info string, so a
-      // line like ```foo``` [P1] is an inline code span, not an open fence.
-      if (marker[0] !== '`' || !rest.includes('`')) {
-        fenceChar = marker[0];
-        fenceLen = marker.length;
-        fenceQuoted = prefix.includes('>');
-        return true;
-      }
-      return false;
-    }
-    if (
-      marker[0] === fenceChar &&
-      marker.length >= fenceLen &&
-      rest.trim() === ''
-    ) {
-      fenceChar = null;
-      fenceLen = 0;
-      fenceQuoted = false;
-      return true;
-    }
-    return false;
+  const isBlankOrQuoteBlank = (line) =>
+    line.replace(/^\s*(?:>\s*)+/, '').trim() === '';
+
+  const startsMarkdownTableAt = (idx) => {
+    if (idx + 1 >= lines.length || fenced[idx] || fenced[idx + 1]) return false;
+    if (!lines[idx].includes('|')) return false;
+    const hdr = splitMarkdownTableRow(lines[idx]);
+    return hdr !== null && isMarkdownTableSeparator(lines[idx + 1], hdr.length);
   };
 
   for (let i = 0; i < lines.length; i++) {
+    if (fenced[i]) continue;
     const line = lines[i];
-    if (updateFence(line) || fenceChar !== null) continue;
 
-    // 1. Markdown table: detect severity-column cells and per-row blocking tags.
-    if (i + 1 < lines.length && line.includes('|')) {
-      const headerCells = splitMarkdownTableRow(line);
-      if (
-        headerCells &&
-        isMarkdownTableSeparator(lines[i + 1], headerCells.length)
-      ) {
-        const severityCols = [];
-        const countCols = [];
-        for (let c = 0; c < headerCells.length; c++) {
-          const normalized = normalizeTableCellToken(headerCells[c]);
-          if (TABLE_SEVERITY_HEADER_RE.test(normalized)) severityCols.push(c);
-          if (TABLE_COUNT_HEADER_RE.test(normalized)) countCols.push(c);
-        }
-        let r = i + 2;
-        while (r < lines.length) {
-          const rowLine = lines[r];
+    // 1. Markdown table: detect severity cells (any header) and per-row tags.
+    if (startsMarkdownTableAt(i)) {
+      const headerCells = splitMarkdownTableRow(lines[i]);
+      const severityCols = [];
+      const countCols = [];
+      for (let c = 0; c < headerCells.length; c++) {
+        const normalized = normalizeTableCellToken(headerCells[c]);
+        if (TABLE_SEVERITY_HEADER_RE.test(normalized)) severityCols.push(c);
+        if (TABLE_COUNT_HEADER_RE.test(normalized)) countCols.push(c);
+      }
+      let r = i + 2;
+      while (r < lines.length) {
+        if (fenced[r] || isBlankOrQuoteBlank(lines[r])) break;
+        const rowLine = lines[r];
+        const cells = splitMarkdownTableRow(rowLine);
+        if (!cells) break;
+        const severityCellIndices = new Set(severityCols);
+        let hasSeverityCell = false;
+        for (let c = 0; c < cells.length; c++) {
+          const norm = normalizeTableCellToken(cells[c] ?? '');
           if (
-            rowLine.trim() === '' ||
-            /^(\s*(?:>\s*)?)(`{3,}|~{3,})/.test(rowLine)
+            STANDALONE_BLOCKING_SEVERITY_RE.test(norm) ||
+            (severityCols.includes(c) &&
+              ANNOTATED_BLOCKING_SEVERITY_RE.test(norm))
           ) {
-            break;
+            hasSeverityCell = true;
+            severityCellIndices.add(c);
           }
-          const cells = splitMarkdownTableRow(rowLine);
-          if (!cells) break;
-          const rowHasCountValues =
-            countCols.length > 0 &&
-            countCols.every((c) =>
-              NUMERIC_OR_ZERO_COUNT_CELL_RE.test(
-                normalizeTableCellToken(cells[c] ?? ''),
-              ),
-            );
-          const hasDescriptionCell = cells.some(
-            (cell, idx) =>
-              !severityCols.includes(idx) &&
-              !countCols.includes(idx) &&
-              normalizeTableCellToken(cell) !== '' &&
-              !NUMERIC_OR_ZERO_COUNT_CELL_RE.test(
-                normalizeTableCellToken(cell),
-              ),
-          );
-          const hasSeverityCell = severityCols.some((c) =>
-            STANDALONE_BLOCKING_SEVERITY_RE.test(
+        }
+        const rowHasCountValues =
+          countCols.length > 0 &&
+          countCols.every((c) =>
+            NUMERIC_OR_ZERO_COUNT_CELL_RE.test(
               normalizeTableCellToken(cells[c] ?? ''),
             ),
           );
-          const hasInlineTagInRow = cells.some((cell) => {
-            const cleaned = stripInlineCodeSpans(cell);
-            return (
-              BRACKET_BLOCKING_TAG_RE.test(cleaned) ||
-              SEVERITY_KV_BLOCKING_TAG_RE.test(cleaned)
-            );
-          });
-          // Only pure count-summary rows (numeric/zero count cells with no
-          // independent prose description and no explicit inline blocking tag)
-          // qualify for zero-count exemption or summary-table fallback.
-          const isPureCountSummaryRow =
-            rowHasCountValues && !hasDescriptionCell && !hasInlineTagInRow;
-          const isZeroCountSummary =
-            isPureCountSummaryRow &&
-            countCols.every((c) =>
-              ZERO_OR_NONE_CELL_RE.test(
-                normalizeTableCellToken(cells[c] ?? ''),
-              ),
-            );
-          if (!isZeroCountSummary && (hasSeverityCell || hasInlineTagInRow)) {
-            const entry = buildFindingRecord(rowLine);
-            if (isPureCountSummaryRow) {
-              summaryTableFindings.push(entry);
-            } else {
-              findings.push(entry);
-            }
+        const hasDescriptionCell = cells.some(
+          (cell, idx) =>
+            !severityCellIndices.has(idx) &&
+            !countCols.includes(idx) &&
+            normalizeTableCellToken(cell) !== '' &&
+            !NUMERIC_OR_ZERO_COUNT_CELL_RE.test(normalizeTableCellToken(cell)),
+        );
+        // Exclude already-identified severity cells so `| [P1] | 0 |` stays a
+        // pure zero-count summary row rather than an independent inline tag.
+        const hasInlineTagInRow = cells.some((cell, idx) => {
+          if (severityCellIndices.has(idx)) return false;
+          const cleaned = stripInlineCodeSpans(cell);
+          return (
+            BRACKET_BLOCKING_TAG_RE.test(cleaned) ||
+            SEVERITY_KV_BLOCKING_TAG_RE.test(cleaned)
+          );
+        });
+        const isPureCountSummaryRow =
+          rowHasCountValues && !hasDescriptionCell && !hasInlineTagInRow;
+        const isZeroCountSummary =
+          isPureCountSummaryRow &&
+          countCols.every((c) =>
+            ZERO_OR_NONE_CELL_RE.test(normalizeTableCellToken(cells[c] ?? '')),
+          );
+        if (!isZeroCountSummary && (hasSeverityCell || hasInlineTagInRow)) {
+          const entry = buildFindingRecord(rowLine);
+          if (isPureCountSummaryRow) {
+            summaryTableFindings.push(entry);
+          } else {
+            findings.push(entry);
           }
-          r++;
         }
-        i = r - 1;
-        continue;
+        r++;
       }
+      i = r - 1;
+      continue;
     }
 
     const stripped = stripInlineCodeSpans(line);
 
-    // 2. Bare blocking section heading (e.g. "**Blockers**", "### Critical"):
-    // skip if immediately followed by None/0, else extract each top-level list
-    // item under it as a distinct finding, keeping indented continuation
-    // paragraphs, sub-bullets, and fenced code blocks within list scope.
-    if (BARE_BLOCKING_HEADING_RE.test(stripped)) {
+    // 2. Blocking section heading (e.g. "**Blockers**", "### Blockers (2)",
+    // "### Critical"): skip if followed by None/0, defer to an immediately
+    // following Markdown table to avoid double counting, or collect every
+    // top-level list item under it (including after a brief intro paragraph).
+    if (
+      BLOCKING_SECTION_HEADING_RE.test(stripped) &&
+      !ZERO_OR_NONE_BLOCKING_LINE_RE.test(stripped)
+    ) {
       let nextIdx = i + 1;
       while (
         nextIdx < lines.length &&
-        lines[nextIdx].replace(/^\s*(?:>\s*)+/, '').trim() === ''
+        !fenced[nextIdx] &&
+        isBlankOrQuoteBlank(lines[nextIdx])
       ) {
         nextIdx++;
       }
-      if (nextIdx < lines.length && NONE_ONLY_LINE_RE.test(lines[nextIdx])) {
+      if (
+        nextIdx < lines.length &&
+        !fenced[nextIdx] &&
+        NONE_ONLY_LINE_RE.test(lines[nextIdx])
+      ) {
         i = nextIdx;
         continue;
       }
+      if (nextIdx < lines.length && startsMarkdownTableAt(nextIdx)) {
+        i = nextIdx - 1;
+        continue;
+      }
+      // If a brief intro paragraph sits between `### Blockers` and its bullet
+      // list (no heading/table/fence), advance to the bullet list.
+      let listStart = nextIdx;
+      if (
+        listStart < lines.length &&
+        !fenced[listStart] &&
+        !LIST_ITEM_RE.test(lines[listStart]) &&
+        !/^\s*(?:>\s*)?#{1,6}(?:\s|$)/.test(lines[listStart])
+      ) {
+        let probe = listStart + 1;
+        while (
+          probe < lines.length &&
+          !fenced[probe] &&
+          !isBlankOrQuoteBlank(lines[probe]) &&
+          !LIST_ITEM_RE.test(lines[probe]) &&
+          !/^\s*(?:>\s*)?#{1,6}(?:\s|$)/.test(lines[probe]) &&
+          !startsMarkdownTableAt(probe)
+        ) {
+          probe++;
+        }
+        while (
+          probe < lines.length &&
+          !fenced[probe] &&
+          isBlankOrQuoteBlank(lines[probe])
+        ) {
+          probe++;
+        }
+        if (
+          probe < lines.length &&
+          !fenced[probe] &&
+          LIST_ITEM_RE.test(lines[probe])
+        ) {
+          listStart = probe;
+        }
+      }
       const firstListMatch =
-        nextIdx < lines.length ? LIST_ITEM_RE.exec(lines[nextIdx]) : null;
+        listStart < lines.length && !fenced[listStart]
+          ? LIST_ITEM_RE.exec(lines[listStart])
+          : null;
       if (firstListMatch) {
         const baseIndent = lineIndentWidth(firstListMatch[1]);
         const baseQuoted = firstListMatch[1].includes('>');
         const listFindings = [];
-        let cursor = nextIdx;
-        let itemFenceChar = null;
-        let itemFenceLen = 0;
+        let cursor = listStart;
         let inItemParagraph = false;
         let currentItemLines = null;
         const flushCurrentItem = () => {
@@ -2270,56 +2374,47 @@ function extractBlockingFindingsFromSection(body) {
           ) {
             return true;
           }
-          if (
-            !baseQuoted &&
-            /^\s*>/.test(lineText) &&
-            lineIndentWidth(/^(\s*)/.exec(lineText)?.[1] ?? '') <= baseIndent
-          ) {
-            return true;
-          }
-          if (lineIdx + 1 < lines.length && lineText.includes('|')) {
-            const hdr = splitMarkdownTableRow(lineText);
-            if (
-              hdr &&
-              isMarkdownTableSeparator(lines[lineIdx + 1], hdr.length)
-            ) {
-              return true;
-            }
-          }
+          if (startsMarkdownTableAt(lineIdx)) return true;
           return false;
         };
         while (cursor < lines.length) {
           const curLine = lines[cursor];
-          if (itemFenceChar !== null) {
-            const closeMatch = /^(\s*(?:>\s*)?)(`{3,}|~{3,})/.exec(curLine);
+          if (fenced[cursor]) {
+            const fencePrefix = /^(\s*(?:>\s*)?)/.exec(curLine)?.[1] ?? '';
             if (
-              closeMatch &&
-              closeMatch[2][0] === itemFenceChar &&
-              closeMatch[2].length >= itemFenceLen &&
-              curLine.slice(closeMatch[0].length).trim() === ''
+              lineIndentWidth(fencePrefix) <= baseIndent &&
+              /^(\s*(?:>\s*)?)(`{3,}|~{3,})/.test(curLine) &&
+              (cursor === listStart || !fenced[cursor - 1])
             ) {
-              itemFenceChar = null;
-              itemFenceLen = 0;
-              inItemParagraph = false;
+              break;
             }
+            inItemParagraph = false;
             if (currentItemLines) currentItemLines.push(curLine);
             cursor++;
             continue;
           }
-          if (curLine.replace(/^\s*(?:>\s*)+/, '').trim() === '') {
+          if (isBlankOrQuoteBlank(curLine)) {
             inItemParagraph = false;
             let peek = cursor + 1;
             while (
               peek < lines.length &&
-              lines[peek].replace(/^\s*(?:>\s*)+/, '').trim() === ''
+              !fenced[peek] &&
+              isBlankOrQuoteBlank(lines[peek])
             ) {
               peek++;
             }
             if (peek >= lines.length) break;
             const peekLine = lines[peek];
             if (baseQuoted && !/^\s*>/.test(peekLine)) break;
-            const peekListMatch = LIST_ITEM_RE.exec(peekLine);
-            if (peekListMatch) {
+            if (fenced[peek]) {
+              const pf = /^(\s*(?:>\s*)?)/.exec(peekLine)?.[1] ?? '';
+              if (lineIndentWidth(pf) >= baseIndent + 2) {
+                cursor = peek;
+                continue;
+              }
+              break;
+            }
+            if (LIST_ITEM_RE.test(peekLine)) {
               cursor = peek;
               continue;
             }
@@ -2330,23 +2425,45 @@ function extractBlockingFindingsFromSection(body) {
             }
             break;
           }
-          if (baseQuoted && !/^\s*>/.test(curLine)) break;
-          const fenceMatch = /^(\s*(?:>\s*)?)(`{3,}|~{3,})/.exec(curLine);
-          if (fenceMatch) {
-            const fenceIndent = lineIndentWidth(fenceMatch[1]);
-            const rest = curLine.slice(fenceMatch[0].length);
-            if (
-              fenceIndent >= baseIndent + 2 &&
-              (fenceMatch[2][0] !== '`' || !rest.includes('`'))
+          // CommonMark §5.1: inside a blockquoted list, a non-blank line
+          // without `>` immediately following a paragraph line is a lazy
+          // continuation unless it opens a paragraph-interrupting block.
+          if (baseQuoted && !/^\s*>/.test(curLine)) {
+            if (!inItemParagraph || interruptsParagraph(curLine, cursor)) {
+              break;
+            }
+            if (currentItemLines) currentItemLines.push(curLine);
+            cursor++;
+            continue;
+          }
+          // Column-0 `>` quote inside an unquoted blocker list (e.g. quoting
+          // an error log between item 1 and item 2) stays within item 1 when
+          // more list items follow, instead of dropping the rest of the section.
+          if (
+            !baseQuoted &&
+            /^\s*>/.test(curLine) &&
+            lineIndentWidth(/^(\s*)/.exec(curLine)?.[1] ?? '') <= baseIndent
+          ) {
+            let afterQuote = cursor + 1;
+            while (
+              afterQuote < lines.length &&
+              !fenced[afterQuote] &&
+              (/^\s*>/.test(lines[afterQuote]) ||
+                isBlankOrQuoteBlank(lines[afterQuote]))
             ) {
-              itemFenceChar = fenceMatch[2][0];
-              itemFenceLen = fenceMatch[2].length;
+              afterQuote++;
+            }
+            if (
+              afterQuote < lines.length &&
+              !fenced[afterQuote] &&
+              LIST_ITEM_RE.test(lines[afterQuote])
+            ) {
               inItemParagraph = false;
               if (currentItemLines) currentItemLines.push(curLine);
               cursor++;
               continue;
             }
-            if (fenceIndent <= baseIndent) break;
+            break;
           }
           const itemMatch = LIST_ITEM_RE.exec(curLine);
           if (itemMatch) {
@@ -2362,18 +2479,8 @@ function extractBlockingFindingsFromSection(body) {
             cursor++;
             continue;
           }
-          if (
-            !baseQuoted &&
-            /^\s*>/.test(curLine) &&
-            lineIndentWidth(/^(\s*)/.exec(curLine)?.[1] ?? '') <= baseIndent
-          ) {
-            break;
-          }
           const leading = /^(\s*(?:>\s*)?)/.exec(curLine)?.[1] ?? '';
           if (lineIndentWidth(leading) <= baseIndent) {
-            // CommonMark §5.2 lazy paragraph continuation: a non-blank line
-            // immediately following a paragraph line stays inside the current
-            // list item unless it opens a paragraph-interrupting block.
             if (!inItemParagraph || interruptsParagraph(curLine, cursor)) {
               break;
             }
@@ -2396,17 +2503,29 @@ function extractBlockingFindingsFromSection(body) {
 
     // 3. Inline / bulleted / numbered / heading blocking line.
     if (
-      LEADING_BACKTICK_BRACKET_TAG_RE.test(line) ||
-      BRACKET_BLOCKING_TAG_RE.test(stripped) ||
-      SEVERITY_KV_BLOCKING_TAG_RE.test(stripped) ||
-      (LINE_LEADING_BLOCKING_TAG_RE.test(line) &&
-        !ZERO_OR_NONE_BLOCKING_LINE_RE.test(line))
+      !ZERO_OR_NONE_BLOCKING_LINE_RE.test(stripped) &&
+      (LEADING_BACKTICK_BRACKET_TAG_RE.test(line) ||
+        LEADING_FORMATTED_BLOCKING_TAG_RE.test(line) ||
+        BRACKET_BLOCKING_TAG_RE.test(stripped) ||
+        SEVERITY_KV_BLOCKING_TAG_RE.test(stripped) ||
+        (LINE_LEADING_BLOCKING_TAG_RE.test(line) &&
+          !ZERO_OR_NONE_BLOCKING_LINE_RE.test(line)))
     ) {
       findings.push(buildFindingRecord(line));
     }
   }
 
   return findings.length > 0 ? findings : summaryTableFindings;
+}
+
+function isPairingToken(tok) {
+  if (!tok || GENERIC_SEVERITY_TOKENS.has(tok)) return false;
+  if (/^\d+$/.test(tok) || /^#\d+$/.test(tok)) return false;
+  if (tok.includes('://') || tok.includes('/pull/')) return false;
+  if (/(?:issuecomment-|discussion_r|pullrequestreview-)\d+/.test(tok)) {
+    return false;
+  }
+  return true;
 }
 
 function buildFindingRecord(rawText, { excerptLine = null } = {}) {
@@ -2416,30 +2535,33 @@ function buildFindingRecord(rawText, { excerptLine = null } = {}) {
   const numMatch = /^\s*(?:>\s*)?(\d+)[.)]\s+/.exec(firstLine);
   const listNumber = numMatch ? Number(numMatch[1]) : null;
 
+  // Strip URLs and PR/comment citation tokens before collecting pairing tokens
+  // so two distinct findings citing the same PR or review comment never pair
+  // purely on their shared citation.
+  const withoutUrls = rawText
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/(?:issuecomment-|discussion_r|pullrequestreview-)\d+/gi, ' ');
+
   const tokens = new Set();
-  for (const m of rawText.matchAll(/`([^`\n]+)`/g)) {
+  for (const m of withoutUrls.matchAll(/`([^`\n]+)`/g)) {
     const tok = m[1].trim().toLowerCase();
-    if (tok && !GENERIC_SEVERITY_TOKENS.has(tok)) tokens.add(tok);
+    if (isPairingToken(tok)) tokens.add(tok);
   }
-  for (const m of rawText.matchAll(/#(\d{2,})\b/g)) {
-    tokens.add(`#${m[1]}`);
-  }
-  for (const m of rawText.matchAll(
-    /\b[A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)+\b/g,
+  for (const m of withoutUrls.matchAll(
+    /\b[A-Za-z][A-Za-z0-9]*(?:[._/-][A-Za-z0-9]+)+\b/g,
   )) {
     const tok = m[0].toLowerCase();
-    if (!GENERIC_SEVERITY_TOKENS.has(tok)) tokens.add(tok);
+    if (isPairingToken(tok)) tokens.add(tok);
   }
-  for (const m of rawText.matchAll(/\b\d{2,}\b/g)) {
-    tokens.add(m[0]);
-  }
-  for (const m of rawText.matchAll(/\b[A-Z]\d+(?:-[A-Z]\d+)?\b/g)) {
+  for (const m of withoutUrls.matchAll(/\b[A-Z]\d+(?:-[A-Z]?\d+)?\b/g)) {
     const tok = m[0].toLowerCase();
-    if (!GENERIC_SEVERITY_TOKENS.has(tok)) tokens.add(tok);
+    if (isPairingToken(tok)) tokens.add(tok);
   }
 
+  // Match repository ledger IDs (`R1-1`, `R2-F1`, `F1`) per
+  // packages/cli/src/commands/review/lib/ledger.ts so conflicting IDs never merge.
   const findingIdCodes = new Set();
-  for (const m of rawText.matchAll(/\b(?:R\d+-)?F\d+\b/gi)) {
+  for (const m of withoutUrls.matchAll(/\bR\d+-(?:F)?\d+\b|\bF\d+\b/gi)) {
     findingIdCodes.add(m[0].toLowerCase());
   }
 
@@ -2491,7 +2613,7 @@ function mergeBilingualFindings(mainFindings, translationFindings) {
   const matchedMain = new Set();
   const matchedTrans = new Set();
 
-  // Pass 1: greedy 1-to-1 match by shared language-independent technical tokens,
+  // Pass 1: greedy 1-to-1 match by shared non-citation technical tokens,
   // never merging items whose explicit item numbers or finding IDs conflict.
   const candidates = [];
   for (let tIdx = 0; tIdx < translationFindings.length; tIdx++) {
@@ -2527,24 +2649,35 @@ function mergeBilingualFindings(mainFindings, translationFindings) {
     matchedTrans.add(c.tIdx);
   }
 
-  // Pass 2: positional 1-to-1 mirror match for pure-prose translations without
-  // conflicting item numbers, finding IDs, or disjoint technical tokens.
-  for (let tIdx = 0; tIdx < translationFindings.length; tIdx++) {
-    if (matchedTrans.has(tIdx)) continue;
-    if (tIdx >= mainFindings.length || matchedMain.has(tIdx)) continue;
-    const m = mainFindings[tIdx];
-    const t = translationFindings[tIdx];
-    if (!severitiesCompatible(m, t)) continue;
-    if (findingsExplicitlyConflict(m, t)) continue;
-    if (
-      m.tokens.size > 0 &&
-      t.tokens.size > 0 &&
-      tokenOverlapCount(m.tokens, t.tokens) === 0
-    ) {
-      continue;
+  // Pass 2: absorb remaining pure-prose translations ONLY when both lists have
+  // identical length (a true N-to-N bilingual mirror) and remaining pairs have
+  // no conflicting numbers, IDs, or disjoint technical tokens.
+  if (mainFindings.length === translationFindings.length) {
+    const remMain = [];
+    const remTrans = [];
+    for (let i = 0; i < mainFindings.length; i++) {
+      if (!matchedMain.has(i)) remMain.push(i);
+      if (!matchedTrans.has(i)) remTrans.push(i);
     }
-    matchedMain.add(tIdx);
-    matchedTrans.add(tIdx);
+    if (remMain.length === remTrans.length) {
+      for (let k = 0; k < remTrans.length; k++) {
+        const mIdx = remMain[k];
+        const tIdx = remTrans[k];
+        const m = mainFindings[mIdx];
+        const t = translationFindings[tIdx];
+        if (!severitiesCompatible(m, t)) continue;
+        if (findingsExplicitlyConflict(m, t)) continue;
+        if (
+          m.tokens.size > 0 &&
+          t.tokens.size > 0 &&
+          tokenOverlapCount(m.tokens, t.tokens) === 0
+        ) {
+          continue;
+        }
+        matchedMain.add(mIdx);
+        matchedTrans.add(tIdx);
+      }
+    }
   }
 
   const merged = [...mainFindings];
@@ -2562,11 +2695,17 @@ function mergeBilingualFindings(mainFindings, translationFindings) {
  */
 export function extractBlockingFindings(body) {
   if (typeof body !== 'string' || body.trim() === '') return [];
-  const visible = stripHtmlCommentsOutsideFences(body);
-  const { mainBody, translationBody } = splitTranslationDetailsBlocks(visible);
-  const mainFindings = extractBlockingFindingsFromSection(mainBody);
-  const translationFindings =
-    extractBlockingFindingsFromSection(translationBody);
+  const { lines, fenced } = scanMarkdownVisibility(body);
+  const { mainLines, mainFenced, translationLines, translationFenced } =
+    splitTranslationDetailsBlocks(lines, fenced);
+  const mainFindings = extractBlockingFindingsFromSection(
+    mainLines,
+    mainFenced,
+  );
+  const translationFindings = extractBlockingFindingsFromSection(
+    translationLines,
+    translationFenced,
+  );
   return mergeBilingualFindings(mainFindings, translationFindings).map(
     ({ excerpt }) => ({ excerpt }),
   );
@@ -2586,11 +2725,14 @@ function isIgnoredTopLevelReviewComment(comment) {
   if (nonEmptyLines.length === 0) return true;
   const firstParagraph = body.trimStart().split(/\n\s*\n/)[0] ?? '';
   const lastLine = nonEmptyLines[nonEmptyLines.length - 1] ?? '';
+  // Exempt ONLY merge-ready /verify-pr reports (whose cited findings are
+  // already verified). Reports concluding findings, blocked, or inconclusive
+  // must surface their blocking items like any other maintainer comment.
   if (
-    /\bVerdict:\s*(?:merge-ready|findings|blocked|inconclusive)\b/.test(
-      firstParagraph,
-    ) &&
-    (FOOTER.test(lastLine) || CI_VERIFY_FOOTER.test(lastLine))
+    /\bVerdict:\s*merge-ready\b/.test(firstParagraph) &&
+    (FOOTER.test(lastLine) ||
+      CI_VERIFY_FOOTER.test(lastLine) ||
+      VERIFY_REPORT_HEADER_RE.test(body))
   ) {
     return true;
   }
@@ -2598,9 +2740,12 @@ function isIgnoredTopLevelReviewComment(comment) {
 }
 
 /**
- * Extracts open blocking inline threads and maintainer top-level blocking
- * comments from a parsed review-threads.json snapshot. Fails closed on
- * malformed payloads or cross-PR URLs when trusted coordinates are provided.
+ * Extracts blocking inline threads (all comments, including resolved maintainer
+ * blockers so resolving without verification cannot bypass the gate), blocking
+ * standing change requests, formal review bodies (COMMENTED/APPROVED/etc.), and
+ * maintainer top-level blocking comments from a parsed review-threads.json
+ * snapshot. Fails closed on malformed payloads, missing association/issueComments
+ * fields, or cross-PR URLs, and reports GraphQL window truncations.
  */
 export function extractBlockingReviewItems(
   reviewData,
@@ -2608,10 +2753,14 @@ export function extractBlockingReviewItems(
 ) {
   const errors = [];
   const items = [];
+  const truncations = [];
+  const knownUrls = new Set();
   if (!isPlainObject(reviewData)) {
     return {
       errors: ['--review-threads snapshot must be a JSON object'],
       items,
+      truncations,
+      knownUrls: [],
     };
   }
   if (!Array.isArray(reviewData.threads)) {
@@ -2620,16 +2769,38 @@ export function extractBlockingReviewItems(
   if (!Array.isArray(reviewData.changeRequests)) {
     errors.push('--review-threads snapshot changeRequests must be an array');
   }
-  if (
-    reviewData.issueComments !== undefined &&
-    !Array.isArray(reviewData.issueComments)
-  ) {
+  if (!Array.isArray(reviewData.issueComments)) {
     errors.push('--review-threads snapshot issueComments must be an array');
   }
-  if (errors.length > 0) return { errors, items };
+  if (
+    reviewData.reviewBodies !== undefined &&
+    !Array.isArray(reviewData.reviewBodies)
+  ) {
+    errors.push('--review-threads snapshot reviewBodies must be an array');
+  }
+  if (errors.length > 0) {
+    return { errors, items, truncations, knownUrls: [] };
+  }
+
+  if (
+    typeof reviewData.issueCommentCount === 'number' &&
+    reviewData.issueCommentCount > GRAPHQL_WINDOW_LIMIT
+  ) {
+    truncations.push(
+      `issueComments truncated (${reviewData.issueCommentCount} total, GraphQL window holds latest ${GRAPHQL_WINDOW_LIMIT})`,
+    );
+  }
+  if (
+    typeof reviewData.reviewCount === 'number' &&
+    reviewData.reviewCount > GRAPHQL_WINDOW_LIMIT
+  ) {
+    truncations.push(
+      `reviews truncated (${reviewData.reviewCount} total, GraphQL window holds latest ${GRAPHQL_WINDOW_LIMIT})`,
+    );
+  }
 
   const seenKeys = new Set();
-  const pushFindings = (kind, url, author, body) => {
+  const pushFindings = (kind, url, author, body, { resolved = false } = {}) => {
     const findings = extractBlockingFindings(body);
     if (findings.length === 0) return false;
     for (let idx = 0; idx < findings.length; idx++) {
@@ -2643,8 +2814,22 @@ export function extractBlockingReviewItems(
         finding,
         findingCount: findings.length,
         author: typeof author === 'string' ? author : null,
+        resolved,
         excerpt: findings[idx].excerpt,
       });
+    }
+    return true;
+  };
+
+  const requireAssociation = (entry, label) => {
+    if (
+      typeof entry.association !== 'string' ||
+      entry.association.trim() === ''
+    ) {
+      errors.push(
+        `--review-threads ${label} entry is missing required association string`,
+      );
+      return false;
     }
     return true;
   };
@@ -2663,7 +2848,9 @@ export function extractBlockingReviewItems(
       typeof request.url === 'string' ? request.url.trim() : '';
     if (requestUrl !== '') {
       standingChangeRequestUrls.add(requestUrl);
+      knownUrls.add(requestUrl);
     }
+    if (!requireAssociation(request, 'changeRequests')) continue;
     if (
       MAINTAINER_ASSOCIATIONS.has(request.association) &&
       !isIgnoredTopLevelReviewComment(request) &&
@@ -2684,12 +2871,49 @@ export function extractBlockingReviewItems(
     }
   }
 
+  for (const review of reviewData.reviewBodies ?? []) {
+    if (!isPlainObject(review)) {
+      errors.push(
+        '--review-threads snapshot reviewBodies entries must be objects',
+      );
+      continue;
+    }
+    const mismatch = coordinatesMismatch(review.url, coordinates);
+    if (mismatch) errors.push(mismatch);
+    const reviewUrl = typeof review.url === 'string' ? review.url.trim() : '';
+    if (reviewUrl !== '') knownUrls.add(reviewUrl);
+    if (!requireAssociation(review, 'reviewBodies')) continue;
+    if (!MAINTAINER_ASSOCIATIONS.has(review.association)) continue;
+    if (isIgnoredTopLevelReviewComment(review)) continue;
+    if (extractBlockingFindings(review.body).length === 0) continue;
+    if (reviewUrl === '') {
+      errors.push(
+        '--review-threads contains a blocking review body with no url',
+      );
+      continue;
+    }
+    pushFindings('review-body', reviewUrl, review.author, review.body);
+  }
+
   for (const thread of reviewData.threads) {
     if (!isPlainObject(thread) || !Array.isArray(thread.comments)) {
       errors.push(
         '--review-threads snapshot threads entries must be objects with comments arrays',
       );
       continue;
+    }
+    if (
+      typeof thread.commentCount === 'number' &&
+      thread.commentCount > thread.comments.length
+    ) {
+      const firstUrl =
+        isPlainObject(thread.comments[0]) &&
+        typeof thread.comments[0].url === 'string'
+          ? thread.comments[0].url
+          : (thread.path ?? 'unknown thread');
+      truncations.push(
+        `review thread ${firstUrl} truncated (${thread.comments.length} of ${thread.commentCount} comments fetched)`,
+      );
     }
     for (const comment of thread.comments) {
       if (!isPlainObject(comment)) {
@@ -2702,28 +2926,30 @@ export function extractBlockingReviewItems(
       if (mismatch) errors.push(mismatch);
       const reviewMismatch = coordinatesMismatch(comment.review, coordinates);
       if (reviewMismatch) errors.push(reviewMismatch);
+      const commentUrl =
+        typeof comment.url === 'string' ? comment.url.trim() : '';
+      if (commentUrl !== '') knownUrls.add(commentUrl);
+      if (!requireAssociation(comment, 'thread comment')) continue;
+      if (!MAINTAINER_ASSOCIATIONS.has(comment.association)) continue;
+      if (extractBlockingFindings(comment.body).length === 0) continue;
+      if (commentUrl === '') {
+        errors.push(
+          '--review-threads contains a blocking thread comment with no url',
+        );
+        continue;
+      }
+      const commentReview =
+        typeof comment.review === 'string' ? comment.review.trim() : '';
+      const resolvedWithoutStandingCr =
+        thread.resolved === true &&
+        (commentReview === '' || !standingChangeRequestUrls.has(commentReview));
+      pushFindings('thread', commentUrl, comment.author, comment.body, {
+        resolved: resolvedWithoutStandingCr,
+      });
     }
-    const first = thread.comments[0];
-    if (!isPlainObject(first)) continue;
-    if (!MAINTAINER_ASSOCIATIONS.has(first.association)) continue;
-    const firstReview =
-      typeof first.review === 'string' ? first.review.trim() : '';
-    const isOpen =
-      thread.resolved !== true ||
-      (firstReview !== '' && standingChangeRequestUrls.has(firstReview));
-    if (!isOpen) continue;
-    if (extractBlockingFindings(first.body).length === 0) continue;
-    const firstUrl = typeof first.url === 'string' ? first.url.trim() : '';
-    if (firstUrl === '') {
-      errors.push(
-        '--review-threads contains an open blocking thread with no url',
-      );
-      continue;
-    }
-    pushFindings('thread', firstUrl, first.author, first.body);
   }
 
-  for (const comment of reviewData.issueComments ?? []) {
+  for (const comment of reviewData.issueComments) {
     if (!isPlainObject(comment)) {
       errors.push(
         '--review-threads snapshot issueComments entries must be objects',
@@ -2732,11 +2958,13 @@ export function extractBlockingReviewItems(
     }
     const mismatch = coordinatesMismatch(comment.url, coordinates);
     if (mismatch) errors.push(mismatch);
+    const commentUrl =
+      typeof comment.url === 'string' ? comment.url.trim() : '';
+    if (commentUrl !== '') knownUrls.add(commentUrl);
+    if (!requireAssociation(comment, 'issueComments')) continue;
     if (!MAINTAINER_ASSOCIATIONS.has(comment.association)) continue;
     if (isIgnoredTopLevelReviewComment(comment)) continue;
     if (extractBlockingFindings(comment.body).length === 0) continue;
-    const commentUrl =
-      typeof comment.url === 'string' ? comment.url.trim() : '';
     if (commentUrl === '') {
       errors.push(
         '--review-threads contains a blocking issue comment with no url',
@@ -2746,7 +2974,7 @@ export function extractBlockingReviewItems(
     pushFindings('issue-comment', commentUrl, comment.author, comment.body);
   }
 
-  return { errors, items };
+  return { errors, items, truncations, knownUrls: [...knownUrls] };
 }
 
 export function checkReviewThreads(
@@ -2757,7 +2985,12 @@ export function checkReviewThreads(
   try {
     parsed = JSON.parse(reviewThreadsText);
   } catch {
-    return { errors: ['--review-threads is not valid JSON'], items: [] };
+    return {
+      errors: ['--review-threads is not valid JSON'],
+      items: [],
+      truncations: [],
+      knownUrls: [],
+    };
   }
   return extractBlockingReviewItems(parsed, { coordinates });
 }
@@ -2773,6 +3006,16 @@ function reviewUrlTokens(url) {
   };
 }
 
+function buildKnownReviewIdSet(knownUrls) {
+  const ids = new Set();
+  for (const url of knownUrls ?? []) {
+    if (typeof url !== 'string') continue;
+    const { digits } = reviewUrlTokens(url);
+    if (digits) ids.add(digits);
+  }
+  return ids;
+}
+
 function textMentionsReviewTokens(text, tokens) {
   if (text.includes(tokens.url)) return true;
   if (tokens.fragment && text.includes(tokens.fragment)) return true;
@@ -2782,20 +3025,28 @@ function textMentionsReviewTokens(text, tokens) {
   return false;
 }
 
-function lineMentionsOtherReviewAnchor(line, ownTokens) {
+function lineMentionsOtherReviewAnchor(line, ownTokens, knownReviewIds = null) {
   const matches = line.match(REVIEW_ANCHOR_TOKEN_RE);
   if (matches && matches.some((token) => token !== ownTokens.fragment)) {
     return true;
   }
+  // Match bare numeric IDs ONLY against known review IDs from the snapshot (or
+  // 10-digit GitHub comment IDs when called standalone with no snapshot), so
+  // ordinary dates like `20251129` are never mistaken for foreign anchors.
   if (ownTokens.digits) {
     const idMatches = line.match(
-      /(?<![0-9A-Za-z_#/.:-])#?\d{7,}(?![0-9A-Za-z_])/g,
+      /(?<![0-9A-Za-z_#/.:-])#?\d{6,}(?![0-9A-Za-z_])/g,
     );
-    if (
-      idMatches &&
-      idMatches.some((raw) => raw.replace(/^#/, '') !== ownTokens.digits)
-    ) {
-      return true;
+    if (idMatches) {
+      for (const raw of idMatches) {
+        const num = raw.replace(/^#/, '');
+        if (num === ownTokens.digits) continue;
+        if (knownReviewIds && knownReviewIds.size > 0) {
+          if (knownReviewIds.has(num)) return true;
+        } else if (num.length >= 9) {
+          return true;
+        }
+      }
     }
   }
   return false;
@@ -2874,20 +3125,74 @@ function splitTopLevelCommas(text) {
   return parts;
 }
 
-const ANY_REVIEW_ANCHOR_TEST_RE =
-  /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+#(?:issuecomment-|discussion_r|pullrequestreview-)\d+|(?:issuecomment-|discussion_r|pullrequestreview-)\d+|(?<![0-9A-Za-z_#/.:-])#?\d{7,}(?![0-9A-Za-z_])/;
+// Match Markdown links `[label](review-url)` as ONE atomic span so finding
+// numbers inside a link label (`[finding 2](urlB)`) bind strictly to that link's
+// target URL rather than leaking to a preceding comment anchor.
+const STRUCTURAL_REVIEW_ANCHOR_SOURCE = String.raw`\[[^\]]*\]\(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+#(?:issuecomment-|discussion_r|pullrequestreview-)\d+\)|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+#(?:issuecomment-|discussion_r|pullrequestreview-)\d+|(?:issuecomment-|discussion_r|pullrequestreview-)\d+`;
 
-function hasAnyReviewAnchor(text) {
-  return ANY_REVIEW_ANCHOR_TEST_RE.test(text);
+function findReviewAnchorSpans(text, ownTokens, knownReviewIds = null) {
+  const spans = [];
+  const structuralRe = new RegExp(STRUCTURAL_REVIEW_ANCHOR_SOURCE, 'g');
+  for (const m of text.matchAll(structuralRe)) {
+    const raw = m[0];
+    spans.push({
+      start: m.index,
+      end: m.index + raw.length,
+      isOwn: textMentionsReviewTokens(raw, ownTokens),
+    });
+  }
+  // Add bare numeric review IDs outside structural spans ONLY when they match
+  // ownTokens.digits, a known snapshot review ID, or a 9+-digit GitHub ID.
+  const bareIdRe = /(?<![0-9A-Za-z_#/.:-])#?\d{6,}(?![0-9A-Za-z_])/g;
+  for (const m of text.matchAll(bareIdRe)) {
+    const start = m.index;
+    const end = start + m[0].length;
+    if (spans.some((s) => start >= s.start && end <= s.end)) continue;
+    const num = m[0].replace(/^#/, '');
+    const isOwn = ownTokens.digits !== null && num === ownTokens.digits;
+    const isKnownOther =
+      !isOwn &&
+      (knownReviewIds && knownReviewIds.size > 0
+        ? knownReviewIds.has(num)
+        : num.length >= 9);
+    if (isOwn || isKnownOther) {
+      spans.push({ start, end, isOwn });
+    }
+  }
+  spans.sort((a, b) => a.start - b.start);
+  return spans;
 }
 
-function splitTopLevelCommasPreservingAnchors(text) {
+function hasAnyReviewAnchor(text, ownTokens, knownReviewIds = null) {
+  return findReviewAnchorSpans(text, ownTokens, knownReviewIds).length > 0;
+}
+
+const STARTS_NEW_FINDING_PHRASE_RE =
+  /^\s*(?:and\s+|&\s*|和\s*|与\s*|及\s*)?(?:findings?|items?|points?|issues?|第|发现|问题|阻塞项|缺陷)\b/i;
+
+function splitTopLevelCommasPreservingAnchors(
+  text,
+  ownTokens,
+  knownReviewIds = null,
+) {
   const rawParts = splitTopLevelCommas(text);
+  const partHasAnchor = rawParts.map((part) =>
+    hasAnyReviewAnchor(part, ownTokens, knownReviewIds),
+  );
   const grouped = [];
   let pendingPrefix = '';
-  for (const part of rawParts) {
-    if (!hasAnyReviewAnchor(part)) {
-      if (grouped.length === 0) {
+  for (let i = 0; i < rawParts.length; i++) {
+    const part = rawParts[i];
+    if (!partHasAnchor[i]) {
+      const hasAnchorAhead = partHasAnchor.slice(i + 1).some(Boolean);
+      // If a non-anchor comma part begins a fresh findings-first clause (for
+      // example `, and findings 1, 2, and 3 of [review B](B)`), attach it
+      // forward to the upcoming anchor rather than backward to the prior one.
+      if (
+        grouped.length === 0 ||
+        pendingPrefix !== '' ||
+        (hasAnchorAhead && STARTS_NEW_FINDING_PHRASE_RE.test(part))
+      ) {
         pendingPrefix = pendingPrefix ? `${pendingPrefix},${part}` : part;
       } else {
         grouped[grouped.length - 1] = `${grouped[grouped.length - 1]},${part}`;
@@ -2909,23 +3214,12 @@ function splitTopLevelCommasPreservingAnchors(text) {
   return grouped;
 }
 
-function sliceByAnchorSpans(segment, ownTokens) {
-  const spans = [];
-  const anchorRe = new RegExp(ANY_REVIEW_ANCHOR_TEST_RE.source, 'g');
-  for (const m of segment.matchAll(anchorRe)) {
-    const raw = m[0];
-    spans.push({
-      start: m.index,
-      end: m.index + raw.length,
-      isOwn: textMentionsReviewTokens(raw, ownTokens),
-    });
-  }
+function sliceByAnchorSpans(segment, ownTokens, knownReviewIds = null) {
+  const spans = findReviewAnchorSpans(segment, ownTokens, knownReviewIds);
   const ownIndices = spans
     .map((span, idx) => (span.isOwn ? idx : -1))
     .filter((idx) => idx !== -1);
   if (ownIndices.length === 0) return segment;
-  // Determine whether findings precede anchors (`findings 1 and 2 of A ...`) or
-  // follow anchors (`A findings 1 and 2 ...`) based on the first anchor span.
   const firstSpan = spans[0];
   const findingsPrecedeAnchors =
     extractReferencedFindingIntervals(segment.slice(0, firstSpan.start))
@@ -2933,12 +3227,16 @@ function sliceByAnchorSpans(segment, ownTokens) {
   const kept = [];
   for (const idx of ownIndices) {
     const own = spans[idx];
-    const prevOtherEnd =
-      idx > 0 && !spans[idx - 1].isOwn ? spans[idx - 1].end : 0;
+    // Walk outward past consecutive own spans to find the nearest foreign span.
+    let prevOtherIdx = idx - 1;
+    while (prevOtherIdx >= 0 && spans[prevOtherIdx].isOwn) prevOtherIdx--;
+    let nextOtherIdx = idx + 1;
+    while (nextOtherIdx < spans.length && spans[nextOtherIdx].isOwn) {
+      nextOtherIdx++;
+    }
+    const prevOtherEnd = prevOtherIdx >= 0 ? spans[prevOtherIdx].end : 0;
     const nextOtherStart =
-      idx + 1 < spans.length && !spans[idx + 1].isOwn
-        ? spans[idx + 1].start
-        : segment.length;
+      nextOtherIdx < spans.length ? spans[nextOtherIdx].start : segment.length;
     if (findingsPrecedeAnchors) {
       kept.push(segment.slice(prevOtherEnd, own.end));
     } else {
@@ -2948,50 +3246,74 @@ function sliceByAnchorSpans(segment, ownTokens) {
   return kept.join(' ');
 }
 
-function isolateClauseForReviewAnchor(line, ownTokens) {
-  if (!lineMentionsOtherReviewAnchor(line, ownTokens)) return line;
-  // 1. Split on sentence/clause boundaries (`;`, `；`, `。`, `!`, `?`, or `. `
-  // before whitespace without breaking URLs or abbreviations like `e.g. `).
+function isolateClauseForReviewAnchor(line, ownTokens, knownReviewIds = null) {
+  if (!lineMentionsOtherReviewAnchor(line, ownTokens, knownReviewIds)) {
+    return line;
+  }
   const sentences = line.split(
     /(?:[;；。!?！？]+|(?<![A-Za-z]\.[A-Za-z])\.(?=\s+))/,
   );
   const owned = [];
   for (const sentence of sentences) {
     if (!textMentionsReviewTokens(sentence, ownTokens)) continue;
-    if (!lineMentionsOtherReviewAnchor(sentence, ownTokens)) {
+    if (!lineMentionsOtherReviewAnchor(sentence, ownTokens, knownReviewIds)) {
       owned.push(sentence);
       continue;
     }
-    // 2. If multiple anchors share one sentence, group top-level comma parts
-    // around each anchor (preserving Oxford commas inside `findings 1, 2, and 3`).
-    const commaParts = splitTopLevelCommasPreservingAnchors(sentence).filter(
-      (part) => textMentionsReviewTokens(part, ownTokens),
-    );
+    const commaParts = splitTopLevelCommasPreservingAnchors(
+      sentence,
+      ownTokens,
+      knownReviewIds,
+    ).filter((part) => textMentionsReviewTokens(part, ownTokens));
     const refined =
       commaParts.length > 0
         ? commaParts.map((part) =>
-            lineMentionsOtherReviewAnchor(part, ownTokens)
-              ? sliceByAnchorSpans(part, ownTokens)
+            lineMentionsOtherReviewAnchor(part, ownTokens, knownReviewIds)
+              ? sliceByAnchorSpans(part, ownTokens, knownReviewIds)
               : part,
           )
-        : [sliceByAnchorSpans(sentence, ownTokens)];
+        : [sliceByAnchorSpans(sentence, ownTokens, knownReviewIds)];
     owned.push(...refined);
   }
   return owned.length > 0 ? owned.join(' ') : line;
 }
 
-function scopedCitationBlockForLine(lines, idx, ownTokens) {
+function computeGfmTableLineMask(lines, fenced) {
+  const inTable = new Array(lines.length).fill(false);
+  for (let i = 0; i + 1 < lines.length; i++) {
+    if (fenced[i] || fenced[i + 1] || !lines[i].includes('|')) continue;
+    const hdr = splitMarkdownTableRow(lines[i]);
+    if (!hdr || !isMarkdownTableSeparator(lines[i + 1], hdr.length)) continue;
+    inTable[i] = true;
+    inTable[i + 1] = true;
+    let r = i + 2;
+    while (r < lines.length && !fenced[r] && lines[r].trim() !== '') {
+      if (splitMarkdownTableRow(lines[r]) === null) break;
+      inTable[r] = true;
+      r++;
+    }
+    i = r - 1;
+  }
+  return inTable;
+}
+
+function scopedCitationBlockForLine(
+  lines,
+  idx,
+  ownTokens,
+  tableMask,
+  knownReviewIds = null,
+) {
   const line = lines[idx];
-  // 1. Markdown table row: keep scope strictly to that row (isolated if multiple anchors).
-  if (splitMarkdownTableRow(line) !== null) {
-    return isolateClauseForReviewAnchor(line, ownTokens);
+  // 1. Real GFM table row (verified by contiguous separator): keep scope to that row.
+  if (tableMask[idx]) {
+    return isolateClauseForReviewAnchor(line, ownTokens, knownReviewIds);
   }
-  // 2. If the same line mentions another review anchor, isolate only this anchor's clause.
-  if (lineMentionsOtherReviewAnchor(line, ownTokens)) {
-    return isolateClauseForReviewAnchor(line, ownTokens);
+  // 2. Same line mentions another review anchor: isolate only this anchor's clause.
+  if (lineMentionsOtherReviewAnchor(line, ownTokens, knownReviewIds)) {
+    return isolateClauseForReviewAnchor(line, ownTokens, knownReviewIds);
   }
-  // 3. Markdown heading (e.g. "### issuecomment-7231584332"): include its body
-  // until the next heading of equal or higher level or a different review anchor.
+  // 3. Markdown heading naming the comment (e.g. "### issuecomment-7231584332"):
   const headingMatch = /^\s*(#{1,6})\s+/.exec(line);
   if (headingMatch) {
     const level = headingMatch[1].length;
@@ -3000,13 +3322,12 @@ function scopedCitationBlockForLine(lines, idx, ownTokens) {
       const next = lines[j];
       const nextHeading = /^\s*(#{1,6})\s+/.exec(next);
       if (nextHeading && nextHeading[1].length <= level) break;
-      if (lineMentionsOtherReviewAnchor(next, ownTokens)) break;
+      if (lineMentionsOtherReviewAnchor(next, ownTokens, knownReviewIds)) break;
       block.push(next);
     }
     return block.join('\n');
   }
-  // 3. Normal paragraph or list item (plus an immediately following sub-list
-  // when the anchor line ends with a colon introducing per-finding bullets).
+  // 4. Normal paragraph or list item (never splitting on stray `a|b` outside real tables).
   let start = idx;
   if (!LIST_ITEM_RE.test(line)) {
     while (start > 0) {
@@ -3014,8 +3335,8 @@ function scopedCitationBlockForLine(lines, idx, ownTokens) {
       if (
         prev.trim() === '' ||
         /^\s*#{1,6}\s+/.test(prev) ||
-        splitMarkdownTableRow(prev) !== null ||
-        lineMentionsOtherReviewAnchor(prev, ownTokens)
+        tableMask[start - 1] ||
+        lineMentionsOtherReviewAnchor(prev, ownTokens, knownReviewIds)
       ) {
         break;
       }
@@ -3033,8 +3354,8 @@ function scopedCitationBlockForLine(lines, idx, ownTokens) {
     if (
       next.trim() === '' ||
       /^\s*#{1,6}\s+/.test(next) ||
-      splitMarkdownTableRow(next) !== null ||
-      lineMentionsOtherReviewAnchor(next, ownTokens)
+      tableMask[end + 1] ||
+      lineMentionsOtherReviewAnchor(next, ownTokens, knownReviewIds)
     ) {
       break;
     }
@@ -3050,6 +3371,18 @@ function scopedCitationBlockForLine(lines, idx, ownTokens) {
     end++;
   }
   const block = lines.slice(start, end + 1);
+  // Include an immediately enclosing finding heading (e.g. `### Finding 2 of 2\n\nCitation: <url>`)
+  // when no other review anchor appears between that heading and this paragraph.
+  for (let h = start - 1; h >= 0; h--) {
+    const prev = lines[h];
+    if (lineMentionsOtherReviewAnchor(prev, ownTokens, knownReviewIds)) break;
+    if (/^\s*#{1,6}\s+/.test(prev)) {
+      if (extractReferencedFindingIntervals(prev).length > 0) {
+        block.unshift(prev);
+      }
+      break;
+    }
+  }
   // If this paragraph introduces a per-finding bullet list (ends with `:` / `：`),
   // include those bullets while they belong to this comment.
   if (
@@ -3068,7 +3401,11 @@ function scopedCitationBlockForLine(lines, idx, ownTokens) {
           if (
             peek < lines.length &&
             LIST_ITEM_RE.test(lines[peek]) &&
-            !lineMentionsOtherReviewAnchor(lines[peek], ownTokens)
+            !lineMentionsOtherReviewAnchor(
+              lines[peek],
+              ownTokens,
+              knownReviewIds,
+            )
           ) {
             j = peek;
             continue;
@@ -3077,7 +3414,7 @@ function scopedCitationBlockForLine(lines, idx, ownTokens) {
         }
         if (
           /^\s*#{1,6}\s+/.test(cur) ||
-          lineMentionsOtherReviewAnchor(cur, ownTokens)
+          lineMentionsOtherReviewAnchor(cur, ownTokens, knownReviewIds)
         ) {
           break;
         }
@@ -3094,17 +3431,31 @@ export function reportMentionsReviewFinding(
   url,
   finding = 1,
   findingCount = 1,
+  { knownUrls = null } = {},
 ) {
   if (typeof reportText !== 'string' || reportText.trim() === '') return false;
-  const visible = stripHtmlCommentsOutsideFences(reportText);
+  const { lines, fenced } = scanMarkdownVisibility(reportText);
+  // Ignore pasted checker diagnostic lines so echoing a gate failure message
+  // cannot satisfy the citation check.
+  const filteredLines = lines.map((line, i) =>
+    !fenced[i] && PASTED_CHECKER_ERROR_LINE_RE.test(line) ? '' : line,
+  );
+  const visible = filteredLines.join('\n');
   const tokens = reviewUrlTokens(url);
   if (!textMentionsReviewTokens(visible, tokens)) return false;
   if (findingCount <= 1) return true;
 
-  const lines = normalizeNewlines(visible).split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    if (!textMentionsReviewTokens(lines[i], tokens)) continue;
-    const block = scopedCitationBlockForLine(lines, i, tokens);
+  const knownReviewIds = buildKnownReviewIdSet(knownUrls);
+  const tableMask = computeGfmTableLineMask(filteredLines, fenced);
+  for (let i = 0; i < filteredLines.length; i++) {
+    if (!textMentionsReviewTokens(filteredLines[i], tokens)) continue;
+    const block = scopedCitationBlockForLine(
+      filteredLines,
+      i,
+      tokens,
+      tableMask,
+      knownReviewIds,
+    );
     const intervals = extractReferencedFindingIntervals(block);
     if (intervals.some(([lo, hi]) => finding >= lo && finding <= hi)) {
       return true;
@@ -3116,7 +3467,13 @@ export function reportMentionsReviewFinding(
 function checkReviewCoverage(
   reviewCoverage,
   blockingItems,
-  { verdict = null, reportText = null, commentText = null } = {},
+  {
+    verdict = null,
+    reportText = null,
+    commentText = null,
+    knownUrls = null,
+    prAuthor = null,
+  } = {},
 ) {
   const errors = [];
   const warnings = [];
@@ -3205,9 +3562,15 @@ function checkReviewCoverage(
           continue;
         }
         coverageByKey.set(entryKey, entry);
+        // When blockingItems is null (no snapshot to judge openness), refuse
+        // reproduced/not-measured unconditionally under merge-ready; when a
+        // snapshot is present, still refuse any reproduced defect unconditionally
+        // while scoping not-measured refusal to actual blockingItems below so
+        // honest disclosures on closed non-blocking threads do not block merge.
         if (
           verdict === 'merge-ready' &&
-          (entry.status === 'reproduced' || entry.status === 'not-measured')
+          (entry.status === 'reproduced' ||
+            (!Array.isArray(blockingItems) && entry.status === 'not-measured'))
         ) {
           errors.push(
             `merge-ready with blocking review item ${entryLabel} marked ${entry.status}: open blocking review findings must be verified not-reproduced before merge-ready`,
@@ -3232,49 +3595,69 @@ function checkReviewCoverage(
         findingCount > 1
           ? ` (finding ${finding} of ${findingCount}${item.excerpt ? `: ${JSON.stringify(item.excerpt)}` : ''})`
           : '';
+      const entryLabel =
+        findingCount > 1 ? `${item.url} (finding ${finding})` : item.url;
       if (!entry) {
         const who = item.author ? ` by ${item.author}` : '';
+        const stateLabel = item.resolved
+          ? 'resolved blocking'
+          : 'open blocking';
         if (verdict === 'merge-ready') {
           errors.push(
-            `merge-ready omits open blocking ${item.kind} ${item.url}${findingSuffix}${who}: verify it on the verified head and record ${findingCount > 1 ? `{ url, finding: ${finding}, status, ... }` : 'it'} in assertions.json reviewCoverage before merge-ready`,
+            `merge-ready omits ${stateLabel} ${item.kind} ${item.url}${findingSuffix}${who}: verify it on the verified head and record ${findingCount > 1 ? `{ url, finding: ${finding}, status, ... }` : 'it'} in assertions.json reviewCoverage before merge-ready`,
           );
         } else {
           warnings.push(
-            `assertions.json reviewCoverage omits open blocking ${item.kind} ${item.url}${findingSuffix}${who}`,
+            `assertions.json reviewCoverage omits ${stateLabel} ${item.kind} ${item.url}${findingSuffix}${who}`,
           );
         }
-      } else if (
-        entry.status === 'not-reproduced' &&
-        verdict === 'merge-ready'
-      ) {
-        const citationHint =
-          findingCount > 1
-            ? ` (cite both the comment URL/ID and finding ${finding}, e.g. "finding ${finding}" or "第 ${finding} 项")`
-            : '';
-        if (
-          !reportMentionsReviewFinding(
-            reportText,
-            item.url,
-            finding,
-            findingCount,
-          )
+      } else if (verdict === 'merge-ready') {
+        if (entry.status === 'not-measured') {
+          errors.push(
+            `merge-ready with blocking review item ${entryLabel} marked not-measured: open blocking review findings must be verified not-reproduced before merge-ready`,
+          );
+        } else if (
+          entry.status === 'no-defect-claimed' &&
+          !item.resolved &&
+          prAuthor &&
+          item.author &&
+          item.author.toLowerCase() !== prAuthor.toLowerCase()
         ) {
           errors.push(
-            `report.md does not reference verified blocking ${item.kind} ${item.url}${findingSuffix} recorded as not-reproduced in assertions.json reviewCoverage${citationHint}`,
+            `merge-ready cannot dismiss open blocking ${item.kind} ${item.url}${findingSuffix} by maintainer ${item.author} as no-defect-claimed: verify it on the verified head and record not-reproduced with evidence and published citations`,
           );
-        }
-        if (
-          hasCommentText &&
-          !reportMentionsReviewFinding(
-            commentText,
-            item.url,
-            finding,
-            findingCount,
-          )
-        ) {
-          errors.push(
-            `comment.md does not reference verified blocking ${item.kind} ${item.url}${findingSuffix} recorded as not-reproduced in assertions.json reviewCoverage${citationHint}`,
-          );
+        } else if (entry.status === 'not-reproduced') {
+          const citationHint =
+            findingCount > 1
+              ? ` (cite both the comment URL/ID and finding ${finding}, e.g. "finding ${finding}" or "第 ${finding} 项")`
+              : '';
+          if (
+            !reportMentionsReviewFinding(
+              reportText,
+              item.url,
+              finding,
+              findingCount,
+              { knownUrls },
+            )
+          ) {
+            errors.push(
+              `report.md does not reference verified blocking ${item.kind} ${item.url}${findingSuffix} recorded as not-reproduced in assertions.json reviewCoverage${citationHint}`,
+            );
+          }
+          if (
+            hasCommentText &&
+            !reportMentionsReviewFinding(
+              commentText,
+              item.url,
+              finding,
+              findingCount,
+              { knownUrls },
+            )
+          ) {
+            errors.push(
+              `comment.md does not reference verified blocking ${item.kind} ${item.url}${findingSuffix} recorded as not-reproduced in assertions.json reviewCoverage${citationHint}`,
+            );
+          }
         }
       }
     }
@@ -3308,6 +3691,7 @@ export function checkArtifacts({
   trustClassification = undefined,
   reviewThreadsText = null,
   expectedReviewSha256 = undefined,
+  prAuthor = null,
 }) {
   const errors = [];
   const warnings = [];
@@ -3482,6 +3866,20 @@ export function checkArtifacts({
       'merge-ready is not allowed when host --context recorded reviewSha256=null (review snapshot fetch failed): re-run prepare to capture review state or degrade verdict to inconclusive',
     );
   }
+  if (
+    typeof expectedReviewSha256 === 'string' &&
+    (reviewThreadsText === null || reviewThreadsText === undefined)
+  ) {
+    if (verdict === 'merge-ready') {
+      errors.push(
+        'merge-ready requires --review-threads matching reviewSha256 recorded in the bound host --context snapshot',
+      );
+    } else {
+      warnings.push(
+        'host --context recorded reviewSha256, but --review-threads was not passed to verify blocking review coverage',
+      );
+    }
+  }
 
   const readableReportText = unreadableKeys.has('report')
     ? null
@@ -3493,6 +3891,16 @@ export function checkArtifacts({
     const reviewCheck = checkReviewThreads(reviewThreadsText, { coordinates });
     errors.push(...reviewCheck.errors);
     if (reviewCheck.errors.length === 0) {
+      if (reviewCheck.truncations.length > 0) {
+        const msg = `--review-threads snapshot is truncated (${reviewCheck.truncations.join('; ')}): older review comments outside the GraphQL window cannot be verified mechanically`;
+        if (verdict === 'merge-ready') {
+          errors.push(
+            `merge-ready is not allowed when ${msg}; degrade to inconclusive or audit the full paginated review history`,
+          );
+        } else {
+          warnings.push(msg);
+        }
+      }
       const coverageCheck = checkReviewCoverage(
         reviewCoverage,
         reviewCheck.items,
@@ -3500,6 +3908,8 @@ export function checkArtifacts({
           verdict,
           reportText: readableReportText,
           commentText: readableCommentText,
+          knownUrls: reviewCheck.knownUrls,
+          prAuthor,
         },
       );
       errors.push(...coverageCheck.errors);
@@ -3510,6 +3920,7 @@ export function checkArtifacts({
       verdict,
       reportText: readableReportText,
       commentText: readableCommentText,
+      prAuthor,
     });
     errors.push(...coverageCheck.errors);
     warnings.push(...coverageCheck.warnings);
@@ -4250,6 +4661,7 @@ function main(argv) {
   let requiredExecutionClass = null;
   let trustClassification = undefined;
   let expectedReviewSha256 = undefined;
+  let prAuthor = null;
   if (contextPath) {
     // A host-held snapshot: the PR clone is mounted read-write, so the round
     // can write ANY path inside it — the artifact dir AND the
@@ -4374,6 +4786,14 @@ function main(argv) {
         }
         trustedSnapshot = snapshot;
         coordinates = coordinatesFrom(snapshot);
+        if (typeof snapshot?.author === 'string' && snapshot.author.trim()) {
+          prAuthor = snapshot.author.trim();
+        } else if (
+          typeof snapshot?.author?.login === 'string' &&
+          snapshot.author.login.trim()
+        ) {
+          prAuthor = snapshot.author.login.trim();
+        }
         const tc = snapshot?.trustClassification;
         if (tc !== undefined) {
           trustClassification = tc;
@@ -4702,7 +5122,15 @@ function main(argv) {
     } else {
       reviewThreadsWarning = `--review-threads ${reviewThreadsPath} has no --review-threads-sha256 binding; pass the host digest prepare printed to bind its bytes`;
     }
-    if (expectedReviewSha256 === null) {
+    if (!contextPath) {
+      reviewThreadsErrors.push(
+        '--review-threads requires a bound host --context snapshot carrying reviewSha256 so another PR or empty snapshot cannot be substituted',
+      );
+    } else if (expectedReviewSha256 === undefined) {
+      reviewThreadsErrors.push(
+        `--review-threads requires host --context ${contextPath} to carry reviewSha256 (re-run current verify-pr-prepare.mjs to bind the review snapshot digest)`,
+      );
+    } else if (expectedReviewSha256 === null) {
       reviewThreadsErrors.push(
         `--review-threads ${reviewThreadsPath} was provided, but the bound host --context snapshot recorded reviewSha256=null (no review snapshot was captured by prepare): re-run prepare to bind a fresh review snapshot for this PR`,
       );
@@ -4742,6 +5170,7 @@ function main(argv) {
     trustClassification,
     reviewThreadsText,
     expectedReviewSha256,
+    prAuthor,
   });
   let executionMode = null;
   try {

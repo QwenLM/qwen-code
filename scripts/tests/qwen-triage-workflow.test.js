@@ -1884,14 +1884,39 @@ describe('qwen-triage verify workflow', () => {
             },
           ],
         };
+        const allReviews = {
+          totalCount: 5,
+          nodes: [
+            ...opinionated.nodes,
+            {
+              state: 'COMMENTED',
+              submittedAt: '2026-11-01T03:15:00Z',
+              url: 'https://github.com/QwenLM/qwen-code/pull/7999#pullrequestreview-4',
+              body: '[P1] data loss on resume',
+              author: { login: 'colleague' },
+              authorAssociation: 'MEMBER',
+              commit: { oid: 'b'.repeat(40) },
+            },
+            {
+              state: 'COMMENTED',
+              submittedAt: '2026-11-01T03:20:00Z',
+              url: 'https://github.com/QwenLM/qwen-code/pull/7999#pullrequestreview-5',
+              body: '   ',
+              author: { login: 'colleague' },
+              authorAssociation: 'MEMBER',
+              commit: { oid: 'b'.repeat(40) },
+            },
+          ],
+        };
         // Two pages, as --paginate --slurp returns them: the threads continue,
-        // and the change requests and top-level comments repeat with every page.
+        // and the change requests, formal reviews, and top-level comments repeat with every page.
         const pages = [
           {
             data: {
               repository: {
                 pullRequest: {
                   latestOpinionatedReviews: opinionated,
+                  reviews: allReviews,
                   comments: issueComments,
                   reviewThreads: {
                     pageInfo: { hasNextPage: true, endCursor: 'c1' },
@@ -1936,6 +1961,7 @@ describe('qwen-triage verify workflow', () => {
               repository: {
                 pullRequest: {
                   latestOpinionatedReviews: opinionated,
+                  reviews: allReviews,
                   comments: issueComments,
                   reviewThreads: {
                     pageInfo: { hasNextPage: false, endCursor: 'c2' },
@@ -2001,6 +2027,26 @@ describe('qwen-triage verify workflow', () => {
           ['maintainer', 'a'.repeat(40)],
           [null, null],
         ]);
+        expect(ok.state.reviewCount).toBe(5);
+        expect(
+          ok.state.reviewBodies.map((r) => [r.author, r.state, r.url]),
+        ).toEqual([
+          [
+            'maintainer',
+            'CHANGES_REQUESTED',
+            'https://github.com/QwenLM/qwen-code/pull/7999#pullrequestreview-1',
+          ],
+          [
+            'colleague',
+            'APPROVED',
+            'https://github.com/QwenLM/qwen-code/pull/7999#pullrequestreview-2',
+          ],
+          [
+            'colleague',
+            'COMMENTED',
+            'https://github.com/QwenLM/qwen-code/pull/7999#pullrequestreview-4',
+          ],
+        ]);
         expect(ok.state.issueCommentCount).toBe(104);
         expect(
           ok.state.issueComments.map((c) => [c.author, c.association, c.url]),
@@ -2045,6 +2091,25 @@ describe('qwen-triage verify workflow', () => {
             {
               data: {
                 repository: { pullRequest: { ...pull0, comments: null } },
+              },
+            },
+          ],
+          [
+            {
+              data: {
+                repository: { pullRequest: { ...pull0, reviews: null } },
+              },
+            },
+          ],
+          [
+            {
+              data: {
+                repository: {
+                  pullRequest: {
+                    ...pull0,
+                    reviews: { totalCount: 1, nodes: [[]] },
+                  },
+                },
               },
             },
           ],
@@ -2215,16 +2280,16 @@ describe('qwen-triage verify workflow', () => {
     // Every term the verdict turns on is computed from snapshot fields, so
     // two rounds reading one snapshot reach one verdict.
     expect(flat).toContain(
-      "A thread is **blocking** when its first comment is tagged Critical, Blocker, P0 or P1 and that comment's `association` is `OWNER`, `MEMBER` or `COLLABORATOR`",
+      'A thread comment or review body is **blocking** when any comment in the thread (not only the first) or the review body is tagged Critical, Blocker, P0, or P1 and its `association` is `OWNER`, `MEMBER`, or `COLLABORATOR`',
     );
-    // An author resolving a change request's thread does not close it:
-    // GitHub's review decision still counts the change request.
+    // An author resolving a maintainer's blocking thread does not clear it:
+    // resolving is a claim, not a measurement.
     expect(flat).toContain(
-      "A blocking thread is **open** when it is unresolved, or when its first comment's `review` is a standing change request's `url`, resolved or not: resolving a thread is a claim, not a measurement",
+      "including resolved maintainer blocking threads, because resolving is the author's claim rather than a measurement",
     );
     // A body is prose: listed and counted, never parsed into the verdict.
     expect(flat).toContain(
-      'It does not hold the verdict by itself, because a body carries no severity the round can read the same way twice; a blocker its body names with no thread of its own is counted with the blocking threads that are not open',
+      "A standing change request's body or any formal review body that carries one of those blocking tags requires its own `reviewCoverage` entry and blocks `merge-ready` while `not-measured`",
     );
     expect(flat).toContain(
       'a finding the previous-finding table already carries keeps that row instead of a second one here',
@@ -7974,10 +8039,10 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(verifySkill).toContain(
       '--context-out ~/.cache/qwen-verify/pr<n>/pr.json',
     );
-    // Both checker overview spellings carry the binding flag.
+    // Both checker overview spellings carry the context and review-threads binding flags.
     expect(
       verifySkill.split(
-        'verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" <artifact dir>',
+        'verify-pr-check.mjs --context <host snapshot> --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" --review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json --review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" <artifact dir>',
       ).length - 1,
     ).toBeGreaterThanOrEqual(2);
     // Both prepare overview spellings point at the step-1 digest capture.
