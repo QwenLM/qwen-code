@@ -7349,6 +7349,11 @@ jobs:
           OWN_ID=''
           OWN_SUBSTANTIVE=''
           OWN_FLAKY=''
+          # Did the lookup actually run and answer? An empty OWN_ID means two
+          # different things — "confirmed this run owns nothing" and "could not
+          # find out" — and only the first may silence a round. The supersede
+          # silence below requires this flag.
+          OWN_LOOKUP_OK=false
           if ! BOT_LOGIN="$(gh api user --jq '.login')" || [ -z "$BOT_LOGIN" ]; then
             echo "::warning::Could not resolve the bot identity; posting a fresh comment instead of reusing one."
             BOT_LOGIN=''
@@ -7365,6 +7370,7 @@ jobs:
                     | "\(.id)\t\(any($h[]; . == $sub))\t\(any($h[]; . == $flaky))"]
                  | last // empty'
           )"; then
+            OWN_LOOKUP_OK=true
             OWN_ID="${OWN_META%%$'\t'*}"
             OWN_META="${OWN_META#*$'\t'}"
             OWN_SUBSTANTIVE="${OWN_META%%$'\t'*}"
@@ -7401,7 +7407,7 @@ jobs:
           # otherwise render that as "incomplete — cancelled" — one stray notice
           # per push in a burst, on a PR where nothing actually failed.
           #
-          # Two conditions, and the second one is why this sits HERE rather than
+          # Three extra conditions, and they are why this sits HERE rather than
           # at the top of the step. The fallback-free `head_oid` output says the
           # resolve step never pinned a head, but a runner force-killed after the
           # cancellation timeout can leave an already-posted `running` comment
@@ -7409,11 +7415,17 @@ jobs:
           # alone would strand that comment as "running" forever. OWN_ID is the
           # authority: it is this run's own bot-owned comment, found by the run
           # marker above. If one exists it must be finalized, so the round falls
-          # through to the PATCH below; only a run that owns nothing is silent.
+          # through to the PATCH below.
+          # And an empty OWN_ID is only an answer if the lookup ANSWERED: on a
+          # failed identity resolve or a failed listing it is empty because
+          # nothing was found out, not because nothing is there. OWN_LOOKUP_OK
+          # separates those, so silence requires confirmed absence — the same
+          # "a failed lookup posts" discipline the closed-PR guard above keeps.
           # A requested /verify is never silenced here either.
           if [ "${AUTOMATIC_ROUND:-false}" = 'true' ] &&
             [ "${VERIFY_RESULT:-}" = 'cancelled' ] &&
             [ -z "${VERIFY_JOB_HEAD_OID:-}" ] &&
+            [ "$OWN_LOOKUP_OK" = true ] &&
             [ -z "$OWN_ID" ]; then
             echo "Automatic round was superseded before it started; no notice posted." >> "$GITHUB_STEP_SUMMARY"
             exit 0

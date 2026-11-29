@@ -13264,11 +13264,11 @@ describe('qwen-triage automatic verify on push', () => {
           'all="$*"',
           'for a in "$@"; do case "$a" in body=@*) cp "${a#body=@}" "$BODY_OUT";; esac; done',
           'case "$all" in',
-          '  *"api user"*) echo qwen-code-ci-bot ;;',
-          '  */pulls/7999*) echo open ;;',
-          '  *"-X PATCH"*) echo "PATCH $all" >> "$CALLS" ;;',
-          '  *comments*--method*GET*) cat "$LISTING" ;;',
-          '  *issues/*/comments*) echo "POST $all" >> "$CALLS" ;;',
+          '  *"api user"*) [ -n "${STUB_FAIL_USER:-}" ] && exit 1; echo qwen-code-ci-bot; exit 0 ;;',
+          '  */pulls/7999*) echo open; exit 0 ;;',
+          '  *"-X PATCH"*) echo "PATCH $all" >> "$CALLS"; exit 0 ;;',
+          '  *comments*--method*GET*) [ -n "${STUB_FAIL_LIST:-}" ] && exit 1; cat "$LISTING"; exit 0 ;;',
+          '  *issues/*/comments*) echo "POST $all" >> "$CALLS"; exit 0 ;;',
           'esac',
           'exit 0',
         ].join('\n'),
@@ -13440,6 +13440,25 @@ describe('qwen-triage automatic verify on push', () => {
         foreignRunning,
       );
       expect(notOurs).toBe('');
+
+      // An empty OWN_ID is only an answer if the lookup ANSWERED. On a failed
+      // identity resolve or a failed listing nothing was found out, so the
+      // round must post rather than risk stranding a comment it could not see.
+      // Same "a failed lookup posts" discipline the closed-PR guard keeps.
+      for (const failure of [
+        { STUB_FAIL_LIST: '1' },
+        { STUB_FAIL_USER: '1' },
+      ]) {
+        const blind = run({
+          AUTOMATIC_ROUND: 'true',
+          VERDICT: '',
+          VERIFY_RESULT: 'cancelled',
+          DOWNLOAD_OUTCOME: 'failure',
+          VERIFY_JOB_HEAD_OID: '',
+          ...failure,
+        });
+        expect(blind, JSON.stringify(failure)).toContain('POST');
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
