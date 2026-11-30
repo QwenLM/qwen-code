@@ -751,6 +751,21 @@ describe('session history media continuations', () => {
     expect(result).not.toContain('[Recorded media omitted]');
   });
 
+  it.each(['text', 'call', 'response', 'nested-json'] as const)(
+    'keeps evidence after a leading data URL in %s',
+    async (kind) => {
+      const payload = 'LEADING_MEDIA_PAYLOAD';
+      const evidence = 'TRAILING_EVIDENCE';
+      const text = `data:image/png;base64,${payload}"invalid login" ${evidence}`;
+      expect(
+        await projectionViolations(textProjection(kind, text), payload, [
+          evidence,
+          'invalid login',
+        ]),
+      ).toEqual([]);
+    },
+  );
+
   it.each([
     'screenshot data:image/png;base64,iVBORw0KGgoAAAA\nexit code 1: tests failed',
     'BEFORE data:image/png;base64,iVBORw0KGgo AAAANSUhEUg AFTER_ERROR',

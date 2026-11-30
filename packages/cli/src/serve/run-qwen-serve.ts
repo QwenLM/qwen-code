@@ -3455,13 +3455,42 @@ function bridgeHasLiveSessionWithin(
 
 async function createBranchRecoverySessionService(
   runtime: WorkspaceRuntime,
+  worktreeRoot?: string,
 ): Promise<SessionService> {
   const { SessionService } = await import(
     '@qwen-code/qwen-code-core/services/sessionService.js'
   );
   return new SessionService(runtime.workspaceCwd, {
     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+    ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
   });
+}
+
+async function loadRuntimeWorktreeRootSetting(
+  runtime: WorkspaceRuntime,
+): Promise<string> {
+  const { resolveRuntimeWorktreeRootSetting } = await import(
+    './server/worktree-root.js'
+  );
+  return resolveRuntimeWorktreeRootSetting(runtime);
+}
+
+async function loadOptionalWorkspaceWorktreeRoot(
+  workspaceCwd: string,
+  environment: Readonly<NodeJS.ProcessEnv>,
+  workspaceTrusted: boolean,
+): Promise<string | undefined> {
+  const { readWorkspaceWorktreeRoot } = await import(
+    './server/worktree-root.js'
+  );
+  try {
+    return readWorkspaceWorktreeRoot(workspaceCwd, {
+      environment,
+      workspaceTrusted,
+    }).normalized;
+  } catch {
+    return undefined;
+  }
 }
 
 let brokenPipeGuardInstalled = false;
@@ -3611,24 +3640,6 @@ async function runQwenServeImpl(
           ? optsIn.conversationsDir
           : readEnvironmentVariable(baseEnv, 'QWEN_CONVERSATIONS_DIR'),
     });
-  const launchMemoryProjectScopeValue =
-    baseEnv['QWEN_CODE_MEMORY_PROJECT_SCOPE'];
-  const launchMemoryProjectScope = launchMemoryProjectScopeValue?.trim()
-    ? launchMemoryProjectScopeValue
-    : undefined;
-  const memoryProjectScopeValue =
-    optsIn.memoryProjectScope ?? launchMemoryProjectScope ?? 'workspace';
-  const memoryProjectScopeSource =
-    optsIn.memoryProjectScope !== undefined
-      ? 'option'
-      : launchMemoryProjectScope !== undefined
-        ? 'environment'
-        : 'default';
-  const resolvedMemoryProjectScope =
-    memoryProjectScopeValue.trim().toLowerCase() === 'workspace'
-      ? 'workspace'
-      : 'git-root';
-  baseEnv['QWEN_CODE_MEMORY_PROJECT_SCOPE'] = memoryProjectScopeValue;
   // The dev harness (scripts/dev.js) stamps DEV=true into the same env that
   // carries the tsx loader's NODE_OPTIONS, so only then does the base env
   // keep loader vars — dev-mode ACP children and channel workers need the
@@ -4621,11 +4632,6 @@ async function runQwenServeImpl(
       reportConfiguredChannelStartupFailure(error);
     }
   }
-  daemonLog.info('project memory scope resolved', {
-    projectMemoryScope: resolvedMemoryProjectScope,
-    projectMemoryScopeSource: memoryProjectScopeSource,
-    projectMemoryScopeRaw: memoryProjectScopeValue,
-  });
   // Per-workspace .env loads keep running after boot (skill status, voice
   // capability checks, settings reloads); boot stderr is long gone by then,
   // so fresh loader-key rejections must land in the durable daemon log or
@@ -5410,6 +5416,7 @@ async function runQwenServeImpl(
       stopAgentHostRestore?: () => void;
       stopWebTerminalRegistry?: () => void;
       stopHostedMountHandbacks?: () => void;
+      stopHostedWorkPoll?: () => void;
       stopSubscriptionAuth?: () => void;
       stopWeixinAuth?: () => void;
       subSessionStoppers?: Array<() => void>;
@@ -5432,6 +5439,7 @@ async function runQwenServeImpl(
     stopSafely('Agent Host reconnect', locals.stopAgentHostRestore);
     stopSafely('web terminal registry', locals.stopWebTerminalRegistry);
     stopSafely('Hosted mount handbacks', locals.stopHostedMountHandbacks);
+    stopSafely('Hosted work poll', locals.stopHostedWorkPoll);
     stopSafely('Subscription authorization', locals.stopSubscriptionAuth);
     stopSafely('WeChat authorization', locals.stopWeixinAuth);
     stopTrustPolicyMonitor(app);
@@ -5718,24 +5726,53 @@ async function runQwenServeImpl(
       });
     };
     logRuntimeEnvFileReadFailures(boundWorkspace, runtimeEnvSnapshot);
+    const bindRuntimeEffectiveEnv = (
+      workspace: string,
+      runtimeBaseDir: string,
+      initialEnv: Readonly<NodeJS.ProcessEnv>,
+    ) => {
+      const memoryBaseKey = 'QWEN_CODE_MEMORY_BASE_DIR';
+      const memoryBaseOverride = readEnvironmentVariable(
+        initialEnv,
+        memoryBaseKey,
+      );
+      const pinnedMemoryBase = memoryBaseOverride
+        ? core.getMemoryBaseDir(
+            runtimeBaseDir,
+            { [memoryBaseKey]: memoryBaseOverride },
+            workspace,
+          )
+        : memoryBaseOverride;
+      const effectiveEnv: NodeJS.ProcessEnv = {};
+      const replace = (nextEnv: Readonly<NodeJS.ProcessEnv>): void => {
+        for (const key of Object.keys(effectiveEnv)) {
+          delete effectiveEnv[key];
+        }
+        for (const [key, value] of Object.entries(nextEnv)) {
+          const envKey = process.platform === 'win32' ? key.toUpperCase() : key;
+          if (envKey !== memoryBaseKey) effectiveEnv[key] = value;
+        }
+        effectiveEnv['QWEN_RUNTIME_DIR'] = runtimeBaseDir;
+        if (pinnedMemoryBase !== undefined) {
+          effectiveEnv[memoryBaseKey] = pinnedMemoryBase;
+        }
+      };
+      replace(initialEnv);
+      return { effectiveEnv, replace };
+    };
     const primarySessionRuntimeBaseDir = resolveSessionRuntimeBaseDir(
       boundWorkspace,
       runtimeBootSettings,
       runtimeEnvSnapshot.effectiveEnv,
     );
-    const runtimeEffectiveEnv: NodeJS.ProcessEnv = {
-      ...runtimeEnvSnapshot.effectiveEnv,
-      QWEN_RUNTIME_DIR: primarySessionRuntimeBaseDir,
-    };
-    const replaceRuntimeEffectiveEnv = (
-      nextEnv: Readonly<NodeJS.ProcessEnv>,
-    ): void => {
-      for (const key of Object.keys(runtimeEffectiveEnv)) {
-        delete runtimeEffectiveEnv[key];
-      }
-      Object.assign(runtimeEffectiveEnv, nextEnv);
-      runtimeEffectiveEnv['QWEN_RUNTIME_DIR'] = primarySessionRuntimeBaseDir;
-    };
+    const {
+      effectiveEnv: runtimeEffectiveEnv,
+      replace: replaceRuntimeEffectiveEnv,
+    } = bindRuntimeEffectiveEnv(
+      boundWorkspace,
+      primarySessionRuntimeBaseDir,
+      runtimeEnvSnapshot.effectiveEnv,
+    );
     const primaryRuntimeEnv: {
       mode: 'runtime-overlay';
       overlayKeys: string[];
@@ -6628,6 +6665,12 @@ async function runQwenServeImpl(
       resolveWorkspace: subSessionWorkspaces.resolve,
       isTrusted: (bridge) =>
         subSessionWorkspaces.isTrusted(boundWorkspace, bridge),
+      getWorktreeRoot: () =>
+        loadOptionalWorkspaceWorktreeRoot(
+          boundWorkspace,
+          runtimeEffectiveEnv,
+          trustedWorkspace,
+        ),
     });
     const attachmentsRoots = sessionAttachmentsRoots(
       boundWorkspace,
@@ -6648,6 +6691,12 @@ async function runQwenServeImpl(
           bootWorkflowTrustAdmission,
         ),
         artifactSnapshotRuntimeBaseDir: primarySessionRuntimeBaseDir,
+        resolveWorktreeRoot: () =>
+          loadOptionalWorkspaceWorktreeRoot(
+            boundWorkspace,
+            runtimeEffectiveEnv,
+            trustedWorkspace,
+          ),
         sessionAttachmentsRoot: attachmentsRoots.root,
         sessionAttachmentsFallbackRoot: attachmentsRoots.fallback,
         // Reverse tool channel: let `BridgeClient.extMethod` reach the WS
@@ -6752,6 +6801,12 @@ async function runQwenServeImpl(
                   },
                 }),
                 runtimeBaseDir: primarySessionRuntimeBaseDir,
+                getWorktreeRoot: () =>
+                  loadOptionalWorkspaceWorktreeRoot(
+                    boundWorkspace,
+                    runtimeEffectiveEnv,
+                    trustedWorkspace,
+                  ),
               }),
             }
           : { channelFactory }),
@@ -6948,11 +7003,16 @@ async function runQwenServeImpl(
       },
     ];
     if (trustedWorkspace && opts.profile !== 'hosted-harness') {
+      const recoveryWorktreeRoot = await loadRuntimeWorktreeRootSetting(
+        workspaceRuntimes[0],
+      );
       await recoverBranchWorktreePreparations({
         workspaceCwd: boundWorkspace,
         sessionService: await createBranchRecoverySessionService(
           workspaceRuntimes[0],
+          recoveryWorktreeRoot,
         ),
+        worktreeRoot: recoveryWorktreeRoot,
         assertGenerationOpen: () => primaryGenerationGuard.assertOpen(),
         isWorktreeOccupied: (worktreePath) =>
           bridgeHasLiveSessionWithin(bridge, boundWorkspace, worktreePath),
@@ -7004,10 +7064,11 @@ async function runQwenServeImpl(
         settings,
         snapshot.effectiveEnv,
       );
-      const effectiveEnv: NodeJS.ProcessEnv = {
-        ...snapshot.effectiveEnv,
-        QWEN_RUNTIME_DIR: sessionRuntimeBaseDir,
-      };
+      const { effectiveEnv, replace } = bindRuntimeEffectiveEnv(
+        workspace,
+        sessionRuntimeBaseDir,
+        snapshot.effectiveEnv,
+      );
       const metadata: {
         mode: 'runtime-overlay';
         overlayKeys: string[];
@@ -7031,13 +7092,7 @@ async function runQwenServeImpl(
         metadata,
         effectiveEnv,
         sessionRuntimeBaseDir,
-        replace(nextEnv) {
-          for (const key of Object.keys(effectiveEnv)) {
-            delete effectiveEnv[key];
-          }
-          Object.assign(effectiveEnv, nextEnv);
-          effectiveEnv['QWEN_RUNTIME_DIR'] = sessionRuntimeBaseDir;
-        },
+        replace,
       };
     };
 
@@ -7283,6 +7338,12 @@ async function runQwenServeImpl(
         resolveWorkspace: subSessionWorkspaces.resolve,
         isTrusted: (bridge) =>
           subSessionWorkspaces.isTrusted(workspaceInput.cwd, bridge),
+        getWorktreeRoot: () =>
+          loadOptionalWorkspaceWorktreeRoot(
+            workspaceInput.cwd,
+            secondaryEnv.effectiveEnv,
+            secondaryTrusted,
+          ),
       });
       const secondaryAttachmentsRoots = sessionAttachmentsRoots(
         workspaceInput.cwd,
@@ -7301,6 +7362,12 @@ async function runQwenServeImpl(
           bootWorkflowTrustAdmission,
         ),
         artifactSnapshotRuntimeBaseDir: secondaryEnv.sessionRuntimeBaseDir,
+        resolveWorktreeRoot: () =>
+          loadOptionalWorkspaceWorktreeRoot(
+            workspaceInput.cwd,
+            secondaryEnv.effectiveEnv,
+            secondaryTrusted,
+          ),
         sessionAttachmentsRoot: secondaryAttachmentsRoots.root,
         sessionAttachmentsFallbackRoot: secondaryAttachmentsRoots.fallback,
         clientMcpSender: secondaryClientMcpSenderRegistry.lookup,
@@ -7402,6 +7469,12 @@ async function runQwenServeImpl(
                   },
                 }),
                 runtimeBaseDir: secondaryEnv.sessionRuntimeBaseDir,
+                getWorktreeRoot: () =>
+                  loadOptionalWorkspaceWorktreeRoot(
+                    workspaceInput.cwd,
+                    secondaryEnv.effectiveEnv,
+                    secondaryTrusted,
+                  ),
               }),
             }
           : { channelFactory: secondaryChannelFactory }),
@@ -8296,6 +8369,8 @@ async function runQwenServeImpl(
       const wsSubSessionLauncher = createSubSessionLauncher({
         getBridge: () => wsBridgeRef,
         getArchiveCoordinator: getSubSessionArchiveCoordinator,
+        getWorktreeRoot: () =>
+          loadOptionalWorkspaceWorktreeRoot(cwd, wsEnv.effectiveEnv, trusted),
         boundWorkspace: cwd,
         runtimeBaseDir: wsEnv.sessionRuntimeBaseDir,
         ...(provenance === 'live-conversation'
@@ -8342,6 +8417,8 @@ async function runQwenServeImpl(
             workflowTrustAdmission,
           ),
           artifactSnapshotRuntimeBaseDir: wsEnv.sessionRuntimeBaseDir,
+          resolveWorktreeRoot: () =>
+            loadOptionalWorkspaceWorktreeRoot(cwd, wsEnv.effectiveEnv, trusted),
           sessionAttachmentsRoot: wsAttachmentsRoots.root,
           sessionAttachmentsFallbackRoot: wsAttachmentsRoots.fallback,
           clientMcpSender: wsClientMcpRegistry.lookup,
@@ -8460,6 +8537,12 @@ async function runQwenServeImpl(
                     },
                   }),
                   runtimeBaseDir: wsEnv.sessionRuntimeBaseDir,
+                  getWorktreeRoot: () =>
+                    loadOptionalWorkspaceWorktreeRoot(
+                      cwd,
+                      wsEnv.effectiveEnv,
+                      trusted,
+                    ),
                 }),
               }
             : { channelFactory: wsChannelFactory }),
@@ -8745,9 +8828,15 @@ async function runQwenServeImpl(
         wsRuntime.trusted &&
         opts.profile !== 'hosted-harness'
       ) {
+        const recoveryWorktreeRoot =
+          await loadRuntimeWorktreeRootSetting(wsRuntime);
         await recoverBranchWorktreePreparations({
           workspaceCwd: cwd,
-          sessionService: await createBranchRecoverySessionService(wsRuntime),
+          sessionService: await createBranchRecoverySessionService(
+            wsRuntime,
+            recoveryWorktreeRoot,
+          ),
+          worktreeRoot: recoveryWorktreeRoot,
           assertGenerationOpen: () => generationGuard.assertOpen(),
           isWorktreeOccupied: (worktreePath) =>
             bridgeHasLiveSessionWithin(wsBridge, cwd, worktreePath),
@@ -8916,7 +9005,7 @@ async function runQwenServeImpl(
           runtimeAppForCleanup;
         const stopScheduledTaskKeepaliveForWorkspace = app?.locals?.[
           'stopScheduledTaskKeepaliveForWorkspace'
-        ] as ((workspaceCwd: string) => void) | undefined;
+        ] as ((workspaceCwd: string) => Promise<void> | undefined) | undefined;
         try {
           stopScheduledTaskKeepaliveForWorkspace?.(runtimeToDrain.workspaceCwd);
         } catch (err) {
@@ -9072,13 +9161,19 @@ async function runQwenServeImpl(
               runtimeAppForCleanup;
             const stopWorkspaceGitStateForWorkspace = app?.locals?.[
               'stopWorkspaceGitStateForWorkspace'
-            ] as ((workspaceCwd: string) => void) | undefined;
+            ] as
+              | ((workspaceCwd: string) => Promise<void> | undefined)
+              | undefined;
             const stopScheduledTaskKeepaliveForWorkspace = app?.locals?.[
               'stopScheduledTaskKeepaliveForWorkspace'
-            ] as ((workspaceCwd: string) => void) | undefined;
+            ] as
+              | ((workspaceCwd: string) => Promise<void> | undefined)
+              | undefined;
             const releaseWebTerminalsForWorkspace = app?.locals?.[
               'releaseWebTerminalsForWorkspace'
-            ] as ((workspaceCwd: string) => void) | undefined;
+            ] as
+              | ((workspaceCwd: string) => Promise<void> | undefined)
+              | undefined;
             try {
               stopWorkspaceGitStateForWorkspace?.(runtimeToDrain.workspaceCwd);
             } catch (err) {
@@ -9088,7 +9183,7 @@ async function runQwenServeImpl(
               );
             }
             try {
-              stopScheduledTaskKeepaliveForWorkspace?.(
+              await stopScheduledTaskKeepaliveForWorkspace?.(
                 runtimeToDrain.workspaceCwd,
               );
             } catch (err) {

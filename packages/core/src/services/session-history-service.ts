@@ -177,18 +177,13 @@ function redactRecordedMediaText(text: string): string {
   }
 
   const jsonRedacted = redactEmbeddedRecordedJson(text);
-  let standalone = false;
   const redacted = jsonRedacted.replace(
     /data:(?:[^=,:"'<>]|=(?:[ \t\r\n]*"[^"\\]*(?:\\[\s\S][^"\\]*)*"|(?![ \t\r\n]*")))*;base64,[^"'<>)\]}]*/giu,
-    (_match, offset: number) => {
-      standalone ||= offset === 0;
-      return RECORDED_MEDIA_OMITTED;
-    },
+    RECORDED_MEDIA_OMITTED,
   );
   // Raw media (for example SVG) can contain quotes, spaces and nested markup;
   // its boundary inside ordinary text cannot be inferred safely.
   if (
-    standalone ||
     /^data:(?:[^,]*;base64,|(?:image|audio|video)\/[^,]*,)/iu.test(redacted) ||
     /data:(?:image|audio|video)\/[^,:]*,/iu.test(redacted)
   )

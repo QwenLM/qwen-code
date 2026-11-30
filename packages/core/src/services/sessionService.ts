@@ -20,6 +20,10 @@ import {
   type PreparedUsageBeforeTranscriptDeletion,
 } from './usageHistoryService.js';
 import { getProjectHash } from '../utils/paths.js';
+import {
+  extractWorktreeFromPath,
+  validateWorktreeRoot,
+} from '../utils/worktree-root.js';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -128,6 +132,11 @@ import {
   sessionArtifactSummarySidecarPath,
   writeSessionArtifactSummarySidecar,
 } from './session-artifact-summary-sidecar.js';
+import {
+  moveSessionPromptTimeSidecar,
+  removeSessionPromptTimeSidecar,
+  sessionPromptTimeSidecarPath,
+} from './session-prompt-time-sidecar.js';
 import {
   deleteArtifactSnapshot,
   retainArtifactSnapshot,
@@ -518,6 +527,7 @@ export interface UnarchiveSessionsOptions {
 export interface SessionServiceOptions {
   onWarning?: (message: string) => void;
   runtimeBaseDir?: string;
+  worktreeRoot?: string;
 }
 
 /**
@@ -974,6 +984,7 @@ export class SessionService {
   private readonly storage: Storage;
   private readonly projectHash: string;
   private readonly projectRoot: string;
+  private readonly worktreeRoot: string | undefined;
   private readonly onWarning: ((message: string) => void) | undefined;
   private readonly transcriptReader: SessionTranscriptReader;
   private sessionPrBoundCallback?: (
@@ -986,6 +997,7 @@ export class SessionService {
     this.storage = new Storage(cwd, options.runtimeBaseDir);
     this.projectRoot = cwd;
     this.projectHash = getProjectHash(cwd);
+    this.worktreeRoot = options.worktreeRoot;
     this.onWarning = options.onWarning;
     this.transcriptReader = new SessionTranscriptReader(
       cwd,
@@ -1000,6 +1012,10 @@ export class SessionService {
    * scheduled-tasks file without re-plumbing the workspace path. */
   getProjectRoot(): string {
     return this.projectRoot;
+  }
+
+  getWorktreeRoot(): string | undefined {
+    return this.worktreeRoot;
   }
 
   async acquireSessionWriterLease(
@@ -1109,6 +1125,16 @@ export class SessionService {
     );
   }
 
+  private getPromptTimeSidecarPathForState(
+    sessionId: string,
+    state: SessionArchiveState,
+  ): string {
+    return sessionPromptTimeSidecarPath(
+      this.getChatsDirForState(state),
+      sessionId,
+    );
+  }
+
   /**
    * Returns the absolute path to the sidecar JSON file that caches the
    * session's restorable artifact count for the session list. The file may
@@ -1200,6 +1226,23 @@ export class SessionService {
     // Use lastIndexOf to handle nested worktrees: for
     // /repo/.qwen/worktrees/parent/.qwen/worktrees/child, the innermost
     // marker gives repoRoot = /repo/.qwen/worktrees/parent (the workspace).
+    if (
+      this.worktreeRoot !== undefined &&
+      validateWorktreeRoot(this.worktreeRoot) === undefined
+    ) {
+      const extracted = extractWorktreeFromPath(
+        recordCwd,
+        this.worktreeRoot,
+        this.projectRoot,
+      );
+      if (
+        extracted &&
+        getProjectHash(extracted.repoRoot) === this.projectHash
+      ) {
+        return true;
+      }
+    }
+
     const worktreesMarker = `${path.sep}.qwen${path.sep}worktrees${path.sep}`;
     const markerIdx = recordCwd.lastIndexOf(worktreesMarker);
     if (markerIdx > 0) {
@@ -1987,8 +2030,23 @@ export class SessionService {
   private removeWorktreeSidecars(sessionId: string): void {
     for (const state of ['active', 'archived'] as const) {
       const sidecar = this.getWorktreeSessionPathForState(sessionId, state);
-      if (fs.existsSync(sidecar)) {
-        this.removeFileIfExists(sidecar);
+      let present = false;
+      try {
+        present =
+          fs.lstatSync(sidecar, { throwIfNoEntry: false }) !== undefined;
+      } catch {
+        present = false;
+      }
+      if (present) {
+        try {
+          this.removeFileIfExists(sidecar);
+        } catch (error) {
+          this.warn(
+            `worktree sidecar not removed: ${sidecar}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
       }
     }
   }
@@ -2031,6 +2089,14 @@ export class SessionService {
     for (const state of ['active', 'archived'] as const) {
       removeSessionArtifactSummarySidecar(
         this.getArtifactSummaryPathForState(sessionId, state),
+      );
+    }
+  }
+
+  private removePromptTimeSidecars(sessionId: string): void {
+    for (const state of ['active', 'archived'] as const) {
+      removeSessionPromptTimeSidecar(
+        this.getPromptTimeSidecarPathForState(sessionId, state),
       );
     }
   }
@@ -2182,6 +2248,9 @@ export class SessionService {
     }
     removeSessionArtifactSummarySidecar(
       this.getArtifactSummaryPathForState(sessionId, droppedState),
+    );
+    removeSessionPromptTimeSidecar(
+      this.getPromptTimeSidecarPathForState(sessionId, droppedState),
     );
   }
 
@@ -2350,6 +2419,18 @@ export class SessionService {
       assertCleanupOwned?.();
       this.warn(
         `${action}Sessions: failed to move artifact summary sidecar for ${sessionId}: ${error}`,
+      );
+    }
+    try {
+      assertCleanupOwned?.();
+      moveSessionPromptTimeSidecar(
+        this.getPromptTimeSidecarPathForState(sessionId, sourceState),
+        this.getPromptTimeSidecarPathForState(sessionId, destinationState),
+      );
+    } catch (error) {
+      assertCleanupOwned?.();
+      this.warn(
+        `${action}Sessions: failed to move prompt-time sidecar for ${sessionId}: ${error}`,
       );
     }
   }
@@ -3478,7 +3559,11 @@ export class SessionService {
   async getLastUserPromptAt(
     sessionId: string,
     archiveState: SessionArchiveState = 'active',
-    options: { preferCache?: boolean } = {},
+    options: {
+      preferCache?: boolean;
+      signal?: AbortSignal;
+      allowSidecarWrite?: boolean;
+    } = {},
   ): Promise<string | undefined> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
     try {
@@ -3495,6 +3580,7 @@ export class SessionService {
         },
       );
     } catch (error) {
+      if (options.signal?.aborted) throw error;
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
       throw error;
     }
@@ -5004,6 +5090,8 @@ export class SessionService {
     this.removeSessionBranchSidecars(sessionId);
     assertCleanupOwned?.();
     this.removeArtifactSummarySidecars(sessionId);
+    assertCleanupOwned?.();
+    this.removePromptTimeSidecars(sessionId);
     assertCleanupOwned?.();
     this.removePromptLedgers(sessionId);
     for (const state of ['active', 'archived'] as const) {
