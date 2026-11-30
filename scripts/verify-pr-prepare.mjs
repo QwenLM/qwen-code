@@ -80,7 +80,7 @@ import {
 
 const OID = /^[0-9a-f]{40}$/;
 const REPO = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/;
-const EXECUTION_MODES = ['container', 'vm', 'host'];
+const EXECUTION_MODES = ['container', 'microvm', 'vm', 'host'];
 const PERMISSIONS = ['admin', 'maintain', 'write'];
 const APPROVAL_PERMALINK =
   /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(?:issues|pull)\/(\d+)#issuecomment-(\d+)$/;
@@ -98,6 +98,7 @@ const FIELDS = [
 ].join(',');
 
 const HELP = `Usage: node scripts/verify-pr-prepare.mjs <pr> --repo <owner>/<repo> [--execution container] [--context-out <path>] [--local-owner] [--sponsored]
+       node scripts/verify-pr-prepare.mjs <pr> --repo <owner>/<repo> --execution microvm --context-out <path> [--local-owner] [--sponsored]
        node scripts/verify-pr-prepare.mjs <pr> --repo <owner>/<repo> --execution vm|host --round <n> --reason <text> --context-out <path> (--trust-pr-head | --approval <permalink> --state-root <trusted-dir>) [--attestation <text>] [--local-owner] [--sponsored]
        node scripts/verify-pr-prepare.mjs --require-isolation [--artifact-dir <round-dir>]
 
@@ -119,8 +120,8 @@ metadata snapshot the round reads as $QWEN_VERIFY_CONTEXT:
 The coordinate path defaults to --execution container for compatibility with
 old watch prompts; an omission never mints a host/VM approval. VM and host
 must be selected explicitly with --round, --reason, --context-out and one of:
-  --trust-pr-head   current maintainer trusts their own or same-repository PR
-  --approval <url>  maintainer's marked issue-comment approval for another fork
+  --trust-pr-head   current maintainer explicitly approves this PR head locally (own, same-repository, or external fork; no public comment)
+  --approval <url>  optional maintainer's marked issue-comment approval (alternative to --trust-pr-head)
 The approval form also needs --state-root <absolute-trusted-dir> holding the
 same in-flight head and round. VM additionally requires --attestation.
 Approval verification runs before artifacts are created and writes
@@ -699,7 +700,7 @@ export function parseArgs(argv) {
     } else if (arg === '--execution') {
       options.execution = argv[(index += 1)] ?? null;
       if (!options.execution) {
-        return { error: '--execution needs container | vm | host' };
+        return { error: '--execution needs container | microvm | vm | host' };
       }
     } else if (arg === '--trust-pr-head') {
       options.trustPrHead = true;
@@ -765,7 +766,7 @@ export function parseArgs(argv) {
   }
   options.execution ??= 'container';
   if (!EXECUTION_MODES.includes(options.execution)) {
-    return { error: '--execution must be container | vm | host' };
+    return { error: '--execution must be container | microvm | vm | host' };
   }
   const approvalOptions =
     options.trustPrHead ||
@@ -779,6 +780,16 @@ export function parseArgs(argv) {
       return {
         error: '--execution container does not take approval options',
       };
+    }
+  } else if (options.execution === 'microvm') {
+    if (approvalOptions) {
+      return {
+        error:
+          '--execution microvm does not take approval options (hardware-isolated microVMs are certified by host execution-record.json, not waivers)',
+      };
+    }
+    if (!options.contextOut) {
+      return { error: '--execution microvm needs --context-out' };
     }
   } else {
     if (options.trustPrHead === (options.approval !== null)) {
@@ -1968,22 +1979,42 @@ function localTrustApproval(options, snapshot, owner, name) {
   if (typeof login !== 'string' || !login) {
     return { error: 'current-user lookup returned no login' };
   }
-  const own = snapshot.author?.login === login;
-  const sameRepository = snapshot.isCrossRepository === false;
-  if (!own && !sameRepository) {
-    return {
-      error:
-        "--trust-pr-head is limited to the current user's own PR or a same-repository PR; another fork needs --approval",
-    };
-  }
   const allowed = maintainerPermission(owner, name, login);
   if (allowed.error) return allowed;
+  const authorLogin =
+    typeof snapshot.author?.login === 'string' &&
+    snapshot.author.login.trim() !== ''
+      ? snapshot.author.login
+      : null;
+  const own = authorLogin !== null && authorLogin === login;
+  const sameRepository = snapshot.isCrossRepository === false;
+  const externalFork =
+    snapshot.isCrossRepository === true &&
+    authorLogin !== null &&
+    authorLogin !== login;
+  if (!own && !sameRepository && !externalFork) {
+    if (snapshot.isCrossRepository !== true) {
+      return {
+        error:
+          'PR snapshot did not report boolean isCrossRepository; cannot classify local-trust basis',
+      };
+    }
+    return {
+      error:
+        'PR snapshot has no identified author login; cannot classify external-fork local-trust basis',
+    };
+  }
+  const basis = own
+    ? 'own-pr'
+    : sameRepository
+      ? 'same-repository'
+      : 'external-fork';
   return {
     approval: {
       mode: options.execution === 'host' ? 'waived' : 'vm',
       source: 'local-trust',
       by: login,
-      basis: own ? 'own-pr' : 'same-repository',
+      basis,
       permission: allowed.permission,
       head: snapshot.headRefOid,
       round: options.round,
@@ -2138,7 +2169,7 @@ function main(argv) {
   if (initialTreeError) return fail(3, initialTreeError);
 
   let executionApproval = null;
-  if (options.execution !== 'container') {
+  if (options.execution === 'vm' || options.execution === 'host') {
     const approved = resolveExecutionApproval(
       options,
       snapshot,
@@ -2582,6 +2613,17 @@ function main(argv) {
       'Never hand-write a host/VM declaration after the battery. The container',
       'gate writes boundary-gate.json into the artifact directory; the checker',
       'requires that record alongside the container declaration.',
+    ]);
+  } else if (options.execution === 'microvm') {
+    report([
+      '',
+      'Next: launch the hardware-isolated microVM round from the trusted checkout',
+      'using the host snapshot above (no --require-isolation gate and no waiver):',
+      '',
+      `  node <trusted-clone>/scripts/verify-pr-vm-local.mjs ${context.pr} --repo ${slug} --pr-clone "${root}" --skip-prepare --context "${reportedContextPath}" --context-sha256 "${contextSha256}" --model <model-id> --upstream-url <url>`,
+      '',
+      'The host launcher writes execution-record.json and boundary.json',
+      '(mode:"microvm") only after VM teardown and runs verify-pr-check.mjs.',
     ]);
   } else if (options.execution === 'vm') {
     report([
