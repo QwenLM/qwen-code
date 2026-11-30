@@ -53,16 +53,22 @@ import {
   normalizeBasePath,
 } from './verify-pr-model-proxy.mjs';
 import {
+  DEFAULT_DEP_VSOCK_PORT,
   DEFAULT_MAX_BUNDLE_BYTES,
   DEFAULT_MODEL_VSOCK_PORT,
   buildInputManifest,
   createRoundInputBundle,
+  sanitizePrContextForGuest,
   startInputServer,
 } from './verify-pr-vm-channel.mjs';
 import {
   startCollectorServer,
   validateSocketPathLength,
 } from './verify-pr-vm-collector.mjs';
+import {
+  DEFAULT_ALLOWED_MIRRORS,
+  createDependencyGateway,
+} from './verify-pr-vm-dep-gateway.mjs';
 import {
   probeHostCapabilities,
   stageLocalVmRound,
@@ -237,6 +243,7 @@ export function buildFirecrackerLaunchPlan({
   vsockPort = 52,
   inputVsockPort = null,
   modelVsockPort = null,
+  depVsockPort = null,
   bootArgs = 'console=ttyS0 reboot=k panic=1 pci=off root=/dev/vda rw init=/opt/poc/init',
 }) {
   assertRunId(runId);
@@ -273,6 +280,7 @@ export function buildFirecrackerLaunchPlan({
   for (const [label, val] of [
     ['inputVsockPort', inputVsockPort],
     ['modelVsockPort', modelVsockPort],
+    ['depVsockPort', depVsockPort],
   ]) {
     if (val === null) continue;
     if (!Number.isInteger(val) || val <= 0 || val > MAX_VSOCK_PORT) {
@@ -294,7 +302,14 @@ export function buildFirecrackerLaunchPlan({
     inputVsockPort !== null ? join(jailRoot, `v.sock_${inputVsockPort}`) : null;
   const modelVsockPath =
     modelVsockPort !== null ? join(jailRoot, `v.sock_${modelVsockPort}`) : null;
-  for (const sockPath of [hostVsockPath, inputVsockPath, modelVsockPath]) {
+  const depVsockPath =
+    depVsockPort !== null ? join(jailRoot, `v.sock_${depVsockPort}`) : null;
+  for (const sockPath of [
+    hostVsockPath,
+    inputVsockPath,
+    modelVsockPath,
+    depVsockPath,
+  ]) {
     if (!sockPath) continue;
     const len = validateSocketPathLength(sockPath, 'linux');
     if (!len.ok) {
@@ -366,6 +381,7 @@ export function buildFirecrackerLaunchPlan({
     hasDirectoryShare: false,
     ...(inputVsockPort !== null ? { inputVsockPort } : {}),
     ...(modelVsockPort !== null ? { modelVsockPort } : {}),
+    ...(depVsockPort !== null ? { depVsockPort } : {}),
     vmConfig,
   };
 
@@ -377,6 +393,7 @@ export function buildFirecrackerLaunchPlan({
     hostVsockPath,
     ...(inputVsockPath !== null ? { inputVsockPort, inputVsockPath } : {}),
     ...(modelVsockPath !== null ? { modelVsockPort, modelVsockPath } : {}),
+    ...(depVsockPath !== null ? { depVsockPort, depVsockPath } : {}),
     workerPidFile: join(jailRoot, `${execName}.pid`),
     vmConfig,
     argv,
@@ -392,6 +409,7 @@ export function buildFirecrackerLaunchPlan({
         hostVsockPath,
         ...(inputVsockPath !== null ? [inputVsockPath] : []),
         ...(modelVsockPath !== null ? [modelVsockPath] : []),
+        ...(depVsockPath !== null ? [depVsockPath] : []),
         join(jailRoot, 'v.sock'),
       ],
     },
@@ -423,20 +441,25 @@ export function buildVfkitLaunchPlan({
   vsockPort = 52,
   inputVsockPort = null,
   modelVsockPort = null,
+  depVsockPort = null,
   cmdline = 'console=hvc0 root=/dev/vda rw init=/opt/poc/init reboot=k panic=1',
 }) {
   assertRunId(runId);
   if (typeof seatbeltProfile !== 'string' || seatbeltProfile.trim() === '') {
     throw new Error('vfkit requires an explicit enforcing Seatbelt profile');
   }
+  const MAX_VSOCK_PORT = 0xfffffffe;
   const seenPorts = new Set([vsockPort]);
   for (const [label, val] of [
     ['inputVsockPort', inputVsockPort],
     ['modelVsockPort', modelVsockPort],
+    ['depVsockPort', depVsockPort],
   ]) {
     if (val === null) continue;
-    if (!Number.isInteger(val) || val <= 0) {
-      throw new Error(`vfkit ${label} must be a positive integer`);
+    if (!Number.isInteger(val) || val <= 0 || val > MAX_VSOCK_PORT) {
+      throw new Error(
+        `vfkit ${label} must be a 32-bit vsock port in 1..${MAX_VSOCK_PORT}`,
+      );
     }
     if (seenPorts.has(val)) {
       throw new Error(
@@ -460,7 +483,14 @@ export function buildVfkitLaunchPlan({
     inputVsockPort !== null ? join(socketDir, 'in.sock') : null;
   const modelVsockPath =
     modelVsockPort !== null ? join(socketDir, 'mp.sock') : null;
-  for (const sockPath of [hostVsockPath, inputVsockPath, modelVsockPath]) {
+  const depVsockPath =
+    depVsockPort !== null ? join(socketDir, 'dg.sock') : null;
+  for (const sockPath of [
+    hostVsockPath,
+    inputVsockPath,
+    modelVsockPath,
+    depVsockPath,
+  ]) {
     if (!sockPath) continue;
     const len = validateSocketPathLength(sockPath, 'darwin');
     if (!len.ok) {
@@ -510,6 +540,12 @@ export function buildVfkitLaunchPlan({
           `virtio-vsock,port=${modelVsockPort},socketURL=${modelVsockPath}`,
         ]
       : []),
+    ...(depVsockPath !== null
+      ? [
+          '--device',
+          `virtio-vsock,port=${depVsockPort},socketURL=${depVsockPath}`,
+        ]
+      : []),
     '--device',
     'virtio-rng',
     '--restful-uri',
@@ -525,6 +561,7 @@ export function buildVfkitLaunchPlan({
     vsockPort,
     ...(inputVsockPort !== null ? { inputVsockPort } : {}),
     ...(modelVsockPort !== null ? { modelVsockPort } : {}),
+    ...(depVsockPort !== null ? { depVsockPort } : {}),
     restfulUri: 'none://',
     hasNic: false,
     hasDirectoryShare: false,
@@ -539,6 +576,7 @@ export function buildVfkitLaunchPlan({
     hostVsockPath,
     ...(inputVsockPath !== null ? { inputVsockPort, inputVsockPath } : {}),
     ...(modelVsockPath !== null ? { modelVsockPort, modelVsockPath } : {}),
+    ...(depVsockPath !== null ? { depVsockPort, depVsockPath } : {}),
     socketDir,
     pidFile,
     argv,
@@ -551,6 +589,7 @@ export function buildVfkitLaunchPlan({
         hostVsockPath,
         ...(inputVsockPath !== null ? [inputVsockPath] : []),
         ...(modelVsockPath !== null ? [modelVsockPath] : []),
+        ...(depVsockPath !== null ? [depVsockPath] : []),
       ],
       socketDir,
     },
@@ -1207,6 +1246,7 @@ export async function runHardwareRound({
   trustedInputDigest = null,
   roundInput = null,
   modelProxy = null,
+  depGateway = null,
   collectorOptions = {},
   launchBackend = null,
   providerDriver = null,
@@ -1420,6 +1460,70 @@ export async function runHardwareRound({
   }
 
   const isLocalVmm = plan.backend === 'firecracker' || plan.backend === 'vfkit';
+  const effectiveDepSocketPath =
+    depGateway !== null
+      ? (depGateway.socketPath ?? plan.depVsockPath ?? null)
+      : null;
+  if (depGateway !== null) {
+    if (typeof depGateway !== 'object' || Array.isArray(depGateway)) {
+      return { ok: false, errors: ['depGateway must be an object'] };
+    }
+    if (
+      depGateway.listenHost !== undefined &&
+      (typeof depGateway.listenHost !== 'string' ||
+        depGateway.listenHost === '')
+    ) {
+      return {
+        ok: false,
+        errors: ['depGateway.listenHost must be a non-empty string'],
+      };
+    }
+    if (
+      depGateway.socketPath !== undefined &&
+      (typeof depGateway.socketPath !== 'string' ||
+        depGateway.socketPath.trim() === '')
+    ) {
+      return {
+        ok: false,
+        errors: ['depGateway.socketPath must be a non-empty string'],
+      };
+    }
+    if (isLocalVmm && !effectiveDepSocketPath) {
+      return {
+        ok: false,
+        errors: [
+          'depGateway requires plan.depVsockPath (pass depVsockPort to launch plan)',
+        ],
+      };
+    }
+    for (const field of ['vmmUid', 'vmmGid']) {
+      if (
+        depGateway[field] !== undefined &&
+        (!Number.isInteger(depGateway[field]) || depGateway[field] <= 0)
+      ) {
+        return {
+          ok: false,
+          errors: [`depGateway.${field} must be a positive integer`],
+        };
+      }
+    }
+    if (
+      (depGateway.vmmUid !== undefined) !==
+      (depGateway.vmmGid !== undefined)
+    ) {
+      return {
+        ok: false,
+        errors: ['depGateway.vmmUid and vmmGid must be provided together'],
+      };
+    }
+    if (depGateway.vmmUid !== undefined && !effectiveDepSocketPath) {
+      return {
+        ok: false,
+        errors: ['depGateway.vmmUid and vmmGid require socketPath'],
+      };
+    }
+  }
+
   if (roundInput !== null) {
     if (typeof roundInput !== 'object' || Array.isArray(roundInput)) {
       return { ok: false, errors: ['roundInput must be an object'] };
@@ -1589,6 +1693,11 @@ export async function runHardwareRound({
   const tokenFile = join(realLauncher, 'token.json');
   const proxyToken = randomBytes(24).toString('hex');
   const proxyNonce = randomBytes(24).toString('hex');
+  const depToken = randomBytes(24).toString('hex');
+  const depNonce = randomBytes(24).toString('hex');
+  const depRoutes = depGateway
+    ? Object.keys(depGateway.mirrors ?? DEFAULT_ALLOWED_MIRRORS)
+    : [];
 
   let effectiveTrustedInputDigest = trustedInputDigest;
   let preparedInput = null;
@@ -1805,8 +1914,27 @@ export async function runHardwareRound({
             basePath: normalizeBasePath(new URL(modelProxy.baseUrl).pathname),
             token: proxyToken,
             nonce: proxyNonce,
+            ...(modelProxy.model !== undefined && modelProxy.model !== null
+              ? { model: modelProxy.model }
+              : {}),
           }
         : null;
+      const manifestDepGateway = depGateway
+        ? {
+            port: plan.depVsockPort ?? DEFAULT_DEP_VSOCK_PORT,
+            token: depToken,
+            nonce: depNonce,
+            routes: depRoutes,
+          }
+        : null;
+      const manifestPrContext =
+        roundInput.prContext !== undefined && roundInput.prContext !== null
+          ? roundInput.prContext
+          : roundInput.includePrContext === true
+            ? sanitizePrContextForGuest(contextSnapshot, {
+                previousReport: roundInput.previousReport ?? null,
+              })
+            : null;
       const built = buildInputManifest({
         runId: plan.runId,
         repo: contextSnapshot.repo ?? '',
@@ -1816,7 +1944,9 @@ export async function runHardwareRound({
         bundleSha256: bundleInfo.bundleSha256,
         bundleBytes: bundleInfo.bundleBytes,
         modelProxy: manifestModelProxy,
+        depGateway: manifestDepGateway,
         entropyHex,
+        prContext: manifestPrContext,
       });
       if (
         trustedInputDigest !== null &&
@@ -1846,6 +1976,10 @@ export async function runHardwareRound({
   let proxyInfo = null;
   let proxySocketOwned = false;
   let proxySocketIdentity = null;
+  let depGatewayServer = null;
+  let depGatewayInfo = null;
+  let depSocketOwned = false;
+  let depSocketIdentity = null;
   let inputServer = null;
   let collector = null;
   let ownershipPath = null;
@@ -1956,6 +2090,92 @@ export async function runHardwareRound({
       }
     }
 
+    // 1.4. Optional host-side read-only allowlist dependency gateway (vsock port 55)
+    if (depGateway) {
+      depGatewayServer = createDependencyGateway({
+        token: depToken,
+        nonce: depNonce,
+        tokenFile,
+        mirrors: depGateway.mirrors ?? DEFAULT_ALLOWED_MIRRORS,
+        allowedHosts: depGateway.allowedHosts ?? [],
+        allowedPorts: depGateway.allowedPorts ?? null,
+        allowInsecureHttp: depGateway.allowInsecureHttp === true,
+        // Never populated by CLI `run --config`; programmatic in-process tests only.
+        unsafeDisableIpGuardForTest:
+          depGateway.unsafeDisableIpGuardForTest === true,
+        ...(depGateway.resolveHost
+          ? { resolveHost: depGateway.resolveHost }
+          : {}),
+        ...(depGateway.maxConnections !== undefined
+          ? { maxConnections: depGateway.maxConnections }
+          : {}),
+        ...(depGateway.maxRequests !== undefined
+          ? { maxRequests: depGateway.maxRequests }
+          : {}),
+        ...(depGateway.maxResponseBytes !== undefined
+          ? { maxResponseBytes: depGateway.maxResponseBytes }
+          : {}),
+        ...(depGateway.maxTotalBytes !== undefined
+          ? { maxTotalBytes: depGateway.maxTotalBytes }
+          : {}),
+        ...(depGateway.requestTimeoutMs !== undefined
+          ? { requestTimeoutMs: depGateway.requestTimeoutMs }
+          : {}),
+        ...(depGateway.idleTimeoutMs !== undefined
+          ? { idleTimeoutMs: depGateway.idleTimeoutMs }
+          : {}),
+        ...(depGateway.maxRedirects !== undefined
+          ? { maxRedirects: depGateway.maxRedirects }
+          : {}),
+      });
+      if (effectiveDepSocketPath) {
+        const sockLen = validateSocketPathLength(effectiveDepSocketPath);
+        if (!sockLen.ok) throw new Error(`dep gateway: ${sockLen.reason}`);
+        try {
+          lstatSync(effectiveDepSocketPath);
+          throw new Error(
+            `dep gateway: refusing existing socket path ${effectiveDepSocketPath}`,
+          );
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
+        await new Promise((res, rej) => {
+          depGatewayServer.once('error', rej);
+          depGatewayServer.listen(effectiveDepSocketPath, res);
+        });
+        depSocketOwned = true;
+        const depStat = lstatSync(effectiveDepSocketPath);
+        depSocketIdentity = { dev: depStat.dev, ino: depStat.ino };
+        chmodSync(effectiveDepSocketPath, 0o600);
+        const depUid = depGateway.vmmUid ?? plan.vmmUid ?? null;
+        const depGid = depGateway.vmmGid ?? plan.vmmGid ?? null;
+        if (Number.isInteger(depUid) && Number.isInteger(depGid)) {
+          chownSync(effectiveDepSocketPath, depUid, depGid);
+        }
+        ownedSocketPaths.add(effectiveDepSocketPath);
+        syncOwnershipSockets();
+        depGatewayInfo = {
+          socketPath: effectiveDepSocketPath,
+          token: depToken,
+          nonce: depNonce,
+          routes: depGatewayServer.routes,
+        };
+      } else {
+        const listenHost = depGateway.listenHost ?? '127.0.0.1';
+        await new Promise((res, rej) => {
+          depGatewayServer.once('error', rej);
+          depGatewayServer.listen(0, listenHost, res);
+        });
+        const { port } = depGatewayServer.address();
+        depGatewayInfo = {
+          port,
+          token: depToken,
+          nonce: depNonce,
+          routes: depGatewayServer.routes,
+        };
+      }
+    }
+
     // 1.5. Optional host-to-guest read-only input server (vsock port 53)
     if (preparedInput && plan.inputVsockPath) {
       inputServer = startInputServer({
@@ -2035,8 +2255,10 @@ export async function runHardwareRound({
           vaultDir: realVault,
           launcherDir: realLauncher,
           proxyInfo,
+          depGatewayInfo,
           collectorSocketPath: plan.hostVsockPath,
           inputSocketPath: plan.inputVsockPath ?? null,
+          depSocketPath: effectiveDepSocketPath,
           roundInput: preparedInput,
         });
       } else {
@@ -2275,6 +2497,35 @@ export async function runHardwareRound({
       }
     }
 
+    if (depGatewayServer) {
+      let depIdentityChanged = false;
+      if (depSocketOwned && effectiveDepSocketPath) {
+        const cleanupError = removeOwnedSocket(
+          effectiveDepSocketPath,
+          depSocketIdentity,
+        );
+        if (cleanupError) {
+          errors.push(cleanupError.replace(/^proxy-socket-/, 'dep-socket-'));
+          depIdentityChanged = cleanupError === 'proxy-socket-identity-changed';
+          if (depIdentityChanged) {
+            replacedSocketPaths.add(effectiveDepSocketPath);
+          }
+        }
+      }
+      if (depGatewayServer.listening) {
+        if (typeof depGatewayServer.closeAllConnections === 'function') {
+          depGatewayServer.closeAllConnections();
+        }
+        if (depIdentityChanged) {
+          depGatewayServer.unref();
+        } else {
+          await new Promise((done) => {
+            depGatewayServer.close(() => done());
+          });
+        }
+      }
+    }
+
     if (inputServer) {
       const inputClose = await inputServer.close();
       if (!inputClose.ok && inputClose.error) {
@@ -2305,7 +2556,9 @@ export async function runHardwareRound({
 
     const proxyCleanupFailed = errors.some(
       (error) =>
-        error.startsWith('proxy-socket-') || error.startsWith('input-socket-'),
+        error.startsWith('proxy-socket-') ||
+        error.startsWith('dep-socket-') ||
+        error.startsWith('input-socket-'),
     );
     if (isLocalVmm) {
       let reapClean = true;
@@ -2533,6 +2786,7 @@ export async function runHardwareRound({
     sourceRootfsUnchanged,
     trustedInputDigest: effectiveTrustedInputDigest,
     modelProxyStats: proxyServer ? proxyServer.getStats() : null,
+    depGatewayStats: depGatewayServer ? depGatewayServer.getStats() : null,
     inputServerStats: inputServer ? inputServer.getStats() : null,
     executionRecordPath: finalized.executionRecordPath,
     executionRecordSha256: finalized.executionRecordSha256,
@@ -2729,6 +2983,7 @@ async function main(argv) {
       ? {
           baseUrl: rawProxy.baseUrl,
           apiKey: rawProxy.apiKey ?? process.env.REVIEW_OPENAI_API_KEY ?? '',
+          model: rawProxy.model,
           listenHost: rawProxy.listenHost,
           socketPath: rawProxy.socketPath,
           idleTimeoutMs: rawProxy.idleTimeoutMs,
@@ -2785,6 +3040,31 @@ async function main(argv) {
           maxBundleBytes: rawRoundInput.maxBundleBytes,
           maxReads: rawRoundInput.maxReads,
           entropyHex: rawRoundInput.entropyHex,
+          includePrContext: rawRoundInput.includePrContext === true,
+          previousReport: rawRoundInput.previousReport,
+          prContext: rawRoundInput.prContext,
+        }
+      : null;
+    const rawDepGateway =
+      cfg.depGateway &&
+      typeof cfg.depGateway === 'object' &&
+      !Array.isArray(cfg.depGateway)
+        ? cfg.depGateway
+        : null;
+    const resolvedDepGateway = rawDepGateway
+      ? {
+          mirrors: rawDepGateway.mirrors,
+          allowedHosts: rawDepGateway.allowedHosts,
+          socketPath: rawDepGateway.socketPath,
+          maxConnections: rawDepGateway.maxConnections,
+          maxRequests: rawDepGateway.maxRequests,
+          maxResponseBytes: rawDepGateway.maxResponseBytes,
+          maxTotalBytes: rawDepGateway.maxTotalBytes,
+          requestTimeoutMs: rawDepGateway.requestTimeoutMs,
+          idleTimeoutMs: rawDepGateway.idleTimeoutMs,
+          maxRedirects: rawDepGateway.maxRedirects,
+          vmmUid: rawDepGateway.vmmUid,
+          vmmGid: rawDepGateway.vmmGid,
         }
       : null;
     const result = await runHardwareRound({
@@ -2805,6 +3085,7 @@ async function main(argv) {
       roundInput: resolvedRoundInput,
       collectorOptions: resolvedCollectorOptions,
       modelProxy: resolvedModelProxy,
+      depGateway: resolvedDepGateway,
       plan,
       runChecker: true,
       verifyLivePid: true,
