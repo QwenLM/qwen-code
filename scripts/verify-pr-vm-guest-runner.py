@@ -120,19 +120,37 @@ def inject_entropy(entropy_hex, urandom_path="/dev/urandom"):
     return {"bytes": len(raw), "written": written, "error": error_message}
 
 
-KERNEL_TUNNEL_FALLBACK_IFACES = frozenset(
-    {"sit0", "tunl0", "ip6tnl0", "gre0", "gretap0", "ip6gre0", "erspan0"}
-)
+# Exact name -> ARPHRD mapping for built-in non-Ethernet L3 kernel tunnel
+# fallback devices (Linux include/uapi/linux/if_arp.h). Ethernet-typed devices
+# (ARPHRD_ETHER = 1, including gretap0/erspan0) and generic tun/tap/WireGuard
+# interfaces (ARPHRD_NONE = 65534) are deliberately excluded.
+KERNEL_TUNNEL_FALLBACK_ARPHRD = {
+    "sit0": 776,  # ARPHRD_SIT
+    "tunl0": 768,  # ARPHRD_TUNNEL
+    "ip6tnl0": 769,  # ARPHRD_TUNNEL6
+    "gre0": 778,  # ARPHRD_IPGRE
+    "ip6gre0": 823,  # ARPHRD_IP6GRE
+    "ip_vti0": 768,  # ARPHRD_TUNNEL
+    "ip6_vti0": 769,  # ARPHRD_TUNNEL6
+}
 
 
 def _is_inactive_kernel_tunnel_placeholder(sys_net_dir, iface):
-    """Returns True only for built-in kernel tunnel fallback devices (e.g. sit0
-    compiled into standard Linux/VZ kernels) that have no backing hardware
-    device, are administratively DOWN (IFF_UP == 0), and are not Ethernet."""
-    if iface not in KERNEL_TUNNEL_FALLBACK_IFACES:
+    """Returns True only for built-in non-Ethernet L3 kernel tunnel fallback
+    devices (e.g. sit0 on Linux 6.12 VZ kernels) that have no backing hardware
+    `device` entry (verified fail-closed via lstat), are administratively DOWN
+    (IFF_UP == 0), and match their exact expected ARPHRD type."""
+    expected_arphrd = KERNEL_TUNNEL_FALLBACK_ARPHRD.get(iface)
+    if expected_arphrd is None:
         return False
     iface_dir = os.path.join(sys_net_dir, iface)
-    if os.path.exists(os.path.join(iface_dir, "device")):
+    try:
+        os.lstat(os.path.join(iface_dir, "device"))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    else:
         return False
     flags_path = os.path.join(iface_dir, "flags")
     type_path = os.path.join(iface_dir, "type")
@@ -145,7 +163,7 @@ def _is_inactive_kernel_tunnel_placeholder(sys_net_dir, iface):
         return False
     if (flags & 0x1) != 0:
         return False
-    if arp_type == 1:
+    if arp_type != expected_arphrd:
         return False
     return True
 

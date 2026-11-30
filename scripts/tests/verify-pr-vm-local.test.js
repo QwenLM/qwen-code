@@ -19,7 +19,7 @@ import {
 } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -773,7 +773,7 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
   );
 
   it.skipIf(process.platform === 'win32')(
-    'uses short /tmp/qc-vm as default macOS vfkit jail base so socket paths stay below macOS 103-byte sun_path limit',
+    'honors short redirected TMPDIR on macOS and falls back to /tmp/qc-vm when TMPDIR would exceed macOS 103-byte sun_path limit',
     async () => {
       const root = makeTempDir('vlocal-macjail-');
       const repoDir = join(root, 'repo');
@@ -795,44 +795,52 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       const ctxText = `${JSON.stringify({ baseRefOid, headRefOid })}\n`;
       writeFileSync(ctxPath, ctxText, { mode: 0o600 });
 
-      let observedPlan = null;
-      const res = await runLocalMicrovmRound({
+      const stubDarwinProbe = () => ({
+        platform: 'darwin',
+        arch: 'arm64',
+        kvmAvailable: false,
+        vfkitAvailable: true,
+        seatbeltEnforcing: true,
+        providerConfigured: false,
+        vfkit: {
+          available: true,
+          vfkitBin: vfBin,
+          vfkitVersion: 'vfkit version: v0.6.4',
+          hasVirtualizationEntitlement: true,
+          seatbeltBinaryOk: true,
+          seatbeltEnforcing: true,
+          reasons: [],
+        },
+      });
+
+      // 1. Overlong TMPDIR (simulating deep /var/folders/... path) falls back to /tmp/qc-vm
+      const longTmp = join(
+        root,
+        'deep-var-folders-segment-0123456789abcdefghijklmnopqrstuvwxyz-T',
+      );
+      mkdirSync(longTmp, { recursive: true, mode: 0o700 });
+      let longPlan = null;
+      const resLong = await runLocalMicrovmRound({
         pr: 186499,
         repo: 'QwenLM/qwen-code',
         prClone: repoDir,
         model: 'qwen3-coder-plus',
         upstreamUrl: 'https://api.example.test/v1',
-        outDir: join(root, 'out'),
+        outDir: join(root, 'out-long'),
         skipPrepare: true,
         contextPath: ctxPath,
         contextSha256: sha256Text(ctxText),
         skipGuard: true,
         enableDepGateway: true,
-        env: { REVIEW_OPENAI_API_KEY: 'dummy', PATH: binDir },
+        env: { REVIEW_OPENAI_API_KEY: 'dummy', PATH: binDir, TMPDIR: longTmp },
         homeDir: root,
         platform: 'darwin',
         arch: 'arm64',
         standardBinDirs: [binDir],
         assetSearchDirs: [assetsDir],
-        probeCapabilities: () => ({
-          platform: 'darwin',
-          arch: 'arm64',
-          kvmAvailable: false,
-          vfkitAvailable: true,
-          seatbeltEnforcing: true,
-          providerConfigured: false,
-          vfkit: {
-            available: true,
-            vfkitBin: vfBin,
-            vfkitVersion: 'vfkit version: v0.6.4',
-            hasVirtualizationEntitlement: true,
-            seatbeltBinaryOk: true,
-            seatbeltEnforcing: true,
-            reasons: [],
-          },
-        }),
+        probeCapabilities: stubDarwinProbe,
         runRound: async ({ plan }) => {
-          observedPlan = plan;
+          longPlan = plan;
           return {
             ok: true,
             outputStatus: 'complete',
@@ -843,15 +851,59 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
           };
         },
       });
-      expect(res.ok, JSON.stringify(res.errors)).toBe(true);
-      expect(observedPlan).not.toBeNull();
-      expect(observedPlan.socketDir).toMatch(
+      expect(resLong.ok, JSON.stringify(resLong.errors)).toBe(true);
+      expect(longPlan).not.toBeNull();
+      expect(longPlan.socketDir).toMatch(
         /^\/(?:private\/)?tmp\/qc-vm\/p186499-[0-9a-f]{6}\/s$/,
       );
-      for (const sock of observedPlan.ownershipTemplate.socketPaths) {
+      for (const sock of longPlan.ownershipTemplate.socketPaths) {
         expect(Buffer.byteLength(sock)).toBeLessThan(100);
       }
-      rmSync(join('/tmp/qc-vm', res.runId), { recursive: true, force: true });
+      rmSync(dirname(longPlan.socketDir), { recursive: true, force: true });
+
+      // 2. Short redirected TMPDIR (e.g. sandboxed temp dir) is honored rather than overridden
+      const shortTmp = makeTempDir('sb-');
+      let shortPlan = null;
+      const resShort = await runLocalMicrovmRound({
+        pr: 186499,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'https://api.example.test/v1',
+        outDir: join(root, 'out-short'),
+        skipPrepare: true,
+        contextPath: ctxPath,
+        contextSha256: sha256Text(ctxText),
+        skipGuard: true,
+        enableDepGateway: true,
+        env: { REVIEW_OPENAI_API_KEY: 'dummy', PATH: binDir, TMPDIR: shortTmp },
+        homeDir: root,
+        platform: 'darwin',
+        arch: 'arm64',
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubDarwinProbe,
+        runRound: async ({ plan }) => {
+          shortPlan = plan;
+          return {
+            ok: true,
+            outputStatus: 'complete',
+            teardownStatus: 'destroyed',
+            checkExitCode: 0,
+            sourceRootfsUnchanged: true,
+            errors: [],
+          };
+        },
+      });
+      expect(resShort.ok, JSON.stringify(resShort.errors)).toBe(true);
+      expect(shortPlan).not.toBeNull();
+      expect(shortPlan.socketDir.startsWith(join(shortTmp, 'qc-vm'))).toBe(
+        true,
+      );
+      for (const sock of shortPlan.ownershipTemplate.socketPaths) {
+        expect(Buffer.byteLength(sock)).toBeLessThan(103);
+      }
+      rmSync(dirname(shortPlan.socketDir), { recursive: true, force: true });
     },
   );
 });

@@ -866,7 +866,7 @@ no `executionApproval`, and relies on the host launcher's
    convert it offline with `<trusted-clone>/scripts/verify-pr-vm-image.mjs`
    using the `build-golden` subcommand (`--from-docker-image`, `--out`,
    `--manifest-out`, and matching `--approved-root`). Store the golden kernel
-   (`golden-vmlinuz` or `golden-vmlinuz-virt`), golden rootfs
+   (`golden-vmlinuz`, `golden-vmlinuz-virt`, or `golden-Image`), golden rootfs
    (`golden-node22.ext4`), and manifest (`golden-node22.manifest.json`) in
    `~/.local/share/qwen-verify/vm/` or `/var/lib/qwen-verify/vm/` (or set
    `QWEN_VERIFY_VM_ASSETS_DIR`, `QWEN_VERIFY_VM_KERNEL`, and

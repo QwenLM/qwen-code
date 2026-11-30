@@ -1780,19 +1780,200 @@ describe('verify-pr-vm-host asset staging, rollback, and runner integration', ()
         }),
       ).toThrow(/positive integer/);
 
-      // macOS defaults recognize golden-Image and never dereference untrusted symlinks
-      // or explicit --vfkit-bin symlinks (only auto-discovered standard Homebrew Cellar links).
+      // macOS defaults & probeHostCapabilities: un-gated cross-platform Homebrew
+      // Cellar layout tests pinning withinDir, basename, executable-mode, and
+      // explicit-override symlink refusal on every CI lane.
       const macAssets = join(root, 'mac-assets');
       mkdirSync(macAssets, { mode: 0o700 });
       const macKernel = join(macAssets, 'golden-Image');
       writeFileSync(macKernel, 'arm64-image', { mode: 0o444 });
+
+      const fakeBrew = join(root, 'fake-brew');
+      const fakeBrewBin = join(fakeBrew, 'bin');
+      const fakeCellarVfBin = join(fakeBrew, 'Cellar', 'vfkit', '0.6.4', 'bin');
+      const fakeCellarOtherBin = join(
+        fakeBrew,
+        'Cellar',
+        'other',
+        '1.0.0',
+        'bin',
+      );
+      mkdirSync(fakeBrewBin, { recursive: true, mode: 0o700 });
+      mkdirSync(fakeCellarVfBin, { recursive: true, mode: 0o700 });
+      mkdirSync(fakeCellarOtherBin, { recursive: true, mode: 0o700 });
+      const cellarRealVfkit = join(fakeCellarVfBin, 'vfkit');
+      writeFileSync(
+        cellarRealVfkit,
+        '#!/bin/sh\necho "vfkit version: v0.6.4"\n',
+        { mode: 0o755 },
+      );
+      const brewSymVfkit = join(fakeBrewBin, 'vfkit');
+      symlinkSync(cellarRealVfkit, brewSymVfkit);
+
+      // (a) Valid Homebrew Cellar symlink resolves in BOTH discoverLocalVmDefaults and probeHostCapabilities
+      const dMacBrew = discoverLocalVmDefaults({
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { PATH: fakeBrewBin },
+        homeDir: root,
+        standardBinDirs: [fakeBrewBin],
+        assetSearchDirs: [macAssets],
+        homebrewPrefixes: [fakeBrew],
+      });
+      expect(dMacBrew.kernelPath).toBe(macKernel);
+      expect(dMacBrew.vfkitBin).toBe(cellarRealVfkit);
+
+      const probeBrew = probeHostCapabilities({
+        platform: 'darwin',
+        arch: 'arm64',
+        envPath: fakeBrewBin,
+        homebrewPrefixes: [fakeBrew],
+        sandboxExecBin: join(root, 'no-sb'),
+        codesignBin: join(root, 'no-cs'),
+      });
+      expect(probeBrew.vfkit.vfkitBin).toBe(cellarRealVfkit);
+      expect(probeBrew.vfkit.reasons).not.toContain(
+        'vfkit-binary:symlink-refused',
+      );
+
+      // (b) Explicit vfkitBin symlink stays verbatim & refused by probeHostCapabilities
+      const dMacExplicit = discoverLocalVmDefaults({
+        platform: 'darwin',
+        arch: 'arm64',
+        vfkitBin: brewSymVfkit,
+        env: { PATH: fakeBrewBin },
+        homeDir: root,
+        standardBinDirs: [fakeBrewBin],
+        assetSearchDirs: [macAssets],
+        homebrewPrefixes: [fakeBrew],
+      });
+      expect(dMacExplicit.vfkitBin).toBe(brewSymVfkit);
+      const probeExplicit = probeHostCapabilities({
+        platform: 'darwin',
+        arch: 'arm64',
+        vfkitBin: brewSymVfkit,
+        envPath: fakeBrewBin,
+        homebrewPrefixes: [fakeBrew],
+        sandboxExecBin: join(root, 'no-sb'),
+        codesignBin: join(root, 'no-cs'),
+      });
+      expect(probeExplicit.vfkit.reasons).toContain(
+        'vfkit-binary:symlink-refused',
+      );
+
+      // (c) Symlink outside Cellar/vfkit, wrong package Cellar, wrong basename, or non-executable
+      // target MUST NOT be resolved (all stay refused as symlink-refused).
+      const outsideTarget = join(root, 'outside-vfkit');
+      writeFileSync(outsideTarget, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const wrongPkgTarget = join(fakeCellarOtherBin, 'vfkit');
+      writeFileSync(wrongPkgTarget, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+      for (const [label, target] of [
+        ['outside-cellar', outsideTarget],
+        ['wrong-cellar-pkg', wrongPkgTarget],
+      ]) {
+        const badPrefix = join(root, `brew-${label}`);
+        const badBin = join(badPrefix, 'bin');
+        mkdirSync(badBin, { recursive: true, mode: 0o700 });
+        mkdirSync(join(badPrefix, 'Cellar', 'vfkit'), {
+          recursive: true,
+          mode: 0o700,
+        });
+        const badSym = join(badBin, 'vfkit');
+        symlinkSync(target, badSym);
+        const dBad = discoverLocalVmDefaults({
+          platform: 'darwin',
+          arch: 'arm64',
+          env: { PATH: badBin },
+          homeDir: root,
+          standardBinDirs: [badBin],
+          assetSearchDirs: [macAssets],
+          homebrewPrefixes: [badPrefix],
+        });
+        expect(dBad.vfkitBin, label).toBe(badSym);
+        const pBad = probeHostCapabilities({
+          platform: 'darwin',
+          arch: 'arm64',
+          envPath: badBin,
+          homebrewPrefixes: [badPrefix],
+          sandboxExecBin: join(root, 'no-sb'),
+          codesignBin: join(root, 'no-cs'),
+        });
+        expect(pBad.vfkit.reasons, label).toContain(
+          'vfkit-binary:symlink-refused',
+        );
+      }
+
+      // Wrong basename INSIDE the same prefix's Cellar/vfkit (pins basename check directly)
+      const wrongBasePrefix = join(root, 'brew-wrong-basename');
+      const wrongBaseBin = join(wrongBasePrefix, 'bin');
+      const wrongBaseCellar = join(
+        wrongBasePrefix,
+        'Cellar',
+        'vfkit',
+        '0.6.4',
+        'bin',
+      );
+      mkdirSync(wrongBaseBin, { recursive: true, mode: 0o700 });
+      mkdirSync(wrongBaseCellar, { recursive: true, mode: 0o700 });
+      const wrongBaseTarget = join(wrongBaseCellar, 'evil');
+      writeFileSync(wrongBaseTarget, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const wrongBaseSym = join(wrongBaseBin, 'vfkit');
+      symlinkSync(wrongBaseTarget, wrongBaseSym);
+      const dWrongBase = discoverLocalVmDefaults({
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { PATH: wrongBaseBin },
+        homeDir: root,
+        standardBinDirs: [wrongBaseBin],
+        assetSearchDirs: [macAssets],
+        homebrewPrefixes: [wrongBasePrefix],
+      });
+      expect(dWrongBase.vfkitBin).toBe(wrongBaseSym);
+      const pWrongBase = probeHostCapabilities({
+        platform: 'darwin',
+        arch: 'arm64',
+        envPath: wrongBaseBin,
+        homebrewPrefixes: [wrongBasePrefix],
+        sandboxExecBin: join(root, 'no-sb'),
+        codesignBin: join(root, 'no-cs'),
+      });
+      expect(pWrongBase.vfkit.reasons).toContain(
+        'vfkit-binary:symlink-refused',
+      );
+
+      // Non-executable regular file inside Cellar/vfkit/bin/vfkit stays unresolved
+      const noExecPrefix = join(root, 'brew-noexec');
+      const noExecBin = join(noExecPrefix, 'bin');
+      const noExecCellar = join(
+        noExecPrefix,
+        'Cellar',
+        'vfkit',
+        '0.6.4',
+        'bin',
+      );
+      mkdirSync(noExecBin, { recursive: true, mode: 0o700 });
+      mkdirSync(noExecCellar, { recursive: true, mode: 0o700 });
+      const noExecReal = join(noExecCellar, 'vfkit');
+      writeFileSync(noExecReal, '#!/bin/sh\nexit 0\n', { mode: 0o644 });
+      const noExecSym = join(noExecBin, 'vfkit');
+      symlinkSync(noExecReal, noExecSym);
+      const dNoExec = discoverLocalVmDefaults({
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { PATH: noExecBin },
+        homeDir: root,
+        standardBinDirs: [noExecBin],
+        assetSearchDirs: [macAssets],
+        homebrewPrefixes: [noExecPrefix],
+      });
+      expect(dNoExec.vfkitBin).toBe(noExecSym);
+
+      // Untrusted directory outside configured homebrewPrefixes is never dereferenced
       const untrustedBinDir = join(root, 'untrusted-bin');
       mkdirSync(untrustedBinDir, { mode: 0o700 });
-      const fakeVfTarget = join(root, 'real-vfkit');
-      writeFileSync(fakeVfTarget, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
       const untrustedVfSym = join(untrustedBinDir, 'vfkit');
-      symlinkSync(fakeVfTarget, untrustedVfSym);
-
+      symlinkSync(cellarRealVfkit, untrustedVfSym);
       const dMacUntrusted = discoverLocalVmDefaults({
         platform: 'darwin',
         arch: 'arm64',
@@ -1800,39 +1981,9 @@ describe('verify-pr-vm-host asset staging, rollback, and runner integration', ()
         homeDir: root,
         standardBinDirs: [untrustedBinDir],
         assetSearchDirs: [macAssets],
+        homebrewPrefixes: [fakeBrew],
       });
-      expect(dMacUntrusted.kernelPath).toBe(macKernel);
-      // Untrusted symlink outside standard Homebrew prefixes is NOT dereferenced
       expect(dMacUntrusted.vfkitBin).toBe(untrustedVfSym);
-
-      // Explicit --vfkit-bin symlink is preserved as-is so probeHostCapabilities refuses it
-      const dMacExplicit = discoverLocalVmDefaults({
-        platform: 'darwin',
-        arch: 'arm64',
-        vfkitBin: '/opt/homebrew/bin/vfkit',
-        env: { PATH: '' },
-        homeDir: root,
-        assetSearchDirs: [macAssets],
-      });
-      expect(dMacExplicit.vfkitBin).toBe('/opt/homebrew/bin/vfkit');
-
-      // On a real macOS host with Homebrew vfkit installed, auto-discovery resolves
-      // /opt/homebrew/bin/vfkit -> /opt/homebrew/Cellar/vfkit/<ver>/bin/vfkit
-      if (
-        process.platform === 'darwin' &&
-        existsSync('/opt/homebrew/bin/vfkit')
-      ) {
-        const dMacBrew = discoverLocalVmDefaults({
-          platform: 'darwin',
-          arch: 'arm64',
-          env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin' },
-          homeDir: root,
-          assetSearchDirs: [macAssets],
-        });
-        expect(dMacBrew.vfkitBin).toMatch(
-          /^\/opt\/homebrew\/Cellar\/vfkit\/[^/]+\/bin\/vfkit$/,
-        );
-      }
     },
   );
 });

@@ -652,6 +652,8 @@ function probeMacVfkit({
   codesignBin = DEFAULT_CODESIGN,
   envBin = DEFAULT_ENV_BIN,
   probeParentDir = tmpdir(),
+  envPath = process.env.PATH ?? '',
+  homebrewPrefixes = DARWIN_HOMEBREW_PREFIXES,
 }) {
   const reasons = [];
   if (platform !== 'darwin' || arch !== 'arm64') {
@@ -673,7 +675,13 @@ function probeMacVfkit({
     reasons.push(`sandbox-exec:${sbCheck.reason}`);
   }
 
-  const resolvedVfkit = vfkitBin ?? findInPath('vfkit');
+  const pathVfkit = vfkitBin ?? findInPath('vfkit', envPath);
+  // Keep explicit --vfkit-bin verbatim (fail-closed on symlinks); only
+  // auto-resolve standard Homebrew wrapper links discovered via PATH.
+  const resolvedVfkit =
+    vfkitBin ??
+    resolveTrustedHomebrewCellarBinary(pathVfkit, 'vfkit', homebrewPrefixes) ??
+    pathVfkit;
   let vfkitVersion = null;
   let hasVirtualizationEntitlement = false;
 
@@ -764,9 +772,14 @@ function parsePositiveEnvInt(label, rawValue) {
   return num;
 }
 
-function resolveTrustedHomebrewCellarBinary(candidate, binaryName) {
+function resolveTrustedHomebrewCellarBinary(
+  candidate,
+  binaryName,
+  homebrewPrefixes = DARWIN_HOMEBREW_PREFIXES,
+) {
   if (!candidate) return null;
-  for (const prefix of DARWIN_HOMEBREW_PREFIXES) {
+  for (const prefix of homebrewPrefixes) {
+    if (!prefix) continue;
     if (candidate !== join(prefix, 'bin', binaryName)) continue;
     try {
       const st = lstatSync(candidate);
@@ -789,7 +802,13 @@ function resolveTrustedHomebrewCellarBinary(candidate, binaryName) {
 
 function findLocalBinary(
   binaryName,
-  { explicitPath, envPath, fallbackDirs, platform = process.platform },
+  {
+    explicitPath,
+    envPath,
+    fallbackDirs,
+    platform = process.platform,
+    homebrewPrefixes = DARWIN_HOMEBREW_PREFIXES,
+  },
 ) {
   if (typeof explicitPath === 'string' && explicitPath.trim() !== '') {
     return explicitPath.trim();
@@ -813,6 +832,7 @@ function findLocalBinary(
       const cellarReal = resolveTrustedHomebrewCellarBinary(
         candidate,
         binaryName,
+        homebrewPrefixes,
       );
       if (cellarReal) {
         return cellarReal;
@@ -863,6 +883,7 @@ export function discoverLocalVmDefaults({
   vmmGid = null,
   standardBinDirs = null,
   assetSearchDirs = null,
+  homebrewPrefixes = DARWIN_HOMEBREW_PREFIXES,
 } = {}) {
   let resolvedHome = homeDir;
   if (resolvedHome === null) {
@@ -902,6 +923,7 @@ export function discoverLocalVmDefaults({
           envPath,
           fallbackDirs: binDirs,
           platform,
+          homebrewPrefixes,
         })
       : null;
 
@@ -1067,6 +1089,8 @@ export function probeHostCapabilities({
   envBin = DEFAULT_ENV_BIN,
   providerConfigured = false,
   probeParentDir = tmpdir(),
+  envPath = process.env.PATH ?? '',
+  homebrewPrefixes = DARWIN_HOMEBREW_PREFIXES,
 } = {}) {
   const firecracker = probeLinuxKvm({
     platform,
@@ -1086,6 +1110,8 @@ export function probeHostCapabilities({
     codesignBin,
     envBin,
     probeParentDir,
+    envPath,
+    homebrewPrefixes,
   });
 
   return {

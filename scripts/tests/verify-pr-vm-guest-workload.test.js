@@ -917,7 +917,7 @@ print(json.dumps({
   );
 
   it.skipIf(process.platform === 'win32')(
-    'resolve_drop_user falls back from node to nobody when QWEN_VERIFY_AGENT_USER is unset, but honors explicit overrides',
+    'resolve_drop_user falls back from node to nobody, skips uid-0 entries, and fails closed on missing or uid-0 explicit QWEN_VERIFY_AGENT_USER',
     () => {
       const pyOut = execFileSync(
         'python3',
@@ -942,11 +942,35 @@ os.environ.pop("QWEN_VERIFY_AGENT_USER", None)
 os.environ.pop("QWEN_VERIFY_KEEP_ROOT", None)
 r_fallback = mod.resolve_drop_user()
 
+# node with uid 0 must be skipped in favor of non-root nobody
+fake_pw["node"] = types.SimpleNamespace(pw_name="node", pw_uid=0, pw_gid=0)
+r_skip_uid0_node = mod.resolve_drop_user()
+
+# Both node and nobody having uid 0 must return None (never return a uid-0 tuple)
+fake_pw["nobody"] = types.SimpleNamespace(pw_name="nobody", pw_uid=0, pw_gid=0)
+r_both_uid0 = mod.resolve_drop_user()
+
+# Normal non-root node takes precedence over nobody
+fake_pw["nobody"] = types.SimpleNamespace(pw_name="nobody", pw_uid=65534, pw_gid=65534)
 fake_pw["node"] = types.SimpleNamespace(pw_name="node", pw_uid=1000, pw_gid=1000)
 r_prefers_node = mod.resolve_drop_user()
 
+# Explicit missing user fails closed instead of silently running as UID 0
 os.environ["QWEN_VERIFY_AGENT_USER"] = "missing-custom-user"
-r_explicit_missing = mod.resolve_drop_user()
+explicit_missing_err = None
+try:
+    mod.resolve_drop_user()
+except RuntimeError as exc:
+    explicit_missing_err = str(exc)
+
+# Explicit uid-0 user fails closed instead of silently running as UID 0
+fake_pw["root"] = types.SimpleNamespace(pw_name="root", pw_uid=0, pw_gid=0)
+os.environ["QWEN_VERIFY_AGENT_USER"] = "root"
+explicit_uid0_err = None
+try:
+    mod.resolve_drop_user()
+except RuntimeError as exc:
+    explicit_uid0_err = str(exc)
 
 os.environ.pop("QWEN_VERIFY_AGENT_USER", None)
 os.environ["QWEN_VERIFY_KEEP_ROOT"] = "1"
@@ -954,8 +978,11 @@ r_keep_root = mod.resolve_drop_user()
 
 print(json.dumps({
     "fallback": list(r_fallback) if r_fallback else None,
+    "skipUid0Node": list(r_skip_uid0_node) if r_skip_uid0_node else None,
+    "bothUid0": list(r_both_uid0) if r_both_uid0 else None,
     "prefersNode": list(r_prefers_node) if r_prefers_node else None,
-    "explicitMissing": list(r_explicit_missing) if r_explicit_missing else None,
+    "explicitMissingErr": explicit_missing_err,
+    "explicitUid0Err": explicit_uid0_err,
     "keepRoot": list(r_keep_root) if r_keep_root else None,
 }))`,
         ],
@@ -963,8 +990,11 @@ print(json.dumps({
       );
       const parsed = JSON.parse(pyOut);
       expect(parsed.fallback).toEqual(['nobody', 65534, 65534]);
+      expect(parsed.skipUid0Node).toEqual(['nobody', 65534, 65534]);
+      expect(parsed.bothUid0).toBeNull();
       expect(parsed.prefersNode).toEqual(['node', 1000, 1000]);
-      expect(parsed.explicitMissing).toBeNull();
+      expect(parsed.explicitMissingErr).toMatch(/does not exist.*refusing/);
+      expect(parsed.explicitUid0Err).toMatch(/resolves to uid 0.*refusing/);
       expect(parsed.keepRoot).toBeNull();
     },
   );

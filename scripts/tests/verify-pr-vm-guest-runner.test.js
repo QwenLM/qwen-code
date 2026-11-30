@@ -2709,9 +2709,9 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
-    'ignores inactive built-in kernel tunnel placeholders (e.g. DOWN sit0) while failing closed on UP tunnels, hardware-backed tunnels, ethernet types, missing sysfs metadata, and eth0',
+    'ignores only DOWN non-Ethernet device-less members of the exact-ARPHRD kernel tunnel allowlist while failing closed on dangling/inaccessible device symlinks, UP tunnels, wrong ARPHRD, and non-members (tun0/gretap0/erspan0/eth0)',
     () => {
-      const root = makeTempDir('vgr-sit0-');
+      const root = makeTempDir('vgr-tun-');
       const mounts = join(root, 'mounts');
       writeFileSync(mounts, 'proc /proc proc rw 0 0\n');
 
@@ -2732,56 +2732,102 @@ print(json.dumps(mod.inspect_guest_isolation(${JSON.stringify(netDir)}, ${JSON.s
         return JSON.parse(r.stdout);
       };
 
-      // 1. Inactive DOWN sit0 (ARPHRD_SIT=776, IFF_NOARP=0x80, no /device) -> allowed
-      const dOk = join(root, 'net-sit0-down');
-      mkdirSync(join(dOk, 'lo'), { recursive: true });
-      mkdirSync(join(dOk, 'sit0'), { recursive: true });
-      writeFileSync(join(dOk, 'sit0', 'flags'), '0x80\n');
-      writeFileSync(join(dOk, 'sit0', 'type'), '776\n');
-      const okRes = inspect(dOk);
-      expect(okRes.noNic).toBe(true);
-      expect(okRes.nonLoopbackInterfaces).toEqual([]);
-      expect(okRes.ignoredInactiveKernelTunnels).toEqual(['sit0']);
+      // 1. Every allowlisted L3 kernel tunnel placeholder passes ONLY with its exact ARPHRD, DOWN, and no device
+      const allowlisted = [
+        ['sit0', 776],
+        ['tunl0', 768],
+        ['ip6tnl0', 769],
+        ['gre0', 778],
+        ['ip6gre0', 823],
+        ['ip_vti0', 768],
+        ['ip6_vti0', 769],
+      ];
+      for (const [iface, arphrd] of allowlisted) {
+        const dOk = join(root, `net-ok-${iface}`);
+        mkdirSync(join(dOk, 'lo'), { recursive: true });
+        mkdirSync(join(dOk, iface), { recursive: true });
+        writeFileSync(join(dOk, iface, 'flags'), '0x80\n');
+        writeFileSync(join(dOk, iface, 'type'), `${arphrd}\n`);
+        const okRes = inspect(dOk);
+        expect(okRes.noNic, iface).toBe(true);
+        expect(okRes.nonLoopbackInterfaces, iface).toEqual([]);
+        expect(okRes.ignoredInactiveKernelTunnels, iface).toEqual([iface]);
 
-      // 2. UP sit0 (IFF_UP=0x1 set: 0x81) -> refused fail-closed
-      const dUp = join(root, 'net-sit0-up');
-      mkdirSync(join(dUp, 'lo'), { recursive: true });
-      mkdirSync(join(dUp, 'sit0'), { recursive: true });
-      writeFileSync(join(dUp, 'sit0', 'flags'), '0x81\n');
-      writeFileSync(join(dUp, 'sit0', 'type'), '776\n');
-      const upRes = inspect(dUp);
-      expect(upRes.noNic).toBe(false);
-      expect(upRes.nonLoopbackInterfaces).toEqual(['sit0']);
+        // UP (IFF_UP=0x1 set) -> fail-closed
+        const dUp = join(root, `net-up-${iface}`);
+        mkdirSync(join(dUp, 'lo'), { recursive: true });
+        mkdirSync(join(dUp, iface), { recursive: true });
+        writeFileSync(join(dUp, iface, 'flags'), '0x81\n');
+        writeFileSync(join(dUp, iface, 'type'), `${arphrd}\n`);
+        expect(inspect(dUp).noNic, `${iface}:UP`).toBe(false);
 
-      // 3. sit0 with backing /device -> refused fail-closed
-      const dDev = join(root, 'net-sit0-dev');
-      mkdirSync(join(dDev, 'lo'), { recursive: true });
-      mkdirSync(join(dDev, 'sit0', 'device'), { recursive: true });
-      writeFileSync(join(dDev, 'sit0', 'flags'), '0x80\n');
-      writeFileSync(join(dDev, 'sit0', 'type'), '776\n');
-      expect(inspect(dDev).noNic).toBe(false);
+        // Wrong ARPHRD (e.g. Ethernet=1 or mismatched tunnel type) -> fail-closed
+        const dWrongType = join(root, `net-wrongtype-${iface}`);
+        mkdirSync(join(dWrongType, 'lo'), { recursive: true });
+        mkdirSync(join(dWrongType, iface), { recursive: true });
+        writeFileSync(join(dWrongType, iface, 'flags'), '0x80\n');
+        writeFileSync(join(dWrongType, iface, 'type'), `${arphrd + 1}\n`);
+        expect(inspect(dWrongType).noNic, `${iface}:wrong-arphrd`).toBe(false);
+      }
 
-      // 4. sit0 claiming Ethernet ARP type (1) -> refused fail-closed
-      const dEthType = join(root, 'net-sit0-ethtype');
-      mkdirSync(join(dEthType, 'lo'), { recursive: true });
-      mkdirSync(join(dEthType, 'sit0'), { recursive: true });
-      writeFileSync(join(dEthType, 'sit0', 'flags'), '0x80\n');
-      writeFileSync(join(dEthType, 'sit0', 'type'), '1\n');
-      expect(inspect(dEthType).noNic).toBe(false);
+      // 2. N1 regression: backing device directory, DANGLING symlink, and EACCES-protected
+      // device target must all fail closed via lstat (os.path.exists previously failed open).
+      const dDevDir = join(root, 'net-sit0-dev-dir');
+      mkdirSync(join(dDevDir, 'lo'), { recursive: true });
+      mkdirSync(join(dDevDir, 'sit0', 'device'), { recursive: true });
+      writeFileSync(join(dDevDir, 'sit0', 'flags'), '0x80\n');
+      writeFileSync(join(dDevDir, 'sit0', 'type'), '776\n');
+      expect(inspect(dDevDir).noNic).toBe(false);
 
-      // 5. sit0 missing flags/type metadata -> refused fail-closed
+      const dDangling = join(root, 'net-sit0-dev-dangling');
+      mkdirSync(join(dDangling, 'lo'), { recursive: true });
+      mkdirSync(join(dDangling, 'sit0'), { recursive: true });
+      symlinkSync(
+        join(root, 'nonexistent-pci-device'),
+        join(dDangling, 'sit0', 'device'),
+      );
+      writeFileSync(join(dDangling, 'sit0', 'flags'), '0x80\n');
+      writeFileSync(join(dDangling, 'sit0', 'type'), '776\n');
+      expect(inspect(dDangling).noNic).toBe(false);
+
+      const sealedDir = join(root, 'sealed-pci');
+      mkdirSync(sealedDir, { mode: 0o700 });
+      const sealedTarget = join(sealedDir, 'dev');
+      writeFileSync(sealedTarget, 'pci\n');
+      chmodSync(sealedDir, 0o000);
+      try {
+        const dInacc = join(root, 'net-sit0-dev-inacc');
+        mkdirSync(join(dInacc, 'lo'), { recursive: true });
+        mkdirSync(join(dInacc, 'sit0'), { recursive: true });
+        symlinkSync(sealedTarget, join(dInacc, 'sit0', 'device'));
+        writeFileSync(join(dInacc, 'sit0', 'flags'), '0x80\n');
+        writeFileSync(join(dInacc, 'sit0', 'type'), '776\n');
+        expect(inspect(dInacc).noNic).toBe(false);
+      } finally {
+        chmodSync(sealedDir, 0o700);
+      }
+
+      // 3. Missing flags/type metadata -> fail-closed
       const dNoMeta = join(root, 'net-sit0-nometa');
       mkdirSync(join(dNoMeta, 'lo'), { recursive: true });
       mkdirSync(join(dNoMeta, 'sit0'), { recursive: true });
       expect(inspect(dNoMeta).noNic).toBe(false);
 
-      // 6. DOWN eth0 -> refused fail-closed
-      const dEth0 = join(root, 'net-eth0-down');
-      mkdirSync(join(dEth0, 'lo'), { recursive: true });
-      mkdirSync(join(dEth0, 'eth0'), { recursive: true });
-      writeFileSync(join(dEth0, 'eth0', 'flags'), '0x1002\n');
-      writeFileSync(join(dEth0, 'eth0', 'type'), '1\n');
-      expect(inspect(dEth0).noNic).toBe(false);
+      // 4. Non-members (even DOWN and device-less): tun0 (ARPHRD_NONE=65534),
+      // gretap0/erspan0/eth0 (ARPHRD_ETHER=1) -> all refused fail-closed.
+      for (const [iface, flags, arphrd] of [
+        ['tun0', '0x80', 65534],
+        ['gretap0', '0x80', 1],
+        ['erspan0', '0x80', 1],
+        ['eth0', '0x1002', 1],
+      ]) {
+        const dNon = join(root, `net-nonmember-${iface}`);
+        mkdirSync(join(dNon, 'lo'), { recursive: true });
+        mkdirSync(join(dNon, iface), { recursive: true });
+        writeFileSync(join(dNon, iface, 'flags'), `${flags}\n`);
+        writeFileSync(join(dNon, iface, 'type'), `${arphrd}\n`);
+        expect(inspect(dNon).noNic, `non-member:${iface}`).toBe(false);
+      }
     },
   );
 });

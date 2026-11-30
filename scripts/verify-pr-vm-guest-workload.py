@@ -366,9 +366,11 @@ def ensure_traverse_ancestors(target_dir):
 def resolve_drop_user():
     """Returns `(pw_name, uid, gid)` when running as guest root with a non-root user.
 
-    Honors explicit `QWEN_VERIFY_AGENT_USER` when set; otherwise prefers `node`
-    (Debian Bookworm Node images) and falls back to `nobody` (Alpine/minimal
-    images) so untrusted PR code does not silently execute as guest UID 0.
+    When `QWEN_VERIFY_AGENT_USER` is explicitly set (non-empty), fails closed
+    with RuntimeError if that account does not exist or resolves to UID 0 so an
+    explicit privilege-drop request can never silently run as guest root. When
+    unset, prefers `node` (Debian Bookworm Node images) and falls back to
+    `nobody` (Alpine/minimal images). Set `QWEN_VERIFY_KEEP_ROOT=1` to opt out.
     """
     if os.geteuid() != 0:
         return None
@@ -376,10 +378,23 @@ def resolve_drop_user():
         return None
     explicit = os.environ.get("QWEN_VERIFY_AGENT_USER")
     if explicit is not None:
-        candidates = (explicit.strip(),) if explicit.strip() else ()
-    else:
-        candidates = ("node", "nobody")
-    for username in candidates:
+        username = explicit.strip()
+        if not username:
+            raise RuntimeError(
+                "QWEN_VERIFY_AGENT_USER is empty; set a non-root username or QWEN_VERIFY_KEEP_ROOT=1"
+            )
+        try:
+            pw = pwd.getpwnam(username)
+        except KeyError as exc:
+            raise RuntimeError(
+                f"QWEN_VERIFY_AGENT_USER={username!r} does not exist in guest image; refusing to run as guest root"
+            ) from exc
+        if pw.pw_uid == 0:
+            raise RuntimeError(
+                f"QWEN_VERIFY_AGENT_USER={username!r} resolves to uid 0; refusing to run as guest root"
+            )
+        return (pw.pw_name, pw.pw_uid, pw.pw_gid)
+    for username in ("node", "nobody"):
         try:
             pw = pwd.getpwnam(username)
         except KeyError:
@@ -1280,7 +1295,10 @@ def run_workload():
 
     # 3. Write clean agent-home settings.json and drop guest root when available
     qwen_home, _ = write_agent_settings(agent_home, model=model, base_url=base_url)
-    drop_user = resolve_drop_user()
+    try:
+        drop_user = resolve_drop_user()
+    except Exception as exc:
+        return fail_closed(f"failed to resolve non-root agent user: {exc}")
     popen_user_kwargs = {}
     agent_user_name = os.environ.get("USER", "root")
     if drop_user is not None:
