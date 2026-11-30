@@ -192,6 +192,8 @@ export class ToolCallEvent implements BaseTelemetryEvent {
   function_name: string;
   function_args: Record<string, unknown>;
   duration_ms: number;
+  /** Part of duration_ms already measured by child calls. Absent if unknown. */
+  duration_overlap_ms?: number;
   /**
    * Epoch ms at which `duration_ms` started counting: when the call was
    * scheduled, before any approval wait. Set only when the producer measured
@@ -247,6 +249,8 @@ export class ToolCallEvent implements BaseTelemetryEvent {
         ? { ...STRUCTURED_OUTPUT_REDACTED_ARGS }
         : call.request.args;
     this.duration_ms = call.durationMs ?? 0;
+    const overlap = call.invocation?.getDurationOverlapMs?.();
+    if (overlap !== undefined) this.duration_overlap_ms = overlap;
     if (call.startTime !== undefined) this.started_at_ms = call.startTime;
     this.status = call.status;
     this.execution_status = call.response.executionStatus;

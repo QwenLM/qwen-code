@@ -22,7 +22,7 @@ The panel itself had also grown by accretion:
 - Organize the panel around three questions: how many tokens, where did the time go, and how well did the models run.
 - Show each figure once, and keep the resting state calm.
 - Lose no information the panel showed before.
-- Need no daemon or SDK change.
+- Preserve existing stats fields. Add optional timing fields for tool calls whose overlap is measured.
 
 ## Non-goals
 
@@ -32,31 +32,31 @@ The panel itself had also grown by accretion:
 
 ## Design
 
-The panel is renamed "Usage & Time" (zh-CN "用量与耗时") and has a hero row and three sections, in this order: Tokens, Model performance, Time. Each section follows the same pattern: a title, one composition bar with a legend, then rows ranked by share. Each row shows a name, a gray caption, a value, a percentage and a thin share bar.
+The panel is renamed "Usage & Time" (zh-CN "用量与耗时") and has a hero row and three sections ordered Tokens, Model performance, and Time. Tokens and Time each show a composition bar with a legend and ranked rows. Each ranked row shows a name, a gray caption, a value, a percentage and a thin share bar.
 
 ### Hero
 
-Three figures, one per section: total tokens, output speed with the average first-token time as its caption, and total time (API plus tool time). Output speed is the session-wide rate across timed requests, as the old overview computed it, and is omitted when no request was timed. The refresh button and the "Updated" time sit above them.
+The hero shows total tokens, output speed with average first-token time, and API plus attributed tool time. The panel labels the time figure "Attributed time" when part of the tool time cannot be assigned. Output speed uses the session-wide rate across timed requests and is omitted when no request was timed. The refresh button and the "Updated" time sit above them.
 
 The session success rate is not shown. Failures matter per model, so each model's row in Model performance carries its own success count and level icon.
 
 ### Tokens
 
-- The bar splits the session's tokens into cache hits, uncached input and output. The legend gives each count, the cache rate and reasoning.
+- The heading shows the session's total input. The bar splits the session's tokens into cache hits, uncached input and output. The legend gives each count, the cache rate and reasoning.
 - A "By model / By agent" toggle switches the rows. It is shown only when the snapshot carries per-agent sources. It is a two-button `aria-pressed` group, like the speed/first-token toggle in the trend.
 - Model rows show the model's cache rate as the caption. Agent rows show the agent type when it differs from the name. Main Agent comes first and is derived as before: session totals minus every source, normalized and floored at zero.
 - Opening a row shows its input (with cache rate), cached count, output and reasoning. Rows are `<details>` elements, so they work with the keyboard and need no tooltip.
 
 ### Time
 
-- The bar splits time into API and tools.
+- The bar splits attributed time into API and tools.
   - API time is the sum of every model's `api.totalLatencyMs`.
-  - Tool time is the sum of `tools.byName[*].durationMs`, without the `agent`, `workflow` and `advisor` tools.
+  - Ordinary tools contribute their recorded call duration, which includes any wait for approval. Calls that wrap nested runs contribute their measured non-overlapping duration.
 - The section header shows the total.
 - The rows rank model requests and tools together by duration, so the single largest cost is always first. Model rows keep their model color and a round swatch. Tool rows use a neutral color and a square swatch.
-- Tool rows show their call count, plus a warning-colored failure count when there are failures. Opening a tool row shows the wire name, average duration and successes.
+- Tool rows show their call count, plus a warning-colored failure count when there are failures. Opening a tool row shows the wire name, average recorded call duration and successes.
 - The five longest rows show first. A "Show N more · duration" button reveals the rest.
-- When any of those three tools ran, a note gives their call count and duration and says why they are not added.
+- "Excluded tool time" shows known overlap and unallocated time separately. Expanding it shows each affected tool's call count, failures, and average recorded call duration. A note explains that tool durations include time spent waiting for approval.
 
 ### Model performance
 
@@ -65,54 +65,45 @@ The session success rate is not shown. Failures matter per model, so each model'
 - Failure kinds stay visible whenever there are failures.
 - A "Speed spread and trend" disclosure, closed by default, shows each model's speed spread and the existing trend chart.
 
-### Why nested-run tools are excluded
+### How nested tool time is attributed
 
-Three facts hold in core telemetry:
+The optional `tools.byName[*].timing` fields count only calls for which the daemon knows the overlap. `attributedMs` is measured time outside that overlap. `overlapMs` is the portion also recorded on child calls, which can themselves have unallocated time. The difference between the raw `durationMs` and those two fields remains unallocated. The raw duration and call counts are retained for diagnostics.
 
-- A subagent's model requests are recorded with its `subagent_name` and added to the model totals, so they are already in API time.
-- A subagent's tool calls go through `CoreToolScheduler` with the parent session id, so they are already in tool time.
-- The `agent` tool's own duration spans the whole subagent run.
-
-Adding all three counts subagent work twice. In a session with 7m 30s of API time, 4m 00s of tool time and a 3m 20s subagent run, the tool share would read 49% instead of 35%. The same holds for two other tools:
-
-- A foreground `workflow` call waits for its run, whose agents report their own requests and tool calls.
-- `advisor` runs one forked model request, recorded under the `advisor` source.
-
-`tool_call` is not excluded, because the scheduler runs and records the underlying tool itself. A tool that runs in the background returns quickly, so excluding it loses almost nothing.
+- A foreground external agent contributes its measured call duration when its inner work is absent from the parent stats.
+- A native `agent`, `workflow` or `advisor` call can include model requests and tool calls that appear independently. Without measured overlap, its wrapper duration stays visible as unallocated. The API and tool rows still include any independently recorded work.
+- On the ACP Code Mode path, the daemon subtracts the union of the recorded child tool intervals from the parent `exec` call. Child tool rows retain their own duration. An `exec` call without child tool calls can contribute its full recorded duration when timing confirms there was no overlap.
 
 ### Why the denominator is API plus tools
 
-The percentages use API time plus tool time as 100%, the same base as `/stats`. Session duration is not used, for two reasons:
+The percentages use API time plus attributed tool time as 100%. Parallel tools and subagents can push the sum above the elapsed time, which also includes periods spent waiting for the user.
 
-- Parallel tool calls and subagents make the summed time exceed the elapsed time.
-- Elapsed time includes time spent waiting for the user.
-
-The header therefore says "11m 30s total" rather than a share of the session.
+The header shows "11m 30s total" when all measured time is assigned, or "11m 30s attributed" when it is accompanied by unallocated tool time.
 
 ## Legacy daemons
 
-- Without `tools.byName`, tool time falls back to `tools.totalDurationMs`, which still includes subagent runs. The time rows then list only models.
+- Without per-call overlap timing, legacy wrapper durations are shown as unallocated and ordinary tools keep their recorded durations. The historical `task` name follows the `agent` rules and keeps its original name in the details.
+- Without `tools.byName`, the daemon's aggregate tool duration is shown as unallocated and the ranked rows list only models.
 - Without `sources`, the By model / By agent toggle is not shown.
 - Without timing samples, the speed disclosure is not shown.
 - An older daemon's generation-window speed rule applies unchanged.
 
 ## What moved
 
-| Before                                           | After                                                                 |
-| ------------------------------------------------ | --------------------------------------------------------------------- |
-| Overview input with cache, output with reasoning | Token bar and legend                                                  |
-| Overview success rate                            | Removed; per-model successes in Model performance                     |
-| Overview session output speed and first token    | Hero; per-model values in Model performance                           |
-| Speed trend section                              | Inside "Speed spread and trend", closed by default                    |
-| Model share bar and legend                       | Token rows (By model)                                                 |
-| Model card timing grid                           | Model performance rows                                                |
-| Model card speed spread                          | Inside "Speed spread and trend"                                       |
-| Model card failure kinds                         | Model performance rows, only when present                             |
-| Model card input/output, reasoning tooltip       | Token row details                                                     |
-| By agent section                                 | Token rows (By agent)                                                 |
-| Tools section (calls, success rate, average)     | Time rows: total, calls, failures; details show average and successes |
-| "No tool calls yet" message                      | Removed; the tool share reads 0                                       |
-| —                                                | API vs tool time bar (new)                                            |
+| Before                                           | After                                              |
+| ------------------------------------------------ | -------------------------------------------------- |
+| Overview input with cache, output with reasoning | Tokens heading, bar and legend                     |
+| Overview success rate                            | Removed; per-model successes in Model performance  |
+| Overview session output speed and first token    | Hero; per-model values in Model performance        |
+| Speed trend section                              | Inside "Speed spread and trend", closed by default |
+| Model share bar and legend                       | Token rows (By model)                              |
+| Model card timing grid                           | Model performance rows                             |
+| Model card speed spread                          | Inside "Speed spread and trend"                    |
+| Model card failure kinds                         | Model performance rows, only when present          |
+| Model card input/output, reasoning tooltip       | Token row details                                  |
+| By agent section                                 | Token rows (By agent)                              |
+| Tools section (calls, success rate, average)     | Time rows and excluded tool details                |
+| "No tool calls yet" message                      | Removed; the tool share reads 0                    |
+| —                                                | API vs tool time bar (new)                         |
 
 The session-wide success rate was dropped on purpose: a failure is worth acting on only when you know which model failed, and the per-model counts show that.
 
@@ -125,18 +116,18 @@ The session-wide success rate was dropped on purpose: a failure is worth acting 
 
 - Unit tests (`TokenUsagePanel.test.tsx`) cover:
   - the hero, the token split, model and agent rows, and the legacy normalization cases;
-  - the time ranking, the subagent exclusion, missing per-tool details, zero time and the "show more" button;
+  - the time ranking, measured and unallocated wrapper time, missing per-tool details, zero time and the "show more" button;
   - the timing grid, success levels, colors and the speed disclosure;
   - the unchanged polling, error and session-mismatch behavior.
-- The Playwright smoke spec (`web-shell.token-usage.spec.ts`) checks rendered values, color consistency between the sections, contrast, focus rings and no horizontal overflow. It runs at 1200 px and 390 px, in English and Chinese, and in light and dark themes, and at the minimum panel width.
+- The Playwright smoke spec (`web-shell.token-usage.spec.ts`) checks the visible input total, attributed tool time, excluded tool details, and the approval note. It also checks color consistency between sections, contrast, focus rings and horizontal overflow at 1200 px, 390 px and the minimum panel width, in English and Chinese and in light and dark themes.
 
 ## Acceptance criteria
 
-- Opening the panel shows total tokens, output speed, total time and the API vs tool time split, with nothing expanded.
-- The tool share leaves out the `agent`, `workflow` and `advisor` tools, and a note explains this when any of them ran.
+- Opening the panel shows total tokens, total input, output speed, time, and the API vs tool time split, with nothing expanded.
+- The tool share includes measured external agent time and measured `exec` time after subtracting child overlap. The panel labels partial totals and shows overlap and unallocated time for each affected tool on demand.
 - Each figure appears once. Every figure from the old panel is reachable, except the session-wide success rate.
 - The panel fits the minimum panel width without horizontal overflow.
 
 ## Follow-up
 
-- Align `/stats` Performance (Web Shell and TUI) with the same exclusion.
+- Align `/stats` Performance (Web Shell and TUI) with the same attribution.

@@ -46,6 +46,7 @@
 .viewToggle > button:focus-visible,
 .moreButton:focus-visible,
 .disclosureButton:focus-visible,
+.note > summary:focus-visible,
 .rowHead:focus-visible {
   outline: 2px solid var(--foreground);
   outline-offset: 2px;
@@ -352,14 +353,37 @@ details.row > .rowHead {
   color: var(--foreground);
 }
 
+.approvalNote,
 .note {
   margin: 10px 0 0;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--muted);
   color: var(--usage-secondary);
   font-size: 11.5px;
   line-height: 1.5;
+}
+
+.note {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--muted);
+}
+
+.note > summary {
+  cursor: pointer;
+}
+
+.note > p,
+.note > ul {
+  margin: 8px 0 0;
+}
+
+.note > ul {
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.note li + li {
+  margin-top: 8px;
 }
 
 .collapseIcon {

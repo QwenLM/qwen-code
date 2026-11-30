@@ -39,10 +39,13 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
       ? `All ${v?.requests ?? 0} requests succeeded`
       : `${v?.failed} of ${v?.requests ?? 0} requests failed`,
   'tokenUsage.totalTime': 'Total time',
+  'tokenUsage.attributedTime': 'Attributed time',
   'tokenUsage.tokens': 'Tokens',
+  'tokenUsage.inputTotal': (v) => `Input: ${v?.count ?? 0}`,
   'tokenUsage.time': 'Time',
   'tokenUsage.performance': 'Model performance',
   'tokenUsage.timeTotal': (v) => `${v?.duration ?? ''} total`,
+  'tokenUsage.attributedTimeTotal': (v) => `${v?.duration ?? ''} attributed`,
   'tokenUsage.tokenComposition': (v) =>
     `Input ${v?.input ?? 0} (cache rate: ${v?.percent ?? '0.0'}%) · Output ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) => `Uncached input: ${v?.count ?? 0}`,
@@ -62,11 +65,20 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.failedCount': (v) => `${v?.count ?? 0} failed`,
   'tokenUsage.toolDetail': (v) =>
     `${v?.name ?? ''} · avg ${v?.duration ?? ''} · ${v?.success ?? 0}/${v?.count ?? 0} succeeded`,
+  'tokenUsage.fullToolDetail': (v) =>
+    `${v?.name ?? ''} · ${v?.duration ?? ''} average per full call · ${v?.success ?? 0}/${v?.count ?? 0} succeeded`,
   'tokenUsage.showMore': (v) =>
     `Show ${v?.count ?? 0} more · ${v?.duration ?? ''}`,
   'tokenUsage.showFewer': 'Show fewer',
-  'tokenUsage.nestedRunsNote': (v) =>
-    `Agent, workflow and advisor tools: ${v?.count ?? 0} ${String(v?.count) === '1' ? 'call' : 'calls'}, ${v?.duration ?? ''} in all. The model requests and tool calls inside them are already counted above, so this time is not added again.`,
+  'tokenUsage.approvalTimeNote':
+    'Tool durations include time spent waiting for approval.',
+  'tokenUsage.excludedTime': 'Excluded tool time',
+  'tokenUsage.overlapTime': (v) => `Overlap: ${v?.duration ?? ''}`,
+  'tokenUsage.unallocatedTime': (v) => `Unallocated: ${v?.duration ?? ''}`,
+  'tokenUsage.overlapTimeNote':
+    'Overlapping time was recorded on nested calls. Some of those calls may have unallocated time.',
+  'tokenUsage.unallocatedTimeNote':
+    'Unallocated time may include work already counted elsewhere or work missing from the total.',
   'tokenUsage.cached': 'Cache',
   'tokenUsage.speedDetails': 'Speed spread and trend',
   'tokenUsage.firstTokenDetail': (v) => `First token avg ${v?.duration ?? ''}`,
@@ -124,10 +136,13 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
       ? `${v?.requests ?? 0} 次请求全部成功`
       : `${v?.requests ?? 0} 次请求中 ${v?.failed} 次失败`,
   'tokenUsage.totalTime': '累计耗时',
+  'tokenUsage.attributedTime': '已归类耗时',
   'tokenUsage.tokens': 'Token',
+  'tokenUsage.inputTotal': (v) => `输入：${v?.count ?? 0}`,
   'tokenUsage.time': '耗时',
   'tokenUsage.performance': '模型表现',
   'tokenUsage.timeTotal': (v) => `累计 ${v?.duration ?? ''}`,
+  'tokenUsage.attributedTimeTotal': (v) => `已归类 ${v?.duration ?? ''}`,
   'tokenUsage.tokenComposition': (v) =>
     `输入 ${v?.input ?? 0}（缓存率 ${v?.percent ?? '0.0'}%） · 输出 ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) => `未命中输入：${v?.count ?? 0}`,
@@ -145,11 +160,19 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.failedCount': (v) => `${v?.count ?? 0} 次失败`,
   'tokenUsage.toolDetail': (v) =>
     `${v?.name ?? ''} · 平均 ${v?.duration ?? ''} · 成功 ${v?.success ?? 0}/${v?.count ?? 0}`,
+  'tokenUsage.fullToolDetail': (v) =>
+    `${v?.name ?? ''} · 全程平均 ${v?.duration ?? ''} · 成功 ${v?.success ?? 0}/${v?.count ?? 0}`,
   'tokenUsage.showMore': (v) =>
     `显示其余 ${v?.count ?? 0} 项 · ${v?.duration ?? ''}`,
   'tokenUsage.showFewer': '收起',
-  'tokenUsage.nestedRunsNote': (v) =>
-    `agent、workflow 和 advisor 工具共 ${v?.count ?? 0} 次，${v?.duration ?? ''}。它们内部的模型请求和工具调用已经计入上面各项，这里不再重复计算。`,
+  'tokenUsage.approvalTimeNote': '工具耗时包含等待审批的时间。',
+  'tokenUsage.excludedTime': '未计入的工具耗时',
+  'tokenUsage.overlapTime': (v) => `重叠：${v?.duration ?? ''}`,
+  'tokenUsage.unallocatedTime': (v) => `未归类：${v?.duration ?? ''}`,
+  'tokenUsage.overlapTimeNote':
+    '重叠耗时已记录在嵌套调用中，其中部分耗时可能尚未归类。',
+  'tokenUsage.unallocatedTimeNote':
+    '未归类耗时可能包含已计入其他项目的工作，也可能包含累计耗时中没有记录的工作。',
   'tokenUsage.cached': '缓存',
   'tokenUsage.speedDetails': '速度分布与趋势',
   'tokenUsage.firstTokenDetail': (v) => `首 token 平均 ${v?.duration ?? ''}`,
@@ -206,10 +229,13 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
       ? `Все ${v?.requests ?? 0} ${ruPlural(v?.requests, 'запрос успешен', 'запроса успешны', 'запросов успешны')}`
       : `${v?.failed} из ${v?.requests ?? 0} ${ruPlural(v?.requests, 'запроса', 'запросов', 'запросов')} не удались`,
   'tokenUsage.totalTime': 'Общее время',
+  'tokenUsage.attributedTime': 'Учтённое время',
   'tokenUsage.tokens': 'Токены',
+  'tokenUsage.inputTotal': (v) => `Ввод: ${v?.count ?? 0}`,
   'tokenUsage.time': 'Время',
   'tokenUsage.performance': 'Работа моделей',
   'tokenUsage.timeTotal': (v) => `всего ${v?.duration ?? ''}`,
+  'tokenUsage.attributedTimeTotal': (v) => `учтено ${v?.duration ?? ''}`,
   'tokenUsage.tokenComposition': (v) =>
     `Ввод ${v?.input ?? 0} (доля кэша: ${v?.percent ?? '0.0'}%) · Вывод ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) => `Ввод без кэша: ${v?.count ?? 0}`,
@@ -229,11 +255,20 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.failedCount': (v) => `ошибок: ${v?.count ?? 0}`,
   'tokenUsage.toolDetail': (v) =>
     `${v?.name ?? ''} · в среднем ${v?.duration ?? ''} · успешно ${v?.success ?? 0}/${v?.count ?? 0}`,
+  'tokenUsage.fullToolDetail': (v) =>
+    `${v?.name ?? ''} · в среднем ${v?.duration ?? ''} за полный вызов · успешно ${v?.success ?? 0}/${v?.count ?? 0}`,
   'tokenUsage.showMore': (v) =>
     `Показать ещё ${v?.count ?? 0} · ${v?.duration ?? ''}`,
   'tokenUsage.showFewer': 'Свернуть',
-  'tokenUsage.nestedRunsNote': (v) =>
-    `Инструменты agent, workflow и advisor: ${v?.count ?? 0} ${ruPlural(v?.count, 'вызов', 'вызова', 'вызовов')}, всего ${v?.duration ?? ''}. Запросы к моделям и вызовы инструментов внутри них уже учтены выше, поэтому это время не добавляется повторно.`,
+  'tokenUsage.approvalTimeNote':
+    'Время инструментов включает ожидание подтверждения.',
+  'tokenUsage.excludedTime': 'Время инструментов вне итога',
+  'tokenUsage.overlapTime': (v) => `Пересечение: ${v?.duration ?? ''}`,
+  'tokenUsage.unallocatedTime': (v) => `Не распределено: ${v?.duration ?? ''}`,
+  'tokenUsage.overlapTimeNote':
+    'Пересекающееся время записано для вложенных вызовов. Часть их времени может быть не распределена.',
+  'tokenUsage.unallocatedTimeNote':
+    'Нераспределённое время может включать операции, уже учтённые в других строках, или операции, отсутствующие в итоге.',
   'tokenUsage.cached': 'Кэш',
   'tokenUsage.speedDetails': 'Разброс и динамика скорости',
   'tokenUsage.firstTokenDetail': (v) =>

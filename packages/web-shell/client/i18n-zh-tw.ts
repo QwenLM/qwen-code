@@ -3903,10 +3903,13 @@ export const ZH_TW: Record<string, MessageValue> = {
       ? `${v?.requests ?? 0} 次請求全部成功`
       : `${v?.requests ?? 0} 次請求中 ${v?.failed} 次失敗`,
   'tokenUsage.totalTime': '累計耗時',
+  'tokenUsage.attributedTime': '已歸類耗時',
   'tokenUsage.tokens': 'Token',
+  'tokenUsage.inputTotal': (v) => `輸入：${v?.count ?? 0}`,
   'tokenUsage.time': '耗時',
   'tokenUsage.performance': '模型表現',
   'tokenUsage.timeTotal': (v) => `累計 ${v?.duration ?? ''}`,
+  'tokenUsage.attributedTimeTotal': (v) => `已歸類 ${v?.duration ?? ''}`,
   'tokenUsage.tokenComposition': (v) =>
     `輸入 ${v?.input ?? 0}（快取率 ${v?.percent ?? '0.0'}%） · 輸出 ${v?.output ?? 0}`,
   'tokenUsage.uncachedDetail': (v) => `未命中輸入：${v?.count ?? 0}`,
@@ -3924,11 +3927,19 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.failedCount': (v) => `${v?.count ?? 0} 次失敗`,
   'tokenUsage.toolDetail': (v) =>
     `${v?.name ?? ''} · 平均 ${v?.duration ?? ''} · 成功 ${v?.success ?? 0}/${v?.count ?? 0}`,
+  'tokenUsage.fullToolDetail': (v) =>
+    `${v?.name ?? ''} · 全程平均 ${v?.duration ?? ''} · 成功 ${v?.success ?? 0}/${v?.count ?? 0}`,
   'tokenUsage.showMore': (v) =>
     `顯示其餘 ${v?.count ?? 0} 項 · ${v?.duration ?? ''}`,
   'tokenUsage.showFewer': '收起',
-  'tokenUsage.nestedRunsNote': (v) =>
-    `agent、workflow 和 advisor 工具共 ${v?.count ?? 0} 次，${v?.duration ?? ''}。它們內部的模型請求和工具呼叫已經計入上面各項，這裡不再重複計算。`,
+  'tokenUsage.approvalTimeNote': '工具耗時包含等待核准的時間。',
+  'tokenUsage.excludedTime': '未計入的工具耗時',
+  'tokenUsage.overlapTime': (v) => `重疊：${v?.duration ?? ''}`,
+  'tokenUsage.unallocatedTime': (v) => `未歸類：${v?.duration ?? ''}`,
+  'tokenUsage.overlapTimeNote':
+    '重疊耗時已記錄在巢狀呼叫中，其中部分耗時可能尚未歸類。',
+  'tokenUsage.unallocatedTimeNote':
+    '未歸類耗時可能包含已計入其他項目的工作，也可能包含累計耗時中沒有記錄的工作。',
   'tokenUsage.cached': '快取',
   'tokenUsage.speedDetails': '速度分布與趨勢',
   'tokenUsage.firstTokenDetail': (v) => `首 token 平均 ${v?.duration ?? ''}`,

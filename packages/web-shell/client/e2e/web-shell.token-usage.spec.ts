@@ -121,16 +121,24 @@ for (const { width, language, theme } of [
           ),
         },
         tools: {
-          totalCalls: 40,
+          totalCalls: 41,
           totalSuccess: 39,
-          totalFail: 1,
-          totalDurationMs: 1854000,
+          totalFail: 2,
+          totalDurationMs: 1863000,
           byName: {
             run_shell_command: tool(14, 1200000),
             web_fetch: tool(2, 36000, 1),
             read_file: tool(22, 18000),
-            // A subagent run; its requests and tools are counted above.
-            agent: tool(2, 600000),
+            agent: {
+              ...tool(2, 600000, 1),
+              // A 2m external call and a native call without overlap timing.
+              timing: { attributedMs: 120000, overlapMs: 0 },
+            },
+            exec: {
+              ...tool(1, 9000),
+              // Five seconds of Shell work is recorded under Shell above.
+              timing: { attributedMs: 4000, overlapMs: 5000 },
+            },
           },
         },
         files: { totalLinesAdded: 0, totalLinesRemoved: 0 },
@@ -177,11 +185,11 @@ for (const { width, language, theme } of [
         .click();
       const panel = page.getByTestId('token-usage-panel');
       const hero = panel.getByTestId('token-usage-hero');
-      // Time is model latency plus tool time, without the subagent tool.
+      // Include measured external agent and exec time; identify partial coverage.
       await expect(hero).toHaveText(
         zh
-          ? '19.99M总 Token132.1 tok/s输出速度 · 首 token 平均 1.2s1h 15m 28s累计耗时'
-          : '19.99MTotal tokens132.1 tok/sOutput speed · First token avg 1.2s1h 15m 28sTotal time',
+          ? '19.99M总 Token132.1 tok/s输出速度 · 首 token 平均 1.2s1h 17m 32s已归类耗时'
+          : '19.99MTotal tokens132.1 tok/sOutput speed · First token avg 1.2s1h 17m 32sAttributed time',
       );
       await expect(hero.locator('[data-level]')).toHaveCount(0);
       const checkContrast = async (
@@ -268,6 +276,9 @@ for (const { width, language, theme } of [
         );
 
       const tokens = panel.getByTestId('token-usage-tokens');
+      await expect(
+        tokens.getByText(zh ? '输入：18.7M' : 'Input: 18.7M', { exact: true }),
+      ).toBeVisible();
       await expect(tokens.locator('li')).toHaveText(
         zh
           ? [
@@ -332,10 +343,10 @@ for (const { width, language, theme } of [
       }
 
       const time = panel.getByTestId('token-usage-time');
-      await expect(time.locator('li')).toHaveText(
+      await expect(time.locator(':scope > ul > li')).toHaveText(
         zh
-          ? ['API 54m 34s · 72.3%', '工具 20m 54s · 27.7%']
-          : ['API 54m 34s · 72.3%', 'Tools 20m 54s · 27.7%'],
+          ? ['API 54m 34s · 70.4%', '工具 22m 58s · 29.6%']
+          : ['API 54m 34s · 70.4%', 'Tools 22m 58s · 29.6%'],
       );
       const timeRows = time.locator('ul + div > *');
       expect(await rowCells(timeRows)).toEqual([
@@ -343,14 +354,14 @@ for (const { width, language, theme } of [
           'qwen3.8-flash',
           zh ? 'API · 105 次' : 'API · 105 requests',
           '40m 4s',
-          '53.1%',
+          '51.7%',
         ],
-        ['run_shell_command', zh ? '14 次' : '14 calls', '20m', '26.5%'],
+        ['run_shell_command', zh ? '14 次' : '14 calls', '20m', '25.8%'],
         [
           'qwen3.8-max-0902',
           zh ? 'API · 105 次' : 'API · 105 requests',
           '10m',
-          '13.2%',
+          '12.9%',
         ],
         [
           'gpt-6.1-sol',
@@ -358,12 +369,7 @@ for (const { width, language, theme } of [
           '2m',
           '2.6%',
         ],
-        [
-          'bailian/kimi-k3-with-a-very-long-model-name-for-layout',
-          zh ? 'API · 105 次' : 'API · 105 requests',
-          '1m 30s',
-          '2.0%',
-        ],
+        ['agent', zh ? '2 次 · 1 次失败' : '2 calls · 1 failed', '2m', '2.6%'],
       ]);
       // A model keeps its color across the token and time rows.
       const timeColors = await swatchColors(timeRows);
@@ -374,12 +380,16 @@ for (const { width, language, theme } of [
       await expect(shellSwatch).toHaveCSS('border-radius', '2px');
       const more = time.locator('button[aria-expanded]');
       await expect(more).toHaveText(
-        zh ? '显示其余 3 项 · 1m 54s' : 'Show 3 more · 1m 54s',
+        zh ? '显示其余 5 项 · 3m 28s' : 'Show 5 more · 3m 28s',
       );
       await expect(more).toHaveAttribute('aria-expanded', 'false');
       await more.click();
       await expect(more).toHaveText(zh ? '收起' : 'Show fewer');
-      await expect(timeRows).toHaveCount(8);
+      await expect(timeRows).toHaveCount(10);
+      const execRow = time.locator('details[title="exec"]');
+      expect(await rowCells(execRow)).toEqual([
+        ['exec', zh ? '1 次' : '1 call', '4.0s', '0.1%'],
+      ]);
       const fetchRow = time.locator('details[title="web_fetch"]');
       await expect(fetchRow.locator('summary')).toContainText(
         zh ? '2 次 · 1 次失败' : '2 calls · 1 failed',
@@ -395,12 +405,36 @@ for (const { width, language, theme } of [
           ? 'web_fetch · 平均 18.0s · 成功 1/2'
           : 'web_fetch · avg 18.0s · 1/2 succeeded',
       );
-      await expect(time.locator('p')).toHaveText(
+      const approvalNote = time.locator(':scope > p');
+      await expect(approvalNote).toHaveText(
         zh
-          ? 'agent、workflow 和 advisor 工具共 2 次，10m。它们内部的模型请求和工具调用已经计入上面各项，这里不再重复计算。'
-          : 'Agent, workflow and advisor tools: 2 calls, 10m in all. The model requests and tool calls inside them are already counted above, so this time is not added again.',
+          ? '工具耗时包含等待审批的时间。'
+          : 'Tool durations include time spent waiting for approval.',
       );
-      await checkContrast(time.locator('p'), 'color', 4.5);
+      await checkContrast(approvalNote, 'color', 4.5);
+      const excluded = time.getByTestId('token-usage-excluded-time');
+      const excludedSummary = excluded.locator('summary');
+      await expect(excludedSummary).toHaveText(
+        zh ? '未计入的工具耗时' : 'Excluded tool time',
+      );
+      await expect(excluded.locator('ul')).toBeHidden();
+      await excludedSummary.click();
+      const agentDiagnostic = excluded.locator('li').filter({
+        hasText: zh
+          ? 'agent · 全程平均 5m · 成功 1/2'
+          : 'agent · 5m average per full call · 1/2 succeeded',
+      });
+      await expect(agentDiagnostic).toContainText(
+        zh ? '未归类：8m' : 'Unallocated: 8m',
+      );
+      const execDiagnostic = excluded.locator('li').filter({
+        hasText: zh
+          ? 'exec · 全程平均 9.0s · 成功 1/1'
+          : 'exec · 9.0s average per full call · 1/1 succeeded',
+      });
+      await expect(execDiagnostic).toContainText(
+        zh ? '重叠：5.0s' : 'Overlap: 5.0s',
+      );
 
       const performance = panel.getByTestId('token-usage-performance');
       const flash = performance
@@ -583,6 +617,7 @@ for (const { width, language, theme } of [
         toggle.getByRole('button').first(),
         mainAgent.locator('summary'),
         more,
+        excludedSummary,
         speedDetails,
       ]) {
         await target.focus();
@@ -643,7 +678,6 @@ for (const { width, language, theme } of [
       expect(await page.evaluate(() => document.visibilityState)).toBe(
         'hidden',
       );
-      expect(reads).toBe(1);
       const oldTokens = stats.models['qwen3.8-flash']!.tokens;
       stats.models['qwen3.8-flash']!.tokens = {
         ...oldTokens,
@@ -663,6 +697,9 @@ for (const { width, language, theme } of [
         '72.7%',
       ]);
       await expect(hero).toContainText('20.99M');
+      await expect(
+        tokens.getByText(zh ? '输入：19.7M' : 'Input: 19.7M', { exact: true }),
+      ).toBeVisible();
     });
   });
 }

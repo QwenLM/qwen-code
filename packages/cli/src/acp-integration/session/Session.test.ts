@@ -54888,6 +54888,82 @@ describe('Session', () => {
           .mockReturnValue(core.ToolMode.CodeModeOnly);
       });
 
+      it.each(['success', 'error'] as const)(
+        'records the union of overlapping Code Mode tool durations on %s',
+        async (status) => {
+          let now = Date.now();
+          vi.spyOn(Date, 'now').mockImplementation(() => now);
+          const log = vi
+            .spyOn(core, 'logToolCall')
+            .mockImplementation(() => {});
+          const started = [deferred(), deferred()];
+          const release = [deferred(), deferred()];
+          const tools = ['read_a', 'read_b'].map((name, index) =>
+            nestedTool(name, core.Kind.Read, async () => {
+              started[index].resolve();
+              await release[index].promise;
+              if (index === 1) throw new Error('nested failure');
+              return output(name);
+            }),
+          );
+          await runCode(tools, async (runtime, signal) => {
+            now += 10;
+            const first = runtime.dispatch(tools[0].name, {}, signal);
+            await started[0].promise;
+            now += 10;
+            const second = runtime.dispatch(tools[1].name, {}, signal);
+            const finished = Promise.allSettled([first, second]);
+            await started[1].promise;
+            now += 20;
+            release[0].resolve();
+            await first;
+            now += 10;
+            release[1].resolve();
+            await finished;
+            now += 5;
+            if (status === 'error') throw new Error('exec failure');
+            return 'done';
+          });
+
+          const events = log.mock.calls.map(([, event]) => event);
+          expect(events).toHaveLength(3);
+          expect(events).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                call_id: 'exec-parent:code:1',
+                status: 'success',
+                duration_ms: 30,
+              }),
+              expect.objectContaining({
+                call_id: 'exec-parent:code:2',
+                status: 'error',
+                duration_ms: 30,
+              }),
+              expect.objectContaining({
+                call_id: 'exec-parent',
+                status,
+                duration_ms: 55,
+                duration_overlap_ms: 40,
+              }),
+            ]),
+          );
+        },
+      );
+
+      it('records zero overlap when Code Mode calls no tools', async () => {
+        const log = vi.spyOn(core, 'logToolCall').mockImplementation(() => {});
+        await runCode([], async () => 'done');
+
+        expect(log).toHaveBeenCalledWith(
+          mockConfig,
+          expect.objectContaining({
+            call_id: 'exec-parent',
+            status: 'success',
+            duration_overlap_ms: 0,
+          }),
+        );
+      });
+
       it('overlaps safe calls and keeps reversed results and persistence with their call IDs', async () => {
         const started = [deferred(), deferred()];
         const release = [deferred(), deferred()];
@@ -56022,6 +56098,7 @@ describe('Session', () => {
       expect(timing?.started_at_ms).toBeGreaterThanOrEqual(before);
       expect(timing?.started_at_ms).toBeLessThanOrEqual(Date.now());
       expect(timing?.duration_ms).toBeGreaterThanOrEqual(0);
+      expect(timing).not.toHaveProperty('duration_overlap_ms');
       expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
         result.parts,
         expect.objectContaining({

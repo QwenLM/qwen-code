@@ -121,6 +121,9 @@ export interface ToolInvocation<
     shellExecutionConfig?: ShellExecutionConfig,
   ): Promise<TResult>;
 
+  /** Measured overlap with separately recorded work. Undefined when unknown. */
+  getDurationOverlapMs?(): number | undefined;
+
   /** Release prepared resources when the scheduler finalizes the call. */
   release?(): Promise<void>;
 }

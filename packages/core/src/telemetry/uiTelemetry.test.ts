@@ -1473,6 +1473,32 @@ describe('UiTelemetryService', () => {
       expect(metricsB.tools.byName['Read']?.count).toBe(1);
     });
 
+    it('keeps unknown wrapper time separate from classified tool durations', () => {
+      const exec = fakeToolEvent('exec', true, 5_000);
+      service.addReplayedEvent(toolEvent(exec), SESSION_A);
+      service.addReplayedEvent(
+        toolEvent(exec, { duration_overlap_ms: 4_000 }),
+        SESSION_A,
+      );
+      service.addEvent(toolEvent(exec, { duration_overlap_ms: 0 }), SESSION_A);
+      service.addEvent(
+        toolEvent(exec, { duration_overlap_ms: 6_000 }),
+        SESSION_A,
+      );
+
+      expect(service.getMetricsForSession(SESSION_A).tools).toMatchObject({
+        totalCalls: 4,
+        totalDurationMs: 20_000,
+        byName: {
+          exec: {
+            count: 4,
+            durationMs: 20_000,
+            timing: { attributedMs: 6_000, overlapMs: 4_000 },
+          },
+        },
+      });
+    });
+
     it('should isolate skill invocation metrics by session', () => {
       service.recordSkillInvocation('review', true, SESSION_A);
       service.recordSkillInvocation('review', false, SESSION_B);

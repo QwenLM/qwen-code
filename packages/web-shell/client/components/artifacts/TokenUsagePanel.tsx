@@ -45,11 +45,13 @@ const POLL_INTERVAL_MS = 2_000;
 const MODEL_COLOR_COUNT = 6;
 /** Time rows shown before "show more". */
 const TIME_ROW_LIMIT = 5;
-/**
- * Tools whose time spans model requests and tool calls that are already
- * counted on their own; adding them would count that work twice.
- */
-const NESTED_RUN_TOOLS = new Set(['agent', 'workflow', 'advisor']);
+const NESTED_RUN_TOOLS = new Set([
+  'agent',
+  'task',
+  'workflow',
+  'advisor',
+  'exec',
+]);
 
 interface TokenUsagePanelProps {
   sessionActions?: DaemonSessionActions;
@@ -241,7 +243,14 @@ interface TimeBreakdown {
   apiMs: number;
   toolMs: number;
   rows: TimeRow[];
-  nestedRuns?: { count: number; durationMs: number };
+  excludedTools: Array<{
+    row: TimeRow;
+    overlapMs: number;
+    unallocatedMs: number;
+  }>;
+  hasOverlap: boolean;
+  hasUnallocated: boolean;
+  legacyToolMs: number;
 }
 
 function TokenUsageBody({
@@ -307,7 +316,13 @@ function TokenUsageBody({
           <strong className={styles.heroValue}>
             {formatDuration(time.apiMs + time.toolMs)}
           </strong>
-          <span className={styles.heroLabel}>{t('tokenUsage.totalTime')}</span>
+          <span className={styles.heroLabel}>
+            {t(
+              time.hasUnallocated
+                ? 'tokenUsage.attributedTime'
+                : 'tokenUsage.totalTime',
+            )}
+          </span>
         </div>
       </div>
 
@@ -334,55 +349,69 @@ function useTimeBreakdown(
     durationMs: entry.metrics.api.totalLatencyMs,
   }));
   const byName = status.tools.byName;
-  // An older daemon only reports the tool total, nested runs included.
-  const toolRows: TimeRow[] = byName
-    ? Object.entries(byName)
-        .filter(([name, s]) => !NESTED_RUN_TOOLS.has(name) && s.count > 0)
-        .map(([name, s]) => {
-          const displayName = localizeToolDisplayName(name, t);
-          return {
-            key: `tool:${name}`,
-            name: displayName,
-            title: name,
-            caption: (
-              <>
-                {t('tokenUsage.calls', { count: formatCount(s.count) })}
-                {s.fail > 0 && (
-                  <span className={styles.failCount}>
-                    {' · '}
-                    {t('tokenUsage.failedCount', {
-                      count: formatCount(s.fail),
-                    })}
-                  </span>
-                )}
-              </>
-            ),
-            durationMs: s.durationMs,
-            detail: t('tokenUsage.toolDetail', {
-              name,
-              duration: formatDuration(s.durationMs / s.count),
-              success: formatCount(s.success),
-              count: formatCount(s.count),
-            }),
-          };
-        })
-    : [];
-  const nested = Object.entries(byName ?? {})
-    .filter(([name]) => NESTED_RUN_TOOLS.has(name))
-    .reduce(
-      (acc, [, s]) => ({
-        count: acc.count + s.count,
-        durationMs: acc.durationMs + s.durationMs,
-      }),
-      { count: 0, durationMs: 0 },
-    );
-  const sum = (rows: TimeRow[]) =>
-    rows.reduce((acc, row) => acc + row.durationMs, 0);
+  const toolRows: TimeRow[] = [];
+  const excludedTools: TimeBreakdown['excludedTools'] = [];
+  const legacyToolMs = byName ? 0 : status.tools.totalDurationMs;
+  let hasOverlap = false;
+  let hasUnallocated = legacyToolMs > 0;
+  for (const [name, tool] of Object.entries(byName ?? {})) {
+    if (tool.count <= 0) continue;
+    const wrapper = NESTED_RUN_TOOLS.has(name);
+    const attributed = wrapper
+      ? (tool.timing?.attributedMs ?? 0)
+      : tool.durationMs;
+    const overlap = wrapper ? (tool.timing?.overlapMs ?? 0) : 0;
+    const unallocated = Math.max(0, tool.durationMs - attributed - overlap);
+    const excluded = overlap > 0 || unallocated > 0;
+    const row: TimeRow = {
+      key: `tool:${name}`,
+      name: localizeToolDisplayName(name, t),
+      title: name,
+      caption: (
+        <>
+          {t('tokenUsage.calls', { count: formatCount(tool.count) })}
+          {tool.fail > 0 && (
+            <span className={styles.failCount}>
+              {' · '}
+              {t('tokenUsage.failedCount', {
+                count: formatCount(tool.fail),
+              })}
+            </span>
+          )}
+        </>
+      ),
+      durationMs: attributed,
+      detail: t(
+        excluded ? 'tokenUsage.fullToolDetail' : 'tokenUsage.toolDetail',
+        {
+          name,
+          duration: formatDuration(tool.durationMs / tool.count),
+          success: formatCount(tool.success),
+          count: formatCount(tool.count),
+        },
+      ),
+    };
+    if (attributed > 0 || !excluded) {
+      toolRows.push(row);
+    }
+    if (excluded) {
+      excludedTools.push({
+        row,
+        overlapMs: overlap,
+        unallocatedMs: unallocated,
+      });
+      hasOverlap ||= overlap > 0;
+      hasUnallocated ||= unallocated > 0;
+    }
+  }
   return {
-    apiMs: sum(apiRows),
-    toolMs: byName ? sum(toolRows) : status.tools.totalDurationMs,
+    apiMs: apiRows.reduce((sum, row) => sum + row.durationMs, 0),
+    toolMs: toolRows.reduce((sum, row) => sum + row.durationMs, 0),
     rows: [...apiRows, ...toolRows].sort((a, b) => b.durationMs - a.durationMs),
-    nestedRuns: nested.count > 0 ? nested : undefined,
+    excludedTools,
+    hasOverlap,
+    hasUnallocated,
+    legacyToolMs,
   };
 }
 
@@ -536,24 +565,31 @@ function TokenSection({
       title={t('tokenUsage.tokens')}
       testId="token-usage-tokens"
       aside={
-        status.sources !== undefined && (
-          <div className={styles.viewToggle} role="group">
-            {(['models', 'agents'] as const).map((value) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={view === value}
-                onClick={() => setView(value)}
-              >
-                {t(
-                  value === 'models'
-                    ? 'tokenUsage.models'
-                    : 'tokenUsage.agents',
-                )}
-              </button>
-            ))}
-          </div>
-        )
+        <>
+          <span className={styles.sectionAside}>
+            {t('tokenUsage.inputTotal', {
+              count: formatCompact(totals.prompt),
+            })}
+          </span>
+          {status.sources !== undefined && (
+            <div className={styles.viewToggle} role="group">
+              {(['models', 'agents'] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={view === value}
+                  onClick={() => setView(value)}
+                >
+                  {t(
+                    value === 'models'
+                      ? 'tokenUsage.models'
+                      : 'tokenUsage.agents',
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+        </>
       }
     >
       <CompositionBar
@@ -731,7 +767,12 @@ function TimeSection({ time }: { time: TimeBreakdown }) {
       testId="token-usage-time"
       aside={
         <span className={styles.sectionAside}>
-          {t('tokenUsage.timeTotal', { duration: formatDuration(total) })}
+          {t(
+            time.hasUnallocated
+              ? 'tokenUsage.attributedTimeTotal'
+              : 'tokenUsage.timeTotal',
+            { duration: formatDuration(total) },
+          )}
         </span>
       }
     >
@@ -790,13 +831,49 @@ function TimeSection({ time }: { time: TimeBreakdown }) {
               })}
         </button>
       )}
-      {time.nestedRuns && (
-        <p className={styles.note}>
-          {t('tokenUsage.nestedRunsNote', {
-            count: formatCount(time.nestedRuns.count),
-            duration: formatDuration(time.nestedRuns.durationMs),
-          })}
-        </p>
+      <p className={styles.approvalNote}>{t('tokenUsage.approvalTimeNote')}</p>
+      {(time.hasOverlap || time.hasUnallocated) && (
+        <details
+          className={styles.note}
+          data-testid="token-usage-excluded-time"
+        >
+          <summary>{t('tokenUsage.excludedTime')}</summary>
+          {time.hasOverlap && <p>{t('tokenUsage.overlapTimeNote')}</p>}
+          {time.hasUnallocated && <p>{t('tokenUsage.unallocatedTimeNote')}</p>}
+          {time.legacyToolMs > 0 && (
+            <p>
+              {t('tokenUsage.unallocatedTime', {
+                duration: formatDuration(time.legacyToolMs),
+              })}
+            </p>
+          )}
+          {time.excludedTools.length > 0 && (
+            <ul>
+              {time.excludedTools.map(({ row, overlapMs, unallocatedMs }) => (
+                <li key={row.key}>
+                  <strong>{row.name}</strong>
+                  {' · '}
+                  {row.caption}
+                  <div>{row.detail}</div>
+                  {overlapMs > 0 && (
+                    <div>
+                      {t('tokenUsage.overlapTime', {
+                        duration: formatDuration(overlapMs),
+                      })}
+                    </div>
+                  )}
+                  {unallocatedMs > 0 && (
+                    <div>
+                      {t('tokenUsage.unallocatedTime', {
+                        duration: formatDuration(unallocatedMs),
+                      })}
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </details>
       )}
     </Section>
   );

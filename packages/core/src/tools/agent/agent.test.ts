@@ -5337,11 +5337,18 @@ describe('AgentTool', () => {
           background: false,
           executor: { kind: 'codex', command: 'codex' },
         });
-        const result = await launch({
-          description: 'Codex task',
-          prompt: 'Inspect',
-          run_in_background: background,
-        });
+        const invocation = invoke(
+          monitor({
+            description: 'Codex task',
+            prompt: 'Inspect',
+            run_in_background: background,
+          }),
+        );
+        expect(invocation.getDurationOverlapMs?.()).toBeUndefined();
+        const result = await invocation.execute();
+        expect(invocation.getDurationOverlapMs?.()).toBe(
+          background ? undefined : 0,
+        );
         await vi.waitFor(() => expect(mockSubagentDispose).toHaveBeenCalled());
         expect(mockRegistry.register.mock.calls[0]?.[0]).toMatchObject({
           resumeBlockedReason: 'Codex agents are one-shot.',

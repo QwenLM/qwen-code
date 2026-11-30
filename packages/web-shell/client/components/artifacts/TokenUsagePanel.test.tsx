@@ -187,7 +187,7 @@ function rowDetails(row: Element): Array<[string, string]> {
 }
 
 function legend(scope: Element): string[] {
-  return Array.from(scope.querySelectorAll('li')).map(
+  return Array.from(scope.querySelectorAll(':scope > ul > li')).map(
     (item) => item.textContent ?? '',
   );
 }
@@ -288,6 +288,9 @@ describe('TokenUsagePanel', () => {
       const zh = language === 'zh-CN';
       expect(tokens.querySelector('h3')?.textContent).toBe(
         'Token' + (zh ? '' : 's'),
+      );
+      expect(tokens.querySelector('h3')?.nextElementSibling?.textContent).toBe(
+        zh ? '输入：1M' : 'Input: 1M',
       );
       expect(legend(tokens)).toEqual(
         zh
@@ -931,6 +934,11 @@ describe('TokenUsagePanel', () => {
       expect(
         time.querySelector('[role="img"]')?.getAttribute('aria-label'),
       ).toBe(zh ? 'API 54.3% · 工具 45.7%' : 'API 54.3% · Tools 45.7%');
+      expect(time.querySelector('p')?.textContent).toBe(
+        zh
+          ? '工具耗时包含等待审批的时间。'
+          : 'Tool durations include time spent waiting for approval.',
+      );
       const ranked = rows(time);
       expect(ranked.map((row) => row.getAttribute('title'))).toEqual([
         'qwen-plus::hybrid',
@@ -991,34 +999,133 @@ describe('TokenUsagePanel', () => {
     );
   });
 
-  it('leaves nested-run tools out of tool time and says why', async () => {
+  it('keeps unclassified wrapper time and per-tool diagnostics outside the ranked time', async () => {
     const stats = statsFixture();
-    stats.tools.byName.agent = toolStats(2, 200_000);
+    stats.tools.byName.agent = toolStats(2, 200_000, 1);
     stats.tools.byName.workflow = toolStats(1, 60_000);
     stats.tools.byName.advisor = toolStats(1, 10_000);
-    const time = section(await renderLoaded(stats), 'time');
+    stats.tools.byName.exec = toolStats(1, 4_000);
+    stats.tools.byName.task = toolStats(1, 9_000);
+    const container = await renderLoaded(stats);
+    const time = section(container, 'time');
     expect(legend(time)).toEqual(['API 4.4s · 54.3%', 'Tools 3.7s · 45.7%']);
+    expect(section(container, 'hero').textContent).toContain(
+      '8.1sAttributed time',
+    );
+    expect(time.querySelector('h3')?.nextElementSibling?.textContent).toBe(
+      '8.1s attributed',
+    );
     expect(rows(time).map((row) => row.getAttribute('title'))).toEqual([
       'qwen-plus::hybrid',
       'edit',
       'qwen-max::auto',
       'read',
     ]);
-    expect(time.querySelector('p')?.textContent).toBe(
-      'Agent, workflow and advisor tools: 4 calls, 4m 30s in all. The model requests and tool calls inside them are already counted above, so this time is not added again.',
+    const excluded = time.querySelector<HTMLDetailsElement>(
+      '[data-testid="token-usage-excluded-time"]',
+    )!;
+    expect(excluded.open).toBe(false);
+    expect(excluded.querySelector('summary')?.textContent).toBe(
+      'Excluded tool time',
     );
+    excluded.querySelector('summary')!.click();
+    expect(excluded.open).toBe(true);
+    expect(excluded.querySelector('p')?.textContent).toBe(
+      'Unallocated time may include work already counted elsewhere or work missing from the total.',
+    );
+    const diagnostics = Array.from(
+      excluded.querySelectorAll('li'),
+      (row) => row.textContent,
+    );
+    expect(diagnostics).toHaveLength(5);
+    expect(diagnostics[0]).toContain('2 calls · 1 failed');
+    expect(diagnostics[0]).toContain(
+      'agent · 1m 40s average per full call · 1/2 succeeded',
+    );
+    expect(diagnostics[0]).toContain('Unallocated: 3m 20s');
+    expect(diagnostics[1]).toContain(
+      'workflow · 1m average per full call · 1/1 succeeded',
+    );
+    expect(diagnostics[2]).toContain(
+      'advisor · 10.0s average per full call · 1/1 succeeded',
+    );
+    expect(diagnostics[3]).toContain(
+      'exec · 4.0s average per full call · 1/1 succeeded',
+    );
+    expect(diagnostics[4]).toContain(
+      'task · 9.0s average per full call · 1/1 succeeded',
+    );
+    expect(diagnostics[4]).toContain('Unallocated: 9.0s');
   });
 
-  it('uses the reported tool total when a daemon omits per-tool details', async () => {
+  it('ranks the attributed portion of wrapper timing and discloses overlap and unallocated time', async () => {
+    const stats = statsFixture();
+    stats.tools.byName.exec = {
+      ...toolStats(2, 4_000, 1),
+      timing: { attributedMs: 2_000, overlapMs: 1_500 },
+    };
+    stats.tools.byName.agent = {
+      ...toolStats(1, 2_000),
+      timing: { attributedMs: 0, overlapMs: 2_000 },
+    };
+    stats.tools.byName.advisor = {
+      ...toolStats(1, 1_000),
+      timing: { attributedMs: 1_000, overlapMs: 0 },
+    };
+    const time = section(await renderLoaded(stats), 'time');
+    expect(legend(time)).toEqual(['API 4.4s · 39.6%', 'Tools 6.7s · 60.4%']);
+    expect(rows(time).map((row) => row.getAttribute('title'))).toEqual([
+      'qwen-plus::hybrid',
+      'edit',
+      'exec',
+      'qwen-max::auto',
+      'advisor',
+    ]);
+    const exec = rows(time)[2]!;
+    expect(rowCells(exec).slice(1)).toEqual([
+      '2 calls · 1 failed',
+      '2.0s',
+      '18.0%',
+    ]);
+    expect(exec.querySelector('summary + div')?.textContent).toBe(
+      'exec · 2.0s average per full call · 1/2 succeeded',
+    );
+    const excluded = time.querySelector(
+      '[data-testid="token-usage-excluded-time"]',
+    )!;
+    expect(excluded.querySelector('summary')?.textContent).toBe(
+      'Excluded tool time',
+    );
+    expect(excluded.textContent).toContain(
+      'Overlapping time was recorded on nested calls. Some of those calls may have unallocated time.',
+    );
+    expect(excluded.textContent).toContain('Overlap: 1.5s');
+    expect(excluded.textContent).toContain('Unallocated: 500ms');
+    expect(excluded.textContent).toContain(
+      'agent · 2.0s average per full call · 1/1 succeeded',
+    );
+    expect(excluded.textContent).not.toContain('advisor');
+  });
+
+  it('shows the legacy tool total as unallocated when per-tool details are absent', async () => {
     const stats = statsFixture();
     Reflect.deleteProperty(stats.tools, 'byName');
     const time = section(await renderLoaded(stats), 'time');
-    expect(legend(time)).toEqual(['API 4.4s · 46.8%', 'Tools 5.0s · 53.2%']);
+    expect(legend(time)).toEqual(['API 4.4s · 100.0%', 'Tools 0s · 0.0%']);
     expect(rows(time).map((row) => row.getAttribute('title'))).toEqual([
       'qwen-plus::hybrid',
       'qwen-max::auto',
     ]);
-    expect(time.querySelector('p')).toBeNull();
+    expect(time.querySelector('h3')?.nextElementSibling?.textContent).toBe(
+      '4.4s attributed',
+    );
+    const excluded = time.querySelector(
+      '[data-testid="token-usage-excluded-time"]',
+    )!;
+    expect(excluded.querySelector('summary')?.textContent).toBe(
+      'Excluded tool time',
+    );
+    expect(excluded.textContent).toContain('Unallocated: 5.0s');
   });
 
   it('shows zero time without dividing by it', async () => {

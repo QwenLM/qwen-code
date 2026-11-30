@@ -1690,6 +1690,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
   private onInlineApprovalAnswered?: (callId: string) => void;
   private callId?: string;
   private executionBackend?: 'container';
+  private ranExternalExecutor = false;
 
   constructor(
     private readonly config: Config,
@@ -1703,6 +1704,10 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
   // Background agents carry the tool-use id through to completion notifications.
   setCallId(callId: string): void {
     this.callId = callId;
+  }
+
+  getDurationOverlapMs(): number | undefined {
+    return this.ranExternalExecutor ? 0 : undefined;
   }
 
   /**
@@ -5119,6 +5124,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
 
         this.updateDisplay({ subagentSessionReady: true }, updateOutput);
 
+        this.ranExternalExecutor = subagentConfig.executor !== undefined;
         const stopHookWarning = await runFramed();
         const terminateMode = subagent.getTerminateMode();
         // Kept apart from `finalText`: the framing returns below decide their

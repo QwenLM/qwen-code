@@ -35,6 +35,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
 import type { ShellAbortReason } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
+import type { ToolInvocation } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import {
   runAgentLoop,
@@ -17373,6 +17374,7 @@ export class Session implements SessionContext {
     codeModeContext?: {
       parentCallId: string;
       source: 'code_mode';
+      recordChildTiming?: (startTime: number, durationMs: number) => void;
     },
     finalizeCodeModeToolResult?: (
       callId: string,
@@ -17434,7 +17436,12 @@ export class Session implements SessionContext {
     let producerObserved = false;
     let terminalStatus: 'success' | 'error' | 'cancelled' | undefined;
     // Released when the call ends, however it ends, as the core scheduler does.
-    let builtInvocation: { release?: () => Promise<void> } | undefined;
+    let builtInvocation:
+      | Pick<
+          ToolInvocation<Record<string, unknown>, ToolResult>,
+          'release' | 'getDurationOverlapMs'
+        >
+      | undefined;
     let toolType: 'native' | 'mcp' = 'native';
     let mcpServerName: string | undefined = undefined;
     const guardContext: { policyToolName?: string } = {};
@@ -17496,6 +17503,33 @@ export class Session implements SessionContext {
     }
 
     const startTime = Date.now();
+    let codeModeChildTimings:
+      | Array<[startTime: number, endTime: number]>
+      | undefined;
+    const durationFields = (durationMs: number) => {
+      codeModeContext?.recordChildTiming?.(startTime, durationMs);
+      let overlapMs = builtInvocation?.getDurationOverlapMs?.();
+      if (codeModeChildTimings) {
+        overlapMs = 0;
+        const endTime = startTime + durationMs;
+        let coveredUntil = startTime;
+        for (const [childStart, childEnd] of codeModeChildTimings.sort(
+          ([a], [b]) => a - b,
+        )) {
+          const from = Math.max(coveredUntil, childStart);
+          const to = Math.min(endTime, childEnd);
+          if (to > from) {
+            overlapMs += to - from;
+            coveredUntil = to;
+          }
+        }
+      }
+      return {
+        duration_ms: durationMs,
+        started_at_ms: startTime,
+        ...(overlapMs === undefined ? {} : { duration_overlap_ms: overlapMs }),
+      };
+    };
     let spanError: string | undefined;
     let activeToolAbortSignal = abortSignal;
     let nestedPermissionCancelled = false;
@@ -17549,8 +17583,7 @@ export class Session implements SessionContext {
           prompt_id: promptId,
           function_name: toolName,
           function_args: args,
-          duration_ms: durationMs,
-          started_at_ms: startTime,
+          ...durationFields(durationMs),
           status,
           execution_status: executionStatus,
           success: false,
@@ -19789,6 +19822,9 @@ export class Session implements SessionContext {
                   toolResult = await execute();
                 }
               } else {
+                const childTimings: NonNullable<typeof codeModeChildTimings> =
+                  [];
+                codeModeChildTimings = childTimings;
                 let admissionTail = Promise.resolve();
                 const executing = new Set<Promise<void>>();
                 const nestedAbortController = new AbortController();
@@ -19837,7 +19873,15 @@ export class Session implements SessionContext {
                         queueToolResultRecord,
                         nestedCallId,
                         onFullTurnModel,
-                        { parentCallId: callId, source: 'code_mode' },
+                        {
+                          parentCallId: callId,
+                          source: 'code_mode',
+                          recordChildTiming: (start, duration) => {
+                            if (duration > 0) {
+                              childTimings.push([start, start + duration]);
+                            }
+                          },
+                        },
                       ),
                     );
                     if (nested.stopAfterPermissionCancel) {
@@ -20416,8 +20460,7 @@ export class Session implements SessionContext {
                 : {}),
               function_name: toolName,
               function_args: args,
-              duration_ms: durationMs,
-              started_at_ms: startTime,
+              ...durationFields(durationMs),
               status,
               execution_status: executionStatus,
               success: succeeded,
