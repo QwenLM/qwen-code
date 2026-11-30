@@ -99,15 +99,22 @@
 }
 
 .boards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   margin-top: 12px;
-  padding: 2px 14px;
-  border-radius: 16px;
+}
+
+.section {
+  padding: 0 14px;
+  border-radius: 14px;
   background: var(--card);
   box-shadow: 0 4px 24px color-mix(in srgb, #4c7ee8 8%, transparent);
 }
 
-.section + .section {
-  border-top: 1px solid var(--usage-line);
+.section[open] > .sectionHeader {
+  border-bottom: 1px solid var(--usage-line);
+  border-radius: 0;
 }
 
 .sectionHeader {

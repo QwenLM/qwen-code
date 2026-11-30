@@ -32,7 +32,7 @@ The panel itself had also grown by accretion:
 
 ## Design
 
-The panel is renamed "Usage & Time" (zh-CN "用量与耗时") and has two parts: headline figures on top, and five collapsible boards below, ordered Tokens, Time, Models, Tools and Speed trend. The figures answer the common questions without a click; the boards hold the detail.
+The panel is renamed "Usage & Time" (zh-CN "用量与耗时") and has two parts: headline figures on top, and five collapsible boards below, each its own card, ordered Tokens, Time, Models, Tools and Speed trend. The figures answer the common questions without a click; the boards hold the detail.
 
 Every board is a `<details>` element. Tokens starts open and the others start collapsed, until the user changes that. Its summary line stays informative while closed: Tokens and Time show their composition bar, Models shows the model count and the request outcome, Tools shows calls and failures, and Speed trend shows the number of timed requests. Several boards can be open at once, and the open set is remembered in `localStorage`. Tokens and Time each show a legend and ranked rows when open. Each ranked row shows a name, a gray caption, a value, a percentage and a thin share bar.
 
