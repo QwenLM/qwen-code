@@ -957,6 +957,11 @@ print(json.dumps({
         }),
       );
 
+      const inheritedHome = join(root, 'inherited-home');
+      const workloadHome = join(root, 'wl-home');
+      mkdirSync(inheritedHome, { mode: 0o700 });
+      mkdirSync(workloadHome, { mode: 0o700 });
+
       const pyOut = execFileSync(
         'python3',
         [
@@ -999,10 +1004,14 @@ both_uid0_err = capture_err(mod.resolve_drop_user)
 fake_pw.clear()
 neither_present_err = capture_err(mod.resolve_drop_user)
 
-# Normal non-root node takes precedence over nobody
+# Normal non-root node takes precedence over nobody when unset
 fake_pw["nobody"] = types.SimpleNamespace(pw_name="nobody", pw_uid=65534, pw_gid=65534)
 fake_pw["node"] = types.SimpleNamespace(pw_name="node", pw_uid=1000, pw_gid=1000)
 r_prefers_node = mod.resolve_drop_user()
+
+# D4: Explicit non-root QWEN_VERIFY_AGENT_USER override succeeds and selects that user over node
+os.environ["QWEN_VERIFY_AGENT_USER"] = "nobody"
+r_explicit_nobody = mod.resolve_drop_user()
 
 # Explicit empty / whitespace QWEN_VERIFY_AGENT_USER fails closed
 os.environ["QWEN_VERIFY_AGENT_USER"] = ""
@@ -1023,8 +1032,9 @@ os.environ.pop("QWEN_VERIFY_AGENT_USER", None)
 os.environ["QWEN_VERIFY_KEEP_ROOT"] = "1"
 r_keep_root = mod.resolve_drop_user()
 
-# End-to-end run_workload wiring: empty QWEN_VERIFY_AGENT_USER turns into inconclusive fail_closed
+# End-to-end run_workload wiring (R3-1: isolate HOME inside temp workloadHome)
 os.environ.pop("QWEN_VERIFY_KEEP_ROOT", None)
+os.environ["HOME"] = ${JSON.stringify(workloadHome)}
 os.environ["QWEN_VERIFY_AGENT_USER"] = ""
 os.environ["QWEN_VERIFY_WORKSPACE"] = ${JSON.stringify(repoDir)}
 os.environ["QWEN_VERIFY_INPUTS_DIR"] = ${JSON.stringify(inputsDir)}
@@ -1044,6 +1054,7 @@ print(json.dumps({
     "bothUid0Err": both_uid0_err,
     "neitherPresentErr": neither_present_err,
     "prefersNode": list(r_prefers_node) if r_prefers_node else None,
+    "explicitNobody": list(r_explicit_nobody) if r_explicit_nobody else None,
     "explicitEmptyErr": explicit_empty_err,
     "explicitSpaceErr": explicit_space_err,
     "explicitMissingErr": explicit_missing_err,
@@ -1054,7 +1065,10 @@ print(json.dumps({
     "wlFallbackReason": wl_summary.get("fallbackReason"),
 }))`,
         ],
-        { encoding: 'utf8' },
+        {
+          encoding: 'utf8',
+          env: { ...process.env, HOME: inheritedHome },
+        },
       );
       const parsed = JSON.parse(pyOut);
       expect(parsed.fallback).toEqual(['nobody', 65534, 65534]);
@@ -1062,6 +1076,7 @@ print(json.dumps({
       expect(parsed.bothUid0Err).toMatch(/no non-root guest agent user/);
       expect(parsed.neitherPresentErr).toMatch(/no non-root guest agent user/);
       expect(parsed.prefersNode).toEqual(['node', 1000, 1000]);
+      expect(parsed.explicitNobody).toEqual(['nobody', 65534, 65534]);
       expect(parsed.explicitEmptyErr).toMatch(/is empty/);
       expect(parsed.explicitSpaceErr).toMatch(/is empty/);
       expect(parsed.explicitMissingErr).toMatch(/does not exist.*refusing/);
@@ -1072,6 +1087,18 @@ print(json.dumps({
       expect(parsed.wlFallbackReason).toMatch(
         /failed to resolve non-root agent user:.*is empty/,
       );
+      // R3-1 pin: all workload directories stay inside workloadHome, zero leakage into inheritedHome
+      expect(existsSync(join(workloadHome, 'verify-context', 'pr.json'))).toBe(
+        true,
+      );
+      for (const leaked of [
+        'agent-home',
+        'agent-logs',
+        'scratch',
+        'verify-context',
+      ]) {
+        expect(existsSync(join(inheritedHome, leaked)), leaked).toBe(false);
+      }
     },
   );
 });

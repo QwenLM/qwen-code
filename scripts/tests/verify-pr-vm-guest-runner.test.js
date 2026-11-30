@@ -2732,7 +2732,32 @@ print(json.dumps(mod.inspect_guest_isolation(${JSON.stringify(netDir)}, ${JSON.s
         return JSON.parse(r.stdout);
       };
 
-      // 1. Every allowlisted L3 kernel tunnel placeholder passes ONLY with its exact ARPHRD, DOWN, and no device
+      // 1. N5: Pin the exact KERNEL_TUNNEL_FALLBACK_ARPHRD table independently from
+      // non-member refusal so a wrong-ARPHRD refusal and a missing-member refusal are
+      // separately discriminated.
+      const tableCheck = spawnSync(
+        'python3',
+        [
+          '-c',
+          `import importlib.util, json
+spec = importlib.util.spec_from_file_location("gr", ${JSON.stringify(GUEST_RUNNER_PY)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(json.dumps(mod.KERNEL_TUNNEL_FALLBACK_ARPHRD, sort_keys=True))`,
+        ],
+        { encoding: 'utf8', timeout: 5_000 },
+      );
+      expect(tableCheck.status, tableCheck.stderr).toBe(0);
+      expect(JSON.parse(tableCheck.stdout)).toEqual({
+        gre0: 778,
+        ip6gre0: 823,
+        ip6tnl0: 769,
+        ip6_vti0: 769,
+        ip_vti0: 768,
+        sit0: 776,
+        tunl0: 768,
+      });
+
       const allowlisted = [
         ['sit0', 776],
         ['tunl0', 768],
@@ -2761,13 +2786,19 @@ print(json.dumps(mod.inspect_guest_isolation(${JSON.stringify(netDir)}, ${JSON.s
         writeFileSync(join(dUp, iface, 'type'), `${arphrd}\n`);
         expect(inspect(dUp).noNic, `${iface}:UP`).toBe(false);
 
-        // Wrong ARPHRD (e.g. Ethernet=1 or mismatched tunnel type) -> fail-closed
-        const dWrongType = join(root, `net-wrongtype-${iface}`);
-        mkdirSync(join(dWrongType, 'lo'), { recursive: true });
-        mkdirSync(join(dWrongType, iface), { recursive: true });
-        writeFileSync(join(dWrongType, iface, 'flags'), '0x80\n');
-        writeFileSync(join(dWrongType, iface, 'type'), `${arphrd + 1}\n`);
-        expect(inspect(dWrongType).noNic, `${iface}:wrong-arphrd`).toBe(false);
+        // Wrong ARPHRD on a verified allowlist member (both Ethernet=1 and adjacent arphrd+1) -> fail-closed
+        for (const wrongType of [1, arphrd + 1]) {
+          const dWrongType = join(root, `net-wrongtype-${iface}-${wrongType}`);
+          mkdirSync(join(dWrongType, 'lo'), { recursive: true });
+          mkdirSync(join(dWrongType, iface), { recursive: true });
+          writeFileSync(join(dWrongType, iface, 'flags'), '0x80\n');
+          writeFileSync(join(dWrongType, iface, 'type'), `${wrongType}\n`);
+          const wrongRes = inspect(dWrongType);
+          expect(wrongRes.noNic, `${iface}:wrong-arphrd-${wrongType}`).toBe(
+            false,
+          );
+          expect(wrongRes.ignoredInactiveKernelTunnels).toEqual([]);
+        }
       }
 
       // 2. N1 regression: backing device directory, DANGLING symlink, and EACCES-protected

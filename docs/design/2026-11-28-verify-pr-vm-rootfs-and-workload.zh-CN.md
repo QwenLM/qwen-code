@@ -83,11 +83,13 @@
    - 使用上述 2.5 GiB golden ext4 镜像运行 `runHardwareRound({ stageAssets: true, applyChown: true, runChecker: true, verifyLivePid: true })`（`vmmUid=65534, vmmGid=104 (kvm)`，2 vCPU，2048 MiB RAM，本地 mock OpenAI SSE 上游，零外网、无真实 API Key）。
    - 实测捕获并修复了一个仅在真实 microVM 中出现的权限缺陷：`guest-init.sh` 创建的 `0700 /work` 阻止降权后的 `node`（UID 1000）穿越读取 `agent-home/.qwen/settings.json`（退出码 52）；通过 `ensure_traverse_ancestors` 为祖先目录补充仅穿越位 `o+x`（不可列目录、不可写），同时保持 `inputs/` 与 `artifacts/` 严格 `0700 root:root`。
    - 修复后重跑总耗时 **16.8s**（其中真实 `qwen` CLI `v0.28.7` 完成 3 轮 SSE 对话/工具调用耗时 **4.3s**）：
-     - guest 隔离校验通过：`interfaces: ["lo"]`、`noNic: true`、`hasDirectoryShare: false`、`entropy.written: true`（32 字节）。在 macOS Apple Silicon `vfkit` + Linux 6.12 VZ 内核上（2026-11-29 实机 4 端口轮次），实测形态为 `interfaces: ["lo", "sit0"]`、`ignoredInactiveKernelTunnels: ["sit0"]`、`nonLoopbackInterfaces: []`、`noNic: true`，guest 降权至 `nobody`（`uid=65534`）。
+     - guest 隔离校验通过：`interfaces: ["lo"]`、`noNic: true`、`hasDirectoryShare: false`、`entropy.written: true`（32 字节）。
      - base-pinned `.qwen` 校验通过（`skillSha256: bd7c94ab8c77` 与受信任 base skill 一致，成功阻断 PR 分支篡改），agent 以非 root `node`（`uid=1000`）运行并验证 `math.mjs`（`ADD_OK`）。
      - 真实 virtio-vsock 端口 53（输入：1 manifest + 1 bundle）、54（模型代理：3 次合法请求，0 次未授权/吊销/超额拒绝）、52（收集器：`outputStatus: "complete"`）全部通畅。
      - 检查器通过（`checkExitCode: 0`、`verdict=merge-ready (2 passed · 0 failed · 2 total)`），宿主写出 `boundary.json`（`mode: "microvm"`、`writtenAfterTeardown: true`），`teardownStatus: "destroyed"`，只读 golden kernel 与 rootfs 的 SHA-256 均无变动。
-3. **静态检查与单元测试：**
+3. **真实 macOS Apple Silicon `vfkit` 0.6.4 + 强制 Seatbelt 四端口实机轮次（2026-11-29）：**
+   - 使用 Linux 6.12 arm64 VZ 内核、默认 Homebrew Cellar `vfkit` 自动发现与四路 virtio-vsock（52/53/54/55）实测：来宾隔离观测为 `interfaces: ["lo", "sit0"]`、`ignoredInactiveKernelTunnels: ["sit0"]`、`nonLoopbackInterfaces: []`、`noNic: true`；工作负载自动降权至 `nobody`（`uid=65534`）；模型代理与生产级 HTTPS 只读 `dep-gateway` 请求成功且 `POST` 返回 HTTP 405；检查器通过（`checkExitCode: 0`、`verdict=merge-ready`、`boundary.json mode="microvm"`）。
+4. **静态检查与单元测试：**
    - `sh -n` 与 `shellcheck -s sh scripts/verify-pr-vm-guest-init.sh`（0 警告）。
    - 全部 3 份 guest Python 脚本通过 `python3 -m py_compile`。
    - 全部 `scripts/tests/verify-pr*.test.js` 单元测试、Prettier 与 ESLint 均通过。

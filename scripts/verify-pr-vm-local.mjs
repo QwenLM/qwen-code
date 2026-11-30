@@ -1000,7 +1000,7 @@ export async function runLocalMicrovmRound({
         : tmpdir();
     let realTmp = rawTmp;
     try {
-      realTmp = realpathSync(rawTmp);
+      realTmp = canonicalizePreservingLeaf(rawTmp);
     } catch {
       realTmp = resolve(rawTmp);
     }

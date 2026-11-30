@@ -83,11 +83,13 @@ Verified on Linux `aarch64` KVM host (2026-11-28):
    - Ran `runHardwareRound({ stageAssets: true, applyChown: true, runChecker: true, verifyLivePid: true })` on the built 2.5 GiB golden ext4 image with `vmmUid=65534, vmmGid=104 (kvm)`, 2 vCPUs, 2048 MiB RAM, and a local mock OpenAI SSE upstream (no internet, no real API key).
    - Caught and fixed a real microVM-only bug (`0700 /work` prevented the dropped-root `node` UID 1000 agent from traversing to `agent-home/.qwen/settings.json`, causing exit code 52); fixed via execute-only `o+x` ancestor traversal (`ensure_traverse_ancestors`) while keeping `inputs/` and `artifacts/` at `0700 root:root`.
    - Re-run completed in **16.8s** total (real `qwen` CLI `v0.28.7` completed 3 SSE chat/tool turns in **4.3s**):
-     - Guest isolation verified: `interfaces: ["lo"]`, `noNic: true`, `hasDirectoryShare: false`, `entropy.written: true` (32 bytes). On macOS Apple Silicon `vfkit` + Linux 6.12 VZ kernel (2026-11-29 live 4-port round), the observed shape is `interfaces: ["lo", "sit0"]`, `ignoredInactiveKernelTunnels: ["sit0"]`, `nonLoopbackInterfaces: []`, `noNic: true`, with guest privilege drop to `nobody` (`uid=65534`).
+     - Guest isolation verified: `interfaces: ["lo"]`, `noNic: true`, `hasDirectoryShare: false`, `entropy.written: true` (32 bytes).
      - Base-pinned `.qwen` verified (`skillSha256: bd7c94ab8c77` matched trusted base skill, defeating PR head tamper) and agent ran as non-root `node` (`uid=1000`, `math.mjs` verified `ADD_OK`).
      - Real virtio-vsock ports 53 (input: 1 manifest + 1 bundle), 54 (model proxy: 3 accepted requests, 0 unauthorized/revoked/budget rejections), and 52 (collector: `outputStatus: "complete"`).
      - Checker passed (`checkExitCode: 0`, `verdict=merge-ready (2 passed · 0 failed · 2 total)`), host wrote `boundary.json` (`mode: "microvm"`, `writtenAfterTeardown: true`), `teardownStatus: "destroyed"`, and golden kernel/rootfs SHA-256 digests remained unchanged.
-3. **Static checks and unit test suites:**
+3. **Real macOS Apple Silicon `vfkit` 0.6.4 + strict Seatbelt 4-port live round (2026-11-29):**
+   - Verified with Linux 6.12 arm64 VZ kernel, default Homebrew Cellar `vfkit` auto-discovery, and 4 virtio-vsock ports (52/53/54/55): guest isolation observed `interfaces: ["lo", "sit0"]`, `ignoredInactiveKernelTunnels: ["sit0"]`, `nonLoopbackInterfaces: []`, `noNic: true`; workload dropped privileges to `nobody` (`uid=65534`); model-proxy and production HTTPS read-only `dep-gateway` requests succeeded while `POST` returned HTTP 405; checker passed (`checkExitCode: 0`, `verdict=merge-ready`, `boundary.json mode="microvm"`).
+4. **Static checks and unit test suites:**
    - `sh -n` and `shellcheck -s sh scripts/verify-pr-vm-guest-init.sh` (0 warnings).
    - `python3 -m py_compile` clean across all 3 guest Python scripts.
    - All `scripts/tests/verify-pr*.test.js` unit suites, Prettier, and ESLint pass.

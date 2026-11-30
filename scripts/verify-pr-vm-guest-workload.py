@@ -14,7 +14,9 @@ Responsibilities (all fail-closed):
   3. Base-pin `.qwen/` inside the workspace from `baseRefOid` via hardened
      `git archive` (removing any PR-branch `.qwen/` even when base has none).
   4. Prepare fresh `agent-home/.qwen/settings.json` + `scratch/` and drop guest
-     root privileges to `node` when running as UID 0 (keeping `inputs/`,
+     root privileges when running as UID 0 (honoring explicit
+     `QWEN_VERIFY_AGENT_USER` fail-closed, or falling back `node` -> `nobody`
+     fail-closed unless `QWEN_VERIFY_KEEP_ROOT=1`, keeping `inputs/`,
      `artifacts/`, `verify-context/`, and `.qwen/` protected from PR code).
   5. Run the released `qwen` CLI against the loopback model proxy in a stripped
      credential-free environment under a bounded process-group timeout.

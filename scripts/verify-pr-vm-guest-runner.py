@@ -121,9 +121,10 @@ def inject_entropy(entropy_hex, urandom_path="/dev/urandom"):
 
 
 # Exact name -> ARPHRD mapping for built-in non-Ethernet L3 kernel tunnel
-# fallback devices (Linux include/uapi/linux/if_arp.h). Ethernet-typed devices
-# (ARPHRD_ETHER = 1, including gretap0/erspan0) and generic tun/tap/WireGuard
-# interfaces (ARPHRD_NONE = 65534) are deliberately excluded.
+# fallback devices (Linux include/uapi/linux/if_arp.h), including L3 GRE
+# fallbacks (`gre0` = ARPHRD_IPGRE 778, `ip6gre0` = ARPHRD_IP6GRE 823).
+# L2 Ethernet-typed GRETAP/ERSPAN devices (`gretap0`/`erspan0`, ARPHRD_ETHER=1)
+# and generic tun/tap/WireGuard interfaces (ARPHRD_NONE=65534) are excluded.
 KERNEL_TUNNEL_FALLBACK_ARPHRD = {
     "sit0": 776,  # ARPHRD_SIT
     "tunl0": 768,  # ARPHRD_TUNNEL
