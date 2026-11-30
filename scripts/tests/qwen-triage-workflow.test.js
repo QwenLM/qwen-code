@@ -14796,17 +14796,28 @@ describe('qwen-triage workflow-command containment', () => {
   // A comment mentioning the flag is not a streaming step. yargs accepts both
   // `--output-format stream-json` and `--output-format=stream-json`, so a
   // space-only literal would leave an `=`-spelled lane invisible here.
+  // An ARGUMENT, not prose: the flag must sit on its own continuation line or
+  // inside a qwen invocation. An `echo "pass --output-format stream-json"` hint
+  // is not a streaming step and must not be enumerated as one.
+  const isArgumentLine = (l) => {
+    const t = l.trimStart();
+    return (
+      !t.startsWith('#') &&
+      (t.startsWith('--output-format') || /\bqwen\b/.test(l))
+    );
+  };
   const isStreamingLine = (l) =>
-    !l.trimStart().startsWith('#') && /--output-format[= ]stream-json/.test(l);
+    isArgumentLine(l) && /--output-format[= ]stream-json/.test(l);
   const streamsJson = (text) => text.split('\n').some(isStreamingLine);
-  // Independent, deliberately broader net for the floor: any non-comment
-  // mention of the payload format. Counting STEPS with it (not lines) keeps a
-  // second invocation inside one step from inflating the count, while a
-  // spelling the narrow predicate above misses still shows up as a mismatch.
+  // Independent floor: broader in SPELLING (any argument line carrying the
+  // payload format, however punctuated), not broader in what counts as an
+  // argument — so prose stays excluded on both sides. Counting STEPS with it
+  // keeps a second invocation inside one step from inflating the count, while
+  // a spelling the narrow predicate misses still shows up as a mismatch.
   const mentionsStreamJson = (text) =>
     text
       .split('\n')
-      .some((l) => !l.trimStart().startsWith('#') && l.includes('stream-json'));
+      .some((l) => isArgumentLine(l) && l.includes('stream-json'));
   const RUN_STEPS = Object.entries(parse(workflow).jobs).flatMap(
     ([jobName, job]) =>
       (job.steps ?? [])
