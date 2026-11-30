@@ -66,8 +66,9 @@ describe('HookAggregator', () => {
       HookEventName.PostToolUse,
       HookEventName.PostToolUseFailure,
       HookEventName.PostToolBatch,
+      HookEventName.PreCompact,
     ])(
-      'ignores turn control from a non-blocking command failure on %s',
+      'ignores control decisions from a non-blocking command failure on %s',
       (event) => {
         const failed = {
           success: false,

@@ -825,6 +825,7 @@ export class ChatCompressionService {
           originalTokenCount,
           newTokenCount: originalTokenCount,
           compressionStatus: CompressionStatus.NOOP,
+          hookBlockReason,
         },
       };
     }

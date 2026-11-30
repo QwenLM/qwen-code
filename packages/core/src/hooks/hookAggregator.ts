@@ -91,13 +91,13 @@ export class HookAggregator {
 
       if (result.output) {
         if (
-          isToolEvent &&
+          (isToolEvent || eventName === HookEventName.PreCompact) &&
           result.exitCode !== undefined &&
           result.exitCode !== 0 &&
           result.exitCode !== 2
         ) {
-          // Keep diagnostics and context, without letting a failed command
-          // stop the turn or override another hook's decision.
+          // Keep diagnostics and context without applying a failed command's
+          // control decisions.
           const output = { ...result.output };
           delete output.continue;
           delete output.stopReason;
