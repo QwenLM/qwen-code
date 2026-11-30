@@ -395,6 +395,12 @@ describe('Hosted real-process gates', () => {
 
   it('keeps Hosted MySQL separate from the non-Hosted MySQL slice and fails on missing tests', () => {
     const job = java.jobs['hosted-harness-mysql'];
+    expect(job['runs-on']).toEqual([
+      'self-hosted',
+      'linux',
+      'x64',
+      'ecs-qwen',
+    ]);
     expect(job.services.mysql.image).toBe('mysql:8.4.6');
     expect(job.services.mysql.ports).toEqual(['3306/tcp']);
     expect(job.if).toBe("${{ inputs.tier != 'fast' }}");

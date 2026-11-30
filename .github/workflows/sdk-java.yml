@@ -1238,7 +1238,7 @@ jobs:
   hosted-harness-mysql:
     name: 'Hosted process fault gates / MySQL 8.4 / Java 21'
     if: "${{ inputs.tier != 'fast' }}"
-    runs-on: 'ubuntu-latest'
+    runs-on: ['self-hosted', 'linux', 'x64', 'ecs-qwen']
     # The step ceilings today (216 + 20 + 50 + 20 = 306 — the FG8 letters
     # grew the shared failsafe fork to 3600 s, FG9 slice 3 to 3990 s, the
     # FG10b–f workflow relay letters to 4484 s, the FG12a MCP reply-loss
