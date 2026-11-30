@@ -95,6 +95,34 @@ describe('createNativeAudioRecorder', () => {
     }
   });
 
+  it('passes silence auto-stop tuning through to the backend', async () => {
+    const backend = {
+      startRecording: vi.fn(),
+      stopRecording: vi.fn(() => new Uint8Array([1])),
+      isRecording: vi.fn(() => false),
+      silenceDetected: vi.fn(() => false),
+      microphoneAuthorizationStatus: vi.fn(() => 'unknown' as const),
+    };
+    const recorder = createNativeAudioRecorder({
+      loadBackend: () => backend,
+    });
+
+    await recorder.start({
+      silenceDetection: true,
+      silenceStopSeconds: 5,
+      silenceThreshold: 0.01,
+      onAutoStop: () => {},
+    });
+
+    expect(backend.startRecording).toHaveBeenCalledWith({
+      sampleRate: 16000,
+      channels: 1,
+      silenceDetection: true,
+      silenceStopSeconds: 5,
+      silenceThreshold: 0.01,
+    });
+  });
+
   it('rejects a second start while already recording', async () => {
     const backend = {
       startRecording: vi.fn(),

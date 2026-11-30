@@ -82,6 +82,12 @@ class NativeAudioRecorder implements VoiceRecorder {
         sampleRate: 16000,
         channels: 1,
         silenceDetection,
+        ...(options.silenceStopSeconds !== undefined
+          ? { silenceStopSeconds: options.silenceStopSeconds }
+          : {}),
+        ...(options.silenceThreshold !== undefined
+          ? { silenceThreshold: options.silenceThreshold }
+          : {}),
       });
       this.backend = backend;
       this.starting = false;

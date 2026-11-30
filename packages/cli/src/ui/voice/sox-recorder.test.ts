@@ -38,8 +38,11 @@ class FakeChildProcess extends EventEmitter {
   kill = vi.fn();
 }
 
-async function startRecorder(recorder: ReturnType<typeof createSoxRecorder>) {
-  const startPromise = Promise.resolve(recorder.start());
+async function startRecorder(
+  recorder: ReturnType<typeof createSoxRecorder>,
+  options?: Parameters<typeof recorder.start>[0],
+) {
+  const startPromise = Promise.resolve(recorder.start(options));
   await Promise.resolve();
   const child = mocks.spawn.mock.results.at(-1)?.value as FakeChildProcess;
   child.emit('spawn');
@@ -82,6 +85,105 @@ describe('createSoxRecorder', () => {
     expect(mocks.rm).toHaveBeenCalledWith('/tmp/qwen-voice-abc', {
       recursive: true,
       force: true,
+    });
+  });
+
+  it('arms the sox silence effect with the built-in defaults', async () => {
+    const child = new FakeChildProcess();
+    mocks.spawn.mockReturnValue(child);
+    mocks.mkdtemp.mockResolvedValue('/tmp/qwen-voice-abc');
+    mocks.readFile.mockResolvedValue(Buffer.from([1]));
+
+    const recorder = createSoxRecorder();
+    await startRecorder(recorder, { silenceDetection: true });
+
+    expect(mocks.spawn).toHaveBeenCalledWith('sox', [
+      '-d',
+      '-r',
+      '16000',
+      '-c',
+      '1',
+      '-b',
+      '16',
+      path.join('/tmp/qwen-voice-abc', 'recording.wav'),
+      'silence',
+      '1',
+      '0.1',
+      '3%',
+      '1',
+      '2',
+      '3%',
+    ]);
+    child.emit('close', 0);
+    await expect(recorder.stop()).resolves.toEqual({
+      data: Buffer.from([1]),
+      mimeType: 'audio/wav',
+    });
+  });
+
+  it('arms the sox silence effect with configured duration and threshold', async () => {
+    const child = new FakeChildProcess();
+    mocks.spawn.mockReturnValue(child);
+    mocks.mkdtemp.mockResolvedValue('/tmp/qwen-voice-abc');
+    mocks.readFile.mockResolvedValue(Buffer.from([1]));
+
+    const recorder = createSoxRecorder();
+    await startRecorder(recorder, {
+      silenceDetection: true,
+      silenceStopSeconds: 5,
+      silenceThreshold: 0.02,
+    });
+
+    expect(mocks.spawn).toHaveBeenCalledWith('sox', [
+      '-d',
+      '-r',
+      '16000',
+      '-c',
+      '1',
+      '-b',
+      '16',
+      path.join('/tmp/qwen-voice-abc', 'recording.wav'),
+      'silence',
+      '1',
+      '0.1',
+      '2%',
+      '1',
+      '5',
+      '2%',
+    ]);
+    child.emit('close', 0);
+    await expect(recorder.stop()).resolves.toEqual({
+      data: Buffer.from([1]),
+      mimeType: 'audio/wav',
+    });
+  });
+
+  it('omits the silence effect when auto-stop is disabled', async () => {
+    const child = new FakeChildProcess();
+    mocks.spawn.mockReturnValue(child);
+    mocks.mkdtemp.mockResolvedValue('/tmp/qwen-voice-abc');
+    mocks.readFile.mockResolvedValue(Buffer.from([1]));
+
+    const recorder = createSoxRecorder();
+    await startRecorder(recorder, {
+      silenceDetection: true,
+      silenceStopSeconds: 0,
+    });
+
+    expect(mocks.spawn).toHaveBeenCalledWith('sox', [
+      '-d',
+      '-r',
+      '16000',
+      '-c',
+      '1',
+      '-b',
+      '16',
+      path.join('/tmp/qwen-voice-abc', 'recording.wav'),
+    ]);
+    child.emit('close', 0);
+    await expect(recorder.stop()).resolves.toEqual({
+      data: Buffer.from([1]),
+      mimeType: 'audio/wav',
     });
   });
 

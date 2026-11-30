@@ -583,6 +583,30 @@ const SETTINGS_SCHEMA = {
               { value: 'tap', label: 'Tap to toggle' },
             ],
           },
+          silenceStopSeconds: {
+            type: 'number',
+            label: 'Voice Silence Auto-Stop (seconds)',
+            category: 'General',
+            requiresRestart: false,
+            default: 2,
+            minimum: 0,
+            maximum: 60,
+            description:
+              'Tap mode only: seconds of sustained silence before recording stops and submits automatically. 0 disables the auto-stop entirely (tap twice to finish). Defaults to 2 seconds.',
+            showInDialog: false,
+          },
+          silenceThreshold: {
+            type: 'number',
+            label: 'Voice Silence Threshold',
+            category: 'General',
+            requiresRestart: false,
+            default: 0.03,
+            minimum: 0.001,
+            maximum: 1,
+            description:
+              'Amplitude level (fraction of full scale, SoX "silence" percent convention) below which input counts as silence for the auto-stop. Lower it if your microphone records normally but dictation keeps stopping mid-sentence.',
+            showInDialog: false,
+          },
           language: {
             type: 'string',
             label: 'Voice Dictation Language',

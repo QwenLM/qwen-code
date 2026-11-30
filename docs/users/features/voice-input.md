@@ -124,12 +124,14 @@ again) — so tool execution and permission prompts can start right away.
 All settings live under `general.voice` (see the
 [settings reference](../configuration/settings.md) for defaults):
 
-| Setting                          | Effect                                                                                                                                                                        |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `general.voice.mode`             | `"hold"` (hold to talk) or `"tap"` (tap to start, tap again to stop).                                                                                                         |
-| `general.voice.language`         | Preferred spoken language, e.g. `"english"` or `"chinese"`. Empty auto-detects.                                                                                               |
-| `general.voice.keytermsFile`     | Path to a keyterms file (one term per line, `#` comments) that adds domain terms to the recognition bias list. User/system scope only; contents are sent to the ASR provider. |
-| `general.voice.refineTranscript` | Clean up the transcript with the fast model before inserting it (default on). Interactive terminal only; the Web Shell inserts the ASR transcript unchanged.                  |
+| Setting                            | Effect                                                                                                                                                                                                  |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `general.voice.mode`               | `"hold"` (hold to talk) or `"tap"` (tap to start, tap again to stop).                                                                                                                                   |
+| `general.voice.language`           | Preferred spoken language, e.g. `"english"` or `"chinese"`. Empty auto-detects.                                                                                                                         |
+| `general.voice.keytermsFile`       | Path to a keyterms file (one term per line, `#` comments) that adds domain terms to the recognition bias list. User/system scope only; contents are sent to the ASR provider.                           |
+| `general.voice.refineTranscript`   | Clean up the transcript with the fast model before inserting it (default on). Interactive terminal only; the Web Shell inserts the ASR transcript unchanged.                                            |
+| `general.voice.silenceStopSeconds` | Tap mode only: seconds of sustained silence before recording stops and submits. `0` disables the auto-stop (tap twice to finish). Default `2`.                                                          |
+| `general.voice.silenceThreshold`   | Amplitude level (fraction of full scale) below which input counts as silence for the auto-stop. Lower it if your microphone records normally but dictation keeps stopping mid-sentence. Default `0.03`. |
 
 On every `qwen3-asr-*` dictation, a built-in developer vocabulary (terms such
 as `Qwen`, `MCP`, `grep`, `TypeScript`) is sent to the ASR provider to bias

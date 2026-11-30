@@ -20,6 +20,10 @@ export interface AudioCaptureOptions {
   channels: number;
   /** Flag sustained silence so the caller can auto-stop (tap mode). */
   silenceDetection?: boolean;
+  /** Seconds of sustained silence before the silence flag is set (default 2). */
+  silenceStopSeconds?: number;
+  /** Amplitude fraction (of int16 full scale) below which input is silence. */
+  silenceThreshold?: number;
 }
 
 export interface NativeAudioCaptureBackend {

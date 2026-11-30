@@ -31,6 +31,29 @@ export function readVoiceMode(settings: {
   return settings.merged?.general?.voice?.mode === 'tap' ? 'tap' : 'hold';
 }
 
+// Silence auto-stop tuning (tap mode). undefined = recorder built-in default
+// (2 seconds / 0.03 amplitude). silenceStopSeconds === 0 disables auto-stop.
+export function readVoiceSilenceStopSeconds(settings: {
+  merged?: { general?: { voice?: { silenceStopSeconds?: unknown } } };
+}): number | undefined {
+  const value = settings.merged?.general?.voice?.silenceStopSeconds;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+export function readVoiceSilenceThreshold(settings: {
+  merged?: { general?: { voice?: { silenceThreshold?: unknown } } };
+}): number | undefined {
+  const value = settings.merged?.general?.voice?.silenceThreshold;
+  return typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value > 0 &&
+    value <= 1
+    ? value
+    : undefined;
+}
+
 export function readVoiceLanguage(settings: LoadedSettings): string {
   const language = (
     settings.merged.general as { voice?: { language?: unknown } } | undefined

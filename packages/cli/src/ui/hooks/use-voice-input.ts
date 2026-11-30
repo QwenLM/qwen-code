@@ -21,6 +21,10 @@ export interface RecordedVoiceAudio {
 export interface VoiceRecorderStartOptions {
   /** Enable amplitude-based auto-stop after sustained silence (tap mode). */
   silenceDetection?: boolean;
+  /** Seconds of sustained silence before auto-stop (recorder default: 2). */
+  silenceStopSeconds?: number;
+  /** Amplitude fraction below which input counts as silence (default: 0.03). */
+  silenceThreshold?: number;
   /** Invoked if the recorder stops itself (silence detected) before stop(). */
   onAutoStop?: () => void;
 }
@@ -71,6 +75,9 @@ const debugLogger = createDebugLogger('VOICE_INPUT');
 interface UseVoiceInputArgs {
   enabled: boolean;
   mode?: VoiceInputMode;
+  /** Tap-mode auto-stop tuning. undefined = recorder defaults; 0 disables. */
+  silenceStopSeconds?: number;
+  silenceThreshold?: number;
   voiceModel?: string;
   buffer: Pick<TextBuffer, 'text' | 'insert'>;
   addItem?: (item: HistoryItemWithoutId, timestamp: number) => void;
@@ -163,6 +170,8 @@ function logRecorderStopError(error: unknown): void {
 export function useVoiceInput({
   enabled,
   mode = 'hold',
+  silenceStopSeconds,
+  silenceThreshold,
   voiceModel,
   buffer,
   addItem,
@@ -311,6 +320,8 @@ export function useVoiceInput({
           Promise.resolve(
             recorder.start({
               silenceDetection,
+              silenceStopSeconds,
+              silenceThreshold,
               onAutoStop: () => finalizeRef.current(true),
             }),
           ),
@@ -423,6 +434,8 @@ export function useVoiceInput({
       reportError,
       resetStreamUi,
       setVoiceStatus,
+      silenceStopSeconds,
+      silenceThreshold,
       stopRecorderQuietly,
       updateAudioLevel,
     ],
@@ -652,7 +665,7 @@ export function useVoiceInput({
           startRecording(false);
           armReleaseTimer(HOLD_FIRST_PRESS_RELEASE_MS);
         } else {
-          startRecording(true);
+          startRecording(silenceStopSeconds !== 0);
         }
         return true;
       }
@@ -675,6 +688,7 @@ export function useVoiceInput({
       enabled,
       finalize,
       mode,
+      silenceStopSeconds,
       startRecording,
       voiceModel,
     ],

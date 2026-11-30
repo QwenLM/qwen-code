@@ -47,6 +47,11 @@ struct RecorderState {
   size_t pcmSize = 0;
   std::mutex mutex;
   std::atomic<bool> silenceDetectionEnabled{false};
+  // Silence auto-stop tuning. Threshold is a fraction of int16 full scale
+  // (JS/SoX convention); duration is seconds. Defaults mirror the SoX
+  // `silence` effect (3% / 2.0s).
+  std::atomic<double> silenceThreshold{kSilenceThreshold / 32768.0};
+  std::atomic<double> silenceDurationSecs{kSilenceDurationSecs};
   std::atomic<bool> speechStarted{false};
   std::atomic<uint64_t> silentFrames{0};
   // Recent input level (0..1), guarded by mutex — drives the waveform.
@@ -112,6 +117,26 @@ uint32_t GetUint32Property(
 
   uint32_t result = fallback;
   napi_get_value_uint32(env, value, &result);
+  return result;
+}
+
+double GetDoubleProperty(
+    napi_env env,
+    napi_value object,
+    const char* key,
+    double fallback) {
+  bool hasProperty = false;
+  napi_has_named_property(env, object, key, &hasProperty);
+  if (!hasProperty) return fallback;
+
+  napi_value value;
+  napi_get_named_property(env, object, key, &value);
+  napi_valuetype type;
+  napi_typeof(env, value, &type);
+  if (type != napi_number) return fallback;
+
+  double result = fallback;
+  napi_get_value_double(env, value, &result);
   return result;
 }
 
@@ -182,15 +207,15 @@ void DataCallback(
   if (
       state->silenceDetectionEnabled.load() &&
       !state->silenceDetected.load()) {
-    if (meanAbs >= kSilenceThreshold) {
+    if (meanAbs >= state->silenceThreshold.load() * 32768.0) {
       state->speechStarted.store(true);
       state->silentFrames.store(0);
     } else if (state->speechStarted.load()) {
       const uint64_t silentFrames =
           state->silentFrames.load() + frameCount;
       state->silentFrames.store(silentFrames);
-      const uint64_t needed =
-          static_cast<uint64_t>(state->sampleRate * kSilenceDurationSecs);
+      const uint64_t needed = static_cast<uint64_t>(
+          state->sampleRate * state->silenceDurationSecs.load());
       if (silentFrames >= needed) {
         state->silenceDetected.store(true);
       }
@@ -225,6 +250,10 @@ napi_value StartRecording(napi_env env, napi_callback_info info) {
   uint32_t sampleRate = 16000;
   uint32_t channels = 1;
   bool silenceDetection = false;
+  // JS options carry the threshold as a fraction of full scale (SoX percent
+  // convention); the comparison below scales it back to raw int16 units.
+  double silenceThreshold = kSilenceThreshold / 32768.0;
+  double silenceDurationSecs = kSilenceDurationSecs;
   if (argc > 0) {
     napi_valuetype type;
     napi_typeof(env, args[0], &type);
@@ -233,6 +262,10 @@ napi_value StartRecording(napi_env env, napi_callback_info info) {
       channels = GetUint32Property(env, args[0], "channels", channels);
       silenceDetection =
           GetBoolProperty(env, args[0], "silenceDetection", silenceDetection);
+      silenceThreshold = GetDoubleProperty(
+          env, args[0], "silenceThreshold", kSilenceThreshold / 32768.0);
+      silenceDurationSecs = GetDoubleProperty(
+          env, args[0], "silenceStopSeconds", kSilenceDurationSecs);
     }
   }
 
@@ -240,6 +273,12 @@ napi_value StartRecording(napi_env env, napi_callback_info info) {
       channels > 2) {
     Throw(env, "Native audio capture requires 1 or 2 channels and a sample rate.");
     return nullptr;
+  }
+  if (silenceThreshold <= 0.0) {
+    silenceThreshold = kSilenceThreshold / 32768.0;
+  }
+  if (silenceDurationSecs < 0.0) {
+    silenceDurationSecs = kSilenceDurationSecs;
   }
 
   ma_device_config config = ma_device_config_init(ma_device_type_capture);
@@ -254,6 +293,8 @@ napi_value StartRecording(napi_env env, napi_callback_info info) {
     gRecorder.sampleRate = sampleRate;
     gRecorder.channels = channels;
     gRecorder.silenceDetectionEnabled.store(silenceDetection);
+    gRecorder.silenceThreshold.store(silenceThreshold);
+    gRecorder.silenceDurationSecs.store(silenceDurationSecs);
     gRecorder.speechStarted.store(false);
     gRecorder.silentFrames.store(0);
     gRecorder.level = 0.0;
