@@ -24,7 +24,8 @@ Both paths store immutable, distinct proof types in the existing WORKSPACE_RETIR
 
 ## Risks and validation
 
-Absence of a receipt is insufficient without a durable future-allocation fence. Unknown platform results refuse cancellation. Stale versions, wrong identities, active execution and wrong ownership refuse all native release writes. Executable profile admission remains unchanged.
+Absence of a receipt is insufficient without a durable future-allocation fence. Unknown platform results refuse cancellation. Cancellation refuses a free slot whose last generation is the original generation as the same fail-closed 409: the repository only clears `ma_runtime_slot` together with the original binding becoming inactive, so that combination survives only as historical evidence that needs operator reconciliation against the host's authoritative allocation record before settlement.
+Stale versions, wrong identities, active execution and wrong ownership refuse all native release writes. Executable profile admission remains unchanged.
 
 Focused regressions cover historical terminal identity without executable admission, idempotent cancellation, stale/invalid proofs, execution/attestation refusal and preservation of a different READY binding. Terminal retirement and cancellation also run as `mysql-integration` failures-on-same-facts cases in `ExternalBindingSettlementMySqlIT`. Host integration verification must demonstrate that cancellation is durable before native release, delayed allocation of the cancelled request is refused, the original binding reaches RELEASED, and unrelated READY bindings remain unchanged. A subsequent Worker must reach actual READY; accepting a creation request alone does not satisfy this check.
 
