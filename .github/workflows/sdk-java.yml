@@ -1334,9 +1334,9 @@ jobs:
     # 10-14 to 10-30: 306 + 33. A Verify that timed out used to skip
     # admission, leaving that path 50 minutes spare; admission now runs
     # after it, so that path too can fill all four capped ceilings. The
-    # allowance sits above the ~13-minute floor so that a slow setup (the
-    # CLI install makes up to three attempts) still leaves the O4 gates
-    # time to run. The failover arms run in hosted-failover-e2e.
+    # allowance leaves 44 minutes for the extra cold container/tool downloads
+    # alongside the existing setup floor (~13 minutes plus three install
+    # attempts). The failover arms run in hosted-failover-e2e.
     timeout-minutes: 350
     env:
       DISK_FLOOR_MIN_FREE_KB: '8388608'
@@ -2036,11 +2036,9 @@ jobs:
             mkdir -p "${root}${directory}"
             docker cp -a "${container}:${directory}/." "${root}${directory}/"
           done
-          echo "${root}/lib64" >> "${GITHUB_ENV}"
           echo "${root}/usr/bin" >> "${GITHUB_PATH}"
           echo "${root}/usr/sbin" >> "${GITHUB_PATH}"
           echo "LD_LIBRARY_PATH=${root}/usr/lib64:${root}/usr/lib/x86_64-linux-gnu:${root}/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" >> "${GITHUB_ENV}"
-          echo "QWEN_MANAGED_E2E_MYSQL_ARGS=--innodb-use-native-aio=0 --skip-log-bin" >> "${GITHUB_ENV}"
       - name: 'Run managed PR-watch bound-session E2E'
         if: "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}"
         timeout-minutes: 10
