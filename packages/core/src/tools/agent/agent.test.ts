@@ -2757,10 +2757,26 @@ describe('AgentTool', () => {
           const target = path.join(childConfig().getWorkingDir(), linked);
           expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
         });
-        const result = await run(fg({ isolation: 'worktree' }));
-        expect(result.error).toBeUndefined();
-        expect(fs.existsSync(childConfig().getWorkingDir())).toBe(false);
-        expect(fs.existsSync(path.join(repo, linked))).toBe(true);
+        const { GitWorktreeService } = await import(
+          '../../services/gitWorktreeService.js'
+        );
+        const remove = vi.spyOn(
+          GitWorktreeService.prototype,
+          'removeUserWorktree',
+        );
+        try {
+          const result = await run(fg({ isolation: 'worktree' }));
+          const checkout = childConfig().getWorkingDir();
+          expect(result.error).toBeUndefined();
+          expect(remove).toHaveBeenCalledWith(
+            path.basename(checkout),
+            expect.objectContaining({ requireCleanWorktree: true }),
+          );
+          expect(fs.existsSync(checkout)).toBe(false);
+          expect(fs.existsSync(path.join(repo, linked))).toBe(true);
+        } finally {
+          remove.mockRestore();
+        }
       },
       { '.gitignore': '.cache/\n' },
     );

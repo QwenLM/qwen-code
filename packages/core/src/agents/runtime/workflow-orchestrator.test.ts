@@ -4966,13 +4966,8 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
   // T0 [Critical]: the outer try used to open AFTER schema setup, so a
   // setup throw after provisioning orphaned the worktree on disk.
   it("isolation:'worktree' + schema setup throws → worktree is still cleaned up", async () => {
-    const removeCalls: string[] = [];
-    await stubWorktree(() => ({
-      removeUserWorktree: vi.fn(async (slug: string) => {
-        removeCalls.push(slug);
-        return { success: true };
-      }),
-    }));
+    const removeUserWorktree = vi.fn(async () => ({ success: true }));
+    await stubWorktree(() => ({ removeUserWorktree }));
     const { config } = fakeConfigWithMgr({ onCreate: ends('unused') });
     // Make createSchemaConfigOverride's rebuildToolRegistryOnOverride throw.
     (
@@ -4987,7 +4982,10 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
       }),
     ).rejects.toThrow(/simulated registry rebuild failure/);
     // Cleanup must have called removeUserWorktree even though setup threw.
-    expect(removeCalls).toContain('agent-deadbe1');
+    expect(removeUserWorktree).toHaveBeenCalledWith(
+      'agent-deadbe1',
+      expect.objectContaining({ requireCleanWorktree: true }),
+    );
   });
 
   // T1 + T4 [Critical/H1]: otherwise prepareTools filters it out, leaving the
