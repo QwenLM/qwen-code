@@ -7297,51 +7297,50 @@ describe('review supersede salvage (#10110)', () => {
           const canary = join(dir, 'chgrp-ran');
           const bin = join(dir, 'bin');
           mkdirSync(bin);
-          // This host may have no review-agent group (or no chgrp at all):
-          // record that the branch ran instead of pinning a group it cannot
-          // set. Either way the trusted lane must never reach these lines.
+          // This host has no review-agent group, so a real chgrp fails
+          // either way and would pin nothing about whether the branch ran.
+          // The stub records the call instead; the caller asserts it per lane.
           writeFileSync(
             join(bin, 'chgrp'),
             `#!/bin/bash\ntouch "${canary}"\nexit 1\n`,
           );
           chmodSync(join(bin, 'chgrp'), 0o755);
           const target = join(dir, 'signal');
-          const env = {
-            ...process.env,
-            ...neutralizedRealPins(),
-            PATH: `${bin}:${process.env.PATH}`,
-          };
+          const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
           if (untrusted === null) delete env.UNTRUSTED_PR;
           else env.UNTRUSTED_PR = untrusted;
-          execFileSync('bash', ['-c', `set -euo pipefail\n${script}`], {
-            env,
-            stdio: 'ignore',
-          });
+          execFileSync(
+            'bash',
+            [
+              '-c',
+              `set -euo pipefail\nSALVAGE_DIR="${dir}"\n${script}\nwrite_signal "${target}" head-a`,
+            ],
+            { env, stdio: 'ignore' },
+          );
           return {
             mode: existsSync(target)
               ? (statSync(target).mode & 0o777).toString(8)
               : null,
-            ran: existsSync(canary),
+            chgrpRan: existsSync(canary),
           };
         } finally {
           rmSync(dir, { recursive: true, force: true });
         }
       };
 
-      const fork = writeSignal('true');
-      expect(fork.ran).toBe(true);
-      // 0600 because the stubbed chgrp failed: the chmod still ran, so a
-      // reorder or a dropped line reddens here on a host where chgrp is a
-      // no-op.
-      expect(fork.mode).toBe('600');
+      // The marker the agent reads is 0640, not the 0600 the root umask
+      // leaves — the chmod runs after the (failing) chgrp, so a reorder or a
+      // dropped line reddens here.
+      expect(writeSignal('true')).toEqual({ mode: '640', chgrpRan: true });
 
       // The trusted lanes share the job and have no review-agent user: the
       // same write must not touch the marker's group at all ("false" and a
       // deleted UNTRUSTED_PR both mean trusted).
       for (const lane of ['false', null]) {
-        const trusted = writeSignal(lane);
-        expect(trusted.mode, `${lane}`).toBe('600');
-        expect(trusted.ran, `${lane}`).toBe(false);
+        expect(writeSignal(lane), `${lane}`).toEqual({
+          mode: '600',
+          chgrpRan: false,
+        });
       }
     },
   );

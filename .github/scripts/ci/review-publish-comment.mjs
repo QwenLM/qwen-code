@@ -59,19 +59,28 @@ const docsMarker = '<!-- qwen-review docs-only-medium -->';
 // FALLBACK_MARKER is defined once at the workflow's top-level `env:` so the
 // fallback job's cross-job dedup stays byte-identical. This script is its
 // only other writer, so it reads that definition instead of a copy that a
-// one-sided edit would silently desynchronize.
-const fallbackMarker =
-  /^\s+FALLBACK_MARKER:\s*'([^']+)'\s*$/m.exec(
-    readFileSync(
-      join(
-        process.env.GITHUB_WORKSPACE || process.cwd(),
-        '.github',
-        'workflows',
-        'qwen-code-pr-review.yml',
-      ),
-      'utf8',
+// one-sided edit would silently desynchronize. A miss throws: falling back to
+// a copy is the desync this read exists to prevent, and both sides would keep
+// posting under different markers without an error.
+function workflowFallbackMarker() {
+  const source = readFileSync(
+    join(
+      process.env.GITHUB_WORKSPACE || process.cwd(),
+      '.github',
+      'workflows',
+      'qwen-code-pr-review.yml',
     ),
-  )?.[1] || '<!-- qwen-review-fallback -->';
+    'utf8',
+  );
+  const found = /^\s+FALLBACK_MARKER:\s*'([^']+)'\s*$/m.exec(source)?.[1];
+  if (!found) {
+    throw new Error(
+      'review publisher: FALLBACK_MARKER is not a single-quoted workflow env value',
+    );
+  }
+  return found;
+}
+const fallbackMarker = workflowFallbackMarker();
 // The in-workflow steps this job replaces skip a body already carrying a
 // marker AND this run's URL, so a re-run does not duplicate it. The listing
 // is one JSON document per comment, so the marker and the URL are matched

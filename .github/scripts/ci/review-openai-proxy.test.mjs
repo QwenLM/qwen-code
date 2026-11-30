@@ -171,8 +171,10 @@ test('aborts the upstream when the client drops before its headers', async () =>
       }
       req.socket.on('close', upstreamGone);
       res.socket?.on('close', upstreamGone);
-      // Headers never arrive inside the test's window.
-      setTimeout(() => res.end('{}'), 10_000);
+      // Headers never arrive inside the test's window. Unref'd: an armed
+      // timer keeps the process alive to its 10 s deadline after the test
+      // ends, and this file runs in both helper lanes.
+      setTimeout(() => res.end('{}'), 10_000).unref();
     });
     upstream.listen(0, '127.0.0.1');
     await once(upstream, 'listening');
