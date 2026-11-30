@@ -1683,6 +1683,15 @@ export class HookRunner {
         !Array.isArray(parsed)
       ) {
         output = parsed as HookOutput;
+        if (
+          isBlockingError &&
+          eventName === HookEventName.PreCompact &&
+          ![output.stopReason, output.reason].some(
+            (reason) => typeof reason === 'string' && reason.trim(),
+          )
+        ) {
+          output.reason = textToParse;
+        }
       } else if (
         parseFailed &&
         !isBlockingError &&

@@ -469,6 +469,26 @@ describe('HookRunner', () => {
       });
     });
 
+    it.each([
+      { level: 'error', msg: 'archive pending' },
+      { decision: 'block', reason: '  ', msg: 'archive pending' },
+    ])(
+      'uses JSON stderr when a PreCompact exit code 2 provides no reason',
+      async (feedback) => {
+        const stderr = JSON.stringify(feedback);
+        const result = await runHook(
+          'exit 2',
+          2,
+          '',
+          stderr,
+          HookEventName.PreCompact,
+        );
+
+        expect(result.output?.decision).toBe(feedback.decision ?? 'deny');
+        expect(result.output?.reason).toBe(stderr);
+      },
+    );
+
     it('should handle exit code 1 as non-blocking warning', async () => {
       const result = await runHook('exit 1', 1, '', 'warning');
 
