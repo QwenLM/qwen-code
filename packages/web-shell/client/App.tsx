@@ -20717,7 +20717,11 @@ export function App({
         }
         if (prev.timer !== undefined) clearTimeout(prev.timer);
         pendingBoundRunRef.current = null;
-        prev.reject(new Error('superseded by another run'));
+        // Tagged so callers treat the deliberate drop as a cancellation rather
+        // than reporting it as a failed start.
+        prev.reject(
+          createScheduledTaskCancellation('superseded by another run'),
+        );
       }
       autofixNewSessionAttemptRef.current += 1;
       const prevNew = pendingNewSessionRunRef.current;

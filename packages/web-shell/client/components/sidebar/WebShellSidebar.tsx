@@ -6098,6 +6098,9 @@ export function WebShellSidebar({
     }> => {
       if (
         isStandaloneRow ||
+        // An archived session refuses every active-route load, so an in-session
+        // dispatch could never start.
+        session.isArchived === true ||
         !sessionActionItems.has('bindPr') ||
         !autofixPrCtx
       ) {
@@ -6147,6 +6150,13 @@ export function WebShellSidebar({
           if (entry && (entry.phase === 'merged' || entry.phase === 'closed')) {
             return [];
           }
+          // Watch state is clone-scoped, so only a session in the watch's own
+          // clone can resume or restart it. Those items would silently no-op
+          // here; the PR watches page owns watches from other workspaces.
+          const watchCwd = entry ? nonEmptyCwd(entry.workspaceCwd) : undefined;
+          if (watchCwd !== undefined && watchCwd !== sessionTargetCwd) {
+            return [];
+          }
           if (
             !entry &&
             !isAutofixWatchStateReady(autofixPrCtx, sessionTargetCwd)
@@ -6172,13 +6182,14 @@ export function WebShellSidebar({
               },
             ];
           }
-          // The menu belongs to a session, so the fix runs in that session's
-          // own checkout (`--in-place`) instead of a new worktree session.
+          // A fresh start fixes this session's own checkout in place. Restarting
+          // an existing watch keeps its recorded mode: an in-place prepare
+          // refuses to convert a worktree watch, so forcing it would dead-end.
           const startPrompt = entry
             ? buildAutofixPrRestartCommand({
                 pr: entry.watch.pr,
                 url: entry.watch.url || canonicalPrUrl,
-                inPlace: true,
+                inPlace: entry.watch.inPlace === true,
                 watch: entry.watch.watch,
               })
             : buildAutofixPrStartCommand({

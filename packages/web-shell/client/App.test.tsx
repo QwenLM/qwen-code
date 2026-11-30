@@ -59317,6 +59317,83 @@ describe('App PR watches from another context', () => {
     vi.clearAllTimers();
     vi.useRealTimers();
   });
+
+  it('delivers a deliberate bound-run drop to the caller as a tagged scheduled-task cancellation, not a reportable failure', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    // The connection sits on a different session, so the first bound run stays
+    // latched on the load instead of dispatching straight away.
+    mockConnection.sessionId = 'other-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    mockSessionActions.sendPrompt.mockImplementation(
+      (_text: string, opts?: { onAdmitted?: () => void }) => {
+        opts?.onAdmitted?.();
+        return Promise.resolve();
+      },
+    );
+
+    const { container } = renderApp();
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    const { onRunPrompt } = testState.latestPrWatchesProps!;
+
+    let supersededErr: unknown;
+    let firstWaiting!: Promise<void>;
+    await act(async () => {
+      firstWaiting = Promise.resolve(
+        onRunPrompt!(
+          '/autofix-pr https://github.com/o/r/pull/77 --in-place --watch',
+          'existing-session',
+          '/tmp/project',
+        ),
+      ).catch((err: unknown) => {
+        supersededErr = err;
+      });
+      await Promise.resolve();
+    });
+    // Let the first run register its pending bound-run entry before the second
+    // arrives, so the second supersedes it rather than racing its navigation.
+    await flush();
+    await act(async () => {
+      void Promise.resolve(
+        onRunPrompt!(
+          '/autofix-pr https://github.com/o/r/pull/78 --in-place --watch',
+          'existing-session',
+          '/tmp/project',
+        ),
+      ).catch(() => {});
+      await Promise.resolve();
+    });
+    await firstWaiting;
+
+    // The older run must still be rejected, but as a tagged cancellation: the
+    // in-session autofix catch returns quietly on that tag instead of reporting
+    // a failed start. This pins the reachable drop path (target replacement);
+    // the sibling supersede rejection is tagged the same way but has no
+    // isolated executable witness yet.
+    expect(supersededErr).toBeInstanceOf(DOMException);
+    expect(isScheduledTaskCancellation(supersededErr)).toBe(true);
+    expect(document.body.textContent).not.toContain('Could not start');
+    expect(document.body.textContent).not.toContain('启动 /autofix-pr 失败');
+  });
 });
 
 describe('App /goal command', () => {
