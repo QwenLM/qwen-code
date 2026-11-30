@@ -4235,6 +4235,28 @@ it('retains the draft when a menu prepares an initial session', async () => {
   );
 });
 
+it('does not store a recalled history entry as the prepared session draft', async () => {
+  localStorage.setItem(
+    getPromptHistoryStorageKey(),
+    JSON.stringify(['recalled prompt']),
+  );
+  const onSubmit = vi.fn(() => false);
+  const mounted = await mount({ onSubmit });
+  act(() => latest!.setText('menu draft'));
+  act(() => pressHistoryKey('ArrowUp'));
+  expect(latest!.getText()).toBe('recalled prompt');
+  await latest!.handle.retainDraftDuringSessionCreation(
+    async (onSessionAllocated) => {
+      onSessionAllocated('created-session');
+      mounted.switchSession('created-session', '/work/b');
+      await act(async () => {});
+    },
+  );
+  expect(localStorage.getItem(getSessionDraftKey('created-session'))).not.toBe(
+    'recalled prompt',
+  );
+});
+
 it('unrelated existing session keeps its draft during retry creation', async () => {
   const onSubmit = vi.fn(() => false);
   const mounted = await mount({ onSubmit, atWorkspaceCwd: '/work/b' });

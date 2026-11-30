@@ -5483,6 +5483,12 @@ export function useComposerCore(
       previousDraftIdentity.sessionId === undefined &&
       sessionId !== undefined &&
       sessionId === assignment.assignedSessionId &&
+      // During history browse/search the document is the recalled entry, not
+      // the draft; the ordinary path below deliberately declines to persist
+      // in that state, so this branch must not persist it as the session's
+      // draft either.
+      !wasBrowsingHistory &&
+      !wasSearchingHistory &&
       // A fresh composer has no workspace scope until its first session
       // exists; that allocation establishes one without changing workspaces.
       (!workspaceChanged || previousDraftIdentity.workspaceCwd === undefined) &&

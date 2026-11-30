@@ -33196,6 +33196,10 @@ describe('App session callbacks', () => {
     await vi.waitFor(() =>
       expect(mockWorkspaceActions.loadSkillsStatus).toHaveBeenCalledOnce(),
     );
+    // A footer-only host never prepares a session merely by mounting.
+    expect(mockSessionActions.createSession).not.toHaveBeenCalled();
+    const menuScopeBefore = testState.latestChatEditorProps?.addMenuScopeKey;
+    expect(menuScopeBefore).toBeDefined();
     mockConnection.sessionId = 'session-2';
     rerender({ renderFooter: () => null });
     await flush();
@@ -33203,6 +33207,11 @@ describe('App session callbacks', () => {
     expect(
       mockWorkspace.client.sessionSupportedCommands,
     ).not.toHaveBeenCalled();
+    // Only the first allocation keeps the key; a real session switch remounts
+    // the menu onto the new session's items.
+    expect(testState.latestChatEditorProps?.addMenuScopeKey).not.toBe(
+      menuScopeBefore,
+    );
   });
 
   it('shows command refresh failures and clears them on retry', async () => {

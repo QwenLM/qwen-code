@@ -11133,19 +11133,34 @@ export function App({
               return;
             if (status.sessionId !== sessionId)
               throw new Error('Skills belong to another session');
-            setLoadedSkills(
-              availableSessionSkillInfos(
-                status.availableSkills,
-                status.availableCommands.map((command) => ({
-                  name: command.name,
-                  description: command.description ?? '',
-                  argumentHint: command.input?.hint,
-                })),
-              ),
+            const sessionSkills = availableSessionSkillInfos(
+              status.availableSkills,
+              status.availableCommands.map((command) => ({
+                name: command.name,
+                description: command.description ?? '',
+                argumentHint: command.input?.hint,
+              })),
             );
+            setLoadedSkills(sessionSkills);
             setLoadedSkillsFallback({ sessionId, workspaceCwd });
             setLoadedSkillsReady(true);
-            return;
+            // The mutation reconciler reads this return value as a status
+            // gateway: without one it never marks a session-scoped toggle
+            // handled and replays it on the next menu open.
+            const skillsStatus: DaemonWorkspaceSkillsStatus = {
+              v: 1,
+              workspaceCwd: workspaceCwd ?? '',
+              initialized: true,
+              skills: sessionSkills.map((skill) => ({
+                kind: 'skill',
+                name: skill.name,
+                description: skill.description,
+                level: 'user',
+                modelInvocable: true,
+                status: 'ok',
+              })),
+            };
+            return skillsStatus;
           }
           if (
             forNewSession &&
