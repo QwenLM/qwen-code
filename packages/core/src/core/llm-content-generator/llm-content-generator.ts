@@ -1063,19 +1063,46 @@ export class LlmContentGenerator implements ContentGenerator {
       const normalized = contents.flatMap((content) =>
         this.stripContentFieldsList(content, allowNestedAudioVideo),
       );
-      // `@google/genai` rejects a mixed list, so lift plain strings into a
-      // turn only when bare Parts are present beside them.
-      if (
-        normalized.some((entry) => typeof entry !== 'string') &&
-        normalized.some((entry) => typeof entry === 'string')
-      ) {
-        return normalized.map((entry) =>
-          typeof entry === 'string'
-            ? ({ role: 'user', parts: [{ text: entry }] } as Content)
-            : entry,
-        ) as GenerateContentParameters['contents'];
+      // `@google/genai`'s tContents picks the list kind from its FIRST entry
+      // and throws "Mixing Content and Parts is not supported" on any later
+      // entry of the other kind. What makes a list legal is therefore the
+      // presence of a Content, not of a bare entry: Parts and strings alone are
+      // PartUnion[], which the SDK folds into ONE user turn, and lifting a
+      // string beside a bare Part is precisely what created the mix that used
+      // to reach the SDK (R1-1). So lift every bare entry only once a Content
+      // is on the list, and never otherwise.
+      const isContentEntry = (
+        entry: Content | Part | string,
+      ): entry is Content =>
+        typeof entry === 'object' &&
+        entry !== null &&
+        'role' in entry &&
+        'parts' in entry;
+      if (!normalized.some(isContentEntry)) {
+        // No turn of our own to preserve: hand the SDK the same single user
+        // turn it folds this bare run into, so the shape callers (and tests at
+        // the mocked boundary) see is the shape that reaches the wire. An empty
+        // list stays empty — tContents rejects it and callers assert on that.
+        if (normalized.length === 0) {
+          return normalized as GenerateContentParameters['contents'];
+        }
+        return [
+          {
+            role: 'user',
+            parts: normalized.map((entry) =>
+              typeof entry === 'string' ? { text: entry } : entry,
+            ),
+          } as Content,
+        ] as GenerateContentParameters['contents'];
       }
-      return normalized as GenerateContentParameters['contents'];
+      return normalized.map((entry) =>
+        isContentEntry(entry)
+          ? entry
+          : ({
+              role: 'user',
+              parts: [typeof entry === 'string' ? { text: entry } : entry],
+            } as Content),
+      ) as GenerateContentParameters['contents'];
     }
 
     const normalized = this.stripContentFieldsList(

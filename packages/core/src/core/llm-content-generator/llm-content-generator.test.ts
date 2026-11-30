@@ -1010,14 +1010,15 @@ describe('LlmContentGenerator', () => {
       },
       'prompt-id',
     );
-    // A string emitted beside a Content makes `tContents` reject the whole
-    // request with "Mixing Content and Parts is not supported".
+    // No Content in the list, so `tContents` folds the string and the Part
+    // into ONE user turn (measured on the wire: 1 request, 1 turn, 2 parts —
+    // the same shape the pre-PR base sent). Two turns here would split the
+    // instruction from what it refers to.
     expect(models.generateContent.mock.calls[0][0].contents).toEqual([
       {
         role: 'user',
-        parts: [{ text: 'Summarize this' }],
+        parts: [{ text: 'Summarize this' }, { text: 'body' }],
       },
-      { role: 'user', parts: [{ text: 'body' }] },
     ]);
   });
 
