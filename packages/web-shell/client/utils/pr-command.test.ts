@@ -156,6 +156,8 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
       number: 42,
       url: 'https://github.com/o/r/pull/42',
     });
+    expect(canonicalPrUrl('file:///o/r/pull/42')).toBeUndefined();
+    expect(canonicalPrUrl('ftp://github.com/o/r/pull/42')).toBeUndefined();
   });
 
   it('canonicalizes session PR URLs case-insensitively across origin and path (matching core)', () => {

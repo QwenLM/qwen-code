@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { WORKTREE_SESSION_FILE } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import {
   createGitHubPullRequest,
   fetchGitHubPullRequests,
@@ -27,6 +29,7 @@ import {
   type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
 
 vi.mock(
@@ -1402,13 +1405,27 @@ describe('workspace GitHub PR routes — caching', () => {
     });
 
     it('rejects an invalid cwd query with 400 before calling gh', async () => {
-      const app = mount();
-      const res = await request(app)
-        .get('/workspaces/primary/github/prs/resolve')
-        .query({ ref: '42', cwd: '/outside/workspace' });
-      expect(res.status).toBe(400);
-      expect(res.body.error).toBe('invalid_cwd');
-      expect(fetchPullRequestByReferenceMock).not.toHaveBeenCalled();
+      const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'resolve-ws-out-'));
+      const outsideDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'resolve-outside-'),
+      );
+      try {
+        const app = express();
+        registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+          workspaceRegistry: registry([runtime('primary', wsDir, true)]),
+          sendBridgeError,
+          mutate: passthroughMutate,
+        });
+        const res = await request(app)
+          .get('/workspaces/primary/github/prs/resolve')
+          .query({ ref: '42', cwd: outsideDir });
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('invalid_cwd');
+        expect(fetchPullRequestByReferenceMock).not.toHaveBeenCalled();
+      } finally {
+        fs.rmSync(wsDir, { recursive: true, force: true });
+        fs.rmSync(outsideDir, { recursive: true, force: true });
+      }
     });
 
     it('rejects PR URLs on unconfigured hosts or non-default ports before spawning gh', async () => {
@@ -1571,6 +1588,118 @@ describe('workspace GitHub PR routes — caching', () => {
           '55',
           undefined,
         );
+
+        // Owned managed-worktree cwd + sessionId resolves inside the real git
+        // worktree, while a foreign sessionId is rejected with 400 before gh.
+        const gitEnv = {
+          ...process.env,
+          GIT_AUTHOR_NAME: 'Test',
+          GIT_AUTHOR_EMAIL: 'test@example.com',
+          GIT_COMMITTER_NAME: 'Test',
+          GIT_COMMITTER_EMAIL: 'test@example.com',
+        };
+        execFileSync('git', ['init', '-b', 'main'], {
+          cwd: wsDir,
+          env: gitEnv,
+          stdio: 'ignore',
+        });
+        fs.writeFileSync(path.join(wsDir, 'README.md'), 'hi\n');
+        execFileSync('git', ['add', 'README.md'], {
+          cwd: wsDir,
+          env: gitEnv,
+          stdio: 'ignore',
+        });
+        execFileSync('git', ['commit', '-m', 'init'], {
+          cwd: wsDir,
+          env: gitEnv,
+          stdio: 'ignore',
+        });
+        const wtDir = path.join(wsDir, '.qwen', 'worktrees', 'wt-unit');
+        fs.mkdirSync(path.dirname(wtDir), { recursive: true });
+        execFileSync('git', ['worktree', 'add', '-b', 'wt-unit', wtDir], {
+          cwd: wsDir,
+          env: gitEnv,
+          stdio: 'ignore',
+        });
+        const realWsDir = fs.realpathSync(wsDir);
+        const realWtDir = fs.realpathSync(wtDir);
+        const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'resolve-home-'));
+        try {
+          const wtSessionId = '11111111-1111-4111-8111-111111111111';
+          const foreignSessionId = '22222222-2222-4222-8222-222222222222';
+          const wtRuntimeEnv = {
+            ...process.env,
+            HOME: tmpHome,
+            QWEN_RUNTIME_DIR: tmpHome,
+          };
+          const wtRuntime = {
+            ...runtime('primary', realWsDir, true, wtRuntimeEnv),
+            bridge: {
+              publishWorkspaceEvent: vi.fn(),
+              getSessionExecutionSnapshot: (id: string) =>
+                id === wtSessionId
+                  ? {
+                      sessionId: id,
+                      workspaceCwd: realWsDir,
+                      worktree: { path: realWtDir },
+                    }
+                  : { sessionId: id, workspaceCwd: realWsDir },
+            } as unknown as AcpSessionBridge,
+          } as WorkspaceRuntime;
+          const sidecarPath =
+            createWorkspaceRuntimeSessionService(
+              wtRuntime,
+            ).getWorktreeSessionPath(wtSessionId);
+          fs.mkdirSync(path.dirname(sidecarPath), { recursive: true });
+          fs.writeFileSync(
+            sidecarPath,
+            JSON.stringify({ worktreePath: realWtDir }),
+          );
+          fs.writeFileSync(
+            path.join(realWtDir, WORKTREE_SESSION_FILE),
+            `${wtSessionId}\n`,
+          );
+
+          try {
+            fetchPullRequestByReferenceMock.mockResolvedValueOnce({
+              status: 'pr',
+              number: 56,
+              url: 'https://github.com/o/r/pull/56',
+              state: 'merged',
+            });
+            const wtApp = express();
+            registerWorkspaceQualifiedGitHubPrsRoutes(wtApp, {
+              workspaceRegistry: registry([wtRuntime]),
+              sendBridgeError,
+              mutate: passthroughMutate,
+            });
+
+            const owned = await request(wtApp)
+              .get('/workspaces/primary/github/prs/resolve')
+              .query({ ref: '56', cwd: realWtDir, sessionId: wtSessionId });
+            expect(owned.status).toBe(200);
+            expect(owned.body.number).toBe(56);
+            expect(fetchPullRequestByReferenceMock).toHaveBeenLastCalledWith(
+              realWtDir,
+              '56',
+              wtRuntimeEnv,
+            );
+
+            const foreign = await request(wtApp)
+              .get('/workspaces/primary/github/prs/resolve')
+              .query({
+                ref: '56',
+                cwd: realWtDir,
+                sessionId: foreignSessionId,
+              });
+            expect(foreign.status).toBe(400);
+            expect(foreign.body.error).toBe('invalid_cwd');
+          } finally {
+            fs.rmSync(sidecarPath, { force: true });
+          }
+        } finally {
+          fs.rmSync(tmpHome, { recursive: true, force: true });
+        }
       } finally {
         fs.rmSync(wsDir, { recursive: true, force: true });
       }

@@ -15,6 +15,7 @@ import {
   createScheduledTaskCancellation,
   isScheduledTaskCancellation,
 } from './utils/scheduledTaskManualRun';
+import { hasPendingLocalCommands } from './utils/message-deletion';
 const notificationScrollToBottom = vi.hoisted(() => vi.fn());
 const messageListScrollToMessage = vi.hoisted(() =>
   vi.fn((_messageId: string, _callId?: string) => true),
@@ -20211,6 +20212,7 @@ describe('App read-only local commands mid-turn', () => {
     expect(sessionCatalogController.invalidateWorkspace).toHaveBeenCalledWith(
       '/tmp/project',
     );
+    expect(hasPendingLocalCommands(mockStore)).toBe(false);
   });
 
   it('echoes the local user message when /pr runs while idle', async () => {
@@ -20634,7 +20636,56 @@ describe('App read-only local commands mid-turn', () => {
     }
   });
 
+  it('lets host onSlashCommand override built-in /pr before direct execution', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    const onSlashCommand = vi.fn(() => true);
+    const updateSessionMetadata = vi.fn();
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: vi.fn(),
+      updateSessionMetadata,
+    }));
+
+    renderApp({ onSlashCommand });
+    await flush();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr 42');
+      await flush();
+    });
+
+    expect(onSlashCommand).toHaveBeenCalledWith({
+      command: 'pr',
+      args: '42',
+      input: '/pr 42',
+    });
+    expect(updateSessionMetadata).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+  });
+
   it('forwards /pr to the daemon prompt path in standalone and Live sessions without blocking or mutating workspace metadata', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
     const updateSessionMetadata = vi.fn();
     mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
       getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,

@@ -5232,7 +5232,10 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
       expect(appendLocalUserMessage).toHaveBeenCalledWith(
         '/pr',
         undefined,
-        expect.objectContaining({ source: 'local_command' }),
+        expect.objectContaining({
+          source: 'local_command',
+          localCommandId: expect.stringMatching(/^local-command:echo:/),
+        }),
       );
 
       appendLocalUserMessage.mockClear();
@@ -5283,6 +5286,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         ],
       });
 
+      const begin = vi.spyOn(messageDeletion, 'beginLocalCommand');
       render();
       await act(async () => {
         latestOnSubmit?.('/pr 16865');
@@ -5321,6 +5325,10 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         undefined,
       );
       expect(transcriptDispatch).not.toHaveBeenCalled();
+      expect(begin).toHaveBeenCalledTimes(1);
+      const [localStore] = begin.mock.calls[0]!;
+      expect(messageDeletion.hasPendingLocalCommands(localStore)).toBe(false);
+      begin.mockRestore();
     });
 
     it('lists bound PRs on bare /pr while streaming without queueing', async () => {
@@ -5358,6 +5366,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
     });
 
     it('refuses /pr when the pane connection is in error without starting a local command or mutating metadata', async () => {
+      const begin = vi.spyOn(messageDeletion, 'beginLocalCommand');
       connectionState.status = 'error';
       render();
       let accepted: boolean | undefined;
@@ -5366,8 +5375,20 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
       });
 
       expect(accepted).toBe(false);
+      expect(begin).not.toHaveBeenCalled();
       expect(appendLocalUserMessage).not.toHaveBeenCalled();
       expect(enqueuePrompt).not.toHaveBeenCalled();
+      expect(paneResolvePr).not.toHaveBeenCalled();
+      expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
+      begin.mockRestore();
+    });
+
+    it('does not treat /plan /pr 42 as a direct /pr command', async () => {
+      render();
+      await act(async () => {
+        latestOnSubmit?.('/plan /pr 42');
+      });
+
       expect(paneResolvePr).not.toHaveBeenCalled();
       expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
     });
