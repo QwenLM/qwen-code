@@ -535,7 +535,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                     }
                     return safeStage(() -> transport.attest(lease, original.getRequest(), original.getProvisionSeed()))
                             .thenAccept(attestation -> {
-                                if (!RuntimeBindingProvisioning.validAttestation(attestation, lease, original.getProvisionSeed(), original.getRequest())) {
+                                if (!RuntimeBrokerSupport.validAttestation(attestation, lease, original.getProvisionSeed(), original.getRequest())) {
                                     throw conflict("managed_extension_owner_unavailable", "The original extension Runtime identity changed.");
                                 }
                             });
