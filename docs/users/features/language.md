@@ -52,9 +52,10 @@ Aliases are also supported:
 
 `/language ui <language> --global` saves the language in user settings;
 `/language ui <language> --project` saves it in the trusted workspace settings.
-A workspace language takes precedence while it is set, so a `--global` change
-does not switch the current workspace away from its configured language. Remove
-the workspace value (or run `--project`) to apply the saved user language.
+In a trusted workspace, a language set for the workspace takes precedence while
+it is set, so a `--global` change does not switch this workspace away from it.
+Clear the workspace value (or run `--project`) and restart to apply the saved
+user language.
 
 ### Auto-detection
 
