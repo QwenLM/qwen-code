@@ -1970,6 +1970,8 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(
       document.querySelector('[data-web-shell-session-group-menu]'),
     ).toBeNull();
+    moreActions!.blur();
+    expect(switcher?.contains(document.activeElement)).toBe(false);
     act(() => {
       switcher!.dispatchEvent(
         new PointerEvent('pointerout', { bubbles: true }),
