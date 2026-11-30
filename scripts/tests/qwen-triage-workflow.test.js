@@ -16,7 +16,6 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
-  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10910,18 +10909,34 @@ describe('qwen-triage verify publish fidelity', () => {
       const weak = render(dir, {
         NAME: 'ft-weak',
         VERIFY_RESULT: 'cancelled',
+        // The fixture ships a report, so without this the arm would render
+        // a RECOVERED body while its comment names a weak notice.
+        NO_REPORT: '1',
         ...attribution,
       });
       expect(weak.trimEnd().endsWith(generic)).toBe(true);
       expect(weak).not.toContain('via Qwen Code /verify-pr');
+      // The arm names a WEAK notice, so it must actually render one: with
+      // the fixture's report present this would be a recovered body whose
+      // generic footer passes the assertions above either way.
+      expect(weak).not.toContain('## real report');
+      expect(weak.split('\n\n')[0]).not.toContain(
+        '<!-- qwen-triage:verify-substantive -->',
+      );
 
       // A downloaded artifact with no report.md is a weak notice too: the
       // body says "No report.md was found", so it must not simultaneously
       // carry a round attribution (review of 3108f8f24d, P3).
-      unlinkSync(
-        join(dir, 'work', 'verify-results', 'prA-verify-1', 'report.md'),
-      );
-      const noReport = render(dir, { NAME: 'ft-noreport', ...attribution });
+      // Idempotent: the preceding arm may already have removed it via
+      // NO_REPORT. The intent here is "ensure there is no report".
+      rmSync(join(dir, 'work', 'verify-results', 'prA-verify-1', 'report.md'), {
+        force: true,
+      });
+      const noReport = render(dir, {
+        NAME: 'ft-noreport',
+        NO_REPORT: '1',
+        ...attribution,
+      });
       expect(noReport).toContain('No report.md was found');
       expect(noReport.trimEnd().endsWith(generic)).toBe(true);
       expect(noReport).not.toContain('via Qwen Code /verify-pr');
