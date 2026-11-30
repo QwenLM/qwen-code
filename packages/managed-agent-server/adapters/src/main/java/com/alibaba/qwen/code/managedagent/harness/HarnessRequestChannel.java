@@ -50,6 +50,7 @@ final class HarnessRequestChannel extends HttpClient {
     private static final long RECHECK_MILLIS = 100;
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
     private static final Pattern SESSION_PATH = Pattern.compile("^/session/([^/]+)(?:/.*)?$");
+    private static final String CAPABILITIES = "/capabilities";
     // The headers the Harness routes read; the holder supplies its own credential.
     private static final Set<String> HEADERS = Set.of("accept", "accept-encoding", "content-type",
             "x-qwen-harness-protocol-version", "x-qwen-harness-boot-id", "x-qwen-client-id");
@@ -59,6 +60,7 @@ final class HarnessRequestChannel extends HttpClient {
     private final HarnessPlacementStore placements;
     private final HarnessRequestStore requests;
     private final Runnable queued;
+    private final Supplier<byte[]> capabilities;
     private final ExecutorService waiters = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "managed-harness-request-channel");
         thread.setDaemon(true);
@@ -67,12 +69,13 @@ final class HarnessRequestChannel extends HttpClient {
     private final ThreadLocal<String> session = new ThreadLocal<>();
 
     HarnessRequestChannel(String instanceId, String bootId, HarnessPlacementStore placements,
-            HarnessRequestStore requests, Runnable queued) {
+            HarnessRequestStore requests, Runnable queued, Supplier<byte[]> capabilities) {
         this.instanceId = instanceId;
         this.bootId = bootId;
         this.placements = placements;
         this.requests = requests;
         this.queued = queued;
+        this.capabilities = capabilities;
     }
 
     /** Runs an action whose exchanges without a Session in their path are queued on this Session. */
@@ -124,6 +127,13 @@ final class HarnessRequestChannel extends HttpClient {
             throws IOException, InterruptedException {
         if (request.headers().allValues("Accept").stream().anyMatch(value -> value.contains("text/event-stream"))) {
             throw new IOException("The holder channel carries no streaming exchange");
+        }
+        byte[] polled = "GET".equals(request.method()) && CAPABILITIES.equals(request.uri().getPath())
+                ? capabilities.get() : null;
+        if (polled != null) {
+            // The holder sent this document in a recent poll; no request item has to reach it first.
+            return response(request, new HarnessRequestStore.Reply(200,
+                    Map.of("content-type", "application/json"), polled), handler);
         }
         var path = SESSION_PATH.matcher(request.uri().getPath());
         String sessionId = path.matches() ? path.group(1) : context;

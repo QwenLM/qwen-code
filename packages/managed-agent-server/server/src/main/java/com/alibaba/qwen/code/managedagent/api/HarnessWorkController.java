@@ -15,10 +15,11 @@ import org.springframework.web.context.request.async.DeferredResult;
 /**
  * The Hosted Harness work poll and its request replies. Internal surface only: the
  * routing filter keeps them on the internal listener, and the Harness bearer token
- * is their admission.
+ * is their admission. Served wherever the pool is, since a pull-held Session's holder
+ * keeps polling for its requests after work pull is turned off.
  */
 @RestController
-@ConditionalOnProperty(prefix = "qwen.managed-agent.harness-pull", name = "enabled", havingValue = "true")
+@ConditionalOnProperty(prefix = "qwen.managed-agent.harness.pool", name = "enabled", havingValue = "true")
 @RequestMapping("/internal/managed-harness-work/v1")
 public class HarnessWorkController {
     private static final String BEARER = "Bearer ";

@@ -285,8 +285,27 @@ export function startHostedHarnessWorkPoll(options: {
     }
   };
 
+  // The control plane answers a channel client's capability negotiation from
+  // this document, so it can build a claim for this Harness before any
+  // request could reach it. Polls go without it until it is read.
+  let capabilities: unknown;
+  const ownCapabilities = async (): Promise<unknown> => {
+    if (capabilities !== undefined) return capabilities;
+    try {
+      const response = await fetch(`${options.selfUrl()}/capabilities`, {
+        headers: { authorization: `Bearer ${token}` },
+        signal: stopping.signal,
+      });
+      if (response.ok) capabilities = await response.json();
+    } catch {
+      // The next poll tries again.
+    }
+    return capabilities;
+  };
+
   const poll = async (freeSlots: number): Promise<PollOutcome> => {
     try {
+      const document = await ownCapabilities();
       const response = await fetch(pollUrl, {
         method: 'POST',
         headers: {
@@ -300,6 +319,7 @@ export function startHostedHarnessWorkPoll(options: {
           features: contract.features,
           freeSlots,
           waitMillis: WAIT_MILLIS,
+          ...(document === undefined ? {} : { capabilities: document }),
         }),
         signal: AbortSignal.any([
           stopping.signal,

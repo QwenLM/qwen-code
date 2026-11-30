@@ -51,8 +51,15 @@ public interface HarnessPlacementStore {
     /** Records claim demand once and returns its age in database milliseconds. */
     public long recordDemand(String tenant, String session);
 
-    /** Takes over the placement for a poller and reserves the new placement for that poller alone. */
-    public Claim claim(String tenant, String session, Placement expected, String instance, String boot);
+    /**
+     * Takes over the placement for a poller and reserves the new placement for that poller alone; a pull-held claim
+     * is then reached only through the poller's own poll.
+     */
+    public Claim claim(String tenant, String session, Placement expected, String instance, String boot,
+            boolean pullHeld);
+
+    /** Whether this instance and boot hold a pull-held placement that has not been released. */
+    public boolean holdsPullHeld(String instance, String boot);
 
     /** Placed Sessions with claim demand, no live reservation and no live writer, oldest demand first. */
     public List<Placement> findClaimCandidates(int limit);
