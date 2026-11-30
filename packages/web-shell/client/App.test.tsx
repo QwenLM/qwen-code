@@ -11183,7 +11183,7 @@ describe('task activity key', () => {
     });
   });
 
-  it('hydrates a current-session evicted background shell tab from sessionTaskRuntime and rejects mismatched task ids', async () => {
+  it('hydrates a current-session evicted background shell tab from sessionTaskRuntime', async () => {
     const evictedShell: DaemonSessionShellTaskStatus = {
       kind: 'shell',
       id: 'bg_evicted_current',
@@ -11209,24 +11209,13 @@ describe('task activity key', () => {
       now: 700_000,
       tasks: [],
     });
-    mockWorkspace.client.sessionTaskRuntime.mockImplementation(
-      async (_sessionId: string, taskId: string) =>
-        taskId === 'bg_evicted_current'
-          ? {
-              v: 1,
-              sessionId: 'session-1',
-              taskId,
-              runtime: { outputTail: 'ok' },
-              task: evictedShell,
-            }
-          : {
-              v: 1,
-              sessionId: 'session-1',
-              taskId,
-              runtime: { outputTail: 'wrong' },
-              task: { ...evictedShell, id: 'bg_different_id' },
-            },
-    );
+    mockWorkspace.client.sessionTaskRuntime.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      taskId: 'bg_evicted_current',
+      runtime: { outputTail: 'ok' },
+      task: evictedShell,
+    });
     window.localStorage.setItem(
       'qwen-code-web-shell-right-panel-state',
       JSON.stringify({
@@ -11240,6 +11229,67 @@ describe('task activity key', () => {
               title: 'Capture review-pr completion (stage 2)',
               taskId: 'bg_evicted_current',
             },
+          ],
+        },
+      }),
+    );
+
+    renderApp();
+    await flush();
+    expect(mockWorkspace.client.sessionTaskRuntime).toHaveBeenCalledWith(
+      'session-1',
+      'bg_evicted_current',
+    );
+    const tabs = testState.latestArtifactPanelProps?.tabs ?? [];
+    expect(
+      tabs.find((tab) => tab.id === 'shell:bg_evicted_current'),
+    ).toMatchObject({
+      kind: 'shell',
+      title: 'Capture review-pr completion (stage 2)',
+      task: evictedShell,
+    });
+  });
+
+  it('rejects a mismatched task id returned by sessionTaskRuntime when hydrating the active evicted shell tab', async () => {
+    const wrongShell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'bg_different_id',
+      label: 'Wrong task',
+      description: 'Wrong task',
+      command: 'echo wrong',
+      cwd: '/tmp/project',
+      status: 'completed',
+      startTime: 1_000,
+      endTime: 2_000,
+      runtimeMs: 1_000,
+      exitCode: 0,
+    };
+    mockSessionActions.getTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 700_000,
+      tasks: [],
+    });
+    mockWorkspace.client.sessionTasks.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      now: 700_000,
+      tasks: [],
+    });
+    mockWorkspace.client.sessionTaskRuntime.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      taskId: 'bg_missing',
+      runtime: { outputTail: 'wrong' },
+      task: wrongShell,
+    });
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: true,
+          activeTabId: 'shell:bg_missing',
+          tabs: [
             {
               id: 'shell:bg_missing',
               kind: 'shell',
@@ -11253,16 +11303,13 @@ describe('task activity key', () => {
 
     renderApp();
     await flush();
+    expect(mockWorkspace.client.sessionTaskRuntime).toHaveBeenCalledWith(
+      'session-1',
+      'bg_missing',
+    );
     const tabs = testState.latestArtifactPanelProps?.tabs ?? [];
-    expect(
-      tabs.find((tab) => tab.id === 'shell:bg_evicted_current'),
-    ).toMatchObject({
-      kind: 'shell',
-      title: 'Capture review-pr completion (stage 2)',
-      task: evictedShell,
-    });
-    expect(tabs.find((tab) => tab.id === 'shell:bg_missing')?.kind).not.toBe(
-      'shell',
+    expect(tabs.find((tab) => tab.id === 'shell:bg_missing')?.kind).toBe(
+      'pending',
     );
   });
 

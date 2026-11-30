@@ -24,13 +24,13 @@
   - 通知状态不是 `'failed'`。
   - 分段内全部条目均为普通消息，角色限于 `thinking | assistant | tool_group | system`（系统消息仅限 `background_notification_turn_started | background_task_completed | hook_statistics`、`variant !== 'error'`，且不得为 `peer` 或 `fromSession`）。
   - 不包含正在流式输出的 assistant/thinking 消息，且不包含工作区智能体回复（`isAgentReply`）。
-  - 不包含待审批、运行中、失败、交互卡片（`isCompletedAskUserQuestion` 或 `getMcpAppDisplay`）、文件编辑/写入类工具名或变更类型（`edit | delete | move | switch_mode`）。当 `tool.kind` 为 `'other'` 或缺省（`transcript-replay` 回放的所有工具均为此形态）时，仅白名单放行已知内置只读/轮询/shell 工具，对 MCP 写工具与未知工具仍 fail-closed；分段内工具调用总数不超过 12 次。
+  - 不包含待审批、运行中、失败、交互卡片（`isCompletedAskUserQuestion` 或 `getMcpAppDisplay`）、文件编辑/写入类工具名或变更类型（`edit | delete | move | switch_mode`）。仅纯只读类型（`read | search | fetch`）按 `kind` 无条件放行；`execute`、`think`、`'other'`（含 MCP 工具及 `transcript-replay` 回放的全部工具）以及缺省 `kind` 均落入内置只读/轮询/shell 名称白名单，对含写入副作用的 `execute`/`think` 工具（如 `image_gen`、`autofix_pr`）、MCP 写工具和未知工具一律 fail-closed；分段内工具调用总数不超过 12 次。
   - 包含实质代码改动、MCP 写入、错误、交互卡片、智能体回复、并行子代理或大规模工具调用的分段会自动打断折叠，保持可见。
 - **折叠策略**（阈值 `MIN_FOLDED_BACKGROUND_ROUNDS = 3`）：
   - **轮次末尾的连续段**：长度 `>= 3` 时，将前面 `N - 1` 轮已完成唤醒折叠为一条 `background_round_collapse` 汇总行，**始终保留最新 1 轮展开**。
   - **轮次中段（后接实质工作）的连续段**：长度 `>= 3` 时，将整段 `N` 轮折叠为一条汇总行，紧邻其后的实质工作保持展开。
 - **稳定的展开键与跳转定位**：
-  - `groupId` 直接锚定在该连续段的首个标记（`firstMarkerId`），无论是后续新轮次到达，还是加载更早历史把用户消息补到中段前导片段上方，已手动展开的组都不会跳回折叠。
+  - `groupId` 锚定在连续段首个标记（`firstMarkerId`），且覆盖查找同时检查段内全部成员标记（`markerIds`），无论是末尾追加新轮次、前导片段上方补入用户消息，还是分页加载把同一连续段的更早轮次拼到前方，已手动展开的组都会保持展开；虚拟滚动历史锚点跳过非 `msg:` 行以与非虚拟路径保持一致。
   - `scrollToMessage` 及其延迟滚动 effect 会在目标 `messageId` 或 `callId` 位于已折叠的 `background_round_collapse` 内时自动展开该组并滚动高亮。
 
 ### 2. 后台 Shell 任务身份透传与历史会话关联
@@ -50,7 +50,7 @@
 
 ### 3. 超 32 条已淘汰 Shell 的磁盘只读详情回退
 
-- **Core**：在 `backgroundShellRegistry.ts` 导出 `readEvictedShellTaskFromDisk(outputDir, shellId)`，严格校验 `shellId`（`/^[A-Za-z0-9_-]+$/`）与目录包含关系，使用 `openSyncNoFollow` 且限制 64 KiB 上限，且仅接受终态 sidecar（`completed | failed | cancelled`），避免对残留 `running` 文件展示停止按钮或误探复用 PID。
+- **Core**：在 `backgroundShellRegistry.ts` 导出 `readEvictedShellTaskFromDisk(outputDir, shellId)`，严格校验 `shellId`（`/^[A-Za-z0-9_-]+$/`）与目录包含关系，先以 `lstatSync(statusPath).isFile()` 预检再用 `openSyncNoFollow(statusPath, { nonBlocking: true })`（`O_NONBLOCK | O_NOFOLLOW`）打开并做开后 `fstatSync(fd).isFile()` 与 64 KiB 上限校验（同时防止软链逃逸与恶意 FIFO 阻塞常驻进程），且仅接受终态 sidecar（`completed | failed | cancelled`），避免对残留 `running` 文件展示停止按钮或误探复用 PID；`readBackgroundShellOutputTail` 同样以 `{ nonBlocking: true }` 打开。
 - **CLI / Bridge / SDK**：
   - 为 `ServeSessionTaskRuntimeStatus`（及 `DaemonSessionTaskRuntimeStatus`）增加可选 `task?: ServeSessionShellTaskStatus`。
   - `AcpAgent.buildSessionTaskRuntimeStatus`（`GET /session/:id/tasks/:taskId/runtime`，live-session-owner 作用域）在 `shellRegistry.get(taskId)` 未命中时，于 `config.storage.getProjectTempDir()/background-shells/<sessionId>` 内回查磁盘 sidecar，返回重建后的 `task` 以及输出尾部 `runtime`（不探测 PID 内存）。

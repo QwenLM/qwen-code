@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   constants as fsConstants,
@@ -1275,6 +1276,15 @@ describe('readEvictedShellTaskFromDisk', () => {
       );
       symlinkSync(target, join(dir, 'shell-bg_link.status'));
       expect(readEvictedShellTaskFromDisk(dir, 'bg_link')).toBeNull();
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a FIFO planted at the status sidecar path without blocking',
+    () => {
+      const dir = makeTempDir();
+      execFileSync('mkfifo', [join(dir, 'shell-bg_fifo.status')]);
+      expect(readEvictedShellTaskFromDisk(dir, 'bg_fifo')).toBeNull();
     },
   );
 });

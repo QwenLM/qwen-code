@@ -1236,7 +1236,10 @@ describe('SystemMessage — DaemonStatusCardsContext boundary', () => {
 
 describe('SystemMessage background shell label and timing metadata', () => {
   it('falls back to backgroundTask.commandLabel and shows duration and clock time for real timestamps', () => {
-    const startedAt = new Date(2026, 10, 29, 16, 42, 0).getTime();
+    const twoDaysAgo = new Date();
+    twoDaysAgo.setDate(twoDaysAgo.getDate() - 2);
+    twoDaysAgo.setHours(16, 42, 0, 0);
+    const startedAt = twoDaysAgo.getTime();
     const onOpenBackground = vi.fn();
     const container = render(
       <SubagentDetailsProvider

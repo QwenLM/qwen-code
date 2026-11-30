@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Message, TurnCollapseHead } from '../adapters/types';
+import type { ACPToolCall, Message, TurnCollapseHead } from '../adapters/types';
 import {
   attachTurnOutputs,
   applyBackgroundRoundCollapse,
@@ -3524,8 +3524,10 @@ describe('applyBackgroundRoundCollapse', () => {
           ? {
               agentMessage: {
                 kind: 'agent_message' as const,
-                agentId: 'agent-1',
-                name: 'Worker',
+                author: {
+                  agentId: 'agent-1',
+                  name: 'Worker',
+                },
               },
             }
           : {}),
@@ -3683,6 +3685,20 @@ describe('applyBackgroundRoundCollapse', () => {
         badRound: shellRound(2, { approvalCallId: 'approve-me' }),
       },
       {
+        name: 'execute-write-image-gen',
+        badRound: shellRound(2, {
+          toolName: 'image_gen',
+          toolKind: 'execute',
+        }),
+      },
+      {
+        name: 'execute-write-autofix-pr',
+        badRound: shellRound(2, {
+          toolName: 'autofix_pr',
+          toolKind: 'execute',
+        }),
+      },
+      {
         name: 'mcp-other-kind',
         badRound: shellRound(2, {
           toolName: 'mcp__fs__write_file',
@@ -3716,6 +3732,46 @@ describe('applyBackgroundRoundCollapse', () => {
           fromSession: { sessionId: 'other-session' },
         }),
       },
+      {
+        name: 'in-segment-from-session-completion',
+        badRound: [
+          ...shellRound(2).slice(0, 1),
+          {
+            id: 'in-seg-from-session',
+            role: 'system',
+            variant: 'info',
+            source: 'background_task_completed',
+            content: 'Cross-session completion',
+            data: {
+              backgroundTask: {
+                status: 'completed',
+                fromSession: { sessionId: 'other-session' },
+              },
+            },
+          },
+          ...shellRound(2).slice(1),
+        ],
+      },
+      {
+        name: 'in-segment-peer-completion',
+        badRound: [
+          ...shellRound(2).slice(0, 1),
+          {
+            id: 'in-seg-peer',
+            role: 'system',
+            variant: 'info',
+            source: 'background_task_completed',
+            content: 'Peer completion',
+            backgroundTurn: {
+              turnId: 'peer-turn-in-seg',
+              taskId: 'peer-1',
+              kind: 'peer',
+              startedAt: 1_795_940_000_000,
+            },
+          },
+          ...shellRound(2).slice(1),
+        ],
+      },
     ];
 
     // 4-round fixture (round 1, bad round 2, round 3, round 4): ensures a
@@ -3742,47 +3798,80 @@ describe('applyBackgroundRoundCollapse', () => {
     }
   });
 
-  it('keeps an expanded group open when new trailing rounds arrive or pagination prepends the turn prompt', () => {
-    const preamble = groupParallelAgents([
+  it('folds a round with exactly 12 tools (inclusive cap) and exposes hiddenMessageIds', () => {
+    const items = groupParallelAgents([
+      makeUserMessage('u1'),
       ...shellRound(1),
-      ...shellRound(2),
+      ...shellRound(2, { toolCount: 12 }),
       ...shellRound(3),
+      ...shellRound(4),
+    ]);
+    const collapsed = applyBackgroundRoundCollapse(items);
+    const foldRow = collapsed.find(
+      (item) => item.type === 'background_round_collapse',
+    );
+    expect(foldRow?.backgroundRoundCollapse).toMatchObject({
+      groupId: 'bg-marker-1',
+      roundCount: 3,
+      collapsed: true,
+    });
+    expect(foldRow?.backgroundRoundCollapse.hiddenMessageIds).toContain(
+      'bg-marker-2',
+    );
+    expect(foldRow?.backgroundRoundCollapse.hiddenMessageIds).toContain(
+      'asst-2',
+    );
+  });
+
+  it('keeps an expanded group open when new trailing rounds append, the user prompt prepends, or older rounds of the same run prepend', () => {
+    const preamble = groupParallelAgents([
+      ...shellRound(4),
+      ...shellRound(5),
+      ...shellRound(6),
     ]);
     const preambleCollapsed = applyBackgroundRoundCollapse(preamble);
     const preambleRow = preambleCollapsed.find(
       (i) => i.type === 'background_round_collapse',
     );
-    expect(preambleRow?.backgroundRoundCollapse.groupId).toBe('bg-marker-1');
+    expect(preambleRow?.backgroundRoundCollapse.groupId).toBe('bg-marker-4');
 
-    const overrides = new Map([['bg-marker-1', true]]);
+    const overrides = new Map([['bg-marker-4', true]]);
     const expanded1 = applyBackgroundRoundCollapse(preamble, { overrides });
     expect(
       expanded1.find((i) => i.type === 'background_round_collapse')
         ?.backgroundRoundCollapse.collapsed,
     ).toBe(false);
 
-    // Prepending the real user message (older history page) AND appending
-    // round 4 keeps the same groupId and stays expanded.
-    const withPromptAndRound4 = groupParallelAgents([
+    // Prepending the real user message AND earlier rounds 1..3 of the same run
+    // AND appending round 7 must keep the expanded group open.
+    const withEarlierAndLater = groupParallelAgents([
       makeUserMessage('u1'),
       ...shellRound(1),
       ...shellRound(2),
       ...shellRound(3),
       ...shellRound(4),
+      ...shellRound(5),
+      ...shellRound(6),
+      ...shellRound(7),
     ]);
-    const expanded2 = applyBackgroundRoundCollapse(withPromptAndRound4, {
+    const expanded2 = applyBackgroundRoundCollapse(withEarlierAndLater, {
       overrides,
     });
     const row = expanded2.find((i) => i.type === 'background_round_collapse');
     expect(row?.backgroundRoundCollapse).toMatchObject({
       groupId: 'bg-marker-1',
       turnId: 'u1',
-      roundCount: 3,
+      roundCount: 6,
       collapsed: false,
     });
     expect(
       expanded2.some(
-        (i) => i.type === 'message' && i.message.id === 'bg-marker-3',
+        (i) => i.type === 'message' && i.message.id === 'bg-marker-4',
+      ),
+    ).toBe(true);
+    expect(
+      expanded2.some(
+        (i) => i.type === 'message' && i.message.id === 'bg-marker-6',
       ),
     ).toBe(true);
   });

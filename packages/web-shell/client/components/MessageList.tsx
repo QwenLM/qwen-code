@@ -266,6 +266,8 @@ export interface BackgroundRoundGroupSummary {
   firstStartedAt?: number;
   lastStartedAt?: number;
   collapsed: boolean;
+  /** Marker message ids for every round in this folded span. */
+  markerIds: readonly string[];
   hiddenMessageIds: readonly string[];
   hiddenToolCallIds: readonly string[];
 }
@@ -2376,18 +2378,18 @@ export function applyTurnCollapse(
 
 export const MIN_FOLDED_BACKGROUND_ROUNDS = 3;
 const MAX_FOLDABLE_BACKGROUND_ROUND_TOOLS = 12;
+// Only purely read-only tool kinds are trusted unconditionally by kind.
+// `execute` (which includes writers such as `image_gen` and `autofix_pr`),
+// `think` (which can include mutating helpers), and `other` (used for MCP
+// tools as well as every replayed tool in `transcript-replay.ts`) all fall
+// through to the explicit built-in name allowlist below so unknown or
+// mutating tools fail closed.
 const FOLDABLE_BACKGROUND_ROUND_TOOL_KINDS = new Set([
   'read',
   'search',
-  'execute',
   'fetch',
-  'think',
 ]);
-// History replay (transcript-replay.ts `fallbackToolMetadata`) marks every
-// replayed tool call with `kind: 'other'`. When `tool.kind` is `'other'` or
-// absent, only allow known built-in read/polling/shell tools to fold so MCP
-// write tools and unknown tools still fail closed.
-const FOLDABLE_REPLAYED_BACKGROUND_ROUND_TOOLS = new Set([
+const FOLDABLE_BACKGROUND_ROUND_TOOL_NAMES = new Set([
   'run_shell_command',
   'shell',
   'bash',
@@ -2495,7 +2497,7 @@ function isMutatingBackgroundRoundTool(tool: ACPToolCall): boolean {
   ) {
     return false;
   }
-  return !FOLDABLE_REPLAYED_BACKGROUND_ROUND_TOOLS.has(normalizedName);
+  return !FOLDABLE_BACKGROUND_ROUND_TOOL_NAMES.has(normalizedName);
 }
 
 function isFoldableBackgroundRoundSegment(
@@ -2704,16 +2706,24 @@ export function applyBackgroundRoundCollapse(
         result.push(items[cursor]!);
         cursor += 1;
       }
-      const firstHead = items[span.start]!;
-      const firstMarkerId =
-        firstHead.type === 'message'
-          ? firstHead.message.id
-          : String(span.start);
-      // Key on the first marker id rather than `${turnId}:${firstMarkerId}` so
-      // a mid-turn preamble group stays expanded when older history prepends
-      // the enclosing user message.
+      const markerIds: string[] = [];
+      for (const seg of span.segs) {
+        const segHead = items[seg.start];
+        if (segHead?.type === 'message') {
+          markerIds.push(segHead.message.id);
+        }
+      }
+      const firstMarkerId = markerIds[0] ?? String(span.start);
+      // Key on the first marker id, and consult any member marker id in the
+      // span if `groupId` has no direct override yet, so expanding stays open
+      // whether new rounds append at the tail, the user prompt prepends above
+      // a preamble, or earlier rounds of the same run prepend via pagination.
       const groupId = firstMarkerId;
-      const collapsed = overrides.get(groupId) !== true;
+      const directOverride = overrides.get(groupId);
+      const collapsed =
+        directOverride !== undefined
+          ? directOverride !== true
+          : !markerIds.some((id) => overrides.get(id) === true);
 
       let commonKind: DaemonBackgroundTurn['kind'] | undefined;
       let kindMixed = false;
@@ -2772,6 +2782,7 @@ export function applyBackgroundRoundCollapse(
         ...(firstStartedAt !== undefined ? { firstStartedAt } : {}),
         ...(lastStartedAt !== undefined ? { lastStartedAt } : {}),
         collapsed,
+        markerIds,
         hiddenMessageIds,
         hiddenToolCallIds,
       };
@@ -3141,7 +3152,11 @@ const BackgroundRoundCollapseRow = memo(function BackgroundRoundCollapseRow({
   onToggle,
 }: {
   summary: BackgroundRoundGroupSummary;
-  onToggle: (groupId: string, nextExpanded: boolean) => void;
+  onToggle: (
+    groupId: string,
+    nextExpanded: boolean,
+    markerIds: readonly string[],
+  ) => void;
 }) {
   const { t } = useI18n();
   const countKey =
@@ -3164,7 +3179,8 @@ const BackgroundRoundCollapseRow = memo(function BackgroundRoundCollapseRow({
   const toggleLabel = summary.collapsed
     ? t('background.rounds.expand')
     : t('background.rounds.collapse');
-  const toggleExpanded = () => onToggle(summary.groupId, summary.collapsed);
+  const toggleExpanded = () =>
+    onToggle(summary.groupId, summary.collapsed, summary.markerIds);
 
   return (
     <div
@@ -5137,7 +5153,11 @@ export const MessageList = memo(
     );
 
     const handleToggleBackgroundRoundCollapse = useCallback(
-      (groupId: string, nextExpanded: boolean) => {
+      (
+        groupId: string,
+        nextExpanded: boolean,
+        markerIds: readonly string[] = [],
+      ) => {
         const el = containerRef.current;
         if (!el || el.scrollHeight > el.clientHeight + 1) {
           followPausedByUserRef.current = true;
@@ -5146,6 +5166,9 @@ export const MessageList = memo(
         scheduleFollowRecheck();
         setBackgroundRoundOverrides((prev) => {
           const next = new Map(prev);
+          for (const id of markerIds) {
+            if (id !== groupId) next.delete(id);
+          }
           next.set(groupId, nextExpanded);
           return next;
         });
@@ -5866,7 +5889,22 @@ export const MessageList = memo(
             }
           | undefined;
         if (useVirtualScroll) {
-          const firstMessageKey = String(getItemKey(headerOffset));
+          // Pick the first `msg:` row (matching the non-virtual path below) so
+          // a leading `bgr:` / `tc:` collapse row never becomes an unresolvable
+          // anchor when older history extends that group.
+          let anchorIdx = headerOffset;
+          const currentVisibleItems = scrollToMessageState.current.visibleItems;
+          for (let i = 0; i < currentVisibleItems.length; i++) {
+            if (
+              getDisplayItemVirtualKey(currentVisibleItems[i]!).startsWith(
+                'msg:',
+              )
+            ) {
+              anchorIdx = headerOffset + i;
+              break;
+            }
+          }
+          const firstMessageKey = String(getItemKey(anchorIdx));
           let remainingFrames = OLDER_HISTORY_ANCHOR_WAIT_FRAMES;
           virtualAnchor = await new Promise<
             | {

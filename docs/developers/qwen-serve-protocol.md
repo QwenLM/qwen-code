@@ -2976,8 +2976,11 @@ callers never pass a file path. When a completed, failed, or cancelled shell
 has been evicted past the in-memory retention cap (32 terminal shells), the
 live session owner falls back to reading that session's on-disk terminal
 `.status` sidecar and `.output` file inside the session's `background-shells`
-directory (refusing symlinks, path traversal, oversized files, and orphaned
-`running` sidecars).
+directory (refusing symlinks, FIFOs, path traversal, oversized files, and
+orphaned `running` sidecars).
+
+Live running shell (in-memory registry hit; `task` is omitted and `memoryBytes`
+is sampled only while running):
 
 ```json
 {
@@ -2986,6 +2989,24 @@ directory (refusing symlinks, path traversal, oversized files, and orphaned
   "taskId": "bg_0123abcd",
   "runtime": {
     "memoryBytes": 104857600,
+    "outputBytes": 65536,
+    "outputModifiedAt": 1700000000000,
+    "outputTail": "ready in 120ms\n",
+    "outputTailTruncated": true
+  }
+}
+```
+
+Evicted terminal shell (reconstructed from the session's on-disk `.status` and
+`.output` sidecars; `memoryBytes` is never present and `task` carries the
+reconstructed `ServeSessionShellTaskStatus`):
+
+```json
+{
+  "v": 1,
+  "sessionId": "<sid>",
+  "taskId": "bg_0123abcd",
+  "runtime": {
     "outputBytes": 65536,
     "outputModifiedAt": 1700000000000,
     "outputTail": "ready in 120ms\n",

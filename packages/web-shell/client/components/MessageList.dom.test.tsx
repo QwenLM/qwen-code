@@ -310,10 +310,10 @@ const standaloneToolMsg = (id: string, toolName: string): ToolGroupMessage => ({
   role: 'tool_group',
   tools: [{ callId: `call-${id}`, toolName, status: 'completed' }],
 });
-const asstMsg = (id: string): AssistantMessage => ({
+const asstMsg = (id: string, content = 'answer'): AssistantMessage => ({
   id,
   role: 'assistant',
-  content: 'answer',
+  content,
 });
 const systemMsg = (id: string): SystemMessage => ({
   id,
@@ -7979,6 +7979,20 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(
       container.querySelector('[data-testid="msg-asst-stage-1"]'),
     ).toBeNull();
+
+    // Locating by messageId alone (e.g. transcript search / timeline jump)
+    // also auto-expands the collapsed group so the hidden assistant row mounts.
+    act(() => {
+      expect(listRef.current?.scrollToMessage('asst-stage-2')).toBe(true);
+    });
+    expect(
+      container
+        .querySelector('[data-background-round-collapse]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('true');
+    expect(
+      container.querySelector('[data-testid="msg-asst-stage-2"]'),
+    ).not.toBeNull();
   });
 
   it('auto-expands both a collapsed turn and its nested background-round group on deferred scrollToMessage', () => {
@@ -8132,10 +8146,11 @@ describe('MessageList — turn collapse (DOM)', () => {
 
     const approvalContainer = mount(messages, undefined, {
       pendingApproval: {
-        requestId: 'req-1',
+        id: 'req-1',
         toolCallId: 'opt_call_2',
         toolName: 'run_shell_command',
         title: 'Approve stage 2',
+        content: [],
         options: [],
       },
     });

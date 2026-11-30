@@ -82,8 +82,9 @@ export function readBackgroundShellOutputTail(
   try {
     // O_NOFOLLOW (or the compensating identity check where the flag does
     // not exist, e.g. Windows) refuses a symlink planted over the output
-    // file, so the tail can never be read through it (#8227).
-    fd = openSyncNoFollow(outputFile);
+    // file, so the tail can never be read through it (#8227); nonBlocking
+    // prevents a planted FIFO from blocking the event loop before fstatSync.
+    fd = openSyncNoFollow(outputFile, { nonBlocking: true });
     const stat = fs.fstatSync(fd);
     if (!stat.isFile() || stat.size <= 0) return undefined;
 
@@ -340,7 +341,12 @@ export function readEvictedShellTaskFromDisk(
 
   let fd: number | undefined;
   try {
-    fd = openSyncNoFollow(statusPath);
+    // Reject non-regular files (such as a planted FIFO) before opening, and
+    // open with O_NONBLOCK + O_NOFOLLOW so a TOCTOU swap to a FIFO or symlink
+    // cannot hang the serve process or escape the directory before fstatSync.
+    const pre = fs.lstatSync(statusPath);
+    if (!pre.isFile()) return null;
+    fd = openSyncNoFollow(statusPath, { nonBlocking: true });
     const stat = fs.fstatSync(fd);
     if (
       !stat.isFile() ||
