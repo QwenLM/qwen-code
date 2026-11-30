@@ -32,21 +32,22 @@ final class AutomationScheduleQueries {
                 "WITH RECURSIVE readable_workspace (tenant_identity, workspace_identity) AS ("
                         + " SELECT CONCAT(w.tenant_id, '!'), CONCAT(w.workspace_id, '!')"
                         + " FROM ma_workspace w JOIN ma_workspace_access a"
-                        + " ON a.tenant_id = w.tenant_id AND a.workspace_id = w.workspace_id"
+                        + " ON a.tenant_id = w.tenant_id AND "
+                        + workspaceMatch("a.workspace_id", "w.workspace_id", h2)
                         + " WHERE w.tenant_id = ? AND w.workspace_kind = 'ROOT'"
                         + " AND a.actor_id = ? AND a.role IN ('READER', 'OPERATOR', 'OWNER')"
-                        + " UNION ALL SELECT CONCAT(c.tenant_id, '!'), CONCAT(c.workspace_id, '!')"
+                        + " UNION SELECT CONCAT(c.tenant_id, '!'), CONCAT(c.workspace_id, '!')"
                         + " FROM ma_workspace c JOIN readable_workspace p"
-                        + " ON c.tenant_id = " + unsuffixedTenant("p.tenant_identity")
-                        + " AND " + ManagedSchemaJdbcTemplate.binaryIdentity("c.parent_workspace_id", h2)
-                        + " = " + unsuffixedIdentity("p.workspace_identity", h2)
+                        + " ON c.tenant_id = " + unsuffixedText("p.tenant_identity")
+                        + " AND " + workspaceMatch(ManagedSchemaJdbcTemplate.binaryIdentity("c.parent_workspace_id", h2),
+                                unsuffixedIdentity("p.workspace_identity", h2), h2)
                         + " WHERE c.tenant_id = ? AND c.workspace_kind = 'CHILD_GIT')"
                         + " SELECT " + ManagedSchemaProjection.SCHEDULE.columns("s")
                         + " FROM ma_schedule s WHERE s.tenant_id = ?"
                         + " AND EXISTS (SELECT 1 FROM readable_workspace r WHERE s.tenant_id = "
-                        + unsuffixedTenant("r.tenant_identity")
-                        + " AND " + ManagedSchemaJdbcTemplate.binaryIdentity("s.workspace_id", h2)
-                        + " = " + unsuffixedIdentity("r.workspace_identity", h2) + ")"
+                        + unsuffixedText("r.tenant_identity")
+                        + " AND " + workspaceMatch(ManagedSchemaJdbcTemplate.binaryIdentity("s.workspace_id", h2),
+                                unsuffixedIdentity("r.workspace_identity", h2), h2) + ")"
                         + " AND EXISTS (SELECT 1 FROM ma_session ms WHERE ms.tenant_id = s.tenant_id"
                         + " AND ms.session_id = s.session_id AND (ms.owner_only = 0"
                         + " OR COALESCE(ms.owner_actor_key, ms.creator_actor_key) = ?))";
@@ -65,13 +66,26 @@ final class AutomationScheduleQueries {
                 hasMore);
     }
 
+    // MySQL's utf8mb4_bin (the table default of ma_workspace_access and ma_schedule) is PAD SPACE,
+    // so the plain equality alone folds a trailing-space identity onto its unpadded twin. Keep both
+    // conjuncts: the plain equality first so the indexed seek survives (a binary value probing a
+    // VARCHAR index drops that column from the lookup), the cast second so the match is byte-exact.
+    private static String workspaceMatch(String column, String identity, boolean h2) {
+        String indexedEquality = column + " = " + identity;
+        return h2 ? indexedEquality : indexedEquality
+                + " AND CAST(" + column + " AS BINARY) = CAST(" + identity + " AS BINARY)";
+    }
+
     private static String unsuffixedIdentity(String identity, boolean h2) {
         // Strip only the CTE's PAD SPACE sentinel for indexed joins; H2 needs UTF-8 bytes first.
-        String binary = h2 ? "STRINGTOUTF8(" + identity + ")" : identity;
+        if (!h2) {
+            return unsuffixedText(identity);
+        }
+        String binary = ManagedSchemaJdbcTemplate.binaryIdentity(identity, true);
         return "SUBSTRING(" + binary + ", 1, OCTET_LENGTH(" + binary + ") - 1)";
     }
 
-    private static String unsuffixedTenant(String identity) {
+    private static String unsuffixedText(String identity) {
         return "SUBSTRING(" + identity + ", 1, CHAR_LENGTH(" + identity + ") - 1)";
     }
 

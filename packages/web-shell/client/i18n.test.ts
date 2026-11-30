@@ -1166,6 +1166,50 @@ describe('touch follow-up catalog parity', () => {
   });
 });
 
+const OUTPUT_LANGUAGE_GATE_KEYS = [
+  'language.outputBusy',
+  'language.outputGoalBlocked',
+] as const;
+
+describe('output-language gate catalog parity', () => {
+  it('carries both gate messages in every shipped catalog', () => {
+    for (const key of OUTPUT_LANGUAGE_GATE_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+      }
+    }
+  });
+});
+
+describe('overload strip messages interpolate their readings', () => {
+  const vars = { ratio: '2.50', lag: 20, reason: 'cpu_load' };
+
+  it.each(['en', 'zh-CN', 'zh-TW', 'ru'] as const)(
+    '%s renders the readings, not the raw template',
+    (language) => {
+      const t = getTranslator(language);
+      const detail = t('sidebar.overloadDetail', vars);
+      expect(detail).toContain('2.50');
+      expect(detail).toContain('20');
+      expect(detail).toContain('cpu_load');
+      if (language !== 'en') {
+        // Parity: a dropped translation would silently render the EN template.
+        expect(detail).not.toBe(
+          getTranslator('en')('sidebar.overloadDetail', vars),
+        );
+      }
+      expect(detail).not.toContain('{ratio}');
+      expect(detail).not.toContain('{lag}');
+      expect(detail).not.toContain('{reason}');
+      expect(t('sidebar.overloadPaused')).not.toBe('sidebar.overloadPaused');
+    },
+  );
+});
+
 const ARCHIVED_PANEL_KEYS = [
   'sidebar.archivedSearchPlaceholder',
   'sidebar.clearSearch',
@@ -1198,6 +1242,74 @@ describe('archived conversations catalog parity', () => {
       expect(en).not.toBe(key);
       for (const language of ['zh-CN', 'zh-TW', 'ru'] as const) {
         const translated = getTranslator(language)(key, { count: 2 });
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
+const AUTOFIX_PR_ENTRY_KEYS = [
+  'autofixPrWatches.addWatch',
+  'autofixPrWatches.resume',
+  'autofixPrWatches.resumeHint',
+  'autofixPrWatches.restart',
+  'autofixPrWatches.restartHint',
+  'autofixPrWatches.cleanUp',
+  'autofixPrWatches.cleanUpHint',
+  'autofixPrWatches.cleanUpNewSessionHint',
+  'autofixPrWatches.stopNewSessionHint',
+  'autofixPrWatches.resumeFailed',
+  'autofixPrWatches.startFailed',
+  'autofixPr.action.start',
+  'autofixPr.action.startHint',
+  'autofixPr.action.resume',
+  'autofixPr.action.resumeHint',
+  'autofixPr.action.watching',
+  'autofixPr.action.fixing',
+  'autofixPr.action.retrying',
+  'autofixPr.action.needsHuman',
+  'autofixPr.action.openWatchHint',
+  'autofixPr.sessionTitle',
+  'autofixPr.dialog.title',
+  'autofixPr.dialog.workspace',
+  'autofixPr.dialog.prLabel',
+  'autofixPr.dialog.prPlaceholder',
+  'autofixPr.dialog.prInvalid',
+  'autofixPr.dialog.openPrs',
+  'autofixPr.dialog.loadingPrs',
+  'autofixPr.dialog.watchedBadge',
+  'autofixPr.dialog.mode',
+  'autofixPr.dialog.modeWatch',
+  'autofixPr.dialog.modeOnce',
+  'autofixPr.dialog.every',
+  'autofixPr.dialog.everyInvalid',
+  'autofixPr.dialog.reply',
+  'autofixPr.dialog.instructions',
+  'autofixPr.dialog.instructionsPlaceholder',
+  'autofixPr.dialog.cancel',
+  'autofixPr.dialog.submit',
+  'autofixPr.dialog.openWatch',
+  'autofixPr.dialog.alreadyWatched',
+  'autofixPr.error.workspaceUnavailable',
+  'autofixPr.menu.start',
+  'autofixPr.menu.resume',
+  'autofixPr.menu.openWatch',
+  'sidebar.prWatchesActive',
+  'sidebar.prWatchesNeedsHuman',
+] as const;
+
+describe('autofix-pr entry points catalog parity', () => {
+  it('carries every autofix-pr entry point key in every shipped catalog without simplified-only glyphs in zh-TW', () => {
+    const vars = { pr: 42, number: 42, count: 2, status: 'Watching' };
+    for (const key of AUTOFIX_PR_ENTRY_KEYS) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru'] as const) {
+        const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
         if (language === 'zh-TW') {

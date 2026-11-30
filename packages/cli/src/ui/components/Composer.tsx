@@ -88,13 +88,7 @@ export const Composer = ({ footerRef }: ComposerProps) => {
     <Box flexDirection="column" marginTop={1}>
       {!uiState.embeddedShellFocused && !suppressBottomLoadingIndicator && (
         <LoadingIndicator
-          // Hide loading phrases when enableLoadingPhrases is explicitly false.
-          // Using === false ensures phrases show by default when undefined.
-          currentLoadingPhrase={
-            config.getAccessibility()?.enableLoadingPhrases === false
-              ? undefined
-              : uiState.currentLoadingPhrase
-          }
+          currentLoadingPhrase={uiState.currentLoadingPhrase}
           elapsedTime={uiState.elapsedTime}
           showCancelHint={!uiState.commandCancellationBlocked}
           candidatesTokens={responseCandidateTokens}

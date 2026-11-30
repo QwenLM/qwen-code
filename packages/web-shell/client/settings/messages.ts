@@ -22,10 +22,6 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.placeholder.general.outputLanguage': 'auto (follow input)',
   'settings.option.general.outputLanguage.useCustom': (v) =>
     `Use "${v?.value ?? ''}"`,
-  'settings.label.ui.accessibility.enableLoadingPhrases':
-    'Enable Loading Phrases',
-  'settings.description.ui.accessibility.enableLoadingPhrases':
-    'Show rotating loading phrases. Turn off to hide both built-in and host-provided phrases.',
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
     'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Restart the owning session to apply changes.',
@@ -339,11 +335,17 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.description.ui.showStatusInTitle':
     '在终端窗口标题中显示 Qwen Code 会话名称和状态。',
   'settings.label.ui.showResponseTokensPerSecond': '显示回复 Tokens/秒',
-  'settings.label.ui.accessibility.enableLoadingPhrases': '启用加载文案',
-  'settings.description.ui.accessibility.enableLoadingPhrases':
-    '显示轮换加载文案。关闭后隐藏内置及宿主提供的文案。',
   'settings.description.ui.showResponseTokensPerSecond':
     '模型流式输出时，在回复 token 计数旁显示实时的 tokens/秒估值。下个会话生效。',
+  'settings.label.ui.sidebar.showPrWatches': '显示 PR 监视入口',
+  'settings.description.ui.sidebar.showPrWatches':
+    '在 Web Shell 侧栏列出 PR 监视入口。关闭只隐藏按钮——监视继续运行，/autofix-pr 仍可打开该页面。',
+  'settings.label.ui.sidebar.showGoals': '显示目标入口',
+  'settings.description.ui.sidebar.showGoals':
+    '在 Web Shell 侧栏列出目标入口。关闭只隐藏按钮——目标继续运行，/goal 仍可打开该页面。',
+  'settings.label.ui.sidebar.showArtifacts': '显示产物入口',
+  'settings.description.ui.sidebar.showArtifacts':
+    '在 Web Shell 侧栏列出产物入口。关闭只隐藏工作区产物库按钮——会话自身的产物面板不受影响。',
   'settings.label.ui.showToolCallDetails': '显示工具调用详情',
   'settings.description.ui.showToolCallDetails':
     '内联显示工具的参数和结果。关闭后普通工具调用渲染为单行摘要；在虚拟化历史中点击摘要或按 Ctrl+O 可展开详情。审批提示、用户主动发起的 shell 命令和获得焦点的交互式 shell 保持展开。',
@@ -501,6 +503,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.worktree.defaultForNewSessions': '新会话默认使用 Worktree',
   'settings.description.worktree.defaultForNewSessions':
     '开启（默认）时，受信任 Git workspace 中的新 Web Shell 会话默认进入隔离 worktree：composer 缺省为 Worktree 模式，首条消息发送时创建 worktree。设为 false 则缺省使用当前分支。仅影响 Web Shell composer 的缺省值；显式模式选择与 daemon API 不变。',
+  'settings.label.worktree.root': 'Worktree 根目录',
+  'settings.description.worktree.root':
+    '创建通用 CLI worktree 与 Web Shell 会话 worktree 的仓库内相对目录（默认 .qwen/worktrees）。必须位于仓库内部，拒绝绝对路径、.. 穿越、.git 以及直接设为 .qwen。不影响 Arena worktree（agents.arena.worktreeBaseDir）。',
   'settings.label.worktree.maxRetained': '保留的会话 Worktree 上限',
   'settings.description.worktree.maxRetained':
     '每个归属唯一的管理根保留最近相应数量的合规会话 worktree，默认 15。活跃及置顶会话不占删除候选配额。设为 0 只关闭自动清扫，不禁止显式恢复快照。归属不明、根重叠或配置不可读时保留；不顺带删除孤儿快照。不影响工具/agent worktree。',
@@ -519,10 +524,6 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.option.general.displayLanguage.off': 'Выключено',
   'settings.option.general.displayLanguage.zh-CN': '简体中文',
   'settings.option.general.displayLanguage.en': 'English',
-  'settings.label.ui.accessibility.enableLoadingPhrases':
-    'Включить фразы загрузки',
-  'settings.description.ui.accessibility.enableLoadingPhrases':
-    'Показывать сменяющиеся фразы загрузки. Выключите, чтобы скрыть и встроенные, и предоставленные хостом фразы.',
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
     'Показывать интерактивные виды из встроенного Generated UI в поддерживаемых локальных сессиях, например Web Shell. Включено по умолчанию. Перезапустите владеющую сессию, чтобы применить изменения.',
@@ -739,6 +740,16 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Показывать токены/сек ответа',
   'settings.description.ui.showResponseTokensPerSecond':
     'Пока модель стримит, рядом со счётчиком токенов ответа показывать оценку tokens/сек. Вступает в силу со следующей сессии.',
+  'settings.label.ui.sidebar.showPrWatches':
+    'Показывать пункт «Наблюдение за PR»',
+  'settings.description.ui.sidebar.showPrWatches':
+    'Показывать пункт «Наблюдение за PR» в боковой панели Web Shell. Выключение скрывает только кнопку — наблюдения продолжаются, а /autofix-pr по-прежнему открывает страницу.',
+  'settings.label.ui.sidebar.showGoals': 'Показывать пункт «Цели»',
+  'settings.description.ui.sidebar.showGoals':
+    'Показывать пункт «Цели» в боковой панели Web Shell. Выключение скрывает только кнопку — цели продолжают выполняться, а /goal по-прежнему открывает страницу.',
+  'settings.label.ui.sidebar.showArtifacts': 'Показывать пункт «Артефакты»',
+  'settings.description.ui.sidebar.showArtifacts':
+    'Показывать пункт «Артефакты» в боковой панели Web Shell. Выключение скрывает только кнопку библиотеки артефактов рабочей области — панель артефактов самой сессии не затрагивается.',
   'settings.label.ui.showToolCallDetails':
     'Показывать детали вызовов инструментов',
   'settings.description.ui.showToolCallDetails':
@@ -907,6 +918,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Новые сессии по умолчанию в Worktree',
   'settings.description.worktree.defaultForNewSessions':
     'Если включено (по умолчанию), новые сессии Web Shell в доверенном Git workspace по умолчанию идут в изолированный worktree: композер по умолчанию в режиме Worktree, worktree создаётся при отправке первого сообщения. false — по умолчанию текущая ветка. Меняет только умолчание композера Web Shell; явный выбор режима и API daemon не затрагиваются.',
+  'settings.label.worktree.root': 'Корневой каталог worktree',
+  'settings.description.worktree.root':
+    'Относительный каталог внутри репозитория для общих worktree CLI и сессионных worktree Web Shell (по умолчанию .qwen/worktrees). Должен оставаться внутри репозитория: абсолютные пути, .., .git и напрямую .qwen отклоняются. Не влияет на Arena (agents.arena.worktreeBaseDir).',
   'settings.label.worktree.maxRetained': 'Лимит сохраняемых worktree',
   'settings.description.worktree.maxRetained':
     'Для каждого управляемого корня с уникальным владельцем сохраняйте до N самых недавних worktree для сеансов (по умолчанию N = 15). Активные и закреплённые сессии не входят в квоту на удаление. Значение 0 отключает только автоматическую очистку, но не явное восстановление снимков. При неясном владельце, перекрывающихся корнях или нечитаемой конфигурации состояние сохраняется. Сиротские снимки не удаляются. Рабочие деревья инструментов и агентов не затрагиваются.',

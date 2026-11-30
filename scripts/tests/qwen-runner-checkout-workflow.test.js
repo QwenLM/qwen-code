@@ -29,10 +29,27 @@ import { expect, it } from 'vitest';
 // to this file. The checkout intersection is load-bearing: authorize and
 // publish-tmux are pool-routed but never check out, so they have no reset
 // step to pin. Same derivation shape as e2e-workflow.test.js's pool gate.
+// Which labels mean "persistent pool" is DERIVED from the actionlint config:
+// every custom self-hosted label must be declared there for actionlint to
+// accept a literal runs-on, so a new pool cannot arrive without joining this
+// set. Filtering on one pool's name instead dropped `verify` from the matrix
+// the moment it moved to the dedicated ecs-verify-pr pool — the guard stopped
+// covering the job that executes the most untrusted code, and the floor below
+// is what caught it.
+const poolLabels = parse(readFileSync('.github/actionlint.yaml', 'utf8'))[
+  'self-hosted-runner'
+].labels;
+const isPoolRouted = (runsOn) => {
+  const text = String(runsOn ?? '');
+  return (
+    text.includes('self-hosted') ||
+    poolLabels.some((label) => text.includes(label))
+  );
+};
 const triagePoolCheckoutJobs = Object.entries(
   parse(readFileSync('.github/workflows/qwen-triage.yml', 'utf8')).jobs,
 )
-  .filter(([, job]) => String(job['runs-on'] ?? '').includes('ecs-qwen'))
+  .filter(([, job]) => isPoolRouted(job['runs-on']))
   .filter(([, job]) =>
     (job.steps ?? []).some((step) =>
       /^actions\/checkout@/.test(String(step.uses ?? '')),
@@ -89,6 +106,9 @@ const jobs = [
   // root-owned files.
   ['managed-agent-loop', 'managed-loop', true],
   ['web-shell-managed-host', 'build', true],
+  // The visuals capture took the same trusted-PR split, so its fleet arm
+  // inherits the reused workspace and needs the heal directly above the reset.
+  ['web-shell-visuals', 'capture', true],
   // tui-parity was already fleet-routed but only healed ownership: a
   // leftover sparse index from qwen-triage's non-cone publisher checkout
   // still broke its checkout (runs 43621213523 and 43621721648 lost the
@@ -120,6 +140,13 @@ it.each(jobs)(
         steps[index - 1].name,
         `${workflow} / ${name} must heal ownership directly above the metadata reset`,
       ).toBe('Restore workspace ownership');
+      // The name alone is not the heal: gated on github-hosted it never runs on
+      // the fleet whose leftovers it exists for, while the reset below keeps
+      // this row green. Pin the same gate the reset carries.
+      expect(
+        steps[index - 1].if,
+        `${workflow} / ${name} must heal on the self-hosted arm, not hosted`,
+      ).toBe("${{ runner.environment == 'self-hosted' }}");
     }
 
     const root = mkdtempSync(join(tmpdir(), 'qwen-checkout-'));

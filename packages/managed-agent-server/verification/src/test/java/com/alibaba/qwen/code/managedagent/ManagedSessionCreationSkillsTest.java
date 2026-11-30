@@ -21,6 +21,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.convention.TestBean;
@@ -40,7 +41,9 @@ import static org.mockito.Answers.RETURNS_DEFAULTS;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -355,7 +358,16 @@ class ManagedSessionCreationSkillsTest {
                         .header(TenantContextFilter.HEADER, tenant).contentType(MediaType.APPLICATION_JSON)
                         .content(json.writeValueAsBytes(Map.of("sessionId", session))))
                 .andExpect(status().isOk()).andReturn();
-        return json.readTree(response.getResponse().getContentAsString()).required("skills");
+        JsonNode catalog = json.readTree(response.getResponse().getContentAsString());
+        var publicResponse = mvc.perform(get("/v1/agents/sessions/{sessionId}/skills", session).principal(actor("actor"))
+                        .header(TenantContextFilter.HEADER, tenant))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andReturn();
+        assertThat(publicResponse.getResponse().getHeader(HttpHeaders.CACHE_CONTROL))
+                .isEqualTo(response.getResponse().getHeader(HttpHeaders.CACHE_CONTROL));
+        assertThat(json.readTree(publicResponse.getResponse().getContentAsString())).isEqualTo(catalog);
+        return catalog.required("skills");
     }
 
     private HarnessConnector configureSkillCatalog() throws Exception {
@@ -590,11 +602,8 @@ class ManagedSessionCreationSkillsTest {
         String session = create(body, "key", true).get("sessionId").asText();
         assertThat(create(body, "key", true).get("sessionId").asText()).isEqualTo(session);
         assertThat(snapshots.effective(store.requireSession(tenant, session))).containsExactly(skill);
-        mvc.perform(post("/api/agent/web-shell/v1/session-skills/query").principal(actor("actor"))
-                        .header(TenantContextFilter.HEADER, tenant).contentType(MediaType.APPLICATION_JSON)
-                        .content(json.writeValueAsBytes(Map.of("sessionId", session))))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.skills[0].name").value("review"))
-                .andExpect(jsonPath("$.skills[0].body").doesNotExist());
+        assertThat(sessionSkillCatalog(session)).isEqualTo(json.valueToTree(List.of(
+                Map.of("name", "review", "description", "Review changes"))));
         ((com.fasterxml.jackson.databind.node.ObjectNode) body.withArray("skills").get(0)).put("body", "CHANGED");
         submit(body, "key", true).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error.code").value("idempotency_conflict"));
