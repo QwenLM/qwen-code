@@ -240,11 +240,6 @@ jobs:
           skipped=0
           failed=0
           for rid in "${candidate_ids[@]}"; do
-            # Every candidate is a finalization candidate: a round that
-            # ended by ANY means (this sweep, a hand cancel, a dead runner,
-            # an earlier sweep that died) took publish-verify down with it.
-            # The finalize step is a no-op unless a running receipt exists.
-            printf '%s\n' "$rid" >> "$FINALIZE_IDS"
             # Defence in depth: confirm the run belongs to qwen-triage.yml, is
             # not already completed, and predates this close event.
             if ! run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" 2>/dev/null)"; then
@@ -255,6 +250,16 @@ jobs:
             if ! jq -e --arg closed_at "${PR_CLOSED_AT:-}" \
               '.path == ".github/workflows/qwen-triage.yml" and .status != "completed" and ($closed_at == "" or ((.created_at // "") <= $closed_at))' \
               <<< "$run_json" >/dev/null 2>&1; then
+              # A round that already terminated by OTHER means (hand cancel,
+              # dead runner, an earlier sweep that died) orphaned its receipt
+              # too — but ONLY a completed run may be finalized. A receipt
+              # still saying `running` on a live round is Source 2's only
+              # attribution key, so rewriting it would blind the next close.
+              if jq -e --arg closed_at "${PR_CLOSED_AT:-}" \
+                '.path == ".github/workflows/qwen-triage.yml" and .status == "completed" and ($closed_at == "" or ((.created_at // "") <= $closed_at))' \
+                <<< "$run_json" >/dev/null 2>&1; then
+                printf '%s\n' "$rid" >> "$FINALIZE_IDS"
+              fi
               skipped=$((skipped + 1))
               continue
             fi
@@ -313,24 +318,52 @@ jobs:
               # land. Poll to a bounded deadline; an unreadable status is a
               # retry, never a verdict.
               force_ok=true
+              saw_readable=false
               st=''
-              for probe in 1 2 3 4 5 6 7 8; do
+              for probe in $(seq 1 12); do
                 sleep 5
                 st="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" --jq '.status' 2>/dev/null || true)"
+                [ -n "$st" ] && saw_readable=true
                 [ "$st" = 'completed' ] && break
                 if [ "$probe" = 1 ]; then
                   echo "Run ${rid} still '${st:-unreadable}' after the plain cancel; escalating to force-cancel."
-                  if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/force-cancel" >/dev/null 2>"$err_file"; then
-                    force_ok=false
-                    echo "::warning::force-cancel was REFUSED for run ${rid}: $(head -n 1 "$err_file")"
-                    echo "force-cancel refused for run ${rid}: $(head -n 1 "$err_file")" >> "$GITHUB_STEP_SUMMARY"
-                    break
-                  fi
+                  # Same transient class the plain cancel retries for: one
+                  # 502 here must not abandon the fallback of last resort.
+                  # 403/409 are terminal refusals; anything else is retried,
+                  # and the poll continues so a late landing still counts.
+                  for fattempt in 1 2 3; do
+                    if gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/force-cancel" >/dev/null 2>"$err_file"; then
+                      break
+                    fi
+                    # 409 means the run already finished — not a refusal.
+                    # Keep polling so the read-back can confirm it.
+                    if grep -q '409' "$err_file"; then
+                      break
+                    fi
+                    if grep -q '403' "$err_file"; then
+                      force_ok=false
+                      echo "::warning::force-cancel was REFUSED for run ${rid}: $(head -n 1 "$err_file")"
+                      echo "force-cancel refused for run ${rid}: $(head -n 1 "$err_file")" >> "$GITHUB_STEP_SUMMARY"
+                      break
+                    fi
+                    if [ "$fattempt" = 3 ]; then
+                      force_ok=false
+                      echo "::warning::force-cancel failed after retries for run ${rid}: $(head -n 1 "$err_file")"
+                      echo "force-cancel failed after retries for run ${rid}: $(head -n 1 "$err_file")" >> "$GITHUB_STEP_SUMMARY"
+                    fi
+                    [ "$fattempt" -lt 3 ] && sleep 2
+                  done
+                  [ "$force_ok" = true ] || break
                 fi
               done
               if [ "$force_ok" != true ]; then
                 cancel_outcome='refused'
-              elif [ "$st" != 'completed' ]; then
+              elif [ "$st" = 'completed' ]; then
+                :
+              elif [ "$saw_readable" != true ]; then
+                # Never got a readable status: say that, do not assert a verdict.
+                cancel_outcome='unreadable'
+              else
                 cancel_outcome='stuck'
               fi
             fi
@@ -338,6 +371,7 @@ jobs:
               cancelled)
                 echo "Cancelled verify run ${rid} for closed PR #${PR_NUMBER}."
                 cancelled=$((cancelled + 1))
+                printf '%s\n' "$rid" >> "$FINALIZE_IDS"
                 ;;
               stuck)
                 echo "::warning::Run ${rid} accepted cancel and force-cancel but is still not completed after the poll deadline; it may keep running."
@@ -347,8 +381,14 @@ jobs:
               refused)
                 failed=$((failed + 1))
                 ;;
+              unreadable)
+                echo "::warning::Could not confirm whether run ${rid} terminated; no readable status before the poll deadline."
+                echo "Run ${rid}: status unreadable through the poll deadline; termination unconfirmed." >> "$GITHUB_STEP_SUMMARY"
+                failed=$((failed + 1))
+                ;;
               gone)
                 echo "Run ${rid} already finished or cancelled (HTTP 409)."
+                printf '%s\n' "$rid" >> "$FINALIZE_IDS"
                 ;;
               *)
                 echo "::warning::Failed to cancel run ${rid}: $(head -n 1 "$err_file")"
@@ -366,7 +406,7 @@ jobs:
       # an edit of another identity's comment. The sweep above runs on
       # github.token, so finalizing there would 403 on every receipt.
       - name: 'Finalize running receipts for closed PR'
-        if: always()
+        if: 'always()'
         env:
           GH_TOKEN: '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT }}'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
@@ -402,6 +442,14 @@ jobs:
                   | .id] | last // ""' <<< "$comments_json"
             )"
             [ -n "$cid" ] || continue
+            # The listing is a snapshot. If the publisher turned this receipt
+            # into a real report in between, re-reading it here shows the
+            # running marker gone and we leave the report alone.
+            live="$(gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${cid}" --jq '.body' 2>/dev/null || true)"
+            case "$(printf '%s' "$live" | sed -n '1,/^$/p')" in
+              *'<!-- qwen-triage:verify-state=running -->'*) ;;
+              *) continue ;;
+            esac
             body_file="$(mktemp)"
             {
               printf '%s\n' '<!-- qwen-triage:verify -->'
@@ -411,10 +459,19 @@ jobs:
               printf 'The PR closed while this round was still in flight, so the round was cancelled and will not produce a report.\n\n'
               printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · PR 关闭时已取消</summary>\n\n'
               printf 'PR 关闭时本轮仍在进行，因此该轮已被取消，不会再产出报告。\n\n'
-              printf '</details>\n'
+              printf '</details>\n\n'
+              printf '%s\n' '— _Qwen Code · sandboxed verification_'
             } > "$body_file"
-            if gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${cid}" \
-              -F body=@"$body_file" >/dev/null; then
+            patch_ok=false
+            for pattempt in 1 2 3; do
+              if gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${cid}" \
+                -F body=@"$body_file" >/dev/null; then
+                patch_ok=true
+                break
+              fi
+              [ "$pattempt" -lt 3 ] && sleep 2
+            done
+            if [ "$patch_ok" = true ]; then
               echo "Finalized running receipt ${cid} for run ${rid}."
               finalized=$((finalized + 1))
             else

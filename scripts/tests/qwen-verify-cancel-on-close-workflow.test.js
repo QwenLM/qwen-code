@@ -138,6 +138,7 @@ describe('qwen-verify-cancel-on-close workflow', () => {
       const ids = join(dir, 'ids.txt');
       const patchLog = join(dir, 'patch.jsonl');
       const comments = join(dir, 'comments.json');
+      const patchBlip = join(dir, 'patch-blip.log');
       const M = '<!-- qwen-triage:verify -->';
       const R = (n) => `<!-- qwen-triage:verify-run=${n} -->`;
       const S = '<!-- qwen-triage:verify-state=running -->';
@@ -169,6 +170,14 @@ describe('qwen-verify-cancel-on-close workflow', () => {
           user: { login: 'qwen-code-review-bot' },
           body: receipt(5, 3002),
         },
+        // R2-6: a re-run leaves a STALE running receipt for the same run id
+        // listed after the current one. `| last` must pick id 7; `first`
+        // would pick id 1 and leave 7 marked running forever.
+        {
+          id: 7,
+          user: { login: 'qwen-code-review-bot' },
+          body: receipt(7, 3001),
+        },
         // Null body must not blow up the whole jq program.
         { id: 6, user: { login: 'qwen-code-review-bot' }, body: null },
       ];
@@ -184,7 +193,23 @@ if (all.includes('/comments') && all.includes('PATCH')) {
   const body = b ? fs.readFileSync(b.slice(6), 'utf8') : '';
   fs.appendFileSync(process.env.PATCH_LOG, JSON.stringify({ id, body }) + '\\n');
   if (process.env.STUB_PATCH_FAIL) process.exit(1);
+  if (process.env.STUB_PATCH_BLIP) {
+    fs.appendFileSync(process.env.PATCH_BLIP, 'x\\n');
+    if (fs.readFileSync(process.env.PATCH_BLIP, 'utf8').trim().split('\\n').length === 1) process.exit(1);
+  }
   console.log('{}');
+  process.exit(0);
+}
+if (all.includes('/comments/') && !all.includes('PATCH')) {
+  // Single-comment re-read: the publisher may have finalized it already.
+  if (process.env.STUB_LIVE_FINALIZED) {
+    console.log('<!-- qwen-triage:verify -->\\n\\n## real report');
+    process.exit(0);
+  }
+  const cid = all.split('issues/comments/')[1].split(' ')[0];
+  const arr = JSON.parse(fs.readFileSync(process.env.COMMENTS_JSON, 'utf8'));
+  const hit = arr.find((c) => String(c.id) === cid);
+  console.log(hit ? hit.body : '');
   process.exit(0);
 }
 if (all.includes('/comments')) {
@@ -202,6 +227,7 @@ process.exit(0);
         writeFileSync(summary, '');
         writeFileSync(ids, runIds.join('\n') + '\n');
         writeFileSync(comments, JSON.stringify(fixture));
+        writeFileSync(patchBlip, '');
         const res = spawnSync('bash', ['-c', script], {
           cwd: dir,
           encoding: 'utf8',
@@ -216,6 +242,7 @@ process.exit(0);
             FINALIZE_IDS: ids,
             PATCH_LOG: patchLog,
             COMMENTS_JSON: comments,
+            PATCH_BLIP: patchBlip,
             RUN_URL_BASE: 'https://github.com/QwenLM/qwen-code/actions/runs',
             ...extraEnv,
           },
@@ -234,10 +261,7 @@ process.exit(0);
       };
 
       const ok = run(['3001', '3002']);
-      expect(
-        ok.patches.map((p) => p.id),
-        ok.stdout + ' || STDERR: ' + ok.stderr,
-      ).toEqual(['1', '5']);
+      expect(ok.patches.map((p) => p.id)).toEqual(['7', '5']);
       // R1-5: the replacement keeps the run link and the Chinese block, and
       // R1-4: it must DROP the running marker and KEEP the run marker.
       const body = ok.patches[0].body;
@@ -248,23 +272,63 @@ process.exit(0);
       );
       expect(body).toContain('<summary>中文');
       expect(body).toContain('PR 关闭时本轮仍在进行');
+      // R1-5: the family's attribution footer.
+      expect(
+        body.trimEnd().endsWith('— _Qwen Code · sandboxed verification_'),
+      ).toBe(true);
       expect(ok.summary).toContain('Finalized 2 running receipt(s)');
 
       // No recorded runs, no bot login, or an unreadable listing: no writes.
       expect(run([]).patches).toEqual([]);
+      // R2-7: production's common path is the file NOT EXISTING at all — the
+      // sweep exits before appending. The guard must handle that, not just an
+      // empty-but-present file.
+      run([]);
+      rmSync(ids, { force: true });
+      const absentFile = spawnSync('bash', ['-c', script], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${dir}:${process.env.PATH}`,
+          GH_TOKEN: 'x',
+          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+          GITHUB_STEP_SUMMARY: summary,
+          PR_NUMBER: '42',
+          VERIFY_BOT_LOGIN: 'qwen-code-review-bot',
+          FINALIZE_IDS: ids,
+          PATCH_LOG: patchLog,
+          COMMENTS_JSON: comments,
+          RUN_URL_BASE: 'https://github.com/QwenLM/qwen-code/actions/runs',
+        },
+      });
+      expect(absentFile.status, absentFile.stderr).toBe(0);
       expect(run(['3001'], { VERIFY_BOT_LOGIN: '' }).patches).toEqual([]);
       const listFail = run(['3001'], { STUB_LIST_FAIL: '1' });
       expect(listFail.patches).toEqual([]);
       expect(listFail.stdout).toContain(
         '::warning::Could not list comments to finalize running receipts.',
       );
+      // R2-5: one transient PATCH failure must not lose the receipt on a
+      // one-shot closed event.
+      writeFileSync(patchBlip, '');
+      const patchBlipArm = run(['3001'], { STUB_PATCH_BLIP: '1' });
+      expect(patchBlipArm.patches.map((p) => p.id)).toEqual(['7', '7']);
+      expect(patchBlipArm.summary).toContain('Finalized 1 running receipt(s)');
+      expect(patchBlipArm.stdout).not.toContain('Could not finalize');
+
+      // Race guard: the publisher finalized the receipt after the listing
+      // was taken. The re-read must show that and leave the report alone.
+      const raced = run(['3001'], { STUB_LIVE_FINALIZED: '1' });
+      expect(raced.patches).toEqual([]);
+
       // A refused PATCH is surfaced, never swallowed.
       const patchFail = run(['3001'], { STUB_PATCH_FAIL: '1' });
       expect(patchFail.stdout).toContain(
-        '::warning::Could not finalize running receipt 1 for run 3001.',
+        '::warning::Could not finalize running receipt 7 for run 3001.',
       );
       expect(patchFail.summary).toContain(
-        'Could not finalize running receipt 1',
+        'Could not finalize running receipt 7',
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -449,11 +513,23 @@ if [[ "$all" == *"actions/runs/"*"/jobs"* ]]; then
 fi
 if [[ "$all" == *"actions/runs/"*"/force-cancel"* ]]; then
   rid="$(printf '%s' "$all" | sed -E 's#.*actions/runs/([0-9]+)/force-cancel.*#\\1#')"
-  printf '%s\\n' "$rid" >> "$FORCE_LOG"
+  if [ -n "\${STUB_FORCE_409:-}" ]; then
+    echo "gh: Cannot cancel a workflow run that is completed (HTTP 409)" >&2
+    exit 1
+  fi
   if [ -n "\${STUB_FORCE_REFUSE:-}" ]; then
     echo "gh: Resource not accessible by integration (HTTP 403)" >&2
     exit 1
   fi
+  if [ -n "\${STUB_FORCE_BLIP:-}" ]; then
+    printf '%s\\n' "$rid" >> "$FORCE_BLIP"
+    if [ "$(wc -l < "$FORCE_BLIP" | tr -d ' ')" = "1" ]; then
+      echo "gh: Bad Gateway (HTTP 502)" >&2
+      exit 1
+    fi
+  fi
+  # Only an ACCEPTED force POST terminates the run.
+  printf '%s\\n' "$rid" >> "$FORCE_LOG"
   echo '{}'
   exit 0
 fi
@@ -468,6 +544,10 @@ if [[ "$all" == *"actions/runs/"* ]]; then
     case "\${STUB_RUN_STATUS_MODE:-}" in
       needs_force) [ "$forced" = 1 ] && echo completed || echo in_progress ;;
       never) echo in_progress ;;
+      unreadable) exit 1 ;;
+      force409)
+        printf 'x\\n' >> "$STATUS_READS"
+        if [ "$(wc -l < "$STATUS_READS" | tr -d ' ')" -le 1 ]; then echo in_progress; else echo completed; fi ;;
       *) if [ -f "$CANCELS_LOG" ] && grep -qx "$rid" "$CANCELS_LOG"; then echo completed; else echo in_progress; fi ;;
     esac
     exit 0
@@ -499,6 +579,9 @@ exit 0
       const forceLog = join(dir, 'force-cancel.log');
       const patchLog = join(dir, 'comment-patch.log');
       const finalizeIds = join(dir, 'finalize-ids.txt');
+      const forceBlip = join(dir, 'force-blip.log');
+      const statusReads = join(dir, 'status-reads.log');
+      const patchBlip = join(dir, 'patch-blip.log');
       const invoke = (extraEnv = {}) => {
         writeFileSync(cancels, '');
         writeFileSync(runListCalls, '');
@@ -508,6 +591,9 @@ exit 0
         writeFileSync(forceLog, '');
         writeFileSync(patchLog, '');
         writeFileSync(finalizeIds, '');
+        writeFileSync(forceBlip, '');
+        writeFileSync(statusReads, '');
+        writeFileSync(patchBlip, '');
         const res = spawnSync('bash', ['-c', script], {
           cwd: work,
           encoding: 'utf8',
@@ -521,6 +607,9 @@ exit 0
             FORCE_LOG: forceLog,
             PATCH_LOG: patchLog,
             FINALIZE_IDS: finalizeIds,
+            FORCE_BLIP: forceBlip,
+            STATUS_READS: statusReads,
+            PATCH_BLIP: patchBlip,
             GH_TOKEN: 'x',
             GITHUB_REPOSITORY: 'QwenLM/qwen-code',
             GITHUB_STEP_SUMMARY: summary,
@@ -723,6 +812,41 @@ exit 0
       // R1-4: the stuck arm must actually count the failure, not just warn.
       // Seven stuck + the always-500 candidate = eight counted failures.
       expect(never.summary).toContain('failed 8');
+      // R2-1: one transient 502 on the escalation must not abandon it.
+      const forceBlipArm = invoke({
+        STUB_RUN_STATUS_MODE: 'needs_force',
+        STUB_FORCE_BLIP: '1',
+      });
+      expect(forceBlipArm.summary).toContain(
+        'cancelled 7 active verify run(s)',
+      );
+      expect(forceBlipArm.stdout).not.toContain('force-cancel was REFUSED');
+      expect(forceBlipArm.stdout).not.toContain(
+        'force-cancel failed after retries',
+      );
+      expect(forceBlipArm.finalizeIds).toContain('1001');
+
+      // R2-4: a 409 on force means the run ALREADY finished — it must be
+      // counted as cancelled, never as a refusal.
+      const force409 = invoke({
+        STUB_RUN_STATUS_MODE: 'force409',
+        STUB_FORCE_409: '1',
+      });
+      expect(force409.summary).toContain('cancelled 7 active verify run(s)');
+      expect(force409.stdout).not.toContain('force-cancel was REFUSED');
+
+      // R2-4: no readable status at all is reported as UNCONFIRMED, not as
+      // a definite "did not terminate" verdict.
+      const unreadableAll = invoke({ STUB_RUN_STATUS_MODE: 'unreadable' });
+      expect(unreadableAll.stdout).toContain(
+        '::warning::Could not confirm whether run 1001 terminated',
+      );
+      expect(unreadableAll.summary).toContain('termination unconfirmed');
+      expect(unreadableAll.summary).not.toContain(
+        'did not terminate after force-cancel',
+      );
+      expect(unreadableAll.finalizeIds).toEqual(['1006']);
+
       // R1-1: a REFUSED force-cancel is reported as refused, with its
       // stderr, and must not claim the POST was accepted.
       const refused = invoke({
@@ -738,25 +862,30 @@ exit 0
       // The plain cancel landing must NOT trigger a force-cancel.
       expect(sameRepo.forcedIds).toEqual([]);
 
-      // R1-8: EVERY candidate is handed to the finalize step, not just the
-      // ones this sweep cancelled — a round killed by hand or by a dead
-      // runner orphaned its receipt just the same.
+      // Only runs KNOWN to have terminated may be finalized: the seven
+      // confirmed cancels plus the 409 (already finished). A receipt still
+      // saying `running` on a live round is Source 2's only attribution key,
+      // so the liveness-skipped candidates must NOT be handed over.
       expect(sameRepo.finalizeIds).toEqual([
         '1001',
         '1002',
-        '1003',
-        '1012',
-        '1013',
-        '1014',
         '1006',
         '1007',
         '1010',
         '1018',
         '1019',
         '2001',
-        '2005',
-        '2009',
       ]);
+      // R1-8 regression: a PR reopened mid-sweep breaks the loop. Nothing
+      // may be recorded — those rounds are alive and their receipts are the
+      // only way a later close can find them.
+      expect(midReopen.finalizeIds).toEqual([]);
+      // Rounds the sweep could not terminate are never handed over. The
+      // 409 candidate is the exception: 409 means it already finished, so
+      // finalizing its receipt is exactly the case R1-8 asked to cover.
+      expect(never.finalizeIds).toEqual(['1006']);
+      expect(refused.finalizeIds).toEqual(['1006']);
+      expect(midUnreadable.finalizeIds).toEqual([]);
       // The sweep itself never PATCHes: it runs on github.token, which
       // cannot edit the review bot's comment.
       expect(sameRepo.patchedIds).toEqual([]);
