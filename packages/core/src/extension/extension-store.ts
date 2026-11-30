@@ -2006,6 +2006,10 @@ export class ExtensionStore {
         if (this.hasVersionedSibling(snapshot, policy)) {
           policy.defaultActivation = 'enabled';
           delete policy.legacyPathRules;
+          this.expandUserActivationToVersionedSiblings(snapshot, {
+            id: identity.id,
+            policy,
+          });
           return;
         }
       }
@@ -2409,7 +2413,53 @@ export class ExtensionStore {
         activation,
         this.hasVersionedSibling(snapshot, policy),
       );
+      // A user-scope enable reaches every workspace that has no version
+      // selection of its own. Under the scope's root the primary's path rule
+      // already covers them; outside it the matching sibling records would
+      // otherwise keep both copies inactive.
+      if (
+        activation === 'enabled' &&
+        this.hasVersionedSibling(snapshot, policy)
+      ) {
+        this.expandUserActivationToVersionedSiblings(
+          snapshot,
+          { id: identity.id, policy },
+          canonicalizeWorkspacePath(scopePath),
+        );
+      }
     });
+  }
+
+  private expandUserActivationToVersionedSiblings(
+    snapshot: ExtensionStoreSnapshot,
+    primary: { id: string; policy: ExtensionPolicy },
+    scopePath?: string,
+  ): void {
+    // Without a root the enable covers the whole user scope, so every recorded
+    // workspace the primary now wins is in range.
+    const scope = scopePath ? Override.fromInput(scopePath, true) : undefined;
+    for (const policy of Object.values(snapshot.extensions)) {
+      if (
+        policy.declarationOnly ||
+        !policy.versionSlot ||
+        policy.name.toLowerCase() !== primary.policy.name.toLowerCase()
+      ) {
+        continue;
+      }
+      for (const workspace of Object.keys(policy.workspaceOverrides)) {
+        if (
+          (scope === undefined ||
+            scope.matchesPath(normalizeRulePath(workspace))) &&
+          this.getWorkspaceExtensionId(
+            snapshot,
+            primary.policy.name,
+            workspace,
+          ) === primary.id
+        ) {
+          delete policy.workspaceOverrides[workspace];
+        }
+      }
+    }
   }
 
   private async mutate(
