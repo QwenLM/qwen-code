@@ -97,8 +97,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // code reaches the document entry beyond the inlined catalog. This tree
 // measures 2,169,180 injected JS bytes (+4,034 over the 2,165,146 baseline),
 // so the measured constant moves and the derived warning/ceiling become
-// 2,169,893 / 2,170,893.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_180;
+// 2,169,893 / 2,170,893. Merging main through 245d03863f1 (model-defaults
+// settings rows, sidebar-entry toggles, generated-ui revisions, and their
+// catalog keys) re-measures the merged tree at 2,169,496 bytes (+316); the
+// constant follows the merged measurement and the derived warning/ceiling
+// become 2,170,209 / 2,171,209.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_496;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

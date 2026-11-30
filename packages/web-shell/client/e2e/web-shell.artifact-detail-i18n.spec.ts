@@ -97,6 +97,15 @@ for (const language of ['en', 'zh-CN'] as const) {
     await expect(detail).toContainText(zh ? '位置' : 'Location');
     await expect(detail).toContainText('report.md');
 
+    // Created/updated render as local time, with the raw ISO kept on hover.
+    const stamped = detail.locator(
+      '[class*="fieldValue"][title="2026-10-22T00:00:00Z"]',
+    );
+    await expect(stamped).toHaveCount(2);
+    for (const el of await stamped.all()) {
+      await expect(el).toHaveText(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+    }
+
     const close = page.locator('[class*="tabCloseButton"]');
     await expect(close).toHaveAttribute('title', zh ? '关闭' : 'Close');
     await expect(close).toHaveAttribute(

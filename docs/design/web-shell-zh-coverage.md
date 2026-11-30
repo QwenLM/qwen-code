@@ -168,11 +168,14 @@ Reused existing keys:
 ### B2. Export renderer size budget
 
 The export renderer bundles the whole i18n table, so the new keys grow it:
-this tree measures **2,169,180 injected JS bytes** (+4,034 over the recorded
-2,165,146 baseline). Following the single-source convention in
+the sweep tree measured **2,169,180 injected JS bytes** (+4,034 over the
+recorded 2,165,146 baseline). Following the single-source convention in
 `packages/web-templates/src/export-html/build.mjs`,
-`MEASURED_DOCUMENT_RUNTIME_BYTES` moves to 2,169,180 with the cause
-commented; the derived warning/ceiling become 2,169,893 / 2,170,893.
+`MEASURED_DOCUMENT_RUNTIME_BYTES` moved to that measurement with the cause
+commented. Merging main through `245d03863f1` (model-defaults settings rows,
+sidebar-entry toggles, generated-ui revisions) re-measured the merged tree
+at **2,169,496** (+316); the constant follows the merged measurement, and
+the derived warning/ceiling are 2,170,209 / 2,171,209.
 
 ### B3. Local-time display for artifact timestamps
 
@@ -254,3 +257,9 @@ cross-checking. An unparseable value falls back to the raw string. The
   decision).
 - Language detection gaps (`zh-HK`/`zh-MO` browser tags) and the partial `ru`
   catalog remain separate improvement directions.
+- Review follow-ups (triage on this PR, non-blocking): convert the
+  `Breadcrumb` primitives to `forwardRef` per the Web Shell primitive
+  convention (pre-existing, untouched here); the `Spinner` out-of-provider
+  sentinel compares against the catalog key echoed by the default context,
+  not against the EN value, so a future EN copy change cannot misroute the
+  fallback — kept as is.
