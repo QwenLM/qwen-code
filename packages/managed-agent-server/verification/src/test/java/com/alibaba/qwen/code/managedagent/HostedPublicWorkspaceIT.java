@@ -541,7 +541,7 @@ class HostedPublicWorkspaceIT {
         int replicaPort = pullReplica.getWebServer().getPort();
         if (firstPlacement) {
             // Either replica may dispatch a first Turn, so both must have seen B with a free slot.
-            await().atMost(Duration.ofSeconds(120)).untilAsserted(() -> {
+            await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
                 assertThat(modelFailure.get()).isNull();
                 assertThat(successorPollTargets).containsExactlyInAnyOrder(port, replicaPort);
             });
@@ -3996,12 +3996,13 @@ class HostedPublicWorkspaceIT {
                     .header("Authorization", exchange.getRequestHeaders().getFirst("Authorization"))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(poll))).build();
-            var reply = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
-            assertThat(reply.statusCode()).isEqualTo(200);
+            // Java records a poller that can take a new Session when this poll arrives, but only with its
+            // capabilities document and a free slot; B's first poll may precede reading its own document.
             if (successor && poll.has("capabilities") && poll.path("freeSlots").asInt() > 0) {
-                // That replica has now recorded B as a poller that can take a new Session.
                 successorPollTargets.add(targetPort);
             }
+            var reply = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(reply.statusCode()).isEqualTo(200);
             JsonNode payload = json.readTree(reply.body());
             var claims = payload.path("claims");
             if (successor && latency) {
