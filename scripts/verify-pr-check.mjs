@@ -89,25 +89,66 @@ const LEADING_HTML_COMMENT_LINE_RE = /^\s*<!--[\s\S]*?-->\s*$/;
 const LEADING_DECORATION_SOURCE = String.raw`(?:(?:\p{Extended_Pictographic}|\uFE0F|\u200D)\s*)*`;
 const PR_URL_COORDINATES_RE =
   /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[#/?].*)?$/;
+// A cell is its own span, so a bracketed tag anywhere inside one is a tag.
 const BRACKET_BLOCKING_TAG_RE =
   /(?:\[|【)\s*(?:P0|P1|Critical|Blocker)\s*(?:\]|】)(?!\()/i;
+// One shared line prefix: quote, list marker, GitHub task-list checkbox,
+// heading, then emoji decoration. Every leading-tag matcher below uses it, so a
+// new rendered layout is added once instead of per matcher.
+const LINE_PREFIX_SOURCE = String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:\[[ xX]\]\s+)?(?:#{1,6}\s+)?${LEADING_DECORATION_SOURCE}`;
+// Inline emphasis that can wrap a severity token: Markdown strong/emphasis/code
+// and the inline HTML emphasis tags GitHub renders.
+const SEVERITY_WORD = String.raw`(?:P0|P1|Critical|Blocker)`;
+const EMPHASIS_PAIRS = [
+  [String.raw`\*\*`, String.raw`\*\*`],
+  ['__', '__'],
+  [String.raw`\*`, String.raw`\*`],
+  ['_', '_'],
+  ['`', '`'],
+  ['<b>', '</b>'],
+  ['<strong>', '</strong>'],
+  ['<em>', '</em>'],
+  ['<i>', '</i>'],
+];
+const EMPHASIS_OPEN_SOURCE = `(?:${EMPHASIS_PAIRS.map(([o]) => o).join('|')})?`;
+// A bracketed tag opening the line is always a label.
+const LEADING_BRACKET_BLOCKING_TAG_RE = new RegExp(
+  `${LINE_PREFIX_SOURCE}${EMPHASIS_OPEN_SOURCE}(?:\\[|【)\\s*${SEVERITY_WORD}\\s*(?:\\]|】)(?!\\()`,
+  'iu',
+);
+// A mid-line bracketed tag is a label too, UNLESS the clause negates it:
+// `Approved — no [P1] issues remaining` reports the ABSENCE of blockers, while
+// a tag after an inline code span on the same line still names one.
+const NEGATED_TAG_CUE_RE =
+  /(?:\b(?:no|none|zero|without|neither|nor)\b|\bnot\b|\bn't\b|没有|无任何|无|不存在|未见)\s*(?:\*\*|__|\*|_)?\s*$/i;
+function hasUnnegatedInlineBlockingTag(line) {
+  const re = new RegExp(BRACKET_BLOCKING_TAG_RE.source, 'giu');
+  for (const m of line.matchAll(re)) {
+    if (!NEGATED_TAG_CUE_RE.test(line.slice(0, m.index))) return true;
+  }
+  return false;
+}
 const LEADING_BACKTICK_BRACKET_TAG_RE = new RegExp(
-  String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:\*\*|__)?` +
-    '`(?:\\[|【)\\s*(?:P0|P1|Critical|Blocker)\\s*(?:\\]|】)`',
+  `${LINE_PREFIX_SOURCE}(?:\\*\\*|__)?` +
+    '`(?:\\[|【)\\s*' +
+    SEVERITY_WORD +
+    '\\s*(?:\\]|】)`',
   'iu',
 );
 const LEADING_FORMATTED_BLOCKING_TAG_RE = new RegExp(
-  String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:\*\*(?:P0|P1|Critical|Blocker)\.?\*\*|__(?:P0|P1|Critical|Blocker)\.?__|${'`'}(?:P0|P1|Critical|Blocker)${'`'})(?:\s+\S)`,
+  `${LINE_PREFIX_SOURCE}(?:${EMPHASIS_PAIRS.map(
+    ([o, c]) => `${o}${SEVERITY_WORD}\\.?${c}`,
+  ).join('|')})(?:\\s+\\S|\\s*[:：—–-])`,
   'iu',
 );
 const LIST_P0_P1_TAG_RE = new RegExp(
-  String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)${LEADING_DECORATION_SOURCE}(?:P0|P1)(?:\.?(?:\s+\S|[（(])|、\s*\S)`,
+  String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)(?:\[[ xX]\]\s+)?${LEADING_DECORATION_SOURCE}(?:P0|P1)(?:\.?(?:\s+\S|[（(])|、\s*\S)`,
   'iu',
 );
 const TRANSLATION_SUMMARY_RE =
   /^\s*<summary>\s*(?:中文说明|中文|Chinese(?:\s+(?:summary|translation))?)\s*<\/summary>\s*$/i;
 const LINE_LEADING_BLOCKING_TAG_RE = new RegExp(
-  String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?${LEADING_DECORATION_SOURCE}(?:(?:\*\*|__|${'`'})?(?:P0|P1)(?:\*\*|__|${'`'})?(?:\s*(?:[:：—–-]|$|\(|（)|\.\s+\S)|(?:\*\*|__|${'`'})?(?:Critical|Blocker|Blockers)(?:\*\*|__|${'`'})?(?:\s*(?:[:：—–-]|$|\(|（)))`,
+  `${LINE_PREFIX_SOURCE}(?:${EMPHASIS_OPEN_SOURCE}(?:P0|P1)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–-]|$|\\(|（)|\\.\\s+\\S)|${EMPHASIS_OPEN_SOURCE}(?:Critical|Blocker|Blockers)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–-]|$|\\(|（)))`,
   'iu',
 );
 const BLOCKING_SECTION_HEADING_RE = new RegExp(
@@ -1886,12 +1927,18 @@ function splitMarkdownTableRow(line) {
   let inBackticks = 0;
   for (let i = 0; i < stripped.length; i++) {
     const ch = stripped[i];
-    if (ch === '\\' && inBackticks === 0 && i + 1 < stripped.length) {
-      if (stripped[i + 1] === '|') {
-        current += '|';
-        i++;
-        continue;
-      }
+    // CommonMark backslash escape: `\` before any ASCII punctuation yields that
+    // literal character. Honouring only `\|` let an escaped backtick (`\``) open
+    // a code span that swallowed the rest of the row and collapsed its cells.
+    if (
+      ch === '\\' &&
+      inBackticks === 0 &&
+      i + 1 < stripped.length &&
+      /[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/.test(stripped[i + 1])
+    ) {
+      current += stripped[i + 1];
+      i++;
+      continue;
     }
     if (ch === '`') {
       let tickLen = 0;
@@ -1989,6 +2036,12 @@ function scanMarkdownVisibility(body) {
     let fQuoted = false;
     for (let j = startLine + 1; j < rawLines.length; j++) {
       const l = rawLines[j];
+      // An INLINE comment cannot cross a paragraph boundary: a blank line ends
+      // the paragraph, so a later `-->` belongs to a different block and must
+      // not hide the paragraphs in between.
+      if (fChar === null && l.replace(/^\s*(?:>\s*)+/, '').trim() === '') {
+        return false;
+      }
       if (fChar !== null && fQuoted && !/^\s*>/.test(l)) {
         fChar = null;
         fLen = 0;
@@ -2551,7 +2604,8 @@ function isStandaloneBlockingLine(rawLine) {
     (LEADING_BACKTICK_BRACKET_TAG_RE.test(normalizedLine) ||
       LEADING_FORMATTED_BLOCKING_TAG_RE.test(normalizedLine) ||
       LIST_P0_P1_TAG_RE.test(normalizedLine) ||
-      BRACKET_BLOCKING_TAG_RE.test(stripped) ||
+      LEADING_BRACKET_BLOCKING_TAG_RE.test(stripped) ||
+      hasUnnegatedInlineBlockingTag(stripped) ||
       SEVERITY_KV_BLOCKING_TAG_RE.test(stripped) ||
       LEADING_SEVERITY_KV_NO_COLON_RE.test(stripped) ||
       LINE_LEADING_BLOCKING_TAG_RE.test(normalizedLine))
@@ -2904,13 +2958,6 @@ function extractBlockingFindingsFromSection(
             severityCellIndices.add(c);
           }
         }
-        const rowHasCountValues =
-          countCols.length > 0 &&
-          countCols.every((c) =>
-            NUMERIC_OR_ZERO_COUNT_CELL_RE.test(
-              normalizeTableCellToken(cells[c] ?? ''),
-            ),
-          );
         const hasDescriptionCell = cells.some(
           (cell, idx) =>
             !severityCellIndices.has(idx) &&
@@ -2918,6 +2965,19 @@ function extractBlockingFindingsFromSection(
             normalizeTableCellToken(cell) !== '' &&
             !NUMERIC_OR_ZERO_COUNT_CELL_RE.test(normalizeTableCellToken(cell)),
         );
+        // A count row is recognised structurally — every non-severity cell is a
+        // bare number — not by a header vocabulary, so `| P1 | 0 | 2 |` under
+        // `Open`/`Fixed` headers is a breakdown just like `Count`/`Total`.
+        const nonSeverityCellIndices = cells
+          .map((_, idx) => idx)
+          .filter((idx) => !severityCellIndices.has(idx));
+        const rowHasCountValues =
+          nonSeverityCellIndices.length > 0 &&
+          nonSeverityCellIndices.every((idx) =>
+            NUMERIC_OR_ZERO_COUNT_CELL_RE.test(
+              normalizeTableCellToken(cells[idx] ?? ''),
+            ),
+          );
         // Exclude already-identified severity cells so `| [P1] | 0 |` stays a
         // pure zero-count summary row rather than an independent inline tag.
         const hasInlineTagInRow = cells.some((cell, idx) => {
@@ -2971,10 +3031,16 @@ function extractBlockingFindingsFromSection(
           isDispositionTable && !hasInlineTagInRow && rowStatusTerminal;
         const isPureCountSummaryRow =
           rowHasCountValues && !hasDescriptionCell && !hasInlineTagInRow;
+        // A breakdown row that reports a zero anywhere (`| P1 | 0 | 2 |`) does
+        // not state an open blocker: without prose the checker cannot tell which
+        // column counts open items, so it must not invent a finding from it. An
+        // all-nonzero count row stays a blocking inventory (fail-closed).
         const isZeroCountSummary =
           isPureCountSummaryRow &&
-          countCols.every((c) =>
-            ZERO_OR_NONE_CELL_RE.test(normalizeTableCellToken(cells[c] ?? '')),
+          nonSeverityCellIndices.some((idx) =>
+            ZERO_OR_NONE_CELL_RE.test(
+              normalizeTableCellToken(cells[idx] ?? ''),
+            ),
           );
         if (
           !isResolvedStatusRow &&
@@ -3517,8 +3583,11 @@ const FIX_PREDICATE_AFTER_ID_RE = new RegExp(
 );
 // ASCII `.`/`;` end a clause only before whitespace/end, so the dot inside
 // `legacy.ts` is not a sentence end; CJK `。`/`；` need no following space.
+// A bare `,`/`，` also ends the lead-in clause: `R1-8 was fixed, `import.ts`
+// still duplicates orders.` states a NEW defect after the comma, so erasing the
+// whole statement would leave zero tokens and let the fold pair by position.
 const LEAD_IN_BOUNDARY_RE =
-  /[。；\n]|[.;](?=\s|$)|,\s*(?:but|however|while|whereas|yet)\b|，\s*(?:但是?|不过|然而)|(?:^|\s)[—–](?:\s|$)|\s-\s/gi;
+  /[。；\n]|[.;](?=\s|$)|,\s*(?:(?:but|however|while|whereas|yet)\b)?|，\s*(?:但是?|不过|然而)?|(?:^|\s)[—–](?:\s|$)|\s-\s/gi;
 
 const REF_MARKER_SOURCE = String.raw`(?:\b(?:see\s+also|see|refs?|references?|cf\.?)\b|另见|参见|另請參見|另見|參見|参考|參考|见|見)`;
 const PAREN_REF_OR_FIX_RE =
@@ -3560,7 +3629,10 @@ function stripLeadingSeverity(text) {
   let rest = normalizeFullwidthSeverity(
     text.replace(/^[ \t]*(?:>[ \t]*)+/gm, '').trim(),
   );
-  rest = rest.replace(/^(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)/, '').trim();
+  rest = rest
+    .replace(/^(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)/, '')
+    .replace(/^\[[ xX]\]\s+/, '')
+    .trim();
   rest = rest.replace(LEADING_DECORATION_PREFIX_RE, '').trim();
   rest = rest.replace(/^(?:\*\*|__)+/, '').trim();
   rest = rest
@@ -3568,6 +3640,14 @@ function stripLeadingSeverity(text) {
       /^(?:`?(?:\[|【)\s*(?:P0|P1|Critical|Blockers?)\s*(?:\]|】)`?|(?:\b(?:severity|priority)|优先级|严重度|严重程度|严重级别)\s*(?:\*\*|__)?\s*[:：=]?\s*(?:\*\*|__)?\s*(?:\*\*|__|`)?(?:\[|【)?\s*(?:P0|P1|Critical|Blockers?)\s*(?:\]|】)?(?![A-Za-z0-9_])|(?:\*\*|__|`)?(?:P0|P1)(?![A-Za-z0-9_])\.?|(?:\*\*|__|`)?(?:Critical|Blockers?)(?![A-Za-z0-9_])(?:\*\*|__|`|\.?[:：—–-]|(?=\s*(?:$|[（(]))))(?:\*\*|__|`)?(?:\s*(?:[:：—–-、]|(?=\s)))?\s*/i,
       '',
     )
+    .trim();
+  // Emphasis/HTML that wrapped the severity token leaves a closer behind
+  // (`*P1*: leak` -> `*: leak`, `<b>P1</b>: leak` -> `</b>: leak`). A backtick is
+  // deliberately NOT stripped here: at this position it opens the statement's
+  // own code span (`` `useRetry` and `cache` drop notes ``).
+  rest = rest
+    .replace(/^(?:\*\*|__|\*|_|<\/(?:b|strong|em|i)>)+\s*/, '')
+    .replace(/^[:：—–-]\s*/, '')
     .trim();
   return rest;
 }
@@ -3697,8 +3777,22 @@ function currentStatement(text, { allowEmpty = false } = {}) {
     }
     const parsedLead = parseIdFixClause(trimmed);
     if (!parsedLead) break;
+    // A bare comma only ends a lead-in when the predicate is a finite fix clause
+    // (`R1-8 was fixed, …`). Without an auxiliary/completion marker the word is
+    // an adjective enumerating states — `R1-1: Closed, cancelled, and expired
+    // orders …` — and cutting at that comma would erase the finding's own id.
+    const finiteFix =
+      /^\s*(?:(?:was|were|is|are|has\s+been|have\s+been|already|now)\s+)+/i.test(
+        parsedLead.predicateTail,
+      ) ||
+      /^\s*(?:均已|都已|已经|已|在上一轮|上一轮|上轮|此前|之前|原(?:本)?已)/.test(
+        parsedLead.predicateTail,
+      );
     LEAD_IN_BOUNDARY_RE.lastIndex = 0;
-    const b = LEAD_IN_BOUNDARY_RE.exec(parsedLead.predicateTail);
+    let b = LEAD_IN_BOUNDARY_RE.exec(parsedLead.predicateTail);
+    while (b && !finiteFix && /^[,，]\s*$/.test(b[0])) {
+      b = LEAD_IN_BOUNDARY_RE.exec(parsedLead.predicateTail);
+    }
     const nextRest = b
       ? parsedLead.predicateTail.slice(b.index + b[0].length)
       : '';
@@ -4073,7 +4167,20 @@ function findingsExplicitlyConflict(a, b) {
   for (const source of ['idColumn', 'explicit', 'generic', 'description']) {
     const left = a.identityClaims[source];
     const right = b.identityClaims[source];
-    if (left && right && left !== right) return true;
+    if (!left || !right || left === right) continue;
+    // `idColumn` is synthesized as `explicit ?? generic`, so a fold that drops
+    // the `Finding ID` column compares a ledger id against a bare row ordinal.
+    // That is not a disagreement about identity: when both sides state the same
+    // `generic` ordinal, the synthesized slot must not invent a conflict.
+    if (
+      source === 'idColumn' &&
+      a.identityClaims.generic &&
+      a.identityClaims.generic === b.identityClaims.generic &&
+      (TABLE_ROW_ORDINAL_RE.test(left) || TABLE_ROW_ORDINAL_RE.test(right))
+    ) {
+      continue;
+    }
+    return true;
   }
   return false;
 }
@@ -4435,6 +4542,15 @@ export function extractBlockingReviewItems(
     if (reviewUrl !== '') knownUrls.add(reviewUrl);
     if (!requireAssociation(review, 'reviewBodies')) continue;
     if (!MAINTAINER_ASSOCIATIONS.has(review.association)) continue;
+    // A DISMISSED review is withdrawn by its author: keeping it as an open
+    // blocking item would force the round to certify a finding the maintainer
+    // took back. The body stays in the snapshot as context only.
+    if (
+      typeof review.state === 'string' &&
+      review.state.trim().toUpperCase() === 'DISMISSED'
+    ) {
+      continue;
+    }
     if (isIgnoredTopLevelReviewComment(review)) continue;
     if (extractBlockingFindings(review.body, { verifiedHead }).length === 0)
       continue;
@@ -4745,8 +4861,14 @@ function hasAnyReviewAnchor(text, ownTokens, knownReviewIds = null) {
   return findReviewAnchorSpans(text, ownTokens, knownReviewIds).length > 0;
 }
 
+// `\b` cannot hold after a CJK character, so the CJK alternatives must not carry
+// it: `第 2、3 项` (space after 第) has to attach forward exactly like `第2、3项`.
 const STARTS_NEW_FINDING_PHRASE_RE =
-  /^\s*(?:and\s+|&\s*|和\s*|与\s*|及\s*)?(?:findings?|items?|points?|issues?|第|发现|问题|阻塞项|缺陷)\b/i;
+  /^\s*(?:and\s+|&\s*|和\s*|与\s*|及\s*)?(?:\b(?:findings?|items?|points?|issues?)\b|(?:第|发现|问题|阻塞项|缺陷))/i;
+// A findings phrase bound to the FOLLOWING anchor by `of` / `见` belongs to that
+// anchor, not to the one before it.
+const FINDINGS_PHRASE_BOUND_FORWARD_RE =
+  /(?:\b(?:and|&)\s+)?(?:\b(?:findings?|items?|points?|issues?)\b|(?:第|发现|问题|阻塞项|缺陷))[^]*?(?:\bof|见|参见|另见|參見|另請參見)\s*$/i;
 
 function splitTopLevelCommasPreservingAnchors(
   text,
@@ -4815,10 +4937,32 @@ function sliceByAnchorSpans(segment, ownTokens, knownReviewIds = null) {
     const prevOtherEnd = prevOtherIdx >= 0 ? spans[prevOtherIdx].end : 0;
     const nextOtherStart =
       nextOtherIdx < spans.length ? spans[nextOtherIdx].start : segment.length;
-    if (findingsPrecedeAnchors) {
+    // Direction is decided per anchor, not once for the whole segment: a phrase
+    // ending in `of`/`见` right before THIS anchor binds to it, even when an
+    // earlier anchor opened the sentence (`See [A](A) and findings 1 and 2 of [B](B)`).
+    const boundBackward = FINDINGS_PHRASE_BOUND_FORWARD_RE.test(
+      segment.slice(prevOtherEnd, own.start),
+    );
+    if (findingsPrecedeAnchors || boundBackward) {
       kept.push(segment.slice(prevOtherEnd, own.end));
     } else {
-      kept.push(segment.slice(own.start, nextOtherStart));
+      let forward = segment.slice(own.start, nextOtherStart);
+      // `See [A](A) and findings 1 and 2 of [B](B)`: the phrase ends with `of`
+      // leading into the next anchor, so it is B's inventory, not A's. Cut the
+      // forward slice at the earliest such bound phrase.
+      if (nextOtherIdx < spans.length) {
+        const phraseRe =
+          /(?:\b(?:findings?|items?|points?|issues?)\b|(?:第|发现|问题|阻塞项|缺陷))/gi;
+        let cut = -1;
+        for (const pm of forward.matchAll(phraseRe)) {
+          if (FINDINGS_PHRASE_BOUND_FORWARD_RE.test(forward.slice(pm.index))) {
+            cut = pm.index;
+            break;
+          }
+        }
+        if (cut > 0) forward = forward.slice(0, cut);
+      }
+      kept.push(forward);
     }
   }
   return kept.join(' ');
@@ -4899,7 +5043,17 @@ function scopedCitationBlockForLine(
     for (let j = idx + 1; j < lines.length; j++) {
       const next = lines[j];
       const nextHeading = /^\s*(#{1,6})\s+/.exec(next);
-      if (nextHeading && nextHeading[1].length <= level) break;
+      // A deeper heading normally stays inside the section, but one that
+      // announces its OWN finding numbers opens a sibling finding section and
+      // must close this one — otherwise `### Finding 1 of 2 — A` absorbs the
+      // `#### Finding 2 of 2` below it and credits A with finding 2.
+      if (
+        nextHeading &&
+        (nextHeading[1].length <= level ||
+          extractReferencedFindingIntervals(next).length > 0)
+      ) {
+        break;
+      }
       if (lineMentionsOtherReviewAnchor(next, ownTokens, knownReviewIds)) break;
       block.push(next);
     }
@@ -5252,8 +5406,11 @@ function checkReviewCoverage(
           // or hex-like words (`20251129`, `defaced`) do not satisfy this gate.
           const reasonText =
             typeof entry.reason === 'string' ? entry.reason : '';
+          // A git OID is hexadecimal, so it must contain at least one `[a-f]`:
+          // an all-digit run (`commit 20251129`) is a date, not a commit, and the
+          // `commit` keyword alone must not turn it into commit evidence.
           const hasCommitOid =
-            /(?:\b(?:commit|commits|revision|sha|rev)\b[^.\n]{0,24}\b[0-9a-f]{7,40}\b|\b[0-9a-f]{40}\b)/i.test(
+            /(?:\b(?:commit|commits|revision|sha|rev)\b[^.\n]{0,24}\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b|\b(?=[0-9a-f]*[a-f])[0-9a-f]{40}\b)/i.test(
               reasonText,
             );
           const citedInReport = reportMentionsReviewFinding(
@@ -5578,7 +5735,12 @@ export function checkArtifacts({
               ) {
                 sectionLevel = hMatch[1].length;
                 captured.push(ln);
-              } else if (/^\s*\*\*(?:not\s+covered|未覆盖)\b/i.test(ln)) {
+              } else if (
+                // `\b` never holds after a CJK character, so the bold Chinese
+                // spelling needs the same non-word lookahead the other
+                // CJK-aware matchers use.
+                /^\s*\*\*(?:not\s+covered\b|未覆盖(?![\w]))/i.test(ln)
+              ) {
                 sectionLevel = 7;
                 captured.push(ln);
               }
@@ -5606,9 +5768,20 @@ export function checkArtifacts({
               ? /(?:\b(?:issue\s*comments?|top[- ]level\s+comments?|comments?)\b|评论)/i
               : /(?:\b(?:formal\s+)?reviews?\b|\breview\s+bod(?:y|ies)\b|评审|复评)/i;
           const boundRe = /(?:\b100\b|最新\s*100)/i;
+          // Co-occurrence of a subject word and `100` certifies nothing: the
+          // entry must also state the TRUNCATION the checker detected, in the
+          // same entry, so a bullet about a "100-line fixture" cannot stand in
+          // for "104 comments were truncated to the latest 100".
+          const truncationRe =
+            /(?:truncat\w*|snapshot\w*|only\s+the\s+latest|latest\s+100|not\s+(?:been\s+)?(?:read|fetched|reviewed)|仅|只|快照|截断|未(?:被)?(?:读取|抓取|复核))/i;
           return notCoveredSection
             .split(/\n\s*\n|\n(?=\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+))/)
-            .some((entry) => subjectRe.test(entry) && boundRe.test(entry));
+            .some(
+              (entry) =>
+                subjectRe.test(entry) &&
+                boundRe.test(entry) &&
+                truncationRe.test(entry),
+            );
         };
         for (const wt of reviewCheck.windowTruncations) {
           const msg = `--review-threads snapshot is truncated (${wt.message})`;

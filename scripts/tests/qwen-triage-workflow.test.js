@@ -2285,7 +2285,7 @@ describe('qwen-triage verify workflow', () => {
     );
     // Absent is unknown: disclosed, and not a verdict of its own.
     expect(flat).toContain(
-      'A missing file means the snapshot failed, not that nothing is open: it does not change the verdict by itself, but say so under _Not covered_ and in the verdict line',
+      'A missing file means the snapshot failed, not that nothing is open: `merge-ready` is then forbidden, because the checker refuses it when the host context recorded a null `reviewSha256`, so re-run prepare to capture the review state or degrade the verdict to `inconclusive`, and say so under _Not covered_ and in the verdict line',
     );
     // PR code the round runs can rewrite the directory.
     expect(flat).toContain('Read it before you run any PR code');
@@ -2342,7 +2342,7 @@ describe('qwen-triage verify workflow', () => {
     // The plan the agent follows is the budget list, not the report contract.
     expect(verifySkill).toMatch(/^5\. \*\*Open blocking review threads\*\*/m);
     expect(flat).toContain(
-      'measure each at the verified head (report item 4 has the rule). One left unmeasured rules out `merge-ready`, so this is budget, not breadth. The blocking threads that are not open get what is left after this list, and are not out of scope',
+      'measure each at the verified head (report item 4 has the rule). One left unmeasured rules out `merge-ready`, so this is budget, not breadth. Every **resolved maintainer blocking** thread must also be measured before `merge-ready`, because the checker refuses a `not-measured` entry for it, so it competes for the same budget rather than getting whatever is left. Only **non-blocking** threads may be deferred',
     );
     // A VM boundary gets the file under the name the agent looks for.
     expect(flat).toContain(

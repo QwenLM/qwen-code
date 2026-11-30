@@ -186,8 +186,10 @@ The workflow (`qwen-triage.yml` `verify` job) guarantees:
   you run any PR code, since PR code runs as the user that owns this
   directory, and query it with `jq` or `node`: on a busy PR it runs to
   hundreds of kilobytes. A missing file means the snapshot failed, not that
-  nothing is open: it does not change the verdict by itself, but say so
-  under _Not covered_ and in the verdict line.
+  nothing is open: `merge-ready` is then forbidden, because the checker refuses
+  it when the host context recorded a null `reviewSha256`, so re-run prepare to
+  capture the review state or degrade the verdict to `inconclusive`, and say
+  so under _Not covered_ and in the verdict line.
 
 Local invocation (no `$QWEN_VERIFY_CONTEXT`) — ⚠️ **this path executes
 untrusted PR code, so it needs the same isolation CI provides**: a
@@ -1875,9 +1877,11 @@ secondary claims. Budget by value:
 5. **Open blocking review threads**, when `review-threads.json` lists any:
    measure each at the verified head (report item 4 has the rule). One left
    unmeasured rules out `merge-ready`, so this is budget, not breadth.
-   The blocking threads that are not open get what is left after this list,
-   and are not out of scope: the ones left unmeasured are counted in the
-   verdict line. Apply the exact same budget and `merge-ready` bar to
+   Every **resolved maintainer blocking** thread must also be measured before
+   `merge-ready`, because the checker refuses a `not-measured` entry for it, so
+   it competes for the same budget rather than getting whatever is left. Only
+   **non-blocking** threads may be deferred, and the ones left unmeasured are
+   counted in the verdict line. Apply the exact same budget and `merge-ready` bar to
    top-level blocking review comments in `review-threads.json`'s
    `issueComments` (`OWNER`, `MEMBER`, or `COLLABORATOR` comments tagged
    Critical, Blocker, P0, or P1, excluding only clean `merge-ready` /
@@ -2056,7 +2060,8 @@ differs only by the change under test; the verdict is the pair of counts.
 permitted` warnings; when only a symlink had a non-builder UID/GID (or
   all source entries matched the builder UID/GID), `rdump` emitted zero
   warnings and skipped restoration entirely, leaving both the symlink and
-  newly injected `opt/poc/init` owned by the build user instead of `0:0`.
+  newly injected `opt/poc/init` owned by the build user instead of
+  `14001:14002` (the symlink's source owner) and `0:0` (the injected file).
 - **Verify newly fixed external-tool semantics against the real binary, not
   shell fakes.** When a unit suite stubs an external binary (`debugfs`,
   `mkfs.ext4`, `tar`, `git`, `docker`) with shell fakes, any new fix that

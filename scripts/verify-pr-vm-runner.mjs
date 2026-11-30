@@ -2798,13 +2798,32 @@ export async function runHardwareRound({
   };
 }
 
+// `verify-pr-prepare.mjs` writes `pr.json` and `review-threads.json` into the
+// same host-held directory, so the snapshot beside the context is the default
+// source. Absent file -> null, and the checker then refuses merge-ready.
+export function defaultReviewThreadsPathForContext(contextPath) {
+  if (typeof contextPath !== 'string' || contextPath.trim() === '') return null;
+  const sibling = join(dirname(resolve(contextPath)), 'review-threads.json');
+  try {
+    return lstatSync(sibling).isFile() ? sibling : null;
+  } catch {
+    return null;
+  }
+}
+
 async function main(argv) {
   if (argv.length === 0 || argv.includes('--help') || argv.includes('-h')) {
     process.stdout.write(
       'Usage:\n' +
         '  node scripts/verify-pr-vm-runner.mjs probe [--firecracker-bin <path>] [--jailer-bin <path>] [--vfkit-bin <path>] [--seatbelt-profile <path>] [--vmm-uid <n>] [--vmm-gid <n>] [--provider-configured]\n' +
         '  node scripts/verify-pr-vm-runner.mjs select --context <snapshot> [--backend <name>] [--probe | --kvm | --vfkit --seatbelt-enforcing] [--provider-configured]\n' +
-        '  node scripts/verify-pr-vm-runner.mjs run --config <host-run-config.json>\n',
+        '  node scripts/verify-pr-vm-runner.mjs run --config <host-run-config.json> [--review-threads <host-review-threads.json>]\n' +
+        '\n' +
+        'run: the final check needs the review snapshot whenever the host context\n' +
+        'records reviewSha256. It defaults to review-threads.json beside --context\n' +
+        '(where verify-pr-prepare.mjs writes it) and is hash-checked against that\n' +
+        'digest; --review-threads overrides the path. With no snapshot the round\n' +
+        'cannot claim merge-ready.\n',
     );
     return 0;
   }
@@ -2936,9 +2955,12 @@ async function main(argv) {
   }
   if (argv[0] === 'run') {
     let configPath = null;
+    let reviewThreadsFlag = null;
     for (let i = 1; i < argv.length; i += 1) {
       if (argv[i] === '--config') configPath = argv[(i += 1)] ?? null;
-      else {
+      else if (argv[i] === '--review-threads') {
+        reviewThreadsFlag = argv[(i += 1)] ?? null;
+      } else {
         process.stderr.write(
           `verify-pr vm-runner run: unknown option ${argv[i]}\n`,
         );
@@ -3070,7 +3092,13 @@ async function main(argv) {
     const result = await runHardwareRound({
       contextPath: cfg.contextPath,
       contextSha256: cfg.contextSha256,
-      reviewThreadsPath: cfg.reviewThreadsPath ?? null,
+      // The requirement must have a producer: prepare writes the snapshot
+      // beside the host context, so default to that sibling rather than
+      // failing every `run --config` round on a flag nothing supplies.
+      reviewThreadsPath:
+        reviewThreadsFlag ??
+        cfg.reviewThreadsPath ??
+        defaultReviewThreadsPathForContext(cfg.contextPath),
       launcherDir: cfg.launcherDir,
       vaultDir: cfg.vaultDir,
       approvedRoots: Array.isArray(cfg.approvedRoots) ? cfg.approvedRoots : [],

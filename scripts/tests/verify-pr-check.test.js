@@ -9706,8 +9706,8 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
     });
     expect(r9Check.errors).toEqual([]);
 
-    // R1-12: Open MEMBER [P1] cannot be dismissed as `no-defect-claimed` when prAuthor differs,
-    // while PR-author's own comment quoting [P1] can still use `no-defect-claimed`.
+    // R1-12: an OPEN blocking item is refused as `no-defect-claimed` regardless
+    // of who authored the comment — there is no authorship exemption.
     const r12Refused = checkArtifacts({
       files: makePassingFiles({
         report: `PR #18609 (${HEAD_OID}) — **Verdict: merge-ready**\n\n## Methodology\n\n**Boundary.** Container.`,
@@ -9727,7 +9727,6 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       evidence: ['01-ab.png'],
       expectedHead: HEAD_OID,
       coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 18609 },
-      prAuthor: 'wenshao',
       reviewThreadsText: JSON.stringify({
         threads: [],
         changeRequests: [],
@@ -10794,7 +10793,7 @@ describe('review 6104037283 (R2-1, R2-4, R2-5, R1-1/3/4/5/10/12) witnesses', () 
       /merge-ready cannot dismiss open blocking/,
     );
 
-    // Absent prAuthor (null) ALSO refuses no-defect-claimed (no fail-open!).
+    // The refusal does not depend on any authorship field (no fail-open).
     const nullAuthorRes = checkArtifacts({
       files: validFiles({
         assertions: JSON.stringify({
@@ -10812,7 +10811,6 @@ describe('review 6104037283 (R2-1, R2-4, R2-5, R1-1/3/4/5/10/12) witnesses', () 
       }),
       evidence: ['01-ab.png'],
       reviewThreadsText: revText,
-      prAuthor: null,
     });
     expect(nullAuthorRes.errors.length).toBeGreaterThan(0);
     expect(nullAuthorRes.errors.join('\n')).toMatch(
@@ -11578,5 +11576,300 @@ describe('review 6105497074 (R3-2, R1-1/4/5, R2-4, R3-4/5/6) witnesses', () => {
     expect(reopenedAtHead.errors.join('\n')).toMatch(
       /merge-ready omits open blocking/,
     );
+  });
+});
+describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', () => {
+  const HEAD_OID = 'a'.repeat(40);
+  const fold = (en, zh) =>
+    en +
+    '\n\n<details>\n<summary>中文说明</summary>\n\n' +
+    zh +
+    '\n\n</details>';
+  const A = 'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-111';
+  const B = 'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-222';
+  const emptyReview = (over = {}) =>
+    JSON.stringify({
+      threads: [],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 0,
+      issueComments: [],
+      ...over,
+    });
+  const passingFiles = (over = {}) => ({
+    report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n`,
+    verdict: 'merge-ready\n',
+    assertions: JSON.stringify({ pass: 4, fail: 0, total: 4 }),
+    boundary: JSON.stringify({ mode: 'container', detail: 'docker uid=1000' }),
+    boundaryGate: JSON.stringify({ gate: 'ci-lane', passed: true }),
+    ...over,
+  });
+
+  it('R1-1: task-list, italic and inline-HTML severities are recognised', () => {
+    for (const body of [
+      '- [ ] **P1** session leak',
+      '- [ ] P1: leak',
+      '- [x] **P1** session leak',
+      '*P1*: leak',
+      '_P1_: leak',
+      '<b>P1</b>: leak',
+      '<strong>P1</strong>: leak',
+      '<em>P1</em>: leak',
+    ]) {
+      expect(extractBlockingFindings(body).length, body).toBe(1);
+    }
+    expect(extractBlockingFindings('P1. rdump drops FIFOs').length).toBe(1);
+  });
+
+  it('R1-1: an unterminated inline <!-- stops at the paragraph boundary', () => {
+    expect(
+      extractBlockingFindings(
+        'Note <!-- unfinished\n\n**[P1] Real blocker.**\n\nLater --> tail',
+      ).length,
+    ).toBe(1);
+    expect(
+      extractBlockingFindings(
+        '<!-- hidden\n**[P1] inside a real comment**\n-->\n\nAll good.',
+      ).length,
+    ).toBe(0);
+  });
+
+  it('R1-1: a pure count-breakdown row is not a blocking finding', () => {
+    expect(
+      extractBlockingFindings(
+        '| Severity | Open | Fixed |\n| --- | --- | --- |\n| P1 | 0 | 2 |',
+      ).length,
+    ).toBe(0);
+    expect(
+      extractBlockingFindings('| Severity | Count |\n| --- | --- |\n| P1 | 3 |')
+        .length,
+    ).toBe(1);
+  });
+
+  it('R1-1: an escaped backtick keeps the table cells split', () => {
+    const row = '| Lexer drops a \\` char | [P1] | Fixed |';
+    expect(
+      extractBlockingFindings(
+        '## Previous findings\n\n| Finding | Severity | Disposition |\n| --- | --- | --- |\n' +
+          row,
+      ).map((f) => f.excerpt),
+    ).toEqual([]);
+  });
+
+  it('R1-1: a negated mid-sentence [P1] is prose, an unnegated one is a tag', () => {
+    const negated = extractBlockingReviewItems(
+      JSON.parse(
+        emptyReview({
+          reviewCount: 1,
+          reviewBodies: [
+            {
+              author: 'm',
+              association: 'MEMBER',
+              state: 'APPROVED',
+              url: A,
+              body: 'Approved — no [P1] issues remaining, nice work.',
+            },
+          ],
+        }),
+      ),
+    );
+    expect(negated.items.length).toBe(0);
+    expect(
+      hasBlockingSeverityTag('```code``` followed by [P1] on same line'),
+    ).toBe(true);
+  });
+
+  it('R1-5: a bare comma ends a finite fix lead-in but not an adjective enumeration', () => {
+    const threeEn = [
+      '- **[P1]** R1-8 was fixed, `import.ts` still duplicates orders.',
+      '- **[P1]** `export.ts` drops notes.',
+      '- **[P1]** `sync.ts` loses cursor.',
+    ].join('\n');
+    const twoZh = [
+      '- **[P1]** `import.ts` 重试重复下单。',
+      '- **[P1]** `export.ts` 导出丢备注。',
+    ].join('\n');
+    expect(extractBlockingFindings(fold(threeEn, twoZh)).length).toBe(3);
+    for (const zh of [
+      '**[P1]** R1-2: `orders.ts` 导出时丢地址。',
+      '**[P1]** R1-2: Closed, cancelled, and expired orders in `orders.ts` 导出丢地址。',
+    ]) {
+      expect(
+        extractBlockingFindings(
+          fold(
+            '**[P1]** R1-1: Closed, cancelled, and expired orders in `orders.ts` double-charge.',
+            zh,
+          ),
+        ).length,
+      ).toBe(2);
+    }
+  });
+
+  it('R1-5: a mirrored fold dropping the Finding ID column does not conflict on the ordinal', () => {
+    const main =
+      '| # | Finding ID | Severity | Finding |\n| --- | --- | --- | --- |\n| 1 | R1-1 | P1 | `export.ts` drops notes |\n| 2 | R1-2 | P1 | `import.ts` retries |';
+    const ordinalOnly =
+      '| # | 严重度 | 发现 |\n| --- | --- | --- |\n| 1 | P1 | `export.ts` 导出丢备注 |\n| 2 | P1 | `import.ts` 重试重复下单 |';
+    expect(extractBlockingFindings(fold(main, ordinalOnly)).length).toBe(2);
+    const differentIds =
+      '| # | Finding ID | Severity | Finding |\n| --- | --- | --- | --- |\n| 1 | R1-9 | P1 | `export.ts` drops notes |\n| 2 | R1-8 | P1 | `import.ts` retries |';
+    expect(extractBlockingFindings(fold(main, differentIds)).length).toBe(4);
+  });
+
+  it('R4-1: a DISMISSED maintainer review body is context only', () => {
+    const mk = (state) =>
+      extractBlockingReviewItems(
+        JSON.parse(
+          emptyReview({
+            reviewCount: 1,
+            reviewBodies: [
+              {
+                author: 'm',
+                association: 'MEMBER',
+                state,
+                url: A,
+                body: '**[P1]** symlink target not validated',
+              },
+            ],
+          }),
+        ),
+      );
+    expect(mk('DISMISSED').items.length).toBe(0);
+    expect(mk('CHANGES_REQUESTED').items.length).toBe(1);
+  });
+
+  it('R1-4: a findings phrase bound by `of` belongs to the anchor it introduces', () => {
+    for (const body of [
+      `See [A](${A}) and findings 1 and 2 of [B](${B})`,
+      `See [A](${A}), and findings 1 and 2 of [B](${B})`,
+    ]) {
+      expect(reportMentionsReviewFinding(body, A, 2, 2)).toBe(false);
+      expect(reportMentionsReviewFinding(body, B, 2, 2)).toBe(true);
+    }
+  });
+
+  it('R1-4: a deeper heading announcing its own findings closes the section', () => {
+    const nested = `### Finding 1 of 2 — ${A}\n#### Finding 2 of 2 — a separate reviewer comment\n${B}\n`;
+    expect(reportMentionsReviewFinding(nested, A, 2, 2)).toBe(false);
+    expect(reportMentionsReviewFinding(nested, A, 1, 2)).toBe(true);
+    const evidence = `### Findings 1 and 2 — ${A}\n#### Evidence\nboth reproduced\n`;
+    expect(reportMentionsReviewFinding(evidence, A, 2, 2)).toBe(true);
+  });
+
+  it('R1-4: spaced CJK 第 2、3 项 attaches forward like the tight form', () => {
+    for (const cjk of [
+      `[A](${A}) 第 1 项已复现，第 2、3 项，见 [B](${B})`,
+      `[A](${A}) 第1项已复现，第2、3项，见 [B](${B})`,
+    ]) {
+      expect(reportMentionsReviewFinding(cjk, A, 2, 3)).toBe(false);
+      expect(reportMentionsReviewFinding(cjk, B, 2, 3)).toBe(true);
+    }
+  });
+
+  it('R2-4: the disclosure must state the truncation, not just a subject and 100', () => {
+    const rev = emptyReview({ issueCommentCount: 104 });
+    const withNotCovered = (nc) =>
+      checkArtifacts({
+        files: passingFiles({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Not covered\n\n${nc}\n\n## Methodology\n\n**Boundary.** Container.\n`,
+        }),
+        evidence: ['01-ab.png'],
+        publishLane: true,
+        reviewThreadsText: rev,
+      });
+    expect(
+      withNotCovered(
+        '- The 100-line fixture and the reviewer comments it carried were re-verified by hand.',
+      ).errors.join('\n'),
+    ).toMatch(/Not covered/);
+    expect(
+      withNotCovered(
+        'Only the latest 100 top-level comments were snapshotted (104 total).',
+      ).errors,
+    ).toEqual([]);
+    expect(
+      checkArtifacts({
+        files: passingFiles({
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            notCovered: [
+              {
+                kind: 'issueComments',
+                detail: '104 comments; latest 100 only',
+              },
+            ],
+          }),
+        }),
+        evidence: ['01-ab.png'],
+        publishLane: true,
+        reviewThreadsText: rev,
+      }).errors,
+    ).toEqual([]);
+  });
+
+  it('R4-6: a bold 未覆盖 header is recognised like the ATX form', () => {
+    const rev = emptyReview({ issueCommentCount: 104 });
+    for (const header of ['## 未覆盖', '**未覆盖**', '**Not covered**']) {
+      expect(
+        checkArtifacts({
+          files: passingFiles({
+            report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n${header}\n\nOnly the latest 100 top-level comments were snapshotted (104 total).\n\n## Methodology\n\n**Boundary.** Container.\n`,
+          }),
+          evidence: ['01-ab.png'],
+          publishLane: true,
+          reviewThreadsText: rev,
+        }).errors,
+        header,
+      ).toEqual([]);
+    }
+  });
+
+  it('R3-10: commit <8-digit date> is not a resolving commit', () => {
+    const url =
+      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r400001';
+    const rev = emptyReview({
+      threads: [
+        {
+          path: 'a.ts',
+          line: 1,
+          resolved: true,
+          commentCount: 1,
+          comments: [
+            {
+              url,
+              author: 'm',
+              association: 'MEMBER',
+              body: '**[P1]** `a.ts` drops notes.',
+            },
+          ],
+        },
+      ],
+    });
+    const withReason = (reason) =>
+      checkArtifacts({
+        files: passingFiles({
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            reviewCoverage: [{ url, status: 'no-defect-claimed', reason }],
+          }),
+        }),
+        evidence: ['01-ab.png'],
+        publishLane: true,
+        reviewThreadsText: rev,
+      });
+    for (const reason of [
+      'resolved in commit 20251129',
+      'resolved in commit 12345678',
+    ]) {
+      expect(withReason(reason).errors.join('\n'), reason).toMatch(
+        /resolving-commit OID/,
+      );
+    }
+    expect(withReason('resolved in commit deadbeef1').errors).toEqual([]);
   });
 });

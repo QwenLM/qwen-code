@@ -51,6 +51,7 @@ import {
   buildVfkitLaunchPlan,
   isAliyunInvocationComplete,
   isAliyunTransientDeleteError,
+  defaultReviewThreadsPathForContext,
   runHardwareRound,
   selectBackend,
 } from '../../scripts/verify-pr-vm-runner.mjs';
@@ -3157,4 +3158,64 @@ os.execv("/bin/sleep", ["sleep", "0.2"])
       );
     },
   );
+});
+
+describe('R3-2: the review-snapshot requirement has a producer on the run path', () => {
+  const tmpDirs = [];
+  afterEach(() => {
+    while (tmpDirs.length > 0)
+      rmSync(tmpDirs.pop(), { recursive: true, force: true });
+  });
+
+  it('defaults to review-threads.json beside the host context and null when absent', () => {
+    const root = mkdtempSync(join(tmpdir(), 'qc-r32-default-'));
+    tmpDirs.push(root);
+    const ctxPath = join(root, 'pr.json');
+    writeFileSync(ctxPath, '{}\n');
+    expect(defaultReviewThreadsPathForContext(ctxPath)).toBeNull();
+    const sibling = join(root, 'review-threads.json');
+    writeFileSync(sibling, '{"threads":[]}\n');
+    expect(defaultReviewThreadsPathForContext(ctxPath)).toBe(sibling);
+    expect(defaultReviewThreadsPathForContext(null)).toBeNull();
+    expect(defaultReviewThreadsPathForContext('')).toBeNull();
+  });
+
+  it('documents --review-threads in run --help and accepts it on the CLI', () => {
+    const help = spawnSync(process.execPath, [RUNNER_SCRIPT, '--help'], {
+      encoding: 'utf8',
+    });
+    expect(help.status).toBe(0);
+    expect(help.stdout).toContain(
+      'run --config <host-run-config.json> [--review-threads',
+    );
+    expect(help.stdout).toContain(
+      'defaults to review-threads.json beside --context',
+    );
+    const root = mkdtempSync(join(tmpdir(), 'qc-r32-cli-'));
+    tmpDirs.push(root);
+    const cfgPath = join(root, 'cfg.json');
+    writeFileSync(cfgPath, '{}\n');
+    const accepted = spawnSync(
+      process.execPath,
+      [
+        RUNNER_SCRIPT,
+        'run',
+        '--config',
+        cfgPath,
+        '--review-threads',
+        join(root, 'review-threads.json'),
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(`${accepted.stdout}${accepted.stderr}`).not.toMatch(
+      /unknown option/,
+    );
+    const unknown = spawnSync(
+      process.execPath,
+      [RUNNER_SCRIPT, 'run', '--config', cfgPath, '--bogus'],
+      { encoding: 'utf8' },
+    );
+    expect(unknown.status).toBe(2);
+    expect(unknown.stderr).toMatch(/unknown option --bogus/);
+  });
 });

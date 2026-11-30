@@ -112,8 +112,9 @@
       中断段落与不误伤列表续段的前提下被屏蔽，行内代码跨度遵循反斜杠转义，
       `<details><summary>中文说明</summary>` 兼容 `> ` 引用前缀与单行嵌套
       `<details>...</details>` 而不卡死深度。
-    - 在 Markdown 表格（任意列头下的独立严重度单元格及 `Priority`/`优先级` 列下
-      的 `P1 (critical)` / `P1（严重）` 带注记严重度单元格；豁免纯计数行如
+    - 在 Markdown 表格（任意列头下的独立严重度单元格，以及 `Severity`/`Priority`/
+      `Level`/`优先级`/`严重度`/`严重程度`/`严重级别`/`级别`/`等级` 整族列头下的
+      `P1 (critical)` / `P1（严重）` 带注记严重度单元格；豁免纯计数行如
       `| Severity | Count |` + `| [P1] | 0 |`，且仅对可确认为历史发现处置表的行
       （含明确处置/提交状态列 `At <oid>`/`Disposition`/`Review resolution`/
       `处置`/`复核状态`/`修复状态`、显式历史发现列 `Previous finding`/
