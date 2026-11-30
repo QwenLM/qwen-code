@@ -59,6 +59,8 @@ keep working from the wrong directory.
   sessions, archived sessions, sessions with scheduled tasks, or sessions of
   internal or SSH workspaces. Scheduled tasks live in the source workspace's
   store and fire inside the session, so moving one would orphan them.
+- Moving sessions across filesystems. The transcript and sidecar directories
+  must support same-filesystem renames between the two workspaces.
 - Rewriting history. File paths that earlier turns mention keep pointing at
   A. Checkpoint, rewind and file-history state that refers to A's files is
   not carried over in a usable form.
@@ -92,30 +94,35 @@ filesystem step.
 
 ### Steps
 
-1. Resolve source runtime S (as `POST /session/:id/load` does) and target
-   runtime T (with `POST /session`'s workspace checks); reject the refusal
+1. Resolve source runtime S (as `POST /session/:id/load` does) and match the
+   target path to an exact, trusted registry entry for runtime T. Reject the
    cases above (`400 unsupported_action` for virtual subagent, internal and
    SSH cases, `400 invalid_target` for the same workspace, and
    `409 session_move_unsupported` with a `reason` for the rest).
 2. Take the archive coordinator's exclusive lock on the session id, so no
-   load, archive, delete or handoff can interleave.
+   load, archive, delete or handoff can interleave. Resolve the stored spelling
+   of older session IDs, check for scheduled tasks, and reject cross-filesystem
+   storage before closing a live session.
 3. If the session is live in S, close it with
    `{ requireAgentClose: true, requireIdle: true }`. A busy session fails
    with the existing busy error and nothing changes. Attached clients get the
    normal session-closed event.
-4. Under the daemon writer lease of S's session service, call the new core
-   operation `SessionService.moveSessionToProject(sessionId, targetService)`:
-   - under the archive write locks of both transcript paths, refuse if the
+4. Under S's daemon writer lease, recheck scheduled tasks with their store's
+   write lock so any binding already in progress can finish. Then call
+   `SessionService.moveSessionToProject(sessionId, targetService)`.
+   - Under the archive write locks of both transcript paths, refuse if the
      session is archived, has a worktree sidecar, is managed, or already
-     exists in T (`session_move_conflict`);
-   - write T's transcript as a temporary file whose first record has `cwd`
-     set to T's root and whose remaining bytes are copied unchanged, keep the
-     source's modification time (lists order by it, and a move is not
-     activity), fsync, check the lease and the source identity, then rename
-     into place;
-   - advance S's archive generation and unlink S's transcript; if the unlink
-     fails, T's copy is removed and the move fails with S untouched;
-   - then, best effort with warnings as archive does, move every active
+     exists in T (`session_move_conflict`). Reserve T's writer slot if T uses
+     a separate writer lock directory.
+   - Write T's transcript as a temporary file with owner-only permissions.
+     Set the first record's `cwd` to T's root, copy the remaining bytes, and
+     preserve the source's modification time. Sync the file, check the lease
+     and source identity, and publish the file without replacing an existing
+     target.
+   - Sync T's directory entries before advancing S's archive generation and
+     unlinking S's transcript. If either source operation fails, remove T's
+     copy and keep S's transcript.
+   - Then, best effort with warnings as archive does, move every active
      sidecar the archive path already knows (PR, goal, prompt ledger, title,
      branch, artifact summary, prompt-time) and the subagent transcript
      directory, drop the runtime status file, and drop S's organization
@@ -166,7 +173,8 @@ a new sidecar.
 
 `DaemonClient.moveSession(sessionId, { targetCwd, workspaceCwd? })`, where
 `workspaceCwd` is sent as `cwd`, returning `{ sessionId, workspaceCwd }`,
-mirroring `handoffWorktreeSession`.
+mirroring `handoffWorktreeSession`. The method uses daemon REST even when the
+session transport is ACP.
 
 ## Delivery
 

@@ -151,6 +151,7 @@ import {
 } from './session-transcript-reader.js';
 import { SessionExecutionEngineError } from './session-execution-engine.js';
 import {
+  getSessionWriterLockPath,
   SessionWriterError,
   SessionWriterLease,
   SessionTranscriptChangedError,
@@ -325,6 +326,7 @@ export type SessionMoveRefusal =
   | 'worktree'
   | 'managed'
   | 'scheduled_task'
+  | 'cross_device'
   | 'target_exists';
 
 export class SessionMoveError extends Error {
@@ -756,6 +758,67 @@ async function fsyncDirectoryBestEffort(directory: string): Promise<void> {
   } catch (error) {
     if (process.platform !== 'win32') throw error;
   }
+}
+
+function getStorageLocation(directory: string): {
+  device: number;
+  mountId?: string;
+} {
+  for (let current = directory; ; current = path.dirname(current)) {
+    const stats = fs.statSync(current, { throwIfNoEntry: false });
+    if (stats) {
+      if (process.platform !== 'linux') return { device: stats.dev };
+      let fd: number | undefined;
+      try {
+        fd = fs.openSync(current, 'r');
+        const info = fs.readFileSync(`/proc/self/fdinfo/${fd}`, 'utf8');
+        return {
+          device: stats.dev,
+          mountId: /^mnt_id:[ \t]+(\d+)$/m.exec(info)?.[1],
+        };
+      } catch {
+        // Some Linux sandboxes do not expose fdinfo. Fall back to st_dev.
+        return { device: stats.dev };
+      } finally {
+        if (fd !== undefined) fs.closeSync(fd);
+      }
+    }
+    if (current === path.dirname(current)) {
+      throw new Error(`Cannot determine the filesystem for ${directory}`);
+    }
+  }
+}
+
+function isSameStorageMount(source: string, target: string): boolean {
+  const from = getStorageLocation(source);
+  const to = getStorageLocation(target);
+  return (
+    from.device === to.device &&
+    (from.mountId === undefined ||
+      to.mountId === undefined ||
+      from.mountId === to.mountId)
+  );
+}
+
+function shareSessionWriterDirectory(
+  sourceBase: string,
+  targetBase: string,
+  sessionId: string,
+): boolean {
+  const source = path.dirname(getSessionWriterLockPath(sourceBase, sessionId));
+  const target = path.dirname(getSessionWriterLockPath(targetBase, sessionId));
+  if (source === target) return true;
+  const from = fs.statSync(source, { throwIfNoEntry: false });
+  const to = fs.statSync(target, { throwIfNoEntry: false });
+  return (
+    from !== undefined &&
+    to !== undefined &&
+    from.isDirectory() &&
+    to.isDirectory() &&
+    from.dev === to.dev &&
+    hasVerifiableInode(from.ino) &&
+    from.ino === to.ino
+  );
 }
 
 interface DurableDirectoryHandle {
@@ -5300,6 +5363,45 @@ export class SessionService {
     };
   }
 
+  /** Checks that sidecars can be renamed and the target id is unoccupied. */
+  assertSessionMoveStorageCompatible(
+    sessionId: string,
+    target: SessionService,
+  ): void {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+      throw new SessionMoveError(sessionId, 'not_found');
+    }
+    const sourceSubagents = path.join(
+      this.storage.getProjectDir(),
+      'subagents',
+    );
+    const targetSubagents = path.join(
+      target.storage.getProjectDir(),
+      'subagents',
+    );
+    if (
+      !isSameStorageMount(this.getChatsDir(), target.getChatsDir()) ||
+      (fs.existsSync(path.join(sourceSubagents, sessionId)) &&
+        !isSameStorageMount(sourceSubagents, targetSubagents))
+    ) {
+      throw new SessionMoveError(sessionId, 'cross_device');
+    }
+
+    const filename = `${sessionId}.jsonl`.toLowerCase();
+    for (const state of ['active', 'archived'] as const) {
+      let entries: string[];
+      try {
+        entries = fs.readdirSync(target.getChatsDirForState(state));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+      if (entries.some((entry) => entry.toLowerCase() === filename)) {
+        throw new SessionMoveError(sessionId, 'target_exists');
+      }
+    }
+  }
+
   /**
    * Moves an active session into `target`'s project storage. Project
    * membership is decided by the transcript's first record `cwd`, so the
@@ -5320,11 +5422,17 @@ export class SessionService {
     }
     const sourcePath = this.getSessionFilePath(sessionId, 'active');
     const targetPath = target.getSessionFilePath(sessionId, 'active');
+    const targetDirectory = path.dirname(targetPath);
     const lock = await this.acquireArchiveWriteLock(sourcePath);
     if (!lock) throw new SessionMoveError(sessionId, 'not_found');
     let targetLock:
       | Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
       | undefined;
+    let targetWriter: SessionWriterLease | undefined;
+    const assertCleanupOwned = () => {
+      options.assertCleanupOwned?.();
+      targetWriter?.assertCleanupOwned();
+    };
     try {
       const snapshot = await this.resolveMaintainableSessionSnapshot(sessionId);
       if (snapshot.location === undefined) {
@@ -5339,16 +5447,28 @@ export class SessionService {
       if (isManagedExecutionTranscriptSync(sourcePath)) {
         throw new SessionMoveError(sessionId, 'managed');
       }
-      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      const createdDirectory = fs.mkdirSync(targetDirectory, {
+        recursive: true,
+      });
       targetLock = await acquireSessionArchiveWriteLock(targetPath);
+      this.assertSessionMoveStorageCompatible(sessionId, target);
       if (
-        fs.existsSync(targetPath) ||
-        fs.existsSync(target.getSessionFilePath(sessionId, 'archived'))
+        !shareSessionWriterDirectory(
+          this.storage.getRuntimeBaseDir(),
+          target.storage.getRuntimeBaseDir(),
+          sessionId,
+        )
       ) {
-        throw new SessionMoveError(sessionId, 'target_exists');
+        // Reserve the target writer lock without binding its transcript: this
+        // operation creates or rolls back that path while holding the lock.
+        targetWriter = await target.acquireSessionMaintenanceLease(sessionId, {
+          processKind: 'daemon',
+          reclaimPolicy: 'never',
+        });
       }
 
       const tempPath = `${targetPath}.move-${randomUUID()}.tmp`;
+      let targetPublished = false;
       try {
         await copyTranscriptWithCwd(sourcePath, tempPath, target.projectRoot);
         await options.assertStorageUnchanged?.();
@@ -5356,47 +5476,82 @@ export class SessionService {
         this.assertMaintainableSessionUnchanged(sessionId, snapshot);
         lock.assertHeld();
         targetLock.assertHeld();
-        fs.renameSync(tempPath, targetPath);
+        targetWriter?.assertCleanupOwned();
+        this.assertSessionMoveStorageCompatible(sessionId, target);
+        try {
+          fs.linkSync(tempPath, targetPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+            throw new SessionMoveError(sessionId, 'target_exists');
+          }
+          throw error;
+        }
+        targetPublished = true;
+        this.removeFileIfExists(tempPath);
+        // Sync both the transcript's new directory entry and any directories
+        // created to reach it before deleting the only durable copy.
+        const existingParent = createdDirectory
+          ? path.dirname(createdDirectory)
+          : targetDirectory;
+        for (
+          let directory = targetDirectory;
+          ;
+          directory = path.dirname(directory)
+        ) {
+          await fsyncDirectoryBestEffort(directory);
+          if (directory === existingParent) break;
+        }
+        await options.assertStorageUnchanged?.();
+        options.assertCanMutate?.();
+        this.assertMaintainableSessionUnchanged(sessionId, snapshot);
+        lock.assertHeld();
+        targetLock.assertHeld();
+        targetWriter?.assertCleanupOwned();
+        advanceSessionArchiveGeneration(sourcePath);
+        try {
+          fs.unlinkSync(sourcePath);
+        } catch (error) {
+          throw this.sessionFileMoveError('move', error);
+        }
       } catch (error) {
+        if (targetPublished) {
+          assertCleanupOwned();
+          this.removeFileIfExists(targetPath);
+        }
         this.removeFileIfExists(tempPath);
         throw error;
       }
-      advanceSessionArchiveGeneration(sourcePath);
-      try {
-        fs.unlinkSync(sourcePath);
-      } catch (error) {
-        this.removeFileIfExists(targetPath);
-        throw this.sessionFileMoveError('move', error);
-      }
       this.transcriptReader.invalidateLastUserPromptAt(sessionId);
+
+      await this.moveSessionSidecars(
+        sessionId,
+        'move',
+        { service: this, state: 'active' },
+        { service: target, state: 'active' },
+        assertCleanupOwned,
+      );
+      // Subagent transcripts live in `<projectDir>/subagents/<sessionId>/`
+      // (see getSubagentSessionDir); session ids are hex, so no sanitizing.
+      try {
+        assertCleanupOwned();
+        this.moveOptionalFile(
+          path.join(this.storage.getProjectDir(), 'subagents', sessionId),
+          path.join(target.storage.getProjectDir(), 'subagents', sessionId),
+        );
+      } catch (error) {
+        assertCleanupOwned();
+        this.warn(
+          `moveSessions: failed to move subagent transcripts for ${sessionId}: ${error}`,
+        );
+      }
+      assertCleanupOwned();
+      await clearRuntimeStatus(this.storage.getRuntimeStatusPath(sessionId));
+      await this.removeSessionOrganization(sessionId, assertCleanupOwned);
     } finally {
       await targetLock?.release();
       await lock.release();
+      await targetWriter?.release();
     }
-
-    await this.moveSessionSidecars(
-      sessionId,
-      'move',
-      { service: this, state: 'active' },
-      { service: target, state: 'active' },
-      options.assertCleanupOwned,
-    );
-    // Subagent transcripts live in `<projectDir>/subagents/<sessionId>/`
-    // (see getSubagentSessionDir); session ids are hex, so no sanitizing.
-    try {
-      options.assertCleanupOwned?.();
-      this.moveOptionalFile(
-        path.join(this.storage.getProjectDir(), 'subagents', sessionId),
-        path.join(target.storage.getProjectDir(), 'subagents', sessionId),
-      );
-    } catch (error) {
-      options.assertCleanupOwned?.();
-      this.warn(
-        `moveSessions: failed to move subagent transcripts for ${sessionId}: ${error}`,
-      );
-    }
-    await clearRuntimeStatus(this.storage.getRuntimeStatusPath(sessionId));
-    await this.removeSessionOrganization(sessionId, options.assertCleanupOwned);
   }
 
   /**
@@ -6976,7 +7131,7 @@ async function copyTranscriptWithCwd(
   await fs.promises.writeFile(
     destinationPath,
     JSON.stringify({ ...head, cwd }),
-    { flag: 'wx' },
+    { flag: 'wx', mode: 0o600 },
   );
   if (headEnd >= 0) {
     await pipeline(

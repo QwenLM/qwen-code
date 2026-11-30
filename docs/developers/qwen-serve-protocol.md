@@ -4041,7 +4041,7 @@ Request:
 { "cwd": "/path/to/source", "targetCwd": "/path/to/target" }
 ```
 
-`cwd` names the source workspace exactly as for `POST /session/:id/load`; omit it for a session of the primary workspace. `targetCwd` must resolve to a registered, active, trusted workspace other than the source, with the same rejections as `POST /session` (`workspace_mismatch`, `untrusted_workspace`, `workspace_runtime_unavailable`); the daemon never falls back to the primary workspace. A target equal to the source returns `400 invalid_target`. Sessions of internal or SSH workspaces and virtual subagent sessions return `400 unsupported_action`.
+`cwd` names the source workspace exactly as for `POST /session/:id/load`. Omit it for a session of the primary workspace. `targetCwd` must resolve to a registered, active, trusted workspace other than the source. An unregistered target returns `workspace_mismatch`, an untrusted target returns `untrusted_workspace`, and an unavailable target returns `workspace_runtime_unavailable`. A target equal to the source returns `400 invalid_target`. Sessions of internal or SSH workspaces and virtual subagent sessions return `400 unsupported_action`.
 
 Response `200`:
 
@@ -4053,7 +4053,7 @@ A live session is first closed with the same strict, idle-only close as `POST /s
 
 The transcript is copied into the target workspace with its first record's `cwd` set to the target root (that record decides workspace membership), then removed from the source. Title, goal, PR binding, branch point, prompt ledger, artifact summary and subagent transcripts move with it; the session's sidebar group and pin in the source workspace are dropped. The transcript keeps its modification time, so the move does not reorder session lists. Background shell outputs, truncated tool outputs, checkpoints and workflow runs stay in the source workspace's storage. History is not rewritten: earlier turns still mention source paths, and file checkpoints that refer to source files are not usable in the target.
 
-Refusals leave both workspaces unchanged and return `409 session_move_unsupported` with a `reason`: `archived`, `worktree` (worktree-bound session), `managed`, or `scheduled_task` (the session has scheduled tasks in the source workspace). A session id that already exists in the target returns `409 session_move_conflict`; an unknown session returns `404 session_not_found`. An active Live Voice session returns `409 live_session_active`, as for delete and archive.
+The daemon refuses to move the transcript with `409 session_move_unsupported` for these reasons: `archived`, `worktree` (worktree-bound session), `managed`, `scheduled_task` (a task is bound in the source workspace), or `cross_device` (the session data would have to move across filesystems). A session id that already exists in the target returns `409 session_move_conflict`. An unknown session returns `404 session_not_found`. An active Live Voice session returns `409 live_session_active`, as for delete and archive.
 
 ### Multi-workspace live-session routing
 

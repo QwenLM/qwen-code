@@ -49,6 +49,8 @@ workspace 里开始了对话，或者工作转移到了另一个仓库时，没�
 - 移动绑定 worktree 的会话、managed 引擎会话、虚拟 subagent 会话、已归档会话、
   有定时任务的会话，或内部 / SSH workspace 的会话。定时任务存放在源 workspace
   的存储中并在该会话内触发，移动会话会使它们失去归属。
+- 跨文件系统迁移。两个 workspace 之间的 transcript 和 sidecar 目录必须支持
+  同一文件系统内的 rename。
 - 改写历史。早先 turn 中提到的文件路径仍指向 A。引用 A 中文件的 checkpoint、
   rewind 和 file-history 状态不会以可用形式迁移。
 - 复制（在 A 中保留原会话）。那是跨 workspace 的 fork，属于另一个功能。
@@ -77,24 +79,27 @@ workspace 里开始了对话，或者工作转移到了另一个仓库时，没�
 
 ### 步骤
 
-1. 解析源 runtime S（与 `POST /session/:id/load` 相同）和目标 runtime T（使用
-   `POST /session` 的 workspace 检查）；拒绝上述不支持的情况（虚拟 subagent、
+1. 解析源 runtime S（与 `POST /session/:id/load` 相同），并将目标路径精确匹配到
+   受信任的已注册 runtime T。拒绝上述不支持的情况（虚拟 subagent、
    内部和 SSH 情况用 `400 unsupported_action`，目标与源相同用
    `400 invalid_target`，其余用带 `reason` 的 `409 session_move_unsupported`）。
 2. 获取归档协调器对该会话 id 的独占锁，使 load、归档、删除或 handoff 都无法
-   交错执行。
+   交错执行。关闭 live 会话前，解析旧会话 id 的实际文件名、检查定时任务并拒绝
+   跨文件系统的存储。
 3. 如果会话在 S 中是 live 的，用 `{ requireAgentClose: true, requireIdle: true }`
    关闭它。忙碌会话以现有 busy 错误失败，且不做任何更改。已连接的客户端收到
    正常的会话关闭事件。
-4. 在 S 的会话服务的 daemon writer lease 下，调用新的 core 操作
-   `SessionService.moveSessionToProject(sessionId, targetService)`：
+4. 在 S 的 daemon writer lease 下，取得定时任务存储的写锁后再次检查，
+   等待已开始的绑定完成。然后调用
+   `SessionService.moveSessionToProject(sessionId, targetService)`。
    - 在两个 transcript 路径的归档写锁下，会话已归档、有 worktree sidecar、是
-     managed 会话，或已存在于 T 中时拒绝（`session_move_conflict`）；
-   - 以临时文件写入 T 的 transcript，其首条记录的 `cwd` 设为 T 的根目录，其余
-     字节原样复制，并保留源文件的修改时间（列表按它排序，而移动不算活动），
-     fsync，检查 lease 和源文件身份后 rename 到位；
-   - 推进 S 的归档 generation 并 unlink S 的 transcript；若 unlink 失败，则删除
-     T 中的副本，移动失败且 S 保持不变；
+     managed 会话，或已存在于 T 中时拒绝（`session_move_conflict`）。如果 T
+     使用独立的 writer lock 目录，则先获取 T 的 writer lease。
+   - 以仅所有者可读写的临时文件写入 T 的 transcript。将首条记录的 `cwd` 设为
+     T 的根目录，原样复制其余字节，保留源文件的修改时间。同步文件并检查 lease
+     和源文件身份后，发布文件且保留已存在的目标文件。
+   - 同步 T 的目录项后，推进 S 的归档 generation 并 unlink S 的 transcript。
+     源端任一步失败时，删除 T 的副本并保留 S 的 transcript。
    - 之后与归档一样以尽力而为、失败告警的方式，移动归档路径已知的所有 active
      sidecar（PR、goal、prompt ledger、title、branch、artifact summary、
      prompt-time）以及 subagent transcript 目录，丢弃 runtime status 文件，并
@@ -136,7 +141,7 @@ lease）会对一次已经发生的移动返回错误。客户端无论成败都
 
 `DaemonClient.moveSession(sessionId, { targetCwd, workspaceCwd? })`，其中
 `workspaceCwd` 以 `cwd` 发送，返回 `{ sessionId, workspaceCwd }`，与
-`handoffWorktreeSession` 对应。
+`handoffWorktreeSession` 对应。会话使用 ACP 时，该方法仍通过 daemon REST 调用。
 
 ## 交付
 

@@ -89,6 +89,10 @@ import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import { parseSessionSource, summarizeReplay } from '@qwen-code/acp-bridge';
 import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
 import {
+  MAX_WORKSPACE_PATH_LENGTH,
+  translateAndCheckAbsoluteWorkspacePath,
+} from '@qwen-code/acp-bridge/workspacePaths';
+import {
   isReservedLiveSessionSource,
   isReservedStandaloneSessionSource,
   readLoadableConversationSession,
@@ -6744,10 +6748,15 @@ export function registerSessionRoutes(
     }
     if (rejectActiveLiveSessionMutation(res, [sessionId])) return;
     const body = safeBody(req);
-    const targetCwd = body['targetCwd'];
-    if (typeof targetCwd !== 'string' || !path.isAbsolute(targetCwd)) {
+    const rawTargetCwd = body['targetCwd'];
+    const targetCwd =
+      typeof rawTargetCwd === 'string' &&
+      rawTargetCwd.length <= MAX_WORKSPACE_PATH_LENGTH
+        ? translateAndCheckAbsoluteWorkspacePath(rawTargetCwd)
+        : null;
+    if (targetCwd === null) {
       res.status(400).json({
-        error: '`targetCwd` is required and must be an absolute path',
+        error: `targetCwd is required and must be an absolute path of at most ${MAX_WORKSPACE_PATH_LENGTH} characters`,
         code: 'invalid_target',
       });
       return;
@@ -6760,23 +6769,40 @@ export function registerSessionRoutes(
         sessionId,
       );
       if (!resolvedSource) return;
-      const resolvedTarget = resolveRuntimeForSessionCreation(
-        { cwd: targetCwd },
-        res,
-      );
-      if (!resolvedTarget) return;
       const source = resolvedSource.runtime;
-      const target = resolvedTarget.runtime;
+      const targetKey = canonicalizeWorkspace(targetCwd);
+      const targetEntry =
+        workspaceRegistry.getManagedEntryByWorkspaceCwd(targetKey);
+      if (!targetEntry || targetEntry.state === 'removed') {
+        logSessionRoutingFailure(route, 'workspace_mismatch', {
+          requestedWorkspace: targetKey,
+        });
+        sendWorkspaceMismatch(res, targetKey);
+        return;
+      }
       if (
         isInternalWorkspaceRuntime(source) ||
+        targetEntry.internal ||
         source.routeFileSystemFactory.sshWorkspace ||
-        target.routeFileSystemFactory.sshWorkspace
+        targetEntry.current?.runtime.routeFileSystemFactory.sshWorkspace
       ) {
         res.status(400).json({
           error: 'Sessions of this workspace cannot be moved',
           code: 'unsupported_action',
           sessionId,
         });
+        return;
+      }
+      const target =
+        targetEntry.state === 'active'
+          ? targetEntry.current?.runtime
+          : undefined;
+      if (!target) {
+        sendWorkspaceRuntimeUnavailable(res, targetEntry);
+        return;
+      }
+      if (!target.trusted) {
+        sendUntrustedSessionOwner(res, route, sessionId, target);
         return;
       }
       if (target === source) {
@@ -6787,6 +6813,7 @@ export function registerSessionRoutes(
         });
         return;
       }
+      setDaemonTelemetryWorkspace(res, target.workspaceCwd);
       const assertSourceOpen = captureRuntimeGenerationAssertion(source);
       const assertTargetOpen = captureRuntimeGenerationAssertion(target);
       const assertCanMutate = () => {

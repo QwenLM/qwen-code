@@ -11,6 +11,8 @@ import {
   SessionService,
   SessionTranscriptChangedError,
   SessionWriterUnavailableError,
+  updateCronTasks,
+  type DurableCronTask,
   type SessionLocation,
 } from '@qwen-code/qwen-code-core';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
@@ -1211,13 +1213,22 @@ export async function moveDaemonSession(params: {
   assertCanMutate: () => void;
 }): Promise<void> {
   const { sessionId, source, target, bridge, assertCanMutate } = params;
-  if (
-    (await readCronTasks(source.getProjectRoot())).some(
-      (task) => task.sessionId === sessionId,
-    )
-  ) {
-    throw new SessionMoveError(sessionId, 'scheduled_task');
-  }
+  const projectRoot = source.getProjectRoot();
+  const assertNoScheduledTasks = (tasks: readonly DurableCronTask[]) => {
+    if (
+      tasks.some(
+        (task) =>
+          task.sessionId !== undefined &&
+          normalizeSessionIdForLookup(task.sessionId) === sessionId,
+      )
+    ) {
+      throw new SessionMoveError(sessionId, 'scheduled_task');
+    }
+  };
+  assertNoScheduledTasks(await readCronTasks(projectRoot));
+  const persistedSessionId =
+    (await resolveSessionIdForRestore(source, sessionId)) ?? sessionId;
+  source.assertSessionMoveStorageCompatible(persistedSessionId, target);
   assertCanMutate();
   try {
     await bridge.closeSession(sessionId, undefined, {
@@ -1234,10 +1245,16 @@ export async function moveDaemonSession(params: {
   }
   const mutation = await runWithDaemonWriterLease({
     action: 'move',
-    sessionId,
+    sessionId: persistedSessionId,
     service: source,
     mutate: async (assertOwnedAndUnchanged, assertCleanupOwned) => {
-      await source.moveSessionToProject(sessionId, target, {
+      // A task binding that already checked the live session can still be
+      // publishing. Read under its write lock after the close has completed.
+      await updateCronTasks(projectRoot, (tasks) => {
+        assertNoScheduledTasks(tasks);
+        return tasks;
+      });
+      await source.moveSessionToProject(persistedSessionId, target, {
         assertStorageUnchanged: assertOwnedAndUnchanged,
         assertCanMutate,
         assertCleanupOwned,

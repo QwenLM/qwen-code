@@ -9565,9 +9565,9 @@ describe('workspace session live-state route', () => {
 
 describe('session move between workspaces', () => {
   const sessionId = '550e8400-e29b-41d4-a716-446655440201';
-  const writeSecondarySession = () =>
+  const writeSecondarySession = (storageSessionId = sessionId) =>
     writeStoredSession({
-      sessionId,
+      sessionId: storageSessionId,
       cwd: SECONDARY_CWD,
       timestamp: '2026-11-30T00:00:00.000Z',
       prompt: 'move me',
@@ -9602,6 +9602,30 @@ describe('session move between workspaces', () => {
         primary: 'active',
         secondary: undefined,
       });
+    });
+  });
+
+  it('moves a legacy transcript under its stored spelling', async () => {
+    await withRuntimeDir(async () => {
+      const storedId = sessionId.toUpperCase();
+      await writeSecondarySession(storedId);
+      const { app, secondaryBridge } = makeHarness({
+        secondarySummaries: [makeSummary(sessionId, SECONDARY_CWD)],
+      });
+
+      const response = await request(app)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ cwd: SECONDARY_CWD, targetCwd: PRIMARY_CWD });
+
+      expect(response.status).toBe(200);
+      expect(secondaryBridge.closeCalls).toEqual([sessionId]);
+      await expect(
+        new SessionService(PRIMARY_CWD).findSessionIdIgnoringCase(sessionId),
+      ).resolves.toBe(storedId);
+      await expect(
+        new SessionService(SECONDARY_CWD).findSessionIdIgnoringCase(sessionId),
+      ).resolves.toBeUndefined();
     });
   });
 
@@ -9648,6 +9672,56 @@ describe('session move between workspaces', () => {
       expect(response.body.code).toBe(code);
       expect(secondaryBridge.closeCalls).toEqual([]);
       expect(primaryBridge.closeCalls).toEqual([]);
+      await expect(locations()).resolves.toEqual({
+        primary: undefined,
+        secondary: 'active',
+      });
+    });
+  });
+
+  it('rejects an unregistered target even with only the primary workspace', async () => {
+    const primaryBridge = makeBridge(PRIMARY_CWD, []);
+    const workspaceRegistry = createWorkspaceRegistry([
+      makeRuntime({
+        workspaceId: 'primary-id',
+        workspaceCwd: PRIMARY_CWD,
+        primary: true,
+        trusted: true,
+        bridge: primaryBridge,
+      }),
+    ]);
+    const app = createServeApp(
+      { ...baseOpts, workspace: PRIMARY_CWD },
+      undefined,
+      { workspaceRegistry, daemonEnv: {} },
+    );
+
+    const response = await request(app)
+      .post(`/session/${sessionId}/move`)
+      .set('Host', host())
+      .send({ targetCwd: UNKNOWN_CWD });
+
+    expect(response.status).toBe(400);
+    expect(response.body.code).toBe('workspace_mismatch');
+    expect(primaryBridge.closeCalls).toEqual([]);
+  });
+
+  it('rejects an untrusted primary target without touching the source', async () => {
+    await withRuntimeDir(async () => {
+      await writeSecondarySession();
+      const { app, secondaryBridge } = makeHarness({
+        primaryTrusted: false,
+        secondarySummaries: [],
+      });
+
+      const response = await request(app)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ cwd: SECONDARY_CWD, targetCwd: PRIMARY_CWD });
+
+      expect(response.status).toBe(403);
+      expect(response.body.code).toBe('untrusted_workspace');
+      expect(secondaryBridge.closeCalls).toEqual([]);
       await expect(locations()).resolves.toEqual({
         primary: undefined,
         secondary: 'active',

@@ -4457,6 +4457,7 @@ export class DaemonClient {
         return (await res.json()) as DaemonSessionMoveResult;
       },
       this.resolveSessionSpawnTimeoutMs(),
+      'rest',
     );
   }
 
