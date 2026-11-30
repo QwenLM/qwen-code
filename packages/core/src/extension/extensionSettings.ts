@@ -354,7 +354,8 @@ export async function prepareWorkspaceExtensionSettings(
   const answers = new Map<string, string>();
   for (const setting of config.settings) {
     if (!Object.hasOwn(existing, setting.envVar)) {
-      answers.set(setting.envVar, await requestSetting(setting));
+      const answer = await requestSetting(setting);
+      if (answer !== undefined) answers.set(setting.envVar, answer);
     }
   }
   if (!answers.size) return;

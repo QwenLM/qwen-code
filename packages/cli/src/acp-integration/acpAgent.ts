@@ -7980,17 +7980,23 @@ class QwenAgent implements Agent {
 
     const extensionEntries = await Promise.all(
       extensions.map(async (extension) => {
-        const userEnv = await getScopedEnvContents(
-          extension.config,
-          extension.id,
-          ExtensionSettingScope.USER,
-        );
-        const workspaceEnv = await getScopedEnvContents(
-          extension.config,
-          extension.id,
-          ExtensionSettingScope.WORKSPACE,
-        );
-        const settingDefs = extension.settings ?? [];
+        const settingDefs = extension.versionSlot
+          ? []
+          : (extension.settings ?? []);
+        const userEnv = extension.versionSlot
+          ? {}
+          : await getScopedEnvContents(
+              extension.config,
+              extension.id,
+              ExtensionSettingScope.USER,
+            );
+        const workspaceEnv = extension.versionSlot
+          ? {}
+          : await getScopedEnvContents(
+              extension.config,
+              extension.id,
+              ExtensionSettingScope.WORKSPACE,
+            );
         return {
           id: extension.id,
           name: extension.name,
@@ -16321,6 +16327,12 @@ class QwenAgent implements Agent {
           .find((item) => item.id === extensionId || item.name === extensionId);
         if (!extension) {
           throw RequestError.invalidParams(undefined, 'Extension not found');
+        }
+        if (extension.versionSlot) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Use qwen extensions settings to configure a workspace extension.',
+          );
         }
         const extScope =
           toSettingsScope(params['scope']) === SettingScope.Workspace

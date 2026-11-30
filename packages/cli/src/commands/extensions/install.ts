@@ -116,7 +116,7 @@ export async function handleInstall(args: InstallArgs) {
         ? { scope: 'workspace', workspacePath: workspaceDir }
         : { scope: 'user' },
     );
-    if (args.scope) {
+    if (args.scope && scope === 'user') {
       try {
         extensionManager.setExtensionScope(extension.name, scope);
       } catch (scopeError) {
@@ -137,7 +137,7 @@ export async function handleInstall(args: InstallArgs) {
     );
   } catch (error) {
     if (isExtensionCommittedWithWarningsError(error)) {
-      if (args.scope && extensionManager) {
+      if (args.scope && scope === 'user' && extensionManager) {
         try {
           extensionManager.setExtensionScope(error.identity.name, scope);
         } catch (scopeError) {

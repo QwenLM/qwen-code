@@ -24465,6 +24465,26 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it('qwen/settings/setExtensionSetting rejects a versioned slot with a CLI hint', async () => {
+    const settings = makeCoreSettings();
+    mockExtensionManagerState.extensions = [
+      { id: 'slot', name: 'demo', versionSlot: '2.0.0', config: {} },
+    ];
+    const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
+
+    await expect(
+      agent.extMethod('qwen/settings/setExtensionSetting', {
+        extensionId: 'slot',
+        settingKey: 'MODE',
+        value: 'local',
+        scope: 'workspace',
+      }),
+    ).rejects.toThrowError(/Use qwen extensions settings/);
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
   it('qwen/permissions/setRules validates scope and ruleType', async () => {
     const settings = makeCoreSettings();
     const { agent, agentPromise } = await bootCoreSettingsAgent(settings);

@@ -24,13 +24,9 @@ interface InstallArgs {
   scope?: string;
 }
 
-function saveLinkScope(
-  manager: ExtensionManager,
-  name: string,
-  scope: 'user' | 'project',
-): void {
+function saveLinkScope(manager: ExtensionManager, name: string): void {
   try {
-    manager.setExtensionScope(name, scope);
+    manager.setExtensionScope(name, 'user');
   } catch (error) {
     writeStderrLine(
       `Warning: Extension linked, but failed to save scope preference: ${getErrorMessage(error)}`,
@@ -41,7 +37,6 @@ function saveLinkScope(
 export async function handleLink(args: InstallArgs) {
   const isWorkspaceScope =
     args.scope === 'workspace' || args.scope === 'project';
-  const scope = isWorkspaceScope ? 'project' : 'user';
   let extensionManager: ExtensionManager | undefined;
   try {
     const installMetadata: ExtensionInstallMetadata = {
@@ -65,7 +60,9 @@ export async function handleLink(args: InstallArgs) {
       writeStdoutLine(t('Link extension failed to install.'));
       return;
     }
-    if (args.scope) saveLinkScope(extensionManager, extension.name, scope);
+    if (args.scope && !isWorkspaceScope) {
+      saveLinkScope(extensionManager, extension.name);
+    }
     writeStdoutLine(
       isWorkspaceScope
         ? t(
@@ -78,8 +75,8 @@ export async function handleLink(args: InstallArgs) {
     );
   } catch (error) {
     if (isExtensionCommittedWithWarningsError(error)) {
-      if (args.scope && extensionManager) {
-        saveLinkScope(extensionManager, error.identity.name, scope);
+      if (args.scope && !isWorkspaceScope && extensionManager) {
+        saveLinkScope(extensionManager, error.identity.name);
       }
       writeStderrLine(`Warning: ${getErrorMessage(error)}`);
       return;

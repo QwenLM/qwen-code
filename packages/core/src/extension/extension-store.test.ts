@@ -27,6 +27,11 @@ import {
 } from './variables.js';
 import { AGENT_PLUGIN_MANIFEST } from './agent-plugins-v1/manifest.js';
 import { mockCompromisedLock } from '../test-utils/mock-compromised-lock.js';
+import {
+  EXTENSION_GIT_CREDENTIAL_SELECTOR_FILENAME,
+  prepareStoredGitCredential,
+  resolveStoredGitCredential,
+} from './extension-git-credentials.js';
 
 /**
  * Seam for tests that need `fs.rename` to fail the way a Windows directory
@@ -1184,14 +1189,19 @@ describe('ExtensionStore', () => {
 
     const primary = { id: 'c'.repeat(64), name: 'DotNet' };
     await store.ensureInitialized([running, left, primary]);
-    const fallback = await store.setWorkspaceActivation(
+    const disabled = await store.setWorkspaceActivation(
       running,
       workspacePath('a'),
       'disabled',
     );
     expect(
-      store.getWorkspaceExtensionId(fallback, 'DotNet', workspacePath('a')),
-    ).toBe(primary.id);
+      store.getActivation(
+        disabled,
+        primary.id,
+        primary.name,
+        workspacePath('a'),
+      ).effective,
+    ).toBe('disabled');
   });
 
   it('rejects a workspace slot default enable and keeps batch workspace enables exclusive', async () => {
@@ -1235,13 +1245,125 @@ describe('ExtensionStore', () => {
     const plain = { id: 'a'.repeat(64), name: 'demo' };
     const store = makeStore();
     await store.ensureInitialized([versioned]);
+    const workspace = workspacePath('a');
+    await store.setWorkspaceActivation(versioned, workspace, 'enabled');
 
     // A user-scoped install after a workspace-scoped one is the shape the
     // coexistence contract promises; it used to be rejected as a name conflict.
     await install(store, plain, { version: '1.0.0' });
     // Updating the plain copy while the sibling is installed must work too.
     await expect(update(store, plain, '1.1.0')).resolves.toBeDefined();
-    expect((await store.readSnapshot()).extensions[versioned.id]).toBeDefined();
+    const snapshot = await store.readSnapshot();
+    expect(store.getWorkspaceExtensionId(snapshot, 'demo', workspace)).toBe(
+      versioned.id,
+    );
+    expect(
+      store.getActivation(snapshot, plain.id, plain.name, workspace).effective,
+    ).toBe('disabled');
+  });
+
+  it('keeps the slot path and workspace activation when installing a declared id', async () => {
+    const store = makeStore();
+    const identity = { id: 'a'.repeat(64), name: 'demo' };
+    const workspace = workspacePath('a');
+    await store.setDefaultActivations([identity], 'enabled');
+    const versionSlot = '2.0.0';
+    const destinationDirectory = store.resolveVersionedDirectory(
+      identity.name,
+      versionSlot,
+    );
+    const snapshot = await install(store, identity, {
+      versionSlot,
+      destinationDirectory,
+      initialActivation: { scope: 'workspace', workspacePath: workspace },
+    });
+    expect(snapshot.extensions[identity.id]).toMatchObject({
+      versionSlot,
+      defaultActivation: 'disabled',
+      workspaceOverrides: { [workspace]: 'enabled' },
+    });
+    expect(
+      store.resolveArtifactDirectory(snapshot.extensions[identity.id]!),
+    ).toBe(destinationDirectory);
+  });
+
+  it('restores the displaced primary when moving or clearing a workspace slot', async () => {
+    const store = makeStore();
+    const primary = { id: 'a'.repeat(64), name: 'demo' };
+    const slot = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
+    const a = workspacePath('a');
+    const b = workspacePath('b');
+    await store.ensureInitialized([primary]);
+    await install(store, slot, {
+      versionSlot: slot.versionSlot,
+      destinationDirectory: store.resolveVersionedDirectory(
+        slot.name,
+        slot.versionSlot,
+      ),
+      initialActivation: { scope: 'workspace', workspacePath: a },
+    });
+    const moved = await store.setActivationScope(slot, {
+      scope: 'workspace',
+      workspacePath: b,
+    });
+    expect(
+      store.getActivation(moved, primary.id, primary.name, a).effective,
+    ).toBe('enabled');
+    expect(
+      store.getActivation(moved, primary.id, primary.name, b).effective,
+    ).toBe('disabled');
+    const primaryCleared = await store.clearWorkspaceActivation(primary, b);
+    expect(
+      store.getActivation(primaryCleared, primary.id, primary.name, b)
+        .effective,
+    ).toBe('disabled');
+    expect(
+      store.getActivation(primaryCleared, slot.id, slot.name, b).effective,
+    ).toBe('enabled');
+    const cleared = await store.clearWorkspaceActivations([slot], b);
+    expect(
+      store.getActivation(cleared.snapshot, primary.id, primary.name, b)
+        .effective,
+    ).toBe('enabled');
+  });
+
+  it('deletes a stored Git credential only after reclaiming its slot', async () => {
+    const store = makeStore();
+    const slot = { id: 'a'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
+    const directory = store.resolveVersionedDirectory(
+      slot.name,
+      slot.versionSlot,
+    );
+    await fsp.mkdir(directory, { recursive: true });
+    await store.ensureInitialized([slot]);
+    vi.stubEnv('QWEN_HOME', path.join(root, 'qwen-home'));
+    vi.stubEnv('QWEN_CODE_FORCE_FILE_STORAGE', 'true');
+    try {
+      const credential = await prepareStoredGitCredential(directory, {
+        username: 'test-user',
+        password: 'test-token',
+      });
+      credential.commit();
+      const witnessDir = path.join(root, 'selector-witness');
+      await fsp.mkdir(witnessDir);
+      await fsp.copyFile(
+        path.join(directory, EXTENSION_GIT_CREDENTIAL_SELECTOR_FILENAME),
+        path.join(witnessDir, EXTENSION_GIT_CREDENTIAL_SELECTOR_FILENAME),
+      );
+      await store.pruneUnusedVersions({ dryRun: true });
+      await expect(
+        resolveStoredGitCredential(witnessDir),
+      ).resolves.toBeDefined();
+      const result = await store.pruneUnusedVersions();
+      expect(result.pruned.map((item) => item.id)).toEqual([slot.id]);
+      await expect(
+        resolveStoredGitCredential(witnessDir),
+      ).rejects.toMatchObject({
+        code: 'extension_credential_unavailable',
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('still rejects two unversioned copies of one name', async () => {

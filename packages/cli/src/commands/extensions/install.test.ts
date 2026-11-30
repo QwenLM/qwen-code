@@ -391,10 +391,7 @@ describe('handleInstall', () => {
     expect(mockWriteStderrLine).toHaveBeenCalledWith(
       'Warning: Extension committed but could not be reloaded.',
     );
-    expect(mockSetExtensionScope).toHaveBeenCalledWith(
-      'scoped-extension',
-      'project',
-    );
+    expect(mockSetExtensionScope).not.toHaveBeenCalled();
     expect(processSpy).not.toHaveBeenCalled();
 
     processSpy.mockRestore();
@@ -409,10 +406,7 @@ describe('handleInstall', () => {
 
     await handleInstall({ source: 'git@some-url', scope: 'project' });
 
-    expect(mockSetExtensionScope).toHaveBeenCalledWith(
-      'scoped-extension',
-      'project',
-    );
+    expect(mockSetExtensionScope).not.toHaveBeenCalled();
     expect(mockInstallExtension).toHaveBeenCalledWith(
       expect.any(Object),
       expect.any(Function),
@@ -439,10 +433,10 @@ describe('handleInstall', () => {
       throw new Error('preference denied');
     });
 
-    await handleInstall({ source: 'git@some-url', scope: 'project' });
+    await handleInstall({ source: 'git@some-url', scope: 'user' });
 
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
-      'Extension "scoped-extension" installed successfully and enabled for the current workspace.',
+      'Extension "scoped-extension" installed successfully and enabled.',
     );
     expect(mockWriteStderrLine).toHaveBeenCalledWith(
       'Warning: Extension installed, but failed to save scope preference: preference denied',
@@ -476,10 +470,7 @@ describe('handleInstall', () => {
 
     await handleInstall({ source: 'git@some-url', scope: 'workspace' });
 
-    expect(mockSetExtensionScope).toHaveBeenCalledWith(
-      'scoped-extension',
-      'project',
-    );
+    expect(mockSetExtensionScope).not.toHaveBeenCalled();
     expect(mockInstallExtension).toHaveBeenCalledWith(
       expect.any(Object),
       expect.any(Function),

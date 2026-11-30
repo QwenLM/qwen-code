@@ -5,6 +5,7 @@ import {
   getEnvContents,
   maybePromptForSettings,
   promptForSetting,
+  prepareWorkspaceExtensionSettings,
   type ExtensionSetting,
   updateSetting,
   ExtensionSettingScope,
@@ -126,6 +127,32 @@ describe('extensionSettings', () => {
   });
   const userContents = (config: ExtensionConfig) =>
     getScopedEnvContents(config, ID, ExtensionSettingScope.USER);
+
+  it('retains answered workspace settings when another install prompt is skipped', async () => {
+    const config = extConfig([setting(1), setting(2)]);
+    const options = {
+      workspaceDir: tempWorkspaceDir,
+      workspaceEnvFilePath: path.join(tempHomeDir, 'workspace.env'),
+    };
+    const request = vi.fn<(setting: ExtensionSetting) => Promise<string>>();
+    request.mockResolvedValueOnce(undefined as unknown as string);
+    request.mockResolvedValueOnce('answered');
+    const commit = await prepareWorkspaceExtensionSettings(
+      config,
+      ID,
+      request,
+      options,
+    );
+    await commit?.();
+    expect(
+      await getScopedEnvContents(
+        config,
+        ID,
+        ExtensionSettingScope.WORKSPACE,
+        options,
+      ),
+    ).toEqual({ VAR2: 'answered' });
+  });
 
   it('shares user secrets across version ids while keeping workspace secrets isolated', async () => {
     const config = extConfig([setting(1, { sensitive: true })]);

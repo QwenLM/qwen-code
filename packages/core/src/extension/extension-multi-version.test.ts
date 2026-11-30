@@ -178,6 +178,11 @@ describe('single-store multi-version extensions', () => {
         .map((e) => e.version),
     ).toEqual(['2.0.0']);
     expect(mgrB.getAllLoadedExtensions()).toHaveLength(2);
+    const snapshot = await mgrB.getExtensionStoreSnapshot();
+    expect(
+      mgrB.getExtensionActivationForNameFromSnapshot('foo', snapshot, wsB)
+        .effective,
+    ).toBe('enabled');
     const details = await mgrA.refreshExtensionDetailsSnapshot('foo');
     expect(details.extension?.id).toBe(v1.id);
 
@@ -612,6 +617,7 @@ describe('single-store multi-version extensions', () => {
       '1.0.0',
       {
         settings: [{ name: 'Mode', description: 'Mode', envVar: 'APP_MODE' }],
+        mcpServers: { demo: { command: 'node', env: { MODE: '${APP_MODE}' } } },
       },
     );
     const sharedA = await mgrA.installExtension(
@@ -653,6 +659,25 @@ describe('single-store multi-version extensions', () => {
     );
     expect(envA['APP_MODE']).toBe('alpha');
     expect(envB['APP_MODE']).toBe('beta');
+    const freshA = await makeManager(wsA);
+    const freshB = await makeManager(wsB);
+    const activeA = freshA
+      .getLoadedExtensions()
+      .find((extension) => extension.id === sharedA.id)!;
+    const activeB = freshB
+      .getLoadedExtensions()
+      .find((extension) => extension.id === sharedA.id)!;
+    expect(freshA.getRuntimeMcpServers(activeA)?.['demo']?.env).toEqual({
+      APP_MODE: 'alpha',
+      MODE: 'alpha',
+    });
+    expect(freshB.getRuntimeMcpServers(activeB)?.['demo']?.env).toEqual({
+      APP_MODE: 'beta',
+      MODE: 'beta',
+    });
+    expect(activeA.config.mcpServers?.['demo']?.env?.['MODE']).not.toBe(
+      'alpha',
+    );
     expect(fsSync.existsSync(path.join(sharedA.path, '.env'))).toBe(false);
     await mgrA.uninstallExtensionById(sharedA.id, false);
     expect(

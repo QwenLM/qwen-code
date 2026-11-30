@@ -72,6 +72,8 @@ Non-credentialed versioned installs compute a deterministic `versionKey` persist
 
 The manifest name in npm and content keys and the source in Git and GitHub release keys are lowercased. An unset npm registry uses `default`, and trailing registry slashes are removed. For marketplace plugins, append `:plugin:<pluginName>` to npm, Git, GitHub release, and content keys. On macOS and Windows, link keys also lowercase the canonical target path.
 
+When a marketplace entry fetches code from a nested source, the key includes the digest of the fetched content. The outer release tag or commit may stay the same when the nested content changes.
+
 For versioned installs, the 64-char hex `extensionId` is `sha256("v2:" + baseId + ":" + versionKey)`; content-addressed local/archive installs omit `baseId` so the download path cannot defeat reuse. When two workspaces install the exact same version (e.g., `@acme/foo@2.0.0` or the same archive content), both derive the identical `extensionId`. If the artifact already exists on disk and in `state.json`, the store commits idempotently by updating `workspaceOverrides` without creating a duplicate directory.
 
 To upgrade a workspace, install the new version with `--scope workspace`. In-place updates are available for primary installs. Versioned links continue to reflect changes in their source directory.
@@ -88,6 +90,10 @@ Because multiple workspaces can share an immutable version slot under `extension
 Copied versioned artifacts omit the source's root settings and install sidecars. For content-addressed sources, symlink targets contribute to the digest when the install copies their contents.
 
 User-scoped settings for versioned installs are shared across versions of the same extension name. Non-sensitive values live in `extension-store/user-settings/<name>/.env`; sensitive values use a stable Keychain namespace based on that settings directory, not the version ID. Switching, uninstalling, or pruning version slots retains these user settings. Workspace settings still override user settings and remain isolated by version and workspace. Installation prompts only for settings missing from both layers. Primary installs retain their existing settings storage.
+
+In a trusted workspace, the runtime applies the declared settings of the selected version to its MCP servers. Values stay in those server configurations and out of the process-wide environment and the extension catalog.
+
+Use `qwen extensions settings` to manage settings for a versioned slot. ACP settings editing for these slots is a follow-up.
 
 User-scope activation applies to primary installs and keeps the existing home-rooted path-rule semantics. To enable or disable a versioned slot, use workspace scope. Update commands prefer the primary install for each name even when the workspace runs a versioned override.
 

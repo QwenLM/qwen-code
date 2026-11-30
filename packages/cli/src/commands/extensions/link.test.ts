@@ -88,7 +88,7 @@ describe('handleLink', () => {
     processExitSpy.mockRestore();
   });
 
-  it('should record the workspace scope when the link asks for it', async () => {
+  it('links at workspace scope without changing the shared scope preference', async () => {
     const processExitSpy = vi
       .spyOn(process, 'exit')
       .mockImplementation(() => undefined as never);
@@ -108,10 +108,7 @@ describe('handleLink', () => {
       undefined,
       { scope: 'workspace', workspacePath: process.cwd() },
     );
-    expect(mockSetExtensionScope).toHaveBeenCalledWith(
-      'linked-extension',
-      'project',
-    );
+    expect(mockSetExtensionScope).not.toHaveBeenCalled();
 
     processExitSpy.mockRestore();
   });

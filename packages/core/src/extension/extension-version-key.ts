@@ -107,6 +107,16 @@ export function computeVersionKey(
   const pluginSuffix = installMetadata.pluginName
     ? `:plugin:${installMetadata.pluginName}`
     : '';
+  if (
+    installMetadata.externalContent &&
+    (installMetadata.type === 'git' ||
+      installMetadata.type === 'github-release' ||
+      installMetadata.type === 'npm')
+  ) {
+    return contentHash
+      ? `${installMetadata.type}-content:${installMetadata.source.toLowerCase()}:${contentHash}${pluginSuffix}`
+      : undefined;
+  }
   switch (installMetadata.type) {
     case 'npm': {
       const registry = (installMetadata.registryUrl ?? 'default').replace(

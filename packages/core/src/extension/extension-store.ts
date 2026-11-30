@@ -28,6 +28,10 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { isNodeError } from '../utils/errors.js';
 import { realPathWithin } from './gemini-converter.js';
 import { Override, type AllExtensionsEnablementConfig } from './override.js';
+import {
+  EXTENSION_GIT_CREDENTIAL_SELECTOR_FILENAME,
+  prepareStoredGitCredentialDeletion,
+} from './extension-git-credentials.js';
 
 const debugLogger = createDebugLogger('EXTENSION_STORE');
 
@@ -482,6 +486,24 @@ function assertPrimaryActivation(policy: ExtensionPolicy): void {
       `Extension "${policy.name}" is installed at workspace scope. Use --scope workspace to change its activation.`,
     );
   }
+}
+
+function displacePrimary(
+  primary: ExtensionPolicy,
+  workspace: string,
+  versionId: string,
+): void {
+  const replacement = primary.workspaceReplacements?.[workspace];
+  const previous = primary.workspaceOverrides[workspace];
+  if (replacement) {
+    replacement.versionId = versionId;
+  } else if (previous !== 'disabled') {
+    (primary.workspaceReplacements ??= {})[workspace] = {
+      versionId,
+      previous: previous ?? null,
+    };
+  }
+  primary.workspaceOverrides[workspace] = 'disabled';
 }
 
 function releaseWorkspaceReplacements(
@@ -1275,6 +1297,7 @@ export class ExtensionStore {
           ),
         );
       }
+      changed = this.preserveWorkspaceVersionSelections(existing) || changed;
       changed =
         this.updateLegacyProjectionRemainder(existing, remainderSource) ||
         changed;
@@ -1564,11 +1587,13 @@ export class ExtensionStore {
 
       const targetSnapshot = structuredClone(snapshot);
       if (input.operation === 'install') {
-        const declarationEntry = currentPolicyIsAdoptable
-          ? ([input.identity.id, currentPolicy] as const)
-          : nameConflictIsAdoptable
-            ? nameConflict!
-            : undefined;
+        const declarationEntry = input.versionSlot
+          ? undefined
+          : currentPolicyIsAdoptable
+            ? ([input.identity.id, currentPolicy] as const)
+            : nameConflictIsAdoptable
+              ? nameConflict!
+              : undefined;
         if (declarationEntry) {
           const [declarationId] = declarationEntry;
           const policy = targetSnapshot.extensions[declarationId]!;
@@ -1613,13 +1638,13 @@ export class ExtensionStore {
               },
             );
           } else {
-            this.enforceSameNameExclusivity(
-              targetSnapshot,
-              input.identity.id,
-              input.identity.name,
-              { scope: 'user' },
+            assertPrimaryActivation(
+              targetSnapshot.extensions[input.identity.id]!,
             );
           }
+        }
+        if (!input.versionSlot) {
+          this.preserveWorkspaceVersionSelections(targetSnapshot);
         }
         this.updateLegacyProjectionRemainder(
           targetSnapshot,
@@ -1921,17 +1946,7 @@ export class ExtensionStore {
           activePolicy.workspaceOverrides[canonicalWs] === 'enabled' &&
           !otherPolicy.versionSlot
         ) {
-          const replacement = otherPolicy.workspaceReplacements?.[canonicalWs];
-          const previous = otherPolicy.workspaceOverrides[canonicalWs];
-          if (replacement) {
-            replacement.versionId = activeExtensionId;
-          } else if (previous !== 'disabled') {
-            (otherPolicy.workspaceReplacements ??= {})[canonicalWs] = {
-              versionId: activeExtensionId,
-              previous: previous ?? null,
-            };
-          }
-          otherPolicy.workspaceOverrides[canonicalWs] = 'disabled';
+          displacePrimary(otherPolicy, canonicalWs, activeExtensionId);
         } else {
           setWorkspaceOverride(otherPolicy, canonicalWs, 'disabled');
         }
@@ -1956,6 +1971,35 @@ export class ExtensionStore {
         }
       }
     }
+  }
+
+  private preserveWorkspaceVersionSelections(
+    snapshot: ExtensionStoreSnapshot,
+  ): boolean {
+    const policies = Object.entries(snapshot.extensions);
+    const primaries = new Map(
+      policies
+        .filter(([, policy]) => !policy.declarationOnly && !policy.versionSlot)
+        .map(([, policy]) => [policy.name.toLowerCase(), policy]),
+    );
+    let changed = false;
+    for (const [id, policy] of policies) {
+      if (!policy.versionSlot || policy.declarationOnly) continue;
+      const primary = primaries.get(policy.name.toLowerCase());
+      if (!primary) continue;
+      for (const [workspace, activation] of Object.entries(
+        policy.workspaceOverrides,
+      )) {
+        if (
+          activation === 'enabled' &&
+          primary.workspaceOverrides[workspace] !== 'disabled'
+        ) {
+          displacePrimary(primary, workspace, id);
+          changed = true;
+        }
+      }
+    }
+    return changed;
   }
 
   async setDefaultActivation(
@@ -1995,14 +2039,26 @@ export class ExtensionStore {
     activation: InitialExtensionActivation,
   ): Promise<ExtensionStoreSnapshot> {
     return await this.mutate(identity, (policy, snapshot) => {
+      const workspace =
+        activation.scope === 'workspace'
+          ? canonicalizeWorkspacePath(activation.workspacePath)
+          : undefined;
+      if (policy.versionSlot && workspace !== undefined) {
+        for (const previous of Object.keys(policy.workspaceOverrides)) {
+          if (previous !== workspace) {
+            releaseWorkspaceReplacements(
+              snapshot,
+              identity.id,
+              previous,
+              false,
+            );
+          }
+        }
+      }
       policy.defaultActivation =
         activation.scope === 'user' ? 'enabled' : 'disabled';
       policy.workspaceOverrides =
-        activation.scope === 'workspace'
-          ? {
-              [canonicalizeWorkspacePath(activation.workspacePath)]: 'enabled',
-            }
-          : {};
+        workspace !== undefined ? { [workspace]: 'enabled' } : {};
       delete policy.workspaceReplacements;
       delete policy.legacyPathRules;
       if (activation.scope === 'workspace') {
@@ -2211,6 +2267,22 @@ export class ExtensionStore {
         if (detachedWorkspaceEnv) await cleanPrivateData(detachedWorkspaceEnv);
       }
       for (const { id, name, directory } of pruned) {
+        let deleteCredential: (() => Promise<void>) | undefined;
+        try {
+          if (
+            await this.pathExists(
+              path.join(directory, EXTENSION_GIT_CREDENTIAL_SELECTOR_FILENAME),
+            )
+          ) {
+            deleteCredential =
+              await prepareStoredGitCredentialDeletion(directory);
+          }
+        } catch (error) {
+          warnings.push({
+            code: 'extension_credential_cleanup_failed',
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
         committedSnapshot = await this.artifactCommitOperation(
           {
             operation: 'uninstall',
@@ -2219,6 +2291,14 @@ export class ExtensionStore {
           },
           uninstallWorkspace,
         )();
+        try {
+          await deleteCredential?.();
+        } catch (error) {
+          warnings.push({
+            code: 'extension_credential_cleanup_failed',
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
         await cleanPrivateData(path.join(this.storeDir, 'workspace-env', id));
         await cleanPrivateData(this.agentPluginDataRoot(id));
       }
@@ -2296,8 +2376,13 @@ export class ExtensionStore {
     identity: ExtensionIdentity,
     workspacePath: string,
   ): Promise<ExtensionStoreSnapshot> {
-    return await this.mutate(identity, (policy) => {
-      clearWorkspaceActivation(policy, workspacePath);
+    return await this.mutate(identity, (policy, snapshot) => {
+      this.clearWorkspacePolicyActivation(
+        snapshot,
+        identity.id,
+        policy,
+        workspacePath,
+      );
     });
   }
 
@@ -2305,14 +2390,45 @@ export class ExtensionStore {
     identities: readonly ExtensionIdentity[],
     workspacePath: string,
   ): Promise<ExtensionStoreBatchMutationOutcome> {
-    const canonicalWorkspace = canonicalizeWorkspacePath(workspacePath);
     return await this.mutateMany(
       identities,
-      (policy) => {
-        clearWorkspaceActivation(policy, workspacePath, canonicalWorkspace);
+      (policy, snapshot, id) => {
+        this.clearWorkspacePolicyActivation(
+          snapshot,
+          id,
+          policy,
+          workspacePath,
+        );
       },
       false,
     );
+  }
+
+  private clearWorkspacePolicyActivation(
+    snapshot: ExtensionStoreSnapshot,
+    id: string,
+    policy: ExtensionPolicy,
+    workspacePath: string,
+  ): void {
+    const workspace = canonicalizeWorkspacePath(workspacePath);
+    clearWorkspaceActivation(policy, workspacePath, workspace);
+    if (policy.versionSlot) {
+      releaseWorkspaceReplacements(snapshot, id, workspace, false);
+    } else {
+      const selected = this.getWorkspaceExtensionId(
+        snapshot,
+        policy.name,
+        workspacePath,
+      );
+      const slot = selected ? snapshot.extensions[selected] : undefined;
+      if (
+        selected &&
+        slot?.versionSlot &&
+        slot.workspaceOverrides[workspace] === 'enabled'
+      ) {
+        displacePrimary(policy, workspace, selected);
+      }
+    }
   }
 
   async setLegacyPathActivation(

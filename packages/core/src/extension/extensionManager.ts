@@ -36,6 +36,7 @@ import {
   replacePluginRootInMarkdown,
 } from './variables.js';
 import { resolveEnvVarsInObject } from '../utils/envVarResolver.js';
+import { isInternalSecretEnvVar } from '../utils/sanitize-child-env.js';
 import { normalizeProxyUrl } from '../utils/proxyUtils.js';
 import {
   checkForExtensionUpdate,
@@ -578,6 +579,10 @@ export class ExtensionManager {
   }
 
   private config?: Config;
+  private readonly runtimeExtensionMcpServers = new WeakMap<
+    Extension,
+    Record<string, MCPServerConfig>
+  >();
   private telemetrySettings?: TelemetrySettings;
   private usageStatisticsEnabled?: boolean;
   private proxy?: string;
@@ -1101,6 +1106,18 @@ export class ExtensionManager {
     snapshot: ExtensionStoreSnapshot,
     workspacePath: string = this.workspaceDir,
   ): ExtensionActivationResult {
+    const selectedId = this.extensionStore.getWorkspaceExtensionId(
+      snapshot,
+      name,
+      workspacePath,
+    );
+    if (selectedId) {
+      return this.getExtensionActivationForIdentityFromSnapshot(
+        { id: selectedId, name: snapshot.extensions[selectedId]!.name },
+        snapshot,
+        workspacePath,
+      );
+    }
     const entry = Object.entries(snapshot.extensions).find(
       ([, policy]) => policy.name.toLowerCase() === name.toLowerCase(),
     );
@@ -1414,6 +1431,16 @@ export class ExtensionManager {
   }
 
   getExtensionScope(name: string): ExtensionScope | undefined {
+    const snapshot = this.storeSnapshot;
+    const selected =
+      snapshot &&
+      this.extensionStore.getWorkspaceExtensionId(
+        snapshot,
+        name,
+        this.workspaceDir,
+      );
+    if (selected && snapshot?.extensions[selected]?.versionSlot)
+      return 'project';
     return this.preferencesStore.getScope(name);
   }
 
@@ -2016,6 +2043,15 @@ export class ExtensionManager {
     return [...byName.values()];
   }
 
+  getRuntimeMcpServers(
+    extension: Extension,
+  ): Record<string, MCPServerConfig> | undefined {
+    return (
+      this.runtimeExtensionMcpServers.get(extension) ??
+      extension.config.mcpServers
+    );
+  }
+
   selectWorkspaceExtensions(
     extensions: readonly Extension[],
     snapshot: ExtensionStoreSnapshot | undefined,
@@ -2120,7 +2156,7 @@ export class ExtensionManager {
         slots.slice(offset, offset + batchSize).map(async (slot) => {
           const loaded = await this.loadExtension(
             { extensionDir: slot.dir, workspaceDir },
-            options,
+            { ...options, versionSlot: slot.name },
           );
           if (!loaded) return null;
           loaded.versionSlot = slot.name;
@@ -2351,6 +2387,7 @@ export class ExtensionManager {
       manifestOnly?: boolean;
       detailName?: string;
       names?: ReadonlySet<string>;
+      versionSlot?: string;
     } = {},
   ): Promise<Extension | null> {
     const { extensionDir } = context;
@@ -2388,6 +2425,69 @@ export class ExtensionManager {
       const { loadedManifest } = head;
       const config = extension.config;
       const effectiveExtensionPath = extension.path;
+      if (
+        options.versionSlot &&
+        this.isWorkspaceTrusted &&
+        loadedManifest.config.mcpServers &&
+        config.settings?.length
+      ) {
+        const workspaceDir = context.workspaceDir ?? this.workspaceDir;
+        try {
+          const stored = await getEnvContents(config, extension.id, {
+            workspaceDir,
+            workspaceEnvFilePath: this.getWorkspaceEnvFilePath(
+              extension.id,
+              workspaceDir,
+            ),
+            userSettingsDir: this.getUserSettingsDirectory(extension.name),
+          });
+          const values = Object.fromEntries(
+            config.settings
+              .map((setting) => setting.envVar)
+              .filter(
+                (key) =>
+                  Object.hasOwn(stored, key) && !isInternalSecretEnvVar(key),
+              )
+              .map((key) => [key, stored[key]!]),
+          );
+          this.runtimeExtensionMcpServers.set(
+            extension,
+            Object.fromEntries(
+              Object.entries(loadedManifest.config.mcpServers).map(
+                ([name, server]) => {
+                  const resolved = config.mcpServers![name]!;
+                  return [
+                    name,
+                    {
+                      ...resolved,
+                      ...(server.command
+                        ? {
+                            env: {
+                              ...values,
+                              ...resolveEnvVarsInObject(server.env, values),
+                            },
+                          }
+                        : {}),
+                      ...(server.headers
+                        ? {
+                            headers: resolveEnvVarsInObject(
+                              server.headers,
+                              values,
+                            ),
+                          }
+                        : {}),
+                    },
+                  ];
+                },
+              ),
+            ),
+          );
+        } catch {
+          debugLogger.warn(
+            `Could not read runtime settings for extension "${extension.name}".`,
+          );
+        }
+      }
 
       const onSkillsDiscoveryError = () => {
         head.extension.skillsDiscoveryHasErrors = true;
@@ -3019,7 +3119,11 @@ export class ExtensionManager {
         if (useVersionedSlot) {
           const contentHash =
             installMetadata.type === 'local' ||
-            installMetadata.type === 'archive-url'
+            installMetadata.type === 'archive-url' ||
+            (installMetadata.externalContent &&
+              installMetadata.type !== 'link' &&
+              installMetadata.credentialPersistence !== 'stored' &&
+              installMetadata.type !== 'snapshot')
               ? await computeDirectoryContentHash(localSourcePath, skipSymlinks)
               : undefined;
           const versionKey = computeVersionKey(
@@ -3745,8 +3849,9 @@ export class ExtensionManager {
           (await this.loadExtension(
             {
               extensionDir: prepared.destinationDirectory,
+              workspaceDir: prepared.currentDir,
             },
-            { throwOnError: true },
+            { throwOnError: true, versionSlot: prepared.versionSlot },
           )) ?? undefined;
         if (!extension) throw new Error('Extension not found after commit.');
         if (prepared.versionSlot) {
@@ -3966,7 +4071,8 @@ export class ExtensionManager {
     const snapshot = await this.extensionStore.readSnapshot();
     let deleteGitCredential: (() => Promise<void>) | undefined;
     let credentialCleanupError: unknown;
-    if (hasStoredGitCredential && !isUpdate) {
+    const policy = snapshot.extensions[identity.id];
+    if (hasStoredGitCredential && !isUpdate && !policy?.versionSlot) {
       try {
         deleteGitCredential =
           await prepareStoredGitCredentialDeletion(destinationDirectory);
@@ -3974,7 +4080,6 @@ export class ExtensionManager {
         credentialCleanupError = error;
       }
     }
-    const policy = snapshot.extensions[identity.id];
     const pruned =
       policy?.versionSlot && !isUpdate
         ? await this.pruneUnusedVersions({

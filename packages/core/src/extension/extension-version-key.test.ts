@@ -105,6 +105,20 @@ describe('extension-version-key', () => {
     ).toBeUndefined();
   });
 
+  it('distinguishes nested Git content that changes without a manifest version bump', () => {
+    const config = { name: 'demo', version: '1.0.0' };
+    const metadata = {
+      type: 'git' as const,
+      source: 'https://github.com/acme/plugins',
+      ref: 'main',
+      externalContent: true,
+    };
+    expect(computeVersionKey(config, metadata, 'first')).not.toBe(
+      computeVersionKey(config, metadata, 'second'),
+    );
+    expect(computeVersionKey(config, metadata)).toBeUndefined();
+  });
+
   it.skipIf(process.platform === 'win32')(
     'includes bytes copied through symlinks in the content digest',
     async () => {
