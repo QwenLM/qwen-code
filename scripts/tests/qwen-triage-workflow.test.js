@@ -24,6 +24,7 @@ import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { bracketOf } from './workflow-helpers.js';
 
 const workflow = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
 const cacheProducerWorkflow = readFileSync(
@@ -2375,14 +2376,21 @@ describe('qwen-triage verify workflow', () => {
         )?.[1]
         ?.replace(/^ {10}/gm, '');
       expect(snippet).toBeTruthy();
-      // Only a run pays for it: after every exit that skips.
+      // Only a run pays for it: after every pre-registration exit that skips
+      // (the status-comment registration and the post-registration Dekker
+      // re-check below both run AFTER the cutoff, so their skips do not count).
+      const beforeDekker = resolveStep.slice(
+        0,
+        resolveStep.indexOf('# Status comment with the live run link'),
+      );
+      expect(beforeDekker.length).toBeGreaterThan(0);
       const at = resolveStep.indexOf(snippet.split('\n')[0]);
       expect(at).toBeLessThan(
         resolveStep.lastIndexOf('echo "decision=run" >> "$GITHUB_OUTPUT"'),
       );
       for (const exit of ['echo "decision=skip"', 'echo "decision=na"']) {
-        expect(resolveStep.lastIndexOf(exit)).toBeGreaterThan(0);
-        expect(at).toBeGreaterThan(resolveStep.lastIndexOf(exit));
+        expect(beforeDekker.lastIndexOf(exit)).toBeGreaterThan(0);
+        expect(at).toBeGreaterThan(beforeDekker.lastIndexOf(exit));
       }
       const { commentsFile, ...harness } = makeGhHarness('history-since');
       try {
@@ -4198,6 +4206,7 @@ describe('qwen-triage verify hardening', () => {
         '  *"--json state,isDraft,mergeable"*)',
 
         '    echo \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE"}\' ;;',
+        '  *"--json state --jq .state") echo OPEN ;;',
         '  *pulls/*/files*) echo packages/core/src/x.ts ;;',
         '  *"pr diff"*) cat "$GH_STUB_DIFF" ;;',
         '  *"--json number,title"*)',
@@ -10375,6 +10384,7 @@ describe('qwen-triage verify publish fidelity', () => {
           '  *"--method PATCH"*) echo "PATCH $*" >> "$CALLS" ;;',
           '  *"--jq .body") echo "SNAP $*" >> "$CALLS"; echo previous ;;',
           '  *"/issues/7999/comments -f body="*) echo "POST $*" >> "$CALLS" ;;',
+          '  *"--json state --jq .state") echo OPEN ;;',
           '  *) echo "UNEXPECTED $*" >> "$CALLS"; exit 1 ;;',
           'esac',
         ].join('\n'),
@@ -13534,6 +13544,7 @@ describe('qwen-triage automatic verify on push', () => {
           'case "$*" in',
           '  *"--json state,isDraft,mergeable"*)',
           '    printf \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s"}\\n\' "$STUB_HEAD" ;;',
+          '  *"--json state --jq .state") echo OPEN ;;',
           '  *pulls/*/files*) echo packages/core/src/x.ts ;;',
           '  *"--json number,title"*)',
           '    printf \'{"headRefOid":"%s","author":{"login":"maintainer"}}\' "$STUB_HEAD" ;;',
@@ -14215,6 +14226,7 @@ describe('qwen-triage automatic verify on push', () => {
           '    printf \'%s\\n\' "${STUB_PERM:-write}"; exit 0 ;;',
           '  *"--json state,isDraft,mergeable"*)',
           '    printf \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s"}\\n\' "$STUB_HEAD"; exit 0 ;;',
+          '  *"--json state --jq .state") echo OPEN; exit 0 ;;',
           '  *pulls/*/files*) echo packages/core/src/x.ts; exit 0 ;;',
           '  *"--json number,title"*)',
           '    printf \'{"headRefOid":"%s","author":{"login":"maintainer"}}\' "$STUB_HEAD"; exit 0 ;;',
@@ -14636,6 +14648,9 @@ const emit = (payload) => {
 };
 if (all.includes('api user')) emit({ login: 'qwen-code-review-bot' });
 if (all.includes('/collaborators/')) emit({ permission: 'write' });
+// Post-registration Dekker re-check: registration is mandatory, so the stub
+// must answer this or every fixture exits on the infrastructure branch.
+if (all.includes('--json state --jq .state')) { console.log('OPEN'); process.exit(0); }
 if (all.includes('/pulls/') && all.includes('/files')) {
   // Page-aware like the real API: without --paginate only 30 entries arrive,
   // so a docs-heavy PR whose code file sorts later must still open the lane.
@@ -14752,4 +14767,343 @@ process.exit(0);
       }
     },
   );
+});
+
+describe('qwen-triage workflow-command containment', () => {
+  // Every agent in this workflow streams its whole transcript to stdout and
+  // the runner scans each line for workflow commands. The legacy `##[cmd]`
+  // form is matched with IndexOf, i.e. ANYWHERE in the line, so a tool result
+  // that merely quotes a file containing one is EXECUTED. Run 46283853224
+  // (PR #18686): the verify agent read qwen-code-pr-review.yml, whose comment
+  // carries a literal `## [add-matcher]${...}`; the runner took the rest of the
+  // JSON line as a matcher path, and `Unable to process command` sets
+  // CommandResult=Failed — the step red despite a 59-minute round that exited
+  // 0 with a merge-ready report, and publish-verify announced "produced no
+  // report". All three lanes read PR-authored files, so all three need the
+  // bracket, not just the one that happened to trip it.
+  //
+  // The marker is ASSEMBLED below rather than written whole, and the prose
+  // above keeps a space after `##`. Both are load-bearing: a round that quotes
+  // this file streams its bytes back into the same scanner, so an unbroken
+  // marker here would make the fix's own test file the next trigger. Run
+  // 46318837199 (PR #18700) red exactly that way on the first revision.
+  const MARKER = '##[' + 'add-matcher]';
+  // Derived from the workflow, not hand-listed: a streaming step added later
+  // must be bracketed too, and a literal list would leave it untested while
+  // this suite still reported green. The slug comes from the mint line, so a
+  // step that streams without minting a token yields a slug that cannot be
+  // found below and reds its own case.
+  // A comment mentioning the flag is not a streaming step. yargs accepts both
+  // `--output-format stream-json` and `--output-format=stream-json`, so a
+  // space-only literal would leave an `=`-spelled lane invisible here.
+  // An ARGUMENT, not prose: the line leads with a long option (the flag may
+  // follow other options on the same line) or carries a qwen invocation. An
+  // `echo "pass --output-format stream-json"` hint leads with `echo`, so it is
+  // not a streaming step and must not be enumerated as one.
+  const isArgumentLine = (l) => {
+    const t = l.trimStart();
+    return !t.startsWith('#') && (t.startsWith('--') || /\bqwen\b/.test(l));
+  };
+  const isStreamingLine = (l) =>
+    isArgumentLine(l) && /--output-format[= ]stream-json/.test(l);
+  const streamsJson = (text) => text.split('\n').some(isStreamingLine);
+  // Independent floor: broader in SPELLING (any argument line carrying the
+  // payload format, however punctuated), not broader in what counts as an
+  // argument — so prose stays excluded on both sides. Counting STEPS with it
+  // keeps a second invocation inside one step from inflating the count, while
+  // a spelling the narrow predicate misses still shows up as a mismatch.
+  const mentionsStreamJson = (text) =>
+    text
+      .split('\n')
+      .some((l) => isArgumentLine(l) && l.includes('stream-json'));
+  const RUN_STEPS = Object.entries(parse(workflow).jobs).flatMap(
+    ([jobName, job]) =>
+      (job.steps ?? [])
+        .filter((s) => typeof s.run === 'string')
+        .map((s) => [jobName, s.name, s.run]),
+  );
+  // One entry per BRACKET, not per step: a step with two invocations must have
+  // both asserted, or a reused token / dropped resume in the second one passes.
+  const LANES = RUN_STEPS.filter(([, , run]) => streamsJson(run)).flatMap(
+    ([jobName, stepName, run]) => {
+      const mint = run.match(/stop_token="qwen-([a-z-]+)-stop-/);
+      const slug = mint ? mint[1] : `unbracketed-${stepName}`;
+      const count = mint
+        ? run.split(`stop_token="qwen-${slug}-stop-`).length - 1
+        : 0;
+      // Zero mints still yields one entry, so the missing anchor reds below.
+      return Array.from({ length: Math.max(count, 1) }, (_, i) => [
+        jobName,
+        stepName,
+        slug,
+        i,
+      ]);
+    },
+  );
+
+  const RESUME = String.raw`          printf '\n::%s::\n' "$stop_token"`;
+  const SET_E = '\n          set -e\n';
+
+  // Verbatim slice of the production bracket: token mint, stop echo, the real
+  // pipeline, the status capture and the resume. Extracted rather than
+  // reimplemented so a reworded or relocated line cannot pass by construction.
+  function bracketSlice(jobName, stepName, lane, index = 0) {
+    const body = stepIn(jobName, stepName);
+    const mint = `          stop_token="qwen-${lane}-stop-`;
+    let start = -1;
+    for (let k = 0; k <= index; k++) {
+      start = body.indexOf(mint, start + 1);
+      if (start < 0) break;
+    }
+    expect(start, `${lane}[${index}]: token mint`).toBeGreaterThan(-1);
+    const resume = body.indexOf(RESUME, start);
+    expect(resume, `${lane}[${index}]: resume`).toBeGreaterThan(start);
+    const end = body.indexOf(SET_E, resume);
+    expect(end, `${lane}[${index}]: set -e after resume`).toBeGreaterThan(
+      resume,
+    );
+    return body.slice(start, end + SET_E.length).replace(/^ {10}/gm, '');
+  }
+
+  // bracketOf is shared with the review suite via workflow-helpers.js, so the
+  // whole-line resume rule is asserted from one copy.
+
+  function runBracket(jobName, stepName, lane, index = 0, opts = {}) {
+    const slice = bracketSlice(jobName, stepName, lane, index);
+    const dir = mkdtempSync(join(tmpdir(), `triage-stopcmd-${lane}-`));
+    try {
+      const bin = join(dir, 'bin');
+      const temp = join(dir, 'temp');
+      mkdirSync(bin);
+      mkdirSync(temp);
+      const writeExe = (name, lines) => {
+        const p = join(bin, name);
+        writeFileSync(p, lines.join('\n') + '\n');
+        chmodSync(p, 0o755);
+      };
+      // GNU timeout's two leading operands, then the command; runuser's
+      // `-u node --`. Everything after them (env -i, the agent, tee) is real.
+      writeExe('timeout', ['#!/bin/bash', 'shift 2', 'exec "$@"']);
+      writeExe('runuser', ['#!/bin/bash', 'shift 3', 'exec "$@"']);
+      writeExe('qwen', [
+        '#!/bin/bash',
+        // A tool result quoting a file that contains a workflow command.
+        `printf '%s\\n' '{"type":"user","content":"core.info(\`${MARKER}\${x}\`)"}'`,
+        'if [ "${QWEN_STUB_PARTIAL:-0}" = 1 ]; then',
+        // SIGKILL mid-write: no trailing newline on the last line.
+        '  printf \'%s\' \'{"type":"result","partial":"91- trunc\'',
+        'else',
+        '  printf \'%s\\n\' \'{"type":"result","subtype":"success"}\'',
+        'fi',
+        'exit "${QWEN_STUB_RC:-0}"',
+      ]);
+      const stubPath = `${bin}:/usr/bin:/bin`;
+      const driver = [
+        // Same flags the three production steps open with.
+        'set -euo pipefail',
+        `export PATH="${stubPath}"`,
+        'RUNNER_TEMP="$1"',
+        'AGENT_BUDGET_M=120',
+        'NUMBER=1',
+        'PR_NUMBER=1',
+        'REPOSITORY=o/r',
+        // The verify lane's --append-system-prompt expands it; under `set -u`
+        // an unset one aborts the pipeline before the agent ever runs.
+        'VERIFY_SCRATCH="$RUNNER_TEMP/qwen-verify-scratch.TEST1234"',
+        'mkdir -p "$RUNNER_TEMP/triage-results" "$RUNNER_TEMP/tmux-results" "$RUNNER_TEMP/verify-results"',
+        `QWEN_ENV=("PATH=${stubPath}" "QWEN_STUB_RC=${opts.rc ?? 0}" "QWEN_STUB_PARTIAL=${opts.partial ? 1 : 0}")`,
+        'QWEN_CMD=(qwen)',
+        slice,
+        'echo "captured=$EXIT_CODE"',
+      ].join('\n');
+      const r = spawnSync('bash', ['-c', driver, '_', temp], {
+        encoding: 'utf8',
+        timeout: 60000,
+      });
+      return { raw: r.stdout ?? '' };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it.each(LANES)(
+    '%s brackets a quoted workflow command so it stays inert',
+    (jobName, stepName, lane, index) => {
+      const r = runBracket(jobName, stepName, lane, index);
+      expect(r.raw).toContain('captured=0');
+
+      const { token, stopAt, resumeAt } = bracketOf(r.raw);
+      expect(token, lane).toBeTruthy();
+      // A fixed token could be resumed by anything the agent chose to print.
+      expect(token).not.toBe('stop-commands');
+      expect(token.length).toBeGreaterThan(16);
+
+      // The dangerous line must land strictly INSIDE the bracket.
+      const injected = r.raw.indexOf(MARKER);
+      expect(injected).toBeGreaterThan(stopAt);
+      expect(resumeAt).toBeGreaterThan(injected);
+    },
+  );
+
+  it.each(LANES)(
+    '%s resumes on its own line when the agent is killed mid-write',
+    (jobName, stepName, lane, index) => {
+      // `--kill-after` SIGKILLs the agent, so its last stream-json line can
+      // reach stdout without a trailing newline. An `echo`d resume would be
+      // appended to that fragment, where the runner never sees it at a line
+      // start: parsing stays off for the rest of the job, losing every later
+      // ::error:: and ::warning:: on the exact path the guard exists for.
+      const r = runBracket(jobName, stepName, lane, index, {
+        rc: 137,
+        partial: true,
+      });
+      const { token, lines } = bracketOf(r.raw);
+      expect(token, lane).toBeTruthy();
+      // The agent's truncated line really is truncated, or this proves nothing.
+      expect(lines.some((l) => l.endsWith('"91- trunc'))).toBe(true);
+      expect(lines).toContain(`::${token}::`);
+    },
+  );
+
+  it.each(LANES)(
+    '%s resumes and still reports the agent status on a non-zero exit',
+    (jobName, stepName, lane, index) => {
+      // printf clobbers PIPESTATUS. A resume moved ahead of the capture would
+      // read its own status and report every timeout or crash as a clean run,
+      // so the failure paths are asserted on the CAPTURED code, not just on
+      // the presence of a resume line.
+      for (const rc of [42, 124]) {
+        const r = runBracket(jobName, stepName, lane, index, { rc });
+        expect(r.raw, `${lane} rc=${rc}`).toContain(`captured=${rc}`);
+        const { token, resumeAt } = bracketOf(r.raw);
+        expect(token, `${lane} rc=${rc}`).toBeTruthy();
+        expect(resumeAt, `${lane} rc=${rc}`).toBeGreaterThan(-1);
+      }
+    },
+  );
+
+  it.each(LANES)(
+    '%s mints a different token on every invocation',
+    (jobName, stepName, lane, index) => {
+      // A constant token is one the transcript has already had the chance to
+      // print, which would let the agent resume parsing mid-round. Two runs
+      // of the same lane are compared because a single run cannot tell a
+      // minted token from a hardcoded one that merely looks random.
+      const a = bracketOf(runBracket(jobName, stepName, lane, index).raw).token;
+      const b = bracketOf(runBracket(jobName, stepName, lane, index).raw).token;
+      expect(a, lane).toBeTruthy();
+      expect(b, lane).toBeTruthy();
+      expect(a).not.toBe(b);
+    },
+  );
+
+  it.each(LANES)(
+    '%s mints the token before the agent and resumes after the capture',
+    (jobName, stepName, lane, index) => {
+      // Pinned on the source as well: the ordering symptom is a silent
+      // misclassification, and indexOf returns -1 for a deleted or reworded
+      // anchor, which satisfies every ordering comparison below.
+      const body = stepIn(jobName, stepName);
+      const mint = `stop_token="qwen-${lane}-stop-`;
+      let stop = -1;
+      for (let k = 0; k <= index; k++) {
+        stop = body.indexOf(mint, stop + 1);
+        if (stop < 0) break;
+      }
+      // Each anchor is sought AFTER the previous one, so a second bracket in
+      // the same step is ordered on its own lines rather than the first one's.
+      const after = (needle, from) =>
+        from < 0 ? -1 : body.indexOf(needle, from);
+      const echo = after('echo "::stop-commands::${stop_token}"', stop);
+      const agent = after('--output-format', echo);
+      const capture =
+        lane === 'verify'
+          ? after('PIPE_STATUS=("${PIPESTATUS[@]}")', agent)
+          : after('EXIT_CODE=${PIPESTATUS[0]}', agent);
+      const resume = after(RESUME, capture);
+      for (const [name, at] of Object.entries({
+        stop,
+        echo,
+        agent,
+        capture,
+        resume,
+      })) {
+        expect(at, `${lane}: ${name}`).toBeGreaterThan(-1);
+      }
+      expect(stop).toBeLessThan(echo);
+      expect(echo).toBeLessThan(agent);
+      expect(resume).toBeGreaterThan(capture);
+    },
+  );
+
+  it('enumerates every streaming step and covers each of its brackets', () => {
+    // The floor must NOT reuse the walk's predicate, or both sides miss the
+    // same spelling and the check is vacuous. This net is deliberately broader
+    // (any non-comment `stream-json` mention) and counted in STEPS, not lines:
+    // per-step counting keeps a second invocation inside one step from
+    // inflating it, while a spelling the narrow walk misses still reds here.
+    const broad = RUN_STEPS.filter(([, , run]) => mentionsStreamJson(run));
+    const narrow = RUN_STEPS.filter(([, , run]) => streamsJson(run));
+    expect(broad.length, 'a streaming spelling the walk misses').toBe(
+      narrow.length,
+    );
+    expect(narrow.length).toBeGreaterThanOrEqual(3);
+    // `run` is the parsed block scalar, so its common indentation is stripped;
+    // match the resume without the raw-text leading spaces.
+    const resumeAnchor = RESUME.trimStart();
+    for (const [jobName, stepName, run] of narrow) {
+      const label = `${jobName} / ${stepName}`;
+      const mint = run.match(/stop_token="qwen-([a-z-]+)-stop-/);
+      expect(mint, `${label} mints no token`).not.toBe(null);
+      const slug = mint[1];
+      const mints = run.split(`stop_token="qwen-${slug}-stop-`).length - 1;
+      const resumes = run.split(resumeAnchor).length - 1;
+      expect(mints, `${label} mints`).toBeGreaterThan(0);
+      expect(resumes, `${label} resumes per mint`).toBe(mints);
+      // Every bracket must get its own it.each entry, not just the first.
+      const covered = LANES.filter(
+        ([j, s]) => j === jobName && s === stepName,
+      ).length;
+      expect(covered, `${label} brackets covered`).toBe(mints);
+    }
+  });
+
+  it('keeps the unbroken legacy marker out of the workflow and this file', () => {
+    // Without this, restoring the marker to a single literal would keep every
+    // other test green while turning these two files back into the trigger:
+    // a round that quotes them streams their bytes into the same scanner, and
+    // the legacy form matches mid-line. Run 46318837199 red that way. Prose
+    // spells the marker with a space; runtime uses assemble it (see MARKER).
+    // The `::cmd::` form is exempt because it needs a line start, which is why
+    // `echo "::error::…"` in the step bodies is harmless when quoted.
+    const registered = [
+      'add-mask',
+      'add-matcher',
+      'add-path',
+      'debug',
+      'echo',
+      'endgroup',
+      'error',
+      'group',
+      'notice',
+      'remove-matcher',
+      'save-state',
+      'set-env',
+      'set-output',
+      'stop-commands',
+      'warning',
+    ];
+    const legacy = new RegExp('##\\[(' + registered.join('|') + ')\\]');
+    for (const path of [
+      '.github/workflows/qwen-triage.yml',
+      'scripts/tests/qwen-triage-workflow.test.js',
+    ]) {
+      const text = readFileSync(path, 'utf8');
+      const hit = text.match(legacy);
+      expect(hit, `${path} carries an executable marker`).toBe(null);
+    }
+    // The assembled form still has to produce the real marker, or the guard
+    // tests above would be asserting against a string nothing ever emits.
+    expect(MARKER).toBe('##[' + 'add-matcher]');
+  });
 });

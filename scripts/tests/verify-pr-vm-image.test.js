@@ -25,8 +25,14 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  GOLDEN_MANIFEST_SCHEMA,
+  assertCleanExtractedRootfsTree,
+  buildGoldenExt4Image,
   deriveExt4GuestImage,
   normalizeImageTargetPath,
+  sanitizeGoldenRootfsTree,
+  validateRootfsTarArchive,
+  verifyGoldenRootfsTools,
 } from '../verify-pr-vm-image.mjs';
 
 const IMAGE_CLI = fileURLToPath(
@@ -1374,5 +1380,560 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       expect(existsSync(swapOut)).toBe(false);
     },
     15_000,
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'builds a D8-sanitized golden ext4 image from a rootfs tar, enforces tar safety & tool requirements, and emits a golden manifest',
+    () => {
+      const root = makeTempDir('vimg-gold-');
+      const approved = join(root, 'approved');
+      const vault = join(approved, 'vault');
+      const outside = join(root, 'outside');
+      const stage = join(root, 'stage-rootfs');
+      mkdirSync(approved, { mode: 0o700 });
+      mkdirSync(vault, { mode: 0o700 });
+      mkdirSync(outside, { mode: 0o700 });
+
+      // Simulate a Debian Bookworm usrmerge rootfs (/bin -> usr/bin, /sbin -> usr/sbin)
+      mkdirSync(join(stage, 'usr', 'local', 'bin'), { recursive: true });
+      mkdirSync(join(stage, 'usr', 'local', 'lib', 'qwen'), {
+        recursive: true,
+      });
+      mkdirSync(join(stage, 'usr', 'bin'), { recursive: true });
+      mkdirSync(join(stage, 'usr', 'sbin'), { recursive: true });
+      mkdirSync(join(stage, 'etc', 'ssh'), { recursive: true });
+      mkdirSync(join(stage, 'var', 'lib', 'dbus'), { recursive: true });
+      mkdirSync(join(stage, 'var', 'lib', 'systemd'), { recursive: true });
+      mkdirSync(join(stage, 'run'), { recursive: true });
+      mkdirSync(join(stage, 'root', '.qwen'), { recursive: true });
+      mkdirSync(join(stage, 'home', 'node', '.ssh'), { recursive: true });
+      mkdirSync(join(stage, 'tmp'), { recursive: true });
+      symlinkSync('usr/bin', join(stage, 'bin'));
+      symlinkSync('usr/sbin', join(stage, 'sbin'));
+
+      writeExecutable(
+        join(stage, 'usr', 'local', 'bin', 'node'),
+        '#!/bin/sh\n',
+      );
+      writeExecutable(
+        join(stage, 'usr', 'local', 'lib', 'qwen', 'cli.js'),
+        '#!/usr/bin/env node\n',
+      );
+      symlinkSync(
+        '../lib/qwen/cli.js',
+        join(stage, 'usr', 'local', 'bin', 'qwen'),
+      );
+      writeExecutable(join(stage, 'usr', 'bin', 'git'), '#!/bin/sh\n');
+      writeExecutable(join(stage, 'usr', 'bin', 'python3'), '#!/bin/sh\n');
+      writeExecutable(join(stage, 'usr', 'bin', 'busybox'), '#!/bin/sh\n');
+      writeExecutable(join(stage, 'usr', 'sbin', 'ip'), '#!/bin/sh\n');
+
+      // Plant D8 identity & credential artifacts that must be scrubbed
+      writeFileSync(join(stage, 'etc', 'machine-id'), 'stale-machine-id\n');
+      writeFileSync(
+        join(stage, 'var', 'lib', 'dbus', 'machine-id'),
+        'dbus-id\n',
+      );
+      writeFileSync(
+        join(stage, 'etc', 'ssh', 'ssh_host_ed25519_key'),
+        'PRIVATE\n',
+      );
+      writeFileSync(
+        join(stage, 'var', 'lib', 'systemd', 'random-seed'),
+        'stale-seed\n',
+      );
+      writeFileSync(join(stage, '.dockerenv'), '');
+      writeFileSync(join(stage, 'run', '.containerenv'), '');
+      writeFileSync(
+        join(stage, 'root', '.qwen', 'settings.json'),
+        '{"apiKey":"leak"}\n',
+      );
+      writeFileSync(join(stage, 'home', 'node', '.ssh', 'id_rsa'), 'PRIVATE\n');
+      writeFileSync(join(stage, 'tmp', 'leftover.tmp'), 'junk\n');
+
+      const rootfsTar = join(root, 'golden-rootfs.tar');
+      const tarRes = spawnSync('tar', ['-cf', rootfsTar, '-C', stage, '.'], {
+        encoding: 'utf8',
+      });
+      expect(tarRes.status, tarRes.stderr).toBe(0);
+      const tarSha = sha256File(rootfsTar);
+
+      const inspectedManifest = join(root, 'golden-mkfs-seen.txt');
+      const fakeMkfs = join(root, 'fake-mkfs-golden');
+      writeExecutable(
+        fakeMkfs,
+        [
+          '#!/bin/sh',
+          'set -eu',
+          'TREE=""',
+          'OUT=""',
+          'while [ $# -gt 0 ]; do',
+          '  if [ "$1" = "-d" ]; then shift; TREE="$1"; else OUT="$1"; fi',
+          '  shift',
+          'done',
+          `find "$TREE" -mindepth 1 | sort | sed "s|^$TREE||" > "${inspectedManifest}"`,
+          'printf "golden-ext4-image-bytes\\n" > "$OUT"',
+        ].join('\n') + '\n',
+      );
+
+      const outImg = join(approved, 'golden-node22.ext4');
+      const manifestOut = join(approved, 'golden-node22.manifest.json');
+      const result = buildGoldenExt4Image({
+        sourceTarPath: rootfsTar,
+        expectedSourceSha256: tarSha,
+        outputImagePath: outImg,
+        manifestOutputPath: manifestOut,
+        approvedRoots: [approved],
+        vaultDir: vault,
+        imageSizeMib: 128,
+        mkfsExt4Bin: fakeMkfs,
+        tempParentDir: root,
+      });
+
+      expect(result.schemaVersion).toBe(GOLDEN_MANIFEST_SCHEMA);
+      expect(result.profile).toBe('standard');
+      expect(result.outputImagePath).toBe(outImg);
+      expect(result.manifestOutputPath).toBe(manifestOut);
+      expect(existsSync(outImg)).toBe(true);
+      expect(existsSync(manifestOut)).toBe(true);
+      expect(result.linkedBusyboxHelpers).toEqual([
+        '/usr/sbin/poweroff',
+        '/usr/sbin/reboot',
+      ]);
+      expect(result.verifiedTools.node).toBe('/usr/local/bin/node');
+      expect(result.verifiedTools.qwen).toBe('/usr/local/bin/qwen');
+      expect(result.verifiedTools.git).toBe('/usr/bin/git');
+      expect(result.verifiedTools.python3).toBe('/usr/bin/python3');
+      expect(result.verifiedTools.ip).toBe('/usr/sbin/ip');
+      expect(result.verifiedTools.poweroff).toBe('/usr/sbin/poweroff');
+      expect(result.injectedFiles.map((f) => f.target)).toEqual([
+        '/opt/qwen/guest-vsock.py',
+        '/opt/qwen/guest-runner.py',
+        '/opt/poc/init',
+        '/opt/qwen/guest-workload.py',
+      ]);
+
+      const seen = readFileSync(inspectedManifest, 'utf8').trim().split('\n');
+      expect(seen).toContain('/opt/qwen/guest-workload.py');
+      expect(seen).toContain('/opt/poc/init');
+      expect(seen).toContain('/work');
+      expect(seen).toContain('/usr/sbin/poweroff');
+      expect(seen).not.toContain('/etc/machine-id');
+      expect(seen).not.toContain('/var/lib/dbus/machine-id');
+      expect(seen).not.toContain('/etc/ssh/ssh_host_ed25519_key');
+      expect(seen).not.toContain('/var/lib/systemd/random-seed');
+      expect(seen).not.toContain('/.dockerenv');
+      expect(seen).not.toContain('/run/.containerenv');
+      expect(seen).not.toContain('/root/.qwen');
+      expect(seen).not.toContain('/home/node/.ssh');
+      expect(seen).not.toContain('/tmp/leftover.tmp');
+
+      const writtenManifest = JSON.parse(readFileSync(manifestOut, 'utf8'));
+      expect(writtenManifest.imageSha256).toBe(result.imageSha256);
+
+      // Missing required tool fails closed
+      const incompleteStage = join(root, 'incomplete-rootfs');
+      mkdirSync(join(incompleteStage, 'usr', 'bin'), { recursive: true });
+      writeExecutable(
+        join(incompleteStage, 'usr', 'bin', 'python3'),
+        '#!/bin/sh\n',
+      );
+      const incompleteTar = join(root, 'incomplete.tar');
+      spawnSync('tar', ['-cf', incompleteTar, '-C', incompleteStage, '.']);
+      expect(() =>
+        buildGoldenExt4Image({
+          sourceTarPath: incompleteTar,
+          outputImagePath: join(approved, 'should-fail.ext4'),
+          approvedRoots: [approved],
+          imageSizeMib: 64,
+          mkfsExt4Bin: fakeMkfs,
+          tempParentDir: root,
+        }),
+      ).toThrow(/missing required executables:.*node.*qwen/);
+      expect(existsSync(join(approved, 'should-fail.ext4'))).toBe(false);
+
+      // Hostile tar entries (.., absolute path, device node, symlink-then-write) fail closed
+      function writeSyntheticTar(targetPath, entries) {
+        const blocks = [];
+        for (const entry of entries) {
+          const hdr = Buffer.alloc(512, 0);
+          hdr.write(entry.name, 0, 100, 'utf8');
+          hdr.write('0000755\0', 100, 8, 'ascii');
+          hdr.write('0000000\0', 108, 8, 'ascii');
+          hdr.write('0000000\0', 116, 8, 'ascii');
+          const data = entry.data ? Buffer.from(entry.data) : Buffer.alloc(0);
+          const declaredSize = entry.declaredSize ?? data.length;
+          hdr.write(
+            `${declaredSize.toString(8).padStart(11, '0')}\0`,
+            124,
+            12,
+            'ascii',
+          );
+          hdr.write('00000000000\0', 136, 12, 'ascii');
+          hdr.fill(0x20, 148, 156);
+          hdr[156] = (entry.typeflag ?? '0').charCodeAt(0);
+          if (entry.linkname) {
+            hdr.write(entry.linkname, 157, 100, 'utf8');
+          }
+          hdr.write('ustar\0', 257, 6, 'ascii');
+          hdr.write('00', 263, 2, 'ascii');
+          let sum = 0;
+          for (let i = 0; i < 512; i += 1) sum += hdr[i];
+          hdr.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+          blocks.push(hdr);
+          if (data.length > 0) {
+            const pad = Buffer.alloc(Math.ceil(data.length / 512) * 512, 0);
+            data.copy(pad);
+            blocks.push(pad);
+          }
+        }
+        blocks.push(Buffer.alloc(1024, 0));
+        writeFileSync(targetPath, Buffer.concat(blocks));
+      }
+
+      const travTar = join(root, 'trav.tar');
+      writeSyntheticTar(travTar, [{ name: '../escape.txt', data: 'bad' }]);
+      expect(() => validateRootfsTarArchive(travTar)).toThrow(/path traversal/);
+
+      const absTar = join(root, 'abs.tar');
+      writeSyntheticTar(absTar, [{ name: '/etc/evil', data: 'bad' }]);
+      expect(() => validateRootfsTarArchive(absTar)).toThrow(/absolute/);
+
+      const devTar = join(root, 'dev.tar');
+      writeSyntheticTar(devTar, [{ name: 'dev/null', typeflag: '3' }]);
+      expect(() => validateRootfsTarArchive(devTar)).toThrow(
+        /disallowed special entry/,
+      );
+
+      const symWriteTar = join(root, 'symwrite.tar');
+      writeSyntheticTar(symWriteTar, [
+        { name: 'opt', typeflag: '2', linkname: outside },
+        { name: 'opt/pwned', typeflag: '0', data: 'bad' },
+      ]);
+      expect(() => validateRootfsTarArchive(symWriteTar)).toThrow(
+        /traverses symlink ancestor/,
+      );
+
+      const symHardlinkTar = join(root, 'symhardlink.tar');
+      writeSyntheticTar(symHardlinkTar, [
+        { name: 'opt', typeflag: '2', linkname: outside },
+        { name: 'alias', typeflag: '1', linkname: 'opt/target' },
+      ]);
+      expect(() => validateRootfsTarArchive(symHardlinkTar)).toThrow(
+        /hardlink target traverses symlink ancestor/,
+      );
+
+      const directSymHardlinkTar = join(root, 'direct-symhardlink.tar');
+      writeSyntheticTar(directSymHardlinkTar, [
+        { name: 'linkleaf', typeflag: '2', linkname: outside },
+        { name: 'alias', typeflag: '1', linkname: 'linkleaf' },
+      ]);
+      expect(() => validateRootfsTarArchive(directSymHardlinkTar)).toThrow(
+        /hardlink target traverses symlink ancestor/,
+      );
+
+      function makePaxRecord(key, value) {
+        const body = ` ${key}=${value}\n`;
+        let len = Buffer.byteLength(body, 'utf8') + 1;
+        while (Buffer.byteLength(`${len}${body}`, 'utf8') !== len) {
+          len = Buffer.byteLength(`${len}${body}`, 'utf8');
+        }
+        return `${len}${body}`;
+      }
+
+      const paxGlobalTar = join(root, 'pax-global.tar');
+      writeSyntheticTar(paxGlobalTar, [
+        {
+          name: 'pax_global_header',
+          typeflag: 'g',
+          data: makePaxRecord('path', '../evil.txt'),
+        },
+        { name: 'benign.txt', typeflag: '0', data: 'ok' },
+      ]);
+      expect(() => validateRootfsTarArchive(paxGlobalTar)).toThrow(
+        /PAX global header must not override path/,
+      );
+
+      // F1 regression: PAX global `size` shifts GNU tar stride to smuggle a char device
+      const paxGlobalSizeTar = join(root, 'pax-global-size.tar');
+      writeSyntheticTar(paxGlobalSizeTar, [
+        {
+          name: 'pax_global_header',
+          typeflag: 'g',
+          data: makePaxRecord('size', '512'),
+        },
+        { name: 'a.txt', typeflag: '0', data: '' },
+        { name: 'dev/mem', typeflag: '3', data: '' },
+      ]);
+      expect(() => validateRootfsTarArchive(paxGlobalSizeTar)).toThrow(
+        /PAX global header must not override size/,
+      );
+
+      // PAX global/per-file xattr & sparse extensions and malformed records fail closed
+      const paxXattrTar = join(root, 'pax-xattr.tar');
+      writeSyntheticTar(paxXattrTar, [
+        {
+          name: 'pax_x',
+          typeflag: 'x',
+          data: makePaxRecord('SCHILY.xattr.security.capability', 'cap_root'),
+        },
+        { name: 'bin/tool', typeflag: '0', data: 'ok' },
+      ]);
+      expect(() => validateRootfsTarArchive(paxXattrTar)).toThrow(
+        /disallowed key SCHILY\.xattr\.security\.capability/,
+      );
+
+      const paxSparseTar = join(root, 'pax-sparse.tar');
+      writeSyntheticTar(paxSparseTar, [
+        {
+          name: 'pax_x',
+          typeflag: 'x',
+          data: makePaxRecord('GNU.sparse.major', '1'),
+        },
+        { name: 'bin/tool', typeflag: '0', data: 'ok' },
+      ]);
+      expect(() => validateRootfsTarArchive(paxSparseTar)).toThrow(
+        /disallowed key GNU\.sparse\.major/,
+      );
+
+      const paxMalformedTar = join(root, 'pax-malformed.tar');
+      writeSyntheticTar(paxMalformedTar, [
+        { name: 'pax_x', typeflag: 'x', data: 'not-a-valid-pax-record\n' },
+        { name: 'a.txt', typeflag: '0', data: 'ok' },
+      ]);
+      expect(() => validateRootfsTarArchive(paxMalformedTar)).toThrow(
+        /malformed PAX record/,
+      );
+
+      const paxBadSizeTar = join(root, 'pax-bad-size.tar');
+      writeSyntheticTar(paxBadSizeTar, [
+        {
+          name: 'pax_x',
+          typeflag: 'x',
+          data: makePaxRecord('size', 'abc'),
+        },
+        { name: 'a.txt', typeflag: '0', data: 'ok' },
+      ]);
+      expect(() => validateRootfsTarArchive(paxBadSizeTar)).toThrow(
+        /invalid PAX size override/,
+      );
+
+      // Benign PAX global comment (e.g. git archive) and real tar --format=pax/ustar/gnu remain accepted
+      const paxBenignTar = join(root, 'pax-benign.tar');
+      writeSyntheticTar(paxBenignTar, [
+        {
+          name: 'pax_global_header',
+          typeflag: 'g',
+          data: makePaxRecord('comment', 'deadbeef01'),
+        },
+        { name: 'hello.txt', typeflag: '0', data: 'ok' },
+      ]);
+      expect(validateRootfsTarArchive(paxBenignTar).entryCount).toBe(1);
+      for (const fmt of ['ustar', 'pax', 'gnu']) {
+        const fmtTar = join(root, `benign-${fmt}.tar`);
+        const fmtRes = spawnSync(
+          'tar',
+          [`--format=${fmt}`, '-cf', fmtTar, '-C', stage, 'usr/bin/git'],
+          { encoding: 'utf8' },
+        );
+        if (fmtRes.status === 0) {
+          expect(validateRootfsTarArchive(fmtTar).entryCount).toBeGreaterThan(
+            0,
+          );
+        }
+      }
+
+      // B1 regression: dir (5), hardlink (1), symlink (2) with non-zero octal or
+      // per-file PAX size must NOT skip 512-byte payload blocks (matching GNU tar)
+      for (const [label, entry] of [
+        ['dir-size', { name: 'dev/', typeflag: '5', declaredSize: 512 }],
+        [
+          'hardlink-size',
+          {
+            name: 'hl',
+            typeflag: '1',
+            linkname: 'dev/',
+            declaredSize: 512,
+          },
+        ],
+        [
+          'symlink-size',
+          {
+            name: 'sl',
+            typeflag: '2',
+            linkname: 'dev/',
+            declaredSize: 512,
+          },
+        ],
+      ]) {
+        const b1Tar = join(root, `b1-${label}.tar`);
+        writeSyntheticTar(b1Tar, [
+          entry,
+          { name: 'dev/mem', typeflag: '3', data: '' },
+        ]);
+        expect(() => validateRootfsTarArchive(b1Tar), label).toThrow(
+          /disallowed special entry \(3\): dev\/mem/,
+        );
+      }
+
+      const paxDirSizeTar = join(root, 'b1-pax-dir-size.tar');
+      writeSyntheticTar(paxDirSizeTar, [
+        {
+          name: 'pax_x',
+          typeflag: 'x',
+          data: makePaxRecord('size', '512'),
+        },
+        { name: 'pdir/', typeflag: '5', declaredSize: 0 },
+        { name: 'dev/mem', typeflag: '3', data: '' },
+      ]);
+      expect(() => validateRootfsTarArchive(paxDirSizeTar)).toThrow(
+        /disallowed special entry \(3\): dev\/mem/,
+      );
+
+      // Benign directory with non-zero declared size still agrees with GNU tar (entryCount=1)
+      const benignDirSizeTar = join(root, 'benign-dir-size.tar');
+      writeSyntheticTar(benignDirSizeTar, [
+        { name: 'bdir/', typeflag: '5', declaredSize: 512 },
+      ]);
+      expect(validateRootfsTarArchive(benignDirSizeTar).entryCount).toBe(1);
+
+      // Ambiguous trailing-slash REGTYPE '0' with non-zero size fails closed
+      const v7DirTar = join(root, 'v7dir-nonzero.tar');
+      writeSyntheticTar(v7DirTar, [
+        { name: 'v7dir/', typeflag: '0', data: Buffer.alloc(512, 0x41) },
+      ]);
+      expect(() => validateRootfsTarArchive(v7DirTar)).toThrow(
+        /ambiguous trailing-slash regular entry/,
+      );
+
+      // Post-extraction defense-in-depth rejects any FIFO/device node in extractTree
+      const fifoTree = join(root, 'fifo-tree');
+      mkdirSync(fifoTree, { recursive: true });
+      const mkfifoRes = spawnSync('mkfifo', [join(fifoTree, 'evil.fifo')]);
+      if (mkfifoRes.status === 0) {
+        expect(() => assertCleanExtractedRootfsTree(fifoTree)).toThrow(
+          /disallowed fifo: evil\.fifo/,
+        );
+      }
+
+      const sparseTar = join(root, 'sparse.tar');
+      writeSyntheticTar(sparseTar, [
+        { name: 'weird.bin', typeflag: 'S', data: 'x' },
+      ]);
+      expect(() => validateRootfsTarArchive(sparseTar)).toThrow(
+        /disallowed special entry/,
+      );
+
+      const stackedPaxTar = join(root, 'stacked-pax.tar');
+      writeSyntheticTar(stackedPaxTar, [
+        {
+          name: 'pax_x1',
+          typeflag: 'x',
+          data: makePaxRecord('comment', 'first'),
+        },
+        {
+          name: 'pax_x2',
+          typeflag: 'x',
+          data: makePaxRecord('comment', 'second'),
+        },
+        { name: 'a.txt', typeflag: '0', data: 'ok' },
+      ]);
+      expect(() => validateRootfsTarArchive(stackedPaxTar)).toThrow(
+        /stacked metadata header/,
+      );
+
+      const badChecksumTar = join(root, 'bad-checksum.tar');
+      const badCsumHdr = Buffer.alloc(512, 0);
+      badCsumHdr.write('corrupt.bin', 0, 100, 'utf8');
+      badCsumHdr.write('0000644\0', 100, 8, 'ascii');
+      badCsumHdr.write('00000000000\0', 124, 12, 'ascii');
+      badCsumHdr.write('000001\0 ', 148, 8, 'ascii');
+      badCsumHdr[156] = '0'.charCodeAt(0);
+      writeFileSync(badChecksumTar, badCsumHdr);
+      expect(() => validateRootfsTarArchive(badChecksumTar)).toThrow(
+        /checksum mismatch/,
+      );
+
+      const truncTar = join(root, 'trunc.tar');
+      const truncHdr = Buffer.alloc(512, 0);
+      truncHdr.write('truncated.bin', 0, 100, 'utf8');
+      truncHdr.write('0000644\0', 100, 8, 'ascii');
+      truncHdr.write('00000002000\0', 124, 12, 'ascii'); // 1024 bytes declared, 0 present
+      truncHdr.fill(0x20, 148, 156);
+      truncHdr[156] = '0'.charCodeAt(0);
+      let truncSum = 0;
+      for (let i = 0; i < 512; i += 1) truncSum += truncHdr[i];
+      truncHdr.write(
+        `${truncSum.toString(8).padStart(6, '0')}\0 `,
+        148,
+        8,
+        'ascii',
+      );
+      writeFileSync(truncTar, truncHdr);
+      expect(() => validateRootfsTarArchive(truncTar)).toThrow(
+        /truncated tar archive entry payload/,
+      );
+
+      // Symlink inside rootfs pointing outside extractTree must never be followed during D8 scrub or tool verification
+      const escapeHostFile = join(outside, 'precious-host-file');
+      writeFileSync(escapeHostFile, 'keep-me');
+      const symlinkTree = join(root, 'symlink-tree');
+      mkdirSync(join(symlinkTree, 'usr', 'bin'), { recursive: true });
+      symlinkSync(outside, join(symlinkTree, 'etc'));
+      symlinkSync(escapeHostFile, join(symlinkTree, 'usr', 'bin', 'python3'));
+      sanitizeGoldenRootfsTree(symlinkTree);
+      expect(readFileSync(escapeHostFile, 'utf8')).toBe('keep-me');
+      expect(() =>
+        verifyGoldenRootfsTools(symlinkTree, { profile: 'minimal' }),
+      ).toThrow(/missing required executables/);
+
+      // CLI build-golden happy path and strict arg validation
+      const cliOut = join(approved, 'cli-golden.ext4');
+      const cliManifest = join(approved, 'cli-golden.json');
+      const cliRes = spawnSync(
+        process.execPath,
+        [
+          IMAGE_CLI,
+          'build-golden',
+          '--from-tar',
+          rootfsTar,
+          '--out',
+          cliOut,
+          '--manifest-out',
+          cliManifest,
+          '--approved-root',
+          approved,
+          '--size-mib',
+          '128',
+          '--mkfs-ext4-bin',
+          fakeMkfs,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(cliRes.status, cliRes.stderr).toBe(0);
+      const parsedCli = JSON.parse(cliRes.stdout);
+      expect(parsedCli.schemaVersion).toBe(GOLDEN_MANIFEST_SCHEMA);
+      expect(existsSync(cliOut)).toBe(true);
+      expect(existsSync(cliManifest)).toBe(true);
+
+      const badCli = spawnSync(
+        process.execPath,
+        [
+          IMAGE_CLI,
+          'build-golden',
+          '--from-tar',
+          rootfsTar,
+          '--from-docker-image',
+          'node:22-bookworm',
+          '--out',
+          join(approved, 'dup.ext4'),
+          '--approved-root',
+          approved,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(badCli.status).toBe(2);
+    },
+    20_000,
   );
 });
