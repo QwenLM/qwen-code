@@ -61,6 +61,8 @@ public enum SurfaceRegistry {
             Surface.INTERNAL, RuleClass.INTERNAL_CLIENT_FILES, EnumSet.of(Capability.INTERNAL_CLIENT_FILES_MCP)),
     INTERNAL_HARNESS_WORK_POLL(Method.POST, "/internal/managed-harness-work/v1/poll",
             Surface.INTERNAL, RuleClass.INTERNAL_HARNESS_WORK, EnumSet.of(Capability.HARNESS_WORK_POLL)),
+    INTERNAL_HARNESS_WORK_REPLY(Method.POST, "/internal/managed-harness-work/v1/requests/{requestId}:reply",
+            Surface.INTERNAL, RuleClass.INTERNAL_HARNESS_WORK, EnumSet.of(Capability.HARNESS_WORK_REPLY)),
     INTERNAL_SIDE_QUERY_INPUT(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}/side-queries/{queryId}/input",
             Surface.INTERNAL, RuleClass.INTERNAL_SIDE_QUERY, EnumSet.of(Capability.STORE_SIDE_QUERY)),
@@ -925,7 +927,7 @@ public enum SurfaceRegistry {
         STORE_SIDE_QUERY,
         CLIENT_FILES_REGISTER, CLIENT_FILES_UNREGISTER, CLIENT_FILES_STATUS, CLIENT_FILES_STREAM, CLIENT_FILES_RESPOND,
         INTERNAL_CLIENT_FILES_MCP,
-        HARNESS_WORK_POLL,
+        HARNESS_WORK_POLL, HARNESS_WORK_REPLY,
         MEMORY_STORE_CREATE, MEMORY_STORE_LIST, STORE_MEMORY_QUERY,
         SESSION_CONTEXT_USAGE, SESSION_MODEL_STATISTICS, SESSION_RESOURCES, SESSION_AGENT_TRACE,
         SESSION_ACTIVITY_STATS, SESSION_ACTIVITY,
@@ -1099,9 +1101,9 @@ public enum SurfaceRegistry {
          */
         INTERNAL_CLIENT_FILES,
         /**
-         * The Harness work poll: no actor or tenant; the Harness bearer token,
-         * capability digest and features are the only admission ({@code 403
-         * harness_work_poller_refused} without them).
+         * The Harness work poll and its request replies: no actor or tenant; the
+         * Harness bearer token (with the capability digest and features for a poll)
+         * is the only admission ({@code 403 harness_work_poller_refused} without it).
          */
         INTERNAL_HARNESS_WORK,
         /** Authenticated tenant actor, restricted to that actor's personal Store. */

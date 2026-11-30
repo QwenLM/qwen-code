@@ -16,7 +16,20 @@ public interface HarnessPlacementStore {
     public record Claim(Placement placement, long reservedUntil) {
     }
 
+    /**
+     * A placement with whether a work poller holds it, reached only through its poll, and whether that holder
+     * still counts as live: inside its claim reservation, or holding a live writer lease once it acquired.
+     */
+    public record Holder(Placement placement, boolean pullHeld, boolean live) {
+    }
+
     public Placement get(String tenant, String session);
+
+    /** The placement with its pull-held state; a null placement when the Session has none. */
+    public Holder holder(String tenant, String session);
+
+    /** This holder process's placement of the Session with this id, or null when it has none or the id is ambiguous. */
+    public Placement placementOf(String instance, String boot, String session);
 
     public boolean hasUnreleasedOwnership(String instance, String boot);
 
@@ -38,8 +51,15 @@ public interface HarnessPlacementStore {
     /** Records claim demand once and returns its age in database milliseconds. */
     public long recordDemand(String tenant, String session);
 
-    /** Takes over the placement for a poller and reserves the new placement for that poller alone. */
-    public Claim claim(String tenant, String session, Placement expected, String instance, String boot);
+    /**
+     * Takes over the placement for a poller and reserves the new placement for that poller alone; a pull-held claim
+     * is then reached only through the poller's own poll.
+     */
+    public Claim claim(String tenant, String session, Placement expected, String instance, String boot,
+            boolean pullHeld);
+
+    /** Whether this instance and boot hold a pull-held placement that has not been released. */
+    public boolean holdsPullHeld(String instance, String boot);
 
     /** Placed Sessions with claim demand, no live reservation and no live writer, oldest demand first. */
     public List<Placement> findClaimCandidates(int limit);

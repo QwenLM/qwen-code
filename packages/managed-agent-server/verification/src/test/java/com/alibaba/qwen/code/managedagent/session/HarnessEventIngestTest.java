@@ -197,6 +197,73 @@ class HarnessEventIngestTest {
     }
 
     @Test
+    void leavesACancelledTurnWithItsPullHolderAndPacesItsCancelDelivery() {
+        jdbc.update("UPDATE ma_session SET harness_instance_id = 'harness-b', harness_owner_boot_id = ?,"
+                + " harness_placement_epoch = 1, harness_placement_state = 'ACTIVE', is_harness_pull_held = 1"
+                + " WHERE session_id = ?", WRITER, sessionId);
+        jdbc.update("UPDATE ma_turn SET status = 'CANCELLING' WHERE turn_id = ?", turn.turnId());
+
+        assertThat(store.findDispatchable(now.get(), 10)).isEmpty();
+        assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), "canceller", Duration.ofMinutes(1))).isEmpty();
+        assertThat(store.findPullHeldCancels(now.get(), 10)).extracting(target -> target.turnId())
+                .containsExactly(turn.turnId());
+        assertThat(store.paceHeldCancel(TENANT, sessionId, turn.turnId(), Duration.ofSeconds(5))).isTrue();
+        assertThat(store.paceHeldCancel(TENANT, sessionId, turn.turnId(), Duration.ofSeconds(5))).isFalse();
+        assertThat(store.findPullHeldCancels(now.get(), 10)).isEmpty();
+        // The cancel's terminal still arrives through the holder's pusher.
+        assertThat(ingest(0, 1, null, text(1, "a")).cursor()).isEqualTo(1);
+
+        now.addAndGet(5_000);
+        assertThat(store.findPullHeldCancels(now.get(), 10)).hasSize(1);
+        assertThat(store.paceHeldCancel(TENANT, sessionId, turn.turnId(), Duration.ofSeconds(5))).isTrue();
+
+        // A released placement is no longer pull-held, so the take-back lane applies again.
+        jdbc.update("UPDATE ma_session SET harness_placement_state = 'RELEASED' WHERE session_id = ?", sessionId);
+        assertThat(store.findPullHeldCancels(now.get() + 5_000, 10)).isEmpty();
+        assertThat(store.findDispatchable(now.get(), 10)).hasSize(1);
+    }
+
+    @Test
+    void sweepsNoCancelOfAPullHolderWhoseLeaseLapsedAndRecoversItThroughDispatch() {
+        jdbc.update("UPDATE ma_session SET harness_instance_id = 'harness-b', harness_owner_boot_id = ?,"
+                + " harness_placement_epoch = 1, harness_placement_state = 'ACTIVE', is_harness_pull_held = 1"
+                + " WHERE session_id = ?", WRITER, sessionId);
+        jdbc.update("UPDATE ma_turn SET status = 'CANCELLING' WHERE turn_id = ?", turn.turnId());
+
+        now.addAndGet(61_000);
+        assertThat(store.findPullHeldCancels(now.get(), 10)).isEmpty();
+        assertThat(store.findDispatchable(now.get(), 10)).hasSize(1);
+        assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), "canceller", Duration.ofMinutes(1)))
+                .isPresent();
+    }
+
+    @Test
+    void handsAStreamSiteTurnToItsHolderOnlyFromTheLiveLeaseAtTheRecordedEpoch() {
+        now.addAndGet(61_000);
+        assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), "dispatcher-2", Duration.ofMinutes(1)))
+                .isPresent();
+
+        assertThat(store.recordStreamHandOff(TENANT, sessionId, turn.turnId(), "other", EPOCH, OWNER,
+                Duration.ofSeconds(60))).isFalse();
+        assertThat(store.recordStreamHandOff(TENANT, sessionId, turn.turnId(), "dispatcher-2", "epoch_0", OWNER,
+                Duration.ofSeconds(60))).isFalse();
+        jdbc.update("UPDATE ma_turn SET status = 'CANCELLING' WHERE turn_id = ?", turn.turnId());
+        assertThat(store.recordStreamHandOff(TENANT, sessionId, turn.turnId(), "dispatcher-2", EPOCH, OWNER,
+                Duration.ofSeconds(60))).isTrue();
+        TurnRecord handed = store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow();
+        assertThat(handed.dispatchOwner()).isEqualTo(OWNER);
+        assertThat(handed.dispatchLeaseUntil()).isEqualTo(now.get() + 60_000);
+        assertThat(ingest(0, 1, null, text(1, "a")).cursor()).isEqualTo(1);
+
+        now.addAndGet(61_000);
+        assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), "dispatcher-3", Duration.ofMinutes(1)))
+                .isPresent();
+        now.addAndGet(61_000);
+        assertThat(store.recordStreamHandOff(TENANT, sessionId, turn.turnId(), "dispatcher-3", EPOCH, OWNER,
+                Duration.ofSeconds(60))).isFalse();
+    }
+
+    @Test
     void keepsATurnCancelledBeforeItsAdmissionWithTheDispatcher() {
         String otherSession = store.insertSessionCommand(TENANT, "CREATE_SESSION", "create-other", "digest",
                 "qwen-code", null, null, List.of(), null).sessionId();

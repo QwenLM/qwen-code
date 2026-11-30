@@ -78,6 +78,28 @@ describe('SettingsSchema', () => {
     );
   });
 
+  it('declares default-on Web Shell sidebar entry switches', () => {
+    const { sidebar } = getSettingsSchema().ui.properties;
+    expect(sidebar).toMatchObject({
+      type: 'object',
+      category: 'UI',
+      showInDialog: false,
+    });
+    for (const key of [
+      'showPrWatches',
+      'showGoals',
+      'showArtifacts',
+    ] as const) {
+      expect(sidebar.properties?.[key]).toMatchObject({
+        type: 'boolean',
+        default: true,
+        category: 'UI',
+        requiresRestart: false,
+        showInDialog: true,
+      });
+    }
+  });
+
   describe('getSettingsSchema', () => {
     it('declares the operator-scoped model catalog refresh switch', () => {
       expect(getSettingsSchema().model.properties.catalogRefresh).toMatchObject(

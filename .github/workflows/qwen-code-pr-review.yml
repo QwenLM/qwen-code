@@ -1706,6 +1706,15 @@ jobs:
             local real_mv
             real_mv="$(command -v mv || echo mv)"
             export QWEN_CI_REAL_MV="$real_mv"
+            local real_mkdir
+            real_mkdir="$(command -v mkdir || echo mkdir)"
+            export QWEN_CI_REAL_MKDIR="$real_mkdir"
+            local real_chmod
+            real_chmod="$(command -v chmod || echo chmod)"
+            export QWEN_CI_REAL_CHMOD="$real_chmod"
+            local real_bwrap
+            real_bwrap="$(command -v bwrap || true)"
+            export QWEN_CI_REAL_BWRAP="$real_bwrap"
 
             export PATH="$proxy_bin:$PATH"
             unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
@@ -1722,6 +1731,56 @@ jobs:
           }
 
           configure_qwen_network
+
+          # Bind-mount $TMPDIR over /tmp on self-hosted runners so agents that
+          # hardcode /tmp/* paths write to NVMe scratch instead of exhausting
+          # the host's 1M-inode /tmp tmpfs. Omit --die-with-parent (PDEATHSIG
+          # kills on worker-thread exit) and --new-session. Run an inner
+          # `timeout` inside bwrap (without --foreground) so timeout expiration
+          # group-TERMs qwen and all descendants and escalates to SIGKILL;
+          # supersede_watcher walks up to 4 hops below attempt_pgid to signal
+          # this inner group as well.
+          REVIEW_TMP_ISOLATED=0
+          REVIEW_TMP_DIR=""
+          configure_review_tmp_isolation() {
+            REVIEW_TMP_ISOLATED=0
+            REVIEW_TMP_DIR=""
+            if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]; then
+              return 0
+            fi
+            local normalized_tmpdir="${TMPDIR:-}"
+            while [ -n "$normalized_tmpdir" ] && [ "$normalized_tmpdir" != "/" ] && [ "${normalized_tmpdir%/}" != "$normalized_tmpdir" ]; do
+              normalized_tmpdir="${normalized_tmpdir%/}"
+            done
+            case "$normalized_tmpdir" in
+              # Also reject /tmp/*: binding a child onto /tmp hides $TMPDIR.
+              '' | '/' | '/tmp' | '/tmp/'* | [!/]*)
+                echo "review_tmp_isolation=disabled (invalid_tmpdir)"
+                echo "::warning::review /tmp isolation disabled: TMPDIR='${TMPDIR:-}' is not a dedicated off-/tmp scratch path"
+                return 0
+                ;;
+            esac
+            if [ -L "$normalized_tmpdir" ] || [ ! -d "$normalized_tmpdir" ]; then
+              echo "review_tmp_isolation=disabled (non_directory_tmpdir)"
+              echo "::warning::review /tmp isolation disabled: TMPDIR='${normalized_tmpdir}' is not a plain directory"
+              return 0
+            fi
+            if [ -z "${QWEN_CI_REAL_BWRAP:-}" ] || [ ! -x "${QWEN_CI_REAL_BWRAP}" ]; then
+              echo "review_tmp_isolation=disabled (bwrap_missing)"
+              echo "::warning::review /tmp isolation disabled: bubblewrap ('bwrap') is not available on this self-hosted runner"
+              return 0
+            fi
+            if "${QWEN_CI_REAL_BWRAP}" --dev-bind / / --bind "$normalized_tmpdir" /tmp --chdir "$PWD" --setenv TMPDIR "$normalized_tmpdir" -- true; then
+              REVIEW_TMP_ISOLATED=1
+              REVIEW_TMP_DIR="$normalized_tmpdir"
+              echo "review_tmp_isolation=bwrap (${REVIEW_TMP_DIR} -> /tmp)"
+            else
+              echo "review_tmp_isolation=disabled (bwrap_probe_failed)"
+              echo "::warning::review /tmp isolation disabled: bwrap probe failed on this self-hosted runner"
+            fi
+          }
+
+          configure_review_tmp_isolation
 
           case "$TIMEOUT_MINUTES" in
             ''|*[!0-9]*)
@@ -2208,6 +2267,34 @@ jobs:
             # Turn command parsing off around the agent and nothing else. The
             # token is random per attempt, so no output the agent produces can
             # guess it and re-enable parsing early.
+            local tmp_bwrap=()
+            local outer_timeout="$attempt_timeout"
+            if [ "${REVIEW_TMP_ISOLATED:-0}" -eq 1 ]; then
+              if [ -L "$REVIEW_TMP_DIR" ] || { [ -e "$REVIEW_TMP_DIR" ] && [ ! -d "$REVIEW_TMP_DIR" ]; }; then
+                echo "::warning::review /tmp isolation repairing tampered TMPDIR='${REVIEW_TMP_DIR}' before attempt"
+                "${QWEN_CI_REAL_RM:-rm}" -f -- "$REVIEW_TMP_DIR" 2>/dev/null || true
+              fi
+              if [ ! -L "$REVIEW_TMP_DIR" ] \
+                && { [ -d "$REVIEW_TMP_DIR" ] || "${QWEN_CI_REAL_MKDIR:-mkdir}" -p -m 700 -- "$REVIEW_TMP_DIR"; } \
+                && [ ! -L "$REVIEW_TMP_DIR" ] \
+                && [ -d "$REVIEW_TMP_DIR" ] \
+                && "${QWEN_CI_REAL_CHMOD:-chmod}" 700 "$REVIEW_TMP_DIR"; then
+                # Give the outer timeout 30s headroom past the inner timeout's
+                # 10s SIGKILL grace so the inner timeout (leading its own
+                # process group inside bwrap) group-TERMs qwen and all
+                # descendants and finishes its SIGKILL escalation first;
+                # supersede_watcher walks up to 4 hops below attempt_pgid to
+                # reach this inner group too.
+                outer_timeout=$(( attempt_timeout + 30 ))
+                tmp_bwrap=(
+                  "${QWEN_CI_REAL_BWRAP}" --dev-bind / / --bind "$REVIEW_TMP_DIR" /tmp --chdir "$PWD" --setenv TMPDIR "$REVIEW_TMP_DIR" --
+                  "${QWEN_CI_REAL_TIMEOUT:-timeout}" --kill-after=10s "${attempt_timeout}s"
+                )
+              else
+                set -e
+                fail "review /tmp isolation could not restore plain 0700 scratch directory: ${REVIEW_TMP_DIR}" 1 "infra"
+              fi
+            fi
             local stop_token
             stop_token="qwen-review-stop-$("${QWEN_CI_REAL_DATE:-date}" +%s%N)-${RANDOM}${RANDOM}"
             echo "::stop-commands::${stop_token}"
@@ -2229,7 +2316,9 @@ jobs:
             GITHUB_ENV="$PROXY_BIN/decoy.github-env" \
             GITHUB_OUTPUT="$PROXY_BIN/decoy.github-output" \
             GITHUB_STEP_SUMMARY="$PROXY_BIN/decoy.github-step-summary" \
-            timeout --kill-after=10s "${attempt_timeout}s" qwen \
+            timeout --kill-after=10s "${outer_timeout}s" \
+              ${tmp_bwrap[@]+"${tmp_bwrap[@]}"} \
+              qwen \
               --auth-type openai \
               --approval-mode yolo \
               "${MODEL_ARGS[@]}" \
@@ -2544,8 +2633,43 @@ jobs:
               # (R23-2) — and kill is a builtin, so no plant can shadow it.
               attempt_pgid="$("${QWEN_CI_REAL_PGREP:-pgrep}" -U "$("${QWEN_CI_REAL_ID:-id}" -u)" -P "$$" -f "${REVIEW_URL}($|[^0-9])" 2>/dev/null || true)"
               attempt_pgid="${attempt_pgid%%$'\n'*}"
+              # When /tmp isolation wraps qwen with an inner `timeout` inside
+              # bwrap (without --foreground), that inner timeout (or its child)
+              # leads its own process group below attempt_pgid (outer timeout
+              # -> bwrap -> inner timeout -> qwen). Walk up to 4 hops strictly
+              # inside attempt_pgid's subtree before sending TERM so both TERM
+              # and KILL reach qwen and its descendants while staying scoped to
+              # this shell's own attempt (R25-1 / R23-2).
+              local inner_pgids=()
+              if [ -n "$attempt_pgid" ]; then
+                local _uid _parent _child
+                local _frontier=("$attempt_pgid")
+                local _next=()
+                _uid="$("${QWEN_CI_REAL_ID:-id}" -u)"
+                for _ in 1 2 3 4; do
+                  _next=()
+                  for _parent in ${_frontier[@]+"${_frontier[@]}"}; do
+                    while IFS= read -r _child; do
+                      case "$_child" in ''|*[!0-9]*) continue ;; esac
+                      if kill -0 -- "-${_child}" 2>/dev/null; then
+                        inner_pgids+=("$_child")
+                      fi
+                      _next+=("$_child")
+                    done < <("${QWEN_CI_REAL_PGREP:-pgrep}" -U "$_uid" -P "$_parent" 2>/dev/null || true)
+                  done
+                  [ "${#_next[@]}" -gt 0 ] || break
+                  _frontier=("${_next[@]}")
+                done
+              fi
               "${QWEN_CI_REAL_PKILL:-pkill}" -U "$("${QWEN_CI_REAL_ID:-id}" -u)" -P "$$" -TERM -f "${REVIEW_URL}($|[^0-9])" 2>/dev/null || true
+              local _ipgid
+              for _ipgid in ${inner_pgids[@]+"${inner_pgids[@]}"}; do
+                kill -TERM -- "-${_ipgid}" 2>/dev/null || true
+              done
               "${QWEN_CI_REAL_SLEEP:-sleep}" 15
+              for _ipgid in ${inner_pgids[@]+"${inner_pgids[@]}"}; do
+                kill -KILL -- "-${_ipgid}" 2>/dev/null || true
+              done
               if [ -n "$attempt_pgid" ]; then
                 kill -KILL -- "-${attempt_pgid}" 2>/dev/null || true
               fi
@@ -3370,6 +3494,26 @@ jobs:
           esac
           if rm -rf -- "$REVIEW_SCRATCH"; then
             echo 'Removed job-owned review scratch directory'
+          elif [ ! -L "$REVIEW_SCRATCH" ] && [ -d "$REVIEW_SCRATCH" ]; then
+            if rt_real="$(realpath -- "$RUNNER_TEMP" 2>/dev/null)" \
+              && scratch_real="$(realpath -- "$REVIEW_SCRATCH" 2>/dev/null)" \
+              && [ "$scratch_real" != "${rt_real%/}/qwen-review-scratch.${suffix}" ]; then
+              echo '::warning::Refusing to repair review scratch directory: path resolved outside runner temp'
+            else
+              chmod -R u+rwX "$REVIEW_SCRATCH" 2>/dev/null || true
+              if rm -rf -- "$REVIEW_SCRATCH"; then
+                echo 'Removed job-owned review scratch directory after repairing read-only permissions'
+              elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null \
+                && {
+                  sudo -n find "$REVIEW_SCRATCH" -exec chown -h "$(id -u):$(id -g)" {} + 2>/dev/null || true
+                  sudo -n chmod -R u+rwX "$REVIEW_SCRATCH" 2>/dev/null || true
+                  rm -rf -- "$REVIEW_SCRATCH"
+                }; then
+                echo 'Removed job-owned review scratch directory after sudo ownership/permission repair'
+              else
+                echo '::error::Could not remove job-owned review scratch directory'
+              fi
+            fi
           else
             echo '::error::Could not remove job-owned review scratch directory'
           fi
