@@ -405,6 +405,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     evidence: 'docs:packages/web-shell/README.md',
   },
   workspace_settings: NO_MANAGED_EQUIVALENT('no Managed settings route'),
+  workspace_model_preferences: NO_MANAGED_EQUIVALENT(
+    'no Managed model preferences route',
+  ),
   workspace_permissions: NO_MANAGED_EQUIVALENT('no Managed permissions route'),
   workspace_voice: NO_MANAGED_EQUIVALENT('no Managed voice route'),
   workspace_voice_transcription: NO_MANAGED_EQUIVALENT(
@@ -700,9 +703,11 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   // Internal relay MCP leg the Hosted Harness connects back to, behind the
   // relay credential, never a client capability.
   'INTERNAL_CLIENT_FILES_MCP',
-  // Internal work poll the Hosted Harness calls with its bearer token to
-  // claim released Sessions, never a client capability.
+  // Internal work poll and request replies the Hosted Harness calls with its
+  // bearer token to claim released Sessions and answer requests for the ones
+  // it holds, never a client capability.
   'HARNESS_WORK_POLL',
+  'HARNESS_WORK_REPLY',
   // Internal writer and publication routes: between the control plane and its
   // own stores, behind writer credentials, never a client capability.
   'PUB_ADMISSION_PREPARE',
