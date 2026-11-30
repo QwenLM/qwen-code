@@ -1374,6 +1374,23 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         return openStream(source, ref, lastEventId, eventEpoch);
     }
 
+    @Override
+    public void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
+            String eventEpoch, long afterSequence) {
+        requireShellApproval(sessions.requireSession(tenantId, sessionId));
+        // Like an observed stream, a push follows the attachment that admitted the Turn and never loads one.
+        HarnessSessionRef ref = attachments.get(attachmentKey(tenantId, sessionId));
+        if (ref == null) {
+            throw new IllegalStateException("Original Harness attachment is unavailable");
+        }
+        try {
+            client().pushEvents(ref, turnId, promptId, eventEpoch, afterSequence);
+        } catch (HostedHarnessGenerationException error) {
+            adoptGeneration(error);
+            throw error;
+        }
+    }
+
     private SourceStream openStream(HostedHarnessClient source, HarnessSessionRef ref,
             long lastEventId, String eventEpoch) {
         HarnessEventStream stream = source.streamEvents(

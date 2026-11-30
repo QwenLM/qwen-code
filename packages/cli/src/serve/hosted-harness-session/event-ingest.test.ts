@@ -9,8 +9,13 @@ import {
   type ManagedEventIngestReceipt,
   type ManagedEventIngestRequest,
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
+import express from 'express';
+import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
-import { startHostedEventIngest } from './event-ingest.js';
+import {
+  registerHostedEventPushRoute,
+  startHostedEventIngest,
+} from './event-ingest.js';
 import type { HostedSession } from './session-state.js';
 
 const PROMPT = '11111111-1111-4111-8111-111111111111';
@@ -226,5 +231,88 @@ describe('startHostedEventIngest', () => {
       end: 'parked',
     });
     expect(session.streams.size).toBe(0);
+  });
+});
+
+describe('POST /session/:id/events/push', () => {
+  function app(session: HostedSession) {
+    const server = express();
+    server.use(express.json());
+    registerHostedEventPushRoute(
+      server,
+      new Map([['session-1', session]]),
+      'epoch_1',
+    );
+    return server;
+  }
+
+  const push = (session: HostedSession, body: Record<string, unknown>) =>
+    request(app(session))
+      .post('/session/session-1/events/push')
+      .set('X-Qwen-Client-Id', 'client-1')
+      .send({
+        turnId: 'turn_1',
+        promptId: PROMPT,
+        eventEpoch: 'epoch_1',
+        afterSequence: 1,
+        ...body,
+      });
+
+  it("starts a pusher from the cursor and replaces the prompt's earlier one", async () => {
+    const { session, requests } = fixture(3, [settled]);
+    Object.assign(session, { clientId: 'client-1' });
+    const earlier = { stop: vi.fn() };
+    session.eventIngests = new Map([[PROMPT, earlier as never]]);
+
+    const response = await push(session, {});
+
+    expect(response.status).toBe(202);
+    expect(response.body).toEqual({ accepted: true, promptId: PROMPT });
+    expect(earlier.stop).toHaveBeenCalled();
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0]).toMatchObject({
+      eventEpoch: 'epoch_1',
+      turnId: 'turn_1',
+      promptId: PROMPT,
+      afterSequence: 1,
+      throughSequence: 3,
+    });
+  });
+
+  it('refuses another client, another epoch, a cursor past the journal and a bad body', async () => {
+    const { session, requests } = fixture(3, []);
+    Object.assign(session, { clientId: 'client-1' });
+
+    const foreign = await request(app(session))
+      .post('/session/session-1/events/push')
+      .set('X-Qwen-Client-Id', 'client-2')
+      .send({});
+    expect(foreign.status).toBe(404);
+    expect((await push(session, { eventEpoch: 'epoch_0' })).body.code).toBe(
+      'hosted_event_epoch_mismatch',
+    );
+    expect((await push(session, { afterSequence: 4 })).body.code).toBe(
+      'invalid_event_cursor',
+    );
+    for (const invalid of [
+      { turnId: '' },
+      { promptId: 'not-a-uuid' },
+      { afterSequence: -1 },
+      { afterSequence: 1.5 },
+    ])
+      expect((await push(session, invalid)).body.code).toBe(
+        'invalid_hosted_event_delivery',
+      );
+    expect(requests).toHaveLength(0);
+    expect(session.eventIngests).toBeUndefined();
+  });
+
+  it('refuses a Session without a Session Store', async () => {
+    const { session } = fixture(3, []);
+    Object.assign(session, { clientId: 'client-1', stores: undefined });
+
+    expect((await push(session, {})).body.code).toBe(
+      'hosted_event_ingest_unavailable',
+    );
   });
 });

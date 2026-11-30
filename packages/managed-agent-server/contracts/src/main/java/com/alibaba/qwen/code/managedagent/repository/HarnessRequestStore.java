@@ -17,7 +17,8 @@ public interface HarnessRequestStore {
     public record Reply(int status, Map<String, String> headers, byte[] body) {
     }
 
-    public record Request(String tenantId, String sessionId, String requestId, long deadline, Exchange exchange) {
+    public record Request(String tenantId, String sessionId, String requestId, long placementEpoch, long deadline,
+            Exchange exchange) {
     }
 
     /** {@code delivered} is false only when no poll ever received the item, so its holder never ran it. */
@@ -27,8 +28,14 @@ public interface HarnessRequestStore {
     /** Queues an exchange for the expected placement's holder until a database-time deadline. */
     public Request enqueue(Placement expected, String requestId, Exchange exchange, long timeoutMillis);
 
-    /** Hands a holder boot its pending items within their deadline, oldest first, each to one poll only. */
-    public List<Request> deliver(String bootId, int limit);
+    /**
+     * Hands a holder boot its pending items within their deadline, oldest first, each to one poll only. Bodies
+     * stay within {@code maxBodyBytes}, except that the first item is always handed over.
+     */
+    public List<Request> deliver(String bootId, int limit, long maxBodyBytes);
+
+    /** Returns delivered items that never left in a poll reply, so the boot's next poll receives them. */
+    public void undeliver(String bootId, List<Request> requests);
 
     /** Records the holder boot's first reply to a delivered item within its deadline. */
     public boolean reply(String tenant, String requestId, String bootId, Reply reply);
