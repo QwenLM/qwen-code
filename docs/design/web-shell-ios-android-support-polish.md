@@ -85,6 +85,40 @@ When the inset is `0` (desktop, keyboard closed, Android `resizes-content`, pinc
 zoom) every expression degenerates to exactly the current geometry: `calc(50% -
 0px/2)` = `50%`, `min(85dvh, 100dvh - 16px)` = `85dvh`.
 
+#### Height-cap closure (review R1-1)
+
+Centering alone regresses any dialog taller than the visible band: the box is
+centered in `[0, 100dvh - inset]`, so a taller box puts its header above the top
+of the screen. Three-arm real-browser evidence (839px viewport, keyboard top
+437.5px, 90vh content): pre-PR geometry y=41.95 with the bottom occluded;
+centering without an inset-aware cap y=-158.8 (header lost); with the cap y=8,
+bottom 429.5, fully above the keyboard. The closure:
+
+- `DialogContent` itself gains
+  `max-h-[calc(100dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px)_-_16px)]`
+  and `overflow-y-auto`, so consumers without their own cap fit the band and
+  scroll instead of overflowing.
+- Ten consumers override `max-h` via `className` (twMerge keeps the consumer's
+  cap); each subtracts the inset: ExtensionsManagerPage, AgentCreatePage,
+  SkillInstallDialog, ManagedPermissionRulesDialog, ManagedExtensionsManagerPage,
+  ManagedSessionWorktrees, ManagedSurfaceDecisionsDialog,
+  ManagedArtifactLibraryPage, ManagedToolResultPanel, ManagedSideQueryPanel.
+- Tailwind v4 utilities are layered; CSS-module rules are unlayered and win over
+  the primitive's layered cap. Module caps on dialog content must therefore be
+  inset-aware themselves: DialogShell and the expanded editor already are;
+  `LiveVoiceButton.module.css` `.dialog` gains the inset term. Consumers using
+  utility `h-[…]` (ManagedTerminalPanel, ManagedTaskPanel, ManagedChildSessionView,
+  ManagedDiagnosticsPanel) are constrained by the primitive's `max-height`, which
+  beats `height` regardless of layer order.
+- A closure pin (`dialog-keyboard-centering.test.ts`) asserts every override site
+  carries the inset term and the old literal is gone, so reverting any single
+  site turns the suite red.
+
+The expanded-editor e2e also measures the focused state directly: with the
+keyboard up and the expanded textarea holding focus, both the dialog box and the
+textarea box must clear the keyboard top (measured: dialog y=8 bottom=429.5,
+textarea bottom=417.5, keyboard top 437.5).
+
 ### iOS Add-to-Home-Screen metadata
 
 Add to `index.html`, next to the manifest link:
@@ -136,6 +170,17 @@ Add to `index.html`, next to the manifest link:
 - `packages/web-shell/client/index.html`
 - `packages/web-shell/client/index-html.test.ts`
 - `packages/web-shell/client/e2e/web-shell.composer.mobile.spec.ts`
+- `packages/web-shell/client/live/LiveVoiceButton.module.css`
+- `packages/web-shell/client/components/extensions/ExtensionsManagerPage.tsx`
+- `packages/web-shell/client/components/agents/AgentCreatePage.tsx`
+- `packages/web-shell/client/components/skills/SkillInstallDialog.tsx`
+- `packages/web-shell/client/components/managed/ManagedPermissionRulesDialog.tsx`
+- `packages/web-shell/client/components/managed/ManagedExtensionsManagerPage.tsx`
+- `packages/web-shell/client/components/managed/ManagedSessionWorktrees.tsx`
+- `packages/web-shell/client/components/managed/ManagedSurfaceDecisionsDialog.tsx`
+- `packages/web-shell/client/components/managed/ManagedArtifactLibraryPage.tsx`
+- `packages/web-shell/client/components/managed/ManagedToolResultPanel.tsx`
+- `packages/web-shell/client/components/managed/ManagedSideQueryPanel.tsx`
 
 ## Constraints and Risks
 
@@ -153,24 +198,34 @@ Add to `index.html`, next to the manifest link:
 
 ## Validation Plan
 
-- Unit: updated DialogShell source pins (fullscreen and normal caps include the
-  inset term); a PostCSS pin for `.mobileExpandedEditor` in `ChatEditor.css.test.ts`;
-  a `dialog-keyboard-centering.test.ts` drift guard keeping both primitives on the
-  identical inset-aware centering expression; an `index-html.test.ts` document
+- Unit: updated DialogShell source pins (both fullscreen pairs and normal caps
+  include the inset term); a PostCSS pin for `.mobileExpandedEditor` in
+  `ChatEditor.css.test.ts`; a `dialog-keyboard-centering.test.ts` guard keeping
+  both primitives on the identical inset-aware centering expression, the
+  primitive's own cap, and every `max-h` override site (ten consumers plus the
+  LiveVoiceButton module cap) inset-aware; an `index-html.test.ts` document
   contract for the apple metas and the apple-touch-icon target (file committed,
   title equal to manifest `short_name`).
-- E2E (`mobile-chromium`, `@smoke` also on `mobile-webkit`): with the test software
-  keyboard open, the expanded editor dialog's bottom edge stays at or above the
-  keyboard top, its textarea center passes an `elementFromPoint` hit test, and
-  closing the keyboard re-centers the dialog. A baseline dry-run must show the
-  dialog occluded before the fix.
+- E2E (`mobile-chromium`; the PR CI smoke shards run `--grep @smoke` across all
+  projects, including `mobile-webkit`): with the test software keyboard open, the
+  expanded editor dialog's bottom edge stays at or above the keyboard top, its
+  textarea center passes an `elementFromPoint` hit test, the focused-state boxes
+  of both dialog and textarea clear the keyboard top, and closing the keyboard
+  re-centers the dialog. A baseline dry-run must show the dialog occluded before
+  the fix.
+- Tall-dialog A/B (disposable probe, real App + portal sync): pre-PR geometry,
+  centering without the inset cap (header lost above the screen top), and the
+  capped head geometry, measured on one harness.
 - `npm run build && npm run typecheck`, targeted vitest suites, lint and format.
 
 ## Acceptance Criteria
 
 - With the simulated keyboard open on a mobile project, the expanded editor dialog
-  is fully above the keyboard band and its textarea is tappable; with the keyboard
-  closed it re-centers on the full viewport.
+  is fully above the keyboard band and its textarea is tappable, including while
+  the textarea itself holds focus; with the keyboard closed it re-centers on the
+  full viewport.
+- A dialog taller than the visible band keeps its header on screen (primitive cap
+  plus inset-aware consumer caps); no consumer cap reverts silently.
 - With inset `0`, dialog geometry is unchanged from the baseline (no desktop
   regression).
 - `index.html` ships the apple-touch-icon link and the four metas; the icon route

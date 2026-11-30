@@ -72,6 +72,34 @@ inset 为 `0` 时（桌面、键盘收起、Android `resizes-content`、捏合�
 都精确退化为当前几何：`calc(50% - 0px/2)` = `50%`，`min(85dvh, 100dvh - 16px)` =
 `85dvh`。
 
+#### 高度上限闭环（评审 R1-1）
+
+只做居中会回归任何高于可见带的对话框：盒子在 `[0, 100dvh - inset]` 内居中，更高的
+盒子会把头部顶出屏幕上沿。三臂真实浏览器证据（839px 视口、键盘顶 437.5px、90vh
+内容）：PR 前几何 y=41.95、底部被遮；只居中而无 inset 感知上限 y=-158.8（头部丢
+失）；加上限后 y=8、底边 429.5，完整位于键盘之上。闭环如下：
+
+- `DialogContent` 原语自身新增
+  `max-h-[calc(100dvh_-_var(--web-shell-visual-viewport-inset-bottom,0px)_-_16px)]`
+  与 `overflow-y-auto`，无自带上限的消费者也能落进可见带，超出时滚动而非溢出。
+- 十个消费者经 `className` 覆盖 `max-h`（twMerge 保留消费者侧上限），逐一减去
+  inset：ExtensionsManagerPage、AgentCreatePage、SkillInstallDialog、
+  ManagedPermissionRulesDialog、ManagedExtensionsManagerPage、
+  ManagedSessionWorktrees、ManagedSurfaceDecisionsDialog、
+  ManagedArtifactLibraryPage、ManagedToolResultPanel、ManagedSideQueryPanel。
+- Tailwind v4 工具类在层内，CSS Module 规则在层外、压过原语的层内上限。因此对话框
+  内容上的 module 上限必须自身 inset 感知：DialogShell 与展开编辑器已是；
+  `LiveVoiceButton.module.css` 的 `.dialog` 补上 inset 项。使用工具类 `h-[…]` 的
+  消费者（ManagedTerminalPanel、ManagedTaskPanel、ManagedChildSessionView、
+  ManagedDiagnosticsPanel）由原语 `max-height` 约束——max-height 优先于 height，
+  与层序无关。
+- 闭环钉（`dialog-keyboard-centering.test.ts`）断言每个覆盖点都带 inset 项且旧字面
+  量已消失，回退任何单点都会打红套件。
+
+展开编辑器 e2e 同时直接测量聚焦态：键盘打开且展开 textarea 持有焦点时，对话框与
+textarea 两个盒子都必须越过键盘顶（实测：对话框 y=8 底边=429.5，textarea 底边
+=417.5，键盘顶 437.5）。
+
 ### iOS「添加到主屏幕」元数据
 
 在 `index.html` 的 manifest link 旁新增：
@@ -115,6 +143,17 @@ inset 为 `0` 时（桌面、键盘收起、Android `resizes-content`、捏合�
 - `packages/web-shell/client/index.html`
 - `packages/web-shell/client/index-html.test.ts`
 - `packages/web-shell/client/e2e/web-shell.composer.mobile.spec.ts`
+- `packages/web-shell/client/live/LiveVoiceButton.module.css`
+- `packages/web-shell/client/components/extensions/ExtensionsManagerPage.tsx`
+- `packages/web-shell/client/components/agents/AgentCreatePage.tsx`
+- `packages/web-shell/client/components/skills/SkillInstallDialog.tsx`
+- `packages/web-shell/client/components/managed/ManagedPermissionRulesDialog.tsx`
+- `packages/web-shell/client/components/managed/ManagedExtensionsManagerPage.tsx`
+- `packages/web-shell/client/components/managed/ManagedSessionWorktrees.tsx`
+- `packages/web-shell/client/components/managed/ManagedSurfaceDecisionsDialog.tsx`
+- `packages/web-shell/client/components/managed/ManagedArtifactLibraryPage.tsx`
+- `packages/web-shell/client/components/managed/ManagedToolResultPanel.tsx`
+- `packages/web-shell/client/components/managed/ManagedSideQueryPanel.tsx`
 
 ## 约束与风险
 
@@ -128,20 +167,27 @@ inset 为 `0` 时（桌面、键盘收起、Android `resizes-content`、捏合�
 
 ## 验证计划
 
-- 单元：更新 DialogShell 源码钉（全屏与普通上限均含 inset 项）；
+- 单元：更新 DialogShell 源码钉（两个全屏对与普通上限均含 inset 项）；
   `ChatEditor.css.test.ts` 中 `.mobileExpandedEditor` 的 PostCSS 钉；
-  `dialog-keyboard-centering.test.ts` 漂移守卫，保持两个原语使用同一 inset 感知居中
-  表达式；`index-html.test.ts` 的 apple meta 与 apple-touch-icon 目标文档契约（文件
-  已提交、title 等于 manifest `short_name`）。
-- E2E（`mobile-chromium`，`@smoke` 同时在 `mobile-webkit`）：测试软键盘打开时，展
-  开编辑器对话框底边保持在键盘顶边之上，textarea 中心通过 `elementFromPoint` 命中
-  测试；收起键盘后对话框重新居中。基线 dry-run 必须显示修复前对话框被遮挡。
+  `dialog-keyboard-centering.test.ts` 守卫，保持两个原语使用同一 inset 感知居中表
+  达式、原语自身上限，以及每个 `max-h` 覆盖点（十个消费者加 LiveVoiceButton module
+  上限）inset 感知；`index-html.test.ts` 的 apple meta 与 apple-touch-icon 目标文档
+  契约（文件已提交、title 等于 manifest `short_name`）。
+- E2E（`mobile-chromium`；PR CI smoke shard 以 `--grep @smoke` 跑全部 project，含
+  `mobile-webkit`）：测试软键盘打开时，展开编辑器对话框底边保持在键盘顶边之上，
+  textarea 中心通过 `elementFromPoint` 命中测试，聚焦态下对话框与 textarea 两个盒
+  子都越过键盘顶；收起键盘后对话框重新居中。基线 dry-run 必须显示修复前对话框被
+  遮挡。
+- 高对话框 A/B（一次性探针，真实 App + portal 同步）：PR 前几何、只居中无 inset
+  上限（头部顶出屏幕上沿）、加上限的 head 几何，在同一 harness 上测量。
 - `npm run build && npm run typecheck`、定向 vitest 套件、lint 与 format。
 
 ## 验收标准
 
 - 移动 project 下模拟键盘打开时，展开编辑器对话框完整位于键盘带之上且 textarea
-  可点按；键盘收起后在完整视口重新居中。
+  可点按，包括 textarea 自身持有焦点时；键盘收起后在完整视口重新居中。
+- 高于可见带的对话框头部保持在屏幕内（原语上限加 inset 感知的消费者上限）；任何
+  消费者上限的回退都会打红套件。
 - inset 为 `0` 时对话框几何与基线一致（无桌面回归）。
 - `index.html` 携带 apple-touch-icon link 与四个 meta；图标路由免 bearer 提供。
 - 定向单元套件与移动 e2e 组通过；build 与 typecheck 绿。

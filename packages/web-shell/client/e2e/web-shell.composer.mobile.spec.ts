@@ -1596,6 +1596,26 @@ test('expanded editor dialog stays above the software keyboard @smoke', async ({
   ).toBe(true);
   await page.touchscreen.tap(center.x, center.y);
   await expect(expanded).toBeFocused();
+  // The state the fix exists for: the expanded textarea itself holds focus
+  // while the keyboard is up. Measure both boxes, not just the container.
+  const focusedDialogBox = (await dialog.boundingBox())!;
+  const focusedTextBox = (await expanded.boundingBox())!;
+  console.log(
+    `[focused-keyboard-geometry] ${JSON.stringify({
+      viewport: await page.evaluate(() => window.innerHeight),
+      keyboardTop: TEST_KEYBOARD_TOP,
+      dialog: focusedDialogBox,
+      textarea: focusedTextBox,
+    })}`,
+  );
+  expect(focusedDialogBox.y).toBeGreaterThanOrEqual(0);
+  expect(focusedDialogBox.y + focusedDialogBox.height).toBeLessThanOrEqual(
+    TEST_KEYBOARD_TOP,
+  );
+  expect(focusedTextBox.y).toBeGreaterThanOrEqual(focusedDialogBox.y);
+  expect(focusedTextBox.y + focusedTextBox.height).toBeLessThanOrEqual(
+    TEST_KEYBOARD_TOP,
+  );
 });
 
 test('expanded editor dialog re-centers when the keyboard closes @smoke', async ({

@@ -304,4 +304,10 @@ describe('DialogShell', () => {
       /@supports \(height: 100dvh\) \{ \.viewportPanel \{ max-height: min\(80dvh, calc\(100dvh - 48px - var\(--web-shell-visual-viewport-inset-bottom, 0px\)\)\); \}/,
     );
   });
+
+  it('reserves the inset in the base vh fullscreen pair too', () => {
+    expect(normalizedCss()).toMatch(
+      /\.viewportPanel\[data-fullscreen\] \{ height: calc\(100vh - 32px - var\(--web-shell-visual-viewport-inset-bottom, 0px\)\); max-height: calc\(100vh - 32px - var\(--web-shell-visual-viewport-inset-bottom, 0px\)\); \}/,
+    );
+  });
 });
