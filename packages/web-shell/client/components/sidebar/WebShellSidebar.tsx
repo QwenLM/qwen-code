@@ -3442,13 +3442,14 @@ export function WebShellSidebar({
       workspaceQualifiedRestCoreEnabled,
     ],
   );
-  // Worktree-bound and Live sessions stay where they are; the daemon refuses
+  // Archived, worktree-bound and Live sessions stay where they are; the daemon refuses
   // the rest of its unsupported cases with a reason the dialog shows.
   const getMoveTargets = useCallback(
     (session: DaemonSessionSummary) => {
       if (
         !sessionMoveEnabled ||
         !sessionActionItems.has('move') ||
+        session.isArchived === true ||
         session.worktree ||
         session.sourceType === 'qwen-live'
       ) {
