@@ -416,6 +416,7 @@ type ChatEditorTestProps = {
   onAttachmentsChange?: (hasAttachments: boolean) => void;
   onStartNewSessionSuggestion?: () => void;
   onSkillsOpenChange?: (open: boolean) => void;
+  addMenuScopeKey?: string;
   newSessionSuggestion?: { isVisible: boolean; classifiedInput: string } | null;
   skills?: Array<{ name: string; description: string }>;
   commands?: Array<{ name: string }>;
@@ -33065,6 +33066,8 @@ describe('App session callbacks', () => {
     });
     const { rerender } = renderApp({ skillsRequireSession: true });
     await flush();
+    const menuScopeBefore = testState.latestChatEditorProps?.addMenuScopeKey;
+    expect(menuScopeBefore).toBeDefined();
     act(() => testState.latestChatEditorProps?.onSkillsOpenChange?.(true));
     await flush();
     expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
@@ -33093,6 +33096,9 @@ describe('App session callbacks', () => {
     ).toEqual(new Set(['session-1']));
     expect(mockWorkspaceActions.loadSkillsStatus).not.toHaveBeenCalled();
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(testState.latestChatEditorProps?.addMenuScopeKey).toBe(
+      menuScopeBefore,
+    );
   });
 
   it('reuses the session a Skills menu is preparing for a prompt sent meanwhile', async () => {

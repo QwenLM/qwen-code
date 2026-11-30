@@ -1269,6 +1269,42 @@ describe('ChatEditor add menu (+)', () => {
     expect(trigger(container)).toBeNull();
   });
 
+  it('keeps the skills submenu open when the draft materializes its session', async () => {
+    const props = {
+      visibleToolbarActions: ['addMenu' as const],
+      addMenuScopeKey: 'draft-scope',
+      skills: [{ name: 'session-skill', description: 'Session skill' }],
+      onSkillsOpenChange: vi.fn(),
+    };
+    const container = renderChatEditor({
+      ...props,
+      sessionId: undefined,
+      atWorkspaceCwd: undefined,
+    });
+    const portalRoot = await openAddSubmenu(
+      container,
+      'composer-add-menu-skills',
+    );
+    const item = () =>
+      portalRoot.querySelector('[data-testid="composer-add-menu-skills-item"]');
+    expect(item()).not.toBeNull();
+
+    rerenderChatEditor(container, {
+      ...props,
+      sessionId: 'session-1',
+      atWorkspaceCwd: '/work/b',
+    });
+    expect(item()).not.toBeNull();
+
+    rerenderChatEditor(container, {
+      ...props,
+      addMenuScopeKey: 'session-1',
+      sessionId: 'session-1',
+      atWorkspaceCwd: '/work/b',
+    });
+    expect(item()).toBeNull();
+  });
+
   it('discards a pending file picker when the composer owner changes', async () => {
     const container = renderChatEditor({
       visibleToolbarActions: ['addMenu'],

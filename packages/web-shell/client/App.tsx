@@ -5506,6 +5506,41 @@ export function App({
         ? connection.workspaceCwd
         : resolveWorkspaceMaintenanceTargetCwd()))
     : undefined;
+  // The add menu remounts when its composer scope changes, which closes an open
+  // submenu. A draft's first session allocation must keep the menu in place, so
+  // remember the scope the draft used before that allocation.
+  const composerMaterializedSessionRef = useRef<string | undefined>(undefined);
+  const composerDraftMenuScopeKeyRef = useRef<string | undefined>(undefined);
+  const composerDraftMenuEpochRef = useRef(0);
+  const composerPreviousSessionForMenuRef = useRef(connection.sessionId);
+  if (
+    connection.sessionId === undefined &&
+    composerPreviousSessionForMenuRef.current !== undefined
+  ) {
+    composerDraftMenuEpochRef.current += 1;
+  }
+  composerPreviousSessionForMenuRef.current = connection.sessionId;
+  if (connection.sessionId === undefined) {
+    composerDraftMenuScopeKeyRef.current = JSON.stringify([
+      null,
+      composerWorkspaceCwd ?? null,
+      composerDraftMenuEpochRef.current,
+    ]);
+    composerMaterializedSessionRef.current = undefined;
+  } else if (connection.sessionId !== composerMaterializedSessionRef.current) {
+    composerMaterializedSessionRef.current = undefined;
+  }
+  const composerMenuScopeKey =
+    connection.sessionId !== undefined &&
+    connection.sessionId === composerMaterializedSessionRef.current
+      ? (composerDraftMenuScopeKeyRef.current ?? 'draft')
+      : connection.sessionId === undefined
+        ? JSON.stringify([
+            null,
+            composerWorkspaceCwd ?? null,
+            composerDraftMenuEpochRef.current,
+          ])
+        : JSON.stringify([connection.sessionId, composerWorkspaceCwd ?? null]);
   const modelPickerScope = useMemo(
     () => ({
       sessionId: connection.sessionId,
@@ -14091,6 +14126,7 @@ export function App({
             },
             onSessionAllocated: (sessionId) => {
               draftMaterializedSessionIdRef.current = sessionId;
+              composerMaterializedSessionRef.current = sessionId;
               // A still-armed /clear carry wins over the fresh prompt title;
               // do not register a provisional title it would have to undo.
               const carryWillApply =
@@ -29886,6 +29922,7 @@ export function App({
                         workspaceFeaturesEnabled={workspaceContextActive}
                         visibleToolbarActions={visibleComposerToolbarActions}
                         composerProps={{
+                          addMenuScopeKey: composerMenuScopeKey,
                           liveVoicePortalContainer:
                             liveVoiceSlot ?? liveVoicePageSlot,
                           compactOverlays: compactComposerOverlays,
