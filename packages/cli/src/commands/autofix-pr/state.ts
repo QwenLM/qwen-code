@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import {
@@ -32,8 +33,10 @@ import {
   isOwnerRepo,
   normalizeGhHostForUrl,
 } from '../review/lib/gh.js';
-import { git, gitOpt, repoRoot } from '../review/lib/git.js';
+import { GIT_TIMEOUT_MS, git, gitOpt, repoRoot } from '../review/lib/git.js';
 import { normalizeSegment } from '../review/lib/remote-match.js';
+import { sanitizedGitEnv } from '../review/lib/worktree.js';
+import { AutofixPrRefusal } from './refusal.js';
 
 export const REPLY_MARKER = '<!-- qwen-autofix-pr:v1 -->';
 
@@ -53,6 +56,15 @@ export interface AutofixPrState {
   baseRefName: string;
   branch: string;
   worktreePath: string;
+  /** `prepare --in-place`: the watch fixes in the user's own checkout of
+   * the head branch — `worktreePath` is that checkout and `branch` the head
+   * branch itself. Attended, foreground only, and no helper ever discards what
+   * the checkout holds; one-shot unless `inPlaceWatch` / `watch` records
+   * scheduled rounds. */
+  inPlace?: true;
+  /** `prepare --in-place --watch`: records that the start consented to
+   * scheduled in-place rounds so `schedule` refuses one-shot in-place states. */
+  inPlaceWatch?: true;
   viewer: string;
   prAuthor: string;
   lastKnownHeadSha: string;
@@ -75,6 +87,11 @@ export interface AutofixPrState {
   handledConflictSha?: string | null;
   /** Pushes made by this watch. */
   pushCount?: number;
+  /** The current round's successful push (`push` sets it tied to the round's
+   * prepared snapshot `roundId`; `withKnownHead` clears it whenever a head
+   * is adopted from elsewhere). `reply` requires `lastPush` to match both
+   * `head` and the round's snapshot before resolving review threads. */
+  lastPush?: { sha: string; snapshotRoundId: string };
   /** Head SHA the last round summary was posted for. */
   summarizedSha?: string;
   /** Whether the PR author could push to the base repository (`prepare`). */
@@ -95,12 +112,47 @@ export interface AutofixPrState {
   watch?: AutofixPrWatchOptions;
   /** What rounds left for a person, newest last, for `status`. */
   needsHuman?: NeedsHumanItem[];
+  /** The `needsHuman` lines a summary that reached the PR has reported, and
+   * the head it reported them on. Kept apart from `needsHuman`, which is
+   * recorded before any POST so `status` survives a later failure: this one
+   * advances only on a delivered (or adopted) summary, so a report that never
+   * arrived stays due on the next run. */
+  reportedNeedsHuman?: { sha: string; texts: string[] };
   /** When `prepare` made this state (ISO 8601): a gate cursor older than
    * it is a former watch's, which `status` does not report. */
   preparedAt?: string;
   /** Set by a `cleanup` that kept the worktree: the watch is over, and the
    * helpers of its rounds refuse until a start (`prepare`) resumes it. */
   ended?: { at: string; reason: string };
+  /** Checks a round saw failing and has not seen pass since, written by
+   * `snapshot`: the budget of fix pushes per failing check (Section 10). */
+  failingChecks?: FailingCheck[];
+}
+
+export interface FailingCheck {
+  /** The check across its attempts: app, workflow, trigger and name. */
+  identity: string;
+  /** Its name, as the round reports it. */
+  check: string;
+  /** The head a round last saw it fail on. */
+  head: string;
+  /** Heads of this watch's own pushes it failed on again since a round
+   * first saw it fail. */
+  pushes: number;
+  /** The latest push of the watch the record counts from: only a push the
+   * watch made after this one spends another, so a return to an earlier
+   * push does not count twice. */
+  lastPush?: string;
+  /** Heads the count has no result for yet — still running, or not
+   * answered — oldest first, each with the record's `pushes` once that
+   * read counted: a pass found there later leaves only the pushes counted
+   * since. */
+  unanswered?: UnansweredHead[];
+}
+
+export interface UnansweredHead {
+  sha: string;
+  pushes: number;
 }
 
 export interface AutofixPrWatchOptions {
@@ -108,6 +160,9 @@ export interface AutofixPrWatchOptions {
   every: number;
   /** False with `--no-reply`: rounds record what they handled, posting nothing. */
   reply: boolean;
+  /** False with `--no-resolve`: rounds reply without resolving review threads;
+   * absent in states written before thread resolution (treated as true). */
+  resolve?: boolean;
   /** The user's instructions for every round, on one line; '' for none. */
   instructions: string;
   /** The task that drives the watch, minted by every `schedule`: the gate of
@@ -142,6 +197,9 @@ export interface PendingPost {
   bodyHash: string;
   /** The head the reply was posted on: a summary reports that head's push. */
   sha: string;
+  /** For a summary: the `needsHuman` lines its body reports, so adopting it
+   * marks exactly those as reported, never a later plan's. */
+  needsHuman?: string[];
 }
 
 /**
@@ -180,7 +238,49 @@ export function rerunFloors(state: {
 }
 
 /** Pushes one watch may make before it stops (Section 10 of the design). */
-export const MAX_PUSHES = 10;
+export const MAX_PUSHES = 20;
+
+/** Pushes of a watch a check may go on failing across before a round
+ * leaves it for a person instead of fixing it again (Section 10). */
+export const MAX_CHECK_FIX_PUSHES = 3;
+
+/** Checks `failingChecks` keeps, the most recently added last. */
+export const MAX_FAILING_CHECKS = 100;
+
+/**
+ * The state with `head` as the head the watch knows. A head the watch did
+ * not push is someone else's: it gives every check its fix pushes back,
+ * counted again from the watch's latest push (Section 10) — whether or not
+ * a round ever reads it, as one a fix merged in before pushing.
+ */
+export function withKnownHead(
+  state: AutofixPrState,
+  head: string,
+): AutofixPrState {
+  // Adopting a head from outside `push` invalidates any earlier round's push
+  // evidence so a branch rollback to a previously pushed SHA cannot pass for
+  // a push made by the current round.
+  let base = state;
+  if (head !== state.lastKnownHeadSha && state.lastPush !== undefined) {
+    const { lastPush: _dropped, ...rest } = state;
+    base = rest;
+  }
+  if (base.pushedShas.includes(head) || !base.failingChecks?.length) {
+    return { ...base, lastKnownHeadSha: head };
+  }
+  const lastPush = base.pushedShas.at(-1);
+  return {
+    ...base,
+    lastKnownHeadSha: head,
+    failingChecks: base.failingChecks.map((record) => ({
+      identity: record.identity,
+      check: record.check,
+      head: record.head,
+      pushes: 0,
+      ...(lastPush === undefined ? {} : { lastPush }),
+    })),
+  };
+}
 
 /** Key of one failed attempt of a check on a head, as the gate cursor keys it. */
 export function checkAttemptKey(
@@ -251,6 +351,10 @@ export interface AutofixPrPaths {
   /** The attempt of a fix agent running in the background (`fix-start`). */
   fixPath: string;
   branch: string;
+  /** Where an in-place prepare fetches the PR head: outside refs/heads (no
+   * branch of the watch's own) and private — the user's concurrent fetches
+   * rewrite FETCH_HEAD in the shared checkout. Only in-place uses it. */
+  headRef: string;
 }
 
 /**
@@ -589,6 +693,22 @@ export function assertPositiveInteger(value: number, what: string): void {
   }
 }
 
+/**
+ * The paths a helper operates on once it has read the state: the watch's
+ * files under `root`, and — for an in-place watch — the user's checkout
+ * and head branch the state names, not the worktree path the PR number
+ * alone derives.
+ */
+export function statePaths(
+  root: string,
+  state: AutofixPrState,
+): AutofixPrPaths {
+  const paths = autofixPrPaths(root, state.prNumber);
+  return state.inPlace
+    ? { ...paths, worktreePath: state.worktreePath, branch: state.branch }
+    : paths;
+}
+
 export function autofixPrPaths(root: string, prNumber: number): AutofixPrPaths {
   // The number goes into file names, the branch name and `refs/pull/<n>/head`.
   assertPositiveInteger(prNumber, 'PR number');
@@ -606,6 +726,7 @@ export function autofixPrPaths(root: string, prNumber: number): AutofixPrPaths {
     instructionsPath: join(tmp, `autofix-pr-${prNumber}-instructions.txt`),
     fixPath: join(tmp, `autofix-pr-${prNumber}-fix.json`),
     branch: `qwen-autofix/pr-${prNumber}`,
+    headRef: `refs/qwen-autofix/pr-${prNumber}/head`,
   };
 }
 
@@ -750,7 +871,8 @@ function isPendingPost(value: unknown): value is PendingPost {
     (post.where === 'summary' || Number.isInteger(post.where)) &&
     isStringList(post.handled) &&
     typeof post.bodyHash === 'string' &&
-    typeof post.sha === 'string'
+    typeof post.sha === 'string' &&
+    (post.needsHuman === undefined || isStringList(post.needsHuman))
   );
 }
 
@@ -834,6 +956,19 @@ export function stateDefect(state: AutofixPrState): string | null {
   ) {
     return 'pushCount';
   }
+  if (
+    state.lastPush !== undefined &&
+    !(
+      typeof state.lastPush === 'object' &&
+      state.lastPush !== null &&
+      typeof state.lastPush.sha === 'string' &&
+      SHA_RE.test(state.lastPush.sha) &&
+      typeof state.lastPush.snapshotRoundId === 'string' &&
+      state.lastPush.snapshotRoundId.length > 0
+    )
+  ) {
+    return 'lastPush';
+  }
   // `schedule` puts these into the scheduled task's prompt.
   if (state.watch !== undefined && !isWatchOptions(state.watch)) {
     return 'watch';
@@ -846,6 +981,18 @@ export function stateDefect(state: AutofixPrState): string | null {
     )
   ) {
     return 'needsHuman';
+  }
+  if (
+    state.reportedNeedsHuman !== undefined &&
+    !(
+      typeof state.reportedNeedsHuman === 'object' &&
+      state.reportedNeedsHuman !== null &&
+      typeof state.reportedNeedsHuman.sha === 'string' &&
+      SHA_RE.test(state.reportedNeedsHuman.sha) &&
+      isStringList(state.reportedNeedsHuman.texts)
+    )
+  ) {
+    return 'reportedNeedsHuman';
   }
   if (state.preparedAt !== undefined && typeof state.preparedAt !== 'string') {
     return 'preparedAt';
@@ -861,7 +1008,48 @@ export function stateDefect(state: AutofixPrState): string | null {
   ) {
     return 'ended';
   }
+  if (
+    state.failingChecks !== undefined &&
+    !(
+      Array.isArray(state.failingChecks) &&
+      state.failingChecks.every(isFailingCheck)
+    )
+  ) {
+    return 'failingChecks';
+  }
+  if (state.inPlace !== undefined && state.inPlace !== true) {
+    return 'inPlace';
+  }
+  if (state.inPlaceWatch !== undefined && state.inPlaceWatch !== true) {
+    return 'inPlaceWatch';
+  }
   return null;
+}
+
+function isFailingCheck(value: unknown): value is FailingCheck {
+  const check = value as FailingCheck | null;
+  return (
+    typeof check === 'object' &&
+    check !== null &&
+    typeof check.identity === 'string' &&
+    typeof check.check === 'string' &&
+    typeof check.head === 'string' &&
+    Number.isInteger(check.pushes) &&
+    check.pushes >= 0 &&
+    SHA_RE.test(check.head) &&
+    (check.lastPush === undefined || SHA_RE.test(check.lastPush)) &&
+    (check.unanswered === undefined ||
+      (Array.isArray(check.unanswered) &&
+        check.unanswered.every(
+          (entry: UnansweredHead | null) =>
+            typeof entry === 'object' &&
+            entry !== null &&
+            typeof entry.sha === 'string' &&
+            SHA_RE.test(entry.sha) &&
+            Number.isInteger(entry.pushes) &&
+            entry.pushes >= 0,
+        )))
+  );
 }
 
 function isWatchOptions(value: unknown): value is AutofixPrWatchOptions {
@@ -871,6 +1059,7 @@ function isWatchOptions(value: unknown): value is AutofixPrWatchOptions {
     watch !== null &&
     WATCH_INTERVALS.includes(watch.every) &&
     typeof watch.reply === 'boolean' &&
+    (watch.resolve === undefined || typeof watch.resolve === 'boolean') &&
     typeof watch.instructions === 'string' &&
     watch.instructions.length <= MAX_INSTRUCTIONS_CHARS &&
     // A prompt is one line, and says what it shows.
@@ -925,14 +1114,30 @@ export function readState(statePath: string): AutofixPrState | null {
   }
   // The fields these hold, and nothing else: what reaches `status`, a
   // rebuilt state and the next write is what the helpers wrote.
-  const { watch, ended, needsHuman } = parsed;
+  const {
+    watch,
+    ended,
+    needsHuman,
+    reportedNeedsHuman,
+    failingChecks,
+    lastPush,
+  } = parsed;
   return {
     ...parsed,
+    ...(lastPush
+      ? {
+          lastPush: {
+            sha: lastPush.sha,
+            snapshotRoundId: lastPush.snapshotRoundId,
+          },
+        }
+      : {}),
     ...(watch
       ? {
           watch: {
             every: watch.every,
             reply: watch.reply,
+            ...(watch.resolve !== undefined ? { resolve: watch.resolve } : {}),
             instructions: watch.instructions,
             ...(watch.task !== undefined ? { task: watch.task } : {}),
           },
@@ -946,6 +1151,35 @@ export function readState(statePath: string): AutofixPrState | null {
             at,
             text,
           })),
+        }
+      : {}),
+    ...(reportedNeedsHuman
+      ? {
+          reportedNeedsHuman: {
+            sha: reportedNeedsHuman.sha,
+            texts: [...reportedNeedsHuman.texts],
+          },
+        }
+      : {}),
+    ...(failingChecks
+      ? {
+          failingChecks: failingChecks.map(
+            ({ identity, check, head, pushes, lastPush, unanswered }) => ({
+              identity,
+              check,
+              head,
+              pushes,
+              ...(lastPush === undefined ? {} : { lastPush }),
+              ...(unanswered === undefined
+                ? {}
+                : {
+                    unanswered: unanswered.map(({ sha, pushes }) => ({
+                      sha,
+                      pushes,
+                    })),
+                  }),
+            }),
+          ),
         }
       : {}),
   };
@@ -1137,7 +1371,19 @@ export function withWatchLock<T>(
     id: randomUUID(),
   } satisfies LockToken);
   const pending = `${lockPath}.${randomUUID()}`;
-  writeFileSync(pending, token, { flag: 'wx' });
+  try {
+    writeFileSync(pending, token, { flag: 'wx' });
+  } catch (err) {
+    // No directory to hold the lock: no watch was ever prepared here, or
+    // its files were removed since. `prepare` makes the directory first.
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new AutofixPrRefusal(
+        'not_prepared',
+        `PR #${prNumber} is not prepared here; run \`qwen autofix-pr prepare ${prNumber} --repo <owner>/<repo>\` first.`,
+      );
+    }
+    throw err;
+  }
   try {
     for (let attempt = 0; ; attempt += 1) {
       if (takeLock(pending, lockPath, token)) break;
@@ -1169,7 +1415,8 @@ export function withWatchLock<T>(
         if (breakStaleLock(lockPath, held, pending)) break;
         continue;
       }
-      throw new Error(
+      throw new AutofixPrRefusal(
+        'busy',
         `another autofix-pr helper is working on PR #${prNumber}; run one at a time (a lock left by a helper that was killed expires after ${LOCK_STALE_MS / 60_000} minutes, or \`qwen autofix-pr cleanup ${prNumber} --force\` removes it).`,
       );
     }
@@ -1279,11 +1526,175 @@ export function requireState(
 ): AutofixPrState {
   const state = readState(statePath);
   if (!state) {
-    throw new Error(
+    throw new AutofixPrRefusal(
+      'not_prepared',
       `PR #${prNumber} is not prepared here; run \`qwen autofix-pr prepare ${prNumber} --repo <owner>/<repo>\` first.`,
     );
   }
+  if (state.prNumber !== prNumber) {
+    throw new Error(
+      `PR #${prNumber}'s state file (${statePath}) records PR #${state.prNumber}; delete ${statePath} and run prepare again.`,
+    );
+  }
   return state;
+}
+
+const WATCH_TRACK_MAX_BUFFER = 64 * 1024 * 1024;
+
+function watchTrackGitEnv(): NodeJS.ProcessEnv {
+  return {
+    ...sanitizedGitEnv(),
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_LITERAL_PATHSPECS: '0',
+    GIT_GLOB_PATHSPECS: '0',
+    GIT_NOGLOB_PATHSPECS: '0',
+  };
+}
+
+export function watchFilePathspecs(prNumber: number): string[] {
+  return [
+    `:(icase,glob).qwen/tmp/autofix-pr-${prNumber}-*`,
+    `:(icase,glob).qwen/tmp/autofix-pr-${prNumber}.lock*`,
+    `:(icase).qwen/tmp/autofix-pr-${prNumber}`,
+  ];
+}
+
+function isWatchFilePath(entry: string, prNumber: number): boolean {
+  const lower = entry.toLowerCase();
+  const base = `.qwen/tmp/autofix-pr-${prNumber}`;
+  return (
+    lower.startsWith(`${base}-`) ||
+    lower.startsWith(`${base}.lock`) ||
+    lower === base ||
+    lower.startsWith(`${base}/`)
+  );
+}
+
+function throwTrackedWatchFiles(
+  checkout: string,
+  prNumber: number,
+  tracked: string[],
+): never {
+  const shown =
+    tracked.length > 3
+      ? `${tracked.slice(0, 3).join(', ')}, +${tracked.length - 3} more`
+      : tracked.join(', ');
+  throw new Error(
+    `PR #${prNumber}'s watch file(s) are tracked by git in ${checkout} (${shown}); remove them from the branch before starting --in-place.`,
+  );
+}
+
+/**
+ * Refuse when any watch file of this PR is tracked in the local git index
+ * (state, history, gate cursor, instructions, replies, lock/lock-break, or
+ * worktree entry under `.qwen/tmp/autofix-pr-<n>*`). Uses sanitized git env,
+ * explicit pathspec-magic env resets, and `GIT_TIMEOUT_MS`; fails closed on
+ * any git error.
+ */
+export function assertWatchFilesNotTracked(
+  checkout: string,
+  prNumber: number,
+): void {
+  const res = spawnSync(
+    'git',
+    ['-C', checkout, 'ls-files', '-z', '--', ...watchFilePathspecs(prNumber)],
+    {
+      encoding: 'utf8',
+      maxBuffer: WATCH_TRACK_MAX_BUFFER,
+      timeout: GIT_TIMEOUT_MS,
+      env: watchTrackGitEnv(),
+    },
+  );
+  if (res.error || res.status !== 0) {
+    throw new Error(
+      `git cannot check whether PR #${prNumber}'s watch files are tracked in ${checkout}; fix the repository before starting --in-place.`,
+    );
+  }
+  const tracked = (res.stdout ?? '').split('\0').filter((e) => e !== '');
+  if (tracked.length > 0) {
+    throwTrackedWatchFiles(checkout, prNumber, tracked);
+  }
+}
+
+function listTreeEntries(
+  checkout: string,
+  treeish: string,
+  prNumber: number,
+  pathPrefix?: string,
+  recursive = false,
+): Array<{ type: string; name: string }> {
+  const args = ['-C', checkout, 'ls-tree'];
+  if (recursive) args.push('-r');
+  args.push('-z', treeish);
+  if (pathPrefix !== undefined) args.push('--', pathPrefix);
+  const res = spawnSync('git', args, {
+    encoding: 'utf8',
+    maxBuffer: WATCH_TRACK_MAX_BUFFER,
+    timeout: GIT_TIMEOUT_MS,
+    env: watchTrackGitEnv(),
+  });
+  if (res.error || res.status !== 0) {
+    throw new Error(
+      `git cannot check whether PR #${prNumber}'s head (${treeish}) tracks watch files in ${checkout}; fix the repository before continuing --in-place.`,
+    );
+  }
+  const entries: Array<{ type: string; name: string }> = [];
+  for (const record of (res.stdout ?? '').split('\0')) {
+    if (!record) continue;
+    const tab = record.indexOf('\t');
+    if (tab === -1) continue;
+    const meta = record.slice(0, tab).split(' ');
+    entries.push({ type: meta[1] ?? '', name: record.slice(tab + 1) });
+  }
+  return entries;
+}
+
+/**
+ * Refuse when the fetched PR head tree tracks any watch file of this PR.
+ * Walks root -> `.qwen/` -> `tmp/` case-insensitively without `ls-tree`
+ * pathspec magic (which git `ls-tree` rejects), so a behind checkout or an
+ * in-place fast-forward can never materialize a forged watch file from the
+ * PR branch.
+ */
+export function assertTreeHasNoWatchFiles(
+  checkout: string,
+  prNumber: number,
+  treeish: string,
+): void {
+  const top = listTreeEntries(checkout, treeish, prNumber);
+  const qwenDirs = top.filter(
+    (e) => e.type === 'tree' && e.name.toLowerCase() === '.qwen',
+  );
+  if (qwenDirs.length === 0) return;
+  const tracked: string[] = [];
+  for (const qwen of qwenDirs) {
+    const insideQwen = listTreeEntries(
+      checkout,
+      treeish,
+      prNumber,
+      `${qwen.name}/`,
+    );
+    const tmpDirs = insideQwen.filter(
+      (e) => e.type === 'tree' && basename(e.name).toLowerCase() === 'tmp',
+    );
+    for (const tmp of tmpDirs) {
+      const files = listTreeEntries(
+        checkout,
+        treeish,
+        prNumber,
+        `${tmp.name}/`,
+        true,
+      );
+      for (const f of files) {
+        if (isWatchFilePath(f.name, prNumber)) {
+          tracked.push(f.name);
+        }
+      }
+    }
+  }
+  if (tracked.length > 0) {
+    throwTrackedWatchFiles(checkout, prNumber, tracked);
+  }
 }
 
 /** `--task` of a round's helpers: the scheduled task that woke the round. */
@@ -1308,14 +1719,16 @@ export function taskArg(argv: Record<string, unknown>): string | undefined {
 export function assertWatching(state: AutofixPrState, task?: string): void {
   // First: a stopped watch says so to whichever session asks.
   if (state.ended) {
-    throw new Error(
+    throw new AutofixPrRefusal(
+      'watch_stopped',
       `PR #${state.prNumber}'s watch was stopped (${state.ended.reason}); ` +
         `its worktree was kept. Start it again with /autofix-pr ${state.prNumber}.`,
     );
   }
   assertOwnedBySession(state);
   if (task !== undefined && state.watch?.task !== task) {
-    throw new Error(
+    throw new AutofixPrRefusal(
+      'task_replaced',
       `task ${task} no longer drives PR #${state.prNumber}'s watch; ` +
         `delete the task whose gate has --task ${task}` +
         (state.watch?.task
@@ -1332,15 +1745,39 @@ export function ghNotFound(err: unknown): boolean {
   return /\(HTTP 404\)/.test(typeof stderr === 'string' ? stderr : '');
 }
 
+export function isTakeOver(
+  state: Pick<AutofixPrState, 'sessionId'>,
+  takeOver?: boolean,
+): boolean {
+  return takeOver === true && state.sessionId !== currentSessionId();
+}
+
+export function repositoryMismatchMessage(
+  state: Pick<AutofixPrState, 'host' | 'owner' | 'repo'>,
+  prNumber: number,
+  host: string,
+  repo: string,
+): string {
+  const watched = `${state.host}/${state.owner}/${state.repo}`;
+  return (
+    `PR #${prNumber} here is a watch of ${watched}, not ${host}/${repo}. ` +
+    `Run \`qwen autofix-pr cleanup ${prNumber}\` first.`
+  );
+}
+
 export function assertOwnedBySession(state: AutofixPrState): void {
   const sessionId = currentSessionId();
   if (state.sessionId !== sessionId) {
-    throw new Error(
+    const takeOverCommand = state.watch
+      ? `\`/autofix-pr resume ${state.prNumber}\``
+      : state.inPlace
+        ? `\`/autofix-pr ${state.prNumber} --in-place --watch\``
+        : `\`/autofix-pr ${state.prNumber}\``;
+    throw new AutofixPrRefusal(
+      'watched_elsewhere',
       `PR #${state.prNumber} is watched by another session ` +
         `(${state.sessionId || 'no session'}). Take it over with ` +
-        (state.watch
-          ? `\`/autofix-pr resume ${state.prNumber}\``
-          : `\`/autofix-pr ${state.prNumber}\``) +
+        takeOverCommand +
         `, end it keeping its work with ` +
         `\`qwen autofix-pr cleanup ${state.prNumber} --take-over\` (what ` +
         `\`/autofix-pr stop ${state.prNumber}\` runs), or discard it with ` +

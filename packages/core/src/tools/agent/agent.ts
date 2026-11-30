@@ -5,6 +5,11 @@
  */
 
 import { shellResultText } from '../../utils/shell-result.js';
+import {
+  DEFAULT_WORKTREE_ROOT,
+  isPathInsideWorktreeRoot,
+  parseWorktreeRoot,
+} from '../../utils/worktree-root.js';
 import { goalTurnContext } from '../../goals/goal-turn-context.js';
 import { randomUUID } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
@@ -44,6 +49,7 @@ import type { SubagentExecutor } from '../../agents/runtime/subagent-executor.js
 import { resolveAgentExecutionBackend } from '../../subagents/execution-backend.js';
 import type { AgentExternalInput } from '../../agents/runtime/agent-types.js';
 import type { Content } from '@google/genai';
+import type { DispatchedLlmRequest } from '../../core/llm-chat.js';
 import {
   FORK_AGENT,
   FORK_DEFAULT_MAX_TURNS,
@@ -413,7 +419,7 @@ const TEAM_AGENT_READ_ONLY_PROPERTY = {
  * three cases where an explicit value is rejected.
  */
 const RUN_IN_BACKGROUND_DESCRIPTION =
-  'Defaults to true for top-level regular subagents. Set to false to run a regular agent in the foreground and return its result inline. Set to true for an interactive fork to receive its completion notification; headless forks always run in the background. Nested agents run in the foreground unless run_in_background is explicitly true, which is rejected because they cannot receive background completion notifications. Unnamed caller-owned working_dir launches run in the foreground; explicit run_in_background: true is rejected, while a configured background default is rejected at the top level and downgraded to the foreground for nested launches because the caller owns the worktree lifecycle. A configured default comes from a subagent definition with background: true.';
+  'Top-level regular subagents: explicit value > definition background > agents.defaultBackground (true: background, false: foreground; default: true). Set to false for foreground execution with an inline result. Set to true for an interactive fork to receive its completion notification; headless forks always run in the background. Nested agents run in the foreground unless run_in_background is explicitly true, which is rejected because they cannot receive background completion notifications. Unnamed caller-owned working_dir launches run in the foreground; explicit run_in_background: true is rejected, while a configured background default is rejected at the top level and downgraded to the foreground for nested launches because the caller owns the worktree lifecycle. A configured default comes from a subagent definition with background: true.';
 
 /**
  * The teammate half, appended only when `isAgentTeamEnabled()`. It is about
@@ -944,7 +950,6 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
         },
         run_in_background: {
           type: 'boolean',
-          default: true,
           description: runInBackgroundDescription(config.isAgentTeamEnabled()),
         },
         ...(config.isAgentTeamEnabled()
@@ -958,7 +963,7 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
           type: 'string',
           enum: ['worktree'],
           description:
-            "Isolation mode. 'worktree' creates a temporary git worktree under <projectRoot>/.qwen/worktrees/agent-<7hex> so the agent works on an isolated copy of the repo. The worktree is auto-removed if the agent makes no changes; otherwise the worktree path and branch are returned in the result.",
+            "Isolation mode. 'worktree' creates a temporary git worktree under the configured worktree.root directory (default <projectRoot>/.qwen/worktrees/agent-<7hex>) so the agent works on an isolated copy of the repo. The worktree is auto-removed if the agent makes no changes; otherwise the worktree path and branch are returned in the result.",
         },
         working_dir: {
           type: 'string',
@@ -1074,7 +1079,7 @@ The Agent tool launches specialized agents (subprocesses) that autonomously hand
 Available agent types and the tools they have access to:
 ${subagentDescriptions}
 
-When using the Agent tool, specify a subagent_type to select which agent type to use. If omitted, the general-purpose agent is used. Top-level regular subagents run in the background by default and report their results through a completion notification; set \`run_in_background: false\` when you need a regular subagent's result inline before continuing. A fork (\`subagent_type: "fork"\`) inherits the parent conversation context. A background fork's result arrives through a completion notification. Forks inherit the full parent conversation by default; set \`fork_turns\` to a positive integer string to limit inheritance to that many recent real user turns. Set \`fork_tools\` to restrict which of the still-visible parent tools the fork may execute, or \`fork_profile\` to load the same restriction from a project profile.
+When using the Agent tool, specify a subagent_type to select which agent type to use. If omitted, the general-purpose agent is used. Top-level regular subagents use \`agents.defaultBackground\` unless the call or definition overrides it: \`true\` runs in the background with completion notifications; \`false\` waits and returns the result inline. A fork (\`subagent_type: "fork"\`) inherits the parent conversation context. A background fork's result arrives through a completion notification. Forks inherit the full parent conversation by default; set \`fork_turns\` to a positive integer string to limit inheritance to that many recent real user turns. Set \`fork_tools\` to restrict which of the still-visible parent tools the fork may execute, or \`fork_profile\` to load the same restriction from a project profile.
 
 When NOT to use the Agent tool:
 - If you want to read a specific file path, use the ${ToolNames.READ_FILE} tool or the ${ToolNames.GLOB} tool instead of the ${ToolNames.AGENT} tool, to find the match more quickly
@@ -1097,7 +1102,7 @@ ${todoGuidance}- Delegate only concrete, bounded tasks that can run independentl
 - Treat the agent's output as evidence, not as automatically correct. Verify factual claims, review code changes, and run relevant checks before integrating or relaying the result.
 - If the agent description mentions that it should be used proactively, then you should try your best to use it without the user having to ask for it first. Use your judgement.
 - If the user asks for agents "in parallel", group independent launches in a single message with multiple Agent tool use content blocks. Do not parallelize overlapping code changes.
-- Top-level regular subagents run in the background by default. Set \`run_in_background: false\` when the current turn must wait for the result before continuing. Nested agent launches run in the foreground and return to their direct parent; an explicit \`run_in_background: true\` request is rejected because nested agents cannot receive background completion notifications. Unnamed caller-owned \`working_dir\` launches run in the foreground: an explicit \`run_in_background: true\` request is rejected, while a configured background default (\`background: true\` in a subagent definition) is rejected at the top level and downgraded to the foreground for nested launches${teammateWorktreeTail}
+- For top-level regular subagents, explicit \`run_in_background\` overrides definition \`background\`, which overrides \`agents.defaultBackground\` (\`true\`: background, \`false\`: foreground; default: \`true\`). Set \`run_in_background: false\` when the current turn must wait for the result before continuing. Nested agent launches run in the foreground and return to their direct parent; an explicit \`run_in_background: true\` request is rejected because nested agents cannot receive background completion notifications. Unnamed caller-owned \`working_dir\` launches run in the foreground: an explicit \`run_in_background: true\` request is rejected, while a configured background default (\`background: true\` in a subagent definition) is rejected at the top level and downgraded to the foreground for nested launches${teammateWorktreeTail}
 - You can optionally set \`isolation: "worktree"\` to run the agent in a temporary git worktree, giving it an isolated copy of the repository. The worktree is automatically cleaned up if the agent makes no changes; if changes are made, the worktree path and branch are returned in the result so you can review or merge them.
 
 ## Working with background agents
@@ -1677,6 +1682,12 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
   readonly eventEmitter: AgentEventEmitter = new AgentEventEmitter();
   private currentDisplay: AgentResultDisplay | null = null;
   private currentToolCalls: AgentResultDisplay['toolCalls'] = [];
+  /**
+   * Set while a top-level foreground run mirrors its inline prompts on its
+   * registry entry: clears the record as soon as the user answers, since
+   * the call's result arrives only once it has finished running.
+   */
+  private onInlineApprovalAnswered?: (callId: string) => void;
   private callId?: string;
   private executionBackend?: 'container';
 
@@ -1922,6 +1933,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             // Clear the inline prompt immediately
             // and optimistically mark the tool as executing for proceed outcomes.
             pendingConfirmationCallId = undefined;
+            this.onInlineApprovalAnswered?.(event.callId);
             const proceedOutcomes = new Set<ToolConfirmationOutcome>([
               ToolConfirmationOutcome.ProceedOnce,
               ToolConfirmationOutcome.ProceedAlways,
@@ -1994,6 +2006,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     agentConfig: Config,
     eventEmitter: AgentEventEmitter = this.eventEmitter,
     subagentId?: string,
+    parentRequest?: DispatchedLlmRequest,
   ): Promise<{
     subagent: SubagentExecutor;
     initialMessages?: Content[];
@@ -2001,7 +2014,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     toolConfig: ToolConfig;
   }> {
     const llmClient = this.config.getLlmClient();
-    const generationConfig = llmClient?.getChat().getGenerationConfig();
+    const parentChat = llmClient?.getChat();
+    const generationConfig =
+      parentRequest?.generationConfig ??
+      parentChat?.getDispatchedGenerationConfig?.() ??
+      parentChat?.getGenerationConfig();
     const parentToolNames = generationConfig?.systemInstruction
       ? extractParentToolNames(generationConfig)
       : [];
@@ -2238,12 +2255,12 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       FORK_AGENT.name,
       agentConfig,
       promptConfig,
-      {},
+      parentRequest ? { model: parentRequest.model } : {},
       { max_turns: FORK_DEFAULT_MAX_TURNS },
       toolConfig,
       eventEmitter,
       undefined,
-      undefined,
+      parentRequest?.runtimeView,
       this.params.description,
       subagentId,
     );
@@ -2289,10 +2306,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         );
 
         const typedStopOutput = stopHookOutput as StopHookOutput | undefined;
+        const continuation = typedStopOutput?.getContinuationReason();
 
         if (
-          !typedStopOutput?.isBlockingDecision() &&
-          !typedStopOutput?.shouldStopExecution()
+          continuation === undefined ||
+          subagent.getTerminateMode() === AgentTerminateMode.HOOK_STOPPED
         ) {
           return undefined;
         }
@@ -2313,10 +2331,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         }
 
         const continueContext = new ContextState();
-        continueContext.set(
-          'task_prompt',
-          typedStopOutput.getEffectiveReason(),
-        );
+        continueContext.set('task_prompt', continuation);
         continueContext.set('hook_context', '');
         await subagent.execute(continueContext, signal, {
           resetStats: false,
@@ -2866,6 +2881,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       path: string;
       branch: string;
       repoRoot: string;
+      worktreeRoot?: string;
       /**
        * True when `path` is a caller-owned worktree supplied via
        * `working_dir` (not provisioned by this tool). Teardown is the
@@ -2896,7 +2912,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // site funnels through this helper, so this one guard covers them
       // all.
       if (isolation.externallyManaged) return {};
-      const wtService = new GitWorktreeService(isolation.repoRoot);
+      const wtService = new GitWorktreeService(isolation.repoRoot, {
+        worktreeRoot: isolation.worktreeRoot,
+      });
       // The two checks have no data dependency on each other and each
       // spawns its own `git` invocation. Run them concurrently so
       // cleanup wall-clock on the common case is the slower of the two
@@ -2930,6 +2948,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       try {
         const result = await wtService.removeUserWorktree(isolation.slug, {
           deleteBranch: true,
+          // Isolation worktrees are created named, so the slug ref is
+          // provably theirs even if the agent switched branches.
+          branchOwned: true,
         });
         if (!result.success) {
           // Removal itself failed (could not delete the directory). The
@@ -2961,6 +2982,19 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           );
           return {
             preservedBranch: isolation.branch,
+          };
+        }
+        if (result.branchSkipped || result.keptBranch) {
+          // A branch survived the removal (the checkout's own branch, or
+          // a refused slug delete). Same shape as branchPreserved: the
+          // directory is gone, only the branch survives.
+          const kept = result.keptBranch ?? isolation.branch;
+          debugLogger.warn(
+            `[Agent] Removed worktree directory ${isolation.path} but kept ` +
+              `branch ${kept} (checkout no longer on the slug branch)`,
+          );
+          return {
+            preservedBranch: kept,
           };
         }
       } catch (error) {
@@ -3085,6 +3119,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         );
       }
       const isFork = isForkRequested;
+      const parentRequest = isFork
+        ? this.config.getLlmClient()?.getChat().getDispatchedRequest?.()
+        : undefined;
       if (isFork) {
         debugLogger.debug(
           `[AgentTool] Fork request accepted with inherited context (${
@@ -3156,7 +3193,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // short-lived non-interactive process must hold open until the inherited
       // work completes. Otherwise, an explicit tool parameter wins. An
       // agent-level background flag retains its existing meaning, and safe
-      // ordinary one-shot launches default to background.
+      // ordinary one-shot launches use agents.defaultBackground (default true).
       //
       // Background delegation is top-level-only in v1. A nested launcher would
       // be handed a completion contract it cannot honor — the success guidance
@@ -3175,9 +3212,12 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       // The desktop client (forked out of this repo with OpenWork and no
       // longer vendored here) does not receive this projection and replicates
       // the rule in its own copy — keep the fork informed if this rule
-      // changes. The web-shell fallback in toolClassification.ts covers every
-      // frame lacking executionMode (including blocked-spawn result frames and
-      // pre-feature recordings) and must stay frozen at the legacy rule.
+      // changes. That replica cannot honor agents.defaultBackground without
+      // receiving the setting. The web-shell fallback in toolClassification.ts
+      // covers every frame lacking executionMode (including blocked-spawn result
+      // frames and pre-feature recordings) and must stay frozen at the legacy
+      // rule, so it may classify a foreground launch as background when the
+      // setting is false.
       const backgroundRequested =
         isFork && !this.config.isInteractive()
           ? true
@@ -3188,7 +3228,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
               // A `name` passed without an active team falls through to a regular
               // one-shot agent above; keep it foreground so legacy UI fallbacks
               // (which exclude `name`) stay consistent with core dispatch.
-              this.params.name === undefined));
+              this.params.name === undefined &&
+              this.config.getAgentsSettings().defaultBackground !== false));
       const shouldRunInBackground = backgroundRequested && isTopLevelSession();
 
       // The fix agent of a watch whose fixes run unattended may: the launch
@@ -3253,12 +3294,13 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           // resolveSubagentModel maps it to the actual model ID, falling back to
           // the parent's current model when the sub-agent inherits (forks always
           // inherit, since FORK_AGENT has no model selector).
-          const resolvedSubagentModel = this.resolveSubagentModel(
-            subagentConfig.model,
-          );
+          const resolvedSubagentModel = parentRequest
+            ? undefined
+            : this.resolveSubagentModel(subagentConfig.model);
           subagentModelId = resolvedSubagentModel?.modelId;
-          subagentModelId ??= this.config.getModel();
+          subagentModelId ??= parentRequest?.model ?? this.config.getModel();
           const parentContentGeneratorConfig =
+            parentRequest?.runtimeView?.contentGeneratorConfig ??
             this.config.getContentGeneratorConfig();
           const authType =
             resolvedSubagentModel?.authType ??
@@ -3462,13 +3504,19 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         };
       } else if (this.params.isolation === 'worktree') {
         const cwd = this.config.getTargetDir();
-        // Refuse nested isolation. If the parent itself is already
-        // running inside a worktree (cwd contains `.qwen/worktrees/`),
-        // creating a sibling isolation worktree at the repo root
-        // would leave the model's mental map pointing at the outer
-        // worktree while the override aimed it at the inner one.
-        // Same guard `enter_worktree` uses.
-        if (/\.qwen[\\/]worktrees[\\/]/.test(cwd)) {
+        let worktreeRoot: string;
+        try {
+          worktreeRoot = parseWorktreeRoot(
+            this.config.getWorktreeRoot?.(),
+          ).normalized;
+        } catch (error) {
+          return failWorktreeProvisioning(
+            `Failed to set up worktree isolation: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+        if (isPathInsideWorktreeRoot(cwd, DEFAULT_WORKTREE_ROOT)) {
           return failWorktreeProvisioning(
             `Failed to set up worktree isolation: parent is already inside ` +
               `a worktree (${cwd}). Nested isolation worktrees are not ` +
@@ -3476,7 +3524,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
               `the outer worktree.`,
           );
         }
-        const probe = new GitWorktreeService(cwd);
+        const probe = new GitWorktreeService(cwd, { worktreeRoot });
         const gitCheck = await probe.checkGitAvailable();
         if (!gitCheck.available) {
           return failWorktreeProvisioning(
@@ -3488,12 +3536,22 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             `Failed to set up worktree isolation: ${cwd} is not a git repository.`,
           );
         }
-        // Anchor the worktree at the repo top-level so monorepo subdir
-        // launches still gather worktrees under `<repoRoot>/.qwen/...`,
-        // which is also the path the startup sweep scans.
         const projectRoot = (await probe.getRepoTopLevel()) ?? cwd;
+        if (
+          (await probe.isLinkedWorktree?.()) ||
+          isPathInsideWorktreeRoot(cwd, worktreeRoot, projectRoot)
+        ) {
+          return failWorktreeProvisioning(
+            `Failed to set up worktree isolation: parent is already inside ` +
+              `a worktree (${cwd}). Nested isolation worktrees are not ` +
+              `supported — the model's inherited paths would still reference ` +
+              `the outer worktree.`,
+          );
+        }
         const wtService =
-          projectRoot === cwd ? probe : new GitWorktreeService(projectRoot);
+          projectRoot === cwd
+            ? probe
+            : new GitWorktreeService(projectRoot, { worktreeRoot });
 
         // Refuse isolation when the parent has uncommitted changes.
         // `git worktree add -b <branch> <path> <base>` checks out the
@@ -3559,6 +3617,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           path: created.worktree.path,
           branch: created.worktree.branch,
           repoRoot: projectRoot,
+          worktreeRoot,
         };
 
         // Tag the isolation worktree with the parent session id for
@@ -3769,6 +3828,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           agentConfig,
           backgroundEventEmitter,
           hookOpts.agentId,
+          parentRequest,
         );
         subagent = fork.subagent;
         taskPrompt = fork.taskPrompt;
@@ -3924,6 +3984,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           const registerOptions = backgroundSlotReservation
             ? { slotReservation: backgroundSlotReservation }
             : {};
+          signal?.throwIfAborted();
           registry.register(
             {
               agentId: hookOpts.agentId,
@@ -3933,6 +3994,9 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
               // slot reservation above was taken against this same model.
               model: subagentModelId,
               isBackgrounded: true,
+              workspacePinned: Boolean(
+                worktreeIsolation || executionEnvironment,
+              ),
               status: 'running',
               startTime: Date.now(),
               abortController: bgAbortController,
@@ -4963,6 +5027,16 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
               { nestedSource: true },
             )
           : undefined;
+      // Without such an ancestor the prompt is answered inline in the parent
+      // session. Record it on this entry too, so the live panel says the
+      // agent is waiting for approval instead of showing its last activity.
+      const cleanupInlineApprovalTracking = approvalAncestorId
+        ? undefined
+        : registry.trackInlineApprovals(hookOpts.agentId, runtimeEventEmitter);
+      if (cleanupInlineApprovalTracking) {
+        this.onInlineApprovalAnswered = (callId) =>
+          registry.clearInlineApproval(hookOpts.agentId, callId);
+      }
 
       try {
         ({ cleanup: cleanupFgJsonl } = attachJsonlTranscriptWriter(
@@ -5195,6 +5269,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           onFgUsageMetadata,
         );
         cleanupNestedApprovalBridge?.();
+        cleanupInlineApprovalTracking?.();
+        this.onInlineApprovalAnswered = undefined;
         signal?.removeEventListener('abort', onParentAbort);
         cleanupOwnedMonitorNotifications();
         // Release the JSONL writer's listeners and close the fd before

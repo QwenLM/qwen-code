@@ -44,6 +44,11 @@ import {
   writeState,
   type AutofixPrState,
 } from './state.js';
+import type { RefusalCode } from './refusal.js';
+
+/** A refusal with its code: what the skill acts on. */
+const refused = (code: RefusalCode, message: RegExp) =>
+  expect.objectContaining({ code, message: expect.stringMatching(message) });
 
 describe('runPush (real git, bare remote)', () => {
   let base: string;
@@ -153,9 +158,13 @@ describe('runPush (real git, bare remote)', () => {
     rmSync(base, { recursive: true, force: true });
   });
 
-  it('pushes a fast-forward of the known head and records it', () => {
+  it('pushes a fast-forward of the known head and records lastPush only when --snapshot-round matches the active snapshot', () => {
+    writeFileSync(
+      paths.snapshotPath,
+      JSON.stringify({ headSha: featSha, roundId: 'round-push-1', events: [] }),
+    );
     const fix = commitIn(paths.worktreePath, 'fix.txt');
-    expect(runPush(7)).toEqual({
+    expect(runPush(7, undefined, 'round-push-1')).toEqual({
       pushed: true,
       sha: fix,
       pushes: 1,
@@ -166,11 +175,59 @@ describe('runPush (real git, bare remote)', () => {
       lastKnownHeadSha: fix,
       pushedShas: [fix],
       pushCount: 1,
+      lastPush: { sha: fix, snapshotRoundId: 'round-push-1' },
     });
-    // The second push builds on the first.
+    // Omitting --snapshot-round still pushes but withholds lastPush (fail-closed).
     const again = commitIn(paths.worktreePath, 'fix2.txt');
     expect(runPush(7)).toMatchObject({ pushed: true, sha: again, pushes: 2 });
     expect(state().pushedShas).toEqual([fix, again]);
+    expect(state().lastPush).toBeUndefined();
+
+    // Passing round-1 after round-2 already replaced snapshot.json before push
+    // starts also withholds lastPush so neither round can mis-authorize resolution.
+    writeFileSync(
+      paths.snapshotPath,
+      JSON.stringify({ headSha: again, roundId: 'round-push-2', events: [] }),
+    );
+    const third = commitIn(paths.worktreePath, 'fix3.txt');
+    expect(runPush(7, undefined, 'round-push-1')).toMatchObject({
+      pushed: true,
+      sha: third,
+      pushes: 3,
+    });
+    expect(state().lastPush).toBeUndefined();
+    expect(() => runPush(7, undefined, '--bad')).toThrow(
+      /--snapshot-round must be a valid round id/,
+    );
+  });
+
+  it('binds lastPush to the initiating --snapshot-round even if snapshot.json is replaced during a pre-push hook', () => {
+    writeFileSync(
+      paths.snapshotPath,
+      JSON.stringify({ headSha: featSha, roundId: 'round-1', events: [] }),
+    );
+    const hooksDir = join(base, 'hooks');
+    mkdirSync(hooksDir, { recursive: true });
+    const hook = join(hooksDir, 'pre-push');
+    // Simulate a second `snapshot` replacing snapshot.json with `round-2`
+    // while round 1's real `git push` is paused inside the pre-push hook.
+    writeFileSync(
+      hook,
+      `#!/bin/sh\nprintf '%s' '{"headSha":"${featSha}","roundId":"round-2","events":[]}' > ${JSON.stringify(paths.snapshotPath)}\n`,
+    );
+    chmodSync(hook, 0o755);
+    run(repo, 'config', 'core.hooksPath', hooksDir);
+
+    const fix = commitIn(paths.worktreePath, 'hook-race.txt');
+    expect(runPush(7, undefined, 'round-1')).toMatchObject({
+      pushed: true,
+      sha: fix,
+    });
+    // Push receipt stays bound to round-1 so round-2 (now in snapshot.json) cannot resolve threads.
+    expect(state().lastPush).toEqual({
+      sha: fix,
+      snapshotRoundId: 'round-1',
+    });
   });
 
   it('has nothing to push while HEAD is the PR head, and asks GitHub nothing', () => {
@@ -184,7 +241,9 @@ describe('runPush (real git, bare remote)', () => {
   it('refuses uncommitted changes, untracked files included', () => {
     commitIn(paths.worktreePath, 'fix.txt');
     writeFileSync(join(paths.worktreePath, 'stray.txt'), 'x');
-    expect(() => runPush(7)).toThrow(/uncommitted changes/);
+    expect(() => runPush(7)).toThrow(
+      refused('worktree_dirty', /uncommitted changes/),
+    );
     expect(remoteFeat()).toBe(featSha);
   });
 
@@ -305,7 +364,7 @@ describe('runPush (real git, bare remote)', () => {
     writeFileSync(hook, '#!/bin/sh\necho "hook says no" >&2\nexit 1\n');
     chmodSync(hook, 0o755);
     commitIn(paths.worktreePath, 'fix.txt');
-    expect(() => runPush(7)).toThrow(/hook says no/);
+    expect(() => runPush(7)).toThrow(refused('push_failed', /hook says no/));
     expect(remoteFeat()).toBe(featSha);
     expect(state().pushCount).toBeUndefined();
   });
@@ -372,7 +431,10 @@ describe('runPush (real git, bare remote)', () => {
     run(paths.worktreePath, 'switch', '-q', 'mine');
     commitIn(paths.worktreePath, 'user-work.txt');
     expect(() => runPush(7)).toThrow(
-      /branch mine checked out, not qwen-autofix\/pr-7/,
+      refused(
+        'worktree_dirty',
+        /branch mine checked out, not qwen-autofix\/pr-7/,
+      ),
     );
     expect(remoteFeat()).toBe(featSha);
 
@@ -531,6 +593,49 @@ describe('runPush (real git, bare remote)', () => {
     process.env['QWEN_CODE_SESSION_ID'] = 'session-b';
     expect(() => runPush(7)).toThrow(/watched by another session/);
     expect(remoteFeat()).toBe(featSha);
+  });
+
+  describe('in place', () => {
+    beforeEach(() => {
+      // Turn the fixture's watch into an in-place one on repo itself.
+      run(repo, 'worktree', 'remove', '--force', paths.worktreePath);
+      run(repo, 'branch', '-D', paths.branch);
+      run(repo, 'switch', '-q', 'feat');
+      writeState(paths.statePath, {
+        ...state(),
+        inPlace: true,
+        worktreePath: repo,
+        branch: 'feat',
+      });
+    });
+
+    it("pushes the user's commits along, under the lease", () => {
+      // The watch's own files under .qwen/tmp are not uncommitted work.
+      const mine = commitIn(repo, 'mine.txt');
+      expect(runPush(7)).toMatchObject({ pushed: true, sha: mine, pushes: 1 });
+      expect(remoteFeat()).toBe(mine);
+      expect(state().lastKnownHeadSha).toBe(mine);
+    });
+
+    it('refuses uncommitted changes of the user', () => {
+      commitIn(repo, 'mine.txt');
+      writeFileSync(join(repo, 'dirty.txt'), 'x');
+      expect(() => runPush(7)).toThrow(/uncommitted changes/);
+      expect(remoteFeat()).toBe(featSha);
+    });
+
+    it('answers resync when someone else pushed', () => {
+      const other = join(base, 'other');
+      run(base, 'clone', '-q', remote, other);
+      run(other, 'config', 'user.email', 't@example.com');
+      run(other, 'config', 'user.name', 't');
+      run(other, 'checkout', '-q', 'feat');
+      const theirs = commitIn(other, 'theirs.txt');
+      run(other, 'push', '-q', 'origin', 'feat');
+      commitIn(repo, 'mine.txt');
+      expect(runPush(7)).toMatchObject({ pushed: false, action: 'resync' });
+      expect(remoteFeat()).toBe(theirs);
+    });
   });
 });
 

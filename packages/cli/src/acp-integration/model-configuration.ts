@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { normalizeReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import {
+  resolveModelPreferenceReasoning,
+  type ModelPreference,
+} from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import {
   parseModelReasoningCapabilities,
   REASONING_EFFORT_TIERS,
@@ -19,14 +24,18 @@ import {
 import {
   resolveReasoningForModel,
   getEffectiveReasoning,
+  hasOpenRouterReasoningEffortOverride,
   type ReasoningProfile,
   type ResolvedReasoning,
 } from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
+import { getBuiltinKimiK3Reasoning } from '@qwen-code/qwen-code-core/core/kimi-reasoning.js';
 import {
   getBuiltinDeepSeekReasoning,
   getDeepSeekReasoningState,
 } from '@qwen-code/qwen-code-core/core/deepseek-reasoning.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
+import { isTieredEffortQwenPrefix } from '@qwen-code/qwen-code-core/core/modalityDefaults.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import type { SessionConfigOption } from '@agentclientprotocol/sdk';
 import type { LoadedSettings } from '../config/settings.js';
 import { ACP_ROUTE_ID_PREFIX } from '../utils/acpModelUtils.js';
@@ -87,6 +96,20 @@ const MODEL_CONFIGURATIONS: Readonly<
       defaultEffort: 'xhigh',
     },
   },
+  'qwen3.8-flash': {
+    reasoning: {
+      thinking: true,
+      efforts: ['low', 'medium', 'xhigh'],
+      defaultEffort: 'xhigh',
+    },
+  },
+  'qwen4-max': {
+    reasoning: {
+      thinking: true,
+      efforts: ['low', 'high', 'xhigh'],
+      defaultEffort: 'high',
+    },
+  },
 };
 
 export const REASONING_EFFORT_DEFAULT = 'default';
@@ -143,6 +166,7 @@ export function getDefaultReasoningConfig(
 export function getGptReasoningOverrideState(
   generation: ContentGeneratorConfig,
   configuredReasoning?: ModelReasoningConfiguration,
+  config?: Pick<Config, 'getResolvedModelConfig'>,
 ):
   | {
       enabled: boolean;
@@ -199,11 +223,14 @@ export function getGptReasoningOverrideState(
   }
   if (nested === undefined) {
     const suppressedConfiguredTier = openRouter
-      ? !parseModelReasoningCapabilities(configuredReasoning) &&
-        !isReasoningEffortPlaceholder(
-          generation.samplingParams?.['reasoning_effort'],
-        ) &&
-        !isReasoningEffortPlaceholder(flat)
+      ? getBuiltinKimiK3Reasoning({ ...generation, model })
+        ? !removedFlatNone &&
+          hasOpenRouterReasoningEffortOverride(config, generation, model)
+        : !parseModelReasoningCapabilities(configuredReasoning) &&
+          !isReasoningEffortPlaceholder(
+            generation.samplingParams?.['reasoning_effort'],
+          ) &&
+          !isReasoningEffortPlaceholder(flat)
       : removedFlatNone;
     const effort = removedFlatNone
       ? undefined
@@ -317,8 +344,41 @@ export function getModelConfiguration(
           },
         }
       : modelId
-        ? MODEL_CONFIGURATIONS[modelId]
+        ? (MODEL_CONFIGURATIONS[modelId] ??
+          (isTieredEffortQwenPrefix(modelId)
+            ? tieredQwenManifest(modelId)
+            : undefined))
         : undefined;
+}
+
+/**
+ * Prefix fallback for tiered Qwen ids without an exact manifest row (dated
+ * snapshots, `-latest` aliases). Only qwen4-max takes the qwen4-max ladder
+ * (low/high/xhigh, default high); other qwen4* routes and the invitation-only
+ * latest-series previews keep the stable qwen3.8-max ladder, so existing models
+ * retain their shipped effort controls.
+ */
+function tieredQwenManifest(
+  modelId: string,
+): { readonly reasoning?: ModelReasoningConfiguration } | undefined {
+  return modelId.toLowerCase().startsWith('qwen4-max')
+    ? MODEL_CONFIGURATIONS['qwen4-max']
+    : MODEL_CONFIGURATIONS['qwen3.8-max'];
+}
+
+/**
+ * Routed (opaque) selectors keep their effort controls when the manifest
+ * carries a tiered contract for the model: the new Qwen prefixes and the
+ * stable tiered family they inherit their ladder from. Toggle-only manifest
+ * entries stay on the generic route guard.
+ */
+export function hasTieredManifestReasoning(
+  modelId: string | undefined,
+): boolean {
+  if (!modelId) return false;
+  if (isTieredEffortQwenPrefix(modelId)) return true;
+  const entry = MODEL_CONFIGURATIONS[modelId]?.reasoning;
+  return !!entry && !entry.toggleOnly;
 }
 
 export function getConfiguredModelReasoning(
@@ -355,10 +415,12 @@ export function getReasoningEffortsForConfig(
   config: Config,
 ): readonly ReasoningEffort[] {
   const modelId = config.getModel?.();
-  // One tier rule for `/effort` and a workflow agent's per-call effort: this
-  // site keeps its own capability lookup and delegates only the rule.
+  // One tier rule for `/effort` and a workflow agent's per-call effort, but the
+  // lookup must include the built-in tables like the model dialog's controls
+  // do: skipping them offered the whole ladder for models whose tiers are
+  // already known, and persisted a tier the wire then re-tiered (#17411).
   return reasoningEffortsForCapability(
-    getConfiguredModelReasoning(config, modelId, false),
+    getConfiguredModelReasoning(config, modelId),
   );
 }
 
@@ -398,16 +460,18 @@ export function isReasoningSelectionSupported(
 
 export function clearReasoningRequestOverrides(
   generation: ContentGeneratorConfig,
+  config?: Pick<Config, 'getResolvedModelConfig'>,
 ): void {
   const deepSeek = getDeepSeekReasoningState(
     generation,
-    resolveReasoningForModel(undefined, generation),
+    resolveReasoningForModel(config, generation),
   );
   if (
     getGptReasoningCapabilities(getRequestModel(generation)) ||
     getGptReasoningOverrideState(
       generation,
-      resolveReasoningForModel(undefined, generation),
+      resolveReasoningForModel(config, generation),
+      config,
     )?.blocksTierChange
   )
     return;
@@ -662,16 +726,44 @@ export function buildModelReasoningRoutePreview(
   reasoning: ResolvedReasoning | undefined,
   selection: unknown,
   opaqueRoute = false,
+  preference?: ModelPreference['reasoning'],
 ): SessionConfigOption[] | undefined {
   const model = getRequestModel(generation);
   const thinkingMandatory =
     model === generation.model && generation.thinkingMandatory === true;
+  const qwenManifest =
+    reasoning === undefined && hasTieredManifestReasoning(model)
+      ? (getModelConfiguration(model)?.reasoning as
+          | ResolvedReasoning
+          | undefined)
+      : undefined;
+  const routeReasoning = reasoning ?? qwenManifest;
   if (
     opaqueRoute &&
-    !reasoning?.profile &&
-    !getDeepSeekReasoningState(generation, reasoning)
+    generation.authType !== AuthType.QWEN_SUBSCRIPTION &&
+    !routeReasoning?.profile &&
+    !qwenManifest &&
+    !getDeepSeekReasoningState(generation, routeReasoning)
   )
     return undefined;
+  if (preference) {
+    const capability = getModelConfiguration(model, routeReasoning)?.reasoning;
+    generation = {
+      ...generation,
+      reasoning: resolveModelPreferenceReasoning(
+        generation.reasoning,
+        preference,
+        selection === REASONING_EFFORT_NONE
+          ? selection
+          : normalizeReasoningEffort(
+              typeof selection === 'string' ? selection : undefined,
+            ),
+        !thinkingMandatory && capability?.canDisable !== false,
+        routeReasoning ?? getGptReasoningCapabilities(model),
+      ),
+    };
+    selection = undefined;
+  }
   const parsedSelection = parseReasoningSelection(selection);
   const usesConfiguredState =
     !parsedSelection ||
@@ -680,7 +772,7 @@ export function buildModelReasoningRoutePreview(
       model,
       parsedSelection,
       thinkingMandatory,
-      reasoning,
+      routeReasoning,
     );
   const deepSeekState = usesConfiguredState
     ? getDeepSeekReasoningState(
@@ -695,7 +787,7 @@ export function buildModelReasoningRoutePreview(
               }
             : {}),
         },
-        reasoning,
+        routeReasoning,
       )
     : undefined;
   return buildModelReasoningConfigPreview(
@@ -707,11 +799,11 @@ export function buildModelReasoningRoutePreview(
         model,
         selection,
         thinkingMandatory,
-        reasoning,
+        routeReasoning,
       ),
       ...deepSeekState,
     },
-    reasoning,
+    routeReasoning,
     generation,
   );
 }
@@ -724,7 +816,7 @@ export function getReasoningForDisplay(
   if (!resolved) return generation.reasoning;
   const deepSeek = getDeepSeekReasoningState(generation, resolved);
   if (deepSeek) return deepSeek.enabled ? { effort: deepSeek.effort } : false;
-  const override = getGptReasoningOverrideState(generation, resolved);
+  const override = getGptReasoningOverrideState(generation, resolved, config);
   if (override) return override.enabled ? { effort: override.effort } : false;
   if (config.getReasoningEffortOverride?.()) return generation.reasoning;
   return getEffectiveReasoning(generation, resolved);

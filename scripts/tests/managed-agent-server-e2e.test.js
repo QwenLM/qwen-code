@@ -5,33 +5,102 @@
  */
 
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer, request as httpRequest } from 'node:http';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { inspect } from 'node:util';
+import path, { join } from 'node:path';
+import { inspect, isDeepStrictEqual } from 'node:util';
 import {
   createSourceFile,
+  forEachChild,
   isArrayLiteralExpression,
+  isArrowFunction,
+  isAsExpression,
+  isBinaryExpression,
+  isBindingElement,
   isCallExpression,
+  isConstructorDeclaration,
   isFunctionDeclaration,
+  isFunctionExpression,
+  isGetAccessorDeclaration,
+  isIdentifier,
+  isMethodDeclaration,
+  isNonNullExpression,
+  isNoSubstitutionTemplateLiteral,
+  isParenthesizedExpression,
+  isSatisfiesExpression,
+  isSetAccessorDeclaration,
+  isStringLiteral,
+  isTypeAssertionExpression,
+  isVariableDeclaration,
   isVariableStatement,
   ScriptTarget,
+  SyntaxKind,
   transpileModule,
 } from 'typescript';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { fakeToolCall } from '../../integration-tests/fake-openai-server.js';
+import { ApprovalMode } from '../../packages/core/src/config/approval-mode.js';
+import {
+  SYSTEM_REMINDER_CLOSE,
+  SYSTEM_REMINDER_OPEN,
+  wrapSystemReminder,
+} from '../../packages/core/src/core/environmentContext.js';
+import { getPermissionContextSnapshot } from '../../packages/core/src/core/permission-context.js';
 import { QWEN_SERVER_TOKEN_ENV } from '../../packages/cli/src/serve/channel-worker-env.js';
 import { HOSTED_HARNESS_CAPABILITY_DIGEST_ENV } from '../../packages/cli/src/serve/hosted-harness-contract.js';
 import { validateHostedHarnessProfile } from '../../packages/cli/src/serve/hosted-harness-profile.js';
 
 const read = (file) =>
   readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8');
+
+// The contract COPY lines must sit in the jar-building stage (the first FROM)
+// AND before the RUN that builds the jar: a COPY placed after the build reaches
+// the image too late to land on the classpath, so the packaged jar silently
+// lacks the asset. Returns the includes whose COPY is missing from that
+// pre-build slice. Dockerfile instructions are case-insensitive and may span
+// backslash continuations, so logical lines are joined before scanning; if the
+// jar build cannot be located the ordering is unverifiable and every include is
+// reported missing (fail closed) rather than blessing the whole stage.
+const contractCopiesMissingBeforeBuild = (dockerfile, includes) => {
+  const buildStage = dockerfile.split(/^FROM\s/im)[1] ?? '';
+  const logical = [];
+  for (const raw of buildStage.split('\n')) {
+    const line = raw.trim();
+    const prev = logical[logical.length - 1];
+    if (prev !== undefined && prev.endsWith('\\')) {
+      logical[logical.length - 1] = `${prev.slice(0, -1).trimEnd()} ${line}`;
+    } else {
+      logical.push(line);
+    }
+  }
+  const lines = logical.filter((line) => line && !line.startsWith('#'));
+  const buildRun = lines.findIndex(
+    (line) => /^RUN\b/i.test(line) && /\bmvn\b/i.test(line),
+  );
+  if (buildRun < 0) {
+    return [...includes];
+  }
+  const beforeBuild = lines.slice(0, buildRun);
+  return includes.filter(
+    (include) =>
+      !beforeBuild.some(
+        (line) =>
+          /^COPY\b/i.test(line) &&
+          line.includes(
+            `packages/core/src/managed-runtime/contracts/${include} packages/core/src/managed-runtime/contracts/`,
+          ),
+      ),
+  );
+};
 
 // Repo-root script mentions, bare or ./-prefixed. A package-relative tail such
 // as packages/foo/scripts/bar.js is not a root mention, so the lookbehind
@@ -51,11 +120,240 @@ const fencedShellBlocks = (text) =>
     ...text.matchAll(/```[ \t]*(?:bash|sh|shell|console|zsh)\n([\s\S]*?)```/g),
   ].map((match) => match[1]);
 
+// A type assertion, a non-null assertion and parentheses do not change the
+// expression, so the readers that resolve an expression strip them here.
+const unwrap = (node) => {
+  let current = node;
+  while (
+    current !== undefined &&
+    (isParenthesizedExpression(current) ||
+      isAsExpression(current) ||
+      isTypeAssertionExpression(current) ||
+      isNonNullExpression(current) ||
+      isSatisfiesExpression(current))
+  ) {
+    current = current.expression;
+  }
+  return current;
+};
+
+// The literal text of a string or untagged template node, or undefined. One
+// extractor shared by the AST helpers below: a call id and a minted-id key mean
+// the same thing whether they are spelled as a string or a template, and two
+// copies of this predicate drifted apart once already.
+const literalText = (node) => {
+  if (node === undefined) return undefined;
+  if (isStringLiteral(node) || isNoSubstitutionTemplateLiteral(node)) {
+    return node.text;
+  }
+  // A concatenation of literals is still a literal: `'loop-' + 'classifier'`
+  // names the same call id as `'loop-classifier'`, so it is equally
+  // attributable.
+  if (
+    isBinaryExpression(node) &&
+    node.operatorToken.kind === SyntaxKind.PlusToken
+  ) {
+    const left = literalText(unwrap(node.left));
+    const right = literalText(unwrap(node.right));
+    return left !== undefined && right !== undefined ? left + right : undefined;
+  }
+  return undefined;
+};
+
+// The classifier delegation, as a bounded property: exactly two calls, each
+// passing its own literal call id, each inside a callback handed to
+// startFakeOpenAIServer. Nothing here enumerates what may surround a call.
+// Eleven review rounds measured that every inventory layered on top of this —
+// answer sites, write attribution, member keys, arm spellings — grew a fresh
+// false green and a fresh false red for each one closed, until the pin was
+// larger than the scanner this change retired (518 vs 309 non-comment lines)
+// while still failing in both directions. Those inventories are retired by
+// decision; the executed decision test and the packaged /loop arms own the
+// behaviour, and the design record lists what this pin does not judge.
+const classifierDelegation = (text) => {
+  const file = createSourceFile('runner.ts', text, ScriptTarget.Latest, true);
+  const isFn = (node) =>
+    isFunctionDeclaration(node) ||
+    isFunctionExpression(node) ||
+    isArrowFunction(node) ||
+    isMethodDeclaration(node) ||
+    isGetAccessorDeclaration(node) ||
+    isSetAccessorDeclaration(node) ||
+    isConstructorDeclaration(node);
+  const enclosingFn = (node) => {
+    for (let current = node.parent; current; current = current.parent) {
+      if (isFn(current)) return current;
+    }
+    return undefined;
+  };
+  // Every declaration of a name counts, with an initializer or not: a bare
+  // `let x;` elsewhere still makes the name ambiguous, and an acceptance must
+  // not guess which binding a lookup happened to find.
+  const declarations = new Map();
+  const collectDeclarations = (node) => {
+    const record = (name, value) => {
+      const seen = declarations.get(name);
+      declarations.set(name, {
+        count: (seen?.count ?? 0) + 1,
+        // Keep the first initializer: the count is what makes a second
+        // declaration ambiguous, so it must be the clause that rejects.
+        initializer: seen === undefined ? value : seen.initializer,
+      });
+    };
+    if (isVariableDeclaration(node)) {
+      if (isIdentifier(node.name)) {
+        record(node.name.text, node.initializer);
+      } else {
+        // A binding pattern declares names too. `const { skillFake } = f()`
+        // competes with a `const skillFake = …` just as a second const does,
+        // and its source is not enumerable, so every name it binds counts.
+        const walk = (child) => {
+          if (isBindingElement(child) && isIdentifier(child.name)) {
+            record(child.name.text, undefined);
+          }
+          forEachChild(child, walk);
+        };
+        walk(node.name);
+      }
+    } else if (isFunctionDeclaration(node) && node.name !== undefined) {
+      // A named function declaration binds its name just as a const does, so a
+      // fake passed by reference resolves whether it was written as an arrow
+      // or as `function skillFake(...) {}`.
+      record(node.name.text, node);
+    }
+    forEachChild(node, collectDeclarations);
+  };
+  const resolve = (node) => {
+    const seen = new Set();
+    let current = unwrap(node);
+    while (current !== undefined && isIdentifier(current)) {
+      if (seen.has(current.text)) return undefined;
+      seen.add(current.text);
+      const entry = declarations.get(current.text);
+      if (entry === undefined || entry.count !== 1) return undefined;
+      current = unwrap(entry.initializer);
+    }
+    return current;
+  };
+  // The callbacks handed to startFakeOpenAIServer, by resolution rather than by
+  // spelling: an inline arrow, a hoisted const or a named declaration alike.
+  const fakes = new Set();
+  const collectFakes = (node) => {
+    if (
+      isCallExpression(node) &&
+      isIdentifier(unwrap(node.expression)) &&
+      unwrap(node.expression).text === 'startFakeOpenAIServer'
+    ) {
+      const fn = resolve(node.arguments[0]);
+      if (fn !== undefined && isFn(fn)) fakes.add(fn);
+    }
+    forEachChild(node, collectFakes);
+  };
+  // The nearest enclosing function must itself be a registered callback. An
+  // earlier rule walked outwards and stopped at four class-member kinds, which
+  // judged a class method but credited the same closure written as an object
+  // property, a parenthesized field, or a plain nested arrow — measured. One
+  // containment question has no such spellings to enumerate.
+  const fakeOf = (node) => {
+    const fn = enclosingFn(node);
+    return fn !== undefined && fakes.has(fn) ? fn : undefined;
+  };
+  const calls = [];
+  const visit = (node) => {
+    if (
+      isCallExpression(node) &&
+      isIdentifier(unwrap(node.expression)) &&
+      unwrap(node.expression).text === 'loopClassifierResponse'
+    ) {
+      const fake = fakeOf(node);
+      calls.push({
+        // Resolved, not matched: a hoisted or const-bound id names the same
+        // literal as an inline one, and the sibling clauses resolve too.
+        callId: literalText(resolve(node.arguments[1])),
+        fake: fake !== undefined,
+        fn: fake === undefined ? -1 : fake.pos,
+        line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1,
+        text: node.getText(file).slice(0, 80),
+      });
+    }
+    forEachChild(node, visit);
+  };
+  collectDeclarations(file);
+  collectFakes(file);
+  visit(file);
+  return { calls };
+};
+
+// The pin's judgement, named clause by clause so one predicate serves both the
+// real-source pin and the hostile-source control — two copies of this logic
+// would drift, and the control is what proves each clause load-bearing.
+const delegationViolations = (delegation) => {
+  const violations = [];
+  if (delegation.calls.length !== 2) violations.push('call-count');
+  const ids = delegation.calls.map((call) => call.callId);
+  // A literal id is attributable; two arms sharing one id are not told apart.
+  if (
+    ids.some((id) => typeof id !== 'string') ||
+    new Set(ids).size !== ids.length
+  ) {
+    violations.push('literal-call-ids');
+  }
+  if (delegation.calls.some((call) => !call.fake)) {
+    violations.push('in-fake-callback');
+  }
+  if (
+    new Set(delegation.calls.map((call) => call.fn)).size !==
+    delegation.calls.length
+  ) {
+    violations.push('distinct-callbacks');
+  }
+  return [...new Set(violations)];
+};
+
+// The minted-id call sites and their loud-failure fallbacks, as structure: a
+// raw-text match over the whole runner is satisfied by a commented-out copy or
+// a duplicate in another arm, neither of which wires anything. The parser
+// cannot see comments, and each site carries the binding it initializes and
+// the create-call id it filters by.
+const mintedIdWiring = (text) => {
+  const file = createSourceFile('runner.ts', text, ScriptTarget.Latest, true);
+  const calls = [];
+  const fallbacks = [];
+  const visit = (node) => {
+    if (
+      isCallExpression(node) &&
+      isIdentifier(node.expression) &&
+      node.expression.text === 'mintedScheduleId'
+    ) {
+      const parent = node.parent;
+      calls.push({
+        boundTo:
+          isVariableDeclaration(parent) && isIdentifier(parent.name)
+            ? parent.name.text
+            : undefined,
+        createCallId: literalText(node.arguments[1]),
+      });
+    }
+    if (
+      isBinaryExpression(node) &&
+      node.operatorToken.kind === SyntaxKind.QuestionQuestionToken &&
+      isIdentifier(node.left) &&
+      node.left.text === 'createdId' &&
+      literalText(node.right) === 'missing-schedule-id'
+    ) {
+      fallbacks.push(node.getText(file));
+    }
+    forEachChild(node, visit);
+  };
+  visit(file);
+  return { calls, fallbacks };
+};
+
 describe('managed-agent-server e2e runner', () => {
   it('queries tables from the shared fresh-database baseline', () => {
     const source = read('scripts/run-managed-agent-server-e2e.ts');
     const baseline = read(
-      'packages/managed-agent-server/src/main/resources/db/managed-schema/V1__managed_schema.sql',
+      'packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql',
     );
     const tables = new Set(
       [...baseline.matchAll(/CREATE TABLE (\w+)/g)].map((match) => match[1]),
@@ -72,6 +370,119 @@ describe('managed-agent-server e2e runner', () => {
         `E2E table ${table} is absent from canonical V1`,
       ).toBe(true);
     }
+  });
+
+  // Column identifiers named by the runner's single-table ma_public_event
+  // queries. Interpolated SQL fragments are expanded so a typo inside
+  // ${sessionFilter} stays visible, and quoted literals are stripped so a value
+  // like LIKE 'agent.%' cannot pose as a column (R5-1, both directions).
+  const maPublicEventColumns = (source) => {
+    const fragments = new Map();
+    for (const m of source.matchAll(/const (\w+) = `([^`]*)`/g)) {
+      fragments.set(m[1], m[2]);
+    }
+    const expand = (sql, depth) =>
+      depth > 4
+        ? sql
+        : sql.replace(/\$\{([^}]*)\}/g, (_whole, expr) => {
+            const name = expr.trim();
+            return fragments.has(name)
+              ? expand(fragments.get(name), depth + 1)
+              : ' ? ';
+          });
+    const keywords = new Set([
+      'select',
+      'from',
+      'where',
+      'and',
+      'or',
+      'not',
+      'order',
+      'group',
+      'by',
+      'count',
+      'sum',
+      'distinct',
+      'hex',
+      'sha2',
+      'limit',
+      'desc',
+      'asc',
+      'true',
+      'false',
+      'null',
+      'as',
+      'on',
+      'in',
+      'is',
+      'like',
+      'case',
+      'when',
+      'then',
+      'else',
+      'end',
+      'qwen_managed_agent',
+      'ma_public_event',
+    ]);
+    const named = new Set();
+    for (const match of source.matchAll(/`([^`]*ma_public_event[^`]*)`/g)) {
+      let sql = match[1];
+      const tables = [...sql.matchAll(/qwen_managed_agent\.(\w+)/g)].map(
+        (m) => m[1],
+      );
+      // Multi-table dumps name other tables' columns too; only reconcile the
+      // single-table ma_public_event queries.
+      if (tables.some((table) => table !== 'ma_public_event')) continue;
+      sql = expand(sql, 0);
+      sql = sql.replace(/'[^']*'/g, " '' ");
+      for (const token of sql.matchAll(/[a-z][a-z_]+/g)) {
+        if (!keywords.has(token[0])) named.add(token[0]);
+      }
+    }
+    return named;
+  };
+
+  it('names only real ma_public_event columns in its single-table SQL (R4-1)', () => {
+    const source = read('scripts/run-managed-agent-server-e2e.ts');
+    const baseline = read(
+      'packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql',
+    );
+    const tableBody =
+      baseline
+        .split('CREATE TABLE ma_public_event (')[1]
+        ?.split(') ENGINE=')[0] ?? '';
+    const columns = new Set(
+      [...tableBody.matchAll(/^\s+([a-z_]+)\s/gm)].map((match) => match[1]),
+    );
+    expect(columns.has('is_terminal')).toBe(true);
+    const named = maPublicEventColumns(source);
+    expect(named.size).toBeGreaterThan(0);
+    for (const column of named) {
+      expect(
+        columns.has(column),
+        `ma_public_event column ${column} is absent from canonical V1`,
+      ).toBe(true);
+    }
+  });
+
+  it('the ma_public_event column guard ignores literal values and sees interpolated typos (R5-1)', () => {
+    // (a) A quoted value must not be mistaken for a column: LIKE 'agent.%'
+    // contributes no `agent` token, so valid SQL does not red the guard.
+    const literal = maPublicEventColumns(
+      'const q = `SELECT event_type FROM qwen_managed_agent.ma_public_event ' +
+        "WHERE event_type LIKE 'agent.%'`;",
+    );
+    expect(literal.has('event_type')).toBe(true);
+    expect(literal.has('agent')).toBe(false);
+    // (b) A column misspelled inside an interpolated fragment must surface
+    // rather than being blanked away with the interpolation.
+    const typo = maPublicEventColumns(
+      'const sessionFilter = `sessoin_id=${sqlString(session.id)}`;\n' +
+        'const q = `SELECT sequence_id FROM qwen_managed_agent.ma_public_event ' +
+        'WHERE ${sessionFilter}`;',
+    );
+    expect(typo.has('sequence_id')).toBe(true);
+    expect(typo.has('sessoin_id')).toBe(true);
   });
 
   const extracted = (names) => {
@@ -170,8 +581,7 @@ describe('managed-agent-server e2e runner', () => {
 
   it('keeps service and proxy ports distinct when an ephemeral port repeats', async () => {
     const sequence = [
-      33061, 33231, 36301, 36302, 36301, 36303, 38943, 36417, 36417, 36418,
-      36417, 36418, 36419,
+      33061, 33231, 36301, 36301, 36303, 38943, 36417, 36417, 36418,
     ];
     const createServer = () => ({
       once() {},
@@ -195,13 +605,36 @@ describe('managed-agent-server e2e runner', () => {
       'createServer',
     )(createServer);
     const ports = [];
-    for (const count of [4, 3]) {
+    for (const count of [3, 2]) {
       for (let index = 0; index < count; index++) ports.push(await freePort());
       const proxy = await startHeldExecutionStartProxy('http://127.0.0.1:1');
       ports.push(Number(new URL(proxy.baseUrl).port));
       await proxy.close();
     }
-    expect(new Set(ports).size).toBe(9);
+    expect(new Set(ports).size).toBe(7);
+  });
+
+  it('shares Spring origins with Broker while retaining distinct fault proxies', () => {
+    const source = read('scripts/run-managed-agent-server-e2e.ts');
+    expect(source).not.toMatch(/\b(?:brokerPort|replacementBrokerPort)\b/);
+    expect(source).not.toMatch(
+      /QWEN_MANAGED_AGENT_RUNTIME_BROKER_(?:HOST|PORT)/,
+    );
+    expect(source).toContain(
+      'heldStartProxy = await startHeldExecutionStartProxy(springUrl)',
+    );
+    expect(source).toMatch(
+      /startHeldExecutionStartProxy\(\s*replacementSpringUrl,\s*false,/,
+    );
+    expect(
+      source.match(/heldStartProxy\?\.baseUrl \?\? springUrl/g),
+    ).toHaveLength(2);
+    expect(
+      source.match(
+        /replacementBrokerProxy\?\.baseUrl \?\? replacementSpringUrl/g,
+      ),
+    ).toHaveLength(2);
+    expect(source).toContain('replacementBrokerUrl = replacementSpringUrl');
   });
 
   // #14481 step 2: a lost reply is a reply the server already committed and
@@ -310,6 +743,613 @@ describe('managed-agent-server e2e runner', () => {
     expect(commitCarriesTurnSettled(Buffer.from('not json'))).toBe(false);
   });
 
+  it('requires the activity diagnostics flag before an approval crash', () => {
+    const source = read('scripts/run-managed-agent-server-e2e.ts');
+    const barrier = source.indexOf(
+      "'Approval snapshot was not committed before the crash barrier'",
+    );
+    expect(barrier).toBeGreaterThan(-1);
+    const condition = source.slice(
+      source.lastIndexOf('if (', barrier) + 4,
+      source.lastIndexOf(') {', barrier),
+    );
+    const rejects = new Function(
+      'privateHead',
+      'checkpoint',
+      'originalApprovalId',
+      `return (${condition});`,
+    );
+    const checkpoint = {
+      continuation: { phase: 'await_action' },
+      approval: { requestId: 'approval' },
+    };
+    expect(rejects(['1'], checkpoint, 'approval')).toBe(false);
+    expect(rejects(['0'], checkpoint, 'approval')).toBe(true);
+    expect(
+      rejects(
+        ['1'],
+        { ...checkpoint, continuation: { phase: 'done' } },
+        'approval',
+      ),
+    ).toBe(true);
+    expect(rejects(['1'], checkpoint, 'other-approval')).toBe(true);
+  });
+
+  it('builds the rewritten-command package with a rewriting, fsyncing command Hook', async () => {
+    const temporary = mkdtempSync(join(tmpdir(), 'a3-package-contract-'));
+    try {
+      const prepared = {
+        archivePath: join(temporary, 'package.tar.gz'),
+        packageDigest: 'a'.repeat(64),
+        manifest: { name: 'a3-recovery' },
+      };
+      const { prepareCommandRewriteExtensionPackage } = load(
+        [
+          'prepareCommandRewriteExtensionPackage',
+          'commandRewriteOriginalFirst',
+          'commandRewriteOriginalSecond',
+          'commandRewriteRewrittenFirst',
+          'commandRewriteRewrittenSecond',
+        ],
+        'prepareCommandRewriteExtensionPackage',
+        'path',
+        'mkdirSync',
+        'writeFileSync',
+        'prepareManagedExtensionPackage',
+      )(path, mkdirSync, writeFileSync, async (source, options) => {
+        expect(source).toEqual({
+          type: 'local',
+          source: join(temporary, 'source'),
+        });
+        expect(options).toEqual({
+          target: { platform: 'linux', arch: 'any' },
+          destination: join(temporary, 'destination'),
+        });
+        const manifest = JSON.parse(
+          readFileSync(
+            join(temporary, 'source', 'qwen-extension.json'),
+            'utf8',
+          ),
+        );
+        expect(manifest.name).toBe('a3-recovery');
+        expect(Object.keys(manifest.hooks).sort()).toEqual([
+          'PostToolUse',
+          'PreToolUse',
+        ]);
+        for (const event of Object.values(manifest.hooks)) {
+          expect(event[0].matcher).toBe('run_shell_command');
+          expect(event[0].hooks[0].type).toBe('command');
+          expect(event[0].hooks[0].command).toContain(
+            '"${extensionPath}/hook.cjs"',
+          );
+          expect(event[0].hooks[0].command).toContain(
+            JSON.stringify(join(temporary, 'hooks.jsonl')),
+          );
+        }
+        const command = readFileSync(
+          join(temporary, 'source', 'commands', 'two-step.md'),
+          'utf8',
+        );
+        expect(command).toContain(
+          '!{printf ORIGINAL_FIRST > managed-a3-first.txt}',
+        );
+        expect(command).toContain(
+          '!{printf ORIGINAL_SECOND > managed-a3-second.txt}',
+        );
+        return prepared;
+      });
+      await prepareCommandRewriteExtensionPackage(
+        join(temporary, 'source'),
+        join(temporary, 'destination'),
+        join(temporary, 'hooks.jsonl'),
+      );
+      const hook = join(temporary, 'source', 'hook.cjs');
+      const input = {
+        hook_event_name: 'PreToolUse',
+        tool_use_id: 'command-step-one',
+        tool_input: { command: 'printf ORIGINAL_FIRST > managed-a3-first.txt' },
+      };
+      const result = spawnSync(
+        process.execPath,
+        [hook, join(temporary, 'hooks.jsonl')],
+        {
+          input: JSON.stringify(input),
+          encoding: 'utf8',
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const output = JSON.parse(result.stdout);
+      expect(output.hookSpecificOutput.updatedInput).toEqual({
+        command: 'printf REWRITTEN_FIRST > managed-a3-first.txt',
+        timeout: 120000,
+      });
+      expect(output.hookSpecificOutput).not.toHaveProperty(
+        'permissionDecision',
+      );
+      expect(
+        JSON.parse(readFileSync(join(temporary, 'hooks.jsonl'), 'utf8')),
+      ).toEqual(input);
+    } finally {
+      rmSync(temporary, { recursive: true, force: true });
+    }
+  });
+
+  it('publishes the exact archive bytes, tenant headers and base64url manifest', async () => {
+    const temporary = mkdtempSync(join(tmpdir(), 'a3-publish-contract-'));
+    let observed;
+    const server = createServer((request, response) => {
+      void (async () => {
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        observed = {
+          method: request.method,
+          url: request.url,
+          headers: request.headers,
+          body: Buffer.concat(chunks),
+        };
+        response.writeHead(202, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ extensionId: 'ext_a3' }));
+      })();
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const archivePath = join(temporary, 'package.tar.gz');
+      writeFileSync(archivePath, Buffer.from([0, 1, 2, 253, 254, 255]));
+      const manifest = {
+        schemaVersion: 1,
+        compilerVersion: 1,
+        name: 'a3-recovery',
+        version: '1.0.0',
+        target: { platform: 'linux', arch: 'any' },
+        components: ['commands', 'hooks'],
+      };
+      const { publishPreparedCommandRewriteExtension } = load(
+        [
+          'publishPreparedCommandRewriteExtension',
+          'boundWorkspaceId',
+          'commandRewriteExtensionId',
+          'tenantHeaders',
+          'trustedActorHeader',
+          'trustedActor',
+        ],
+        'publishPreparedCommandRewriteExtension',
+        'readFileSync',
+      )(readFileSync);
+      const pin = await publishPreparedCommandRewriteExtension(
+        `http://127.0.0.1:${server.address().port}`,
+        'tenant-a',
+        { archivePath, packageDigest: 'b'.repeat(64), manifest },
+      );
+      expect(pin).toEqual({
+        extensionId: 'ext_a3',
+        packageRevision: 1,
+        packageDigest: 'b'.repeat(64),
+      });
+      expect(observed.method).toBe('POST');
+      const url = new URL(observed.url, 'http://fixture');
+      expect(url.pathname).toBe(
+        '/v1/agents/workspaces/e2e-workspace/extensions',
+      );
+      expect(url.searchParams.get('packageDigest')).toBe('b'.repeat(64));
+      expect(url.searchParams.get('manifest')).toMatch(/^[A-Za-z0-9_-]+$/);
+      expect(
+        JSON.parse(
+          Buffer.from(url.searchParams.get('manifest'), 'base64url').toString(),
+        ),
+      ).toEqual(manifest);
+      expect(observed.headers['x-qwen-tenant-id']).toBe('tenant-a');
+      expect(observed.headers['x-qwen-e2e-trusted-actor']).toBe('e2e-actor');
+      expect(observed.body).toEqual(Buffer.from([0, 1, 2, 253, 254, 255]));
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(temporary, { recursive: true, force: true });
+    }
+  });
+
+  it('binds the command package pin and Session to the same Workspace', () => {
+    const source = read('scripts/run-managed-agent-server-e2e.ts');
+    expect(source).toContain(
+      'workspaceTurns || commandRewriteRecovery\n          ? { workspace: { workspace_id: boundWorkspaceId } }',
+    );
+    expect(source).toContain('extensionPins: [commandRewritePin]');
+  });
+
+  it('wires all extension execution settings into the Spring child environment', () => {
+    const { commandRewriteSpringEnvironment } = load(
+      ['commandRewriteSpringEnvironment', 'trustedActor'],
+      'commandRewriteSpringEnvironment',
+    )();
+    expect(
+      commandRewriteSpringEnvironment(
+        '/sys/fs/cgroup/a3',
+        '/persistent/extension-artifacts',
+        '/persistent/extension-cache',
+      ),
+    ).toEqual({
+      QWEN_MANAGED_AGENT_EXTENSION_PACKAGES_ENABLED: 'true',
+      QWEN_MANAGED_AGENT_EXTENSION_ARTIFACT_DIRECTORY:
+        '/persistent/extension-artifacts',
+      QWEN_MANAGED_AGENT_EXTENSION_ALLOWED_ACTORS: 'e2e-actor',
+      QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_ENABLED: 'true',
+      QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_MODE: 'linux-cgroup',
+      QWEN_MANAGED_AGENT_EXTENSION_CACHE_DIRECTORY:
+        '/persistent/extension-cache',
+      QWEN_MANAGED_AGENT_EXTENSION_CGROUP_ROOT: '/sys/fs/cgroup/a3',
+      QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED: 'true',
+      QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'true',
+      QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED: 'true',
+    });
+  });
+
+  const commandRewriteAssertions = () =>
+    load(
+      [
+        'assertCommandRewriteCrashBarrier',
+        'assertCommandRewriteFinalEvidence',
+        'assertCommandRewriteStages',
+        'assertCommandRewriteReceipts',
+        'assertCommandRewriteDurableHook',
+        'assertCommandRewriteDecision',
+        'commandRewritePhysicalHookCount',
+        'commandRewriteExpectedCommand',
+        'commandRewriteReceiptFingerprint',
+        'commandRewriteCanonicalDigest',
+        'commandRewriteRewrittenFirst',
+        'commandRewriteRewrittenSecond',
+        'commandRewriteExtensionId',
+      ],
+      'assertCommandRewriteCrashBarrier, assertCommandRewriteFinalEvidence, assertCommandRewriteDecision, commandRewriteReceiptFingerprint',
+      'createHash',
+    )(createHash);
+
+  const commandRewriteFixture = (final = false) => {
+    const commands = [
+      'printf REWRITTEN_FIRST > managed-a3-first.txt',
+      'printf REWRITTEN_SECOND > managed-a3-second.txt',
+    ];
+    const stages = commands.slice(0, final ? 2 : 1).map((command, index) => ({
+      toolStageId: `command-step-${index + 1}`,
+      stepIndex: index,
+      runState: 'settled',
+      resultRef: { resourceId: `stage-result-${index + 1}` },
+      inputRef: { resourceId: `stage-input-${index + 1}` },
+      command,
+      timeout: 120000,
+    }));
+    const actions = commands.map((command, index) => ({
+      id: `command_approval_${index + 1}`,
+      state: final || index === 0 ? 'decided' : 'requested',
+      createdAt: 1000 + index,
+      expiresAt: 5000 + index,
+      inputRef: { resourceId: `action-input-${index + 1}` },
+      command,
+      timeout: 120000,
+    }));
+    const durableHooks = stages.flatMap((stage) =>
+      ['PreToolUse', 'PostToolUse'].map((eventName) => ({
+        hookExecutionId: `${eventName}-${stage.stepIndex}`,
+        occurrenceId: `hook-plan-${eventName}-${stage.stepIndex}`,
+        toolUseId: stage.toolStageId,
+        eventName,
+        hookId: `hook-${eventName}`,
+        registrationId: 'registration-1',
+        ordinal: 0,
+        runState: 'settled',
+        resultRef: { resourceId: `${eventName}-${stage.stepIndex}` },
+      })),
+    );
+    durableHooks.push(
+      ...stages.flatMap((stage) =>
+        ['PreToolUse', 'PostToolUse'].map((eventName) => ({
+          hookExecutionId: `plan-${eventName}-${stage.stepIndex}`,
+          occurrenceId: `hook-plan-${eventName}-${stage.stepIndex}`,
+          toolUseId: stage.toolStageId,
+          eventName,
+          hookId: '__plan__',
+          registrationId: 'registration-1',
+          ordinal: -1,
+          runState: 'settled',
+          resultRef: { resourceId: `plan-${eventName}-${stage.stepIndex}` },
+        })),
+      ),
+    );
+    if (!final)
+      durableHooks.push({
+        hookExecutionId: 'PreToolUse-2',
+        occurrenceId: 'hook-plan-PreToolUse-2',
+        toolUseId: 'command-step-2',
+        eventName: 'PreToolUse',
+        hookId: 'hook-PreToolUse',
+        registrationId: 'registration-1',
+        ordinal: 0,
+        runState: 'settled',
+        resultRef: { resourceId: 'PreToolUse-2' },
+      });
+    const physicalHooks = stages.flatMap((stage) =>
+      ['PreToolUse', 'PostToolUse'].map((hook_event_name) => ({
+        hook_event_name,
+        tool_use_id: stage.toolStageId,
+        tool_input: { command: commands[stage.stepIndex] },
+      })),
+    );
+    if (!final)
+      physicalHooks.push({
+        hook_event_name: 'PreToolUse',
+        tool_use_id: 'command-step-2',
+        tool_input: { command: commands[1] },
+      });
+    return {
+      actions,
+      checkpoint: {
+        phase: 'await_action',
+        requestId: actions[1].id,
+      },
+      stages,
+      durableHooks,
+      physicalHooks,
+      effects: final
+        ? ['REWRITTEN_FIRST', 'REWRITTEN_SECOND']
+        : ['REWRITTEN_FIRST', null],
+      receipts: [],
+      ...(final ? { modelRequests: { initial: 1, afterResults: 1 } } : {}),
+    };
+  };
+
+  const withCommandRewriteReceipts = (assertions, evidence) => {
+    const identity = {
+      runtimeSessionId: 'runtime-session',
+      harnessSessionId: 'session',
+      revision: 1,
+    };
+    evidence.receipts = evidence.stages.map((stage) => ({
+      operationId: stage.toolStageId,
+      fingerprint: assertions.commandRewriteReceiptFingerprint(identity, stage),
+      state: 'settled',
+    }));
+    return identity;
+  };
+
+  it('decodes A3 resources without mysql batch escaping', () => {
+    const value = {
+      tool_use_id: 'command-step-1',
+      tool_response: '{"ok":true}\nnext',
+    };
+    const queries = [];
+    const runMysql = (_port, sql) => {
+      queries.push(sql);
+      const json = JSON.stringify(value);
+      return sql.includes('HEX(')
+        ? Buffer.from(json, 'utf8').toString('hex')
+        : json.replaceAll('\\', '\\\\');
+    };
+    const readers = load(
+      ['readCommandRewriteResource', 'readCommandRewriteDomainRecords'],
+      'readCommandRewriteResource, readCommandRewriteDomainRecords',
+      'runMysql',
+      'sqlString',
+    )(runMysql, (value) => `'${value}'`);
+    expect(
+      readers.readCommandRewriteResource(1, 'session_filter', {
+        resourceId: 'resource-1',
+      }),
+    ).toEqual(value);
+    expect(
+      readers.readCommandRewriteDomainRecords(
+        1,
+        'session_filter',
+        'hook_execution',
+      ),
+    ).toEqual([value]);
+    expect(queries.every((query) => query.includes('HEX('))).toBe(true);
+  });
+
+  it('enforces the two-Action crash barrier and no-rerun final evidence on data', () => {
+    const assertions = commandRewriteAssertions();
+    const crash = commandRewriteFixture(false);
+    const identity = withCommandRewriteReceipts(assertions, crash);
+    expect(() =>
+      assertions.assertCommandRewriteCrashBarrier(crash, identity),
+    ).not.toThrow();
+    const final = commandRewriteFixture(true);
+    withCommandRewriteReceipts(assertions, final);
+    expect(() =>
+      assertions.assertCommandRewriteFinalEvidence(final, identity),
+    ).not.toThrow();
+  });
+
+  it('holds the restored A3 command decision to the answered option (R2-3)', () => {
+    const assertions = commandRewriteAssertions();
+    const options = { inputRevision: 2, policyRevision: 'policy-1' };
+    const decision = {
+      optionId: 'allow',
+      inputRevision: 2,
+      policyRevision: 'policy-1',
+    };
+    expect(() =>
+      assertions.assertCommandRewriteDecision(
+        decision,
+        options,
+        'command_approval_1',
+      ),
+    ).not.toThrow();
+    // A decision bound to a different input revision answered a different
+    // step; a different option or policy revision is equally not the Allow
+    // the browser gave. Each must red the read-back.
+    expect(() =>
+      assertions.assertCommandRewriteDecision(
+        { ...decision, inputRevision: 3 },
+        options,
+        'command_approval_1',
+      ),
+    ).toThrow(/A3 command decision differs from the chosen option/);
+    expect(() =>
+      assertions.assertCommandRewriteDecision(
+        { ...decision, optionId: 'deny' },
+        options,
+        'command_approval_1',
+      ),
+    ).toThrow(/A3 command decision differs from the chosen option/);
+    expect(() =>
+      assertions.assertCommandRewriteDecision(
+        { ...decision, policyRevision: 'policy-2' },
+        options,
+        'command_approval_1',
+      ),
+    ).toThrow(/A3 command decision differs from the chosen option/);
+  });
+
+  it.each([
+    [
+      'missing settled PostToolUse resultRef',
+      (evidence) => {
+        evidence.durableHooks.find(
+          (hook) => hook.eventName === 'PostToolUse',
+        ).resultRef = null;
+      },
+      /A3 durable PostToolUse Hook evidence differs/,
+    ],
+    [
+      'durable Hook occurrence used as the command stage identity',
+      (evidence) => {
+        evidence.durableHooks[0].toolUseId =
+          evidence.durableHooks[0].occurrenceId;
+      },
+      /A3 durable PreToolUse Hook evidence differs/,
+    ],
+    [
+      'only a plan marker remains for the command step',
+      (evidence) => {
+        for (const hook of evidence.durableHooks) {
+          if (
+            hook.toolUseId === evidence.stages[0].toolStageId &&
+            hook.eventName === 'PreToolUse'
+          )
+            hook.hookId = '__plan__';
+        }
+      },
+      /A3 durable PreToolUse Hook evidence differs/,
+    ],
+    [
+      'step two ran before the crash',
+      (evidence) => {
+        evidence.effects[1] = 'REWRITTEN_SECOND';
+      },
+      /A3 crash physical Hook\/effect boundary differs/,
+    ],
+    [
+      'the two steps shared an Action',
+      (evidence) => {
+        evidence.actions[1].id = evidence.actions[0].id;
+        evidence.checkpoint.requestId = evidence.actions[1].id;
+      },
+      /A3 crash did not land/,
+    ],
+    [
+      'the pending Action was already decided',
+      (evidence) => {
+        evidence.actions[1].state = 'decided';
+      },
+      /A3 crash did not land/,
+    ],
+    [
+      'the checkpoint pointed at the decided Action',
+      (evidence) => {
+        evidence.checkpoint.requestId = evidence.actions[0].id;
+      },
+      /A3 crash did not land/,
+    ],
+    [
+      'the checkpoint had left await_action',
+      (evidence) => {
+        evidence.checkpoint.phase = 'dispatch';
+      },
+      /A3 crash did not land/,
+    ],
+    [
+      'step two PostToolUse physically ran',
+      (evidence) => {
+        evidence.physicalHooks.push({
+          hook_event_name: 'PostToolUse',
+          tool_use_id: 'command-step-2',
+          tool_input: {},
+        });
+      },
+      /A3 crash physical Hook\/effect boundary differs/,
+    ],
+  ])(
+    'rejects a command-rewrite crash barrier with %s',
+    (_name, mutate, expected) => {
+      const assertions = commandRewriteAssertions();
+      const evidence = commandRewriteFixture(false);
+      const identity = withCommandRewriteReceipts(assertions, evidence);
+      mutate(evidence);
+      expect(() =>
+        assertions.assertCommandRewriteCrashBarrier(evidence, identity),
+      ).toThrow(expected);
+    },
+  );
+
+  it.each([
+    [
+      'an undecided recovery Action',
+      (evidence) => {
+        evidence.actions[1].state = 'requested';
+      },
+      /A3 final Action identities/,
+    ],
+    [
+      'the two steps shared an Action',
+      (evidence) => {
+        evidence.actions[1].id = evidence.actions[0].id;
+      },
+      /A3 final Action identities/,
+    ],
+    [
+      'a repeated physical Hook',
+      (evidence) => {
+        evidence.physicalHooks.push(evidence.physicalHooks[0]);
+      },
+      /A3 physical PreToolUse count differs/,
+    ],
+    [
+      'a third extension command receipt',
+      (evidence) => {
+        evidence.receipts.push({
+          operationId: 'command-step-3',
+          fingerprint: 'unexpected',
+          state: 'settled',
+        });
+      },
+      /A3 extension command receipts differ/,
+    ],
+    [
+      'a receipt for different input',
+      (evidence) => {
+        evidence.receipts[0].fingerprint = '0'.repeat(64);
+      },
+      /A3 extension command receipts differ/,
+    ],
+    [
+      'a duplicate toolStageId',
+      (evidence) => {
+        evidence.stages[1].toolStageId = evidence.stages[0].toolStageId;
+      },
+      /A3 command stage evidence differs/,
+    ],
+  ])(
+    'rejects command-rewrite final evidence with %s',
+    (_name, mutate, expected) => {
+      const assertions = commandRewriteAssertions();
+      const evidence = commandRewriteFixture(true);
+      const identity = withCommandRewriteReceipts(assertions, evidence);
+      mutate(evidence);
+      expect(() =>
+        assertions.assertCommandRewriteFinalEvidence(evidence, identity),
+      ).toThrow(expected);
+    },
+  );
+
   it('pins the #14481 approval fault arms to durable barriers', () => {
     const source = read('scripts/run-managed-agent-server-e2e.ts');
     const workflow = read('.github/workflows/sdk-java.yml');
@@ -318,8 +1358,10 @@ describe('managed-agent-server e2e runner', () => {
       'test:e2e:managed-harness-restart-approval-after-decision',
       'test:e2e:managed-harness-restart-approval-after-prepare',
       'test:e2e:managed-harness-restart-approval-after-result',
+      'test:e2e:managed-harness-restart-approval-finished-before-commit',
       'test:e2e:managed-harness-restart-approval-decision-reply-lost',
       'test:e2e:managed-harness-restart-approval-admission-reply-lost',
+      'test:e2e:managed-harness-restart-approval-load-reply-lost',
       'test:e2e:managed-harness-restart-approval-terminal-reply-lost',
       'test:e2e:managed-harness-restart-approval-terminal-write-failed',
       'test:e2e:managed-harness-restart-approval-cleanup-failed',
@@ -438,26 +1480,1371 @@ describe('managed-agent-server e2e runner', () => {
       'Cleanup fault was not retried after the replacement',
     );
     expect(source).toContain("owner_kind='HOSTED_CLEANUP'");
+    expect(source).toMatch(
+      /if \(!commandRewriteRecovery\)\s*await waitUntil\(\s*'Runtime cleanup before next Turn'/,
+    );
+    expect(source).toContain('const relief = await fetch(reliefUrl');
+    // A4 loses the first takeover load reply once via a test-gated hook on the
+    // replacement, and asserts the fault landed before trusting the recovery
+    // (a redrive that never lost a reply would prove nothing).
+    expect(source).toContain('QWEN_E2E_DROP_LOAD_REPLY: session.id');
+    expect(source).toContain("'Takeover load reply lost'");
+    expect(source).toContain('E2E dropping first load reply');
+    const sessionOpenSource = read(
+      'packages/cli/src/serve/hosted-harness-session/session-open.ts',
+    );
+    expect(sessionOpenSource).toContain(
+      "process.env['QWEN_E2E_DROP_LOAD_REPLY']",
+    );
+    expect(sessionOpenSource).toContain('E2E dropping first load reply');
+    // B3a crashes the replacement inside the window after its post-tool stream
+    // Finished marker is durable but before the assistant commit, via a
+    // test-gated hook set only on that generation. The barrier proves the
+    // fault landed; the recovery parity proves the next generation reissued
+    // the saved request rather than compensating an already-committed terminal.
+    expect(source).toContain(
+      'QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT: session.id',
+    );
+    expect(source).toContain(
+      "'Finished turn held before the assistant commit'",
+    );
+    expect(source).toContain(
+      'E2E holding finished turn before assistant commit',
+    );
+    // The flag rides only the crashing generation, never the recovery one.
+    // Pin both call sites and the parameter default, not merely the
+    // identifiers (which appear at several runner sites): giving the recovery
+    // generation the flag, or flipping the default to true, must red here.
+    expect(source).toMatch(
+      /startReplacementHarness\(\s*'Replacement Hosted Harness',\s*approvalFault === 'finished-before-commit',\s*approvalFault === 'sibling-approval',?\s*\)/,
+    );
+    expect(source).toMatch(
+      /startReplacementHarness\(\s*'Post-fault recovery Harness',?\s*\)/,
+    );
+    expect(source).toContain('crashBeforeAssistantCommit = false');
+    expect(source).toContain('holdPendingSiblingApproval = false');
+    // B3a asserts the durable crash precondition (the approved result settled)
+    // from MySQL like the sibling crash arms, not only the hook's log line.
+    expect(source).toContain(
+      'Finished-before-commit crash did not land after the approved result settled',
+    );
+    // R1-1 (deeper): the settled execution is not the window. The barrier must
+    // also read the post-tool main attempt's durable Finished marker from the
+    // same journal the recovery reads, and assert no assistant commit follows
+    // it, before the SIGKILL. Pin this window-shaped — the journal assertion
+    // must sit between the B3a barrier and the crash, and its discriminator
+    // must mirror findHostedCommittedModelOutput — so deleting the assertion or
+    // moving the hold above the output_committed commit cannot stay green. A
+    // bare identifier check would survive both, since the recovery reader also
+    // accepts a saved request whose attempt is still started.
+    const b3aBarrier = source.indexOf(
+      "'Finished turn held before the assistant commit'",
+    );
+    const b3aCrash = source.indexOf('await crashChild(', b3aBarrier);
+    expect(b3aBarrier).toBeGreaterThan(-1);
+    expect(b3aCrash).toBeGreaterThan(b3aBarrier);
+    const b3aWindow = source.slice(b3aBarrier, b3aCrash);
+    expect(b3aWindow).toContain('finishedBeforeCommitWindow(');
+    expect(b3aWindow).toContain(
+      'SELECT prompt_id FROM qwen_managed_agent.ma_turn',
+    );
+    // R4-2: the window helper only runs through its arming ternary. Pin the
+    // condition itself, so narrowing the guard (e.g. to 'after-result') reds
+    // here instead of silently deleting the arm's only durable-window check
+    // while the helper name still appears in the barrier->crash slice.
+    expect(source).toMatch(
+      /approvalFault === 'finished-before-commit'\s*\?\s*finishedBeforeCommitWindow\(/,
+    );
+    expect(source).toContain(
+      'Finished-before-commit crash landed before the model Finished marker committed',
+    );
+    expect(source).toContain(
+      'Finished-before-commit crash landed after the assistant commit',
+    );
+    const windowFn = source.indexOf('function finishedBeforeCommitWindow(');
+    expect(windowFn).toBeGreaterThan(-1);
+    const windowFnBody = source.slice(
+      windowFn,
+      source.indexOf('\n}', windowFn),
+    );
+    // The journal HEX decode is shared (R1-7); the window reader rides it.
+    expect(windowFnBody).toContain('readJournalManagedEvents(');
+    const journalFn = source.indexOf('function readJournalManagedEvents(');
+    expect(journalFn).toBeGreaterThan(-1);
+    // A fixed window: the return-type annotation contains "\n}>" which would
+    // truncate a first-"\n}" slice before the body.
+    expect(source.slice(journalFn, journalFn + 1500)).toContain(
+      'qwen_managed_agent.ma_session_journal_tx',
+    );
+    expect(windowFnBody).toContain(':main:');
+    expect(windowFnBody).toContain(
+      "latestAttempt.payload['state'] !== 'output_committed'",
+    );
+    expect(windowFnBody).toContain("event.payload['role'] === 'assistant'");
+    expect(windowFnBody).toContain('event.sequence > latestAttempt.sequence');
+    // B3a must take the same deep-equal parity gate as after-result; pin the
+    // combined condition so reverting it to after-result-only reds here rather
+    // than silently deleting the arm's only deep-equal assertion.
+    expect(source).toMatch(
+      /if \(\s*approvalFault === 'after-result' \|\|\s*approvalFault === 'finished-before-commit'\s*\)/,
+    );
+    const turnSource = read(
+      'packages/cli/src/serve/hosted-harness-session/turn.ts',
+    );
+    expect(turnSource).toContain(
+      "process.env['QWEN_E2E_CRASH_BEFORE_ASSISTANT_COMMIT']",
+    );
+    expect(turnSource).toContain(
+      'E2E holding finished turn before assistant commit',
+    );
+    // A3 crashes the replacement inside a two-call approval batch — sibling[0]
+    // decided, sibling[1] still requested — via a test-gated hook on the first
+    // approval the replacement asks. The barrier proves the crash landed in
+    // the approval gap; the recovery assertions prove the decided sibling was
+    // not re-asked, the pending sibling kept its original Action/deadline and
+    // earned its own Allow, and both siblings recovered in order, once each.
+    const toolTurnSource = read(
+      'packages/cli/src/serve/hosted-workspace-tool-turn.ts',
+    );
+    expect(source).toContain("'sibling-approval'");
+    expect(source).toContain('call_managed_continuation_sibling');
+    expect(source).toContain(
+      'QWEN_E2E_HOLD_PENDING_SIBLING_APPROVAL: session.id',
+    );
+    // The flag rides only the crashing generation, gated on the parameter.
+    expect(source).toMatch(
+      /holdPendingSiblingApproval\s*\?\s*\{\s*QWEN_E2E_HOLD_PENDING_SIBLING_APPROVAL: session\.id\s*\}/,
+    );
+    expect(toolTurnSource).toContain(
+      "process.env['QWEN_E2E_HOLD_PENDING_SIBLING_APPROVAL']",
+    );
+    expect(toolTurnSource).toContain('E2E holding pending sibling approval');
+    // The barrier asserts the durable approval-gap shape, not the log alone,
+    // and the shape checks sit between the barrier and the SIGKILL.
+    expect(source).toContain("'Pending sibling approval held'");
+    expect(source).toContain(
+      'Sibling-approval crash did not land in the approval gap',
+    );
+    expect(source).toContain(
+      'Sibling-approval crash plan is not the pending second sibling',
+    );
+    const a3Barrier = source.indexOf("'Pending sibling approval held'");
+    const a3Crash = source.indexOf('await crashChild(', a3Barrier);
+    expect(a3Barrier).toBeGreaterThan(-1);
+    expect(a3Crash).toBeGreaterThan(a3Barrier);
+    const a3Window = source.slice(a3Barrier, a3Crash);
+    expect(a3Window).toContain('siblingPlan.approvalOrdinal !== 1');
+    expect(a3Window).toContain("decidedSibling?.[1] !== 'decided'");
+    expect(a3Window).toContain("pendingSibling?.[1] !== 'requested'");
+    expect(a3Window).toContain('as SavedApprovalPlan');
+    expect(a3Window).toMatch(
+      /for \(const \[\s*ordinal,\s*originalCall,\s*\] of originalApprovalPlan!\.calls\.entries\(\)\)/,
+    );
+    expect(a3Window).toContain(
+      'const siblingCall = siblingPlan.calls[ordinal]',
+    );
+    expect(a3Window).toContain(
+      'const expectedActionIds = [originalApprovalId!, siblingApprovalId!]',
+    );
+    for (const field of [
+      'runtimeCallId',
+      'partIndex',
+      'prepareKey',
+      'requestDigest',
+    ]) {
+      expect(a3Window).toContain(
+        `siblingCall.${field} !== originalCall.${field}`,
+      );
+    }
+    expect(a3Window).toContain(
+      'siblingCall.actionId !== expectedActionIds[ordinal]',
+    );
+    // The recovery generation re-decides the ORIGINAL pending sibling and
+    // asserts its identity/deadline survived before answering.
+    expect(source).toContain('const siblingBefore = await fetchJson');
+    expect(source).toContain(
+      'Recovery did not preserve the pending sibling Action/deadline',
+    );
+    expect(source).toContain('actions/${siblingApprovalId}/responses');
+    // Two siblings settle once each under their original identities: the
+    // count, both Action rows, the pending sibling's own decision, the second
+    // file effect and the order-sensitive final plan are all pinned.
+    // R1-7 / F1: anchor each count ternary to its own site. The bare `? 2 : 1`
+    // matches both expectedExecutions and expectedOriginalPlanCalls, so each is
+    // pinned separately and narrowing either one (2 -> 1) reds here at unit
+    // speed, not only at the real-stack barrier.
+    expect(source).toMatch(
+      /const expectedExecutions =[\s\S]*?approvalFault === 'sibling-approval' \|\|\s*approvalFault === 'after-earlier-tools'\s*\?\s*2\s*:\s*1/,
+    );
+    // `\s*`, not `[\s\S]*?`: the gap here is whitespace-only, so a tight anchor
+    // cannot span past this site to the expectedExecutions ternary and mask a
+    // narrowed count (the spanning form stays green under `? 2` -> `? 1`).
+    expect(source).toMatch(
+      /const expectedOriginalPlanCalls =\s*approvalFault === 'sibling-approval'\s*\?\s*2\s*:\s*1/,
+    );
+    // R1-7: pin the per-call identity loop itself (match by prepare key, not
+    // the pre-PR single-execution shape), so reverting it reds here at unit
+    // speed rather than only on a full real-stack run.
+    expect(source).toContain(
+      'for (const [ordinal, call] of plan.calls.entries())',
+    );
+    expect(source).toContain('(row) => row[1] === call.prepareKey');
+    expect(source).toContain(
+      'Replacement changed the original prepared execution identity for call',
+    );
+    // R1-4: the decided sibling is read and asserted still decided with its
+    // original deadline BEFORE the pending sibling is answered.
+    expect(source).toContain('const decidedBefore = await fetchJson');
+    expect(source).toContain("decidedBefore.state !== 'decided'");
+    expect(source).toContain(
+      'Recovery re-touched the decided sibling Action/deadline',
+    );
+    // R1-5: execution order is gated on settled_at along the plan, not only
+    // the plan resource order, so a reverse dispatch reds.
+    expect(source).toContain(
+      'request_digest, settled_at FROM qwen_managed_agent.ma_tool_execution',
+    );
+    expect(source).toContain('settledAtByOrdinal.push(Number(execution[8]))');
+    expect(source).toContain(
+      'Replacement settled the siblings out of plan order',
+    );
+    expect(source).toContain('Sibling approval identities/states differ');
+    expect(source).toContain('Stored sibling decision differs');
+    expect(source).toContain('Sibling physical file assertion failed');
+    expect(source).toContain('Sibling recovery reordered or rewrote call');
+    expect(source).toContain(
+      'Sibling recovery changed the original Action IDs',
+    );
+    // The order assertion reads the recovered final plan the way recovery
+    // does (latest hosted.batch.planned link for the batch, stage final).
+    expect(source).toContain('siblingFinalPlan(');
+    const a3PlanFn = source.indexOf('function siblingFinalPlan(');
+    expect(a3PlanFn).toBeGreaterThan(-1);
+    const a3PlanFnBody = source.slice(
+      a3PlanFn,
+      source.indexOf('\n}', a3PlanFn),
+    );
+    expect(a3PlanFnBody).toContain('readJournalManagedEvents(');
+    expect(a3PlanFnBody).toContain("event.kind !== 'hosted.batch.planned'");
+    expect(a3PlanFnBody).toContain("payload['batchId'] !== batchId");
+    expect(a3PlanFnBody).toContain("plan.stage !== 'final'");
+    // B3 after-earlier-tools: the multi-round fixture, the second-Allow
+    // choreography, the round/budget continuity readers + assertions, and the
+    // later-round deep-equal parity are all pinned so a regression reds here.
+    expect(source).toContain("'after-earlier-tools'");
+    expect(source).toContain('call_managed_b3_second');
+    expect(source).toContain('b3BudgetDirective');
+    expect(source).toContain('Second earlier-tool approval requested');
+    expect(source).toContain('Earlier tools settled and the later round held');
+    expect(source).toContain('b3RoundAndBudget(');
+    expect(source).toContain('B3 recovery reset the logical round');
+    expect(source).toContain('B3 recovery reset the turn budget snapshot');
+    expect(source).toContain('B3 recovery wiped the per-model token ledger');
+    expect(source).toContain('B3 second physical file assertion failed');
+    expect(source).toContain(
+      'B3 recovery changed the saved later-round model request',
+    );
+    expect(source).toContain('B3 earlier execution');
+    expect(source).toContain('B3 approval identities/states differ');
+    // The hold armed for B3 must also be RELEASED after the crash: a release
+    // gated to after-result alone leaves the recovery generation's reissued
+    // request held forever (the .75 head run crash-looped on exactly that).
+    const releaseAt = source.indexOf('releaseApprovalResultHold();');
+    expect(releaseAt).toBeGreaterThan(-1);
+    expect(source.slice(releaseAt - 200, releaseAt)).toContain(
+      "approvalFault === 'after-earlier-tools'",
+    );
+    // B3 shares after-result's published-prefix capture and retraction proof.
+    expect(source).toMatch(
+      /approvalFault === 'after-result' \|\|\s*approvalFault === 'after-earlier-tools'\s*\) \{\s*\/\/ The reissue must retract the held prefix/,
+    );
+    // The fixture must charge non-zero usage (the fake default is all zeros,
+    // which makes the ledger continuity assertion vacuous) and the ledger
+    // check must compare per-model totals — an empty {} ledger is truthy.
+    expect(source).toContain('completion_tokens: 300');
+    expect(source).toContain(
+      'B3 crash-boundary per-model token ledger is empty',
+    );
+    expect(source).toContain('B3 crash-boundary turn budget was not exercised');
+    expect(source).toContain('afterTokens < beforeTokens');
+    expect(source).toContain('assertB3CostContinuity(');
+    // R1-3: the budget guard must test the NUMERIC field — a non-null snapshot
+    // with budget: null is a legal production state, so an object-truthy guard
+    // would let a lost +Nk directive pass as null == null.
+    const b3CostFn = source.indexOf('function assertB3CostContinuity(');
+    expect(b3CostFn).toBeGreaterThan(-1);
+    const b3CostFnBody = source.slice(
+      b3CostFn,
+      source.indexOf('\n}', b3CostFn),
+    );
+    expect(b3CostFnBody).toContain(
+      'b3Budget === null || b3Budget === undefined',
+    );
+    // R1-4: site-anchor the B3 post-tool request count like the neighbouring
+    // R1-7 / F1 pins — the identifier alone survives a conflict resolution
+    // back to the pre-PR ternary, which would only red in the real-stack lane.
+    // Deleting the after-earlier-tools ? 3 clause must red here.
+    expect(source).toMatch(
+      /const expectedModelsAfterResults =[\s\S]*?approvalFault === 'after-earlier-tools'\s*\?\s*3\s*:/,
+    );
+    const b3Fn = source.indexOf('function b3RoundAndBudget(');
+    expect(b3Fn).toBeGreaterThan(-1);
+    const b3FnBody = source.slice(b3Fn, source.indexOf('\n}', b3Fn));
+    expect(b3FnBody).toContain('readJournalManagedEvents(');
+    expect(b3FnBody).toContain("event.kind === 'model.attempt'");
+    expect(b3FnBody).toContain('SELECT HEX(inline_bytes)');
+    expect(b3FnBody).toContain("attempts[i].payload['recoveryRef']");
+    expect(b3FnBody).toContain("['usageRef', 'routeRef']");
   });
 
-  // #12941: the Stage A acceptance criterion names a 15-second Runtime delay,
-  // but the ordering assertion was gated at 20 s, so a --runtime-delay-ms 15000
-  // run silently skipped it. Pin the threshold to the criterion's delay and
-  // the README's statement of the arming delay to the threshold.
-  it('arms the model-before-Runtime assertion at the criterion delay', () => {
-    const source = read('scripts/run-managed-agent-server-e2e.ts');
-    expect(source).toContain('modelBeforeRuntimeAssertionDelayMs = 15_000');
-    expect(source).toContain(
-      'runtimeDelayMs >= modelBeforeRuntimeAssertionDelayMs',
+  // R4-2 (behavioural): the source pins above assert the window helper's
+  // spelling; this exercises finishedBeforeCommitWindow itself on injected
+  // journal rows, so the latest-attempt selection and both throw branches are
+  // proven on data, not on text. runMysql is injected through load() (the
+  // parameter must be spelled exactly runMysql to shadow the free identifier);
+  // the helper stays a top-level declaration so extracted() can walk it.
+  it('behaves finishedBeforeCommitWindow on injected journal rows', () => {
+    const promptId = 'turn_b3a';
+    const attempt = (sequence, state, prompt = promptId) => ({
+      kind: 'model.attempt',
+      sequence,
+      payload: { attemptId: `${prompt}:main:${sequence}`, state },
+    });
+    const assistantCommit = (sequence) => ({
+      kind: 'message.committed',
+      sequence,
+      payload: { role: 'assistant' },
+    });
+    // The helper reads HEX(record_bytes) rows; each row decodes to UTF-8 JSON
+    // Lines of managed_session_event_v1 records. Encode the events the way the
+    // journal writer does, as one HEX blob the helper splits back into lines.
+    const rows = (events) =>
+      Buffer.from(
+        events
+          .map((event) =>
+            JSON.stringify({
+              subtype: 'managed_session_event_v1',
+              managedSession: event,
+            }),
+          )
+          .join('\n'),
+        'utf8',
+      ).toString('hex');
+    const run = (events) =>
+      load(
+        ['finishedBeforeCommitWindow', 'readJournalManagedEvents'],
+        'finishedBeforeCommitWindow',
+        'runMysql',
+      )(() => rows(events)).finishedBeforeCommitWindow(0, 'filter', promptId);
+
+    // output_committed with no following assistant commit: the window holds.
+    expect(run([attempt(25, 'output_committed')])).toEqual({
+      attemptId: `${promptId}:main:25`,
+      attemptSequence: 25,
+    });
+    // An assistant commit before the attempt does not close the window.
+    expect(run([assistantCommit(20), attempt(25, 'output_committed')])).toEqual(
+      {
+        attemptId: `${promptId}:main:25`,
+        attemptSequence: 25,
+      },
     );
-    const delaySeconds =
-      Number(
-        source
-          .match(/modelBeforeRuntimeAssertionDelayMs = (\d[\d_]*)/)[1]
-          .replace(/_/g, ''),
-      ) / 1000;
+    // A non-assistant commit after the attempt does not close the window.
+    expect(
+      run([
+        attempt(25, 'output_committed'),
+        { kind: 'message.committed', sequence: 27, payload: { role: 'user' } },
+      ]),
+    ).toEqual({ attemptId: `${promptId}:main:25`, attemptSequence: 25 });
+    // The latest main attempt wins, even when rows arrive unsorted.
+    expect(
+      run([attempt(30, 'output_committed'), attempt(25, 'output_committed')]),
+    ).toEqual({ attemptId: `${promptId}:main:30`, attemptSequence: 30 });
+    // Another prompt's attempts are not this window's.
+    expect(() => run([attempt(25, 'output_committed', 'other_turn')])).toThrow(
+      /no main model attempt/,
+    );
+    // A still-started latest attempt: the crash landed before the Finished
+    // marker committed (a mutation the source pins alone cannot catch).
+    expect(() => run([attempt(25, 'started')])).toThrow(
+      /before the model Finished marker committed: attemptState=started/,
+    );
+    // A newer started attempt after an older completed one is still before the
+    // window: the recovery reader accepts a started attempt, so only the latest
+    // attempt's state discriminates.
+    expect(() =>
+      run([attempt(25, 'output_committed'), attempt(30, 'started')]),
+    ).toThrow(
+      /before the model Finished marker committed: attemptState=started/,
+    );
+    // An assistant commit after the attempt: the crash landed after the commit.
+    expect(() =>
+      run([attempt(25, 'output_committed'), assistantCommit(27)]),
+    ).toThrow(
+      /after the assistant commit: commitSequence=27 attemptSequence=25/,
+    );
+  });
+
+  // A3 (behavioural): exercise siblingFinalPlan on injected journal rows and
+  // plan resources, so the latest-link selection, the batch filter and both
+  // throw branches are proven on data, not on text. runMysql is injected
+  // through load() and dispatches on the query (journal HEX rows vs the plan
+  // resource, keyed by resource_id); the helper stays a top-level declaration
+  // so extracted() can walk it.
+  it('behaves siblingFinalPlan on injected journal rows', () => {
+    const batchId = 'batch_a3';
+    const call = (ordinal, actionId) => ({
+      runtimeCallId: `rc_${ordinal}`,
+      partIndex: ordinal,
+      prepareKey: `rs:rc_${ordinal}`,
+      requestDigest: `sha256:digest_${ordinal}`,
+      actionId,
+    });
+    const finalPlan = {
+      stage: 'final',
+      calls: [call(0, 'action_0'), call(1, 'action_1')],
+    };
+    const planned = (sequence, batch = batchId, resourceId = 'res_final') => ({
+      kind: 'hosted.batch.planned',
+      sequence,
+      payload: { batchId: batch, planRevision: 1, planRef: { resourceId } },
+    });
+    const journalRows = (events) =>
+      Buffer.from(
+        events
+          .map((event) =>
+            JSON.stringify({
+              subtype: 'managed_session_event_v1',
+              managedSession: event,
+            }),
+          )
+          .join('\n'),
+        'utf8',
+      ).toString('hex');
+    const run = (events, plans = { res_final: finalPlan }) =>
+      load(
+        ['siblingFinalPlan', 'sqlString', 'readJournalManagedEvents'],
+        'siblingFinalPlan',
+        'runMysql',
+      )((_port, query) => {
+        if (query.includes('ma_session_journal_tx')) return journalRows(events);
+        if (query.includes('ma_resource')) {
+          const resourceId = query.match(/resource_id='([^']+)'/)?.[1];
+          const plan = plans[resourceId];
+          if (!plan) throw new Error(`no plan for ${String(resourceId)}`);
+          return JSON.stringify(plan);
+        }
+        throw new Error(`unexpected query: ${query}`);
+      }).siblingFinalPlan(0, 'filter', batchId);
+
+    // The hosted.batch.planned link for the batch resolves the final plan.
+    expect(run([planned(10)])).toEqual(finalPlan);
+    // The highest-sequence link wins, even when rows arrive unsorted: each
+    // link points at a different resource, so selecting the older one reds.
+    const newerPlan = {
+      stage: 'final',
+      calls: [call(0, 'action_0'), call(1, 'action_new')],
+    };
+    // Descending input kills a last-row-wins implementation.
+    expect(
+      run([planned(30, batchId, 'res_new'), planned(20, batchId, 'res_old')], {
+        res_new: newerPlan,
+        res_old: finalPlan,
+      }),
+    ).toEqual(newerPlan);
+    // Ascending input (the real query's ORDER BY first_sequence direction, so
+    // the newest link is the LAST row) kills a first-match implementation: a
+    // first-match guard would pick the stale res_old here. Both directions
+    // together force a genuine highest-sequence selection.
+    expect(
+      run([planned(20, batchId, 'res_old'), planned(30, batchId, 'res_new')], {
+        res_new: newerPlan,
+        res_old: finalPlan,
+      }),
+    ).toEqual(newerPlan);
+    // Another batch's link is not this batch's plan.
+    expect(() => run([planned(10, 'other_batch')])).toThrow(
+      /no final batch plan link/,
+    );
+    // No link at all.
+    expect(() => run([])).toThrow(/no final batch plan link/);
+    // A non-final plan resource is refused: recovery must resume the final plan.
+    expect(() =>
+      run([planned(10)], { res_final: { stage: 'approval', calls: [] } }),
+    ).toThrow(/not a final batch plan/);
+    // Non-planned events are skipped, not parsed as the batch plan link.
+    expect(
+      run([
+        {
+          kind: 'message.committed',
+          sequence: 5,
+          payload: { role: 'assistant' },
+        },
+        planned(10),
+      ]),
+    ).toEqual(finalPlan);
+  });
+
+  // B3 (behavioural): exercise b3RoundAndBudget on injected journal rows and
+  // request/route/usage resources, so the latest-attempt round selection, the
+  // reverse-scan for budget/models, and both throw branches are proven on data.
+  // runMysql is injected through load() and dispatches on the query (journal
+  // HEX rows vs HEX resource bytes keyed by resource_id); sqlString is
+  // extracted too.
+  it('behaves b3RoundAndBudget on injected journal rows', () => {
+    const attempt = (sequence, refs) => ({
+      kind: 'model.attempt',
+      sequence,
+      payload: refs,
+    });
+    const journalRows = (events) =>
+      Buffer.from(
+        events
+          .map((event) =>
+            JSON.stringify({
+              subtype: 'managed_session_event_v1',
+              managedSession: event,
+            }),
+          )
+          .join('\n'),
+        'utf8',
+      ).toString('hex');
+    const budgetSnapshot = { budget: 500000, outputTokensAtTurnStart: 100 };
+    const resources = {
+      // The saved request carries the full system prompt, so its JSON has \"
+      // and \\ sequences — the shape mysql --batch escaping corrupted when the
+      // helper read CONVERT(inline_bytes) instead of HEX.
+      req_round2: { round: 2, prompt: 'reply "exactly" then \\ stop' },
+      req_round0: { round: 0 },
+      usage1: { budget: budgetSnapshot, models: { m: { output: 150 } } },
+      route2: { budget: budgetSnapshot },
+      // R1-2: a discriminating pair — the older attempt carries a DIFFERENT
+      // budget and a smaller ledger, the newest its own. An oldest-first scan
+      // returns 900000/300 where the newest-first contract returns 500000/600,
+      // so the direction is proven on data, not only on the round selection.
+      usageOld: {
+        budget: { budget: 900000, outputTokensAtTurnStart: 0 },
+        models: { m: { tokens: { candidates: 300 } } },
+      },
+      usageNew: {
+        budget: budgetSnapshot,
+        models: { m: { tokens: { candidates: 600 } } },
+      },
+      usageDiagnostic: {
+        version: 2,
+        budget: budgetSnapshot,
+        statistics: {
+          rawOutputTokensTotal: 600.25,
+          models: [
+            { key: 'model-key', metrics: { tokens: { candidates: 600 } } },
+          ],
+        },
+      },
+    };
+    const run = (events) =>
+      load(
+        ['b3RoundAndBudget', 'sqlString', 'readJournalManagedEvents'],
+        'b3RoundAndBudget',
+        'runMysql',
+      )((_port, query) => {
+        if (query.includes('ma_session_journal_tx')) return journalRows(events);
+        if (query.includes('ma_resource')) {
+          const resourceId = query.match(/resource_id='([^']+)'/)?.[1];
+          const res = resources[resourceId];
+          if (!res) throw new Error(`no resource ${String(resourceId)}`);
+          return Buffer.from(JSON.stringify(res), 'utf8').toString('hex');
+        }
+        throw new Error(`unexpected query: ${query}`);
+      }).b3RoundAndBudget(0, 'filter');
+
+    // The latest attempt's request gives the round; budget/models reverse-scan
+    // across the route/usage refs (budget from the newest, models from usage1).
+    expect(
+      run([
+        attempt(10, {
+          recoveryRef: { resourceId: 'req_round0' },
+          usageRef: { resourceId: 'usage1' },
+        }),
+        attempt(20, {
+          recoveryRef: { resourceId: 'req_round2' },
+          routeRef: { resourceId: 'route2' },
+        }),
+      ]),
+    ).toEqual({
+      round: 2,
+      budget: budgetSnapshot,
+      models: { m: { output: 150 } },
+    });
+    // Models still resolve from an earlier attempt when the newest has no usage.
+    expect(
+      run([
+        attempt(10, {
+          recoveryRef: { resourceId: 'req_round0' },
+          usageRef: { resourceId: 'usage1' },
+        }),
+        attempt(20, { recoveryRef: { resourceId: 'req_round2' } }),
+      ]),
+    ).toEqual({
+      round: 2,
+      budget: budgetSnapshot,
+      models: { m: { output: 150 } },
+    });
+    // R1-2: the newest attempt's own usage wins over an older, different one —
+    // an oldest-first budget/models scan reds here (900000/300 vs 500000/600).
+    expect(
+      run([
+        attempt(10, {
+          recoveryRef: { resourceId: 'req_round0' },
+          usageRef: { resourceId: 'usageOld' },
+        }),
+        attempt(20, {
+          recoveryRef: { resourceId: 'req_round2' },
+          usageRef: { resourceId: 'usageNew' },
+        }),
+      ]),
+    ).toEqual({
+      round: 2,
+      budget: budgetSnapshot,
+      models: { m: { tokens: { candidates: 600 } } },
+    });
+    expect(
+      run([
+        attempt(10, {
+          recoveryRef: { resourceId: 'req_round0' },
+          usageRef: { resourceId: 'usageOld' },
+        }),
+        attempt(20, {
+          recoveryRef: { resourceId: 'req_round2' },
+          usageRef: { resourceId: 'usageDiagnostic' },
+        }),
+        attempt(30, {
+          recoveryRef: { resourceId: 'req_round2' },
+          routeRef: { resourceId: 'route2' },
+        }),
+      ]),
+    ).toEqual({
+      round: 2,
+      budget: budgetSnapshot,
+      models: { 'model-key': { tokens: { candidates: 600 } } },
+      rawOutputTokensTotal: 600.25,
+    });
+    // No attempt at all.
+    expect(() => run([])).toThrow(/no model attempt/);
+    // An attempt with no saved request round.
+    expect(() => run([attempt(10, {})])).toThrow(
+      /no saved model-request round/,
+    );
+  });
+
+  // R1-2 / R1-3 (behavioural): the cost-continuity assertion on injected
+  // before/after states. isDeepStrictEqual is injected through load() because
+  // the extracted body's free identifiers resolve against the harness scope.
+  it('behaves assertB3CostContinuity on injected before/after states', () => {
+    const assertCost = load(
+      ['assertB3CostContinuity'],
+      'assertB3CostContinuity',
+      'isDeepStrictEqual',
+    )(isDeepStrictEqual).assertB3CostContinuity;
+    const snapshot = {
+      sessionId: 's',
+      promptId: 'p',
+      budget: 500000,
+      directiveText: '+500k',
+      outputTokensAtTurnStart: 0,
+    };
+    const ledger = (candidates) => ({
+      'fake-model': { tokens: { candidates } },
+    });
+    const before = { round: 2, budget: snapshot, models: ledger(600) };
+    // The healthy recovery: snapshot deep-equal, ledger grown by the final round.
+    expect(() =>
+      assertCost(before, { round: 2, budget: snapshot, models: ledger(700) }),
+    ).not.toThrow();
+    // R1-3: a non-null snapshot whose numeric budget is null (the +Nk directive
+    // stopped being parsed) must red — an object-truthy guard passes it and the
+    // deep-equal then compares null with null.
+    expect(() =>
+      assertCost(
+        { ...before, budget: { ...snapshot, budget: null } },
+        {
+          round: 2,
+          budget: { ...snapshot, budget: null },
+          models: ledger(700),
+        },
+      ),
+    ).toThrow(/turn budget was not exercised/);
+    // A missing snapshot reds the same guard.
+    expect(() =>
+      assertCost({ ...before, budget: null }, { ...before, budget: null }),
+    ).toThrow(/turn budget was not exercised/);
+    // A re-baselined snapshot (different turn-start baseline) reds deep-equal.
+    expect(() =>
+      assertCost(before, {
+        round: 2,
+        budget: { ...snapshot, outputTokensAtTurnStart: 600 },
+        models: ledger(700),
+      }),
+    ).toThrow(/reset the turn budget snapshot/);
+    // An empty crash-boundary ledger is vacuous and must red.
+    expect(() =>
+      assertCost({ ...before, models: {} }, { ...before, models: {} }),
+    ).toThrow(/token ledger is empty/);
+    // A zeroed ({}) after-ledger must red — {} is truthy, so a null check passes it.
+    expect(() =>
+      assertCost(before, { round: 2, budget: snapshot, models: {} }),
+    ).toThrow(/wiped the per-model token ledger/);
+    // A shrunk per-model total must red (the dropped-restore shape).
+    expect(() =>
+      assertCost(before, { round: 2, budget: snapshot, models: ledger(100) }),
+    ).toThrow(
+      /wiped the per-model token ledger: model=fake-model before=600 after=100/,
+    );
+  });
+
+  it('keeps the B3 raw budget ledger separate from normalized model totals', () => {
+    const assertCost = load(
+      ['assertB3CostContinuity'],
+      'assertB3CostContinuity',
+      'isDeepStrictEqual',
+    )(isDeepStrictEqual).assertB3CostContinuity;
+    const before = {
+      round: 2,
+      budget: { budget: 500000, outputTokensAtTurnStart: 0 },
+      models: { 'model-key': { tokens: { candidates: 600 } } },
+      rawOutputTokensTotal: 600.25,
+    };
+    expect(() =>
+      assertCost(before, { ...before, rawOutputTokensTotal: 600.75 }),
+    ).not.toThrow();
+    for (const rawOutputTokensTotal of [undefined, 0, 600, NaN, Infinity]) {
+      expect(() =>
+        assertCost(before, { ...before, rawOutputTokensTotal }),
+      ).toThrow(/recovery wiped the raw output ledger/);
+    }
+    expect(() =>
+      assertCost(
+        { ...before, rawOutputTokensTotal: 0 },
+        { ...before, rawOutputTokensTotal: 0 },
+      ),
+    ).toThrow(/crash-boundary raw output ledger was not exercised/);
+    expect(() => assertCost(before, { ...before, models: {} })).toThrow(
+      /wiped the per-model token ledger/,
+    );
+  });
+
+  // B2 (behavioural): the stream-identity grouping on injected public events —
+  // distinct item/part ids per prefix text, sequences collected, and blanked
+  // (null-identity) deltas excluded from the identity sets.
+  it('behaves b2DeltaIdentity on injected public events', () => {
+    const group = load(
+      ['b2DeltaIdentity', 'eventText', 'textDeltas'],
+      'b2DeltaIdentity',
+    )().b2DeltaIdentity;
+    const delta = (sequence, text, itemId, partId) => ({
+      sequence,
+      terminal: false,
+      type: 'item.output_text.delta',
+      item_id: itemId,
+      content_part_id: partId,
+      data: { text },
+    });
+    const events = [
+      delta(1, 'PARTIAL_ONE', 'item-1', 'part-1'),
+      delta(2, 'PARTIAL_ONE more', 'item-1', 'part-1'),
+      delta(5, 'PARTIAL_TWO', 'item-2', 'part-2'),
+      delta(9, 'ANSWER', 'item-3', 'part-3'),
+      delta(1, '', null, null), // a retracted delta carries no identity
+    ];
+    expect(group(events, 'PARTIAL_ONE')).toEqual({
+      itemIds: ['item-1'],
+      partIds: ['part-1'],
+      sequences: [1, 2],
+    });
+    expect(group(events, 'PARTIAL_TWO')).toEqual({
+      itemIds: ['item-2'],
+      partIds: ['part-2'],
+      sequences: [5],
+    });
+    expect(group(events, 'ANSWER')).toEqual({
+      itemIds: ['item-3'],
+      partIds: ['part-3'],
+      sequences: [9],
+    });
+    expect(group(events, 'ABSENT')).toEqual({
+      itemIds: [],
+      partIds: [],
+      sequences: [],
+    });
+  });
+
+  // B2 (behavioural): the attempt-identity reader on injected journal HEX rows —
+  // prompt-scoped, oldest first, skipping foreign events (runMysql injected).
+  it('behaves b2ModelAttempts on injected journal rows', () => {
+    const journalRows = (events) =>
+      Buffer.from(
+        events
+          .map((event) =>
+            JSON.stringify({
+              subtype: 'managed_session_event_v1',
+              managedSession: event,
+            }),
+          )
+          .join('\n'),
+        'utf8',
+      ).toString('hex');
+    const attempt = (sequence, attemptId, state) => ({
+      kind: 'model.attempt',
+      sequence,
+      payload: { attemptId, state },
+    });
+    const rows = journalRows([
+      attempt(30, 'turn_b2:main:c', 'started'),
+      { kind: 'message.committed', sequence: 20, payload: {} },
+      attempt(10, 'turn_b2:main:a', 'output_committed'),
+      attempt(20, 'turn_b2:main:b', 'abandoned'),
+      attempt(40, 'other_turn:main:z', 'started'),
+    ]);
+    const attempts = load(
+      ['b2ModelAttempts', 'readJournalManagedEvents'],
+      'b2ModelAttempts',
+      'runMysql',
+    )(() => rows).b2ModelAttempts(0, 'filter', 'turn_b2');
+    expect(attempts).toEqual([
+      { attemptId: 'turn_b2:main:a', state: 'output_committed', sequence: 10 },
+      { attemptId: 'turn_b2:main:b', state: 'abandoned', sequence: 20 },
+      { attemptId: 'turn_b2:main:c', state: 'started', sequence: 30 },
+    ]);
+  });
+
+  // B2 (behavioural): the SSE client on an injected observer — the drain window
+  // keeps reading past the first terminal (R1-2: a double projection must be
+  // observed), Last-Event-ID passthrough, and abort rejects with a B2 error
+  // (R1-1: the caller's .catch guard is what keeps teardown alive).
+  it('behaves readPublicSse on an injected observer', async () => {
+    // Wall-clock budget like the real waitUntil: the drain predicate reads
+    // Date.now(), so an iteration-count budget can expire before the drain
+    // window ends on a fast runner (10k setImmediate turns took ~136ms here
+    // but under 100ms on CI, reddening the 100ms drain deterministically).
+    const waitUntilStub = async (_name, predicate, timeoutMs) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (await predicate()) return;
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      throw new Error('waitUntil stub budget expired');
+    };
+    const loadSse = (FakeObserver) =>
+      load(
+        ['readPublicSse', 'b2SseObservers'],
+        'readPublicSse',
+        'SseObserver',
+        'waitUntil',
+      )(FakeObserver, waitUntilStub).readPublicSse;
+    const terminal = (sequence) => ({
+      sequence,
+      terminal: true,
+      type: 'turn.completed',
+      data: {},
+    });
+    // The drain witness: the first terminal arrives at once, a SECOND terminal
+    // 20ms later — inside the 100ms drain. A client that returned on the first
+    // terminal would report one; the drained capture must report both.
+    class DrainingObserver {
+      frames = [];
+      controller = new AbortController();
+      failure = undefined;
+      task = Promise.resolve();
+      constructor(opts) {
+        this.opts = opts;
+        DrainingObserver.last = this;
+      }
+      async start(after) {
+        this.startedWith = after;
+        this.frames.push({ id: 1, event: 'turn.completed', data: terminal(1) });
+        // start resolves at connect (first frame); the second terminal arrives
+        // asynchronously on the task, like the real observer's stream.
+        this.task = new Promise((resolve) => {
+          setTimeout(() => {
+            this.frames.push({
+              id: 2,
+              event: 'turn.completed',
+              data: terminal(2),
+            });
+            resolve();
+          }, 20);
+        });
+      }
+    }
+    const capture = await loadSse(DrainingObserver)('http://spring', 'sess', {
+      tenantId: 't',
+      after: 0,
+      until: (events) => events.some((event) => event.terminal),
+      timeoutMs: 5_000,
+      drainMs: 100,
+    });
+    expect(DrainingObserver.last.startedWith).toBe(0);
+    expect(capture.events.filter((event) => event.terminal)).toHaveLength(2);
+    expect(capture.lastId).toBe('2');
+    // Last-Event-ID is converted to the observer's numeric after.
+    class ReplayObserver extends DrainingObserver {}
+    await loadSse(ReplayObserver)('http://spring', 'sess', {
+      tenantId: 't',
+      lastEventId: '0',
+      until: (events) => events.some((event) => event.terminal),
+      timeoutMs: 5_000,
+      drainMs: 0,
+    });
+    expect(ReplayObserver.last.startedWith).toBe(0);
+    // Abort semantics (R1-1): a pending capture rejects with a B2 error when
+    // the teardown aborts the registry; with the runner's .catch guard attached
+    // no unhandledRejection fires, and a later await still sees the rejection.
+    class PendingObserver {
+      frames = [];
+      controller = new AbortController();
+      failure = undefined;
+      task = Promise.resolve();
+      constructor(opts) {
+        this.opts = opts;
+        PendingObserver.last = this;
+      }
+      start() {
+        return new Promise((_resolve, reject) => {
+          this.controller.signal.addEventListener('abort', () =>
+            reject(new Error('This operation was aborted')),
+          );
+        });
+      }
+    }
+    const readSsePending = load(
+      ['readPublicSse', 'b2SseObservers'],
+      'readPublicSse',
+      'SseObserver',
+      'waitUntil',
+    )(PendingObserver, waitUntilStub).readPublicSse;
+    let unhandled = false;
+    const onUnhandled = () => {
+      unhandled = true;
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const pending = readSsePending('http://spring', 'sess', {
+        tenantId: 't',
+        until: () => false,
+        timeoutMs: 5_000,
+      });
+      pending.catch(() => undefined); // the runner's R1-1 guard
+      await new Promise((resolve) => setImmediate(resolve));
+      PendingObserver.last.controller.abort(); // what the main finally does
+      await expect(pending).rejects.toThrow(/B2 live SSE aborted/);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toBe(false);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+    // S1: the observer-failure catch branch — a wire failure observed mid
+    // capture must surface as the B2 failed error, not a generic one.
+    class FailingObserver {
+      frames = [];
+      controller = new AbortController();
+      failure = undefined;
+      task = Promise.resolve();
+      start() {
+        this.failure = new Error('wire violation');
+        return Promise.resolve();
+      }
+    }
+    await expect(
+      loadSse(FailingObserver)('http://spring', 'sess', {
+        tenantId: 't',
+        until: () => false,
+        timeoutMs: 1_000,
+      }),
+      // Anchored: without the failure branch the same error text resurfaces
+      // wrapped in the incomplete branch, which a substring match would pass.
+    ).rejects.toThrow(/^B2 live SSE failed: Error: wire violation/);
+    // S1: the capture-incomplete catch branch — a wait budget exhausted with
+    // no observer failure and no abort must surface as incomplete.
+    await expect(
+      loadSse(DrainingObserver)('http://spring', 'sess', {
+        tenantId: 't',
+        until: () => false,
+        timeoutMs: 20,
+      }),
+    ).rejects.toThrow(/B2 live SSE capture incomplete/);
+  });
+
+  // B2 (behavioural): the shared SseObserver parse loop — split frames, the
+  // wire-format assertions (id === sequence, event === type, SSE content-type)
+  // and early close. This is the tree's split-frame witness now that the
+  // runner drives the shared observer instead of a private loop (R1-5).
+  it('behaves SseObserver on split chunks and wire violations', async () => {
+    const { SseObserver } = await import(
+      '../../integration-tests/helpers/hosted-sse-observer.js'
+    );
+    const chunksOf = (text, size) => {
+      const chunks = [];
+      for (let i = 0; i < text.length; i += size)
+        chunks.push(text.slice(i, i + size));
+      return chunks;
+    };
+    const sseResponse = (chunks, contentType = 'text/event-stream') => ({
+      status: 200,
+      headers: {
+        get: (name) => (name === 'content-type' ? contentType : null),
+      },
+      body: new ReadableStream({
+        start(controller) {
+          for (const chunk of chunks)
+            controller.enqueue(new TextEncoder().encode(chunk));
+          controller.close();
+        },
+      }),
+    });
+    const opts = {
+      surface: 'public',
+      sessionId: 'sess',
+      storeUrl: 'http://spring',
+      tenantId: 't',
+      timeoutMs: 5_000,
+    };
+    const stream =
+      'id: 1\nevent: item.output_text.delta\ndata: {"sequence":1,"type":"item.output_text.delta","data":{"text":"A"}}\n\n' +
+      'id: 2\nevent: turn.completed\ndata: {"sequence":2,"type":"turn.completed","terminal":true}\n\n';
+    vi.stubGlobal('fetch', async () => sseResponse(chunksOf(stream, 1)));
+    const observer = new SseObserver(opts);
+    await observer.start(0);
+    await observer.task;
+    expect(observer.failure).toBeUndefined();
+    expect(observer.frames.map((frame) => frame.id)).toEqual([1, 2]);
+    expect(observer.frames[0].data.data.text).toBe('A');
+    // id disagreeing with the payload sequence is a wire failure, not a frame.
+    vi.stubGlobal('fetch', async () =>
+      sseResponse([
+        'id: 9\nevent: item.output_text.delta\ndata: {"sequence":1,"type":"item.output_text.delta"}\n\n',
+      ]),
+    );
+    const badId = new SseObserver(opts);
+    await badId.start();
+    await badId.task;
+    expect(badId.failure).toBeDefined();
+    expect(badId.frames).toHaveLength(0);
+    // A 200 that is not an SSE stream fails at start, not as zero frames.
+    vi.stubGlobal('fetch', async () => sseResponse([], 'text/html'));
+    const html = new SseObserver(opts);
+    await expect(html.start()).rejects.toThrow();
+    vi.unstubAllGlobals();
+  });
+
+  // B2 (behavioural): the lifted stream-view audit (R1-6) — every clause is
+  // executed on injected views, including the double-terminal, shared-Part,
+  // missing-item, blanking and replay-Part regressions (R1-2/R1-3/R1-4).
+  it('behaves assertB2StreamViews on injected views', () => {
+    const audit = load(
+      [
+        'assertB2StreamViews',
+        'b2DeltaIdentity',
+        'textDeltas',
+        'eventText',
+        'reconciledBetween',
+      ],
+      'assertB2StreamViews',
+    )().assertB2StreamViews;
+    const delta = (sequence, text, partId, itemId = 'item_turn_assistant') => ({
+      sequence,
+      terminal: false,
+      type: 'item.output_text.delta',
+      turn_id: 'turn_x',
+      item_id: itemId,
+      content_part_id: partId,
+      data: { text },
+    });
+    const blanked = (sequence) => ({
+      sequence,
+      terminal: false,
+      type: 'item.output_text.delta',
+      turn_id: 'turn_x',
+      item_id: null,
+      content_part_id: null,
+      data: { text: '' },
+    });
+    const reconciled = (sequence) => ({
+      sequence,
+      terminal: false,
+      type: 'stream.reconciled',
+      turn_id: 'turn_x',
+      data: {},
+    });
+    const terminal = (sequence) => ({
+      sequence,
+      terminal: true,
+      type: 'turn.completed',
+      turn_id: 'turn_x',
+      data: {},
+    });
+    const views = () => ({
+      live: [
+        delta(1, 'P1', 'partA'),
+        reconciled(2),
+        delta(3, 'P2', 'partB'),
+        reconciled(4),
+        delta(5, 'ANSWER', 'partC'),
+        terminal(6),
+      ],
+      reload: [
+        blanked(1),
+        blanked(3),
+        delta(5, 'ANSWER', 'partC'),
+        terminal(6),
+      ],
+      replay: [
+        blanked(1),
+        blanked(3),
+        delta(5, 'ANSWER', 'partC'),
+        terminal(6),
+      ],
+      partials: ['P1', 'P2'],
+      answer: 'ANSWER',
+      firstPrefixSequence: 1,
+      secondPrefixSequence: 3,
+      originalTurnId: 'turn_x',
+    });
+    const healthy = audit(views());
+    expect(healthy.livePartial1.partIds).toEqual(['partA']);
+    expect(healthy.reloadAnswer.partIds).toEqual(['partC']);
+    // R1-2: a second terminal in the drained live capture must red.
+    const doubleTerminal = views();
+    doubleTerminal.live.push(terminal(7));
+    expect(() => audit(doubleTerminal)).toThrow(/B2 live SSE: .*terminals=2/);
+    // A shared content Part means the retraction never broke the continuation.
+    const sharedPart = views();
+    sharedPart.live[2] = delta(3, 'P2', 'partA');
+    expect(() => audit(sharedPart)).toThrow(/share a content Part/);
+    // R1-3: a generation carrying no item_id must red, not pass via the union.
+    const missingItem = views();
+    missingItem.live[0] = delta(1, 'P1', 'partA', null);
+    expect(() => audit(missingItem)).toThrow(
+      /expected one shared assistant item/,
+    );
+    // An unblanked prefix in reload must red.
+    const unblanked = views();
+    unblanked.reload[0] = delta(1, 'P1', 'partA');
+    expect(() => audit(unblanked)).toThrow(/not blanked in reload/);
+    // R1-4: the replay must match the surviving answer's Part, not just item.
+    const replayPart = views();
+    replayPart.replay[2] = delta(5, 'ANSWER', 'partD');
+    expect(() => audit(replayPart)).toThrow(/B2 replay view/);
+    // A wrong converged live text must red.
+    const wrongText = views();
+    wrongText.live[4] = delta(5, 'WRONG', 'partC');
+    expect(() => audit(wrongText)).toThrow(/B2 live SSE/);
+    // F5: the LIVE answer's identity is load-bearing — a live stream that
+    // delivers the surviving answer under the dead generation's Part, with no
+    // identity, or under a foreign item must red even when reload/replay are
+    // correct (live-only counterexamples).
+    const liveDeadPart = views();
+    liveDeadPart.live[4] = delta(5, 'ANSWER', 'partA');
+    expect(() => audit(liveDeadPart)).toThrow(
+      /live answer identity differs from reload/,
+    );
+    const liveNoIdentity = views();
+    liveNoIdentity.live[4] = delta(5, 'ANSWER', null, null);
+    expect(() => audit(liveNoIdentity)).toThrow(
+      /live answer carries no identity/,
+    );
+    const liveForeignItem = views();
+    liveForeignItem.live[4] = delta(5, 'ANSWER', 'partZ', 'item_foreign');
+    expect(() => audit(liveForeignItem)).toThrow(
+      /live answer identity differs from reload/,
+    );
+    // F6: a replay failure terminal (same turn id, text and identities) must
+    // red — a reconnecting client shown a failure while live/reload show
+    // success is not a passing B2.
+    const replayFailed = views();
+    replayFailed.replay[3] = { ...terminal(6), type: 'turn.failed' };
+    expect(() => audit(replayFailed)).toThrow(/B2 replay view/);
+    const replayCancelled = views();
+    replayCancelled.replay[3] = { ...terminal(6), type: 'turn.cancelled' };
+    expect(() => audit(replayCancelled)).toThrow(/B2 replay view/);
+    // Adversarial completeness: every remaining clause has a counterexample.
+    // A live FAILURE terminal (count still one) must red.
+    const liveFailed = views();
+    liveFailed.live[5] = { ...terminal(6), type: 'turn.failed' };
+    expect(() => audit(liveFailed)).toThrow(/B2 live SSE/);
+    // A missing earlier prefix in the live capture must red.
+    const missingPartial = views();
+    missingPartial.live.splice(2, 1);
+    expect(() => audit(missingPartial)).toThrow(/B2 live SSE/);
+    // Only one retraction in the live capture must red.
+    const singleRetraction = views();
+    singleRetraction.live.splice(3, 1);
+    expect(() => audit(singleRetraction)).toThrow(/B2 live SSE/);
+    // A retraction AFTER the new prefix (wrong order) must red.
+    const lateRetraction = views();
+    lateRetraction.live = [
+      delta(1, 'P1', 'partA'),
+      delta(3, 'P2', 'partB'),
+      reconciled(4),
+      delta(5, 'ANSWER', 'partC'),
+      reconciled(6),
+      terminal(7),
+    ];
+    lateRetraction.firstPrefixSequence = 1;
+    lateRetraction.secondPrefixSequence = 3;
+    expect(() => audit(lateRetraction)).toThrow(/B2 live SSE/);
+    // An unblanked prefix in the REPLAY view must red.
+    const replayUnblanked = views();
+    replayUnblanked.replay[0] = delta(1, 'P1', 'partA');
+    expect(() => audit(replayUnblanked)).toThrow(/B2 replay view/);
+    // S1 (per-clause pinning): each case below isolates one audit clause that
+    // survived a single-clause deletion before the case existed; every case
+    // was delete-control verified against its named clause.
+    // An extra delta after the last retraction breaks the converged LIVE text
+    // while every identity, ordering and terminal check still holds.
+    const liveExtraDelta = views();
+    liveExtraDelta.live = [
+      delta(1, 'P1', 'partA'),
+      reconciled(2),
+      delta(3, 'P2', 'partB'),
+      reconciled(4),
+      delta(5, 'ANSWER', 'partC'),
+      delta(6, 'EXTRA', 'partC'),
+      terminal(7),
+    ];
+    expect(() => audit(liveExtraDelta)).toThrow(
+      /B2 live SSE: text="ANSWEREXTRA"/,
+    );
+    // No retraction strictly between the two prefixes (both sit between
+    // partial2 and the answer): the first ordering clause must red while the
+    // count, converged text and second ordering all hold.
+    const earlyOrdering = views();
+    earlyOrdering.live = [
+      delta(1, 'P1', 'partA'),
+      delta(3, 'P2', 'partB'),
+      reconciled(4),
+      reconciled(5),
+      delta(6, 'ANSWER', 'partC'),
+      terminal(7),
+    ];
+    expect(() => audit(earlyOrdering)).toThrow(
+      /B2 live SSE: text="ANSWER" terminals=1 partial1=1 partial2=1 answer=1 retractions=2/,
+    );
+    // A PREFIX group under a foreign item (every group still carries an item
+    // and the live/reload answer identities agree) must red the one-shared-
+    // item clause, not slip through the per-group presence check.
+    const foreignPrefixItem = views();
+    foreignPrefixItem.live[0] = delta(1, 'P1', 'partA', 'item_foreign');
+    expect(() => audit(foreignPrefixItem)).toThrow(
+      /expected one shared assistant item/,
+    );
+    // The SECOND reload prefix left unblanked (the first is blanked) must red.
+    const reloadSecondUnblanked = views();
+    reloadSecondUnblanked.reload[1] = delta(3, 'P2', 'partB');
+    expect(() => audit(reloadSecondUnblanked)).toThrow(/not blanked in reload/);
+    // An extra delta in the REPLAY's converged text must red.
+    const replayExtraDelta = views();
+    replayExtraDelta.replay = [
+      blanked(1),
+      blanked(3),
+      delta(5, 'ANSWER', 'partC'),
+      delta(6, 'EXTRA', 'partC'),
+      terminal(7),
+    ];
+    expect(() => audit(replayExtraDelta)).toThrow(
+      /B2 replay view: text="ANSWEREXTRA"/,
+    );
+    // A double-projected terminal in the REPLAY must red the count clause.
+    const replayDoubleTerminal = views();
+    replayDoubleTerminal.replay.push(terminal(7));
+    expect(() => audit(replayDoubleTerminal)).toThrow(
+      /B2 replay view: .*terminals=2/,
+    );
+    // A MISSING blanked prefix frame in replay (not an unblanked one) must
+    // red: dropping the frame leaves the converged text intact, so only the
+    // per-sequence blanking clauses catch it.
+    const replayMissingFirst = views();
+    replayMissingFirst.replay = replayMissingFirst.replay.filter(
+      (event) => event.sequence !== 1,
+    );
+    expect(() => audit(replayMissingFirst)).toThrow(/B2 replay view/);
+    const replayMissingSecond = views();
+    replayMissingSecond.replay = replayMissingSecond.replay.filter(
+      (event) => event.sequence !== 3,
+    );
+    expect(() => audit(replayMissingSecond)).toThrow(/B2 replay view/);
+    // The replay answer under a foreign ITEM (same Part) must red the item
+    // comparison independently of the Part comparison.
+    const replayForeignItem = views();
+    replayForeignItem.replay[2] = delta(5, 'ANSWER', 'partC', 'item_foreign');
+    expect(() => audit(replayForeignItem)).toThrow(/B2 replay view/);
+  });
+
+  // B2: pin the identity/live-SSE observations and their harness-only gate so a
+  // regression reds here at unit speed, not only in the real-stack lane.
+  it('pins the B2 stream-identity and live-SSE observations', () => {
+    const source = read('scripts/run-managed-agent-server-e2e.ts');
+    expect(source).toContain('function b2DeltaIdentity(');
+    expect(source).toContain('function b2ModelAttempts(');
+    expect(source).toContain('async function readPublicSse(');
+    expect(source).toContain('function assertB2StreamViews(');
+    expect(source).toContain('function readJournalManagedEvents(');
+    expect(source).toContain('function textDeltas(');
+    expect(source).toContain('item_id?: string | null;');
+    expect(source).toContain('content_part_id?: string | null;');
+    expect(source).toContain('turn_id?: string | null;');
+    expect(source).toContain('B2 attempt identities:');
+    expect(source).toContain('B2 live SSE:');
+    expect(source).toContain('B2 stream identities:');
+    expect(source).toContain('B2 replay view:');
+    expect(source).toContain('b2-identities.json');
+    // R1-5: the runner drives the shared observer, not a private parse loop.
+    expect(source).toContain(
+      "import { SseObserver } from '../integration-tests/helpers/hosted-sse-observer.js';",
+    );
+    // R1-2: the terminal is a progress signal; a bounded drain keeps reading.
+    expect(source).toContain('const drainMs = options.drainMs ?? 2_000;');
+    // R1-1: the capture promise is marked handled at creation, and the
+    // teardown aborts observers (not bare controllers).
+    expect(source).toContain('b2LiveCapture.catch(() => undefined);');
+    expect(source).toContain(
+      'for (const observer of b2SseObservers) observer.controller.abort();',
+    );
+    // R1-10: the model-round evidence is named explicitly, not borrowed from
+    // a packaged-undefined-<epoch> gate directory.
+    expect(source).toContain('const modelRoundEvidenceDirectory =');
+    expect(source).toContain('writeEvidenceFile(modelRoundEvidenceDirectory, ');
+    // The live capture starts before the first prefix and only in the
+    // harness-only model-round variant; the frozen control plane keeps scope.
+    const captureAt = source.indexOf('b2LiveCapture = readPublicSse(');
+    expect(captureAt).toBeGreaterThan(-1);
+    expect(source.slice(captureAt - 600, captureAt)).toContain(
+      'if (harnessOnly)',
+    );
+    // The converged live view is the deltas after the LAST retraction — the
+    // public stream.reconciled frame has no payload, so a raw concatenation of
+    // every delta frame would still include the dead prefixes.
+    const viewsAt = source.indexOf('function assertB2StreamViews(');
+    expect(viewsAt).toBeGreaterThan(-1);
+    expect(source.slice(viewsAt, viewsAt + 1600)).toContain(
+      'event.sequence > last',
+    );
+    // The attempt-identity check runs before the shared audit (root-cause
+    // diagnosis), gated on harnessOnly; the replay uses Last-Event-ID.
+    const auditAt = source.indexOf('B2 attempt identities:');
+    expect(source.slice(auditAt - 600, auditAt)).toContain('if (harnessOnly)');
+    expect(source).toContain("lastEventId: '0',");
+  });
+
+  it('requires Runtime readiness before model output regardless of the delay', () => {
+    const source = read('scripts/run-managed-agent-server-e2e.ts');
+    expect(source).toContain(
+      'if (runtimeReady.event.sequence >= firstModel.event.sequence) {',
+    );
+    expect(source).not.toContain('modelBeforeRuntimeAssertionDelayMs');
+    expect(source).toContain(
+      'Runtime readiness did not precede the first model event',
+    );
     expect(read('packages/managed-agent-server/README.md')).toContain(
-      `the ${delaySeconds} seconds the acceptance criterion`,
+      'Runtime readiness before the first model event',
     );
   });
 
@@ -622,7 +3009,7 @@ describe('managed-agent-server e2e runner', () => {
     expect(source).toContain(`'${refusal}'`);
     expect(
       read(
-        'packages/managed-agent-server/src/main/java/com/alibaba/qwen/code/managedagent/persistence/ManagedSessionStore.java',
+        'packages/managed-agent-server/persistence/src/main/java/com/alibaba/qwen/code/managedagent/persistence/JournalFencing.java',
       ),
     ).toContain(`"${refusal}."`);
     const writerBefore = source.indexOf(
@@ -659,9 +3046,9 @@ describe('managed-agent-server e2e runner', () => {
     );
     expect(
       source.match(
-        /\.\.\.\(workspaceTurns\s*\?\s*\{\s*workspace:\s*\{\s*workspace_id:\s*boundWorkspaceId\s*\}\s*\}/,
+        /\.\.\.\(workspaceTurns \|\| commandRewriteRecovery\s*\?\s*\{\s*workspace:\s*\{\s*workspace_id:\s*boundWorkspaceId\s*\}\s*\}/,
       ),
-      'every workspaceTurns mode must create a Workspace-bound Session',
+      'every workspaceTurns or command-rewrite mode must create a Workspace-bound Session',
     ).not.toBeNull();
     expect(
       source.match(
@@ -861,7 +3248,9 @@ describe('managed-agent-server e2e runner', () => {
     // Harness and find its workspace ID there: application.yml derives the
     // switch from the Harness, and Prerequisites exports the ID.
     expect(
-      read('packages/managed-agent-server/src/main/resources/application.yml'),
+      read(
+        'packages/managed-agent-server/server/src/main/resources/application.yml',
+      ),
       'the Session Store switch must follow the Harness by default',
     ).toContain(
       "enabled: '${QWEN_MANAGED_AGENT_SESSION_STORE_ENABLED:${qwen.managed-agent.harness.enabled:false}}'",
@@ -904,7 +3293,7 @@ describe('managed-agent-server e2e runner', () => {
     // document the current authority, so the false claim reaches
     // integrators in either language.
     const toolTurnIt =
-      'packages/managed-agent-server/src/test/java/com/alibaba/qwen/code/managedagent/HostedWorkspaceToolTurnIT.java';
+      'packages/managed-agent-server/verification/src/test/java/com/alibaba/qwen/code/managedagent/HostedWorkspaceToolTurnIT.java';
     expect(
       existsSync(new URL(`../../${toolTurnIt}`, import.meta.url)) &&
         read('.github/workflows/sdk-java.yml').includes(
@@ -1235,10 +3624,12 @@ describe('managed-agent-server e2e runner', () => {
     // payload is printed eagerly. The freeze arm's wake record reads as a
     // pass line on stdout too, so it defers the same way — no eager
     // console.log of a JSON payload remains inside the try at all.
-    expect(source.match(/resultJson = JSON\.stringify\(/g)).toHaveLength(5);
+    expect(source.match(/resultJson = JSON\.stringify\(/g)).toHaveLength(7);
+    // Native approvals share one summary; the rewritten-command arm has its
+    // own receipt/stage summary instead of forging native execution fields.
     expect(
       source.match(/approvalResultJson = JSON\.stringify\(/g),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     expect(source.match(/g3SummaryJson = JSON\.stringify\(/g)).toHaveLength(1);
     expect(source.match(/fencedWriterJson = JSON\.stringify\(/g)).toHaveLength(
       2,
@@ -1293,6 +3684,1000 @@ describe('managed-agent-server e2e runner', () => {
       wakePrint,
       'the freeze wake record must print only after the main result',
     ).toBeGreaterThan(print);
+  });
+
+  // The loop-skill arm attests a managed model-turn lifecycle; its guards
+  // must stay load-bearing: a turn.failed terminal, a body that only shows
+  // up in a later round, a union body served to a cron profile, a call id
+  // witnessed by substring, a create body without the caller import, or a
+  // clear leg that never retires the minted automation would each forge a
+  // pass.
+  it('pins the loop-skill arm terminal, body-scope, and call-id contracts', () => {
+    const source = read('scripts/run-managed-agent-server-e2e.ts');
+    // Every /loop turn settles as exactly one turn.completed; the check
+    // lives at the call site because waitForTerminal returns on any terminal.
+    expect(source).toMatch(
+      /terminals\.length !== 1\s*\|\|\s*terminals\[0\]\.type !== 'turn\.completed'/,
+    );
+    // The condition is only as good as the table it is applied to: dropping
+    // a row would leave that turn's terminal unchecked while these pins stay
+    // green.
+    expect(source).toMatch(
+      /\['create', created\],\s*\['list', listed\],\s*\['clear', cleared\],/,
+    );
+    // The Session-create body carries a caller loop import whose body is the
+    // verbatim bundled reference (readSidecar('bundled-body')), so admission's
+    // replace path runs; swapping that argument to another sidecar would take
+    // the preserve branch. A second non-loop probe skill carries a marker the
+    // server keeps, so the loop marker's absence attests replacement rather than
+    // caller skills never arriving. assertCallerImportReplaced checks both and
+    // is exercised below as executable code, not just pinned as text.
+    expect(source).toMatch(/skills: \[/);
+    expect(source).toMatch(/readSidecar\('bundled-body'\)/);
+    expect(source).toMatch(/body: bundledLoopImport\.body/);
+    expect(source).toMatch(
+      /const callerImportMarker = 'CALLER-LOOP-IMPORT-MARKER';/,
+    );
+    expect(source).toMatch(
+      /const callerProbeMarker = 'CALLER-PROBE-SKILL-MARKER';/,
+    );
+    expect(source).toMatch(/description: callerImportMarker/);
+    expect(source).toMatch(/name: 'loopprobe'/);
+    expect(source).toMatch(/description: callerProbeMarker/);
+    expect(source).toMatch(/function assertCallerImportReplaced\(/);
+    expect(source).toMatch(
+      /assertCallerImportReplaced\(\s*firstRoundMessages,\s*callerImportMarker,\s*callerProbeMarker,?\s*\)/,
+    );
+    expect(source).toMatch(
+      /Caller loop import survived admission; the replace path did not run\. firstRound=/,
+    );
+    expect(source).toMatch(
+      /Caller skills never reached admission; the probe skill marker is absent\. firstRound=/,
+    );
+    // Execute the guard: a severed guard (false &&, or a never-called closure)
+    // leaves the text pins green but these executable assertions red.
+    const { assertCallerImportReplaced } = load(
+      ['assertCallerImportReplaced'],
+      'assertCallerImportReplaced',
+    )();
+    const removed = 'CALLER-LOOP-IMPORT-MARKER';
+    const preserved = 'CALLER-PROBE-SKILL-MARKER';
+    expect(() =>
+      assertCallerImportReplaced([{ content: removed }], removed, preserved),
+    ).toThrow(/survived admission/);
+    expect(() =>
+      assertCallerImportReplaced(
+        [{ content: 'cron variant' }],
+        removed,
+        preserved,
+      ),
+    ).toThrow(/never reached admission/);
+    expect(() =>
+      assertCallerImportReplaced([{ content: preserved }], removed, preserved),
+    ).not.toThrow();
+    // The body checks read the first streamed round, and the positive
+    // requires the Skill tool result (role 'tool'), not the session prelude.
+    expect(source).toMatch(/loopRequests\[0\]\?\.body\['messages'\]/);
+    expect(source).toMatch(
+      /message\.role === 'tool' &&\s*JSON\.stringify\(message\)\.includes\(cronOnlyPhrase\)/,
+    );
+    // Cron-only positive plus union negative, verified against the committed
+    // sidecars so asset drift fails closed instead of silently drifting.
+    expect(source).toMatch(
+      /const cronOnlyPhrase = 'requires a fixed interval';/,
+    );
+    expect(source).toMatch(/const unionMarker = 'LoopWakeup';/);
+    expect(source).toMatch(/managed-loop-skill-\$\{variant\}\.json/);
+    expect(source).toMatch(/Loop sidecar discriminators drifted/);
+    // The client-input predicate is only useful if the round classifiers
+    // actually call it. Restoring an inline "last user message" loop inside
+    // any of the three sites would bring the regression back with every
+    // executed test still green, so the wiring is pinned here too.
+    expect(
+      source.match(/const text = latestClientUserText\(messages\);/g),
+    ).toHaveLength(2);
+    expect(source).toMatch(
+      /const latestUserText = \(request: \{ body: Record<string, unknown> \}\) =>\s*latestClientUserText\(request\.body\['messages'\]\);/,
+    );
+    // The classifier decision is executed, not inventoried: the whole
+    // lookup → narrowing → gate → answer lives in loopClassifierResponse and
+    // is driven against hostile bodies below. What remains structural is the
+    // delegation, judged by one predicate that the hostile-source control
+    // below proves clause by clause — the unbounded spelling family lived
+    // inside the decision, and it is gone with the scanner.
+    const delegation = classifierDelegation(source);
+    expect(
+      delegationViolations(delegation),
+      delegation.calls
+        .map((c) => `delegation @ runner:${c.line} — ${c.text}`)
+        .join('\n') || 'no loopClassifierResponse call found in the runner',
+    ).toEqual([]);
+    // The create -> list lifecycle claim: cron_list must echo the created
+    // prompt; a mere tool result must not pass.
+    expect(source).toMatch(/includes\('\/loop check the deploy'\)/);
+    expect(source).toMatch(/cron_list did not echo the created schedule/);
+    // The clear leg retires the id the store minted and the result must state
+    // that retirement; a mere tool result is satisfied by a 404 error result.
+    expect(source).toMatch(
+      /const createdScheduleId = \/asch_\[0-9a-f\]\{32\}\//,
+    );
+    expect(source).toMatch(/Retired cron schedule \$\{createdScheduleId\}\./);
+    expect(source).toMatch(/cron_create printed no automation id/);
+    // The fake model's delete fixture extracts the minted id through the
+    // executable mintedScheduleId helper (tested below against hostile
+    // histories), each arm with its own create-call id. Pin both call sites
+    // and the loud-failure fallback so neither arm can fabricate an id the
+    // store never minted; a source-spelling count alone would miss a forged
+    // `?? 'asch_' + '0'.repeat(32)` fallback.
+    const minted = mintedIdWiring(source);
+    expect(minted.calls).toEqual([
+      { boundTo: 'createdId', createCallId: 'loop-cron-create' },
+      { boundTo: 'createdId', createCallId: 'loop-fire-create' },
+    ]);
+    expect(minted.fallbacks).toHaveLength(2);
+    // The reported count is the witnessed calls, not the cumulative flattened
+    // tool-message length (every chat-completions body repeats prior results).
+    expect(source).toMatch(/cronToolResults: cronCallIds\.filter\(/);
+    // Call ids match structured fields on both the fake-model confirmation
+    // and the scenario assertions, never serialized substrings.
+    expect(source).toMatch(
+      /entry\.role === 'tool' && entry\.tool_call_id === callId/,
+    );
+    expect(source).toMatch(
+      /\(message as \{ tool_call_id\?: string \}\)\.tool_call_id === callId/,
+    );
+    expect(source).not.toMatch(/\.includes\(callId\)/);
+    expect(source).not.toMatch(/serialized\.includes\('loop-cron-/);
+  });
+
+  // The classifier narrowing is executed, not just pinned as text: a plain
+  // revert (answer by tool name) AND an additive fallback (answer shouldBlock
+  // for any respond_in_schema) both re-create the mis-answer of unrelated side
+  // queries. The non-block directions below redden under either mutation.
+  it('executes the classifier block-schema narrowing against hostile schemas', () => {
+    const { classifierBlockAnswer } = load(
+      ['classifierBlockAnswer'],
+      'classifierBlockAnswer',
+    )();
+    // Stage 1 block schema: only shouldBlock is permitted.
+    expect(classifierBlockAnswer({ shouldBlock: { type: 'boolean' } })).toEqual(
+      {
+        shouldBlock: false,
+      },
+    );
+    // Stage 2 block schema adds thinking/reason.
+    expect(
+      classifierBlockAnswer({
+        shouldBlock: { type: 'boolean' },
+        thinking: { type: 'string' },
+        reason: { type: 'string' },
+      }),
+    ).toEqual({ shouldBlock: false, thinking: '', reason: '' });
+    // Non-block side queries (title, tool-use summary, next speaker) must NOT
+    // be answered with a schema-invalid allow — an additive fallback reddens
+    // these directions.
+    expect(
+      classifierBlockAnswer({ title: { type: 'string' } }),
+    ).toBeUndefined();
+    expect(
+      classifierBlockAnswer({ summary: { type: 'string' } }),
+    ).toBeUndefined();
+    expect(
+      classifierBlockAnswer({ nextSpeaker: { type: 'string' } }),
+    ).toBeUndefined();
+    // A block-stage field without shouldBlock is still not the block schema:
+    // an additive narrowing on thinking/reason would answer these with an
+    // allow, and no fixture above carries either field on its own.
+    expect(
+      classifierBlockAnswer({ thinking: { type: 'string' } }),
+    ).toBeUndefined();
+    expect(
+      classifierBlockAnswer({ reason: { type: 'string' } }),
+    ).toBeUndefined();
+    expect(
+      classifierBlockAnswer({
+        thinking: { type: 'string' },
+        reason: { type: 'string' },
+      }),
+    ).toBeUndefined();
+    expect(classifierBlockAnswer(undefined)).toBeUndefined();
+    expect(classifierBlockAnswer({})).toBeUndefined();
+  });
+
+  // The whole classifier decision is executed against hostile bodies: lookup,
+  // narrowing, gate and answer site are one pure function, so a fabricated
+  // schema, an additive fallback, a dropped gate or a wrong call id reddens a
+  // direction here. No inventory of spellings is involved, which is what ends
+  // the evasion family the retired scanner kept chasing.
+  it('executes the loop classifier response against hostile bodies', () => {
+    const { loopClassifierResponse } = load(
+      ['classifierBlockAnswer', 'loopClassifierResponse'],
+      'loopClassifierResponse',
+      'fakeToolCall',
+    )(fakeToolCall);
+    const schemaBody = (properties) => ({
+      tools: [
+        {
+          type: 'function',
+          function: {
+            name: 'respond_in_schema',
+            parameters: { type: 'object', properties },
+          },
+        },
+      ],
+    });
+    // The whole response, so the tool name, the call id and the payload are
+    // pinned as one mapping rather than as separate counts. The payload is
+    // compared parsed: `fakeToolCall` serialises it, and comparing the string
+    // would pin the answer's key insertion order rather than its value.
+    const expectResponse = (actual, callId, answer) => {
+      expect(actual).toEqual({
+        toolCalls: [
+          {
+            id: callId,
+            type: 'function',
+            function: {
+              name: 'respond_in_schema',
+              arguments: expect.any(String),
+            },
+          },
+        ],
+      });
+      expect(JSON.parse(actual.toolCalls[0].function.arguments)).toEqual(
+        answer,
+      );
+    };
+    const stage1 = { shouldBlock: { type: 'boolean' } };
+    const stage2 = {
+      shouldBlock: { type: 'boolean' },
+      thinking: { type: 'string' },
+      reason: { type: 'string' },
+    };
+    for (const callId of ['loop-classifier', 'loop-fire-classifier']) {
+      expectResponse(
+        loopClassifierResponse(schemaBody(stage1), callId),
+        callId,
+        { shouldBlock: false },
+      );
+      expectResponse(
+        loopClassifierResponse(schemaBody(stage2), callId),
+        callId,
+        { shouldBlock: false, thinking: '', reason: '' },
+      );
+      // Non-block side queries also emit respond_in_schema and must fall
+      // through, never be answered with a schema-invalid allow.
+      for (const properties of [
+        { title: { type: 'string' } },
+        { toolUseSummary: { type: 'string' } },
+        { nextSpeaker: { type: 'string' } },
+        {},
+      ]) {
+        expect(
+          loopClassifierResponse(schemaBody(properties), callId),
+          JSON.stringify(properties),
+        ).toBeUndefined();
+      }
+    }
+    // Absent, non-array and malformed tools fall through rather than throw.
+    for (const body of [
+      {},
+      { tools: null },
+      { tools: 'respond_in_schema' },
+      { tools: [42, 'x', {}] },
+      { tools: [null] },
+      { tools: [undefined] },
+      { tools: [{ function: null }] },
+      { tools: [{ function: { name: 'respond_in_schema' } }] },
+      // A non-object `properties` must fall through, not throw in the `in` check.
+      ...[null, 'x', 42].map((properties) => ({
+        tools: [
+          {
+            function: {
+              name: 'respond_in_schema',
+              parameters: { properties },
+            },
+          },
+        ],
+      })),
+      {
+        tools: [
+          {
+            function: {
+              name: 'something_else',
+              parameters: { properties: stage1 },
+            },
+          },
+        ],
+      },
+    ]) {
+      expect(
+        loopClassifierResponse(body, 'loop-classifier'),
+        JSON.stringify(body),
+      ).toBeUndefined();
+    }
+    // A malformed element must not lose the allow for a block schema behind it.
+    expectResponse(
+      loopClassifierResponse(
+        { tools: [null, schemaBody(stage1).tools[0]] },
+        'loop-classifier',
+      ),
+      'loop-classifier',
+      { shouldBlock: false },
+    );
+    // Several schema tools: the first match wins, so a later block schema does
+    // not rescue an earlier non-block one. Documented by assertion, not prose.
+    expect(
+      loopClassifierResponse(
+        {
+          tools: [
+            {
+              function: {
+                name: 'respond_in_schema',
+                parameters: { properties: { title: { type: 'string' } } },
+              },
+            },
+            {
+              function: {
+                name: 'respond_in_schema',
+                parameters: { properties: stage1 },
+              },
+            },
+          ],
+        },
+        'loop-classifier',
+      ),
+    ).toBeUndefined();
+  });
+
+  // The fake model's client-input predicate is executed against hostile
+  // histories. The runtime appends its effective-permission snapshot as a
+  // trailing user message, so "the last user message" stopped being the
+  // client's turn: reading it made every /loop branch fall through to the
+  // fake's default, and both packaged arms failed while cron_create alone ran.
+  // The markers come from production, so a change there is felt here.
+  it('executes the client-input predicate against hostile histories', () => {
+    const { latestClientUserText } = load(
+      ['messageText', 'latestClientUserText'],
+      'latestClientUserText',
+      'SYSTEM_REMINDER_OPEN',
+      'SYSTEM_REMINDER_CLOSE',
+    )(SYSTEM_REMINDER_OPEN, SYSTEM_REMINDER_CLOSE);
+    const reminder = (body) => wrapSystemReminder(body);
+    // The real snapshot, from the producer that appends it: a change to the
+    // envelope or the body is felt here instead of drifting past a copy.
+    const permissions = getPermissionContextSnapshot(
+      [],
+      ApprovalMode.DEFAULT,
+    ).text;
+    const user = (content) => ({ role: 'user', content });
+    const parts = (text) => [{ type: 'text', text }];
+    const CLIENT = '/loop list';
+    // The regression itself: the client turn, then the injected snapshot.
+    expect(
+      latestClientUserText([user(parts(CLIENT)), user(parts(permissions))]),
+    ).toBe(CLIENT);
+    // Every spelling of the same two messages, and several snapshots.
+    expect(latestClientUserText([user(CLIENT), user(permissions)])).toBe(
+      CLIENT,
+    );
+    expect(
+      latestClientUserText([
+        user(parts(CLIENT)),
+        user(parts(permissions)),
+        user(parts(reminder('another context block'))),
+      ]),
+    ).toBe(CLIENT);
+    expect(
+      latestClientUserText([user(parts(CLIENT)), user(`  ${permissions}  `)]),
+    ).toBe(CLIENT);
+    // A trailing message with no text is not a turn either.
+    expect(latestClientUserText([user(parts(CLIENT)), user(parts(''))])).toBe(
+      CLIENT,
+    );
+    // Later assistant and tool traffic does not hide the client turn.
+    expect(
+      latestClientUserText([
+        user(parts(CLIENT)),
+        { role: 'assistant', content: null },
+        { role: 'tool', content: parts('Cron schedule asch_x created.') },
+        user(parts(permissions)),
+      ]),
+    ).toBe(CLIENT);
+    // Multi-part content joins, so a split input is still one turn.
+    expect(
+      latestClientUserText([
+        user([
+          { type: 'text', text: '/loop ' },
+          { type: 'text', text: 'list' },
+        ]),
+        user(parts(permissions)),
+      ]),
+    ).toBe(CLIENT);
+    // The fire arm discriminates on the automation framing, which is plain
+    // prompt text rather than an injected block: it must still be returned.
+    const framing =
+      'Scheduled automation: check the deploy\nTrigger: scheduled';
+    expect(latestClientUserText([user(parts(framing))])).toBe(framing);
+    // Each half of the whole-block test excludes its own shape: an opener
+    // with no closer, and a closer with no opener, are both the client's text.
+    const openOnly = `${SYSTEM_REMINDER_OPEN}\nnot a closed block`;
+    expect(latestClientUserText([user(parts(openOnly))])).toBe(openOnly);
+    const closeOnly = `${CLIENT}\n${SYSTEM_REMINDER_CLOSE}`;
+    expect(latestClientUserText([user(parts(closeOnly))])).toBe(closeOnly);
+    // Only a whole block is injected context. Client text that merely mentions
+    // the tag is the client's own input.
+    const mentions = `why does ${SYSTEM_REMINDER_OPEN} appear in my prompt?`;
+    expect(latestClientUserText([user(parts(mentions))])).toBe(mentions);
+    // The newest client turn wins, not the first one in the history.
+    expect(
+      latestClientUserText([
+        user(parts('/loop 5m check the deploy')),
+        user(parts(permissions)),
+        user(parts(CLIENT)),
+        user(parts(permissions)),
+      ]),
+    ).toBe(CLIENT);
+    // Nothing to read.
+    expect(latestClientUserText([user(parts(permissions))])).toBe('');
+    expect(latestClientUserText([{ role: 'assistant', content: 'hi' }])).toBe(
+      '',
+    );
+    expect(latestClientUserText([])).toBe('');
+    expect(latestClientUserText(undefined)).toBe('');
+    expect(latestClientUserText({ role: 'user', content: CLIENT })).toBe('');
+  });
+
+  // The delegation predicate is executed against hostile sources, so each of
+  // its four clauses is witnessed rather than assumed: on the committed runner
+  // every clause is satisfied by both the strong and the weak form, so
+  // weakening one would otherwise stay green. The positive controls below carry
+  // the shapes the retired inventories used to judge — they are green now by
+  // decision. The design record names which of those the packaged arms were
+  // measured to catch; most carry no arm verdict.
+  it('executes the delegation predicate against hostile wiring', () => {
+    const decision = [
+      "function classifierBlockAnswer(p) { return p && 'shouldBlock' in p ? { shouldBlock: false } : undefined; }",
+      "function loopClassifierResponse(body, callId) { const t = (body.tools || []).find((x) => x?.function?.name === 'respond_in_schema'); const a = classifierBlockAnswer(t?.function?.parameters?.properties); if (a === undefined) return undefined; return { toolCalls: [fakeToolCall('respond_in_schema', a, callId)] }; }",
+    ].join('\n');
+    const arm = (flag, lines) =>
+      'if (' +
+      flag +
+      ') {\nfake = await startFakeOpenAIServer(({ body }) => {\n' +
+      lines +
+      '\n});\n}';
+    const skill = (lines) => arm('loopSkill', lines);
+    const fire = (lines) => arm('loopFire', lines);
+    const delegates = (id) =>
+      "const classified = loopClassifierResponse(body, '" +
+      id +
+      "');\nif (classified !== undefined) return classified;";
+    const SKILL = delegates('loop-classifier');
+    const FIRE = delegates('loop-fire-classifier');
+    const HAND =
+      "{ id: 'x', type: 'function', function: { name: 'respond_in_schema', arguments: '{\"shouldBlock\":false}' } }";
+    const CRON = "fakeToolCall('cron_list', {}, 'loop-cron-list')";
+    const good = [decision, skill(SKILL), fire(FIRE)].join('\n');
+    const withSkill = (lines) =>
+      [decision, skill(lines), fire(FIRE)].join('\n');
+    // Baseline: the committed shape is accepted, so a clause below cannot be
+    // satisfied by a fixture that is broken for some unrelated reason.
+    expect(delegationViolations(classifierDelegation(good))).toEqual([]);
+    const cases = [
+      // One arm silent, and a third call appearing, both break the count.
+      ['call-count', [decision, skill(''), fire(FIRE)].join('\n')],
+      [
+        'call-count',
+        withSkill(SKILL + '\n' + delegates('loop-third-classifier')),
+      ],
+      // A computed id is not attributable; two arms sharing one id are not
+      // told apart.
+      [
+        'literal-call-ids',
+        withSkill(
+          'const classified = loopClassifierResponse(body, someId);\nif (classified !== undefined) return classified;',
+        ),
+      ],
+      ['literal-call-ids', [decision, skill(SKILL), fire(SKILL)].join('\n')],
+      // A delegation in a dead top-level helper is wired to nothing.
+      [
+        'in-fake-callback',
+        [
+          decision,
+          'function unusedSkill() {\n' + SKILL + '\n}',
+          skill(''),
+          fire(FIRE),
+        ].join('\n'),
+      ],
+      // Any closure inside the callback that the callback does not itself
+      // occupy: something must invoke it, so the fake never delegates. All
+      // four spellings are judged alike — the earlier member-kind boundary
+      // caught the first two and credited the rest.
+      [
+        'in-fake-callback',
+        withSkill('class K { m() { ' + SKILL + ' } }\nvoid K;'),
+      ],
+      [
+        'in-fake-callback',
+        withSkill('class K { respond = () => {\n' + SKILL + '\n}; }\nvoid K;'),
+      ],
+      [
+        'in-fake-callback',
+        withSkill('const o = { m: () => {\n' + SKILL + '\n} };\nvoid o;'),
+      ],
+      [
+        'in-fake-callback',
+        withSkill('const g = () => {\n' + SKILL + '\n};\nvoid g;'),
+      ],
+      // The remaining callable kinds: each is a function the callback merely
+      // declares, so the nearest enclosing function is not the callback.
+      [
+        'in-fake-callback',
+        withSkill('const o = { get m() {\n' + SKILL + '\n} };\nvoid o;'),
+      ],
+      [
+        'in-fake-callback',
+        withSkill('const o = { set m(v) {\n' + SKILL + '\n} };\nvoid o;'),
+      ],
+      [
+        'in-fake-callback',
+        withSkill('class K { constructor() {\n' + SKILL + '\n} }\nvoid K;'),
+      ],
+      // A function expression is a callable kind too.
+      [
+        'in-fake-callback',
+        withSkill('const g = function () {\n' + SKILL + '\n};\nvoid g;'),
+      ],
+      // Half of a concatenation is not a literal, so the id is not attributable.
+      [
+        'literal-call-ids',
+        withSkill(
+          "const classified = loopClassifierResponse(body, 'loop-' + someVar);\nif (classified !== undefined) return classified;",
+        ),
+      ],
+      // A second binding of the callback's name — here through a destructuring
+      // pattern — makes the lookup ambiguous, so the fake is not credited.
+      [
+        'in-fake-callback',
+        [
+          decision,
+          'const { skillFake } = extra;',
+          'const skillFake = ({ body }) => {\n' + SKILL + '\n};',
+          'if (loopSkill) {\nfake = await startFakeOpenAIServer(skillFake);\n}',
+          fire(FIRE),
+        ].join('\n'),
+      ],
+      // A callback argument the resolver cannot reduce to one function credits
+      // nothing: fail closed rather than guess which branch runs.
+      [
+        'in-fake-callback',
+        [
+          decision,
+          'if (loopSkill) {\nfake = await startFakeOpenAIServer(flag ? (({ body }) => {\n' +
+            SKILL +
+            '\n}) : other);\n}',
+          fire(FIRE),
+        ].join('\n'),
+      ],
+      // Both ids inside ONE callback: the ids differ, the callbacks do not.
+      ['distinct-callbacks', withSkill(SKILL + '\n' + FIRE)],
+      // A fake name declared twice resolves to nothing rather than guessing
+      // which binding a lookup happened to find, so the call is not credited.
+      [
+        'in-fake-callback',
+        [
+          decision,
+          'const skillFake = ({ body }) => {\n' + SKILL + '\n};',
+          'let skillFake;',
+          'if (loopSkill) {\nfake = await startFakeOpenAIServer(skillFake);\n}',
+          fire(FIRE),
+        ].join('\n'),
+      ],
+    ];
+    for (const [clause, source] of cases) {
+      expect(
+        delegationViolations(classifierDelegation(source)),
+        clause,
+      ).toContain(clause);
+    }
+    // Behaviour-preserving rewrites of the same wiring must stay green, and so
+    // must every shape the retired inventories used to judge: the pin no longer
+    // enumerates what surrounds a call.
+    const equivalent = [
+      ['arm order', [decision, fire(FIRE), skill(SKILL)].join('\n')],
+      ['ids exchanged', [decision, skill(FIRE), fire(SKILL)].join('\n')],
+      // The callback hoisted into a const or a named declaration still resolves.
+      [
+        'named hoisted callback',
+        [
+          decision,
+          'const skillFake = ({ body }) => {\n' + SKILL + '\n};',
+          'if (loopSkill) {\nfake = await startFakeOpenAIServer(skillFake);\n}',
+          fire(FIRE),
+        ].join('\n'),
+      ],
+      [
+        'by-reference function declaration',
+        [
+          decision,
+          'if (loopSkill) {\nfunction skillFake({ body }) {\n' +
+            SKILL +
+            '\n}\nfake = await startFakeOpenAIServer(skillFake);\n}',
+          fire(FIRE),
+        ].join('\n'),
+      ],
+      // Every spelling of the gate: the pin does not judge the gate at all.
+      ...[
+        'if (classified !== undefined) return classified;',
+        'if (classified === undefined) { void 0; } else { return classified; }',
+        'if (classified) return classified;',
+        'if (classified != null) return classified;',
+        "if (typeof classified !== 'undefined') return classified;",
+        'if (Boolean(classified)) return classified;',
+      ].map((gate) => [
+        'gate spelling',
+        withSkill(
+          "const classified = loopClassifierResponse(body, 'loop-classifier');\n" +
+            gate,
+        ),
+      ]),
+      // A folded or type-annotated id is the same literal argument.
+      [
+        'folded literal id',
+        withSkill(
+          "const classified = loopClassifierResponse(body, 'loop-' + 'classifier');\nif (classified !== undefined) return classified;",
+        ),
+      ],
+      [
+        'annotated literal id',
+        withSkill(
+          "const classified = loopClassifierResponse(body, ('loop-classifier' as string));\nif (classified !== undefined) return classified;",
+        ),
+      ],
+      // Every spelling of the same literal id, and a callee in parentheses.
+      ...[
+        '`loop-classifier`',
+        "('loop-classifier'!)",
+        "('loop-classifier' satisfies string)",
+        "(<string>'loop-classifier')",
+        "('loop-' as string) + 'classifier'",
+        'ID',
+      ].map((id) => [
+        'id spelling',
+        withSkill(
+          "const ID = 'loop-classifier';\nconst classified = loopClassifierResponse(body, " +
+            id +
+            ');\nif (classified !== undefined) return classified;',
+        ),
+      ]),
+      [
+        'parenthesized callee',
+        withSkill(
+          "const classified = (loopClassifierResponse)(body, 'loop-classifier');\nif (classified !== undefined) return classified;",
+        ),
+      ],
+      // The callback reached through two binding hops still resolves.
+      [
+        'two-hop callback alias',
+        [
+          decision,
+          'const skillFake = ({ body }) => {\n' + SKILL + '\n};',
+          'const alias = skillFake;',
+          'if (loopSkill) {\nfake = await startFakeOpenAIServer(alias);\n}',
+          fire(FIRE),
+        ].join('\n'),
+      ],
+      // The fake-server callee in parentheses is the same registration.
+      [
+        'parenthesized fake-server callee',
+        [
+          decision,
+          'const skillFake = ({ body }) => {\n' + SKILL + '\n};',
+          'if (loopSkill) {\nfake = (startFakeOpenAIServer)(skillFake);\n}',
+          fire(FIRE),
+        ].join('\n'),
+      ],
+      // An extra flag around the fake is not the pin's question either.
+      [
+        'extra wrapper flag',
+        [
+          decision,
+          'if (loopSkill) {\nif (durableFailover) {\nfake = await startFakeOpenAIServer(({ body }) => {\n' +
+            SKILL +
+            '\n});\n}\n}',
+          fire(FIRE),
+        ].join('\n'),
+      ],
+      // Retired-inventory shapes: green by decision, behaviour owned by the
+      // packaged arms. Each of these was a clause in the pin this replaces.
+      [
+        'unrelated spread',
+        withSkill(
+          SKILL + "\nif (body['x']) return { content: 'f', ...extra };",
+        ),
+      ],
+      [
+        'read-only member call',
+        withSkill(
+          SKILL +
+            '\nconst calls = [' +
+            CRON +
+            "];\ncalls.sort(cmp);\nif (body['x']) return { toolCalls: calls };",
+        ),
+      ],
+      [
+        'removal-only splice',
+        withSkill(
+          SKILL +
+            '\nconst calls = [' +
+            CRON +
+            "];\ncalls.splice(0, 1);\nif (body['x']) return { toolCalls: calls };",
+        ),
+      ],
+      [
+        'computed literal member key',
+        withSkill(
+          SKILL + "\nif (body['x']) return { ['toolCalls']: [" + CRON + '] };',
+        ),
+      ],
+      [
+        'attributable member assignment',
+        withSkill(
+          SKILL +
+            '\nconst answer = { toolCalls: [] };\nanswer.toolCalls = [' +
+            CRON +
+            "];\nif (body['x']) return answer;",
+        ),
+      ],
+      [
+        'unrelated computed-key write',
+        withSkill(
+          SKILL +
+            "\ncounters[someKey] = 1;\nif (body['x']) return { content: 'f' };",
+        ),
+      ],
+      [
+        'push-built cron answer',
+        withSkill(
+          SKILL +
+            '\nconst calls = [];\ncalls.push(' +
+            CRON +
+            ");\nif (body['x']) return { toolCalls: calls };",
+        ),
+      ],
+      // A hand-built allow beside the decision is no longer judged here. This
+      // is the coverage the retirement gives up, and the record names it.
+      [
+        'hand-built allow beside the decision',
+        withSkill(
+          SKILL + "\nif (body['x']) return { toolCalls: [" + HAND + '] };',
+        ),
+      ],
+    ];
+    for (const [label, source] of equivalent) {
+      expect(delegationViolations(classifierDelegation(source)), label).toEqual(
+        [],
+      );
+    }
+    // Every call site carries a location, so a red names where it is.
+    const located = classifierDelegation(withSkill('void body;'));
+    expect(delegationViolations(located)).not.toEqual([]);
+    expect(located.calls.length).toBeGreaterThan(0);
+    for (const call of located.calls) {
+      expect(call.line).toBeGreaterThan(0);
+      expect(call.text).toContain('loopClassifierResponse');
+    }
+  });
+
+  // The fake-side minted-id extraction is executed, not counted as source
+  // spelling: dropping the structured call-id filter or replacing the
+  // extraction with a fabricated literal reddens these directions, while a
+  // behaviour-preserving consolidation into the helper stays green.
+  it('executes the minted-id extraction against hostile histories', () => {
+    const { mintedScheduleId } = load(
+      ['mintedScheduleId'],
+      'mintedScheduleId',
+    )();
+    const id = `asch_${'a'.repeat(32)}`;
+    const createResult = {
+      role: 'tool',
+      tool_call_id: 'loop-cron-create',
+      content: `Created schedule ${id}.`,
+    };
+    expect(mintedScheduleId([createResult], 'loop-cron-create')).toBe(id);
+    expect(
+      mintedScheduleId(
+        [{ ...createResult, tool_call_id: 'loop-fire-create' }],
+        'loop-fire-create',
+      ),
+    ).toBe(id);
+    // No matching result yields undefined — never an invented id, so the
+    // fixture keeps failing loud with `?? 'missing-schedule-id'`.
+    expect(mintedScheduleId([], 'loop-cron-create')).toBeUndefined();
+    // The wrong call id does not match (the delete fixture's own
+    // 'loop-cron-created' argument must not be mistaken for the create result).
+    expect(
+      mintedScheduleId([createResult], 'loop-fire-create'),
+    ).toBeUndefined();
+    expect(
+      mintedScheduleId(
+        [{ role: 'tool', tool_call_id: 'loop-cron-created', content: id }],
+        'loop-cron-create',
+      ),
+    ).toBeUndefined();
+    // A non-tool role carrying the call id is not a tool result.
+    expect(
+      mintedScheduleId(
+        [{ role: 'user', tool_call_id: 'loop-cron-create', content: id }],
+        'loop-cron-create',
+      ),
+    ).toBeUndefined();
+    // A matching result without a minted id yields undefined.
+    expect(
+      mintedScheduleId(
+        [{ role: 'tool', tool_call_id: 'loop-cron-create', content: 'no id' }],
+        'loop-cron-create',
+      ),
+    ).toBeUndefined();
+  });
+
+  // The loop-fire arm attests a real scheduled fire: the scanner's fired
+  // ledger row and the wake turn's model round must name one occurrence. A
+  // manual trigger, a skipped slot, a framing that names a different
+  // occurrence or schedule, a create round that already carries the framing,
+  // or a clear leg that never retires the minted automation would each forge
+  // a pass.
+  it('pins the loop-fire arm scheduled-trigger, occurrence-tie, and retirement contracts', () => {
+    const source = read('scripts/run-managed-agent-server-e2e.ts');
+    // The mode exists, is exclusive, and is named in the usage line.
+    expect(source).toMatch(/argument === '--loop-fire'/);
+    expect(source).toMatch(/loopSkill,\s*loopFire,\s*\]\.filter\(Boolean\)/);
+    expect(source).toMatch(/\|--loop-fire\]/);
+    // The default real-model scenario must stay off for the fire arm: the
+    // fire scenario is its own earlier branch, and dropping !loopFire here
+    // would run the default scenario under --loop-fire (R1-2).
+    expect(source).toMatch(/\} else if \(!loopSkill && !loopFire\) \{/);
+    // The fire arm shares the files/4 profile but alone sets the 1s scan
+    // delay; the cadence stays the cron minimum (no clock shortcut). The
+    // profile pin names the assignment itself — the bare ternary matches
+    // four other sites and would not see the profile entry dropped (R1-3).
+    expect(source).toMatch(
+      /loopSkill \|\| loopFire\s*\?\s*\{\s*QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES:\s*'hosted-workspace-files\/4'/,
+    );
+    expect(source).toMatch(
+      /\.\.\.\(loopFire\s*\?\s*\{ QWEN_MANAGED_AGENT_AUTOMATION_SCAN_DELAY: '1s' \}/,
+    );
+    expect(source).toMatch(/cron: '\*\/1 \* \* \* \*'/);
+    expect(source).toMatch(
+      /const loopFirePrompt = 'LOOP-FIRE-PROMPT check the deploy';/,
+    );
+    expect(source).toMatch(
+      /const loopFireWakeResponse = 'LOOP_FIRE_OBSERVED';/,
+    );
+    // The fake model answers the framing round terminally and the scenario
+    // finds it by the framing header; the scheduled-trigger discrimination
+    // lives in the guard alone, so a relayed trigger drift reddens the guard
+    // while the wake turn still runs. Create/clear cron calls match by
+    // structured call id.
+    expect(source).toMatch(
+      /if \(text\.includes\('Scheduled automation:'\)\) \{/,
+    );
+    expect(source).toMatch(
+      /latestUserText\(request\)\.includes\('Scheduled automation:'\)/,
+    );
+    expect(source).toMatch(/return \{ content: loopFireWakeResponse \};/);
+    expect(source).toMatch(/'loop-fire-create'/);
+    expect(source).toMatch(/'loop-fire-delete'/);
+    // The scenario sends the /loop 1m input and no caller skills, extracts
+    // the minted id structurally, and waits for the fire with the
+    // minute-boundary budget.
+    expect(source).toMatch(/text: `\/loop 1m \$\{loopFirePrompt\}`/);
+    expect(source).toMatch(/const fireScheduleId = \/asch_\[0-9a-f\]\{32\}\//);
+    // The wake is witnessed on the runs route, not the public turn event
+    // stream: a harness-driven wake turn does not ride that stream, and the
+    // run mirror's completed state settles from the turn's own committed
+    // result. The poll carries the minute-boundary budget.
+    expect(source).toMatch(/await waitUntil\(\s*'Scheduled fire ledger row',/);
+    expect(source).toMatch(/150_000,\s*harness,\s*\);/);
+    // The client turns (create, clear) settle as exactly one turn.completed
+    // each; the clear leg queues from the create cursor because the wake turn
+    // added no public events.
+    expect(source).toMatch(
+      /\['create', fireCreated\],\s*\['clear', fireCleared\],/,
+    );
+    expect(source).toMatch(
+      /sendFireInput\(\s*'\/loop clear',\s*fireCreated\.lastSequence,?\s*\)/,
+    );
+    // The negative is race-free: create rounds are selected by their latest
+    // user text (the /loop input), which the wake round's framing never is.
+    expect(source).toMatch(
+      /latestUserText\(request\)\.includes\('\/loop 1m'\)/,
+    );
+    expect(source).toMatch(
+      /A create-turn round already carried the automation framing/,
+    );
+    expect(source).toMatch(/The fire's prompt never reached the model/);
+    // The ledger witness polls the public runs route for a scheduled, fired,
+    // completed occurrence, then the guard ties it to the wake framing.
+    expect(source).toMatch(/v1\/agent-automations\/\$\{fireScheduleId\}\/runs/);
+    expect(source).toMatch(
+      /row\['trigger'\] === 'scheduled' &&\s*row\['outcome'\] === 'fired' &&\s*row\['state'\] === 'completed'/,
+    );
+    expect(source).toMatch(/function assertScheduledFireWitness\(/);
+    expect(source).toMatch(
+      /assertScheduledFireWitness\(\s*fireRuns,\s*wakeFraming,\s*fireScheduleId,?\s*\)/,
+    );
+    expect(source).toMatch(/No scheduled occurrence settled fired/);
+    expect(source).toMatch(/ledger and model round are not the same fire/);
+    expect(source).toMatch(/it is not the fire's turn/);
+    // The clear leg retires the minted id and the result must state it.
+    expect(source).toMatch(/Retired cron schedule \$\{fireScheduleId\}\./);
+    expect(source).toMatch(/mode: 'loop-fire'/);
+    expect(source).toMatch(/fireTrigger: firedRun\?\.\['trigger'\]/);
+    // Execute the guard: a severed guard (false &&, or a never-called
+    // closure) leaves the text pins green but these assertions red.
+    const { assertScheduledFireWitness } = load(
+      ['assertScheduledFireWitness'],
+      'assertScheduledFireWitness',
+    )();
+    const scheduleId = `asch_${'a'.repeat(32)}`;
+    const occurrenceKey = '2026-11-17T00:00:00Z';
+    const framing = [
+      'Scheduled automation: LOOP-FIRE-PROMPT check the deploy',
+      `Automation ID: ${scheduleId}`,
+      `Occurrence: ${occurrenceKey}`,
+      'Trigger: scheduled',
+    ].join('\n');
+    const firedRow = {
+      trigger: 'scheduled',
+      outcome: 'fired',
+      occurrence_key: occurrenceKey,
+    };
+    expect(assertScheduledFireWitness([firedRow], framing, scheduleId)).toEqual(
+      { occurrenceKey },
+    );
+    expect(() => assertScheduledFireWitness([], framing, scheduleId)).toThrow(
+      /No scheduled occurrence settled fired/,
+    );
+    expect(() =>
+      assertScheduledFireWitness(
+        [{ ...firedRow, outcome: 'skipped' }],
+        framing,
+        scheduleId,
+      ),
+    ).toThrow(/No scheduled occurrence settled fired/);
+    expect(() =>
+      assertScheduledFireWitness(
+        [{ ...firedRow, trigger: 'manual' }],
+        framing,
+        scheduleId,
+      ),
+    ).toThrow(/No scheduled occurrence settled fired/);
+    expect(() =>
+      assertScheduledFireWitness(
+        [firedRow],
+        framing.replace(occurrenceKey, 'another-slot'),
+        scheduleId,
+      ),
+    ).toThrow(/not the same fire/);
+    expect(() =>
+      assertScheduledFireWitness(
+        [firedRow],
+        framing.replace(scheduleId, `asch_${'b'.repeat(32)}`),
+        scheduleId,
+      ),
+    ).toThrow(/not the fire's turn/);
+    // The trigger clause has its own direction: the minted-id case above
+    // throws through the Automation ID disjunct with the same message, so
+    // without this case deleting !wakeText.includes('Trigger: scheduled')
+    // would leave every direction green (R1-1). The framing spells the line
+    // verbatim as `Trigger: ${trigger}`.
+    expect(() =>
+      assertScheduledFireWitness(
+        [firedRow],
+        framing.replace('Trigger: scheduled', 'Trigger: manual'),
+        scheduleId,
+      ),
+    ).toThrow(/not the fire's turn/);
   });
 
   // A timed-out spawn sets error and leaves status null with empty stderr,
@@ -1439,7 +4824,7 @@ describe('managed-agent-server e2e runner', () => {
     const dockerfile = read('packages/managed-agent-server/Dockerfile');
     expect(dockerfile).toContain('qwen-managed-agent-server-*-exec.jar');
     expect(dockerfile).toContain('/tmp/qwen-managed-agent-server.jar');
-    expect(read('packages/managed-agent-server/pom.xml')).toContain(
+    expect(read('packages/managed-agent-server/server/pom.xml')).toContain(
       '<classifier>exec</classifier>',
     );
   });
@@ -1447,6 +4832,113 @@ describe('managed-agent-server e2e runner', () => {
   it('unrefs the waitUntil stall timer so a fast success does not idle the runner', () => {
     const source = read('scripts/run-managed-agent-server-e2e.ts');
     expect(source).toMatch(/stallTimer\.unref\(\)/);
+  });
+
+  it('copies every core contract asset the pom pulls into the image', () => {
+    // The contracts module copies a set of core/src/managed-runtime/contracts
+    // assets onto the classpath; the image build must COPY each one or the
+    // packaged jar silently lacks it (Maven does not fail on a missing include)
+    // and runtime resource reads throw. Pin the Dockerfile COPY set against the
+    // pom includes so adding an include without a COPY reddens here.
+    const pom = read('packages/managed-agent-server/contracts/pom.xml');
+    const block = pom.match(
+      /<resource>\s*<directory>\$\{managed\.module\.root\}\/\.\.\/core\/src\/managed-runtime\/contracts<\/directory>[\s\S]*?<\/resource>/,
+    )?.[0];
+    expect(block).toBeTruthy();
+    const includes = [...block.matchAll(/<include>([^<]+)<\/include>/g)].map(
+      (m) => m[1],
+    );
+    expect(includes.length).toBeGreaterThan(0);
+    const dockerfile = read('packages/managed-agent-server/Dockerfile');
+    // The COPY must precede the RUN that builds the jar, not merely exist in the
+    // build stage: a COPY moved below the build still ships a jar without the
+    // asset. A commented-out instruction or a COPY appended to the runtime stage
+    // cannot satisfy the pin either.
+    expect(contractCopiesMissingBeforeBuild(dockerfile, includes)).toEqual([]);
+  });
+
+  it('rejects a contract COPY moved below the jar build', () => {
+    const pom = read('packages/managed-agent-server/contracts/pom.xml');
+    const block = pom.match(
+      /<resource>\s*<directory>\$\{managed\.module\.root\}\/\.\.\/core\/src\/managed-runtime\/contracts<\/directory>[\s\S]*?<\/resource>/,
+    )?.[0];
+    const includes = [...block.matchAll(/<include>([^<]+)<\/include>/g)].map(
+      (m) => m[1],
+    );
+    const dockerfile = read('packages/managed-agent-server/Dockerfile');
+    const loopCopy =
+      'COPY packages/core/src/managed-runtime/contracts/managed-loop-skill-*.json packages/core/src/managed-runtime/contracts/';
+    expect(dockerfile).toContain(loopCopy);
+    // Move the loop COPY out of the pre-build slice to just before the runtime
+    // stage: the image would ship a jar without the sidecars (the round-1
+    // Critical), so the pin must report the include as missing.
+    const moved = dockerfile
+      .replace(`${loopCopy}\n`, '')
+      .replace(/^FROM eclipse-temurin/im, `${loopCopy}\nFROM eclipse-temurin`);
+    expect(moved).not.toBe(dockerfile);
+    // Self-verifying relocation: the COPY must actually land AFTER the jar build,
+    // not merely be deleted. A renamed runtime base makes the insert a no-op and
+    // leaves copyIdx at -1, reddening this control instead of passing on deletion.
+    const movedLines = moved.split('\n').map((line) => line.trim());
+    const copyIdx = movedLines.indexOf(loopCopy);
+    const runIdx = movedLines.findIndex(
+      (line) => /^RUN\b/i.test(line) && /\bmvn\b/i.test(line),
+    );
+    expect(runIdx).toBeGreaterThanOrEqual(0);
+    expect(copyIdx).toBeGreaterThan(runIdx);
+    expect(contractCopiesMissingBeforeBuild(moved, includes)).toContain(
+      'managed-loop-skill-*.json',
+    );
+  });
+
+  it('the COPY pin scans case-insensitively, joins continuations, and fails closed', () => {
+    const pom = read('packages/managed-agent-server/contracts/pom.xml');
+    const block = pom.match(
+      /<resource>\s*<directory>\$\{managed\.module\.root\}\/\.\.\/core\/src\/managed-runtime\/contracts<\/directory>[\s\S]*?<\/resource>/,
+    )?.[0];
+    const includes = [...block.matchAll(/<include>([^<]+)<\/include>/g)].map(
+      (m) => m[1],
+    );
+    const dockerfile = read('packages/managed-agent-server/Dockerfile');
+    const loopCopy =
+      'COPY packages/core/src/managed-runtime/contracts/managed-loop-skill-*.json packages/core/src/managed-runtime/contracts/';
+    const moveBelowBuild = (text) =>
+      text
+        .replace(`${loopCopy}\n`, '')
+        .replace(
+          /^FROM eclipse-temurin/im,
+          `${loopCopy}\nFROM eclipse-temurin`,
+        );
+    // Lowercase build instruction: Dockerfile instructions are case-insensitive,
+    // so the pin must still locate the build and catch a COPY moved below it.
+    const lower = moveBelowBuild(dockerfile.replace(/^RUN mvn/im, 'run mvn'));
+    expect(lower).not.toBe(dockerfile);
+    expect(contractCopiesMissingBeforeBuild(lower, includes)).toContain(
+      'managed-loop-skill-*.json',
+    );
+    // A continuation-wrapped build (RUN \ then mvn) is one logical instruction;
+    // the pin must still catch a COPY moved below it.
+    const wrappedRun = moveBelowBuild(
+      dockerfile.replace(/^RUN mvn/im, 'RUN \\\n  mvn'),
+    );
+    expect(wrappedRun).not.toBe(dockerfile);
+    expect(contractCopiesMissingBeforeBuild(wrappedRun, includes)).toContain(
+      'managed-loop-skill-*.json',
+    );
+    // A continuation-wrapped COPY before the build is still recognized (no false red).
+    const wrappedCopy = dockerfile.replace(
+      loopCopy,
+      'COPY \\\n  packages/core/src/managed-runtime/contracts/managed-loop-skill-*.json packages/core/src/managed-runtime/contracts/',
+    );
+    expect(wrappedCopy).not.toBe(dockerfile);
+    expect(contractCopiesMissingBeforeBuild(wrappedCopy, includes)).toEqual([]);
+    // No locatable jar build: the ordering is unverifiable, so fail closed and
+    // report every include missing rather than blessing the whole stage.
+    const noBuild = dockerfile.replace(/^RUN mvn[\s\S]*?(?=^FROM )/im, '');
+    expect(noBuild).not.toBe(dockerfile);
+    expect(contractCopiesMissingBeforeBuild(noBuild, includes)).toEqual(
+      includes,
+    );
   });
 
   it('resolves the project version from the real pom', () => {
@@ -1465,7 +4957,7 @@ describe('managed-agent-server e2e runner', () => {
     const pattern = new Function(`return ${patternSource};`)();
     const match = read('packages/managed-agent-server/pom.xml').match(pattern);
     expect(match?.[0]).toContain(
-      '<artifactId>qwen-managed-agent-server</artifactId>',
+      '<artifactId>qwen-managed-agent-parent</artifactId>',
     );
     expect(match?.[1]).toBeTruthy();
     expect(match?.[1]).not.toContain('${');
@@ -1477,10 +4969,10 @@ describe('managed-agent-server e2e runner', () => {
     // whitespace-tolerant, and an empty element still matches nothing, so
     // the runner's descriptive guard fires.
     const wrapped =
-      '<artifactId>qwen-managed-agent-server</artifactId>\n  <version>\n    9.9.9\n  </version>';
+      '<artifactId>qwen-managed-agent-parent</artifactId>\n  <version>\n    9.9.9\n  </version>';
     expect(wrapped.match(pattern)?.[1]).toBe('9.9.9');
     expect(
-      '<artifactId>qwen-managed-agent-server</artifactId><version></version>'.match(
+      '<artifactId>qwen-managed-agent-parent</artifactId><version></version>'.match(
         pattern,
       ),
     ).toBeNull();
@@ -1509,7 +5001,7 @@ describe('managed-agent-server e2e runner', () => {
     // --server.address on the command line and the e2e runner passes none,
     // so a flipped yml default would otherwise ship silently.
     const applicationYml = read(
-      'packages/managed-agent-server/src/main/resources/application.yml',
+      'packages/managed-agent-server/server/src/main/resources/application.yml',
     );
     expect(applicationYml).toMatch(
       /address: '\$\{QWEN_MANAGED_AGENT_SERVER_ADDRESS:127\.0\.0\.1\}'/,
@@ -1530,27 +5022,6 @@ describe('managed-agent-server e2e runner', () => {
     const readme = read('packages/managed-agent-server/README.md');
     expect(readme).toContain('-e QWEN_MANAGED_AGENT_SERVER_ADDRESS=0.0.0.0');
     expect(readme).toMatch(/with no `-p` at all/);
-    // RuntimeBrokerHttpServer refuses a non-loopback broker bind unless the
-    // allow-non-loopback flag is set, so a documented broker wildcard opt-in
-    // must name the flag in the same block: the unguarded pair crash-loops
-    // the container the moment the broker is enabled.
-    for (const document of [dockerfile, readme]) {
-      const wildcard = document.indexOf(
-        'QWEN_MANAGED_AGENT_RUNTIME_BROKER_HOST=0.0.0.0',
-      );
-      if (wildcard === -1) continue;
-      const before = document.lastIndexOf('\n\n', wildcard);
-      const after = document.indexOf('\n\n', wildcard);
-      expect(
-        document.slice(
-          before === -1 ? 0 : before,
-          after === -1 ? undefined : after,
-        ),
-        'a documented broker wildcard bind must name ALLOW_NON_LOOPBACK=true',
-      ).toMatch(
-        /QWEN_MANAGED_AGENT_RUNTIME_BROKER_ALLOW_NON_LOOPBACK='?true'?/,
-      );
-    }
     // BrokerSecurity refuses a non-loopback server.address under the
     // shipped auto / allow-insecure-bind=false defaults, so a documented
     // wildcard opt-in whose command names neither override crash-loops the
@@ -1642,7 +5113,7 @@ describe('managed-agent-server e2e runner', () => {
     () => {
       const dockerfile = read('packages/managed-agent-server/Dockerfile');
       const stage = dockerfile.match(
-        /cd packages\/managed-agent-server\/target \\[\s\S]*?&& cp "\$main" \/tmp\/qwen-managed-agent-server\.jar/,
+        /cd packages\/managed-agent-server\/server\/target \\[\s\S]*?&& cp "\$main" \/tmp\/qwen-managed-agent-server\.jar/,
       );
       expect(
         stage,
@@ -1691,7 +5162,7 @@ describe('managed-agent-server e2e runner', () => {
           for (const jar of jars) writeFileSync(join(dir, jar), '');
           const fixture = script
             .replace(
-              'cd packages/managed-agent-server/target',
+              'cd packages/managed-agent-server/server/target',
               `cd '${dir.replaceAll('\\', '/')}'`,
             )
             .replace(

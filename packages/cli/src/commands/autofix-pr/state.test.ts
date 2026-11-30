@@ -31,6 +31,7 @@ import {
   readHistory,
   readRegularFile,
   readState,
+  requireState,
   stateDefect,
   writeState,
   assertOwnedBySession,
@@ -39,6 +40,11 @@ import {
   withWatchLock,
   type AutofixPrState,
 } from './state.js';
+import type { RefusalCode } from './refusal.js';
+
+/** A refusal with its code: what the skill acts on. */
+const refused = (code: RefusalCode, message: RegExp) =>
+  expect.objectContaining({ code, message: expect.stringMatching(message) });
 
 describe('vouchedScanRoots', () => {
   const git = (cwd: string, ...args: string[]) =>
@@ -266,7 +272,10 @@ describe('stateDefect', () => {
       ['pushCount', '0'],
       ['watch', { every: 3, reply: true, instructions: '' }],
       ['watch', { every: 2, reply: 'yes', instructions: '' }],
+      ['watch', { every: 2, reply: true, resolve: 'no', instructions: '' }],
       ['watch', { every: 2, reply: true, instructions: 'a\nb' }],
+      ['lastPush', { sha: 'not-a-sha', snapshotRoundId: 'r1' }],
+      ['lastPush', { sha: 'a'.repeat(40), snapshotRoundId: '' }],
       ['watch', { every: 2, reply: true, instructions: 'a\u0085b' }],
       ['watch', { every: 2, reply: true, instructions: 'a\u202eb' }],
       ['watch', { every: 2, reply: true, instructions: '', task: 'x; id' }],
@@ -274,10 +283,26 @@ describe('stateDefect', () => {
       ['preparedAt', 3],
       ['watch', { every: 2, reply: true, instructions: 'x'.repeat(2001) }],
       ['needsHuman', [{ sha: 'a', at: 'b' }]],
+      ['inPlace', 'yes'],
+      ['inPlaceWatch', 1],
     ] as const) {
       expect(stateDefect({ ...valid, [field]: value } as AutofixPrState)).toBe(
         field,
       );
+    }
+  });
+
+  it('requireState refuses a state file whose prNumber mismatches the requested PR', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'autofix-reqstate-'));
+    try {
+      const p = autofixPrPaths(dir, 7);
+      mkdirSync(dirname(p.statePath), { recursive: true });
+      writeState(p.statePath, { ...valid, prNumber: 99 });
+      expect(() => requireState(p.statePath, 7)).toThrow(
+        /records PR #99.*delete/,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
@@ -309,7 +334,7 @@ describe('withWatchLock', () => {
   it('runs one helper at a time and removes only its own lock', () => {
     const inner = withWatchLock(paths, 7, () => {
       expect(() => withWatchLock(paths, 7, () => 'second')).toThrow(
-        /another autofix-pr helper is working on PR #7/,
+        refused('busy', /another autofix-pr helper is working on PR #7/),
       );
       return 'first';
     });

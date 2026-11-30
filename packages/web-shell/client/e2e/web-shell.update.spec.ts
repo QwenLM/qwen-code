@@ -49,24 +49,13 @@ test('downloads silently, shows an update action in More and restarts in place @
   status = { ...status, state: 'ready' };
   await page.getByRole('button', { name: '更多', exact: true }).click();
   await expect(entry).toHaveAccessibleName('更新');
-  for (const width of [220, 343, 360, 260]) {
-    await page.evaluate((sidebarWidth) => {
-      localStorage.setItem(
-        'qwen-code-web-shell-sidebar-width',
-        String(sidebarWidth),
-      );
-    }, width);
-    await page.reload();
-    await page.getByRole('button', { name: '更多', exact: true }).click();
-    await expect(entry).toBeVisible();
-    const buttonBox = (await entry.boundingBox())!;
-    const settingsBox = (await page
-      .getByRole('button', { name: '设置', exact: true })
-      .boundingBox())!;
-    expect(buttonBox.width).toBeGreaterThan(100);
-    expect(buttonBox.y + buttonBox.height).toBeLessThan(settingsBox.y);
-  }
-  await page.screenshot({ path: testInfo.outputPath('update-sidebar.png') });
+  await expect(entry).toBeVisible();
+  const buttonBox = (await entry.boundingBox())!;
+  const settingsBox = (await page
+    .getByRole('button', { name: '设置', exact: true })
+    .boundingBox())!;
+  expect(buttonBox.width).toBeGreaterThan(100);
+  expect(buttonBox.y + buttonBox.height).toBeLessThan(settingsBox.y);
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '收起', exact: true }).click();
   await page.getByRole('button', { name: '更多', exact: true }).click();
@@ -87,6 +76,68 @@ test('downloads silently, shows an update action in More and restarts in place @
   await expect(entry).toHaveCount(0);
   expect(preparations).toBe(1);
   expect(restarts).toBe(1);
+});
+
+test('keeps the update action above Settings across sidebar widths @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  scenario.capabilities.features.push('daemon_update');
+  scenario.capabilities.qwenCodeVersion = '0.24.4';
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  let updatePosts = 0;
+  await page.route('**/daemon/update**', async (route) => {
+    if (route.request().method() === 'POST') {
+      updatePosts++;
+    }
+    await route.fulfill({
+      status: 200,
+      json: {
+        state: 'ready',
+        currentVersion: '0.24.4',
+        latestVersion: '0.24.6',
+        canInstall: false,
+      } satisfies DaemonUpdateStatus,
+    });
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem('qwen-code-web-shell-language', 'zh-CN');
+    if (!localStorage.getItem('qwen-code-web-shell-sidebar-width')) {
+      localStorage.setItem('qwen-code-web-shell-sidebar-width', '220');
+    }
+  });
+  await page.goto(`/session/${scenario.sessionId}?language=zh-CN#turn-2`);
+  const sidebar = page.getByRole('complementary', { name: '工作区侧边栏' });
+  const entry = page.locator('[data-web-shell-update]');
+  const widths = [
+    { stored: 220, expected: 276 },
+    { stored: 343, expected: 343 },
+    { stored: 360, expected: 360 },
+  ];
+  for (const [index, { stored, expected }] of widths.entries()) {
+    if (index > 0) {
+      await page.evaluate((sidebarWidth) => {
+        localStorage.setItem(
+          'qwen-code-web-shell-sidebar-width',
+          String(sidebarWidth),
+        );
+      }, stored);
+      await page.reload();
+    }
+    await expect(sidebar).toHaveCSS('width', `${expected}px`);
+    await page.getByRole('button', { name: '更多', exact: true }).click();
+    await expect(entry).toBeVisible();
+    const buttonBox = (await entry.boundingBox())!;
+    const settingsBox = (await page
+      .getByRole('button', { name: '设置', exact: true })
+      .boundingBox())!;
+    expect(buttonBox.width).toBeGreaterThan(100);
+    expect(buttonBox.y + buttonBox.height).toBeLessThan(settingsBox.y);
+  }
+  expect(updatePosts).toBe(0);
+  await page.screenshot({ path: testInfo.outputPath('update-sidebar.png') });
 });
 
 test('older daemons do not expose update controls @smoke', async ({
@@ -188,6 +239,64 @@ test('returns to the original task after a restart-time session 404 @smoke', asy
   await expect(page).toHaveURL(originalUrl);
   await expect(entry).toHaveCount(0);
   expect(restarts).toBe(1);
+});
+
+test('shows manual update instructions when one-click is unavailable @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  scenario.capabilities.features.push('daemon_update');
+  scenario.capabilities.qwenCodeVersion = '0.24.4';
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  let preparations = 0;
+  let restarts = 0;
+  await page.route('**/daemon/update**', async (route) => {
+    if (route.request().method() === 'POST') {
+      if (route.request().url().endsWith('/prepare')) preparations++;
+      else restarts++;
+    }
+    await route.fulfill({
+      json: {
+        state: 'available',
+        currentVersion: '0.24.4',
+        latestVersion: '0.24.6',
+        canInstall: false,
+        instructions: [
+          'Run the following to update:',
+          '  npm install -g @qwen-code/qwen-code@0.24.6',
+        ],
+      } satisfies DaemonUpdateStatus,
+    });
+  });
+  await page.goto(`/session/${scenario.sessionId}?language=en`);
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  const entry = page.locator('[data-web-shell-update]');
+  await expect(entry).toHaveAccessibleName('Update');
+  await expect(entry).toHaveAttribute('title', 'Update to v0.24.6 (manual)');
+  await entry.click();
+  const panel = page.locator('[data-web-shell-update-manual]');
+  const more = page.locator('[data-web-shell-sidebar-more]');
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText(
+    'npm install -g @qwen-code/qwen-code@0.24.6',
+  );
+  await expect(panel).toContainText('cannot be updated from the Web Shell');
+  // The panel takes focus when it opens; an immediate visibility assertion
+  // can observe the exit animation while the rail More menu dismisses both
+  // layers. Wait past that window and require both to stay open.
+  await page.waitForTimeout(500);
+  await expect(panel).toBeVisible();
+  await expect(more).toBeVisible();
+  // Selecting the command text is an outside interaction for More too.
+  await panel.locator('pre').selectText();
+  await page.waitForTimeout(200);
+  await expect(panel).toBeVisible();
+  await expect(more).toBeVisible();
+  expect(preparations).toBe(0);
+  expect(restarts).toBe(0);
+  await page.screenshot({ path: testInfo.outputPath('update-manual.png') });
 });
 
 test('nightly versions and update remain readable in More with a narrow sidebar', async ({

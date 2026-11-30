@@ -30,6 +30,7 @@ import {
   withWatchLock,
   type AutofixPrPaths,
 } from './state.js';
+import { AutofixPrRefusal } from './refusal.js';
 
 export interface AutofixPrFixAttempt {
   version: 1;
@@ -45,13 +46,13 @@ export interface AutofixPrFixAttempt {
  * once a refresh is a minute late (`FIX_HEARTBEAT_MS` and
  * `FIX_HEARTBEAT_LATE_MS` in core): fresh while the attempt may be live. */
 export const FIX_FRESH_MS = 90_000;
-/** The session stops the agent at 30 minutes, and the round may claim the
- * attempt until 40 (`FIX_TIME_LIMIT_MS` and `FIX_CLAIM_DEADLINE_MS` in
+/** The session stops the agent at 240 minutes, and the round may claim the
+ * attempt until 250 (`FIX_TIME_LIMIT_MS` and `FIX_CLAIM_DEADLINE_MS` in
  * core). This bound must stay above that deadline: a claimable attempt read
  * as left behind would be removed by the next `sync`. The five minutes over
  * it leave room for the clocks. A marker kept fresh for longer is no
  * attempt of the session's. */
-export const FIX_MAX_AGE_MS = 45 * 60_000;
+export const FIX_MAX_AGE_MS = 255 * 60_000;
 /** How far ahead of this clock another's may run. */
 const CLOCK_SKEW_MS = 60_000;
 /** How old a round's snapshot may be when its fix starts. */
@@ -141,11 +142,12 @@ export function assertNoFixInFlight(
 ): void {
   const attempt = fixInFlight(paths, now);
   if (!attempt) return;
-  throw new Error(
+  throw new AutofixPrRefusal(
+    'fix_in_flight',
     `a fix agent is working in PR #${prNumber}'s worktree (attempt ` +
       `${attempt.attempt}, started ${attempt.startedAt}); its round goes on ` +
       `when it ends. In the session that runs it, /autofix-pr stop ` +
-      `${prNumber} stops it; it ends by itself within 45 minutes, and one ` +
+      `${prNumber} stops it; it ends by itself within 255 minutes, and one ` +
       `its session gave up on within 90 seconds.`,
   );
 }
@@ -183,6 +185,37 @@ export function fixSnapshotPath(
   );
 }
 
+/** The active round's prepared snapshot path: `snapshot.json`, or the
+ * background-fix claimed copy when `fix-end` moved it. */
+export function roundSnapshotPath(
+  paths: AutofixPrPaths,
+  prNumber: number,
+): string {
+  return isRegularFile(paths.snapshotPath)
+    ? paths.snapshotPath
+    : fixSnapshotPath(paths, prNumber);
+}
+
+/** The `roundId` recorded on the current round's prepared snapshot, or null
+ * when missing or unreadable. */
+export function readSnapshotRoundId(
+  paths: AutofixPrPaths,
+  prNumber: number,
+): string | null {
+  const path = roundSnapshotPath(paths, prNumber);
+  if (!isRegularFile(path)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
+      roundId?: unknown;
+    } | null;
+    return typeof parsed?.roundId === 'string' && parsed.roundId.length > 0
+      ? parsed.roundId
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Refuses unless the round prepared a snapshot to fix, at the watch's head
  * and recently, that no attempt claimed yet: an attempt is that round's,
@@ -216,7 +249,8 @@ function assertRoundToFix(
     snapshot.task !== task ||
     Date.now() - stat.mtimeMs > FIX_SNAPSHOT_MAX_AGE_MS
   ) {
-    throw new Error(
+    throw new AutofixPrRefusal(
+      'no_background_fix',
       `no round of PR #${prNumber} has a fix to start: a fix runs in the ` +
         `background only after the snapshot of a round of the watch's task ` +
         `(action "fix" at the watch's head, within ` +
@@ -236,7 +270,8 @@ function assertRoundToFix(
   const readAt =
     typeof snapshot.readAt === 'string' ? Date.parse(snapshot.readAt) : NaN;
   if (!(reportedAt <= readAt) && Number.isFinite(reportedAt)) {
-    throw new Error(
+    throw new AutofixPrRefusal(
+      'no_background_fix',
       `no round of PR #${prNumber} has a fix to start: the gate reported ` +
         `more since the round's snapshot; the fix runs in the foreground.`,
     );
@@ -256,18 +291,21 @@ export function runFixStart(args: FixStartArgs): AutofixPrFixAttempt & {
   return withWatchLock(paths, args.pr, () => {
     const state = requireState(paths.statePath, args.pr);
     assertWatching(state);
+    if (state.inPlace) {
+      throw new AutofixPrRefusal(
+        'no_background_fix',
+        `PR #${args.pr} is an in-place watch: its fixes run in the foreground, in the user's checkout, never in the background.`,
+      );
+    }
     const task = state.watch?.task;
     if (!task) {
-      throw new Error(
+      throw new AutofixPrRefusal(
+        'no_background_fix',
         `PR #${args.pr} has no scheduled task: a fix runs in the background only in a watch.`,
       );
     }
-    const running = fixInFlight(paths);
-    if (running) {
-      throw new Error(
-        `attempt ${running.attempt} of PR #${args.pr}'s fix is still in flight (started ${running.startedAt}).`,
-      );
-    }
+    // With what the skill reports: how that fix ends.
+    assertNoFixInFlight(paths, args.pr);
     // Only a round's sync (or a take-over, or cleanup) removes one its
     // session left behind, and the round then discards what it made.
     if (readFixMarker(paths)) {
@@ -308,6 +346,8 @@ export type FixEndResult =
       startedAt: string;
       /** The snapshot of the round the attempt belongs to. */
       snapshot: string;
+      /** The `roundId` recorded on the claimed snapshot (if present). */
+      roundId?: string;
       brief: string;
     }
   /** Not claimed: the round's snapshot is gone, so no round goes on from
@@ -343,11 +383,25 @@ export function runFixEnd(args: FixEndArgs): FixEndResult {
       renameSync(paths.snapshotPath, snapshot);
     }
     rmSync(paths.fixPath, { force: true });
+    let roundId: string | undefined;
+    if (!args.abandon && isRegularFile(snapshot)) {
+      try {
+        const parsed = JSON.parse(readFileSync(snapshot, 'utf8')) as {
+          roundId?: unknown;
+        } | null;
+        if (typeof parsed?.roundId === 'string' && parsed.roundId.length > 0) {
+          roundId = parsed.roundId;
+        }
+      } catch {
+        // Leave roundId omitted when the claimed snapshot cannot be parsed.
+      }
+    }
     return {
       attempt: marker.attempt.attempt,
       head: marker.attempt.head,
       startedAt: marker.attempt.startedAt,
       snapshot,
+      ...(roundId ? { roundId } : {}),
       brief: briefPath(paths, args.pr),
     };
   });

@@ -18,11 +18,13 @@ import { dirname, join } from 'node:path';
 import type { PrData } from './snapshot.js';
 
 const mocks = vi.hoisted(() => ({
+  gh: vi.fn((..._args: string[]) => ''),
   ghWithInput: vi.fn((_input: string, ..._args: string[]) => ''),
   fetchPrData: vi.fn(),
 }));
 vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../review/lib/gh.js')>()),
+  gh: mocks.gh,
   ghWithInput: mocks.ghWithInput,
   setGhHost: () => {},
   ensureAuthenticated: () => {},
@@ -40,6 +42,11 @@ import {
   writeState,
   type AutofixPrState,
 } from './state.js';
+import type { RefusalCode } from './refusal.js';
+
+/** A refusal with its code: what the skill acts on. */
+const refused = (code: RefusalCode, message: RegExp) =>
+  expect.objectContaining({ code, message: expect.stringMatching(message) });
 
 const HEAD = 'a'.repeat(40);
 
@@ -64,6 +71,38 @@ function thread(id: string, comments: Array<ReturnType<typeof comment>>) {
     root: { nodes: [{ databaseId: comments[0].databaseId ?? 0 }] },
     comments: { pageInfo: { hasPreviousPage: false }, nodes: comments },
   };
+}
+
+function liveThreadResponse(
+  t: ReturnType<typeof thread> | null,
+  prOverrides: Partial<{
+    number: number;
+    state: string;
+    headRefOid: string;
+    author: { login: string } | null;
+    repository: { nameWithOwner: string };
+  }> = {},
+): string {
+  return JSON.stringify({
+    data: {
+      node: t
+        ? {
+            id: t.id,
+            isResolved: t.isResolved,
+            pullRequest: {
+              number: 7,
+              state: 'OPEN',
+              headRefOid: HEAD,
+              author: { login: 'me' },
+              repository: { nameWithOwner: 'o/r' },
+              ...prOverrides,
+            },
+            root: t.root,
+            comments: t.comments,
+          }
+        : null,
+    },
+  });
 }
 
 function prData(overrides: Partial<PrData> = {}): PrData {
@@ -163,6 +202,7 @@ describe('runReply', () => {
     writeState(paths.statePath, initial);
     planPath = join(repo, '.qwen', 'tmp', 'autofix-pr-7-plan.json');
     nextId = 1;
+    mocks.gh.mockReset();
     mocks.ghWithInput.mockReset();
     mocks.ghWithInput.mockImplementation(() => {
       const id = nextId++;
@@ -247,7 +287,12 @@ describe('runReply', () => {
           { replyTo: 201, body: 'Fixed.', handled: ['PRRC_201'] },
         ],
       }),
-    ).toThrow(/thread 201 has no new comment from a trusted author/);
+    ).toThrow(
+      refused(
+        'plan_invalid',
+        /thread 201 has no new comment from a trusted author/,
+      ),
+    );
     // A thread that does not exist.
     expect(() =>
       reply({ replies: [{ replyTo: 999, body: 'Fixed.', handled: ['X'] }] }),
@@ -255,15 +300,17 @@ describe('runReply', () => {
     // A comment that is not in the thread named.
     expect(() =>
       reply({ replies: [{ replyTo: 101, body: 'Fixed.', handled: ['IC_1'] }] }),
-    ).toThrow(/outside it or not actionable: IC_1/);
+    ).toThrow(refused('plan_invalid', /outside it or not actionable: IC_1/));
     expect(mocks.ghWithInput).not.toHaveBeenCalled();
     expect(state().handledCommentIds).toEqual([]);
   });
 
   it('refuses to mark an untrusted comment, or an unknown failure of the head, as handled', () => {
-    expect(() => reply({ handled: ['IC_2'] })).toThrow(/does not act on/);
+    expect(() => reply({ handled: ['IC_2'] })).toThrow(
+      refused('plan_invalid', /does not act on/),
+    );
     expect(() => reply({ summary: { body: 'x', handled: ['IC_9'] } })).toThrow(
-      /not a new comment from a trusted author/,
+      refused('plan_invalid', /not a new comment from a trusted author/),
     );
     // No failure snapshot reported, earlier or later than the one it does.
     for (const key of [
@@ -272,13 +319,13 @@ describe('runReply', () => {
       `Lint@${HEAD}@#on:1:pull_request_review`,
     ]) {
       expect(() => reply({ handledChecks: [key] })).toThrow(
-        /not a failure snapshot reports/,
+        refused('plan_invalid', /not a failure snapshot reports/),
       );
     }
     // Not a key at all, rather than one of another head.
     for (const key of ['Test@#5', `Test@${HEAD}@#5@ended`]) {
       expect(() => reply({ handledChecks: [key] })).toThrow(
-        /is not the `key` of a ci_failed event/,
+        refused('plan_invalid', /is not the `key` of a ci_failed event/),
       );
     }
     expect(mocks.ghWithInput).not.toHaveBeenCalled();
@@ -645,7 +692,12 @@ describe('runReply', () => {
     );
     expect(() =>
       runReply({ pr: 7, planPath, post: true, task: 'aaaaaaaaaaaa' }),
-    ).toThrow(/started with --no-reply: run reply with --no-post/);
+    ).toThrow(
+      refused(
+        'plan_invalid',
+        /started with --no-reply: run reply with --no-post/,
+      ),
+    );
     expect(mocks.ghWithInput).not.toHaveBeenCalled();
     expect(() =>
       runReply({ pr: 7, planPath, post: false, task: 'aaaaaaaaaaaa' }),
@@ -884,6 +936,265 @@ describe('runReply', () => {
     });
   });
 
+  it('reports a blocked round even on a head an earlier round already summarized', () => {
+    writeState(paths.statePath, { ...state(), summarizedSha: HEAD });
+    const plan: ReplyPlan = {
+      summary: { body: 'Needs a human: Test fails outside the PR.' },
+      needsHuman: ['Test: whether the runner image is ours to fix'],
+    };
+    expect(reply(plan)).toMatchObject({ summarySkipped: false });
+    expect(posts().map((p) => p.path)).toEqual(['repos/o/r/issues/7/comments']);
+    // What was reported is keyed apart from what was recorded for `status`.
+    expect(state().reportedNeedsHuman).toEqual({
+      sha: HEAD,
+      texts: ['Test: whether the runner image is ours to fix'],
+    });
+    // The same items never post it twice.
+    expect(reply(plan)).toMatchObject({ summarySkipped: true });
+    expect(posts()).toHaveLength(1);
+    // Nothing new for a person on a head already summarized: quiet.
+    expect(reply({ summary: { body: 'Still blocked.' } })).toMatchObject({
+      summarySkipped: true,
+    });
+    // A new item on that same head is reported.
+    expect(
+      reply({
+        summary: { body: 'Needs a human: the API change.' },
+        needsHuman: ['PRRC_101: whether to keep the API'],
+      }),
+    ).toMatchObject({ summarySkipped: false });
+    expect(posts()).toHaveLength(2);
+    expect(state().reportedNeedsHuman).toEqual({
+      sha: HEAD,
+      texts: [
+        'Test: whether the runner image is ours to fix',
+        'PRRC_101: whether to keep the API',
+      ],
+    });
+  });
+
+  it('with --no-post records a blocked summary and posts nothing', () => {
+    // Summarized already: only the blocked items can make this summary due,
+    // so the test cannot pass on the once-per-head path alone.
+    writeState(paths.statePath, { ...state(), summarizedSha: HEAD });
+    const plan: ReplyPlan = {
+      summary: { body: 'Needs a human: Test.' },
+      needsHuman: ['Test: the runner image'],
+    };
+    expect(reply(plan, false).posted).toEqual([]);
+    expect(mocks.ghWithInput).not.toHaveBeenCalled();
+    expect(state().summarizedSha).toBe(HEAD);
+    expect(state().reportedNeedsHuman).toEqual({
+      sha: HEAD,
+      texts: ['Test: the runner image'],
+    });
+    expect(reply(plan)).toMatchObject({ summarySkipped: true });
+    expect(mocks.ghWithInput).not.toHaveBeenCalled();
+  });
+
+  it('still owes the PR its blocked summary when the POST never reached it', () => {
+    writeState(paths.statePath, { ...state(), summarizedSha: HEAD });
+    const plan: ReplyPlan = {
+      summary: { body: 'Needs a human: Test fails outside the PR.' },
+      needsHuman: ['Test: whether the runner image is ours to fix'],
+      handledChecks: [`Test@${HEAD}@#5`],
+    };
+    mocks.ghWithInput.mockImplementationOnce(() => {
+      throw new Error('connection refused');
+    });
+    expect(() => reply(plan)).toThrow(/connection refused/);
+    // The items are on disk for `status`, but no summary reported them.
+    expect(state().needsHuman!.map(({ text }) => text)).toEqual([
+      'Test: whether the runner image is ours to fix',
+    ]);
+    expect(state().reportedNeedsHuman).toBeUndefined();
+    expect(state().summarizedSha).toBe(HEAD);
+    expect(state().handledChecks ?? []).toEqual([]);
+
+    // So the retry still owes the report, and posts it before recording the
+    // failure handled — the gate must not go quiet on an unreported blocker.
+    const retry = reply(plan);
+    expect(retry).toMatchObject({
+      summarySkipped: false,
+      adopted: 0,
+      handledChecks: 1,
+    });
+    expect(posts().map((p) => p.path)).toEqual([
+      'repos/o/r/issues/7/comments',
+      'repos/o/r/issues/7/comments',
+    ]);
+    expect(state().reportedNeedsHuman).toEqual({
+      sha: HEAD,
+      texts: ['Test: whether the runner image is ours to fix'],
+    });
+    // A third run has nothing left to report.
+    expect(reply(plan)).toMatchObject({ summarySkipped: true });
+    expect(posts()).toHaveLength(2);
+  });
+
+  it('still posts the blocked summary when a thread reply failed before it', () => {
+    writeState(paths.statePath, { ...state(), summarizedSha: HEAD });
+    const plan: ReplyPlan = {
+      replies: [
+        {
+          replyTo: 101,
+          body: 'Needs a human decision: the API.',
+          handled: ['PRRC_101'],
+        },
+      ],
+      summary: { body: 'Needs a human: the API.' },
+      needsHuman: ['PRRC_101: whether to keep the API'],
+    };
+    // The thread reply fails first: no summary intent was even announced.
+    mocks.ghWithInput.mockImplementationOnce(() => {
+      throw new Error('HTTP 502');
+    });
+    expect(() => reply(plan)).toThrow(/HTTP 502/);
+    expect(state().reportedNeedsHuman).toBeUndefined();
+    // The thread reply was announced; no summary intent exists yet.
+    expect(state().pendingPosts!.map(({ where }) => where)).toEqual([101]);
+
+    const retry = reply(plan);
+    expect(retry).toMatchObject({ summarySkipped: false, adopted: 0 });
+    expect(posts().map((p) => p.path)).toEqual([
+      'repos/o/r/pulls/7/comments/101/replies',
+      'repos/o/r/pulls/7/comments/101/replies',
+      'repos/o/r/issues/7/comments',
+    ]);
+    expect(state().reportedNeedsHuman).toEqual({
+      sha: HEAD,
+      texts: ['PRRC_101: whether to keep the API'],
+    });
+  });
+
+  it('adopts a blocked summary whose answer was lost, and does not post it twice', () => {
+    writeState(paths.statePath, { ...state(), summarizedSha: HEAD });
+    const plan: ReplyPlan = {
+      summary: { body: 'Needs a human: Test.' },
+      needsHuman: ['Test: the runner image'],
+    };
+    // The POST reaches GitHub; its answer does not.
+    mocks.ghWithInput.mockImplementationOnce(() => {
+      throw new Error('connection reset');
+    });
+    expect(() => reply(plan)).toThrow(/connection reset/);
+    expect(state().pendingPosts).toHaveLength(1);
+    expect(state().pendingPosts![0].needsHuman).toEqual([
+      'Test: the runner image',
+    ]);
+    expect(state().reportedNeedsHuman).toBeUndefined();
+
+    const landed = {
+      ...comment('IC_50', 'me', 'OWNER'),
+      body: `Needs a human: Test.\n\n${REPLY_MARKER}`,
+    };
+    mocks.fetchPrData.mockImplementation(() => ({
+      pr: prData({
+        comments: {
+          pageInfo: { hasPreviousPage: false },
+          nodes: [landed],
+        },
+      }),
+      viewer: 'me',
+    }));
+    const retry = reply(plan);
+    expect(retry).toMatchObject({ adopted: 1, summarySkipped: true });
+    expect(state().reportedNeedsHuman).toEqual({
+      sha: HEAD,
+      texts: ['Test: the runner image'],
+    });
+    // Only the attempt that failed ever called GitHub.
+    expect(mocks.ghWithInput).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps earlier reported items when it adopts a later summary', () => {
+    writeState(paths.statePath, { ...state(), summarizedSha: HEAD });
+    const a: ReplyPlan = {
+      summary: { body: 'Needs a human: A.' },
+      needsHuman: ['A: the runner image'],
+    };
+    expect(reply(a)).toMatchObject({ summarySkipped: false });
+    expect(state().reportedNeedsHuman).toEqual({
+      sha: HEAD,
+      texts: ['A: the runner image'],
+    });
+
+    // A later round reports B; the POST lands, its answer does not.
+    const b: ReplyPlan = {
+      summary: { body: 'Needs a human: B.' },
+      needsHuman: ['B: the API change'],
+    };
+    mocks.ghWithInput.mockImplementationOnce(() => {
+      throw new Error('connection reset');
+    });
+    expect(() => reply(b)).toThrow(/connection reset/);
+    expect(state().reportedNeedsHuman).toEqual({
+      sha: HEAD,
+      texts: ['A: the runner image'],
+    });
+
+    const landed = {
+      ...comment('IC_60', 'me', 'OWNER'),
+      body: `Needs a human: B.\n\n${REPLY_MARKER}`,
+    };
+    mocks.fetchPrData.mockImplementation(() => ({
+      pr: prData({
+        comments: { pageInfo: { hasPreviousPage: false }, nodes: [landed] },
+      }),
+      viewer: 'me',
+    }));
+    expect(reply(b)).toMatchObject({ adopted: 1, summarySkipped: true });
+    // Adopting B adds B; it does not replace A.
+    expect(state().reportedNeedsHuman).toEqual({
+      sha: HEAD,
+      texts: ['A: the runner image', 'B: the API change'],
+    });
+
+    // So replaying A reports nothing again.
+    const calls = mocks.ghWithInput.mock.calls.length;
+    expect(reply(a)).toMatchObject({ summarySkipped: true });
+    expect(mocks.ghWithInput.mock.calls.length).toBe(calls);
+  });
+
+  it('keeps reported items when it adopts a summary that reported none', () => {
+    writeState(paths.statePath, { ...state(), summarizedSha: HEAD });
+    const a: ReplyPlan = {
+      summary: { body: 'Needs a human: A.' },
+      needsHuman: ['A: the runner image'],
+    };
+    reply(a);
+
+    // A round that only answers a comment reports no blocked items.
+    const answered: ReplyPlan = {
+      summary: { body: 'Answered the review.', handled: ['IC_1'] },
+    };
+    mocks.ghWithInput.mockImplementationOnce(() => {
+      throw new Error('connection reset');
+    });
+    expect(() => reply(answered)).toThrow(/connection reset/);
+    expect(state().pendingPosts![0].needsHuman).toBeUndefined();
+
+    const landed = {
+      ...comment('IC_61', 'me', 'OWNER'),
+      body: `Answered the review.\n\n${REPLY_MARKER}`,
+    };
+    mocks.fetchPrData.mockImplementation(() => ({
+      pr: prData({
+        comments: { pageInfo: { hasPreviousPage: false }, nodes: [landed] },
+      }),
+      viewer: 'me',
+    }));
+    expect(reply(answered)).toMatchObject({ adopted: 1, summarySkipped: true });
+    // An empty report erases nothing.
+    expect(state().reportedNeedsHuman).toEqual({
+      sha: HEAD,
+      texts: ['A: the runner image'],
+    });
+    const calls = mocks.ghWithInput.mock.calls.length;
+    expect(reply(a)).toMatchObject({ summarySkipped: true });
+    expect(mocks.ghWithInput.mock.calls.length).toBe(calls);
+  });
+
   it('posts again when the reply an earlier run announced never reached the PR', () => {
     mocks.ghWithInput.mockImplementationOnce(() => {
       throw new Error('connection refused');
@@ -981,8 +1292,1192 @@ describe('runReply', () => {
       reply({
         replies: [{ replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'] }],
       }),
-    ).toThrow(/is merged/);
+    ).toThrow(refused('pr_closed', /is merged/));
     expect(mocks.ghWithInput).not.toHaveBeenCalled();
+  });
+
+  it('takes a plan that cannot be read, is no JSON, or is not shaped as a plan, for the plan to fix', () => {
+    writeFileSync(planPath, '{"replies": [');
+    expect(() => runReply({ pr: 7, planPath, post: true })).toThrow(
+      refused('plan_invalid', /the reply plan is not JSON/),
+    );
+    expect(() =>
+      reply({
+        replies: [
+          { replyTo: 101, body: 'x', handled: ['PRRC_101'] },
+          { replyTo: 101, body: 'y', handled: ['PRRC_102'] },
+        ],
+      }),
+    ).toThrow(refused('plan_invalid', /thread 101 has more than one reply/));
+    // One that cannot be read: its write failed, and is the plan's to redo.
+    expect(() =>
+      runReply({ pr: 7, planPath: `${planPath}.missing`, post: true }),
+    ).toThrow(refused('plan_invalid', /the reply plan cannot be read: ENOENT/));
+    expect(mocks.ghWithInput).not.toHaveBeenCalled();
+  });
+
+  it('resolves a fixed review thread fail-closed after posting and atomic single-response live recheck on a round-bound pushed head', () => {
+    const PREV_HEAD = '0'.repeat(40);
+    const ROUND_ID = 'round-1';
+    const liveComments = [comment('PRRC_101', 'alice', 'COLLABORATOR')];
+    writeState(paths.statePath, {
+      ...state(),
+      pushedShas: [HEAD],
+      lastPush: { sha: HEAD, snapshotRoundId: ROUND_ID },
+    });
+    writeFileSync(
+      paths.snapshotPath,
+      JSON.stringify({ headSha: PREV_HEAD, roundId: ROUND_ID, events: [] }),
+    );
+    mocks.fetchPrData.mockImplementation(() => ({
+      pr: prData({
+        reviewThreads: {
+          pageInfo: { hasNextPage: false },
+          nodes: [thread('T1', [...liveComments])],
+        },
+      }),
+      viewer: 'me',
+    }));
+    mocks.gh.mockImplementation((...args) => {
+      expect(args[0]).toBe('api');
+      expect(args[1]).toBe('graphql');
+      expect(args[3]).toContain('PullRequestReviewThread');
+      expect(args[5]).toBe('id=T1');
+      return liveThreadResponse(thread('T1', [...liveComments]));
+    });
+    mocks.ghWithInput.mockImplementation((input, ...args) => {
+      if (args[3] === 'graphql') {
+        const payload = JSON.parse(input) as {
+          query: string;
+          variables: { threadId: string };
+        };
+        expect(payload.query).toContain('resolveReviewThread');
+        return JSON.stringify({
+          data: {
+            resolveReviewThread: {
+              thread: { id: payload.variables.threadId, isResolved: true },
+            },
+          },
+        });
+      }
+      const id = nextId++;
+      const parsed = JSON.parse(input) as { body: string };
+      liveComments.push({
+        ...comment(`POSTED_${id}`, 'me', 'OWNER'),
+        body: parsed.body,
+      });
+      return JSON.stringify({
+        node_id: `POSTED_${id}`,
+        html_url: `https://github.com/o/r/pull/7#posted-${id}`,
+      });
+    });
+    const outcome = reply({
+      replies: [
+        {
+          replyTo: 101,
+          body: 'Fixed in aaaaaaa: handled.',
+          handled: ['PRRC_101'],
+          resolve: true,
+        },
+      ],
+    });
+    expect(outcome.resolvedThreads).toEqual(['T1']);
+    expect(outcome.resolveSkipped).toEqual([]);
+    // Initial PR read ran once; post-POST recheck used one single-response node(id) GraphQL read.
+    expect(mocks.fetchPrData).toHaveBeenCalledTimes(1);
+    expect(mocks.gh).toHaveBeenCalledTimes(1);
+    const graphqlCalls = mocks.ghWithInput.mock.calls.filter(
+      ([, ...args]) => args[3] === 'graphql',
+    );
+    expect(graphqlCalls).toHaveLength(1);
+    expect(
+      (JSON.parse(graphqlCalls[0]![0]) as { variables: { threadId: string } })
+        .variables,
+    ).toEqual({ threadId: 'T1' });
+
+    // Background-fix claimed snapshot (autofix-pr-7-fix-snapshot.json) also
+    // proves the round pushed past the snapshot head when snapshot.json moved.
+    rmSync(paths.snapshotPath);
+    const BG_ROUND = 'round-bg';
+    liveComments.splice(1);
+    writeFileSync(
+      join(repo, '.qwen', 'tmp', 'autofix-pr-7-fix-snapshot.json'),
+      JSON.stringify({ headSha: PREV_HEAD, roundId: BG_ROUND, events: [] }),
+    );
+    writeState(paths.statePath, {
+      ...state(),
+      handledCommentIds: [],
+      postedCommentIds: [],
+      pushedShas: [HEAD],
+      lastPush: { sha: HEAD, snapshotRoundId: BG_ROUND },
+    });
+    const bgOutcome = reply({
+      replies: [
+        {
+          replyTo: 101,
+          body: 'Fixed in aaaaaaa: handled.',
+          handled: ['PRRC_101'],
+          resolve: true,
+        },
+      ],
+    });
+    expect(bgOutcome.resolvedThreads).toEqual(['T1']);
+  });
+
+  it('rechecks candidate thread and PR head atomically in one GraphQL response and leaves the thread open on mid-POST follow-up, head drift (including 101st thread), PR close, missing/mismatched thread, or recheck error', () => {
+    const PREV_HEAD = '0'.repeat(40);
+    const ROUND_ID = 'round-race';
+    const resetRound = () => {
+      mocks.gh.mockReset();
+      mocks.fetchPrData.mockReset();
+      mocks.fetchPrData.mockImplementation(() => ({
+        pr: prData(),
+        viewer: 'me',
+      }));
+      writeState(paths.statePath, {
+        ...state(),
+        handledCommentIds: [],
+        postedCommentIds: [],
+        pushedShas: [HEAD],
+        lastPush: { sha: HEAD, snapshotRoundId: ROUND_ID },
+      });
+      writeFileSync(
+        paths.snapshotPath,
+        JSON.stringify({ headSha: PREV_HEAD, roundId: ROUND_ID, events: [] }),
+      );
+    };
+
+    // 1. Collaborator adds PRRC_102 while our reply POST is in flight.
+    resetRound();
+    mocks.gh.mockImplementation(() =>
+      liveThreadResponse(
+        thread('T1', [
+          comment('PRRC_101', 'alice', 'COLLABORATOR'),
+          {
+            ...comment('POSTED_1', 'me', 'OWNER'),
+            body: `Fixed.\n\n${REPLY_MARKER}`,
+          },
+          comment('PRRC_102', 'alice', 'COLLABORATOR'),
+        ]),
+      ),
+    );
+    const midFollowUp = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(midFollowUp.resolvedThreads).toEqual([]);
+    expect(midFollowUp.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'new_comment_in_thread' },
+    ]);
+    expect(mocks.fetchPrData).toHaveBeenCalledTimes(1);
+    expect(
+      mocks.ghWithInput.mock.calls.filter(([, ...a]) => a[3] === 'graphql'),
+    ).toHaveLength(0);
+
+    // 2. PR head moves from HEAD to B on a 101-thread PR: single node(id) response
+    // reports headRefOid B atomically with thread T101 -> head_mismatch.
+    resetRound();
+    const threads101 = Array.from({ length: 101 }, (_, idx) =>
+      thread(`T${idx + 1}`, [
+        comment(`PRRC_${idx + 101}`, 'alice', 'COLLABORATOR'),
+      ]),
+    );
+    mocks.fetchPrData.mockImplementation(() => ({
+      pr: prData({
+        reviewThreads: {
+          pageInfo: { hasNextPage: false },
+          nodes: threads101,
+        },
+      }),
+      viewer: 'me',
+    }));
+    mocks.gh.mockImplementation((...args) => {
+      expect(args[5]).toBe('id=T101');
+      return liveThreadResponse(
+        thread('T101', [
+          comment('PRRC_201', 'alice', 'COLLABORATOR'),
+          {
+            ...comment('POSTED_2', 'me', 'OWNER'),
+            body: `Fixed.\n\n${REPLY_MARKER}`,
+          },
+        ]),
+        { headRefOid: 'b'.repeat(40) },
+      );
+    });
+    const headMoved = reply({
+      replies: [
+        { replyTo: 201, body: 'Fixed.', handled: ['PRRC_201'], resolve: true },
+      ],
+    });
+    expect(mocks.fetchPrData).toHaveBeenCalledTimes(1);
+    expect(headMoved.resolvedThreads).toEqual([]);
+    expect(headMoved.resolveSkipped).toEqual([
+      { replyTo: 201, reason: 'head_mismatch' },
+    ]);
+
+    // 3. PR closes/merges before resolve recheck.
+    resetRound();
+    mocks.gh.mockImplementation(() =>
+      liveThreadResponse(
+        thread('T1', [
+          comment('PRRC_101', 'alice', 'COLLABORATOR'),
+          {
+            ...comment('POSTED_3', 'me', 'OWNER'),
+            body: `Fixed.\n\n${REPLY_MARKER}`,
+          },
+        ]),
+        { state: 'MERGED' },
+      ),
+    );
+    const closedMidway = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(closedMidway.resolvedThreads).toEqual([]);
+    expect(closedMidway.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'pr_not_open' },
+    ]);
+
+    // 4. Candidate thread vanishes or fails any ownership check (wrong PR number,
+    // foreign repository, mismatched thread id, mismatched root databaseId) -> thread_not_found.
+    resetRound();
+    mocks.gh.mockImplementation(() => liveThreadResponse(null));
+    const gone = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(gone.resolvedThreads).toEqual([]);
+    expect(gone.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'thread_not_found' },
+    ]);
+
+    resetRound();
+    mocks.gh.mockImplementation(() =>
+      liveThreadResponse(
+        thread('T1', [
+          comment('PRRC_101', 'alice', 'COLLABORATOR'),
+          {
+            ...comment('POSTED_4', 'me', 'OWNER'),
+            body: `Fixed.\n\n${REPLY_MARKER}`,
+          },
+        ]),
+        { number: 999 },
+      ),
+    );
+    const wrongPr = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(wrongPr.resolvedThreads).toEqual([]);
+    expect(wrongPr.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'thread_not_found' },
+    ]);
+
+    resetRound();
+    mocks.gh.mockImplementation(() =>
+      liveThreadResponse(
+        thread('T1', [
+          comment('PRRC_101', 'alice', 'COLLABORATOR'),
+          {
+            ...comment('POSTED_5', 'me', 'OWNER'),
+            body: `Fixed.\n\n${REPLY_MARKER}`,
+          },
+        ]),
+        { repository: { nameWithOwner: 'other/repo' } },
+      ),
+    );
+    const foreignRepo = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(foreignRepo.resolvedThreads).toEqual([]);
+    expect(foreignRepo.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'thread_not_found' },
+    ]);
+    expect(
+      mocks.ghWithInput.mock.calls.filter(([, ...a]) => a[3] === 'graphql'),
+    ).toHaveLength(0);
+
+    resetRound();
+    mocks.gh.mockImplementation(() =>
+      liveThreadResponse({
+        ...thread('T1', [
+          comment('PRRC_101', 'alice', 'COLLABORATOR'),
+          {
+            ...comment('POSTED_6', 'me', 'OWNER'),
+            body: `Fixed.\n\n${REPLY_MARKER}`,
+          },
+        ]),
+        id: 'T_OTHER',
+      }),
+    );
+    const mismatchedId = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(mismatchedId.resolvedThreads).toEqual([]);
+    expect(mismatchedId.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'thread_not_found' },
+    ]);
+
+    resetRound();
+    mocks.gh.mockImplementation(() =>
+      liveThreadResponse({
+        ...thread('T1', [
+          comment('PRRC_101', 'alice', 'COLLABORATOR'),
+          {
+            ...comment('POSTED_7', 'me', 'OWNER'),
+            body: `Fixed.\n\n${REPLY_MARKER}`,
+          },
+        ]),
+        root: { nodes: [{ databaseId: 999 }] },
+      }),
+    );
+    const mismatchedRoot = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(mismatchedRoot.resolvedThreads).toEqual([]);
+    expect(mismatchedRoot.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'thread_not_found' },
+    ]);
+    expect(
+      mocks.ghWithInput.mock.calls.filter(([, ...a]) => a[3] === 'graphql'),
+    ).toHaveLength(0);
+
+    // 4b. Multi-candidate loop continues past a skipped first candidate to resolve the second.
+    resetRound();
+    const t1Comments = [comment('PRRC_101', 'alice', 'COLLABORATOR')];
+    const t2Comments = [comment('PRRC_201', 'alice', 'COLLABORATOR')];
+    mocks.fetchPrData.mockImplementation(() => ({
+      pr: prData({
+        reviewThreads: {
+          pageInfo: { hasNextPage: false },
+          nodes: [thread('T1', [...t1Comments]), thread('T2', [...t2Comments])],
+        },
+      }),
+      viewer: 'me',
+    }));
+    mocks.gh.mockImplementation((...args) => {
+      if (args[5] === 'id=T1') {
+        return liveThreadResponse({
+          ...thread('T1', [
+            ...t1Comments,
+            {
+              ...comment('POSTED_A', 'me', 'OWNER'),
+              body: `Fixed 1.\n\n${REPLY_MARKER}`,
+            },
+          ]),
+          isResolved: true,
+        });
+      }
+      return liveThreadResponse(
+        thread('T2', [
+          ...t2Comments,
+          {
+            ...comment('POSTED_B', 'me', 'OWNER'),
+            body: `Fixed 2.\n\n${REPLY_MARKER}`,
+          },
+        ]),
+      );
+    });
+    mocks.ghWithInput.mockImplementation((input, ...args) => {
+      if (args[3] === 'graphql') {
+        const payload = JSON.parse(input) as {
+          variables: { threadId: string };
+        };
+        return JSON.stringify({
+          data: {
+            resolveReviewThread: {
+              thread: { id: payload.variables.threadId, isResolved: true },
+            },
+          },
+        });
+      }
+      const id = nextId++;
+      return JSON.stringify({
+        node_id: `POSTED_${id}`,
+        html_url: `https://github.com/o/r/pull/7#posted-${id}`,
+      });
+    });
+    const multi = reply({
+      replies: [
+        {
+          replyTo: 101,
+          body: 'Fixed 1.',
+          handled: ['PRRC_101'],
+          resolve: true,
+        },
+        {
+          replyTo: 201,
+          body: 'Fixed 2.',
+          handled: ['PRRC_201'],
+          resolve: true,
+        },
+      ],
+    });
+    expect(multi.resolvedThreads).toEqual(['T2']);
+    expect(multi.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'already_resolved' },
+    ]);
+    expect(
+      mocks.ghWithInput.mock.calls.filter(([, ...a]) => a[3] === 'graphql'),
+    ).toHaveLength(1);
+    mocks.ghWithInput.mockImplementation(() => {
+      const id = nextId++;
+      return JSON.stringify({
+        node_id: `POSTED_${id}`,
+        html_url: `https://github.com/o/r/pull/7#posted-${id}`,
+      });
+    });
+
+    // 5. Live recheck read fails or returns GraphQL errors: fail-closed skip without losing posted reply.
+    resetRound();
+    mocks.gh.mockImplementation(() => {
+      throw new Error('HTTP 502 Bad Gateway');
+    });
+    const recheckErr = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(recheckErr.posted).toHaveLength(1);
+    expect(state().handledCommentIds).toEqual(['PRRC_101']);
+    expect(recheckErr.resolvedThreads).toEqual([]);
+    expect(recheckErr.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'recheck_failed' },
+    ]);
+
+    resetRound();
+    mocks.gh.mockImplementation(() =>
+      JSON.stringify({ data: { node: null }, errors: [{ message: 'denied' }] }),
+    );
+    const recheckGqlErr = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(recheckGqlErr.resolvedThreads).toEqual([]);
+    expect(recheckGqlErr.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'recheck_failed' },
+    ]);
+  });
+
+  it('never resolves threads not marked resolve: true, or under --no-resolve / --no-post / unpushed head / stale-round or rolled-back head / missing snapshot / head mismatch', () => {
+    const PREV_HEAD = '0'.repeat(40);
+    const ROUND_ID = 'round-guard';
+    const writePriorSnapshot = (headSha = PREV_HEAD, roundId = ROUND_ID) =>
+      writeFileSync(
+        paths.snapshotPath,
+        JSON.stringify({ headSha, roundId, events: [] }),
+      );
+
+    // 1. Not marked resolve: true (e.g. declined / needs_human): no GraphQL call.
+    writeState(paths.statePath, {
+      ...state(),
+      pushedShas: [HEAD],
+      lastPush: { sha: HEAD, snapshotRoundId: ROUND_ID },
+    });
+    writePriorSnapshot();
+    const plain = reply({
+      replies: [
+        {
+          replyTo: 101,
+          body: 'Not changed: by design.',
+          handled: ['PRRC_101'],
+        },
+      ],
+    });
+    expect(plain.resolvedThreads).toEqual([]);
+    expect(plain.resolveSkipped).toEqual([]);
+    expect(
+      mocks.ghWithInput.mock.calls.filter(([, ...a]) => a[3] === 'graphql'),
+    ).toHaveLength(0);
+
+    // 2. --no-resolve (resolve: false) skips resolution and enforces watch.resolve === false.
+    writeState(paths.statePath, {
+      ...state(),
+      handledCommentIds: [],
+      postedCommentIds: [],
+      pushedShas: [HEAD],
+      lastPush: { sha: HEAD, snapshotRoundId: ROUND_ID },
+      watch: {
+        every: 2,
+        reply: true,
+        resolve: false,
+        instructions: '',
+        task: 'feedc0ffee12',
+      },
+    });
+    writeFileSync(
+      planPath,
+      JSON.stringify({
+        replies: [
+          {
+            replyTo: 101,
+            body: 'Fixed.',
+            handled: ['PRRC_101'],
+            resolve: true,
+          },
+        ],
+      }),
+    );
+    expect(() =>
+      runReply({
+        pr: 7,
+        planPath,
+        post: true,
+        resolve: true,
+        task: 'feedc0ffee12',
+      }),
+    ).toThrow(refused('plan_invalid', /started with --no-resolve/));
+    const disabled = runReply({
+      pr: 7,
+      planPath,
+      post: true,
+      resolve: false,
+      task: 'feedc0ffee12',
+    });
+    expect(disabled.resolvedThreads).toEqual([]);
+    expect(disabled.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'disabled' },
+    ]);
+
+    // 3. --no-post never resolves threads.
+    writeState(paths.statePath, {
+      ...state(),
+      handledCommentIds: [],
+      postedCommentIds: [],
+      pushedShas: [HEAD],
+      watch: undefined,
+    });
+    const noPost = reply(
+      {
+        replies: [
+          {
+            replyTo: 101,
+            body: 'Fixed.',
+            handled: ['PRRC_101'],
+            resolve: true,
+          },
+        ],
+      },
+      false,
+    );
+    expect(noPost.resolvedThreads).toEqual([]);
+    expect(noPost.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'no_post' },
+    ]);
+
+    // 4. Unpushed head (watch did not push current head): fail-closed skip.
+    writeState(paths.statePath, {
+      ...state(),
+      handledCommentIds: [],
+      postedCommentIds: [],
+      pushedShas: [],
+    });
+    const unpushed = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(unpushed.resolvedThreads).toEqual([]);
+    expect(unpushed.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'not_pushed' },
+    ]);
+
+    // 5. Same head as an earlier round's push (snapshot.headSha === head):
+    // this round did not push a new fix after reading the comment -> fail-closed.
+    writeState(paths.statePath, {
+      ...state(),
+      handledCommentIds: [],
+      postedCommentIds: [],
+      pushedShas: [HEAD],
+    });
+    writePriorSnapshot(HEAD);
+    const sameRoundHead = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(sameRoundHead.resolvedThreads).toEqual([]);
+    expect(sameRoundHead.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'not_pushed' },
+    ]);
+
+    // 6. Missing round snapshot cannot prove head advanced after reading the thread.
+    rmSync(paths.snapshotPath);
+    writeState(paths.statePath, {
+      ...state(),
+      handledCommentIds: [],
+      postedCommentIds: [],
+      pushedShas: [HEAD],
+      lastPush: { sha: HEAD, snapshotRoundId: ROUND_ID },
+    });
+    const missingSnapshot = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(missingSnapshot.resolvedThreads).toEqual([]);
+    expect(missingSnapshot.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'not_pushed' },
+    ]);
+
+    // 7. Rolled-back branch: HEAD was pushed in an earlier round (`round-old`),
+    // current round started from PREV_HEAD (`round-new`), and `sync` adopted
+    // the rollback without this round pushing -> fail-closed not_pushed.
+    writePriorSnapshot(PREV_HEAD, 'round-new');
+    writeState(paths.statePath, {
+      ...state(),
+      handledCommentIds: [],
+      postedCommentIds: [],
+      pushedShas: [HEAD],
+      lastPush: { sha: HEAD, snapshotRoundId: 'round-old' },
+    });
+    const rolledBackStaleRound = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(rolledBackStaleRound.resolvedThreads).toEqual([]);
+    expect(rolledBackStaleRound.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'not_pushed' },
+    ]);
+
+    // Same rollback scenario when `withKnownHead` already cleared `lastPush`
+    // (explicitly strip `lastPush` while keeping `snapshot.roundId === ROUND_ID`).
+    writePriorSnapshot(PREV_HEAD, ROUND_ID);
+    const { lastPush: _clearedLastPush, ...stateWithoutLastPush } = state();
+    writeState(paths.statePath, {
+      ...stateWithoutLastPush,
+      handledCommentIds: [],
+      postedCommentIds: [],
+      pushedShas: [HEAD],
+    });
+    expect(state().lastPush).toBeUndefined();
+    const rolledBackCleared = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(rolledBackCleared.resolvedThreads).toEqual([]);
+    expect(rolledBackCleared.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'not_pushed' },
+    ]);
+
+    // 7b. Same-round stale-push SHA (`lastPush.snapshotRoundId` matches, but
+    // `lastPush.sha` names a different pushed commit than current `head`).
+    writePriorSnapshot(PREV_HEAD, ROUND_ID);
+    writeState(paths.statePath, {
+      ...state(),
+      handledCommentIds: [],
+      postedCommentIds: [],
+      pushedShas: [HEAD, 'c'.repeat(40)],
+      lastPush: { sha: 'c'.repeat(40), snapshotRoundId: ROUND_ID },
+    });
+    const staleLastPushSha = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(staleLastPushSha.resolvedThreads).toEqual([]);
+    expect(staleLastPushSha.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'not_pushed' },
+    ]);
+
+    // 8. Live headRefOid lags or moved past lastKnownHeadSha: fail-closed skip.
+    writePriorSnapshot();
+    writeState(paths.statePath, {
+      ...state(),
+      handledCommentIds: [],
+      postedCommentIds: [],
+      pushedShas: [HEAD],
+      lastPush: { sha: HEAD, snapshotRoundId: ROUND_ID },
+    });
+    mocks.gh.mockImplementation(() =>
+      liveThreadResponse(
+        thread('T1', [
+          comment('PRRC_101', 'alice', 'COLLABORATOR'),
+          {
+            ...comment('POSTED_X', 'me', 'OWNER'),
+            body: `Fixed.\n\n${REPLY_MARKER}`,
+          },
+        ]),
+        { headRefOid: 'b'.repeat(40) },
+      ),
+    );
+    const mismatch = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(mismatch.resolvedThreads).toEqual([]);
+    expect(mismatch.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'head_mismatch' },
+    ]);
+  });
+
+  it('skips resolution fail-closed when comment history is truncated, a new unanswered trusted comment exists, the thread is already resolved, or previously got a different reply', () => {
+    const ROUND_ID = 'round-thread-guards';
+    const setupPushed = (handled: string[] = []) => {
+      mocks.gh.mockReset();
+      mocks.fetchPrData.mockReset();
+      mocks.fetchPrData.mockImplementation(() => ({
+        pr: prData(),
+        viewer: 'me',
+      }));
+      writeState(paths.statePath, {
+        ...state(),
+        handledCommentIds: handled,
+        postedCommentIds: [],
+        pushedShas: [HEAD],
+        lastPush: { sha: HEAD, snapshotRoundId: ROUND_ID },
+      });
+      writeFileSync(
+        paths.snapshotPath,
+        JSON.stringify({
+          headSha: '0'.repeat(40),
+          roundId: ROUND_ID,
+          events: [],
+        }),
+      );
+    };
+
+    // 1. Truncated thread comment history (`hasPreviousPage: true`): hidden
+    // earlier comments may be unanswered -> leave open fail-closed.
+    setupPushed();
+    mocks.gh.mockImplementation(() => {
+      const t = thread('T1', [
+        comment('PRRC_101', 'alice', 'COLLABORATOR'),
+        {
+          ...comment('POSTED_1', 'me', 'OWNER'),
+          body: `Fixed.\n\n${REPLY_MARKER}`,
+        },
+      ]);
+      t.comments.pageInfo.hasPreviousPage = true;
+      return liveThreadResponse(t);
+    });
+    const truncated = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(truncated.resolvedThreads).toEqual([]);
+    expect(truncated.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'incomplete_history' },
+    ]);
+
+    // 2. New trusted follow-up PRRC_102 arrived in thread T1 while plan only handled PRRC_101.
+    setupPushed();
+    mocks.gh.mockImplementation(() =>
+      liveThreadResponse(
+        thread('T1', [
+          comment('PRRC_101', 'alice', 'COLLABORATOR'),
+          comment('PRRC_102', 'alice', 'COLLABORATOR'),
+          {
+            ...comment('POSTED_2', 'me', 'OWNER'),
+            body: `Fixed.\n\n${REPLY_MARKER}`,
+          },
+        ]),
+      ),
+    );
+    const withFollowUp = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(withFollowUp.resolvedThreads).toEqual([]);
+    expect(withFollowUp.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'new_comment_in_thread' },
+    ]);
+
+    // 3. Already resolved on GitHub: skipped without calling resolve mutation.
+    setupPushed(['PRRC_101']);
+    mocks.gh.mockImplementation(() =>
+      liveThreadResponse({
+        ...thread('T1', [
+          comment('PRRC_101', 'alice', 'COLLABORATOR'),
+          {
+            ...comment('PRRC_199', 'me', 'OWNER'),
+            body: `Fixed.\n\n${REPLY_MARKER}`,
+          },
+        ]),
+        isResolved: true,
+      }),
+    );
+    const already = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(already.resolvedThreads).toEqual([]);
+    expect(already.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'already_resolved' },
+    ]);
+
+    // 4. Old thread previously answered "Needs a human decision" cannot be resolved
+    // on a later pushed head by re-submitting its already-handled comment id
+    // with a different "Fixed." body.
+    setupPushed(['PRRC_101']);
+    mocks.gh.mockImplementation(() =>
+      liveThreadResponse(
+        thread('T1', [
+          comment('PRRC_101', 'alice', 'COLLABORATOR'),
+          {
+            ...comment('PRRC_198', 'me', 'OWNER'),
+            body: `Needs a human decision: clarify?\n\n${REPLY_MARKER}`,
+          },
+        ]),
+      ),
+    );
+    const mismatchedBody = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(mismatchedBody.resolvedThreads).toEqual([]);
+    expect(mismatchedBody.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'not_replied' },
+    ]);
+  });
+
+  it('isolates GraphQL resolve failures without losing posted replies, and resolves idempotently on retry', () => {
+    const ROUND_ID = 'round-retry';
+    const liveComments = [comment('PRRC_101', 'alice', 'COLLABORATOR')];
+    writeState(paths.statePath, {
+      ...state(),
+      pushedShas: [HEAD],
+      lastPush: { sha: HEAD, snapshotRoundId: ROUND_ID },
+    });
+    writeFileSync(
+      paths.snapshotPath,
+      JSON.stringify({
+        headSha: '0'.repeat(40),
+        roundId: ROUND_ID,
+        events: [],
+      }),
+    );
+    mocks.fetchPrData.mockImplementation(() => ({
+      pr: prData({
+        reviewThreads: {
+          pageInfo: { hasNextPage: false },
+          nodes: [thread('T1', [...liveComments])],
+        },
+      }),
+      viewer: 'me',
+    }));
+    mocks.gh.mockImplementation(() =>
+      liveThreadResponse(thread('T1', [...liveComments])),
+    );
+    // First attempt: thread reply POST succeeds, GraphQL resolve fails with error.
+    let graphqlCalls = 0;
+    mocks.ghWithInput.mockImplementation((input, ...args) => {
+      if (args[3] === 'graphql') {
+        graphqlCalls += 1;
+        if (graphqlCalls === 1) {
+          return JSON.stringify({
+            data: { resolveReviewThread: null },
+            errors: [{ message: 'Resource not accessible by integration' }],
+          });
+        }
+        if (graphqlCalls === 2) {
+          return JSON.stringify({
+            data: {
+              resolveReviewThread: { thread: { id: 'T1', isResolved: false } },
+            },
+          });
+        }
+        if (graphqlCalls === 3) {
+          // Non-transient error: stops immediately without retrying.
+          throw new Error('gh: HTTP 403: Forbidden');
+        }
+        return JSON.stringify({
+          data: {
+            resolveReviewThread: { thread: { id: 'T1', isResolved: true } },
+          },
+        });
+      }
+      const id = nextId++;
+      const parsed = JSON.parse(input) as { body: string };
+      liveComments.push({
+        ...comment(`POSTED_${id}`, 'me', 'OWNER'),
+        body: parsed.body,
+      });
+      return JSON.stringify({
+        node_id: `POSTED_${id}`,
+        html_url: `https://github.com/o/r/pull/7#posted-${id}`,
+      });
+    });
+
+    const plan: ReplyPlan = {
+      replies: [
+        {
+          replyTo: 101,
+          body: 'Fixed in aaaaaaa: done.',
+          handled: ['PRRC_101'],
+          resolve: true,
+        },
+      ],
+    };
+    const r1 = reply(plan);
+    expect(r1.posted).toHaveLength(1);
+    expect(state().handledCommentIds).toEqual(['PRRC_101']);
+    expect(r1.resolvedThreads).toEqual([]);
+    expect(r1.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'graphql_error' },
+    ]);
+
+    const r2 = reply(plan);
+    expect(r2.posted).toEqual([]);
+    expect(r2.skipped).toBe(1);
+    expect(r2.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'not_resolved' },
+    ]);
+
+    const r3 = reply(plan);
+    expect(r3.posted).toEqual([]);
+    expect(r3.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'request_failed' },
+    ]);
+
+    const r4 = reply(plan);
+    expect(r4.posted).toEqual([]);
+    expect(r4.skipped).toBe(1);
+    expect(r4.resolvedThreads).toEqual(['T1']);
+    expect(r4.resolveSkipped).toEqual([]);
+  });
+
+  it('re-runs live checks before retrying a transient 502 resolve mutation, aborting if head or thread changed', () => {
+    const ROUND_ID = 'round-502-recheck';
+    const setup = () => {
+      mocks.gh.mockReset();
+      mocks.ghWithInput.mockReset();
+      mocks.fetchPrData.mockReset();
+      const comments = [comment('PRRC_101', 'alice', 'COLLABORATOR')];
+      writeState(paths.statePath, {
+        ...state(),
+        handledCommentIds: [],
+        postedCommentIds: [],
+        pushedShas: [HEAD],
+        lastPush: { sha: HEAD, snapshotRoundId: ROUND_ID },
+      });
+      writeFileSync(
+        paths.snapshotPath,
+        JSON.stringify({
+          headSha: '0'.repeat(40),
+          roundId: ROUND_ID,
+          events: [],
+        }),
+      );
+      mocks.fetchPrData.mockImplementation(() => ({
+        pr: prData({
+          reviewThreads: {
+            pageInfo: { hasNextPage: false },
+            nodes: [thread('T1', [...comments])],
+          },
+        }),
+        viewer: 'me',
+      }));
+      return comments;
+    };
+
+    // Case 1: Head moves from HEAD to B after the first mutation throws HTTP 502 ->
+    // attempt 2 re-runs fetchLiveThread, detects head_mismatch, and NEVER sends a 2nd mutation.
+    const c1 = setup();
+    let liveReads = 0;
+    let mutations = 0;
+    mocks.gh.mockImplementation(() => {
+      liveReads += 1;
+      return liveThreadResponse(thread('T1', [...c1]), {
+        headRefOid: liveReads === 1 ? HEAD : 'b'.repeat(40),
+      });
+    });
+    mocks.ghWithInput.mockImplementation((input, ...args) => {
+      if (args[3] === 'graphql') {
+        mutations += 1;
+        throw new Error('gh: HTTP 502: Bad Gateway');
+      }
+      const id = nextId++;
+      const parsed = JSON.parse(input) as { body: string };
+      c1.push({ ...comment(`POSTED_${id}`, 'me', 'OWNER'), body: parsed.body });
+      return JSON.stringify({
+        node_id: `POSTED_${id}`,
+        html_url: `https://github.com/o/r/pull/7#posted-${id}`,
+      });
+    });
+    const movedBetweenAttempts = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(liveReads).toBe(2);
+    expect(mutations).toBe(1);
+    expect(movedBetweenAttempts.resolvedThreads).toEqual([]);
+    expect(movedBetweenAttempts.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'head_mismatch' },
+    ]);
+
+    // Case 2: Collaborator adds a follow-up comment after the first mutation throws HTTP 502 ->
+    // attempt 2 re-runs fetchLiveThread, detects new_comment_in_thread, and sends 0 second mutations.
+    const c2 = setup();
+    liveReads = 0;
+    mutations = 0;
+    mocks.gh.mockImplementation(() => {
+      liveReads += 1;
+      return liveThreadResponse(
+        thread(
+          'T1',
+          liveReads === 1
+            ? [...c2]
+            : [...c2, comment('PRRC_102', 'alice', 'COLLABORATOR')],
+        ),
+      );
+    });
+    mocks.ghWithInput.mockImplementation((input, ...args) => {
+      if (args[3] === 'graphql') {
+        mutations += 1;
+        throw new Error('gh: HTTP 502: Bad Gateway');
+      }
+      const id = nextId++;
+      const parsed = JSON.parse(input) as { body: string };
+      c2.push({ ...comment(`POSTED_${id}`, 'me', 'OWNER'), body: parsed.body });
+      return JSON.stringify({
+        node_id: `POSTED_${id}`,
+        html_url: `https://github.com/o/r/pull/7#posted-${id}`,
+      });
+    });
+    const followUpBetweenAttempts = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(liveReads).toBe(2);
+    expect(mutations).toBe(1);
+    expect(followUpBetweenAttempts.resolvedThreads).toEqual([]);
+    expect(followUpBetweenAttempts.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'new_comment_in_thread' },
+    ]);
+
+    // Case 3: Head and thread remain clean after transient 502 -> attempt 2 re-runs
+    // live checks and resolves cleanly in the same `reply` call.
+    const c3 = setup();
+    liveReads = 0;
+    mutations = 0;
+    mocks.gh.mockImplementation(() => {
+      liveReads += 1;
+      return liveThreadResponse(thread('T1', [...c3]));
+    });
+    mocks.ghWithInput.mockImplementation((input, ...args) => {
+      if (args[3] === 'graphql') {
+        mutations += 1;
+        if (mutations === 1) throw new Error('gh: HTTP 502: Bad Gateway');
+        return JSON.stringify({
+          data: {
+            resolveReviewThread: { thread: { id: 'T1', isResolved: true } },
+          },
+        });
+      }
+      const id = nextId++;
+      const parsed = JSON.parse(input) as { body: string };
+      c3.push({ ...comment(`POSTED_${id}`, 'me', 'OWNER'), body: parsed.body });
+      return JSON.stringify({
+        node_id: `POSTED_${id}`,
+        html_url: `https://github.com/o/r/pull/7#posted-${id}`,
+      });
+    });
+    const recoveredCleanly = reply({
+      replies: [
+        { replyTo: 101, body: 'Fixed.', handled: ['PRRC_101'], resolve: true },
+      ],
+    });
+    expect(liveReads).toBe(2);
+    expect(mutations).toBe(2);
+    expect(recoveredCleanly.resolvedThreads).toEqual(['T1']);
+    expect(recoveredCleanly.resolveSkipped).toEqual([]);
+  });
+
+  it('resolves on a second run of the same plan once a transient head_mismatch settles, without reposting', () => {
+    const ROUND_ID = 'round-lag';
+    const liveComments = [comment('PRRC_101', 'alice', 'COLLABORATOR')];
+    writeState(paths.statePath, {
+      ...state(),
+      pushedShas: [HEAD],
+      lastPush: { sha: HEAD, snapshotRoundId: ROUND_ID },
+    });
+    writeFileSync(
+      paths.snapshotPath,
+      JSON.stringify({
+        headSha: '0'.repeat(40),
+        roundId: ROUND_ID,
+        events: [],
+      }),
+    );
+    mocks.fetchPrData.mockImplementation(() => ({
+      pr: prData({
+        reviewThreads: {
+          pageInfo: { hasNextPage: false },
+          nodes: [thread('T1', [...liveComments])],
+        },
+      }),
+      viewer: 'me',
+    }));
+    let settled = false;
+    mocks.gh.mockImplementation(() =>
+      liveThreadResponse(thread('T1', [...liveComments]), {
+        headRefOid: settled ? HEAD : '0'.repeat(40),
+      }),
+    );
+    mocks.ghWithInput.mockImplementation((input, ...args) => {
+      if (args[3] === 'graphql') {
+        return JSON.stringify({
+          data: {
+            resolveReviewThread: { thread: { id: 'T1', isResolved: true } },
+          },
+        });
+      }
+      const id = nextId++;
+      const parsed = JSON.parse(input) as { body: string };
+      liveComments.push({
+        ...comment(`POSTED_${id}`, 'me', 'OWNER'),
+        body: parsed.body,
+      });
+      return JSON.stringify({
+        node_id: `POSTED_${id}`,
+        html_url: `https://github.com/o/r/pull/7#posted-${id}`,
+      });
+    });
+
+    const plan: ReplyPlan = {
+      replies: [
+        {
+          replyTo: 101,
+          body: 'Fixed in aaaaaaa: done.',
+          handled: ['PRRC_101'],
+          resolve: true,
+        },
+      ],
+    };
+    const first = reply(plan);
+    expect(first.posted).toHaveLength(1);
+    expect(first.resolvedThreads).toEqual([]);
+    expect(first.resolveSkipped).toEqual([
+      { replyTo: 101, reason: 'head_mismatch' },
+    ]);
+
+    settled = true;
+    const second = reply(plan);
+    expect(second.posted).toEqual([]);
+    expect(second.skipped).toBe(1);
+    expect(second.resolvedThreads).toEqual(['T1']);
+    expect(second.resolveSkipped).toEqual([]);
   });
 });
 
@@ -992,6 +2487,23 @@ describe('parsePlan', () => {
     expect(() => parsePlan({ resolve: true })).toThrow(
       /unknown reply plan field/,
     );
+    expect(() =>
+      parsePlan({
+        replies: [{ replyTo: 1, body: 'x', handled: ['a'], resolved: true }],
+      }),
+    ).toThrow(/unknown field\(s\) in replies\[0\]: resolved/);
+    expect(() =>
+      parsePlan({
+        replies: [{ replyTo: 1, body: 'x', handled: ['a'], resolve: 'yes' }],
+      }),
+    ).toThrow(/resolve must be a boolean/);
+    expect(
+      parsePlan({
+        replies: [
+          { replyTo: 1, body: 'Fixed.', handled: ['a'], resolve: true },
+        ],
+      }).replies[0],
+    ).toMatchObject({ replyTo: 1, resolve: true });
     expect(() =>
       parsePlan({ replies: [{ replyTo: 0, body: 'x', handled: ['a'] }] }),
     ).toThrow(/replyTo must be a positive integer/);

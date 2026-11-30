@@ -1963,6 +1963,7 @@ describe('createProductionDispatch', () => {
   it('bubbles a production subagent approval through the run registry and resumes after ProceedOnce', async () => {
     const registry = new WorkflowRunRegistry();
     registry.setApprovalChangeCallback(() => {});
+    registry.setApprovalRequestCallback(() => {});
     const config = {
       getWorkflowRunRegistry: () => registry,
     } as unknown as Config;
@@ -2148,6 +2149,22 @@ describe('createProductionDispatch', () => {
     const caught = await dispatchHello().catch((e) => e);
     expect(caught).toBeInstanceOf(Error);
     expect(isWorkflowAgentFailedError(caught)).toBe(false);
+  });
+
+  it('reports the hook stop reason while settling the workflow agent to null', async () => {
+    nextTerminateMode.value = 'HOOK_STOPPED';
+    nextFinalText.value = 'A hook stopped the agent: budget spent';
+    const agentCompleted = vi.fn();
+    const outcome = await runWf({
+      dispatch: createProductionDispatch(fakeConfig()),
+      script: "return await agent('read');",
+      emitter: { agentCompleted },
+    });
+    expect(outcome.result).toBeNull();
+    expect(agentCompleted).toHaveBeenCalledWith(
+      undefined,
+      expect.stringContaining('A hook stopped the agent: budget spent'),
+    );
   });
 
   // ── R1 (#1 + #3): token reporting across all terminate modes ──────────
@@ -3079,6 +3096,10 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
       }),
       getSessionId: () => 'sess_fake_test_id',
       getProjectRoot: () => opts.transcriptDir ?? '/fake/repo',
+      getProjectMemoryOwner: () => ({
+        cwd: opts.transcriptDir ?? '/fake/repo',
+        memoryBaseDir: '/fake/runtime',
+      }),
       getCliVersion: () => '9.9.9',
       storage: opts.transcriptDir
         ? { getProjectDir: () => opts.transcriptDir }
@@ -5043,6 +5064,19 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
           `workflow-agent-[0-9a-f]{16} did not complete \\(terminate mode: ${mode}\\)\\.`,
         ),
       );
+    },
+  );
+
+  it.each([{ model: 'other-model' }, { schema: { type: 'object' } }])(
+    'reports the hook stop reason with dispatch overrides %o',
+    async (opts) => {
+      const reason = 'A hook stopped the agent: budget spent';
+      const { result } = dispatchVia(
+        { onCreate: ends(reason, 'HOOK_STOPPED') },
+        'read',
+        opts,
+      );
+      await expect(result).rejects.toThrow(reason);
     },
   );
 

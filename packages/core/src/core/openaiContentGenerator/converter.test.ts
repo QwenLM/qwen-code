@@ -49,7 +49,7 @@ type Message = OpenAI.Chat.ChatCompletionMessageParam;
 type WirePart = {
   type: string;
   text?: string;
-  image_url?: { url: string };
+  image_url?: { url: string; detail?: string };
   input_audio?: { data: string; format: string };
   video_url?: { url: string };
   file?: { filename: string; file_data: string };
@@ -379,6 +379,175 @@ describe('OpenAIContentConverter', () => {
         (part as { type?: string }).type ?? '',
       ),
     );
+
+  describe('thought signatures', () => {
+    it.each([
+      ['direct', { thoughtSignature: 'sig-a' }],
+      ['nested', { extra_content: { google: { thought_signature: 'sig-a' } } }],
+      [
+        'identical dual',
+        {
+          thoughtSignature: 'sig-a',
+          extra_content: { google: { thought_signature: 'sig-a' } },
+        },
+      ],
+    ])(
+      'captures %s signatures from non-streaming tool calls',
+      (_name, extension) => {
+        const response = toLlm([
+          choice(
+            {
+              tool_calls: [
+                {
+                  id: 'call_read',
+                  type: 'function',
+                  function: { name: 'read_file', arguments: '{"path":"a.ts"}' },
+                  ...extension,
+                },
+              ],
+            },
+            'tool_calls',
+          ),
+        ]);
+
+        expect(partsOf(response)).toEqual([
+          {
+            functionCall: {
+              id: 'call_read',
+              name: 'read_file',
+              args: { path: 'a.ts' },
+            },
+            thoughtSignature: 'sig-a',
+          },
+        ]);
+      },
+    );
+
+    it('does not guess when direct and nested signatures conflict', () => {
+      const response = toLlm([
+        choice(
+          {
+            tool_calls: [
+              {
+                id: 'call_read',
+                type: 'function',
+                function: { name: 'read_file', arguments: '{}' },
+                thoughtSignature: 'sig-direct',
+                extra_content: {
+                  google: { thought_signature: 'sig-nested' },
+                },
+              },
+            ],
+          },
+          'tool_calls',
+        ),
+      ]);
+
+      expect(partsOf(response)).toEqual([
+        {
+          functionCall: { id: 'call_read', name: 'read_file', args: {} },
+        },
+      ]);
+    });
+
+    it('replays a signed function call with both OpenAI wire extensions', () => {
+      const messages = toMessages(
+        content('model', {
+          functionCall: { id: 'call_read', name: 'read_file', args: {} },
+          thoughtSignature: 'sig-a',
+        }),
+        content(
+          'user',
+          fnResponse('read_file', { output: 'done' }, 'call_read'),
+        ),
+      );
+
+      expect(messages.find(hasOpenAIToolCalls)?.tool_calls).toEqual([
+        {
+          id: 'call_read',
+          type: 'function',
+          function: { name: 'read_file', arguments: '{}' },
+          thoughtSignature: 'sig-a',
+          extra_content: { google: { thought_signature: 'sig-a' } },
+        },
+      ]);
+    });
+
+    it('keeps streaming signatures attached to their own parallel calls', () => {
+      const stream = withStreamParser();
+      streamParts(stream, {
+        tool_calls: [
+          {
+            index: 0,
+            id: 'call_read',
+            type: 'function',
+            function: { name: 'read_file', arguments: '{"path":' },
+            thoughtSignature: 'sig-read',
+          },
+        ],
+      });
+      streamParts(stream, {
+        tool_calls: [
+          {
+            index: 1,
+            id: 'call_glob',
+            type: 'function',
+            function: { name: 'glob', arguments: '{}' },
+            extra_content: {
+              google: { thought_signature: 'sig-glob' },
+            },
+          },
+        ],
+      });
+      streamParts(stream, {
+        tool_calls: [{ index: 0, function: { arguments: '"a.ts"}' } }],
+      });
+
+      expect(streamParts(stream, {}, 'tool_calls')).toEqual([
+        {
+          functionCall: {
+            id: 'call_read',
+            name: 'read_file',
+            args: { path: 'a.ts' },
+          },
+          thoughtSignature: 'sig-read',
+        },
+        {
+          functionCall: { id: 'call_glob', name: 'glob', args: {} },
+          thoughtSignature: 'sig-glob',
+        },
+      ]);
+    });
+
+    it('captures a signature delivered on the finish delta', () => {
+      const stream = withStreamParser();
+      streamParts(stream, {
+        tool_calls: [
+          {
+            index: 0,
+            id: 'call_read',
+            type: 'function',
+            function: { name: 'read_file', arguments: '{}' },
+          },
+        ],
+      });
+
+      expect(
+        streamParts(
+          stream,
+          {
+            tool_calls: [{ index: 0, thoughtSignature: 'sig-late' }],
+          },
+          'tool_calls',
+        ),
+      ).toEqual([
+        {
+          functionCall: { id: 'call_read', name: 'read_file', args: {} },
+          thoughtSignature: 'sig-late',
+        },
+      ]);
+    });
+  });
 
   describe('stream-local parser state', () => {
     /** Sends one chunk (provider model 'test') and returns the converted response. */
@@ -1724,6 +1893,80 @@ describe('OpenAIContentConverter', () => {
       }
     });
 
+    it('normalizes audio/x-wav and supports audio/aac with Data URI encoding by default', () => {
+      const messages = toMessagesWith(
+        {},
+        content(
+          'user',
+          inline('audio/x-wav', 'WAVDATA', 'clip.wav'),
+          inline('audio/x-aac', 'AACDATA', 'clip.aac'),
+        ),
+      );
+      const audioParts = wireParts(findRole(messages, 'user')).filter(
+        (p) => p.type === 'input_audio',
+      );
+      expect(audioParts).toEqual([
+        {
+          type: 'input_audio',
+          input_audio: {
+            data: 'data:audio/wav;base64,WAVDATA',
+            format: 'wav',
+          },
+        },
+        {
+          type: 'input_audio',
+          input_audio: {
+            data: 'data:audio/aac;base64,AACDATA',
+            format: 'aac',
+          },
+        },
+      ]);
+    });
+
+    it('sends raw base64 without data URI prefix when useAudioDataUri is false (standard OpenAI / SGLang)', () => {
+      const messages = toMessagesWith(
+        { useAudioDataUri: false },
+        content(
+          'user',
+          inline('audio/x-wav', 'data:audio/wav;base64,RAW_WAV', 'clip.wav'),
+          inline('audio/mpeg', 'RAW_MP3', 'clip.mp3'),
+        ),
+      );
+      const audioParts = wireParts(findRole(messages, 'user')).filter(
+        (p) => p.type === 'input_audio',
+      );
+      expect(audioParts).toEqual([
+        {
+          type: 'input_audio',
+          input_audio: { data: 'RAW_WAV', format: 'wav' },
+        },
+        {
+          type: 'input_audio',
+          input_audio: { data: 'RAW_MP3', format: 'mp3' },
+        },
+      ]);
+    });
+
+    it('normalizes uppercase and parameterized image, video, and audio MIME types consistently', () => {
+      const messages = toMessagesWith(
+        {},
+        content(
+          'user',
+          inline('image/JPEG; charset=utf-8', 'IMG', 'photo.jpg'),
+          inline('VIDEO/MP4; codecs=avc1', 'VID', 'clip.mp4'),
+          inline('audio/x-wav; codecs=1', 'WAV', 'clip.wav'),
+        ),
+      );
+      expect(wireParts(findRole(messages, 'user'))).toEqual([
+        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,IMG' } },
+        { type: 'video_url', video_url: { url: 'data:video/mp4;base64,VID' } },
+        {
+          type: 'input_audio',
+          input_audio: { data: 'data:audio/wav;base64,WAV', format: 'wav' },
+        },
+      ]);
+    });
+
     it.each([
       [
         'should render unsupported inlineData file types as a text block',
@@ -2247,6 +2490,61 @@ describe('OpenAIContentConverter', () => {
         getGenAiUsageProvenance(zero.usageMetadata)?.cachedInputTokensReported,
       ).toBe(true);
     });
+
+    it.each([
+      [
+        'non-streaming',
+        (extra: Record<string, unknown>) =>
+          toLlm([], { usage: usage(373, 112, 485, extra) }).usageMetadata,
+      ],
+      [
+        'streaming',
+        (extra: Record<string, unknown>) =>
+          usageChunk(withStreamParser(), usage(373, 112, 485, extra))
+            .usageMetadata,
+      ],
+    ])(
+      'reports prompt_tokens_details.cache_write_tokens as cache creation (%s)',
+      (_title, convert) => {
+        const usageMetadata = convert({
+          prompt_tokens_details: { cache_write_tokens: 256 },
+        });
+
+        // The provider's prompt_tokens already includes cache reads and
+        // writes, so the aggregate must not be reduced again.
+        expect(usageMetadata?.promptTokenCount).toBe(373);
+        expect(
+          getGenAiUsageProvenance(usageMetadata)?.cacheCreationInputTokens,
+        ).toBe(256);
+      },
+    );
+
+    it.each([
+      [
+        'non-streaming',
+        (extra: Record<string, unknown>) =>
+          toLlm([], { usage: usage(373, 112, 485, extra) }).usageMetadata,
+      ],
+      [
+        'streaming',
+        (extra: Record<string, unknown>) =>
+          usageChunk(withStreamParser(), usage(373, 112, 485, extra))
+            .usageMetadata,
+      ],
+    ])(
+      'distinguishes an absent cache write field from an explicitly reported zero (%s)',
+      (_title, convert) => {
+        const absent = convert({});
+        const zero = convert({
+          prompt_tokens_details: { cache_write_tokens: 0 },
+        });
+
+        expect(
+          getGenAiUsageProvenance(absent)?.cacheCreationInputTokens,
+        ).toBeUndefined();
+        expect(getGenAiUsageProvenance(zero)?.cacheCreationInputTokens).toBe(0);
+      },
+    );
 
     it.each([
       [
@@ -3266,6 +3564,46 @@ describe('OpenAIContentConverter', () => {
       expect(params['required']).toEqual(['description', 'prompt']);
     });
 
+    it('makes omitted additionalProperties explicit when asked to open undeclared objects', async () => {
+      const [mcp, gemini] = await converter.convertLlmToolsToOpenAI(
+        toolsOf(
+          schemaTool('structured_output', {
+            type: 'object',
+            properties: {
+              docs: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: { category_id: { type: 'string' } },
+                },
+              },
+            },
+          }),
+          {
+            name: 'gemini_shaped',
+            parameters: {
+              type: Type.OBJECT,
+              properties: { path: { type: Type.STRING } },
+            },
+          },
+        ),
+        'auto',
+        true,
+      );
+      const mcpParams = mcp!.function.parameters as {
+        additionalProperties?: unknown;
+        properties: { docs: { items: { additionalProperties?: unknown } } };
+      };
+
+      expect(mcpParams.additionalProperties).toBe(true);
+      expect(mcpParams.properties.docs.items.additionalProperties).toBe(true);
+      expect(
+        (gemini!.function.parameters as Record<string, unknown>)[
+          'additionalProperties'
+        ],
+      ).toBe(true);
+    });
+
     it('keeps additionalProperties:false when every property is required', async () => {
       const params = await paramsOf({
         name: 'strict_tool',
@@ -3702,6 +4040,33 @@ describe('OpenAIContentConverter', () => {
       expect(messages[1].role).toBe('user');
       expect(messages[2].role).toBe('assistant');
     });
+  });
+});
+
+describe('image detail', () => {
+  const imagePart = (ctx: RequestContext) => {
+    const messages = OpenAIContentConverter.convertLlmRequestToOpenAI(
+      req(content('user', inline('image/png', 'aGVsbG8='))),
+      ctx,
+    );
+    return partOf(wireParts(byRole(messages, 'user')[0]), 'image_url');
+  };
+
+  it('injects detail when imageDetail is set', () => {
+    expect(
+      imagePart({ ...baseRequestContext(), imageDetail: 'low' })?.image_url
+        ?.detail,
+    ).toBe('low');
+    expect(
+      imagePart({ ...baseRequestContext(), imageDetail: 'high' })?.image_url
+        ?.detail,
+    ).toBe('high');
+  });
+
+  it('omits detail by default (server decides)', () => {
+    expect(imagePart(baseRequestContext())?.image_url).not.toHaveProperty(
+      'detail',
+    );
   });
 });
 

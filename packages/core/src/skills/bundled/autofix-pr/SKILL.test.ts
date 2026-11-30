@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import * as yaml from 'yaml';
 import {
   buildPermissionCheckContext,
   evaluatePermissionRules,
@@ -193,6 +194,19 @@ describe('bundled autofix-pr skill', () => {
       '**Only a start or a resume asks the user anything.**',
     );
     expect(body).toContain('merge, never rebase');
+    // A failed check on a branch behind its base: the round snapshot says
+    // so, and the brief merges the base before fixing anything else.
+    expect(body).toContain(
+      '`baseBehind: true` means a check fails while the branch is behind its base',
+    );
+    expect(body).toContain('When the snapshot says `baseBehind: true`');
+    expect(body).toContain('already fixed needs no code change');
+    // A failure that survives the merge is not presumed the PR's defect:
+    // it goes through the same classification as any failed check.
+    expect(body).toContain('handle the rest as failed checks');
+    expect(body).toContain(
+      'the base merged when the snapshot said `baseBehind: true`',
+    );
     expect(body).toContain('Never list an `untrusted_comment` id');
     // A bot's PR conversation comment is dropped, not listed as untrusted.
     expect(body).toContain(
@@ -200,14 +214,14 @@ describe('bundled autofix-pr skill', () => {
     );
     // A round of a watch whose fix is still running says so and ends.
     expect(body).toContain(
-      "a fix agent is working in the PR's worktree → nothing was read or written",
+      "For `fix_in_flight` (a fix agent is working in the PR's worktree) nothing was read or written",
     );
     // Work in the user's own copy of the head branch keeps a start from
     // racing the user's push to that branch.
     expect(body).toContain(
       "the user's own copy of the head branch could not be squared with the PR",
     );
-    expect(body).toContain('do not start, `--once` included');
+    expect(body).toContain('do not start, `--once` and `--audit` included');
     expect(body).toContain('`localWorkUnknown` is true');
     expect(body).toContain('have them fetch the branch or fix the checkout');
     // A --once round of a watch this session already runs spends its budget.
@@ -300,6 +314,81 @@ describe('bundled autofix-pr skill', () => {
     expect(body).toContain("whose gate names the watch's session");
   });
 
+  it('answers every step the helpers can name, each with what that step does', () => {
+    const { body } = loadSkill();
+    const section = body.slice(
+      body.indexOf('## Refusals'),
+      body.indexOf('## Arguments'),
+    );
+    // The steps and codes as the helpers define them: read from their source,
+    // as core does not import the CLI.
+    const source = fs.readFileSync(
+      path.join(
+        path.dirname(fileURLToPath(import.meta.url)),
+        '../../../../../cli/src/commands/autofix-pr/refusal.ts',
+      ),
+      'utf8',
+    );
+    const steps = [
+      ...(/export type RefusalNext =([^;]+);/.exec(source)?.[1] ?? '').matchAll(
+        /'([a-z_]+)'/g,
+      ),
+    ].map(([, step]) => step);
+    const codes = [
+      ...(
+        /export const REFUSAL_CODES = \[([\s\S]*?)\] as const/.exec(
+          source,
+        )?.[1] ?? ''
+      ).matchAll(/^\s*'([a-z_]+)',/gm),
+    ].map(([, code]) => code);
+    expect(steps).toContain('retry');
+    expect(codes).toContain('busy');
+    const bullet = (step: string) =>
+      section.split('\n').find((line) => line.startsWith(`- \`${step}\` → `));
+    for (const step of steps) {
+      expect(bullet(step), `no bullet for ${step}`).toBeDefined();
+    }
+    // What each step does, so two bodies cannot trade places unnoticed.
+    const does: Record<string, string> = {
+      retry: 'run the same call again',
+      stop: 'Section "Stop"',
+      end_task: 'delete (`cron_delete`) this task',
+      take_over: 'Start step 3',
+      discard: 'run `sync <n> --discard` in its place',
+      foreground: 'call in the foreground',
+      rerun: 'Round step 3',
+      needs_human: 'are `needs_human`',
+      fix_plan: 'run `reply` again',
+      report: 'report the message',
+    };
+    expect(Object.keys(does).sort()).toEqual([...steps].sort());
+    for (const [step, phrase] of Object.entries(does)) {
+      expect(bullet(step)).toContain(phrase);
+    }
+    // The codes whose line the section gives apart.
+    for (const code of [
+      'busy',
+      'partial',
+      'not_prepared',
+      'task_replaced',
+      'watch_stopped',
+      'watched_elsewhere',
+      'fix_in_flight',
+    ]) {
+      expect(codes).toContain(code);
+      expect(section).toContain(`\`${code}\``);
+    }
+    // `prepare` gives `pr_closed` the step `report` (a start has no watch to
+    // stop): a resume, which has one, keys on the code instead.
+    expect(body).toContain(
+      'A refusal with `refused: "pr_closed"` (the PR is merged or closed) → Section "Stop" for this PR',
+    );
+    // Nothing matches a refusal by its wording any more.
+    expect(body).not.toContain('another autofix-pr helper is working');
+    expect(body).not.toContain('fails saying');
+    expect(body).not.toContain('refusal saying');
+  });
+
   it("forbids the fix agent's brief every write to GitHub, which only the main session makes", () => {
     const { body } = loadSkill();
     const never = /## Never([\s\S]*?)## Verify/.exec(body)?.[1] ?? '';
@@ -319,6 +408,43 @@ describe('bundled autofix-pr skill', () => {
     expect(body).toContain('whose `## Never` it is told to follow too');
   });
 
+  it('draws the line at ready to merge: no approval, no review state, no merge, no auto-merge', () => {
+    const { body } = loadSkill();
+    expect(body).toContain(
+      'The watch gets the PR ready to merge and keeps it there',
+    );
+    expect(body).toContain(
+      'It never approves a PR, changes its review state, merges or closes it, or turns on auto-merge',
+    );
+    expect(body).toContain(
+      "It combines with the repository's auto-merge, which merges once those requirements are met.",
+    );
+    // The start confirmation says it too, not the opening paragraph alone.
+    const confirm =
+      /\n5\. \*\*Confirm\*\*([\s\S]*?)\n6\. /.exec(body)?.[1] ?? '';
+    expect(confirm).toContain('it gets the PR ready to merge, and no further');
+    expect(confirm).toContain("merging stays the user's");
+  });
+
+  it('reports a round that pushed nothing but left something for a person', () => {
+    const { body } = loadSkill();
+    expect(body).toContain(
+      'With nothing pushed, post one anyway when `needsHuman` is not empty',
+    );
+    // What keeps the report from repeating is the helper's, not the round's.
+    expect(body).toContain(
+      'a summary that answers no comments goes out once per head, and a later round posts one again only when it leaves something new for a person',
+    );
+    // A report that never reached the PR is not spent: the round runs again.
+    expect(body).toContain(
+      'One that never reached the PR is still owed, so a failed `reply` is run again with the same plan.',
+    );
+    expect(body).toContain(
+      'Omit it (`null`) only when nothing was pushed, no review or issue comment was answered, and `needsHuman` is empty.',
+    );
+    expect(body).toContain('and the summary reports them on the PR');
+  });
+
   it("lists every item step 3 sets aside under the brief's own items, which the after-fix turn answers from", () => {
     const { body } = loadSkill();
     const ciLogs = /3\. \*\*CI logs\.\*\*([^\n]*)/.exec(body)?.[1] ?? '';
@@ -328,8 +454,16 @@ describe('bundled autofix-pr skill', () => {
         /out of the brief's events, list (?:it|them) under `## The round's own items`/g,
       ),
     ).toHaveLength(2);
-    expect(ciLogs).toContain(
-      "never goes into the brief's events — only under `## The round's own items`",
+    // A workflow that could not start, and a check its fix pushes left red.
+    expect(
+      ciLogs.match(
+        /never goes into the brief's events — only under `## The round's own items`/g,
+      ),
+    ).toHaveLength(2);
+    // A spent check gets no log and no fix: a person's, recorded as handled.
+    expect(ciLogs).toContain('with a `runId` and no `exhausted`, run');
+    expect(ciLogs).toMatch(
+      /`exhausted: true`[^]*?it is not fixed again\. It is `needs_human`[^]*?its `key` goes into `handledChecks`/,
     );
     expect(ciLogs).not.toMatch(/out of the brief[ ,.]|into the brief[;.]/);
     expect(body).toContain(
@@ -341,7 +475,7 @@ describe('bundled autofix-pr skill', () => {
     const { body } = loadSkill();
     const step5 = /\n5\. \*\*Fix\*\*([\s\S]*?)\n6\. /.exec(body)?.[1] ?? '';
     for (const condition of [
-      'not a `--once` one',
+      'not a `--once` or `--audit` one',
       'its `status` said `unattended: true`',
       'step 1 reported no `abandonedFix`',
       'did not restart in this turn',
@@ -350,7 +484,7 @@ describe('bundled autofix-pr skill', () => {
       expect(step5).toContain(condition);
     }
     expect(body).toContain(
-      '- `after-fix <owner>/<repo>#<n> --task <id> --attempt <id>` followed by optional `--no-reply` and `-- <instructions>`',
+      '- `after-fix <owner>/<repo>#<n> --task <id> --attempt <id>` followed by optional `--no-reply`, `--no-resolve` and `-- <instructions>`',
     );
     const after =
       /\n## After a background fix\n([\s\S]*?)(?:\n## |$)/.exec(body)?.[1] ??
@@ -382,5 +516,196 @@ describe('bundled autofix-pr skill', () => {
     const { body } = loadSkill();
     expect(body).toContain('`subagent_type` = `general-purpose`');
     expect(BuiltinAgentRegistry.isBuiltinAgent('general-purpose')).toBe(true);
+  });
+
+  it("keeps the brief's Events scoping consistent with the fields its instructions name", () => {
+    const { body } = loadSkill();
+    // The brief is the skill's only ```markdown block.
+    const template = body.split('```markdown')[1]?.split('```')[0] ?? '';
+    const named = [
+      ...template.matchAll(/the snapshot says `(\w+): true`/g),
+    ].map((match) => match[1]);
+    // The stale-base hint is a top-level snapshot field, not an event: the
+    // scoping sentence must exempt the fields the instructions name, or the
+    // brief forbids the very merge it commands.
+    expect(named).toContain('baseBehind');
+    const scoping = /Nothing else in that file is yours to act on([^\n]*)/.exec(
+      template,
+    );
+    expect(scoping).not.toBeNull();
+    expect(scoping![1]).toContain('beyond the fields these instructions name');
+  });
+
+  it('supports --watch and scheduled --in-place --watch with per-round approval and no unattended/discard', () => {
+    const { config, body } = loadSkill();
+    expect(config.description).toContain('[--watch]');
+    expect(body).toContain(
+      'If the start gives `--once` or `--audit` with `--watch` or `--every`, stop and say so before running `prepare`',
+    );
+    expect(body).toContain(
+      '`--in-place --watch` (or `--in-place --every <n>`, which implies `--watch`)',
+    );
+    expect(body).toContain(
+      '- `tick <owner>/<repo>#<n>` followed by optional `--task <id>`, `--in-place`, `--no-reply`, `--no-resolve` and `-- <instructions>`',
+    );
+    const inPlace =
+      /\n## In-place \(`--in-place`\)\n([\s\S]*?)\n## After a background fix/.exec(
+        body,
+      )?.[1] ?? '';
+    expect(inPlace).toContain('`Fix it` / `Not now` / `Stop watching`');
+    expect(inPlace).toContain(
+      '**Ask before editing on scheduled or resumed rounds.**',
+    );
+    expect(inPlace).toContain(
+      'ask the user with `ask_user_question` before writing the brief, launching the fix agent, re-running CI, pushing, or replying',
+    );
+    expect(inPlace).toContain('No background fix, no `unattended`.');
+    expect(inPlace).toContain('`sync --discard` is never run');
+    expect(inPlace).toContain(
+      'prepare <pr> --repo <repo> --host <host> --in-place --take-over',
+    );
+    // Resume passes --in-place for in-place watches and never grants unattended to them.
+    const resume = /\n## Resume\n([\s\S]*)$/.exec(body)?.[1] ?? '';
+    expect(resume).toContain(
+      'adding `--in-place` when the watch has `inPlace` true',
+    );
+    expect(resume).toContain('never for an `inPlace` watch');
+    // Step-3 take-over explicitly skips step 5's cancel cleanup.
+    expect(body).toContain(
+      "skipping step 5's question and cancel cleanup and running only its last paragraph",
+    );
+    // R1-1: Start step 3 carves out --in-place for localUnpushedCommits/localUncommittedChanges.
+    expect(body).toContain(
+      "for a worktree start (not `--in-place`), the user's own copy of the head branch could not be squared with the PR",
+    );
+    expect(body).toContain(
+      "otherwise mention what the checkout holds as the user's own work (never discarded",
+    );
+    // R1-3: Round step 1 and In-place preserve clean unpushed commits on --in-place instead of discarding.
+    expect(body).toContain(
+      "For an `--in-place` watch, `synced: true` with `unpushed` commits means the user's own local commits sit cleanly on top of the PR head: do not run `sync --discard` and do not stop",
+    );
+    expect(inPlace).toContain(
+      '`sync` answering `synced: true` with `unpushed` commits on a clean checkout is **not** discarded and does **not** stop the round',
+    );
+    // R1-4: prepare takes --watch with --in-place only for scheduled starts.
+    expect(body).toContain(
+      'adding `--in-place` when the start gave it — and also `--watch` when starting a scheduled `--in-place --watch` or `--in-place --every <n>`',
+    );
+    // R1-8: One-shot start on an already-running watch reports that the existing watch continues running.
+    expect(body).toContain(
+      'say that the existing watch continues running and `/autofix-pr stop <n>` ends it',
+    );
+    // R1-8 (PR #18546): Per-round proposal includes unpushed local commits count.
+    expect(inPlace).toContain(
+      'and when `sync` reported `unpushed` commits, that count (noting that approving "Fix it" pushes those local commits on top of the PR head too)',
+    );
+  });
+
+  it('documents built-in audit, real-environment verification, --audit, fail-closed thread resolution, and updated budgets', () => {
+    const skillPath = path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      'SKILL.md',
+    );
+    const raw = fs.readFileSync(skillPath, 'utf8');
+    // Strict YAML frontmatter check (R2-9): unquoted `: ` in description would
+    // fail yaml.parse and leak single quotes into argumentHint via fallback.
+    const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    expect(fmMatch).not.toBeNull();
+    const doc = yaml.parseDocument(fmMatch![1]!);
+    expect(doc.errors).toEqual([]);
+
+    const { config, body } = loadSkill();
+    expect(config.description).toContain('[--audit]');
+    expect(config.description).toContain('[--no-resolve]');
+    expect(config.argumentHint).toBeDefined();
+    expect(config.argumentHint!.startsWith("'")).toBe(false);
+    expect(config.argumentHint!.endsWith("'")).toBe(false);
+
+    const brief = body.split('```markdown')[1]?.split('```')[0] ?? '';
+    expect(brief).toContain('## Audit until clean');
+    expect(brief).toContain(
+      'git fetch --no-tags <remote> <baseRefName> && git merge-base "$(git rev-parse FETCH_HEAD)" HEAD && git diff "$(git merge-base "$(git rev-parse FETCH_HEAD)" HEAD)"',
+    );
+    expect(brief).toContain('`git diff <merge-base-sha>`');
+    expect(brief).not.toContain('from the `FETCH_HEAD` file');
+    expect(brief).not.toContain('git diff "$MERGE_BASE"');
+    expect(brief).toContain('git ls-files --others --exclude-standard');
+    expect(brief).toContain('Undirected audit');
+    expect(brief).toContain('Adversarial audit');
+    expect(brief).toContain('2 consecutive clean passes');
+    expect(brief).toContain('## Verify in a real environment, then commit');
+    expect(brief).toContain('Local real-environment verification');
+    expect(brief).toContain(
+      'An explicitly reported\n      unavailable local real-environment prerequisite does not block\n      committing',
+    );
+    expect(brief).toMatch(/local `\/review` skill or\s+`qwen review run`/);
+    expect(brief).toContain('Verdict: findings');
+    expect(brief).toContain('deferredOnly: true');
+    expect(brief).toContain('preserve their deferred status');
+    expect(brief).toContain('`outcome: "declined"`');
+    expect(brief).toContain('Kept deferred');
+    expect(brief).toMatch(/`review` body/);
+
+    // Section-sliced assertions for Start, Round, After a background fix, and Resume.
+    const startSection = body.split('## Start')[1]?.split('## Round')[0] ?? '';
+    expect(startSection).toContain(
+      'adding `--no-reply` if given, `--no-resolve` if given',
+    );
+    expect(startSection).toContain(
+      'Unless `--once`, `--audit`, or a one-shot `--in-place` start',
+    );
+
+    const roundSection =
+      body.split('## Round')[1]?.split('## In-place')[0] ?? '';
+    expect(roundSection).toContain('keep its printed `roundId`');
+    expect(roundSection).toContain(
+      'autofix-pr push <n> --snapshot-round <roundId>',
+    );
+    expect(roundSection).toContain(
+      'Derive the final report line directly from `commits`, `verified`, `audit`, `realEnv`, and `lagging`',
+    );
+    expect(roundSection).toContain(
+      'if `audit` did not converge within the pass cap',
+    );
+    expect(roundSection).toContain(
+      'if `realEnv` names uncovered local prerequisites',
+    );
+    expect(roundSection).toContain(
+      'if `lagging` is true, state that CI could not be read yet',
+    );
+    expect(roundSection).toContain(
+      'if `commits` is empty and `verified` is false',
+    );
+    expect(roundSection).toContain(
+      'With a fresh `--once` or `--audit` (not resuming an existing running watch), there is no gate',
+    );
+    expect(roundSection).toContain(
+      'adding `--no-post` with `--no-reply` and `--no-resolve` if given (or when `watch.resolve` is false)',
+    );
+    expect(roundSection).toContain('Inspect `resolveSkipped` in `reply`');
+    expect(roundSection).toContain('other than `already_resolved`');
+    expect(roundSection).toContain(
+      'unioning `resolvedThreads` across any `reply` retry',
+    );
+
+    const afterFixSection =
+      body.split('## After a background fix')[1]?.split('## Status')[0] ?? '';
+    expect(afterFixSection).toContain('`roundId`');
+    expect(afterFixSection).toContain('--snapshot-round');
+
+    const resumeSection = body.split('## Resume')[1] ?? '';
+    expect(resumeSection).toContain('effective resolution (`reply && resolve`');
+    expect(resumeSection).toContain(
+      '`--no-resolve` when its printed `resolve` is false',
+    );
+
+    expect(body).toContain('"resolve": true');
+    expect(body).toContain('resolveReviewThread');
+    expect(body).toContain('!hasPreviousPage');
+    expect(body).toContain('after 20 pushes');
+    expect(body).toContain('within 255 minutes');
+    expect(body).not.toContain('after 10 pushes');
+    expect(body).not.toContain('within 45 minutes');
   });
 });

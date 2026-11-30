@@ -21,6 +21,7 @@ import {
   rereadAutoMemoryDocument,
   sanitizeAutoMemoryPromptField,
   scanAllAutoMemoryTopicDocuments,
+  scanAutoMemoryIndexDocumentsFromRoot,
   scanAutoMemorySnapshot,
   scanAutoMemoryTopicDocuments,
   scanTeamAutoMemoryTopicDocuments,
@@ -116,6 +117,7 @@ describe('auto-memory topic scanning', () => {
       usageScenarios: ['Project context'],
       body: '# Project Memory\n\n- Release freeze starts Friday.',
       mtimeMs: 0,
+      sourceHash: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
   });
 
@@ -802,6 +804,9 @@ describe('auto-memory topic scanning', () => {
       process.platform === 'win32' ? 'junction' : 'dir',
     );
 
+    await expect(
+      scanAutoMemoryIndexDocumentsFromRoot(teamRoot, 'team'),
+    ).rejects.toThrow('symlinked memory root');
     await expect(scanTeamAutoMemoryTopicDocuments(projectRoot)).rejects.toThrow(
       'symlinked memory root',
     );

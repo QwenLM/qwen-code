@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,6 +18,8 @@ import {
   AutofixPrTool,
   autofixPrArgs,
   resetAutofixPrLaunchForTests,
+  codedRefusal,
+  STDERR_CAP_CHARS,
   resolveAutofixPrLaunch,
   runAutofixPrHelper,
   validateAutofixPrParams,
@@ -54,12 +56,15 @@ if (sub !== 'autofix-pr') { process.stderr.write('not autofix-pr'); process.exit
 if (mode === 'hang') setInterval(() => {}, 1000);
 else if (mode === 'refuse') { process.stderr.write('another session watches PR #12\\n'); process.exit(1); }
 else if (mode === 'lost' && command === 'fix-end') { process.stdout.write(JSON.stringify({ attempt: 'x', lostSnapshot: true }) + '\\n'); }
+else if (mode === 'crash-after-coded') { process.stderr.write(JSON.stringify({ refused: 'busy', next: 'retry', message: 'printed by a hook' }) + '\\n'); process.exit(2); }
+else if (mode === 'warn-after-coded') { process.stderr.write(JSON.stringify({ refused: 'not_prepared', next: 'end_task', message: 'PR #12 is not prepared here' }) + '\\n'); process.emitWarning('disk quota low: prune.\\n run: git gc --prune=now'); process.exitCode = 1; }
+else if (mode === 'refuse-coded') { process.stderr.write('Error: gh said something first\\n' + JSON.stringify({ refused: 'busy', next: 'retry', message: 'another autofix-pr helper is working on PR #12' }) + '\\n'); process.exit(1); }
 else if (mode === 'refuse-stack') { process.stderr.write('Error: gh said something first\\nAn unexpected critical error occurred:\\nError: no round of PR #12 has a fix to start\\n    at runFixStart (fix.js:1:1)\\n    at handler (fix.js:2:2)\\n'); process.exit(1); }
-else if (command === 'prepare') process.stdout.write(JSON.stringify({ worktreePath: process.env.FAKE_WORKTREE, preparedAt: process.env.FAKE_PREPARED_AT, host: process.env.FAKE_HOST || undefined, authorCanPush: process.env.FAKE_CAN_PUSH === '1', tookOver: process.env.FAKE_TOOK_OVER === '1' }) + '\\n');
+else if (command === 'prepare') process.stdout.write(JSON.stringify({ worktreePath: process.env.FAKE_WORKTREE, preparedAt: process.env.FAKE_PREPARED_AT, host: process.env.FAKE_HOST || undefined, authorCanPush: process.env.FAKE_CAN_PUSH === '1', tookOver: process.env.FAKE_TOOK_OVER === '1', inPlace: process.env.FAKE_IN_PLACE === '1' }) + '\\n');
 else if (command === 'status') process.stdout.write(process.env.FAKE_STATUS + '\\n');
 else if (command === 'fix-start') process.stdout.write(JSON.stringify({ attempt: (rest.find((a) => a.startsWith('--attempt=')) || '').slice(10), task: process.env.FAKE_TASK || 'feedc0ffee12' }) + '\\n');
 else if (command === 'fix-end') process.stdout.write(JSON.stringify({ attempt: (rest.find((a) => a.startsWith('--attempt=')) || '').slice(10), snapshot: 'snap.json', brief: 'brief.md', head: 'abc' }) + '\\n');
-else if (command === 'schedule') process.stdout.write(JSON.stringify({ task: process.env.FAKE_TASK || 'feedc0ffee12', reply: process.env.FAKE_REPLY !== '0', instructions: process.env.FAKE_INSTRUCTIONS || '' }) + '\\n');
+else if (command === 'schedule') process.stdout.write(JSON.stringify({ task: process.env.FAKE_TASK || 'feedc0ffee12', reply: process.env.FAKE_REPLY !== '0', resolve: process.env.FAKE_RESOLVE !== '0', instructions: process.env.FAKE_INSTRUCTIONS || '' }) + '\\n');
 else process.stdout.write(JSON.stringify({ command, rest, session: process.env.QWEN_CODE_SESSION_ID, cwd: process.cwd() }) + '\\n');
 `;
 
@@ -160,6 +165,12 @@ describe('validateAutofixPrParams', () => {
     [{ command: 'prepare', pr: 1, repo: 'a/b c' }, /not a valid value/],
     [{ command: 'sync', pr: 1, discard: 'yes' as never }, /must be a boolean/],
     [{ command: 'schedule', pr: 1, every: 2.5 }, /positive integer/],
+    [{ command: 'push', pr: 1, in_place: true }, /does not take "in_place"/],
+    [{ command: 'push', pr: 1, watch: true }, /does not take "watch"/],
+    [
+      { command: 'prepare', pr: 1, repo: 'o/r', watch: true },
+      /needs "in_place"/,
+    ],
     // The plan is the one the skill writes beside the worktree, never a file
     // of another PR, a relative path, or one the PR's own tree carries.
     [
@@ -207,6 +218,8 @@ describe('validateAutofixPrParams', () => {
   it('accepts what the skill runs', () => {
     for (const params of [
       { command: 'prepare', pr: 1, repo: 'o/r', host: 'github.com' },
+      { command: 'prepare', pr: 1, repo: 'o/r', in_place: true },
+      { command: 'prepare', pr: 1, repo: 'o/r', in_place: true, watch: true },
       { command: 'snapshot', pr: 1, task: '0123456789ab' },
       { command: 'reply', pr: 1, plan, task: 't1' },
       { command: 'status' },
@@ -225,6 +238,14 @@ describe('autofixPrArgs', () => {
       ['prepare', '5', '--repo=o/r', '--host=h.io', '--take-over'],
     ],
     [
+      { command: 'prepare', pr: 5, repo: 'o/r', in_place: true },
+      ['prepare', '5', '--repo=o/r', '--in-place'],
+    ],
+    [
+      { command: 'prepare', pr: 5, repo: 'o/r', in_place: true, watch: true },
+      ['prepare', '5', '--repo=o/r', '--in-place', '--watch'],
+    ],
+    [
       { command: 'ci-log', pr: 5, run_id: '99', lines: 300, task: 't1' },
       ['ci-log', '5', '99', '--lines=300', '--task=t1'],
     ],
@@ -234,8 +255,15 @@ describe('autofixPrArgs', () => {
         pr: 5,
         plan: '/x/.qwen/tmp/autofix-pr-5-plan.json',
         no_post: true,
+        no_resolve: true,
       },
-      ['reply', '5', '/x/.qwen/tmp/autofix-pr-5-plan.json', '--no-post'],
+      [
+        'reply',
+        '5',
+        '/x/.qwen/tmp/autofix-pr-5-plan.json',
+        '--no-post',
+        '--no-resolve',
+      ],
     ],
     [
       { command: 'sync', pr: 5, discard: true, task: 't1' },
@@ -247,11 +275,23 @@ describe('autofixPrArgs', () => {
         pr: 5,
         every: 5,
         no_reply: true,
+        no_resolve: true,
         instructions: true,
       },
-      ['schedule', '5', '--every=5', '--no-reply', '--instructions'],
+      [
+        'schedule',
+        '5',
+        '--every=5',
+        '--no-reply',
+        '--no-resolve',
+        '--instructions',
+      ],
     ],
     [{ command: 'schedule', pr: 5, again: true }, ['schedule', '5', '--again']],
+    [
+      { command: 'push', pr: 5, task: 't1', snapshot_round: 'round-abc-123' },
+      ['push', '5', '--task=t1', '--snapshot-round=round-abc-123'],
+    ],
     [{ command: 'sync', pr: 5, discard: false }, ['sync', '5']],
     [{ command: 'status' }, ['status']],
   ])('builds %j', (params, args) => {
@@ -267,6 +307,20 @@ describe('autofixPrArgs', () => {
       expect(validateAutofixPrParams(params)).not.toBeNull();
       expect(() => autofixPrArgs(params)).toThrow(/would read as an option/);
     }
+    expect(
+      validateAutofixPrParams({
+        command: 'push',
+        pr: 5,
+        snapshot_round: '-bad',
+      }),
+    ).not.toBeNull();
+    expect(
+      validateAutofixPrParams({
+        command: 'push',
+        pr: 5,
+        snapshot_round: 'round-abc-123',
+      }),
+    ).toBeNull();
   });
 });
 
@@ -636,6 +690,28 @@ describe('permission rules', () => {
     ).toMatch(/Takes the watch of PR #12 over/);
   });
 
+  it('says what an in-place start and take-over do', async () => {
+    const start = await invocation({
+      command: 'prepare',
+      pr: 12,
+      repo: 'o/r',
+      in_place: true,
+    }).getConfirmationDetails(signal());
+    expect((start as { warnings?: string[] }).warnings?.join(' ')).toMatch(
+      /Starts an in-place watch of PR #12: the fix agent works in your own checkout/,
+    );
+    const takeOver = await invocation({
+      command: 'prepare',
+      pr: 12,
+      repo: 'o/r',
+      in_place: true,
+      take_over: true,
+    }).getConfirmationDetails(signal());
+    expect((takeOver as { warnings?: string[] }).warnings?.join(' ')).toMatch(
+      /Takes the in-place watch of PR #12 over/,
+    );
+  });
+
   it('asks for a start each time, saying what it lets through', async () => {
     const details = await invocation({
       command: 'prepare',
@@ -775,6 +851,22 @@ describe('running a helper', () => {
     );
   });
 
+  it('takes the reply plan of an in-place watch from inside its checkout', async () => {
+    // An in-place watch's worktree IS the checkout: its plan sits in
+    // <checkout>/.qwen/tmp, not beside the checkout (its parent).
+    vi.stubEnv('FAKE_IN_PLACE', '1');
+    vi.stubEnv('FAKE_WORKTREE', dir);
+    await prepare();
+    const plan = path.join(dir, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+    fs.mkdirSync(path.dirname(plan), { recursive: true });
+    fs.writeFileSync(plan, '{}');
+    const result = await invocation({ command: 'reply', pr: 12, plan }).execute(
+      signal(),
+    );
+    expect(result.error).toBeUndefined();
+    expect(JSON.parse(String(result.llmContent)).command).toBe('reply');
+  });
+
   it('takes a run id the model gives as a number', () => {
     const tool = new AutofixPrTool(makeConfig());
     expect(
@@ -802,6 +894,121 @@ describe('running a helper', () => {
       signal(),
     );
     expect(moved.stdout.trim()).toBe('other');
+  });
+
+  it('reads a coded refusal only from a last line that carries a code and a step', () => {
+    const line = JSON.stringify({
+      refused: 'busy',
+      next: 'retry',
+      message: 'm',
+    });
+    expect(codedRefusal(`git said this\n${line}\n`)).toEqual({
+      line,
+      before: 'git said this',
+    });
+    expect(codedRefusal(line)).toEqual({ line, before: '' });
+    // A warning Node printed as the helper exited comes after it.
+    expect(
+      codedRefusal(
+        `git said this\n${line}\n(node:1) Warning: late\n(Use \`node --trace-warnings ...\` to show where the warning was created)\n`,
+      ),
+    ).toEqual({
+      line,
+      before:
+        'git said this\n(node:1) Warning: late\n(Use `node --trace-warnings ...` to show where the warning was created)',
+    });
+    // `--trace-warnings` (a user's NODE_OPTIONS) adds the warning's frames.
+    expect(
+      codedRefusal(
+        `${line}\n(node:1) Warning: late\n    at emitWarning (node:internal/process/warning:1:1)\n    at process.<anonymous> (x.js:2:2)\n`,
+      )?.line,
+    ).toBe(line);
+    // A line a hook printed before the helper crashed is not its refusal.
+    expect(
+      codedRefusal(
+        `${JSON.stringify({ refused: 'pr_closed', next: 'stop', message: 'hook' })}\nAn unexpected critical error occurred:\nError: boom\n    at x (y.js:1:1)\n`,
+      ),
+    ).toBeNull();
+    // A code with no step, a step with no code, other JSON, or a stack:
+    // the old form, reported.
+    for (const stderr of [
+      JSON.stringify({ refused: 'busy' }),
+      JSON.stringify({ next: 'retry' }),
+      JSON.stringify({ refused: 1, next: 'retry' }),
+      'null',
+      '[1]',
+      'Error: no round of PR #12 has a fix to start\n    at runFixStart (fix.js:1:1)',
+      '',
+    ]) {
+      expect(codedRefusal(stderr)).toBeNull();
+    }
+  });
+
+  it('reads the longest coded line a helper prints from the stderr tail it keeps', () => {
+    // packages/cli/src/commands/autofix-pr/refusal.ts keeps a message to
+    // 8,000 characters as JSON (MAX_REFUSAL_MESSAGE): its line, with the keys.
+    const line = JSON.stringify({
+      refused: 'push_failed',
+      next: 'needs_human',
+      message: 'x'.repeat(8000 - 2),
+    });
+    const stderr = `${'remote: progress\n'.repeat(4000)}${line}\n`;
+    expect(stderr.length).toBeGreaterThan(STDERR_CAP_CHARS);
+    // What the runner keeps of it.
+    expect(codedRefusal(stderr.slice(-STDERR_CAP_CHARS))?.line).toBe(line);
+    expect(line.length).toBeLessThan(STDERR_CAP_CHARS / 2);
+  });
+
+  it('reads no coded line from a helper that did not exit 1', async () => {
+    vi.stubEnv('FAKE_AUTOFIX_MODE', 'crash-after-coded');
+    const result = await invocation({ command: 'sync', pr: 12 }).execute(
+      signal(),
+    );
+    expect(result.error?.message).toMatch(
+      /^autofix-pr sync refused \(exit 2\)\./,
+    );
+  });
+
+  // Node flushes a warning raised as the helper refuses after its coded
+  // line, and a warning's text may run over several lines: the helper runs
+  // with Node's warnings off, whatever this process has.
+  it('reads the coded line of a helper that raised a warning as it refused', async () => {
+    vi.stubEnv('FAKE_AUTOFIX_MODE', 'warn-after-coded');
+    vi.stubEnv('NODE_NO_WARNINGS', '0');
+    const line = JSON.stringify({
+      refused: 'not_prepared',
+      next: 'end_task',
+      message: 'PR #12 is not prepared here',
+    });
+    // The fake, run with warnings on, prints the warning after the line.
+    const direct = spawnSync(
+      process.execPath,
+      [process.env['QWEN_CODE_CLI']!, 'autofix-pr', 'sync'],
+      { env: process.env, encoding: 'utf8' },
+    );
+    expect(direct.status).toBe(1);
+    expect(direct.stderr).toMatch(
+      /^\{.*\}\n\(node:\d+\) Warning: disk quota low: prune\.\n run: git gc/,
+    );
+    expect(codedRefusal(direct.stderr)).toBeNull();
+    const result = await invocation({ command: 'sync', pr: 12 }).execute(
+      signal(),
+    );
+    expect(result.error?.message).toBe(`autofix-pr sync refused: ${line}`);
+  });
+
+  it('puts a coded refusal first, verbatim, with what the helper printed before it', async () => {
+    vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse-coded');
+    const result = await invocation({ command: 'sync', pr: 12 }).execute(
+      signal(),
+    );
+    expect(result.error?.message).toBe(
+      [
+        `autofix-pr sync refused: ${JSON.stringify({ refused: 'busy', next: 'retry', message: 'another autofix-pr helper is working on PR #12' })}`,
+        'Error: gh said something first',
+      ].join('\n'),
+    );
+    expect(result.llmContent).toBe(result.error?.message);
   });
 
   it("returns a refusal with the helper's message", async () => {
@@ -842,6 +1049,7 @@ describe('running a helper', () => {
       targetDir: dir,
       preparedAt: PREPARED_AT,
       worktree,
+      inPlace: false,
       authorCanPush: true,
     });
     expect(confirmedWatch('session-b', 12)).toBeUndefined();
@@ -1027,6 +1235,22 @@ describe('unattended', () => {
     expect(await granted()).toBe(false);
   });
 
+  it('refuses an in-place watch: its fixes always run attended, even when scheduled', async () => {
+    vi.stubEnv('FAKE_IN_PLACE', '1');
+    await prepare();
+    vi.stubEnv('FAKE_STATUS', status({ inPlace: true }));
+    const scheduled = await invocation({
+      command: 'schedule',
+      pr: 12,
+      every: 5,
+    }).execute(signal());
+    expect(scheduled.error).toBeUndefined();
+    expect(watchTask('session-a', 12)).toMatchObject({ task: 'feedc0ffee12' });
+    const result = await confirmAndRun();
+    expect(result.error?.message).toMatch(/in-place watch/);
+    expect(await granted()).toBe(false);
+  });
+
   it('refuses when GitHub said at prepare that the author cannot push', async () => {
     vi.stubEnv('FAKE_CAN_PUSH', '0');
     await prepare();
@@ -1186,6 +1410,37 @@ describe('background fixes', () => {
     expect(watchTask('session-a', 12)).toEqual({
       task: 'feedc0ffee12',
       reply: false,
+      resolve: true,
+      instructions: 'keep the API',
+    });
+  });
+
+  it('propagates resolve: false from schedule through recordTask, followUp, and fix-end', async () => {
+    vi.stubEnv('FAKE_RESOLVE', '0');
+    await granted();
+    expect(watchTask('session-a', 12)).toEqual({
+      task: 'feedc0ffee12',
+      reply: false,
+      resolve: false,
+      instructions: 'keep the API',
+    });
+    const fix = await launched();
+    expect(fix.followUp()?.split('\n').at(-1)).toBe(
+      `after-fix o/r#12 --task feedc0ffee12 --attempt ${fix.attempt} --no-reply --no-resolve -- keep the API`,
+    );
+    fix.end({ status: 'completed', report: '{"verified":true}' });
+    const claiming = run({
+      command: 'fix-end',
+      pr: 12,
+      task: 'feedc0ffee12',
+      attempt: fix.attempt,
+    });
+    await vi.advanceTimersByTimeAsync(15_000);
+    const ended = JSON.parse((await claiming).llmContent as string);
+    expect(ended.watch).toEqual({
+      task: 'feedc0ffee12',
+      reply: false,
+      resolve: false,
       instructions: 'keep the API',
     });
   });
@@ -1216,6 +1471,16 @@ describe('background fixes', () => {
     ).rejects.toThrow(
       // The last line naming an error: what `gh` printed first is not it.
       /^autofix-pr fix-start refused: no round of PR #12 has a fix to start$/,
+    );
+  });
+
+  it("names a helper's coded refusal when the background launch is refused", async () => {
+    await granted();
+    vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse-coded');
+    await expect(
+      openBackgroundFix('session-a', worktree, signal()),
+    ).rejects.toThrow(
+      `autofix-pr fix-start refused: ${JSON.stringify({ refused: 'busy', next: 'retry', message: 'another autofix-pr helper is working on PR #12' })}`,
     );
   });
 
@@ -1288,6 +1553,7 @@ describe('background fixes', () => {
       watch: {
         task: 'feedc0ffee12',
         reply: false,
+        resolve: true,
         instructions: 'keep the API',
       },
     });
@@ -1789,7 +2055,7 @@ describe('background fixes', () => {
       expect(fix.done).toBe(false);
     });
 
-    it('waits for a claim until 40 minutes after it opened, however late the agent ended', async () => {
+    it('waits for a claim until 250 minutes after it opened, however late the agent ended', async () => {
       writeMarker(fix.attempt);
       await vi.advanceTimersByTimeAsync(FIX_CLAIM_DEADLINE_MS - 60_000);
       fix.end({ status: 'completed', report: 'done' });
@@ -1921,6 +2187,28 @@ describe('background fixes', () => {
       const instructed = bare({ reply: true, instructions: 'keep the API' });
       expect(argsOf(instructed)).toBe(
         `after-fix o/r#12 --task feedc0ffee12 --attempt ${instructed.attempt} -- keep the API`,
+      );
+      const noResolve = new BackgroundFix(
+        'session-c',
+        12,
+        'o/r',
+        worktree,
+        {
+          task: 'feedc0ffee12',
+          reply: true,
+          resolve: false,
+          instructions: 'keep the API',
+        },
+        {
+          pr: 12,
+          worktree,
+          check: async () => true,
+          open: async () => ({ task: 'feedc0ffee12' }),
+          close: async () => {},
+        },
+      );
+      expect(argsOf(noResolve)).toBe(
+        `after-fix o/r#12 --task feedc0ffee12 --attempt ${noResolve.attempt} --no-resolve -- keep the API`,
       );
     });
   });
