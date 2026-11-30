@@ -118,6 +118,26 @@ function declaredRouting(javaCode: string): Map<string, string> {
   return routed;
 }
 
+/** The profile constants whose own Javadoc declares a /loop creator. Used as a
+ * ONE-WAY subset check — documented-loop implies declared — not as an equality
+ * oracle. The direction matters: equality reddened on a docs-only reword that
+ * dropped the keywords, which is why the equality form was removed; the subset
+ * form stays green on that reword and still reddens when a newly documented
+ * creator is forgotten in PROFILE_KEYS. A constant whose doc lacks the keywords
+ * is invisible here, which is the residual the design record names. */
+function documentedLoopProfiles(javaCode: string): string[] {
+  return [
+    ...javaCode.matchAll(
+      // The doc body is tempered so it cannot run past its own `*/`, and the
+      // gap admits the line comments Java allows between a doc and its
+      // declaration.
+      /(?:\/\*\*((?:[^*]|\*(?!\/))*)\*\/(?:\s|\/\/[^\n]*)*)?public static final String (\w+)\s*=/g,
+    ),
+  ]
+    .filter((match) => /loop|cron/i.test(match[1] ?? ''))
+    .map((match) => match[2]!);
+}
+
 /** The loop.md section of a body, up to the next top-level heading. */
 function loopMdSection(body: string): string {
   const start = body.indexOf('## loop.md task-file mode');
@@ -506,16 +526,75 @@ describe('managed loop skill parity', () => {
     expect([...new Set(routed.values())].sort()).toEqual(
       [...MANAGED_LOOP_PROFILES].sort(),
     );
+    // A newly documented creator that nobody declared would otherwise be
+    // invisible: the Java test's expected map has no entry for it, so it
+    // asserts the null production returns, and this reader sees an unchanged
+    // declaration. One-way subset — documented implies declared — catches it
+    // without reddening on a docs-only reword, which is what the old equality
+    // form did and why that form was removed.
+    const profilesSource = readFileSync(
+      join(
+        here,
+        '../../../../../managed-agent-server/contracts/src/main/java/com/alibaba/qwen/code/managedagent/contracts/workspace/WorkspaceToolProfiles.java',
+      ),
+      'utf8',
+    );
+    const undocumented = documentedLoopProfiles(profilesSource).filter(
+      (profile) => !routed.has(profile),
+    );
+    expect(undocumented).toEqual([]);
+  });
+
+  it('the documented-creator subset is one-way, witnessed synthetically', () => {
+    const declared = new Set(['SHELL_V4', 'FILES_V3']);
+    const constant = (doc: string | null, name: string) =>
+      `${doc === null ? '' : `/** ${doc} */\n`}public static final String ${name} = "x/1";`;
+    const source = [
+      constant('Fixed-interval /loop: plus the cron trio.', 'SHELL_V4'),
+      constant('#15076: adds todo_write, no creator.', 'FILES_V3'),
+    ].join('\n');
+    const undeclared = (src: string) =>
+      documentedLoopProfiles(src).filter((p) => !declared.has(p));
+    expect(undeclared(source)).toEqual([]);
+    // The shape the equality oracle used to catch and the declaration alone
+    // cannot: a newly documented creator nobody declared.
+    expect(
+      undeclared(
+        `${source}\n${constant('Self-paced /loop revision.', 'SHELL_V5')}`,
+      ),
+    ).toEqual(['SHELL_V5']);
+    // The direction that made the equality form untenable: a docs-only reword
+    // that drops the keywords must NOT redden a subset check.
+    expect(
+      undeclared(
+        source.replace(
+          'Fixed-interval /loop: plus the cron trio.',
+          'Scheduled automation support.',
+        ),
+      ),
+    ).toEqual([]);
+    // A constant with no doc at all is not classified either way.
+    expect(undeclared(constant(null, 'MCP'))).toEqual([]);
   });
 
   it('the declaration reader is comment-blind and fails closed, witnessed synthetically', () => {
-    const declaration = [
-      'private static final Map<String, String> PROFILE_KEYS = Map.of(',
-      '        WorkspaceToolProfiles.SHELL_V4, "union",',
-      '        WorkspaceToolProfiles.FILES_V4, "cron",',
-      '        WorkspaceToolProfiles.INTERNAL_TEAM_LEAD_V2, "cron",',
-      '        WorkspaceToolProfiles.SHELL_V3, "wakeup");',
-    ].join('\n');
+    const entries = [
+      'WorkspaceToolProfiles.SHELL_V4, "union"',
+      'WorkspaceToolProfiles.FILES_V4, "cron"',
+      'WorkspaceToolProfiles.INTERNAL_TEAM_LEAD_V2, "cron"',
+      'WorkspaceToolProfiles.SHELL_V3, "wakeup"',
+    ];
+    // Composed, not patched: a String.replace whose target drifted would
+    // silently return the untouched declaration and the positive assertions
+    // below would compare an unmodified mapping, witnessing nothing.
+    const build = (lines: string[]) =>
+      [
+        'private static final Map<String, String> PROFILE_KEYS = Map.of(',
+        ...lines.map((line, i) =>
+          i === lines.length - 1 ? `        ${line});` : `        ${line},`,
+        ),
+      ].join('\n');
+    const declaration = build(entries);
     const expected = {
       SHELL_V4: 'union',
       FILES_V4: 'cron',
@@ -528,11 +607,7 @@ describe('managed loop skill parity', () => {
     // group and would be ignored whether or not comments were stripped, so
     // such a fixture proves nothing. Both forms were measured to survive
     // before the entry moved inside.
-    const inside = (comment: string) =>
-      declaration.replace(
-        '        WorkspaceToolProfiles.SHELL_V4, "union",',
-        `        ${comment}\n        WorkspaceToolProfiles.SHELL_V4, "union",`,
-      );
+    const inside = (comment: string) => build([comment, ...entries]);
     expect(
       Object.fromEntries(
         declaredRouting(inside('// WorkspaceToolProfiles.READ, "cron",')),
@@ -548,29 +623,31 @@ describe('managed loop skill parity', () => {
     // pick a winner the server cannot produce.
     expect(() =>
       declaredRouting(
-        declaration.replace(
-          'WorkspaceToolProfiles.SHELL_V3, "wakeup");',
-          'WorkspaceToolProfiles.SHELL_V3, "wakeup",\n        WorkspaceToolProfiles.SHELL_V4, "cron");',
-        ),
+        build([...entries, 'WorkspaceToolProfiles.SHELL_V4, "cron"']),
       ),
     ).toThrow(/declares SHELL_V4 twice/);
     // An entry the pair pattern cannot read must not shrink the mapping
     // silently: both of these name a profile the reader then fails to pair.
     expect(() =>
-      declaredRouting(declaration.replace('"cron",', '"cron-2",')),
+      declaredRouting(
+        build(
+          entries.map((e, i) =>
+            i === 1 ? e.replace('"cron"', '"cron-2"') : e,
+          ),
+        ),
+      ),
     ).toThrow(/names 4 profiles but only 3 entries parsed/);
     expect(() =>
-      declaredRouting(declaration.replace('"union"', '"un(ion)"')),
+      declaredRouting(
+        build(entries.map((e) => e.replace('"union"', '"un(ion)"'))),
+      ),
     ).toThrow(/names 4 profiles but only 3 entries parsed/);
     // An entry keyed by a profile STRING names no constant, so neither the
     // mention count nor the Java reflection enumeration can see it. Only the
     // literal count makes it fail closed.
     expect(() =>
       declaredRouting(
-        declaration.replace(
-          'WorkspaceToolProfiles.SHELL_V3, "wakeup");',
-          'WorkspaceToolProfiles.SHELL_V3, "wakeup",\n        "hosted-workspace-team-lead/3", "union");',
-        ),
+        build([...entries, '"hosted-workspace-team-lead/3", "union"']),
       ),
     ).toThrow(/spells 6 key literals but only 4 entries parsed/);
     // A selector rewritten without the declaration leaves nothing to read:

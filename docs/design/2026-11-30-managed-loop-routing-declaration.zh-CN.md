@@ -47,30 +47,36 @@ private static final Map<String, String> PROFILE_KEYS = Map.of(
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `forProfile()`（生产）                      | 按声明路由                                                                                                                            |
 | `ManagedLoopSkillTest`（Java）              | 对**每一个** `WorkspaceToolProfiles` 常量（反射发现），`forProfile` 返回 skill 当且仅当声明列了它，且 body 就是声明选中的那份 sidecar |
+| `managed-loop-skill.test.ts`（文档子集）    | 每个 Javadoc 声明了 /loop creator 的常量都在声明里                                                                                    |
 | `managed-loop-skill.test.ts`（core parity） | 声明的 profile→key 映射等于期望映射，其 **value** 集合等于 `MANAGED_LOOP_PROFILES`（key 是四个 profile，共用三份 sidecar）            |
 
 Java 测试把声明绑到行为；TypeScript 测试把它跨语言绑住。两者都无法单独漂移。
 
-`loopBearingProfiles` 及其合成见证**删除**：creator 集合现在就是声明的 key 集合，
-再按文档注释分类常量，等于为一个已经机读的事实提供第二个更弱的 oracle。
+Java 测试的期望映射**刻意是另一份独立字面量**，不从 `PROFILE_KEYS` 读回。读回会让
+断言变成同义反复——`forProfile` 本就按该表路由，拿表和自己比什么都证明不了。两份
+独立陈述的「意图路由」各自与不同一侧比对，才使得写错的声明会判红。
+
+散文分类器**只保留一个方向**。`documentedLoopProfiles` 仍读 Javadoc，但断言是
+**子集**——有文档即须已声明——而不是旧的相等。方向就是全部要点：相等式会在
+「只改文档、去掉关键词」时误红，子集式在该改写下保持绿，却仍能在「新写了文档的
+creator 忘了进 `PROFILE_KEYS`」时判红。整个删掉分类器恰好让渡了这个抓取能力，
+一轮评审已对着 base 提交实测确认；子集式把它保住，且不带那个误红。
 
 ## 不覆盖什么
 
-- **让渡的覆盖：有文档但未声明的 creator。** 被删的散文 oracle **确实**能抓住最现实的
-  形状——新增一个按仓库风格写 Javadoc 的常量却忘了路由——因为它把该常量判为 loop-bearing
-  并要求它被路由。当前四个 creator 全都这样写文档。改用声明后，这样的常量不在
-  `PROFILE_KEYS` 里，Java 测试的期望映射也没有它，两套都保持全绿。这是**本改动接受的
-  回归**，不是散文 oracle 同样存在的限度：它被实测出的假绿是更窄的「文档缺关键词」那种。
-  剩下的是 Java 穷举加期望映射，能抓错条目与少条目，抓不到「整条忘了声明」。任何机读的
-  creator 集合都有同样的「忘了声明」缺口；散文 oracle 的覆盖面来自文档被自然地写出来，
-  代价则是每次改写文档都误红。
+- **文档缺关键词的 creator 仍不可见。** 子集守卫读 Javadoc，故一个新增的 loop-bearing
+  常量若文档里没有 `/loop` 或 `cron`，就不会被分类，保持全绿。这是旧相等式同样存在的
+  残留。而「忘了声明」那一形状——按仓库风格写了文档、却没进 `PROFILE_KEYS`——**已被
+  子集覆盖**，故不是本设计的限度；本记录早先的版本声称它不可避免，一轮评审用实测反驳了。
 - **TypeScript 侧仍在读 Java 文本。** 它读的是数据声明而非控制流，这正是被点名的缺陷：
   重写 `forProfile` 不再能打红 `packages/core`。把**声明本身**改写成另一种构造
   （`Map.ofEntries(entry(...))`、静态块）仍会打断读者。该面是一个文件里的一处声明，
-  不是无界的重写家族。读者对三种形状 fail-closed 并给出点名消息，各有已提交夹具：
-  声明消失、同一 profile 声明两次（`Map.of` 在类初始化时就会拒绝）、以及某条目
-  点名了 profile 但配对模式读不出来（例如带连字符或括号的 key）。最后一条检查是
-  对抗审计实测到「读者对这些 key 静默返回更小映射」之后补上的。
+  不是无界的重写家族。读者对**四种**形状 fail-closed 并给出点名消息，各有已提交夹具：
+  声明消失；同一 profile 声明两次（`Map.of` 在类初始化时就会拒绝）；已解析条目少于
+  被点名的 profile 数（例如带连字符或括号的 key）；以及 key 字面量少于条目数——
+  用 profile **字符串**而非键常量写的条目，它不点名任何常量，故点名计数与 Java 反射
+  穷举都看不见。两个计数检查**不冗余**：第三条抓「点名了常量但 key 读不出」，第四条
+  抓「根本不点名常量」。两条都是对抗审计实测到读者静默返回更小映射之后补上的。
 - 不改任何 workspace 收到哪份 body。等价性是证明的、不是声称的：Java 测试穷举每个已声明
   常量，与路由链在 base 上产生的映射逐一比对。
 
@@ -87,5 +93,5 @@ Java 测试把声明绑到行为；TypeScript 测试把它跨语言绑住。两�
 | -------------------------------------------------------------------------- | ---------------------------------------- |
 | `packages/managed-agent-server/persistence/…/ManagedLoopSkill.java`        | 声明 `PROFILE_KEYS`；`forProfile` 改查表 |
 | `packages/managed-agent-server/verification/…/ManagedLoopSkillTest.java`   | 反射驱动的穷举路由测试                   |
-| `packages/core/src/skills/bundled/loop/managed-loop-skill.test.ts`         | 读声明；删除散文分类器及其见证           |
+| `packages/core/src/skills/bundled/loop/managed-loop-skill.test.ts`         | 读声明；散文分类器改为单向子集           |
 | `docs/design/2026-11-30-managed-loop-routing-declaration.md` + `.zh-CN.md` | 本设计                                   |

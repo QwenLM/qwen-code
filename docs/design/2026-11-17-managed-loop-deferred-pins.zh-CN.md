@@ -16,7 +16,7 @@ Java 测试对每个已声明 profile 把它绑到行为，core parity 读声明
 **`resolveJavaRouting` 与 `loopBearingProfiles` 已删除**，且 `forProfile()` 已完全没有
 `if / else-if` 链。故取代范围比两个 helper 名字更宽：**下文凡描述路由链、其
 `key = "…";` 目标、或「删掉某个分支」见证的段落，描述的都是该轮当时的状态**，
-无论是否点名 helper；Javadoc 散文 oracle 也随之消失。
+无论是否点名 helper；Javadoc 散文 oracle 只以单向子集（有文档即须已声明）保留，相等式已消失。
 
 **#17673 第 4 项已由该改动关闭**，故下方延后清单不再把它列为开放；第 5 项
 （Parsing 语法被抄三份）仍开放。

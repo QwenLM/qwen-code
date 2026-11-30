@@ -20,7 +20,7 @@ control flow. **`resolveJavaRouting` and `loopBearingProfiles` are deleted**, an
 wider than the two helper names: **every paragraph below that describes the
 routing chain, its `key = "…";` targets, or a witness that deletes one of its
 branches describes the state at that round**, whether or not it names a helper.
-The Javadoc-prose oracle is gone with them.
+The Javadoc-prose oracle survives only as a one-way subset (documented implies declared); its equality form is gone.
 
 **#17673 item 4 is closed by that change**, so the deferred list below no longer
 describes it as open; item 5 (the copied Parsing grammar) is still open.

@@ -53,46 +53,56 @@ re-derive.
 
 Three consumers, one declaration:
 
-| Consumer                                   | What it asserts                                                                                                                                                                          |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `forProfile()` (production)                | routes by the declaration                                                                                                                                                                |
-| `ManagedLoopSkillTest` (Java)              | for **every** `WorkspaceToolProfiles` constant, discovered by reflection, `forProfile` returns a skill iff the declaration names it, and the body is the sidecar the declaration selects |
-| `managed-loop-skill.test.ts` (core parity) | the declaration's profile→key mapping equals the expected mapping, and its **value** set equals `MANAGED_LOOP_PROFILES` (the keys are four profiles sharing three sidecars)              |
+| Consumer                                         | What it asserts                                                                                                                                                                          |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `forProfile()` (production)                      | routes by the declaration                                                                                                                                                                |
+| `ManagedLoopSkillTest` (Java)                    | for **every** `WorkspaceToolProfiles` constant, discovered by reflection, `forProfile` returns a skill iff the declaration names it, and the body is the sidecar the declaration selects |
+| `managed-loop-skill.test.ts` (documented subset) | every constant whose Javadoc declares a /loop creator is present in the declaration                                                                                                      |
+| `managed-loop-skill.test.ts` (core parity)       | the declaration's profile→key mapping equals the expected mapping, and its **value** set equals `MANAGED_LOOP_PROFILES` (the keys are four profiles sharing three sidecars)              |
 
 The Java test is what binds the declaration to behaviour; the TypeScript test is
 what binds it across languages. Neither can drift alone.
 
-`loopBearingProfiles` and its synthetic witness are **deleted**: the creator set
-is now the declaration's key set, so classifying constants by their doc comment
-would be a second, weaker oracle for a fact that is already machine-readable.
+The Java test's expected mapping is **deliberately a separate literal**, not read
+back from `PROFILE_KEYS`. Reading it back would make the assertion tautological —
+`forProfile` already routes by that map, so comparing the map to itself certifies
+nothing. Two independent statements of the intended routing, each compared
+against a different side, are what make a wrong declaration redden.
+
+The prose classifier is **kept in one direction only**. `documentedLoopProfiles`
+still reads the Javadoc, but the assertion is a **subset** — documented-loop
+implies declared — not the old equality. The direction is the whole point:
+equality reddened on a docs-only reword that dropped the keywords, while the
+subset stays green on that reword and still reddens when a newly documented
+creator is forgotten in `PROFILE_KEYS`. Deleting the classifier outright gave
+up exactly that catch, which a review round measured against the base commit;
+the subset form keeps it without the false red.
 
 ## What this does not cover
 
-- **Coverage given up: a documented-but-undeclared creator.** The deleted prose
-  oracle DID catch the realistic shape — add a constant whose Javadoc follows the
-  house style and forget the routing — because it classified the constant as
-  loop-bearing and required it to be routed. All four current creators document
-  themselves that way. With the declaration, such a constant is absent from
-  `PROFILE_KEYS`, the Java test's expected map has no entry for it, and both
-  suites stay green. That is a **regression this change accepts**, not a limit
-  the prose oracle shared: its measured false green was the narrower case of a
-  constant whose doc LACKS the keywords. What remains is the exhaustive Java
-  enumeration plus the expected mapping, which catch a wrong or dropped entry
-  but not an omitted declaration. Any machine-readable creator set has the same
-  "forgot to declare" gap; the prose oracle's reach came from the doc being
-  written naturally, and it paid for that with a false red on every reword.
+- **A creator whose doc lacks the keywords is still invisible.** The subset
+  guard reads the Javadoc, so a new loop-bearing constant documented without
+  `/loop` or `cron` is not classified and stays green. That is the residual the
+  old equality oracle also had. The forgotten-declaration shape — house-style
+  doc, no `PROFILE_KEYS` entry — is **covered** by the subset, so it is not a
+  limit of this design; an earlier revision of this record claimed it was
+  unavoidable, and a review round disproved that by measurement.
 - **The TypeScript reader still reads Java text.** It reads a data declaration
   rather than control flow, which is the named defect: rewriting `forProfile`
   can no longer redden `packages/core`. Rewriting the _declaration itself_ into
   another construction (`Map.ofEntries(entry(...))`, a static block) would still
   break the reader. That surface is one declaration in one file, not an
   unbounded family of rewrites. The reader fails closed with a named message on
-  three shapes, each with a committed fixture: the declaration is gone, a
+  **four** shapes, each with a committed fixture: the declaration is gone; a
   profile is declared twice (which `Map.of` would reject at class
-  initialisation), or an entry names a profile the pair pattern could not read
-  — a hyphenated or parenthesised key, for instance. That last check was added
-  after an adversarial pass measured the reader silently returning a smaller
-  mapping for those keys.
+  initialisation); fewer entries parse than profiles are named — a hyphenated
+  or parenthesised key, for instance; and fewer key literals parse than entries
+  — an entry keyed by a profile STRING, which names no constant and so is
+  invisible to both the mention count and the Java reflection enumeration. The
+  two count checks are **not** redundant: the third catches an unreadable key
+  on a named constant, the fourth catches an entry that names no constant at
+  all. Both were added after adversarial passes measured the reader silently
+  returning a smaller mapping.
 - No change to which workspace receives which body. The equivalence is proved,
   not asserted: the Java test enumerates every declared constant and compares
   against the mapping the chain produced.
