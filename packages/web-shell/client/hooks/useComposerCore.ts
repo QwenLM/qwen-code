@@ -5483,7 +5483,9 @@ export function useComposerCore(
       previousDraftIdentity.sessionId === undefined &&
       sessionId !== undefined &&
       sessionId === assignment.assignedSessionId &&
-      !workspaceChanged &&
+      // A fresh composer has no workspace scope until its first session
+      // exists; that allocation establishes one without changing workspaces.
+      (!workspaceChanged || previousDraftIdentity.workspaceCwd === undefined) &&
       previousDraftIdentity.storageKey === assignment.storageKey
     ) {
       draftIdentityRef.current = {

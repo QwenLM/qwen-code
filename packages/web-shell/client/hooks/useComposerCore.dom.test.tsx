@@ -4220,7 +4220,7 @@ it('retains the guarded retry draft across its initial session allocation and cl
 
 it('retains the draft when a menu prepares an initial session', async () => {
   const onSubmit = vi.fn(() => false);
-  const mounted = await mount({ onSubmit, atWorkspaceCwd: '/work/b' });
+  const mounted = await mount({ onSubmit });
   act(() => latest!.setText('menu draft'));
   await latest!.handle.retainDraftDuringSessionCreation(
     async (onSessionAllocated) => {
