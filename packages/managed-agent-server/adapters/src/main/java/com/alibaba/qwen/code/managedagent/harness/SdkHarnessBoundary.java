@@ -132,6 +132,17 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public String pullHolderBoot(String tenantId, String sessionId) {
+        return call(() -> delegate.pullHolderBoot(tenantId, sessionId));
+    }
+
+    @Override
+    public void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
+            String eventEpoch, long afterSequence) {
+        run(() -> delegate.pushEvents(tenantId, sessionId, turnId, promptId, eventEpoch, afterSequence));
+    }
+
+    @Override
     public ContextCompressionSubmission prepareContextCompression(String tenantId, String sessionId,
             Map<String, Object> body) {
         return call(() -> {

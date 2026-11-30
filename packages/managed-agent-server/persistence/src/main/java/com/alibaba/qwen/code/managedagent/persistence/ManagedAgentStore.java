@@ -816,6 +816,26 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
                 eventEpoch, lastEventId, harnessOwner, leaseDuration);
     }
 
+    @Override
+    @Transactional
+    public boolean recordStreamHandOff(String tenantId, String sessionId,
+            String turnId, String owner, String eventEpoch, String harnessOwner,
+            Duration leaseDuration) {
+        return turnHandOff.recordStreamHandOff(tenantId, sessionId, turnId, owner, eventEpoch,
+                harnessOwner, leaseDuration);
+    }
+
+    @Override
+    public List<DispatchTarget> findPullHeldCancels(long now, int limit) {
+        return turnHandOff.findPullHeldCancels(now, limit);
+    }
+
+    @Override
+    @Transactional
+    public boolean paceHeldCancel(String tenantId, String sessionId, String turnId, Duration pace) {
+        return turnHandOff.paceHeldCancel(tenantId, sessionId, turnId, pace);
+    }
+
     @Transactional
     public void recordRecoveryAdmission(String tenantId, String sessionId,
             String turnId, String owner, String expectedTurnEventEpoch,
