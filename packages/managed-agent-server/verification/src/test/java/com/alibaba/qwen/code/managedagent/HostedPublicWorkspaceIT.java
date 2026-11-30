@@ -551,7 +551,7 @@ class HostedPublicWorkspaceIT {
         var samples = new ConcurrentHashMap<String, List<Long>>();
         var sessions = new ArrayList<String>();
         for (int index = 0; index < (firstPlacement ? 0 : concurrency); index++) {
-            sessions.add(latencySession(port, "s" + index));
+            sessions.add(latencySession("s" + index));
         }
         var streams = new ArrayList<LatencyEvents>();
         try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -569,13 +569,13 @@ class HostedPublicWorkspaceIT {
                 setup.add(workers.submit(() -> {
                     try {
                         if (pullQuestion) {
-                            holdByClaim(port, session, samples);
+                            holdByClaim(session, samples);
                         } else {
-                            latencyText(port, events, session, "P3_TEXT_" + session.substring(0, 8), null);
+                            latencyText(events, session, "P3_TEXT_" + session.substring(0, 8), null);
                         }
                         return true;
                     } catch (Exception | AssertionError failure) {
-                        errors.add(name + " setup: " + firstLine(failure));
+                        errors.add(name + " setup: " + summary(failure));
                         return false;
                     }
                 }));
@@ -604,9 +604,9 @@ class HostedPublicWorkspaceIT {
                 load.add(workers.submit(() -> {
                     for (int round = 0; round < rounds; round++) {
                         try {
-                            latencyRound(port, events, session, "_" + name + "r" + round, samples);
+                            latencyRound(events, session, "_" + name + "r" + round, samples);
                         } catch (Exception | AssertionError failure) {
-                            errors.add(name + " round " + round + ": " + firstLine(failure));
+                            errors.add(name + " round " + round + ": " + summary(failure));
                             return null;
                         }
                     }
@@ -624,9 +624,9 @@ class HostedPublicWorkspaceIT {
                         String name = "n" + wave + "x" + index;
                         created.add(workers.submit(() -> {
                             try {
-                                String session = latencySession(port, name);
+                                String session = latencySession(name);
                                 try (var events = new LatencyEvents(replicaPort, session)) {
-                                    long accepted = latencyText(port, events, session, "P3_TEXT_" + name, samples);
+                                    long accepted = latencyText(events, session, "P3_TEXT_" + name, samples);
                                     if (firstPlacement) {
                                         assertThat(latencyClaims).as("claim of %s: %s", session, jdbc.queryForMap(
                                                 "SELECT harness_instance_id, harness_placement_epoch, is_harness_pull_held,"
@@ -639,7 +639,7 @@ class HostedPublicWorkspaceIT {
                                     }
                                 }
                             } catch (Exception | AssertionError failure) {
-                                errors.add(name + ": " + firstLine(failure));
+                                errors.add(name + ": " + summary(failure));
                             }
                             return null;
                         }));
@@ -673,9 +673,9 @@ class HostedPublicWorkspaceIT {
                 int index = ready.getFirst();
                 var stall = new ConcurrentHashMap<String, List<Long>>();
                 try {
-                    stallRecovery(port, streams.get(index), sessions.get(index), stall);
+                    stallRecovery(streams.get(index), sessions.get(index), stall);
                 } catch (Exception | AssertionError failure) {
-                    errors.add("stall: " + firstLine(failure));
+                    errors.add("stall: " + summary(failure));
                 }
                 System.out.println("P3_STALL " + json.writeValueAsString(stall));
                 samples.putAll(stall);
@@ -710,22 +710,22 @@ class HostedPublicWorkspaceIT {
         }
     }
 
-    private String latencySession(int writer, String key) throws Exception {
-        return request(writer, "POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+    private String latencySession(String key) throws Exception {
+        return request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
                 "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
                 "p3-session-" + key, "actor", 202).path("id").asText();
     }
 
-    private String latencyTurn(int writer, String session, String marker) throws Exception {
-        return request(writer, "POST", "/v1/agents/sessions/" + session + "/events",
+    private String latencyTurn(String session, String marker) throws Exception {
+        return request("POST", "/v1/agents/sessions/" + session + "/events",
                 Map.of("type", "agent.session.input.message", "input", List.of(Map.of("type", "input_text", "text", marker))),
                 marker, "actor", 202).path("turn_id").asText();
     }
 
     /** A question parks on A and is answered, so B claims the released Session and holds it from then on. */
-    private void holdByClaim(int writer, String session, Map<String, List<Long>> samples) throws Exception {
+    private void holdByClaim(String session, Map<String, List<Long>> samples) throws Exception {
         String route = "/v1/agents/sessions/" + session;
-        String turn = latencyTurn(writer, session, "P3_PARK_" + session.substring(0, 8));
+        String turn = latencyTurn(session, "P3_PARK_" + session.substring(0, 8));
         var placements = spring.getBean(HarnessPlacementStore.class);
         await().atMost(Duration.ofSeconds(60)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
                 .untilAsserted(() -> {
@@ -733,8 +733,8 @@ class HostedPublicWorkspaceIT {
                     assertThat(placements.get(tenant, session)).isNotNull()
                             .extracting(HarnessPlacementStore.Placement::state).isEqualTo("RELEASED");
                 });
-        JsonNode action = latencyAction(writer, route, turn);
-        request(writer, "POST", route + "/actions/" + action.path("id").asText() + "/responses", Map.of(
+        JsonNode action = latencyAction(route, turn);
+        request("POST", route + "/actions/" + action.path("id").asText() + "/responses", Map.of(
                 "kind", "question", "input_revision", action.path("input_revision").asLong(),
                 "policy_revision", action.path("policy_revision").asText(),
                 "answers", List.of(Map.of("question_id", "q1", "option_ids", List.of("q1o1")))),
@@ -753,11 +753,11 @@ class HostedPublicWorkspaceIT {
         sample(samples, "claimToAcquire", claimed, acquired);
     }
 
-    private JsonNode latencyAction(int writer, String route, String turn) throws Exception {
+    private JsonNode latencyAction(String route, String turn) throws Exception {
         try {
             return await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(20)).until(() -> {
                 assertThat(modelFailure.get()).isNull();
-                for (JsonNode action : request(writer, "GET", route + "/actions", null, null, "actor", 200).path("data")) {
+                for (JsonNode action : request("GET", route + "/actions", null, null, "actor", 200).path("data")) {
                     if (turn.equals(action.path("turn_id").asText())) {
                         return action;
                     }
@@ -767,15 +767,15 @@ class HostedPublicWorkspaceIT {
         } catch (org.awaitility.core.ConditionTimeoutException timeout) {
             throw new AssertionError("No Action for " + turn + " (" + jdbc.queryForObject(
                     "SELECT status FROM ma_turn WHERE turn_id = ?", String.class, turn) + "): "
-                    + request(writer, "GET", route + "/actions", null, null, "actor", 200), timeout);
+                    + request("GET", route + "/actions", null, null, "actor", 200), timeout);
         }
     }
 
     /** Turn start and first text; a null sink only waits for the Turn to settle. Returns when it was accepted. */
-    private long latencyText(int writer, LatencyEvents events, String session, String marker,
+    private long latencyText(LatencyEvents events, String session, String marker,
             Map<String, List<Long>> samples) throws Exception {
         long sent = System.nanoTime();
-        String turn = latencyTurn(writer, session, marker);
+        String turn = latencyTurn(session, marker);
         long accepted = System.nanoTime();
         long start = events.arrival(sent, event -> isEvent(event, turn, "turn.started"));
         long text = events.arrival(sent, event -> isEvent(event, turn, "item.output_text.delta"));
@@ -792,7 +792,7 @@ class HostedPublicWorkspaceIT {
      * One sample of P1's stall rule: B stays alive but its polls stop reaching Java. Its writer leases lapse once it
      * stops renewing them, and with no other out-of-pool poller, A takes the Session over through the push fallback.
      */
-    private void stallRecovery(int writer, LatencyEvents events, String session, Map<String, List<Long>> samples)
+    private void stallRecovery(LatencyEvents events, String session, Map<String, List<Long>> samples)
             throws Exception {
         var placements = spring.getBean(HarnessPlacementStore.class);
         latencyPollsBlocked = true;
@@ -802,32 +802,32 @@ class HostedPublicWorkspaceIT {
         long stalled = latencyLastPoll;
         sample(samples, "stallToTakeoverEligible", stalled, eligible);
         long sent = System.nanoTime();
-        String turn = latencyTurn(writer, session, "P3_TEXT_stall");
+        String turn = latencyTurn(session, "P3_TEXT_stall");
         sample(samples, "stallToServed", stalled,
                 events.arrival(sent, event -> isEvent(event, turn, "item.output_text.delta")));
         assertThat(placements.get(tenant, session).instanceId()).isEqualTo("pool-a");
     }
 
-    private void latencyRound(int writer, LatencyEvents events, String session, String suffix,
+    private void latencyRound(LatencyEvents events, String session, String suffix,
             Map<String, List<Long>> samples) throws Exception {
         String route = "/v1/agents/sessions/" + session;
-        latencyText(writer, events, session, "P3_TEXT" + suffix, samples);
+        latencyText(events, session, "P3_TEXT" + suffix, samples);
 
         String cancel = "P3_CANCEL" + suffix;
-        String cancelled = latencyTurn(writer, session, cancel);
+        String cancelled = latencyTurn(session, cancel);
         assertThat(latencyCalls.computeIfAbsent(cancel, key -> new CountDownLatch(1)).await(60, TimeUnit.SECONDS)).isTrue();
         long sent = System.nanoTime();
-        request(writer, "POST", route + "/events", Map.of("type", "agent.session.cancel", "turn_id", cancelled),
+        request("POST", route + "/events", Map.of("type", "agent.session.cancel", "turn_id", cancelled),
                 cancel + "-cancel", "actor", 202);
         long accepted = System.nanoTime();
         sample(samples, "cancel", accepted, events.arrival(sent, event -> isEvent(event, cancelled, "turn.cancelled")));
         latencyHolds.computeIfAbsent(cancel, key -> new CountDownLatch(1)).countDown();
 
         String approve = "P3_APPROVE" + suffix;
-        String approved = latencyTurn(writer, session, approve);
-        JsonNode action = latencyAction(writer, route, approved);
+        String approved = latencyTurn(session, approve);
+        JsonNode action = latencyAction(route, approved);
         sent = System.nanoTime();
-        request(writer, "POST", route + "/actions/" + action.path("id").asText() + "/responses", Map.of(
+        request("POST", route + "/actions/" + action.path("id").asText() + "/responses", Map.of(
                 "kind", "permission", "option_id", "allow", "input_revision", action.path("input_revision").asLong(),
                 "policy_revision", action.path("policy_revision").asText()), approve + "-decision", "actor", 202);
         accepted = System.nanoTime();
@@ -836,11 +836,11 @@ class HostedPublicWorkspaceIT {
 
         // The Harness reads a queued message between two model calls of the running Turn.
         String message = "P3_MESSAGE" + suffix;
-        String messaged = latencyTurn(writer, session, message);
+        String messaged = latencyTurn(session, message);
         assertThat(latencyCalls.computeIfAbsent(message, key -> new CountDownLatch(1)).await(60, TimeUnit.SECONDS)).isTrue();
         String text = "P3_MSG" + suffix;
         sent = System.nanoTime();
-        request(writer, "POST", route + "/user-messages", Map.of("action", "submit",
+        request("POST", route + "/user-messages", Map.of("action", "submit",
                 "input", List.of(Map.of("type", "input_text", "text", text))), text, "actor", 200);
         accepted = System.nanoTime();
         latencyHolds.computeIfAbsent(message, key -> new CountDownLatch(1)).countDown();
@@ -849,7 +849,7 @@ class HostedPublicWorkspaceIT {
         events.arrival(sent, event -> isEvent(event, messaged, "turn.completed"));
     }
 
-    private static String firstLine(Throwable failure) {
+    private static String summary(Throwable failure) {
         String at = java.util.Arrays.stream(failure.getStackTrace())
                 .filter(frame -> frame.getClassName().startsWith(HostedPublicWorkspaceIT.class.getName()))
                 .findFirst().map(frame -> " at " + frame.getMethodName() + ":" + frame.getLineNumber()).orElse("");
