@@ -8,7 +8,18 @@ on:
   push:
     branches: ['main']
     paths: ['pnpm-lock.yaml']
+  # Re-seed automatically when the 10 GB repo cache cap evicts the entry:
+  # pnpm-lock.yaml changes infrequently, so without a schedule a cache
+  # eviction leaves every verify/tmux lane missing until the next lockfile
+  # change. The lookup-only check below makes a still-present entry a ~3s
+  # no-op without downloading or re-installing anything.
+  schedule:
+    - cron: '17 */6 * * *'
   workflow_dispatch:
+
+concurrency:
+  group: 'pnpm-store-producer'
+  cancel-in-progress: false
 
 permissions:
   actions: 'write'
@@ -32,17 +43,32 @@ jobs:
       image: 'node:22-bookworm'
       # Match the host runner UID/GID so bind-mounted files stay writable.
       options: '--init --user node'
-    # This producer always cold-downloads -- RUNNER_TEMP is fresh per job and
-    # there is no cache/restore step here -- so its cost is a full registry
-    # fetch every time, and on the shared pool that is what varies. Under npm,
-    # 22 green runs took 4.5-11.8 min and five more were cancelled at the old
-    # 15-minute cap; 30 covers the same ~4x contention factor measured on the
-    # pool's other install steps.
+    # On a cache hit the lookup-only probe below exits in seconds without
+    # downloading anything. On a miss (lockfile change or 10 GB eviction) this
+    # producer cold-downloads into a fresh RUNNER_TEMP, so the budget covers a
+    # full registry fetch under pool contention: 22 green runs took 4.5-11.8
+    # min and five more hit the old 15-minute cap; 30 covers the ~4x factor.
     timeout-minutes: 30
     steps:
       - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
           fetch-depth: 1
+
+      # Probe before spending a cold install: when the exact lockfile entry is
+      # already in the Actions cache, skip the install/save steps completely
+      # (`lookup-only: true` checks metadata without downloading, and
+      # `actions/cache/save` cannot overwrite an existing key anyway). When
+      # the 10 GB repo cap evicted the entry — or if the lookup itself errors
+      # (`continue-on-error: true` keeps `success()` true with empty
+      # `cache-hit`) — Isolate, Populate, and Save all run in order.
+      - name: 'Check existing pnpm store'
+        id: 'lookup'
+        continue-on-error: true
+        uses: 'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
+        with:
+          path: '${{ runner.temp }}/pnpm-store'
+          key: "pnpm-store-triage-${{ hashFiles('pnpm-lock.yaml') }}"
+          lookup-only: true
 
       # COREPACK_HOME defaults to $HOME/.cache/node/corepack, which is the
       # HOST runner's home bind-mounted into every container job on this pool
@@ -55,6 +81,7 @@ jobs:
       # so each producer run resolves the pinned pnpm from an empty cache.
       # ci.yml already isolates its lanes the same way.
       - name: 'Isolate the corepack cache'
+        if: "steps.lookup.outputs.cache-hit != 'true'"
         run: |-
           corepack_home="$RUNNER_TEMP/qwen-corepack"
           rm -rf -- "$corepack_home"
@@ -64,9 +91,11 @@ jobs:
       # --ignore-scripts: only the store is saved, and no lifecycle script
       # writes to it.
       - name: 'Populate pnpm store'
+        if: "steps.lookup.outputs.cache-hit != 'true'"
         run: 'corepack pnpm install --frozen-lockfile --ignore-scripts --reporter=append-only --store-dir "$RUNNER_TEMP/pnpm-store"'
 
       - name: 'Save pnpm store'
+        if: "steps.lookup.outputs.cache-hit != 'true'"
         uses: 'actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
         with:
           path: '${{ runner.temp }}/pnpm-store'

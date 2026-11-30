@@ -15,8 +15,14 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Field;
+import java.net.Authenticator;
+import java.net.CookieHandler;
 import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -24,9 +30,12 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Delayed;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
@@ -42,6 +51,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -95,6 +106,28 @@ class HostedHarnessClientTest {
         if (serverExecutor != null) {
             serverExecutor.shutdownNow();
         }
+    }
+
+    @Test
+    void anInjectedHttpClientCarriesNegotiationAndSessionCalls() {
+        server.createContext("/session", exchange ->
+                sendSessionJson(exchange, 200, sessionJson()));
+        List<String> sent = new CopyOnWriteArrayList<>();
+        HttpClient transport = new RecordingHttpClient(
+                HttpClient.newHttpClient(), sent);
+        try (HostedHarnessClient client = HostedHarnessClient.builder()
+                .baseUri(baseUri)
+                .bearerToken("harness-token")
+                .capabilityDigest(DIGEST)
+                .heartbeatInterval(Duration.ZERO)
+                .httpClient(transport)
+                .build()) {
+            assertEquals(BOOT_ID, client.capabilities().getBootId());
+            assertNotNull(createSession(client));
+        }
+        assertEquals(List.of("GET /capabilities", "POST /session"), sent);
+        assertThrows(IllegalArgumentException.class,
+                () -> HostedHarnessClient.builder().httpClient(null));
     }
 
     @Test
@@ -309,6 +342,56 @@ class HostedHarnessClientTest {
                         "sessionId", SESSION_ID, "hasActivePrompt", false))));
         try (HostedHarnessClient client = newClient()) {
             assertNull(client.getStatus(createSession(client), PROMPT_ID).getRecovery());
+        }
+    }
+
+    @Test
+    void readsUnattachedRecoveryEvidenceWithoutAClientId() {
+        server.createContext("/session/" + SESSION_ID + "/status", exchange -> {
+            assertNull(exchange.getRequestHeaders().getFirst("X-Qwen-Client-Id"));
+            assertEquals("promptId=" + PROMPT_ID, exchange.getRequestURI().getRawQuery());
+            sendControlPlaneSessionJson(exchange, 200, JsonSupport.encode(Map.of(
+                    "sessionId", SESSION_ID, "hasActivePrompt", false,
+                    "recovery", Map.of("state", "cleanup_pending", "reasonCode", "runtime_cleanup_pending",
+                            "promptId", PROMPT_ID, "inputSettled", true,
+                            "continuationReady", true, "nextTurnAllowed", false))));
+        });
+        String notResident = java.util.UUID.randomUUID().toString();
+        server.createContext("/session/" + notResident + "/status", exchange ->
+                sendControlPlaneSessionJson(exchange, 404, JsonSupport.encode(Map.of(
+                        "error", "hosted_session_not_found", "code", "hosted_session_not_found"))));
+        try (HostedHarnessClient client = newClient()) {
+            HarnessRecoveryStatus recovery = client.getUnattachedStatus(SESSION_ID, PROMPT_ID).getRecovery();
+            assertEquals("cleanup_pending", recovery.getState());
+            assertTrue(recovery.isInputSettled());
+            assertNull(client.getUnattachedStatus(notResident, null));
+        }
+    }
+
+    @Test
+    void unattachedStatusTimesOutWhileWaitingForTheResponseBody() {
+        CountDownLatch startedBody = new CountDownLatch(1);
+        CountDownLatch releaseBody = new CountDownLatch(1);
+        server.createContext("/session/" + SESSION_ID + "/status", exchange -> {
+            try {
+                exchange.sendResponseHeaders(200, 0);
+                exchange.getResponseBody().write('{');
+                exchange.getResponseBody().flush();
+                startedBody.countDown();
+                releaseBody.await(8, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                exchange.close();
+            }
+        });
+        try (HostedHarnessClient client = newClient()) {
+            DaemonTransportException error = assertThrows(DaemonTransportException.class,
+                    () -> client.getUnattachedStatus(SESSION_ID, PROMPT_ID));
+            assertTrue(error.getCause() instanceof java.net.http.HttpTimeoutException);
+            assertEquals(0, startedBody.getCount());
+        } finally {
+            releaseBody.countDown();
         }
     }
 
@@ -697,7 +780,9 @@ class HostedHarnessClientTest {
     @org.junit.jupiter.params.provider.ValueSource(strings = {"effects", "prepare_resources", "settle_resources"})
     void lifecycleV2RequiresExactCapabilityAndReceiptIdentity(String phase) {
         capabilitiesBody.set(capabilitiesJson(DIGEST, BOOT_ID).replace("\"hostedHarness\":{",
-                "\"hostedHarness\":{\"lifecycleProtocolVersion\":1,\"lifecycleV2Profiles\":[\"hosted-workspace-shell/1\",\"hosted-workspace-shell/3\",\"hosted-workspace-shell/4\"],"));
+                "\"hostedHarness\":{\"lifecycleProtocolVersion\":1,\"lifecycleV2Profiles\":["
+                        + "\"hosted-workspace-shell/1\",\"hosted-workspace-shell/3\","
+                        + "\"hosted-workspace-shell/4\",\"hosted-workspace-files/1\"],"));
         createSessionRoute();
         AtomicInteger calls = new AtomicInteger();
         AtomicBoolean wrongPhase = new AtomicBoolean();
@@ -726,6 +811,9 @@ class HostedHarnessClientTest {
             var shell4 = new java.util.LinkedHashMap<>(request);
             shell4.put("toolProfile", "hosted-workspace-shell/4");
             assertEquals("close-2", client.settleLifecycle(session, shell4).get("operationId"));
+            var files = new java.util.LinkedHashMap<>(request);
+            files.put("toolProfile", "hosted-workspace-files/1");
+            assertEquals("close-2", client.settleLifecycle(session, files).get("operationId"));
             wrongPhase.set(true);
             // The Harness answered 200 with a mismatched receipt: a
             // post-answer failure, not a pre-send protocol refusal.
@@ -735,7 +823,7 @@ class HostedHarnessClientTest {
             assertThrows(DaemonProtocolException.class, () -> client.settleLifecycle(session, unsupported));
             unsupported.put("protocolVersion", 3);
             assertThrows(DaemonProtocolException.class, () -> client.settleLifecycle(session, unsupported));
-            assertEquals(4, calls.get());
+            assertEquals(5, calls.get());
         }
     }
 
@@ -747,6 +835,9 @@ class HostedHarnessClientTest {
             assertTrue(client.capabilities().getLifecycleV2Profiles().isEmpty());
             assertThrows(DaemonProtocolException.class, () -> client.settleLifecycle(session,
                     Map.of("protocolVersion", 2, "toolProfile", "hosted-workspace-shell/1")));
+            var filesError = assertThrows(DaemonProtocolException.class, () -> client.settleLifecycle(session,
+                    Map.of("protocolVersion", 2, "toolProfile", "hosted-workspace-files/1")));
+            assertEquals("Hosted lifecycle capability is required", filesError.getMessage());
         }
     }
 
@@ -7814,7 +7905,7 @@ class HostedHarnessClientTest {
                 exchange -> sendJson(exchange, 200,
                         "{\"sessionId\":\"" + SESSION_ID
                                 + "\",\"hasActivePrompt\":false}",
-                        true, OTHER_BOOT_ID));
+                        true, OTHER_BOOT_ID, exchange.getRequestHeaders().containsKey("X-Qwen-Client-Id")));
         Map<String, Object> block = Map.of(
                 "type", "text", "text", "status-generation");
 
@@ -7822,8 +7913,13 @@ class HostedHarnessClientTest {
             HarnessSessionRef session = createSession(client);
             assertNotNull(client.submitTurn(requestForSession(block,
                     session)));
+            List<HarnessSessionRef> retired = new CopyOnWriteArrayList<>();
+            client.onAttachmentRetirement(retired::add);
             assertThrows(HostedHarnessGenerationException.class,
-                    () -> client.getStatus(session));
+                    () -> client.getUnattachedStatus(SESSION_ID, null));
+            assertTrue(retired.isEmpty());
+            assertThrows(HostedHarnessGenerationException.class, () -> client.getStatus(session));
+            assertEquals(List.of(session), retired);
             PromptReceipt receipt = client.submitTurn(
                     SubmitHarnessTurn.builder()
                             .session(session)
@@ -8077,6 +8173,73 @@ class HostedHarnessClientTest {
     private static HarnessSessionRef mockRef() {
         return new HarnessSessionRef(SESSION_ID, CLIENT_ID, BOOT_ID,
                 "/workspace", null, null, null);
+    }
+
+    /** Delegates to a real client and records each exchange it carries. */
+    private static final class RecordingHttpClient extends HttpClient {
+        private final HttpClient delegate;
+        private final List<String> sent;
+
+        RecordingHttpClient(HttpClient delegate, List<String> sent) {
+            this.delegate = delegate;
+            this.sent = sent;
+        }
+
+        @Override public Optional<CookieHandler> cookieHandler() {
+            return delegate.cookieHandler();
+        }
+
+        @Override public Optional<Duration> connectTimeout() {
+            return delegate.connectTimeout();
+        }
+
+        @Override public Redirect followRedirects() {
+            return delegate.followRedirects();
+        }
+
+        @Override public Optional<ProxySelector> proxy() {
+            return delegate.proxy();
+        }
+
+        @Override public SSLContext sslContext() {
+            return delegate.sslContext();
+        }
+
+        @Override public SSLParameters sslParameters() {
+            return delegate.sslParameters();
+        }
+
+        @Override public Optional<Authenticator> authenticator() {
+            return delegate.authenticator();
+        }
+
+        @Override public Version version() {
+            return delegate.version();
+        }
+
+        @Override public Optional<Executor> executor() {
+            return delegate.executor();
+        }
+
+        @Override public <T> HttpResponse<T> send(HttpRequest request,
+                HttpResponse.BodyHandler<T> handler)
+                throws IOException, InterruptedException {
+            sent.add(request.method() + " " + request.uri().getPath());
+            return delegate.send(request, handler);
+        }
+
+        @Override public <T> CompletableFuture<HttpResponse<T>> sendAsync(
+                HttpRequest request, HttpResponse.BodyHandler<T> handler) {
+            sent.add(request.method() + " " + request.uri().getPath());
+            return delegate.sendAsync(request, handler);
+        }
+
+        @Override public <T> CompletableFuture<HttpResponse<T>> sendAsync(
+                HttpRequest request, HttpResponse.BodyHandler<T> handler,
+                HttpResponse.PushPromiseHandler<T> pushPromises) {
+            sent.add(request.method() + " " + request.uri().getPath());
+            return delegate.sendAsync(request, handler, pushPromises);
+        }
     }
 
     private HostedHarnessClient newClient() {
