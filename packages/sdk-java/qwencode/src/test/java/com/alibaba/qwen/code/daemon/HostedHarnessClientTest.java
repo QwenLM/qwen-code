@@ -50,6 +50,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
@@ -404,11 +405,25 @@ class HostedHarnessClientTest {
 
     @Test
     void unattachedStatusTimesOutWhileWaitingForTheResponseBody() {
+        assertTimesOutWaitingForResponseBody("/session/" + SESSION_ID + "/status", 200,
+                client -> client.getUnattachedStatus(SESSION_ID, PROMPT_ID));
+    }
+
+    @Test
+    void packageReleaseTimesOutWhileWaitingForTheErrorBody() {
+        String preparation = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        assertTimesOutWaitingForResponseBody("/internal/hosted-harness/v1/managed-packages/" + preparation, 500,
+                client -> client.releaseManagedPackage(preparation, Map.of("tenantId", "tenant",
+                        "workspaceId", "workspace", "actorKey", "a".repeat(64))));
+    }
+
+    private void assertTimesOutWaitingForResponseBody(String path, int status,
+            Consumer<HostedHarnessClient> request) {
         CountDownLatch startedBody = new CountDownLatch(1);
         CountDownLatch releaseBody = new CountDownLatch(1);
-        server.createContext("/session/" + SESSION_ID + "/status", exchange -> {
+        server.createContext(path, exchange -> {
             try {
-                exchange.sendResponseHeaders(200, 0);
+                exchange.sendResponseHeaders(status, 0);
                 exchange.getResponseBody().write('{');
                 exchange.getResponseBody().flush();
                 startedBody.countDown();
@@ -421,7 +436,7 @@ class HostedHarnessClientTest {
         });
         try (HostedHarnessClient client = newClient()) {
             DaemonTransportException error = assertThrows(DaemonTransportException.class,
-                    () -> client.getUnattachedStatus(SESSION_ID, PROMPT_ID));
+                    () -> request.accept(client));
             assertTrue(error.getCause() instanceof java.net.http.HttpTimeoutException);
             assertEquals(0, startedBody.getCount());
         } finally {

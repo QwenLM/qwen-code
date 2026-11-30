@@ -282,8 +282,7 @@ public final class HostedHarnessClient implements AutoCloseable {
                 + encodeQuery(JsonSupport.encode(scope));
         String operation = "Release managed package preparation";
         try {
-            var raw = httpClient.send(sessionRequestBuilder(path, (String) null)
-                    .timeout(Duration.ofSeconds(5)).DELETE().build(), HttpSupport.bodyHandler(64 * 1024));
+            var raw = send(path, "DELETE", null, null, Duration.ofSeconds(5), new AtomicBoolean(), true);
             validateGeneration(raw.headers(), raw.statusCode());
             var response = HttpSupport.consume(raw, operation);
             DaemonClient.requireStatus(response, 204, operation);
