@@ -5247,6 +5247,47 @@ describe('AgentTool', () => {
       },
     );
 
+    it('attributes foreground external execution and continuation without including hook latency', async () => {
+      loadAs({ executor: { kind: 'acp', command: 'external-agent' } });
+      const hooks = installHookSystem();
+      const elapse = (ms: number) => vi.setSystemTime(Date.now() + ms);
+      vi.mocked(hooks.fireSubagentStartEvent).mockImplementation(async () => {
+        elapse(10);
+        return undefined;
+      });
+      vi.mocked(hooks.fireSubagentStopEvent)
+        .mockImplementationOnce(async () => {
+          elapse(80);
+          return new StopHookOutput({
+            decision: 'block',
+            reason: 'Continue working',
+          });
+        })
+        .mockImplementationOnce(async () => {
+          elapse(80);
+          return undefined;
+        });
+      vi.mocked(mockAgent.execute).mockImplementation(async () => {
+        elapse(40);
+      });
+      const invocation = invoke(
+        monitor({
+          description: 'External task',
+          prompt: 'Inspect',
+          run_in_background: false,
+        }),
+      );
+      const startedAt = Date.now();
+
+      expect(invocation.getAttributedDurationMs?.()).toBeUndefined();
+      await invocation.execute();
+
+      expect(mockAgent.execute).toHaveBeenCalledTimes(2);
+      expect(hooks.fireSubagentStopEvent).toHaveBeenCalledTimes(2);
+      expect(Date.now() - startedAt).toBe(250);
+      expect(invocation.getAttributedDurationMs?.()).toBe(80);
+    });
+
     it.each([
       ['codex', DEFAULT, undefined, DEFAULT],
       ['codex', AUTO, undefined, AUTO],
@@ -5344,9 +5385,9 @@ describe('AgentTool', () => {
             run_in_background: background,
           }),
         );
-        expect(invocation.getDurationOverlapMs?.()).toBeUndefined();
+        expect(invocation.getAttributedDurationMs?.()).toBeUndefined();
         const result = await invocation.execute();
-        expect(invocation.getDurationOverlapMs?.()).toBe(
+        expect(invocation.getAttributedDurationMs?.()).toBe(
           background ? undefined : 0,
         );
         await vi.waitFor(() => expect(mockSubagentDispose).toHaveBeenCalled());
@@ -5370,6 +5411,7 @@ describe('AgentTool', () => {
             [`Use ${ToolNames.SEND_MESSAGE} to continue`],
           );
           await untilCompleted();
+          expect(invocation.getAttributedDurationMs?.()).toBeUndefined();
           expectText(
             mockRegistry.complete.mock.calls[0]?.[1],
             ['Monitor done', 'token usage and cost are unavailable'],

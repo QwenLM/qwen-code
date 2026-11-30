@@ -51,7 +51,7 @@ The session success rate is not shown. Failures matter per model, so each model'
 
 - The bar splits attributed time into API and tools.
   - API time is the sum of every model's `api.totalLatencyMs`.
-  - Ordinary tools contribute their recorded call duration, which includes any wait for approval. Calls that wrap nested runs contribute their measured non-overlapping duration.
+  - Ordinary tools contribute their recorded call duration, which includes any wait for approval. Calls that wrap nested runs contribute the non-overlapping part of their measured execution.
 - The section header shows the total.
 - The rows rank model requests and tools together by duration, so the single largest cost is always first. Model rows keep their model color and a round swatch. Tool rows use a neutral color and a square swatch.
 - Tool rows show their call count, plus a warning-colored failure count when there are failures. Opening a tool row shows the wire name, average recorded call duration and successes.
@@ -67,15 +67,15 @@ The session success rate is not shown. Failures matter per model, so each model'
 
 ### How nested tool time is attributed
 
-The optional `tools.byName[*].timing` fields count only calls for which the daemon knows the overlap. `attributedMs` is measured time outside that overlap. `overlapMs` is the portion also recorded on child calls, which can themselves have unallocated time. The difference between the raw `durationMs` and those two fields remains unallocated. The raw duration and call counts are retained for diagnostics.
+The optional `tools.byName[*].timing` fields describe the part of the wrapper call for which attribution is known. `attributedMs` is measured execution time outside overlap. `overlapMs` is the portion also recorded on child calls, which can themselves have unallocated time. The remainder of the raw `durationMs`, including outer approval waits and hooks, stays unallocated. The raw duration and call counts are retained for diagnostics.
 
-- A foreground external agent contributes its measured call duration when its inner work is absent from the parent stats.
+- A foreground external agent contributes the time spent running the external executor. The surrounding agent hooks and approval wait stay unallocated. Any prompt hook requests are still counted by the API metrics.
 - A native `agent`, `workflow` or `advisor` call can include model requests and tool calls that appear independently. Without measured overlap, its wrapper duration stays visible as unallocated. The API and tool rows still include any independently recorded work.
-- On the ACP Code Mode path, the daemon subtracts the union of the recorded child tool intervals from the parent `exec` call. Child tool rows retain their own duration. An `exec` call without child tool calls can contribute its full recorded duration when timing confirms there was no overlap.
+- The shared scheduler and legacy ACP Code Mode paths subtract the union of recorded child tool intervals within the parent `exec` execution window. The shared scheduler also leaves nested `PostToolBatch` hook time unallocated where it falls outside those intervals. Child tool rows retain their own durations. An `exec` call without child tool calls contributes its full measured execution window.
 
 ### Why the denominator is API plus tools
 
-The percentages use API time plus attributed tool time as 100%. Parallel tools and subagents can push the sum above the elapsed time, which also includes periods spent waiting for the user.
+The percentages use API time plus attributed tool time as 100%. The two displayed shares are rounded together to one decimal place and sum to 100% when the denominator is positive. Parallel tools and subagents can push the sum above the elapsed time, which also includes periods spent waiting for the user.
 
 The header shows "11m 30s total" when all measured time is assigned, or "11m 30s attributed" when it is accompanied by unallocated tool time.
 
@@ -116,7 +116,7 @@ The session-wide success rate was dropped on purpose: a failure is worth acting 
 
 - Unit tests (`TokenUsagePanel.test.tsx`) cover:
   - the hero, the token split, model and agent rows, and the legacy normalization cases;
-  - the time ranking, measured and unallocated wrapper time, missing per-tool details, zero time and the "show more" button;
+  - the time ranking, measured and unallocated wrapper time, missing per-tool details, zero time, complementary legend shares and the "show more" button;
   - the timing grid, success levels, colors and the speed disclosure;
   - the unchanged polling, error and session-mismatch behavior.
 - The Playwright smoke spec (`web-shell.token-usage.spec.ts`) checks the visible input total, attributed tool time, excluded tool details, and the approval note. It also checks color consistency between sections, contrast, focus rings and horizontal overflow at 1200 px, 390 px and the minimum panel width, in English and Chinese and in light and dark themes.
@@ -124,7 +124,7 @@ The session-wide success rate was dropped on purpose: a failure is worth acting 
 ## Acceptance criteria
 
 - Opening the panel shows total tokens, total input, output speed, time, and the API vs tool time split, with nothing expanded.
-- The tool share includes measured external agent time and measured `exec` time after subtracting child overlap. The panel labels partial totals and shows overlap and unallocated time for each affected tool on demand.
+- The tool share includes measured external executor time and measured `exec` execution time after subtracting child overlap. The panel labels partial totals and shows overlap and unallocated time for each affected tool on demand. When the attributed total is positive, the displayed API and tool percentages add up to 100%.
 - Each figure appears once. Every figure from the old panel is reachable, except the session-wide success rate.
 - The panel fits the minimum panel width without horizontal overflow.
 

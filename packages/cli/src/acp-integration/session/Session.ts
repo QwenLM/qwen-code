@@ -18,6 +18,10 @@ import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js
 import { resolveWorkflowIntent } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import { logWorkflowKeyword } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import {
+  getToolDurationAttribution,
+  type ToolTimeRange,
+} from '@qwen-code/qwen-code-core/telemetry/tool-duration.js';
+import {
   WorkflowKeywordEvent,
   LoopReason,
 } from '@qwen-code/qwen-code-core/telemetry/types.js';
@@ -17374,7 +17378,7 @@ export class Session implements SessionContext {
     codeModeContext?: {
       parentCallId: string;
       source: 'code_mode';
-      recordChildTiming?: (startTime: number, durationMs: number) => void;
+      recordChildTiming: (range: ToolTimeRange) => void;
     },
     finalizeCodeModeToolResult?: (
       callId: string,
@@ -17439,7 +17443,7 @@ export class Session implements SessionContext {
     let builtInvocation:
       | Pick<
           ToolInvocation<Record<string, unknown>, ToolResult>,
-          'release' | 'getDurationOverlapMs'
+          'release' | 'getAttributedDurationMs'
         >
       | undefined;
     let toolType: 'native' | 'mcp' = 'native';
@@ -17503,31 +17507,25 @@ export class Session implements SessionContext {
     }
 
     const startTime = Date.now();
-    let codeModeChildTimings:
-      | Array<[startTime: number, endTime: number]>
+    let codeModeTiming:
+      | { execution: ToolTimeRange; children: ToolTimeRange[] }
       | undefined;
     const durationFields = (durationMs: number) => {
-      codeModeContext?.recordChildTiming?.(startTime, durationMs);
-      let overlapMs = builtInvocation?.getDurationOverlapMs?.();
-      if (codeModeChildTimings) {
-        overlapMs = 0;
-        const endTime = startTime + durationMs;
-        let coveredUntil = startTime;
-        for (const [childStart, childEnd] of codeModeChildTimings.sort(
-          ([a], [b]) => a - b,
-        )) {
-          const from = Math.max(coveredUntil, childStart);
-          const to = Math.min(endTime, childEnd);
-          if (to > from) {
-            overlapMs += to - from;
-            coveredUntil = to;
-          }
-        }
-      }
+      const call: ToolTimeRange = [startTime, startTime + durationMs];
+      if (durationMs > 0) codeModeContext?.recordChildTiming(call);
+      const attributed = builtInvocation?.getAttributedDurationMs?.();
       return {
         duration_ms: durationMs,
         started_at_ms: startTime,
-        ...(overlapMs === undefined ? {} : { duration_overlap_ms: overlapMs }),
+        ...(codeModeTiming
+          ? getToolDurationAttribution(
+              call,
+              codeModeTiming.execution,
+              codeModeTiming.children,
+            )
+          : attributed === undefined
+            ? {}
+            : { duration_attributed_ms: attributed }),
       };
     };
     let spanError: string | undefined;
@@ -19822,9 +19820,7 @@ export class Session implements SessionContext {
                   toolResult = await execute();
                 }
               } else {
-                const childTimings: NonNullable<typeof codeModeChildTimings> =
-                  [];
-                codeModeChildTimings = childTimings;
+                const childTimings: ToolTimeRange[] = [];
                 let admissionTail = Promise.resolve();
                 const executing = new Set<Promise<void>>();
                 const nestedAbortController = new AbortController();
@@ -19876,11 +19872,8 @@ export class Session implements SessionContext {
                         {
                           parentCallId: callId,
                           source: 'code_mode',
-                          recordChildTiming: (start, duration) => {
-                            if (duration > 0) {
-                              childTimings.push([start, start + duration]);
-                            }
-                          },
+                          recordChildTiming: (range) =>
+                            childTimings.push(range),
                         },
                       ),
                     );
@@ -19969,6 +19962,7 @@ export class Session implements SessionContext {
                   admissionTail = admitted.catch(() => undefined);
                   return admitted.then(() => result);
                 };
+                const executionStart = Date.now();
                 try {
                   toolResult = await runWithToolCallRuntime(
                     {
@@ -19981,6 +19975,10 @@ export class Session implements SessionContext {
                   nestedAbortController.abort();
                   await admissionTail;
                   await Promise.all(executing);
+                  codeModeTiming = {
+                    execution: [executionStart, Date.now()],
+                    children: childTimings,
+                  };
                 }
               }
               executeReturned = true;

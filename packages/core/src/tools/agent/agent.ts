@@ -1690,7 +1690,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
   private onInlineApprovalAnswered?: (callId: string) => void;
   private callId?: string;
   private executionBackend?: 'container';
-  private ranExternalExecutor = false;
+  private attributedDurationMs?: number;
 
   constructor(
     private readonly config: Config,
@@ -1706,8 +1706,8 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     this.callId = callId;
   }
 
-  getDurationOverlapMs(): number | undefined {
-    return this.ranExternalExecutor ? 0 : undefined;
+  getAttributedDurationMs(): number | undefined {
+    return this.attributedDurationMs;
   }
 
   /**
@@ -2273,6 +2273,20 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
     return { subagent, initialMessages, taskPrompt, toolConfig };
   }
 
+  private async executeSubagent(
+    execute: () => Promise<void>,
+    attributeExternalExecution?: boolean,
+  ): Promise<void> {
+    if (!attributeExternalExecution) return execute();
+    const startedAt = Date.now();
+    try {
+      await execute();
+    } finally {
+      this.attributedDurationMs =
+        (this.attributedDurationMs ?? 0) + Math.max(0, Date.now() - startedAt);
+    }
+  }
+
   // Runs the SubagentStop hook after execution. On a blocking decision, feeds
   // the reason back and re-executes until the configured cap prevents a
   // misconfigured hook from looping forever.
@@ -2284,6 +2298,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       transcriptPath?: string;
       resolvedMode: PermissionMode;
       signal?: AbortSignal;
+      attributeExternalExecution?: boolean;
     },
   ): Promise<string | undefined> {
     const { agentId, agentType, transcriptPath, resolvedMode, signal } = opts;
@@ -2338,9 +2353,11 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
         const continueContext = new ContextState();
         continueContext.set('task_prompt', continuation);
         continueContext.set('hook_context', '');
-        await subagent.execute(continueContext, signal, {
-          resetStats: false,
-        });
+        await this.executeSubagent(
+          () =>
+            subagent.execute(continueContext, signal, { resetStats: false }),
+          opts.attributeExternalExecution,
+        );
 
         if (signal?.aborted) return undefined;
       } catch (hookError) {
@@ -2511,6 +2528,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       agentType: string;
       resolvedMode: PermissionMode;
       externalExecutor?: boolean;
+      attributeExternalExecution?: boolean;
       signal?: AbortSignal;
       updateOutput?: (output: ToolResultDisplay) => void;
       /**
@@ -2555,7 +2573,10 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
       }
 
       // Execute the subagent (blocking)
-      await subagent.execute(contextState, signal);
+      await this.executeSubagent(
+        () => subagent.execute(contextState, signal),
+        opts.attributeExternalExecution,
+      );
 
       let stopHookWarning: string | undefined;
       if (hookSystem && !signal?.aborted) {
@@ -2564,6 +2585,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
           agentType,
           resolvedMode,
           signal,
+          attributeExternalExecution: opts.attributeExternalExecution,
         });
       }
 
@@ -4904,6 +4926,7 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
             runWithAgentContext(hookOpts.agentId, () =>
               this.runSubagentWithHooks(subagent, contextState, {
                 ...fgHookOpts,
+                attributeExternalExecution: fgHookOpts.externalExecutor,
                 recordSpanOutcome,
               }),
             ),
@@ -5124,7 +5147,6 @@ class AgentToolInvocation extends BaseToolInvocation<AgentParams, ToolResult> {
 
         this.updateDisplay({ subagentSessionReady: true }, updateOutput);
 
-        this.ranExternalExecutor = subagentConfig.executor !== undefined;
         const stopHookWarning = await runFramed();
         const terminateMode = subagent.getTerminateMode();
         // Kept apart from `finalText`: the framing returns below decide their

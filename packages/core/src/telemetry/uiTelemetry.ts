@@ -51,7 +51,7 @@ export interface ToolCallStats {
   success: number;
   fail: number;
   durationMs: number;
-  /** Timing for calls whose overlap is known. Other duration stays unclassified. */
+  /** Measured non-overlapping and overlapping duration. The remainder is unclassified. */
   timing?: { attributedMs: number; overlapMs: number };
   decisions: {
     [ToolCallDecision.ACCEPT]: number;
@@ -1221,15 +1221,19 @@ export class UiTelemetryService extends EventEmitter {
     const toolStats = tools.byName[event.function_name];
     toolStats.count++;
     toolStats.durationMs += event.duration_ms;
-    const overlap = event.duration_overlap_ms;
+    const overlap = event.duration_overlap_ms ?? 0;
+    const attributed =
+      event.duration_attributed_ms ?? event.duration_ms - overlap;
     if (
-      overlap !== undefined &&
-      Number.isFinite(overlap) &&
+      (event.duration_attributed_ms !== undefined ||
+        event.duration_overlap_ms !== undefined) &&
+      Number.isFinite(attributed + overlap) &&
+      attributed >= 0 &&
       overlap >= 0 &&
-      overlap <= event.duration_ms
+      attributed + overlap <= event.duration_ms
     ) {
       const timing = (toolStats.timing ??= { attributedMs: 0, overlapMs: 0 });
-      timing.attributedMs += event.duration_ms - overlap;
+      timing.attributedMs += attributed;
       timing.overlapMs += overlap;
     }
     if (event.success) {

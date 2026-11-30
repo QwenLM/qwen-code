@@ -760,7 +760,7 @@ function TimeSection({ time }: { time: TimeBreakdown }) {
   const hidden = time.rows.slice(TIME_ROW_LIMIT);
   const visible = showAll ? time.rows : time.rows.slice(0, TIME_ROW_LIMIT);
   const apiShare = percentOf(time.apiMs, total).toFixed(1);
-  const toolShare = percentOf(time.toolMs, total).toFixed(1);
+  const toolShare = total > 0 ? (100 - Number(apiShare)).toFixed(1) : '0.0';
   return (
     <Section
       title={t('tokenUsage.time')}

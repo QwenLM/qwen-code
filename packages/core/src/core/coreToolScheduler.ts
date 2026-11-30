@@ -93,6 +93,10 @@ import {
 import { ToolConfirmationOutcome, Kind } from '../tools/tools.js';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { logToolCall } from '../telemetry/loggers.js';
+import {
+  getToolDurationAttribution,
+  type ToolTimeRange,
+} from '../telemetry/tool-duration.js';
 import { ToolCallEvent } from '../telemetry/types.js';
 import { InputFormat } from '../output/types.js';
 import { ToolErrorType } from '../tools/tool-error.js';
@@ -472,6 +476,14 @@ function extractCodeModeToolOutput(parts: Part[]): string {
 }
 
 const CODE_MODE_BATCH_WINDOW_MS = 5;
+
+interface CodeModeTiming {
+  startTime: number;
+  endTime?: number;
+  pending: number;
+  children: ToolTimeRange[];
+  unallocated: ToolTimeRange[];
+}
 
 const TOOL_SPAN_STATUS_PRE_HOOK_BLOCKED = 'Tool execution blocked by hook';
 const TOOL_SPAN_STATUS_INVOCATION_GUARD_DENIED =
@@ -2062,6 +2074,15 @@ export class CoreToolScheduler {
   private nestedToolCalls: ToolCall[] = [];
   private nestedSequence = 0;
   private nestedFlushScheduled = false;
+  private readonly codeModeTimings = new WeakMap<
+    ToolCallRequestInfo,
+    CodeModeTiming
+  >();
+  private toolTimingSink?: (event: ToolCallEvent) => void;
+  private batchHookTimingSink?: (
+    calls: CompletedToolCall[],
+    range: ToolTimeRange,
+  ) => void;
   private readonly pendingNestedTools = new Map<
     Promise<CodeModeToolResult>,
     NonNullable<CoreToolScheduler['activeRequest']>
@@ -2072,6 +2093,7 @@ export class CoreToolScheduler {
     resolve: (result: CodeModeToolResult) => void;
     reject: (reason: unknown) => void;
     onResult?: (response: ToolCallResponseInfo) => void;
+    timing?: CodeModeTiming;
   }> = [];
   private nestedResolvers = new Map<
     string,
@@ -2079,6 +2101,7 @@ export class CoreToolScheduler {
       resolve: (result: CodeModeToolResult) => void;
       reject: (reason: unknown) => void;
       onResult?: (response: ToolCallResponseInfo) => void;
+      timing?: CodeModeTiming;
     }
   >();
 
@@ -2159,6 +2182,22 @@ export class CoreToolScheduler {
       },
     });
     this.nestedToolScheduler = scheduler;
+    scheduler.toolTimingSink = ({ call_id, started_at_ms, duration_ms }) => {
+      if (call_id && started_at_ms !== undefined && duration_ms > 0) {
+        this.nestedResolvers
+          .get(call_id)
+          ?.timing?.children.push([started_at_ms, started_at_ms + duration_ms]);
+      }
+    };
+    scheduler.batchHookTimingSink = (calls, range) => {
+      const reported = new Set<CodeModeTiming>();
+      for (const { request } of calls) {
+        const timing = this.nestedResolvers.get(request.callId)?.timing;
+        if (!timing || reported.has(timing)) continue;
+        timing.unallocated.push(range);
+        reported.add(timing);
+      }
+    };
     scheduler.hookContextSink = (request, context) => {
       const parentCallId = request.parentCallId;
       // Only a parent still executing can deliver it; a late nested call
@@ -2208,12 +2247,25 @@ export class CoreToolScheduler {
       source: 'code_mode',
       goalContext: parent.goalContext,
     };
+    const timing = this.codeModeTimings.get(parent);
     const settled = new Promise<CodeModeToolResult>((resolve, reject) => {
-      this.nestedQueue.push({ request, signal, resolve, reject, onResult });
+      this.nestedQueue.push({
+        request,
+        signal,
+        resolve,
+        reject,
+        onResult,
+        timing,
+      });
       if (this.nestedFlushScheduled) return;
       this.nestedFlushScheduled = true;
       setTimeout(() => this.flushNestedQueue(), CODE_MODE_BATCH_WINDOW_MS);
     });
+    if (timing) {
+      timing.pending++;
+      const remove = () => timing.pending--;
+      void settled.then(remove, remove);
+    }
     if (this.schedulerOptions.waitForNestedToolSettlement && owner) {
       this.pendingNestedTools.set(settled, owner);
       const remove = () => this.pendingNestedTools.delete(settled);
@@ -2251,6 +2303,7 @@ export class CoreToolScheduler {
           entry.reject(error);
         },
         onResult: entry.onResult,
+        timing: entry.timing,
       });
     }
     void runWithoutToolCallRuntime(() =>
@@ -6587,6 +6640,7 @@ export class CoreToolScheduler {
     let executionStatus: ToolExecutionStatus = 'not_started';
     let executionSettled = false;
     let execSpan: Span | undefined;
+    let codeModeTiming: CodeModeTiming | undefined;
     const cancelIfFinished = (
       message = cancelledAfterCompletionMessage(signal),
     ): boolean => {
@@ -6677,6 +6731,23 @@ export class CoreToolScheduler {
         ) ??
         inheritedTodoWorkChainId ??
         scheduledCall.request.prompt_id;
+      const startInvocation = () => {
+        executionStartedAt = performance.now();
+        try {
+          this.schedulerOptions.onToolExecutionStarted?.(callId, Date.now());
+        } catch (error) {
+          debugLogger.warn('Tool lifecycle start observer failed:', error);
+        }
+        if (canonicalName === ToolNames.EXEC) {
+          codeModeTiming = {
+            startTime: Date.now(),
+            pending: 0,
+            children: [],
+            unallocated: [],
+          };
+          this.codeModeTimings.set(scheduledCall.request, codeModeTiming);
+        }
+      };
 
       if (invocation instanceof ShellToolInvocation) {
         const setPidCallback = (pid: number) => {
@@ -6729,18 +6800,7 @@ export class CoreToolScheduler {
             });
             executionStatus = 'error';
             const execute = () => {
-              executionStartedAt = performance.now();
-              try {
-                this.schedulerOptions.onToolExecutionStarted?.(
-                  callId,
-                  Date.now(),
-                );
-              } catch (error) {
-                debugLogger.warn(
-                  'Tool lifecycle start observer failed:',
-                  error,
-                );
-              }
+              startInvocation();
               return invocation.execute(
                 execSignal,
                 liveOutputCallback,
@@ -6788,18 +6848,7 @@ export class CoreToolScheduler {
             });
             executionStatus = 'error';
             const execute = () => {
-              executionStartedAt = performance.now();
-              try {
-                this.schedulerOptions.onToolExecutionStarted?.(
-                  callId,
-                  Date.now(),
-                );
-              } catch (error) {
-                debugLogger.warn(
-                  'Tool lifecycle start observer failed:',
-                  error,
-                );
-              }
+              startInvocation();
               return invocation.execute(
                 execSignal,
                 liveOutputCallback,
@@ -6876,6 +6925,7 @@ export class CoreToolScheduler {
       } else {
         toolResult = await promise;
       }
+      if (codeModeTiming) codeModeTiming.endTime = Date.now();
       producerToolResult = toolResult;
       if (toolResult.hookStopReason !== undefined) {
         this.hookStopReasons.set(callId, toolResult.hookStopReason);
@@ -8128,6 +8178,7 @@ export class CoreToolScheduler {
         );
       }
     } catch (executionError: unknown) {
+      if (codeModeTiming) codeModeTiming.endTime ??= Date.now();
       const errorMessage =
         executionError instanceof Error
           ? executionError.message
@@ -8449,9 +8500,20 @@ export class CoreToolScheduler {
           const batchParentSpan = this.postToolBatchSpanCallId
             ? this.toolSpans.get(this.postToolBatchSpanCallId)
             : undefined;
-          const batchHookResult = await (batchParentSpan
-            ? runInToolSpanContext(batchParentSpan, fireBatchHook)
-            : fireBatchHook());
+          const hookTimingSink = this.batchHookTimingSink;
+          const hookStartedAt = hookTimingSink ? Date.now() : undefined;
+          let batchHookResult: Awaited<ReturnType<typeof fireBatchHook>>;
+          try {
+            batchHookResult = await (batchParentSpan
+              ? runInToolSpanContext(batchParentSpan, fireBatchHook)
+              : fireBatchHook());
+          } finally {
+            // The child tool durations end before this hook, yet the
+            // waiting exec includes it. Prompt hooks can log their own API calls.
+            if (hookStartedAt !== undefined) {
+              hookTimingSink?.(completedCalls, [hookStartedAt, Date.now()]);
+            }
+          }
 
           // Order matters: stop replaces the last response, so append
           // additionalContext only after the stop decision is applied.
@@ -8615,12 +8677,36 @@ export class CoreToolScheduler {
             recovery,
           );
           this.runtimeContentGeneratorViews.delete(call.request.callId);
+          const timing = this.codeModeTimings.get(call.request);
+          this.codeModeTimings.delete(call.request);
           // A call its owner refused to launch never ran.
           if (
             !this.launchRefusedCallIds.delete(call.request.callId) &&
             ownsTelemetry
           ) {
-            logToolCall(this.config, new ToolCallEvent(call, this.config));
+            const event = new ToolCallEvent(call, this.config);
+            // A cancelled parent can publish before a child that still owns
+            // an overlapping interval. Leave those calls unclassified.
+            if (
+              timing?.endTime !== undefined &&
+              timing.pending === 0 &&
+              event.started_at_ms !== undefined
+            ) {
+              Object.assign(
+                event,
+                getToolDurationAttribution(
+                  [
+                    event.started_at_ms,
+                    event.started_at_ms + event.duration_ms,
+                  ],
+                  [timing.startTime, timing.endTime],
+                  timing.children,
+                  timing.unallocated,
+                ),
+              );
+            }
+            logToolCall(this.config, event);
+            this.toolTimingSink?.(event);
           }
         }
 

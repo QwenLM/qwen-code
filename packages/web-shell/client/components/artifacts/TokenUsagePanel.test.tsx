@@ -1142,6 +1142,19 @@ describe('TokenUsagePanel', () => {
     expect(container.innerHTML).not.toMatch(/NaN|Infinity/);
   });
 
+  it('rounds the two legend shares to a combined 100 percent', async () => {
+    const stats = statsFixture();
+    stats.models['qwen-plus::hybrid']!.api.totalLatencyMs = 1_000;
+    stats.models['qwen-max::auto']!.api.totalLatencyMs = 0;
+    stats.tools.byName = { edit: toolStats(1, 15_000) };
+    const time = section(await renderLoaded(stats), 'time');
+
+    expect(legend(time)).toEqual(['API 1.0s · 6.3%', 'Tools 15.0s · 93.7%']);
+    expect(time.querySelector('[role="img"]')?.getAttribute('aria-label')).toBe(
+      'API 6.3% · Tools 93.7%',
+    );
+  });
+
   it('shows the five longest time rows until asked for the rest', async () => {
     const stats = statsFixture();
     stats.tools.byName = Object.fromEntries(

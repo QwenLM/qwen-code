@@ -1485,15 +1485,33 @@ describe('UiTelemetryService', () => {
         toolEvent(exec, { duration_overlap_ms: 6_000 }),
         SESSION_A,
       );
+      service.addEvent(
+        toolEvent(exec, { duration_attributed_ms: 2_000 }),
+        SESSION_A,
+      );
+      service.addReplayedEvent(
+        toolEvent(exec, {
+          duration_attributed_ms: 1_000,
+          duration_overlap_ms: 3_000,
+        }),
+        SESSION_A,
+      );
+      service.addEvent(
+        toolEvent(exec, {
+          duration_attributed_ms: 3_000,
+          duration_overlap_ms: 3_000,
+        }),
+        SESSION_A,
+      );
 
       expect(service.getMetricsForSession(SESSION_A).tools).toMatchObject({
-        totalCalls: 4,
-        totalDurationMs: 20_000,
+        totalCalls: 7,
+        totalDurationMs: 35_000,
         byName: {
           exec: {
-            count: 4,
-            durationMs: 20_000,
-            timing: { attributedMs: 6_000, overlapMs: 4_000 },
+            count: 7,
+            durationMs: 35_000,
+            timing: { attributedMs: 9_000, overlapMs: 7_000 },
           },
         },
       });

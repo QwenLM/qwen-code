@@ -54944,6 +54944,7 @@ describe('Session', () => {
                 status,
                 duration_ms: 55,
                 duration_overlap_ms: 40,
+                duration_attributed_ms: 15,
               }),
             ]),
           );
@@ -54951,8 +54952,13 @@ describe('Session', () => {
       );
 
       it('records zero overlap when Code Mode calls no tools', async () => {
+        let now = Date.now();
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
         const log = vi.spyOn(core, 'logToolCall').mockImplementation(() => {});
-        await runCode([], async () => 'done');
+        await runCode([], async () => {
+          now += 5_000;
+          return 'done';
+        });
 
         expect(log).toHaveBeenCalledWith(
           mockConfig,
@@ -54960,6 +54966,7 @@ describe('Session', () => {
             call_id: 'exec-parent',
             status: 'success',
             duration_overlap_ms: 0,
+            duration_attributed_ms: 5_000,
           }),
         );
       });
