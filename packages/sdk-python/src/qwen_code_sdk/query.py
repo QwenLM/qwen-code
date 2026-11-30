@@ -123,6 +123,8 @@ class Query:
             if self._started:
                 return
             await self._transport.start()
+            if self._closed:
+                raise RuntimeError("Query is closed")
             self._router_task = asyncio.create_task(self._message_router())
             self._initialize_task = asyncio.create_task(self._initialize())
 
@@ -135,6 +137,8 @@ class Query:
             self._started = True
 
     async def _initialize(self) -> None:
+        if self._closed or self._terminal_event_sent:
+            return
         try:
             payload: dict[str, Any] = {"hooks": None}
             external_servers: dict[str, dict[str, Any]] = {}
@@ -183,7 +187,7 @@ class Query:
         try:
             assert isinstance(self._prompt, str)
             await self._wait_initialized()
-            if self._closed:
+            if self._closed or self._terminal_event_sent:
                 return
             message: SDKUserMessage = {
                 "type": "user",
@@ -518,7 +522,7 @@ class Query:
                 raise RuntimeError("Query is closed")
 
             await self._wait_initialized()
-            if self._closed:
+            if self._closed or self._terminal_event_sent:
                 return
 
             async for message in messages:
@@ -633,7 +637,12 @@ class Query:
         bridges = list(self._mcp_bridges.values())
         self._mcp_bridges.clear()
         if bridges:
-            await asyncio.gather(*(bridge.close() for bridge in bridges))
+            outcomes = await asyncio.gather(
+                *(bridge.close() for bridge in bridges), return_exceptions=True
+            )
+            for outcome in outcomes:
+                if isinstance(outcome, Exception):
+                    raise outcome
 
     async def close(self) -> None:
         if self._closed:
@@ -664,8 +673,15 @@ class Query:
         if self._terminal_event_sent:
             return
         self._terminal_event_sent = True
-        await self._close_mcp_bridges()
-        await self._message_queue.put(_DONE)
+        self._cancel_event.set()
+        self._fail_pending_control_requests(RuntimeError("CLI stream ended"))
+        try:
+            await self._cancel_incoming_control_requests()
+            await self._close_mcp_bridges()
+        except Exception as exc:
+            self._message_queue.put_nowait(exc)
+        finally:
+            self._message_queue.put_nowait(_DONE)
 
     async def _finish_with_error(self, exc: Exception) -> None:
         if self._terminal_event_sent:
@@ -675,11 +691,19 @@ class Query:
         self._failed = True
         self._cancel_event.set()
         self._fail_pending_control_requests(exc)
-        await self._cancel_incoming_control_requests()
-        await self._close_mcp_bridges()
-        await self._transport.close()
-        await self._message_queue.put(exc)
-        await self._message_queue.put(_DONE)
+        try:
+            for cleanup in (
+                self._cancel_incoming_control_requests,
+                self._close_mcp_bridges,
+                self._transport.close,
+            ):
+                # A cleanup failure must not mask the original stream error
+                # or stop the remaining cleanup steps.
+                with contextlib.suppress(Exception):
+                    await cleanup()
+        finally:
+            self._message_queue.put_nowait(exc)
+            self._message_queue.put_nowait(_DONE)
 
     def __aiter__(self) -> Query:
         return self

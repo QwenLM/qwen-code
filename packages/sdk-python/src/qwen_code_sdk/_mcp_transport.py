@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from typing import Any
 
 from anyio import (
@@ -43,7 +44,14 @@ class SdkMcpBridge:
             else:
                 try:
                     result = await registered[name].handler(arguments)
-                    return types.CallToolResult.model_validate(result)
+                    parsed = types.CallToolResult.model_validate(result)
+                    # The MCP server encodes the result after this handler returns.
+                    # Check it here so a bad result cannot shut down the server.
+                    json.dumps(
+                        parsed.model_dump(mode="json", exclude_none=True),
+                        allow_nan=False,
+                    )
+                    return parsed
                 except Exception:
                     # Exceptions may contain tokens or other application internals.
                     message = "SDK MCP tool handler failed"

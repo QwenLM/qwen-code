@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -66,5 +68,20 @@ def test_mcp_deadline_must_be_finite_and_positive(timeout: float) -> None:
 
 
 def test_mcp_deadline_matches_existing_cli_default() -> None:
-    assert TimeoutOptions().mcp_request == 30.0
+    controller = (
+        Path(__file__).resolve().parents[4]
+        / "packages/cli/src/nonInteractive/control/controllers/sdkMcpController.ts"
+    )
+    if not controller.is_file():
+        pytest.skip("CLI source is not included in this SDK checkout")
+    deadline = re.search(
+        r"^const MCP_REQUEST_TIMEOUT = ([0-9_]+);",
+        controller.read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+    assert deadline is not None, "CLI MCP deadline is missing"
+    assert TimeoutOptions().mcp_request * 1000 == int(deadline[1])
+
+
+def test_mcp_deadline_can_be_overridden() -> None:
     assert TimeoutOptions.from_mapping({"mcp_request": 0.25}).mcp_request == 0.25

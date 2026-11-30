@@ -127,6 +127,11 @@ class ProcessTransport:
         if self._options.debug or self._options.stderr is not None:
             self._stderr_task = asyncio.create_task(self._forward_stderr())
 
+        if self._closed:
+            # close() ran while process creation was pending and had no child yet.
+            await self._close_process()
+            raise RuntimeError("Transport is closed")
+
     async def _forward_stderr(self) -> None:
         if self._process is None or self._process.stderr is None:
             return
@@ -218,7 +223,9 @@ class ProcessTransport:
             return
 
         self._closed = True
+        await self._close_process()
 
+    async def _close_process(self) -> None:
         if self._process is None:
             return
 

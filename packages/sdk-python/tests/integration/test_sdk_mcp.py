@@ -123,6 +123,16 @@ result = exchange("call", {
     },
 })
 assert result["id"] == 3, result
+if prompt["message"]["content"] == "bad-structured-result":
+    assert result["result"]["isError"] is True, result
+    recovery = exchange("recover", {
+        "id": 4,
+        "method": "tools/call",
+        "params": {"name": "lookup", "arguments": {"number": 43}},
+    })
+    assert recovery["result"]["content"] == [
+        {"type": "text", "text": "order 43: shipped"},
+    ], recovery
 send({
     "type": "result", "subtype": "success", "is_error": False,
     "session_id": "fixture",
@@ -140,7 +150,14 @@ def fake_mcp_cli(tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize(
-    "case", ["success", "handler-exception", "handler-result", "bad-input"]
+    "case",
+    [
+        "success",
+        "handler-exception",
+        "handler-result",
+        "bad-input",
+        "bad-structured-result",
+    ],
 )
 async def test_python_sdk_calls_embedded_tool_over_cli_control_pipe(
     fake_mcp_cli: Path, case: str
@@ -167,7 +184,11 @@ async def test_python_sdk_calls_embedded_tool_over_cli_control_pipe(
                 "isError": True,
                 "structuredContent": {"reason": "offline"},
             }
-        return {"content": [{"type": "text", "text": "order 42: shipped"}]}
+        if case == "bad-structured-result" and args["number"] == 42:
+            return {"content": [], "structuredContent": {"row": object()}}
+        return {
+            "content": [{"type": "text", "text": f"order {args['number']}: shipped"}]
+        }
 
     @sdk.tool("total", "Fixture bill", {"type": "object"})
     async def total(args: dict[str, Any]) -> dict[str, Any]:
@@ -192,6 +213,13 @@ async def test_python_sdk_calls_embedded_tool_over_cli_control_pipe(
     final = next(message for message in messages if sdk.is_sdk_result_message(message))
     payload = json.loads(final["result"])
     assert bills == [{}]
+    if case == "bad-structured-result":
+        assert calls == [42, 43]
+        assert payload["isError"] is True
+        assert payload["content"] == [
+            {"type": "text", "text": "SDK MCP tool handler failed"}
+        ]
+        return
     assert calls == ([] if case == "bad-input" else [42])
     if case == "handler-result":
         assert payload["isError"] is True
