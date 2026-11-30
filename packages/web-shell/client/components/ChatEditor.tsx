@@ -238,6 +238,26 @@ function collectDroppedFiles(dataTransfer: DataTransfer): File[] {
   return files;
 }
 
+// A click that follows an activating click on a composer button within this
+// window is ignored. It covers the second click of a double-click and the
+// clicks key auto-repeat produces, and lets a deliberate later click through
+// even while the browser still counts it as part of the same multi-click.
+export const COMPOSER_CLICK_WINDOW_MS = 500;
+
+/** Enter with Shift, Alt, Ctrl or Meta: the composer's newline shortcuts. */
+function isModifiedEnter(event: {
+  key: string;
+  shiftKey: boolean;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+}): boolean {
+  return (
+    event.key === 'Enter' &&
+    (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey)
+  );
+}
+
 const ACTIVE_TOOLBAR_ACTIONS = [
   'approvalMode',
   'plan',
@@ -2978,6 +2998,14 @@ export const ChatEditor = memo(
         if (pressWasTouchRef.current) event.preventDefault();
       },
     };
+    // `event.detail > 1` would drop every click of a rapid burst, so the
+    // duplicate-activation guard is a short window after the last activating
+    // click on either composer button.
+    const lastActivationAtRef = useRef<number | null>(null);
+    const withinClickWindow = () =>
+      lastActivationAtRef.current !== null &&
+      performance.now() - lastActivationAtRef.current <
+        COMPOSER_CLICK_WINDOW_MS;
     const [mobileFocused, setMobileFocused] = useState(false);
     const [expandedEditor, setExpandedEditor] = useState(false);
     const expandedSelectionRef = useRef<[number, number]>([0, 0]);
@@ -4810,18 +4838,19 @@ export const ChatEditor = memo(
                   {...touchDownGuard}
                   aria-label={t('composerMobile.stop')}
                   onKeyDown={(event) => {
-                    // A held key must not repeat the cancel, and Shift+Enter
-                    // is the composer's newline shortcut: neither stops here.
+                    // A held key must not repeat the cancel, and a modified
+                    // Enter is the composer's newline shortcut: neither stops.
                     if (
-                      (event.repeat || event.shiftKey) &&
-                      (event.key === 'Enter' || event.key === ' ')
+                      (event.key === 'Enter' || event.key === ' ') &&
+                      (event.repeat || isModifiedEnter(event))
                     ) {
                       event.preventDefault();
                     }
                   }}
                   onClick={(event) => {
                     event.stopPropagation();
-                    if (event.detail > 1) return;
+                    if (withinClickWindow()) return;
+                    lastActivationAtRef.current = performance.now();
                     onCancel?.();
                   }}
                 >
@@ -4846,21 +4875,22 @@ export const ChatEditor = memo(
               data-web-shell-composer-submit
               {...touchDownGuard}
               onKeyDown={(event) => {
-                // A held key must not repeat the press. In the stop role
-                // Shift+Enter is the composer's newline shortcut, so it
+                // A held key must not repeat the press. In the stop role a
+                // modified Enter is the composer's newline shortcut, so it
                 // never cancels the turn.
                 if (
-                  (event.repeat || (stopAffordance && event.shiftKey)) &&
-                  (event.key === 'Enter' || event.key === ' ')
+                  (event.key === 'Enter' || event.key === ' ') &&
+                  (event.repeat || (stopAffordance && isModifiedEnter(event)))
                 ) {
                   event.preventDefault();
                 }
               }}
               onClick={(e) => {
                 e.stopPropagation();
-                if (submitLoading || e.detail > 1) {
+                if (submitLoading || withinClickWindow()) {
                   return;
                 }
+                lastActivationAtRef.current = performance.now();
                 if (stopAffordance) {
                   onCancel?.();
                   return;
