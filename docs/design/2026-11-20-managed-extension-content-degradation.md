@@ -87,9 +87,9 @@ Out of scope:
 ### TS runtime and contract
 
 - `ManagedExtensionPreparedPackage` and `ManagedExtensionPackageView` gain an
-  optional `degradedComponents?: readonly ('mcp' | 'hooks')[]`. The field is
-  omitted when empty; when present it is in canonical order `['mcp', 'hooks']`
-  filtered by presence, with no duplicates.
+  optional `degradedComponents?: readonly ('agents' | 'mcp' | 'hooks')[]`.
+  The field is omitted when empty; when present it is in canonical order
+  `['agents', 'mcp', 'hooks']` filtered by presence, with no duplicates.
 - `prepare()` drops the whole-package throw. `preparedView()` derives the field
   per package: without `stage`, a package with non-empty
   `contributions.mcpServers` degrades `mcp`, and non-empty `contributions.hooks`
@@ -99,7 +99,7 @@ Out of scope:
   the derivation is a pure function of `stage` presence plus contributions, so
   restart and re-prepare reproduce the identical view.
 - The bundle parser accepts `degradedComponents` as an optional package-view
-  key, validates values (unique members of `{mcp, hooks}`), and normalizes to
+  key, validates values (unique members of `{agents, mcp, hooks}`), and normalizes to
   canonical order.
 - The harness `prepare()` copies the field from each prepared package into the
   published bundle package view.
@@ -129,8 +129,8 @@ Out of scope:
   is `corrupt()`.
 - The published OpenAPI contract declares the field:
   `ManagedExtensionManagementSnapshot` gains an optional `degradedComponents`
-  object (`maxProperties: 32`, values arrays of `mcp`/`hooks` with
-  `maxItems: 2`, `uniqueItems: true`), keeping the schema
+  object (`maxProperties: 32`, values arrays of `agents`/`mcp`/`hooks` with
+  `maxItems: 3`, `uniqueItems: true`), keeping the schema
   `additionalProperties: false` honest for every public and WebShell
   extension-management operation that serves the snapshot. WebShell types are
   regenerated from the repository root

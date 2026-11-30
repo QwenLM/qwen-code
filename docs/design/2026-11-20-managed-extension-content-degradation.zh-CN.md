@@ -75,16 +75,16 @@ context, mcp, hooks, settings`）；拒绝是运行时策略门，不是编译�
 ### TS 运行时与契约
 
 - `ManagedExtensionPreparedPackage` 与 `ManagedExtensionPackageView` 增加可选
-  `degradedComponents?: readonly ('mcp' | 'hooks')[]`。为空时省略该字段；存在时
-  按规范顺序 `['mcp', 'hooks']` 依存在性过滤，无重复。
+  `degradedComponents?: readonly ('agents' | 'mcp' | 'hooks')[]`。为空时省略该字段；存在时
+  按规范顺序 `['agents', 'mcp', 'hooks']` 依存在性过滤，无重复。
 - `prepare()` 删除整包 throw。`preparedView()` 按包推导该字段：无 `stage` 时，
   `contributions.mcpServers` 非空的包降级 `mcp`，`contributions.hooks` 非空的包
   降级 `hooks`。持久化 receipt 保留完整编译产物不变，因此 exact re-prepare 的
   逐包比对（`Prepared extension package drifted.`）与 catalog 比对保持绿；推导
   是 `stage` 存在性 + contributions 的纯函数，重启与 re-prepare 复现完全相同的
   视图。
-- bundle parser 接受 `degradedComponents` 作为包视图可选键，校验取值（`{mcp,
-hooks}` 内无重复成员），并归一化为规范顺序。
+- bundle parser 接受 `degradedComponents` 作为包视图可选键，校验取值（`{agents,
+mcp, hooks}` 内无重复成员），并归一化为规范顺序。
 - harness `prepare()` 把该字段从每个 prepared 包拷贝进发布的 bundle 包视图。
 - 工具 profile 准入门判断的是实际将被服务的内容：无 `stage` 时，两个 prepare
   调用点（新鲜与 exact re-prepare）都校验去掉惰性 `mcpServers`/`hooks` 后的
@@ -104,9 +104,10 @@ hooks}` 内无重复成员），并归一化为规范顺序。
   为规范顺序 `['mcp', 'hooks']`，使 API 边界无论提交顺序如何都确定；畸形已提交
   bundle 判 `corrupt()`。
 - 已发布 OpenAPI 契约声明该字段：`ManagedExtensionManagementSnapshot` 增加可选
-  `degradedComponents` 对象（`maxProperties: 32`，值为 `mcp`/`hooks` 数组、
-  `maxItems: 2`、`uniqueItems: true`），使该 schema 的 `additionalProperties:
-false` 对每个服务 snapshot 的公开与 WebShell 扩展管理操作保持诚实。WebShell
+  `degradedComponents` 对象（`maxProperties: 32`，值为 `agents`/`mcp`/`hooks`
+  数组、`maxItems: 3`、`uniqueItems: true`），使该 schema 的
+  `additionalProperties: false` 对每个服务 snapshot 的公开与 WebShell 扩展管理
+  操作保持诚实。WebShell
   类型从仓库根重新生成
   （`npm run generate:managed-agent-api --workspace=packages/web-shell`），并新增
   提交降级 active bundle 的契约用例，使 `ManagedAgentApiContractTest` 对降级响应
