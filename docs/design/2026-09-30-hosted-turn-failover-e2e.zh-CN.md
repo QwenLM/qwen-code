@@ -84,8 +84,9 @@ Workspace 绑定文件工具会话的公开准入，但在打包栈上实际运�
   不需要 W0e 的回收能力。该支路只崩溃 Broker 进程，并持久登记它的 Runtime worker，使替换后的
   Broker 能核对已持久化的 Workspace 绑定，而不是反复读到空的进程登记直到
   `runtime_preparation_timeout`。runner 只在 Linux 上为它开启 `durable-local-process`，
-  在其他平台上以自己的明确报错拒绝，并把崩溃方式与该开关钉住，使持久支路不能静默回退到
-  整棵进程树的崩溃。
+  在其他平台上以自己的明确报错拒绝，并把崩溃方式钉住，使 Linux 上的支路不能静默回退到
+  整棵进程树的崩溃。接管本身由该 lane 的行为作证，而不是靠表里的一行：这条支路不执行工具，
+  两轮 Turn 都不会写 `ma_runtime_session`。
 - **E2E 把 Workspace 准入当部署数据种子化**（registry 行、access 授权、Broker mount），并在
   两个 Spring owner 上都开启 `harness.workspace-files-enabled` 与可信 actor 头。物理副作用是
   固定的 `write_file`；恰好一次断言由持久执行记录、dispatch generation 与模型请求次数承载，

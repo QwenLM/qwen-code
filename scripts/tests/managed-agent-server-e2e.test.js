@@ -2886,16 +2886,18 @@ describe('managed-agent-server e2e runner', () => {
     expect(source).toContain(
       'const runtimeTakeover = inflightFailover || continuationFailover;',
     );
+    // Every pin here tolerates a formatter reflow: the contract is the
+    // predicate, not the line break the printer chose.
     expect(
       source.match(
-        /if \(runtimeTakeover && !harnessOnly && process\.platform !== 'linux'\)/,
+        /if \(\s*runtimeTakeover &&\s*!harnessOnly &&\s*process\.platform !== 'linux'\s*\)/,
       ),
       'only orphaned Runtime takeover modes must require Linux',
     ).not.toBeNull();
     expect(
       source,
       'long-answer failover must not silently skip durable registration off Linux',
-    ).toMatch(/if \(bigOutput && process\.platform !== 'linux'\)/);
+    ).toMatch(/if \(\s*bigOutput &&\s*process\.platform !== 'linux'\s*\)/);
     expect(
       source.match(
         /QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY:\s*'false'/g,
@@ -2903,23 +2905,23 @@ describe('managed-agent-server e2e runner', () => {
       'both Spring launch sites must pin trusted reboot recovery off',
     ).toHaveLength(2);
     // Long-answer and Runtime takeover are the only durable modes, and both
-    // stay Linux-gated; the expression's line breaks are not the contract.
+    // stay Linux-gated.
     expect(
       source.match(
-        /=\s*\(bigOutput \|\| runtimeTakeover\) && process\.platform === 'linux';/,
+        /=\s*\(\s*bigOutput \|\|\s*runtimeTakeover\s*\) &&\s*process\.platform === 'linux';/,
       ),
       'long-answer failover must durably register its Workspace Runtime',
     ).not.toBeNull();
     expect(
       source.match(
-        /QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:\s*String\(durableLocalProcess\),/g,
+        /QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:\s*String\(\s*durableLocalProcess,?\s*\),/g,
       ),
       'both Spring launch sites must use the same durable local-process setting',
     ).toHaveLength(2);
     expect(
       source,
       'durable failover must preserve the Runtime worker during Broker replacement',
-    ).toMatch(/durableLocalProcess\s*\?\s*crashProcess\(spring\.child,/);
+    ).toMatch(/durableLocalProcess\s*\?\s*crashProcess\(\s*spring\.child,/);
   });
 
   // The frozen control-plane arm proves #12952 Q2's binding half only if the

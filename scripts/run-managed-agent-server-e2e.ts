@@ -286,7 +286,7 @@ const workspaceTurns = runtimeTakeover || bigOutput;
 // asserts, and off Linux the runner would silently drop it; fail loud instead.
 if (bigOutput && process.platform !== 'linux') {
   throw new Error(
-    '--big-output requires Linux: the adoption it asserts needs durable local-process registration, which the runner only enables on Linux, so off Linux the scenario cannot exercise the adoption path. Run it in the Hosted failover E2E job or a Linux container.',
+    '--big-output requires Linux: durable local-process registration, which the long-answer failover needs, is only enabled there, so the mode cannot run off Linux. Run it in the Hosted failover E2E job or a Linux container.',
   );
 }
 const durableLocalProcess =

@@ -120,8 +120,10 @@ takeover is implemented for contract completeness but has no E2E mode.
   replacement Broker reconciles the persisted Workspace binding instead of
   retrying an empty process registry into `runtime_preparation_timeout`. The
   runner enables `durable-local-process` for it only on Linux, refuses other
-  platforms with its own explicit error, and keeps the crash and the flag
-  pinned so the durable arm cannot silently fall back to the whole-tree crash.
+  platforms with its own explicit error, and keeps the crash choice pinned so
+  the Linux arm cannot silently fall back to the whole-tree crash. The
+  adoption itself is witnessed by the lane, not by a table row: the arm drives
+  no tools, so neither Turn writes `ma_runtime_session`.
 - **The E2E seeds Workspace admission as deployment data** (registry row,
   access grant, Broker mount) and enables `harness.workspace-files-enabled`
   plus the trusted-actor header on both Spring owners. The physical side effect
