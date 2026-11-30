@@ -863,6 +863,8 @@ describe('SDK Java self-hosted workflow guards', () => {
       expect(seeds.map(([name]) => name).sort()).toEqual([
         'event-transport-broker',
         'event-transport-multi-node',
+        'hosted-failover-e2e',
+        'hosted-harness-mysql',
         'mysql-integration',
         'test',
       ]);
@@ -873,8 +875,11 @@ describe('SDK Java self-hosted workflow guards', () => {
         );
         const end = expandedRun.indexOf('\nmvn --batch-mode', start);
         expect(start, name).toBeGreaterThan(-1);
-        expect(end, name).toBeGreaterThan(start);
-        const seed = expandedRun.slice(start, end);
+        if (!name.startsWith('hosted-')) {
+          expect(end, name).toBeGreaterThan(start);
+        }
+        const seed =
+          end < 0 ? expandedRun.slice(start) : expandedRun.slice(start, end);
         expect(seed, name).toContain(
           'find -P "${RUNNER_TEMP}/m2-repo" -xdev -depth',
         );
@@ -1552,7 +1557,7 @@ describe('SDK Java self-hosted workflow guards', () => {
         const seedLines = lines.slice(seedAt, seedOnly ? undefined : mvn);
         // The release lane's seed sits inside an `if` whose closing `fi`
         // precedes its first Maven run; the slice runs the body alone.
-        if (seedLines.at(-1)?.trim() === 'fi') seedLines.pop();
+        if (!seedOnly && seedLines.at(-1)?.trim() === 'fi') seedLines.pop();
         const seed = seedLines.join('\n');
         const dir = mkdtempSync(join(tmpdir(), 'sdk-java-seed-'));
         const home = join(dir, 'home');
@@ -6132,9 +6137,7 @@ exec /usr/bin/find "$@"
       const seed = steps.find((step) =>
         step.run?.includes('maven-cache-seed.sh'),
       );
-      // Both legs seed: the hosted fallback reads its setup-java cache
-      // instead of cold-resolving, and the pre-helper release refs recover.
-      expect(seed.if).toBeUndefined();
+      expect(seed.if).toBe("${{ runner.environment == 'self-hosted' }}");
       expect(seed.run).toContain('source "${seed_helper}"');
       const mavenSteps = steps.filter((step) => step.run?.includes('mvn '));
       expect(mavenSteps).toHaveLength(name === 'hosted-harness-mysql' ? 5 : 2);

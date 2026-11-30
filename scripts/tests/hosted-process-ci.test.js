@@ -781,9 +781,8 @@ describe('Hosted real-process gates', () => {
     // Thirty deterministic E2E arms at 10 each plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
     // bound-session rig at 10; the capped MySQL tool staging at 10; the
-    // MySQL container start at 5 (its image pull can outlast a loaded
-    // host's uncapped allowance).
-    ['hosted-failover-e2e', 335, 350, 15],
+    // allowance is ~13 minutes of setup plus 2.
+    ['hosted-failover-e2e', 330, 345, 15],
   ])(
     'keeps the %s job ceiling above its summed step ceilings',
     (name, steps, ceiling, allowance) => {
@@ -842,16 +841,14 @@ describe('Hosted real-process gates', () => {
       /-f packages\/managed-agent-server\/pom\.xml\s+-DskipTests package$/,
     );
     const install = job.steps.findIndex(
-      (step) => step.name === 'Stage MySQL binaries for the failover E2E',
+      (step) => step.name === 'Install MySQL binaries for the failover E2E',
     );
     expect(bundle).toBeGreaterThan(-1);
     expect(job.steps[bundle].run).not.toContain('--ignore-scripts');
     expect(sdk).toBeGreaterThan(bundle);
     expect(pack).toBeGreaterThan(sdk);
     expect(install).toBeGreaterThan(pack);
-    // The staging step and the container start run on both legs; only the
-    // build steps ahead of them are unconditional.
-    for (const step of [bundle, sdk, pack]) {
+    for (const step of [bundle, sdk, pack, install]) {
       expect(job.steps[step].if).toBeUndefined();
       expect(job.steps[step]['continue-on-error']).toBeUndefined();
     }
@@ -891,12 +888,12 @@ describe('Hosted real-process gates', () => {
     // under the same bound, so a rig flake cannot skip the remaining setup
     // and arms, and a failed install does not run it against a missing dist.
     const install = job.steps.findIndex(
-      (s) => s.name === 'Stage MySQL binaries for the failover E2E',
+      (s) => s.name === 'Install MySQL binaries for the failover E2E',
     );
     expect(install).toBeGreaterThan(-1);
     expect(job.steps.indexOf(step)).toBeGreaterThan(install);
     expect(step.if).toBe(
-      "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' && steps.failover_mysql.outcome == 'success' }}",
+      "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}",
     );
   });
 
@@ -905,7 +902,7 @@ describe('Hosted real-process gates', () => {
     (stepName, script, flags) => {
       const job = java.jobs['hosted-failover-e2e'];
       const install = job.steps.find(
-        (step) => step.name === 'Stage MySQL binaries for the failover E2E',
+        (step) => step.name === 'Install MySQL binaries for the failover E2E',
       );
       const step = job.steps.find((s) => s.name === stepName);
       expect(step, stepName).toBeDefined();
@@ -919,7 +916,7 @@ describe('Hosted real-process gates', () => {
       // An earlier arm's failure must not skip this one; a failed setup
       // step still does, through the install step's outcome.
       expect(step.if, stepName).toBe(
-        "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' && steps.failover_mysql.outcome == 'success' }}",
+        "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}",
       );
       expect(step['continue-on-error'], stepName).toBeUndefined();
       // A renamed or deleted npm script would leave the step failing for
@@ -1149,7 +1146,7 @@ describe('Hosted real-process gates', () => {
       'Set up Maven (self-hosted)',
       'Set up Node.js 22 (hosted)',
       'Use pre-installed Node.js (self-hosted)',
-      'Seed the job-local Maven repository',
+      'Seed the job-local Maven repository (self-hosted)',
     ]);
     const conditioned = setup
       .filter((step) => 'if' in step && !runnerSetup.has(step.name))
@@ -1323,7 +1320,7 @@ describe('Hosted real-process gates', () => {
     const job = java.jobs['hosted-failover-e2e'];
     const step = job.steps.find(
       (candidate) =>
-        candidate.name === 'Stage MySQL binaries for the failover E2E',
+        candidate.name === 'Install MySQL binaries for the failover E2E',
     );
     expect(step.run).toContain(
       'docker create --name "${container}" mysql:8.4.6',
@@ -1340,38 +1337,23 @@ describe('Hosted real-process gates', () => {
       '"${container}:/usr/share/mysql-8.4" "${root}/usr/share/"',
     );
     expect(step.run).toContain(
-      'exec "${root}/usr/sbin/mysqld" "$@" --innodb-use-native-aio=0',
+      'test -f "${root}/usr/share/mysql-8.4/english/errmsg.sys"',
     );
+    expect(step.run).toContain(
+      'test -d "${root}/usr/share/mysql-8.4/charsets"',
+    );
+    expect(step.run).toContain('--basedir="${root}/usr"');
+    expect(step.run).toContain(
+      '--lc-messages-dir="${root}/usr/share/mysql-8.4"',
+    );
+    expect(step.run).toContain('--innodb-use-native-aio=0');
     expect(step.run).toContain(
       '--initialize-insecure --datadir="${smoke_data}"',
     );
     expect(step.run).not.toMatch(/LD_LIBRARY_PATH[^\n]*GITHUB_ENV/);
-    expect(step.run).toContain(
-      'export QWEN_E2E_MYSQL_SHARE_DIR="${root}/usr/share/mysql-8.4"',
-    );
-    // The container the arms' fixture leaves behind is reaped by its own
-    // always() step; the shared cleanup anchor then reaps the delegated
-    // cgroup root and the private tool directory.
-    const removeContainer = job.steps.find(
-      (candidate) => candidate.name === 'Remove the failover MySQL container',
-    );
-    expect(removeContainer.if).toBe('always()');
-    expect(removeContainer.run).toContain(
-      'docker rm --force "${MYSQL_CONTAINER}-server"',
-    );
     expect(job.steps.at(-1).name).toBe('Clean up Hosted failover resources');
     expect(job.steps.at(-1).if).toBe('${{ always() }}');
     expect(job.env.QWEN_E2E_EXTENSION_CGROUP_ROOT).toBeDefined();
-    const server = job.steps.find(
-      (candidate) => candidate.name === 'Start the failover MySQL container',
-    );
-    expect(server.run).toContain(
-      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin',
-    );
-    expect(server.run).toContain("--publish '127.0.0.1::3306'");
-    expect(server.run).toContain(
-      '--mount type=tmpfs,destination=/var/lib/mysql',
-    );
   });
 
   it.each(['hosted-harness-mysql', 'hosted-failover-e2e'])(
@@ -1412,22 +1394,6 @@ describe('Hosted real-process gates', () => {
     expect(cleanup.if).toBe('${{ always() }}');
     expect(cleanup.run).toContain('cgroup.kill');
     expect(cleanup.run).toContain('-depth -type d -exec rmdir -- {} +');
-  });
-
-  // InnoDB reserves its native AIO contexts at initialization, before the
-  // server the flag guards starts, so both mysqld launches must carry it.
-  it('spreads the pool arguments into both mysqld launches', () => {
-    const runner = read('scripts/run-managed-agent-server-e2e.ts');
-    const launches = [
-      ...runner.matchAll(/(?:spawnSync|start)\(\s*mysqld,\s*\[([\s\S]*?)\],/g),
-    ].map((match) => match[1]);
-    expect(launches).toHaveLength(2);
-    for (const argv of launches) {
-      expect(argv).toContain('...mysqldPoolArguments');
-    }
-    expect(
-      launches.filter((argv) => argv.includes('--initialize-insecure')),
-    ).toHaveLength(1);
   });
 
   // The Hosted*IT classes share one failsafe fork, so a case stalled to its
