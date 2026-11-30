@@ -7109,6 +7109,8 @@ describe('SDK Java pre-checkout hygiene on the ECS pool', () => {
     ['sdk-java.yml', 'test'],
     ['sdk-java.yml', 'flyway-migrations'],
     ['sdk-java.yml', 'mysql-integration'],
+    ['sdk-java.yml', 'hosted-harness-mysql'],
+    ['sdk-java.yml', 'hosted-failover-e2e'],
     ['sdk-java.yml', 'event-transport-broker'],
     ['sdk-java.yml', 'event-transport-multi-node'],
     ['sdk-java.yml', 'daemon-e2e'],
@@ -7264,7 +7266,7 @@ describe('setup-java Maven cache stays on hosted runners', () => {
     String(runsOn ?? '').includes('self-hosted'),
   );
   it('finds every pool-capable setup-java step', () => {
-    expect(poolCapable.length).toBe(6);
+    expect(poolCapable.length).toBe(8);
   });
   it.each(poolCapable)('%s caches Maven only on hosted runners', (_, step) => {
     expect(step.with?.cache).toBe(hostedOnly);
