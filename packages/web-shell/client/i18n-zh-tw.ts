@@ -3876,46 +3876,62 @@ export const ZH_TW: Record<string, MessageValue> = {
   'contextUsage.unavailable': '當前會話無法讀取上下文使用情況。',
   'contextUsage.unknown': '當前會話尚無已觀測的上下文佔用資料。',
   'tokenUsage.total': '總 Token',
-  'tokenUsage.shareTooltip': (v) => `Token 佔比：${v?.percent ?? '0.0'}%`,
   'tokenUsage.avgLatency': '平均延遲',
   'tokenUsage.firstToken': '首 token',
   'tokenUsage.generation': '生成',
   'tokenUsage.outputSpeed': '輸出速度',
   'tokenUsage.tokensPerSecond': (v) => `${v?.rate ?? ''} tok/s`,
-  'tokenUsage.valueWithRate': (v) =>
-    `${v?.count ?? 0}（${v?.percent ?? '0.0'}%）`,
-  'tokenUsage.cached': '快取',
   'tokenUsage.cachedDetail': (v) =>
     `快取：${v?.count ?? 0}（${v?.percent ?? '0.0'}%）`,
-  'tokenUsage.thoughtsDetail': (v) => `思考：${v?.count ?? 0}`,
   'tokenUsage.input': '輸入',
   'tokenUsage.inputWithCacheRate': (v) =>
     `${v?.count ?? 0}（快取率：${v?.percent ?? '0.0'}%）`,
-  'tokenUsage.loadError': 'Token 消耗載入失敗。',
+  'tokenUsage.loadError': '用量載入失敗。',
   'tokenUsage.models': '按模型',
   'tokenUsage.noData': '本會話還沒有 API 呼叫。',
-  'tokenUsage.noTools': '本會話還沒有工具呼叫。',
-  'tokenUsage.open': '會話 Token 消耗',
+  'tokenUsage.open': '會話用量與耗時',
   'tokenUsage.output': '總輸出',
   'tokenUsage.refresh': '重新整理',
-  'tokenUsage.requests': '請求',
   'tokenUsage.retry': '重試',
   'tokenUsage.agents': '按agent',
   'tokenUsage.mainAgent': '主Agent',
   'tokenUsage.thoughts': '思考',
-  'tokenUsage.title': 'Token 消耗',
-  'tokenUsage.toolRow': (v) =>
-    `${v?.count ?? 0} 次 · 成功率 ${v?.rate ?? 0}% · ${v?.duration ?? ''}`,
-  'tokenUsage.tools': '工具',
+  'tokenUsage.title': '用量與耗時',
   'tokenUsage.updatedAt': (v) => `更新於 ${v?.time ?? ''}`,
-  'tokenUsage.successRate': '成功率',
-  'tokenUsage.successRateHint': '未報錯的 API 呼叫佔比，每次重試單獨計數。',
   'tokenUsage.successDetail': (v) =>
     String(v?.failed ?? '0') === '0'
       ? `${v?.requests ?? 0} 次請求全部成功`
       : `${v?.requests ?? 0} 次請求中 ${v?.failed} 次失敗`,
+  'tokenUsage.totalTime': '累計耗時',
+  'tokenUsage.tokens': 'Token',
+  'tokenUsage.time': '耗時',
+  'tokenUsage.performance': '模型表現',
+  'tokenUsage.timeTotal': (v) => `累計 ${v?.duration ?? ''}`,
+  'tokenUsage.tokenComposition': (v) =>
+    `輸入 ${v?.input ?? 0}（快取率 ${v?.percent ?? '0.0'}%） · 輸出 ${v?.output ?? 0}`,
+  'tokenUsage.uncachedDetail': (v) => `未命中輸入：${v?.count ?? 0}`,
+  'tokenUsage.outputDetail': (v) =>
+    `輸出：${v?.count ?? 0}（思考 ${v?.thoughts ?? 0}）`,
+  'tokenUsage.rowCacheRate': (v) => `快取 ${v?.percent ?? '0.0'}%`,
+  'tokenUsage.timeComposition': (v) =>
+    `API ${v?.api ?? '0.0'}% · 工具 ${v?.tools ?? '0.0'}%`,
+  'tokenUsage.apiTime': (v) =>
+    `API ${v?.duration ?? ''} · ${v?.percent ?? '0.0'}%`,
+  'tokenUsage.toolTime': (v) =>
+    `工具 ${v?.duration ?? ''} · ${v?.percent ?? '0.0'}%`,
+  'tokenUsage.apiRequests': (v) => `API · ${v?.count ?? 0} 次`,
+  'tokenUsage.calls': (v) => `${v?.count ?? 0} 次`,
+  'tokenUsage.failedCount': (v) => `${v?.count ?? 0} 次失敗`,
+  'tokenUsage.toolDetail': (v) =>
+    `${v?.name ?? ''} · 平均 ${v?.duration ?? ''} · 成功 ${v?.success ?? 0}/${v?.count ?? 0}`,
+  'tokenUsage.showMore': (v) =>
+    `顯示其餘 ${v?.count ?? 0} 項 · ${v?.duration ?? ''}`,
+  'tokenUsage.showFewer': '收起',
+  'tokenUsage.nestedRunsNote': (v) =>
+    `agent、workflow 和 advisor 工具共 ${v?.count ?? 0} 次，${v?.duration ?? ''}。它們內部的模型請求和工具呼叫已經計入上面各項，這裡不再重複計算。`,
+  'tokenUsage.cached': '快取',
+  'tokenUsage.speedDetails': '速度分布與趨勢',
   'tokenUsage.firstTokenDetail': (v) => `首 token 平均 ${v?.duration ?? ''}`,
-  'tokenUsage.modelSharesLabel': '各模型 Token 佔比',
   'tokenUsage.trendTitle': '速度趨勢',
   'tokenUsage.trendSeconds': '秒',
   'tokenUsage.trendFailed': '失敗',
@@ -3932,7 +3948,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.speedSpread': (v) =>
     `p50 ${v?.p50 ?? ''} · p10–p90 ${v?.p10 ?? ''}–${v?.p90 ?? ''} tok/s`,
   'tokenUsage.failuresByKind': (v) => `失敗：${v?.kinds ?? ''}`,
-  'tokenUsage.unavailable': '當前會話無法讀取 Token 消耗。',
+  'tokenUsage.unavailable': '當前會話無法讀取用量。',
   'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} 輪`,
   'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} tok`,
   'tokenUsage.bar.cacheHit': (v) => `快取命中 ${v?.percent ?? 0}%`,
