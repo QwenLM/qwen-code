@@ -6646,8 +6646,14 @@ describe('qwen-triage verify hardening round 2', () => {
     // A merge-ready comment must be judgeable at a glance: the CI headline
     // already leads with ✅, and the local verdict line carries the same
     // mark inside the bold. The other words stay bare — their reading
-    // follows the counts — and verdict.txt itself stays one word.
-    expect(flat).toContain('**Verdict: ✅ merge-ready**');
+    // follows the counts — and verdict.txt itself stays one word. The
+    // marked form is shown without the bold asterisks inside the code
+    // span: the recipe's closed grammar rejects a span opening with a
+    // glob character, so the bold placement is stated in prose instead.
+    expect(flat).toContain(
+      'A `merge-ready` verdict carries ✅ inside the bold',
+    );
+    expect(flat).toContain('Verdict: ✅ merge-ready');
     expect(flat).toContain('The other three words stay bare');
     expect(flat).toContain('`verdict.txt` stays exactly one word');
 

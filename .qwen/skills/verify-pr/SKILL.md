@@ -3032,7 +3032,7 @@ the report what the count holds.
    `#` line — the comment opened as a wall of giant bold text.
 
    A `merge-ready` verdict carries ✅ inside the bold —
-   `**Verdict: ✅ merge-ready**` — the same at-a-glance marker the CI
+   `Verdict: ✅ merge-ready` — the same at-a-glance marker the CI
    publisher's headline uses, so a reader scanning the PR can judge without
    reading the word. The other three words stay bare: their reading follows
    the counts (`findings` at `fail: 0` publishes as passed), which a single
