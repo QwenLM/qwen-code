@@ -9837,10 +9837,34 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
       if (!pid || pid <= 0) return false;
       try {
         process.kill(pid, 0);
-        return true;
       } catch {
         return false;
       }
+      // On Linux, kill(pid, 0) still succeeds for a zombie (Z) or dead (X)
+      // process waiting on PID 1 / subreaper reap after SIGKILL.
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+        const rparen = stat.lastIndexOf(')');
+        if (rparen > -1) {
+          const state = stat.slice(rparen + 2, rparen + 3);
+          if (state === 'Z' || state === 'X') return false;
+        }
+      } catch {
+        // Non-Linux or exited between kill(0) and /proc read.
+      }
+      return true;
+    };
+    const waitBuf = new Int32Array(new SharedArrayBuffer(4));
+    // SIGKILL delivery and kernel teardown are asynchronous, and wait "$outer_pid"
+    // returns immediately because outer_pid already died on SIGTERM 200ms earlier.
+    // Poll briefly for exit; an unkilled `sleep 25` stays alive well past 2s.
+    const stillAliveAfterKill = (pid, timeoutMs = 2_000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (isAlive(pid)) {
+        if (Date.now() >= deadline) return true;
+        Atomics.wait(waitBuf, 0, 0, 20);
+      }
+      return false;
     };
 
     const runCedeCase = ({ truncateTo3HopsMutant = false } = {}) => {
@@ -9991,6 +10015,7 @@ child.on("exit", (c) => process.exit(c ?? 1));
           'outer_pid=$!',
           // Wait until hop-4 TERM-immune qwen and grandchild have written PIDs.
           'for _ in $(seq 1 60); do [ -s "$INNER_PID_FILE" ] && [ -s "$INNER_GRANDCHILD_FILE" ] && break; /bin/sleep 0.05; done',
+          '[ -s "$INNER_PID_FILE" ] && [ -s "$INNER_GRANDCHILD_FILE" ] || { echo "timed out waiting for hop-4 PIDs" >&2; exit 1; }',
           'supersede_watcher',
           'wait "$outer_pid" 2>/dev/null || true',
         ].join('\n');
@@ -10015,8 +10040,12 @@ child.on("exit", (c) => process.exit(c ?? 1));
         expect(innerPid).toBeGreaterThan(0);
         expect(grandchildPid).toBeGreaterThan(0);
         return {
-          innerAlive: isAlive(innerPid),
-          grandchildAlive: isAlive(grandchildPid),
+          innerAlive: truncateTo3HopsMutant
+            ? isAlive(innerPid)
+            : stillAliveAfterKill(innerPid),
+          grandchildAlive: truncateTo3HopsMutant
+            ? isAlive(grandchildPid)
+            : stillAliveAfterKill(grandchildPid),
           decoyAlive: isAlive(decoyPid),
         };
       } finally {
@@ -10044,7 +10073,7 @@ child.on("exit", (c) => process.exit(c ?? 1));
     expect(mutant.innerAlive).toBe(true);
     expect(mutant.grandchildAlive).toBe(true);
     expect(mutant.decoyAlive).toBe(true);
-  });
+  }, 20_000);
 
   it('skips bwrap and inner timeout completely on github-hosted runners', () => {
     const res = runTmpIsolationScenario({ runnerEnvironment: 'github-hosted' });
