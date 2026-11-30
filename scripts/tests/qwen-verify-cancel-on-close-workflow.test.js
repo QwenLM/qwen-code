@@ -36,10 +36,10 @@ describe('qwen-verify-cancel-on-close workflow', () => {
     });
     const job = doc.jobs['cancel-verify'];
     expect(job['runs-on']).toBe('ubuntu-latest');
-    expect(job['timeout-minutes']).toBe(5);
+    expect(job['timeout-minutes']).toBe(8);
     expect(job.permissions).toEqual({
       actions: 'write',
-      issues: 'read',
+      issues: 'write',
       'pull-requests': 'read',
     });
     expect(job.if).toContain("github.repository == 'QwenLM/qwen-code'");
@@ -223,6 +223,12 @@ JSON
   esac
   exit 0
 fi
+if [[ "$all" == *"issues/comments/"* && "$all" == *"PATCH"* ]]; then
+  cid="$(printf '%s' "$all" | sed -nE 's#.*issues/comments/([0-9]+).*#\\1#p')"
+  printf '%s\\n' "$cid" >> "$PATCH_LOG"
+  echo '{}'
+  exit 0
+fi
 if [[ "$all" == *"issues/\${PR_NUMBER}/comments"* ]]; then
   if [ -n "\${STUB_FAIL_LIST_COMMENTS:-}" ]; then exit 1; fi
   if [ -n "\${STUB_EMPTY:-}" ]; then echo '[]'; exit 0; fi
@@ -275,9 +281,27 @@ if [[ "$all" == *"actions/runs/"*"/jobs"* ]]; then
   esac
   exit 0
 fi
+if [[ "$all" == *"actions/runs/"*"/force-cancel"* ]]; then
+  rid="$(printf '%s' "$all" | sed -E 's#.*actions/runs/([0-9]+)/force-cancel.*#\\1#')"
+  printf '%s\\n' "$rid" >> "$FORCE_LOG"
+  echo '{}'
+  exit 0
+fi
 if [[ "$all" == *"actions/runs/"* ]]; then
   rid="$(printf '%s' "$all" | sed -E 's#.*actions/runs/([0-9]+).*#\\1#')"
   if [ "$rid" = "1013" ]; then exit 1; fi
+  # The read-back asks for .status only; honour that shape separately
+  # from the full-object inspect the candidate filter uses.
+  if [[ "$all" == *"--jq .status"* ]]; then
+    forced=0
+    [ -f "$FORCE_LOG" ] && grep -qx "$rid" "$FORCE_LOG" && forced=1
+    case "\${STUB_RUN_STATUS_MODE:-}" in
+      needs_force) [ "$forced" = 1 ] && echo completed || echo in_progress ;;
+      never) echo in_progress ;;
+      *) if [ -f "$CANCELS_LOG" ] && grep -qx "$rid" "$CANCELS_LOG"; then echo completed; else echo in_progress; fi ;;
+    esac
+    exit 0
+  fi
   case "$rid" in
     2001) echo '{"id":2001,"event":"issue_comment","created_at":"${T_BEFORE}","path":".github/workflows/qwen-triage.yml","status":"in_progress","pull_requests":[{"number":84},{"number":8},{"number":2}]}' ;;
     2005) echo '{"id":2005,"event":"pull_request","created_at":"${T_BEFORE}","path":".github/workflows/ci.yml","status":"in_progress"}' ;;
@@ -292,16 +316,26 @@ exit 0
         { mode: 0o755 },
       );
 
+      // The escalation waits between read-backs; a no-op sleep keeps the
+      // harness fast without shortening the production waits. Retry COUNTS
+      // are unaffected, which is what the arms assert.
+      writeFileSync(join(dir, 'sleep'), '#!/usr/bin/env bash\nexit 0\n', {
+        mode: 0o755,
+      });
       const work = join(dir, 'work');
       mkdirSync(work, { recursive: true });
       const stateCalls = join(dir, 'state-calls.log');
       const cancel1019 = join(dir, 'cancel-1019.log');
+      const forceLog = join(dir, 'force-cancel.log');
+      const patchLog = join(dir, 'comment-patch.log');
       const invoke = (extraEnv = {}) => {
         writeFileSync(cancels, '');
         writeFileSync(runListCalls, '');
         writeFileSync(summary, '');
         writeFileSync(stateCalls, '');
         writeFileSync(cancel1019, '');
+        writeFileSync(forceLog, '');
+        writeFileSync(patchLog, '');
         const res = spawnSync('bash', ['-c', script], {
           cwd: work,
           encoding: 'utf8',
@@ -312,6 +346,8 @@ exit 0
             RUN_LIST_LOG: runListCalls,
             STATE_CALLS: stateCalls,
             CANCEL_1019: cancel1019,
+            FORCE_LOG: forceLog,
+            PATCH_LOG: patchLog,
             GH_TOKEN: 'x',
             GITHUB_REPOSITORY: 'QwenLM/qwen-code',
             GITHUB_STEP_SUMMARY: summary,
@@ -331,6 +367,14 @@ exit 0
             .split('\n')
             .filter(Boolean),
           runListCalled: readFileSync(runListCalls, 'utf8').trim().length > 0,
+          forcedIds: readFileSync(forceLog, 'utf8')
+            .trim()
+            .split('\n')
+            .filter(Boolean),
+          patchedIds: readFileSync(patchLog, 'utf8')
+            .trim()
+            .split('\n')
+            .filter(Boolean),
           stateCalls: readFileSync(stateCalls, 'utf8').trim()
             ? readFileSync(stateCalls, 'utf8').trim().split('\n').length
             : 0,
@@ -474,6 +518,44 @@ exit 0
       );
       expect(midUnreadable.summary).not.toContain('reopened while cancelling');
       expect(midUnreadable.stateCalls).toBeGreaterThan(6);
+
+      // An accepted cancel is not evidence. When the run has not
+      // terminated, escalate to force-cancel and only then count it.
+      const needsForce = invoke({ STUB_RUN_STATUS_MODE: 'needs_force' });
+      // Exactly the seven that were successfully cancelled — not the 409
+      // one, not the always-500 one, and no duplicates from retry attempts.
+      expect(needsForce.forcedIds).toEqual([
+        '1001',
+        '1002',
+        '1007',
+        '1010',
+        '1018',
+        '1019',
+        '2001',
+      ]);
+      expect(needsForce.summary).toContain('cancelled 7 active verify run(s)');
+      expect(needsForce.summary).not.toContain('did not terminate');
+
+      // Neither cancel lands: warn, count as failed, never claim success.
+      const never = invoke({ STUB_RUN_STATUS_MODE: 'never' });
+      expect(never.summary).not.toContain('cancelled 7 active verify run(s)');
+      expect(never.summary).toContain('did not terminate after force-cancel');
+      expect(never.stdout).toContain(
+        '::warning::Run 1001 accepted both cancel and force-cancel',
+      );
+
+      // The plain cancel landing must NOT trigger a force-cancel.
+      expect(sameRepo.forcedIds).toEqual([]);
+
+      // Cancelling the run also cancels publish-verify, so the sweep must
+      // finalize the running receipt it orphaned — scoped to the bot's own
+      // comment carrying that run id.
+      // Exactly the one running receipt in the fixture (run 2001) — a
+      // finalizer that lost its run-id scoping would patch it once per
+      // cancelled run instead.
+      expect(sameRepo.patchedIds).toEqual(['1']);
+      const noBotLogin = invoke({ VERIFY_BOT_LOGIN: '' });
+      expect(noBotLogin.patchedIds).toEqual([]);
 
       // Malformed / empty PR_NUMBER must refuse without any cancel call.
       const bad = invoke({ PR_NUMBER: '42; rm -rf /' });

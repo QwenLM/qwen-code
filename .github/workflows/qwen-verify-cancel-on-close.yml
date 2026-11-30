@@ -57,10 +57,17 @@ jobs:
     name: 'Cancel in-flight verify runs'
     if: "github.repository == 'QwenLM/qwen-code'"
     runs-on: 'ubuntu-latest'
-    timeout-minutes: 5
+    # Read-back + force-cancel escalation adds ~8s per cancelled run.
+    timeout-minutes: 8
     permissions:
       actions: 'write'
-      issues: 'read'
+      # Cancelling the run also cancels publish-verify, which is the only
+      # thing that would have finalized this round's `running` comment. The
+      # sweep therefore has to close it out itself, or a merged PR keeps
+      # advertising a verification that will never finish. Writes are
+      # confined to bot-authored comments carrying this run's own marker
+      # and a fixed literal body — no PR-controlled text is ever written.
+      issues: 'write'
       pull-requests: 'read'
     steps:
       - name: 'Cancel active verify runs for this PR'
@@ -84,6 +91,37 @@ jobs:
           # was reopened", so the read is retried like the producer's, and an
           # unreadable answer is annotated rather than passed off as a fact.
           # No retry may let a cancel proceed without a confirmed `closed`.
+          # Close out the `running` receipt this cancel orphaned. Scoped to
+          # a comment that is (a) bot-authored, (b) starts with the verify
+          # marker, (c) carries THIS run id and the running marker in its
+          # header block. The replacement body is a fixed literal.
+          finalize_running_comment() {
+            local rid="$1" cid body
+            [ -n "${VERIFY_BOT_LOGIN:-}" ] || return 0
+            cid="$(
+              gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+                --method GET --paginate -F per_page=100 |
+                jq -rs --arg bot "$VERIFY_BOT_LOGIN" \
+                  --arg m '<!-- qwen-triage:verify -->' \
+                  --arg s '<!-- qwen-triage:verify-state=running -->' \
+                  --arg run "<!-- qwen-triage:verify-run=${rid} -->" \
+                  '[.[][] | select((.body | startswith($m)) and .user.login == $bot)
+                    | select(.body | split("\n\n")[0] | split("\n") | any(.[]; . == $s) and any(.[]; . == $run))
+                    | .id] | last // ""' 2>/dev/null || true
+            )"
+            [ -n "$cid" ] || return 0
+            body="$(printf '%s\n%s\n\n%s\n\n%s\n' \
+              '<!-- qwen-triage:verify -->' \
+              "<!-- qwen-triage:verify-run=${rid} -->" \
+              '**Sandboxed verification: ⚠️ incomplete — cancelled when the PR closed**' \
+              'The PR closed while this round was still running, so the round was cancelled and will not produce a report.')"
+            if gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${cid}" \
+              -f body="$body" >/dev/null 2>&1; then
+              echo "Finalized the running receipt ${cid} for cancelled run ${rid}."
+            else
+              echo "::warning::Could not finalize the running receipt ${cid} for run ${rid}."
+            fi
+          }
           check_pr_still_closed() {
             local st attempt
             for attempt in 1 2 3; do
@@ -292,10 +330,38 @@ jobs:
               fi
               [ "$attempt" -lt 3 ] && sleep 2
             done
+            # An accepted cancel is NOT evidence: a run whose only job is
+            # still unclaimed (runner_id 0) has nobody to acknowledge it, and
+            # a self-hosted step blocked on network I/O never reaches a
+            # cancellation checkpoint. Both keep burning a round on a closed
+            # PR. Read the run back, and escalate to force-cancel if it has
+            # not terminated. Measured on PR #18699: plain cancel accepted at
+            # 06:30:54Z, run still in_progress 2.5 min later; force-cancel
+            # landed within 45 s.
+            if [ "$cancel_outcome" = 'cancelled' ]; then
+              sleep 3
+              st="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" --jq '.status' 2>/dev/null || true)"
+              if [ "$st" != 'completed' ]; then
+                echo "Run ${rid} did not terminate on the plain cancel (status='${st:-unreadable}'); escalating to force-cancel."
+                if gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/force-cancel" >/dev/null 2>"$err_file"; then
+                  sleep 3
+                  st="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" --jq '.status' 2>/dev/null || true)"
+                fi
+                if [ "$st" != 'completed' ]; then
+                  cancel_outcome='stuck'
+                fi
+              fi
+            fi
             case "$cancel_outcome" in
               cancelled)
                 echo "Cancelled verify run ${rid} for closed PR #${PR_NUMBER}."
                 cancelled=$((cancelled + 1))
+                finalize_running_comment "$rid"
+                ;;
+              stuck)
+                echo "::warning::Run ${rid} accepted both cancel and force-cancel but is still not completed; it may keep running."
+                echo "Run ${rid} did not terminate after force-cancel; still not completed." >> "$GITHUB_STEP_SUMMARY"
+                failed=$((failed + 1))
                 ;;
               gone)
                 echo "Run ${rid} already finished or cancelled (HTTP 409)."
