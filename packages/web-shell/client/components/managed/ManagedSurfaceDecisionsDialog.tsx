@@ -197,7 +197,7 @@ export function ManagedSurfaceDecisionsDialog() {
         </Button>
       </DialogTrigger>
       <DialogContent
-        className="max-h-[85vh] overflow-y-auto sm:max-w-3xl"
+        className="max-h-[calc(85vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-3xl"
         data-managed-surface-decisions
         closeLabel={t('common.close')}
       >
