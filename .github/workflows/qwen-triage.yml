@@ -1431,12 +1431,41 @@ jobs:
             QWEN_ENV+=("OPENAI_MODEL=$OPENAI_MODEL")
           fi
 
+          # The agent streams its ENTIRE transcript to stdout and the runner
+          # scans every line for workflow commands. The legacy `##[cmd]` form
+          # matches ANYWHERE in the line (ActionCommand.TryParse uses IndexOf),
+          # so a tool result that merely QUOTES a file containing one gets
+          # executed. Observed on run 46283853224 (PR #18686): the verify agent
+          # read qwen-code-pr-review.yml, whose own comment carries a literal
+          # `## [add-matcher]${...}`, and the runner took the rest of the JSON
+          # line as a matcher path. `Unable to process command` sets
+          # CommandResult=Failed inside the runner, so that 59-minute round
+          # red the step despite exiting 0 with a merge-ready report, and the
+          # publisher announced "produced no report". Turn parsing off around
+          # the agent; the token is random per invocation so nothing the agent
+          # prints can guess it and resume parsing early.
+          # The space after `##` above is deliberate and load-bearing: writing
+          # the marker unbroken would make THIS comment the next trigger, since
+          # a later round quoting this file streams the literal straight back
+          # into the scanner. Run 46318837199 (PR #18700) red exactly that way
+          # on the first revision of this comment. Prose here names the marker
+          # with a space; only the executable lines below carry it unbroken.
+          stop_token="qwen-triage-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
+          echo "::stop-commands::${stop_token}"
           set +e
           timeout --kill-after=10s "${AGENT_BUDGET_M}m" runuser -u node -- env -i "${QWEN_ENV[@]}" "${QWEN_CMD[@]}" \
             --prompt "/triage ${NUMBER} --repo ${REPOSITORY}" \
             --output-format stream-json \
             | tee "$RUNNER_TEMP/triage-results/output.jsonl"
           EXIT_CODE=${PIPESTATUS[0]}
+          # Resume AFTER the status capture (printf clobbers PIPESTATUS, so
+          # resuming first would read its own status and report every timeout
+          # or crash as a clean run) and BEFORE anything else can exit, while
+          # errexit is still off. Lead with a newline: unlike `##[cmd]`, the
+          # `::token::` resume is only recognised at the start of a line, and
+          # `--kill-after` SIGKILLs the agent mid-write — an appended resume
+          # would be inert text, leaving parsing off for the rest of the job.
+          printf '\n::%s::\n' "$stop_token"
           set -e
 
           # Same `summary` output the action used to emit: the last result
@@ -2578,12 +2607,20 @@ jobs:
             QWEN_ENV+=("OPENAI_MODEL=$OPENAI_MODEL")
           fi
 
+          # Same containment as 'Run Qwen Triage' — see the rationale there.
+          # This lane reads PR-authored files too, so a quoted `##[cmd]` in
+          # its transcript would red the step the same way.
+          stop_token="qwen-tmux-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
+          echo "::stop-commands::${stop_token}"
           set +e
           timeout --kill-after=10s 20m runuser -u node -- env -i "${QWEN_ENV[@]}" "${QWEN_CMD[@]}" \
             --prompt "/tmux-real-user-testing ${PR_NUMBER} --repo ${REPOSITORY}" \
             --output-format stream-json \
             | tee "$RUNNER_TEMP/tmux-results/output.jsonl"
           EXIT_CODE=${PIPESTATUS[0]}
+          # After the status capture, before anything can exit, on its own
+          # line — see 'Run Qwen Triage'.
+          printf '\n::%s::\n' "$stop_token"
           set -e
 
           # Collect the skill's narrative artifacts (report.md, readable logs)
@@ -5729,6 +5766,13 @@ jobs:
           # and network setup, so an OOM kill late in the step could cross a
           # global threshold and be mislabeled a configured timeout.
           AGENT_START=$SECONDS
+          # Same containment as 'Run Qwen Triage' — see the rationale there.
+          # This is the lane the observed regression landed on: the round
+          # quoted this repository's own review workflow, and the runner
+          # executed a `## [add-matcher]` literal from that file's comment
+          # (space kept so this comment is not itself a trigger — see above).
+          stop_token="qwen-verify-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
+          echo "::stop-commands::${stop_token}"
           set +e
           timeout --kill-after=10s "${AGENT_BUDGET_M}m" runuser -u node -- env -i "${QWEN_ENV[@]}" "${QWEN_CMD[@]}" \
             --prompt "/verify-pr ${PR_NUMBER} --repo ${REPOSITORY}" \
@@ -5743,6 +5787,11 @@ jobs:
           # [1] leaves the second read unset — which under `set -u` aborts
           # the step right after the agent finishes (verified).
           PIPE_STATUS=("${PIPESTATUS[@]}")
+          # After the snapshot (printf clobbers PIPESTATUS), before anything
+          # can exit, on its own line — see 'Run Qwen Triage'. Every branch
+          # below still has to report, so parsing must be back on for all of
+          # them: timeout, signal kill, tee failure and success alike.
+          printf '\n::%s::\n' "$stop_token"
           AGENT_STATUS=${PIPE_STATUS[0]}
           TEE_STATUS=${PIPE_STATUS[1]:-0}
           EXIT_CODE=$AGENT_STATUS

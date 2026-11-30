@@ -16,7 +16,20 @@ public interface HarnessPlacementStore {
     public record Claim(Placement placement, long reservedUntil) {
     }
 
+    /**
+     * A placement with whether a work poller holds it, reached only through its poll, and whether that holder
+     * still counts as live: inside its claim reservation, or holding a live writer lease once it acquired.
+     */
+    public record Holder(Placement placement, boolean pullHeld, boolean live) {
+    }
+
     public Placement get(String tenant, String session);
+
+    /** The placement with its pull-held state; a null placement when the Session has none. */
+    public Holder holder(String tenant, String session);
+
+    /** This holder process's placement of the Session with this id, or null when it has none or the id is ambiguous. */
+    public Placement placementOf(String instance, String boot, String session);
 
     public boolean hasUnreleasedOwnership(String instance, String boot);
 

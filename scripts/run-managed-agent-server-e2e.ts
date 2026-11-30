@@ -14,6 +14,10 @@ import { createServer, request as httpRequest, type Server } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
+import {
+  SYSTEM_REMINDER_CLOSE,
+  SYSTEM_REMINDER_OPEN,
+} from '../packages/core/src/core/environmentContext.js';
 import { prepareManagedExtensionPackage } from '../packages/core/src/extension/managed-package.js';
 import {
   fakeToolCall,
@@ -2735,6 +2739,44 @@ function assertScheduledFireWitness(
   return { occurrenceKey };
 }
 
+// The text a message carries, whether the wire spelled it as a string or as
+// an array of content parts.
+function messageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => {
+      const text = (part as { text?: unknown }).text;
+      return typeof text === 'string' ? text : '';
+    })
+    .join('');
+}
+
+// The client input for a model round: the newest user message that is not an
+// injected context block. The runtime appends its effective-permission
+// snapshot as a trailing user message, so "the last user message" is no longer
+// the client's turn — reading that made every /loop branch fall through to the
+// fake's default and no cron tool but create was ever driven. Kept a top-level
+// pure declaration so the meta-test can execute it against hostile histories.
+function latestClientUserText(messages: unknown): string {
+  const list = Array.isArray(messages) ? messages : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const message = list[i] as { role?: string; content?: unknown };
+    if (message.role !== 'user') continue;
+    const text = messageText(message.content);
+    const trimmed = text.trim();
+    if (trimmed === '') continue;
+    if (
+      trimmed.startsWith(SYSTEM_REMINDER_OPEN) &&
+      trimmed.endsWith(SYSTEM_REMINDER_CLOSE)
+    ) {
+      continue;
+    }
+    return text;
+  }
+  return '';
+}
+
 // The classifier side-query answer for a respond_in_schema tool's properties,
 // or undefined when the schema is not the block schema. Other structured side
 // queries (title, tool-use summary, next speaker) also emit respond_in_schema;
@@ -3151,16 +3193,7 @@ try {
           const entry = message as { role?: string; tool_call_id?: string };
           return entry.role === 'tool' && entry.tool_call_id === callId;
         });
-      let text = '';
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        const message = messages[i] as { role?: string; content?: unknown };
-        if (message.role !== 'user') continue;
-        text =
-          typeof message.content === 'string'
-            ? message.content
-            : JSON.stringify(message.content ?? '');
-        break;
-      }
+      const text = latestClientUserText(messages);
       // Each /loop turn drives one cron tool; only that tool's own call id in
       // the history means it executed (a prior turn's cron id must not confirm
       // this turn). The skill tool result alone never confirms.
@@ -3223,16 +3256,7 @@ try {
           const entry = message as { role?: string; tool_call_id?: string };
           return entry.role === 'tool' && entry.tool_call_id === callId;
         });
-      let text = '';
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        const message = messages[i] as { role?: string; content?: unknown };
-        if (message.role !== 'user') continue;
-        text =
-          typeof message.content === 'string'
-            ? message.content
-            : JSON.stringify(message.content ?? '');
-        break;
-      }
+      const text = latestClientUserText(messages);
       // The wake round is the fire's own turn: its latest user text carries
       // the automation framing header, never a client /loop input. The
       // scheduled-trigger discrimination lives in the guard, not here, so a
@@ -3984,19 +4008,8 @@ try {
       (fake?.requests ?? []).filter(
         (request) => request.body['stream'] === true,
       );
-    const latestUserText = (request: { body: Record<string, unknown> }) => {
-      const messages = Array.isArray(request.body['messages'])
-        ? request.body['messages']
-        : [];
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        const message = messages[i] as { role?: string; content?: unknown };
-        if (message.role !== 'user') continue;
-        return typeof message.content === 'string'
-          ? message.content
-          : JSON.stringify(message.content ?? '');
-      }
-      return '';
-    };
+    const latestUserText = (request: { body: Record<string, unknown> }) =>
+      latestClientUserText(request.body['messages']);
     // The create turn's rounds are exactly those whose latest user text is
     // the /loop input (the wake round's latest user text is the framing, so
     // it never joins this set — the negative below is race-free). None of
