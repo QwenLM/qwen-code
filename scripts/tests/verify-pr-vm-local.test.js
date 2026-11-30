@@ -959,6 +959,256 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
         /^\/(?:private\/)?tmp\/qc-vm\/p1000000-[0-9a-f]{6}\/s$/,
       );
       rmSync(dirname(boundaryPlan.socketDir), { recursive: true, force: true });
+
+      // 4. R4-1: TMPDIR itself is a symlink whose short spelling fits (< 103 B)
+      // while its resolved target reaches exactly 103 B on macOS sun_path.
+      const sampleRunId = 'p186499-000000';
+      const longTargetPad = 72 - Buffer.byteLength(root) - 1;
+      expect(longTargetPad).toBeGreaterThan(0);
+      const longSymlinkTarget = join(root, 't'.repeat(longTargetPad));
+      mkdirSync(longSymlinkTarget, { recursive: true, mode: 0o700 });
+      const symlinkLeafTmp = join(root, 'sl');
+      symlinkSync(longSymlinkTarget, symlinkLeafTmp);
+      expect(
+        Buffer.byteLength(
+          join(symlinkLeafTmp, 'qc-vm', sampleRunId, 's', 'mp.sock'),
+        ),
+      ).toBeLessThan(103);
+      expect(
+        Buffer.byteLength(
+          join(
+            realpathSync(symlinkLeafTmp),
+            'qc-vm',
+            sampleRunId,
+            's',
+            'mp.sock',
+          ),
+        ),
+      ).toBe(103);
+      let symlinkLeafPlan = null;
+      const resSymlinkLeaf = await runLocalMicrovmRound({
+        pr: 186499,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'https://api.example.test/v1',
+        outDir: join(root, 'out-symlink-leaf'),
+        skipPrepare: true,
+        contextPath: ctxPath,
+        contextSha256: sha256Text(ctxText),
+        skipGuard: true,
+        enableDepGateway: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'dummy',
+          PATH: binDir,
+          TMPDIR: symlinkLeafTmp,
+        },
+        homeDir: root,
+        platform: 'darwin',
+        arch: 'arm64',
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubDarwinProbe,
+        runRound: async ({ plan }) => {
+          symlinkLeafPlan = plan;
+          return {
+            ok: true,
+            outputStatus: 'complete',
+            teardownStatus: 'destroyed',
+            checkExitCode: 0,
+            sourceRootfsUnchanged: true,
+            errors: [],
+          };
+        },
+      });
+      expect(resSymlinkLeaf.ok, JSON.stringify(resSymlinkLeaf.errors)).toBe(
+        true,
+      );
+      expect(symlinkLeafPlan).not.toBeNull();
+      expect(symlinkLeafPlan.socketDir).toMatch(
+        /^\/(?:private\/)?tmp\/qc-vm\/p186499-[0-9a-f]{6}\/s$/,
+      );
+      for (const sock of symlinkLeafPlan.ownershipTemplate.socketPaths) {
+        expect(Buffer.byteLength(sock)).toBeLessThan(103);
+      }
+      rmSync(dirname(symlinkLeafPlan.socketDir), {
+        recursive: true,
+        force: true,
+      });
+
+      // 4b. Sibling control: symlink-leaf TMPDIR pointing to a short target is honored
+      const shortSymlinkTarget = join(root, 'st');
+      mkdirSync(shortSymlinkTarget, { recursive: true, mode: 0o700 });
+      const shortSymlinkTmp = join(root, 'ss');
+      symlinkSync(shortSymlinkTarget, shortSymlinkTmp);
+      let shortSymlinkPlan = null;
+      const resShortSymlink = await runLocalMicrovmRound({
+        pr: 186499,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'https://api.example.test/v1',
+        outDir: join(root, 'out-short-symlink'),
+        skipPrepare: true,
+        contextPath: ctxPath,
+        contextSha256: sha256Text(ctxText),
+        skipGuard: true,
+        enableDepGateway: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'dummy',
+          PATH: binDir,
+          TMPDIR: shortSymlinkTmp,
+        },
+        homeDir: root,
+        platform: 'darwin',
+        arch: 'arm64',
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubDarwinProbe,
+        runRound: async ({ plan }) => {
+          shortSymlinkPlan = plan;
+          return {
+            ok: true,
+            outputStatus: 'complete',
+            teardownStatus: 'destroyed',
+            checkExitCode: 0,
+            sourceRootfsUnchanged: true,
+            errors: [],
+          };
+        },
+      });
+      expect(resShortSymlink.ok, JSON.stringify(resShortSymlink.errors)).toBe(
+        true,
+      );
+      expect(shortSymlinkPlan).not.toBeNull();
+      expect(
+        shortSymlinkPlan.socketDir.startsWith(
+          join(realpathSync(shortSymlinkTarget), 'qc-vm'),
+        ),
+      ).toBe(true);
+      rmSync(dirname(shortSymlinkPlan.socketDir), {
+        recursive: true,
+        force: true,
+      });
+
+      // 5. Non-existent TMPDIR leaf under a symlinked ancestor whose resolved path
+      // reaches exactly 103 B (while the unresolved path fits) still falls back via
+      // canonicalizePreservingLeaf in the catch branch.
+      const ancPad = 69 - Buffer.byteLength(root) - 1;
+      expect(ancPad).toBeGreaterThan(0);
+      const ancTarget = join(root, 'a'.repeat(ancPad));
+      mkdirSync(ancTarget, { recursive: true, mode: 0o700 });
+      const ancLink = join(root, 'al');
+      symlinkSync(ancTarget, ancLink);
+      const nonExistentUnderSymlinkTmp = join(ancLink, 'nx');
+      expect(existsSync(nonExistentUnderSymlinkTmp)).toBe(false);
+      expect(
+        Buffer.byteLength(
+          join(
+            nonExistentUnderSymlinkTmp,
+            'qc-vm',
+            sampleRunId,
+            's',
+            'mp.sock',
+          ),
+        ),
+      ).toBeLessThan(103);
+      expect(
+        Buffer.byteLength(
+          join(ancTarget, 'nx', 'qc-vm', sampleRunId, 's', 'mp.sock'),
+        ),
+      ).toBe(103);
+      let nxPlan = null;
+      const resNx = await runLocalMicrovmRound({
+        pr: 186499,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'https://api.example.test/v1',
+        outDir: join(root, 'out-nx-symlink-anc'),
+        skipPrepare: true,
+        contextPath: ctxPath,
+        contextSha256: sha256Text(ctxText),
+        skipGuard: true,
+        enableDepGateway: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'dummy',
+          PATH: binDir,
+          TMPDIR: nonExistentUnderSymlinkTmp,
+        },
+        homeDir: root,
+        platform: 'darwin',
+        arch: 'arm64',
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubDarwinProbe,
+        runRound: async ({ plan }) => {
+          nxPlan = plan;
+          return {
+            ok: true,
+            outputStatus: 'complete',
+            teardownStatus: 'destroyed',
+            checkExitCode: 0,
+            sourceRootfsUnchanged: true,
+            errors: [],
+          };
+        },
+      });
+      expect(resNx.ok, JSON.stringify(resNx.errors)).toBe(true);
+      expect(nxPlan).not.toBeNull();
+      expect(nxPlan.socketDir).toMatch(
+        /^\/(?:private\/)?tmp\/qc-vm\/p186499-[0-9a-f]{6}\/s$/,
+      );
+      expect(existsSync(nonExistentUnderSymlinkTmp)).toBe(false);
+      rmSync(dirname(nxPlan.socketDir), { recursive: true, force: true });
+
+      // 5b. Sibling control: non-existent leaf under a short ancestor is honored
+      const shortNxTmp = join(shortSymlinkTarget, 'nx');
+      expect(existsSync(shortNxTmp)).toBe(false);
+      let shortNxPlan = null;
+      const resShortNx = await runLocalMicrovmRound({
+        pr: 186499,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'https://api.example.test/v1',
+        outDir: join(root, 'out-short-nx'),
+        skipPrepare: true,
+        contextPath: ctxPath,
+        contextSha256: sha256Text(ctxText),
+        skipGuard: true,
+        enableDepGateway: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'dummy',
+          PATH: binDir,
+          TMPDIR: shortNxTmp,
+        },
+        homeDir: root,
+        platform: 'darwin',
+        arch: 'arm64',
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubDarwinProbe,
+        runRound: async ({ plan }) => {
+          shortNxPlan = plan;
+          return {
+            ok: true,
+            outputStatus: 'complete',
+            teardownStatus: 'destroyed',
+            checkExitCode: 0,
+            sourceRootfsUnchanged: true,
+            errors: [],
+          };
+        },
+      });
+      expect(resShortNx.ok, JSON.stringify(resShortNx.errors)).toBe(true);
+      expect(shortNxPlan).not.toBeNull();
+      expect(
+        shortNxPlan.socketDir.startsWith(
+          join(realpathSync(shortSymlinkTarget), 'nx', 'qc-vm'),
+        ),
+      ).toBe(true);
+      rmSync(dirname(shortNxPlan.socketDir), { recursive: true, force: true });
     },
   );
 });

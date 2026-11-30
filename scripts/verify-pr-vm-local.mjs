@@ -998,11 +998,12 @@ export async function runLocalMicrovmRound({
       typeof env.TMPDIR === 'string' && env.TMPDIR.trim() !== ''
         ? env.TMPDIR.trim()
         : tmpdir();
-    let realTmp = rawTmp;
+    const absTmp = resolve(rawTmp);
+    let realTmp = absTmp;
     try {
-      realTmp = canonicalizePreservingLeaf(rawTmp);
+      realTmp = realpathSync(absTmp);
     } catch {
-      realTmp = resolve(rawTmp);
+      realTmp = canonicalizePreservingLeaf(absTmp);
     }
     const tmpCandidate = join(realTmp, 'qc-vm');
     const sampleSock = join(tmpCandidate, runId, 's', 'mp.sock');
