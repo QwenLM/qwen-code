@@ -6742,6 +6742,7 @@ export function registerSessionRoutes(
       });
       return;
     }
+    if (rejectActiveLiveSessionMutation(res, [sessionId])) return;
     const body = safeBody(req);
     const targetCwd = body['targetCwd'];
     if (typeof targetCwd !== 'string' || !path.isAbsolute(targetCwd)) {
