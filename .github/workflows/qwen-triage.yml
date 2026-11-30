@@ -97,8 +97,8 @@ jobs:
     # it is safe on the persistent ECS pool whenever the trigger cannot carry
     # fork code into it:
     # - pull_request_target routes same-repo PRs and API-verified write-access
-    #   fork PRs (needs.precheck-pr.outputs.trusted_author == 'true') to ECS;
-    #   other fork heads stay on hosted.
+    #   fork PRs (needs.precheck-pr.outputs.verified_write_permission == 'true')
+    #   to ECS; other fork heads stay on hosted.
     # - issue_comment (/triage, /tmux, /verify) and workflow_dispatch carry no
     #   github.event.pull_request payload at all, so the same-repo guard alone
     #   fell through to ubuntu-latest for EVERY command — the gate then sat in
@@ -108,7 +108,7 @@ jobs:
     # The job IS the write-permission check, so it cannot route on its own
     # output; downstream jobs (triage, tmux, verify) route on what it finds
     # instead.
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && ((github.event.pull_request && (github.event.pull_request.head.repo.full_name == github.repository || needs.precheck-pr.outputs.trusted_author == ''true'')) || github.event_name == ''issue_comment'' || github.event_name == ''workflow_dispatch'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && ((github.event.pull_request && (github.event.pull_request.head.repo.full_name == github.repository || needs.precheck-pr.outputs.verified_write_permission == ''true'')) || github.event_name == ''issue_comment'' || github.event_name == ''workflow_dispatch'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     permissions:
       contents: 'read'

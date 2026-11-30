@@ -9,9 +9,9 @@ on:
       decision:
         description: 'allow_triage or manual_required'
         value: '${{ jobs.precheck.outputs.decision }}'
-      trusted_author:
-        description: 'true when the PR author has admin/maintain/write permission'
-        value: '${{ jobs.precheck.outputs.trusted_author }}'
+      verified_write_permission:
+        description: 'true when the PR author has API-verified admin/maintain/write permission'
+        value: '${{ jobs.precheck.outputs.verified_write_permission }}'
 
 jobs:
   precheck:
@@ -30,7 +30,7 @@ jobs:
       issues: 'write'
     outputs:
       decision: '${{ steps.assess.outputs.decision }}'
-      trusted_author: '${{ steps.author_permission.outputs.trusted_author }}'
+      verified_write_permission: '${{ steps.author_permission.outputs.verified_write_permission }}'
     steps:
       - name: 'Restore workspace ownership'
         if: "${{ runner.environment == 'self-hosted' }}"
@@ -53,6 +53,12 @@ jobs:
       - name: 'Checkout trusted precheck script'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         env:
+          # Mirrors the git/HOME checkout-hardening contract pinned in
+          # qwen-ci-flaky-rerun.yml (cross-checked in ci-runner-routing.test.mjs):
+          # pin system PATH plus neutralise host/global git config, hooks,
+          # fsmonitor, templates, and repo-location overrides so reused
+          # persistent workspaces cannot hijack git or execute planted hooks.
+          PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
           HOME: '/dev/null'
           GIT_CONFIG_GLOBAL: '/dev/null'
           GIT_CONFIG_SYSTEM: '/dev/null'
@@ -66,6 +72,8 @@ jobs:
           GIT_CONFIG_PARAMETERS: ''
           GIT_EXEC_PATH: ''
           GIT_TEMPLATE_DIR: '/dev/null'
+          GIT_DIR: '${{ github.workspace }}/.git'
+          GIT_WORK_TREE: '${{ github.workspace }}'
         with:
           ref: '${{ github.event.repository.default_branch }}'
           sparse-checkout: '/.github/scripts/pr-safety-precheck.mjs'
@@ -93,10 +101,10 @@ jobs:
           )"
           echo "Author '${PR_AUTHOR}' permission='${permission:-<empty>}'"
           case "$permission" in
-            admin|maintain|write) trusted_author=true ;;
-            *) trusted_author=false ;;
+            admin|maintain|write) verified_write_permission=true ;;
+            *) verified_write_permission=false ;;
           esac
-          echo "trusted_author=$trusted_author" >> "$GITHUB_OUTPUT"
+          echo "verified_write_permission=$verified_write_permission" >> "$GITHUB_OUTPUT"
 
       - name: 'Collect PR precheck input'
         id: 'collect'
@@ -104,7 +112,7 @@ jobs:
           GH_TOKEN: '${{ github.token }}'
           HEAD_SHA: '${{ github.event.pull_request.head.sha }}'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
-          TRUSTED_AUTHOR: '${{ steps.author_permission.outputs.trusted_author }}'
+          TRUSTED_AUTHOR: '${{ steps.author_permission.outputs.verified_write_permission }}'
         run: |-
           set -euo pipefail
           export GH_HOST=github.com
@@ -168,7 +176,7 @@ jobs:
           node .github/scripts/pr-safety-precheck.mjs \
             --pr "$RUNNER_TEMP/pr-precheck.json" \
             --diff "$RUNNER_TEMP/pr-precheck.diff" \
-            --trusted-author "${{ steps.author_permission.outputs.trusted_author }}" \
+            --trusted-author "${{ steps.author_permission.outputs.verified_write_permission }}" \
             --diff-truncated "${{ steps.collect.outputs.diff_truncated }}" \
             --metadata-unavailable "${{ steps.collect.outputs.metadata_unavailable }}" \
             --comment "$RUNNER_TEMP/pr-precheck-comment.md"

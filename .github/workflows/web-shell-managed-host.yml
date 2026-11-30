@@ -8,11 +8,11 @@ name: 'Web Shell Managed Host Build'
 # on CI only, and only when the entry or its build wiring changes.
 #
 # Security: both self-hosted arms are credential-free (`contents: read`, no
-# secrets). Untrusted fork PRs build on the disposable pool; trusted PRs — a
-# head in this repository, or an OWNER/MEMBER/COLLABORATOR author — build on
-# the persistent x64 fleet, whose workspace survives between jobs, which is
-# why the ownership heal and `.git` reset below exist. Push and manual runs
-# remain GitHub-hosted. It produces no artifact and posts nothing.
+# secrets). Untrusted fork PRs build on the disposable pool; trusted repo
+# triggers (push/dispatch) and trusted PRs — a head in this repository, or an
+# OWNER/MEMBER/COLLABORATOR author — build on the persistent x64 fleet, whose
+# workspace survives between jobs, which is why the ownership heal and `.git`
+# reset below exist. It produces no artifact and posts nothing.
 on:
   pull_request:
     branches:

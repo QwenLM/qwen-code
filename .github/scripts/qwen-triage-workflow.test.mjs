@@ -790,7 +790,7 @@ describe('qwen-triage: runner routing under token isolation', () => {
     );
     assert.match(
       authorizeRunsOn,
-      /needs\.precheck-pr\.outputs\.trusted_author == 'true'/,
+      /needs\.precheck-pr\.outputs\.verified_write_permission == 'true'/,
     );
     assert.doesNotMatch(authorizeRunsOn, /author_association/);
   });
@@ -804,7 +804,7 @@ describe('qwen-triage: runner routing under token isolation', () => {
     // the kill switch must red this, like the review-workflow gate pin.
     assert.equal(
       authorizeRunsOn,
-      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && ((github.event.pull_request && (github.event.pull_request.head.repo.full_name == github.repository || needs.precheck-pr.outputs.trusted_author == 'true')) || github.event_name == 'issue_comment' || github.event_name == 'workflow_dispatch')) && fromJSON('[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]') || fromJSON('[\"ubuntu-latest\"]') }}",
+      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && ((github.event.pull_request && (github.event.pull_request.head.repo.full_name == github.repository || needs.precheck-pr.outputs.verified_write_permission == 'true')) || github.event_name == 'issue_comment' || github.event_name == 'workflow_dispatch')) && fromJSON('[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]') || fromJSON('[\"ubuntu-latest\"]') }}",
     );
     // The gate stays checkout-free and splices no event value into a shell
     // (everything arrives through env:). Pin the step inventory too, so a new

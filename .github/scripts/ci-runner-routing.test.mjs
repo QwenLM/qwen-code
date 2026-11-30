@@ -76,8 +76,14 @@ function evalExpression(
     assoc,
     repoName = 'QwenLM/qwen-code',
     dispatchRunner = 'self-hosted',
+    verifiedWrite = false,
   },
 ) {
+  const hasPullRequestPayload =
+    eventName === 'pull_request' ||
+    eventName === 'pull_request_target' ||
+    eventName === 'pull_request_review' ||
+    eventName === 'pull_request_review_comment';
   const substitutions = [
     [/vars\.MAINTAINER_ECS_RUNNER_DISABLED != 'true'/, String(!ecsDisabled)],
     [
@@ -85,6 +91,18 @@ function evalExpression(
       String(eventName === 'merge_group'),
     ],
     [/github\.event_name == 'push'/, String(eventName === 'push')],
+    [
+      /github\.event_name == 'issue_comment'/,
+      String(eventName === 'issue_comment'),
+    ],
+    [
+      /github\.event_name == 'pull_request_review_comment'/,
+      String(eventName === 'pull_request_review_comment'),
+    ],
+    [
+      /github\.event_name == 'pull_request_review'/,
+      String(eventName === 'pull_request_review'),
+    ],
     [
       /github\.event_name == 'workflow_dispatch'/,
       String(eventName === 'workflow_dispatch'),
@@ -124,6 +142,11 @@ function evalExpression(
       /github\.event\.pull_request\.head\.repo\.full_name != github\.repository/,
       String(!sameRepo),
     ],
+    [
+      /needs\.(?:precheck-pr|authorize)\.outputs\.verified_write_permission == 'true'/,
+      String(verifiedWrite),
+    ],
+    [/github\.event\.pull_request(?!\.)/, String(hasPullRequestPayload)],
     [
       /contains\(fromJSON\('\["OWNER","MEMBER","COLLABORATOR"\]'\), github\.event\.pull_request\.author_association\)/,
       String(TRUSTED.includes(assoc)),
@@ -2069,6 +2092,125 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
       }),
       ['ubuntu-latest'],
     );
+  });
+
+  it('matches qwen-ci-flaky-rerun checkout-hardening env contract key-for-key', () => {
+    const flakyDoc = parse(
+      readFileSync(join(workflowsDir, 'qwen-ci-flaky-rerun.yml'), 'utf8'),
+    );
+    const findCheckoutEnv = (job) =>
+      job.steps.find((s) =>
+        String(s.uses ?? '').startsWith('actions/checkout@'),
+      )?.env;
+    const stripPath = (env) =>
+      Object.fromEntries(Object.entries(env).filter(([k]) => k !== 'PATH'));
+    const precheckEnv = findCheckoutEnv(precheckDoc.jobs.precheck);
+    const classifyEnv = findCheckoutEnv(flakyDoc.jobs.classify);
+    const actEnv = findCheckoutEnv(flakyDoc.jobs.act);
+    assert.ok(precheckEnv && classifyEnv && actEnv);
+    assert.equal(
+      precheckEnv.PATH,
+      '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    );
+    assert.deepEqual(stripPath(precheckEnv), stripPath(classifyEnv));
+    assert.deepEqual(stripPath(precheckEnv), stripPath(actEnv));
+  });
+
+  it('evaluates review and triage authorize/review-pr routing across PR, review-comment, and fork cells', () => {
+    const reviewDoc = parse(
+      readFileSync(join(workflowsDir, 'qwen-code-pr-review.yml'), 'utf8'),
+    );
+    const triageDoc = parse(
+      readFileSync(join(workflowsDir, 'qwen-triage.yml'), 'utf8'),
+    );
+    const ECS_LABELS = ['self-hosted', 'linux', 'x64', 'ecs-qwen'];
+    const REVIEW_LABELS = ['self-hosted', 'linux', 'x64', 'ecs-review'];
+    const HOSTED_LABELS = ['ubuntu-latest'];
+
+    const reviewAuth = String(reviewDoc.jobs.authorize['runs-on']);
+    const reviewJob = String(reviewDoc.jobs['review-pr']['runs-on']);
+    const triageAuth = String(triageDoc.jobs.authorize['runs-on']);
+
+    // Write-verified fork pull_request_target reaches ECS on all three gates.
+    assert.deepEqual(
+      evalRunsOn(reviewAuth, {
+        ecsDisabled: false,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        verifiedWrite: true,
+      }),
+      ECS_LABELS,
+    );
+    assert.deepEqual(
+      evalRunsOn(reviewJob, {
+        ecsDisabled: false,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        verifiedWrite: true,
+      }),
+      REVIEW_LABELS,
+    );
+    assert.deepEqual(
+      evalRunsOn(triageAuth, {
+        ecsDisabled: false,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        verifiedWrite: true,
+      }),
+      ECS_LABELS,
+    );
+
+    // Unverified fork pull_request_target stays hosted on all three gates.
+    for (const expr of [reviewAuth, reviewJob, triageAuth]) {
+      assert.deepEqual(
+        evalRunsOn(expr, {
+          ecsDisabled: false,
+          eventName: 'pull_request_target',
+          sameRepo: false,
+          verifiedWrite: false,
+        }),
+        HOSTED_LABELS,
+      );
+    }
+
+    // Review/comment triggers on fork PRs reach ECS on review authorize + review-pr.
+    for (const eventName of [
+      'issue_comment',
+      'pull_request_review',
+      'pull_request_review_comment',
+      'workflow_dispatch',
+    ]) {
+      assert.deepEqual(
+        evalRunsOn(reviewAuth, {
+          ecsDisabled: false,
+          eventName,
+          sameRepo: false,
+          verifiedWrite: false,
+        }),
+        ECS_LABELS,
+        `review authorize must route ${eventName} to ECS`,
+      );
+      assert.deepEqual(
+        evalRunsOn(reviewJob, {
+          ecsDisabled: false,
+          eventName,
+          sameRepo: false,
+          verifiedWrite: false,
+        }),
+        REVIEW_LABELS,
+        `review-pr must route ${eventName} to ecs-review`,
+      );
+      assert.deepEqual(
+        evalRunsOn(reviewAuth, {
+          ecsDisabled: true,
+          eventName,
+          sameRepo: true,
+          verifiedWrite: true,
+        }),
+        HOSTED_LABELS,
+        `kill-switch must revert review authorize on ${eventName}`,
+      );
+    }
   });
 });
 
