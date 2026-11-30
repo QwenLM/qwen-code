@@ -310,12 +310,25 @@ public class RuntimeBrokerHttpControllerTest {
             assertEquals("settled", status.getString("state"));
             assertEquals("success", status.getJSONObject("result").getString("executionStatus"));
 
-            var released = releaser.post("/tool-sessions/runtime:release", Map.of(
-                    "protocolVersion", 1, "requestId", "release", "harnessSessionId", "harness"));
+            var sessions = new JdbcRuntimeSessionRepository(source);
+            Map<String, Object> releaseRequest = Map.of(
+                    "protocolVersion", 1, "requestId", "release", "harnessSessionId", "harness");
+            releaser.transport.attestationFailure = new RuntimeBrokerException(503,
+                    "managed_runtime_unavailable", "Worker attestation is unavailable", true);
+            var unavailable = releaser.post("/tool-sessions/runtime:release", releaseRequest);
+            assertEquals(503, unavailable.statusCode(), unavailable.body());
+            assertEquals("managed_runtime_unavailable", JSON.parseObject(unavailable.body()).getString("code"));
+            assertEquals(1, releaser.transport.attestations.get());
+            assertEquals(0, releaser.transport.releases.get());
+            assertEquals(RuntimeSessionRecord.State.READY, sessions.findHistorical("tenant", "harness", "runtime").getState());
+
+            releaser.transport.attestationFailure = null;
+            var released = releaser.post("/tool-sessions/runtime:release", releaseRequest);
             assertEquals(200, released.statusCode(), released.body());
             assertTrue(JSON.parseObject(released.body()).getBooleanValue("released"));
-            assertEquals(RuntimeSessionRecord.State.RELEASED,
-                    new JdbcRuntimeSessionRepository(source).findHistorical("tenant", "harness", "runtime").getState());
+            assertEquals(2, releaser.transport.attestations.get());
+            assertEquals(1, releaser.transport.releases.get());
+            assertEquals(RuntimeSessionRecord.State.RELEASED, sessions.findHistorical("tenant", "harness", "runtime").getState());
             var closed = releaser.post("/tool-sessions/runtime/control", Map.of(
                     "protocolVersion", 1, "requestId", "closed", "harnessSessionId", "harness",
                     "operation", Map.of("kind", "raw-file-history", "action", "snapshot")));
@@ -1932,6 +1945,9 @@ public class RuntimeBrokerHttpControllerTest {
         private final AtomicInteger controls = new AtomicInteger();
         private final AtomicInteger cancellations = new AtomicInteger();
         private final AtomicInteger statusRequests = new AtomicInteger();
+        private final AtomicInteger attestations = new AtomicInteger();
+        private final AtomicInteger releases = new AtomicInteger();
+        private volatile RuntimeBrokerException attestationFailure;
         private boolean statusUnavailable;
         private boolean fail = true;
         private boolean v3Unsupported;
@@ -1977,6 +1993,11 @@ public class RuntimeBrokerHttpControllerTest {
         @Override
         public CompletionStage<RuntimeAttestation> attest(RuntimeLease lease, RuntimeProvisionRequest request,
                 RuntimeProvisionSeed seed) {
+            attestations.incrementAndGet();
+            RuntimeBrokerException failure = attestationFailure;
+            if (failure != null) {
+                return CompletableFuture.failedFuture(failure);
+            }
             return CompletableFuture.completedFuture(new RuntimeAttestation(lease.getRuntimeInstanceId(),
                     seed.getGatewayIncarnation(), lease.getLeaseId(), lease.getEpoch(), request.getScope(),
                     seed.getProvisionRequestId(), request.getStorageId()));
@@ -2047,6 +2068,7 @@ public class RuntimeBrokerHttpControllerTest {
 
         @Override
         public CompletionStage<Boolean> release(RuntimeLease lease, RuntimeSession session) {
+            releases.incrementAndGet();
             return CompletableFuture.completedFuture(true);
         }
     }

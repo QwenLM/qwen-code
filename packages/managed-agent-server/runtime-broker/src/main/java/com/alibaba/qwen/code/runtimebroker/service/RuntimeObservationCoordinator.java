@@ -211,6 +211,7 @@ final class RuntimeObservationCoordinator {
     }
 
     CompletionStage<SessionContext> adoptExternalFileRelease(RuntimeSessionRecord saved, RuntimeBindingRecord binding) {
+        // The binding must be locally attested before the release path can use it.
         return ensureLiveBinding(binding).thenCompose(live -> adoptSession(saved, live, false));
     }
 
