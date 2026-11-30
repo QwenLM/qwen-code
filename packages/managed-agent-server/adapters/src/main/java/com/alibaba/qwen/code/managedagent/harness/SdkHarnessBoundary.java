@@ -116,6 +116,11 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     }
 
     @Override
+    public void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
+        run(() -> delegate.recordHolderPoller(instanceId, bootId, capabilities));
+    }
+
+    @Override
     public boolean acceptsWorkPullReoffers(String instanceId, String bootId) {
         return call(() -> delegate.acceptsWorkPullReoffers(instanceId, bootId));
     }
@@ -129,6 +134,17 @@ public final class SdkHarnessBoundary implements HarnessConnector {
     @Override
     public void onClaimDemand(Runnable listener) {
         delegate.onClaimDemand(listener);
+    }
+
+    @Override
+    public String pullHolderBoot(String tenantId, String sessionId) {
+        return call(() -> delegate.pullHolderBoot(tenantId, sessionId));
+    }
+
+    @Override
+    public void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
+            String eventEpoch, long afterSequence) {
+        run(() -> delegate.pushEvents(tenantId, sessionId, turnId, promptId, eventEpoch, afterSequence));
     }
 
     @Override

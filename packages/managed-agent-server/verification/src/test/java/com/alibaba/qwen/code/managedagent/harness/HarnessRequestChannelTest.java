@@ -36,6 +36,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -48,6 +49,7 @@ class HarnessRequestChannelTest {
     private static final URI BASE = URI.create("http://holder-channel.invalid");
     private final ExecutorService holders = Executors.newSingleThreadExecutor();
     private final AtomicInteger queued = new AtomicInteger();
+    private final AtomicReference<byte[]> polled = new AtomicReference<>();
     private JdbcTemplate jdbc;
     private TransactionTemplate tx;
     private JdbcHarnessPlacementStore placements;
@@ -70,7 +72,8 @@ class HarnessRequestChannelTest {
                     + " VALUES (?, ?, 'qwen-code', 1, 1)", TENANT, session);
         }
         owner = tx.execute(status -> placements.assign(TENANT, SESSION, "pod-a", "boot-a"));
-        channel = new HarnessRequestChannel("pod-a", "boot-a", placements, requests, queued::incrementAndGet);
+        channel = new HarnessRequestChannel("pod-a", "boot-a", placements, requests, queued::incrementAndGet,
+                polled::get);
     }
 
     @AfterEach
@@ -134,6 +137,21 @@ class HarnessRequestChannelTest {
     }
 
     @Test
+    void answersCapabilityNegotiationFromTheHoldersPolledDocumentWithoutARequestItem() throws Exception {
+        polled.set(bytes("{\"v\":1,\"features\":[\"hosted_harness_private_v1\"]}"));
+        var capabilities = HttpRequest.newBuilder(BASE.resolve("/capabilities"))
+                .timeout(Duration.ofSeconds(5)).GET().build();
+
+        HttpResponse<String> response = channel.send(capabilities, HttpResponse.BodyHandlers.ofString());
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).isEqualTo("{\"v\":1,\"features\":[\"hosted_harness_private_v1\"]}");
+        assertThat(response.headers().firstValue("content-type")).contains("application/json");
+        assertThat(queued).hasValue(0);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_harness_request", Integer.class)).isZero();
+    }
+
+    @Test
     void refusesStreamsAndSessionsThisHolderDoesNotHold() {
         var stream = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/events"))
                 .header("Accept", "text/event-stream").GET().build();
@@ -169,7 +187,7 @@ class HarnessRequestChannelTest {
                 .cause().isInstanceOf(ManagedAgentException.class).extracting("code")
                 .isEqualTo("harness_placement_changed");
 
-        var later = new HarnessRequestChannel("pod-b", "boot-b", placements, requests, () -> {});
+        var later = new HarnessRequestChannel("pod-b", "boot-b", placements, requests, () -> {}, () -> null);
         try {
             List<Request> delivered = new CopyOnWriteArrayList<>();
             holders.submit(() -> {
