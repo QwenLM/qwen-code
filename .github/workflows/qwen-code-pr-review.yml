@@ -357,8 +357,9 @@ jobs:
     # safe on the persistent ECS pool whenever the trigger cannot carry fork
     # code into it:
     # - PR-payload events (pull_request_target / pull_request_review /
-    #   pull_request_review_comment) keep the canonical same-repo guard: a fork
-    #   head stays on hosted (ephemeral), an in-repo head uses ECS.
+    #   pull_request_review_comment) route same-repo heads and API-verified
+    #   write-access fork heads (needs.precheck-pr.outputs.trusted_author ==
+    #   'true') to ECS; unverified fork heads stay on hosted.
     # - issue_comment (/review, /resolve) and workflow_dispatch carry no
     #   github.event.pull_request payload at all, so the same-repo guard alone
     #   fell through to ubuntu-latest for EVERY command — the gate then sat in
@@ -368,13 +369,15 @@ jobs:
     #   persistent pool" rule to their API-only steps (review-scan there loads
     #   CI_DEV_BOT_PAT; route only the read-only github.token).
     # The job IS the write-permission check, so it cannot route on its own
-    # output; downstream jobs already route on the repository guard alone.
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && ((github.event.pull_request && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == ''issue_comment'' || github.event_name == ''workflow_dispatch'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    # output; downstream jobs consume the API-verified trusted_author output
+    # propagated from precheck-pr.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && ((github.event.pull_request && (github.event.pull_request.head.repo.full_name == github.repository || needs.precheck-pr.outputs.trusted_author == ''true'')) || github.event_name == ''issue_comment'' || github.event_name == ''workflow_dispatch'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     permissions:
       contents: 'read'
     outputs:
       should_review: '${{ steps.principal_permission.outputs.should_review }}'
+      trusted_author: '${{ needs.precheck-pr.outputs.trusted_author }}'
     steps:
       - name: 'Check principal write permission'
         id: 'principal_permission'
@@ -535,12 +538,15 @@ jobs:
     timeout-minutes: '${{ fromJSON(vars.QWEN_REVIEW_JOB_TIMEOUT_MINUTES) }}'
     # The schedule switches the managed fleet to `ecs-review` at 17:00
     # Asia/Shanghai and back to CI at 05:00. Reviews queue while the pool
-    # is closed. Fork pull_request_target payloads route to the disposable
-    # hosted runner: `off` containment on the shared pool hands PR-controlled
-    # install/build scripts CI_BOT_PAT + the model key and persists plants
-    # for the next run. Comment/dispatch triggers keep the pool; the sandbox
-    # preflight below is their fail-closed backstop.
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request_target'' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(''["self-hosted", "linux", "x64", "ecs-review"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    # is closed. Untrusted fork pull_request_target payloads route to the
+    # disposable hosted runner: `off` containment on the shared pool hands
+    # PR-controlled install/build scripts CI_BOT_PAT + the model key and
+    # persists plants for the next run. Fork PRs whose author has API-verified
+    # write+ permission (needs.authorize.outputs.trusted_author == 'true')
+    # carry the same trust level as in-repo branches and stay on ecs-review.
+    # Comment/dispatch triggers keep the pool; the sandbox preflight below is
+    # their fail-closed backstop.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request_target'' || github.event.pull_request.head.repo.full_name == github.repository || needs.authorize.outputs.trusted_author == ''true'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-review"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     permissions:
       contents: 'read'
       pull-requests: 'write'
@@ -943,7 +949,7 @@ jobs:
 
       - name: 'Setup Node.js for hosted review'
         # KEEP IN SYNC with review-pr.runs-on: every hosted shape needs this.
-        if: "steps.context.outputs.should_run == 'true' && (github.repository != 'QwenLM/qwen-code' || vars.MAINTAINER_ECS_RUNNER_DISABLED == 'true' || (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository))"
+        if: "steps.context.outputs.should_run == 'true' && (github.repository != 'QwenLM/qwen-code' || vars.MAINTAINER_ECS_RUNNER_DISABLED == 'true' || (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository && needs.authorize.outputs.trusted_author != 'true'))"
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version: '22.x'
@@ -1178,6 +1184,7 @@ jobs:
         env:
           SANDBOX_COMMAND: '/usr/bin/docker'
           HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}'
+          TRUSTED_AUTHOR: '${{ needs.authorize.outputs.trusted_author }}'
           PR_NUMBER: '${{ steps.context.outputs.pr_number }}'
           GH_TOKEN: '${{ github.token }}'
           RUNNER_ENVIRONMENT: '${{ runner.environment }}'
@@ -1222,12 +1229,14 @@ jobs:
             esac
             force_hardware_cause=''
           fi
-          # Fail closed for fork heads on the persistent pool (comment/
-          # dispatch shapes the runs-on routing cannot see): without container
-          # readiness on the shared pool, abort before the yolo agent starts so
-          # neither CI credentials nor the shared host are exposed to PR-driven
-          # shell probes.
-          if [ "$container_ready" != 'true' ] && [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ]; then
+          # Fail closed for untrusted fork heads on the persistent pool (comment/
+          # dispatch shapes the runs-on routing cannot see, and non-write fork
+          # authors): without container readiness on the shared pool, abort
+          # before the yolo agent starts so neither CI credentials nor the shared
+          # host are exposed to PR-driven shell probes. API-verified write-access
+          # fork authors (TRUSTED_AUTHOR=true) share the same trust boundary as
+          # same-repo branches.
+          if [ "$container_ready" != 'true' ] && [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ] && [ "${TRUSTED_AUTHOR:-}" != 'true' ]; then
             echo "::error::fork PR review refused: container sandbox unavailable (container_ready='$container_ready', policy='$policy') on this shared pool. tiered refuses PR install/build/test (and the prebuild) without hardware isolation; the residual is the agent's own shell probes running host-side here. Re-run with MAINTAINER_ECS_RUNNER_DISABLED=true for the hosted lane."
             {
               echo "### Review sandbox"

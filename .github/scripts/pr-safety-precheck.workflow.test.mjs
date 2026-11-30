@@ -260,3 +260,65 @@ test('deleting the failure assignment silently loses the metadata failure', () =
   assert.equal(outputs.metadata_unavailable, 'false');
   assert.equal(result.decision, 'allow_triage');
 });
+
+test('exposes API-verified trusted_author output and hardens every gh step on ECS', () => {
+  assert.match(
+    yml,
+    /outputs:\n[\s\S]*trusted_author:\n\s+description:[^\n]*\n\s+value: '\$\{\{ jobs\.precheck\.outputs\.trusted_author \}\}'/,
+  );
+  assert.match(
+    yml,
+    /trusted_author: '\$\{\{ steps\.author_permission\.outputs\.trusted_author \}\}'/,
+  );
+  assert.match(
+    yml,
+    /runs-on: '\$\{\{ \(github\.repository == ''QwenLM\/qwen-code'' && vars\.MAINTAINER_ECS_RUNNER_DISABLED != ''true''\) && fromJSON\(''\["self-hosted", "linux", "x64", "ecs-qwen"\]''\) \|\| fromJSON\(''\["ubuntu-latest"\]''\) \}\}'/,
+  );
+  const checkoutStart = yml.indexOf(
+    "- name: 'Checkout trusted precheck script'",
+  );
+  const healStart = yml.indexOf("- name: 'Restore workspace ownership'");
+  const resetStart = yml.indexOf("- name: 'Recreate runner Git metadata'");
+  assert.ok(
+    healStart > -1 && resetStart > healStart && checkoutStart > resetStart,
+  );
+  const checkoutSection = yml.slice(
+    checkoutStart,
+    yml.indexOf("- name: 'Check PR author permission'"),
+  );
+  assert.ok(checkoutSection.includes('persist-credentials: false'));
+  assert.ok(checkoutSection.includes('set-safe-directory: false'));
+  assert.ok(checkoutSection.includes('sparse-checkout-cone-mode: false'));
+  assert.ok(checkoutSection.includes("HOME: '/dev/null'"));
+  assert.ok(checkoutSection.includes("GIT_CONFIG_GLOBAL: '/dev/null'"));
+  assert.ok(checkoutSection.includes("GIT_CONFIG_SYSTEM: '/dev/null'"));
+  assert.ok(checkoutSection.includes("GIT_CONFIG_VALUE_0: '/dev/null'"));
+  assert.ok(checkoutSection.includes("GIT_CONFIG_VALUE_1: 'false'"));
+
+  const guard =
+    'if ! GH_CONFIG_DIR="$(mktemp -d "${RUNNER_TEMP}/precheck-gh-config.XXXXXX")"; then';
+  for (const stepName of [
+    'Check PR author permission',
+    'Collect PR precheck input',
+    'Upsert manual approval comment',
+    'Clear manual approval comment',
+  ]) {
+    const start = yml.indexOf(`      - name: '${stepName}'`);
+    assert.ok(start > -1, stepName);
+    const marker = '        run: |-\n';
+    const runAt = yml.indexOf(marker, start);
+    const nextStep = yml.indexOf('\n      - name:', runAt);
+    const block = yml
+      .slice(runAt + marker.length, nextStep === -1 ? yml.length : nextStep)
+      .split('\n')
+      .map((l) => (l.startsWith('          ') ? l.slice(10) : l))
+      .filter((l) => !l.trim().startsWith('#'))
+      .join('\n');
+    const firstGh = block.search(/\bgh (api|pr) /);
+    assert.ok(firstGh > -1, stepName);
+    assert.ok(block.includes('export GH_HOST=github.com'), stepName);
+    assert.ok(block.includes(guard), stepName);
+    assert.ok(block.indexOf('export GH_HOST=github.com') < firstGh, stepName);
+    assert.ok(block.indexOf(guard) < firstGh, stepName);
+  }
+});

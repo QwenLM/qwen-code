@@ -124,53 +124,54 @@ describe('qwen pr review runner routing', () => {
     const runsOn = String(parse(workflow).jobs['review-pr']['runs-on']);
 
     expect(runsOn).toBe(
-      '${{ (github.repository == \'QwenLM/qwen-code\' && vars.MAINTAINER_ECS_RUNNER_DISABLED != \'true\' && (github.event_name != \'pull_request_target\' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(\'["self-hosted", "linux", "x64", "ecs-review"]\') || fromJSON(\'["ubuntu-latest"]\') }}',
+      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository || needs.authorize.outputs.trusted_author == 'true')) && fromJSON('[\"self-hosted\", \"linux\", \"x64\", \"ecs-review\"]') || fromJSON('[\"ubuntu-latest\"]') }}",
     );
     expect(runsOn).not.toContain('ecs-qwen');
     expect(runsOn).not.toContain('ecs-agent');
-    // A fork pull_request_target payload never reaches the persistent pool:
-    // the PR's own install/build runs in this job, and `off` containment on
-    // a shared host exposes CI_BOT_PAT + the model key AND persists whatever
-    // a postinstall plants. Comment/dispatch triggers keep the pool (no fork
-    // payload); the sandbox preflight is their fail-closed backstop.
+    expect(runsOn).not.toContain('author_association');
+    // Untrusted fork pull_request_target payloads never reach the persistent
+    // pool; fork PRs whose author has API-verified write+ permission
+    // (propagated from precheck-pr through authorize.outputs.trusted_author)
+    // share the same trust level as same-repo branches and stay on ecs-review.
     expect(runsOn).toContain(
-      "github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository",
+      "github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository || needs.authorize.outputs.trusted_author == 'true'",
     );
     expect(runsOn).toContain("vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'");
     expect(runsOn).toContain('fromJSON(\'["ubuntu-latest"]\')');
     // The hosted toolchain setup must fire on every shape the routing sends
-    // to ubuntu-latest, the fork payload included — a hosted runner has no
-    // pool-preinstalled node.
+    // to ubuntu-latest, and stay in sync with the trusted_author fork clause.
     const setupNode = parse(workflow).jobs['review-pr'].steps.find(
       (s) => s.name === 'Setup Node.js for hosted review',
     );
     expect(setupNode.if).toContain(
-      "(github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository)",
+      "(github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository && needs.authorize.outputs.trusted_author != 'true')",
     );
   });
 
-  it('routes the command gate to ECS for payload-less events, keeps the fork guard', () => {
+  it('routes the command gate and write-access fork PRs to ECS, keeps the untrusted fork guard', () => {
     // authorize is the write-permission gate for /review and /resolve. It
-    // loads CI_BOT_PAT but checks out nothing and runs no agent, so the
-    // persistent pool is safe whenever the trigger carries no fork code.
-    // issue_comment and workflow_dispatch have no github.event.pull_request
-    // payload: the old same-repo-only guard fell through to ubuntu-latest for
-    // every command, parking the gate in the hosted queue for hours (#15286).
-    // This removes the GATE wait only: the saving lands where the downstream
-    // job is already pool-routed (/review, /triage, /tmux, /verify); /resolve
-    // end-to-end latency is unchanged because resolve-pr stays on ubuntu-latest.
-    // Pin the exact expression so neither the new ECS disjuncts nor the fork
-    // guard / hosted fallback can be dropped silently.
-    const runsOn = String(parse(workflow).jobs['authorize']['runs-on']);
+    // loads CI_BOT_PAT but checks out nothing and runs no agent. Same-repo
+    // PRs, API-verified write-access fork PRs (precheck-pr trusted_author),
+    // and payload-less command triggers route to ECS; unverified fork PRs
+    // stay on ubuntu-latest.
+    const parsed = parse(workflow);
+    const runsOn = String(parsed.jobs['authorize']['runs-on']);
 
     expect(runsOn).toBe(
-      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && ((github.event.pull_request && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'issue_comment' || github.event_name == 'workflow_dispatch')) && fromJSON('[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]') || fromJSON('[\"ubuntu-latest\"]') }}",
+      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && ((github.event.pull_request && (github.event.pull_request.head.repo.full_name == github.repository || needs.precheck-pr.outputs.trusted_author == 'true')) || github.event_name == 'issue_comment' || github.event_name == 'workflow_dispatch')) && fromJSON('[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]') || fromJSON('[\"ubuntu-latest\"]') }}",
+    );
+    expect(runsOn).not.toContain('author_association');
+    // trusted_author propagates strictly from precheck-pr (PR author's write
+    // permission), never from should_review (which checks the requester on
+    // review_requested).
+    expect(parsed.jobs['authorize'].outputs.trusted_author).toBe(
+      '${{ needs.precheck-pr.outputs.trusted_author }}',
     );
     // The command events must reach the persistent pool...
     expect(runsOn).toContain("github.event_name == 'issue_comment'");
     expect(runsOn).toContain("github.event_name == 'workflow_dispatch'");
-    // ...while PR-payload events keep the same-repo fork guard, and the
-    // hosted fallback + ECS kill switch stay for forks / disabled routing.
+    // ...while PR-payload events keep the same-repo / API-verified guard, and
+    // the hosted fallback + ECS kill switch stay for untrusted forks / disabled routing.
     expect(runsOn).toContain(
       'github.event.pull_request.head.repo.full_name == github.repository',
     );
@@ -3071,6 +3072,7 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
     imageOk = true,
     resolvedImage = 'ghcr.io/qwenlm/qwen-code@sha256:1111111111111111111111111111111111111111111111111111111111111111',
     headRepo = 'QwenLM/qwen-code',
+    trustedAuthor = '',
     ghHeadRepo = '',
     ghOk = true,
     prNumber = '42',
@@ -3129,6 +3131,7 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
             PATH: `${binDir}:${process.env.PATH ?? ''}`,
             SANDBOX_COMMAND: dockerBin,
             HEAD_REPO: headRepo,
+            TRUSTED_AUTHOR: trustedAuthor,
             PR_NUMBER: prNumber,
             GH_TOKEN: 'dummy-token',
             RUNNER_ENVIRONMENT: runnerEnvironment,
@@ -3252,6 +3255,9 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
     expect(preflight.env.HEAD_REPO).toBe(
       '${{ github.event.pull_request.head.repo.full_name }}',
     );
+    expect(preflight.env.TRUSTED_AUTHOR).toBe(
+      '${{ needs.authorize.outputs.trusted_author }}',
+    );
     expect(preflight.env.RUNNER_ENVIRONMENT).toBe('${{ runner.environment }}');
     // Payload-less triggers resolve the head repo through the read-only job
     // token, never CI_BOT_PAT: this step must not need the write credential.
@@ -3260,7 +3266,7 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
       'gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}"',
     );
     const refusalStart = preflight.run.indexOf(
-      `if [ "$container_ready" != 'true' ] && [ "\${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "\${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ]; then`,
+      `if [ "$container_ready" != 'true' ] && [ "\${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "\${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ] && [ "\${TRUSTED_AUTHOR:-}" != 'true' ]; then`,
     );
     expect(refusalStart).toBeGreaterThan(-1);
     const refusal = preflight.run.slice(
@@ -3484,6 +3490,32 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
     expect(r.outputs.policy).toBe('tiered');
     expect(r.outputs.container_ready).toBeUndefined();
     expect(r.outputs.force_hardware).toBe('1');
+  });
+
+  it('treats API-verified write-access fork heads like same-repo heads on self-hosted, while refusing false/empty trustedAuthor (replayed)', () => {
+    const trusted = runSandboxPreflight({
+      dockerOk: true,
+      imageOk: false,
+      headRepo: 'maintainer/qwen-code',
+      trustedAuthor: 'true',
+      runnerEnvironment: 'self-hosted',
+    });
+    expect(trusted.status).toBe(0);
+    expect(trusted.outputs.policy).toBe('tiered');
+    expect(trusted.outputs.force_hardware).toBe('1');
+
+    for (const trustedAuthor of ['false', '']) {
+      const untrusted = runSandboxPreflight({
+        dockerOk: true,
+        imageOk: false,
+        headRepo: 'external-contributor/qwen-code',
+        trustedAuthor,
+        runnerEnvironment: 'self-hosted',
+      });
+      expect(untrusted.status).toBe(1);
+      expect(untrusted.outputs).toEqual({});
+      expect(untrusted.stdout).toContain('::error::fork PR review refused');
+    }
   });
 });
 
