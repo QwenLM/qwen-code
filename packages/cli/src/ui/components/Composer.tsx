@@ -88,14 +88,9 @@ export const Composer = ({ footerRef }: ComposerProps) => {
     <Box flexDirection="column" marginTop={1}>
       {!uiState.embeddedShellFocused && !suppressBottomLoadingIndicator && (
         <LoadingIndicator
-          // Hide loading phrases when enableLoadingPhrases is explicitly false.
-          // Using === false ensures phrases show by default when undefined.
-          currentLoadingPhrase={
-            config.getAccessibility()?.enableLoadingPhrases === false
-              ? undefined
-              : uiState.currentLoadingPhrase
-          }
+          currentLoadingPhrase={uiState.currentLoadingPhrase}
           elapsedTime={uiState.elapsedTime}
+          showCancelHint={!uiState.commandCancellationBlocked}
           candidatesTokens={responseCandidateTokens}
           taskStartTokens={taskStartTokens}
           taskStartStreamingChars={taskStartStreamingChars}
@@ -112,11 +107,13 @@ export const Composer = ({ footerRef }: ComposerProps) => {
        * affordance during long-running calls. The full timer/spinner/phrase
        * UI is still suppressed to avoid layout breakage.
        */}
-      {!uiState.embeddedShellFocused && suppressBottomLoadingIndicator && (
-        <Box paddingLeft={2}>
-          <Text color={theme.text.secondary}>({t('Esc to cancel')})</Text>
-        </Box>
-      )}
+      {!uiState.embeddedShellFocused &&
+        suppressBottomLoadingIndicator &&
+        !uiState.commandCancellationBlocked && (
+          <Box paddingLeft={2}>
+            <Text color={theme.text.secondary}>({t('Esc to cancel')})</Text>
+          </Box>
+        )}
 
       <QueuedMessageDisplay messageQueue={uiState.messageQueue} />
 

@@ -81,9 +81,8 @@ import { registerManagedRuntimeProviderRoute } from './managed-runtime-provider-
 import {
   WorkspaceActivations,
   WORKSPACE_ACTIVATION_ROUTE,
-  isWorkspaceToolCapability,
   WORKSPACE_CONTEXT_CONFIG_REF,
-  RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
+  resolveManagedShellPublisherMode,
 } from './managed-workspace-activation.js';
 import {
   ManagedHookRuntime,
@@ -100,6 +99,7 @@ import {
 import {
   MANAGED_MCP_WORKER_ROUTE,
   MANAGED_MCP_DEFINITIONS_WORKER_ROUTE,
+  MANAGED_MCP_RECLAIM_WORKER_ROUTE,
   registerManagedMcpRoutes,
 } from './managed-mcp-routes.js';
 import { ManagedBackgroundShellRegistry } from './managed-background-shell-registry.js';
@@ -124,6 +124,7 @@ export const MANAGED_CONTEXT_WORKER_ROUTES = Object.freeze([
   WORKSPACE_ACTIVATION_ROUTE,
   MANAGED_MCP_WORKER_ROUTE,
   MANAGED_MCP_DEFINITIONS_WORKER_ROUTE,
+  MANAGED_MCP_RECLAIM_WORKER_ROUTE,
   MANAGED_HOOK_WORKER_ROUTE,
   MANAGED_SHELL_WORKER_ROUTE,
   MANAGED_MONITOR_WORKER_ROUTE,
@@ -381,19 +382,20 @@ export function registerManagedContextRoutes(
     : undefined;
   const foregroundOnly = sshForegroundOnly && !extensionConfiguration;
   const activations = new WorkspaceActivations();
-  const resident =
-    boot.capabilityDigest === RESIDENT_WORKSPACE_CAPABILITY_DIGEST;
+  const publisherMode = resolveManagedShellPublisherMode({
+    capabilityDigest: boot.capabilityDigest,
+    managedExtensions: extensionConfiguration !== undefined,
+    capturePublisher: capturePublisher !== undefined,
+    remotePublishers: remotePublishers !== undefined,
+  });
+  const resident = publisherMode.resident;
   if (resident && boot.isolationClass !== 'workspace')
     throw new Error('Resident Workspace requires Workspace isolation.');
-  const requiresActivation =
-    isWorkspaceToolCapability(boot.capabilityDigest) ||
-    resident ||
-    extensionConfiguration !== undefined;
+  const requiresActivation = publisherMode.requiresActivation;
   const admissionOpen = (): boolean => executor.isAdmissionOpen;
-  const remotePublisher =
-    !capturePublisher && requiresActivation && !resident
-      ? new RemoteShellResultPublisher()
-      : undefined;
+  const remotePublisher = publisherMode.remotePublisher
+    ? new RemoteShellResultPublisher()
+    : undefined;
   const publisher: ManagedShellCapturePublisher | undefined =
     capturePublisher ??
     (remotePublishers && remotePublisher
@@ -629,6 +631,7 @@ export function registerManagedContextRoutes(
     for (const route of [
       MANAGED_MCP_WORKER_ROUTE,
       MANAGED_MCP_DEFINITIONS_WORKER_ROUTE,
+      MANAGED_MCP_RECLAIM_WORKER_ROUTE,
       MANAGED_HOOK_WORKER_ROUTE,
       MANAGED_SHELL_WORKER_ROUTE,
       MANAGED_MONITOR_WORKER_ROUTE,

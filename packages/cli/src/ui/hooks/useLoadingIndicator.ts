@@ -6,12 +6,11 @@
 
 import { StreamingState } from '../types.js';
 import { useTimer } from './useTimer.js';
-import { usePhraseCycler } from './usePhraseCycler.js';
+import { t } from '../../i18n/index.js';
 import { useState, useEffect, useRef } from 'react';
 
 export const useLoadingIndicator = (
   streamingState: StreamingState,
-  customWittyPhrases?: string[],
   currentCandidatesTokens?: number,
   currentStreamingChars?: number,
   isToolExecuting = false,
@@ -25,13 +24,10 @@ export const useLoadingIndicator = (
     isTimerActive && isToolExecuting,
   );
 
-  const isPhraseCyclingActive = streamingState === StreamingState.Responding;
-  const isWaiting = streamingState === StreamingState.WaitingForConfirmation;
-  const currentLoadingPhrase = usePhraseCycler(
-    isPhraseCyclingActive,
-    isWaiting,
-    customWittyPhrases,
-  );
+  const currentLoadingPhrase =
+    streamingState === StreamingState.WaitingForConfirmation
+      ? t('Waiting for user confirmation...')
+      : undefined;
 
   const [retainedElapsedTime, setRetainedElapsedTime] = useState(0);
   const [taskStartTokens, setTaskStartTokensState] = useState(0);

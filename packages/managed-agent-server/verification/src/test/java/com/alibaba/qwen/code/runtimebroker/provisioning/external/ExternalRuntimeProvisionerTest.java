@@ -10,19 +10,25 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
-import com.alibaba.qwen.code.runtimebroker.persistence.InMemoryRuntimeBindingRepository;
-import com.alibaba.qwen.code.runtimebroker.persistence.InMemoryRuntimeSessionRepository;
-import com.alibaba.qwen.code.runtimebroker.persistence.InMemoryToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
+import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.sun.net.httpserver.HttpServer;
+import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+
+import javax.sql.DataSource;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -148,6 +154,32 @@ class ExternalRuntimeProvisionerTest {
     }
 
     @Test
+    void disagreeingLeaseEndpointConflictsBeforeAnyProviderReattach() {
+        var api = new Provider();
+        var seed = RuntimeProvisionSeed.create("binding", 1);
+        try (var provider = new ExternalRuntimeProvisioner(api, "provider-a", Duration.ofSeconds(1)) {
+            @Override
+            protected boolean supportsReattach(RuntimeProvisionRequest request) {
+                return true;
+            }
+        }) {
+            var request = request(provider);
+            var handle = join(provider.ensureResource(request, seed, null));
+            var lease = join(provider.provision(request, seed));
+            // Same identity, different endpoint: the evidence guard must
+            // refuse before reattach mutates the provider at the endpoint
+            // the client just declared invalid.
+            var forged = new RuntimeLease(lease.getRuntimeInstanceId(), URI.create("https://other.example/"),
+                    lease.getToken(), lease.getLeaseId(), lease.getEpoch());
+            api.state = "UNKNOWN";
+            var observed = join(provider.reconcile(request, seed, handle, forged));
+            assertEquals(RuntimeObservation.Outcome.CONFLICT, observed.getOutcome());
+            assertEquals(0, api.reattaches);
+            assertEquals(1, api.provisions);
+        }
+    }
+
+    @Test
     void shutdownDuringReconcileAnswersUnknownInsteadOfConflict() {
         var api = new Provider();
         var provider = provisioner(api);
@@ -169,6 +201,22 @@ class ExternalRuntimeProvisionerTest {
         api.closing = provider::close;
         var failure = (RuntimeBrokerException) assertThrows(CompletionException.class,
                 () -> join(provider.provision(request, seed))).getCause();
+        assertEquals("runtime_external_unavailable", failure.getCode());
+        assertTrue(failure.isRetryable());
+    }
+
+    @Test
+    void shutdownMakesTerminalOriginalValidationRetryableInsteadOfPermanent() {
+        var api = new Provider();
+        var provider = provisioner(api);
+        var seed = RuntimeProvisionSeed.create("binding", 1);
+        var request = request(provider);
+        var binding = new RuntimeBindingRecord("binding", request, seed, 1,
+                RuntimeBindingRecord.State.LOST, null, null, 0, false, null,
+                null, 0, 1, null, null, Instant.now());
+        provider.close();
+        var failure = assertThrows(RuntimeBrokerException.class,
+                () -> provider.validateTerminalOriginal(binding));
         assertEquals("runtime_external_unavailable", failure.getCode());
         assertTrue(failure.isRetryable());
     }
@@ -210,9 +258,13 @@ class ExternalRuntimeProvisionerTest {
         var api = new Provider();
         try (var provider = provisioner(api)) {
             var request = request(provider);
+            var bindings = new JdbcRuntimeBindingRepository(source(), new AesGcmSecretProtector("test", new byte[32]));
             for (int n = 0; n <= ExternalRuntimeProvisioner.MAX_PLACEMENTS; n++) {
-                var bindings = new InMemoryRuntimeBindingRepository();
-                var binding = bindings.claimOperation(bindings.findOrCreate(request).getBindingId(),
+                // The durable repository dedupes by request, so each abandoned admission
+                // gets its own harness key instead of its own repository.
+                var abandoned = provider.createRequest(new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                        "sha256:" + "a".repeat(64), "session"), "harness-" + n);
+                var binding = bindings.claimOperation(bindings.findOrCreate(abandoned).getBindingId(),
                         "broker", Duration.ofMinutes(1));
                 provider.reserveResource(binding);
             }
@@ -237,7 +289,7 @@ class ExternalRuntimeProvisionerTest {
             assertEquals(0, api.observations);
             // An admitted seed re-admits without rechecking the bound.
             assertEquals(admittedHandle, join(provider.ensureResource(request, seed, admittedHandle)));
-            var bindings = new InMemoryRuntimeBindingRepository();
+            var bindings = new JdbcRuntimeBindingRepository(source(), new AesGcmSecretProtector("test", new byte[32]));
             var fresh = bindings.claimOperation(bindings.findOrCreate(request).getBindingId(),
                     "broker", Duration.ofMinutes(1));
             var failure = assertThrows(RuntimeBrokerException.class, () -> provider.reserveResource(fresh));
@@ -285,10 +337,11 @@ class ExternalRuntimeProvisionerTest {
     @Test
     void brokerPersistsLogicalHandleBeforeLostProvisionReplyAndRetriesSameOperation() throws Exception {
         var api = new Provider();
-        var bindings = new InMemoryRuntimeBindingRepository();
+        var source = source();
+        var bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32]));
         var worker = worker(api);
         try (var provider = provisioner(api);
-                var broker = broker(provider, bindings)) {
+                var broker = broker(provider, bindings, source)) {
             api.provisionFailure = new RuntimeBrokerException(503, "timeout", "reply lost", true);
             var lost = (RuntimeBrokerException) assertThrows(CompletionException.class,
                     () -> join(broker.warm("harness"))).getCause();
@@ -321,10 +374,11 @@ class ExternalRuntimeProvisionerTest {
     @Test
     void brokerShutdownDuringConfirmationDoesNotInvalidateTheReadyBinding() throws Exception {
         var api = new Provider();
-        var bindings = new InMemoryRuntimeBindingRepository();
+        var source = source();
+        var bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32]));
         var worker = worker(api);
         try (var provider = provisioner(api);
-                var broker = broker(provider, bindings)) {
+                var broker = broker(provider, bindings, source)) {
             var ready = join(broker.warm("harness"));
             api.closing = broker::close;
             var failure = (RuntimeBrokerException) assertThrows(CompletionException.class,
@@ -343,10 +397,11 @@ class ExternalRuntimeProvisionerTest {
     @Test
     void brokerRetriesUncertainConfirmationOnOriginalLeaseAndRejectsEndpointDrift() throws Exception {
         var api = new Provider();
-        var bindings = new InMemoryRuntimeBindingRepository();
+        var source = source();
+        var bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32]));
         var worker = worker(api);
         try (var provider = provisioner(api);
-                var broker = broker(provider, bindings)) {
+                var broker = broker(provider, bindings, source)) {
             var ready = join(broker.warm("harness"));
             var lease = ready.getLease();
             api.failure = new RuntimeBrokerException(503, "timeout", "timeout", true);
@@ -392,10 +447,17 @@ class ExternalRuntimeProvisionerTest {
     }
 
     private static RuntimeBrokerService broker(ExternalRuntimeProvisioner provider,
-            InMemoryRuntimeBindingRepository bindings) {
+            JdbcRuntimeBindingRepository bindings, DataSource source) {
         return new RuntimeBrokerService(ignored -> CompletableFuture.completedFuture(request(provider).getScope()),
-                provider, new HttpRuntimeTransport(), bindings, new InMemoryRuntimeSessionRepository(),
-                new InMemoryToolExecutionRepository(), "broker", Duration.ofMinutes(1), Duration.ofMinutes(1));
+                provider, new HttpRuntimeTransport(), bindings, new JdbcRuntimeSessionRepository(source),
+                new JdbcToolExecutionRepository(source), "broker", Duration.ofMinutes(1), Duration.ofMinutes(1));
+    }
+
+    private static JdbcDataSource source() {
+        var source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:external-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema.initialize(source);
+        return source;
     }
 
     private static HttpServer worker(Provider api) throws Exception {
@@ -446,6 +508,7 @@ class ExternalRuntimeProvisionerTest {
         private int startingLeft;
         private int provisions;
         private int observations;
+        private int reattaches;
 
         @Override
         public CompletionStage<Map<String, Object>> provision(Map<String, Object> request) {
@@ -456,6 +519,12 @@ class ExternalRuntimeProvisionerTest {
             }
             return CompletableFuture.completedFuture(Map.of("protocolVersion", 1,
                     "handle", handle == null ? request.get("handle") : handle));
+        }
+
+        @Override
+        public CompletionStage<Map<String, Object>> reattach(Map<String, Object> request) {
+            reattaches++;
+            return observe(request);
         }
 
         @Override
