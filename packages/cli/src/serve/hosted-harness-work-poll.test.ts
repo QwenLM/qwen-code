@@ -200,6 +200,27 @@ describe('Hosted Harness work poll', () => {
     });
   });
 
+  it('sends its own capabilities with its polls once it can read them', async () => {
+    const java = await controlPlane((poll) =>
+      poll === 1 ? { status: 200, body: { claims: [] } } : undefined,
+    );
+    const document = { v: 1, features: ['hosted_harness_private_v1'] };
+    const reads: Array<string | undefined> = [];
+    const app = express();
+    app.get('/capabilities', (req, res) => {
+      reads.push(req.get('authorization'));
+      if (reads.length === 1) res.status(503).end();
+      else res.json(document);
+    });
+    const capabilitiesUrl = await listen(app);
+    start(java.url, () => capabilitiesUrl);
+
+    await vi.waitFor(() => expect(java.polls).toHaveLength(2));
+    expect(java.polls[0]!.body).not.toHaveProperty('capabilities');
+    expect(java.polls[1]!.body['capabilities']).toEqual(document);
+    expect(reads).toEqual(['Bearer harness-secret', 'Bearer harness-secret']);
+  });
+
   it('loads a re-offered claim once, leaves a failed load to lapse, and paces the re-offers', async () => {
     const java = await controlPlane(() => ({
       status: 200,

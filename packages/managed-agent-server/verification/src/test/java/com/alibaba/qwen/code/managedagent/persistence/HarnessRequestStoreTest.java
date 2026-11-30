@@ -160,7 +160,7 @@ public class HarnessRequestStoreTest {
         assertThat(deliver(requests, "boot-a", 1)).extracting(Request::requestId).containsExactly("delivered");
 
         var successor = tx.execute(status -> claim
-                ? placements.claim(TENANT, SESSION, owner, "pod-b", "boot-b").placement()
+                ? placements.claim(TENANT, SESSION, owner, "pod-b", "boot-b", false).placement()
                 : placements.takeover(TENANT, SESSION, owner, "pod-b", "boot-b"));
 
         assertThat(requests.find(TENANT, "delivered")).isEqualTo(new Outcome(State.EXPIRED, true, null));
