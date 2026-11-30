@@ -134,6 +134,9 @@ class HostedPublicWorkspaceIT {
     // Keyed by Session: when B's poll received its claim, and when B's writer acquisition succeeded.
     private final Map<String, Long> latencyClaims = new ConcurrentHashMap<>();
     private final Map<String, Long> latencyAcquires = new ConcurrentHashMap<>();
+    // B stays alive but its polls stop reaching Java; the last reply it received starts its stall.
+    private volatile boolean latencyPollsBlocked;
+    private volatile long latencyLastPoll;
     private final AtomicInteger successorPolls = new AtomicInteger();
     private final Set<Integer> successorPollTargets = ConcurrentHashMap.newKeySet();
     private final AtomicReference<JsonNode> firstPullClaim = new AtomicReference<>();
@@ -515,10 +518,11 @@ class HostedPublicWorkspaceIT {
 
     /**
      * P3.0 baseline: the same load on push with streams, push with ingest, and pull on Sessions an out-of-pool poller
-     * holds. Prints one P3_LATENCY line per mode; opt in with -Dqwen.p3.measure=true.
+     * holds, then new Sessions placed by its claims. Prints one P3_LATENCY line per mode; opt in with
+     * -Dqwen.p3.measure=true.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"stream", "ingest", "pull"})
+    @ValueSource(strings = {"stream", "ingest", "pull", "first-placement"})
     @EnabledIfSystemProperty(named = "qwen.p3.measure", matches = "true")
     @Timeout(900)
     void measuresTurnAndSignalLatencyUnderTheSameLoadOnMySql(String mode) throws Exception {
@@ -527,26 +531,34 @@ class HostedPublicWorkspaceIT {
         latency = true;
         approvals = true;
         latencyIngest = "ingest".equals(mode);
-        pullQuestion = "pull".equals(mode);
+        firstPlacement = "first-placement".equals(mode);
+        pullQuestion = firstPlacement || "pull".equals(mode);
         pullOutOfPool = pullQuestion;
         boot();
         register("workspace-0", "storage-0");
         int replicaPort = pullReplica.getWebServer().getPort();
+        if (firstPlacement) {
+            // Either replica may dispatch a first Turn, so both must have seen B with a free slot.
+            await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+                assertThat(modelFailure.get()).isNull();
+                assertThat(successorPollTargets).containsExactlyInAnyOrder(port, replicaPort);
+            });
+        }
         int concurrency = 4;
         int rounds = 10;
         var samples = new ConcurrentHashMap<String, List<Long>>();
         var sessions = new ArrayList<String>();
-        for (int index = 0; index < concurrency; index++) {
+        for (int index = 0; index < (firstPlacement ? 0 : concurrency); index++) {
             sessions.add(latencySession(index % 2 == 0 ? port : replicaPort, "s" + index));
         }
         var streams = new ArrayList<LatencyEvents>();
         try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
-            for (int index = 0; index < concurrency; index++) {
+            for (int index = 0; index < sessions.size(); index++) {
                 int writer = index % 2 == 0 ? port : replicaPort;
                 streams.add(new LatencyEvents(writer == port ? replicaPort : port, sessions.get(index)));
             }
             var setup = new ArrayList<Future<?>>();
-            for (int index = 0; index < concurrency; index++) {
+            for (int index = 0; index < sessions.size(); index++) {
                 int writer = index % 2 == 0 ? port : replicaPort;
                 String session = sessions.get(index);
                 LatencyEvents events = streams.get(index);
@@ -562,7 +574,7 @@ class HostedPublicWorkspaceIT {
             for (Future<?> step : setup) {
                 step.get(180, TimeUnit.SECONDS);
             }
-            if (pullQuestion) {
+            if (pullOutOfPool) {
                 for (String session : sessions) {
                     assertThat(spring.getBean(HarnessPlacementStore.class).get(tenant, session).instanceId())
                             .isEqualTo("pool-b");
@@ -573,7 +585,7 @@ class HostedPublicWorkspaceIT {
             long lockMillis = mysqlCounter("Innodb_row_lock_time");
             long started = System.nanoTime();
             var load = new ArrayList<Future<?>>();
-            for (int index = 0; index < concurrency; index++) {
+            for (int index = 0; index < sessions.size(); index++) {
                 int writer = index % 2 == 0 ? port : replicaPort;
                 String session = sessions.get(index);
                 LatencyEvents events = streams.get(index);
@@ -588,12 +600,8 @@ class HostedPublicWorkspaceIT {
             for (Future<?> session : load) {
                 session.get(600, TimeUnit.SECONDS);
             }
-            double seconds = (System.nanoTime() - started) / 1_000_000_000.0;
-            long queries = mysqlCounter("Questions") - questions;
-            long waits = mysqlCounter("Innodb_row_lock_waits") - lockWaits;
-            long waitMillis = mysqlCounter("Innodb_row_lock_time") - lockMillis;
-            if (!pullQuestion) {
-                // A first Turn of a new Session; under pull it needs first placement, so P3.2 measures it.
+            if (!"pull".equals(mode)) {
+                // A first Turn of a new Session: placed by push, or by B's placement-only claim.
                 for (int wave = 0; wave < rounds; wave++) {
                     var created = new ArrayList<Future<?>>();
                     for (int index = 0; index < concurrency; index++) {
@@ -602,7 +610,14 @@ class HostedPublicWorkspaceIT {
                         created.add(workers.submit(() -> {
                             String session = latencySession(writer, name);
                             try (var events = new LatencyEvents(writer == port ? replicaPort : port, session)) {
-                                latencyText(writer, events, session, "P3_TEXT_" + name, samples);
+                                long accepted = latencyText(writer, events, session, "P3_TEXT_" + name, samples);
+                                if (firstPlacement) {
+                                    assertThat(latencyClaims).containsKey(session);
+                                    assertThat(latencyAcquires).containsKey(session);
+                                    sample(samples, "demandToClaim", accepted, latencyClaims.get(session));
+                                    sample(samples, "claimToAcquire", latencyClaims.get(session),
+                                            latencyAcquires.get(session));
+                                }
                             }
                             return null;
                         }));
@@ -612,8 +627,15 @@ class HostedPublicWorkspaceIT {
                     }
                 }
             }
+            double seconds = (System.nanoTime() - started) / 1_000_000_000.0;
+            long queries = mysqlCounter("Questions") - questions;
+            long waits = mysqlCounter("Innodb_row_lock_waits") - lockWaits;
+            long waitMillis = mysqlCounter("Innodb_row_lock_time") - lockMillis;
+            if ("pull".equals(mode)) {
+                stallRecovery(port, streams.getFirst(), sessions.getFirst(), samples);
+            }
             assertThat(modelFailure.get()).isNull();
-            if (pullQuestion) {
+            if (pullOutOfPool) {
                 assertThat(directPullSessionCalls).isEmpty();
                 assertThat(pullSuccessorRelay.eventStreams()).isZero();
             }
@@ -632,8 +654,22 @@ class HostedPublicWorkspaceIT {
                         "samplesMillis", sorted));
             }
             System.out.println("P3_LATENCY " + json.writeValueAsString(metrics));
-            for (String signal : List.of("turnStart", "firstTextHeld", "cancel", "approval", "message")) {
+            var signals = new ArrayList<String>();
+            if (!firstPlacement) {
+                signals.addAll(List.of("turnStart", "firstTextHeld", "cancel", "approval", "message"));
+            }
+            if (!"pull".equals(mode)) {
+                signals.addAll(List.of("turnStartNew", "firstTextNew"));
+            }
+            if (firstPlacement) {
+                signals.addAll(List.of("demandToClaim", "claimToAcquire"));
+            }
+            for (String signal : signals) {
                 assertThat(samples.get(signal)).as(signal).hasSizeGreaterThanOrEqualTo(concurrency * rounds);
+            }
+            if ("pull".equals(mode)) {
+                assertThat(samples.get("stallToTakeoverEligible")).hasSize(1);
+                assertThat(samples.get("stallToServed")).hasSize(1);
             }
         } finally {
             for (LatencyEvents events : streams) {
@@ -696,8 +732,8 @@ class HostedPublicWorkspaceIT {
         }, Objects::nonNull);
     }
 
-    /** Turn start and first text; a null sink only waits for the Turn to settle. */
-    private void latencyText(int writer, LatencyEvents events, String session, String marker,
+    /** Turn start and first text; a null sink only waits for the Turn to settle. Returns when it was accepted. */
+    private long latencyText(int writer, LatencyEvents events, String session, String marker,
             Map<String, List<Long>> samples) throws Exception {
         long sent = System.nanoTime();
         String turn = latencyTurn(writer, session, marker);
@@ -710,6 +746,27 @@ class HostedPublicWorkspaceIT {
             sample(samples, fresh ? "turnStartNew" : "turnStart", accepted, start);
             sample(samples, fresh ? "firstTextNew" : "firstTextHeld", accepted, text);
         }
+        return accepted;
+    }
+
+    /**
+     * One sample of P1's stall rule: B stays alive but its polls stop reaching Java. Its writer leases lapse once it
+     * stops renewing them, and with no other out-of-pool poller, A takes the Session over through the push fallback.
+     */
+    private void stallRecovery(int writer, LatencyEvents events, String session, Map<String, List<Long>> samples)
+            throws Exception {
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        latencyPollsBlocked = true;
+        await().atMost(Duration.ofSeconds(180)).pollInterval(Duration.ofMillis(100))
+                .until(() -> !placements.holder(tenant, session).live());
+        long eligible = System.nanoTime();
+        long stalled = latencyLastPoll;
+        sample(samples, "stallToTakeoverEligible", stalled, eligible);
+        long sent = System.nanoTime();
+        String turn = latencyTurn(writer, session, "P3_TEXT_stall");
+        sample(samples, "stallToServed", stalled,
+                events.arrival(sent, event -> isEvent(event, turn, "item.output_text.delta")));
+        assertThat(placements.get(tenant, session).instanceId()).isEqualTo("pool-a");
     }
 
     private void latencyRound(int writer, LatencyEvents events, String session, String suffix,
@@ -800,7 +857,7 @@ class HostedPublicWorkspaceIT {
 
         /** When the first matching event that arrived at or after {@code after} was received. */
         private long arrival(long after, Predicate<JsonNode> match) {
-            return await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(5)).until(() -> {
+            return await().atMost(Duration.ofSeconds(120)).pollInterval(Duration.ofMillis(5)).until(() -> {
                 assertThat(modelFailure.get()).isNull();
                 for (var event : received) {
                     if (event.getKey() >= after && match.test(event.getValue())) {
@@ -3862,6 +3919,9 @@ class HostedPublicWorkspaceIT {
         try (exchange) {
             var poll = (ObjectNode) json.readTree(exchange.getRequestBody());
             boolean successor = "pool-b".equals(poll.path("instanceId").asText());
+            if (successor && latencyPollsBlocked) {
+                return;
+            }
             if (!successor) {
                 // Keep A accepting push calls while making B the only poller with a free slot.
                 assertThat(poll.path("instanceId").asText()).isEqualTo("pool-a");
@@ -3918,6 +3978,12 @@ class HostedPublicWorkspaceIT {
                         return;
                     }
                 }
+            }
+            if (successor && latency) {
+                if (latencyPollsBlocked) {
+                    return;
+                }
+                latencyLastPoll = System.nanoTime();
             }
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, reply.body().length);

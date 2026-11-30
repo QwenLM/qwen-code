@@ -173,7 +173,7 @@ P3 不改变 P1.2 通道的任何路由。它为 P1.2 已经路由的每一种�
 
 ## 9. 切片
 
-1. **P3.0 — 基线测量（只改测试）。** `HostedPublicWorkspaceIT.measuresTurnAndSignalLatencyUnderTheSameLoadOnMySql` 在该夹具的两个 Java 副本和两个 Harness 进程上，以三种模式运行相同负载：带事件流的推模式、带上报的推模式，以及拉模式。它复用池外用例的拓扑，所以拉模式的 Session 按该用例的方式变为 pull-held：先在推送成员 A 上停靠一个问题，再由池外 poller B 认领已释放的 Session。`HostedProcessCrashIT` 的测量夹具只起一个 Harness，没有 pool、work poll 和池外 poller，因此不承担 P3.0。四个 Session 各跑十轮，每轮依次是一个文本 Turn、一个被取消的 Turn、一个经审批的 Turn，以及一个收到排队消息的 Turn，使每个信号有 40 个样本，p95 不只是十几个样本中的最大值。新 Session 的第一个 Turn 只在推模式下测量；拉模式下它需要首次放置，由退出测量覆盖。记录已释放 Session 的需求到认领与认领到获取耗时（§2）。该用例需显式开启（`-Dqwen.p3.measure=true`），每种模式输出一行 `P3_LATENCY`。依据结果商定 §7 的预算。
+1. **P3.0 — 基线测量（只改测试）。** `HostedPublicWorkspaceIT.measuresTurnAndSignalLatencyUnderTheSameLoadOnMySql` 在该夹具的两个 Java 副本和两个 Harness 进程上，以三种模式运行相同负载：带事件流的推模式、带上报的推模式，以及拉模式。它复用池外用例的拓扑，所以拉模式的 Session 按该用例的方式变为 pull-held：先在推送成员 A 上停靠一个问题，再由池外 poller B 认领已释放的 Session。`HostedProcessCrashIT` 的测量夹具只起一个 Harness，没有 pool、work poll 和池外 poller，因此不承担 P3.0。四个 Session 各跑十轮，每轮依次是一个文本 Turn、一个被取消的 Turn、一个经审批的 Turn，以及一个收到排队消息的 Turn，使每个信号有 40 个样本，p95 不只是十几个样本中的最大值。第四种模式开启首次放置，运行 40 个新 Session：新 Session 第一个 Turn 的延迟在这一模式和推模式下测量，并为 P3.2 记录只占 placement 的认领的认领到获取耗时，其中包含调用方的 create（§2）。拉模式记录已释放 Session 的需求到认领与认领到获取耗时，最后对 P1 的 poll 停滞规则测一个样本（§13）。该用例需显式开启（`-Dqwen.p3.measure=true`），每种模式输出一行 `P3_LATENCY`。依据结果商定 §7 的预算。
 2. **P3.1 — 常驻上限（只改 Harness）。** 见 §6。不设置该变量时行为不变。
 3. **P3.2 — 首次放置与认领等待。** 见 §4 和 §5，包括特性、开关和 poller 存活条件。认领等待也作用于 P1 的闸门；它改变的是等待中的调用方何时继续，而不是其调用去向何处。记录只占 placement 的认领的认领到获取耗时。P3.2 在拿到 Hosted 门禁结果后合入（§2）。
 4. **P3.3 — 唤醒 tick，仅在未达到某项预算时实施。** 见 §7。
@@ -235,7 +235,7 @@ P3.0、P3.1 和 P3.2 并行推进。当 §14 在 P3.0 商定的预算下成立�
 
 ## 13. 验证计划
 
-- **先测基线（P3.0）。** 带事件流的推模式、带上报的推模式，以及在 pull-held Session 上的拉模式；两个 Java 实例、两个 Harness 进程、MySQL 8.4、禁用 RocketMQ；每种模式负载相同；每种模式、每个信号至少 40 次操作。推模式下两个 Harness 进程都是池成员，Session 分布在两者之间；拉模式下全部由 B 持有。报告 §7 中每个信号的 p50 和 p95、需求到认领与认领到获取的耗时，以及 MySQL 查询速率和行锁等待。从 poll 循环停滞到另一个 poller 认领的时间需要第二个池外 poller，而该夹具没有；它的上界是 P1 §7 的 45 秒停滞规则加一次认领，P3.0 不测量它。
+- **先测基线（P3.0）。** 带事件流的推模式、带上报的推模式，以及在 pull-held Session 上的拉模式；两个 Java 实例、两个 Harness 进程、MySQL 8.4、禁用 RocketMQ；每种模式负载相同；每种模式、每个信号至少 40 次操作。推模式下两个 Harness 进程都是池成员，Session 分布在两者之间；拉模式下全部由 B 持有。报告 §7 中每个信号的 p50 和 p95、需求到认领与认领到获取的耗时，以及 MySQL 查询速率和行锁等待。对 P1 的 poll 停滞规则（P1 §7，P1 §15.4 将其测量推迟到 P3）测一个样本：B 进程仍然存活，但它的 poll 到不了 Java。恢复时间为 45 秒停滞窗口，加上 writer 租约的剩余时长（默认 60 秒），再加上接管本身。该样本报告从 B 最后一次收到 poll 应答，到 Session 可被接管的时间，以及到此时提交的 Turn 出现首个文本的时间。该夹具没有第二个池外 poller，所以由 A 通过 30 秒推送兜底接管，而不是由认领接管；这一段是兜底窗口，认领接管所需的时间是需求到认领加认领到获取。
 - **无 head 矩阵**，在 H2 和 MySQL 8.4 上：扣住 A 的只占 placement 认领应答，让 B 在截止时间之前和之后各 poll 一次，然后延迟送达 A 的 create，它必须被 fence 拒绝。再让 A 在截止时间之前通过调用方的 create 获取 writer；此后 B 拿不到任何认领。
 - **闸门。** 新开关关闭：未放置的 Session 立即分配。开关开启但没见过 poller：立即分配。开关开启且见过 poller：记录需求、发生认领、没有 Java 到 Harness 的 HTTP 调用、事件经由上报。poller 上报有空闲槽位却从不认领：30 秒后推送兜底。poller 上报没有空闲槽位：立即分配。没有推送成员：Turn 通过认领完成。
 - **认领等待。** 在等待期内提交的认领不改变 Turn 的重试次数，也不增加重试延迟。
