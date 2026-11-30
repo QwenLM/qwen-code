@@ -43,7 +43,10 @@ import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeStorage;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
@@ -52,7 +55,9 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -60,8 +65,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -94,6 +101,7 @@ class QwenHostedHarnessConnectorTest {
             "33333333-3333-4333-8333-333333333333";
     private static final String BOOT_ID =
             "11111111-1111-4111-8111-111111111111";
+    private static final String BOOT_ID_HEADER = "X-Qwen-Harness-Boot-Id";
     private static final String NEW_BOOT_ID =
             "55555555-5555-4555-8555-555555555555";
     private static final String SUBMIT_PROMPT_ID =
@@ -3218,6 +3226,84 @@ class QwenHostedHarnessConnectorTest {
                 Map.of("tenantId", "tenant", "workspaceId", "workspace", "actorKey", "actor"));
         verify(client).releaseManagedPackage(SESSION_ID,
                 Map.of("tenantId", "tenant", "workspaceId", "workspace", "actorKey", "actor"));
+    }
+
+    @Test
+    @Timeout(25)
+    void preparedPackageSendsDeleteAfterClosingAnIncompleteHttpArchive() throws Exception {
+        ManagedAgentProperties properties = properties();
+        String digest = properties.getHarness().getCapabilityDigest();
+        String packages = "/internal/hosted-harness/v1/managed-packages";
+        String preparation = packages + "/" + SESSION_ID;
+        var archiveQuery = new AtomicReference<String>();
+        var releaseRequest = new AtomicReference<List<String>>();
+        var released = new CountDownLatch(1);
+        var releasedWhileArchiveOpen = new CompletableFuture<Boolean>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/capabilities", exchange -> sendPackageJson(exchange, 200, """
+                {"v":1,"mode":"http-bridge","features":["hosted_harness_private_v1",
+                "managed_session_journal_delta_v1"],"transports":["rest"],"hostedHarness":{
+                "protocolVersions":{"current":1,"supported":[1]},"bootId":"%s",
+                "capabilityDigest":"%s","features":["managed-package-preparation/1"]}}
+                """.formatted(BOOT_ID, digest)));
+        server.createContext(packages + "/prepare", exchange -> sendPackageJson(exchange, 201, """
+                {"preparationId":"%s","packageDigest":"%s","byteLength":7}
+                """.formatted(SESSION_ID, "b".repeat(64))));
+        server.createContext(preparation + "/archive", exchange -> {
+            try (exchange) {
+                archiveQuery.set(exchange.getRequestURI().getRawQuery());
+                exchange.getResponseHeaders().set(BOOT_ID_HEADER, BOOT_ID);
+                exchange.sendResponseHeaders(200, 7);
+                exchange.getResponseBody().write('a');
+                exchange.getResponseBody().flush();
+                // Keep the GET incomplete until the DELETE arrives on another exchange.
+                releasedWhileArchiveOpen.complete(released.await(15, TimeUnit.SECONDS));
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        server.createContext(preparation, exchange -> {
+            try (exchange) {
+                releaseRequest.set(List.of(exchange.getRequestMethod(), exchange.getRequestURI().getRawPath(),
+                        exchange.getRequestURI().getRawQuery(), exchange.getRequestHeaders().getFirst(BOOT_ID_HEADER)));
+                exchange.getResponseHeaders().set(BOOT_ID_HEADER, BOOT_ID);
+                exchange.sendResponseHeaders(204, -1);
+            } finally {
+                released.countDown();
+            }
+        });
+        properties.getHarness().setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
+        properties.getHarness().setHeartbeatInterval(Duration.ZERO);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            server.setExecutor(executor);
+            server.start();
+            try (var connector = new QwenHostedHarnessConnector(properties, sessions(),
+                    mock(JdbcWorkspaceExecutionStore.class))) {
+                try (var prepared = connector.preparePackage(Map.of("tenantId", "tenant",
+                        "workspaceId", "workspace", "actorKey", "actor", "input", Map.of()),
+                        java.io.InputStream.nullInputStream())) {
+                    assertThat(prepared.archive().read()).isEqualTo((int) 'a');
+                    assertThat(releaseRequest.get()).isNull();
+                }
+                assertThat(archiveQuery.get()).startsWith("scope=");
+                assertThat(releaseRequest.get()).containsExactly("DELETE", preparation, archiveQuery.get(), BOOT_ID);
+                assertThat(releasedWhileArchiveOpen.get(5, TimeUnit.SECONDS)).isTrue();
+            } finally {
+                released.countDown();
+                server.stop(0);
+            }
+        }
+    }
+
+    private static void sendPackageJson(HttpExchange exchange, int status, String json) throws java.io.IOException {
+        try (exchange) {
+            exchange.getRequestBody().readAllBytes();
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set(BOOT_ID_HEADER, BOOT_ID);
+            byte[] body = json.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, body.length);
+            exchange.getResponseBody().write(body);
+        }
     }
 
     @Test
