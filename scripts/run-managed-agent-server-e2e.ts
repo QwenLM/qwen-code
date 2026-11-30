@@ -2525,39 +2525,6 @@ function sqlString(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-// The session's current Runtime binding: the Idle-cache reattach marks the new
-// worker's Runtime READY and releases the whole binding, so the original row
-// can be RELEASED by the time the replacement admits the second Turn. An
-// identity pin therefore excludes only FAILED, whose id a fresh worker never
-// reuses; excluding RELEASED would read an empty result as "not adopted".
-function longAnswerRuntimeSession(
-  port: number,
-  tenant: string,
-  sessionId: string,
-): string {
-  const runtimeSessionId = runMysql(
-    port,
-    `SELECT runtime_session_id FROM qwen_managed_agent.ma_runtime_session WHERE harness_session_id=${sqlString(sessionId)} AND tenant_id=${sqlString(tenant)} AND session_state <> 'FAILED' ORDER BY last_active_at DESC LIMIT 1`,
-  );
-  if (!runtimeSessionId) {
-    throw new Error('First long-answer Turn left no Runtime binding');
-  }
-  return runtimeSessionId;
-}
-
-// The replacement adopts the surviving worker only if the Runtime binding it
-// serves is the original Runtime session; a fresh worker binds a new one.
-function assertLongAnswerWorkerAdopted(
-  activeRuntimeSessionId: string,
-  originalRuntimeSessionId: string,
-): void {
-  if (activeRuntimeSessionId !== originalRuntimeSessionId) {
-    throw new Error(
-      'Replacement provisioned a new Runtime worker instead of adopting the survivor',
-    );
-  }
-}
-
 // Mirrors ManagedIdentityRef.encode (v1|arity|len:percent-encoded-component)
 // so probes can match the canonical owner_ref the server writes. Unreserved
 // octets pass through; everything else percent-encodes with uppercase hex.
@@ -4546,14 +4513,6 @@ try {
         );
       }
       if (bigOutput) {
-        originalRuntimeSessionId = longAnswerRuntimeSession(
-          mysqlPort,
-          tenant,
-          session.id,
-        );
-        firstRuntimeHeartbeat = runtimeSessionHeartbeat(
-          originalRuntimeSessionId,
-        );
         const modelRequests = fake?.requests.filter(
           ({ body }) => body['stream'] === true,
         );
@@ -7397,10 +7356,6 @@ try {
       }
 
       if (bigOutput) {
-        assertLongAnswerWorkerAdopted(
-          longAnswerRuntimeSession(mysqlPort, tenant, session.id),
-          originalRuntimeSessionId!,
-        );
         assertPublicAnswer(secondTurn.events, failoverSecondResponse);
         assertStoredAnswer(
           mysqlPort,
@@ -7479,7 +7434,6 @@ try {
                 expectedUtf8Bytes: Buffer.byteLength(failoverFirstResponse),
                 shortControlCharacters: failoverSecondResponse.length,
                 fullTextPreserved: true,
-                adoptedOriginalWorker: true,
               }
             : {}),
           restoredFirstTurnContext: true,

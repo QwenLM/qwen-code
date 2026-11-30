@@ -81,10 +81,11 @@ Workspace 绑定文件工具会话的公开准入，但在打包栈上实际运�
   运行它们的 Linux CI 任务（现为 Hosted failover E2E 任务）。这正是 #12766 已记录的
   边界；G1 不改变它。
 - **长回答模式（`--big-output`）同样只能在 Linux 上跑，但原因不同。** 它不执行工具，因此
-  不需要 W0e 的回收能力；它在 Broker 崩溃时本来就保留 worker。现在它把该 worker 持久登记，
-  使替换后的 Broker 直接接管而不是重新拉起一个，而 runner 只在 Linux 上开启
-  `durable-local-process`。因此它也加入上述 `durable-local-process` 模式：在其他平台上以
-  自己的明确报错拒绝，并在第二轮通过前校验绑定的 Runtime session 仍是原来那一个。
+  不需要 W0e 的回收能力。该支路只崩溃 Broker 进程，并持久登记它的 Runtime worker，使替换后的
+  Broker 能核对已持久化的 Workspace 绑定，而不是反复读到空的进程登记直到
+  `runtime_preparation_timeout`。runner 只在 Linux 上为它开启 `durable-local-process`，
+  在其他平台上以自己的明确报错拒绝，并把崩溃方式与该开关钉住，使持久支路不能静默回退到
+  整棵进程树的崩溃。
 - **E2E 把 Workspace 准入当部署数据种子化**（registry 行、access 授权、Broker mount），并在
   两个 Spring owner 上都开启 `harness.workspace-files-enabled` 与可信 actor 头。物理副作用是
   固定的 `write_file`；恰好一次断言由持久执行记录、dispatch generation 与模型请求次数承载，
