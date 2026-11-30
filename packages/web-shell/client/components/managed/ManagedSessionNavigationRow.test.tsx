@@ -114,6 +114,7 @@ describe('Managed session navigation row', () => {
     };
     await render();
     expect(container.textContent).not.toContain('worktree-managed-a');
+    expect(container.querySelector('[class*="sessionGitIcon"]')).toBeNull();
     await hover();
     const details = portal.querySelector('[role="dialog"]')!;
     expect(details.textContent).toContain('Task one');

@@ -23,7 +23,10 @@ import { runSideQuery } from '../utils/sideQuery.js';
 import { movePromptContextAheadOfUserText } from '../core/prompt-context-order.js';
 import { buildModelIdContext, resolveModelId } from '../utils/modelId.js';
 import { supportsOpenAIPrefixCaching } from '../core/openaiContentGenerator/prefix-caching.js';
-import { outputTokenCount } from '../telemetry/gen-ai-usage.js';
+import {
+  outputIncludesThoughts,
+  outputTokenCount,
+} from '../telemetry/gen-ai-usage.js';
 import { logChatCompression } from '../telemetry/loggers.js';
 import { withModelObservationSource } from '../telemetry/model-observation.js';
 import { makeChatCompressionEvent } from '../telemetry/types.js';
@@ -771,6 +774,7 @@ export class ChatCompressionService {
     // via `hookSpecificOutput.additionalContext`. The aggregator concatenates
     // additionalContext across all hooks with '\n' separators.
     let hookExtraInstructions = '';
+    let hookBlockReason: string | undefined;
     const hookSystem = config.getHookSystem();
     if (hookSystem) {
       const preCompactTrigger =
@@ -783,6 +787,9 @@ export class ChatCompressionService {
           opts.customInstructions ?? '',
           signal,
         );
+        if (result?.isBlockingDecision()) {
+          hookBlockReason = result.getEffectiveReason();
+        }
         // `getAdditionalContext()` sanitises (`<`/`>` → `&lt;`/`&gt;`) so a
         // hook can't inject XML structure into the summary prompt. Mirrors
         // every other call-site in this repo (toolHookTriggers, agent.ts,
@@ -800,6 +807,27 @@ export class ChatCompressionService {
         if (hookSystem.isManaged()) throw err;
         config.getDebugLogger().warn(`PreCompact hook failed: ${err}`);
       }
+    }
+    if (hookBlockReason !== undefined) {
+      // A manual compaction reports the hook's reason to whoever asked for
+      // it; an automatic one is skipped without counting as a failure.
+      if (compactTrigger === 'manual') {
+        throw new Error(
+          `Compaction was blocked by a PreCompact hook: ${hookBlockReason}`,
+        );
+      }
+      config
+        .getDebugLogger()
+        .warn(`PreCompact hook blocked compaction: ${hookBlockReason}`);
+      return {
+        newHistory: null,
+        info: {
+          originalTokenCount,
+          newTokenCount: originalTokenCount,
+          compressionStatus: CompressionStatus.NOOP,
+          hookBlockReason,
+        },
+      };
     }
 
     // A tool result is still pending when automatic compaction runs before
@@ -902,8 +930,11 @@ export class ChatCompressionService {
         sideQueryHistory,
         undefined,
         opts.requestPayloadTooLarge
-          ? { maxTextChars: PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP }
-          : undefined,
+          ? {
+              maxTextChars: PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP,
+              stripUnsignedThoughts: true,
+            }
+          : { stripUnsignedThoughts: true },
       );
       return coldInput;
     };
@@ -1086,6 +1117,7 @@ export class ChatCompressionService {
         ? getColdInput().slimmedHistory
         : slimCompactionInput(sideQueryHistory, undefined, {
             maxTextChars: PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP,
+            stripUnsignedThoughts: true,
           }).slimmedHistory;
     // A context-length rejection means the estimate ran low for this request.
     // The one retry is sized from the local estimate alone. The rejection's
@@ -1328,22 +1360,76 @@ export class ChatCompressionService {
       }
     }
 
+    const computeReportedOutputSpent = (
+      usage:
+        | {
+            promptTokenCount?: number;
+            candidatesTokenCount?: number;
+            thoughtsTokenCount?: number;
+            totalTokenCount?: number;
+          }
+        | undefined,
+    ): number | undefined => {
+      const prompt = usage?.promptTokenCount;
+      const reportedCandidates = usage?.candidatesTokenCount;
+      const thoughts = Math.max(0, usage?.thoughtsTokenCount ?? 0);
+      if (
+        typeof reportedCandidates === 'number' &&
+        typeof prompt === 'number'
+      ) {
+        return Math.max(
+          outputTokenCount(
+            {
+              input: prompt,
+              output: reportedCandidates,
+              thoughts,
+              total: usage?.totalTokenCount ?? 0,
+            },
+            compactionAuthType,
+          ),
+          thoughts,
+        );
+      }
+      if (
+        typeof usage?.totalTokenCount === 'number' &&
+        typeof prompt === 'number'
+      ) {
+        return Math.max(0, usage.totalTokenCount - prompt);
+      }
+      if (typeof reportedCandidates === 'number') {
+        return outputIncludesThoughts(compactionAuthType)
+          ? Math.max(reportedCandidates, thoughts)
+          : reportedCandidates + thoughts;
+      }
+      if (typeof usage?.thoughtsTokenCount === 'number') {
+        return thoughts;
+      }
+      return undefined;
+    };
+
     if (!summaryResult) {
       abortSignal.throwIfAborted();
       const slim = getColdInput();
       if (
         slim.stats.imagesStripped > 0 ||
         slim.stats.documentsStripped > 0 ||
-        slim.stats.textPartsTruncated > 0
+        slim.stats.textPartsTruncated > 0 ||
+        slim.stats.thoughtsStripped > 0
       ) {
         config
           .getDebugLogger()
           .debug(
             `[chat-compression] slimmed ${slim.stats.imagesStripped} image(s), ` +
-              `${slim.stats.documentsStripped} document(s), and truncated ` +
-              `${slim.stats.textPartsTruncated} text part(s) in side-query payload`,
+              `${slim.stats.documentsStripped} document(s), stripped ` +
+              `${slim.stats.thoughtsStripped} unsigned thought part(s), and ` +
+              `truncated ${slim.stats.textPartsTruncated} text part(s) in ` +
+              `side-query payload`,
           );
       }
+      if (slim.stats.thoughtsStripped > 0) {
+        coldInputReduced = true;
+      }
+      let coldTextReduced = Boolean(opts.requestPayloadTooLarge);
       let coldHistory = slim.slimmedHistory;
       let coldSizing = initialSizing;
       // A request that leaves its summary less than the minimum is reduced
@@ -1357,6 +1443,7 @@ export class ChatCompressionService {
         coldBudgetFor(coldHistory) < minCompactionOutputTokens(budgetWindow)
       ) {
         const reduced = reduceColdInput();
+        coldTextReduced = true;
         if (estimateColdRequest(reduced) < estimateColdRequest(coldHistory)) {
           coldInputReduced = true;
           coldHistory = reduced;
@@ -1430,6 +1517,47 @@ export class ChatCompressionService {
           if (!sameInput) coldInputReduced = true;
           coldHistory = retry.history;
           coldSizing = retry.sizing;
+          continue;
+        }
+        // When a clamped output budget was exhausted, the truncation guard
+        // below drops the summary regardless of its visible shape (it keys off
+        // the same reported spend >= budget). Retrying once with the reduced
+        // input frees headroom up to the full output reserve instead of
+        // deadlocking at the same clamped cap on every /compress attempt —
+        // whether the cut landed in thinking, an unclosed <analysis>, a
+        // started <state_snapshot>, or plain prose. `coldTextReduced` is set
+        // when this fires, so it runs at most once; the budget-growth guard
+        // below also blocks it after a same-input overflow retry, whose
+        // smaller window leaves no extra room to free.
+        if (
+          !coldTextReduced &&
+          coldOutputBudget < compactionOutputReserve(coldWindow)
+        ) {
+          const spent = computeReportedOutputSpent(summaryResult.usage);
+          if (typeof spent === 'number' && spent >= coldOutputBudget) {
+            const reduced = reduceColdInput();
+            coldTextReduced = true;
+            const reducedBudget = computeCompactionOutputBudget(
+              estimateColdRequest(reduced),
+              coldWindow,
+            );
+            if (
+              estimateColdRequest(reduced) < estimateColdRequest(coldHistory) &&
+              reducedBudget > coldOutputBudget
+            ) {
+              config
+                .getDebugLogger()
+                .warn(
+                  `[chat-compression] clamped output budget (${coldOutputBudget}) ` +
+                    `was exhausted before producing a summary; retrying once ` +
+                    `with reduced input (budget ${reducedBudget}).`,
+                );
+              coldInputReduced = true;
+              coldHistory = reduced;
+              coldSizing = { window: coldWindow };
+              summaryResult = undefined;
+            }
+          }
         }
       }
     }
@@ -1516,38 +1644,33 @@ export class ChatCompressionService {
     // once: where the output count already holds it, it is not added again.
     // This check and the room check below read the same count (#15936 R8-2,
     // R11-2).
-    const reportedOutputTokenCount =
-      compressionUsageMetadata?.candidatesTokenCount;
-    const outputSpentTokenCount =
-      typeof reportedOutputTokenCount === 'number' &&
-      typeof compressionInputTokenCount === 'number'
-        ? outputTokenCount(
-            {
-              input: compressionInputTokenCount,
-              output: reportedOutputTokenCount,
-              thoughts: Math.max(
-                0,
-                compressionUsageMetadata?.thoughtsTokenCount ?? 0,
-              ),
-              total: compressionUsageMetadata?.totalTokenCount ?? 0,
-            },
-            compactionAuthType,
-          )
-        : compressionOutputTokenCount;
+    const reportedOutputSpent = computeReportedOutputSpent(
+      compressionUsageMetadata,
+    );
+    const reportedOutputExhausted =
+      typeof reportedOutputSpent === 'number' &&
+      reportedOutputSpent >= coldOutputBudget;
+    const outputSpentTokenCount = outputCountIsEstimated
+      ? compressionOutputTokenCount
+      : reportedOutputSpent;
     const truncationThreshold = outputCountIsEstimated
       ? COMPACT_MAX_OUTPUT_TOKENS
       : coldOutputBudget;
     if (
       !usedCacheSharing &&
-      !isSummaryEmpty &&
-      typeof outputSpentTokenCount === 'number' &&
-      outputSpentTokenCount >= truncationThreshold
+      (reportedOutputExhausted ||
+        (!isSummaryEmpty &&
+          typeof outputSpentTokenCount === 'number' &&
+          outputSpentTokenCount >= truncationThreshold))
     ) {
+      const hitThreshold = reportedOutputExhausted
+        ? coldOutputBudget
+        : truncationThreshold;
       config
         .getDebugLogger()
         .warn(
           `[chat-compression] summary output reached the truncation ` +
-            `threshold (${truncationThreshold}); ` +
+            `threshold (${hitThreshold}); ` +
             `dropping potentially-truncated result. This counts as a ` +
             `compression failure for the per-chat circuit breaker.`,
         );

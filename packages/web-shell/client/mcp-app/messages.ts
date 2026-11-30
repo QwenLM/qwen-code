@@ -33,6 +33,8 @@ export const MCP_APP_MESSAGES_EN: Record<string, Message> = {
   'mcpApp.generatedUi.effect.copy': 'Copy',
   'mcpApp.generatedUi.unavailable':
     'Interactive views are off for this session, so only the summary is shown.',
+  'mcpApp.generatedUi.replaced': 'A newer version replaced this view.',
+  'mcpApp.generatedUi.goToNewer': 'Go to the newer version',
   'mcpApp.generatedUi.title': 'Interactive view',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) =>
     `Interactive view values: ${title}`,
@@ -89,6 +91,8 @@ export const MCP_APP_MESSAGES_ZH: Record<string, Message> = {
   'mcpApp.generatedUi.effect.refused': '未复制或下载。',
   'mcpApp.generatedUi.effect.copy': '复制',
   'mcpApp.generatedUi.unavailable': '此会话未开启交互视图，仅显示摘要。',
+  'mcpApp.generatedUi.replaced': '此视图已被新版本取代。',
+  'mcpApp.generatedUi.goToNewer': '前往新版本',
   'mcpApp.generatedUi.title': '交互视图',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) => `交互视图参数：${title}`,
   'mcpApp.generatedUi.loading': '正在加载交互视图…',
@@ -142,6 +146,8 @@ export const MCP_APP_MESSAGES_RU: Record<string, Message> = {
   'mcpApp.generatedUi.effect.copy': 'Копировать',
   'mcpApp.generatedUi.unavailable':
     'Интерактивные виды для этой сессии выключены, поэтому показана только сводка.',
+  'mcpApp.generatedUi.replaced': 'Этот вид заменён более новой версией.',
+  'mcpApp.generatedUi.goToNewer': 'Перейти к новой версии',
   'mcpApp.generatedUi.title': 'Интерактивный вид',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) =>
     `Значения интерактивного вида: ${title}`,
