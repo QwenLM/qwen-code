@@ -76,8 +76,16 @@ jobs:
           GIT_WORK_TREE: '${{ github.workspace }}'
         with:
           ref: '${{ github.event.repository.default_branch }}'
-          sparse-checkout: '/.github/scripts/pr-safety-precheck.mjs'
-          sparse-checkout-cone-mode: false
+          # Cone mode over the script's directory, never a single-file non-cone
+          # pattern: non-cone mode asks `git rev-parse --git-path` for the
+          # sparse file and joins the answer onto the working directory, and
+          # this step pins an absolute GIT_DIR, so the answer is absolute and
+          # the join doubles the prefix (ENOENT on <workspace>/<workspace>/.git
+          # /info/sparse-checkout — every fork PR's precheck on the ECS route
+          # added in #18750). Cone mode runs `git sparse-checkout set` and never
+          # computes that path. Still the default branch only: nothing here
+          # comes from the pull request.
+          sparse-checkout: '.github/scripts'
           persist-credentials: false
           set-safe-directory: false
 

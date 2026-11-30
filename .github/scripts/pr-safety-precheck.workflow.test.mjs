@@ -326,8 +326,12 @@ test('exposes API-verified verified_write_permission output, hardens checkout, a
     "          GIT_DIR: '${{ github.workspace }}/.git'",
     "          GIT_WORK_TREE: '${{ github.workspace }}'",
     "          ref: '${{ github.event.repository.default_branch }}'",
-    "          sparse-checkout: '/.github/scripts/pr-safety-precheck.mjs'",
-    '          sparse-checkout-cone-mode: false',
+    // Cone mode over the script's directory, pinned as a directory: the
+    // step's absolute GIT_DIR makes `git rev-parse --git-path` answer with an
+    // absolute sparse-file path, and non-cone mode joins that onto the working
+    // directory (doubling the prefix, ENOENT for every fork PR — the #18750
+    // regression). Cone mode goes through `git sparse-checkout set` instead.
+    "          sparse-checkout: '.github/scripts'",
     '          persist-credentials: false',
     '          set-safe-directory: false',
   ]) {
@@ -336,6 +340,13 @@ test('exposes API-verified verified_write_permission output, hardens checkout, a
       `missing checkout hardening line: ${requiredLine}`,
     );
   }
+
+  // Guard the shape, not just the current value: opting out of cone mode here
+  // reintroduces the doubled sparse-checkout path described above.
+  assert.ok(
+    !checkoutSection.includes('sparse-checkout-cone-mode'),
+    'the precheck checkout must not opt out of cone mode: with an absolute GIT_DIR the non-cone sparse path is resolved twice',
+  );
 
   // Derive the gh step set from the workflow itself so any newly added gh step
   // is automatically subject to the hardening contract, while keeping
