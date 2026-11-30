@@ -11,7 +11,6 @@ import type {
   ThoughtSummary,
   ShellConfirmationRequest,
   ConfirmationRequest,
-  LoopDetectionConfirmationRequest,
   HistoryItemWithoutId,
   StreamingState,
   SettingInputRequest,
@@ -102,7 +101,6 @@ export interface UIState {
   providerUpdateRequest: ProviderUpdateRequest | undefined;
   settingInputRequests: SettingInputRequest[];
   pluginChoiceRequests: PluginChoiceRequest[];
-  loopDetectionConfirmationRequest: LoopDetectionConfirmationRequest | null;
   memoryFileCount: number;
   streamingState: StreamingState;
   commandCancellationBlocked: boolean;
@@ -133,7 +131,7 @@ export interface UIState {
   ctrlDPressedOnce: boolean;
   showEscapePrompt: boolean;
   elapsedTime: number;
-  currentLoadingPhrase: string;
+  currentLoadingPhrase: string | undefined;
   historyRemountKey: number;
   messageQueue: string[];
   showAutoAcceptIndicator: ApprovalMode;

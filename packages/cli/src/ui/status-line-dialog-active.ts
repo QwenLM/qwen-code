@@ -19,7 +19,6 @@ export function isStatusLineDialogActive(state: UIState): boolean {
       !(state.isMcpApprovalDialogOpen && state.currentMcpApproval) &&
       !(state.isProjectHooksApprovalDialogOpen && state.pendingProjectHooks) &&
       !state.shellConfirmationRequest &&
-      !state.loopDetectionConfirmationRequest &&
       !state.confirmationRequest &&
       !(
         state.confirmUpdateExtensionRequests.length > 0 &&
