@@ -1556,12 +1556,14 @@ export function ScheduledTasksDialog({
       try {
         await onRunPrompt(stopCommand(watch), sessionId, ...inWorkspace(task));
       } catch (err) {
-        // A dropped stop never delivered `/autofix-pr stop`, so the watch keeps
-        // firing: report it rather than swallowing the drop like a start does.
+        // Nothing tagged ever reached the daemon — a dropped, replaced or
+        // refused stop leaves the watch firing, so all of them are reported.
+        // Only an untagged abort (a cleared session) stays silent.
+        const tagged =
+          isScheduledTaskCancellation(err) || isScheduledTaskDrop(err);
         if (
-          !isScheduledTaskDrop(err) &&
-          (isScheduledTaskCancellation(err) ||
-            (err instanceof DOMException && err.name === 'AbortError') ||
+          !tagged &&
+          ((err instanceof DOMException && err.name === 'AbortError') ||
             (err instanceof Error && err.name === 'AbortError'))
         ) {
           return;

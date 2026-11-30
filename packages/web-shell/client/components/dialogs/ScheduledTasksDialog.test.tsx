@@ -3295,7 +3295,7 @@ describe('ScheduledTasksDialog autofix-pr watches', () => {
     {
       label: 'structured cancellation',
       error: createScheduledTaskCancellation('Bound run target was replaced'),
-      expectError: false,
+      expectError: true,
     },
     {
       label: 'plain AbortError',
@@ -4526,7 +4526,6 @@ describe('ScheduledTasksDialog Channel delivery', () => {
                 loaded: true,
                 reload,
                 canStartInWorkspace: () => true,
-                cloneRootForCwd: (cwd?: string) => cwd,
                 startInNewSession: vi.fn().mockResolvedValue(undefined),
                 startInSession: vi.fn().mockResolvedValue(undefined),
                 openWatch: vi.fn().mockResolvedValue(undefined),

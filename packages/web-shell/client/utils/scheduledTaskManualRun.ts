@@ -28,9 +28,10 @@ export function createScheduledTaskCancellation(message: string): DOMException {
 }
 
 /**
- * A deliberate drop of an older waiting run, as opposed to a refusal of the
- * run just requested. Callers that only want to stay quiet about their own
- * superseded attempt match this narrower tag; a refusal must still be reported.
+ * A deliberate drop of an older waiting run. Deliberately outside the
+ * cancellation family: every existing consumer of that family stays silent for
+ * it, and a run the user asked for that never started must not go unreported.
+ * Only a caller discarding its own superseded attempt matches this tag.
  */
 export function createScheduledTaskDrop(message: string): DOMException {
   return Object.assign(new DOMException(message, 'AbortError'), {
@@ -42,7 +43,7 @@ export function isScheduledTaskCancellation(error: unknown): boolean {
   return (
     error instanceof DOMException &&
     'reason' in error &&
-    (error.reason === cancellationReason || error.reason === dropReason)
+    error.reason === cancellationReason
   );
 }
 

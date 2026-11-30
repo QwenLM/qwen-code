@@ -13,6 +13,7 @@ import { createPortal } from 'react-dom';
 import { DAEMON_APPROVAL_MODES } from './test/sidebarHarness';
 import {
   createScheduledTaskCancellation,
+  createScheduledTaskDrop,
   isScheduledTaskCancellation,
 } from './utils/scheduledTaskManualRun';
 const notificationScrollToBottom = vi.hoisted(() => vi.fn());
@@ -1276,6 +1277,13 @@ const {
         }) => void;
         onError?: (error: unknown, fallback: string) => void;
       } | null,
+      autofixCtx: null as {
+        startInSession?: (request: {
+          prompt: string;
+          sessionId: string;
+          workspaceCwd?: string;
+        }) => Promise<void>;
+      } | null,
       latestPrWatchesProps: null as {
         onRunPrompt?: (
           prompt: string,
@@ -2177,6 +2185,9 @@ vi.mock('./components/dialogs/DialogShell', async (importOriginal) => {
 
 vi.mock('./components/sidebar/WebShellSidebar', async (importOriginal) => {
   const React = await import('react');
+  const autofixContext = await import(
+    './components/autofixPr/AutofixPrContext'
+  );
   const actual =
     await importOriginal<
       typeof import('./components/sidebar/WebShellSidebar')
@@ -2251,6 +2262,9 @@ vi.mock('./components/sidebar/WebShellSidebar', async (importOriginal) => {
       currentSessionActive?: boolean;
     }) => {
       testState.onOpenWorkspaceManagement = props.onOpenWorkspaceManagement;
+      // The real menu is not rendered here, so capture the context App provides
+      // to let tests drive the production in-session dispatch and its catch.
+      testState.autofixCtx = autofixContext.useAutofixPrOptional();
       // Expose the Daemon Status / Session Overview openers so tests can
       // exercise those activePanel branches (neither has a slash command).
       return React.createElement(
@@ -59327,7 +59341,107 @@ describe('App PR watches from another context', () => {
     vi.useRealTimers();
   });
 
-  it('delivers a deliberate bound-run drop to the caller as a tagged scheduled-task cancellation, not a reportable failure', async () => {
+  it('reports an in-session autofix start refused because another run is dispatching', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    mockConnection.sessionId = 'existing-session';
+    mockConnection.workspaceCwd = '/tmp/project';
+    mockConnection.goalState = { v: 2, activity: 'idle', goal: null };
+    // Dispatch the first run but never admit it: `dispatchStarted` is set before
+    // the prompt is enqueued and the entry only clears at admission, so the next
+    // click is refused rather than superseding a waiting attempt.
+    mockSessionActions.sendPrompt.mockImplementation(
+      () => new Promise<void>(() => {}),
+    );
+
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
+    await flush();
+    const startInSession = testState.autofixCtx?.startInSession;
+    expect(typeof startInSession).toBe('function');
+
+    await act(async () => {
+      void Promise.resolve(
+        startInSession!({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/81 --in-place --watch',
+          sessionId: 'existing-session',
+          workspaceCwd: '/tmp/project',
+        }),
+      ).catch(() => {});
+      await Promise.resolve();
+    });
+    await flush();
+
+    await act(async () => {
+      await startInSession!({
+        prompt: '/autofix-pr https://github.com/o/r/pull/82 --in-place --watch',
+        sessionId: 'existing-session',
+        workspaceCwd: '/tmp/project',
+      });
+    });
+    await flush();
+
+    // The refusal is an AbortError, which the generic sink discards; only the
+    // abort-aware sink surfaces it. Reverting the sink makes this go silent.
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(toasts.map(([, m]) => m)).toContain('Could not start /autofix-pr');
+  });
+
+  it('wires the PR watches page to the abort-aware error sink so a dropped row action is reported', async () => {
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['autofix_pr_watches'],
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/tmp/project',
+          primary: true,
+          trusted: true,
+          kind: 'ordinary',
+        },
+      ],
+    };
+    const toasts: Array<[string, string]> = [];
+    const { container } = renderApp({
+      onToast: (tone, msg) => toasts.push([tone, msg]),
+    });
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    const { onError } = testState.latestPrWatchesProps!;
+    expect(typeof onError).toBe('function');
+
+    act(() => {
+      onError!(
+        createScheduledTaskDrop('superseded by another run'),
+        'Could not stop the watch',
+      );
+    });
+    await flush();
+
+    // The generic sink discards every AbortError, which would leave a stop that
+    // never reached the daemon looking like it worked.
+    expect(toasts.map(([, m]) => m)).toContain('Could not stop the watch');
+  });
+
+  it('reports an in-session autofix start whose target was replaced before it dispatched', async () => {
     mockWorkspace.capabilities = {
       ...mockWorkspace.capabilities,
       features: ['autofix_pr_watches'],
@@ -59353,8 +59467,28 @@ describe('App PR watches from another context', () => {
       },
     );
 
-    const { container } = renderApp();
+    const toasts: Array<[string, string]> = [];
+    renderApp({ onToast: (tone, msg) => toasts.push([tone, msg]) });
     await flush();
+    const startInSession = testState.autofixCtx?.startInSession;
+    expect(typeof startInSession).toBe('function');
+
+    let firstWaiting!: Promise<void>;
+    await act(async () => {
+      firstWaiting = Promise.resolve(
+        startInSession!({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/77 --in-place --watch',
+          sessionId: 'existing-session',
+          workspaceCwd: '/tmp/project',
+        }),
+      );
+      await Promise.resolve();
+    });
+    // Let the first attempt register its pending bound-run entry, then supersede
+    // it with a dedicated-session start — the sibling drop producer.
+    await flush();
+    const { container } = { container: document.body };
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>('[data-testid="open-pr-watches"]')
@@ -59362,46 +59496,23 @@ describe('App PR watches from another context', () => {
       await Promise.resolve();
     });
     await flush();
-    const { onRunPrompt } = testState.latestPrWatchesProps!;
-
-    let supersededErr: unknown;
-    let firstWaiting!: Promise<void>;
-    await act(async () => {
-      firstWaiting = Promise.resolve(
-        onRunPrompt!(
-          '/autofix-pr https://github.com/o/r/pull/77 --in-place --watch',
-          'existing-session',
-          '/tmp/project',
-        ),
-      ).catch((err: unknown) => {
-        supersededErr = err;
-      });
-      await Promise.resolve();
-    });
-    // Let the first run register its pending bound-run entry before the second
-    // arrives, so the second supersedes it rather than racing its navigation.
-    await flush();
+    const { onStartWatch } = testState.latestPrWatchesProps!;
     await act(async () => {
       void Promise.resolve(
-        onRunPrompt!(
-          '/autofix-pr https://github.com/o/r/pull/78 --in-place --watch',
-          'existing-session',
-          '/tmp/project',
-        ),
+        onStartWatch!({
+          prompt: '/autofix-pr https://github.com/o/r/pull/78',
+          workspaceCwd: '/tmp/project',
+          sessionTitle: 'Autofix PR #78',
+        }),
       ).catch(() => {});
       await Promise.resolve();
     });
     await firstWaiting;
 
-    // The older run must still be rejected, but as a tagged cancellation: the
-    // in-session autofix catch returns quietly on that tag instead of reporting
-    // a failed start. This pins the reachable drop path (target replacement);
-    // the sibling supersede rejection is tagged the same way but has no
-    // isolated executable witness yet.
-    expect(supersededErr).toBeInstanceOf(DOMException);
-    expect(isScheduledTaskCancellation(supersededErr)).toBe(true);
-    expect(document.body.textContent).not.toContain('Could not start');
-    expect(document.body.textContent).not.toContain('启动 /autofix-pr 失败');
+    // A replaced target never dispatched either, so it is reported rather than
+    // silent. Only the narrow drop tag is silent; widening this catch back to the
+    // whole cancellation family would silence both this and the refusal above.
+    expect(toasts.map(([, m]) => m)).toContain('Could not start /autofix-pr');
   });
 });
 

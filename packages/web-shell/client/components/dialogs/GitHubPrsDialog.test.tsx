@@ -318,7 +318,6 @@ describe('GitHubPrsContent', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
-      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession,
       startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch,

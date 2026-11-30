@@ -37,13 +37,6 @@ export interface AutofixPrContextValue {
   isWatchStateReady?: (workspaceCwd?: string) => boolean;
   /** Whether a new `/autofix-pr` session can be started for `workspaceCwd`. */
   canStartInWorkspace: (workspaceCwd?: string) => boolean;
-  /**
-   * Clone identity of the workspace at `workspaceCwd`, matching
-   * `IndexedAutofixPrWatch.cloneRoot`. Watch state is reachable from every
-   * linked checkout of a clone, so scope decisions compare clones, not cwds.
-   * Undefined when that workspace has no operable watch list.
-   */
-  cloneRootForCwd: (workspaceCwd?: string) => string | undefined;
   /** Start `/autofix-pr` (or `resume` / `stop`) in a dedicated session. */
   startInNewSession: (request: AutofixPrStartSessionRequest) => Promise<void>;
   /** Run `/autofix-pr` in an existing session, whose own checkout it fixes. */

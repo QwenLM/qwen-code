@@ -658,7 +658,6 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
-      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession,
       startInSession,
       openWatch,
@@ -775,7 +774,6 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
-      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
       startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),
@@ -944,7 +942,6 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: (cwd) => cwd === '/tmp/project',
-      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession,
       startInSession,
       openWatch: vi.fn().mockResolvedValue(undefined),
@@ -994,7 +991,6 @@ describe('WebShellSidebar bind PR', () => {
         watchIndex: new Map(),
         loaded: false,
         canStartInWorkspace: () => true,
-        cloneRootForCwd: (cwd?: string) => cwd,
       },
     });
     await flushSidebar();
@@ -1053,7 +1049,6 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
-      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession,
       startInSession,
       openWatch: vi.fn().mockResolvedValue(undefined),
@@ -1138,7 +1133,6 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
-      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession,
       startInSession,
       openWatch: vi.fn().mockResolvedValue(undefined),
@@ -1170,7 +1164,7 @@ describe('WebShellSidebar bind PR', () => {
     expect(startInNewSession).not.toHaveBeenCalled();
   });
 
-  it('keeps the items for a session in a sibling checkout of the watch clone, since watch state is clone-wide', async () => {
+  it('withholds the action items in a sibling checkout of the watch clone, where prepare refuses them', async () => {
     const startInSession = vi.fn().mockResolvedValue(undefined);
     // One clone, two registered workspaces. The index dedupes on `root` and
     // keeps only the first-seen cwd, so the session sits in the non-representative
@@ -1202,8 +1196,8 @@ describe('WebShellSidebar bind PR', () => {
       ['feature', { available: true, root: '/repo', watches: [watch] }],
     ]);
     const cwdByKey = new Map([
-      ['main', '/repo'],
-      ['feature', '/repo-feature'],
+      ['main', '/tmp/other-checkout'],
+      ['feature', '/tmp/project'],
     ]);
     const ctx: AutofixPrContextValue = {
       watchIndex: indexAutofixPrWatches(lists, cwdByKey),
@@ -1212,8 +1206,6 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
-      cloneRootForCwd: (cwd?: string) =>
-        cwd === '/repo' || cwd === '/repo-feature' ? '/repo' : undefined,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
       startInSession,
       openWatch: vi.fn().mockResolvedValue(undefined),
@@ -1221,7 +1213,7 @@ describe('WebShellSidebar bind PR', () => {
 
     active.sessions = [
       makeSession('s-sibling', {
-        workspaceCwd: '/repo-feature',
+        workspaceCwd: '/tmp/project',
         prs: [
           {
             number: 208,
@@ -1235,16 +1227,17 @@ describe('WebShellSidebar bind PR', () => {
     renderSidebar({ autofixCtx: ctx });
     await flushSidebar();
 
+    // The watch is visible from here but pinned to /repo: an in-place prepare
+    // refuses another checkout and the daemon confines commands to the session
+    // directory, so offering the item would be a guaranteed dead end.
     const menu = await openSessionMenu();
-    const item = menuItem(menu, 'Autofix PR #208 in this session');
-    expect(item).not.toBeUndefined();
-    act(() => click(item!));
-    await flushSidebar();
-    expect(startInSession).toHaveBeenCalledWith({
-      prompt: '/autofix-pr https://github.com/o/r/pull/208 --in-place --watch',
-      sessionId: 's-sibling',
-      workspaceCwd: '/repo-feature',
-    });
+    expect(menuItem(menu, 'Autofix PR #208 in this session')).toBeUndefined();
+    expect(menuItem(menu, 'Resume autofix PR #208')).toBeUndefined();
+    expect(startInSession).not.toHaveBeenCalled();
+
+    // Positive control lives in the same-checkout cases above (the ended-watch
+    // restarts and the fresh start), which render the item with the identical
+    // ctx shape; only the representative checkout differs here.
   });
 
   it('offers no autofix item on an archived session row, whose load the daemon refuses', async () => {
@@ -1257,7 +1250,6 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
-      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
       startInSession,
       openWatch: vi.fn().mockResolvedValue(undefined),
@@ -1279,6 +1271,7 @@ describe('WebShellSidebar bind PR', () => {
     // the assertion above is not vacuous.
     active.sessions = [makeSession('s-live', { prs })];
     active.data = active.sessions;
+    await dismissMenu();
     renderSidebar({ autofixCtx: ctx });
     await flushSidebar();
     const liveMenu = await openSessionMenu();
@@ -1286,6 +1279,79 @@ describe('WebShellSidebar bind PR', () => {
       menuItem(liveMenu, 'Autofix PR #206 in this session'),
     ).not.toBeUndefined();
     expect(startInSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps the read-only watch status item on an archived row unless that row owns the watch', async () => {
+    const openWatch = vi.fn().mockResolvedValue(undefined);
+    const watching = (owner: string) => ({
+      pr: 209,
+      repo: 'o/r',
+      host: 'github.com',
+      url: 'https://github.com/o/r/pull/209',
+      headRefName: 'feat/archived-status',
+      headSha: 'd'.repeat(40),
+      pushes: 1,
+      maxPushes: 10,
+      session: owner,
+      preparedAt: null,
+      lastCheck: new Date().toISOString(),
+      checkedRecently: true,
+      lastRound: null,
+      stopped: null,
+      watch: { every: 2, reply: true, instructions: '', task: 'feedc0ffee29' },
+      ended: null,
+      needsHuman: [],
+      worktreeExists: false,
+      fix: null,
+    });
+    const prs = [
+      { number: 209, url: 'https://github.com/o/r/pull/209', state: 'open' },
+    ];
+    const ctxFor = (owner: string): AutofixPrContextValue => {
+      const lists = new Map([
+        ['', { available: true, watches: [watching(owner)] }],
+      ]);
+      return {
+        watchIndex: indexAutofixPrWatches(
+          lists,
+          new Map([['', '/tmp/project']]),
+        ),
+        lists,
+        error: null,
+        loaded: true,
+        reload: vi.fn().mockResolvedValue(undefined),
+        canStartInWorkspace: () => true,
+        startInNewSession: vi.fn().mockResolvedValue(undefined),
+        startInSession: vi.fn().mockResolvedValue(undefined),
+        openWatch,
+      };
+    };
+
+    // Owner is a different live session: openWatch loads that one, never the
+    // archived row, so the jump stays available.
+    active.sessions = [
+      makeSession('s-archived-watched', { prs, isArchived: true }),
+    ];
+    active.data = active.sessions;
+    renderSidebar({ autofixCtx: ctxFor('other-live-owner') });
+    await flushSidebar();
+    const menu = await openSessionMenu();
+    const status = menuItem(menu, 'PR #209 watch (Watching)');
+    expect(status).not.toBeUndefined();
+    act(() => click(status!));
+    await flushSidebar();
+    expect(openWatch).toHaveBeenCalledTimes(1);
+
+    // The archived row IS the owner: opening it would answer 409, so withhold.
+    active.sessions = [
+      makeSession('s-archived-owner', { prs, isArchived: true }),
+    ];
+    active.data = active.sessions;
+    await dismissMenu();
+    renderSidebar({ autofixCtx: ctxFor('s-archived-owner') });
+    await flushSidebar();
+    const ownerMenu = await openSessionMenu();
+    expect(menuItem(ownerMenu, 'PR #209 watch (Watching)')).toBeUndefined();
   });
 
   it('withholds the autofix start when the workspace cannot host it', async () => {
@@ -1297,7 +1363,6 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => false,
-      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
       startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),
@@ -1433,7 +1498,6 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
-      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
       startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),

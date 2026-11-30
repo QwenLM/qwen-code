@@ -340,9 +340,6 @@ describe('indexAutofixPrWatches and helpers', () => {
     const found = findWatchForPr(index, 'https://GITHUB.com/O/R/pull/12/');
     expect(found?.phase).toBe('fixing');
     expect(found?.workspaceCwd).toBe('/w/second');
-    // The phase-upgrade path must carry the winning clone's identity too, or a
-    // scope test comparing clones would gate out the winner's own checkouts.
-    expect(found?.cloneRoot).toBe('/clones/b');
     // Same-clone linked checkout counted once; independent clone A's needsHuman preserved!
     expect(found?.needsHumanCount).toBe(1);
     expect(summarizeAutofixPrWatches(index)).toEqual({

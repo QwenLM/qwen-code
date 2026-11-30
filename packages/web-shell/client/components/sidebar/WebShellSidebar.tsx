@@ -6098,14 +6098,15 @@ export function WebShellSidebar({
     }> => {
       if (
         isStandaloneRow ||
-        // An archived session refuses every active-route load, so an in-session
-        // dispatch could never start.
-        session.isArchived === true ||
         !sessionActionItems.has('bindPr') ||
         !autofixPrCtx
       ) {
         return [];
       }
+      // An archived session refuses every active-route load, so it can neither
+      // dispatch into itself nor be opened as a watch owner. The read-only
+      // status item pointing at a *different* live owner stays available.
+      const archived = session.isArchived === true;
       const sessionTargetCwd =
         nonEmptyCwd(getSessionWorkspaceCwd(session)) ??
         nonEmptyCwd(session.workspaceCwd);
@@ -6123,6 +6124,8 @@ export function WebShellSidebar({
           const canonicalPrUrl = parsedPrUrl.url;
           const entry = findWatchForPr(autofixPrCtx.watchIndex, canonicalPrUrl);
           if (entry && isWatchActivePhase(entry.phase)) {
+            if (archived && entry.watch.session === session.sessionId)
+              return [];
             const statusText =
               entry.needsHumanCount > 0
                 ? t('autofixPr.action.needsHuman', {
@@ -6150,23 +6153,17 @@ export function WebShellSidebar({
           if (entry && (entry.phase === 'merged' || entry.phase === 'closed')) {
             return [];
           }
-          // Watch state is reachable from every linked checkout of a clone, so
-          // the scope test compares clone identities — `entry.workspaceCwd` is
-          // only the first-seen representative of its clone. A watch in another
-          // clone would silently no-op here; the PR watches page owns those.
+          // Everything below dispatches into this session, so it can only work
+          // when the watch lives in this very checkout: an in-place watch is
+          // pinned to the checkout it was prepared in, and the daemon confines a
+          // session's commands to its own directory. A sibling checkout of the
+          // same clone can *see* the watch but cannot act on it — the status item
+          // above covers that, and the PR watches page owns the rest.
+          if (archived) return [];
           if (entry) {
             const watchCwd = nonEmptyCwd(entry.workspaceCwd);
-            const sameCheckout =
-              watchCwd !== undefined && watchCwd === sessionTargetCwd;
-            if (!sameCheckout) {
-              const sessionCloneRoot =
-                autofixPrCtx.cloneRootForCwd(sessionTargetCwd);
-              if (
-                sessionCloneRoot === undefined ||
-                sessionCloneRoot !== entry.cloneRoot
-              ) {
-                return [];
-              }
+            if (watchCwd === undefined || watchCwd !== sessionTargetCwd) {
+              return [];
             }
           }
           if (

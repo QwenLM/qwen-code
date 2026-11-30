@@ -685,7 +685,6 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
-      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession,
       startInSession,
       openWatch: vi.fn().mockResolvedValue(undefined),

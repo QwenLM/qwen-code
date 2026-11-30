@@ -571,7 +571,6 @@ describe('AutofixPrWatchesDialog', () => {
       loaded: true,
       reload,
       canStartInWorkspace: () => true,
-      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
       startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),

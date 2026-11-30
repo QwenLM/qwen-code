@@ -269,12 +269,6 @@ export interface IndexedAutofixPrWatch {
   phase: AutofixPrWatchPhase;
   workspaceKey: string;
   workspaceCwd?: string;
-  /**
-   * Clone identity the index deduplicates on. Watch state is reachable from
-   * every linked checkout of this clone, so scope decisions must compare this
-   * rather than `workspaceCwd`, which is only the first-seen representative.
-   */
-  cloneRoot: string;
   /** Pending `needsHuman` items summed across distinct clones watching this PR. */
   needsHumanCount: number;
   /** Distinct clones currently in an active phase for this PR. */
@@ -339,7 +333,6 @@ export function indexAutofixPrWatches(
           watch,
           phase,
           workspaceKey,
-          cloneRoot,
           ...(workspaceCwd ? { workspaceCwd } : {}),
           needsHumanCount: terminal ? 0 : cloneNeedsHuman,
           activeCloneCount: terminal ? 0 : cloneActive,
@@ -361,7 +354,6 @@ export function indexAutofixPrWatches(
             watch,
             phase,
             workspaceKey,
-            cloneRoot,
             ...(workspaceCwd ? { workspaceCwd } : {}),
             needsHumanCount: totalNeedsHuman,
             activeCloneCount: totalActiveClones,

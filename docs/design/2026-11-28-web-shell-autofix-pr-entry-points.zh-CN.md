@@ -28,8 +28,7 @@ Web Shell 已经具备 `/autofix-pr` 的监视状态展示能力（`GET /autofix
 - `canStartInWorkspace(workspaceCwd)`：校验工作区信任状态与 `lockedWorkspaceCwd` 范围。
 - `isWatchStateReady(workspaceCwd)`：仅在监视状态无错误加载完成（且目标工作区列表已落盘）后，才对未监视 PR 露出「自动修复」启动按钮。
 - `startInNewSession({ prompt, workspaceCwd, sessionTitle })`：在目标工作区创建独立会话，待空草稿状态提交渲染后自动提交 `/autofix-pr` 指令，按写入时的对象身份而非显示名字符串在超时、被取代、中止或卸载路径上清除 `pendingManualTitleRef`，主动取代/卸载使用 `AbortError`（UI 边界静默不弹报错），超时文案走本地化翻译。
-- `startInSession({ prompt, sessionId, workspaceCwd })`：加载一个既有会话，并经共享的手动运行闩锁把 `/autofix-pr` 指令投递进去，使修复发生在该对话已经所在的检出里。只有「本次尝试被有意丢弃」——等待期间被更新的绑定运行取代——才带窄口径的丢弃标记并静默返回。其余一律上报，包括「已有运行正在投递」这条拒绝：它什么都没启动，不能看起来像成功。停止与重启调用方则相反：被丢弃的停止从未送达 daemon，因此它们上报该丢弃而不是吞掉。
-- `cloneRootForCwd(workspaceCwd)`：该工作区所属的克隆身份，与 `IndexedAutofixPrWatch.cloneRoot` 同口径。范围判定比较克隆而非 cwd——索引每个克隆只保留首个出现的 cwd，而监视状态从该克隆的任一关联检出都可达。
+- `startInSession({ prompt, sessionId, workspaceCwd })`：加载一个既有会话，并经共享的手动运行闩锁把 `/autofix-pr` 指令投递进去，使修复发生在该对话已经所在的检出里。只有「本次尝试被有意丢弃」——等待期间被更新的绑定运行取代——才带窄口径的丢弃标记并静默返回。其余一律上报，包括「已有运行正在投递」这条拒绝：它什么都没启动，不能看起来像成功。这些信号全都是 `AbortError`，而通用错误接收端会丢弃它们，因此需要上报的调用点改用能感知 abort 的接收端；丢弃标记刻意置于取消家族之外，使未被本改动触及的消费方仍会上报一次从未开始的运行。停止与重启调用方同理上报整个带标记家族。
 - `openWatch(entry)`：在各可操作工作区的定时任务中定位该监视的宿主会话并直接跳转；若该监视由外部 CLI 终端持有，则回退打开「PR 监视」页面。
 
 `indexAutofixPrWatches` 对共享同一克隆 `root` 的多个关联 worktree 去重，将 PR 级终态（`merged` / `closed`）排在所有单克隆活动态之上（任一克隆观测到终态即归零活跃与 `needsHuman` 计数），并在仍活跃时跨独立克隆累计 `needsHumanCount` 与 `activeCloneCount`。`AutofixPrWatchesDialog` 与 `ScheduledTasksDialog` 处于 `AutofixPrContext` 内时均复用共享监视状态（消除重复 15 秒轮询），在独立渲染或单元测试场景下保留本地 `useAutofixPrWatches` 回退。
@@ -53,7 +52,7 @@ Web Shell 已经具备 `/autofix-pr` 的监视状态展示能力（`GET /autofix
    - 左侧「PR 监视」导航项在存在未结束监视的 `needsHuman` 待决定项时显示警告角标计数（折叠态与 rail 布局下在图标右上角显示提醒点），否则在存在活跃监视时显示活跃数量角标/圆点。
    - `SessionPrBadge` 仅在当前展示的 `latest` PR 为开放状态时显示紧凑状态圆点（绿色监视中、蓝色 `--status-running-fg` 脉冲修复中、琥珀色重试/待决定）并同步补充 `aria-label` / `title` 无障碍文案，避免把已合入/已关闭的最新 PR 播报为监视中。
    - 会话 `...` 更多菜单为每条开放 PR 提供状态感知菜单项（`在本会话中自动修复 PR #<n>`、`恢复监视 PR #<n>` 或 `查看 PR #<n> 监视（<状态>）`），兼顾移动端、触屏与键盘可达性。与轻量按钮不同，该菜单经 `startInSession` 投递进被点击的那个对话，绝不新建专属会话：全新启动发送 `/autofix-pr <prUrl> --in-place --watch`；重启 `ended` / `unscheduled` 监视则沿用该监视记录的模式及其 `--every` / `--no-reply` / 附加指令，因为 in-place 的 `prepare` 拒绝转换 worktree 监视。触屏 Action Sheet 由同一份菜单构造，行为一致。
-   - 该菜单在三种情形下**不提供**启动与恢复项，以免承诺一次不可能发生的投递：该行已归档（所有活动路由加载都返回 `409 session_archived`）；监视位于另一个克隆（监视状态按克隆存储，只有该克隆内的会话才能恢复或重启它——这些由「PR 监视」页负责）；或会话所在工作区无法承载该动作。正在被监视的 PR 仍显示其状态项，点击后跳转宿主会话，不受克隆归属影响。
+   - 该菜单只有在监视就位于**当前这个检出**时才提供启动与恢复项：in-place 监视被钉在它被准备的检出上，且 daemon 限制会话只能在自己的目录里执行命令，因此同一克隆的兄弟检出能看见监视却无法对它有动作。该行已归档（所有活动路由加载都返回 `409 session_archived`）或会话所在工作区无法承载该动作时，同样不提供。只读的状态项不受这三条限制：它打开的是**宿主**会话，因此归档行上依然可用——除非该行自己就是宿主，那样加载会失败。
 
 ## 关键设计决策与权衡
 

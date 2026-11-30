@@ -14224,14 +14224,17 @@ export function App({
   const reportScheduledTaskError = useCallback(
     (error: unknown, fallback: string, includeErrorContext = false) => {
       if (isAbortError(error)) {
-        const message = isScheduledTaskCancellation(error)
-          ? fallback
-          : includeErrorContext &&
-              error instanceof Error &&
-              error.message &&
-              !error.message.startsWith(fallback)
-            ? `${fallback}: ${error.message}`
-            : fallback;
+        // Both tagged families carry an internal message; show the localized
+        // fallback rather than leaking it into the toast.
+        const message =
+          isScheduledTaskCancellation(error) || isScheduledTaskDrop(error)
+            ? fallback
+            : includeErrorContext &&
+                error instanceof Error &&
+                error.message &&
+                !error.message.startsWith(fallback)
+              ? `${fallback}: ${error.message}`
+              : fallback;
         console.error('[web-shell]', message, error);
         pushToast('error', message);
         return;
@@ -21042,32 +21045,6 @@ export function App({
       Boolean(resolveAutofixWorkspaceCwd(workspaceCwd)),
     [resolveAutofixWorkspaceCwd],
   );
-  const autofixCloneRootForCwd = useCallback(
-    (workspaceCwd?: string): string | undefined => {
-      const targetCwd = resolveAutofixWorkspaceCwd(workspaceCwd);
-      if (!targetCwd) return undefined;
-      const idx = autofixPrOperableWorkspaces.findIndex(
-        (ws) => ws.cwd === targetCwd,
-      );
-      const id =
-        idx >= 0
-          ? autofixPrWatchWorkspaceIds[idx]
-          : targetCwd === workspace.capabilities?.workspaceCwd
-            ? undefined
-            : null;
-      if (id === null) return undefined;
-      const key = autofixPrWatchesKey(id);
-      const list = sharedAutofixPrWatches.lists.get(key);
-      return list ? (list.root ?? key) : undefined;
-    },
-    [
-      autofixPrOperableWorkspaces,
-      autofixPrWatchWorkspaceIds,
-      resolveAutofixWorkspaceCwd,
-      sharedAutofixPrWatches.lists,
-      workspace.capabilities?.workspaceCwd,
-    ],
-  );
   const isAutofixWatchStateReadyForWorkspace = useCallback(
     (workspaceCwd?: string): boolean => {
       if (!sharedAutofixPrWatches.loaded) return false;
@@ -21222,12 +21199,13 @@ export function App({
       } catch (error) {
         // Only a deliberate drop of this attempt is silent. A refusal of the
         // click just made — notably "already dispatching" — starts nothing and
-        // must still be reported.
+        // must still be reported. It is an AbortError, which the generic sink
+        // discards, so this needs the abort-aware one.
         if (isScheduledTaskDrop(error)) return;
-        reportError(error, t('autofixPrWatches.startFailed'));
+        reportScheduledTaskError(error, t('autofixPrWatches.startFailed'));
       }
     },
-    [reportError, runTaskManually, t],
+    [reportScheduledTaskError, runTaskManually, t],
   );
   const openAutofixPrWatch = useCallback(
     async (entry: IndexedAutofixPrWatch): Promise<void> => {
@@ -21299,14 +21277,12 @@ export function App({
             reload: sharedAutofixPrWatches.reload,
             isWatchStateReady: isAutofixWatchStateReadyForWorkspace,
             canStartInWorkspace: canStartAutofixInWorkspace,
-            cloneRootForCwd: autofixCloneRootForCwd,
             startInNewSession: startAutofixPrFromAction,
             startInSession: startAutofixPrInSession,
             openWatch: openAutofixPrWatch,
           }
         : null,
     [
-      autofixCloneRootForCwd,
       autofixPrEnabled,
       autofixPrWatchIndex,
       canStartAutofixInWorkspace,
@@ -28617,7 +28593,10 @@ export function App({
                             },
                           );
                         }}
-                        onError={reportError}
+                        // Row actions fail with tagged AbortErrors; the generic
+                        // sink discards those, leaving a stop that never ran
+                        // looking like it worked.
+                        onError={reportScheduledTaskError}
                       />
                     </div>
                   </div>

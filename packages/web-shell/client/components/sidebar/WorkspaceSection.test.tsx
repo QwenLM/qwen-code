@@ -445,7 +445,6 @@ describe('WorkspaceSection label', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
-      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
       startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),
