@@ -29610,8 +29610,12 @@ export function App({
                                 handleCancel();
                                 // The status line unmounts when the turn
                                 // settles; hand focus back to the editor so
-                                // keyboard users do not drop to <body>.
-                                editorRef.current?.focus();
+                                // keyboard users do not drop to <body>. Skip
+                                // coarse pointers: focusing would pop the soft
+                                // keyboard the user just dismissed by tapping.
+                                if (!isCoarsePointerDevice()) {
+                                  editorRef.current?.focus();
+                                }
                               }}
                               cancelArmed={cancelArmed}
                               backgroundLabel={

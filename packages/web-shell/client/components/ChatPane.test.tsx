@@ -5094,13 +5094,11 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
-  it('reports each failed status-line stop with its own cause across two live turns', async () => {
-    // Regression for R3-1: a suppressed settlement must discard the cause it
-    // queued so a later stop reports its own error. The full turn-advance
-    // stranding sequence needs a prompt-settlement seam this harness does not
-    // inject (settlement is driven by daemon SSE turn events); here both stops
-    // settle on the live FIFO head, so this pins the sequential pairing and
-    // the discard path runs on every suppression exit by construction.
+  it('reports each failed status-line stop with its own cause (FIFO pairing)', async () => {
+    // Two sequential failing status-line stops must each surface their own
+    // transport cause through the shared cancel FIFO, never the previous
+    // attempt's. Suppression only occurs on unmount / session-owner change,
+    // which reset the queue, so no cause is left stranded for a later stop.
     const onError = vi.fn();
     streamingStateValue = 'responding';
     sendPrompt.mockResolvedValueOnce({ promptId: 'T1' } as any);

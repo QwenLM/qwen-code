@@ -29,7 +29,10 @@
   appearance: none;
   background: none;
   border: none;
-  padding: 0;
+  /* Enlarge the touch hit box past the text glyph (~24px+ target) without
+     shifting the surrounding status-line layout. */
+  padding: 4px 6px;
+  margin: -4px -6px;
   font: inherit;
   color: inherit;
   cursor: pointer;
