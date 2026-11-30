@@ -432,29 +432,95 @@ it('cancels a late Response.body when connect timeout wins Promise.race', async 
   expect(cancelSpy).toHaveBeenCalledTimes(1);
 });
 
-it('bounds non-streaming response body stalls after headers arrive and honors timeout=0 / sentinel+1 disablement', async () => {
+it('bounds non-streaming response body stalls (including elapsed-time remainder), honors default/0/sentinel+1 and request httpOptions.timeout, and bounds embedContent', async () => {
   vi.useFakeTimers();
-  let observedSignal: AbortSignal | undefined;
-  runtimeFetch.mockImplementationOnce(async (_url, init) => {
-    observedSignal = init?.signal ?? undefined;
-    return new Response(new ReadableStream<Uint8Array>({ start() {} }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  });
 
-  const pending = makeGen({ timeout: 50 }).generateContent(
-    HELLO_REQ,
-    'stalled-body',
+  // R3-1: Default (unconfigured timeout) does NOT synthesize a 120s or 300s
+  // deadline on generateContent, keeping long reasoning/multimodal turns alive.
+  let defaultSettled = false;
+  let resolveDefaultSlow!: (res: Response) => void;
+  runtimeFetch.mockImplementationOnce(
+    () =>
+      new Promise<Response>((resolve) => {
+        resolveDefaultSlow = resolve;
+      }),
   );
-  const caughtPromise = pending.catch((err: unknown) => err);
-  await vi.advanceTimersByTimeAsync(60);
-  const caught = await caughtPromise;
-  expect(caught).toBeInstanceOf(GeminiRequestTimeoutError);
-  expect((caught as GeminiRequestTimeoutError).code).toBe('ETIMEDOUT');
-  expect((caught as GeminiRequestTimeoutError).timeoutMs).toBe(50);
+  const defaultPending = makeGen()
+    .generateContent(HELLO_REQ, 'default-no-timeout')
+    .then((res) => {
+      defaultSettled = true;
+      return res;
+    });
+  await vi.advanceTimersByTimeAsync(300_001);
+  expect(defaultSettled).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
+  resolveDefaultSlow(okResponse());
+  expect((await defaultPending).text).toBe('answer');
+
+  // R2-2: Body-phase deadline subtracts connect elapsed time from total timeout
+  // (timeout=100ms, headers arrive at 60ms -> still pending at 90ms, times out by 105ms).
+  let observedSignal: AbortSignal | undefined;
+  runtimeFetch.mockImplementationOnce(
+    (_url, init) =>
+      new Promise<Response>((resolve) => {
+        observedSignal = init?.signal ?? undefined;
+        setTimeout(() => {
+          resolve(
+            new Response(new ReadableStream<Uint8Array>({ start() {} }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+          );
+        }, 60);
+      }),
+  );
+  let remainderSettled = false;
+  const remainderPending = makeGen({ timeout: 100 }).generateContent(
+    HELLO_REQ,
+    'stalled-body-remainder',
+  );
+  const remainderCaughtPromise = remainderPending.catch((err: unknown) => {
+    remainderSettled = true;
+    return err;
+  });
+  await vi.advanceTimersByTimeAsync(90);
+  expect(remainderSettled).toBe(false);
+  await vi.advanceTimersByTimeAsync(15);
+  const remainderCaught = await remainderCaughtPromise;
+  expect(remainderCaught).toBeInstanceOf(GeminiRequestTimeoutError);
+  expect((remainderCaught as GeminiRequestTimeoutError).code).toBe('ETIMEDOUT');
+  expect((remainderCaught as GeminiRequestTimeoutError).timeoutMs).toBe(100);
   expect(observedSignal?.aborted).toBe(true);
   expect(vi.getTimerCount()).toBe(0);
+
+  // R2-1: Request-level config.httpOptions.timeout suppresses constructor
+  // connectTimeoutMs (both longer positive timeout and explicit timeout=0).
+  runtimeFetch.mockImplementationOnce(
+    () =>
+      new Promise<Response>((resolve) => {
+        setTimeout(() => resolve(okResponse()), 80);
+      }),
+  );
+  const overridePending = makeGen({ timeout: 50 }).generateContent(
+    { ...HELLO_REQ, config: { httpOptions: { timeout: 200 } } },
+    'per-request-timeout-override',
+  );
+  await vi.advanceTimersByTimeAsync(85);
+  expect((await overridePending).text).toBe('answer');
+  await vi.advanceTimersByTimeAsync(200);
+
+  runtimeFetch.mockImplementationOnce(
+    () =>
+      new Promise<Response>((resolve) => {
+        setTimeout(() => resolve(okResponse()), 80);
+      }),
+  );
+  const overrideZeroPending = makeGen({ timeout: 50 }).generateContent(
+    { ...HELLO_REQ, config: { httpOptions: { timeout: 0 } } },
+    'per-request-timeout-zero',
+  );
+  await vi.advanceTimersByTimeAsync(85);
+  expect((await overrideZeroPending).text).toBe('answer');
 
   // timeout=0 disables the body-phase bound as well.
   let finishZeroBody!: () => void;
@@ -487,12 +553,14 @@ it('bounds non-streaming response body stalls after headers arrive and honors ti
       zeroSettled = true;
       return res;
     });
-  await vi.advanceTimersByTimeAsync(120_001);
+  await vi.advanceTimersByTimeAsync(300_001);
   expect(zeroSettled).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
   finishZeroBody();
   expect((await zeroPending).text).toBe('answer');
 
-  // timeout > DISABLED_REQUEST_TIMEOUT_MS clamps to disabled instead of falling back to 120s.
+  // R1-5: timeout > DISABLED_REQUEST_TIMEOUT_MS clamps to disabled instead of
+  // firing a short timer or falling back to a default timeout.
   let settled = false;
   let resolveSlow!: (res: Response) => void;
   runtimeFetch.mockImplementationOnce(
@@ -509,10 +577,90 @@ it('bounds non-streaming response body stalls after headers arrive and honors ti
       settled = true;
       return res;
     });
-  await vi.advanceTimersByTimeAsync(120_001);
+  await vi.advanceTimersByTimeAsync(300_001);
   expect(settled).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
   resolveSlow(okResponse());
   expect((await disabledPending).text).toBe('answer');
+
+  // R3-2: embedContent bounds stalled response bodies with explicit timeout,
+  // enforces a 300s default when timeout is omitted, and honors timeout=0.
+  const embedReq = { model: 'gemini-embedding-001', contents: 'hello' };
+  runtimeFetch.mockImplementationOnce(
+    async () =>
+      new Response(new ReadableStream<Uint8Array>({ start() {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+  );
+  const embedExplicitCaught = makeGen({ timeout: 50 })
+    .embedContent(embedReq)
+    .catch((err: unknown) => err);
+  await vi.advanceTimersByTimeAsync(60);
+  const embedExplicitErr = await embedExplicitCaught;
+  expect(embedExplicitErr).toBeInstanceOf(GeminiRequestTimeoutError);
+  expect((embedExplicitErr as GeminiRequestTimeoutError).code).toBe(
+    'ETIMEDOUT',
+  );
+  expect((embedExplicitErr as GeminiRequestTimeoutError).timeoutMs).toBe(50);
+  expect(vi.getTimerCount()).toBe(0);
+
+  runtimeFetch.mockImplementationOnce(
+    async () =>
+      new Response(new ReadableStream<Uint8Array>({ start() {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+  );
+  let defaultEmbedSettled = false;
+  const embedDefaultCaught = makeGen()
+    .embedContent(embedReq)
+    .catch((err: unknown) => {
+      defaultEmbedSettled = true;
+      return err;
+    });
+  await vi.advanceTimersByTimeAsync(299_000);
+  expect(defaultEmbedSettled).toBe(false);
+  await vi.advanceTimersByTimeAsync(1_500);
+  const embedDefaultErr = await embedDefaultCaught;
+  expect(embedDefaultErr).toBeInstanceOf(GeminiRequestTimeoutError);
+  expect((embedDefaultErr as GeminiRequestTimeoutError).code).toBe('ETIMEDOUT');
+  expect((embedDefaultErr as GeminiRequestTimeoutError).timeoutMs).toBe(
+    300_000,
+  );
+  expect(vi.getTimerCount()).toBe(0);
+
+  let finishZeroEmbedBody!: () => void;
+  runtimeFetch.mockImplementationOnce(async () => {
+    const encoder = new TextEncoder();
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          finishZeroEmbedBody = () => {
+            controller.enqueue(
+              encoder.encode(
+                JSON.stringify({ embeddings: [{ values: [0.1, 0.2] }] }),
+              ),
+            );
+            controller.close();
+          };
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  });
+  let zeroEmbedSettled = false;
+  const zeroEmbedPending = makeGen({ timeout: 0 })
+    .embedContent(embedReq)
+    .then((res) => {
+      zeroEmbedSettled = true;
+      return res;
+    });
+  await vi.advanceTimersByTimeAsync(300_001);
+  expect(zeroEmbedSettled).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
+  finishZeroEmbedBody();
+  expect((await zeroEmbedPending).embeddings).toEqual([{ values: [0.1, 0.2] }]);
 });
 
 it('redacts sync and async fetch errors without leaking connect timers or unhandled rejections', async () => {

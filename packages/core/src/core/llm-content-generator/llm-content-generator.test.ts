@@ -1118,7 +1118,7 @@ describe('LlmContentGenerator', () => {
     });
   });
 
-  it('splits reattach-boundary bundles off functionResponse turns with hardcoded role=user and drops unsigned empty text', async () => {
+  it('splits reattach-boundary bundles off user functionResponse turns and drops unsigned empty text', async () => {
     const fr = {
       functionResponse: {
         id: 'call-1',
@@ -1131,7 +1131,7 @@ describe('LlmContentGenerator', () => {
         model: 'gemini-3.0-pro',
         contents: [
           {
-            role: 'function',
+            role: 'user',
             parts: [
               { text: '' },
               fr,
@@ -1156,7 +1156,7 @@ describe('LlmContentGenerator', () => {
     );
 
     expect(sent().contents).toEqual([
-      { role: 'function', parts: [fr] },
+      { role: 'user', parts: [fr] },
       {
         role: 'user',
         parts: [

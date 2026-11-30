@@ -69,6 +69,7 @@ const DEFAULT_SDK_RETRY_ATTEMPTS = 5;
 const DEFAULT_SDK_RETRY_BASE_DELAY_MS = 1_000;
 const DEFAULT_SDK_RETRY_MAX_DELAY_MS = 60_000;
 const DEFAULT_SDK_RETRY_JITTER_RATIO = 0.3;
+const DEFAULT_EMBED_TIMEOUT_MS = 300_000;
 
 /**
  * Strip redundant trailing API version segment(s) (`/v1beta` for Gemini
@@ -266,6 +267,7 @@ function installIsolatedTransport(
       AbortSignal,
       NonStreamingHeaderCallback
     >;
+    perRequestTimeouts?: WeakMap<AbortSignal, number>;
   },
 ): boolean {
   // @google/genai 2.6 has no public fetch hook. Both model request paths use
@@ -278,11 +280,15 @@ function installIsolatedTransport(
   // apiCall shallow-copies RequestInit but preserves the Headers instance.
   const explicitNativeHeaderRequests = new WeakSet<Headers>();
   // Maps the SDK's per-request AbortSignal back to our non-streaming body
-  // deadline callback registered under `abortScope.signal`.
+  // deadline callback registered under `abortScope.signal`, and maps the SDK's
+  // per-request Headers instance to any per-request connect timeout override
+  // (keyed on Headers so `httpOptions.timeout === 0` without an abortSignal
+  // still suppresses constructor-level `connectTimeoutMs`).
   const sdkSignalToHeaderCallback = new WeakMap<
     AbortSignal,
     NonStreamingHeaderCallback
   >();
+  const sdkHeadersToConnectTimeout = new WeakMap<Headers, number>();
   if (typeof apiClient.includeExtraHttpOptionsToRequestInit === 'function') {
     const includeExtraHttpOptionsToRequestInit =
       apiClient.includeExtraHttpOptionsToRequestInit.bind(apiClient);
@@ -303,8 +309,24 @@ function installIsolatedTransport(
         url,
         signal,
       );
-      if (hasExplicitNativeHeader && request.headers) {
-        explicitNativeHeaderRequests.add(request.headers as Headers);
+      if (request.headers instanceof Headers) {
+        if (hasExplicitNativeHeader) {
+          explicitNativeHeaderRequests.add(request.headers);
+        }
+        if (httpOptions.timeout !== undefined) {
+          // Defer to the SDK's per-request `httpOptions.timeout` (including
+          // `0` to disable) so constructor-level `connectTimeoutMs` does not
+          // cut the connect phase shorter than an explicit request timeout.
+          sdkHeadersToConnectTimeout.set(
+            request.headers,
+            DISABLED_REQUEST_TIMEOUT_MS,
+          );
+        } else if (signal) {
+          const timeoutOverride = options.perRequestTimeouts?.get(signal);
+          if (timeoutOverride !== undefined) {
+            sdkHeadersToConnectTimeout.set(request.headers, timeoutOverride);
+          }
+        }
       }
       if (signal && request.signal) {
         const cb = options.nonStreamingHeaderCallbacks?.get(signal);
@@ -316,18 +338,31 @@ function installIsolatedTransport(
     };
   }
   apiClient.apiCall = async (url, init) => {
+    const originalHeaders =
+      init.headers instanceof Headers ? init.headers : undefined;
     const headers = new Headers(init.headers);
     let headersModified = false;
     if (options.apiKey && !client.vertexai && isThirdPartyGeminiBaseUrl(url)) {
       if (
         !headers.has('authorization') &&
-        !explicitNativeHeaderRequests.has(init.headers as Headers)
+        (!originalHeaders || !explicitNativeHeaderRequests.has(originalHeaders))
       ) {
         headers.set('Authorization', `Bearer ${options.apiKey}`);
         headersModified = true;
       }
     }
-    const connectTimeoutMs = options.connectTimeoutMs;
+    const preparedInit: RequestInit = headersModified
+      ? { ...init, headers }
+      : init;
+    const parentSignal = preparedInit.signal ?? undefined;
+    const connectTimeoutMs =
+      (originalHeaders
+        ? sdkHeadersToConnectTimeout.get(originalHeaders)
+        : undefined) ??
+      (parentSignal
+        ? options.perRequestTimeouts?.get(parentSignal)
+        : undefined) ??
+      options.connectTimeoutMs;
     const connectTimeoutActive =
       connectTimeoutMs !== undefined &&
       connectTimeoutMs > 0 &&
@@ -338,9 +373,6 @@ function installIsolatedTransport(
     // when an explicit overall `httpOptions.timeout` is configured). Sending
     // the connect-phase timeout here would prematurely truncate healthy
     // long-running SSE streams governed by `stream-guards`.
-    const preparedInit: RequestInit = headersModified
-      ? { ...init, headers }
-      : init;
 
     // Route every Gemini/Vertex HTTP request through the bundled undici fetch +
     // dispatcher (headersTimeout: 0, bodyTimeout: 0) so Node.js 22+'s built-in
@@ -356,7 +388,6 @@ function installIsolatedTransport(
     );
     const singleAttempt = Boolean(retryContext.getStore()?.singleAttempt);
     const fetchFn: typeof fetch = runtimeOptions.fetch ?? fetch;
-    const parentSignal = preparedInit.signal ?? undefined;
     let lastAttemptStartMs = Date.now();
     let lastConnectController: AbortController | undefined;
 
@@ -613,10 +644,12 @@ export class LlmContentGenerator implements ContentGenerator {
   private readonly googleGenAI: GoogleGenAI;
   private readonly hasIsolatedTransport: boolean;
   private readonly requestTimeoutMs?: number;
+  private readonly embedTimeoutMs?: number;
   private readonly nonStreamingHeaderCallbacks = new WeakMap<
     AbortSignal,
     NonStreamingHeaderCallback
   >();
+  private readonly perRequestTimeouts = new WeakMap<AbortSignal, number>();
   private readonly clientBaseUrl?: string;
   private readonly contentGeneratorConfig?: ContentGeneratorConfig;
   private readonly cliConfig?: Config;
@@ -702,16 +735,33 @@ export class LlmContentGenerator implements ContentGenerator {
     if (typeof rawTimeout === 'number' && Number.isFinite(rawTimeout)) {
       normalizedTimeout = Math.min(rawTimeout, DISABLED_REQUEST_TIMEOUT_MS);
     }
-    const connectTimeoutMs =
-      finalOptions.httpOptions?.timeout === undefined
-        ? resolveRequestTimeout(normalizedTimeout)
-        : undefined;
+    // Do not synthesize OpenAI's 120s DEFAULT_TIMEOUT when neither
+    // `httpOptions.timeout` nor `contentGeneratorConfig.timeout` was set:
+    // long Gemini/Vertex reasoning and multimodal turns can exceed 300s before
+    // initial headers arrive (the Node 22 undici default this dispatcher lifts).
+    // Explicit `timeout` values (including `0` to disable) still flow through
+    // `resolveRequestTimeout`. `embedContent` retains a 300s default bound when
+    // no timeout is configured (disabled if `timeout: 0` is explicitly set).
+    let connectTimeoutMs: number | undefined;
+    if (finalOptions.httpOptions?.timeout === undefined) {
+      if (normalizedTimeout !== undefined) {
+        connectTimeoutMs = resolveRequestTimeout(normalizedTimeout);
+      } else {
+        connectTimeoutMs = DISABLED_REQUEST_TIMEOUT_MS;
+      }
+    }
     this.requestTimeoutMs = connectTimeoutMs;
+    this.embedTimeoutMs =
+      finalOptions.httpOptions?.timeout === undefined &&
+      normalizedTimeout === undefined
+        ? DEFAULT_EMBED_TIMEOUT_MS
+        : connectTimeoutMs;
     this.hasIsolatedTransport = installIsolatedTransport(this.googleGenAI, {
       apiKey: finalOptions.apiKey,
       getProxy: () => cliConfig?.getProxy?.() ?? contentGeneratorConfig?.proxy,
       connectTimeoutMs,
       nonStreamingHeaderCallbacks: this.nonStreamingHeaderCallbacks,
+      perRequestTimeouts: this.perRequestTimeouts,
     });
     this.contentGeneratorConfig = contentGeneratorConfig;
     this.cliConfig = cliConfig;
@@ -916,16 +966,12 @@ export class LlmContentGenerator implements ContentGenerator {
     return undefined;
   }
 
-  async generateContent(
-    request: GenerateContentParameters,
-    _userPromptId: string,
-  ): Promise<GenerateContentResponse> {
-    const effectiveModel = request.model || this.contentGeneratorConfig?.model;
-    const callerSignal = request.config?.abortSignal;
-    const totalTimeoutMs =
-      request.config?.httpOptions?.timeout === undefined
-        ? this.requestTimeoutMs
-        : undefined;
+  private async runWithUnaryDeadline<T>(
+    totalTimeoutMs: number | undefined,
+    callerSignal: AbortSignal | undefined,
+    overrideConnectTimeout: boolean,
+    execute: (abortSignal: AbortSignal | undefined) => Promise<T>,
+  ): Promise<T> {
     const totalTimeoutActive =
       this.hasIsolatedTransport &&
       totalTimeoutMs !== undefined &&
@@ -939,17 +985,14 @@ export class LlmContentGenerator implements ContentGenerator {
         callerSignal || totalTimeoutActive
           ? createRequestAbortScope(callerSignal)
           : undefined;
-      const builtConfig = this.buildGenerateContentConfig(request);
-      const finalRequest = {
-        ...request,
-        contents: this.stripUnsupportedFields(request.contents, effectiveModel),
-        config: abortScope
-          ? { ...builtConfig, abortSignal: abortScope.signal }
-          : builtConfig,
-      };
-      const telemetryAttempt = reportLlmRequest(finalRequest);
+      if (
+        abortScope &&
+        overrideConnectTimeout &&
+        totalTimeoutMs !== undefined
+      ) {
+        this.perRequestTimeouts.set(abortScope.signal, totalTimeoutMs);
+      }
 
-      let response: GenerateContentResponse;
       if (totalTimeoutActive && abortScope) {
         let rejectBodyTimeout!: (error: Error) => void;
         const bodyTimeoutPromise = new Promise<never>((_resolve, reject) => {
@@ -982,21 +1025,51 @@ export class LlmContentGenerator implements ContentGenerator {
           },
         );
 
-        const requestPromise = this.models.generateContent(finalRequest);
+        const requestPromise = execute(activeScope.signal);
         void requestPromise.catch(() => {});
-        response = await Promise.race([requestPromise, bodyTimeoutPromise]);
-      } else {
-        response = await this.models.generateContent(finalRequest);
+        return await Promise.race([requestPromise, bodyTimeoutPromise]);
       }
 
-      reportLlmResponse(telemetryAttempt, response);
-      return response;
+      return await execute(abortScope?.signal);
     } finally {
       if (bodyTimer !== undefined) {
         clearTimeout(bodyTimer);
       }
       abortScope?.dispose();
     }
+  }
+
+  async generateContent(
+    request: GenerateContentParameters,
+    _userPromptId: string,
+  ): Promise<GenerateContentResponse> {
+    const effectiveModel = request.model || this.contentGeneratorConfig?.model;
+    const callerSignal = request.config?.abortSignal;
+    const totalTimeoutMs =
+      request.config?.httpOptions?.timeout === undefined
+        ? this.requestTimeoutMs
+        : undefined;
+
+    return this.runWithUnaryDeadline(
+      totalTimeoutMs,
+      callerSignal,
+      false,
+      async (abortSignal) => {
+        const builtConfig = this.buildGenerateContentConfig(request);
+        const finalRequest = {
+          ...request,
+          contents: this.stripUnsupportedFields(
+            request.contents,
+            effectiveModel,
+          ),
+          config: abortSignal ? { ...builtConfig, abortSignal } : builtConfig,
+        };
+        const telemetryAttempt = reportLlmRequest(finalRequest);
+        const response = await this.models.generateContent(finalRequest);
+        reportLlmResponse(telemetryAttempt, response);
+        return response;
+      },
+    );
   }
 
   async generateContentStream(
@@ -1444,9 +1517,32 @@ export class LlmContentGenerator implements ContentGenerator {
     request: EmbedContentParameters,
   ): Promise<EmbedContentResponse> {
     const httpOptions = this.buildHttpOptions(request.config?.httpOptions);
-    return this.models.embedContent({
-      ...request,
-      ...(httpOptions ? { config: { ...request.config, httpOptions } } : {}),
-    });
+    const callerSignal = request.config?.abortSignal;
+    const totalTimeoutMs =
+      request.config?.httpOptions?.timeout === undefined
+        ? this.embedTimeoutMs
+        : undefined;
+    const overrideConnectTimeout =
+      totalTimeoutMs !== undefined && totalTimeoutMs !== this.requestTimeoutMs;
+
+    return this.runWithUnaryDeadline(
+      totalTimeoutMs,
+      callerSignal,
+      overrideConnectTimeout,
+      (abortSignal) => {
+        const nextConfig =
+          httpOptions || abortSignal
+            ? {
+                ...request.config,
+                ...(httpOptions ? { httpOptions } : {}),
+                ...(abortSignal ? { abortSignal } : {}),
+              }
+            : request.config;
+        return this.models.embedContent({
+          ...request,
+          ...(nextConfig ? { config: nextConfig } : {}),
+        });
+      },
+    );
   }
 }
