@@ -178,7 +178,8 @@ final class RuntimeDrainCoordinator {
         var batch = bindingRepository.findByHarnessSession(tenantId, harnessSessionId, cursor, 50);
         CompletionStage<Void> work = CompletableFuture.completedFuture(null);
         for (var binding : batch) {
-            if (!tenantId.equals(binding.getRequest().getScope().getTenantId())
+            if (!"session".equals(binding.getRequest().getScope().getIsolationClass())
+                    || !tenantId.equals(binding.getRequest().getScope().getTenantId())
                     || !harnessSessionId.equals(binding.getRequest().getIsolationKey())) {
                 return failed(conflict("workspace_close_identity_unverified", "Saved resource scope differs"));
             }
@@ -435,7 +436,11 @@ final class RuntimeDrainCoordinator {
         }
         return bindingProvisioning.provisionDurableBinding(claimed, startup, requireDrainFence)
                 .exceptionally(error -> {
-                    throw conflict("workspace_close_identity_unverified", "Original worker needs recovery", unwrap(error));
+                    Throwable cause = unwrap(error);
+                    if (cause instanceof RuntimeBrokerException failure && failure.isRetryable()) {
+                        throw failure;
+                    }
+                    throw conflict("workspace_close_identity_unverified", "Original worker needs recovery", cause);
                 });
     }
 

@@ -278,19 +278,27 @@ class RuntimeExternalWorkspaceDrainTest {
             assertTrue(HarnessOwnership.sharesRuntimeSessions(original.getRequest()));
             fixture.events.clear();
             fixture.provisionedSeeds.clear();
+            fixture.service.requestHarnessDrain("tenant", "harness");
+            fixture.bindings.requestStorageFence("tenant", "workspace", "retire");
+            fixture.drain();
+            fixture.service.prepareHarnessResources("tenant", "harness", null).toCompletableFuture().join();
+            fixture.service.drainHarnessResources("tenant", "harness", null, false).toCompletableFuture().join();
+            assertTrue(fixture.events.isEmpty(), "Session cleanup cannot resume or stop a shared worker even with storage fenced");
+
+            var unavailable = assertThrows(CompletionException.class, () -> fixture.retire(original));
+            var providerFailure = (RuntimeBrokerException) unavailable.getCause();
+            assertEquals("runtime_external_provider_failed", providerFailure.getCode());
+            assertTrue(providerFailure.isRetryable());
+            assertNull(fixture.binding().getDrainReceipt());
             fixture.providerClient = null;
             fixture.failAttestation = true;
-            fixture.service.requestHarnessDrain("tenant", "harness");
-            fixture.drain();
-            assertTrue(fixture.events.isEmpty(), "Session cleanup cannot resume or stop a shared worker");
-            fixture.bindings.requestStorageFence("tenant", "workspace", "retire");
 
             var error = assertThrows(CompletionException.class, () -> fixture.retire(original));
             assertEquals("workspace_close_identity_unverified", ((RuntimeBrokerException) error.getCause()).getCode());
             var pending = fixture.binding();
             assertEquals(RuntimeBindingRecord.State.PROVISIONING, pending.getState());
             assertEquals(original.getResourceHandle(), pending.getResourceHandle());
-            assertEquals(List.of(original.getProvisionSeed()), fixture.provisionedSeeds);
+            assertEquals(List.of(original.getProvisionSeed(), original.getProvisionSeed()), fixture.provisionedSeeds);
             assertNull(pending.getLease());
             assertNull(pending.getOperationOwner());
             assertNull(pending.getDrainReceipt());
@@ -301,7 +309,8 @@ class RuntimeExternalWorkspaceDrainTest {
             var released = fixture.binding();
             assertEquals(RuntimeBindingRecord.State.RELEASED, released.getState());
             assertEquals(original.getResourceHandle(), released.getResourceHandle());
-            assertEquals(List.of(original.getProvisionSeed(), original.getProvisionSeed()), fixture.provisionedSeeds);
+            assertEquals(List.of(original.getProvisionSeed(), original.getProvisionSeed(), original.getProvisionSeed()),
+                    fixture.provisionedSeeds);
             assertTrue(released.getDrainReceipt().matches(released));
         }
     }

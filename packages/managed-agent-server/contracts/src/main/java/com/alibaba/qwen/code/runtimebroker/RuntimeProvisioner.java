@@ -43,7 +43,7 @@ public interface RuntimeProvisioner extends AutoCloseable {
     public default void reserveResource(RuntimeBindingRecord binding) {
     }
 
-    /** Startup path for a claimed, unleased original whose admission is already fenced for drain. */
+    /** Returns the startup provider for replay of the saved seed under the Broker's drain fence and claim. */
     default RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
         return null;
     }
