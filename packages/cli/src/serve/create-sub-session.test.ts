@@ -1995,9 +1995,18 @@ describe('sub-session launcher', () => {
       workspaceCwd: WS,
       startedAt: 1000,
     });
-    // Running before the Host reported a target: nothing to open.
+    // Executing before the Host reported a target: the chip still counts
+    // the run, and it gains its target once the Host names it.
     run.status('running');
-    expect(launcher.listOutgoing('parent-1')).toEqual([]);
+    expect(launcher.listOutgoing('parent-1')).toEqual([
+      expect.objectContaining({
+        sessionId: 'parent-1',
+        label: 'researcher',
+        status: 'running',
+        startTime: 1000,
+        remote: { hostId: 'host-a', runId: 'run-1', target: 'remote' },
+      }),
+    ]);
 
     run.status('running', 'native-1');
     expect(launcher.listOutgoing('parent-1')).toEqual([
@@ -2047,6 +2056,7 @@ describe('sub-session launcher', () => {
       hostId: 'host-a',
       workspaceCwd: WS,
     });
+    run.status('running');
     run.status('running', 'native-1');
     // A repeated frame for the same target is not a change.
     const settledEvents = fake.workspaceEvents.length;
@@ -2087,7 +2097,7 @@ describe('sub-session launcher', () => {
     launcher.stop();
   });
 
-  it('lists no remote run that never named a target', () => {
+  it('lists no remote run that ended before it started', () => {
     const launcher = createSubSessionLauncher({
       getBridge: () => makeFakeBridge({}).bridge,
       boundWorkspace: WS,
@@ -2099,8 +2109,8 @@ describe('sub-session launcher', () => {
       hostId: 'host-a',
       workspaceCwd: WS,
     });
-    // Parking and cancelling before the Host names a target stays unlisted.
-    run.status('awaiting_approval');
+    // Cancelled while still queued: there is no outcome to show.
+    run.status('queued');
     run.status('cancelled');
     expect(launcher.listOutgoing('parent-1')).toEqual([]);
     launcher.stop();

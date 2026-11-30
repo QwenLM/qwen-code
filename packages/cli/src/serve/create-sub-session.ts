@@ -233,14 +233,14 @@ export interface RemoteAgentRunTask {
   startedAt?: number;
 }
 
-/** Whether this daemon can open a listed target. */
+/** Whether this daemon can open a listed target. A listed run's is `remote`. */
 export type RemoteTargetKind = 'local' | 'remote';
 
 /**
  * Follows one remote agent run; every call is idempotent.
  *
- * The run's status enters only through `status()`: the first call carries the
- * native session target, so a handle never lists an entry it cannot open.
+ * The run's status enters only through `status()`: a call carrying the native
+ * session id names the target, so nothing is listed before it.
  */
 export interface RemoteAgentRunHandle {
   status(status: SessionAgentRunStatus, nativeSessionId?: string): void;
@@ -2440,51 +2440,54 @@ export function createSubSessionLauncher(
   const observeRemoteRun = (run: RemoteAgentRunTask): RemoteAgentRunHandle => {
     const key = normalizeSessionIdForLookup(run.sessionId);
     let record: OutgoingSubSessionTask | undefined;
+    const listed = () =>
+      // The bounded trim may have dropped it; then it is listed again below.
+      record && outgoing.get(key)?.includes(record) ? record : undefined;
     const step = (
       status: SessionAgentRunStatus,
       nativeSessionId?: string,
     ): void => {
       if (isTerminalSessionAgentRunStatus(status)) {
-        if (!record || record.status !== 'running') return;
-        record.status = remoteSettled(status);
-        record.endTime = Date.now();
-        record.waitingForInput = false;
+        const entry = listed();
+        if (!entry || entry.status !== 'running') return;
+        entry.status = remoteSettled(status);
+        entry.endTime = Date.now();
+        entry.waitingForInput = false;
         outgoingChanged(run.sessionId);
         return;
       }
-      // Without the agent's native session there is no target to open yet:
-      // the chip would name a session the Host has not reported.
-      if (nativeSessionId === undefined) return;
       const waiting = status === 'awaiting_approval';
-      if (record) {
+      const current = listed();
+      // A run that never reaches its Host ended before it began: there is no
+      // outcome to show. One that executes is listed from then on, so the
+      // chip counts it even before the Host names a session to open.
+      if (!current && status !== 'running' && !waiting) return;
+      const sessionId = nativeSessionId ?? run.sessionId;
+      if (current) {
         // A resumed runtime can rename its session; the chip follows it, and
         // the client learns of it from the change event below.
-        const moved = record.sessionId !== nativeSessionId;
+        const moved = current.sessionId !== sessionId;
         if (moved) {
-          record.sessionId = nativeSessionId;
-          record.id = `${nativeSessionId}:${run.runId}`;
+          current.sessionId = sessionId;
+          current.id = `${sessionId}:${run.runId}`;
         }
-        if (!moved && record.waitingForInput === waiting) return;
-        record.waitingForInput = waiting;
+        if (!moved && current.waitingForInput === waiting) return;
+        current.waitingForInput = waiting;
         outgoingChanged(run.sessionId);
         return;
       }
       record = {
-        id: `${nativeSessionId}:${run.runId}`,
-        sessionId: nativeSessionId,
+        id: `${sessionId}:${run.runId}`,
+        sessionId,
         workspaceCwd: run.workspaceCwd,
         label: run.agentName,
         status: 'running',
         startTime: run.startedAt ?? Date.now(),
         waitingForInput: waiting,
         byPerson: false,
-        // Listed for its outcome, which this browser can report; opening the
-        // target stays with the runtime that addresses it.
-        remote: {
-          hostId: run.hostId,
-          runId: run.runId,
-          target: run.workspaceCwd === boundWorkspace ? 'local' : 'remote',
-        },
+        // A run listed here always executes on a Host, so its native session
+        // is not one this daemon can open, whatever the workspace says.
+        remote: { hostId: run.hostId, runId: run.runId, target: 'remote' },
       };
       const list = [...(outgoing.get(key) ?? []), record];
       if (list.length > MAX_OUTGOING_PER_CALLER) {

@@ -215,16 +215,32 @@ describe('ComposerTaskChips', () => {
       label: 'researcher',
       remote: { hostId: 'host-a', runId: 'run-1', target: 'remote' as const },
     };
-    const { onSelectTask } = render([run]);
-    expect(chips().map((chip) => chip.textContent)).toEqual(['1 session']);
+    // Two sessions, so the chip opens the list both rows are picked from.
+    const other = sent('kid-1');
+    const { onSelectTask } = render([other, run]);
+    expect(chips().map((chip) => chip.textContent)).toEqual([
+      '2 other sessions',
+    ]);
 
     act(() => chips()[0].click());
-    const list = container.querySelector(
-      '[data-testid="composer-task-list"]',
-    ) as HTMLElement;
-    act(() => list.querySelector('button')!.click());
+    const rows = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="composer-task-open"]',
+        ),
+      );
+    expect(rows().map((row) => row.textContent)).toEqual([
+      expect.stringContaining('look at kid-1'),
+      expect.stringContaining('researcher'),
+    ]);
+    // A session this daemon can open, beside it in the same list, still opens.
+    act(() => rows()[0]!.click());
+    expect(onSelectTask).toHaveBeenCalledWith(other);
 
-    expect(onSelectTask).not.toHaveBeenCalled();
+    // The remote row stays inert: its target lives on a Host.
+    act(() => chips()[0].click());
+    act(() => rows()[1]!.click());
+    expect(onSelectTask).toHaveBeenCalledTimes(1);
   });
 
   it('lists the tasks of a chip that stands for several, and opens the picked one', () => {

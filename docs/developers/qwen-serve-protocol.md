@@ -2953,7 +2953,16 @@ model's `create_sub_session`. Each is `{ kind: "session", id, sessionId,
 workspaceCwd, label, status, startTime, endTime?, runtimeMs, byPerson,
 waitingForInput }`, where `id` is the completion's task id, `sessionId` and
 `workspaceCwd` name the target, and `status` changes from `running` to
-`completed`, `failed`, or `cancelled`. A 30-minute observation timeout
+`completed`, `failed`, or `cancelled`. An entry may instead carry `remote:
+{ hostId, runId, target }`: an Agent Collaboration run this session's model
+started on another runtime, listed from its first publish and settled by its
+outcome (`offline`, a Host that went away, as `failed`). Its `sessionId` is the
+agent's native session on that Host and `workspaceCwd` the source session's own
+workspace, so `target` says whether this daemon can open it; it is `remote`
+today, and `local` is reserved for a target this daemon can open as any send
+does.
+
+A 30-minute observation timeout
 produces `failed` and pauses while `waitingForInput` indicates a pending
 permission request or question in the target. The daemon keeps at most 20
 records per caller in memory and refuses another send while all 20 slots are

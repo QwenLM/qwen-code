@@ -148,6 +148,7 @@ import {
 } from './run-queue.js';
 import type {
   RemoteAgentRunHandle,
+  RemoteAgentRunTask,
   SubSessionLauncher,
 } from '../create-sub-session.js';
 
@@ -412,7 +413,7 @@ interface LiveRun {
     decisions: HostPermissionDecision[];
   };
   /** This run, as the source session's chip row lists it (see publish). */
-  listed?: RemoteAgentRunHandle;
+  listed?: { task: RemoteAgentRunTask; handle: RemoteAgentRunHandle };
 }
 
 /**
@@ -1418,6 +1419,10 @@ export class SessionAgentOrchestrator {
     }
     // `stopped` already keeps queued runs from starting.
     for (const live of this.live.values()) {
+      // Nothing here reports on this run again, so its chip would stay
+      // running forever; only the chip settles, the run itself is left on
+      // disk for the next orchestrator to re-adopt.
+      live.listed?.handle.status('offline');
       if (
         live.remote ||
         live.author.runtimeId !== LOCAL_SESSION_AGENT_RUNTIME_ID ||
@@ -2374,7 +2379,7 @@ export class SessionAgentOrchestrator {
       case 'native_session':
         live.nativeSessionId = event.nativeSessionId;
         // The chip's target, as soon as the runtime names it.
-        live.listed?.status(live.run.status, event.nativeSessionId);
+        live.listed?.handle.status(live.run.status, event.nativeSessionId);
         break;
       case 'text_delta':
         frame.outputText = ((frame.outputText ?? '') + event.text).slice(
@@ -3645,15 +3650,18 @@ export class SessionAgentOrchestrator {
     const launcher = this.subSessionLauncher?.();
     if (!launcher) return;
     const { run } = live;
-    live.listed ??= launcher.observeRemoteRun({
-      sessionId: live.sessionId,
-      runId: run.id,
-      agentName: live.author.name,
-      hostId: remote.hostId,
-      workspaceCwd: this.workspaceCwd,
-      startedAt: run.startedAt,
-    });
-    live.listed.status(run.status, live.nativeSessionId);
+    if (!live.listed) {
+      const task: RemoteAgentRunTask = {
+        sessionId: live.sessionId,
+        runId: run.id,
+        agentName: live.author.name,
+        hostId: remote.hostId,
+        workspaceCwd: this.workspaceCwd,
+        startedAt: run.startedAt,
+      };
+      live.listed = { task, handle: launcher.observeRemoteRun(task) };
+    }
+    live.listed.handle.status(run.status, live.nativeSessionId);
   }
 
   /** Serialized whole-file write of the in-memory state. */

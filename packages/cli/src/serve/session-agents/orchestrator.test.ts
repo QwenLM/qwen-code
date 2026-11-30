@@ -740,6 +740,40 @@ describe('SessionAgentOrchestrator', () => {
     ).toEqual([['completed', 'native-1']]);
   });
 
+  it('settles a listed remote run when the orchestrator stops', async () => {
+    const updates: Array<[string, string | undefined]> = [];
+    const launcher = {
+      observeRemoteRun(): RemoteAgentRunHandle {
+        return {
+          status: (status, nativeSessionId) =>
+            updates.push([status, nativeSessionId]),
+        };
+      },
+    };
+    const { orchestrator } = harness({
+      roster: [{ ...carol, agentType: undefined }],
+      extra: { subSessionLauncher: () => launcher as never },
+    });
+    const { runs } = await orchestrator.mention(SESSION, {
+      text: '@carol hi',
+      clientMessageId: 'm1',
+    });
+    const runId = runs[0]!.runId;
+    const assignment = await orchestrator.pickupForHost('h1', ['claude']);
+    orchestrator.acceptHostEvents('h1', {
+      sessionId: SESSION,
+      runId,
+      attempt: 1,
+      leaseId: assignment!.leaseId,
+      sequence: 1,
+      events: [{ type: 'native_session', nativeSessionId: 'native-1' }],
+    });
+    // Nothing reports on this run once collaboration is off, so its chip
+    // must not stay running for the life of the daemon.
+    await orchestrator.dispose('collaboration_disabled');
+    expect(updates.at(-1)?.[0]).toBe('offline');
+  });
+
   it('replaces a re-answered remote permission and releases a lost pickup', async () => {
     const { orchestrator, frames } = harness({
       roster: [{ ...carol, agentType: undefined }],
