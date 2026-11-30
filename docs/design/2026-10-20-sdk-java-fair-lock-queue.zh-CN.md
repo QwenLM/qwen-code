@@ -11,11 +11,16 @@ PR #15274 引入了剩余加固：缓存写回期间保留
 仍是可选且可观察的优化，但必要的去别名、挂载及挂载检查、权限修复与
 Resolver/项目内部坐标清理不再采用尽力而为；它们失败时必须在 Maven 前
 停止。所需的 job 本地去别名、挂载检查、权限修复与清理必须成功。
-种子重建集中在 `.github/scripts/maven-cache-seed.sh`；五个调用点都以存在性
-检查加载该辅助脚本。较早的不可变源码 checkout 若早于该辅助脚本，会按需获取
-由 `GITHUB_SHA` 标识的工作流 revision 所对应的同一份 helper，而不是退化为不安全的
+种子重建集中在 `.github/scripts/maven-cache-seed.sh`。reference 工作流始终构建
+自身 workflow checkout，并直接 source 其中的 helper。四个 SDK 调用点先检查本地
+helper；较早的不可变源码 checkout 若早于该辅助脚本，会按需获取由 `GITHUB_SHA`
+标识的工作流 revision 所对应的同一份 helper，而不是退化为不安全的
 宿主共享仓库。获取失败或缺少 helper 时仍须在 Maven 前停止。回退下载写入原子创建的 `mktemp` 文件，
-不写固定的、可能已经存在软链接或硬链接的输出路径。复制前还会检查宿主源树的挂载；
+不写固定的、可能已经存在软链接或硬链接的输出路径。退出作用域内的 trap 尽力删除下载副本，
+覆盖获取失败及 seed 失败的路径；删除本身失败时保留原 step 状态，
+在输出通道可写时以 `::warning::` 注解标出残留路径，不删除 checkout 中的 helper。
+告警在子 shell 输出；关闭日志管道时，即使该子进程被 `SIGPIPE` 终止，
+主 step shell 仍会恢复已保存的状态。其他 source、seed、挂载及 prune 失败保持 fail-closed。复制前还会检查宿主源树的挂载；
 宿主源有挂载或无法检查其挂载时，跳过可选复制并使用干净的 job 本地仓库。获取工具的过程不改变
 被验证源码的不可变版本。下文的历史锁设计不代表本次 PR 又迁移了一次锁范围。
 
@@ -285,12 +290,23 @@ normal 票在内核中占到比之后到达的 fast 票更靠前的位置，而�
   会像内核一样让 `flock --wait` 一直阻塞到释放，因此队首不会循环、
   也不会被超过。
 - 工作流的 pin 随机制迁移：`scripts/tests/sdk-java-workflow.test.js`
-  钉住四个 SDK source 调用点逐字节一致，并归一化参考封装。它直接检查真实的
+  钉住四个 SDK source 调用点逐字节一致，并要求 reference 构建直接 source checkout 内的 helper、
+  不提供下载回退。它直接检查真实的
   `maven-cache-seed.sh` 的存在性检查、目录权限修复、挂载边界、保留或悬空的
-  隔离链接、回退清理及必要 prune 失败。只有本地与工作流 revision 都不能提供 helper 时，才在 Maven 前停止。若本地已有 helper，
+  隔离链接、回退清理及必要 prune 失败。本地与工作流 revision 都不能提供 helper 时，在 Maven 前停止；
+  source 或必要的 seed/守卫失败同样在 Maven 前停止。若本地已有 helper，
   或成功按 revision 获取 helper，就会实际 source，并在私有夹具中形成温热的
   硬链接缓存并调用 Maven。被验证源码的不可变版本不会被改变。下载使用新建的 `mktemp` 普通文件，
-  保留既有软链接或硬链接的目标字节。宿主源有挂载或挂载检查失败时，跳过可选复制并使用干净仓库；
+  保留既有软链接或硬链接的目标字节；退出时尽力回收下载副本，覆盖获取和 seed 失败的
+  情况，输出通道可写时以 `::warning::` 注解标出残留路径；清理与告警输出的
+  I/O 失败均保留原 step 状态；告警子 shell 隔离了日志管道关闭引发的 `SIGPIPE`，使主 step shell 能恢复原状态；
+  权限拒绝用例由真实删除探测决定能否运行，而不是仅凭 uid 0 跳过；移除 DAC 能力的 root CI lane 仍会执行。
+  探测准备错误或非预期删除错误会显式失败，不会静默丢失覆盖。每个 `seed_helper` 步骤恰好只有一条 trap，且必须位于完整的缺失 helper 守卫（`if ... fi`）内部、`mktemp` 之后与 `curl` 之前；它被精确钉住为单操作数的 `${seed_helper}` 删除加告警子 shell 与原状态恢复，拒绝额外操作数与额外 trap。该 trap 是步骤内唯一的 `rm`/`unlink`，因此删除命令无法借变量别名隐藏目标；trap 之外唯一允许的 `find -delete` 是写回对宿主缓存的坐标清除，并逐字钉住该整条命令，使别名目标或对共享缓存的更大范围清除都无法通过。这是一条词法 pin：其他破坏性动词，以及同一动词的混淆拼写（转义或引号拆词，如 `r\m`、`-de'lete'`），都不在它的覆盖范围内。
+  本轮清理与 helper 缺失探针都将 `cwd` 和 `GITHUB_WORKSPACE` 指向私有夹具 workspace，使基于 `$PWD` 的删除目标无法触及真实 checkout；日志管道清理探针还以真实 checkout helper 的字节初始化夹具 workspace 副本，并核实该副本字节未被改变。
+  以目录作为删除对象，使清理失败不依赖 DAC 能力；无读端 FIFO 臂验证 `SIGPIPE` 不会终止主 shell 且保留原退出状态，普通可读 pipe 臂则断言唯一告警及残留路径。
+  其他 source、seed、挂载及 prune 失败保持 fail-closed；reference 构建直接 source checkout 内的 helper，不需要回退下载。
+  reference 测试钉住步骤级 YAML 属性（无 `continue-on-error`、`if`、`env` 或 `shell` 覆写）、开头的 `set -euo pipefail`、精确的 `self-hosted` 块以及后续仅由 `mvn` 组成的命令（无下载器或额外 shell 拼接）；同时在不从外部强制传 `-e` 的情况下运行完整步骤脚本，在预先创建 `.github/scripts`、仅缺 `maven-cache-seed.sh` 文件本身的私有 workspace 中，通过执行命令日志断言失败准确发生在 `source "${seed_helper}"` 且位于 Maven 之前，helper 文件未被创建、Maven 与下载器均未调用。
+  宿主源有挂载或挂载检查失败时，跳过可选复制并使用干净仓库；
   必要的 job 本地挂载守卫失败仍须在 Maven 前停止。随后继续钉住 source 该辅助脚本、
   test 通道的 9600 秒预算与 200 分钟上限、
   红色 leg 的 300 秒收紧、MariaDB 写回的 5400 秒预算与 310 分钟上限、
@@ -327,7 +343,7 @@ normal 票在内核中占到比之后到达的 fast 票更靠前的位置，而�
   之前删除内部固定发布坐标。宿主复制跨设备或失败时可以回退到干净的
   联网仓库；宿主源有挂载或无法检查其挂载时同样跳过可选复制，仍可运行干净的
   Maven 仓库；job 本地挂载边界无法检查、本地目录无法修复、历史隔离目录无法回收
-  或必要的 Resolver/内部坐标清理失败都必须在 Maven 之前停止。较早 ref 缺
+  或必要的 Resolver/内部坐标清理失败都必须在 Maven 之前停止。较早 SDK checkout 缺
   helper 时，必须能够载入工作流 revision 的同一辅助文件，且不更改被验证的
   不可变源码。仅本次创建的隔离目录允许尽力回收，未删除的剩余内容保留在
   隔离目录中，并产生告警。

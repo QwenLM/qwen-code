@@ -172,6 +172,7 @@ describe('settings presentation aliases', () => {
     );
     for (const id of [
       'builtin:chat-width',
+      'builtin:arrow-key-history',
       'builtin:browser-notifications',
       'builtin:live-setup',
       'builtin:local-control',
@@ -241,6 +242,7 @@ describe('settings presentation aliases', () => {
       'setting:git-pr-co-author': 'general.gitCoAuthor.pr',
       'setting:language': 'general.language',
       'setting:output-language': 'general.outputLanguage',
+      'setting:display-language': 'general.displayLanguage',
       'setting:prevent-system-sleep': 'general.preventSystemSleep',
       'setting:review-attribution': 'review.attribution',
       'setting:review-sandbox': 'review.sandbox',
@@ -254,7 +256,6 @@ describe('settings presentation aliases', () => {
       'setting:workflow-keyword-trigger': 'ui.disableWorkflowKeywordTrigger',
       'setting:status-in-title': 'ui.showStatusInTitle',
       'setting:response-speed': 'ui.showResponseTokensPerSecond',
-      'setting:loading-phrases': 'ui.accessibility.enableLoadingPhrases',
       'setting:followup-suggestions': 'ui.enableFollowupSuggestions',
       'setting:tool-call-details': 'ui.showToolCallDetails',
       'setting:shell-output-limit': 'ui.shellOutputMaxLines',
@@ -303,6 +304,8 @@ describe('settings presentation aliases', () => {
         'experimental.modelAvailabilityTracking',
       'setting:voice-model': 'voiceModel',
       'setting:image-model': 'imageModel',
+      'setting:worktree-root': 'worktree.root',
+      'setting:worktree-retention': 'worktree.maxRetained',
     } satisfies Record<string, string>;
     const settingIds = WEB_SHELL_SETTING_ITEM_IDS.filter((id) =>
       id.startsWith('setting:'),
