@@ -1342,6 +1342,7 @@ export const AppContainer = (props: AppContainerProps) => {
                 console.debug('worktree session restore warning:', err);
               },
               config.getSessionId(),
+              config.getWorktreeRoot?.(),
             );
             if (restored.contextMessage) {
               // UI: show the notice in the transcript so the user knows.
@@ -2418,7 +2419,9 @@ export const AppContainer = (props: AppContainerProps) => {
           // subdir but the worktree lives at `<repoRoot>/.qwen/worktrees/`,
           // so a service rooted at the subdir would never find it. (PR
           // #4174 review finding 3252368637.)
-          const svc = new GitWorktreeService(activeWorktree.originalCwd);
+          const svc = new GitWorktreeService(activeWorktree.originalCwd, {
+            worktreeRoot: config.getWorktreeRoot?.(),
+          });
           // Ownership guard — read the in-worktree session marker and
           // refuse to remove a worktree owned by a different session
           // (stale sidecar, copied state from another machine, etc.).
@@ -2659,7 +2662,6 @@ export const AppContainer = (props: AppContainerProps) => {
     retryLastPrompt,
     handleApprovalModeChange,
     activePtyId,
-    loopDetectionConfirmationRequest,
     pendingToolCalls,
     streamingResponseLengthRef,
     isReceivingContent,
@@ -4203,7 +4205,6 @@ export const AppContainer = (props: AppContainerProps) => {
       !pendingLlmHistoryItems.some((item) => item.type === 'error') &&
       !shellConfirmationRequest &&
       !confirmationRequest &&
-      !loopDetectionConfirmationRequest &&
       !isPermissionsDialogOpen &&
       settingInputRequests.length === 0 &&
       config.getApprovalMode() !== ApprovalMode.PLAN
@@ -4292,7 +4293,6 @@ export const AppContainer = (props: AppContainerProps) => {
     followupSuggestionsEnabled,
     shellConfirmationRequest,
     confirmationRequest,
-    loopDetectionConfirmationRequest,
     isPermissionsDialogOpen,
     settingInputRequests,
   ]);
@@ -4432,7 +4432,6 @@ export const AppContainer = (props: AppContainerProps) => {
     !!providerUpdateRequest ||
     settingInputRequests.length > 0 ||
     pluginChoiceRequests.length > 0 ||
-    !!loopDetectionConfirmationRequest ||
     isThemeDialogOpen ||
     isSettingsDialogOpen ||
     isStatusLineDialogOpen ||
@@ -4874,7 +4873,6 @@ export const AppContainer = (props: AppContainerProps) => {
     taskStartStreamingChars,
   } = useLoadingIndicator(
     streamingState,
-    settings.merged.ui?.customWittyPhrases,
     responseCandidateTokens,
     streamingResponseLengthRef.current,
     hasExecutingTool,
@@ -4914,7 +4912,6 @@ export const AppContainer = (props: AppContainerProps) => {
     turnCancelledRef,
     authPending: isAuthDialogOpen || isAuthenticating,
     shellConfirmationPending: !!shellConfirmationRequest,
-    loopDetectionPending: !!loopDetectionConfirmationRequest,
     startupApprovalPending:
       isFolderTrustDialogOpen ||
       isMcpApprovalDialogOpen ||
@@ -5476,7 +5473,6 @@ export const AppContainer = (props: AppContainerProps) => {
       providerUpdateRequest,
       settingInputRequests,
       pluginChoiceRequests,
-      loopDetectionConfirmationRequest,
       memoryFileCount,
       streamingState,
       commandCancellationBlocked,
@@ -5629,7 +5625,6 @@ export const AppContainer = (props: AppContainerProps) => {
       providerUpdateRequest,
       settingInputRequests,
       pluginChoiceRequests,
-      loopDetectionConfirmationRequest,
       memoryFileCount,
       streamingState,
       commandCancellationBlocked,

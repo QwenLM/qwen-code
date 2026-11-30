@@ -868,11 +868,36 @@ describe('qwen-triage: runner routing under token isolation', () => {
     }
   });
 
-  it('retires author_can_write (its only consumer was triage routing)', () => {
+  it('retires author_can_write and keeps triage independent of the author', () => {
     assert.equal(authorizeJob.outputs.author_can_write, undefined);
     const perm = authorizeJob.steps.find((s) => s.id === 'perm');
     assert.doesNotMatch(perm.run, /author_can_write/);
-    assert.equal(perm.env.PR_AUTHOR, undefined);
+    // PR_AUTHOR is back, but for the VERIFY lane only: an automatic round
+    // executes the author's code, so their write permission is its gate. The
+    // invariant this test protects is that automatic TRIAGE never depends on
+    // it — a fork contributor must still get the static pass. Pin that as
+    // ORDERING inside the PR branch: both triage decisions are emitted before
+    // the first author lookup, and nothing after it writes should_run.
+    // The executed arm ("gates the automatic lane on the author write
+    // permission, fail-closed" in scripts/tests/qwen-triage-workflow.test.js)
+    // drives the real step with a read author and with an unreadable
+    // permission, and asserts should_run stays true in both.
+    assert.notEqual(perm.env.PR_AUTHOR, undefined);
+    const branchStart = perm.run.indexOf(
+      'if [ "$EVENT_NAME" = "pull_request_target" ]; then',
+    );
+    assert.ok(branchStart > -1, 'the PR-event branch must exist');
+    // The branch's own closing `fi` is the first one at column 0; every
+    // nested `fi` inside it is indented.
+    const branchEnd = perm.run.indexOf('\nfi\n', branchStart);
+    assert.ok(branchEnd > branchStart, 'the PR-event branch must close');
+    const prBranch = perm.run.slice(branchStart, branchEnd);
+    const firstAuthorUse = prBranch.indexOf('$PR_AUTHOR');
+    assert.ok(firstAuthorUse > -1, 'the verify lane must read the author');
+    const decided = prBranch.slice(0, firstAuthorUse);
+    assert.match(decided, /echo "should_run=true"/);
+    assert.match(decided, /echo "should_run=false"/);
+    assert.doesNotMatch(prBranch.slice(firstAuthorUse), /should_run=/);
   });
 
   it('falls back to an ephemeral hosted runner', () => {
@@ -1722,6 +1747,19 @@ describe('qwen-triage: pnpm store restore-only invariant', () => {
         prepareStep.run.includes(`--store-dir "$RUNNER_TEMP/${dir}"`),
         `pnpm install must use --store-dir "$RUNNER_TEMP/${dir}"`,
       );
+      // Skip scripts/prepare.js during pnpm install so the explicit
+      // `npm run build` below does not run a second full monorepo build and
+      // compile errors cannot trip the install retry loop.
+      assert.equal(
+        prepareStep.env?.QWEN_SKIP_PREPARE,
+        '1',
+        `${jobName}: Install and build PR app must set QWEN_SKIP_PREPARE=1`,
+      );
+      assert.match(
+        prepareStep.run,
+        /QWEN_SKIP_PREPARE=1\b/,
+        `${jobName}: pnpm install must pass QWEN_SKIP_PREPARE=1 explicitly`,
+      );
     });
 
     it(`${jobName}: clears stale pnpm store before restore`, () => {
@@ -1791,6 +1829,41 @@ describe('qwen-triage: pnpm store producer workflow', () => {
     assert.ok(push, 'must have a push trigger');
     assert.deepEqual(push.branches, ['main']);
     assert.deepEqual(push.paths, ['pnpm-lock.yaml']);
+    const schedule =
+      cacheProducerDoc.on.schedule ?? cacheProducerDoc[true]?.schedule;
+    assert.deepEqual(
+      schedule,
+      [{ cron: '17 */6 * * *' }],
+      'must keep the 6h re-seed cadence so 10 GB cache evictions self-heal quickly',
+    );
+  });
+
+  it('probes with lookup-only before installing and gates install/save on a miss', () => {
+    const lookupStep = saveJob.steps.find((s) => s.id === 'lookup');
+    const saveStep = saveJob.steps.find((s) =>
+      s.uses?.startsWith('actions/cache/save@'),
+    );
+    assert.ok(lookupStep, 'must have a lookup-only restore step');
+    assert.equal(
+      lookupStep.uses,
+      'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
+    );
+    assert.equal(lookupStep['continue-on-error'], true);
+    assert.equal(lookupStep.with['lookup-only'], true);
+    assert.equal(lookupStep.with.path, saveStep.with.path);
+    assert.equal(lookupStep.with.key, saveStep.with.key);
+    for (const name of [
+      'Isolate the corepack cache',
+      'Populate pnpm store',
+      'Save pnpm store',
+    ]) {
+      const stepDef = saveJob.steps.find((s) => s.name === name);
+      assert.equal(
+        stepDef?.if,
+        "steps.lookup.outputs.cache-hit != 'true'",
+        `${name} must run only on cache miss`,
+      );
+    }
   });
 
   it('saves with the same key and path the triage lanes restore', () => {
@@ -1838,27 +1911,58 @@ describe('qwen-triage: pnpm store producer workflow', () => {
     );
   });
 
-  it('runs on the same target as the consumers so the cache version matches', () => {
-    // actions/cache scopes an entry by a hash of the literal cache path plus
-    // the compression method. A producer on a different runner or outside the
-    // container image computes a different version, so every restore misses
-    // even when the key and path strings match — pin runs-on + image to the
-    // consumers' so both match by construction.
+  it('shares the container that fixes the cache version with every consumer', () => {
+    // actions/cache versions an entry as
+    //   sha256(paths | compressionMethod | versionSalt)
+    // — actions/toolkit, packages/cache/src/internal/cacheUtils.ts,
+    // getCacheVersion. The runner LABEL is not an input, so a producer and a
+    // consumer on different self-hosted pools share a version whenever those
+    // three match. What fixes them is the CONTAINER, not the pool: paths is
+    // the literal runner.temp path resolved inside the container, the
+    // compression method is zstd-or-gzip depending on the IMAGE, and the salt
+    // is a constant of the pinned action revision.
+    //
+    // verify runs on the dedicated ecs-verify-pr pool while this producer and
+    // tmux-testing stay on ecs-qwen. Pinning runs-on equality here would pin
+    // the pool, which is not the invariant. The shape that DOES miss is a side
+    // leaving the container (host path, host compressor), so both are pinned.
+    assert.deepEqual(saveJob['runs-on'], [
+      'self-hosted',
+      'linux',
+      'x64',
+      'ecs-qwen',
+    ]);
     for (const [jobName, jobDef] of [
       ['verify', verifyJob],
       ['tmux-testing', tmuxJob],
     ]) {
-      assert.deepEqual(
-        saveJob['runs-on'],
-        jobDef['runs-on'],
-        `producer runs-on must match ${jobName}`,
-      );
       assert.equal(
         saveJob.container.image,
         jobDef.container.image,
         `producer container image must match ${jobName}`,
       );
+      assert.deepEqual(
+        jobDef['runs-on'],
+        jobName === 'verify'
+          ? ['ecs-verify-pr']
+          : ['self-hosted', 'linux', 'x64', 'ecs-qwen'],
+        `${jobName} routing`,
+      );
+      // Same action revision on both sides, so the salt cannot drift.
+      const restore = jobDef.steps.find((s) => s.name === 'Restore pnpm store');
+      assert.match(
+        restore.uses,
+        /^actions\/cache\/restore@0057852bfaa89a56745cba8c7296529d2fc39830$/,
+        `${jobName} restore action revision`,
+      );
     }
+    assert.match(
+      saveJob.steps.find((s) =>
+        String(s.uses ?? '').startsWith('actions/cache/save@'),
+      ).uses,
+      /^actions\/cache\/save@0057852bfaa89a56745cba8c7296529d2fc39830$/,
+      'producer save action revision',
+    );
     assert.equal(
       saveJob.container.options,
       '--init --user node',
