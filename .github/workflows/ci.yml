@@ -2668,6 +2668,9 @@ jobs:
         env:
           # Avoid the pool's shared /tmp tmpfs for Chromium temporary files.
           TMPDIR: '${{ runner.temp }}'
+          # Node 22 built-in fetch ignores HTTP(S)_PROXY unless opted in; keep
+          # pre-merge PR checkouts routing unpkg/npm requests via runner proxy.
+          NODE_USE_ENV_PROXY: '1'
         run: 'npx vitest run --root ./integration-tests ./chat-transcript-document.test.ts --retry=0'
 
       - name: 'Run web-shell browser smoke'

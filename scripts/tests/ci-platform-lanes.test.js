@@ -632,6 +632,7 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
     (step) => step.name === 'Run transcript document browser gate',
   );
   expect(transcript.env.TMPDIR).toBe('${{ runner.temp }}');
+  expect(transcript.env.NODE_USE_ENV_PROXY).toBe('1');
   expect(transcript.if).toBe('${{ matrix.shard == 1 }}');
   // The transcript gate fetches the pinned legacy renderer from unpkg/npm, so
   // it must stay outside the loopback-only netns wrapper.
