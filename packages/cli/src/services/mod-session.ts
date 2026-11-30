@@ -62,7 +62,10 @@ import {
   uiTelemetryService,
 } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import { isInternalPromptId } from '@qwen-code/qwen-code-core/utils/internalPromptIds.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import {
+  createDebugLogger,
+  isDebugLogFileEnabled,
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 import type { LoadedSettings } from '../config/settings.js';
 import type { ICommandLoader } from '../services/types.js';
@@ -537,6 +540,7 @@ export class ModSession implements ICommandLoader {
           new ModStore(path.join(Storage.getGlobalQwenDir(), 'mods', 'store')),
           !this.acp,
           this.reads,
+          isDebugLogFileEnabled,
         );
         this.mods.push(
           ...ordered.map(({ extension }) => ({

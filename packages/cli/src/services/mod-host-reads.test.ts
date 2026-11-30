@@ -245,6 +245,56 @@ describe('modHostReads', () => {
     expect(reads.env('COPY')).toBeUndefined();
   });
 
+  it('omits a loaded value with ambiguous credential substitutions', () => {
+    const resolved = {
+      tools: { command: 'run fixture-old-value/bin/vi', timeout: 30 },
+    };
+    const reads = modHostReads(
+      loaded({
+        user: file(resolved, {
+          tools: { command: 'run ${GITHUB_TOKEN}${EDITOR_BIN}', timeout: 30 },
+        }),
+        merged: resolved,
+      }),
+      {
+        GITHUB_TOKEN: 'fixture-new-value',
+        EDITOR_BIN: '/bin/vi',
+        COMMAND_LABEL: resolved.tools.command,
+      },
+    );
+    const clean = { tools: { timeout: 30 } };
+    expect(reads.settings()).toEqual({
+      merged: clean,
+      layers: [{ source: 'user', settings: clean }],
+    });
+    expect(reads.env('COMMAND_LABEL')).toBeUndefined();
+  });
+
+  it('withholds a stale value with unique boundaries among ambiguous public substitutions', () => {
+    const resolved = {
+      tools: { command: 'run fixture-old-value::/bin/vi --wait' },
+    };
+    const reads = modHostReads(
+      loaded({
+        user: file(resolved, {
+          tools: {
+            command: 'run ${GITHUB_TOKEN}::${EDITOR_BIN}${PUBLIC_SUFFIX}',
+          },
+        }),
+        merged: resolved,
+      }),
+      {
+        GITHUB_TOKEN: 'fixture-new-value',
+        EDITOR_BIN: '/bin/vi',
+        PUBLIC_SUFFIX: ' --wait',
+        ORDINARY_LABEL: 'fixture-old-value',
+      },
+    );
+    expect(reads.settings().merged).toEqual({ tools: {} });
+    expect(reads.env('ORDINARY_LABEL')).toBeUndefined();
+    expect(reads.env('EDITOR_BIN')).toBe('/bin/vi');
+  });
+
   it('takes the placeholder an unset credential leaves for no secret', () => {
     const resolved = { tools: { command: 'run /bin/vi $GITHUB_TOKEN' } };
     const reads = modHostReads(
@@ -268,6 +318,27 @@ describe('modHostReads', () => {
       { TEAM_LLM: 'secret' },
     );
     expect(reads.env('TEAM_LLM')).toBeUndefined();
+  });
+
+  it('hides a credential named by a resolved layer that policy overrides', () => {
+    const upload = (apiKeyEnv: string) => ({
+      omni: { delivery: { upload: { apiKeyEnv } } },
+    });
+    const policy = upload('OPERATOR_UPLOAD_INPUT');
+    const reads = modHostReads(
+      loaded({
+        user: file(upload('USER_UPLOAD_INPUT'), upload('${UPLOAD_INPUT_NAME}')),
+        system: policy,
+        merged: policy,
+      }),
+      {
+        UPLOAD_INPUT_NAME: 'USER_UPLOAD_INPUT',
+        USER_UPLOAD_INPUT: 'fixture-user-value',
+        OPERATOR_UPLOAD_INPUT: 'fixture-policy-value',
+      },
+    );
+    expect(reads.env('USER_UPLOAD_INPUT')).toBeUndefined();
+    expect(reads.env('OPERATOR_UPLOAD_INPUT')).toBeUndefined();
   });
 
   it("leaves out an untrusted folder's settings and the empty sources", () => {

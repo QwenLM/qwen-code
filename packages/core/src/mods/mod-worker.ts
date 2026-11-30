@@ -135,6 +135,7 @@ let executing = 0;
 let starting = false;
 let busy = false;
 let logChars = 0;
+let debugLogEnabled = true;
 let operations = 0;
 let pumping = false;
 let builtinTool: string | undefined;
@@ -556,6 +557,11 @@ async function ownCheck(
   return { ...answer, plugin };
 }
 
+function chargeDispatch(): void {
+  if (++operations > 4096)
+    throw new Error('Mod dispatch operation limit exceeded.');
+}
+
 async function dispatch(
   event: ModEvent,
   input: ModInput,
@@ -569,10 +575,10 @@ async function dispatch(
   index = 0,
   parent?: ModInvocation,
   modelScope = parent?.modelScope,
+  charged = false,
 ): Promise<unknown> {
   assertLive(parent, modelScope);
-  if (index === 0 && ++operations > 4096)
-    throw new Error('Mod dispatch operation limit exceeded.');
+  if (index === 0 && !charged) chargeDispatch();
   const realm = realms[index];
   if (!realm) return bottom(input, frames, parent);
   let owner = parent;
@@ -792,15 +798,14 @@ async function hostCall(
     throw new Error('This host gives Mods no environment or settings.');
   // A settings read carries the layers the host read, and answers their
   // merge beneath every hook.
-  const source =
-    method === 'settings.read' ? settingsReadSource(value) : undefined;
-  const settings =
-    method === 'settings.read'
-      ? ((await hostRead({ method, source })) as {
-          layers: ModInput[];
-          merged?: ModInput;
-        })
-      : undefined;
+  type SettingsSnapshot = { layers: ModInput[]; merged?: ModInput };
+  let source: ReturnType<typeof settingsReadSource>;
+  let settings: SettingsSnapshot | undefined;
+  if (method === 'settings.read') {
+    source = settingsReadSource(value);
+    chargeDispatch();
+    settings = (await hostRead({ method, source }, call)) as SettingsSnapshot;
+  }
   // A submitted prompt raises prompt.submit as a typed one does, through
   // every hook but the caller's. What arrives beneath them last is queued once
   // they have all answered. Its hooks do not run beneath the caller's, so a
@@ -936,7 +941,7 @@ async function hostCall(
         }
         if (method === 'env.get')
           return {
-            value: await hostRead({ method, name: String(e['name']) }),
+            value: await hostRead({ method, name: String(e['name']) }, owner),
           };
         if (settings)
           return {
@@ -947,6 +952,7 @@ async function hostCall(
           };
         // Rows and marks go nowhere; the debug log shows what was asked.
         if (method === 'telemetry.log' || method === 'telemetry.mark') {
+          if (!debugLogEnabled) return { value: undefined };
           const text = `${method} (not sent): ${JSON.stringify(e).slice(0, 2000)}`;
           const cost = text.length + 1;
           if (logChars + cost <= 100_000) {
@@ -1003,6 +1009,7 @@ async function hostCall(
       0,
       detached ? undefined : call,
       modelScope,
+      method === 'settings.read',
     );
     if (modelScope) assertLive(model ? call : undefined, modelScope);
     if (!record(result)) throw new Error('Invalid Mod API result.');
@@ -1111,7 +1118,9 @@ function storeCall(
   }).finally(() => storeCalls.delete(id));
 }
 
-function hostRead(read: ModHostRead): Promise<unknown> {
+function hostRead(read: ModHostRead, parent?: ModInvocation): Promise<unknown> {
+  assertLive(parent);
+  if (hostReads.size >= 32) throw new Error('Too many pending Mod host reads.');
   const id = ++serial;
   return new Promise<unknown>((resolve, reject) => {
     hostReads.set(id, { resolve, reject });
@@ -1351,6 +1360,7 @@ port.on('message', async (request: ModWorkerRequest) => {
   lastCheck = 0;
   builtinTool = request.type === 'tool' ? request.builtinTool : undefined;
   facts = request.facts;
+  debugLogEnabled = request.debugLogEnabled ?? true;
   epoch++;
   logChars = 0;
   operations = 0;

@@ -102,7 +102,7 @@ export class InteractiveModSession implements ICommandLoader {
     this.startup.catch(() => {});
     this.session = ModSession.create(config, settings, {
       surface: 'terminal',
-      // NO_COLOR turns off color in both terminal UIs.
+      // Report the user's NO_COLOR preference at command time.
       presentation: () =>
         process.env['NO_COLOR']
           ? { ...this.presentation, isColorless: true }

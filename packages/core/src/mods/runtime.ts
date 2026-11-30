@@ -155,6 +155,7 @@ export class ModRuntime {
     private readonly completeModel?: ModModelHost,
     private readonly store?: ModStore,
     private readonly reads?: ModHostReads,
+    private readonly isDebugLogEnabled: () => boolean = () => true,
   ) {
     this.worker = new Worker(workerEntry(), {
       stdout: true,
@@ -269,6 +270,8 @@ export class ModRuntime {
     tools = true,
     // Answers `$.env.get` and `$.settings.read`; absent, Mods read neither.
     reads?: ModHostReads,
+    // Whether the host writes telemetry to its debug log.
+    isDebugLogEnabled?: () => boolean,
   ): Promise<ModRuntime> {
     if (
       plugins.length > 32 ||
@@ -301,6 +304,7 @@ export class ModRuntime {
       completeModel,
       store,
       reads,
+      isDebugLogEnabled,
     );
     try {
       const result = await runtime.request(
@@ -977,7 +981,11 @@ export class ModRuntime {
     signal.throwIfAborted();
     if (this.failure) throw this.failure;
     if (this.pending) throw new Error('A Mod dispatch is already running.');
-    const message = { ...request, facts: this.facts() };
+    const message = {
+      ...request,
+      facts: this.facts(),
+      debugLogEnabled: this.isDebugLogEnabled(),
+    };
     const json = JSON.stringify(message);
     if (
       Buffer.byteLength(json) >

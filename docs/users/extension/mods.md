@@ -82,9 +82,11 @@ To use the same `/hello Qwen` command in the terminal UI, start `qwen` without
 `-p`. Both Ink and OpenTUI load Mod commands with the same opt-in setting.
 Interactive `session.start` receives `surface: 'terminal'` and
 `isInteractive: true`; `command.run` receives `origin: { kind: 'composer' }`
-and `presentation: { isFullscreen, columns }` from the active renderer, with
-`isColorless: true` when `NO_COLOR` is set. These host fields stay pinned. Headless sessions retain `surface: null`,
-`isInteractive: false`, and `origin: { kind: 'sdk' }`.
+and `presentation: { isFullscreen, columns }` from the active renderer. Both
+terminal UIs add `isColorless: true` when `NO_COLOR` has a nonempty value. The
+field reports the user's preference for colorless output. OpenTUI may still
+render colors. These host fields stay pinned. Headless sessions retain
+`surface: null`, `isInteractive: false`, and `origin: { kind: 'sdk' }`.
 
 Interactive transcript logs appear as informational messages and never enter
 model context. Debug-only logs stay in the debug logger. Terminal text is
@@ -734,10 +736,13 @@ environment, and not a security boundary:
   setting that copies a hidden variable is hidden too.
 - `$.env.get` answers `undefined` for a hidden variable, and for one whose value
   contains a hidden value of at least four characters: a hidden variable's
-  current value, or what a setting resolved from one when it loaded.
+  current value, or what a setting resolved from one when it loaded. If a
+  setting references a hidden variable and its substitution boundaries are
+  ambiguous, the filter treats the entire resolved string as a hidden value.
 - `$.settings.read` leaves out every string under a credential's key, those
   variables in `env`, the channel fields above, each MCP server's `env` and
-  `headers`, and every string that contains a hidden value.
+  `headers`, and every string that contains a hidden value of at least four
+  characters.
 - Numeric or boolean settings remain readable, even under credential-like
   names such as `sessionTokenLimit`.
 - A credential typed literally under an ordinary key, such as a token in an MCP
@@ -765,9 +770,10 @@ attributes, loggedAt, span? }` is a record for an operator's collector.
 `$.telemetry.mark({ feature, kind, reason?, props })` marks one use of a
 feature, with `kind` one of `ok`, `sad` and `bad`. A property is a number, a
 boolean or `{ value, of }`, a value chosen from its list. Both calls use the
-local debug log. An entry that reaches the end of the middleware chain and
-fits the log budget is written as `telemetry.log (not sent): …` or
-`telemetry.mark (not sent): …`. The `to` field of `telemetry.log` stays pinned.
+local debug log. When it is enabled, an entry that reaches the end of the
+middleware chain and fits the log budget is written as `telemetry.log (not sent): …`
+or `telemetry.mark (not sent): …`. Disabled debug logging leaves the shared
+log budget available for `$.ui.log`. The `to` field of `telemetry.log` stays pinned.
 A hook can return `{ deny }` before `next(e)` to reject the call and prevent
 the write. A denial after `next(e)` still rejects the call. Any entry already
 written stays in the log.

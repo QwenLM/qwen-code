@@ -14,7 +14,7 @@
 
 Qwen Code 还没有这些方法。每次调用都会抛出 `Mod API not supported`，发起调用的 hook 就失败了，这个 Mod 要画的内容或要给的回答也跟着没了。实测记录见[基线](#基线)。
 
-命令的 `presentation` 还缺 `isColorless`。Mod 靠这个字段判断回答里要不要去掉转义码。
+命令的 `presentation` 还缺 `isColorless`。Mod 可以用这个字段让回答遵循用户的颜色偏好。
 
 ## 目标与非目标
 
@@ -22,7 +22,7 @@ Qwen Code 还没有这些方法。每次调用都会抛出 `Mod API not supporte
 
 - `$.env.get`、`$.settings.read`、`$.telemetry.log` 和 `$.telemetry.mark` 在所有运行 Mod 的宿主里都按合同的形状作答，并作为 API 事件经过其他插件的 hook。
 - Mod 不能通过这些方法读到会话里的凭据。
-- 终端不显示颜色时，`presentation.isColorless` 存在。
+- 在两种终端 UI 中，`presentation.isColorless` 反映用户通过 `NO_COLOR` 设置的偏好。
 
 非目标：
 
@@ -51,7 +51,7 @@ Qwen Code 还没有这些方法。每次调用都会抛出 `Mod API not supporte
    - `to` 固定不可改。回答是 `{ value: undefined }` 或 `{ deny }`。
 4. **`$.telemetry.mark(entry)`**：接收 `{ feature, kind, reason?, props? }`，`kind` 取 `ok`、`sad` 或 `bad`。回答形状与 `telemetry.log` 相同。
 5. **两个 telemetry 调用**在中间件正常返回时解析为 `undefined`。hook 可以在调用 `next(e)` 前返回 `{ deny }`，拒绝调用并阻止写入。在 `next(e)` 之后返回 `{ deny }` 仍会拒绝调用。已写入的条目会留在调试日志中。
-6. **`CommandPresentation.isColorless`**：终端不显示颜色时为 `true`；其他情况和 headless 运行时不出现。
+6. **`CommandPresentation.isColorless`** 在 Ink 和 OpenTUI 中，当 `NO_COLOR` 的值非空时为 `true`。其他情况下省略该字段。
 7. **`$.session.version().qwen.methods`**：只在宿主能回答 `env.get` 和 `settings.read` 时列出它们。store 的方法也是只在宿主保存 store 时才列出。
 
 ## Qwen 的设计决定
@@ -60,8 +60,9 @@ Qwen Code 还没有这些方法。每次调用都会抛出 `Mod API not supporte
 - **过滤只根据当前状态判断，不是安全边界。** 它只看已加载的设置（每个来源都看原文和解析后的值）和当前进程环境，不记录某个值是怎样进入环境的。要在设置重载、重新启动、daemon 启动和它派生的 ACP 子进程之间追踪一个值，就得让每条加载设置或启动进程的路径都参与过滤，每多一条路径就多一处可能出错。Mod 能碰什么，由 `$.fs` 和 `$.process` 之前要定的授权策略划定边界；能读文件的 Mod 可以直接读设置文件和 `.env` 文件。规则如下：
   - 按名字判断凭据。把变量名或设置键按 `_`、`-` 和驼峰拆开，含有 `TOKEN`、`SECRET`、`API_KEY`、`ACCESS_KEY`、`PRIVATE_KEY`、`CREDENTIAL`、`PASSWORD`、`PASSPHRASE`、`AUTHORIZATION`、`DSN` 或 `CONNECTION_STRING` 等词的，就是凭据。完整列表就是 daemon 遮蔽 worker 诊断信息时已有的那条规则，这次抽出来共用。
   - 生效的来源在 `envKey`、`credentialEnv` 或 `apiKeyEnv` 中指定的变量要遮住；从凭据字段引用的变量也要遮住。凭据字段指：凭据键（如 `security.auth.apiKey`）下的字符串、MCP 服务器 `env` 或 `headers` 的任一条目，以及内置 channel 的 `encodingAESKey`、`encryptKey` 和 `webhookUrl`。引用从每个来源的原文里读，语法与解析器自己的 `$VAR`、`${VAR}` 一致。
+    过滤器也检查各个生效来源解析后的变量名，包括被其他来源覆盖的设置。
   - 顶层 `env` 里引用了被遮变量的条目也要遮住，复制品的复制品同样如此。
-  - 被遮的值包括：被遮变量的当前值，以及某个来源在加载时从被遮变量解析出的字符串。两者可能不同：工作区 `.env` 在设置解析之后才生效，重载后变量也可能已经变化。
+  - 被遮的值包括被遮变量的当前值，以及过滤器能从设置解析结果中辨认出的加载时值。工作区 `.env` 在设置解析之后才生效，变量也可能在重载后变化。如果设置引用了被遮变量，而过滤器无法确定替换边界，就会遮住整个解析结果。
   - 对被遮变量，以及值里含有至少四个字符的被遮值的变量，`$.env.get` 都回答 `undefined`。变量未设置时也得到同样的回答。
   - `$.settings.read` 去掉任意层级下凭据键对应的字符串、顶层 `env` 里的被遮变量、内置 channel 的凭据字段，以及任何含有至少四个字符的被遮值的字符串。每个 MCP 服务器的 `env` 和 `headers` 整个去掉，因为它们的名字没有规律可循。
   - 只去掉字符串。这类名字下的数字或开关（比如 `model.sessionTokenLimit`）是限额，不是秘密。
@@ -73,10 +74,10 @@ Qwen Code 还没有这些方法。每次调用都会抛出 `Mod API not supporte
   - 系统默认文件是优先级最低的作用域，但不对应 Mod 知道的任何来源。它计入合并结果，但不作为一层列出。
   - 合并结果就是会话实际使用的那份，不是 Mod 能从各层自己折叠出来的。原因是 Qwen Code 的合并会去掉工作区的受限设置，部分键也有各自的合并规则。
 - **hook 的回答只到达调用方。** Claude Code 在自己合并设置时也会触发 `settings.read`，因此 hook 能改写引擎实际使用的设置。Qwen Code 只在 Mod 调用时触发。让沙箱里的插件修改权限、供应商或 MCP 服务器，比读取它们是大得多的决定；检查过的 Mod 也都不需要。
-- **telemetry 使用本地调试日志。** Qwen Code 没有为插件准备的第一方记录。运维方的 collector 只接收 Qwen Code 自己记录的内容。两个调用都会校验条目，并在条目到达中间件链末端时写入日志，形如 `telemetry.log (not sent): …` 或 `telemetry.mark (not sent): …`。这样 Mod 作者能看到自己的 Mod 会上报什么。telemetry 与 `$.ui.log` 共用 100,000 字符的额度。条目超出剩余额度时仍然接受调用。只有写入调试日志的条目才扣减额度。
+- **telemetry 使用本地调试日志。** 两个调用都会校验条目并经过中间件。启用调试日志后，到达中间件链末端且符合日志额度的条目会写入调试日志，格式为 `telemetry.log (not sent): …` 或 `telemetry.mark (not sent): …`。telemetry 与 `$.ui.log` 共用 100,000 字符的额度。关闭调试日志或剩余额度不足时，条目不消耗额度，调用仍然成功。
 
 - **`env.get` 不做字面名字检查。** Claude Code 要求名字必须是字符串字面量，好让它的校验器列出模块读了哪些变量。Qwen Code 没有这样的校验器。凭据靠上面的规则挡住，规则不依赖读取模块源码。
-- **`isColorless` 跟随 `NO_COLOR`。** 设置了 `NO_COLOR` 时两种终端 UI 都不显示颜色，Qwen Code 也没有 `--no-color` 参数。终端在每条命令运行时读取这个变量，所以这个字段反映的是命令运行时看到的环境。
+- **`isColorless` 跟随 `NO_COLOR`。** 终端在每条命令运行时读取这个变量。该字段反映用户希望关闭彩色输出的偏好。OpenTUI 仍可能渲染颜色。
 - **补全碰到用量上限时立即失败，现状已是如此。** 让 Mod 等一次它取消不了的重试，只会白白占着它的 hook。Qwen Code 对 Mod 的补全本来就只发一次、不重试，碰到配额错误时回答 `{ isAnswered: false, reason: 'api-error', error: 'billing_error' }`，与声明一致。现有单测已覆盖配额这种情况。
 
 ## 宿主接口
@@ -91,9 +92,9 @@ Qwen Code 还没有这些方法。每次调用都会抛出 `Mod API not supporte
   - `$.session.version()` 里不列出它们；
   - 它们的 hook 被跳过。
 - worker 发送 `{ type: 'read', id, read }`，运行时回复 `{ type: 'read-result', id, value?, error? }`。值大到放不进宿主消息时，只让这次调用失败，不影响会话。
-- 设置读取可包含已校验的来源。指定来源时，运行时只发送该层。该来源没有设置时发送空的层列表。
+- 设置读取可包含已校验的来源。指定来源时，运行时只发送该层。该来源没有设置时发送空的层列表。worker 在请求设置层之前扣减 dispatch 操作额度，同时等待宿主返回的读取最多有 32 个。
 - CLI 的宿主对 `process.env` 和会话已加载的设置应用凭据规则。将来的 Harness 宿主用它自己的环境和设置提供这两个函数即可。
-- telemetry 和 `isColorless` 不需要宿主提供新东西。telemetry 走现有的日志通道；`isColorless` 随终端本来就传递的 `presentation` 一起传。
+- telemetry 走现有的日志通道。宿主可提供 `isDebugLogEnabled`，在 dispatch 启动时报告调试日志状态。`isColorless` 随终端本来就传递的 `presentation` 一起传。
 
 ## 基线
 
@@ -114,7 +115,7 @@ Qwen Code 还没有这些方法。每次调用都会抛出 `Mod API not supporte
   - telemetry 只进调试日志。在 `next(e)` 前拒绝会阻止写入，调用方收到拒绝。
   - 没有 reads 的宿主拒绝两种读取调用，也不列出它们；
   - CLI 宿主的凭据规则：按名字判断、供应商指向的变量、MCP `env` 和 `headers` 以及 channel 字段引用的变量、`env` 里任意层级的凭据复制、从凭据解析出但变量此后已变化的字符串，以及不受信任的文件夹；
-  - `NO_COLOR` 下的 `isColorless`。
+  - `NO_COLOR` 有非空值时及其他情况下的 `isColorless`。
 - 集成测试（`integration-tests/cli/mods-env-settings-telemetry.test.ts`）在构建好的 CLI 上安装一个 Mod fixture。它的命令读取 `HOME`、凭据变量及其复制（包括只被 MCP 服务器 `env` 引用的变量，以及 home 和工作区 `.env` 值不同的变量）、设置和单个来源，并记录 telemetry。测试检查：
   - 各项回答；
   - 输出里没有凭据；
@@ -122,6 +123,7 @@ Qwen Code 还没有这些方法。每次调用都会抛出 `Mod API not supporte
 
 ## 风险与待定问题
 
+- 占位符的替换边界有歧义时，过滤器可以匹配整个解析结果的副本。只包含其中旧凭据片段的独立值仍可能可读。
 - 规则可能遮住不是凭据的内容：以字符串形式读的 `SESSION_TOKEN_LIMIT`，或者恰好包含某个被遮住变量的值的设置。需要读被遮住变量的 Mod 目前绕不过这些规则。
 - 会话的设置和环境认不出的凭据，规则会漏掉：
   - 直接写在普通键下、背后没有变量的凭据，比如写进 MCP 服务器 `args` 或 `url` 的 token，或带密码的代理 URL；

@@ -62,7 +62,7 @@ export interface ModCommand {
 export interface ModCommandPresentation {
   isFullscreen: boolean;
   columns: number;
-  /** Present where the terminal shows no color. */
+  /** Present in terminals when the user requests no color through NO_COLOR. */
   isColorless?: true;
 }
 
@@ -345,5 +345,6 @@ export type ModWorkerRequest = ModRequest & {
   root: number;
   phase: number;
   facts?: ModSessionFacts;
+  debugLogEnabled?: boolean;
 };
 export type ModWorkerReply = ModReply & { root: number; phase: number };

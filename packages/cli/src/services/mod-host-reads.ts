@@ -111,6 +111,44 @@ function hiddenVariables(sources: unknown[]): (name: string) => boolean {
   return hidden;
 }
 
+function resolvedValues(
+  text: string[],
+  resolved: string,
+): Array<string | undefined> | undefined {
+  const prefix = text[0];
+  const suffix = text.at(-1)!;
+  const end = resolved.length - suffix.length;
+  if (
+    end < prefix.length ||
+    !resolved.startsWith(prefix) ||
+    !resolved.endsWith(suffix)
+  )
+    return undefined;
+
+  const earliest = [0];
+  let cursor = prefix.length;
+  for (const literal of text.slice(1, -1)) {
+    const offset = resolved.indexOf(literal, cursor);
+    if (offset < 0 || offset + literal.length > end) return undefined;
+    earliest.push(offset);
+    cursor = offset + literal.length;
+  }
+  earliest.push(end);
+  const latest = [...earliest];
+  cursor = end;
+  for (let i = latest.length - 2; i > 0; i--) {
+    const literal = text[i];
+    cursor = resolved.lastIndexOf(literal, cursor - literal.length);
+    latest[i] = cursor;
+  }
+  // Both ends must agree, even when a different placeholder is ambiguous.
+  return earliest.slice(0, -1).map((start, i) => {
+    const end = earliest[i + 1];
+    if (start !== latest[i] || end !== latest[i + 1]) return undefined;
+    return resolved.slice(start + text[i].length, end);
+  });
+}
+
 // What each source put in place of a hidden variable as it loaded: the
 // value then may differ from the variable's value now.
 function resolvedSecrets(
@@ -120,19 +158,16 @@ function resolvedSecrets(
   secrets: Set<string>,
 ): void {
   if (typeof raw === 'string' && typeof resolved === 'string') {
+    if (raw === resolved) return;
     const { text, names } = placeholders(raw);
-    if (raw === resolved || !names.some(hidden)) return;
-    const escape = (part: string) =>
-      part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const values = new RegExp(
-      `^${text.map(escape).join('([\\s\\S]*?)')}$`,
-    ).exec(resolved);
+    if (!names.some(hidden)) return;
+    const values = resolvedValues(text, resolved);
     names.forEach((name, i) => {
-      const value = values?.[i + 1];
-      if (value === undefined || !hidden(name)) return;
-      // An unset variable leaves its placeholder in place.
-      if ([`$${name}`, `\${${name}}`].includes(value.toUpperCase())) return;
-      secrets.add(value);
+      if (!hidden(name)) return;
+      const value = values?.[i];
+      if (value === undefined) secrets.add(resolved);
+      else if (![`$${name}`, `\${${name}}`].includes(value.toUpperCase()))
+        secrets.add(value);
     });
   } else if (
     raw &&
@@ -165,7 +200,7 @@ export function modHostReads(
     ];
     const hidden = hiddenVariables([
       settings.merged,
-      ...scopes.map((scope) => scope.originalSettings),
+      ...scopes.flatMap((scope) => [scope.originalSettings, scope.settings]),
     ]);
     const secrets = new Set<string>();
     for (const [name, value] of Object.entries(env))

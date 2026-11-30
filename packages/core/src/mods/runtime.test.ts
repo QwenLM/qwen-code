@@ -3038,7 +3038,11 @@ describe('ModRuntime with the real QuickJS worker', () => {
         merged: { a: 2, ui: { theme: 'dark' } },
       }),
     };
-    const create = async (sources: string[], host?: ModHostReads) => {
+    const create = async (
+      sources: string[],
+      host?: ModHostReads,
+      isDebugLogEnabled?: () => boolean,
+    ) => {
       const runtime = await ModRuntime.createGroup(
         sources.map((source, index) => ({
           id: `mod-${index}`,
@@ -3061,6 +3065,7 @@ describe('ModRuntime with the real QuickJS worker', () => {
         undefined,
         true,
         host,
+        isDebugLogEnabled,
       );
       runtimes.push(runtime);
       return runtime;
@@ -3276,6 +3281,78 @@ describe('ModRuntime with the real QuickJS worker', () => {
       expect(logs.filter((log) => log.to === 'debug')).toHaveLength(49);
       expect(logs.filter((log) => log.to === 'transcript')).toEqual([
         { text: 'still fits', to: 'transcript' },
+      ]);
+    });
+
+    it('admits at most 32 reads before the host answers', async () => {
+      const readSettings = vi.fn(reads.settings);
+      const runtime = await create(
+        [
+          command(`
+            const reads = await Promise.allSettled(Array.from(
+              {length: 33}, () => $.settings.read({source: 'user'})
+            ));
+            const last = await $.settings.read({source: 'policy'});
+            return [
+              reads.filter(result => result.status === 'fulfilled').length,
+              String(reads.find(result => result.status === 'rejected')?.reason),
+              last,
+            ];
+          `),
+        ],
+        { ...reads, settings: readSettings },
+      );
+      expect(await go(runtime)).toEqual([
+        32,
+        expect.stringContaining('Too many pending Mod host reads'),
+        { a: 2 },
+      ]);
+      expect(readSettings).toHaveBeenCalledTimes(33);
+    });
+
+    it('charges each settings read once before requesting host work', async () => {
+      const readSettings = vi.fn(reads.settings);
+      const runtime = await create(
+        [
+          command(`
+            for (let i = 0; i < 4094; i++) $.ui.log('x', {to: 'debug'});
+            const last = await $.settings.read({source: 'policy'});
+            try {
+              await $.settings.read();
+              return 'read';
+            } catch (error) {
+              return [last, String(error)];
+            }
+          `),
+        ],
+        { ...reads, settings: readSettings },
+      );
+      expect(await go(runtime)).toEqual([
+        { a: 2 },
+        expect.stringContaining('Mod dispatch operation limit exceeded'),
+      ]);
+      expect(readSettings).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the transcript budget when debug logging is disabled', async () => {
+      const runtime = await create(
+        [
+          command(`
+            for (let i = 0; i < 49; i++)
+              await $.telemetry.log({ event: 'x'.repeat(2050) });
+            await $.telemetry.mark({ feature: 'summary', kind: 'ok' });
+            $.ui.log('summary '.repeat(1000));
+            await $.clock.now();
+            return 'complete';
+          `),
+        ],
+        undefined,
+        () => false,
+      );
+
+      expect(await go(runtime)).toBe('complete');
+      expect(logs).toEqual([
+        { text: 'summary '.repeat(1000), to: 'transcript' },
       ]);
     });
   });
