@@ -112,11 +112,12 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     public boolean externalFilesAllowed(ContextBinding binding) {
-        return externalFilesAvailable() && externalBindingCurrent(binding);
+        return externalFilesAvailable() && externalBindingCurrent(binding, false);
     }
 
     public boolean externalShellAllowed(ContextBinding binding) {
         return externalShellAvailable() && externalBindingCurrent(binding);
+        return externalShellAvailable() && externalBindingCurrent(binding, true);
     }
 
     /**
@@ -146,6 +147,7 @@ public class JdbcManagedWorkspaceRegistry
         }
         var registered = externalRegistrations.find(binding.getTenantId(), binding.getStorageId()).orElse(null);
         return registered != null && binding.getWorkspaceId().equals(registered.tenantWorkspaceId())
+                && (!requireDurableStorage || !registered.ephemeral())
                 && properties.getRuntimeBroker().getExternalProviderId().equals(registered.providerId());
     }
 
@@ -559,6 +561,7 @@ public class JdbcManagedWorkspaceRegistry
         if (isExternal(binding)
                 && (!(externalFilesAvailable() || externalShellAvailable() || externalExtensionsAvailable())
                         || !externalBindingCurrent(binding)
+                && (!ExternalWorkspaceSessionPolicies.externalExecutionAllowedOrRefuse(this, binding)
                         || !".".equals(binding.getCwdRelative()))) {
             throw new ManagedAgentException(HttpStatus.CONFLICT.value(), "workspace_unavailable", "External Workspace execution is unavailable.");
         }

@@ -17,6 +17,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.externalShellNoStartAnswer;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.failed;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isPublicationV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isV3Family;
@@ -45,6 +46,14 @@ final class RuntimeToolAcknowledgements {
         if (external && !externalShell
                 && !WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(binding.getRequest())
                 && (!execution.isSettled() || execution.getResult() == null
+        // The Shell placement drains two shapes: its publication-v3 Shell
+        // result, and the no-start answer a v2 Shell call settles with. A
+        // deferred file Tool on the same placement publishes nothing, so it
+        // drains through the file arm like any other external file result.
+        boolean externalShell = WorkspaceExecutionProfile.isExternalShellRequest(binding.getRequest())
+                && (isPublicationV3(execution.getReference())
+                        || externalShellNoStartAnswer(execution.getResult()));
+        if (external && !externalShell && (!execution.isSettled() || execution.getResult() == null
                 || execution.getResult().containsKey("capture")
                 || !execution.getReference().keySet().equals(
                         Set.of("sessionId", "promptId", "callId", "argsDigest", "dispatchMode"))
@@ -53,6 +62,7 @@ final class RuntimeToolAcknowledgements {
         }
         if (externalShell && (!execution.isSettled() || execution.getResult() == null
                 || !isPublicationV3(execution.getReference()))) {
+        if (externalShell && (!execution.isSettled() || execution.getResult() == null)) {
             return failed(conflict("workspace_close_identity_unverified",
                     "External Shell drain requires a settled Tool v3 result"));
         }

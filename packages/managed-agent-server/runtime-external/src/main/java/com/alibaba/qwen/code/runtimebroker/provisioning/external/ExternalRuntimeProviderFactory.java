@@ -101,6 +101,7 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
         // rest of this method already is the external-files eligibility rule.
         if (harness.isWorkspaceFilesEnabled() && !workspace
                 || harness.isWorkspaceShellEnabled() && !execution
+                || harness.isWorkspaceShellEnabled()
                 || externalShell && (!settings.getToolPublication().isEnabled()
                         || harness.getApprovalMode() == null
                         || !Set.of("default", "auto-edit")
@@ -109,6 +110,7 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
                 // external Worker, so only worker-side execution is restricted.
                 || workspace && (settings.getManagedExtensions().isEnabled()
                         && !"content-only".equals(settings.getManagedExtensions().getMode()) && !execution)
+                || workspace && (settings.getManagedExtensions().isEnabled() || settings.getExtensions().isEnabled())
                 || !runtimeBroker.getWorkspaceMounts().isEmpty()
                 || StringUtils.isNotBlank(runtimeBroker.getWorkspaceCreationRoot())
                 || runtimeBroker.isLocalDirectoryImportEnabled()
@@ -121,6 +123,7 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
                             + " behind qwen.managed-agent.harness.external-workspace-shell-enabled with tool"
                             + " publication and default or auto-edit approval; local mounts, local Shell,"
                             + " managed extension execution, children and recovery features must stay disabled"
+                            + " extensions, children and recovery features must stay disabled"
                     : "External Runtime supports scratch Sessions only;"
                             + " managed Workspace features must be disabled");
         }

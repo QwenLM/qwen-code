@@ -271,6 +271,9 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
         // Legacy external publication is Broker-owned. The full execution
         // lane uses the ordinary Session-scoped worker publication grant.
         if (external(context) && !externalExecution(context.runtime().getRequest())) {
+        // The external worker holds no control-plane credential; the Broker is
+        // that publication's producer, so a grant is never installed there.
+        if (external(context)) {
             throw WorkspaceExecutionStore.unavailable();
         }
         assertHeld(context);
@@ -460,6 +463,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             assertHeld(context);
         } else {
             requireWorkerCapture(context);
+            requireLocalCapture(context);
         }
         return delegate.acknowledgeV3(lease, session, wireReference(reference), receipt)
                 .thenApply(WorkspaceRuntimeTransport::projectStatus);
@@ -765,7 +769,9 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     }
 
     private static void requireExternalFile(Context context, Map<String, Object> reference) {
-        if (external(context) && (reference.containsKey("runtimeProtocol")
+        if (external(context)
+                && !WorkspaceExecutionProfile.isExternalShellRequest(context.runtime().getRequest())
+                && (reference.containsKey("runtimeProtocol")
                 || !Set.of("read_file", "write_file", "edit", "glob").contains(reference.get("toolName")))) {
             throw WorkspaceExecutionStore.unavailable();
         }

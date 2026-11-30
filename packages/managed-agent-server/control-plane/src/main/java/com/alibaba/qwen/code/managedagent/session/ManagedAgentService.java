@@ -418,7 +418,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (externalFilesConfiguration && !externalExecutionConfiguration) {
             return new WebShellSessionOptions(options.approvalMode(), options.availableApprovalModes(),
                     false, false, harness.supportsSessionSkills(),
-                    "qwen-code".equals(agentId) && workspaces.externalFilesAvailable()
+                    "qwen-code".equals(agentId)
+                            && (workspaces.externalFilesAvailable() || workspaces.externalShellAvailable())
                             && !store.modelOptions().isEmpty() && harness.supportsModelSelection());
         }
         if ("qwen-code".equals(agentId) && store.workspaceShellEnabled() && harness.supportsApprovalSelection()) {
@@ -858,6 +859,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         requireMemoryConfiguration(memoryStoreId);
         requireModelConfiguration(modelConfig);
         if (externalFilesConfiguration && !workspaces.externalFilesAvailable() && !externalExecutionConfiguration
+        if (externalFilesConfiguration && !workspaces.externalFilesAvailable()
                 && !(WorkspaceToolProfiles.EXTERNAL_SHELL.equals(requestedToolProfile)
                         && workspaces.externalShellAvailable())) {
             throw new ManagedAgentException(409, "workspace_unavailable", "External Workspace creation is unavailable.");

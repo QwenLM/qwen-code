@@ -29,7 +29,25 @@ final class ExternalWorkspaceSessionPolicies {
     static boolean externalProfileAllowedOrRefuse(JdbcManagedWorkspaceRegistry workspaces,
             ContextBinding binding, String profile) {
         try {
-            return workspaces.externalFilesAllowed(binding);
+            return WorkspaceToolProfiles.isExternalShell(profile)
+                    ? workspaces.externalShellAllowed(binding)
+                    : workspaces.externalFilesAllowed(binding);
+        } catch (RuntimeBrokerException unreadable) {
+            return false;
+        }
+    }
+
+    /**
+     * Workspace resolution precedes the profile choice, so it admits either
+     * negotiated external profile. The registry predicate throws so execution
+     * paths fail closed; on admission an unreadable or drifted registration is
+     * a permanent record defect, so the caller answers its own 409 instead of
+     * the registry's retryable 503.
+     */
+    static boolean externalExecutionAllowedOrRefuse(JdbcManagedWorkspaceRegistry workspaces,
+            ContextBinding binding) {
+        try {
+            return workspaces.externalExecutionAllowed(binding);
         } catch (RuntimeBrokerException unreadable) {
             return false;
         }
@@ -65,12 +83,19 @@ final class ExternalWorkspaceSessionPolicies {
                     || command.input().stream().anyMatch(block -> !Set.of("input_text", "text").contains(block.get("type")))) {
                 throw AgentSessionPolicies.workspaceExecutionUnavailable();
             }
+            // The deployment's configured default reaches this path too, so
+            // the profile's own published modes decide, not just a selection.
+            if (!WorkspaceToolProfiles.admitsExternalApprovalMode(profile, resolvedPin.approvalMode())) {
+                throw AgentSessionPolicies.workspaceExecutionUnavailable();
+            }
             // Session skills are content declarations persisted into the immutable creation
             // receipt; the external Worker consumes them as installed files, so admission may
             // carry them. Extension pins stay refused: package execution requires the native
             // Shell/MCP lifecycle that external profiles never negotiate.
             effective = new AgentSessionPolicies.AgentPin(resolvedPin.revision(), null, resolvedPin.approvalMode(),
-                    WorkspaceToolProfiles.EXTERNAL_FILES, false, false, command.skills());
+                    profile, false, false, command.skills());
+        } else if (command.requestedToolProfile() != null) {
+            throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
         return selectApprovalMode(effective, command.requestedApprovalMode(), command.approvalSelectionSupported());
     }

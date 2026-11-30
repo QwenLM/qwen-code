@@ -105,6 +105,8 @@ final class RuntimeDispatchPayloadAdmission {
             }
         } else if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest())
                 && !WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(context.binding().getRequest())
+        } else if ((externalShell
+                || WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest()))
                 && (v3 || record.getReference().containsKey("runtimeProtocol")
                         || !Set.of("read_file", "write_file", "edit", "glob").contains(toolName))) {
             executionRepository.settlePrepared(record, Map.of(
@@ -114,5 +116,6 @@ final class RuntimeDispatchPayloadAdmission {
             throw invalid("runtime_payload_invalid", "External Workspace requires a file Tool v2 payload");
         }
         return new Admitted(payload, verifiedPayload, false, null);
+        return new Admitted(payload, verifiedPayload);
     }
 }

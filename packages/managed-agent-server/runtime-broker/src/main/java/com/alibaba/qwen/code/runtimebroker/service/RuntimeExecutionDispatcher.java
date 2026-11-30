@@ -15,7 +15,6 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
-import com.alibaba.qwen.code.runtimebroker.protocol.ProviderRuntimeProtocol;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 
@@ -23,7 +22,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -45,7 +43,6 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.i
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isProtocolV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isPublicationV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.renewalDelayMillis;
-import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.requireOpen;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unavailable;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unwrap;
@@ -70,14 +67,7 @@ final class RuntimeExecutionDispatcher {
     private final AtomicBoolean closed;
     private final ConcurrentMap<String, CompletableFuture<Void>> dispatches =
             new ConcurrentHashMap<>();
-    // The shared-dispatch waits own their PREPARED row: a close that discards
-    // the queued tick must settle it, and the wait must end so the dispatch
-    // map entry is removed.
-    private final ConcurrentMap<String, Awaiting> awaiting =
-            new ConcurrentHashMap<>();
-    private record Awaiting(CompletableFuture<Void> queued,
-            ToolExecutionRecord prepared) {
-    }
+    private final SharedDispatchWait sharedDispatchWait;
     // Executions whose transport.execute call is in flight in this process,
     // as opposed to dispatches, which also covers a claim being fenced.
     private final Set<String> invocations = ConcurrentHashMap.newKeySet();
@@ -110,6 +100,10 @@ final class RuntimeExecutionDispatcher {
         this.scheduler = scheduler;
         this.renewalScheduler = renewalScheduler;
         this.closed = closed;
+        this.sharedDispatchWait = new SharedDispatchWait(bindingRegistry,
+                bindingRepository, executionRepository, scheduler,
+                this::dispatchClaimed, brokerOwnerId, dispatchLeaseDuration,
+                v3ResultWindow, clock, closed);
     }
 
     boolean isInvoking(String executionCallId) {
@@ -120,16 +114,7 @@ final class RuntimeExecutionDispatcher {
         // A shared-dispatch wait owns its PREPARED row: close() rejects every
         // queued tick with shutdownNow(), so settle here before unblocking the
         // wait, or the row stays active and fences the binding's release.
-        awaiting.values().forEach(wait -> {
-            try {
-                settleStrandedPrepared(wait.prepared(), "dispatch_failed",
-                        "Shared Workspace dispatch failed before claim");
-            } catch (RuntimeException | Error ignored) {
-                // Close still has to unblock the caller's wait below.
-            }
-            wait.queued().completeExceptionally(unavailable(
-                    "runtime_admission_closed", "Runtime broker is closing"));
-        });
+        sharedDispatchWait.cancelPendingRequests();
         dispatches.values().forEach(future -> future.cancel(false));
     }
 
@@ -235,6 +220,7 @@ final class RuntimeExecutionDispatcher {
                 && HarnessOwnership.sharesRuntimeSessions(
                         context.binding().getRequest())) {
             return awaitSharedDispatch(context, prepared, payload, grant,
+            return sharedDispatchWait.await(context, prepared, payload, grant,
                     verifiedPayload, externalChannelId);
         }
         return dispatchClaimed(context, claimed, payload, grant, externalChannelId);

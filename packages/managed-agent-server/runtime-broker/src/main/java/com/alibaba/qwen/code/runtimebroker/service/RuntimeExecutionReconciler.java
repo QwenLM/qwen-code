@@ -292,6 +292,7 @@ final class RuntimeExecutionReconciler {
                 // runs precisely when the original worker may be gone.
                 return CompletableFuture.completedFuture(absorbRuntimeStatus(unknown,
                         requireRuntimeStatus(Map.of("state", "settled", "result", durable)), takeover, false));
+                        requireRuntimeStatus(Map.of("state", "settled", "result", durable)), takeover));
             }
             bindingRegistry.requireLiveBinding(context.binding());
             return lookupOnce(context, unknown, takeover, cooled, true);
@@ -365,7 +366,7 @@ final class RuntimeExecutionReconciler {
                 throw new CompletionException(unwrap(error));
             }
             try {
-                return absorbRuntimeStatus(unknown, requireRuntimeStatus(status), takeover);
+                return absorbRuntimeStatus(unknown, requireRuntimeStatus(status), takeover, drainProofLane);
             } catch (RuntimeBrokerException failure) {
                 if (takeover && "runtime_execution_status_invalid".equals(failure.getCode())) {
                     return new ExecutionReconciliation(unknown,
@@ -436,6 +437,16 @@ final class RuntimeExecutionReconciler {
                     : notUnknown(current, runtimeState);
         }
         Map<String, Object> result = status.result();
+        // A worker's settled envelope only identifies local bytes. Only a
+        // durable Broker publication or a no-start receipt can settle this lane.
+        if (drainProofLane && !externalShellNoStartAnswer(result)) {
+            if (takeover) {
+                return new ExecutionReconciliation(unknown,
+                        ExecutionReconciliation.Outcome.UNRESOLVED, null);
+            }
+            throw conflict("workspace_close_identity_unverified",
+                    "External Shell capture has not been drained into its publication");
+        }
         try {
             if (drainProofLane && !externalShellNoStartAnswer(result)) {
                 if (takeover) {

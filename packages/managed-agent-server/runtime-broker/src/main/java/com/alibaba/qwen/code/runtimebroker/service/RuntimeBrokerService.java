@@ -1069,10 +1069,20 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                 return CompletableFuture.completedFuture(record);
                             }
                             bindingRegistry.requireUsableLease(context);
-                            return mapFailure(safeStage(() -> transport.installPublication(
-                                    context.lease(), context.session(), grant)),
+                            var externalShell = WorkspaceExecutionProfile.isExternalShellRequest(
+                                    context.binding().getRequest())
+                                            ? publicationVerifier.externalShell() : null;
+                            // The external worker holds no control-plane credential:
+                            // the Broker opens its own capture channel and becomes
+                            // the producer, so no grant is installed there.
+                            CompletionStage<?> installed = externalShell == null
+                                    ? safeStage(() -> transport.installPublication(
+                                            context.lease(), context.session(), grant))
+                                    : safeStage(() -> externalShell.begin(context.lease(),
+                                            context.binding(), record, grant));
+                            return mapFailure(installed,
                                     "runtime_publication_install_failed", "Publication installation failed")
-                                    .thenApply(ignored -> {
+                                    .thenApply(channel -> {
                                         context.lock();
                                         try {
                                             ToolExecutionRecord current = executionRepository
@@ -1102,6 +1112,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                             executionDispatcher.beginDispatch(context, current, payload,
                                                     grant, verifiedPayload);
                                                     grant, digest, toolName);
+                                                    grant, verifiedPayload,
+                                                    channel instanceof String id ? id : null);
                                             ToolExecutionRecord latest = executionRepository
                                                     .findByExecutionCallId(executionId);
                                             return latest == null ? current : latest;
@@ -1362,6 +1374,18 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                             throw conflict("runtime_execution_conflict", "Session receipt conflicts with publication");
                         }
                         bindingRegistry.requireUsableLease(context);
+                        if (WorkspaceExecutionProfile.isExternalShellRequest(
+                                context.binding().getRequest())) {
+                            // The worker holds no control-plane credential and
+                            // never saw this publication: its settled envelope
+                            // names its own local manifest, so asking it to
+                            // acknowledge the control plane's could only ever
+                            // conflict. The saved receipt above is the whole
+                            // proof on this lane, and the worker's own sequences
+                            // were acknowledged before the execution settled.
+                            return CompletableFuture.completedFuture(
+                                    Map.<String, Object>of("state", "settled"));
+                        }
                         return RuntimeToolMeasurements.selected(original.getReference())
                                 ? executionReconciler.acknowledgeMeasured(context, original, saved)
                                 : transport.acknowledgeV3(context.lease(), context.session(),

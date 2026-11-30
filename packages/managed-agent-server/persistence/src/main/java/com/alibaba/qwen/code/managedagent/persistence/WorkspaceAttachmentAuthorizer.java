@@ -40,6 +40,7 @@ final class WorkspaceAttachmentAuthorizer {
             boolean actionResponse, RuntimeLifecycleAuthority authority,
             boolean legacyClose, boolean committedStop) {
         boolean external = store.externalSession(session);
+        boolean external = WorkspaceToolProfiles.isExternal(session.toolProfile()) && store.isExternal(session.workspace());
         if (external && (!"qwen-code".equals(session.agentId()) || session.agentDefinitionDigest() != null)) {
             throw unavailable();
         }
@@ -64,6 +65,7 @@ final class WorkspaceAttachmentAuthorizer {
         }
         if (external) {
             if (!store.externalSession(session)) {
+            if (!store.isExternal(binding) || !WorkspaceToolProfiles.isExternal(session.toolProfile())) {
                 throw unavailable();
             }
         } else {

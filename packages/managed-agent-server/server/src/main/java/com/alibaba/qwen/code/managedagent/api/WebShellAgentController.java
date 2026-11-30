@@ -326,7 +326,8 @@ public class WebShellAgentController {
                 : service.createWorkspaceSession(tenant.tenantId(), tenant.requireActorId(), request.idempotencyKey(),
                         request.agentId(), null, request.title(), null, request.input(), selection,
                         request.approvalMode(), request.planMode(), request.skills(), request.modelId(), request.extensionPins(), worktree,
-                        SessionModelConfig.parse(request.modelConfig()), request.memoryStoreId()));
+                        SessionModelConfig.parse(request.modelConfig()),
+                        request.memoryStoreId(), request.toolProfile()));
         return ResponseEntity.accepted().body(admission);
     }
 

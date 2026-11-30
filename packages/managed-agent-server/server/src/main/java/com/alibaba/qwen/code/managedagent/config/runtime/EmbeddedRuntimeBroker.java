@@ -372,7 +372,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
 
     @Override
     public boolean supportsWorkspaceClose(String profile) {
-        return WorkspaceToolProfiles.EXTERNAL_FILES.equals(profile)
+        return WorkspaceToolProfiles.isExternal(profile)
                 ? RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(brokerSettings.getProvisioner())
                         && externalRegistrations != null
                         && service.supportsDrainedStopKind(RuntimeProviderKinds.EXTERNAL_WORKSPACE)
@@ -541,6 +541,9 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
             externalShellProducer.close();
         }
         service.close();
+        if (externalShellProducer != null) {
+            externalShellProducer.close();
+        }
         if (childWorkspaces != null) {
             childWorkspaces.git().close();
         }

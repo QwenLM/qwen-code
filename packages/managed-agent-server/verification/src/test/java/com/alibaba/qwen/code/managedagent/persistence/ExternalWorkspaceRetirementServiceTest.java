@@ -593,6 +593,41 @@ class ExternalWorkspaceRetirementServiceTest {
                 .isEqualTo(RuntimeBindingRecord.State.RELEASED);
     }
 
+    // R5-3: a channel-messaged Session keeps its route admission row forever.
+    // `admitted` is CHANNEL_INGRESS's permanent outcome — the receipt and the
+    // session input are written with it — so it must not fence retirement.
+    @Test
+    void admittedChannelIngressDoesNotFenceRetirement() {
+        insertChannelIngress("admitted", "ADMITTED");
+
+        var receipt = service.retire(request, this::terminated);
+
+        assertThat(receipt.state()).isEqualTo("RELEASED");
+        assertThat(bindings.findById(original.getBindingId()).getState())
+                .isEqualTo(RuntimeBindingRecord.State.RELEASED);
+    }
+
+    // The other half of that fence: a `staged` route is an event the relay may
+    // still admit into this Session, so it is not terminal and still blocks.
+    @Test
+    void stagedChannelIngressStillFencesRetirement() {
+        insertChannelIngress("staged", "STAGING");
+
+        assertThatThrownBy(() -> service.retire(request, this::terminated))
+                .isInstanceOf(RuntimeBrokerException.class)
+                .hasFieldOrPropertyWithValue("statusCode", 409)
+                .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
+    }
+
+    private void insertChannelIngress(String state, String phase) {
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                + " tenant_id, session_id, target_kind, target_id, request_digest, request_json, state, phase, delivery_state,"
+                + " gmt_create, gmt_modified) VALUES (?, 'CHANNEL', ?, ?, 'CHANNEL_INGRESS', ?, 'user-session', 'SESSION', ?,"
+                + " 'digest', '{}', ?, ?, 'DONE', 1, 1)",
+                "channel-" + state + "-ref", "channel", "channel-" + state,
+                "tenant", "user-session", state, phase);
+    }
+
     @Test
     void aPendingOperationStillFencesRetirement() {
         jdbc.update("INSERT INTO ma_operation (operation_key, scope_key, operation_id, operation_kind,"

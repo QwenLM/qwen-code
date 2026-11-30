@@ -127,6 +127,11 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
             RuntimeResourceHandle original = knownHandle != null ? knownHandle : retained.handle();
             RuntimeResourceHandle handle = original != null ? original
                     : new RuntimeResourceHandle(kind(), handleVersion(request), resourceHandleValue(request, seed));
+                    : new RuntimeResourceHandle(kind(), handleVersion(request), Map.of(
+                            "providerId", providerId,
+                            "provisionRequestId", seed.getProvisionRequestId(),
+                            "identity", identity(request, seed),
+                            "provider", Map.of("requestId", seed.getProvisionRequestId())));
             savePlacement(new Placement(request, seed, handle, retained.endpoint()));
             return handle;
         }, executor);
@@ -384,7 +389,7 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         body.put("handle", handle.getValue().get("provider"));
         body.put("endpoint", endpoint.toString());
         Map<String, Object> response = call(client.reattach(Map.copyOf(body)));
-        return observation(request, seed, handle, response);
+        return observation(request, seed, handle, response, true);
     }
 
     /**

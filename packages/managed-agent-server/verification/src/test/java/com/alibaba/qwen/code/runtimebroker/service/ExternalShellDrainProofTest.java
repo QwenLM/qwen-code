@@ -63,6 +63,8 @@ class ExternalShellDrainProofTest {
         var fixture = new Fixture();
         fixture.cancelAnswer = Map.of("state", "settled", "result", fixture.workerEnvelope());
         var cancelled = fixture.cancellation.cancelExecution("harness", "runtime", "execution")
+        var cancelled = fixture.cancellation.cancelExecution("harness", "runtime", "execution",
+                fixture.registry::requireReadySession)
                 .toCompletableFuture().join();
 
         // The physical abort is not gated: leaving the process running would
@@ -80,6 +82,8 @@ class ExternalShellDrainProofTest {
         fixture.finished = true;
         fixture.cancelAnswer = Map.of("state", "settled", "result", fixture.workerEnvelope());
         fixture.cancellation.cancelExecution("harness", "runtime", "execution")
+        fixture.cancellation.cancelExecution("harness", "runtime", "execution",
+                fixture.registry::requireReadySession)
                 .toCompletableFuture().join();
 
         // Even here the settled result is the control plane's rebuilt envelope:
@@ -102,6 +106,8 @@ class ExternalShellDrainProofTest {
         unstarted.put("capture", null);
         fixture.cancelAnswer = Map.of("state", "settled", "result", unstarted);
         fixture.cancellation.cancelExecution("harness", "runtime", "execution")
+        fixture.cancellation.cancelExecution("harness", "runtime", "execution",
+                fixture.registry::requireReadySession)
                 .toCompletableFuture().join();
 
         assertEquals("not_started", fixture.settled.get().get("executionStatus"));
