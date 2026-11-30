@@ -335,6 +335,32 @@ class HostedHarnessClientTest {
     }
 
     @Test
+    void asksTheHolderToPushATurnFromItsCursorOnlyWhenItServesTheChannel() {
+        createSessionRoute();
+        AtomicReference<Map<String, Object>> sent = new AtomicReference<>();
+        server.createContext("/session/" + SESSION_ID + "/events/push", exchange -> {
+            assertEquals("POST", exchange.getRequestMethod());
+            sent.set(JsonSupport.parseObject(readBody(exchange), "push"));
+            sendSessionJson(exchange, 202, JsonSupport.encode(Map.of("accepted", true, "promptId", PROMPT_ID)));
+        });
+        try (HostedHarnessClient client = newClient()) {
+            HarnessSessionRef session = createSession(client);
+            assertThrows(DaemonException.class, () -> client.pushEvents(session, "turn-1", PROMPT_ID, "epoch", 3));
+        }
+        assertNull(sent.get());
+        capabilitiesBody.set(capabilitiesJson(DIGEST, BOOT_ID).replace("\"hostedHarness\":{",
+                "\"hostedHarness\":{\"features\":[\"holder-channel/1\"],"));
+        try (HostedHarnessClient client = newClient()) {
+            HarnessSessionRef session = createSession(client);
+            assertThrows(IllegalArgumentException.class, () -> client.pushEvents(session, "", PROMPT_ID, "epoch", 3));
+            assertThrows(IllegalArgumentException.class, () -> client.pushEvents(session, "turn-1", PROMPT_ID, "epoch", -1));
+            client.pushEvents(session, "turn-1", PROMPT_ID, "epoch", 3);
+        }
+        assertEquals(Map.of("turnId", "turn-1", "promptId", PROMPT_ID, "eventEpoch", "epoch", "afterSequence", 3),
+                sent.get());
+    }
+
+    @Test
     void oldHarnessStatusDoesNotProveOriginalRecoveryReady() {
         createSessionRoute();
         server.createContext("/session/" + SESSION_ID + "/status", exchange ->

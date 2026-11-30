@@ -16,6 +16,7 @@ import {
   createHostedExtensionsManager,
   registerHostedConfigurationRoutes,
 } from './hosted-harness-session/configuration-routes.js';
+import { registerHostedEventPushRoute } from './hosted-harness-session/event-ingest.js';
 import { registerHostedInteractionRoutes } from './hosted-harness-session/interaction-routes.js';
 import {
   registerHostedCloseRoutes,
@@ -322,6 +323,7 @@ export function registerHostedHarnessSessionRoutes(
     options,
     cleanupOriginalRecovery,
   });
+  registerHostedEventPushRoute(app, sessions, epoch);
   registerHostedCancellationRoutes(app, sessions);
   registerHostedFileAndTitleRoutes({ app, sessions, brokerOptions });
   registerHostedAutomationRoutes(app, sessions);

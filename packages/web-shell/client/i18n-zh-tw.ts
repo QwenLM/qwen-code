@@ -5436,6 +5436,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcpApp.generatedUi.reopenNotice':
     '重新開啟將從原始內容開始，此前互動不會恢復。請先檢查原會話：已傳送的分析不會撤銷，也不會自動重發。',
   'mcpApp.generatedUi.unavailable': '此會話未開啟互動檢視，僅顯示摘要。',
+  'mcpApp.generatedUi.replaced': '此檢視已被新版本取代。',
+  'mcpApp.generatedUi.goToNewer': '前往新版本',
   'mcpApp.generatedUi.title': '互動檢視',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) => `互動檢視參數：${title}`,
   'mcpApp.generatedUi.loading': '正在載入互動檢視…',
@@ -5882,7 +5884,33 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.description.experimental.generatedUi':
     '在 Web Shell 等受支援的本地會話中，用內建 Generated UI 展示互動檢視。預設開啟。重新建立所屬會話後生效。',
 
-  'settings.models.editWindow': '配置視窗大小',
+  'settings.models.editWindow': '供應商視窗上限',
+  'settings.modelPreferences.title': '模型預設設定',
+  'settings.modelPreferences.name': '模型名稱',
+  'settings.modelPreferences.contextWindow': '上下文視窗',
+  'settings.modelPreferences.tokens': 'tokens',
+  'settings.modelPreferences.limit': (v) => `上限 ${v?.tokens ?? ''}`,
+  'settings.modelPreferences.invalidWindow': (v) =>
+    `請輸入 1 至 ${v?.tokens ?? ''} 之間的整數。`,
+  'settings.modelPreferences.alwaysOn': '一律開啟',
+  'settings.modelPreferences.providerDefault': '模型預設',
+  'settings.modelPreferences.providerSettings': '供應商設定',
+  'settings.modelPreferences.inherit': '恢復繼承',
+  'settings.modelPreferences.source.model': '模型預設',
+  'settings.modelPreferences.source.system': '管理政策',
+  'settings.modelPreferences.source.user': '使用者設定',
+  'settings.modelPreferences.source.workspace': '工作區設定',
+  'settings.modelPreferences.appliesNextTurn':
+    '這些設定從下一輪起對所有跟隨預設值的任務生效，包括既有任務。',
+  'settings.modelPreferences.save': '儲存設定',
+  'settings.modelPreferences.saveFailed': '無法儲存模型偏好',
+  'settings.modelPreferences.retry': '重試',
+  'settings.modelPreferences.catalogChanged':
+    '模型清單已變更，請重新載入模型並檢查你的修改。',
+  'settings.modelPreferences.reload': '重新載入模型',
+  'settings.modelPreferences.unavailableModel': (v) =>
+    `${v?.model ?? ''} 已無法使用。請放棄對該模型的修改後繼續。`,
+  'settings.modelPreferences.discardEdits': '放棄修改',
   'settings.models.windowHint':
     '留空根據模型 ID 自動推斷。已有會話需重啟後使用新視窗大小。',
   'settings.models.windowSaved': '已儲存，重啟已有會話後生效。',
@@ -6084,6 +6112,15 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.ui.showResponseTokensPerSecond': '顯示回覆 Tokens/秒',
   'settings.description.ui.showResponseTokensPerSecond':
     '模型流式輸出時，在回覆 token 計數旁顯示實時的 tokens/秒估值。下個會話生效。',
+  'settings.label.ui.sidebar.showPrWatches': '顯示 PR 監視入口',
+  'settings.description.ui.sidebar.showPrWatches':
+    '在 Web Shell 側欄列出 PR 監視入口。關閉只隱藏按鈕——監視繼續執行，/autofix-pr 仍可開啟該頁面。',
+  'settings.label.ui.sidebar.showGoals': '顯示目標入口',
+  'settings.description.ui.sidebar.showGoals':
+    '在 Web Shell 側欄列出目標入口。關閉只隱藏按鈕——目標繼續執行，/goal 仍可開啟該頁面。',
+  'settings.label.ui.sidebar.showArtifacts': '顯示產物入口',
+  'settings.description.ui.sidebar.showArtifacts':
+    '在 Web Shell 側欄列出產物入口。關閉只隱藏工作區產物庫按鈕——會話自身的產物面板不受影響。',
   'settings.label.ui.showToolCallDetails': '顯示工具呼叫詳情',
   'settings.description.ui.showToolCallDetails':
     '內聯顯示工具的參數和結果。關閉後普通工具呼叫渲染為單行摘要；在虛擬化歷史中點選摘要或按 Ctrl+O 可展開詳情。審批提示、使用者主動發起的 shell 命令和獲得焦點的互動式 shell 保持展開。',
