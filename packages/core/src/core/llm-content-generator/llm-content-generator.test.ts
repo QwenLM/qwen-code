@@ -861,7 +861,10 @@ describe('LlmContentGenerator', () => {
       },
       {
         role: 'user',
-        parts: [{ inlineData: { mimeType: 'video/mp4', data: 'videodata' } }],
+        parts: [
+          { text: 'Attached media from tool output:' },
+          { inlineData: { mimeType: 'video/mp4', data: 'videodata' } },
+        ],
       },
     ]);
 
@@ -878,6 +881,47 @@ describe('LlmContentGenerator', () => {
     expect(
       gemini3Models.generateContent.mock.calls.at(-1)![0].contents,
     ).toEqual([part]);
+  });
+
+  it('keeps trailing bare parts after a promoted functionResponse media turn', async () => {
+    const fnPart = {
+      functionResponse: {
+        id: 'call-1',
+        name: 'Read',
+        response: { output: 'content' },
+        parts: [{ inlineData: { mimeType: 'video/mp4', data: 'videodata' } }],
+      },
+    } satisfies Part;
+    const followUpText: Part = { text: 'here is the video' };
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    await gen.generateContent(
+      { model: 'gemini-2.5-flash', contents: [fnPart, followUpText] },
+      'prompt-id',
+    );
+    // The functionResponse promotes its video into a labelled follow-up user
+    // turn; the caller's trailing text part is preserved verbatim after it.
+    expect(models.generateContent.mock.calls.at(-1)![0].contents).toEqual([
+      {
+        functionResponse: {
+          id: 'call-1',
+          name: 'Read',
+          response: {
+            output: 'content\nAttached video/mp4 in following user message.',
+          },
+        },
+      },
+      {
+        role: 'user',
+        parts: [
+          { text: 'Attached media from tool output:' },
+          { inlineData: { mimeType: 'video/mp4', data: 'videodata' } },
+        ],
+      },
+      followUpText,
+    ]);
   });
 
   const inline = (

@@ -202,10 +202,25 @@ it('leaves failed HTTP attempts to the outer retry policy', async () => {
       headers: { 'Content-Type': 'application/json' },
     }),
   );
+  // Run inside a singleAttempt retry context: that is the condition that
+  // selects `redirect: 'error'` in the rewritten transport, and it is what
+  // distinguishes "outer policy owns retries" from the deleted SDK ladder.
   await expect(
-    makeGen({ timeout: 0 }).generateContent(HELLO_REQ, 'prompt-id'),
+    retryContext.run(
+      {
+        attempt: 1,
+        retryTotalDelayMs: 0,
+        requestSetupMs: 0,
+        singleAttempt: true,
+      },
+      () => makeGen({ timeout: 0 }).generateContent(HELLO_REQ, 'prompt-id'),
+    ),
   ).rejects.toThrow();
   expect(runtimeFetch).toHaveBeenCalledTimes(1);
+  expect(runtimeFetch).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ redirect: 'error' }),
+  );
 });
 
 it('does not leak abort listeners on completed turns/streams and propagates in-flight unary and stream aborts', async () => {

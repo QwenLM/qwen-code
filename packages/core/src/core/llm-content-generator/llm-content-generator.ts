@@ -1091,7 +1091,16 @@ export class LlmContentGenerator implements ContentGenerator {
         promotedMediaParts,
       );
       return promotedMediaParts.length > 0
-        ? [strippedPart, { role: 'user', parts: promotedMediaParts }]
+        ? [
+            strippedPart,
+            {
+              role: 'user',
+              parts: [
+                { text: 'Attached media from tool output:' },
+                ...promotedMediaParts,
+              ],
+            },
+          ]
         : [strippedPart];
     }
 
