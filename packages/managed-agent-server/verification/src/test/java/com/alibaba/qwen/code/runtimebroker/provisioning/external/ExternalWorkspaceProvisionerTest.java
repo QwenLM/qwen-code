@@ -20,6 +20,8 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -83,6 +85,11 @@ class ExternalWorkspaceProvisionerTest {
             String provider, long revision, String mountRoot) {
         return new ExternalStorageRegistry.RegisteredExternalStorage(provider, PHYSICAL,
                 revision, ALIAS, ALIAS_PATH, mountRoot);
+    }
+
+    private static ExternalStorageRegistry.RegisteredExternalStorage ephemeralRegistration(long revision) {
+        return new ExternalStorageRegistry.RegisteredExternalStorage(
+                PROVIDER, null, revision, ALIAS, ALIAS_PATH, MOUNT, TENANT);
     }
 
     private static RuntimeScope scope(String capability) {
@@ -508,28 +515,38 @@ class ExternalWorkspaceProvisionerTest {
                 lease, handle, 1, drainRequested, "broker-a", now.plusSeconds(60), 1, 1, now, now, now);
     }
 
-    @Test
-    void savedOriginalDrainsAfterAdapterRestartWithoutObservingOrAllocating() throws Exception {
-        var subject = provisioner(registration(PROVIDER, 3, MOUNT));
-        var request = request();
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void savedOriginalDrainsAfterAdapterRestartWithoutObservingOrAllocating(
+            boolean ephemeralExtension, @TempDir Path extensionCache) throws Exception {
+        var registered = ephemeralExtension ? ephemeralRegistration(3) : registration(PROVIDER, 3, MOUNT);
+        ExternalStorageRegistry registry = (tenant, alias) -> Optional.of(registered);
+        String cache = ephemeralExtension ? extensionCache.toString() : null;
+        provisioner = new ExternalWorkspaceProvisioner(client, registry, PROVIDER, Duration.ofSeconds(5), cache);
+        var request = ephemeralExtension ? provisioner.createRequest(new RuntimeScope(TENANT, ALIAS, "1", MOUNT,
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace"), null) : request();
+        Map<String, Object> extensionConfiguration = ephemeralExtension ? Map.of("enabled", true, "mode",
+                "developer-process-group", "cacheDirectory", cache) : null;
         var seed = seed("stop");
-        var handle = join(subject.ensureResource(request, seed, null));
-        subject.close();
-        subject = provisioner(registration(PROVIDER, 3, MOUNT));
+        var handle = join(provisioner.ensureResource(request, seed, null));
+        provisioner.close();
+        provisioner = new ExternalWorkspaceProvisioner(client, registry, PROVIDER, Duration.ofSeconds(5), cache);
+        var boot = ManagedContextProtocol.boot(request, seed, extensionConfiguration);
         AtomicInteger attestations = new AtomicInteger();
         AtomicInteger stops = new AtomicInteger();
+        AtomicReference<Map<String, Object>> attestBody = new AtomicReference<>();
         AtomicReference<Map<String, Object>> stopBody = new AtomicReference<>();
         AtomicReference<com.sun.net.httpserver.Headers> stopHeaders = new AtomicReference<>();
         HttpServer worker = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         worker.createContext(ManagedContextProtocol.ATTEST_PATH, exchange -> {
-            exchange.getRequestBody().readAllBytes();
+            attestBody.set(JsonCodec.parseObject(exchange.getRequestBody().readAllBytes(), "attest"));
             if (!("Bearer " + seed.getToken()).equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
                 exchange.sendResponseHeaders(403, -1);
                 exchange.close();
                 return;
             }
             attestations.incrementAndGet();
-            byte[] bytes = JsonCodec.encode(ManagedContextProtocol.attestationResponse(ManagedContextProtocol.boot(request, seed).toWire()));
+            byte[] bytes = JsonCodec.encode(ManagedContextProtocol.attestationResponse(boot.toWire()));
             exchange.getResponseHeaders().set("Cache-Control", "no-store");
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, bytes.length);
@@ -554,10 +571,10 @@ class ExternalWorkspaceProvisionerTest {
             var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:" + worker.getAddress().getPort()),
                     seed.getToken(), seed.getLeaseId(), seed.getEpoch());
             var binding = draining(request, seed, handle, lease, true);
-            assertFalse(subject.supportsDrainedStop());
-            assertTrue(subject.supportsDrainedStop(binding));
+            assertFalse(provisioner.supportsDrainedStop());
+            assertTrue(provisioner.supportsDrainedStop(binding));
             Instant before = Instant.now();
-            RuntimeDrainReceipt receipt = join(subject.stopDrained(binding));
+            RuntimeDrainReceipt receipt = join(provisioner.stopDrained(binding));
             assertTrue(receipt.matches(binding));
             assertEquals("binding-a", receipt.bindingId());
             assertEquals(1, receipt.generation());
@@ -565,10 +582,11 @@ class ExternalWorkspaceProvisionerTest {
             assertEquals(handle, receipt.resourceHandle());
             assertFalse(receipt.stoppedAt().isBefore(before));
             assertFalse(receipt.stoppedAt().isAfter(Instant.now()));
-            org.junit.jupiter.api.Assertions.assertNull(receipt.executionMode());
-            org.junit.jupiter.api.Assertions.assertNull(receipt.stopScope());
+            assertEquals(ephemeralExtension ? "developer-process-group" : null, receipt.executionMode());
+            assertEquals(ephemeralExtension ? "process_group" : null, receipt.stopScope());
             assertEquals(1, attestations.get());
             assertEquals(1, stops.get());
+            assertEquals(extensionConfiguration, attestBody.get().get("managedExtensions"));
             assertEquals(Map.of("protocolVersion", 2, "channel", "all"), stopBody.get());
             assertEquals("3", stopHeaders.get().getFirst("X-Qwen-Managed-Storage-Revision"));
             assertTrue(client.provisions.isEmpty());
@@ -576,6 +594,22 @@ class ExternalWorkspaceProvisionerTest {
         } finally {
             worker.stop(0);
         }
+    }
+
+    @Test
+    void ephemeralFilesWorkspaceRequiresRecoveryForDrainedStop() throws Exception {
+        var subject = provisioner(ephemeralRegistration(3));
+        var request = request();
+        var seed = seed("stop");
+        var handle = join(subject.ensureResource(request, seed, null));
+        var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create(RecordingClient.ENDPOINT),
+                seed.getToken(), seed.getLeaseId(), seed.getEpoch());
+        var binding = draining(request, seed, handle, lease, true);
+
+        assertFalse(subject.supportsDrainedStop(binding));
+        var refusal = failure(subject.stopDrained(binding));
+        assertEquals(409, refusal.getStatusCode());
+        assertEquals("ephemeral_workspace_recovery_required", refusal.getCode());
     }
 
     @Test

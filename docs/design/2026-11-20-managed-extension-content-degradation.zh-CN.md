@@ -121,8 +121,8 @@ false` 对每个服务 snapshot 的公开与 WebShell 扩展管理操作保持�
 
 ## 设计决策与理由
 
-- **D1 — 视图期推导，不进 receipt。** 把降级存进 receipt 会分裂 receipt 格式与
-  漂移比对；运行时根据原始 contributions 和执行 profile 支持的能力推导降级项。
+- **D1 — 从运行时能力推导视图。** 运行时根据原始 contributions 和执行 profile
+  支持的能力推导降级项。
   `stage` 决定 hooks 和 MCP 能否运行，profile 决定 agents 能否发布。首次 prepare、
   exact re-prepare 和重启加载共用同一视图与 receipt 格式。
 - **D2 — 按包可选字段、规范顺序、为空省略。** 加法且向后兼容：旧运行时不发射，

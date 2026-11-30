@@ -9,6 +9,7 @@ import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Server } from 'node:http';
+import { MANAGED_TOOL_RESULT_PROTOCOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import { ShellExecutionService } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import { ManagedExternalPublication } from './managed-external-publication.js';
 import {
@@ -29,6 +30,10 @@ import {
 import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
 import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { MANAGED_MONITOR_WORKER_ROUTE } from './managed-monitor-routes.js';
+import {
+  MANAGED_SHELL_PUBLISHER_ROUTE,
+  ManagedShellPublisherRegistry,
+} from './managed-shell-publisher.js';
 import { MANAGED_SHELL_WORKER_ROUTE } from './managed-shell-routes.js';
 
 let root: string;
@@ -254,7 +259,7 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
     );
   });
 
-  async function startWorker() {
+  async function startWorker(remotePublishers?: ManagedShellPublisherRegistry) {
     const original = Server.prototype.listen;
     const listen = vi
       .spyOn(Server.prototype, 'listen')
@@ -268,7 +273,7 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
     const worker = await startManagedRuntimeAttestationWorker(
       parsed,
       undefined,
-      undefined,
+      remotePublishers,
       true,
     );
     closers.push(worker.close);
@@ -299,7 +304,7 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
     return { worker, headers };
   }
 
-  it('registers Shell and Monitor handlers for the external extension Worker', async () => {
+  it('registers Shell, Monitor and the publisher for the external extension Worker', async () => {
     boot = {
       ...boot,
       capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
@@ -309,7 +314,12 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
         cacheDirectory: path.join(root, 'extension-cache'),
       },
     };
-    const { worker, headers } = await startWorker();
+    const { worker, headers } = await startWorker(
+      new ManagedShellPublisherRegistry({
+        enabled: false,
+        workspaceId: boot.workspaceId,
+      }),
+    );
 
     for (const [route, code] of [
       [MANAGED_SHELL_WORKER_ROUTE, 'managed_shell_invalid'],
@@ -323,6 +333,26 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ code });
     }
+    const registration = await fetch(
+      worker.ready.url + MANAGED_SHELL_PUBLISHER_ROUTE.path,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          protocolVersion: 3,
+          toolResult: MANAGED_TOOL_RESULT_PROTOCOL,
+          sessionId: 'uninstalled-session',
+          publisher: {
+            url: 'http://127.0.0.1:43123/internal/hosted-shell-publisher/v1',
+            token: 'a'.repeat(43),
+          },
+        }),
+      },
+    );
+    expect(registration.status).toBe(409);
+    expect(await registration.json()).toEqual({
+      code: 'managed_runtime_identity_conflict',
+    });
   });
 
   it('shares publication channels across main and legacy listeners with closed identity checks', async () => {

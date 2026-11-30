@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
@@ -82,12 +83,12 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
     }
 
     private static boolean executable(RuntimeProvisionRequest request) {
-        return com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+        return ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
                 .equals(request.getScope().getCapabilityDigest());
     }
 
     private Map<String, Object> extensionConfiguration(RuntimeProvisionRequest request) {
-        return executable(request) ? com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.configuration(
+        return executable(request) ? ManagedExtensionExecutionProfile.configuration(
                 request.getScope().getCapabilityDigest(), extensionCacheDirectory, null) : null;
     }
 
@@ -235,7 +236,8 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
             if (binding == null || !binding.isDrainRequested()) {
                 throw refuse("workspace_close_identity_unverified", "External Workspace drain is not authorized.");
             }
-            if (binding(binding.getRequest()).ephemeral() && !executable(binding.getRequest())) {
+            boolean extensions = executable(binding.getRequest());
+            if (binding(binding.getRequest()).ephemeral() && !extensions) {
                 throw refuse("ephemeral_workspace_recovery_required",
                         "Ephemeral Workspace cannot be remounted.");
             }
@@ -244,9 +246,12 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
             long revision = ((Number) storage.get("registrationRevision")).longValue();
             var stop = transport.stopExternalWorkspaceDrained(binding.getLease(), binding.getRequest(),
                     binding.getProvisionSeed(), revision).toCompletableFuture();
+            // The attested Worker confirms drained only after retiring its extension lifecycle.
+            String mode = extensions
+                    ? ManagedExtensionExecutionProfile.mode(binding.getRequest().getScope().getCapabilityDigest()) : null;
             var receipt = stop.thenApply(ignored -> new RuntimeDrainReceipt(binding.getBindingId(),
                     binding.getGeneration(), binding.getProvisionSeed().getProvisionRequestId(),
-                    binding.getResourceHandle(), Instant.now()));
+                    binding.getResourceHandle(), Instant.now(), mode, extensions ? "process_group" : null));
             receipt.whenComplete((ignored, error) -> {
                 if (receipt.isCancelled()) {
                     stop.cancel(true);

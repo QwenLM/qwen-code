@@ -615,6 +615,7 @@ describe('content-only component degradation', () => {
           name: 'reviewer',
           description: 'Reviews changes',
           systemPrompt: 'Review the changes.',
+          tools: ['web_search'],
         },
       ],
     });
