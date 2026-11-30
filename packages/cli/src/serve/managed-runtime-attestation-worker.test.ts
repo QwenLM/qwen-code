@@ -47,6 +47,8 @@ import {
   MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST,
 } from './managed-extension-profile.js';
 import { MANAGED_SHELL_PUBLISHER_ROUTE } from './managed-shell-publisher.js';
+import { MANAGED_SHELL_WORKER_ROUTE } from './managed-shell-routes.js';
+import { MANAGED_MONITOR_WORKER_ROUTE } from './managed-monitor-routes.js';
 import { WORKSPACE_CAPABILITY_DIGEST } from './managed-workspace-activation.js';
 import { EXTERNAL_PUBLICATION_ROUTES } from './managed-external-publication.js';
 import { MANAGED_TOOL_RESULT_PROTOCOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
@@ -198,6 +200,61 @@ describe('Managed Runtime attestation worker', () => {
     }
     expect(start).not.toHaveBeenCalled();
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps background Shell and monitor disabled for SSH extension workers',
+    async () => {
+      const directory = await mkdtemp(
+        path.join(tmpdir(), 'qwen-ssh-extensions-'),
+      );
+      onTestFinished(() => rm(directory, { recursive: true, force: true }));
+      const workspace = path.join(directory, 'workspace');
+      await mkdir(workspace);
+      const contextBoot: ManagedContextBoot = {
+        ...contextFixtures.boot,
+        mountRoot: workspace,
+        capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+        managedExtensions: {
+          enabled: true,
+          mode: 'developer-process-group',
+          cacheDirectory: path.join(directory, 'cache'),
+        },
+      };
+      const sshRuntime = {
+        verifyStorage: vi.fn().mockResolvedValue(undefined),
+        register: vi.fn(),
+      } as unknown as ManagedSshRuntime;
+      const worker = await startManagedRuntimeAttestationWorker(
+        contextBoot,
+        undefined,
+        undefined,
+        false,
+        sshRuntime,
+      );
+      try {
+        for (const route of [
+          MANAGED_SHELL_WORKER_ROUTE,
+          MANAGED_MONITOR_WORKER_ROUTE,
+        ]) {
+          const response = await fetch(worker.ready.url + route.path, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${contextBoot.token}`,
+              'cache-control': 'no-store',
+              'x-qwen-managed-lease-id': contextBoot.leaseId,
+              'x-qwen-managed-lease-epoch': String(contextBoot.epoch),
+            },
+          });
+          expect(response.status).toBe(501);
+          expect(await response.json()).toEqual({
+            code: 'managed_runtime_profile_unsupported',
+          });
+        }
+      } finally {
+        await worker.close();
+      }
+    },
+  );
 
   it('reads one bounded closed boot payload from stdin', async () => {
     const serialized = JSON.stringify(boot);

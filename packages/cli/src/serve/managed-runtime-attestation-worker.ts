@@ -346,11 +346,7 @@ export async function startManagedRuntimeAttestationWorker(
             )
           : (externalMount ?? csiMount),
         ledger,
-        sshRuntime !== undefined || externalBoot !== undefined,
-        !(
-          externalBoot &&
-          boot.managedExtensions?.mode === 'developer-process-group'
-        ),
+        sshRuntime ? 'ssh' : externalBoot ? 'external' : undefined,
       );
       sshRuntime?.register(app, boot, executor);
       // The main listener mounts the same publication channels as the
