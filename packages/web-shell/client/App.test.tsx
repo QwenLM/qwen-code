@@ -1932,7 +1932,7 @@ vi.mock('./components/dialogs/ModelDialog', async () => {
   return {
     ModelDialog: (props: {
       mode?: string;
-      models?: Array<{ id: string }>;
+      models?: Array<{ id: string; disabled?: boolean }>;
       onSelect?: (id: string) => void;
       currentModelId?: string;
     }) =>
@@ -1940,6 +1940,7 @@ vi.mock('./components/dialogs/ModelDialog', async () => {
         'button',
         {
           'data-testid': 'model-select',
+          'data-models': JSON.stringify(props.models ?? []),
           type: 'button',
           ...(props.currentModelId !== undefined
             ? { 'data-current-model-id': props.currentModelId }
@@ -50452,6 +50453,88 @@ describe('App session callbacks', () => {
     await clickSubmit(container);
     await flush();
     expect(testState.latestSettingsPresentation).toBe(settings);
+  });
+
+  it('shows the inherited image model in the settings picker without marking it disabled', async () => {
+    mockConnection.workspaceCwd = '/workspace';
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/workspace',
+      features: ['workspace_settings'],
+    } as typeof mockWorkspace.capabilities;
+    const selected = 'qwen-subscription:qwen-image-3.0';
+    testState.settings = [
+      {
+        ...voiceSetting(selected),
+        key: 'imageModel',
+        values: { effective: selected, user: selected },
+      },
+    ];
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-imageModel-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(
+      container
+        .querySelector('[data-testid="model-select"]')
+        ?.getAttribute('data-current-model-id'),
+    ).toBe(selected);
+  });
+
+  it('does not mark the current image model unavailable before its catalog request completes', async () => {
+    mockConnection.workspaceCwd = '/workspace';
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/workspace',
+      features: ['workspace_settings'],
+    } as typeof mockWorkspace.capabilities;
+    const selected = 'qwen-subscription:qwen-image-3.0';
+    testState.settings = [
+      {
+        ...voiceSetting(selected),
+        key: 'imageModel',
+        values: { effective: selected, user: selected },
+      },
+    ];
+    const pending = deferred<{ models: [] }>();
+    const scopedClient = {
+      ...mockWorkspace.client.workspaceByCwd('/workspace'),
+      imageModelConfigurations: vi.fn(() => pending.promise),
+    };
+    mockWorkspace.client.workspaceByCwd.mockReturnValue(scopedClient);
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-imageModel-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(scopedClient.imageModelConfigurations).toHaveBeenCalledOnce();
+    const currentRow = () =>
+      (
+        JSON.parse(
+          container
+            .querySelector('[data-testid="model-select"]')
+            ?.getAttribute('data-models') ?? '[]',
+        ) as Array<{ id: string; disabled?: boolean }>
+      ).find((model) => model.id === selected);
+    expect(currentRow()?.disabled).not.toBe(true);
+    await act(async () => pending.resolve({ models: [] }));
+    await flush();
+    expect(currentRow()?.disabled).toBe(true);
   });
 
   it.each([

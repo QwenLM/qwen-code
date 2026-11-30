@@ -3586,6 +3586,7 @@ export function createServeApp(
   });
   if (deps.persistSettings) {
     registerWorkspaceModelsRoutes(app, {
+      workspaceRegistry,
       boundWorkspace: primaryBoundWorkspace,
       env: primaryRuntimeEffectiveEnv,
       baseEnv: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,

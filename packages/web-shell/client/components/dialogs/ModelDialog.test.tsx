@@ -289,3 +289,55 @@ describe('ModelDialog highlight follows the current model', () => {
     expect(activeDescendant()).toBe('model-opt-1');
   });
 });
+
+it('preserves metadata for the advisor use-main-model selection', () => {
+  mount(
+    <ModelDialog
+      mode="advisor"
+      onSelect={vi.fn()}
+      currentModelId=""
+      models={[{ id: '', label: 'Use main model' }]}
+    />,
+  );
+  expect(container!.textContent).toContain('Use main model');
+  expect(container!.textContent).toContain('Modality');
+  expect(container!.textContent).toContain('Context Window');
+});
+
+it('hides metadata for the disabled image selection', () => {
+  mount(
+    <ModelDialog
+      mode="image"
+      onSelect={vi.fn()}
+      currentModelId=""
+      models={[{ id: '', label: 'Disabled' }]}
+    />,
+  );
+  expect(container!.textContent).toContain('Disabled');
+  expect(container!.textContent).not.toContain('API Key');
+  expect(container!.textContent).not.toContain('Modality');
+});
+it('retains an unavailable image selection without offering it for selection', () => {
+  const onSelect = vi.fn();
+  const selected = 'qwen-subscription:qwen-image-3.0';
+  mount(
+    <ModelDialog
+      mode="image"
+      onSelect={onSelect}
+      currentModelId={selected}
+      models={[
+        { id: '', label: 'Disabled' },
+        { id: selected, disabled: true },
+      ]}
+    />,
+  );
+  const current = container!.querySelector<HTMLElement>(
+    '[aria-selected="true"]',
+  )!;
+  expect(current.dataset.modelId).toBe(selected);
+  expect(current.getAttribute('aria-disabled')).toBe('true');
+  expect(current.textContent).toContain('Unavailable');
+  act(() => current.click());
+  expect(onSelect).not.toHaveBeenCalled();
+  expect(container!.textContent).not.toContain('API Key');
+});

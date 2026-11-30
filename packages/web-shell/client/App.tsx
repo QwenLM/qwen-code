@@ -174,7 +174,10 @@ import {
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
 import { TurnCallsProvider } from './turnCallsContext';
-import { useModelConfigurations } from './hooks/useModelConfigurations';
+import {
+  useModelConfigurations,
+  useImageModelConfigurations,
+} from './hooks/useModelConfigurations';
 import { useModelRefresh } from './hooks/useModelRefresh';
 import { MonitorDetailsProvider } from './monitorDetailsContext';
 import { WorkflowDetailsProvider } from './workflowDetailsContext';
@@ -15484,6 +15487,10 @@ export function App({
   });
   const modelConfigurations = useModelConfigurations(projectFeaturesAvailable);
   const reloadModelConfigurations = modelConfigurations.reload;
+  const imageModelConfigurations = useImageModelConfigurations(
+    projectFeaturesAvailable && modelDialogMode === 'image',
+    activeWorkspaceCwd,
+  );
   // useProviders returns a fresh object each render, but its `reload` identity is
   // stable — pull it out so callbacks can depend on the function alone without
   // re-creating on every render (and without an exhaustive-deps warning).
@@ -15704,6 +15711,7 @@ export function App({
     const settings = workspaceSettings.filter(
       (setting) =>
         setting.key !== 'voiceModel' &&
+        (setting.key !== 'imageModel' || sessionIsStandalone) &&
         (!isVisionBridgeSetting(setting.key) ||
           (sessionIsStandalone && setting.key === 'visionModel')),
     );
@@ -15722,8 +15730,9 @@ export function App({
       settings.push(qualifiedVoiceSetting);
     }
     settings.push(
-      ...(qualifiedWorkspaceSettings?.settings.filter((setting) =>
-        isVisionBridgeSetting(setting.key),
+      ...(qualifiedWorkspaceSettings?.settings.filter(
+        (setting) =>
+          isVisionBridgeSetting(setting.key) || setting.key === 'imageModel',
       ) ?? []),
     );
     return settings;
@@ -15736,17 +15745,17 @@ export function App({
     voiceModelSettingsSupported,
     workspaceSettings,
   ]);
-  const writeVisionSetting = useCallback(
+  const writeModelSetting = useCallback(
     async (
       scope: 'workspace' | 'user',
-      key: 'visionModel' | 'visionBridgeTimeoutMs',
+      key: 'visionModel' | 'visionBridgeTimeoutMs' | 'imageModel',
       value: unknown,
     ) => {
       if (
         scope === 'user' ||
         mainVoiceTarget?.route === 'legacy-primary' ||
         // Standalone Settings exposes the primary's workspace model picker.
-        (sessionIsStandalone && key === 'visionModel')
+        (sessionIsStandalone && (key === 'visionModel' || key === 'imageModel'))
       ) {
         return setWorkspaceSetting(scope, key, value);
       }
@@ -15769,8 +15778,8 @@ export function App({
     settings: targetedWorkspaceSettings,
     reload: reloadTargetedWorkspaceSettings,
     setValue: (scope: 'workspace' | 'user', key: string, value: unknown) =>
-      isVisionBridgeSetting(key)
-        ? writeVisionSetting(scope, key, value)
+      isVisionBridgeSetting(key) || key === 'imageModel'
+        ? writeModelSetting(scope, key, value)
         : setWorkspaceSetting(scope, key, value),
     liveSetup: liveSidebarEnabled ? undefined : liveSetup,
   };
@@ -15827,11 +15836,14 @@ export function App({
     modelSettingScope,
     'advisorModel',
   );
-  const currentImageModel = readScopedModelSetting(
-    workspaceSettings,
-    modelSettingScope,
-    'imageModel',
-  );
+  const currentImageModel =
+    readScopedModelSetting(
+      targetedWorkspaceSettings,
+      modelSettingScope,
+      'imageModel',
+    ) ??
+    targetedWorkspaceSettings.find((setting) => setting.key === 'imageModel')
+      ?.values.effective;
   const roleModelsReady =
     !modelConfigurations.loading &&
     !modelConfigurations.error &&
@@ -15873,11 +15885,26 @@ export function App({
           ),
         ]
       : [];
-  const imageModels = modelConfigurations.models.flatMap((model) =>
+  useEffect(() => {
+    if (modelDialogMode !== 'image') return;
+    if (imageModelConfigurations.error)
+      pushToast('error', imageModelConfigurations.error.message);
+    else if (imageModelConfigurations.data?.modelCatalogWarning)
+      pushToast('warning', imageModelConfigurations.data.modelCatalogWarning);
+  }, [
+    modelDialogMode,
+    imageModelConfigurations.data,
+    imageModelConfigurations.error,
+    pushToast,
+  ]);
+  const imageModels = imageModelConfigurations.models.flatMap((model) =>
     model.imageModel
       ? [
           {
             id: model.imageModel,
+            disabled:
+              model.authType === 'qwen-subscription' &&
+              Boolean(imageModelConfigurations.error),
             baseModelId: model.modelId,
             label: model.name ?? model.modelId,
             authType: model.authType,
@@ -20871,13 +20898,13 @@ export function App({
               }
               const update = async () => {
                 if (timeoutMs === undefined) {
-                  await writeVisionSetting(
+                  await writeModelSetting(
                     'workspace',
                     'visionModel',
                     visionModelId,
                   );
                 } else if (!visionModelId) {
-                  await writeVisionSetting(
+                  await writeModelSetting(
                     'workspace',
                     'visionBridgeTimeoutMs',
                     timeoutMs,
@@ -21799,7 +21826,7 @@ export function App({
       selectWelcomeModel,
       openVoiceModelPicker,
       writeVoiceModelForTarget,
-      writeVisionSetting,
+      writeModelSetting,
       mainVoiceTarget,
       reloadQualifiedWorkspaceSettings,
       showContextUsage,
@@ -23180,7 +23207,7 @@ export function App({
       // Model IDs from the picker arrive in ACP format: `modelId(authType)`.
       // Core's resolveVisionModelSelection() expects `authType:modelId`.
       const encoded = encodeVisionModelForSetting(modelId);
-      writeVisionSetting(modelSettingScope, 'visionModel', encoded)
+      writeModelSetting(modelSettingScope, 'visionModel', encoded)
         .then(() => {
           void reloadTargetedWorkspaceSettings().catch((error: unknown) => {
             console.warn(
@@ -23194,7 +23221,7 @@ export function App({
     [
       modelSettingScope,
       reportError,
-      writeVisionSetting,
+      writeModelSetting,
       reloadTargetedWorkspaceSettings,
       t,
       projectFeaturesAvailable,
@@ -23207,15 +23234,23 @@ export function App({
   ) => {
     if (
       !projectFeaturesAvailable ||
-      !roleModelsReady ||
+      (key === 'advisorModel' && !roleModelsReady) ||
       !(
-        key === 'advisorModel' ? advisorModels : [{ id: '' }, ...imageModels]
+        key === 'advisorModel'
+          ? advisorModels
+          : [{ id: '' }, ...imageModels.filter((model) => !model.disabled)]
       ).some((model) => model.id === value)
     )
       return;
     const owner = sessionOwnerGuard.capture();
-    void setWorkspaceSetting(modelSettingScope, key, value)
-      .then((result) => {
+    const save =
+      key === 'imageModel'
+        ? writeModelSetting(modelSettingScope, key, value)
+        : setWorkspaceSetting(modelSettingScope, key, value);
+    void save
+      .then(async (result) => {
+        if (key === 'imageModel' && owner.isCurrent())
+          await reloadTargetedWorkspaceSettings();
         if (owner.isCurrent() && result?.requiresRestart) {
           store.dispatch([
             {
@@ -23257,9 +23292,23 @@ export function App({
   > = {
     voice: voiceModels,
     advisor: advisorModels,
-    image: roleModelsReady
-      ? [{ id: '', label: t('model.disabled') }, ...imageModels]
-      : [],
+    image: [
+      { id: '', label: t('model.disabled') },
+      ...(!imageModelConfigurations.loading &&
+      (imageModelConfigurations.data || imageModelConfigurations.error) &&
+      typeof currentImageModel === 'string' &&
+      currentImageModel &&
+      !imageModels.some((model) => model.id === currentImageModel)
+        ? [
+            {
+              id: currentImageModel,
+              label: currentImageModel.split('\0')[0],
+              disabled: true,
+            },
+          ]
+        : []),
+      ...imageModels,
+    ],
   };
   const modelDialogCurrent: Partial<Record<ModelDialogMode, string>> = {
     voice: currentVoiceModel,
@@ -24560,16 +24609,12 @@ export function App({
                 }
                 models={modelDialogModels[modelDialogMode]}
                 loading={
-                  (modelDialogMode === 'advisor' && providersState.loading) ||
-                  ((modelDialogMode === 'advisor' || modelDialogMode === 'image') &&
-                    modelConfigurations.loading)
+                  modelDialogMode === 'advisor' && (providersState.loading || modelConfigurations.loading)
                 }
                 error={
                   modelDialogMode === 'advisor'
                     ? providersState.error ?? modelConfigurations.error
-                    : modelDialogMode === 'image'
-                      ? modelConfigurations.error
-                      : undefined
+                    : undefined
                 }
                 filterModel={
                   modelDialogMode === 'main' ? mainModelFilter : undefined
@@ -25837,8 +25882,10 @@ export function App({
                           // flags, so it never runs for the approvalMode dialog
                           // and would leave a stale scope behind.
                           if (key === 'advisorModel' || key === 'imageModel') {
-                            void reloadModelConfigurations();
-                            if (key === 'advisorModel') void reloadProviders();
+                            if (key === 'advisorModel') {
+                              void reloadModelConfigurations();
+                              void reloadProviders();
+                            }
                             setModelSettingScope(scope);
                             setModelDialogMode(
                               key === 'advisorModel' ? 'advisor' : 'image',

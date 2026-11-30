@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { buildImageModelSettingsWrites } from './model-configuration.js';
 import {
   assertExecutionSandboxSupported,
   readOperatorSandboxSettings,
@@ -6450,7 +6451,15 @@ async function runQwenServeImpl(
         assertGenerationOpen?.();
         const fresh = loadSettingsForPersistence(workspace);
         assertGenerationOpen?.();
-        fresh.setValue(scope, key, value, assertGenerationOpen);
+        if (key === 'imageModel') {
+          fresh.setValues(
+            buildImageModelSettingsWrites(fresh, scope, value),
+            undefined,
+            assertGenerationOpen,
+          );
+        } else {
+          fresh.setValue(scope, key, value, assertGenerationOpen);
+        }
         return fresh;
       });
     const persistSettingsFn = (
