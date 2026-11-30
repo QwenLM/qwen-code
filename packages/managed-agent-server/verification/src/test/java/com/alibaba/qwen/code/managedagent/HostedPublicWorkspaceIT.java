@@ -550,24 +550,23 @@ class HostedPublicWorkspaceIT {
         var samples = new ConcurrentHashMap<String, List<Long>>();
         var sessions = new ArrayList<String>();
         for (int index = 0; index < (firstPlacement ? 0 : concurrency); index++) {
-            sessions.add(latencySession(index % 2 == 0 ? port : replicaPort, "s" + index));
+            sessions.add(latencySession(port, "s" + index));
         }
         var streams = new ArrayList<LatencyEvents>();
         try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
-            for (int index = 0; index < sessions.size(); index++) {
-                int writer = index % 2 == 0 ? port : replicaPort;
-                streams.add(new LatencyEvents(writer == port ? replicaPort : port, sessions.get(index)));
+            // Writes go to the Java whose embedded Runtime Broker both Harnesses use; events are read from the other.
+            for (String session : sessions) {
+                streams.add(new LatencyEvents(replicaPort, session));
             }
             var setup = new ArrayList<Future<?>>();
             for (int index = 0; index < sessions.size(); index++) {
-                int writer = index % 2 == 0 ? port : replicaPort;
                 String session = sessions.get(index);
                 LatencyEvents events = streams.get(index);
                 setup.add(workers.submit(() -> {
                     if (pullQuestion) {
-                        holdByClaim(writer, session, samples);
+                        holdByClaim(port, session, samples);
                     } else {
-                        latencyText(writer, events, session, "P3_TEXT_" + session.substring(0, 8), null);
+                        latencyText(port, events, session, "P3_TEXT_" + session.substring(0, 8), null);
                     }
                     return null;
                 }));
@@ -587,13 +586,12 @@ class HostedPublicWorkspaceIT {
             long started = System.nanoTime();
             var load = new ArrayList<Future<?>>();
             for (int index = 0; index < sessions.size(); index++) {
-                int writer = index % 2 == 0 ? port : replicaPort;
                 String session = sessions.get(index);
                 LatencyEvents events = streams.get(index);
                 String name = "s" + index;
                 load.add(workers.submit(() -> {
                     for (int round = 0; round < rounds; round++) {
-                        latencyRound(writer, events, session, "_" + name + "r" + round, samples);
+                        latencyRound(port, events, session, "_" + name + "r" + round, samples);
                     }
                     return null;
                 }));
@@ -606,12 +604,11 @@ class HostedPublicWorkspaceIT {
                 for (int wave = 0; wave < rounds; wave++) {
                     var created = new ArrayList<Future<?>>();
                     for (int index = 0; index < concurrency; index++) {
-                        int writer = index % 2 == 0 ? port : replicaPort;
                         String name = "n" + wave + "x" + index;
                         created.add(workers.submit(() -> {
-                            String session = latencySession(writer, name);
-                            try (var events = new LatencyEvents(writer == port ? replicaPort : port, session)) {
-                                long accepted = latencyText(writer, events, session, "P3_TEXT_" + name, samples);
+                            String session = latencySession(port, name);
+                            try (var events = new LatencyEvents(replicaPort, session)) {
+                                long accepted = latencyText(port, events, session, "P3_TEXT_" + name, samples);
                                 if (firstPlacement) {
                                     assertThat(latencyClaims).as("claim of %s: %s", session, jdbc.queryForMap(
                                             "SELECT harness_instance_id, harness_placement_epoch, is_harness_pull_held,"
@@ -3956,9 +3953,6 @@ class HostedPublicWorkspaceIT {
             int targetPort = !successor ? port : firstPlacement
                     ? successorPolls.getAndIncrement() % 2 == 0 ? replicaPort : port
                     : retryLostClaim ? port : replicaPort;
-            if (successor) {
-                successorPollTargets.add(targetPort);
-            }
             var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + targetPort + WORK_POLL))
                     .timeout(Duration.ofSeconds(25))
                     .header("Authorization", exchange.getRequestHeaders().getFirst("Authorization"))
@@ -3966,6 +3960,10 @@ class HostedPublicWorkspaceIT {
                     .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(poll))).build();
             var reply = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
             assertThat(reply.statusCode()).isEqualTo(200);
+            if (successor && poll.has("capabilities") && poll.path("freeSlots").asInt() > 0) {
+                // That replica has now recorded B as a poller that can take a new Session.
+                successorPollTargets.add(targetPort);
+            }
             JsonNode payload = json.readTree(reply.body());
             var claims = payload.path("claims");
             if (successor && latency) {
