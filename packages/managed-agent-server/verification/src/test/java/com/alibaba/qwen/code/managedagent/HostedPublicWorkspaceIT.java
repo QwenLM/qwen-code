@@ -4048,6 +4048,11 @@ class HostedPublicWorkspaceIT {
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, reply.body().length);
             exchange.getResponseBody().write(reply.body());
+        } catch (IOException failure) {
+            // In the latency baseline, a peer that gave up is counted by the operation that waited on it.
+            if (!latency) {
+                modelFailure.compareAndSet(null, failure);
+            }
         } catch (Exception | AssertionError failure) {
             modelFailure.compareAndSet(null, failure);
         }
@@ -4086,6 +4091,11 @@ class HostedPublicWorkspaceIT {
             exchange.sendResponseHeaders(reply.statusCode(), reply.body().length == 0 ? -1 : reply.body().length);
             if (reply.body().length > 0) {
                 exchange.getResponseBody().write(reply.body());
+            }
+        } catch (IOException failure) {
+            // In the latency baseline, a peer that gave up is counted by the operation that waited on it.
+            if (!latency) {
+                modelFailure.compareAndSet(null, failure);
             }
         } catch (Exception | AssertionError failure) {
             modelFailure.compareAndSet(null, failure);
@@ -4160,6 +4170,11 @@ class HostedPublicWorkspaceIT {
             });
             exchange.sendResponseHeaders(response.statusCode(), response.body().length);
             exchange.getResponseBody().write(response.body());
+        } catch (IOException error) {
+            // In the latency baseline, a peer that gave up is counted by the operation that waited on it.
+            if (!latency) {
+                modelFailure.compareAndSet(null, error);
+            }
         } catch (Exception | AssertionError error) {
             modelFailure.compareAndSet(null, error);
         } finally {
