@@ -41,10 +41,9 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/memory-import.ts',
     {
       reason:
-        'Import refuses process-global legacy memory path overrides because native memory readers still consume them, even if a runtime overlay clears them. Project scope uses the selected runtime snapshot; only parent-process runtimes without a snapshot use the process environment.',
+        'Import refuses process-global legacy memory path overrides because native memory readers still consume them, even if a runtime overlay clears them.',
       accesses: {
         'computed:key': 1,
-        'key:QWEN_CODE_MEMORY_PROJECT_SCOPE': 1,
       },
     },
   ],
@@ -52,9 +51,21 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/hosted-harness-contract.ts',
     {
       reason:
-        'The Hosted lifecycle v2 profile advertisement and pool instance identity are process-scoped deployment contracts fixed when the daemon contract is created.',
+        'The Hosted lifecycle v2 profile advertisement, pool instance identity and work-poll opt-in are process-scoped deployment contracts fixed when the daemon contract is created.',
       accesses: {
         'computed:HOSTED_LIFECYCLE_V2_PROFILES_ENV': 1,
+        'computed:HOSTED_HARNESS_WORK_URL_ENV': 1,
+        'key:QWEN_HOSTED_HARNESS_INSTANCE_ID': 1,
+      },
+    },
+  ],
+  [
+    'packages/cli/src/serve/hosted-harness-profile.ts',
+    {
+      reason:
+        'The Hosted work-poll startup checks read the process-scoped work URL and pool instance identity once per launch.',
+      accesses: {
+        'computed:HOSTED_HARNESS_WORK_URL_ENV': 1,
         'key:QWEN_HOSTED_HARNESS_INSTANCE_ID': 1,
       },
     },
@@ -532,6 +543,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:OPENAI_API_KEY': 2,
         'key:OPENAI_BASE_URL': 2,
         'key:OPENAI_MODEL': 2,
+        'key:OPENAI_WIRE_API': 2,
         'key:PATH': 2,
         'key:PYTHONPATH': 2,
         'key:QWEN_CODE_INTEGRATION_TEST': 1,
@@ -541,6 +553,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_CODE_WARNINGS_FILE': 2,
         'key:QWEN_CODE_SCRUB_ELECTRON_RUN_AS_NODE': 1,
         'key:QWEN_CODE_TEST_VAR': 2,
+        'key:QWEN_MODEL': 2,
         'key:QWEN_SANDBOX_PROXY_COMMAND': 2,
         'key:SANDBOX_ENV': 2,
         'key:SANDBOX_FLAGS': 2,
@@ -604,8 +617,9 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'The collaboration opt-in is read once at daemon startup and is process-scoped ' +
         'by design: it governs work no session owns (the dispatch timer and Host ' +
         'transport routes), so it cannot be a per-session setting. ' +
-        'The Hosted pool instance setting is captured once when the server installs its process-scoped private routes.',
+        'The Hosted pool instance and work-poll settings are captured once when the server installs its process-scoped private routes.',
       accesses: {
+        'computed:HOSTED_HARNESS_WORK_URL_ENV': 1,
         whole: 1,
         'key:QWEN_CODE_ENABLE_AGENT_COLLABORATION': 1,
         'key:QWEN_HOSTED_HARNESS_INSTANCE_ID': 1,

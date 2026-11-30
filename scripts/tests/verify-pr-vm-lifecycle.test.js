@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildExecutionRecord,
+  inspectPidIdentity,
   inspectPidState,
   isPathWithinApprovedRoots,
   reapOwnership,
@@ -28,6 +29,7 @@ import {
   writeExecutionRecordAndBoundary,
   writeOwnershipRecord,
 } from '../../scripts/verify-pr-vm-lifecycle.mjs';
+import { reapedPid } from './reaped-pid.js';
 
 const LIFECYCLE_SCRIPT = fileURLToPath(
   new URL('../../scripts/verify-pr-vm-lifecycle.mjs', import.meta.url),
@@ -113,8 +115,8 @@ function makeFirecrackerMeta(overrides = {}) {
     launchPolicyDigest: SHA('2'),
     kernelDigest: SHA('3'),
     rootfsDigest: SHA('4'),
-    supervisorPid: 999901,
-    workerPid: 999902,
+    supervisorPid: reapedPid(),
+    workerPid: reapedPid(),
     workerExe: '/firecracker-v1.18.0-aarch64',
     workerExitEvidence: 'absent',
     ...overrides,
@@ -429,7 +431,7 @@ describe('verify-pr-vm-lifecycle reap', () => {
         backend: 'firecracker',
         vmmUid: targetUid,
         expectedExeTokens: [exeName],
-        worker: { pid: 999999, expectedExeTokens: [exeName] },
+        worker: { pid: reapedPid(), expectedExeTokens: [exeName] },
       });
       const rep1 = reapOwnership(own1, { approvedRoots: [root], graceMs: 100 });
       expect(rep1.errors).toEqual([]);
@@ -464,7 +466,7 @@ describe('verify-pr-vm-lifecycle reap', () => {
         backend: 'firecracker',
         vmmUid: targetUid,
         expectedExeTokens: [exeName],
-        worker: { pid: 999998, expectedExeTokens: [exeName] },
+        worker: { pid: reapedPid(), expectedExeTokens: [exeName] },
       });
       const rep3 = reapOwnership(own3, { approvedRoots: [root], graceMs: 100 });
       expect(rep3.status).toBe('failed');
@@ -482,7 +484,7 @@ describe('verify-pr-vm-lifecycle reap', () => {
         backend: 'firecracker',
         vmmUid: targetUid,
         expectedExeTokens: [exeName],
-        worker: { pid: 999997, expectedExeTokens: [exeName] },
+        worker: { pid: reapedPid(), expectedExeTokens: [exeName] },
       });
       const rep4 = reapOwnership(own4, { approvedRoots: [root], graceMs: 100 });
       expect(rep4.status).toBe('reaped');
@@ -564,7 +566,7 @@ describe('verify-pr-vm-lifecycle finalize -> verify-pr-check end-to-end', () => 
         ],
         { encoding: 'utf8' },
       );
-      expect(fin.status).toBe(0);
+      expect(fin.status, fin.stderr || fin.stdout).toBe(0);
       const finOut = JSON.parse(fin.stdout);
       expect(finOut.ok).toBe(true);
       expect(finOut.boundary.mode).toBe(expectedMode);
@@ -587,7 +589,7 @@ describe('verify-pr-vm-lifecycle finalize -> verify-pr-check end-to-end', () => 
         ],
         { encoding: 'utf8' },
       );
-      expect(chk.status).toBe(0);
+      expect(chk.status, chk.stderr).toBe(0);
       expect(chk.stdout).toMatch(/ok: verdict=merge-ready/);
     }
   });
@@ -699,4 +701,157 @@ describe('verify-pr-vm-lifecycle finalize -> verify-pr-check end-to-end', () => 
     expect(trunc.errors.join('\n')).toMatch(/outputStatus must be "complete"/);
     expect(existsSync(join(artifactDir, 'boundary.json'))).toBe(false);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'treats an unwaited zombie (<defunct>) worker PID as absent in inspectPidIdentity and reapOwnership without weakening live mismatch checks',
+    async () => {
+      const holder = spawn(
+        'python3',
+        [
+          '-u',
+          '-c',
+          [
+            'import os, sys, time',
+            'pid = os.fork()',
+            'if pid == 0:',
+            '    os._exit(0)',
+            'print(pid, flush=True)',
+            'time.sleep(30)',
+          ].join('\n'),
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      children.push(holder);
+
+      const zombiePid = await new Promise((resolve, reject) => {
+        let buf = '';
+        holder.stdout.on('data', (chunk) => {
+          buf += chunk.toString('utf8');
+          const nl = buf.indexOf('\n');
+          if (nl !== -1) resolve(Number(buf.slice(0, nl).trim()));
+        });
+        holder.once('exit', (code) =>
+          reject(new Error(`zombie holder exited early: ${code}`)),
+        );
+      });
+      expect(Number.isInteger(zombiePid) && zombiePid > 1).toBe(true);
+
+      // Wait briefly for the forked child to enter true OS zombie state.
+      const deadline = Date.now() + 3_000;
+      let st = inspectPidState(zombiePid);
+      while (!st.zombie && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+        st = inspectPidState(zombiePid);
+      }
+      expect(st).toEqual({ alive: false, zombie: true });
+      expect(inspectPidIdentity(zombiePid)).toBeNull();
+
+      const root = makeTmpDir('verify-pr-zombie-reap-');
+      const ownershipPath = join(root, 'ownership.json');
+      writeOwnershipRecord(ownershipPath, {
+        schemaVersion: 'verify-pr-ownership-v1',
+        runId: 'zombie-reap-01',
+        backend: 'vfkit',
+        worker: { pid: zombiePid, expectedExeTokens: ['vfkit'] },
+      });
+      const rep = reapOwnership(ownershipPath, { approvedRoots: [root] });
+      expect(rep.status).toBe('reaped');
+      expect(rep.errors).toEqual([]);
+      expect(rep.processes).toContainEqual({
+        label: 'worker',
+        pid: zombiePid,
+        action: 'already-absent',
+      });
+
+      // Control: a genuinely live process with mismatched exe still fails closed.
+      const liveMismatch = spawnSleeper('zombie-control-mismatch');
+      const mismatchOwnership = join(root, 'mismatch-ownership.json');
+      writeOwnershipRecord(mismatchOwnership, {
+        schemaVersion: 'verify-pr-ownership-v1',
+        runId: 'zombie-reap-02',
+        backend: 'vfkit',
+        worker: { pid: liveMismatch.pid, expectedExeTokens: ['vfkit'] },
+      });
+      const mismatchRep = reapOwnership(mismatchOwnership, {
+        approvedRoots: [root],
+      });
+      expect(mismatchRep.status).toBe('failed');
+      expect(mismatchRep.errors.join('\n')).toMatch(
+        new RegExp(`pid-identity-mismatch:worker:${liveMismatch.pid}:`),
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'treats a worker that dies between identity and the liveness recheck as already absent (both guards)',
+    () => {
+      const root = makeTmpDir('verify-pr-live-dead-guard-');
+      const live = spawn(
+        process.execPath,
+        ['-e', 'setTimeout(() => {}, 60000); /* guard-live-dead */'],
+        { stdio: 'ignore', detached: true },
+      );
+      children.push(live);
+      let calls = 0;
+      const probes = {
+        state: () => {
+          calls += 1;
+          return calls === 1
+            ? { alive: true, zombie: false }
+            : { alive: false, zombie: false };
+        },
+        identity: () => ({
+          exe: 'foreign-process',
+          cmdline: 'foreign-process',
+        }),
+      };
+
+      // Guard 1: a process group is recorded, so the first mismatch branch runs.
+      const grouped = join(root, 'grouped.json');
+      writeOwnershipRecord(grouped, {
+        schemaVersion: 'verify-pr-ownership-v1',
+        runId: 'guard-grouped',
+        backend: 'vfkit',
+        worker: {
+          pid: live.pid,
+          expectedExeTokens: ['vfkit'],
+          processGroupId: live.pid,
+        },
+      });
+      const groupedRep = reapOwnership(grouped, {
+        approvedRoots: [root],
+        probes,
+      });
+      expect(groupedRep.status).toBe('reaped');
+      expect(groupedRep.errors).toEqual([]);
+      expect(groupedRep.processes).toContainEqual({
+        label: 'worker',
+        pid: live.pid,
+        action: 'already-absent',
+      });
+      // The guard must return before the process-group kill path.
+      expect(inspectPidState(live.pid).alive).toBe(true);
+
+      // Guard 2: no process group, so the later mismatch branch runs.
+      calls = 0;
+      const plain = join(root, 'plain.json');
+      writeOwnershipRecord(plain, {
+        schemaVersion: 'verify-pr-ownership-v1',
+        runId: 'guard-plain',
+        backend: 'vfkit',
+        worker: { pid: live.pid, expectedExeTokens: ['vfkit'] },
+      });
+      const plainRep = reapOwnership(plain, {
+        approvedRoots: [root],
+        probes,
+      });
+      expect(plainRep.status).toBe('reaped');
+      expect(plainRep.errors).toEqual([]);
+      expect(plainRep.processes).toContainEqual({
+        label: 'worker',
+        pid: live.pid,
+        action: 'already-absent',
+      });
+    },
+  );
 });

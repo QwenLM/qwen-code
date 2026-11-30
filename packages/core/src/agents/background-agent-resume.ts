@@ -1996,7 +1996,11 @@ export class BackgroundAgentResumeService {
         );
 
         const typedStopOutput = stopHookOutput as StopHookOutput | undefined;
-        if (!typedStopOutput?.isBlockingDecision()) {
+        const continuation = typedStopOutput?.getContinuationReason();
+        if (
+          continuation === undefined ||
+          subagent.getTerminateMode() === AgentTerminateMode.HOOK_STOPPED
+        ) {
           return undefined;
         }
 
@@ -2012,10 +2016,7 @@ export class BackgroundAgentResumeService {
         }
 
         const continueContext = new ContextState();
-        continueContext.set(
-          'task_prompt',
-          typedStopOutput.getEffectiveReason(),
-        );
+        continueContext.set('task_prompt', continuation);
         continueContext.set('hook_context', '');
         await subagent.execute(continueContext, signal, {
           resetStats: false,

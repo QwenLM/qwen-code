@@ -157,6 +157,18 @@ describe('buildAgentContentGeneratorConfig', () => {
   });
 
   describe('same-provider, bare model ID, no registry match', () => {
+    it('uses the known window when switching to a model without a registry entry', () => {
+      const result = buildOver('deepseek-r1', { authType: 'openai' });
+
+      expect(result.contextWindowSize).toBe(131_072);
+    });
+
+    it('keeps the configured window when reusing the parent model without a registry entry', () => {
+      const result = buildOver(parentConfig.model, { authType: 'openai' });
+
+      expect(result.contextWindowSize).toBe(parentConfig.contextWindowSize);
+    });
+
     it('leaves an unknown target window unset and retains other parent generation settings', () => {
       const result = buildOver('custom-model', { authType: 'openai' });
 
