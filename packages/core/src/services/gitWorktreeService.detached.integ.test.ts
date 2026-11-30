@@ -15,6 +15,7 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 import { GitWorktreeService } from './gitWorktreeService.js';
 
 function git(cwd: string, ...args: string[]): string {
@@ -124,6 +125,59 @@ describe('GitWorktreeService — detached managed worktrees', () => {
     expect(result.branchPreserved).toBeFalsy();
     await expect(fs.lstat(worktree.path)).rejects.toThrow();
   });
+
+  it('lets Git refuse a clean-only removal after a new file appears', async () => {
+    const slug = 'sess-dirty-remove';
+    const { worktree } = await service.createUserWorktree(slug, 'main');
+    const report = path.join(worktree!.path, 'late.csv');
+    await fs.writeFile(report, 'count\n7\n');
+
+    const result = await service.removeUserWorktree(slug, {
+      deleteBranch: true,
+      requireCleanWorktree: true,
+    });
+
+    expect(result.success).toBe(false);
+    expect(await fs.readFile(report, 'utf8')).toBe('count\n7\n');
+    expect(
+      git(repoRoot, 'branch', '--list', worktree!.branch).trim(),
+    ).toContain(worktree!.branch);
+  });
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'finishes branch cleanup when Git removes the checkout before reporting an error',
+    async () => {
+      const slug = 'sess-partial-remove';
+      const { worktree } = await service.createUserWorktree(slug, 'main');
+      // A temporarily unavailable sibling still owns its Git registration.
+      const sibling = await createDetached('sess-offline');
+      const offline = path.join(repoParent, 'offline');
+      await fs.rename(sibling.path, offline);
+      const admin = path.join(repoRoot, '.git', 'worktrees');
+      const { mode } = await fs.stat(admin);
+      await fs.chmod(admin, 0o555);
+      try {
+        const result = await service.removeUserWorktree(slug, {
+          deleteBranch: true,
+          requireCleanWorktree: true,
+        });
+        await expect(fs.lstat(worktree!.path)).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+        expect(result).toMatchObject({
+          success: true,
+          deletedBranch: worktree!.branch,
+        });
+        expect(git(repoRoot, 'branch', '--list', worktree!.branch)).toBe('');
+      } finally {
+        await fs.chmod(admin, mode);
+        await fs.rename(offline, sibling.path);
+      }
+      expect(git(sibling.path, 'rev-parse', 'HEAD')).toBe(
+        git(repoRoot, 'rev-parse', 'HEAD'),
+      );
+    },
+  );
 
   it('hasUnmergedWorktreeCommits judges a detached worktree by HEAD', async () => {
     const worktree = await createDetached('sess-unmerged');

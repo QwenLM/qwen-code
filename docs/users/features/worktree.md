@@ -179,7 +179,9 @@ The `agent` tool accepts an optional `isolation: "worktree"` parameter. When set
   ```
   Review the diff and merge or delete it manually.
 
-An ignored report keeps the worktree and its branch, including when the agent writes it into a submodule directory that Git has never initialized. Ignored output in `target/`, `build/`, `.next/` or `__pycache__/` can also keep the worktree. Save reports outside disposable build directories. Cleanup can remove ignored output under a root `dist/`, `coverage/` or `node_modules/`, and under a nested directory of the same name when Git marks the directory itself as ignored (for example, `packages/app/dist/`).
+An ignored report keeps the worktree and its branch, including when the agent writes it into a submodule directory that Git has never initialized. Ignored output in `target/`, `build/`, `.next/` or `__pycache__/` can also keep the worktree. The startup sweep keeps the checkout and its branch for as long as that content remains, even past the 30-day cutoff. To reclaim the space, copy out any reports you want to keep, then manually remove the worktree and its temporary branch.
+
+Save reports outside disposable build directories. Cleanup can remove ignored output under a root `dist/`, `coverage/` or `node_modules/`, and under a nested directory of the same name when Git marks the directory itself as ignored (for example, `packages/app/dist/`).
 
 Two constraints:
 

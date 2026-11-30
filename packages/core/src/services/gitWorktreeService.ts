@@ -761,9 +761,8 @@ export async function worktreeHasPopulatedGitlink(
 }
 
 /**
- * The one "is there work here?" predicate for every path that destroys a
- * worktree checkout: Agent and Workflow completion, the CLI startup sweep
- * and the daemon's orphan reaper.
+ * Checks for work before automatic cleanup at Agent or Workflow completion,
+ * during the CLI startup sweep, and in the daemon's orphan reaper.
  *
  * All status probes include `--ignored=matching`. A reaper normally uses
  * `--untracked-files=normal`. With a recorded carried overlay it uses
@@ -830,15 +829,20 @@ export async function worktreeHasWork(
   }
   try {
     await fs.access(path.join(worktreePath, '.git'));
-    const { stdout, stderr } = await runGitCapture(worktreePath, [
-      ...NO_EXEC_CONFIG,
-      '--no-optional-locks',
-      'status',
-      '--porcelain',
-      completion ? '--untracked-files=all' : '--untracked-files=normal',
-      '--ignored=matching',
-      ...(completion ? ['-z'] : []),
-    ]);
+    const { stdout, stderr } = await runGitCapture(
+      worktreePath,
+      [
+        ...NO_EXEC_CONFIG,
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        completion ? '--untracked-files=all' : '--untracked-files=normal',
+        '--ignored=matching',
+        ...(completion ? ['-z'] : []),
+      ],
+      undefined,
+      completion ? 64 * 1024 * 1024 : undefined,
+    );
     // `git status` reports a directory it cannot open as a stderr warning
     // with exit 0, so that content is absent from stdout with no line to
     // preserve it — the one read error that arrives without rejecting.
@@ -1054,6 +1058,8 @@ async function worktreeEntryWaiver(
   entry: string,
   cleanup: 'reaper' | 'agent-completion',
 ): Promise<string | null> {
+  // A replacement character may stand for bytes that were lost in decoding.
+  if (entry.includes('\uFFFD')) return null;
   // A newly finished agent must surface every ordinary untracked entry.
   const reapUntracked = cleanup === 'reaper' && status === '??';
   if (status !== '!!' && !reapUntracked) return null;
@@ -1109,6 +1115,7 @@ async function isSymlinkEntry(
     // link accounts for every entry in it.
     let sawLink = false;
     for (const child of await fs.readdir(absolute, { withFileTypes: true })) {
+      if (child.name.includes('\uFFFD')) return false;
       if (!child.isSymbolicLink()) {
         if (!includeNestedDirectories || !child.isDirectory()) return false;
         if (!(await isSymlinkEntry(absolute, child.name, true))) return false;
@@ -3088,7 +3095,26 @@ export class GitWorktreeService {
     } catch (error) {
       // Git can still refuse removal (e.g. a new tracked edit since the
       // completion check). A filesystem fallback would bypass that refusal.
-      if (requireCleanWorktree) return { success: false, error: String(error) };
+      if (requireCleanWorktree) {
+        try {
+          await fs.lstat(worktreePath);
+          return { success: false, error: String(error) };
+        } catch (statError) {
+          if (!isNodeError(statError) || statError.code !== 'ENOENT') {
+            return {
+              success: false,
+              error: `${error}; cannot inspect ${worktreePath}: ${statError}`,
+            };
+          }
+        }
+        // Git can unlink the checkout before failing to remove its admin
+        // directory. Continue with branch cleanup and leave stale registrations
+        // to Git maintenance: pruning here would also affect other worktrees.
+        debugLogger.warn(
+          `Git reported an error after removing ${worktreePath}: ${error}`,
+        );
+        return { success: true };
+      }
       // Try to remove the directory manually if git worktree remove fails
       try {
         await fs.rm(worktreePath, { recursive: true, force: true });
