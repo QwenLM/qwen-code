@@ -246,6 +246,7 @@ class ManagedApprovalSelectionTest {
                 mvc.perform(
                                 post(BASE + "/sessions/create")
                                         .header(TenantContextFilter.HEADER, tenant)
+                                        .principal(actor(tenant))
                                         .contentType(MediaType.APPLICATION_JSON)
                                         .content(
                                                 "{\"agentId\":\"qwen-code\",\"idempotencyKey\":\"legacy\"}"))
@@ -257,6 +258,7 @@ class ManagedApprovalSelectionTest {
         mvc.perform(
                         post(BASE + "/sessions/get")
                                 .header(TenantContextFilter.HEADER, tenant)
+                                .principal(actor(tenant))
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content("{\"sessionId\":\"" + legacyId + "\"}"))
                 .andExpect(status().isOk())

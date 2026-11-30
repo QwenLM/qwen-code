@@ -13,7 +13,12 @@ public interface HarnessPlacementStore {
             String instanceId, String bootId, long epoch, String state) {
     }
 
-    public record Claim(Placement placement, long reservedUntil) {
+    /** {@code hasHead}: whether the Session has a managed head to load; without one the claim is placement-only. */
+    public record Claim(Placement placement, long reservedUntil, boolean hasHead) {
+    }
+
+    /** A claim candidate; its placement has no instance when the Session has never been placed. */
+    public record Candidate(Placement placement, boolean hasHead) {
     }
 
     /**
@@ -52,8 +57,8 @@ public interface HarnessPlacementStore {
     public long recordDemand(String tenant, String session);
 
     /**
-     * Takes over the placement for a poller and reserves the new placement for that poller alone; a pull-held claim
-     * is then reached only through the poller's own poll.
+     * Takes over the placement, or places a Session never placed, for a poller and reserves the new placement for
+     * that poller alone; a pull-held claim is then reached only through the poller's own poll.
      */
     public Claim claim(String tenant, String session, Placement expected, String instance, String boot,
             boolean pullHeld);
@@ -63,6 +68,9 @@ public interface HarnessPlacementStore {
 
     /** Placed Sessions with claim demand, no live reservation and no live writer, oldest demand first. */
     public List<Placement> findClaimCandidates(int limit);
+
+    /** The candidates of a poller that can take a placement-only claim: also Sessions never placed. */
+    public List<Candidate> findFirstPlacementCandidates(int limit);
 
     /** Live claims that this instance and boot have not yet consumed by acquiring a writer. */
     public List<Claim> findReservedClaims(String instance, String boot, int limit);
