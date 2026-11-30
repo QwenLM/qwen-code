@@ -1827,23 +1827,6 @@ jobs:
 
           configure_qwen_network
 
-          if [ "$UNTRUSTED_PR" = 'true' ]; then
-            chmod 755 "$PROXY_BIN"
-            AGENT_WORKSPACE="$TMPDIR/workspace"
-            git clone --shared -- "$GITHUB_WORKSPACE" "$AGENT_WORKSPACE"
-            git -C "$AGENT_WORKSPACE" remote set-url origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
-            mkdir -p "$QWEN_HOME"
-            chown -R review-agent:review-agent "$QWEN_HOME" "$TMPDIR"
-            IFS=: read -r -a root_path_dirs <<< "$PATH"
-            for protected_path in "$PROXY_BIN" "$GITHUB_WORKSPACE" "$(dirname "$GITHUB_WORKSPACE")" "$RUNNER_TEMP" \
-              "$GITHUB_OUTPUT" "$GITHUB_ENV" "$GITHUB_PATH" "$GITHUB_STEP_SUMMARY" \
-              "$(dirname "$GITHUB_OUTPUT")" /var/run/docker.sock "${root_path_dirs[@]}"; do
-              if runuser -u review-agent -- test -w "$protected_path"; then
-                fail "Fork agent can write to a protected runner path: $protected_path"
-              fi
-            done
-          fi
-
           # Bind-mount $TMPDIR over /tmp on self-hosted runners so agents that
           # hardcode /tmp/* paths write to NVMe scratch instead of exhausting
           # the host's 1M-inode /tmp tmpfs. Omit --die-with-parent (PDEATHSIG
@@ -1893,6 +1876,23 @@ jobs:
           }
 
           configure_review_tmp_isolation
+
+          if [ "$UNTRUSTED_PR" = 'true' ]; then
+            chmod 755 "$PROXY_BIN"
+            AGENT_WORKSPACE="$TMPDIR/workspace"
+            git clone --shared -- "$GITHUB_WORKSPACE" "$AGENT_WORKSPACE"
+            git -C "$AGENT_WORKSPACE" remote set-url origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+            mkdir -p "$QWEN_HOME"
+            chown -R review-agent:review-agent "$QWEN_HOME" "$TMPDIR"
+            IFS=: read -r -a root_path_dirs <<< "$PATH"
+            for protected_path in "$PROXY_BIN" "$GITHUB_WORKSPACE" "$(dirname "$GITHUB_WORKSPACE")" "$RUNNER_TEMP" \
+              "$GITHUB_OUTPUT" "$GITHUB_ENV" "$GITHUB_PATH" "$GITHUB_STEP_SUMMARY" \
+              "$(dirname "$GITHUB_OUTPUT")" /var/run/docker.sock "${root_path_dirs[@]}"; do
+              if runuser -u review-agent -- test -w "$protected_path"; then
+                fail "Fork agent can write to a protected runner path: $protected_path"
+              fi
+            done
+          fi
 
           case "$TIMEOUT_MINUTES" in
             ''|*[!0-9]*)

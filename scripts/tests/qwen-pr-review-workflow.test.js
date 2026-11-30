@@ -10158,7 +10158,11 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
     );
     expect(res.bwrapLines[1]).toMatch(
       new RegExp(
-        `^--dev-bind / / --bind ${res.scratch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} /tmp --chdir ${res.workDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} --setenv TMPDIR ${res.scratch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} -- .*timeout --kill-after=10s \\d+s qwen `,
+        // The inner timeout leads the agent launch (`AGENT_LAUNCH`: `env -u …`
+        // or `runuser -u review-agent -- env -i …`), which execs qwen — the
+        // fork credential isolation wraps the same invocation the isolation
+        // timeout bounds.
+        `^--dev-bind / / --bind ${res.scratch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} /tmp --chdir ${res.workDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} --setenv TMPDIR ${res.scratch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} -- .*timeout --kill-after=10s \\d+s (?:env|runuser) .*qwen `,
       ),
     );
     // Outer timeout carries +30s headroom over the inner attempt_timeout so the
