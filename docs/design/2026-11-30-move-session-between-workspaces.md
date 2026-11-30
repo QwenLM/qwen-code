@@ -166,11 +166,12 @@ and error codes, mirroring `handoffWorktree`.
 - Large transcripts: the first-record rewrite copies the whole file once. The
   move is user-initiated and the copy is streamed, not buffered.
 - Prompt context: the session's earlier turns refer to A. Loading in B
-  rebuilds the system instruction for B's root, but restored history may
-  still carry A's directory context. The E2E plan checks what the model sees
-  on the first prompt after the move; if A's context is still presented as
-  current, the first prompt in B gets a working-directory change notice like
-  the one `/cd` adds (`addWorkingDirectoryChangedContext`).
+  rebuilds the system instruction for B's root. In the E2E run (a session
+  whose first turn ran `pwd` in A, moved to B, loaded and prompted again) the
+  shell tool ran in B and the model named B as its working directory, so no
+  extra notice is added. If a model is seen treating A's context as current,
+  the first prompt in B can get the working-directory change notice that `/cd`
+  adds (`addWorkingDirectoryChangedContext`).
 
 ## Validation
 
