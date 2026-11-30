@@ -101,7 +101,7 @@ public final class WorkspaceExecutionProfile {
                         && !request.getIsolationKey().trim().isEmpty())
                         || ("workspace".equals(request.getScope().getIsolationClass())
                                 && request.getIsolationKey() == null
-                                && CAPABILITY_DIGEST.equals(request.getScope().getCapabilityDigest())))
+                                && !isExternalShell(request.getScope().getCapabilityDigest())))
                 && request.getScope().getWorkspaceId().equals(request.getStorageId());
     }
 

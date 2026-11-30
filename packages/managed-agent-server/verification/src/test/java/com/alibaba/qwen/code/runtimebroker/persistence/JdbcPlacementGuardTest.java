@@ -1,5 +1,8 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
+import com.alibaba.qwen.code.managedagent.persistence.EphemeralWorkspaceRegistration;
+import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
@@ -14,6 +17,8 @@ import com.alibaba.qwen.code.runtimebroker.security.ProtectedSecret;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 
 import javax.sql.DataSource;
 
@@ -129,6 +134,32 @@ class JdbcPlacementGuardTest {
         allowed.decrypts.set(0);
         assertNotNull(allowed.bindings.findOrCreate(request("tenant", "other", "/elsewhere", "other", "local-process")));
         assertEquals(0, allowed.decrypts.get());
+    }
+
+    @Test
+    void registeredEphemeralExtensionPlacementFencesTheOriginalStorageInsteadOfOtherWorkerPaths() throws Exception {
+        verifyEphemeralPlacement(Fixture.h2());
+    }
+
+    static void verifyEphemeralPlacement(DataSource source) throws Exception {
+        Fixture fixture = new Fixture(source);
+        var registrations = new ExternalStorageRegistrationStore(new JdbcTemplate(source),
+                new DataSourceTransactionManager(source));
+        for (String workspace : List.of("original", "independent")) {
+            registrations.registerEphemeralWorkspace("tenant", workspace,
+                    new EphemeralWorkspaceRegistration("provider", workspace, "/worker", 1));
+        }
+        var original = externalExtensionRequest("original", "/worker");
+        fixture.history(original, RuntimeBindingRecord.State.LOST, true, false, 0);
+        fixture.assertBlocked(original);
+        fixture.assertBlocked(externalExtensionRequest("unregistered", "/worker"));
+        assertNotNull(fixture.bindings.findOrCreate(externalExtensionRequest("independent", "/worker")));
+    }
+
+    private static RuntimeProvisionRequest externalExtensionRequest(String workspace, String cwd) {
+        var scope = new RuntimeScope("tenant", workspace, "1", cwd,
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
+        return new RuntimeProvisionRequest(scope, null, "external-workspace", workspace);
     }
 
     private static void assertAdmissionMatches(Fixture fixture, RuntimeBindingRecord history,

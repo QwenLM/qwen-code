@@ -25,7 +25,7 @@ files-only 工具档案。保留 `external-workspace` provisioner，执行档案
 执行能力要求完整启用既有配置：使用 `external-workspace` provisioner；开启
 Broker、Harness、原生 Session Store、Workspace files 与 Shell、扩展包管理与
 执行以及工具 publication；执行模式为 `developer-process-group`；隔离类别为
-`session`，绑定 Session 的隔离类别为 `session` 或 `workspace`。还需要扩展缓存
+`session`，绑定 Session 的隔离类别为 `session` 或 `workspace`。还需要绝对路径的扩展缓存
 目录以及外部 provider 登记的存储。
 
 未满足完整配置时，既有 external profiles 保留原有约束。仅指定 placement 不会

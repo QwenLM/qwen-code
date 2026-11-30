@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -42,6 +43,7 @@ public final class WorkspaceRuntimeResolver {
     private final boolean local;
     private final boolean measuredTools;
     private final boolean webTerminal;
+    private final boolean externalExecutionConfigured;
     private final ManagedAgentSettings.ManagedExtensions managedExtensions;
     // Optional: when wired, the capability hint also requires the Session's
     // recorded binding to already carry the terminal digest, so it never
@@ -69,6 +71,7 @@ public final class WorkspaceRuntimeResolver {
         this.ssh = ssh;
         this.externalRegistrations = externalRegistrations;
         this.managedExtensions = properties.getManagedExtensions();
+        this.externalExecutionConfigured = properties.isExternalWorkspaceExecutionConfigured();
         this.measuredTools = properties.getRuntimeBroker().isToolMeasurements();
         this.webTerminal = properties.getRuntimeBroker().isWebTerminal();
         if (managedExtensions.isEnabled() && !properties.getExtensions().isEnabled()) {
@@ -139,12 +142,9 @@ public final class WorkspaceRuntimeResolver {
         SessionRecord session = sessions.findSessionById(sessionId)
                 .orElseThrow(WorkspaceExecutionStore::unavailable);
         if (authority.isExternal(session.workspace())) {
-            boolean executable = com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles
-                    .isPublicShell(session.toolProfile()) && managedExtensions.isEnabled()
-                    && "developer-process-group".equals(managedExtensions.getMode());
-            if (hook && !executable || externalRegistrations == null
-                    || !java.util.Set.of("session", "workspace")
-                            .contains(boundSessionIsolationClass)) {
+            boolean executable = WorkspaceToolProfiles.isPublicShell(session.toolProfile());
+            if (executable && !externalExecutionConfigured || hook && !executable
+                    || externalRegistrations == null || !Set.of("session", "workspace").contains(boundSessionIsolationClass)) {
                 throw WorkspaceExecutionStore.unavailable();
             }
             authority.authorizeExternal(session, lifecycle);
@@ -156,7 +156,7 @@ public final class WorkspaceRuntimeResolver {
             }
             return new Resolved(saved, new RuntimeScope(session.tenantId(), saved.getWorkspaceId(),
                     Long.toString(saved.getWorkspaceGeneration()), registered.mountRoot(),
-                    executable ? com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                    executable ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
                             : externalDigest(session.toolProfile()),
                     boundSessionIsolationClass)
                     .withLifecycleAuthority(lifecycle));

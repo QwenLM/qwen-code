@@ -122,6 +122,15 @@ final class ExternalWorkspaceSessionPolicies {
         return WorkspaceToolProfiles.isExternal(session.toolProfile()) && workspaces.isExternal(session.workspace());
     }
 
+    static boolean admitsExtensionTurn(JdbcManagedWorkspaceRegistry workspaces, AgentSessionQueries sessions,
+            String actorId, SessionRecord session) {
+        return WorkspaceToolProfiles.isPublicShell(session.toolProfile())
+                && workspaces.externalExtensionsAllowed(session.workspace())
+                && "qwen-code".equals(session.agentId()) && session.agentDefinitionDigest() == null
+                && sessions.findChildLineage(session.tenantId(), session.sessionId()) == null
+                && workspaces.accessOf(session.tenantId(), actorId, session.workspace().getWorkspaceId()).canCreate();
+    }
+
     /**
      * Whether an external Session's own approval selection is refused: its
      * registered profile stopped allowing it, or the Session became a child

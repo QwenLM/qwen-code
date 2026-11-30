@@ -142,8 +142,7 @@ class ExternalWorkspaceProvisionerTest {
         // profile then fails closed instead of inventing a storage binding.
         ExternalWorkspaceProvisioner subject = provisioner(registration(PROVIDER, 1, MOUNT));
         for (String capability : List.of("sha256:" + "c".repeat(64),
-                ManagedExtensionExecutionProfile.LINUX_CAPABILITY_DIGEST,
-                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST)) {
+                ManagedExtensionExecutionProfile.LINUX_CAPABILITY_DIGEST)) {
             RuntimeProvisionRequest plain = subject.createRequest(scope(capability), "isolation-a");
             assertEquals(com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE, plain.getProvisionerKind());
             assertFalse(plain.isManagedContext(), capability);
@@ -153,6 +152,33 @@ class ExternalWorkspaceProvisionerTest {
             assertFalse(refused.isRetryable());
         }
         assertTrue(client.provisions.isEmpty());
+    }
+
+    @Test
+    void extensionWorkspaceWithoutACacheIsRefusedBeforeAllocation() {
+        var subject = provisioner(registration(PROVIDER, 1, MOUNT));
+        var request = subject.createRequest(scope(ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST), "session-a");
+        assertTrue(request.isManagedContext());
+        assertEquals("external_extension_execution_unavailable",
+                failure(subject.ensureResource(request, seed("extensions-disabled"), null)).getCode());
+        assertTrue(client.provisions.isEmpty());
+    }
+
+    @Test
+    void sharedExtensionWorkspacePinsTheConfigurationInItsHandleAndBoot() throws Exception {
+        var registered = registration(PROVIDER, 1, MOUNT);
+        provisioner = new ExternalWorkspaceProvisioner(client, (tenant, alias) -> Optional.of(registered),
+                PROVIDER, Duration.ofSeconds(5), "/worker/extension-cache");
+        var scope = new RuntimeScope(TENANT, ALIAS, "1", MOUNT,
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
+        var placement = place(provisioner, "shared-extensions", provisioner.createRequest(scope, null));
+        var expected = Map.of("enabled", true, "mode", "developer-process-group",
+                "cacheDirectory", "/worker/extension-cache");
+        assertTrue(WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(placement.request()));
+        assertEquals(ALIAS, placement.request().getStorageId());
+        assertEquals("workspace", client.boot().get("isolationClass"));
+        assertEquals(expected, client.boot().get("managedExtensions"));
+        assertEquals(expected, placement.handle().getValue().get("managedExtensions"));
     }
 
     @Test

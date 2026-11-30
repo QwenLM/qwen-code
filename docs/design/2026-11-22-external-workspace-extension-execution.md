@@ -32,8 +32,8 @@ Execution is opt-in through the complete existing configuration: the
 `external-workspace` provisioner; enabled Broker, Harness, native Session Store,
 Workspace files and Shell, extension package management and execution, and tool
 publication; `developer-process-group` execution mode; `session` isolation with
-bound Session isolation set to `session` or `workspace`. An extension cache
-directory and the external provider's registered storage are required.
+bound Session isolation set to `session` or `workspace`. An absolute extension
+cache directory and the external provider's registered storage are required.
 
 Without that complete configuration, the existing external profiles retain
 their restrictions. Placement alone does not authorize Shell or extensions.

@@ -2,8 +2,10 @@ package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -63,12 +65,37 @@ class WorkspaceRuntimeResolverTest {
     }
 
     @Test
-    void externalManagedExtensionsAreRefusedEvenWhenExtensionsAreConfigured() {
+    void anIncompleteExecutionConfigurationCannotResolveAPublicShellSession() {
+        when(session.toolProfile()).thenReturn(WorkspaceToolProfiles.SHELL);
         properties.getExtensions().setEnabled(true);
         properties.getManagedExtensions().setEnabled(true);
         refused(() -> resolver().resolve("session"));
         verify(authority, never()).authorizeExternal(session, null);
         verifyNoInteractions(registrations);
+    }
+
+    @Test
+    void configuredExecutionUsesTheRegisteredMountAndDeveloperDigestForShellHooks() {
+        when(session.toolProfile()).thenReturn(WorkspaceToolProfiles.SHELL);
+        properties.getRuntimeBroker().setProvisioner("external-workspace");
+        properties.getRuntimeBroker().setEnabled(true);
+        properties.getRuntimeBroker().setBoundSessionIsolationClass("workspace");
+        properties.getHarness().setEnabled(true);
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getHarness().setWorkspaceShellEnabled(true);
+        properties.getSessionStore().setEnabled(true);
+        properties.getExtensions().setEnabled(true);
+        properties.getToolPublication().setEnabled(true);
+        properties.getManagedExtensions().setEnabled(true);
+        properties.getManagedExtensions().setMode("developer-process-group");
+        properties.getManagedExtensions().setCacheDirectory("/worker/extension-cache");
+
+        var resolved = resolver().resolveHook("session", null);
+        assertThat(resolved.binding()).isEqualTo(binding);
+        assertThat(resolved.scope().getCanonicalCwd()).isEqualTo("/worker/registered-root");
+        assertThat(resolved.scope().getIsolationClass()).isEqualTo("workspace");
+        assertThat(resolved.scope().getCapabilityDigest()).isEqualTo(ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST);
+        verify(authority).authorizeExternal(session, null);
     }
 
     @Test

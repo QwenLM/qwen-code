@@ -114,10 +114,10 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
                 || runtimeBroker.isChildWorkspacesEnabled() || runtimeBroker.isChildSnapshotsEnabled()
                 || runtimeBroker.getSsh().isEnabled() || !runtimeBroker.getSsh().getNodes().isEmpty()) {
             throw new IllegalStateException(workspace
-                    ? "External Workspace Runtime supports registered files Sessions, plus foreground Shell"
-                            + " behind qwen.managed-agent.harness.external-workspace-shell-enabled with tool"
-                            + " publication and default or auto-edit approval; local mounts, local Shell,"
-                            + " extensions, children and recovery features must stay disabled"
+                    ? "External Workspace Runtime requires registered storage; foreground Shell needs its"
+                            + " own switch, tool publication and default or auto-edit approval. Extension"
+                            + " execution requires the full developer-process-group configuration with an"
+                            + " absolute cache directory; local mounts, children and recovery features must stay disabled"
                     : "External Runtime supports scratch Sessions only;"
                             + " managed Workspace features must be disabled");
         }

@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.settings;
 
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -15,10 +17,19 @@ public interface ManagedAgentSettings {
                 && getHarness().isWorkspaceFilesEnabled() && getHarness().isWorkspaceShellEnabled()
                 && getManagedExtensions().isEnabled()
                 && "developer-process-group".equals(getManagedExtensions().getMode())
+                && isAbsolutePath(getManagedExtensions().getCacheDirectory())
                 && getExtensions().isEnabled() && getToolPublication().isEnabled()
                 && "session".equals(getRuntimeBroker().getIsolationClass())
                 && ("session".equals(getRuntimeBroker().getBoundSessionIsolationClass())
                         || "workspace".equals(getRuntimeBroker().getBoundSessionIsolationClass()));
+    }
+
+    private static boolean isAbsolutePath(String directory) {
+        try {
+            return directory != null && Path.of(directory).isAbsolute();
+        } catch (InvalidPathException invalid) {
+            return false;
+        }
     }
     /**
      * Static configuration eligibility for the external foreground-Shell
