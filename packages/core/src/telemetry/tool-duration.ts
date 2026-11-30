@@ -12,17 +12,25 @@ export type ToolTimeRange = readonly [startMs: number, endMs: number];
 
 export const PROMPT_HOOK_ID = 'prompt_hook';
 
-const toolHookApiTiming = new AsyncLocalStorage<{
+interface ToolHookApiTiming {
   sessionId: string;
-  ranges: ToolTimeRange[];
-}>();
+  ranges: ToolTimeRange[] | undefined;
+}
 
-export function runWithToolHookApiTiming<T>(
+const toolHookApiTiming = new AsyncLocalStorage<ToolHookApiTiming>();
+
+export async function runWithToolHookApiTiming<T>(
   sessionId: string,
   ranges: ToolTimeRange[],
-  run: () => T,
-): T {
-  return toolHookApiTiming.run({ sessionId, ranges }, run);
+  run: () => Promise<T>,
+): Promise<T> {
+  const timing: ToolHookApiTiming = { sessionId, ranges };
+  try {
+    return await toolHookApiTiming.run(timing, run);
+  } finally {
+    // Detached async resources can keep the timing scope alive after the call.
+    timing.ranges = undefined;
+  }
 }
 
 export function recordToolHookApiTiming(
@@ -31,7 +39,7 @@ export function recordToolHookApiTiming(
 ): void {
   if (event.prompt_id !== PROMPT_HOOK_ID || event.duration_ms <= 0) return;
   const timing = toolHookApiTiming.getStore();
-  if (timing?.sessionId === sessionId) {
+  if (timing?.sessionId === sessionId && timing.ranges) {
     const end = Date.now();
     timing.ranges.push([end - event.duration_ms, end]);
   }

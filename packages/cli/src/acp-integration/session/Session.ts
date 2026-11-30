@@ -17879,7 +17879,7 @@ export class Session implements SessionContext {
       tool.description,
       promptId,
     );
-    const runInToolContext = <T>(run: () => T): T =>
+    const runInToolContext = <T>(run: () => Promise<T>): Promise<T> =>
       runWithToolHookApiTiming(this.config.getSessionId(), hookApiRanges, () =>
         runInToolSpanContext(toolSpan, run),
       );

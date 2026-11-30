@@ -19,12 +19,20 @@ describe.skipIf(
       process.env['QWEN_SANDBOX'] && process.env['QWEN_SANDBOX'] !== 'false',
     ),
 )('Code Mode timing through the daemon', () => {
-  it.each([false, true])(
-    'reports exec and nested prompt-hook timing (shared loop: %s)',
-    async (shared) => {
+  it.each(['legacy', 'shared', 'shared with concurrency cap of 1'] as const)(
+    'reports exec and nested prompt-hook timing (%s)',
+    async (mode) => {
+      const shared = mode !== 'legacy';
+      const capped = mode === 'shared with concurrency cap of 1';
       const root = mkdtempSync(join(tmpdir(), 'qwen-tool-timing-'));
       const workspace = join(root, 'project');
       const qwenHome = join(root, 'home');
+      let finishSecondPost!: () => void;
+      const secondPostFinished = new Promise<void>((resolve) => {
+        finishSecondPost = resolve;
+      });
+      let firstPostStatus: 'pending' | 'finished' | undefined;
+      let firstPostStatusAtSecond: typeof firstPostStatus;
       mkdirSync(workspace);
       mkdirSync(qwenHome);
       writeFileSync(
@@ -44,13 +52,23 @@ describe.skipIf(
             PreToolUse: [
               {
                 matcher: '^run_shell_command$',
-                hooks: [{ type: 'prompt', prompt: 'usage-timing-hook-pre' }],
+                hooks: [
+                  {
+                    type: 'prompt',
+                    prompt: 'usage-timing-hook-pre $ARGUMENTS',
+                  },
+                ],
               },
             ],
             PostToolUse: [
               {
                 matcher: '^run_shell_command$',
-                hooks: [{ type: 'prompt', prompt: 'usage-timing-hook-post' }],
+                hooks: [
+                  {
+                    type: 'prompt',
+                    prompt: 'usage-timing-hook-post $ARGUMENTS',
+                  },
+                ],
               },
             ],
           },
@@ -61,29 +79,52 @@ describe.skipIf(
           role: string;
           content: unknown;
         }>;
+        const prompt = JSON.stringify(
+          messages.findLast(({ role }) => role === 'user')?.content ?? '',
+        );
         const hook = ['pre', 'post'].find((phase) =>
-          messages.some(
-            ({ role, content }) =>
-              role === 'user' &&
-              JSON.stringify(content ?? '').includes(
-                `usage-timing-hook-${phase}`,
-              ),
-          ),
+          prompt.includes(`usage-timing-hook-${phase}`),
         );
         if (hook) {
-          await delay(250);
-          return { model: `usage-hook-${hook}`, content: '{"ok":true}' };
+          const sibling = ['first', 'second'].find((side) =>
+            prompt.includes(`parallel-${side}`),
+          );
+          if (hook === 'post' && sibling === 'first') {
+            firstPostStatus = 'pending';
+            if (capped) {
+              await delay(250);
+            } else {
+              await Promise.race([
+                secondPostFinished,
+                delay(5_000, undefined, { ref: false }),
+              ]);
+            }
+            firstPostStatus = 'finished';
+          } else if (hook === 'post' && sibling === 'second') {
+            firstPostStatusAtSecond = firstPostStatus;
+            await delay(100);
+            finishSecondPost();
+          } else {
+            await delay(250);
+          }
+          return {
+            model: `usage-hook-${hook}${sibling ? `-${sibling}` : ''}`,
+            content: '{"ok":true}',
+          };
         }
         if (messages.some(({ role }) => role === 'tool'))
           return { content: 'Done.' };
-        const prompt = messages.findLast(({ role }) => role === 'user');
-        const nested = JSON.stringify(prompt?.content ?? '').includes('NESTED');
         return {
           toolCalls: [
             fakeToolCall('exec', {
-              source: nested
-                ? 'const result = await tools.run_shell_command({command: "sleep 0.15", description: "Wait briefly"}); text(result.output);'
-                : 'text("standalone");',
+              source: prompt.includes('PARALLEL')
+                ? `const result = await Promise.all([
+                    tools.run_shell_command({ command: 'printf parallel-first', description: 'First parallel tool' }),
+                    tools.run_shell_command({ command: 'sleep 0.25; printf parallel-second', description: 'Second parallel tool' }),
+                  ]); text(result);`
+                : prompt.includes('NESTED')
+                  ? 'const result = await tools.run_shell_command({command: "sleep 0.15", description: "Wait briefly"}); text(result.output);'
+                  : 'text("standalone");',
             }),
           ],
         };
@@ -106,10 +147,14 @@ describe.skipIf(
             OPENAI_MODEL: 'fixture',
             QWEN_MODEL: 'fixture',
             NO_PROXY: '127.0.0.1,localhost',
+            ...(capped ? { QWEN_CODE_MAX_TOOL_CONCURRENCY: '1' } : {}),
           },
         });
         const { client } = daemon;
-        for (const text of ['STANDALONE', 'NESTED']) {
+        const prompts = capped
+          ? ['PARALLEL']
+          : ['STANDALONE', 'NESTED', ...(shared ? ['PARALLEL'] : [])];
+        for (const text of prompts) {
           const { sessionId, clientId } = await client.createOrAttachSession({
             workspaceCwd: workspace,
             sessionScope: 'thread',
@@ -153,6 +198,34 @@ describe.skipIf(
             expect(timing!.overlapMs).toBe(
               shell!.durationMs + (shared ? preHook!.totalLatencyMs : 0),
             );
+          } else if (text === 'PARALLEL') {
+            const shell = tools.byName['run_shell_command'];
+            expect(shell).toMatchObject({ count: 2, success: 2 });
+            expect(firstPostStatusAtSecond).toBe(
+              capped ? 'finished' : 'pending',
+            );
+            const [preFirst, preSecond, postFirst, postSecond] = [
+              'pre-first',
+              'pre-second',
+              'post-first',
+              'post-second',
+            ].map((hook) => models[`usage-hook-${hook}`]?.api);
+            for (const api of [preFirst, preSecond, postFirst, postSecond]) {
+              expect(api?.totalRequests).toBe(1);
+              expect(api?.totalLatencyMs).toBeGreaterThan(0);
+            }
+            // The first shell's raw duration contains the second shell's pre
+            // hook. With the cap, the second shell queues through the first
+            // shell's post hook. During concurrent execution each post hook
+            // only belongs to its own shell call.
+            const shellOverlap =
+              preSecond!.totalLatencyMs +
+              postFirst!.totalLatencyMs * (capped ? 2 : 1) +
+              postSecond!.totalLatencyMs;
+            expect(shell!.timing).toEqual({
+              overlapMs: shellOverlap,
+              attributedMs: shell!.durationMs - shellOverlap,
+            });
           } else {
             expect(timing!.overlapMs).toBe(0);
             expect(models['usage-hook-pre']).toBeUndefined();

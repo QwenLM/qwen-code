@@ -487,6 +487,11 @@ interface CodeModeTiming {
   unallocated: ToolTimeRange[];
 }
 
+interface ToolHookApiTiming {
+  ranges: ToolTimeRange[];
+  executionStartedAt?: number;
+}
+
 const TOOL_SPAN_STATUS_PRE_HOOK_BLOCKED = 'Tool execution blocked by hook';
 const TOOL_SPAN_STATUS_INVOCATION_GUARD_DENIED =
   'Tool execution blocked by host policy';
@@ -2080,7 +2085,7 @@ export class CoreToolScheduler {
     ToolCallRequestInfo,
     CodeModeTiming
   >();
-  private readonly toolHookApiTimings = new Map<string, ToolTimeRange[]>();
+  private readonly toolHookApiTimings = new Map<string, ToolHookApiTiming>();
   private toolTimingSink?: (
     event: ToolCallEvent,
     hookApiRanges: readonly ToolTimeRange[],
@@ -3390,6 +3395,7 @@ export class CoreToolScheduler {
     ).catch((error: unknown) => {
       for (const item of items) {
         this.hookOwners.delete(item.callId);
+        this.toolHookApiTimings.delete(item.callId);
         this.preToolUseContexts.delete(item.callId);
         this.nestedHookContexts.delete(item.callId);
         this.failureContextsForParent.delete(item.callId);
@@ -6075,13 +6081,22 @@ export class CoreToolScheduler {
     if (failure) throw failure.error;
   }
 
-  private withToolHookApiTiming<T>(callId: string, run: () => T): T {
-    let ranges = this.toolHookApiTimings.get(callId);
-    if (!ranges) {
-      ranges = [];
-      this.toolHookApiTimings.set(callId, ranges);
+  private withToolHookApiTiming<T>(
+    callId: string,
+    run: () => Promise<T>,
+    executionStartedAt?: number,
+  ): Promise<T> {
+    let timing = this.toolHookApiTimings.get(callId);
+    if (!timing) {
+      timing = { ranges: [] };
+      this.toolHookApiTimings.set(callId, timing);
     }
-    return runWithToolHookApiTiming(this.config.getSessionId(), ranges, run);
+    timing.executionStartedAt ??= executionStartedAt;
+    return runWithToolHookApiTiming(
+      this.config.getSessionId(),
+      timing.ranges,
+      run,
+    );
   }
 
   private async executeSingleToolCall(
@@ -6162,8 +6177,10 @@ export class CoreToolScheduler {
         },
         () =>
           runInToolSpanContext(toolSpan, () =>
-            this.withToolHookApiTiming(callId, () =>
-              this._executeToolCallBody(scheduledCall, signal, toolSpan),
+            this.withToolHookApiTiming(
+              callId,
+              () => this._executeToolCallBody(scheduledCall, signal, toolSpan),
+              Date.now(),
             ),
           ),
       );
@@ -8681,6 +8698,10 @@ export class CoreToolScheduler {
         // A cancelled batch can settle after /clear rotates this Config.
         const ownsTelemetry =
           this.activeSessionId === this.config.getSessionId();
+        const batchHookApiRanges = completedCalls.flatMap(
+          ({ request }) =>
+            this.toolHookApiTimings.get(request.callId)?.ranges ?? [],
+        );
         for (const call of completedCalls) {
           const provenance =
             call.response.responseParts
@@ -8707,8 +8728,8 @@ export class CoreToolScheduler {
           this.runtimeContentGeneratorViews.delete(call.request.callId);
           const timing = this.codeModeTimings.get(call.request);
           this.codeModeTimings.delete(call.request);
-          const hookApiRanges =
-            this.toolHookApiTimings.get(call.request.callId) ?? [];
+          const hookTiming = this.toolHookApiTimings.get(call.request.callId);
+          const hookApiRanges = hookTiming?.ranges ?? [];
           // A call its owner refused to launch never ran.
           if (
             !this.launchRefusedCallIds.delete(call.request.callId) &&
@@ -8734,11 +8755,27 @@ export class CoreToolScheduler {
                   timing.unallocated,
                 ),
               );
-            } else if (event.started_at_ms !== undefined) {
+            } else if (
+              event.started_at_ms !== undefined &&
+              batchHookApiRanges.length > 0
+            ) {
+              const end = event.started_at_ms + event.duration_ms;
+              // A tool can wait for its siblings' hooks before it starts.
+              const queuedUntil = hookTiming?.executionStartedAt ?? end;
               const overlap = getToolHookDurationOverlap(
                 event.function_name,
-                [event.started_at_ms, event.started_at_ms + event.duration_ms],
-                hookApiRanges,
+                [event.started_at_ms, end],
+                [
+                  ...hookApiRanges,
+                  ...batchHookApiRanges
+                    .filter(([start]) => start < queuedUntil)
+                    .map(
+                      ([start, end]): ToolTimeRange => [
+                        start,
+                        Math.min(end, queuedUntil),
+                      ],
+                    ),
+                ],
               );
               if (overlap !== undefined) event.duration_overlap_ms = overlap;
             }
