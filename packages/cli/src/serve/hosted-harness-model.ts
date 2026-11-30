@@ -1665,6 +1665,7 @@ async function runPreparedHostedHarnessTextTurn(
           stop_hook_active: stopContinuations.size > 0,
           last_assistant_message: text,
         });
+        input.signal.throwIfAborted();
         const continuation = (
           stopped as StopHookOutput | undefined
         )?.getContinuationReason();

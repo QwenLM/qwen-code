@@ -3326,6 +3326,36 @@ it.each([
   },
 );
 
+it('propagates cancellation from a Stop hook at the continuation cap', async () => {
+  config([{ type: LlmEventType.Finished }]);
+  const hooks = hostedHooks();
+  const abort = new AbortController();
+  const reason = new Error('Cancelled during Stop hook.');
+  hooks.fire.mockImplementation(async (event) => {
+    if (event !== HookEventName.Stop) return undefined;
+    abort.abort(reason);
+    return {
+      continue: false,
+      decision: 'block',
+      reason: 'Hook execution cancelled.',
+    };
+  });
+
+  vi.stubEnv(STOP_HOOK_BLOCK_CAP_ENV, '1');
+  await expect(
+    runHostedHarnessTextTurn({
+      ...input,
+      hooks: hooks.session,
+      signal: abort.signal,
+    }).finally(() => vi.unstubAllEnvs()),
+  ).rejects.toBe(reason);
+  expect(
+    hooks.fire.mock.calls.some(
+      ([event]) => event === HookEventName.MessageDisplay,
+    ),
+  ).toBe(false);
+});
+
 it('gives queued user guidance a fresh Stop hook cap', async () => {
   const model = config([{ type: LlmEventType.Finished }]);
   const hooks = hostedHooks();
