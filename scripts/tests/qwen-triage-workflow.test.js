@@ -100,7 +100,7 @@ function stepIn(jobName, stepName) {
 // The paths publish-verify checks out at the trusted ref.
 function publisherSparseCheckout() {
   const checkout = parse(workflow).jobs['publish-verify'].steps.find(
-    (s) => s.name === 'Checkout the OSS publisher scripts',
+    (s) => s.name === 'Checkout the evidence publisher scripts',
   );
   return checkout.with['sparse-checkout'].split('\n');
 }
@@ -5414,496 +5414,165 @@ describe('qwen-triage verify hardening round 2', () => {
     );
   });
 
-  // The evidence-hosting path carries the untrusted-image checks; exercise
-  // it end to end against a local OSS uploader stub.
-  it('hosts only valid, unique, in-limit PNGs and degrades to text', () => {
-    const publishStep = step('Post verification report comment');
-    const script = publishStep
-      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+  it('hosts only valid, unique, in-limit PNGs and reports upload failures', () => {
+    const script = step('Post verification report comment')
+      .match(/run: \|-\n([\s\S]*)$/)[1]
       .replace(/^ {10}/gm, '');
     const dir = mkdtempSync(join(tmpdir(), 'verify-imgs-'));
-    const sh = (cmd, opts = {}) =>
-      spawnSync('bash', ['-c', cmd], { encoding: 'utf8', ...opts });
+    const work = join(dir, 'work');
+    const art = join(work, 'verify-results', 'pr7999-verify-1');
+    const uploaded = join(dir, 'uploaded');
+    const out = join(dir, 'comment.md');
     try {
-      // The uploader stub preserves the object layout while avoiding network
-      // access, and enforces the real uploader's flag contract: the workflow
-      // must pass --bucket, --config and --prefix with values, or the
-      // harness fails exactly where production would silently degrade every
-      // report to text-only. The gh stub captures the rendered report body.
-      writeFileSync(
-        join(dir, 'upload-assets'),
-        [
-          '#!/usr/bin/env bash',
-          'set -euo pipefail',
-          'if [ "${OSS_STUB_FAIL:-}" = 1 ]; then exit 1; fi',
-          'bucket=""; config=""; prefix=""',
-          'while [ "$#" -gt 0 ]; do',
-          '  case "$1" in',
-          '    --bucket) bucket="$2"; shift 2 ;;',
-          '    --config) config="$2"; shift 2 ;;',
-          '    --prefix) prefix="$2"; shift 2 ;;',
-          '    *) break ;;',
-          '  esac',
-          'done',
-          'if [ -z "$bucket" ] || [ -z "$config" ] || [ -z "$prefix" ]; then',
-          '  echo "upload-assets stub: --bucket, --config and --prefix are all required" >&2',
-          '  exit 1',
-          'fi',
-          // The real uploader hands --config to ossutil, which dies on a
-          // missing file: checking it here means a workflow mutation that
-          // drifts the flag away from the credential file the configure
-          // step writes turns the harness red instead of staying green.
-          'if [ ! -f "$config" ]; then',
-          '  echo "upload-assets stub: --config file does not exist: $config" >&2',
-          '  exit 1',
-          'fi',
-          'target="$OSS_STUB_ROOT/$bucket/$prefix"',
-          'mkdir -p "$target"',
-          'for file in "$@"; do cp "$file" "$target/$(basename "$file")"; done',
-        ].join('\n'),
-        { mode: 0o755 },
+      mkdirSync(join(art, 'evidence'), { recursive: true });
+      mkdirSync(join(art, 'scratch', 'evidence'), { recursive: true });
+      mkdirSync(join(work, 'scripts'), { recursive: true });
+      cpSync(
+        'scripts/verify-pr-assets.mjs',
+        join(work, 'scripts/verify-pr-assets.mjs'),
       );
+      writeFileSync(join(art, 'report.md'), '## r\n');
+      const png = (name, size) =>
+        writeFileSync(
+          join(art, name),
+          Buffer.concat([
+            Buffer.from('89504e470d0a1a0a', 'hex'),
+            Buffer.alloc(size),
+          ]),
+        );
+      png('evidence/01-ab.png', 500);
+      png('scratch/evidence/01-ab.png', 500);
+      png('evidence/03-big.png', 2097152);
+      png('evidence/04-edge.png', 2097152 - 8);
+      writeFileSync(join(art, 'evidence/02-fake.png'), 'not png');
       writeFileSync(
         join(dir, 'gh'),
         [
-          '#!/usr/bin/env bash',
-          'for a in "$@"; do case "$a" in body=@*) cp "${a#body=@}" "$GH_STUB_OUT";; esac; done',
-          'case "$*" in *user*--jq*) echo qwen-code-ci-bot ;; *comments*GET*) echo "[]" ;; esac',
-          'exit 0',
+          '#!/usr/bin/env node',
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          'const args = process.argv.slice(2);',
+          "if (args.includes('--hostname')) {",
+          "  if (process.env.UPLOAD_FAIL === '1') { console.error('gh: Forbidden (HTTP 403)'); process.exit(1); }",
+          "  const method = args[args.indexOf('--method') + 1];",
+          "  const endpoint = args[args.indexOf('--method') + 2];",
+          "  if (endpoint === 'repos/qwen-code-review-bot/qwen-code') console.log(JSON.stringify({private:false,default_branch:'main',permissions:{push:true}}));",
+          "  else if (endpoint.includes('/git/ref/')) console.log(JSON.stringify({object:{sha:'b'.repeat(40)}}));",
+          "  else if (method === 'GET' && endpoint.includes('/contents/')) { console.error('gh: Not Found (HTTP 404)'); process.exit(1); }",
+          "  else if (method === 'PUT') {",
+          "    const body = JSON.parse(fs.readFileSync(0,'utf8'));",
+          "    if (body.branch !== 'pr-assets') process.exit(2);",
+          "    const file = path.join(process.env.UPLOADED, endpoint.split('/contents/')[1]);",
+          '    fs.mkdirSync(path.dirname(file),{recursive:true});',
+          "    fs.writeFileSync(file, Buffer.from(body.content, 'base64'));",
+          "    console.log(JSON.stringify({commit:{sha:'a'.repeat(40)}}));",
+          '  } else process.exit(2);',
+          '} else {',
+          "  for (const arg of args) if (arg.startsWith('body=@')) fs.copyFileSync(arg.slice(6),process.env.GH_STUB_OUT);",
+          "  if (args.includes('user')) console.log('qwen-code-ci-bot');",
+          "  else if (args.some(a => a.includes('comments')) && args.includes('GET')) console.log('[]');",
+          '}',
         ].join('\n'),
         { mode: 0o755 },
       );
-      const work = join(dir, 'work');
-      const art = join(work, 'verify-results', 'prA-verify-1');
-      mkdirSync(join(art, 'evidence'), { recursive: true });
-      mkdirSync(join(art, 'scratch', 'evidence'), { recursive: true });
-      const png = (p, bytes) =>
-        writeFileSync(
-          p,
-          Buffer.concat([
-            Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-            Buffer.alloc(bytes),
-          ]),
+      const run = (extra = {}) => {
+        const result = spawnSync(
+          'bash',
+          ['-e', '-o', 'pipefail', '-c', script],
+          {
+            cwd: work,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              PATH: dir + ':' + process.env.PATH,
+              GH_STUB_OUT: out,
+              UPLOADED: uploaded,
+              GH_TOKEN: 'test',
+              GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+              RUNNER_TEMP: dir,
+              GITHUB_STEP_SUMMARY: '/dev/null',
+              GITHUB_RUN_ID: '77',
+              GITHUB_RUN_ATTEMPT: '1',
+              PR_NUMBER: '7999',
+              RUN_URL: 'https://github.com/QwenLM/qwen-code/actions/runs/77',
+              VERIFY_RESULT: 'success',
+              VERDICT: 'pass',
+              AGENT_VERDICT: 'findings',
+              SKIP_REASON: '',
+              PREPARE_FAILURE_PHASE: '',
+              QWEN_VERIFY_ASSETS_REPO: 'qwen-code-review-bot/qwen-code',
+              QWEN_VERIFY_ASSETS_BRANCH: 'pr-assets',
+              ...extra,
+            },
+          },
         );
-      png(join(art, 'evidence', '01-ab.png'), 500);
-      // Same sanitized name in a nested evidence dir -> must not duplicate.
-      png(join(art, 'scratch', 'evidence', '01-ab.png'), 500);
-      writeFileSync(join(art, 'evidence', '02-fake.png'), 'not a png');
-      png(join(art, 'evidence', '03-big.png'), 2 * 1024 * 1024);
-      png(join(art, 'evidence', '04-edge.png'), 2 * 1024 * 1024 - 9);
-      writeFileSync(join(art, 'report.md'), '## r\n');
-
-      // The stub arm receives --config "${RUNNER_TEMP}/.ossutilconfig" and
-      // (like the real uploader's ossutil) refuses to run without that
-      // file, so seed the configure step's product for the stub runs. The
-      // production arms below manage the file explicitly instead.
-      writeFileSync(join(dir, '.ossutilconfig'), '[Credentials]\n');
-
-      const out = join(dir, 'comment.md');
-      const res = sh(script, {
-        cwd: work,
-        env: {
-          ...process.env,
-          PATH: `${dir}:${process.env.PATH}`,
-          GH_STUB_OUT: out,
-          GH_TOKEN: 'x',
-          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
-          RUNNER_TEMP: dir,
-          GITHUB_STEP_SUMMARY: '/dev/null',
-          GITHUB_RUN_ID: '77',
-          GITHUB_RUN_ATTEMPT: '1',
-          PR_NUMBER: '7999',
-          RUN_URL: 'u',
-          VERIFY_RESULT: 'success',
-          VERDICT: 'pass',
-          AGENT_VERDICT: 'findings',
-          SKIP_REASON: '',
-          PREPARE_FAILURE_PHASE: '',
-          ALIYUN_OSS_BUCKET: 'assets-bucket',
-          ALIYUN_OSS_PUBLIC_BASE_URL: 'https://assets.example.test',
-          VERIFY_ASSETS_UPLOADER: join(dir, 'upload-assets'),
-          OSS_STUB_ROOT: join(dir, 'oss'),
-        },
-      });
-      expect(res.status).toBe(0);
-      const hosted = readdirSync(
-        join(dir, 'oss', 'assets-bucket', 'pr-assets', 'verify', 'pr7999-77-1'),
-      );
-      // Valid + at the exact 2 MiB boundary are hosted; the text file, the
-      // oversize file and the duplicate name are not.
-      expect(hosted.sort()).toEqual(['01-ab.png', '04-edge.png']);
-      const comment = readFileSync(out, 'utf8');
+        expect(result.status, result.stderr).toBe(0);
+        return readFileSync(out, 'utf8');
+      };
+      const comment = run();
+      expect(
+        readdirSync(join(uploaded, 'pr-assets/verify/pr7999-77-1')).sort(),
+      ).toEqual(['01-ab.png', '04-edge.png']);
+      const raw =
+        'https://raw.githubusercontent.com/qwen-code-review-bot/qwen-code/' +
+        'a'.repeat(40);
       expect(comment).toContain(
-        '![01-ab](https://assets.example.test/pr-assets/verify/pr7999-77-1/01-ab.png)',
+        '![01-ab](' + raw + '/pr-assets/verify/pr7999-77-1/01-ab.png)',
       );
       expect(comment).not.toContain('02-fake');
-      // The text file, the oversize file and the duplicate: a duplicate
-      // copied over the first counts as hosted and drops this to 2.
       expect(comment).toContain(
         '_3 additional image(s) did not pass the hosting checks',
       );
-
-      // Upload failure -> text-only, never an aborted report.
-      const out2 = join(dir, 'comment2.md');
-      const res2 = sh(script, {
-        cwd: work,
-        env: {
-          ...process.env,
-          PATH: `${dir}:${process.env.PATH}`,
-          GH_STUB_OUT: out2,
-          GH_TOKEN: 'x',
-          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
-          RUNNER_TEMP: dir,
-          GITHUB_STEP_SUMMARY: '/dev/null',
-          GITHUB_RUN_ID: '78',
-          GITHUB_RUN_ATTEMPT: '1',
-          PR_NUMBER: '7999',
-          RUN_URL: 'u',
-          VERIFY_RESULT: 'success',
-          VERDICT: 'pass',
-          AGENT_VERDICT: 'findings',
-          SKIP_REASON: '',
-          PREPARE_FAILURE_PHASE: '',
-          ALIYUN_OSS_BUCKET: 'assets-bucket',
-          ALIYUN_OSS_PUBLIC_BASE_URL: 'https://assets.example.test',
-          VERIFY_ASSETS_UPLOADER: join(dir, 'upload-assets'),
-          OSS_STUB_ROOT: join(dir, 'oss'),
-          OSS_STUB_FAIL: '1',
-        },
-      });
-      expect(res2.status).toBe(0);
-      const comment2 = readFileSync(out2, 'utf8');
-      expect(comment2).toContain('Sandboxed verification');
-      expect(comment2).not.toContain('Evidence images');
-
-      // A later run gets an immutable prefix instead of overwriting or
-      // accumulating commits in the same Git ref.
-      const out3 = join(dir, 'comment3.md');
-      const res3 = sh(script, {
-        cwd: work,
-        env: {
-          ...process.env,
-          PATH: `${dir}:${process.env.PATH}`,
-          GH_STUB_OUT: out3,
-          GH_TOKEN: 'x',
-          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
-          RUNNER_TEMP: dir,
-          GITHUB_STEP_SUMMARY: '/dev/null',
-          GITHUB_RUN_ID: '79',
-          GITHUB_RUN_ATTEMPT: '1',
-          PR_NUMBER: '7999',
-          RUN_URL: 'u',
-          VERIFY_RESULT: 'success',
-          VERDICT: 'pass',
-          AGENT_VERDICT: 'findings',
-          SKIP_REASON: '',
-          PREPARE_FAILURE_PHASE: '',
-          ALIYUN_OSS_BUCKET: 'assets-bucket',
-          ALIYUN_OSS_PUBLIC_BASE_URL: 'https://assets.example.test',
-          VERIFY_ASSETS_UPLOADER: join(dir, 'upload-assets'),
-          OSS_STUB_ROOT: join(dir, 'oss'),
-        },
-      });
-      expect(res3.status).toBe(0);
+      const retry = run({ GITHUB_RUN_ATTEMPT: '2' });
+      expect(retry).toContain(raw + '/pr-assets/verify/pr7999-77-2/01-ab.png');
       expect(
-        readdirSync(
-          join(
-            dir,
-            'oss',
-            'assets-bucket',
-            'pr-assets',
-            'verify',
-            'pr7999-79-1',
-          ),
-        ).sort(),
-      ).toEqual(['01-ab.png', '04-edge.png']);
-      expect(readFileSync(out3, 'utf8')).toContain(
-        'https://assets.example.test/pr-assets/verify/pr7999-79-1/01-ab.png',
+        existsSync(join(uploaded, 'pr-assets/verify/pr7999-77-1/01-ab.png')),
+      ).toBe(true);
+      const failed = run({ UPLOAD_FAIL: '1' });
+      expect(failed).toContain('Sandboxed verification');
+      expect(failed).toContain('Screenshot upload failed / 截图上传失败');
+      expect(failed).toContain('Forbidden (HTTP 403)');
+      expect(failed).toContain(
+        '[run artifacts](https://github.com/QwenLM/qwen-code/actions/runs/77)',
       );
-
-      // The production arms below run WITHOUT the seeded credential file
-      // until the success arm writes it back — the missing-file case is
-      // exactly what res4b asserts on.
-      rmSync(join(dir, '.ossutilconfig'));
-
-      // An ossutil install failure is expected to degrade to a text-only
-      // report. This executes the production dispatch arm without touching
-      // the network and pins its successful return under set -e.
-      const out4 = join(dir, 'comment4.md');
-      const res4 = sh(script, {
-        cwd: work,
-        env: {
-          ...process.env,
-          PATH: `${dir}:${process.env.PATH}`,
-          GH_STUB_OUT: out4,
-          GH_TOKEN: 'x',
-          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
-          RUNNER_TEMP: dir,
-          GITHUB_STEP_SUMMARY: '/dev/null',
-          GITHUB_RUN_ID: '80',
-          GITHUB_RUN_ATTEMPT: '1',
-          PR_NUMBER: '7999',
-          RUN_URL: 'u',
-          VERIFY_RESULT: 'success',
-          VERDICT: 'pass',
-          AGENT_VERDICT: 'findings',
-          SKIP_REASON: '',
-          PREPARE_FAILURE_PHASE: '',
-          ALIYUN_OSS_BUCKET: 'assets-bucket',
-          ALIYUN_OSS_PUBLIC_BASE_URL: 'https://assets.example.test',
-          OSSUTIL_INSTALL_OUTCOME: 'failure',
-          OSS_STUB_ROOT: join(dir, 'oss'),
-        },
-      });
-      expect(res4.status).toBe(0);
-      const comment4 = readFileSync(out4, 'utf8');
-      expect(comment4).toContain('Sandboxed verification');
-      expect(comment4).not.toContain('Evidence images');
-
-      // Install green but NO credential file: the configure step is
-      // continue-on-error, so this is what a missing/rotated OSS secret
-      // looks like from here. The publisher must degrade to text rather
-      // than hand the uploader a config it cannot read and pay three
-      // retry backoffs per image to learn that.
-      const out4b = join(dir, 'comment4b.md');
-      const res4b = sh(script, {
-        cwd: work,
-        env: {
-          ...process.env,
-          PATH: `${dir}:${process.env.PATH}`,
-          GH_STUB_OUT: out4b,
-          GH_TOKEN: 'x',
-          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
-          RUNNER_TEMP: dir,
-          GITHUB_STEP_SUMMARY: '/dev/null',
-          GITHUB_RUN_ID: '80',
-          GITHUB_RUN_ATTEMPT: '2',
-          PR_NUMBER: '7999',
-          RUN_URL: 'u',
-          VERIFY_RESULT: 'success',
-          VERDICT: 'pass',
-          AGENT_VERDICT: 'findings',
-          SKIP_REASON: '',
-          PREPARE_FAILURE_PHASE: '',
-          ALIYUN_OSS_BUCKET: 'assets-bucket',
-          ALIYUN_OSS_PUBLIC_BASE_URL: 'https://assets.example.test',
-          OSSUTIL_INSTALL_OUTCOME: 'success',
-          OSS_STUB_ROOT: join(dir, 'oss'),
-        },
-      });
-      expect(res4b.status).toBe(0);
-      expect(existsSync(join(dir, '.ossutilconfig'))).toBe(false);
-      const comment4b = readFileSync(out4b, 'utf8');
-      expect(comment4b).toContain('Sandboxed verification');
-      expect(comment4b).not.toContain('Evidence images');
-
-      // Exercise the production success dispatch too: copy the verified
-      // binary into a job-private PATH and run the real uploader through it.
-      const realUploader = readFileSync(
-        'scripts/upload-aliyun-oss-assets.js',
-        'utf8',
-      );
-      const realUtils = readFileSync('scripts/release-script-utils.js', 'utf8');
-      mkdirSync(join(work, 'scripts'), { recursive: true });
-      writeFileSync(
-        join(work, 'scripts', 'upload-aliyun-oss-assets.js'),
-        realUploader,
-      );
-      writeFileSync(
-        join(work, 'scripts', 'release-script-utils.js'),
-        realUtils,
-      );
-      writeFileSync(
-        join(dir, 'ossutil'),
-        [
-          '#!/bin/bash',
-          'set -euo pipefail',
-          '[ "$1" = cp ]',
-          'src="$2"; dest="$3"',
-          'target="$OSS_STUB_ROOT/${dest#oss://}"',
-          '/bin/mkdir -p "$(/usr/bin/dirname "$target")"',
-          '/bin/cp "$src" "$target"',
-        ].join('\n'),
-        { mode: 0o755 },
-      );
-      // The configure step's product. The stub ossutil ignores -c, but the
-      // publisher now refuses to dispatch without it — as production does.
-      writeFileSync(join(dir, '.ossutilconfig'), '[Credentials]\n');
-      const out5 = join(dir, 'comment5.md');
-      const res5 = sh(script, {
-        cwd: work,
-        env: {
-          ...process.env,
-          PATH: `${dir}:${process.env.PATH}`,
-          GH_STUB_OUT: out5,
-          GH_TOKEN: 'x',
-          GITHUB_REPOSITORY: 'QwenLM/qwen-code',
-          RUNNER_TEMP: dir,
-          GITHUB_STEP_SUMMARY: '/dev/null',
-          GITHUB_RUN_ID: '81',
-          GITHUB_RUN_ATTEMPT: '1',
-          PR_NUMBER: '7999',
-          RUN_URL: 'u',
-          VERIFY_RESULT: 'success',
-          VERDICT: 'pass',
-          AGENT_VERDICT: 'findings',
-          SKIP_REASON: '',
-          PREPARE_FAILURE_PHASE: '',
-          ALIYUN_OSS_BUCKET: 'assets-bucket',
-          ALIYUN_OSS_PUBLIC_BASE_URL: 'https://assets.example.test',
-          OSSUTIL_INSTALL_OUTCOME: 'success',
-          OSS_STUB_ROOT: join(dir, 'oss-production'),
-        },
-      });
-      if (res5.status !== 0) {
-        throw new Error(
-          `production dispatch failed:\n${res5.stdout}\n${res5.stderr}`,
-        );
-      }
-      expect(
-        readdirSync(
-          join(
-            dir,
-            'oss-production',
-            'assets-bucket',
-            'pr-assets',
-            'verify',
-            'pr7999-81-1',
-          ),
-        ).sort(),
-      ).toEqual(['01-ab.png', '04-edge.png']);
-      expect(readFileSync(out5, 'utf8')).toContain(
-        'https://assets.example.test/pr-assets/verify/pr7999-81-1/01-ab.png',
-      );
+      expect(failed).not.toContain('### Evidence images');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  // The behavioural runs above either stub the uploader via
-  // VERIFY_ASSETS_UPLOADER or (res5) already exercise the production
-  // ossutil arm end-to-end through the real uploader. Pin the full
-  // invocation shape as well: node must resolve under the inherited PATH
-  // (never $RUNNER_TEMP — PATH hijack) and all three ossutil flags must be
-  // present — the real uploader exits 1 on a valueless --config, which in
-  // production silently degrades every /verify report to text-only.
-  it('pins the production uploader invocation and its ossutil flags', () => {
-    const script =
-      stepIn('publish-verify', 'Post verification report comment').match(
-        /run: \|-\n([\s\S]*)$/,
-      )?.[1] ?? '';
-    expect(script).toContain('node_bin="$(command -v node || true)"');
-    expect(script).toContain('upload_cmd=("$node_bin" "$uploader")');
-    expect(script).toContain('upload_path="$trusted_bin"');
-    expect(script).toContain('if ! PATH="$upload_path" "${upload_cmd[@]}"');
-    expect(script).not.toContain('PATH="$RUNNER_TEMP:$PATH"');
-    expect(script).toContain('--bucket "$ALIYUN_OSS_BUCKET"');
-    expect(script).toContain('--config "${RUNNER_TEMP:-/tmp}/.ossutilconfig"');
-    expect(script).toContain('--prefix "$prefix"');
-  });
-
-  // The credential lifecycle is security-relevant: dropping the cleanup
-  // (or its always() condition) leaves the OSS key pair in $RUNNER_TEMP —
-  // not exploitable on today's ephemeral ubuntu-latest runner, but the
-  // shape must not regress if the job ever returns to a persistent pool.
-  // A dropped sha256 check installs whatever the mirror serves. Consumers
-  // must also trust the Actions-computed outcome, never a marker in the
-  // PR-writable temp dir.
-  it('pins the ossutil install/configure/cleanup credential lifecycle', () => {
-    const install = stepIn('publish-verify', 'Install ossutil');
-    expect(install).toContain("id: 'install-ossutil'");
-    expect(install).toContain('continue-on-error: true');
-    expect(install).toContain('sha256sum -c');
-    const configure = stepIn(
-      'publish-verify',
-      'Configure Aliyun OSS credentials',
-    );
-    expect(configure).toContain(
-      'if: "${{ steps.install-ossutil.outcome == \'success\' }}"',
-    );
-    expect(configure).toContain('continue-on-error: true');
-    expect(configure).toContain('-c "$RUNNER_TEMP/.ossutilconfig"');
+  it('uses shared verify-pr coordinates without OSS credentials', () => {
     const publish = stepIn(
       'publish-verify',
       'Post verification report comment',
     );
     expect(publish).toContain(
-      "OSSUTIL_INSTALL_OUTCOME: '${{ steps.install-ossutil.outcome }}'",
-    );
-    // Both preconditions: the Actions-computed install outcome (never a
-    // marker in the PR-writable temp dir) AND the credential file the
-    // continue-on-error configure step is supposed to have written.
-    expect(publish).toContain(
-      'elif [ "${OSSUTIL_INSTALL_OUTCOME:-}" = \'success\' ] &&',
+      'QWEN_VERIFY_ASSETS_REPO: "${{ vars.QWEN_VERIFY_ASSETS_REPO || \'qwen-code-review-bot/qwen-code\' }}"',
     );
     expect(publish).toContain(
-      '[ -f "${RUNNER_TEMP:-/tmp}/.ossutilconfig" ]; then',
+      'QWEN_VERIFY_ASSETS_BRANCH: "${{ vars.QWEN_VERIFY_ASSETS_BRANCH || \'pr-assets\' }}"',
     );
-    const cleanup = stepIn('publish-verify', 'Cleanup Aliyun OSS credentials');
-    expect(cleanup).toContain("if: '${{ always() }}'");
-    expect(cleanup).toContain('rm -f "$RUNNER_TEMP/.ossutilconfig"');
+    expect(publish).toContain('node_bin="$(command -v node || true)"');
+    expect(publish).toContain('--reviewed-repo "$GITHUB_REPOSITORY"');
+    expect(publish).toContain('--prefix "$prefix"');
+    expect(publish).not.toContain('PATH="$RUNNER_TEMP:$PATH"');
+    expect(job('publish-verify')).not.toMatch(/ossutil|ALIYUN_OSS|OSS_UPLOAD/);
   });
 
-  // The publisher's checkout is the trust boundary for this job's OSS
-  // credentials: it must take only the trusted base-repo scripts, from the
-  // default-branch head (publish-verify only runs under issue_comment
-  // events, where github.sha is exactly that — never a PR merge ref).
-  // Dropping /package.json stops the uploader's `.js` parsing as ESM on
-  // Node versions that don't infer module syntax, and this job pins no Node.
   it('checks out only trusted base-repo scripts at a pinned ref', () => {
     const checkout = stepIn(
       'publish-verify',
-      'Checkout the OSS publisher scripts',
+      'Checkout the evidence publisher scripts',
     );
     expect(checkout).toContain("ref: '${{ github.sha }}'");
     expect(checkout).toContain('persist-credentials: false');
     expect(checkout).toContain('sparse-checkout-cone-mode: false');
-    // Whether this set is a complete closure for the checker is proven by
-    // running the checker from exactly these paths (see "resolves the
-    // checker at its production path"), not by reading its imports.
     expect(publisherSparseCheckout()).toEqual([
       '/package.json',
-      'scripts/upload-aliyun-oss-assets.js',
-      'scripts/release-script-utils.js',
+      'scripts/verify-pr-assets.mjs',
       'scripts/verify-pr-check.mjs',
       'scripts/lib/',
     ]);
-  });
-
-  // A CDN retry loop whose worst case exceeds the 10-minute job cap turns
-  // the intended "degrade to a text-only report" into "job killed
-  // mid-install"; pin the retry flags and compute the bound.
-  it('keeps the ossutil download retry budget inside the job cap', () => {
-    const install = stepIn('publish-verify', 'Install ossutil');
-    expect(install).toContain('--retry-all-errors');
-    const m = install.match(
-      /curl -fsSL --retry (\d+) --retry-delay (\d+) --retry-all-errors \\\n\s+--connect-timeout (\d+) --max-time (\d+)/,
-    );
-    expect(m).not.toBeNull();
-    const worstSeconds =
-      (Number(m[1]) + 1) * Number(m[4]) + Number(m[1]) * Number(m[2]);
-    const cap = job('publish-verify').match(/timeout-minutes: (\d+)/);
-    expect(cap).not.toBeNull();
-    expect(worstSeconds).toBeLessThan(Number(cap[1]) * 60);
-  });
-
-  // Overriding only one of the bucket/base-URL vars must not post comment
-  // links that 404 against (or show stale objects from) the other bucket:
-  // the default base URL is derived from whichever bucket wins. A stalled
-  // upload is additionally bounded per attempt so one black-hole socket
-  // cannot burn the job cap and lose the whole report.
-  it('derives the public URL from the resolved bucket and bounds uploads', () => {
-    const publish = stepIn(
-      'publish-verify',
-      'Post verification report comment',
-    );
-    expect(publish).toContain(
-      'ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_PR_ASSETS_BUCKET || vars.ALIYUN_OSS_BUCKET || \'qwen-code-assets\' }}"',
-    );
-    expect(publish).toContain(
-      "ALIYUN_OSS_PUBLIC_BASE_URL: \"${{ vars.ALIYUN_OSS_PR_ASSETS_PUBLIC_BASE_URL || (vars.ALIYUN_OSS_PR_ASSETS_BUCKET == '' && vars.ALIYUN_OSS_PUBLIC_BASE_URL) || format('https://{0}.oss-cn-hangzhou.aliyuncs.com', vars.ALIYUN_OSS_PR_ASSETS_BUCKET || vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets') }}\"",
-    );
-    expect(publish).toContain("OSS_UPLOAD_ATTEMPT_TIMEOUT_MS: '120000'");
   });
 
   // Every publish fixture returned [] for the comments listing, so the
@@ -7272,10 +6941,10 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(flat).toContain('`--publish` in the invocation is that request');
     // A stable host is a coordinate, so it resolves once and needs no flag.
     expect(flat).toContain(
-      'the repository is `--assets-repo`, else `$QWEN_VERIFY_ASSETS_REPO`, else the resolved `--repo`',
+      'the repository is `--assets-repo`, else `$QWEN_VERIFY_ASSETS_REPO`',
     );
     expect(flat).toContain(
-      'the branch is `--assets-branch`, else `$QWEN_VERIFY_ASSETS_BRANCH`, else `assets/pr<n>-validation`',
+      'The branch is `--assets-branch`, else `$QWEN_VERIFY_ASSETS_BRANCH`, else `assets/pr<n>-validation`',
     );
     // settings.json fills the same variables, from operator scopes only.
     expect(flat).toContain(
@@ -7306,10 +6975,11 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(flat).toContain('Never fall back to `origin` for the host');
     // Overwriting a published name leaves every older link on the old image.
     expect(flat).toContain('A published filename is spent');
-    // A contents PUT cannot create the branch the first upload needs.
-    expect(flat).toContain('git/refs');
-    // ...and the sha to create it from is looked up in THAT repository.
-    expect(flat).toContain('.object.sha');
+    expect(flat).toContain('scripts/verify-pr-assets.mjs');
+    expect(flat).toContain(
+      'It creates a missing branch from the assets repository',
+    );
+    expect(flat).toContain('Never fall back to the reviewed repository');
     // The read-back must query the repository the blob was written to, not
     // the PR's own repository, whose same path may not exist or may differ.
     expect(flat).toContain('repos/<assets-repo>/contents/<path>?ref=');
@@ -10230,19 +9900,24 @@ describe('qwen-triage verify publish fidelity', () => {
     const images = (env) => {
       const body = render(dir, {
         AGENT_VERDICT: 'merge-ready',
-        VERIFY_ASSETS_UPLOADER: 'true',
-        ALIYUN_OSS_BUCKET: 'b',
-        ALIYUN_OSS_PUBLIC_BASE_URL: 'https://oss.example.test',
+        VERIFY_ASSETS_UPLOADER: join(dir, 'image-uploader'),
         ...env,
       });
       // Each published round holds one image and hosts it; another round's
       // images must not be counted as failing the checks either.
       expect(body).not.toContain('did not pass the hosting checks');
       return [
-        ...body.matchAll(/!\[([^\]]+)\]\(https:\/\/oss\.example\.test\//g),
+        ...body.matchAll(
+          /!\[([^\]]+)\]\(https:\/\/raw\.githubusercontent\.com\//g,
+        ),
       ].map((m) => m[1]);
     };
     try {
+      writeFileSync(
+        join(dir, 'image-uploader'),
+        '#!/bin/sh\necho https://raw.githubusercontent.com/bot/assets/commit/run\n',
+        { mode: 0o755 },
+      );
       // An earlier complete round with a full set, the newest complete
       // round with one image, and a newer directory holding images only.
       mkdirSync(join(results, 'prA-verify-0'));
@@ -10307,7 +9982,7 @@ describe('qwen-triage verify publish fidelity', () => {
     const wf = parse(workflow);
     const steps = wf.jobs['publish-verify'].steps;
     const checkout = steps.find(
-      (s) => s.name === 'Checkout the OSS publisher scripts',
+      (s) => s.name === 'Checkout the evidence publisher scripts',
     );
     const post = steps.find(
       (s) => s.name === 'Post verification report comment',
@@ -11562,7 +11237,7 @@ describe('qwen-triage verify round-3 hardening', () => {
     },
   );
 
-  it('hosts verification evidence on OSS without writing Git refs', () => {
+  it('hosts verification evidence through the shared GitHub uploader', () => {
     const publish = stepIn(
       'publish-verify',
       'Post verification report comment',
@@ -11570,13 +11245,13 @@ describe('qwen-triage verify round-3 hardening', () => {
     expect(publish).toContain(
       'pr-assets/verify/pr${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT:-1}',
     );
-    expect(publish).toContain('scripts/upload-aliyun-oss-assets.js');
+    expect(publish).toContain('scripts/verify-pr-assets.mjs');
     expect(publish).not.toContain('checkout -q --orphan');
     expect(publish).not.toContain('git push');
   });
 
   // Keep deleting legacy refs until the historical branch population has
-  // drained, even though new evidence is published to OSS.
+  // drained. New evidence lives in an external repository and is retained.
   it('deletes both legacy pr-assets refs when a PR closes', () => {
     const cleanup = readFileSync(
       '.github/workflows/web-shell-visuals-cleanup.yml',
