@@ -21,6 +21,7 @@ public interface ExternalWorkspaceRecoverySupport {
      * cancelled against future allocation. Missing proof must fail closed;
      * passing this structural check alone never authorizes settlement.
      */
+    /** Validates an unleased first-start original without adopting a replacement endpoint. */
     void validateTerminalOriginal(RuntimeBindingRecord binding);
 
     /** Exports the original boot only to the trusted local recovery host. */

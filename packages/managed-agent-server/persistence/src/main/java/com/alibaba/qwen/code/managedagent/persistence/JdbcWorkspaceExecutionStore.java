@@ -308,14 +308,20 @@ public class JdbcWorkspaceExecutionStore
         WorkspaceStorageKindGuard.requireFreshTransaction();
         return transaction.execute(status -> jdbc.execute((ConnectionCallback<T>) connection -> {
             var owner = JdbcExternalWorkspaceOwnership.lockOwner(connection, binding);
-            var saved = JdbcExternalWorkspaceOwnership.savedContext(
-                    connection, binding, harnessSessionId, acquiring);
-            if (context != null && !context.equals(saved)) {
+            boolean storageRetirement = harnessSessionId == null
+                    && HarnessOwnership.sharesRuntimeSessions(binding.getRequest());
+            if (!storageRetirement) {
+                var saved = JdbcExternalWorkspaceOwnership.savedContext(
+                        connection, binding, harnessSessionId, acquiring);
+                if (context != null && !context.equals(saved)) {
+                    throw unavailable();
+                }
+                JdbcExternalWorkspaceOwnership.requireExternalHarnessAdmission(
+                        connection, binding.getRequest(), scope,
+                        harnessSessionId, !acquiring);
+            } else if (context != null) {
                 throw unavailable();
             }
-            JdbcExternalWorkspaceOwnership.requireExternalHarnessAdmission(
-                    connection, binding.getRequest(), scope,
-                    harnessSessionId, !acquiring);
             if (claimDriftRetryable) {
                 JdbcExternalWorkspaceOwnership.requireUnchangedClaimOrRetry(connection, original, binding);
             }
@@ -629,6 +635,11 @@ public class JdbcWorkspaceExecutionStore
                 // 共享 worker 只能由存储级 retirement 停止；owner 锁同时持有原 storage 行，禁止校验期间撤销 fence。
                 if (!original.isStorageFenced(current.getRequest().getScope().getTenantId(),
                         current.getRequest().getStorageId(), null)) {
+        boolean shared = HarnessOwnership.sharesRuntimeSessions(saved.getRequest());
+        return external(null, saved, repository,
+                saved.getRequest().getScope(), shared ? null : saved.getRequest().getIsolationKey(), false,
+                (connection, owner, current) -> {
+                if (shared && !JdbcExternalWorkspaceOwnership.storageFenced(connection, current.getRequest())) {
                     return false;
                 }
                 JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, current);

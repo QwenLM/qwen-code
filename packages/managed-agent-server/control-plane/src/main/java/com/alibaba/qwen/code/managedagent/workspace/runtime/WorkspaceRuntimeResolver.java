@@ -158,6 +158,7 @@ public final class WorkspaceRuntimeResolver {
                     Long.toString(saved.getWorkspaceGeneration()), registered.mountRoot(),
                     executable ? com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
                             : externalDigest(session.toolProfile()),
+                    WorkspaceExecutionProfile.CAPABILITY_DIGEST,
                     boundSessionIsolationClass)
                     .withLifecycleAuthority(lifecycle));
         }

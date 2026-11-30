@@ -170,7 +170,7 @@ public final class JdbcRepositorySupport {
         return false;
     }
 
-    static void setIdentity(PreparedStatement statement, int index, String value) throws SQLException {
+    public static void setIdentity(PreparedStatement statement, int index, String value) throws SQLException {
         // Connector/J does not support ParameterMetaData by default; only H2
         // needs the binary-column probe. MySQL binds text through the driver.
         if ("H2".equals(statement.getConnection().getMetaData().getDatabaseProductName())) {

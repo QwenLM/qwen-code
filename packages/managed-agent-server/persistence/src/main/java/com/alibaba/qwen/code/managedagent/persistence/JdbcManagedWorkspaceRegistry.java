@@ -403,7 +403,7 @@ public class JdbcManagedWorkspaceRegistry
     private boolean[] externalEligibility(String tenantId, List<WorkspaceRow> rows) {
         boolean[] result = new boolean[rows.size()];
         var external = IntStream.range(0, rows.size())
-                .filter(index -> "EXTERNAL".equals(rows.get(index).storageKind()))
+                .filter(index -> managedExternal(rows.get(index).storageKind()))
                 .boxed().toList();
         if (external.isEmpty() || !externalFilesAvailable() && !externalShellAvailable()) {
             return result;

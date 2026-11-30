@@ -34,6 +34,17 @@ public interface ExternalStorageRegistry {
     static RegisteredExternalStorage decodeRegistration(String encoded) {
         var root = JsonCodec.parseObject(
                 encoded.getBytes(StandardCharsets.UTF_8), "External registration");
+        if ("ephemeral".equals(root.get("kind"))) {
+            if (!root.keySet().equals(Set.of("kind", "tenantId", "providerId", "workspaceId",
+                    "mountRoot", "registrationRevision"))
+                    || !(root.get("registrationRevision") instanceof Number revision)
+                    || !(revision instanceof Long || revision instanceof Integer)) {
+                throw new IllegalArgumentException("Invalid ephemeral Workspace registration.");
+            }
+            return new RegisteredExternalStorage((String) root.get("providerId"), null,
+                    revision.longValue(), (String) root.get("workspaceId"), (String) root.get("mountRoot"),
+                    (String) root.get("mountRoot"), (String) root.get("tenantId"));
+        }
         if (!root.keySet().equals(Set.of("identity", "alias"))
                 || !(root.get("identity") instanceof Map<?, ?> identity)
                 || !(root.get("alias") instanceof Map<?, ?> alias)
@@ -100,6 +111,11 @@ public interface ExternalStorageRegistry {
         }
 
         public String ownerKey() {
+            if (ephemeral()) {
+                return ManagedIdentityRefs.ref(
+                        ManagedIdentityRefs.PHYSICAL_REF_BYTES,
+                        "ephemeral-workspace/1", providerId, ephemeralTenantId, tenantWorkspaceId);
+            }
             return ManagedIdentityRefs.ref(
                     ManagedIdentityRefs.PHYSICAL_REF_BYTES,
                     "external-storage/1", providerId, physicalKey);

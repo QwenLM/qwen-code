@@ -29,6 +29,7 @@ import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -407,12 +408,20 @@ class RuntimeExecutionDispatcherTest {
     // the record stays active and fences the binding's release forever.
     @Test
     void aRejectedInitialScheduleSettlesTheStrandedPreparedRecord() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aClosingBrokerSettlesTheStrandedPreparedRecord(boolean alreadyClosed) {
         var registry = mock(RuntimeBindingRegistry.class);
         var bindings = mock(RuntimeBindingRepository.class);
         var sessions = mock(RuntimeSessionRepository.class);
         var executions = mock(ToolExecutionRepository.class);
         var scheduler = new java.util.concurrent.ScheduledThreadPoolExecutor(1);
         scheduler.shutdownNow();
+        var scheduler = mock(ScheduledExecutorService.class);
+        if (!alreadyClosed) {
+            when(scheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS)))
+                    .thenThrow(new RejectedExecutionException());
+        }
         var context = mock(SessionContext.class);
         var binding = mock(RuntimeBindingRecord.class);
         var session = mock(RuntimeSession.class);

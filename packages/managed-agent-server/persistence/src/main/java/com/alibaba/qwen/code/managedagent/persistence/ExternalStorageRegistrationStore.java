@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptNamespace;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptScope;
@@ -160,8 +161,8 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
                     ManagedSchemaKeys.identity(ownerKey), tenant, workspace, registration.mountRoot(),
                     registration.registrationRevision());
             jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, physical_id,"
-                            + " storage_kind, registration_state, registration_revision, registration_json,"
-                            + " gmt_create, gmt_modified)"
+                            + " storage_kind, registration_state, registration_revision,"
+                            + " registration_json, gmt_create, gmt_modified)"
                             + " VALUES (?, ?, ?, 'EPHEMERAL', 'REGISTERED', ?, ?, "
                             + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
                     tenant, workspace, ManagedSchemaKeys.identity(ownerKey),
@@ -206,11 +207,11 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
         try {
             rows = jdbc.queryForList(
                     "SELECT s.registration_json, s.registration_revision,"
-                            + " s.physical_id, o.mount_root, s.storage_kind"
+                            + " s.physical_id, s.storage_kind, o.mount_root"
                             + " FROM ma_storage s JOIN ma_storage_owner o"
                             + " ON o.physical_id = s.physical_id"
                             + " WHERE s.tenant_id = ? AND s.storage_id = ?"
-                            + " AND s.storage_kind = 'EXTERNAL'"
+                            + " AND s.storage_kind IN ('EXTERNAL', 'EPHEMERAL')"
                             + " AND s.registration_state = 'REGISTERED'",
                     tenant, tenantWorkspaceId);
         } catch (RuntimeException failure) {
@@ -267,20 +268,20 @@ public final class ExternalStorageRegistrationStore implements ExternalStorageRe
         try {
             rows = jdbc.query(
                     "SELECT s.storage_id, s.registration_json, s.registration_revision,"
-                            + " s.physical_id, o.mount_root"
+                            + " s.physical_id, s.storage_kind, o.mount_root"
                             + " FROM ma_storage s JOIN ma_storage_owner o"
                             + " ON o.physical_id = s.physical_id"
                             + " WHERE s.tenant_id = ? AND s.storage_id IN ("
                             + String.join(",", Collections.nCopies(
                                     tenantWorkspaceIds.size(), "?"))
-                            + ") AND s.storage_kind = 'EXTERNAL'"
+                            + ") AND s.storage_kind IN ('EXTERNAL', 'EPHEMERAL')"
                             + " AND s.registration_state = 'REGISTERED'",
                     (row, index) -> {
                         Object revision = row.getObject("registration_revision");
                         return new StoredRegistration(row.getString("storage_id"),
                                 row.getString("registration_json"),
                                 revision instanceof Number number ? number : null,
-                                row.getString("physical_id"), row.getString("mount_root"),
+                                ManagedSchemaRows.identity(row, "physical_id"), row.getString("mount_root"),
                                 row.getString("storage_kind"));
                     },
                     arguments.toArray());

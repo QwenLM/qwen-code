@@ -124,8 +124,8 @@ import type {
   DaemonStatusReport,
   DaemonUpdateStatus,
   DaemonStatusReportDetail,
+  DaemonSessionCancelableTaskKind,
   DaemonSessionTaskRuntimeStatus,
-  DaemonSessionTaskWithWorkflowStatus,
   DaemonSessionTasksStatus,
   DaemonSessionWorkflowTaskStatus,
   DaemonWorkflowActionInput,
@@ -320,6 +320,8 @@ import type {
   DaemonWorkspacePermissionsStatus,
   DaemonSettingUpdateResult,
   DaemonModelConfiguration,
+  DaemonModelPreferences,
+  DaemonModelPreferencesPatch,
   DaemonModelProviderRuntimeSyncResult,
   DaemonModelConfigurationUpdateResult,
   DaemonModelDeleteRequest,
@@ -1082,6 +1084,8 @@ export interface SubscribeOptions {
    * an older daemon or intermediary omits a valid stream-id response header.
    */
   onSseStreamAccepted?: (streamId: string | undefined) => void;
+  /** Called when the subscription is ready to receive session events. */
+  onEventStreamReady?: () => void;
 }
 
 export class DaemonClient {
@@ -4759,14 +4763,15 @@ export class DaemonClient {
   async sessionTaskCancel(
     sessionId: string,
     taskId: string,
-    kind: DaemonSessionTaskWithWorkflowStatus['kind'],
+    kind: DaemonSessionCancelableTaskKind,
     clientId?: string,
+    source?: 'cron' | 'wakeup',
   ): Promise<{ cancelled: boolean }> {
     return await this.sessionTaskMutation<{ cancelled: boolean }>(
       sessionId,
       taskId,
       'cancel',
-      { kind },
+      { kind, ...(source ? { source } : {}) },
       clientId,
     );
   }
@@ -6452,6 +6457,28 @@ export class DaemonClient {
     );
   }
 
+  modelPreferences(): Promise<DaemonModelPreferences> {
+    return this.jsonRequest(
+      '/workspace/model-preferences',
+      'GET /workspace/model-preferences',
+      { mode: 'rest' },
+    );
+  }
+
+  updateModelPreferences(
+    patch: DaemonModelPreferencesPatch,
+  ): Promise<DaemonModelPreferences> {
+    return this.jsonRequest(
+      '/workspace/model-preferences',
+      'PATCH /workspace/model-preferences',
+      {
+        method: 'PATCH',
+        body: patch,
+        mode: 'rest',
+      },
+    );
+  }
+
   async modelConfigurations(): Promise<{ models: DaemonModelConfiguration[] }> {
     return this.jsonRequest('/workspace/models', 'GET /workspace/models');
   }
@@ -7836,6 +7863,7 @@ export class DaemonClient {
       sseConnectReason: opts.sseConnectReason,
       previousSseStreamId: opts.previousSseStreamId,
       onSseStreamAccepted: opts.onSseStreamAccepted,
+      onEventStreamReady: opts.onEventStreamReady,
       signal: opts.signal,
       connectTimeoutMs: this.fetchTimeoutMs || undefined,
     });
@@ -8740,6 +8768,26 @@ export class WorkspaceDaemonClient {
       sessionId,
       { ...req, workspaceCwd },
       clientId,
+    );
+  }
+
+  modelPreferences(): Promise<DaemonModelPreferences> {
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      '/model-preferences',
+      'GET /workspaces/:workspace/model-preferences',
+      { mode: 'rest' },
+    );
+  }
+
+  updateModelPreferences(
+    patch: DaemonModelPreferencesPatch,
+  ): Promise<DaemonModelPreferences> {
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      '/model-preferences',
+      'PATCH /workspaces/:workspace/model-preferences',
+      { method: 'PATCH', body: patch, mode: 'rest' },
     );
   }
 

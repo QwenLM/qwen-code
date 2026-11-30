@@ -241,7 +241,32 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                 // endpoint; never enter provisioning or mint a replacement.
                 if (observation.getOutcome() == RuntimeObservation.Outcome.UNKNOWN
                         && lastLease != null && supportsReattach(request)) {
-                    observation = reattach(request, seed, handle, originalEndpoint);
+                    try {
+                        observation = reattach(request, seed, handle, originalEndpoint);
+                    } catch (RuntimeBrokerException failure) {
+                        if ("runtime_broker_resource_conflict".equals(failure.getCode())) {
+                            // A GONE reattach answer is an identity verdict
+                            // (the worker is provably gone), not a transient
+                            // failure: keep it on the permanent-conflict path.
+                            throw failure;
+                        }
+                        // Any other non-retryable refusal is an evidence
+                        // verdict (for example a continuity denial), not a
+                        // transport failure: keep it on the permanent arm
+                        // instead of retrying until the reconcile timeout.
+                        if (!failure.isRetryable()
+                                && !"runtime_external_provider_failed".equals(failure.getCode())) {
+                            throw failure;
+                        }
+                        // A retryable failing reattach proves nothing about
+                        // identity: the observed worker may still be running,
+                        // so this must stay retryable and never reach the
+                        // conflict arm that permanently fences the binding.
+                        // Assign instead of returning so the endpoint
+                        // bookkeeping below still runs, keeping the lease
+                        // usable for a later confirm.
+                        observation = RuntimeObservation.unknown(handle);
+                    }
                 }
                 if (observation.getOutcome() == RuntimeObservation.Outcome.READY
                         && originalEndpoint != null && !originalEndpoint.equals(observation.getEndpoint())) {
@@ -337,6 +362,29 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         body.put("endpoint", endpoint.toString());
         Map<String, Object> response = call(client.reattach(Map.copyOf(body)));
         return observation(request, seed, handle, response, true);
+    }
+
+    /**
+     * Whether UNKNOWN may be followed by an explicit provider reattach. Profiles
+     * that have a durable binding opt in; provider-process-local scratch workers
+     * retain their existing fail-closed observation semantics.
+     */
+    protected boolean supportsReattach(RuntimeProvisionRequest request) {
+        return false;
+    }
+
+    private RuntimeObservation reattach(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
+            RuntimeResourceHandle handle, URI endpoint) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("protocolVersion", 1);
+        body.put("provisionRequestId", seed.getProvisionRequestId());
+        body.put("identity", identity(request, seed));
+        body.put("scope", scope(request));
+        body.put("boot", bootDocument(request, seed));
+        body.put("handle", handle.getValue().get("provider"));
+        body.put("endpoint", endpoint.toString());
+        Map<String, Object> response = call(client.reattach(Map.copyOf(body)));
+        return observation(request, seed, handle, response);
     }
 
     /**

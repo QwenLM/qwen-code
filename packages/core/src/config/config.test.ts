@@ -48,6 +48,7 @@ import {
   type AgentLoopSurface,
 } from './agent-loop-rollout.js';
 import { GOAL_DEFAULT_TOKEN_BUDGET } from '../goals/goal-protocol.js';
+import { getModelPreferenceKey } from '../models/model-preferences.js';
 
 /** The surfaces the kernel is on for when nothing sets it. */
 const KERNEL_BY_DEFAULT: ReadonlySet<AgentLoopSurface> = new Set([
@@ -8909,6 +8910,97 @@ describe('Server Config (config.ts)', () => {
     expect(proxied.getReasoningEffort()).toBe('low');
   });
 
+  it('updates workspace model preferences without taking over command writes', async () => {
+    const authType = AuthType.USE_OPENAI;
+    const model = 'workspace-chat';
+    const baseUrl = 'https://workspace.example.com/v1';
+    const key = getModelPreferenceKey(authType, model, baseUrl);
+    const config = makeConfig({
+      authType,
+      model,
+      workspaceModelPreferences: true,
+      modelPreferences: {},
+      initialModelRegistryBaseUrl: baseUrl,
+      modelProvidersConfig: { openai: [route(model, baseUrl, 'API_KEY_A')] },
+    });
+    vi.mocked(resolveContentGeneratorConfigWithSources).mockImplementation(
+      (_config, selectedAuth, generationConfig, sources) => ({
+        config: {
+          ...generationConfig,
+          authType: selectedAuth,
+          model,
+          apiKey: 'test-key',
+          contextWindowSize: 200_000,
+        },
+        sources: { ...sources },
+      }),
+    );
+    stubContentGenerator();
+    await config.refreshAuth(authType);
+    expect(config.getModelPreferenceKey()).toBeUndefined();
+
+    config.setWorkspaceModelPreferences(
+      {
+        [key]: {
+          contextWindow: 128_000,
+          reasoning: { enabled: true, effort: 'high' },
+        },
+      },
+      undefined,
+    );
+    expect(config.getModel()).toBe(model);
+    expect(config.getContentGeneratorConfig().contextWindowSize).toBe(128_000);
+    expect(config.getReasoningEffort()).toBe('high');
+
+    config.setWorkspaceModelPreferences(
+      { [key]: { reasoning: { enabled: false, effort: 'high' } } },
+      undefined,
+    );
+    expect(config.getContentGeneratorConfig().reasoning).toBe(false);
+    config.setWorkspaceModelPreferences(
+      { [key]: { reasoning: { enabled: true, effort: 'high' } } },
+      undefined,
+    );
+    expect(config.getReasoningEffort()).toBe('high');
+
+    config.setReasoningEffort('low');
+    config.setWorkspaceModelPreferences(
+      { [key]: { contextWindow: 100_000, reasoning: { enabled: false } } },
+      undefined,
+      true,
+    );
+    expect(config.getReasoningEffort()).toBe('low');
+    expect(config.getContentGeneratorConfig().contextWindowSize).toBe(100_000);
+
+    config.setWorkspaceModelPreferences({}, undefined);
+    expect(config.getContentGeneratorConfig().reasoning).toBeUndefined();
+    expect(config.getContentGeneratorConfig().contextWindowSize).toBe(200_000);
+  });
+
+  it('uses the model default effort when explicitly enabling default-off GPT thinking', async () => {
+    const authType = AuthType.USE_OPENAI;
+    const model = 'gpt-5.4';
+    const baseUrl = 'https://workspace.example.com/v1';
+    const key = getModelPreferenceKey(authType, model, baseUrl);
+    const config = makeConfig({
+      authType,
+      model,
+      workspaceModelPreferences: true,
+      modelPreferences: { [key]: { reasoning: { enabled: true } } },
+      initialModelRegistryBaseUrl: baseUrl,
+      modelProvidersConfig: { openai: [route(model, baseUrl, 'API_KEY_A')] },
+    });
+    stubContentGenerator();
+
+    await config.refreshAuth(authType);
+
+    expect(config.getContentGeneratorConfig().reasoning).toEqual({
+      effort: 'medium',
+    });
+    config.setWorkspaceModelPreferences({}, undefined);
+    expect(config.getContentGeneratorConfig().reasoning).toBeUndefined();
+  });
+
   describe('model switching optimization (QWEN_OAUTH)', () => {
     /** A Config whose initial qwen-oauth content generator is established. */
     const qwenOauthConfig = async (params?: Partial<ConfigParameters>) => {
@@ -9497,11 +9589,9 @@ describe('Server Config (config.ts)', () => {
     vi.mocked(readAutoMemoryIndexWithStats).mockRejectedValueOnce(
       new Error('read failed'),
     );
-    await expect(config.refreshHierarchicalMemory()).rejects.toThrow(
-      'read failed',
-    );
+    await config.refreshHierarchicalMemory();
     expect(config.getAutoMemoryPrompt()).toBe(policy);
-    expect(config.getAutoMemoryContext()).toBe(populatedCatalog);
+    expect(config.getAutoMemoryContext()).toBe(emptyCatalog);
 
     vi.mocked(readAutoMemoryIndexWithStats).mockResolvedValue(null);
     await config.refreshHierarchicalMemory();
@@ -10210,6 +10300,58 @@ describe('Server Config (config.ts)', () => {
     skipArtifactMigration: true,
   };
 
+  it('keeps startup-worktree memory anchored through a nested cd', async () => {
+    const config = makeConfig({ targetDir: NEW_DIR, cwd: NEW_DIR });
+    const owner = {
+      ...config.getProjectMemoryOwner(),
+      cwd: path.resolve('/launch/workspace'),
+    };
+    const originalStorage = config.storage;
+    const nested = path.join(NEW_DIR, 'nested');
+
+    config.bindProjectMemoryToWorktree(NEW_DIR, owner);
+    expect(config.getWorkingDir()).toBe(NEW_DIR);
+    expect(config.getProjectMemoryOwner()).toEqual(owner);
+    expect(config.storage).toBe(originalStorage);
+    expect(
+      deriveWorktreeConfig(
+        config,
+        path.join(NEW_DIR, 'child'),
+      ).getProjectMemoryOwner(),
+    ).toEqual(owner);
+
+    await config.relocateWorkingDirectory(
+      nested,
+      nested,
+      SKIP_MOVE_SIDE_EFFECTS,
+    );
+    expect(config.getWorkingDir()).toBe(nested);
+    expect(config.getProjectMemoryOwner()).toEqual(owner);
+
+    const outside = path.join(path.dirname(NEW_DIR), 'different-workspace');
+    await config.relocateWorkingDirectory(
+      outside,
+      outside,
+      SKIP_MOVE_SIDE_EFFECTS,
+    );
+    expect(config.getProjectMemoryOwner().cwd).toBe(outside);
+    expect(config.storage).toBe(originalStorage);
+  });
+
+  it('keeps the registered workspace memory owner through daemon relocations', async () => {
+    const config = makeConfig();
+    const memoryBaseDir = path.resolve('/bound/workspace-memory-base');
+    const owner = { ...config.getProjectMemoryOwner(), memoryBaseDir };
+    config.bindProjectMemoryToWorkspace(memoryBaseDir);
+    await config.relocateWorkingDirectory(
+      NEW_DIR,
+      NEW_DIR,
+      SKIP_MOVE_SIDE_EFFECTS,
+    );
+    expect(config.getWorkingDir()).toBe(NEW_DIR);
+    expect(config.getProjectMemoryOwner()).toEqual(owner);
+  });
+
   it('relocateWorkingDirectory should update the session working roots', async () => {
     const config = makeConfig();
     const refreshFileWatchingForWorkingDirectory = vi
@@ -10391,6 +10533,7 @@ describe('Server Config (config.ts)', () => {
     const config = recordingConfig();
     const { newChatsDir, from, to } = sessionArtifacts(config, [
       '.jsonl',
+      '.prompt-time.json',
       '.runtime.json',
       '.worktree.json',
       '.pr.json',

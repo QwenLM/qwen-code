@@ -14,6 +14,8 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.protocol.ProviderRuntimeProtocol;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 
@@ -43,6 +45,7 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.i
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isProtocolV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isPublicationV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.renewalDelayMillis;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.requireOpen;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unavailable;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unwrap;
@@ -137,7 +140,7 @@ final class RuntimeExecutionDispatcher {
 
     void beginDispatch(SessionContext context,
             ToolExecutionRecord prepared, Map<String, Object> payload) {
-        beginDispatch(context, prepared, payload, null);
+        beginDispatch(context, prepared, payload, null, null);
     }
 
     void beginDispatch(SessionContext context,
@@ -348,6 +351,7 @@ final class RuntimeExecutionDispatcher {
             }
         };
         try {
+            requireOpen(closed);
             scheduler.schedule(tick, 250, TimeUnit.MILLISECONDS);
         } catch (RuntimeException | Error rejected) {
             // The dispatch between the null claim and this first schedule can
@@ -671,6 +675,63 @@ final class RuntimeExecutionDispatcher {
 
     CompletionStage<Void> acknowledgePersistedTools(RuntimeBindingRecord binding, ToolExecutionRecord execution) {
         return acknowledgements.acknowledgePersistedTools(binding, execution);
+        boolean external = WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest());
+        if (external && (!execution.isSettled() || execution.getResult() == null
+                || execution.getResult().containsKey("capture")
+                || !execution.getReference().keySet().equals(
+                        Set.of("sessionId", "promptId", "callId", "argsDigest", "dispatchMode"))
+                || !"deferred".equals(execution.getReference().get("dispatchMode")))) {
+            return failed(conflict("workspace_close_identity_unverified", "External drain requires settled file Tool v2 results"));
+        }
+        if ((!RuntimeProviderKinds.SSH_PROCESS.equals(binding.getRequest().getProvisionerKind())
+                        && !RuntimeToolMeasurements.selected(execution.getReference()) && !external)
+                || !execution.isSettled() || execution.getResult() == null
+                || ProviderRuntimeProtocol.isReference(execution.getReference())) {
+            return CompletableFuture.completedFuture(null);
+        }
+        Map<String, Object> noStart = sshNoStartReceipt(binding, execution);
+        if (noStart == null && (execution.getResult().containsKey("capture")
+                || isV3Family(execution.getReference()))) {
+            return CompletableFuture.completedFuture(null);
+        }
+        RuntimeSessionRecord session = sessionRepository.findById(binding.getRequest().getScope(),
+                execution.getRuntimeSessionId());
+        if (binding.getLease() == null || session == null || !execution.belongsTo(session)
+                || !binding.getBindingId().equals(execution.getBindingId())
+                || binding.getGeneration() != execution.getRuntimeGeneration()
+                || !binding.getRequest().getScope().equals(session.getSession().getScope())
+                // Shared workspace bindings carry no session isolation key; ownership
+                // there rests on belongsTo + bindingId + generation + scope above, the
+                // same shape acquireRecovery uses (#16023 R1-25).
+                || !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
+                        && !execution.getHarnessSessionId().equals(binding.getRequest().getIsolationKey())) {
+            return failed(conflict("workspace_close_identity_unverified", "Persisted Tool ownership conflicts"));
+        }
+        if (noStart != null) {
+            CompletionStage<Map<String, Object>> acknowledgement = isPublicationV3(execution.getReference())
+                    ? transport.acknowledgeV3(binding.getLease(), session.getSession(), execution.getReference(), noStart)
+                    : transport.acknowledge(binding.getLease(), session.getSession(), execution.getReference(), noStart);
+            return acknowledgement.thenAccept(answer -> {
+                if (answer == null || !Set.of("settled", "unknown").contains(answer.get("state"))) {
+                    throw conflict("runtime_execution_conflict", "Original Runtime did not confirm the no-start acknowledgement");
+                }
+            });
+        }
+        var original = session.getSession();
+        var authority = binding.getRequest().getScope().getLifecycleAuthority();
+        if (external && authority != null) {
+            original = new RuntimeSession(original.getHarnessSessionId(), original.getRuntimeSessionId(),
+                    original.getTurnKind(), original.getScope().withLifecycleAuthority(authority));
+        }
+        return RuntimeToolMeasurements.selected(
+                        execution.getReference())
+                ? transport.acknowledgeV4(
+                        binding.getLease(),
+                        original,
+                        execution.getReference(),
+                        execution.getResult(),
+                        null)
+                : transport.acknowledgeV2(binding.getLease(), original, execution.getReference());
     }
 
     private static boolean ownsDispatch(ToolExecutionRecord current,
