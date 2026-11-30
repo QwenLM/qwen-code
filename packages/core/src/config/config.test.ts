@@ -53,6 +53,7 @@ import { GOAL_DEFAULT_TOKEN_BUDGET } from '../goals/goal-protocol.js';
 const KERNEL_BY_DEFAULT: ReadonlySet<AgentLoopSurface> = new Set([
   'headless',
   'ink',
+  'agent-core',
 ]);
 
 /** The surfaces the shared loop is on for when nothing sets it. */
@@ -7490,7 +7491,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to on for headless and the Ink TUI and off for every other surface', () => {
+      it('defaults to on for headless, the Ink TUI and AgentCore and off for every other surface', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().isEventBusAgentLoopEnabled(surface)).toBe(
             KERNEL_BY_DEFAULT.has(surface),
@@ -7498,7 +7499,7 @@ describe('Server Config (config.ts)', () => {
         }
       });
 
-      it.each(['headless', 'ink'] as const)(
+      it.each([...KERNEL_BY_DEFAULT])(
         'keeps %s on the procedural path when the setting is false',
         (surface) => {
           expect(
@@ -7509,7 +7510,7 @@ describe('Server Config (config.ts)', () => {
         },
       );
 
-      it.each(['headless', 'ink'] as const)(
+      it.each([...KERNEL_BY_DEFAULT])(
         'keeps %s on the procedural path when the environment turns it off',
         (surface) => {
           vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', `${surface}=0`);
@@ -7729,7 +7730,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to the kernel for headless and the Ink TUI, shared for ACP, OpenTUI and AgentCore, and legacy elsewhere', () => {
+      it('defaults to the kernel for headless, the Ink TUI and AgentCore, shared for ACP and OpenTUI, and legacy elsewhere', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().getAgentLoopPath(surface)).toBe(
             KERNEL_BY_DEFAULT.has(surface)
@@ -7743,7 +7744,10 @@ describe('Server Config (config.ts)', () => {
 
       it('is shared when unified is on and the kernel is off', () => {
         expect(
-          makeConfig({ unifiedAgentLoopEnabled: true }).getAgentLoopPath('acp'),
+          makeConfig({
+            unifiedAgentLoopEnabled: true,
+            eventBusAgentLoopEnabled: false,
+          }).getAgentLoopPath('acp'),
         ).toBe('shared');
       });
 
@@ -7769,16 +7773,17 @@ describe('Server Config (config.ts)', () => {
       });
 
       it('follows the env overrides that drive the switches', () => {
-        // Name surfaces whose defaults are off, so each env override shows.
+        // Hosted's shared loop is off by default and the setting turns the
+        // kernel off, so each env override shows.
         vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'hosted');
         vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', 'acp');
-        const config = makeConfig();
+        const config = makeConfig({ eventBusAgentLoopEnabled: false });
         expect(config.getAgentLoopPath('acp')).toBe('kernel');
         expect(config.getAgentLoopPath('hosted')).toBe('shared');
         expect(config.getAgentLoopPath('opentui')).toBe('shared');
       });
 
-      it.each(['headless', 'ink'] as const)(
+      it.each([...KERNEL_BY_DEFAULT])(
         'keeps %s on the shared loop when the kernel is turned off',
         (surface) => {
           vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', `${surface}=0`);
