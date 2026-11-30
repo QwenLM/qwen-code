@@ -66,8 +66,9 @@ describe('HookAggregator', () => {
       HookEventName.PostToolUse,
       HookEventName.PostToolUseFailure,
       HookEventName.PostToolBatch,
+      HookEventName.PreCompact,
     ])(
-      'ignores turn control from a non-blocking command failure on %s',
+      'ignores control decisions from a non-blocking command failure on %s',
       (event) => {
         const failed = {
           success: false,
@@ -658,6 +659,51 @@ describe('HookAggregator', () => {
       expect(result.finalOutput?.reason).toBe(
         'already completed elsewhere\ncompletion approved',
       );
+    });
+  });
+
+  describe('PreCompact - mergeWithOrLogic', () => {
+    it('keeps a block when a later hook allows, and joins the instructions', () => {
+      const result = aggregate(HookEventName.PreCompact, [
+        { decision: 'block', reason: 'deploy in progress' },
+        {
+          decision: 'allow',
+          hookSpecificOutput: { additionalContext: 'keep file list' },
+        },
+        { hookSpecificOutput: { additionalContext: 'keep open todos' } },
+      ]);
+      expect(result.finalOutput?.decision).toBe('block');
+      expect(result.finalOutput?.reason).toBe('deploy in progress');
+      expect(
+        result.finalOutput?.hookSpecificOutput?.['additionalContext'],
+      ).toBe('keep file list\nkeep open todos');
+    });
+
+    it('reports only the effective reasons from PreCompact vetoes', () => {
+      const output = accessorsFor(HookEventName.PreCompact, [
+        { decision: 'block', reason: 'archive pending' },
+        { decision: 'deny', continue: false, stopReason: 'deploy pending' },
+        {
+          decision: 'allow',
+          reason: 'preflight allowed',
+          continue: false,
+          stopReason: 'preflight finished',
+        },
+      ]);
+
+      expect(output.isBlockingDecision()).toBe(true);
+      expect(output.getEffectiveReason()).toBe(
+        'archive pending\ndeploy pending',
+      );
+    });
+
+    it('does not report an allowing reason for a reasonless PreCompact veto', () => {
+      const output = accessorsFor(HookEventName.PreCompact, [
+        { decision: 'block' },
+        { decision: 'allow', reason: 'preflight allowed' },
+      ]);
+
+      expect(output.getEffectiveReason()).toBe('No reason provided');
     });
   });
 

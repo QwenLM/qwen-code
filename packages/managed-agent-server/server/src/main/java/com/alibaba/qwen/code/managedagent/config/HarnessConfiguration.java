@@ -51,7 +51,8 @@ public class HarnessConfiguration {
             HarnessRequestStore requests,
             JdbcManagedSessionSkills skills, @Qualifier("managedAgentObjectMapper") ObjectMapper json,
             JdbcManagedExtensionRecordStore extensionRecords,
-            @Value("${qwen.managed-agent.harness-pull.enabled:false}") boolean workPull) {
+            @Value("${qwen.managed-agent.harness-pull.enabled:false}") boolean workPull,
+            @Value("${qwen.managed-agent.event-ingest.enabled:false}") boolean eventIngest) {
         BrokerSecurity.checkHarnessTransport(properties, new ArrayList<>());
         var pool = properties.getHarness().getPool();
         if (workPull && !pool.isEnabled()) {
@@ -84,7 +85,8 @@ public class HarnessConfiguration {
                             return connector;
                         }, skills);
                 if (workPull) {
-                    pooled.enableWorkPull();
+                    // A poller outside the pool claims only with ingest, which serves its Sessions' Turns.
+                    pooled.enableWorkPull(eventIngest);
                 }
                 // Whatever the flag says now, a Session a poller holds is reached only through its poll.
                 pooled.useHolderChannel(requests);
