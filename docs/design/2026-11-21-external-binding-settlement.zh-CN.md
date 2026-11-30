@@ -31,4 +31,4 @@ MAS 接受可信取消验证器，不接受客户端证据。检查 OWNER、已�
 
 ## 状态
 
-已从 #18114 提取到 main，包含退役、取消及 provider 的定向回归覆盖，以及同样事实并跑的 MySQL `mysql-integration` 用例。宿主集成验收（真实宿主、真实 Worker）随 PR 验证结果跟踪。
+已从 #18114 提取到 main，包含退役、取消及 provider 的定向回归覆盖，以及同样事实并跑的 MySQL `mysql-integration` 用例。宿主集成验收（真实宿主、真实 Worker）与本 PR 分开跟踪，不计入其验证结果。

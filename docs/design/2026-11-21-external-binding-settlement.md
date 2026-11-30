@@ -31,4 +31,4 @@ Focused regressions cover historical terminal identity without executable admiss
 
 ## Status
 
-Extracted from #18114 for main with focused retirement, cancellation and provider regression coverage, plus same-facts MySQL `mysql-integration` cases. Host integration acceptance (real host, real Worker) is tracked with the PR verification results.
+Extracted from #18114 for main with focused retirement, cancellation and provider regression coverage, plus same-facts MySQL `mysql-integration` cases. Host integration acceptance (real host, real Worker) is tracked separately from this PR and is not part of its verification results.

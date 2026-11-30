@@ -91,11 +91,13 @@ class ExternalBindingSettlementMySqlIT {
             fixture.jdbc.update("UPDATE ma_storage SET storage_kind = 'DURABLE' WHERE storage_id = 'workspace'");
 
             RuntimeBrokerException refusal = assertThrows(RuntimeBrokerException.class,
-                    () -> fixture.service.retire(fixture.request(original), identity -> {
+                    () -> fixture.retirement.retire(fixture.request(original), identity -> {
                         throw new AssertionError("Durable storage must be refused before checking termination");
                     }));
             assertEquals(409, refusal.getStatusCode());
-            assertEquals("external_storage_registration_not_found", refusal.getCode());
+            // Only this service's own lookup can name the durable row: the form a
+            // real host embeds also refuses before the termination verifier runs.
+            assertEquals("external_workspace_retirement_blocked", refusal.getCode());
             assertEquals(RuntimeBindingRecord.State.LOST, fixture.bindings.findById(original.getBindingId()).getState());
         });
     }
@@ -105,6 +107,7 @@ class ExternalBindingSettlementMySqlIT {
         private final JdbcRuntimeBindingRepository bindings;
         private final ExternalWorkspaceProvisioner provider;
         private final ExternalWorkspaceRetirementService service;
+        private final ExternalWorkspaceRetirementService retirement;
         private final RuntimeProvisionRequest placement;
 
         Fixture(DataSource source) throws Exception {
@@ -122,12 +125,16 @@ class ExternalBindingSettlementMySqlIT {
                     null, "external-workspace", "workspace");
             provider = new ExternalWorkspaceProvisioner(mock(ExternalRuntimeClient.class), registration, "provider",
                     Duration.ofSeconds(1));
+            service = new ExternalWorkspaceRetirementService(jdbc, manager, bindings, registration,
+                    new JdbcManagedWorkspaceRegistry(jdbc), null, new ObjectMapper().findAndRegisterModules());
+            // Only this service's own storage lookup can name a durable row; the
+            // gateway the real host receives rejects the binding first.
             var recovery = mock(ExternalWorkspaceRecoveryGateway.class);
             doAnswer(invocation -> {
                 provider.validateTerminalOriginal(invocation.getArgument(0));
                 return null;
             }).when(recovery).validateExternalTerminalOriginal(any());
-            service = new ExternalWorkspaceRetirementService(jdbc, manager, bindings, registration,
+            retirement = new ExternalWorkspaceRetirementService(jdbc, manager, bindings, registration,
                     new JdbcManagedWorkspaceRegistry(jdbc), recovery, new ObjectMapper().findAndRegisterModules());
         }
 
