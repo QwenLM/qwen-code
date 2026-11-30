@@ -431,7 +431,10 @@ import {
 import { WorkflowRunsPage } from './components/workflows/WorkflowRunsPage';
 import { parseWebShellGoalCommand } from './utils/goalCondition';
 import { buildGoalControlRequest } from './utils/goalControlRequest';
-import { executeDirectPrCommand, isBuiltinPrCommand } from './utils/pr-command';
+import {
+  canRunDirectPrCommand,
+  executeDirectPrCommand,
+} from './utils/pr-command';
 import { ExtensionsManagerPage } from './components/extensions/ExtensionsManagerPage';
 import { PluginManagerPage } from './components/plugins/PluginManagerPage';
 import { ChannelsManagerPage } from './components/channels/ChannelsManagerPage';
@@ -2051,7 +2054,6 @@ const NON_WORKSPACE_BLOCKED_COMMANDS = new Set([
   'logout',
   'memory',
   'mcp',
-  'pr',
   'prs',
   'release',
   'resume',
@@ -22512,11 +22514,7 @@ export function App({
           if (
             !workspaceContextActive &&
             NON_WORKSPACE_BLOCKED_COMMANDS.has(cmd) &&
-            !standaloneResumeSessionId &&
-            !(
-              cmd === 'pr' &&
-              !isBuiltinPrCommand(connectionRef.current.commands)
-            )
+            !standaloneResumeSessionId
           ) {
             pushToast('info', t('session.workspaceActionUnavailable'));
             return true;
@@ -22565,17 +22563,18 @@ export function App({
           }
           if (
             cmd === 'pr' &&
-            isBuiltinPrCommand(connectionRef.current.commands)
+            canRunDirectPrCommand({
+              sessionContextKind: effectiveSessionContext?.kind,
+              workspaceCwd:
+                connectionRef.current.workspaceCwd ?? gitDiffWorkspaceCwd,
+              commands: connectionRef.current.commands,
+            })
           ) {
             if (!requireActiveSessionForLocalCommand()) return false;
             const targetSessionId = connectionRef.current.sessionId;
             const targetWorkspaceCwd =
               connectionRef.current.workspaceCwd ?? gitDiffWorkspaceCwd;
-            if (!targetSessionId) return false;
-            if (!targetWorkspaceCwd) {
-              pushToast('info', t('localCommand.prsNoWorkspace'));
-              return true;
-            }
+            if (!targetSessionId || !targetWorkspaceCwd) return false;
             const rawArgs = text.slice(match[0].length);
             const owner = sessionOwnerGuard.capture();
             const localCommandId = `local-command:echo:${randomUUID()}`;
@@ -22586,6 +22585,12 @@ export function App({
                 localCommandId,
               });
             }
+            let settled = false;
+            const settleLocalCommand = () => {
+              if (settled) return;
+              settled = true;
+              finishLocalCommand(store, localCommandId);
+            };
             void executeDirectPrCommand({
               rawArgs,
               sessionId: targetSessionId,
@@ -22594,7 +22599,6 @@ export function App({
               worktreePath: sessionWorktree?.path,
               client: workspace.client,
               capabilities: workspace.capabilities,
-              bindSessionPr: sessionActions.bindSessionPr,
               t,
             })
               .then((result) => {
@@ -22611,6 +22615,7 @@ export function App({
                       : prev,
                   );
                 }
+                settled = true;
                 dispatchReadOnlyStatus(
                   result.message,
                   undefined,
@@ -22618,7 +22623,7 @@ export function App({
                 );
               })
               .finally(() => {
-                finishLocalCommand(store, localCommandId);
+                settleLocalCommand();
               });
             return true;
           }

@@ -5,22 +5,23 @@
  */
 
 import type { Application, RequestHandler } from 'express';
-import {
-  GITHUB_PR_ERROR_MESSAGE_MAX,
-  fetchGitHubPullRequests,
-  fetchGitHubPullRequestFiles,
-  createGitHubPullRequest,
-  getDefaultBranch,
-  type FetchGitHubPullRequestsResult,
-  type FetchGitHubPullRequestFilesResult,
-} from '@qwen-code/qwen-code-core';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isValidSessionPrUrl } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
+  GITHUB_PR_ERROR_MESSAGE_MAX,
+  createGitHubPullRequest,
+  fetchGitHubPullRequestFiles,
+  fetchGitHubPullRequests,
   fetchPullRequestByReference,
+  fetchRemoteWebUrl,
+  getDefaultBranch,
   pullRequestViewUrl,
+  type FetchGitHubPullRequestFilesResult,
+  type FetchGitHubPullRequestsResult,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { SendBridgeError } from '../server/error-response.js';
+import { readGhConfiguredHosts } from '../server/pr-watch-gh-hosts.js';
+import { normalizeWatchHost } from '../server/pr-watch-observation.js';
 import { safeBody } from '../server/request-helpers.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
@@ -36,23 +37,82 @@ const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
 const HASH_PR_NUMBER_PATTERN = /^#([1-9]\d*)$/;
 const debugLogger = createDebugLogger('GITHUB_PRS');
 
-function parseResolvePrReference(rawRef: unknown): string | undefined {
+type ParsedResolvePrReference =
+  | { kind: 'number'; value: string }
+  | { kind: 'url'; value: string; hostname: string; host: string };
+
+function parseResolvePrReference(
+  rawRef: unknown,
+): ParsedResolvePrReference | undefined {
   if (typeof rawRef !== 'string') return undefined;
   const trimmed = rawRef.trim();
   if (!trimmed) return undefined;
-  if (BARE_PR_NUMBER_PATTERN.test(trimmed)) return trimmed;
+  if (BARE_PR_NUMBER_PATTERN.test(trimmed)) {
+    return { kind: 'number', value: trimmed };
+  }
   const hashMatch = HASH_PR_NUMBER_PATTERN.exec(trimmed);
   if (hashMatch?.[1]) {
     const number = Number(hashMatch[1]);
     return Number.isSafeInteger(number) && number > 0
-      ? String(number)
+      ? { kind: 'number', value: String(number) }
       : undefined;
   }
   if (/^https?:\/\//i.test(trimmed)) {
     const canonical = pullRequestViewUrl(trimmed);
-    return canonical && isValidSessionPrUrl(canonical) ? canonical : undefined;
+    if (!canonical || !isValidSessionPrUrl(canonical)) return undefined;
+    try {
+      const parsed = new URL(canonical);
+      const hostname = normalizeWatchHost(parsed.hostname);
+      const host = normalizeWatchHost(parsed.host);
+      return hostname
+        ? { kind: 'url', value: canonical, hostname, host }
+        : undefined;
+    } catch {
+      return undefined;
+    }
   }
   return undefined;
+}
+
+function normalizeConfiguredHost(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+    return normalizeWatchHost(new URL(withScheme).hostname);
+  } catch {
+    return undefined;
+  }
+}
+
+async function isAllowedResolvePrHost(
+  hostname: string,
+  host: string,
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): Promise<boolean> {
+  if (hostname === 'github.com') return true;
+  const ghHost =
+    typeof env?.['GH_HOST'] === 'string'
+      ? normalizeConfiguredHost(env['GH_HOST'])
+      : undefined;
+  if (ghHost && ghHost === hostname) return true;
+  if (env) {
+    const configured = readGhConfiguredHosts(env);
+    if (configured.has(hostname) || configured.has(host)) return true;
+  }
+  try {
+    const remoteWebUrl = await fetchRemoteWebUrl(cwd, env);
+    if (remoteWebUrl) {
+      const remoteHost = normalizeWatchHost(new URL(remoteWebUrl).hostname);
+      if (remoteHost === hostname) return true;
+    }
+  } catch {
+    // Unparseable or missing remote falls through to fail-closed refusal.
+  }
+  return false;
 }
 
 function sanitizeMessage(message: string, workspaceCwd: string): string {
@@ -283,11 +343,36 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     );
     if (cwd === undefined) return;
 
+    if (validatedRef.kind === 'url') {
+      const hostAllowed = await isAllowedResolvePrHost(
+        validatedRef.hostname,
+        validatedRef.host,
+        cwd,
+        runtime.env.effectiveEnv,
+      );
+      try {
+        runtime.generationGuard?.assertOpen();
+      } catch (err) {
+        if (sendGenerationClosedError(res, err)) return;
+        deps.sendBridgeError(res, err, { route });
+        return;
+      }
+      if (!hostAllowed) {
+        res.status(400).json({
+          errorKind: 'parse_error',
+          error: 'pull request host is not configured for this workspace',
+          code: 'invalid_pr_reference',
+          status: 400,
+        });
+        return;
+      }
+    }
+
     applyReadHeaders(res);
     try {
       const resolved = await fetchPullRequestByReference(
         cwd,
-        validatedRef,
+        validatedRef.value,
         runtime.env.effectiveEnv,
       );
       runtime.generationGuard?.assertOpen();

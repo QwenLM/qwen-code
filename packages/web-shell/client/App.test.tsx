@@ -627,6 +627,10 @@ const {
         status: 'error',
         reason: 'failed',
       }),
+      updateSessionMetadata: vi.fn().mockResolvedValue({
+        sessionId: 'session-1',
+        prs: [],
+      }),
     })),
     workspaceVoice: rootWorkspaceVoice,
     workspaceById: vi.fn(() => ({
@@ -15959,6 +15963,10 @@ beforeEach(() => {
       status: 'error',
       reason: 'failed',
     }),
+    updateSessionMetadata: vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [],
+    }),
   }));
   mockWorkspace.client.workspaceById.mockClear();
   mockWorkspace.client.sessionStatus.mockReset();
@@ -20105,10 +20113,21 @@ describe('App read-only local commands mid-turn', () => {
       url: 'https://github.com/o/r/pull/16865',
       state: 'merged',
     });
+    const updateSessionMetadata = vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [
+        {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        },
+      ],
+    });
     mockWorkspace.capabilities = {
       ...mockWorkspace.capabilities,
       features: [
         ...(mockWorkspace.capabilities?.features ?? []),
+        'workspace_qualified_rest_core',
         'workspace_github_pr_resolve',
       ],
     };
@@ -20124,20 +20143,11 @@ describe('App read-only local commands mid-turn', () => {
         pullRequests: [],
       }),
       workspaceGitHubResolvePullRequest: resolvePr,
+      updateSessionMetadata,
     }));
     mockWorkspace.client.sessionStatus.mockResolvedValue({
       workspaceCwd: '/tmp/project',
       prs: [],
-    });
-    mockSessionActions.bindSessionPr.mockResolvedValue({
-      sessionId: 'session-1',
-      prs: [
-        {
-          number: 16865,
-          url: 'https://github.com/o/r/pull/16865',
-          state: 'merged',
-        },
-      ],
     });
 
     const { rerender } = renderApp({});
@@ -20152,17 +20162,24 @@ describe('App read-only local commands mid-turn', () => {
     await act(async () => {
       accepted = testState.latestChatEditorProps?.onSubmit('/pr 16865');
       await vi.waitFor(() => {
-        expect(mockSessionActions.bindSessionPr).toHaveBeenCalled();
+        expect(updateSessionMetadata).toHaveBeenCalled();
       });
     });
 
     expect(accepted).toBe(true);
     expect(resolvePr).toHaveBeenCalledWith('16865', undefined, undefined);
-    expect(mockSessionActions.bindSessionPr).toHaveBeenCalledWith({
-      number: 16865,
-      url: 'https://github.com/o/r/pull/16865',
-      state: 'merged',
-    });
+    expect(updateSessionMetadata).toHaveBeenCalledWith(
+      'session-1',
+      {
+        pr: {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        },
+      },
+      'client-1',
+    );
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     expect(mockStore.appendLocalUserMessage).not.toHaveBeenCalled();
     expect(mockStore.dispatch).toHaveBeenCalledWith([
@@ -20172,6 +20189,103 @@ describe('App read-only local commands mid-turn', () => {
         text: 'Bound PR #16865 to this session: https://github.com/o/r/pull/16865',
       }),
     ]);
+  });
+
+  it('binds to the original captured sessionId and suppresses UI dispatch if the user switches sessions mid-resolve', async () => {
+    let resolvePending!: (value: unknown) => void;
+    const resolvePr = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolvePending = resolve;
+        }),
+    );
+    const updateSessionMetadata = vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [
+        {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        },
+      ],
+    });
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: [
+        ...(mockWorkspace.capabilities?.features ?? []),
+        'workspace_qualified_rest_core',
+        'workspace_github_pr_resolve',
+      ],
+    };
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: resolvePr,
+      updateSessionMetadata,
+    }));
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      workspaceCwd: '/tmp/project',
+      prs: [],
+    });
+
+    const { rerender } = renderApp({});
+    await flush();
+
+    act(() => {
+      testState.streamingState = 'responding';
+      rerender({});
+    });
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr 16865');
+      await vi.waitFor(() => {
+        expect(resolvePr).toHaveBeenCalled();
+      });
+    });
+
+    // Simulate switching to session-2 before gh resolves.
+    mockConnection.sessionId = 'session-2';
+    testState.ownerVersion += 1;
+    mockStore.dispatch.mockClear();
+
+    await act(async () => {
+      resolvePending({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        status: 'pr',
+        number: 16865,
+        url: 'https://github.com/o/r/pull/16865',
+        state: 'merged',
+      });
+      await vi.waitFor(() => {
+        expect(updateSessionMetadata).toHaveBeenCalled();
+      });
+      await flush();
+    });
+
+    // Must write ONLY to the captured session-1, never session-2, and must not
+    // dispatch status into session-2's transcript.
+    expect(updateSessionMetadata).toHaveBeenCalledWith(
+      'session-1',
+      {
+        pr: {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        },
+      },
+      'client-1',
+    );
+    expect(mockSessionActions.bindSessionPr).not.toHaveBeenCalled();
+    expect(mockStore.dispatch).not.toHaveBeenCalled();
   });
 
   it('lists bound PRs on bare /pr while streaming without queueing', async () => {
@@ -20208,6 +20322,7 @@ describe('App read-only local commands mid-turn', () => {
     });
 
     expect(accepted).toBe(true);
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     expect(mockStore.appendLocalUserMessage).not.toHaveBeenCalled();
   });
@@ -20239,6 +20354,7 @@ describe('App read-only local commands mid-turn', () => {
       });
     });
 
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     expect(mockStore.appendLocalUserMessage).not.toHaveBeenCalled();
   });
@@ -20266,21 +20382,46 @@ describe('App read-only local commands mid-turn', () => {
     );
   });
 
-  it('blocks built-in /pr in a standalone session without binding or queueing', async () => {
-    mockConnection.sessionContext = { kind: 'standalone' };
-    mockConnection.workspaceCwd = undefined;
-    renderApp({});
-    await flush();
+  it('forwards /pr to the daemon prompt path in standalone and Live sessions without blocking or mutating workspace metadata', async () => {
+    const updateSessionMetadata = vi.fn();
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: vi.fn(),
+      updateSessionMetadata,
+    }));
 
-    let accepted: boolean | void;
-    await act(async () => {
-      accepted = testState.latestChatEditorProps?.onSubmit('/pr 42');
+    for (const kind of ['standalone', 'live'] as const) {
+      mockSessionActions.sendPrompt.mockClear();
+      updateSessionMetadata.mockClear();
+      mockConnection.sessionContext = { kind };
+      mockConnection.workspaceCwd =
+        kind === 'standalone' ? '/tmp/project' : '/tmp/live-session';
+
+      renderApp({});
       await flush();
-    });
 
-    expect(accepted).toBe(true);
-    expect(mockSessionActions.bindSessionPr).not.toHaveBeenCalled();
-    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      await act(async () => {
+        testState.latestChatEditorProps?.onSubmit(
+          '/pr https://github.com/o/r/pull/42',
+        );
+        await flush();
+      });
+
+      expect(updateSessionMetadata).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+        '/pr https://github.com/o/r/pull/42',
+        expect.anything(),
+      );
+    }
   });
 
   it('runs /about immediately while streaming and skips the echo', async () => {

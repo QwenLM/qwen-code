@@ -144,9 +144,14 @@ const paneResolvePr = vi.fn(async () => ({
   status: 'error',
   reason: 'failed',
 }));
+const paneUpdateSessionMetadata = vi.fn(async () => ({
+  sessionId: 'sess-1',
+  prs: [],
+}));
 const workspaceByCwd = vi.fn(() => ({
   workspaceSettings: paneSettings,
   workspaceGitHubResolvePullRequest: paneResolvePr,
+  updateSessionMetadata: paneUpdateSessionMetadata,
 }));
 const paneWorkspaceClient = { workspaceByCwd, sessionStatus: vi.fn() };
 const subscriptionActions = {
@@ -553,6 +558,11 @@ beforeEach(() => {
     workspaceCwd: '/w',
     status: 'error',
     reason: 'failed',
+  });
+  paneUpdateSessionMetadata.mockReset();
+  paneUpdateSessionMetadata.mockResolvedValue({
+    sessionId: 'sess-1',
+    prs: [],
   });
   bindSessionPr.mockReset();
   bindSessionPr.mockResolvedValue({ sessionId: 'sess-1', prs: [] });
@@ -5119,7 +5129,10 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         v: 1,
         version: '0.29.1',
         protocolVersion: '1',
-        features: ['workspace_github_pr_resolve'],
+        features: [
+          'workspace_qualified_rest_core',
+          'workspace_github_pr_resolve',
+        ],
       };
       paneWorkspaceClient.sessionStatus.mockResolvedValue({
         sessionId: 'sess-1',
@@ -5134,7 +5147,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         url: 'https://github.com/o/r/pull/16865',
         state: 'merged',
       });
-      bindSessionPr.mockResolvedValue({
+      paneUpdateSessionMetadata.mockResolvedValue({
         sessionId: 'sess-1',
         prs: [
           {
@@ -5150,7 +5163,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
       await act(async () => {
         accepted = latestOnSubmit?.('/pr 16865');
         await vi.waitFor(() => {
-          expect(bindSessionPr).toHaveBeenCalled();
+          expect(paneUpdateSessionMetadata).toHaveBeenCalled();
         });
       });
 
@@ -5164,11 +5177,17 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         '/w/.qwen/worktrees/wt-2',
         'sess-1',
       );
-      expect(bindSessionPr).toHaveBeenCalledWith({
-        number: 16865,
-        url: 'https://github.com/o/r/pull/16865',
-        state: 'merged',
-      });
+      expect(paneUpdateSessionMetadata).toHaveBeenCalledWith(
+        'sess-1',
+        {
+          pr: {
+            number: 16865,
+            url: 'https://github.com/o/r/pull/16865',
+            state: 'merged',
+          },
+        },
+        undefined,
+      );
       expect(transcriptDispatch).toHaveBeenCalledWith([
         expect.objectContaining({
           type: 'status',
@@ -5177,6 +5196,115 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         }),
       ]);
       expect(catalogController.invalidateWorkspace).toHaveBeenCalledWith('/w');
+    });
+
+    it('echoes the user row when idle and skips it during a silent active-prompt gap', async () => {
+      streamingStateValue = 'idle';
+      sessionHasActivePromptValue = false;
+      paneWorkspaceClient.sessionStatus.mockResolvedValue({
+        sessionId: 'sess-1',
+        prs: [],
+      });
+
+      render();
+      await act(async () => {
+        latestOnSubmit?.('/pr');
+        await vi.waitFor(() => {
+          expect(transcriptDispatch).toHaveBeenCalled();
+        });
+      });
+      expect(appendLocalUserMessage).toHaveBeenCalledWith(
+        '/pr',
+        undefined,
+        expect.objectContaining({ source: 'local_command' }),
+      );
+
+      appendLocalUserMessage.mockClear();
+      transcriptDispatch.mockClear();
+      streamingStateValue = 'idle';
+      sessionHasActivePromptValue = true;
+      render();
+      await act(async () => {
+        latestOnSubmit?.('/pr');
+        await vi.waitFor(() => {
+          expect(transcriptDispatch).toHaveBeenCalled();
+        });
+      });
+      expect(appendLocalUserMessage).not.toHaveBeenCalled();
+      expect(enqueuePrompt).not.toHaveBeenCalled();
+    });
+
+    it('binds to the original captured sessionId and suppresses UI dispatch if the pane switches sessions mid-resolve', async () => {
+      streamingStateValue = 'responding';
+      connectionState.capabilities = {
+        v: 1,
+        version: '0.29.1',
+        protocolVersion: '1',
+        features: [
+          'workspace_qualified_rest_core',
+          'workspace_github_pr_resolve',
+        ],
+      };
+      paneWorkspaceClient.sessionStatus.mockResolvedValue({
+        sessionId: 'sess-1',
+        prs: [],
+      });
+      let resolvePending!: (value: unknown) => void;
+      paneResolvePr.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePending = resolve;
+          }),
+      );
+      paneUpdateSessionMetadata.mockResolvedValue({
+        sessionId: 'sess-1',
+        prs: [
+          {
+            number: 16865,
+            url: 'https://github.com/o/r/pull/16865',
+            state: 'merged',
+          },
+        ],
+      });
+
+      render();
+      await act(async () => {
+        latestOnSubmit?.('/pr 16865');
+        await vi.waitFor(() => {
+          expect(paneResolvePr).toHaveBeenCalled();
+        });
+      });
+
+      connectionState.sessionId = 'sess-2';
+      ownerVersion += 1;
+      transcriptDispatch.mockClear();
+
+      await act(async () => {
+        resolvePending({
+          v: 1,
+          workspaceCwd: '/w',
+          status: 'pr',
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        });
+        await vi.waitFor(() => {
+          expect(paneUpdateSessionMetadata).toHaveBeenCalled();
+        });
+      });
+
+      expect(paneUpdateSessionMetadata).toHaveBeenCalledWith(
+        'sess-1',
+        {
+          pr: {
+            number: 16865,
+            url: 'https://github.com/o/r/pull/16865',
+            state: 'merged',
+          },
+        },
+        undefined,
+      );
+      expect(transcriptDispatch).not.toHaveBeenCalled();
     });
 
     it('lists bound PRs on bare /pr while streaming without queueing', async () => {
@@ -5213,7 +5341,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
       expect(appendLocalUserMessage).not.toHaveBeenCalled();
     });
 
-    it('falls through when a custom command shadows /pr', async () => {
+    it('falls through when a custom command shadows /pr or in standalone/Live sessions', async () => {
       streamingStateValue = 'responding';
       connectionState.commands = [
         { name: 'pr', description: 'Custom', source: 'project-command' },
@@ -5224,8 +5352,21 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         latestOnSubmit?.('/pr 42');
       });
 
-      expect(bindSessionPr).not.toHaveBeenCalled();
+      expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
       expect(enqueuePrompt).toHaveBeenCalled();
+
+      enqueuePrompt.mockClear();
+      connectionState.commands = [];
+      for (const kind of ['standalone', 'live'] as const) {
+        enqueuePrompt.mockClear();
+        connectionState.sessionContext = { kind };
+        render();
+        await act(async () => {
+          latestOnSubmit?.('/pr https://github.com/o/r/pull/42');
+        });
+        expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
+        expect(enqueuePrompt).toHaveBeenCalled();
+      }
     });
   });
 });

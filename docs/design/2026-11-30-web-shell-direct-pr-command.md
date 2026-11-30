@@ -42,7 +42,7 @@ Add a read-only workspace-scoped route in `packages/cli/src/serve/routes/workspa
 - **Endpoint:** `GET /workspaces/:workspace/github/prs/resolve?ref=<number | url>[&cwd=<path>][&sessionId=<id>]`
 - **Ownership class:** `selected-runtime` (workspace-scoped, read-only).
 - **Trust & runtime boundary:** Resolves the target runtime through `resolveWorkspaceRuntimeFromParam` and `requireTrustedWorkspaceRuntime`, checking `runtime.generationGuard?.assertOpen()` before and after async work. Unknown, untrusted, ambiguous, bootstrapping, draining, or removed workspaces fail closed with their declared HTTP errors and never fall back to the primary runtime.
-- **Input validation:** Requires `ref` to be a single non-empty string matching either a bare positive integer (`/^[1-9]\d{0,8}$/`), `#<positive-safe-int>` (normalized to its decimal digits), or an `http(s)` PR URL canonicalized via `pullRequestViewUrl(ref)` and accepted by `isValidSessionPrUrl(canonical)`. Any other input (including flag-like values such as `--help`, leading zeros, credentials-only URLs, or repeated query keys) returns HTTP `400` (`code: 'invalid_pr_reference'`) before inspecting `cwd` or spawning `gh`.
+- **Input validation & host allowlist:** Requires `ref` to be a single non-empty string matching either a bare positive integer (`/^[1-9]\d{0,8}$/`), `#<positive-safe-int>` (normalized to its decimal digits), or an `http(s)` PR URL canonicalized via `pullRequestViewUrl(ref)` and accepted by `isValidSessionPrUrl(canonical)`. For URL references, verifies that the hostname is either `github.com` or configured for the workspace via `GH_HOST` in `runtime.env.effectiveEnv`, `gh`'s `hosts.yml` (`readGhConfiguredHosts`), or the repository's git remote (`fetchRemoteWebUrl`). Any invalid syntax or unconfigured host (including flag-like values such as `--help`, leading zeros, cloud metadata IPs, or repeated query keys) returns HTTP `400` (`code: 'invalid_pr_reference'`) before spawning `gh`.
 - **Worktree resolution:** Resolves `cwd` via `resolveSessionManagedGitCwdForRoute`, matching `GET /workspaces/:workspace/github/prs/:number/files`, so sessions running in managed git worktrees resolve bare PR numbers against the worktree checkout.
 - **Response (`200 OK`):**
   - Resolved PR: `{ v: 1, workspaceCwd, status: 'pr', number, url, state }` (validated as positive safe integer + `isValidSessionPrUrl`).
@@ -52,34 +52,33 @@ Add a read-only workspace-scoped route in `packages/cli/src/serve/routes/workspa
 ### 3. TypeScript SDK (`packages/sdk-typescript`)
 
 - Export `DaemonGitHubPullRequestResolution` from `packages/sdk-typescript/src/daemon/types.ts` and `index.ts`.
-- Add `DaemonWorkspaceClient.workspaceGitHubResolvePullRequest(ref, options?)` calling `GET /workspaces/:workspace/github/prs/resolve`.
+- Add `WorkspaceDaemonClient.workspaceGitHubResolvePullRequest(ref, cwd?, sessionId?)` (obtained via `client.workspaceByCwd(cwd)`) calling `GET /workspaces/:workspace/github/prs/resolve`.
 
 ### 4. Web Shell Direct Execution (`packages/web-shell`)
 
 Create a shared helper `packages/web-shell/client/utils/pr-command.ts` consumed by both `App.tsx` and `ChatPane.tsx`:
 
-- **Shadowing guard (`isBuiltinPrCommand`):** If `connection.commands` contains an entry named `pr` with `source !== 'builtin-command'`, do not intercept — let the custom command proceed through normal prompt handling.
-- **Workspace & session guard:** Add `'pr'` to `NON_WORKSPACE_BLOCKED_COMMANDS` in `App.tsx` (matching `'prs'`, `'diff'`, `'log'`, `'branch'`). In both `App.tsx` and `ChatPane.tsx`, require an active workspace session before executing `/pr`.
+- **Shared gate (`canRunDirectPrCommand`):** Only workspace sessions with a resolved `workspaceCwd` and an unshadowed built-in `/pr` command (i.e. `connection.commands` does not contain `pr` with `source !== 'builtin-command'`) take the direct fast path. Standalone sessions, Live sessions, and custom `/pr` commands are not intercepted and fall through to the existing daemon prompt path.
 - **Bare `/pr`:** Calls `client.sessionStatus(sessionId, clientId)` (non-blocking `GET /session/:id/status`, which hydrates persisted PR bindings) and renders the bound PR list plus usage.
 - **`/pr <number | url>`:**
   - Validates and canonicalizes input locally with the same rules as `pr-command.ts`.
-  - Reads current session status (best-effort, also recovering `summary.worktree?.path` when the caller does not track worktree state separately, as in `ChatPane.tsx`) to detect whether the canonical PR is already bound and to pass the worktree `cwd`/`sessionId` into resolution.
-  - When `workspace_github_pr_resolve` is advertised, resolves through `workspaceGitHubResolvePullRequest`. On `status: 'error'`, a full canonical URL still binds without `state`; a bare number returns the distinct `failed` vs `unavailable`/`timeout` message.
-  - On older daemons without `workspace_github_pr_resolve`: full URLs still bind directly via `bindSessionPr`; bare numbers fall back to matching against `workspaceGitHubPullRequests()` when `workspace_github_prs` is available, or advise passing the full URL.
-  - Persists via `actions.bindSessionPr(binding)` (`PATCH /session/:id/metadata`, non-blocking), updates `currentSessionSummary` and refreshes the workspace session catalog.
+  - Reads current session status (best-effort, also recovering `summary.worktree?.path` when the caller does not track worktree state separately, as in `ChatPane.tsx`) to detect whether the canonical PR is already bound (comparing lowercased `origin + pathname` without trailing slashes, matching core `canonicalSessionPrUrl`) and to pass the worktree `cwd`/`sessionId` into resolution.
+  - When `workspace_github_pr_resolve` is advertised, resolves through `workspaceGitHubResolvePullRequest`. On `status: 'error'` or non-2xx failure, a full canonical URL still binds without `state`; a bare number returns the distinct `failed` vs `unavailable`/`timeout` message.
+  - On older daemons without `workspace_github_pr_resolve`: full URLs still bind directly; bare numbers fall back to matching against `workspaceGitHubPullRequests()` when `workspace_github_prs` is available (reading `DaemonHttpError.body.code` for `github_cli_unavailable`), or advise passing the full URL.
+  - Persists by explicit captured session ID via `client.workspaceByCwd(workspaceCwd).updateSessionMetadata(sessionId, { pr }, clientId)` (`PATCH /workspaces/:workspace/session/:id/metadata`, non-blocking), so switching sessions while `gh` is in flight can never bind the PR to a different session. Updates `currentSessionSummary` when still owned and refreshes the workspace session catalog.
 - **Stream-safe rendering:** Skips `appendLocalUserMessage` whenever a turn is active (`streamingState !== 'idle'` or `sessionHasActivePrompt`, including silent tool gaps so `applyTurnCollapse` cannot split an active turn) and dispatches status blocks with `clearActiveText: false` (preventing mid-stream assistant block finalization), guarded by `sessionOwnerGuard`.
 
 ## Risks and Mitigations
 
-- **Mid-turn transcript corruption:** Mitigated by skipping `appendLocalUserMessage` whenever `streamingState !== 'idle'` and always passing `clearActiveText: false` on the status block.
-- **Flag or credential injection into `gh`:** Mitigated by strict `ref` validation and URL canonicalization on both client and server (`pullRequestViewUrl` + `isValidSessionPrUrl`).
-- **Stale async completion after session switch:** Mitigated by capturing `sessionOwnerGuard` before async requests and dropping UI status dispatches if the session owner changed.
-- **Custom `/pr` command shadowed by built-in interception:** Mitigated by checking `connection.commands` (`source !== 'builtin-command'`).
+- **Mid-turn transcript corruption:** Mitigated by skipping `appendLocalUserMessage` whenever a turn is active and always passing `clearActiveText: false` on the status block.
+- **Flag, credential, or arbitrary host injection into `gh`:** Mitigated by strict `ref` validation, URL canonicalization (`pullRequestViewUrl` + `isValidSessionPrUrl`), and workspace GitHub host allowlisting (`github.com`, `GH_HOST`, `gh` `hosts.yml`, or the repository git remote).
+- **Cross-session mutation after session switch:** Mitigated by binding via explicit captured `sessionId` (`updateSessionMetadata(sessionId, { pr }, clientId)`) and guarding UI status updates with `sessionOwnerGuard`.
+- **Custom `/pr` command or standalone/Live session regression:** Mitigated by gating both `App.tsx` and `ChatPane.tsx` through `canRunDirectPrCommand` so standalone sessions, Live sessions, and custom `/pr` commands fall through untouched.
 
 ## Verification Plan
 
 1. Unit tests in `packages/core/src/utils/github-prs.test.ts` verifying `fetchPullRequestByReference` forwards custom `env`.
-2. Unit tests in `packages/cli/src/serve/routes/workspace-github-prs.test.ts`, `packages/cli/src/serve/capability-parity.test.ts`, and `packages/cli/src/serve/server.test.ts` covering route validation, worktree cwd, `effectiveEnv`, error mapping, trust/unknown/closed-generation fail-closed behavior, and capability registration.
-3. Unit tests in `packages/sdk-typescript/src/daemon/DaemonClient.test.ts` covering `workspaceGitHubResolvePullRequest`.
-4. Unit tests in `packages/web-shell/client/utils/pr-command.test.ts`, `i18n.test.ts`, `App.test.tsx`, and `ChatPane.test.tsx` verifying mid-turn direct execution without queueing, bare `/pr`, bare number (including merged/closed), full URL fallback, already-bound vs newly-bound messaging, worktree propagation, older-daemon fallback, custom command shadowing, and `clearActiveText: false`.
-5. Full `npm run build && npm run typecheck`, ESLint/Prettier checks, and targeted Vitest runs across all touched packages.
+2. Unit tests in `packages/cli/src/serve/routes/workspace-github-prs.test.ts`, `packages/cli/src/serve/capability-parity.test.ts`, `packages/cli/src/serve/server.test.ts`, and `integration-tests/cli/qwen-serve-routes.test.ts` covering route validation, host allowlist, worktree/subdirectory `cwd`, `effectiveEnv`, error mapping, trust/unknown/closed-generation (pre- and post-`gh`) fail-closed behavior, and capability registration.
+3. Unit tests in `packages/sdk-typescript/test/unit/DaemonClient.test.ts` covering `workspaceGitHubResolvePullRequest`.
+4. Unit tests in `packages/web-shell/client/utils/pr-command.test.ts`, `i18n.test.ts`, `App.test.tsx`, and `ChatPane.test.tsx` verifying mid-turn direct execution without queueing, bare `/pr`, bare number (including merged/closed), full URL fallback, case-insensitive already-bound vs newly-bound messaging, explicit `sessionId` binding across session switch, worktree propagation, older-daemon fallback with `DaemonHttpError.body.code`, standalone/Live/custom-command pass-through, and `clearActiveText: false`.
+5. Full `npm run build && npm run typecheck`, ESLint/Prettier checks, targeted Vitest runs across all touched packages, and real local `qwen serve` + git repo/worktree + Chromium end-to-end verification.

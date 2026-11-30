@@ -9,10 +9,7 @@ import type {
   DaemonClient,
   DaemonSessionPrInfo,
 } from '@qwen-code/sdk/daemon';
-import type {
-  DaemonCommandInfo,
-  DaemonSessionActions,
-} from '../daemon/session/types';
+import type { DaemonCommandInfo } from '../daemon/session/types';
 
 const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
 const HASH_PR_NUMBER_PATTERN = /^#([1-9]\d*)$/;
@@ -39,7 +36,6 @@ export interface DirectPrCommandParams {
   worktreePath?: string;
   client: DaemonClient;
   capabilities?: DaemonCapabilities | null;
-  bindSessionPr: DaemonSessionActions['bindSessionPr'];
   t: DirectPrTranslator;
 }
 
@@ -57,6 +53,38 @@ export function isBuiltinPrCommand(
 ): boolean {
   const match = commands?.find((command) => command.name === 'pr');
   return match === undefined || match.source === 'builtin-command';
+}
+
+/**
+ * Shared gate for both main chat (`App.tsx`) and split/side-task panes
+ * (`ChatPane.tsx`). Only workspace sessions with an unshadowed built-in `/pr`
+ * take the direct control-plane fast path; standalone and Live sessions fall
+ * through to the existing daemon prompt path.
+ */
+export function canRunDirectPrCommand(params: {
+  sessionContextKind?: string;
+  workspaceCwd?: string;
+  commands?: ReadonlyArray<Pick<DaemonCommandInfo, 'name' | 'source'>>;
+}): boolean {
+  if (!params.workspaceCwd) return false;
+  if (
+    params.sessionContextKind !== undefined &&
+    params.sessionContextKind !== 'workspace'
+  ) {
+    return false;
+  }
+  return isBuiltinPrCommand(params.commands);
+}
+
+function daemonErrorCode(err: unknown): string | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const body = (err as { body?: unknown }).body;
+  if (body && typeof body === 'object') {
+    const bodyCode = (body as { code?: unknown }).code;
+    if (typeof bodyCode === 'string') return bodyCode;
+  }
+  const direct = (err as { code?: unknown }).code;
+  return typeof direct === 'string' ? direct : undefined;
 }
 
 function hasControlCharacters(value: string): boolean {
@@ -138,10 +166,9 @@ export function canonicalPrUrl(
 export function canonicalSessionPrUrl(url: string): string {
   try {
     const parsed = new URL(url);
-    parsed.protocol = parsed.protocol.toLowerCase();
-    parsed.hostname = parsed.hostname.toLowerCase();
-    parsed.pathname = parsed.pathname.replace(/\/+$/, '');
-    return parsed.toString();
+    return `${parsed.origin}${parsed.pathname}`
+      .toLowerCase()
+      .replace(/\/+$/, '');
   } catch {
     return url.trim();
   }
@@ -201,7 +228,6 @@ export async function executeDirectPrCommand(
     worktreePath,
     client,
     capabilities,
-    bindSessionPr,
     t,
   } = params;
 
@@ -301,7 +327,7 @@ export async function executeDirectPrCommand(
           : {}),
       };
     } catch (err) {
-      const code = (err as { code?: unknown } | null)?.code;
+      const code = daemonErrorCode(err);
       return {
         message:
           code === 'github_cli_unavailable'
@@ -316,7 +342,22 @@ export async function executeDirectPrCommand(
   }
 
   try {
-    const updated = await bindSessionPr(binding);
+    // Address the captured sessionId explicitly instead of reading the active
+    // session ref, so switching sessions while `gh` runs cannot mutate another
+    // session. Use the workspace-qualified route when supported and fall back
+    // to the owner-resolved route on older daemons.
+    const supportsWorkspaceQualified = features.includes(
+      'workspace_qualified_rest_core',
+    );
+    const updated = supportsWorkspaceQualified
+      ? await client
+          .workspaceByCwd(workspaceCwd)
+          .updateSessionMetadata(sessionId, { pr: binding }, clientId)
+      : await client.updateSessionMetadata(
+          sessionId,
+          { pr: binding },
+          clientId,
+        );
     const targetCanonical = canonicalSessionPrUrl(binding.url);
     const wasAlreadyBound =
       beforePrs?.some(

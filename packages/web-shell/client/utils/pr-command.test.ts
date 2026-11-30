@@ -5,14 +5,17 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import type {
-  DaemonCapabilities,
-  DaemonClient,
-  DaemonSessionPrInfo,
+import {
+  DaemonHttpError,
+  type DaemonCapabilities,
+  type DaemonClient,
+  type DaemonSessionPrInfo,
 } from '@qwen-code/sdk/daemon';
 import { getTranslator } from '../i18n';
 import {
+  canRunDirectPrCommand,
   canonicalPrUrl,
+  canonicalSessionPrUrl,
   executeDirectPrCommand,
   isBuiltinPrCommand,
   parsePrCommandInput,
@@ -29,14 +32,12 @@ function makeCapabilities(features: string[]): DaemonCapabilities {
   } as DaemonCapabilities;
 }
 
-describe('isBuiltinPrCommand', () => {
+describe('isBuiltinPrCommand & canRunDirectPrCommand', () => {
   it('returns true when commands are absent or pr is a builtin-command', () => {
     expect(isBuiltinPrCommand(undefined)).toBe(true);
     expect(isBuiltinPrCommand([])).toBe(true);
     expect(
-      isBuiltinPrCommand([
-        { name: 'pr', description: 'Bind PR', source: 'builtin-command' },
-      ]),
+      isBuiltinPrCommand([{ name: 'pr', source: 'builtin-command' }]),
     ).toBe(true);
   });
 
@@ -47,14 +48,52 @@ describe('isBuiltinPrCommand', () => {
       'extension-command',
       'skill',
     ] as const) {
-      expect(
-        isBuiltinPrCommand([{ name: 'pr', description: 'Custom', source }]),
-      ).toBe(false);
+      expect(isBuiltinPrCommand([{ name: 'pr', source }])).toBe(false);
     }
+  });
+
+  it('gates direct execution to workspace sessions with a workspaceCwd and unshadowed /pr', () => {
+    expect(
+      canRunDirectPrCommand({
+        sessionContextKind: 'workspace',
+        workspaceCwd: '/work/repo',
+      }),
+    ).toBe(true);
+    expect(
+      canRunDirectPrCommand({
+        sessionContextKind: undefined,
+        workspaceCwd: '/work/repo',
+      }),
+    ).toBe(true);
+    expect(
+      canRunDirectPrCommand({
+        sessionContextKind: 'standalone',
+        workspaceCwd: '/work/repo',
+      }),
+    ).toBe(false);
+    expect(
+      canRunDirectPrCommand({
+        sessionContextKind: 'live',
+        workspaceCwd: '/work/repo',
+      }),
+    ).toBe(false);
+    expect(
+      canRunDirectPrCommand({
+        sessionContextKind: 'workspace',
+        workspaceCwd: undefined,
+      }),
+    ).toBe(false);
+    expect(
+      canRunDirectPrCommand({
+        sessionContextKind: 'workspace',
+        workspaceCwd: '/work/repo',
+        commands: [{ name: 'pr', source: 'project-command' }],
+      }),
+    ).toBe(false);
   });
 });
 
-describe('parsePrCommandInput & canonicalPrUrl', () => {
+describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
   it('parses empty input as list', () => {
     expect(parsePrCommandInput('')).toEqual({ kind: 'list' });
     expect(parsePrCommandInput('   ')).toEqual({ kind: 'list' });
@@ -84,6 +123,15 @@ describe('parsePrCommandInput & canonicalPrUrl', () => {
       number: 7,
       url: 'https://ghe.internal:8443/org/repo/pull/7',
     });
+  });
+
+  it('canonicalizes session PR URLs case-insensitively across origin and path (matching core)', () => {
+    expect(
+      canonicalSessionPrUrl('https://GITHUB.COM/QwenLM/qwen-code/pull/42/'),
+    ).toBe('https://github.com/qwenlm/qwen-code/pull/42');
+    expect(
+      canonicalSessionPrUrl('https://github.com/qwenlm/qwen-code/pull/42'),
+    ).toBe('https://github.com/qwenlm/qwen-code/pull/42');
   });
 
   it.each([
@@ -125,22 +173,40 @@ describe('executeDirectPrCommand', () => {
         });
     const workspaceGitHubResolvePullRequest = vi.fn();
     const workspaceGitHubPullRequests = vi.fn();
+    const updateSessionMetadata = vi.fn(
+      async (
+        sessionId: string,
+        body: { pr?: { number: number; url: string; state?: string } },
+      ) => ({
+        sessionId,
+        prs: body.pr ? [body.pr as DaemonSessionPrInfo] : [],
+      }),
+    );
     const workspaceByCwd = vi.fn(() => ({
       workspaceGitHubResolvePullRequest,
       workspaceGitHubPullRequests,
+      updateSessionMetadata,
     }));
-    const bindSessionPr = vi.fn(
-      async (pr: { number: number; url: string; state?: string }) => ({
-        sessionId: 'sess-1',
-        prs: [pr as DaemonSessionPrInfo],
+    const legacyUpdateSessionMetadata = vi.fn(
+      async (
+        sessionId: string,
+        body: { pr?: { number: number; url: string; state?: string } },
+      ) => ({
+        sessionId,
+        prs: body.pr ? [body.pr as DaemonSessionPrInfo] : [],
       }),
     );
     const client = {
       sessionStatus,
       workspaceByCwd,
+      updateSessionMetadata: legacyUpdateSessionMetadata,
     } as unknown as DaemonClient;
     const capabilities = makeCapabilities(
-      opts?.features ?? ['workspace_github_pr_resolve', 'workspace_github_prs'],
+      opts?.features ?? [
+        'workspace_qualified_rest_core',
+        'workspace_github_pr_resolve',
+        'workspace_github_prs',
+      ],
     );
     return {
       client,
@@ -149,11 +215,12 @@ describe('executeDirectPrCommand', () => {
       workspaceByCwd,
       workspaceGitHubResolvePullRequest,
       workspaceGitHubPullRequests,
-      bindSessionPr,
+      updateSessionMetadata,
+      legacyUpdateSessionMetadata,
     };
   }
 
-  it('lists bound PRs on bare /pr without calling resolve or bind', async () => {
+  it('lists bound PRs on bare /pr without calling resolve or metadata write', async () => {
     const h = createHarness({
       prs: [
         {
@@ -175,7 +242,6 @@ describe('executeDirectPrCommand', () => {
       workspaceCwd: '/work/repo',
       client: h.client,
       capabilities: h.capabilities,
-      bindSessionPr: h.bindSessionPr,
       t,
     });
     expect(res.message).toBe(
@@ -183,7 +249,7 @@ describe('executeDirectPrCommand', () => {
     );
     expect(h.sessionStatus).toHaveBeenCalledWith('sess-1', 'cli-1');
     expect(h.workspaceByCwd).not.toHaveBeenCalled();
-    expect(h.bindSessionPr).not.toHaveBeenCalled();
+    expect(h.updateSessionMetadata).not.toHaveBeenCalled();
   });
 
   it('lists empty message on bare /pr and handles status read failures', async () => {
@@ -194,7 +260,6 @@ describe('executeDirectPrCommand', () => {
       workspaceCwd: '/work/repo',
       client: empty.client,
       capabilities: empty.capabilities,
-      bindSessionPr: empty.bindSessionPr,
       t,
     });
     expect(resEmpty.message).toBe(
@@ -208,7 +273,6 @@ describe('executeDirectPrCommand', () => {
       workspaceCwd: '/work/repo',
       client: broken.client,
       capabilities: broken.capabilities,
-      bindSessionPr: broken.bindSessionPr,
       t,
     });
     expect(resErr.message).toBe(
@@ -224,16 +288,15 @@ describe('executeDirectPrCommand', () => {
       workspaceCwd: '/work/repo',
       client: h.client,
       capabilities: h.capabilities,
-      bindSessionPr: h.bindSessionPr,
       t,
     });
     expect(res.message).toBe('Invalid PR reference. Usage: /pr <number | url>');
     expect(h.sessionStatus).not.toHaveBeenCalled();
     expect(h.workspaceByCwd).not.toHaveBeenCalled();
-    expect(h.bindSessionPr).not.toHaveBeenCalled();
+    expect(h.updateSessionMetadata).not.toHaveBeenCalled();
   });
 
-  it('resolves bare numbers (including merged PRs) via resolve route, propagates worktree cwd, and binds immediately', async () => {
+  it('resolves bare numbers (including merged PRs), propagates worktree cwd, and binds to the captured sessionId explicitly', async () => {
     const h = createHarness({
       prs: [],
       worktreePath: '/work/repo/.qwen/worktrees/wt-1',
@@ -249,11 +312,11 @@ describe('executeDirectPrCommand', () => {
 
     const res = await executeDirectPrCommand({
       rawArgs: '16865',
-      sessionId: 'sess-1',
+      sessionId: 'sess-captured',
+      clientId: 'cli-1',
       workspaceCwd: '/work/repo',
       client: h.client,
       capabilities: h.capabilities,
-      bindSessionPr: h.bindSessionPr,
       t,
     });
 
@@ -261,13 +324,19 @@ describe('executeDirectPrCommand', () => {
     expect(h.workspaceGitHubResolvePullRequest).toHaveBeenCalledWith(
       '16865',
       '/work/repo/.qwen/worktrees/wt-1',
-      'sess-1',
+      'sess-captured',
     );
-    expect(h.bindSessionPr).toHaveBeenCalledWith({
-      number: 16865,
-      url: 'https://github.com/o/r/pull/16865',
-      state: 'merged',
-    });
+    expect(h.updateSessionMetadata).toHaveBeenCalledWith(
+      'sess-captured',
+      {
+        pr: {
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        },
+      },
+      'cli-1',
+    );
     expect(res).toEqual({
       message:
         'Bound PR #16865 to this session: https://github.com/o/r/pull/16865',
@@ -281,12 +350,12 @@ describe('executeDirectPrCommand', () => {
     });
   });
 
-  it('distinguishes already-bound PRs from same-number different-repo PRs', async () => {
+  it('treats case-only owner/repo URL differences as already bound while keeping different repos distinct', async () => {
     const h = createHarness({
       prs: [
         {
           number: 42,
-          url: 'https://GITHUB.COM/o/r/pull/42/',
+          url: 'https://GITHUB.COM/QwenLM/qwen-code/pull/42/',
           state: 'open',
         },
       ],
@@ -297,7 +366,7 @@ describe('executeDirectPrCommand', () => {
         workspaceCwd: '/work/repo',
         status: 'pr',
         number: 42,
-        url: 'https://github.com/o/r/pull/42',
+        url: 'https://github.com/qwenlm/qwen-code/pull/42',
         state: 'open',
       })
       .mockResolvedValueOnce({
@@ -315,11 +384,10 @@ describe('executeDirectPrCommand', () => {
       workspaceCwd: '/work/repo',
       client: h.client,
       capabilities: h.capabilities,
-      bindSessionPr: h.bindSessionPr,
       t,
     });
     expect(same.message).toBe(
-      'PR #42 is already bound to this session: https://github.com/o/r/pull/42',
+      'PR #42 is already bound to this session: https://github.com/qwenlm/qwen-code/pull/42',
     );
 
     const otherRepo = await executeDirectPrCommand({
@@ -328,7 +396,6 @@ describe('executeDirectPrCommand', () => {
       workspaceCwd: '/work/repo',
       client: h.client,
       capabilities: h.capabilities,
-      bindSessionPr: h.bindSessionPr,
       t,
     });
     expect(otherRepo.message).toBe(
@@ -351,14 +418,19 @@ describe('executeDirectPrCommand', () => {
       workspaceCwd: '/work/repo',
       client: h.client,
       capabilities: h.capabilities,
-      bindSessionPr: h.bindSessionPr,
       t,
     });
 
-    expect(h.bindSessionPr).toHaveBeenCalledWith({
-      number: 88,
-      url: 'https://github.com/o/r/pull/88',
-    });
+    expect(h.updateSessionMetadata).toHaveBeenCalledWith(
+      'sess-1',
+      {
+        pr: {
+          number: 88,
+          url: 'https://github.com/o/r/pull/88',
+        },
+      },
+      undefined,
+    );
     expect(res.message).toBe(
       'Bound PR #88 to this session: https://github.com/o/r/pull/88',
     );
@@ -386,7 +458,6 @@ describe('executeDirectPrCommand', () => {
       workspaceCwd: '/work/repo',
       client: h.client,
       capabilities: h.capabilities,
-      bindSessionPr: h.bindSessionPr,
       t,
     });
     expect(failed.message).toBe(
@@ -399,29 +470,36 @@ describe('executeDirectPrCommand', () => {
       workspaceCwd: '/work/repo',
       client: h.client,
       capabilities: h.capabilities,
-      bindSessionPr: h.bindSessionPr,
       t,
     });
     expect(timedOut.message).toBe(
       'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.',
     );
-    expect(h.bindSessionPr).not.toHaveBeenCalled();
+    expect(h.updateSessionMetadata).not.toHaveBeenCalled();
   });
 
-  it('supports older daemons without workspace_github_pr_resolve (URL direct bind & open-PR list fallback)', async () => {
+  it('supports older daemons without workspace_github_pr_resolve (URL bind, open-PR match, and DaemonHttpError gh-unavailable)', async () => {
     const h = createHarness({ features: ['workspace_github_prs'] });
-    h.workspaceGitHubPullRequests.mockResolvedValueOnce({
-      v: 1,
-      workspaceCwd: '/work/repo',
-      available: true,
-      pullRequests: [
-        {
-          number: 55,
-          url: 'https://github.com/o/r/pull/55',
-          state: 'OPEN',
-        },
-      ],
-    });
+    h.workspaceGitHubPullRequests
+      .mockResolvedValueOnce({
+        v: 1,
+        workspaceCwd: '/work/repo',
+        available: true,
+        pullRequests: [
+          {
+            number: 55,
+            url: 'https://github.com/o/r/pull/55',
+            state: 'OPEN',
+          },
+        ],
+      })
+      .mockRejectedValueOnce(
+        new DaemonHttpError(
+          502,
+          { code: 'github_cli_unavailable', error: 'gh not installed' },
+          'GET /workspaces/:workspace/github/prs failed',
+        ),
+      );
 
     const byUrl = await executeDirectPrCommand({
       rawArgs: 'https://github.com/o/r/pull/12/commits',
@@ -429,7 +507,6 @@ describe('executeDirectPrCommand', () => {
       workspaceCwd: '/work/repo',
       client: h.client,
       capabilities: h.capabilities,
-      bindSessionPr: h.bindSessionPr,
       t,
     });
     expect(byUrl.message).toBe(
@@ -443,21 +520,38 @@ describe('executeDirectPrCommand', () => {
       workspaceCwd: '/work/repo',
       client: h.client,
       capabilities: h.capabilities,
-      bindSessionPr: h.bindSessionPr,
       t,
     });
-    expect(h.workspaceGitHubPullRequests).toHaveBeenCalledOnce();
-    expect(h.bindSessionPr).toHaveBeenLastCalledWith({
-      number: 55,
-      url: 'https://github.com/o/r/pull/55',
-      state: 'open',
-    });
+    expect(h.legacyUpdateSessionMetadata).toHaveBeenLastCalledWith(
+      'sess-1',
+      {
+        pr: {
+          number: 55,
+          url: 'https://github.com/o/r/pull/55',
+          state: 'open',
+        },
+      },
+      undefined,
+    );
+    expect(h.updateSessionMetadata).not.toHaveBeenCalled();
     expect(byNumber.message).toBe(
       'Bound PR #55 to this session: https://github.com/o/r/pull/55',
     );
+
+    const ghMissing = await executeDirectPrCommand({
+      rawArgs: '77',
+      sessionId: 'sess-1',
+      workspaceCwd: '/work/repo',
+      client: h.client,
+      capabilities: h.capabilities,
+      t,
+    });
+    expect(ghMissing.message).toBe(
+      'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.',
+    );
   });
 
-  it('surfaces bindSessionPr errors cleanly', async () => {
+  it('surfaces updateSessionMetadata errors cleanly', async () => {
     const h = createHarness();
     h.workspaceGitHubResolvePullRequest.mockResolvedValueOnce({
       v: 1,
@@ -467,7 +561,7 @@ describe('executeDirectPrCommand', () => {
       url: 'https://github.com/o/r/pull/42',
       state: 'open',
     });
-    h.bindSessionPr.mockRejectedValueOnce(new Error('sidecar locked'));
+    h.updateSessionMetadata.mockRejectedValueOnce(new Error('sidecar locked'));
 
     const res = await executeDirectPrCommand({
       rawArgs: '42',
@@ -475,7 +569,6 @@ describe('executeDirectPrCommand', () => {
       workspaceCwd: '/work/repo',
       client: h.client,
       capabilities: h.capabilities,
-      bindSessionPr: h.bindSessionPr,
       t,
     });
     expect(res.message).toBe('Failed to bind PR #42: sidecar locked');

@@ -107,8 +107,8 @@ import { invokeSlashCommandHandler } from '../utils/slash-command-action';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import { buildGoalControlRequest } from '../utils/goalControlRequest';
 import {
+  canRunDirectPrCommand,
   executeDirectPrCommand,
-  isBuiltinPrCommand,
 } from '../utils/pr-command';
 import {
   useContextUsageControls,
@@ -1190,7 +1190,11 @@ export function ChatPane({
         : null;
       if (
         prCommandMatch &&
-        isBuiltinPrCommand(connectionRef.current.commands)
+        canRunDirectPrCommand({
+          sessionContextKind: connectionRef.current.sessionContext?.kind,
+          workspaceCwd: connectionRef.current.workspaceCwd,
+          commands: connectionRef.current.commands,
+        })
       ) {
         if (
           shouldBlockComposerSubmit({
@@ -1201,18 +1205,8 @@ export function ChatPane({
           return false;
         }
         const targetSessionId = connectionRef.current.sessionId;
-        if (!targetSessionId) return false;
         const targetWorkspaceCwd = connectionRef.current.workspaceCwd;
-        if (
-          connectionRef.current.sessionContext?.kind === 'standalone' ||
-          !targetWorkspaceCwd
-        ) {
-          onImageIngestionNotice?.(
-            'warning',
-            t('session.workspaceActionUnavailable'),
-          );
-          return true;
-        }
+        if (!targetSessionId || !targetWorkspaceCwd) return false;
         const owner = sessionOwnerGuard.capture();
         const localCommandId = `local-command:echo:${randomUUID()}`;
         beginLocalCommand(store, localCommandId);
@@ -1225,6 +1219,12 @@ export function ChatPane({
             localCommandId,
           });
         }
+        let settled = false;
+        const settleLocalCommand = () => {
+          if (settled) return;
+          settled = true;
+          finishLocalCommand(store, localCommandId);
+        };
         void executeDirectPrCommand({
           rawArgs: prCommandMatch[1] ?? '',
           sessionId: targetSessionId,
@@ -1232,15 +1232,16 @@ export function ChatPane({
           workspaceCwd: targetWorkspaceCwd,
           client: workspace.client,
           capabilities: workspace.capabilities,
-          bindSessionPr: actions.bindSessionPr,
           t,
         })
           .then((result) => {
-            if (result.boundPrs && catalogOwnerCwd) {
-              sessionCatalogController.invalidateWorkspace(catalogOwnerCwd);
+            if (result.boundPrs) {
+              sessionCatalogController.invalidateWorkspace(
+                catalogOwnerCwd ?? targetWorkspaceCwd,
+              );
             }
             if (!owner.isCurrent()) return;
-            finishLocalCommand(store, localCommandId);
+            settleLocalCommand();
             store.dispatch([
               {
                 type: 'status',
@@ -1251,7 +1252,7 @@ export function ChatPane({
             ]);
           })
           .finally(() => {
-            finishLocalCommand(store, localCommandId);
+            settleLocalCommand();
           });
         return true;
       }

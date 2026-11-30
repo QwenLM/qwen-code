@@ -42,7 +42,7 @@
 - **接口路径：** `GET /workspaces/:workspace/github/prs/resolve?ref=<number | url>[&cwd=<path>][&sessionId=<id>]`
 - **路由归属：** `selected-runtime`（workspace 级只读路由）。
 - **信任与运行时边界：** 通过 `resolveWorkspaceRuntimeFromParam` 与 `requireTrustedWorkspaceRuntime` 解析目标运行时，并在异步执行前后校验 `runtime.generationGuard?.assertOpen()`。对未知、未信任、歧义、启动中、排空中或已移除的 workspace 严格 fail-closed，绝不回落到 primary runtime。
-- **输入校验：** 要求 `ref` 为单个非空字符串，仅接受正整数（`/^[1-9]\d{0,8}$/`）、`#<正安全整数>`（规范化为纯数字字符串），或经 `pullRequestViewUrl(ref)` 规范化且通过 `isValidSessionPrUrl(canonical)` 校验的 `http(s)` PR URL。任何其他输入（包括 `--help` 类参数注入、前导零、仅含凭据的 URL、重复 query 参数）均在检查 `cwd` 或拉起 `gh` 之前返回 HTTP `400`（`code: 'invalid_pr_reference'`）。
+- **输入校验与主机白名单：** 要求 `ref` 为单个非空字符串，仅接受正整数（`/^[1-9]\d{0,8}$/`）、`#<正安全整数>`（规范化为纯数字字符串），或经 `pullRequestViewUrl(ref)` 规范化且通过 `isValidSessionPrUrl(canonical)` 校验的 `http(s)` PR URL。对于 URL 引用，进一步校验主机名必须为 `github.com`，或已通过 `runtime.env.effectiveEnv` 中的 `GH_HOST`、`gh` 的 `hosts.yml`（`readGhConfiguredHosts`）或当前仓库的 git remote（`fetchRemoteWebUrl`）配置。任何非法语法或未配置主机（包括 `--help` 类参数注入、前导零、云元数据 IP、重复 query 参数）均在拉起 `gh` 之前返回 HTTP `400`（`code: 'invalid_pr_reference'`）。
 - **Worktree 目录解析：** 复用 `resolveSessionManagedGitCwdForRoute`（与 `GET /workspaces/:workspace/github/prs/:number/files` 一致），确保运行在托管 git worktree 中的会话按 worktree 仓库解析纯数字 PR。
 - **响应格式（`200 OK`）：**
   - 解析成功：`{ v: 1, workspaceCwd, status: 'pr', number, url, state }`（再次校验 `number` 为正安全整数且 `url` 满足 `isValidSessionPrUrl`）。
@@ -52,34 +52,33 @@
 ### 3. TypeScript SDK（`packages/sdk-typescript`）
 
 - 在 `packages/sdk-typescript/src/daemon/types.ts` 和 `index.ts` 导出 `DaemonGitHubPullRequestResolution`。
-- 在 `DaemonWorkspaceClient` 新增 `workspaceGitHubResolvePullRequest(ref, options?)`，调用 `GET /workspaces/:workspace/github/prs/resolve`。
+- 在 `WorkspaceDaemonClient`（由 `client.workspaceByCwd(cwd)` 返回）新增 `workspaceGitHubResolvePullRequest(ref, cwd?, sessionId?)`，调用 `GET /workspaces/:workspace/github/prs/resolve`。
 
 ### 4. Web Shell 直通执行（`packages/web-shell`）
 
 新增共享模块 `packages/web-shell/client/utils/pr-command.ts`，同时供 `App.tsx` 与 `ChatPane.tsx` 调用：
 
-- **自定义命令避让（`isBuiltinPrCommand`）：** 当 `connection.commands` 中存在名为 `pr` 且 `source !== 'builtin-command'` 的条目时，不拦截，交由常规命令发送流程处理。
-- **Workspace 与活跃会话守卫：** 在 `App.tsx` 的 `NON_WORKSPACE_BLOCKED_COMMANDS` 中加入 `'pr'`（与 `'prs'`、`'diff'`、`'log'`、`'branch'` 一致）。`App.tsx` 与 `ChatPane.tsx` 执行 `/pr` 前均要求当前已连接活跃 workspace 会话。
+- **共享准入门禁（`canRunDirectPrCommand`）：** 仅当处于具备 `workspaceCwd` 的 workspace 会话且内置 `/pr` 未被覆盖（`connection.commands` 中不存在 `source !== 'builtin-command'` 的 `pr`）时才进入直通快路径；standalone 会话、Live 会话及自定义 `/pr` 命令均不拦截，按原样继续走既有 daemon prompt 路径。
 - **裸 `/pr`：** 直接调用 `client.sessionStatus(sessionId, clientId)`（非阻塞的 `GET /session/:id/status`，会从 sidecar 回填持久化 PR 绑定）并渲染已绑定 PR 列表与用法提示。
 - **`/pr <number | url>`：**
   - 本地按与 `pr-command.ts` 相同的规则校验并规范化输入。
-  - 尽力读取当前会话状态（在未单独维护 worktree 状态的 `ChatPane.tsx` 中同时取回 `summary.worktree?.path`），用于判断目标 PR 是否已绑定及传递 worktree `cwd`/`sessionId`。
-  - 当 daemon 声明 `workspace_github_pr_resolve` 时调用 `workspaceGitHubResolvePullRequest`；若返回 `status: 'error'`，完整规范化 URL 仍不带 `state` 直接绑定，纯数字则区分 `failed` 与 `unavailable`/`timeout` 报错。
-  - 面对未声明 `workspace_github_pr_resolve` 的旧版 daemon：完整 URL 仍直接通过 `bindSessionPr` 绑定；纯数字在具备 `workspace_github_prs` 时尝试匹配 open PR 列表，否则提示粘贴完整 URL。
-  - 通过 `actions.bindSessionPr(binding)`（非阻塞 `PATCH /session/:id/metadata`）写入绑定，随后更新 `currentSessionSummary` 并刷新当前 workspace 会话目录。
+  - 尽力读取当前会话状态（在未单独维护 worktree 状态的 `ChatPane.tsx` 中同时取回 `summary.worktree?.path`），用于判断目标 PR 是否已绑定（与 core `canonicalSessionPrUrl` 一致，对 `origin + pathname` 整体小写并去尾部斜杠比对）及传递 worktree `cwd`/`sessionId`。
+  - 当 daemon 声明 `workspace_github_pr_resolve` 时调用 `workspaceGitHubResolvePullRequest`；若返回 `status: 'error'` 或非 2xx 失败，完整规范化 URL 仍不带 `state` 直接绑定，纯数字则区分 `failed` 与 `unavailable`/`timeout` 报错。
+  - 面对未声明 `workspace_github_pr_resolve` 的旧版 daemon：完整 URL 仍直接绑定；纯数字在具备 `workspace_github_prs` 时尝试匹配 open PR 列表（从 `DaemonHttpError.body.code` 识别 `github_cli_unavailable`），否则提示粘贴完整 URL。
+  - 按显式捕获的 `sessionId` 调用 `client.workspaceByCwd(workspaceCwd).updateSessionMetadata(sessionId, { pr }, clientId)`（非阻塞 `PATCH /workspaces/:workspace/session/:id/metadata`）写入绑定，即使在 `gh` 执行期间切换会话也不会错写到其他会话；仍在原会话时更新 `currentSessionSummary`，并刷新工作区会话目录。
 - **流式安全渲染：** 只要会话存在活跃回合（`streamingState !== 'idle'` 或 `sessionHasActivePrompt`，包括静默工具调用空档）即跳过本地 user 消息回显（避免 `applyTurnCollapse` 切分活跃回合），并以 `clearActiveText: false` 派发状态块（避免提前截断流式 assistant 文本块），同时用 `sessionOwnerGuard` 屏蔽切换会话后的过期异步回调。
 
 ## 风险与缓解措施
 
-- **回合中写入 transcript 破坏流式消息：** 流式期间跳过 `appendLocalUserMessage`，且所有状态块统一携带 `clearActiveText: false`。
-- **向 `gh` 注入参数或凭据：** 客户端与服务端双重校验 `ref` 并使用 `pullRequestViewUrl` + `isValidSessionPrUrl` 重建干净 URL。
-- **切换会话后异步结果回写错位：** 发起前捕获 `sessionOwnerGuard`，回调时校验 owner 仍匹配当前会话才写入 UI 状态。
-- **误拦用户自定义 `/pr` 命令：** 仅当 `connection.commands` 中 `pr` 未被非内置命令覆盖时才本地直通。
+- **回合中写入 transcript 破坏流式消息：** 只要会话有活跃回合即跳过 `appendLocalUserMessage`，且所有状态块统一携带 `clearActiveText: false`。
+- **向 `gh` 注入参数、凭据或任意主机：** 客户端与服务端双重校验 `ref`，以 `pullRequestViewUrl` + `isValidSessionPrUrl` 重建干净 URL，并按工作区 GitHub 主机白名单（`github.com`、`GH_HOST`、`gh` `hosts.yml` 或仓库 git remote）过滤主机。
+- **切换会话后错写目标会话：** 按显式捕获的 `sessionId` 调用 `updateSessionMetadata(sessionId, { pr }, clientId)`，并用 `sessionOwnerGuard` 屏蔽切换会话后的 UI 回写。
+- **误拦自定义 `/pr` 命令或回退 standalone/Live 行为：** `App.tsx` 与 `ChatPane.tsx` 统一经由 `canRunDirectPrCommand` 门控，standalone、Live 与自定义 `/pr` 命令一律直通既有路径。
 
 ## 验证计划
 
 1. `packages/core/src/utils/github-prs.test.ts`：验证 `fetchPullRequestByReference` 正确透传自定义 `env`。
-2. `packages/cli/src/serve/routes/workspace-github-prs.test.ts`、`capability-parity.test.ts`、`server.test.ts`：覆盖 `ref` 校验、参数注入拒绝、worktree `cwd`、`effectiveEnv`、错误映射、未信任/未知/generation 关闭 fail-closed 及 capability 基线断言。
-3. `packages/sdk-typescript/src/daemon/DaemonClient.test.ts`：覆盖 `workspaceGitHubResolvePullRequest` 请求路径、query 参数与响应解析。
-4. `packages/web-shell/client/utils/pr-command.test.ts`、`i18n.test.ts`、`App.test.tsx`、`ChatPane.test.tsx`：验证回合流式期间免排队直通、裸 `/pr`、纯数字（含 merged/closed）、URL 降级绑定、已绑定与新绑定文案区分、worktree 透传、旧版 daemon 降级、自定义 `/pr` 避让以及 `clearActiveText: false`。
-5. 执行 `npm run build && npm run typecheck`、ESLint/Prettier 检查以及各受影响包的定向 Vitest 测试。
+2. `packages/cli/src/serve/routes/workspace-github-prs.test.ts`、`capability-parity.test.ts`、`server.test.ts` 与 `integration-tests/cli/qwen-serve-routes.test.ts`：覆盖 `ref` 校验、主机白名单、worktree/子目录 `cwd`、`effectiveEnv`、错误映射、未信任/未知/generation（含 `gh` 期间）关闭 fail-closed 及 capability 基线断言。
+3. `packages/sdk-typescript/test/unit/DaemonClient.test.ts`：覆盖 `workspaceGitHubResolvePullRequest` 请求路径、query 参数与响应解析。
+4. `packages/web-shell/client/utils/pr-command.test.ts`、`i18n.test.ts`、`App.test.tsx`、`ChatPane.test.tsx`：验证回合流式期间免排队直通、裸 `/pr`、纯数字（含 merged/closed）、URL 降级绑定、大小写不敏感已绑定判定、切会话不跨会话错写、worktree 透传、旧版 daemon（含 `DaemonHttpError.body.code`）降级、standalone/Live/自定义命令避让以及 `clearActiveText: false`。
+5. 执行 `npm run build && npm run typecheck`、ESLint/Prettier 检查、各受影响包的定向 Vitest 测试，以及本机真实 `qwen serve` + 真实 git 仓库/worktree + Chromium 端到端验证。
