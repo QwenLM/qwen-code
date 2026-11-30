@@ -37,10 +37,12 @@ vi.mock('../serve/daemon-discovery.js', async (importOriginal) => {
 });
 
 import {
+  awaitDaemonStartupSettled,
   buildDaemonStartArgs,
   buildDaemonStartEnv,
   buildDaemonRestartPlan,
   canonicalizeStartWorkspaces,
+  classifyDaemonStartupSettlement,
   daemonCommand,
   daemonRejectsToken,
   formatDaemonAge,
@@ -802,6 +804,135 @@ describe('qwen daemon command', () => {
     expect(fetchDetail).toHaveBeenCalledTimes(1);
   });
 
+  // The record is published from the listener callback, before the daemon
+  // builds its runtime, so a published record alone is not a started daemon.
+  it('fails a published record whose child dies during runtime startup', async () => {
+    const probe = vi.fn(async () => 'unavailable');
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: 1, signalCode: null },
+        1_000,
+        1,
+        probe,
+        () => false,
+      ),
+    ).resolves.toBe('exited');
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('fails a recorded pid that is gone even while the child handle is quiet', async () => {
+    const probe = vi.fn(async () => ({ status: 'ok', issues: [] }));
+    const alive = vi.fn(() => false);
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: null, signalCode: null },
+        1_000,
+        1,
+        probe,
+        alive,
+      ),
+    ).resolves.toBe('exited');
+    expect(alive).toHaveBeenCalledWith(entry(4170).record.pid);
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it('reports a daemon that mounted its runtime within the grace window', async () => {
+    const probe = vi.fn(async () => ({ status: 'ok', issues: [] }));
+    const alive = vi.fn(() => true);
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: null, signalCode: null },
+        1_000,
+        1,
+        probe,
+        alive,
+      ),
+    ).resolves.toBe('serving');
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the published-record contract for a runtime still booting at the deadline', async () => {
+    const probe = vi.fn(async () => ({
+      status: 'warning',
+      issues: ['daemon_runtime_starting'],
+      starting: true,
+    }));
+    const alive = vi.fn(() => true);
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: null, signalCode: null },
+        0,
+        1,
+        probe,
+        alive,
+      ),
+    ).resolves.toBe('starting');
+  });
+
+  it('keeps the published-record contract while the listener says it is booting', async () => {
+    // A summary that is not ready is still an answer: the listener is up.
+    const probe = vi.fn(async () => ({
+      status: 'warning',
+      issues: ['channel restore failed'],
+      starting: true,
+    }));
+    const alive = vi.fn(() => true);
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: null, signalCode: null },
+        0,
+        1,
+        probe,
+        alive,
+      ),
+    ).resolves.toBe('starting');
+  });
+
+  it('reports a runtime failure that happens inside the window', async () => {
+    const probe = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 'warning', starting: true, issues: [] })
+      .mockResolvedValueOnce({ status: 'error', issues: ['runtime failed'] });
+    const alive = vi.fn(() => true);
+    await expect(
+      awaitDaemonStartupSettled(
+        entry(4170).record,
+        { exitCode: null, signalCode: null },
+        1_000,
+        1,
+        probe,
+        alive,
+      ),
+    ).resolves.toBe('exited');
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it('classifies the settlement of a status detail', () => {
+    expect(
+      classifyDaemonStartupSettlement({ status: 'ok', issues: [] }, false),
+    ).toBe('serving');
+    expect(
+      classifyDaemonStartupSettlement(
+        { status: 'warning', starting: true, issues: [] },
+        false,
+      ),
+    ).toBe('starting');
+    expect(classifyDaemonStartupSettlement('unavailable', false)).toBe(
+      'starting',
+    );
+    expect(classifyDaemonStartupSettlement('unavailable', true)).toBe('exited');
+    expect(
+      classifyDaemonStartupSettlement(
+        { status: 'error', issues: ['boom'] },
+        false,
+      ),
+    ).toBe('exited');
+  });
   it('summarizes a daemon status response', () => {
     const summary = summarizeDaemonStatus({
       v: 1,

@@ -462,18 +462,15 @@ export class DefaultHookOutput implements HookOutput {
    * Get the effective reason for blocking or stopping
    */
   getEffectiveReason(): string {
-    return this.stopReason || this.reason || 'No reason provided';
+    for (const reason of [this.stopReason, this.reason]) {
+      if (typeof reason === 'string' && reason.trim()) return reason;
+    }
+    return 'No reason provided';
   }
 
   protected getRawAdditionalContext(): string | undefined {
-    if (
-      this.hookSpecificOutput &&
-      'additionalContext' in this.hookSpecificOutput
-    ) {
-      const context = this.hookSpecificOutput['additionalContext'];
-      return typeof context === 'string' ? context : undefined;
-    }
-    return undefined;
+    const context = this.hookSpecificOutput?.['additionalContext'];
+    return typeof context === 'string' ? context : undefined;
   }
 
   /**
@@ -703,6 +700,20 @@ export class StopHookOutput extends DefaultHookOutput {
       return undefined;
     }
     return `Stop hook feedback:\n${this.stopReason}`;
+  }
+
+  /**
+   * The instruction that keeps the agent working, if any: the reason of a
+   * block, or else `additionalContext` unless `continue: false` ends the turn.
+   */
+  getContinuationReason(): string | undefined {
+    if (this.isBlockingDecision()) {
+      return this.getEffectiveReason();
+    }
+    if (this.shouldStopExecution()) {
+      return undefined;
+    }
+    return this.getAdditionalContext()?.trim() || undefined;
   }
 }
 
@@ -934,6 +945,13 @@ export interface PostToolBatchOutput extends HookOutput {
 export interface UserPromptSubmitInput extends HookInput {
   prompt: string;
   submitted_prompt?: string;
+  /** The session that sent this prompt from another session. */
+  source?: UserPromptSource;
+}
+
+export interface UserPromptSource {
+  session_id: string;
+  cwd: string;
 }
 
 /**

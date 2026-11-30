@@ -1334,9 +1334,8 @@ test('keeps the textarea scrollable once content exceeds the height cap', async 
 test('slash commands typed as text still execute as commands', async ({
   page,
 }, testInfo) => {
-  // The textarea backend has no slash completion menu, but commands are
-  // interpreted from the submitted text at the App layer, so typing them
-  // out still works.
+  // Typing out a slash command and tapping send executes it at the App layer
+  // and dismisses the completion menu.
   const scenario = createWebShellDaemonScenario();
   const daemon = await installScenario(page, scenario, testInfo);
 
@@ -1344,11 +1343,94 @@ test('slash commands typed as text still execute as commands', async ({
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await textarea.tap();
   await page.keyboard.type('/help');
+  await expect(page.locator('[data-web-shell-slash-menu]')).toBeVisible();
   await page.locator('[data-web-shell-composer-submit]').tap();
 
+  await expect(page.locator('[data-web-shell-slash-menu]')).toBeHidden();
   await expect(page.getByRole('dialog', { name: 'Help' })).toBeVisible();
   expect(daemon.promptRequests()).toHaveLength(0);
   await expect(textarea).toHaveValue('');
+});
+
+test('typing / in the touch composer opens the slash menu and selects a skill @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    supportedCommands: {
+      availableCommands: [
+        {
+          name: 'verify-pr',
+          description: 'Verify a pull request end to end',
+          input: { hint: '<pr>' },
+          _meta: { source: 'skill' },
+        },
+        {
+          name: 'review',
+          description: 'Review changed code',
+          _meta: { source: 'skill' },
+        },
+      ],
+      availableSkills: ['verify-pr', 'review'],
+    },
+    skills: {
+      skills: [
+        {
+          kind: 'skill',
+          name: 'verify-pr',
+          description: 'Verify a pull request end to end',
+          argumentHint: '<pr>',
+          level: 'project',
+          status: 'ok',
+          modelInvocable: true,
+        },
+        {
+          kind: 'skill',
+          name: 'review',
+          description: 'Review changed code',
+          level: 'bundled',
+          status: 'ok',
+          modelInvocable: true,
+        },
+      ],
+    },
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+
+  await gotoSession(page, scenario, daemon);
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await textarea.tap();
+  await page.keyboard.type('/');
+
+  const menu = page.locator(
+    '[data-web-shell-slash-menu][data-web-shell-mobile-slash-menu]',
+  );
+  await expect(menu).toBeVisible();
+  const verifyOption = menu.getByRole('option', { name: /\/verify-pr/ });
+  const reviewOption = menu.getByRole('option', { name: /\/review/ });
+  await expect(verifyOption).toBeVisible();
+  await expect(reviewOption).toBeVisible();
+
+  const composerBox = await page
+    .locator('[data-composer]')
+    .first()
+    .boundingBox();
+  const menuBox = await menu.boundingBox();
+  expect(composerBox).not.toBeNull();
+  expect(menuBox).not.toBeNull();
+  const viewportWidth = page.viewportSize()!.width;
+  expect(menuBox!.x).toBeGreaterThanOrEqual(0);
+  expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(viewportWidth + 1);
+  expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(composerBox!.y + 2);
+
+  await page.keyboard.type('ver');
+  await expect(verifyOption).toBeVisible();
+  await expect(reviewOption).toHaveCount(0);
+
+  await verifyOption.tap();
+  await expect(menu).toBeHidden();
+  await expect(textarea).toHaveValue('/verify-pr ');
+  await expect(textarea).toBeFocused();
+  expect(daemon.promptRequests()).toHaveLength(0);
 });
 
 test('?composer=codemirror escape hatch forces the CodeMirror path', async ({
@@ -1369,8 +1451,15 @@ test('?composer=codemirror escape hatch forces the CodeMirror path', async ({
   await expect(page.locator(COMPOSER_TEXTAREA)).toHaveCount(0);
 });
 
-for (const width of [390, 240]) {
-  test(`editing row keeps all 6 editing keys on one row at ${width}px @smoke`, async ({
+// The compact tier flex-shares the row down to a 24px floor at 240px and
+// grows past 34px from 320px up; the regular tier keeps 34px keys.
+function minEditingKeyWidth(viewportWidth: number): number {
+  if (viewportWidth <= 240) return 24;
+  return viewportWidth >= 320 ? 34 : 26;
+}
+
+for (const width of [390, 320, 310, 240]) {
+  test(`editing row keeps all 7 editing keys on one row at ${width}px @smoke`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -1388,22 +1477,40 @@ for (const width of [390, 240]) {
     await expect(
       page.getByRole('button', { name: 'Hide keyboard', exact: true }),
     ).toHaveCount(1);
-    expect(await buttons.count()).toBe(6);
+    expect(await buttons.count()).toBe(7);
+    const row = page.locator('[data-web-shell-mobile-editing-actions]');
+    const rowBox = (await row.boundingBox())!;
     const boxes = await Promise.all(
       (await buttons.all()).map((button) => button.boundingBox()),
     );
     const firstY = boxes[0]!.y;
     for (const bounds of boxes) {
       expect(bounds).not.toBeNull();
-      expect(bounds!.width).toBeGreaterThanOrEqual(width >= 360 ? 34 : 26);
+      expect(bounds!.width).toBeGreaterThanOrEqual(minEditingKeyWidth(width));
       expect(bounds!.height).toBeGreaterThanOrEqual(34);
       expect(Math.abs(bounds!.y - firstY)).toBeLessThanOrEqual(1);
-      expect(bounds!.x).toBeGreaterThanOrEqual(0);
-      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
+      expect(bounds!.x).toBeGreaterThanOrEqual(rowBox.x - 1);
+      // Containment in the row, not just the viewport: a key that spills past
+      // the composer box is still inside a 240px page.
+      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(
+        rowBox.x + rowBox.width + 1,
+      );
     }
+    expect(
+      await row.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(1);
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBe(width);
+
+    // Input history is one tap from the editing row, without the Add drawer.
+    await page.locator('[data-web-shell-mobile-history]').tap();
+    await expect(
+      page.locator('[data-web-shell-composer-history-search]'),
+    ).toBeVisible();
+    await expect(page.locator('[data-web-shell-mobile-add-menu]')).toHaveCount(
+      0,
+    );
   });
 }
 
@@ -1446,6 +1553,101 @@ test('mobile editing preserves draft, selection and keyboard dismissal @smoke', 
   await expect(textarea).not.toBeFocused();
   await expect(textarea).toHaveValue('edited 😀\nsecond line');
   expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+test('expanded editor dialog stays above the software keyboard @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const daemon = await installScenario(page, scenario, testInfo);
+  await installTestSoftwareKeyboard(page);
+  await gotoSession(page, scenario, daemon);
+  await page.locator(COMPOSER_TEXTAREA).fill('keyboard clearance draft');
+  await page.getByRole('button', { name: 'Expand editor' }).tap();
+  const dialog = page.locator('[data-web-shell-expanded-editor]');
+  await expect(dialog).toBeVisible();
+  // Opening the dialog blurs the composer textarea, which the harness treats
+  // as keyboard dismissal; raise the keyboard only once the dialog is up.
+  await setTestSoftwareKeyboard(page, true);
+  // The portal variable sync is rAF-debounced and the dialog animates open,
+  // so poll the geometry rather than sampling once.
+  await expect
+    .poll(async () => {
+      const box = await dialog.boundingBox();
+      return box ? box.y + box.height : Number.POSITIVE_INFINITY;
+    })
+    .toBeLessThanOrEqual(TEST_KEYBOARD_TOP);
+  const box = (await dialog.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  const expanded = dialog.getByRole('textbox');
+  const textBox = (await expanded.boundingBox())!;
+  const center = {
+    x: textBox.x + textBox.width / 2,
+    y: textBox.y + textBox.height / 2,
+  };
+  expect(
+    await page.evaluate(({ x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      const target = document.querySelector(
+        '[data-web-shell-expanded-editor] textarea',
+      );
+      return hit instanceof Node && target?.contains(hit);
+    }, center),
+  ).toBe(true);
+  await page.touchscreen.tap(center.x, center.y);
+  await expect(expanded).toBeFocused();
+  // The state the fix exists for: the expanded textarea itself holds focus
+  // while the keyboard is up. Measure both boxes, not just the container.
+  const focusedDialogBox = (await dialog.boundingBox())!;
+  const focusedTextBox = (await expanded.boundingBox())!;
+  console.log(
+    `[focused-keyboard-geometry] ${JSON.stringify({
+      viewport: await page.evaluate(() => window.innerHeight),
+      keyboardTop: TEST_KEYBOARD_TOP,
+      dialog: focusedDialogBox,
+      textarea: focusedTextBox,
+    })}`,
+  );
+  expect(focusedDialogBox.y).toBeGreaterThanOrEqual(0);
+  expect(focusedDialogBox.y + focusedDialogBox.height).toBeLessThanOrEqual(
+    TEST_KEYBOARD_TOP,
+  );
+  expect(focusedTextBox.y).toBeGreaterThanOrEqual(focusedDialogBox.y);
+  expect(focusedTextBox.y + focusedTextBox.height).toBeLessThanOrEqual(
+    TEST_KEYBOARD_TOP,
+  );
+});
+
+test('expanded editor dialog re-centers when the keyboard closes @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const daemon = await installScenario(page, scenario, testInfo);
+  await installTestSoftwareKeyboard(page);
+  await gotoSession(page, scenario, daemon);
+  await page.getByRole('button', { name: 'Expand editor' }).tap();
+  const dialog = page.locator('[data-web-shell-expanded-editor]');
+  await expect(dialog).toBeVisible();
+  await setTestSoftwareKeyboard(page, true);
+  await expect
+    .poll(async () => {
+      const box = await dialog.boundingBox();
+      return box ? box.y + box.height : Number.POSITIVE_INFINITY;
+    })
+    .toBeLessThanOrEqual(TEST_KEYBOARD_TOP);
+  const occludedBox = (await dialog.boundingBox())!;
+  await setTestSoftwareKeyboard(page, false);
+  const viewportHeight = await page.evaluate(() => window.innerHeight);
+  await expect
+    .poll(async () => {
+      const box = await dialog.boundingBox();
+      return box
+        ? Math.abs(box.y + box.height / 2 - viewportHeight / 2)
+        : Number.POSITIVE_INFINITY;
+    })
+    .toBeLessThanOrEqual(2);
+  const box = (await dialog.boundingBox())!;
+  expect(box.height).toBeGreaterThan(occludedBox.height);
 });
 
 test('expanded mobile editing retains attachment paste and selection exemptions @smoke', async ({
@@ -1526,7 +1728,10 @@ test('mobile drawer inserts commands without replacing or submitting the draft @
   await expect(textarea).toHaveValue('/goal keep my instructions');
   expect(daemon.promptRequests()).toHaveLength(0);
   await page.getByRole('button', { name: 'Add to message' }).tap();
-  await page.getByRole('button', { name: 'Input history', exact: true }).tap();
+  await page
+    .locator('[data-web-shell-mobile-add-menu]')
+    .getByRole('button', { name: 'Input history', exact: true })
+    .tap();
   await expect(
     page.locator('[data-web-shell-composer-history-search]'),
   ).toBeVisible();
@@ -1583,7 +1788,10 @@ test('mobile history search stays reachable above a soft keyboard @smoke', async
   await pasteFiles(textarea, ['first.png', 'notes-one.txt', 'notes-two.txt']);
   await textarea.fill('working draft');
   await page.getByRole('button', { name: 'Add to message' }).tap();
-  await page.getByRole('button', { name: 'Input history', exact: true }).tap();
+  await page
+    .locator('[data-web-shell-mobile-add-menu]')
+    .getByRole('button', { name: 'Input history', exact: true })
+    .tap();
   const search = page.locator('[data-web-shell-composer-history-search]');
   await expect(search).toBeFocused();
   const close = page
@@ -1690,9 +1898,9 @@ async function expectInlineEditingKeysUsable(
   viewportWidth: number,
 ) {
   const buttons = await editingKeys.locator('button').all();
-  expect(buttons).toHaveLength(6);
+  expect(buttons).toHaveLength(7);
   const actionsBox = (await actions.boundingBox())!;
-  const minKeyWidth = viewportWidth >= 360 ? 34 : 26;
+  const minKeyWidth = minEditingKeyWidth(viewportWidth);
   const boxes = await Promise.all(
     buttons.map((button) => button.boundingBox()),
   );
@@ -2260,6 +2468,7 @@ test('mobile history search restores results and draft focus @smoke', async ({
   const open = async () => {
     await page.getByRole('button', { name: 'Add to message' }).tap();
     await page
+      .locator('[data-web-shell-mobile-add-menu]')
       .getByRole('button', { name: 'Input history', exact: true })
       .tap();
   };
@@ -2337,11 +2546,11 @@ for (const width of [240, 360]) {
     ).toHaveCount(0);
 
     const buttons = actions.getByRole('button');
-    await expect(buttons).toHaveCount(6);
+    await expect(buttons).toHaveCount(7);
     const actionBox = (await actions.boundingBox())!;
     for (const button of await buttons.all()) {
       const box = (await button.boundingBox())!;
-      expect(box.width).toBeGreaterThanOrEqual(width <= 260 ? 26 : 34);
+      expect(box.width).toBeGreaterThanOrEqual(minEditingKeyWidth(width));
       expect(box.height).toBe(36);
       expect(Math.abs(box.y - actionBox.y)).toBeLessThanOrEqual(5);
       expect(box.x).toBeGreaterThanOrEqual(actionBox.x - 1);
@@ -2365,7 +2574,7 @@ for (const width of [240, 360]) {
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBe(width);
 
-    // The shell exit stays available in the Add drawer, outside the 6-key row.
+    // The shell exit stays available in the Add drawer, outside the 7-key row.
     await page
       .getByRole('button', { name: 'Add to message', exact: true })
       .tap();
