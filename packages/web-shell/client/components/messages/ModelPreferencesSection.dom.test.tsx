@@ -8,7 +8,29 @@ import {
   type DaemonModelPreferenceScope,
 } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
-import { ModelPreferencesSection } from './ModelPreferencesSection';
+import {
+  ModelPreferencesSection,
+  WorkspaceModelPreferencesSection,
+} from './ModelPreferencesSection';
+
+const preferencesApi = vi.hoisted(() => ({
+  modelPreferences: vi.fn(),
+  updateModelPreferences: vi.fn(),
+}));
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('@qwen-code/web-shell/daemon-react-sdk')
+  >()),
+  useWorkspace: () => ({
+    client: { workspaceByCwd: () => preferencesApi },
+    baseUrl: 'http://127.0.0.1:3000/',
+  }),
+}));
+
+vi.mock('../../daemon/session/DaemonSessionProvider', () => ({
+  useDaemonWorkspaceEventSignals: () => undefined,
+}));
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -121,6 +143,62 @@ function input(target: HTMLInputElement, value: string) {
   });
 }
 
+describe('WorkspaceModelPreferencesSection', () => {
+  it('displays the saved snapshot even when a follow-up read would fail', async () => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    cleanup.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+    preferencesApi.modelPreferences
+      .mockReset()
+      .mockResolvedValueOnce({ workspaceWritable: true, models: [chat] })
+      .mockRejectedValue(new Error('Settings reload failed'));
+    preferencesApi.updateModelPreferences.mockReset().mockResolvedValueOnce({
+      workspaceWritable: true,
+      models: [
+        {
+          ...chat,
+          values: {
+            ...chat.values,
+            workspace: { contextWindow: 160_000 },
+            effective: { ...chat.values.effective, contextWindow: 160_000 },
+          },
+        },
+      ],
+    });
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceModelPreferencesSection
+            workspaceCwd="/test/workspace"
+            scope="workspace"
+          />
+        </I18nProvider>,
+      ),
+    );
+
+    const editor = container.querySelector<HTMLInputElement>(
+      '[aria-label="Chat · Context window"]',
+    )!;
+    input(editor, '160000');
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('button[type="submit"]')!
+        .click(),
+    );
+
+    expect(editor.value).toBe('160000');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Saved',
+    );
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(preferencesApi.modelPreferences).toHaveBeenCalledOnce();
+  });
+});
+
 describe('ModelPreferencesSection', () => {
   it('keeps independent drafts and saves only changed fields in the current tab', async () => {
     const view = render();
@@ -149,6 +227,25 @@ describe('ModelPreferencesSection', () => {
     expect(view.windowInput().value).toBe('160000');
     act(() => view.button('Cancel').click());
     expect(view.windowInput().value).toBe('96000');
+  });
+
+  it('keeps the other scope editable while a save is pending', async () => {
+    const pending = Promise.withResolvers<void>();
+    const view = render(
+      [chat],
+      vi.fn(() => pending.promise),
+    );
+    input(view.windowInput(), '160000');
+    act(() => view.button('Save settings').click());
+
+    view.scope('user');
+    input(view.windowInput(), '150000');
+    expect(view.windowInput().value).toBe('150000');
+    expect(view.button('Save settings').disabled).toBe(true);
+
+    await act(async () => pending.resolve());
+    expect(view.windowInput().value).toBe('150000');
+    expect(view.button('Save settings').disabled).toBe(false);
   });
 
   it('keeps a failed draft, validates the window, and clears with an explicit null', async () => {

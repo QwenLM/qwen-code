@@ -16,7 +16,7 @@ The daemon resolves the defaults for the task's selected model when creating or 
 
 ## Delivery scope
 
-This change ships the settings panel in native Web Shell. DataAgent can connect its settings panel to the same API when its initialization and reset preserve both settings scopes. Changes to the conversation picker and the `/effort` command belong to an independent change.
+This change ships the settings panel in native Web Shell. Once DataAgent initialization and reset preserve both settings scopes, the DataAgent host settings panel can connect to the same API. Changes to the conversation picker and the `/effort` command belong to an independent change. When a saved default and the legacy `/effort` value coexist for a model, the saved default takes precedence the next time the daemon rebuilds that model configuration.
 
 ## Verification
 

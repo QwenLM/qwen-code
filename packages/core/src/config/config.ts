@@ -51,6 +51,7 @@ import type {
 } from '../core/contentGenerator.js';
 import type { ContentGeneratorConfigSources } from '../core/contentGenerator.js';
 import {
+  getGptReasoningCapabilities,
   normalizeReasoningEffort,
   setGeneratorReasoningEffort,
   type ReasoningEffort,
@@ -7419,15 +7420,17 @@ export class Config {
       return;
     }
     const reasoningPreference = preference?.reasoning;
+    const requestModel = getRequestModel(config);
+    const capability = resolveReasoningForModel(this, config);
     const canDisable =
-      (getRequestModel(config) !== config.model ||
-        config.thinkingMandatory !== true) &&
-      resolveReasoningForModel(this, config)?.canDisable !== false;
+      (requestModel !== config.model || config.thinkingMandatory !== true) &&
+      capability?.canDisable !== false;
     config.reasoning = resolveModelPreferenceReasoning(
       config.reasoning,
       reasoningPreference,
       this.modelPreferenceDefaultEffort,
       canDisable,
+      capability ?? getGptReasoningCapabilities(requestModel),
     );
     if (
       (reasoningPreference?.enabled === false && config.reasoning === false) ||

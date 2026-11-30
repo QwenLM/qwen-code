@@ -759,6 +759,7 @@ export function buildModelReasoningRoutePreview(
               typeof selection === 'string' ? selection : undefined,
             ),
         !thinkingMandatory && capability?.canDisable !== false,
+        routeReasoning ?? getGptReasoningCapabilities(model),
       ),
     };
     selection = undefined;

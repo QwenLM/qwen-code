@@ -98,9 +98,12 @@ function ScopedModelPreferencesSection({
     [client, workspaceCwd],
   );
   const load = useCallback(() => target.modelPreferences(), [target]);
-  const { data, loading, error, reload } = useDaemonResource(load, {
-    autoLoad: true,
-  });
+  const { data, loading, error, reload, replaceData } = useDaemonResource(
+    load,
+    {
+      autoLoad: true,
+    },
+  );
   const signals = useDaemonWorkspaceEventSignals();
   useWorkspaceEventReload(signals?.settingsVersion, reload, true, true);
 
@@ -112,8 +115,7 @@ function ScopedModelPreferencesSection({
       error={error}
       onReload={reload}
       onSave={async (patch) => {
-        await target.updateModelPreferences(patch);
-        await reload();
+        replaceData(await target.updateModelPreferences(patch));
       }}
     />
   );
@@ -174,8 +176,9 @@ export function ModelPreferencesSection({
         isValidContextWindow(row.contextWindow, model.contextLimit))
     );
   });
+  const saving = feedback.user?.saving || feedback.workspace?.saving;
   const canSave =
-    dirty && valid && writable && !status?.saving && !loading && !needsReload;
+    dirty && valid && writable && !saving && !loading && !needsReload;
   const setStatus = (next: typeof status) =>
     setFeedback((previous) => ({ ...previous, [scope]: next }));
   const clearDraft = () =>

@@ -8952,6 +8952,17 @@ describe('Server Config (config.ts)', () => {
     expect(config.getContentGeneratorConfig().contextWindowSize).toBe(128_000);
     expect(config.getReasoningEffort()).toBe('high');
 
+    config.setWorkspaceModelPreferences(
+      { [key]: { reasoning: { enabled: false, effort: 'high' } } },
+      undefined,
+    );
+    expect(config.getContentGeneratorConfig().reasoning).toBe(false);
+    config.setWorkspaceModelPreferences(
+      { [key]: { reasoning: { enabled: true, effort: 'high' } } },
+      undefined,
+    );
+    expect(config.getReasoningEffort()).toBe('high');
+
     config.setReasoningEffort('low');
     config.setWorkspaceModelPreferences(
       { [key]: { contextWindow: 100_000, reasoning: { enabled: false } } },
@@ -8964,6 +8975,30 @@ describe('Server Config (config.ts)', () => {
     config.setWorkspaceModelPreferences({}, undefined);
     expect(config.getContentGeneratorConfig().reasoning).toBeUndefined();
     expect(config.getContentGeneratorConfig().contextWindowSize).toBe(200_000);
+  });
+
+  it('uses the model default effort when explicitly enabling default-off GPT thinking', async () => {
+    const authType = AuthType.USE_OPENAI;
+    const model = 'gpt-5.4';
+    const baseUrl = 'https://workspace.example.com/v1';
+    const key = getModelPreferenceKey(authType, model, baseUrl);
+    const config = makeConfig({
+      authType,
+      model,
+      workspaceModelPreferences: true,
+      modelPreferences: { [key]: { reasoning: { enabled: true } } },
+      initialModelRegistryBaseUrl: baseUrl,
+      modelProvidersConfig: { openai: [route(model, baseUrl, 'API_KEY_A')] },
+    });
+    stubContentGenerator();
+
+    await config.refreshAuth(authType);
+
+    expect(config.getContentGeneratorConfig().reasoning).toEqual({
+      effort: 'medium',
+    });
+    config.setWorkspaceModelPreferences({}, undefined);
+    expect(config.getContentGeneratorConfig().reasoning).toBeUndefined();
   });
 
   describe('model switching optimization (QWEN_OAUTH)', () => {

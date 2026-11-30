@@ -67,7 +67,10 @@ function createRuntime(
     Pick<WorkspaceRuntime, 'primary' | 'trusted' | 'provenance'>
   > = {},
 ) {
-  const invokeWorkspaceCommand = vi.fn().mockResolvedValue(undefined);
+  const invokeWorkspaceCommand = vi.fn().mockResolvedValue({
+    sessionsRefreshed: [],
+    sessionsSkipped: [],
+  });
   const broadcast = vi.fn();
   const runtime = {
     workspaceId,
@@ -130,7 +133,14 @@ function makeApp(
     getEnv: runtimeEnvironment,
     persistSettings,
   });
-  return { app, broadcast, invokeWorkspaceCommand, mutate, persistSettings };
+  return {
+    app,
+    runtime,
+    broadcast,
+    invokeWorkspaceCommand,
+    mutate,
+    persistSettings,
+  };
 }
 
 beforeEach(() => {
@@ -163,6 +173,36 @@ afterEach(() => {
 });
 
 describe('workspace model preferences', () => {
+  it('keeps the legacy effort from the active scope when inheriting a model preference', async () => {
+    writeSettings(userFile, {
+      security: { auth: { selectedType: 'openai' } },
+      modelProviders,
+      model: {
+        name: 'chat-a',
+        reasoningEffort: 'high',
+        preferences: { [key]: { contextWindow: 128000 } },
+      },
+    });
+    writeSettings(workspaceFile, {
+      model: { reasoningEffort: 'low' },
+    });
+
+    const { app } = makeApp();
+    const response = await request(app).get(route);
+    expect(response.status).toBe(200);
+    const model = response.body.models.find(
+      (model: { key: string }) => model.key === key,
+    );
+    expect(model.values).toMatchObject({
+      userEffective: { reasoning: { effort: 'high' } },
+      effective: { reasoning: { effort: 'low' } },
+      inherited: {
+        user: { reasoning: { effort: 'high' } },
+        workspace: { reasoning: { effort: 'low' } },
+      },
+    });
+  });
+
   it('reports effective and inherited fields by scope and rejects a policy-locked edit', async () => {
     writeSettings(env['QWEN_CODE_SYSTEM_DEFAULTS_PATH']!, {
       model: { preferences: { [key]: { contextWindow: 128000 } } },
@@ -324,6 +364,10 @@ describe('workspace model preferences', () => {
 
   it('refreshes only eligible runtimes sharing the user settings file', async () => {
     const sibling = createRuntime('sibling', path.join(directory, 'sibling'));
+    sibling.invokeWorkspaceCommand.mockResolvedValueOnce({
+      sessionsRefreshed: [],
+      sessionsSkipped: ['busy'],
+    });
     const otherHome = createRuntime(
       'other-home',
       path.join(directory, 'other-home'),
@@ -400,6 +444,62 @@ describe('workspace model preferences', () => {
       model: { preferences: { [key]: { contextWindow: 128000 } } },
     });
     expect(broadcast).toHaveBeenCalledOnce();
+  });
+
+  it('reports a live refresh failure after saving and notifying other runtimes', async () => {
+    vi.spyOn(stdio, 'writeStderrLine').mockImplementation(() => {});
+    const sibling = createRuntime('sibling', path.join(directory, 'sibling'));
+    fs.mkdirSync(sibling.runtime.workspaceCwd);
+    const { app, invokeWorkspaceCommand, broadcast } = makeApp(undefined, [
+      sibling.runtime,
+    ]);
+    invokeWorkspaceCommand.mockRejectedValueOnce(new Error('ACP unavailable'));
+
+    const result = await request(app)
+      .patch(route)
+      .set('X-Qwen-Client-Id', 'browser')
+      .send({ scope: 'user', changes: [{ key, contextWindow: 128000 }] });
+
+    expect(result.status).toBe(500);
+    expect(result.body).toEqual({
+      error:
+        'Model preferences were saved. Restart the daemon to finish applying them.',
+      code: 'runtime_update_error',
+      requiresRestart: true,
+    });
+    expect(parseJsoncObject(fs.readFileSync(userFile, 'utf8'))).toMatchObject({
+      model: { preferences: { [key]: { contextWindow: 128000 } } },
+    });
+    expect(sibling.invokeWorkspaceCommand).toHaveBeenCalledExactlyOnceWith(
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      { cwd: sibling.runtime.workspaceCwd, modelPreferencesOnly: true },
+    );
+    const event = {
+      type: 'settings_changed',
+      data: { key: 'model.preferences', value: undefined, scope: 'user' },
+    };
+    expect(broadcast).toHaveBeenCalledExactlyOnceWith({
+      ...event,
+      originatorClientId: 'browser',
+    });
+    expect(sibling.broadcast).toHaveBeenCalledExactlyOnceWith(event);
+  });
+
+  it('returns the generation error if the requesting runtime closes during refresh', async () => {
+    vi.spyOn(stdio, 'writeStderrLine').mockImplementation(() => {});
+    const { app, runtime, invokeWorkspaceCommand, broadcast } = makeApp();
+    invokeWorkspaceCommand.mockImplementationOnce(async () => {
+      runtime.generationGuard?.close();
+      throw new Error('ACP unavailable');
+    });
+
+    const result = await request(app)
+      .patch(route)
+      .send({ scope: 'user', changes: [{ key, contextWindow: 128000 }] });
+
+    expect(result.status).toBe(503);
+    expect(result.body.code).toBe('workspace_runtime_unavailable');
+    expect(broadcast).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -73,6 +73,7 @@ export function resolveModelPreferenceReasoning(
   preference: ModelPreference['reasoning'],
   fallback: ReasoningEffort | 'none' | undefined,
   canDisable: boolean,
+  capability?: { defaultEnabled?: boolean; defaultEffort?: ReasoningEffort },
 ): ContentGeneratorConfig['reasoning'] {
   const savedEffort = normalizeReasoningEffort(preference?.effort);
   const enabled = preference?.enabled;
@@ -86,6 +87,14 @@ export function resolveModelPreferenceReasoning(
     return false;
   }
   const reasoning = enabled === true ? baseline || {} : baseline;
-  const effort = savedEffort ?? (fallback === 'none' ? undefined : fallback);
+  const effort =
+    savedEffort ??
+    (fallback === 'none' ? undefined : fallback) ??
+    (enabled === true &&
+    reasoning &&
+    reasoning.effort === undefined &&
+    capability?.defaultEnabled === false
+      ? capability.defaultEffort
+      : undefined);
   return effort && reasoning !== false ? { ...reasoning, effort } : reasoning;
 }

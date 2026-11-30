@@ -31,6 +31,7 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import {
+  isGenerationClosedError,
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
   sendGenerationClosedError,
@@ -191,13 +192,11 @@ function serializeModel(
     SettingScope.SystemDefaults,
     key,
   );
-  const baseEffort =
-    settings.system.settings.model?.reasoningEffort ??
-    settings.systemDefaults.settings.model?.reasoningEffort;
   const userEffort =
     settings.system.settings.model?.reasoningEffort ??
     settings.user.settings.model?.reasoningEffort ??
     settings.systemDefaults.settings.model?.reasoningEffort;
+  const workspaceEffort = settings.merged.model?.reasoningEffort;
   const locked = lockedFields(settings, key);
   const sources = (
     includeUser: boolean,
@@ -233,18 +232,18 @@ function serializeModel(
       effective: effectivePreference(
         model,
         settings.merged.model?.preferences?.[key] ?? {},
-        settings.merged.model?.reasoningEffort,
+        workspaceEffort,
       ),
       inherited: {
         user: effectivePreference(
           model,
           mergePreferences(systemDefaults, system),
-          baseEffort,
+          userEffort,
         ),
         workspace: effectivePreference(
           model,
           mergePreferences(systemDefaults, user, system),
-          userEffort,
+          workspaceEffort,
         ),
       },
     },
@@ -305,7 +304,8 @@ async function notifyPreferencesChanged(
   runtime: WorkspaceRuntime,
   scope: Scope,
   clientId?: string,
-): Promise<void> {
+): Promise<boolean> {
+  let refreshed = true;
   try {
     runtime.generationGuard?.assertOpen();
     await runtime.bridge.invokeWorkspaceCommand(
@@ -313,7 +313,11 @@ async function notifyPreferencesChanged(
       { cwd: runtime.workspaceCwd, modelPreferencesOnly: true },
     );
   } catch (error) {
-    if (!(error instanceof SessionNotFoundError)) {
+    if (
+      !(error instanceof SessionNotFoundError) &&
+      !isGenerationClosedError(error)
+    ) {
+      refreshed = false;
       logPreferenceError('Model preferences refresh failed', error);
     }
   }
@@ -327,6 +331,7 @@ async function notifyPreferencesChanged(
   } catch (error) {
     logPreferenceError('Model preferences event failed', error);
   }
+  return refreshed;
 }
 
 function logPreferenceError(message: string, error: unknown): void {
@@ -463,7 +468,7 @@ export function registerWorkspaceModelPreferencesRoutes(
                           getGlobalQwenDirLite(deps.getEnv(candidate)),
                         ) === userHome,
                     );
-            await Promise.all(
+            const refreshResults = await Promise.all(
               affected.map((candidate) =>
                 notifyPreferencesChanged(
                   candidate,
@@ -473,6 +478,15 @@ export function registerWorkspaceModelPreferencesRoutes(
               ),
             );
             requireOpen();
+            if (refreshResults.includes(false)) {
+              res.status(500).json({
+                error:
+                  'Model preferences were saved. Restart the daemon to finish applying them.',
+                code: 'runtime_update_error',
+                requiresRestart: true,
+              });
+              return;
+            }
           }
 
           const settings = readSettingsSnapshot(workspaceCwd, {
