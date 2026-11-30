@@ -55,12 +55,14 @@ probe stays a CLI command and the trigger stays a gated scheduled task.
   completion write two consecutive rounds on PR #16866 skipped, leaving the
   file two heads stale. The file holds three lists, `verifiedHeads`,
   `inFlightHeads` and `deferredHeads`, each entry carrying its own head,
-  round, artifact directory and timestamp; an in-flight marker registered
-  ahead of prepare (R17-2) — and a deferred entry recorded by a `--start`
-  that carried no `--artifact-dir` — carries a `null` artifact directory until
-  a later `--complete` records the directory prepare printed. A `--start` that
-  carried `--artifact-dir` and was refused persists that directory on the
-  deferred entry it creates. Deferred entries and in-flight markers also
+  round, artifact directory and timestamp. The artifact directory is whatever
+  the registering `--start` carried: a register-ahead start (R17-2) that passed
+  no `--artifact-dir` records `null`, whether it became an in-flight marker or
+  was refused into a deferred entry, and a redelivery `--start` rewrites the
+  entry's directory to whatever that start carried (`null` if it passed no
+  flag). `--complete` records the directory prepare printed, but only once the
+  head is in flight — it refuses a bare deferred entry, which must be started
+  first. Deferred entries and in-flight markers also
   carry a monotonic `seq` and a retry count (below). The
   top-level `verifiedHead`/`previousHead` fields are a compatibility view
   over the most recent completions.
@@ -294,7 +296,8 @@ them with the current skill and watch-state helper:
 - A second fire for the same sha produces no second round.
 - A head pushed while a round is in flight is refused, recorded as deferred,
   and named by the running round's `--complete` output; starting the latest
-  named head verifies it without a manual probe or a second event.
+  head it lists as awaiting a round verifies it without a manual probe or a
+  second event.
 - An `inconclusive` completion leaves the head startable at its original
   push-order position; a second inconclusive makes it terminal, named as
   not covered rather than awaiting a round. A release for a head with no
