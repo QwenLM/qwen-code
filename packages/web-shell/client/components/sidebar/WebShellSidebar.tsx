@@ -2462,6 +2462,7 @@ export function WebShellSidebar({
   // Portal content and the More trigger may live in different DOM roots.
   const groupMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const groupMenuOpeningRef = useRef(false);
+  const groupMenuRequestRef = useRef(0);
   const focusGroupMenuSelection = useCallback(() => {
     const items = Array.from(
       groupMenuRef.current?.querySelectorAll<HTMLButtonElement>(
@@ -5531,21 +5532,27 @@ export function WebShellSidebar({
       const parentMenu = anchorEl.closest<HTMLElement>('[role="menu"]');
       // Selection unmounts this dropdown item; preserve its geometry up front.
       const rect = anchorEl.getBoundingClientRect();
+      const requestId = ++groupMenuRequestRef.current;
       groupMenuOpeningRef.current = true;
       let groupCount = 0;
       try {
         const sessionActions = getSessionWorkspaceActions(session);
         if (!sessionActions) return;
         const catalog = await sessionActions.listSessionGroups();
+        if (requestId !== groupMenuRequestRef.current) return;
         if (!canOrganizeSession(session, 'group')) return;
         setMenuGroups(catalog.groups);
         setColorOptions(catalog.colorOptions);
         groupCount = catalog.groups.length;
       } catch (err) {
-        onError(err, t('sidebar.groupsLoadFailed'));
+        if (requestId === groupMenuRequestRef.current) {
+          onError(err, t('sidebar.groupsLoadFailed'));
+        }
         return;
       } finally {
-        groupMenuOpeningRef.current = false;
+        if (requestId === groupMenuRequestRef.current) {
+          groupMenuOpeningRef.current = false;
+        }
       }
       // The More trigger keeps the session row alive after the parent menu closes.
       if (returnFocus ? !returnFocus.isConnected : !anchorEl.isConnected)

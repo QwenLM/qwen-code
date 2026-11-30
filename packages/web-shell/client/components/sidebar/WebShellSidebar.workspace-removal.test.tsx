@@ -163,6 +163,7 @@ const workspaceActions = {
   removeWorkspace: vi.fn(),
   listSessionGroups: vi.fn(),
   createSessionGroup: vi.fn(),
+  updateSessionOrganization,
 };
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -1160,6 +1161,84 @@ describe('WebShellSidebar delayed session group menu', () => {
     expect(menu).not.toBeNull();
     expect(menu?.style.top).toBe('100px');
     expect(menu?.textContent).toContain('Red');
+  });
+
+  it('ignores an older catalog response after a newer picker opens', async () => {
+    const organizationCapabilities = {
+      ...capabilities,
+      features: [...capabilities.features, 'session_organization'],
+    };
+    connection.capabilities = organizationCapabilities;
+    workspace.capabilities = organizationCapabilities;
+    active.sessions.push(
+      {
+        sessionId: 'delayed-a',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Delayed A',
+      },
+      {
+        sessionId: 'delayed-b',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Delayed B',
+      },
+    );
+    renderSidebar({ sessionActions: { items: ['group'] } });
+    await ensureWorkspaceExpanded('project');
+
+    const resolvers: Array<(catalog: DaemonSessionGroupCatalog) => void> = [];
+    workspaceActions.listSessionGroups.mockReset();
+    workspaceActions.listSessionGroups.mockImplementation(
+      () =>
+        new Promise<DaemonSessionGroupCatalog>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const openDelayedPicker = async (label: string) => {
+      await selectSessionMenuItem(label, 'Group');
+      expect(resolvers).toHaveLength(1);
+      return resolvers.shift()!;
+    };
+    const resolveA = await openDelayedPicker('Delayed A');
+    const resolveB = await openDelayedPicker('Delayed B');
+
+    await act(async () => {
+      resolveB({
+        groups: [{ id: 'b-group', name: 'B group', color: 'blue' }],
+        colorOptions: ['blue'],
+      });
+      await Promise.resolve();
+    });
+    let menu = document.querySelector<HTMLElement>(
+      '[data-web-shell-session-group-menu]',
+    );
+    expect(menu?.textContent).toContain('B group');
+
+    await act(async () => {
+      resolveA({
+        groups: [{ id: 'a-group', name: 'A group', color: 'red' }],
+        colorOptions: ['red'],
+      });
+      await Promise.resolve();
+    });
+    menu = document.querySelector<HTMLElement>(
+      '[data-web-shell-session-group-menu]',
+    );
+    expect(menu?.textContent).toContain('B group');
+    expect(menu?.textContent ?? '').not.toContain('A group');
+
+    const bGroup = Array.from(
+      menu?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [],
+    ).find((button) => button.textContent?.includes('B group'));
+    expect(bGroup).toBeDefined();
+    updateSessionOrganization.mockClear();
+    await act(async () => {
+      click(bGroup!);
+      await updateSessionOrganization.mock.results.at(-1)?.value;
+    });
+    expect(updateSessionOrganization).toHaveBeenCalledExactlyOnceWith(
+      'delayed-b',
+      { groupId: 'b-group', color: null },
+    );
   });
 
   it('does not open a stale picker after the session row disappears', async () => {

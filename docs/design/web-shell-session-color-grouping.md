@@ -29,6 +29,8 @@ Read the dropdown item rectangle and capture the current More trigger before awa
 
 Track the catalog request as an opening state for the collapsed-sidebar close guard. Clear this state on success, failure, and every early return. The existing permission recheck, error handling, focus behavior, and outside dismissal remain unchanged.
 
+Each open increments a request generation. Only the latest generation can replace the catalog or picker, and stale responses or errors are discarded. The opening flag is cleared only for that same generation, so an older completion cannot unprotect a newer pending request. EXTENDED_EVOLUTION: an independent A-slow/B-fast review demonstrated that this generation is required in addition to the stable anchor, rather than a broader cancellation system.
+
 ## Decisions and rationale
 
 - Reuse the daemon `color` and `groupId` contract instead of translating colors into named groups.
@@ -41,7 +43,7 @@ Track the catalog request as an opening state for the collapsed-sidebar close gu
 
 - Unit tests cover palette order, color precedence, disabled organization, invalid colors, and stable remaining-session order.
 - Component tests cover secondary color sections, named and scheduled groups, pinned and searched members, and Ungrouped exclusion.
-- A deferred catalog test detaches the original dropdown item before resolution and verifies that the picker still opens at the saved position. A removed More trigger still suppresses a stale picker.
+- A deferred catalog test detaches the original dropdown item before resolution and verifies that the picker still opens at the saved position. A removed More trigger still suppresses a stale picker. An A-slow/B-fast test proves that an older response cannot replace the latest catalog, picker, or subsequent operation.
 - Focused tests, Web Shell package tests, type checking, and production build must pass.
 - Browser acceptance assigns a color in a non-primary workspace and confirms its section before and after reload. It also delays the group-catalog request and confirms that the picker appears and remains usable.
 
