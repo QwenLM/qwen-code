@@ -39,10 +39,12 @@ _Not covered_ and set the verdict to `inconclusive`, never `merge-ready`.
 - **Non-loopback container bind requires a disposable bearer token.** Inside
   the container, `qwen serve` must bind `--hostname 0.0.0.0 --port <port>`
   to accept forwarded traffic from Docker. `runQwenServe` enforces a bearer
-  token on every non-loopback bind (`packages/cli/src/serve/run-qwen-serve.ts`),
-  and `hostAllowlist` permits the forwarded `127.0.0.1:<port>` Host header on
-  a non-loopback bind (`packages/cli/src/serve/auth.ts`). Pass a disposable
-  `QWEN_SERVER_TOKEN` (or `--token`) and `--no-open`:
+  token on every non-loopback bind (`packages/cli/src/serve/run-qwen-serve.ts`).
+  A non-loopback bind installs no Host allowlist (`buildPrimaryHostGate` in
+  `packages/cli/src/serve/auth.ts` passes every Host header through, so the
+  bearer token is the sole gate and the forwarded `127.0.0.1:<port>` Host
+  reaches the app). Pass a disposable `QWEN_SERVER_TOKEN` (or `--token`) and
+  `--no-open`:
 
   ```bash
   # Inside the credential-free container (build workspace packages first):
