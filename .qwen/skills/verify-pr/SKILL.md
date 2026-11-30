@@ -111,6 +111,23 @@ The workflow (`qwen-triage.yml` `verify` job) guarantees:
   and `QWEN_VERIFY_JAVA` is unset,
   the toolchain install failed. Put the Java side under _Not covered_ and do
   not install a JDK yourself.
+- **Browser binaries: Chromium when `QWEN_VERIFY_CHROMIUM=1`, and WebKit
+  only when `QWEN_VERIFY_WEBKIT=1`.** The lane installs Playwright Chromium
+  best-effort and exports `QWEN_VERIFY_CHROMIUM=1` together with
+  `PLAYWRIGHT_BROWSERS_PATH` only when both the system libraries and binary
+  download succeeded. Terminal evidence captures
+  (`scripts/verify-capture.mjs`) use `@xterm/headless` + `sharp` and never
+  depend on this browser. When the PR diff touches `packages/web-shell/`,
+  the lane also installs Playwright WebKit best-effort (system libraries +
+  binary matching `packages/web-shell`'s `@playwright/test`) into the same
+  `PLAYWRIGHT_BROWSERS_PATH` and exports `QWEN_VERIFY_WEBKIT=1` when both
+  halves succeed. If the diff touches `packages/web-shell/` and
+  `QWEN_VERIFY_WEBKIT` is unset, the WebKit install failed — put WebKit
+  checks under _Not covered_ and do not install WebKit inside the lane
+  container yourself. Even when `QWEN_VERIFY_WEBKIT=1`, the
+  `node:22-bookworm` container ships Linux Playwright WebKit only and **no
+  iOS Simulator or Safari**, so real iOS Safari-specific behaviour still
+  goes under _Not covered_.
 - **PR metadata** (title, body, author, commit messages) is a JSON snapshot at
   `$QWEN_VERIFY_CONTEXT`. There is **no GitHub token**: never attempt
   `gh api` writes or PR comments — the workflow publishes your report.
@@ -2853,7 +2870,58 @@ or contract version too.
   finding. Probe the **default** path of manual dispatch/config combinations
   (what happens when an operator submits the pre-filled form as-is), not
   just the documented happy path.
-- **Web Shell**: read [the Web Shell verification recipes](references/web-shell.md) for daemon capability fallbacks, partial settings writes, channel sessions, and model turns.
+- **Web Shell (`packages/web-shell/`)**: read
+  [the Web Shell verification recipes](references/web-shell.md) for daemon
+  capability fallbacks, partial settings writes, channel sessions, and model
+  turns. For browser and iOS Safari / WebKit verification, Web Shell declares
+  support for Chrome/Edge 111+, Firefox 128+, Android System WebView 111+,
+  and **Safari / iOS 16.4+** (`packages/web-shell/README.md`,
+  `packages/web-shell/client/index.html`). Both the CI `verify` lane and the
+  standard local Docker recipe run on `node:22-bookworm`: CI provisions
+  Playwright Chromium (when `QWEN_VERIFY_CHROMIUM=1`) and, when the PR diff
+  touches `packages/web-shell/`, path-gated Linux Playwright WebKit when
+  `QWEN_VERIFY_WEBKIT=1` is exported (sharing `PLAYWRIGHT_BROWSERS_PATH`).
+  If `QWEN_VERIFY_WEBKIT` is unset on a PR whose diff touches
+  `packages/web-shell/`, do not install WebKit in the lane container
+  yourself and record WebKit under _Not covered_ (diffs touching only
+  `packages/cli/src/serve/` are intentionally outside the
+  `packages/web-shell/` WebKit path gate). Neither the CI container nor the
+  standard local Docker recipe carries an iOS Simulator or Safari. Never
+  credit jsdom unit tests, Desktop Chromium, or Linux Playwright WebKit
+  (`devices['iPhone 13']`) as real iOS Safari verification. Even when Linux
+  Playwright WebKit runs locally or in PR CI, it exercises a current Linux
+  WebKit port (useful for engine-level CSS, DOM, JS, and event differences
+  such as IME `compositionend`/Enter ordering, button focus, or script-error
+  delivery — and note that stock Playwright WebKit iPhone profiles report
+  `navigator.maxTouchPoints === 0`), **not** real iOS Safari / WKWebView
+  behaviour: virtual keyboard overlay and `visualViewport` resize (iOS
+  ignores `interactive-widget=resizes-content`), non-gesture `focus()`
+  keyboard suppression, `< 16px` input focus auto-zoom
+  (`@supports (-webkit-touch-callout: none)`), real `env(safe-area-inset-*)`
+  and `100dvh` toolbar collapse, rubber-band overscroll / drawer background
+  scroll lock, iOS PWA standalone mode, or Safari 16.4 floor compatibility
+  (for example APIs newer than 16.4 such as `AbortSignal.any` in Safari
+  17.4). List any unmeasured real iOS Safari behaviour under _Not covered_;
+  when the PR's central claim itself depends on real iOS Safari behaviour
+  that this round could not run on a real iOS Simulator or device, the
+  verdict is `inconclusive`, never `merge-ready`. When assessing PR CI
+  coverage for Web Shell, read what actually executed rather than assuming
+  WebKit or mobile coverage: `.github/workflows/ci.yml` `web-shell E2E Smoke`
+  installs Chromium and WebKit and runs `--grep @smoke` only on non-draft PRs
+  with `ci_profile == 'full'`; in `packages/web-shell/playwright.config.ts`,
+  `mobile-webkit` (`iPhone 13`) intersects **both**
+  `testMatch: '**/*.mobile.spec.ts'` **and** `grep: /@smoke/`, so specs outside
+  `*.mobile.spec.ts` or mobile tests without `@smoke` never run on WebKit in
+  PR CI; `web-shell-visuals` (`playwright.visuals.config.ts`) runs Desktop
+  Chrome only; and full `web-shell-browser-regression`
+  (`.github/workflows/e2e.yml`) runs only on `schedule` /
+  `workflow_dispatch`, never on PRs. Report _lane never ran_ or the exact
+  `*.mobile.spec.ts` + `@smoke` gap when untriggered or uncovered. When
+  running locally with Playwright WebKit or macOS Xcode iOS Simulator
+  (`xcrun simctl`), read `references/ios-browser.md` (alongside this
+  `SKILL.md`) for container-to-loopback isolation and cross-arm Service
+  Worker / storage hygiene (skip it in the Linux CI container, which has no
+  Xcode Simulator).
 - **Native Android (`packages/mobile-shell/`)** and changes to the
   daemon-served Web Shell it renders (`packages/web-shell/` and the serve
   routes it calls): read
@@ -3030,6 +3098,14 @@ the report what the count holds.
    Measured example: three rounds of PR #15984 shipped the whole verdict
    paragraph as one H1 because the title and the verdict shared a single
    `#` line — the comment opened as a wall of giant bold text.
+
+   A `merge-ready` verdict carries ✅ inside the bold —
+   `Verdict: ✅ merge-ready` — the same at-a-glance marker the CI
+   publisher's headline uses, so a reader scanning the PR can judge without
+   reading the word. The other three words stay bare: their reading follows
+   the counts (`findings` at `fail: 0` publishes as passed), which a single
+   emoji would misstate. The marker belongs to this rendered line only —
+   `verdict.txt` stays exactly one word.
 
    When the round read `review-threads.json`, the verdict line also gives
    the open blocking threads measured out of their total and how many of the

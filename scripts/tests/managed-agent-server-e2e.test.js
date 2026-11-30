@@ -48,6 +48,13 @@ import {
 } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { fakeToolCall } from '../../integration-tests/fake-openai-server.js';
+import { ApprovalMode } from '../../packages/core/src/config/approval-mode.js';
+import {
+  SYSTEM_REMINDER_CLOSE,
+  SYSTEM_REMINDER_OPEN,
+  wrapSystemReminder,
+} from '../../packages/core/src/core/environmentContext.js';
+import { getPermissionContextSnapshot } from '../../packages/core/src/core/permission-context.js';
 import { QWEN_SERVER_TOKEN_ENV } from '../../packages/cli/src/serve/channel-worker-env.js';
 import { HOSTED_HARNESS_CAPABILITY_DIGEST_ENV } from '../../packages/cli/src/serve/hosted-harness-contract.js';
 import { validateHostedHarnessProfile } from '../../packages/cli/src/serve/hosted-harness-profile.js';
@@ -3762,6 +3769,16 @@ describe('managed-agent-server e2e runner', () => {
     expect(source).toMatch(/const unionMarker = 'LoopWakeup';/);
     expect(source).toMatch(/managed-loop-skill-\$\{variant\}\.json/);
     expect(source).toMatch(/Loop sidecar discriminators drifted/);
+    // The client-input predicate is only useful if the round classifiers
+    // actually call it. Restoring an inline "last user message" loop inside
+    // any of the three sites would bring the regression back with every
+    // executed test still green, so the wiring is pinned here too.
+    expect(
+      source.match(/const text = latestClientUserText\(messages\);/g),
+    ).toHaveLength(2);
+    expect(source).toMatch(
+      /const latestUserText = \(request: \{ body: Record<string, unknown> \}\) =>\s*latestClientUserText\(request\.body\['messages'\]\);/,
+    );
     // The classifier decision is executed, not inventoried: the whole
     // lookup → narrowing → gate → answer lives in loopClassifierResponse and
     // is driven against hostile bodies below. What remains structural is the
@@ -4010,6 +4027,104 @@ describe('managed-agent-server e2e runner', () => {
         'loop-classifier',
       ),
     ).toBeUndefined();
+  });
+
+  // The fake model's client-input predicate is executed against hostile
+  // histories. The runtime appends its effective-permission snapshot as a
+  // trailing user message, so "the last user message" stopped being the
+  // client's turn: reading it made every /loop branch fall through to the
+  // fake's default, and both packaged arms failed while cron_create alone ran.
+  // The markers come from production, so a change there is felt here.
+  it('executes the client-input predicate against hostile histories', () => {
+    const { latestClientUserText } = load(
+      ['messageText', 'latestClientUserText'],
+      'latestClientUserText',
+      'SYSTEM_REMINDER_OPEN',
+      'SYSTEM_REMINDER_CLOSE',
+    )(SYSTEM_REMINDER_OPEN, SYSTEM_REMINDER_CLOSE);
+    const reminder = (body) => wrapSystemReminder(body);
+    // The real snapshot, from the producer that appends it: a change to the
+    // envelope or the body is felt here instead of drifting past a copy.
+    const permissions = getPermissionContextSnapshot(
+      [],
+      ApprovalMode.DEFAULT,
+    ).text;
+    const user = (content) => ({ role: 'user', content });
+    const parts = (text) => [{ type: 'text', text }];
+    const CLIENT = '/loop list';
+    // The regression itself: the client turn, then the injected snapshot.
+    expect(
+      latestClientUserText([user(parts(CLIENT)), user(parts(permissions))]),
+    ).toBe(CLIENT);
+    // Every spelling of the same two messages, and several snapshots.
+    expect(latestClientUserText([user(CLIENT), user(permissions)])).toBe(
+      CLIENT,
+    );
+    expect(
+      latestClientUserText([
+        user(parts(CLIENT)),
+        user(parts(permissions)),
+        user(parts(reminder('another context block'))),
+      ]),
+    ).toBe(CLIENT);
+    expect(
+      latestClientUserText([user(parts(CLIENT)), user(`  ${permissions}  `)]),
+    ).toBe(CLIENT);
+    // A trailing message with no text is not a turn either.
+    expect(latestClientUserText([user(parts(CLIENT)), user(parts(''))])).toBe(
+      CLIENT,
+    );
+    // Later assistant and tool traffic does not hide the client turn.
+    expect(
+      latestClientUserText([
+        user(parts(CLIENT)),
+        { role: 'assistant', content: null },
+        { role: 'tool', content: parts('Cron schedule asch_x created.') },
+        user(parts(permissions)),
+      ]),
+    ).toBe(CLIENT);
+    // Multi-part content joins, so a split input is still one turn.
+    expect(
+      latestClientUserText([
+        user([
+          { type: 'text', text: '/loop ' },
+          { type: 'text', text: 'list' },
+        ]),
+        user(parts(permissions)),
+      ]),
+    ).toBe(CLIENT);
+    // The fire arm discriminates on the automation framing, which is plain
+    // prompt text rather than an injected block: it must still be returned.
+    const framing =
+      'Scheduled automation: check the deploy\nTrigger: scheduled';
+    expect(latestClientUserText([user(parts(framing))])).toBe(framing);
+    // Each half of the whole-block test excludes its own shape: an opener
+    // with no closer, and a closer with no opener, are both the client's text.
+    const openOnly = `${SYSTEM_REMINDER_OPEN}\nnot a closed block`;
+    expect(latestClientUserText([user(parts(openOnly))])).toBe(openOnly);
+    const closeOnly = `${CLIENT}\n${SYSTEM_REMINDER_CLOSE}`;
+    expect(latestClientUserText([user(parts(closeOnly))])).toBe(closeOnly);
+    // Only a whole block is injected context. Client text that merely mentions
+    // the tag is the client's own input.
+    const mentions = `why does ${SYSTEM_REMINDER_OPEN} appear in my prompt?`;
+    expect(latestClientUserText([user(parts(mentions))])).toBe(mentions);
+    // The newest client turn wins, not the first one in the history.
+    expect(
+      latestClientUserText([
+        user(parts('/loop 5m check the deploy')),
+        user(parts(permissions)),
+        user(parts(CLIENT)),
+        user(parts(permissions)),
+      ]),
+    ).toBe(CLIENT);
+    // Nothing to read.
+    expect(latestClientUserText([user(parts(permissions))])).toBe('');
+    expect(latestClientUserText([{ role: 'assistant', content: 'hi' }])).toBe(
+      '',
+    );
+    expect(latestClientUserText([])).toBe('');
+    expect(latestClientUserText(undefined)).toBe('');
+    expect(latestClientUserText({ role: 'user', content: CLIENT })).toBe('');
   });
 
   // The delegation predicate is executed against hostile sources, so each of

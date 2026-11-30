@@ -106,6 +106,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
             "qwen.managed-agent.session-store.enabled=true",
             "qwen.managed-agent.session-store.binding-key=" + "0123456789abcdef0123456789abcdef",
             "qwen.managed-agent.client-files.enabled=true",
+            "qwen.managed-agent.harness.pool.enabled=true",
             "qwen.managed-agent.harness-pull.enabled=true",
             "qwen.managed-agent.runtime-broker.ssh.enabled=false",
             "qwen.managed-agent.runtime-broker.web-terminal=true",
@@ -348,13 +349,14 @@ public class SurfaceAdmissionAcceptanceTest {
     }
 
     public static Stream<SurfaceRegistry> everyRoute() {
-        // The client-files MCP leg and the Harness work poll carry no tenant
+        // The client-files MCP leg and the Harness work routes carry no tenant
         // context by design: the relay credential or the Harness token is
         // their only admission (probed in the rule-class matrix), so a
         // cross-tenant principal is not a meaningful probe.
         return Stream.of(SurfaceRegistry.values())
                 .filter(entry -> entry != SurfaceRegistry.INTERNAL_CLIENT_FILES_MCP
-                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_POLL);
+                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_POLL
+                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_REPLY);
     }
 
     public static Stream<SurfaceRegistry> refusalProbedRoutes() {
@@ -1840,6 +1842,7 @@ public class SurfaceAdmissionAcceptanceTest {
         variables.put("kind", "stdout.raw");
         variables.put("slot", "0");
         variables.put("ordinal", "0");
+        variables.put("requestId", "request-probe");
         String path = entry.template();
         for (Map.Entry<String, String> variable : variables.entrySet()) {
             String placeholder = "{" + variable.getKey() + "}";
@@ -1976,7 +1979,7 @@ public class SurfaceAdmissionAcceptanceTest {
             case CLIENT_FILES_RESPOND -> "{\"sessionId\":\"" + session
                     + "\",\"generation\":1,\"rpcRequestId\":\"probe\",\"responseJson\":\"{}\"}";
             case INTERNAL_CLIENT_FILES_MCP -> "{\"jsonrpc\":\"2.0\",\"id\":\"probe\",\"method\":\"tools/list\"}";
-            case HARNESS_WORK_POLL -> "{}";
+            case HARNESS_WORK_POLL, HARNESS_WORK_REPLY -> "{}";
             case SIDE_QUERY_GET, SIDE_QUERY_STREAM, SIDE_QUERY_CANCEL -> "{\"sessionId\":\"" + session
                     + "\",\"queryId\":\"11111111-1111-4111-8111-111111111111\"}";
             case STORE_SIDE_QUERY -> {
