@@ -6,7 +6,7 @@
 
 import type { DaemonStatusResponse } from '../serve/daemon-status.js';
 import { commandMetadata } from './command-metadata.js';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
@@ -44,6 +44,13 @@ const START_TIMEOUT_MS = 30_000;
 const START_POLL_MS = 100;
 const START_READY_TIMEOUT_MS = 30_000;
 const START_READY_POLL_MS = 250;
+// How long a published record must stay live and keep answering
+// /daemon/status before `daemon start` reports success. The deferred bootstrap
+// listens before it builds the runtime, so a runtime startup failure surfaces
+// within milliseconds of the record; the window only has to cover that gap,
+// not the whole runtime boot that `--wait` already owns.
+const START_SETTLE_TIMEOUT_MS = 3_000;
+const START_SETTLE_POLL_MS = 100;
 
 type DaemonHealth = 'running' | 'unreachable' | 'stale';
 
@@ -503,6 +510,71 @@ export async function waitForDaemonReady(
   }
 }
 
+/**
+ * Whether a published record belongs to a daemon that is still coming up:
+ * - `exited`: the child is gone, its runtime reported an error, or it never
+ *   answered /daemon/status within the grace window;
+ * - `starting`: the daemon answers that its runtime is still coming up, so
+ *   `start` keeps its published-record contract and reports success;
+ * - `serving`: the runtime is mounted.
+ */
+export type DaemonStartupSettlement = 'serving' | 'starting' | 'exited';
+
+export function classifyDaemonStartupSettlement(
+  detail: DaemonDetailSummary | string | undefined,
+  exited: boolean,
+): DaemonStartupSettlement {
+  if (exited) return 'exited';
+  // No summary means the probe itself failed: the listener is up (the record
+  // was published) but nothing answered, so the start cannot be confirmed.
+  if (detail === undefined) return 'exited';
+  // A status summary means the listener answered. An `error` summary is the
+  // runtime reporting that it failed, which is the failure `start` must not
+  // hide; any other summary keeps the published-record contract unless the
+  // runtime had already mounted.
+  if (typeof detail !== 'string' && detail.status === 'error') return 'exited';
+  return isDaemonReady(detail) ? 'serving' : 'starting';
+}
+
+/**
+ * Watch a published record for the short grace window: the process must stay
+ * up and keep answering /daemon/status. A dead pid fails immediately; a
+ * runtime that is still booting when the window closes is reported as
+ * `starting` rather than as a failure, and a listener that never answers at all
+ * is reported as `exited` because the start cannot be confirmed.
+ */
+export async function awaitDaemonStartupSettled(
+  record: DaemonDiscoveryRecord,
+  child: Pick<ChildProcess, 'exitCode' | 'signalCode'>,
+  timeoutMs: number = START_SETTLE_TIMEOUT_MS,
+  pollMs: number = START_SETTLE_POLL_MS,
+  probe: (
+    record: DaemonDiscoveryRecord,
+  ) => Promise<DaemonDetailSummary | string | undefined> = (candidate) =>
+    fetchDaemonDetail(candidate, false),
+  alive: (pid: number) => boolean = isProcessAlive,
+): Promise<DaemonStartupSettlement> {
+  const died = (): boolean =>
+    child.exitCode !== null || child.signalCode !== null || !alive(record.pid);
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    if (died()) return 'exited';
+    const settlement = classifyDaemonStartupSettlement(
+      await probe(record),
+      died(),
+    );
+    if (settlement !== 'starting') {
+      return died() ? 'exited' : settlement;
+    }
+    if (Date.now() >= deadline) {
+      // Out of window: an answering daemon keeps the published-record contract
+      // `start` has without `--wait`.
+      return 'starting';
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+}
+
 export function formatDaemonDetail(
   record: DaemonDiscoveryRecord,
   detail: DaemonDetailSummary | string,
@@ -928,8 +1000,41 @@ async function handleStart(argv: StartArgs): Promise<void> {
     const ready =
       argv.wait === true ? await waitForDaemonReady(record, token) : undefined;
     const readyFailed = ready !== undefined && !isDaemonReady(ready);
+    // The record is published from the listener callback, before the daemon
+    // starts its runtime graph, so a record alone does not mean the daemon
+    // will serve. Without --wait, give it a short grace window to either
+    // survive it or fail it, instead of reporting a start that cannot be
+    // stopped because the process is already gone.
+    const settled: DaemonStartupSettlement | undefined =
+      ready !== undefined
+        ? undefined
+        : await awaitDaemonStartupSettled(record, child);
+    const startupFailed = readyFailed || settled === 'exited';
 
-    if (argv.json === true) {
+    if (startupFailed) {
+      const gone =
+        child.exitCode !== null ||
+        child.signalCode !== null ||
+        !isProcessAlive(record.pid);
+      if (gone) {
+        writeStderrLine(
+          `qwen daemon: daemon pid ${record.pid} exited during runtime startup; the daemon did not start.`,
+        );
+      } else if (readyFailed) {
+        writeStderrLine(
+          `qwen daemon: daemon pid ${record.pid} is running but did not report ready within ${
+            START_READY_TIMEOUT_MS / 1000
+          }s.`,
+        );
+        if (typeof ready === 'string') {
+          writeStderrLine(`qwen daemon: ${ready}`);
+        }
+      } else {
+        writeStderrLine(
+          `qwen daemon: daemon pid ${record.pid} stopped answering while its runtime failed to start; the daemon did not serve.`,
+        );
+      }
+    } else if (argv.json === true) {
       writeStdoutLine(
         JSON.stringify({
           pid: record.pid,
@@ -944,15 +1049,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
       writeStdoutLine(formatDaemonStartSummary(record));
     }
 
-    if (readyFailed) {
-      writeStderrLine(
-        `qwen daemon: daemon pid ${record.pid} is running but did not report ready within ${
-          START_READY_TIMEOUT_MS / 1000
-        }s.`,
-      );
-      if (typeof ready === 'string') {
-        writeStderrLine(`qwen daemon: ${ready}`);
-      }
+    if (startupFailed) {
       writeStderrLine(`qwen daemon: startup log: ${startLog}`);
       process.exitCode = 1;
       return;
@@ -1497,6 +1594,8 @@ export function buildDaemonRestartPlan(
   const stopArgs = [...prefix, 'daemon', 'stop', '--port', String(record.port)];
   if (options.force) stopArgs.push('--force');
 
+  // No --wait: the default start already fails loud on a daemon that dies
+  // during runtime startup, and restart must not block on a full runtime boot.
   const startArgs = [
     ...prefix,
     'daemon',
@@ -1505,7 +1604,6 @@ export function buildDaemonRestartPlan(
     String(record.port),
     '--hostname',
     record.hostname,
-    '--wait',
   ];
   if (record.conversationsDir !== undefined) {
     startArgs.push('--conversations-dir', record.conversationsDir);

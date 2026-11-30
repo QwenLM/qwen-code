@@ -265,6 +265,7 @@ describe('serve fast path --open import boundary', () => {
     const handle = {
       runtimeReady: Promise.resolve(),
       close: vi.fn().mockResolvedValue(undefined),
+      removeDiscoveryRecord: vi.fn(),
     };
     const runQwenServe = vi.fn(async () => handle);
     const openBrowser = vi.fn(async () => undefined);
@@ -295,6 +296,7 @@ describe('serve fast path --open import boundary', () => {
     const runQwenServe = vi.fn(async () => ({
       runtimeReady,
       close,
+      removeDiscoveryRecord: vi.fn(),
     }));
     let serveCommandImported = false;
     const openBrowser = vi.fn(async () => undefined);

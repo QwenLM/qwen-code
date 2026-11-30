@@ -39,7 +39,7 @@ The fields are optional, so older CLIs still read the record and the record vers
   - Refuse when the restart process is a descendant of the target daemon, for example a Web Shell terminal it hosts. Stopping the daemon tears that shell down, and this command with it, before the start leg runs.
   - Validate the startup workspaces with the same check `daemon start` applies, so a workspace that disappeared while the daemon ran does not stop a healthy daemon.
 - Stop through the existing `daemon stop` path, including PID/start-time/command-line checks. `--force` is passed only when the operator passes `restart --force`. It confirms the Windows hard kill and allows SIGKILL on POSIX after the SIGTERM timeout; restart never adds it on the operator's behalf.
-- Start through the existing `daemon start --wait` path with the recorded port, hostname, startup workspaces, Web Shell mode, and `--require-auth`. The new process must report the runtime as serving before restart returns.
+- Start through the plain `daemon start` path with the recorded port, hostname, startup workspaces, Web Shell mode, and `--require-auth`. The default start now fails loud when the daemon dies during runtime startup (a short post-record grace window), so restart does not pass `--wait` and does not block on a full runtime boot.
 - Run both legs as `qwen daemon stop` and `qwen daemon start` subprocesses. Each leg is the public command with its own checks and output, and the restart process can give the legs a child environment (token added or removed) without changing its own.
 - Preserve `process.execArgv` for JavaScript/TypeScript entries so `npm run dev -- daemon restart` keeps its loader.
 - For an `auth: none` daemon without `--require-auth` or `--token`, remove `QWEN_SERVER_TOKEN` from the child environment so an inherited token does not silently add bearer auth. An explicit `--token` configures bearer auth, as it does for `daemon start`.
@@ -51,7 +51,7 @@ The fields are optional, so older CLIs still read the record and the record vers
 - A start failure has three outcomes, which are `daemon start`'s:
   - `daemon start` refused before spawning (invalid workspace, missing token, duplicate daemon, spawn failure): the daemon is stopped, and retrying is safe.
   - No discovery record within 30 seconds: the detached child may still start. Check `qwen daemon status` before retrying.
-  - The record was published but the runtime did not report ready within 30 seconds: the daemon is usually running but not ready, though it may have exited during startup. Check `qwen daemon status`, and use `qwen daemon stop --port <port>` before starting again; a bare `qwen daemon start` is refused while it runs.
+  - The record was published but the daemon exited during runtime startup, or the runtime did not report ready within 30 seconds with `--wait`: `daemon start` exits non-zero and prints the startup-log tail. Check `qwen daemon status`, and use `qwen daemon stop --port <port>` before starting again; a bare `qwen daemon start` is refused while it runs.
 - `serve` moves to the next free port when the recorded one is in use. Restart then exits non-zero, because the daemon did not come back on its recorded port; the start summary prints the actual URL.
 - The restart command never persists or prints the bearer token.
 
