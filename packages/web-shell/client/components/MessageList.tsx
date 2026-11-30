@@ -2454,6 +2454,34 @@ function backgroundRoundTaskStatus(data: unknown): string | undefined {
   return typeof status === 'string' ? status : undefined;
 }
 
+function backgroundSystemNoticeStatus(data: unknown): string | undefined {
+  const nested = backgroundRoundTaskStatus(data);
+  if (nested) return nested;
+  if (!data || typeof data !== 'object' || Array.isArray(data))
+    return undefined;
+  const status = (data as { status?: unknown }).status;
+  return typeof status === 'string' ? status : undefined;
+}
+
+function isBackgroundSystemCrossSessionOrPeer(
+  msg: Extract<Message, { role: 'system' }>,
+): boolean {
+  if (isTurnFromSession(msg.data) || msg.backgroundTurn?.kind === 'peer') {
+    return true;
+  }
+  if (!msg.data || typeof msg.data !== 'object' || Array.isArray(msg.data)) {
+    return false;
+  }
+  const rec = msg.data as { fromSession?: unknown; kind?: unknown };
+  if (rec.kind === 'peer') return true;
+  return (
+    typeof rec.fromSession === 'object' &&
+    rec.fromSession !== null &&
+    !Array.isArray(rec.fromSession) &&
+    typeof (rec.fromSession as { sessionId?: unknown }).sessionId === 'string'
+  );
+}
+
 function backgroundRoundLabel(
   message: Extract<Message, { role: 'system' }>,
 ): string | undefined {
@@ -2525,12 +2553,11 @@ function isFoldableBackgroundRoundSegment(
       case 'assistant':
         if (msg.isStreaming || isAgentReply(item)) return false;
         break;
-      case 'system':
+      case 'system': {
         if (msg.variant === 'error') return false;
-        if (
-          isTurnFromSession(msg.data) ||
-          msg.backgroundTurn?.kind === 'peer'
-        ) {
+        if (isBackgroundSystemCrossSessionOrPeer(msg)) return false;
+        const noticeStatus = backgroundSystemNoticeStatus(msg.data);
+        if (noticeStatus === 'failed' || noticeStatus === 'cancelled') {
           return false;
         }
         if (
@@ -2541,6 +2568,7 @@ function isFoldableBackgroundRoundSegment(
           return false;
         }
         break;
+      }
       case 'tool_group':
         if (msg.thoughts?.some((thought) => thought.isStreaming)) return false;
         for (const tool of msg.tools) {
@@ -5468,6 +5496,29 @@ export const MessageList = memo(
             return;
           }
         }
+        // Or the anchor row vanished because the prepended page grew a
+        // background-round run past MIN_FOLDED_BACKGROUND_ROUNDS and folded
+        // the anchor into a newly-collapsed group. Re-expand that group unless
+        // the user explicitly collapsed it so the reader's position holds.
+        if (olderHistoryAnchor.rowKey.startsWith('msg:')) {
+          const anchorMsgId = olderHistoryAnchor.rowKey.slice('msg:'.length);
+          const collapsedBgGroupId = findCollapsedBackgroundRoundGroupId(
+            visibleItems,
+            anchorMsgId,
+          );
+          if (
+            collapsedBgGroupId &&
+            backgroundRoundOverrides.get(collapsedBgGroupId) !== false
+          ) {
+            setBackgroundRoundOverrides((prev) => {
+              if (prev.get(collapsedBgGroupId) === true) return prev;
+              const next = new Map(prev);
+              next.set(collapsedBgGroupId, true);
+              return next;
+            });
+            return;
+          }
+        }
         if (
           olderHistoryAnchor.generation === olderHistoryLoadGeneration.current
         ) {
@@ -5563,6 +5614,7 @@ export const MessageList = memo(
       olderHistoryAnchor,
       visibleItems,
       collapseOverrides,
+      backgroundRoundOverrides,
       paginatedExpandedTurns,
     ]);
     const virtualItems = virtualizer.getVirtualItems();

@@ -24,6 +24,7 @@ import {
   BackgroundShellRegistry,
   MAX_NOTIFICATION_OUTPUT_TAIL_BYTES,
   MAX_RETAINED_TERMINAL_SHELLS,
+  readBackgroundShellOutputTail,
   readEvictedShellTaskFromDisk,
   statusFilePathFor,
   type ShellTaskRegistration,
@@ -1287,6 +1288,57 @@ describe('readEvictedShellTaskFromDisk', () => {
       expect(readEvictedShellTaskFromDisk(dir, 'bg_fifo')).toBeNull();
     },
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a FIFO planted at the output file path without blocking',
+    () => {
+      const dir = makeTempDir();
+      const fifoOutput = join(dir, 'shell-bg_fifo_out.output');
+      execFileSync('mkfifo', [fifoOutput]);
+      expect(readBackgroundShellOutputTail(fifoOutput)).toBeUndefined();
+    },
+  );
+
+  it('passes { nonBlocking: true } to openSyncNoFollow in both sidecar and output tail readers', async () => {
+    const dir = makeTempDir();
+    const outputFile = join(dir, 'shell-bg_nb.output');
+    writeFileSync(outputFile, 'tail line\n');
+    writeFileSync(
+      statusFilePathFor(outputFile),
+      JSON.stringify({
+        id: 'bg_nb',
+        status: 'completed',
+        command: 'echo ok',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+      }),
+    );
+
+    vi.resetModules();
+    const actualNoFollow = await vi.importActual<
+      typeof import('../utils/no-follow-open.js')
+    >('../utils/no-follow-open.js');
+    const openSpy = vi.fn(actualNoFollow.openSyncNoFollow);
+    vi.doMock('../utils/no-follow-open.js', () => ({
+      ...actualNoFollow,
+      openSyncNoFollow: openSpy,
+    }));
+    try {
+      const mod = await import('./backgroundShellRegistry.js');
+      expect(mod.readEvictedShellTaskFromDisk(dir, 'bg_nb')?.id).toBe('bg_nb');
+      expect(mod.readBackgroundShellOutputTail(outputFile)).toEqual({
+        text: 'tail line',
+        truncated: false,
+      });
+      expect(openSpy).toHaveBeenCalledWith(statusFilePathFor(outputFile), {
+        nonBlocking: true,
+      });
+      expect(openSpy).toHaveBeenCalledWith(outputFile, { nonBlocking: true });
+    } finally {
+      vi.doUnmock('../utils/no-follow-open.js');
+      vi.resetModules();
+    }
+  });
 });
 
 describe('statusFilePathFor', () => {

@@ -92,11 +92,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // unchanged at 1,911,270 bytes). Adding consecutive background wakeup round
 // folding, shell task identity/timing cues, and their EN/ZH-CN catalog entries
 // on merged main d038c00fa78 (including #18637's catalog strings) brings the
-// merged tree to 2,176,089 bytes (component CSS 1,914,710 bytes; third-party
+// merged tree to 2,176,750 bytes (component CSS 1,914,710 bytes; third-party
 // input mix unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). Retain the house
 // warning and hard-ceiling margins of 713 and 1,713 bytes
-// (2,176,802 / 2,177,802).
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_176_089;
+// (2,177,463 / 2,178,463).
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_176_750;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
@@ -230,8 +230,8 @@ const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // growth is warned. The identity placeholder can change byte length when it
 // is replaced, so the budget measures the actual injected asset below,
 // including the metadata checks: 2,155,023 bytes with ChatSurface merged.
-// The latest measured merged tree re-tracks this ceiling to 2,177,802,
-// which is 1,713 bytes above its 2,176,089-byte measurement, and stays coupled
+// The latest measured merged tree re-tracks this ceiling to 2,178,463,
+// which is 1,713 bytes above its 2,176,750-byte measurement, and stays coupled
 // to the warning threshold instead of becoming an independent literal.
 const MAX_DOCUMENT_RUNTIME_BYTES = DOCUMENT_RUNTIME_WARNING_BYTES + 1_000;
 

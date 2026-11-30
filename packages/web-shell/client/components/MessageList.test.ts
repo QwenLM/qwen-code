@@ -3772,6 +3772,87 @@ describe('applyBackgroundRoundCollapse', () => {
           ...shellRound(2).slice(1),
         ],
       },
+      {
+        name: 'in-segment-flat-failed-completion',
+        badRound: [
+          ...shellRound(2).slice(0, 1),
+          {
+            id: 'in-seg-flat-failed',
+            role: 'system',
+            variant: 'info',
+            source: 'background_task_completed',
+            content: 'Task failed',
+            data: {
+              taskId: 'bg_other_failed',
+              kind: 'shell',
+              status: 'failed',
+              awaitingProcessing: true,
+            },
+          },
+          ...shellRound(2).slice(1),
+        ],
+      },
+      {
+        name: 'in-segment-flat-cancelled-completion',
+        badRound: [
+          ...shellRound(2).slice(0, 1),
+          {
+            id: 'in-seg-flat-cancelled',
+            role: 'system',
+            variant: 'info',
+            source: 'background_task_completed',
+            content: 'Task cancelled',
+            data: {
+              taskId: 'bg_other_cancelled',
+              kind: 'shell',
+              status: 'cancelled',
+              awaitingProcessing: true,
+            },
+          },
+          ...shellRound(2).slice(1),
+        ],
+      },
+      {
+        name: 'in-segment-flat-from-session-completion',
+        badRound: [
+          ...shellRound(2).slice(0, 1),
+          {
+            id: 'in-seg-flat-from-session',
+            role: 'system',
+            variant: 'info',
+            source: 'background_task_completed',
+            content: 'Cross-session notice',
+            data: {
+              taskId: 'bg_other_session',
+              kind: 'shell',
+              status: 'completed',
+              fromSession: { sessionId: 'other-session' },
+              awaitingProcessing: true,
+            },
+          },
+          ...shellRound(2).slice(1),
+        ],
+      },
+      {
+        name: 'in-segment-flat-peer-completion',
+        badRound: [
+          ...shellRound(2).slice(0, 1),
+          {
+            id: 'in-seg-flat-peer',
+            role: 'system',
+            variant: 'info',
+            source: 'background_task_completed',
+            content: 'Peer notice',
+            data: {
+              taskId: 'peer-flat-1',
+              kind: 'peer',
+              status: 'completed',
+              awaitingProcessing: true,
+            },
+          },
+          ...shellRound(2).slice(1),
+        ],
+      },
     ];
 
     // 4-round fixture (round 1, bad round 2, round 3, round 4): ensures a

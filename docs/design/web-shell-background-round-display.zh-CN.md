@@ -21,8 +21,8 @@
 
 - **分段边界**：每条顶层 `source === 'background_notification_turn_started'` 系统消息均会截断前一个分段（确保 `kind === 'peer'` 与带 `fromSession` 的跨会话回复不会被前一段吞并）；仅非 `peer`、非 `fromSession` 标记开启可折叠分段，延续到下一个 `background_notification_turn_started` 标记、`turn_outputs`、`turn_collapse` 或轮次末尾。
 - **可折叠条件**：分段仅在满足以下全部条件时才允许参与折叠：
-  - 通知状态不是 `'failed'`。
-  - 分段内全部条目均为普通消息，角色限于 `thinking | assistant | tool_group | system`（系统消息仅限 `background_notification_turn_started | background_task_completed | hook_statistics`、`variant !== 'error'`，且不得为 `peer` 或 `fromSession`）。
+  - 通知状态不是 `'failed'` 或 `'cancelled'`。
+  - 分段内全部条目均为普通消息，角色限于 `thinking | assistant | tool_group | system`（系统消息仅限 `background_notification_turn_started | background_task_completed | hook_statistics`、`variant !== 'error'`，且在嵌套 `data.backgroundTask` 与平铺 `data` 两种形态下均不得为 `failed`/`cancelled`、`peer` 或 `fromSession`）。
   - 不包含正在流式输出的 assistant/thinking 消息，且不包含工作区智能体回复（`isAgentReply`）。
   - 不包含待审批、运行中、失败、交互卡片（`isCompletedAskUserQuestion` 或 `getMcpAppDisplay`）、文件编辑/写入类工具名或变更类型（`edit | delete | move | switch_mode`）。仅纯只读类型（`read | search | fetch`）按 `kind` 无条件放行；`execute`、`think`、`'other'`（含 MCP 工具及 `transcript-replay` 回放的全部工具）以及缺省 `kind` 均落入内置只读/轮询/shell 名称白名单，对含写入副作用的 `execute`/`think` 工具（如 `image_gen`、`autofix_pr`）、MCP 写工具和未知工具一律 fail-closed；分段内工具调用总数不超过 12 次。
   - 包含实质代码改动、MCP 写入、错误、交互卡片、智能体回复、并行子代理或大规模工具调用的分段会自动打断折叠，保持可见。
@@ -30,7 +30,7 @@
   - **轮次末尾的连续段**：长度 `>= 3` 时，将前面 `N - 1` 轮已完成唤醒折叠为一条 `background_round_collapse` 汇总行，**始终保留最新 1 轮展开**。
   - **轮次中段（后接实质工作）的连续段**：长度 `>= 3` 时，将整段 `N` 轮折叠为一条汇总行，紧邻其后的实质工作保持展开。
 - **稳定的展开键与跳转定位**：
-  - `groupId` 锚定在连续段首个标记（`firstMarkerId`），且覆盖查找同时检查段内全部成员标记（`markerIds`），无论是末尾追加新轮次、前导片段上方补入用户消息，还是分页加载把同一连续段的更早轮次拼到前方，已手动展开的组都会保持展开；虚拟滚动历史锚点跳过非 `msg:` 行以与非虚拟路径保持一致。
+  - `groupId` 锚定在连续段首个标记（`firstMarkerId`），且覆盖查找同时检查段内全部成员标记（`markerIds`），无论是末尾追加新轮次、前导片段上方补入用户消息，还是分页加载把同一连续段的更早轮次拼到前方，已手动展开的组都会保持展开；虚拟滚动历史锚点跳过非 `msg:` 行以与非虚拟路径保持一致，且当分页扩容导致锚点 `msg:` 行被新折叠进后台轮次组时，锚点消失恢复会自动展开该组（不覆写用户显式折叠）。
   - `scrollToMessage` 及其延迟滚动 effect 会在目标 `messageId` 或 `callId` 位于已折叠的 `background_round_collapse` 内时自动展开该组并滚动高亮。
 
 ### 2. 后台 Shell 任务身份透传与历史会话关联
