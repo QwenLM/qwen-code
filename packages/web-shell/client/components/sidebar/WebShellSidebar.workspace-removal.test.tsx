@@ -1130,9 +1130,11 @@ describe('WebShellSidebar delayed session group menu', () => {
       }),
     );
     const item = await openSessionMenuItem('Delayed group session', 'Group');
-    vi.spyOn(item, 'getBoundingClientRect').mockReturnValue(
-      new DOMRect(100, 100, 80, 32),
-    );
+    vi.spyOn(item, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this.isConnected ? new DOMRect(100, 100, 80, 32) : new DOMRect();
+    });
     const trigger = sessionAction('Delayed group session');
     expect(trigger).toBeDefined();
     await act(async () => {

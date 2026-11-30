@@ -569,6 +569,30 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     expect(actionSheet().textContent).not.toContain('A touch');
   });
 
+  it('invalidates a pending catalog when the mobile drawer closes', async () => {
+    setTouchMedia(true);
+    const requests = prepareDeferredGroupCatalogRequests();
+    const onError = vi.fn();
+    renderSidebar({ mobileOpen: true, onError });
+    await flushSidebar();
+    await settleInitialGroupCatalog(requests);
+
+    await openTouchGroupCatalog('Alpha touch session');
+    expect(requests).toHaveLength(1);
+    renderSidebar({ mobileOpen: false, onError });
+    await flushSidebar();
+    const sheet = portalRoot.querySelector<HTMLElement>(
+      '[data-web-shell-session-action-sheet]',
+    );
+    expect(sheet === null || sheet.dataset.state === 'closed').toBe(true);
+
+    await act(async () => {
+      requests[0]!.reject(new Error('catalog arrived after drawer close'));
+      await Promise.resolve();
+    });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it('suppresses a delayed desktop picker after hybrid long-press opens a sheet', async () => {
     setTouchMedia(false);
     const requests = prepareDeferredGroupCatalogRequests();

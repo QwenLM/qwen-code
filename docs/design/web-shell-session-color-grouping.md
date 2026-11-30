@@ -31,6 +31,8 @@ Track the catalog request as an opening state for the collapsed-sidebar close gu
 
 A desktop picker open, an ActionSheet open or close, and a touch catalog load all advance the same request generation. Only the latest generation can replace the shared catalog, open a picker, report an error, or clear pending state; older completions are discarded. This covers both touch A-slow/B-fast requests and a delayed desktop response that resolves after a hybrid long-press opens another session's ActionSheet. The opening flag is cleared only for that same generation, so an older completion cannot unprotect a newer pending request. A broader cancellation system is not required.
 
+Every ActionSheet dismissal path invalidates pending group-catalog work. For the collapsed switcher, hover-out still waits for a pending group-menu load, while explicit Escape or outside dismissal closes the switcher and invalidates that load; existing picker and search dismissal guards are unchanged.
+
 ## Decisions and rationale
 
 - Reuse the daemon `color` and `groupId` contract instead of translating colors into named groups.

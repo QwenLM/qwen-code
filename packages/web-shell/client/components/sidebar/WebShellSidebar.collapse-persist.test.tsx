@@ -103,6 +103,7 @@ function renderSidebar(
   props: {
     archivedSessionsTarget?: HTMLElement | null;
     onNewSession?: () => Promise<boolean> | boolean;
+    onError?: React.ComponentProps<typeof WebShellSidebar>['onError'];
     onSelectCurrentSession?: () => void;
     currentSessionActive?: boolean;
     onLoadStandaloneSession?: (sessionId: string) => void;
@@ -148,7 +149,7 @@ function renderSidebar(
       mobileOpen={props.mobileOpen}
       onMobileClose={props.onMobileClose}
       footer={props.footer}
-      onError={() => {}}
+      onError={props.onError ?? (() => {})}
       sessionActions={props.sessionActions}
     />
   );
@@ -161,12 +162,14 @@ function renderSidebar(
   });
 }
 
-async function openCollapsedGroupActions(): Promise<{
+async function openCollapsedGroupActions(
+  props: Parameters<typeof renderSidebar>[1] = {},
+): Promise<{
   switcher: HTMLElement;
   moreActions: HTMLButtonElement;
   groupItem: HTMLElement;
 }> {
-  renderSidebar(true);
+  renderSidebar(true, props);
   await flushSidebar();
 
   const trigger = container.querySelector<HTMLElement>(
@@ -2010,6 +2013,93 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       document.querySelector('[data-web-shell-session-group-menu]'),
     ).not.toBeNull();
     expect(switcher?.dataset.state).toBe('open');
+  });
+
+  it.each(['escape', 'outside'] as const)(
+    'allows explicit %s dismissal while the group catalog is pending',
+    async (kind) => {
+      const onError = vi.fn();
+      const { moreActions, groupItem } = await openCollapsedGroupActions({
+        onError,
+      });
+      let rejectGroups!: (reason: Error) => void;
+      workspaceActions.listSessionGroups.mockImplementationOnce(
+        () =>
+          new Promise<{ groups: never[]; colorOptions: string[] }>(
+            (_resolve, reject) => {
+              rejectGroups = reject;
+            },
+          ),
+      );
+      await act(async () => {
+        click(groupItem!, true);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      });
+
+      act(() => {
+        if (kind === 'escape') {
+          moreActions.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+          );
+        } else {
+          click(document.body, true);
+        }
+      });
+      await flushSidebar();
+      const closed = document.querySelector<HTMLElement>(
+        '[data-web-shell-collapsed-session-switcher]',
+      );
+      expect(closed === null || closed.dataset.state === 'closed').toBe(true);
+
+      await act(async () => {
+        rejectGroups(new Error('catalog arrived after explicit dismissal'));
+        await Promise.resolve();
+      });
+      expect(onError).not.toHaveBeenCalled();
+      expect(
+        document.querySelector('[data-web-shell-session-group-menu]'),
+      ).toBeNull();
+    },
+  );
+
+  it('releases the pending close guard after a catalog rejection', async () => {
+    const { switcher, moreActions, groupItem } =
+      await openCollapsedGroupActions();
+    let rejectGroups!: (reason: Error) => void;
+    workspaceActions.listSessionGroups.mockImplementationOnce(
+      () =>
+        new Promise<{ groups: never[]; colorOptions: string[] }>(
+          (_resolve, reject) => {
+            rejectGroups = reject;
+          },
+        ),
+    );
+    await act(async () => {
+      click(groupItem!, true);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    moreActions.blur();
+    await act(async () => {
+      rejectGroups(new Error('catalog failed'));
+      await Promise.resolve();
+    });
+
+    act(() => {
+      switcher.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }));
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    const closed = document.querySelector<HTMLElement>(
+      '[data-web-shell-collapsed-session-switcher]',
+    );
+    expect(closed === null || closed.dataset.state === 'closed').toBe(true);
   });
 
   it('keeps the switcher open while the group picker is open', async () => {

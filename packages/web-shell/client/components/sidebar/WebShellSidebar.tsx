@@ -1123,6 +1123,7 @@ function SidebarSessionSurface({
   open,
   onOpenChange,
   isCloseBlocked,
+  onPendingGroupClose,
   home,
   children: defaultChildren,
   content,
@@ -1135,7 +1136,8 @@ function SidebarSessionSurface({
   width: number;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  isCloseBlocked: () => boolean;
+  isCloseBlocked: (allowPendingGroupClose?: boolean) => boolean;
+  onPendingGroupClose?: () => void;
   home?: {
     anchor: RefObject<HTMLButtonElement | null>;
     hidden: boolean;
@@ -1160,12 +1162,13 @@ function SidebarSessionSurface({
   const anchorRef = home?.anchor ?? triggerRef;
   if (home && open) pointerOpenRef.current = true;
   const changeOpen = useCallback(
-    (nextOpen: boolean) => {
-      if (!nextOpen && isCloseBlocked()) return;
+    (nextOpen: boolean, allowPendingGroupClose = false) => {
+      if (!nextOpen && isCloseBlocked(allowPendingGroupClose)) return;
+      if (!nextOpen && allowPendingGroupClose) onPendingGroupClose?.();
       if (nextOpen && !open) focusInsideSurfaceRef.current = false;
       onOpenChange(nextOpen);
     },
-    [isCloseBlocked, onOpenChange, open],
+    [isCloseBlocked, onOpenChange, onPendingGroupClose, open],
   );
   const cancelClose = useCallback(
     () => window.clearTimeout(closeTimerRef.current),
@@ -1340,6 +1343,7 @@ function SidebarSessionSurface({
             if (home && focusInsideSurfaceRef.current) {
               home.anchor.current?.focus();
             }
+            changeOpen(false, true);
           }}
           onPointerEnter={cancelClose}
           onPointerLeave={closeAfterDelay}
@@ -1365,6 +1369,7 @@ function SidebarSessionSurface({
               event.preventDefault();
             } else {
               interactionOpenRef.current = false;
+              changeOpen(false, true);
             }
           }}
         >
@@ -2462,6 +2467,28 @@ export function WebShellSidebar({
   const groupMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const groupMenuOpeningRef = useRef(false);
   const groupMenuRequestRef = useRef(0);
+  const invalidateGroupCatalogRequests = useCallback((): number => {
+    const requestId = groupMenuRequestRef.current + 1;
+    groupMenuRequestRef.current = requestId;
+    groupMenuOpeningRef.current = false;
+    setGroupMenu(null);
+    setActionSheetGroupsLoading(false);
+    return requestId;
+  }, []);
+  const closeActionSheet = useCallback(
+    (sessionIdentity?: string) => {
+      if (
+        !actionSheetTarget ||
+        (sessionIdentity !== undefined &&
+          actionSheetTarget.identity !== sessionIdentity)
+      ) {
+        return;
+      }
+      invalidateGroupCatalogRequests();
+      setActionSheetTarget(null);
+    },
+    [actionSheetTarget, invalidateGroupCatalogRequests],
+  );
   const focusGroupMenuSelection = useCallback(() => {
     const items = Array.from(
       groupMenuRef.current?.querySelectorAll<HTMLButtonElement>(
@@ -2508,10 +2535,10 @@ export function WebShellSidebar({
     [focusGroupMenuSelection, groupMenu],
   );
   const isCollapsedCloseBlocked = useCallback(
-    () =>
+    (allowPendingGroupClose = false) =>
       searchOpen ||
       sessionMenuOpenRef.current ||
-      groupMenuOpeningRef.current ||
+      (!allowPendingGroupClose && groupMenuOpeningRef.current) ||
       groupMenu !== null ||
       deleteCandidate !== null ||
       actionSheetTarget !== null ||
@@ -4625,9 +4652,9 @@ export function WebShellSidebar({
 
   useEffect(() => {
     if (selectionMode) {
-      setActionSheetTarget(null);
+      closeActionSheet();
     }
-  }, [selectionMode]);
+  }, [closeActionSheet, selectionMode]);
 
   useEffect(() => {
     if (
@@ -4644,17 +4671,17 @@ export function WebShellSidebar({
       targetCwd !== primaryWorkspaceCwd &&
       !workspaces.some((entry) => entry.cwd === targetCwd)
     ) {
-      setActionSheetTarget(null);
+      closeActionSheet();
     }
-  }, [actionSheetTarget, primaryWorkspaceCwd, workspaces]);
+  }, [actionSheetTarget, closeActionSheet, primaryWorkspaceCwd, workspaces]);
 
   const prevMobileOpenRef = useRef(Boolean(mobileOpen));
   useEffect(() => {
     if (prevMobileOpenRef.current && !mobileOpen) {
-      setActionSheetTarget(null);
+      closeActionSheet();
     }
     prevMobileOpenRef.current = Boolean(mobileOpen);
-  }, [mobileOpen]);
+  }, [closeActionSheet, mobileOpen]);
 
   const handleBindPrFromMenu = useCallback((session: DaemonSessionSummary) => {
     setBindPrError(undefined);
@@ -4863,9 +4890,7 @@ export function WebShellSidebar({
             : deleteSession
           : undefined;
     setDeleteCandidate(null);
-    setActionSheetTarget((current) =>
-      current && current.identity === sessionIdentity ? null : current,
-    );
+    closeActionSheet(sessionIdentity);
     if (!removeSession) return;
     if (busySessionIdsRef.current.has(sessionIdentity)) return;
     setSessionBusy(sessionId, true, deleteCandidate.workspaceCwd);
@@ -4887,6 +4912,7 @@ export function WebShellSidebar({
   }, [
     bumpWorkspaceReload,
     canDeleteSession,
+    closeActionSheet,
     deleteArchivedSession,
     deleteCandidate,
     deleteSession,
@@ -5505,34 +5531,25 @@ export function WebShellSidebar({
     ],
   );
 
-  const invalidateGroupCatalogRequests = useCallback((): number => {
-    const requestId = groupMenuRequestRef.current + 1;
-    groupMenuRequestRef.current = requestId;
-    groupMenuOpeningRef.current = false;
-    setGroupMenu(null);
-    setActionSheetGroupsLoading(false);
-    return requestId;
-  }, []);
-
   const loadGroupCatalogForSession = useCallback(
-    async (session: DaemonSessionSummary): Promise<number | null> => {
-      if (!canOrganizeSession(session, 'group')) return null;
+    async (session: DaemonSessionSummary): Promise<boolean> => {
+      if (!canOrganizeSession(session, 'group')) return false;
       const requestId = invalidateGroupCatalogRequests();
       setActionSheetGroupsLoading(true);
       try {
         const sessionActions = getSessionWorkspaceActions(session);
-        if (!sessionActions) return null;
+        if (!sessionActions) return false;
         const catalog = await sessionActions.listSessionGroups();
-        if (requestId !== groupMenuRequestRef.current) return null;
-        if (!canOrganizeSession(session, 'group')) return null;
+        if (requestId !== groupMenuRequestRef.current) return false;
+        if (!canOrganizeSession(session, 'group')) return false;
         setMenuGroups(catalog.groups);
         setColorOptions(catalog.colorOptions);
-        return catalog.groups.length;
+        return true;
       } catch (err) {
         if (requestId === groupMenuRequestRef.current) {
           onError(err, t('sidebar.groupsLoadFailed'));
         }
-        return null;
+        return false;
       } finally {
         if (requestId === groupMenuRequestRef.current) {
           setActionSheetGroupsLoading(false);
@@ -9017,8 +9034,7 @@ export function WebShellSidebar({
             colorOptions: menuColorOptions,
             selectedGroupId,
             selectedColor,
-            onLoad: async () =>
-              (await loadGroupCatalogForSession(session)) !== null,
+            onLoad: () => loadGroupCatalogForSession(session),
             onAssignGroup: (groupId: string | null) =>
               assignSessionGroup(session, groupId),
             onAssignColor: (color: DaemonSessionGroupPresetColor) =>
@@ -9200,8 +9216,7 @@ export function WebShellSidebar({
           open={actionSheetModel !== null}
           onOpenChange={(nextOpen) => {
             if (!nextOpen) {
-              invalidateGroupCatalogRequests();
-              setActionSheetTarget(null);
+              closeActionSheet();
             }
           }}
           session={actionSheetModel?.session ?? null}
@@ -9662,6 +9677,7 @@ export function WebShellSidebar({
           open={homePreviewOpen}
           onOpenChange={setHomePreviewOpen}
           isCloseBlocked={isCollapsedCloseBlocked}
+          onPendingGroupClose={invalidateGroupCatalogRequests}
           home={{
             anchor: homeTriggerRef,
             hidden: homeHidden,
@@ -9908,6 +9924,7 @@ export function WebShellSidebar({
               }
               header={sessionHeader}
               isCloseBlocked={isCollapsedCloseBlocked}
+              onPendingGroupClose={invalidateGroupCatalogRequests}
             >
               {!channelNavigationEnabled &&
                 !liveView &&

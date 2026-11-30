@@ -2329,22 +2329,25 @@ describe('WorkspaceSection retained counts across a source switch', () => {
 describe('WorkspaceSection pinned group members (issue #10391)', () => {
   function makeOrganizationClient(
     sessions: Array<Partial<DaemonSessionSummary>>,
+    hasNamedGroups = true,
   ): DaemonClient {
     return {
       workspaceByCwd: vi.fn(() => ({
         workspaceGit,
         listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions }),
         listSessionGroups: vi.fn().mockResolvedValue({
-          groups: [
-            {
-              id: 'design-group',
-              name: 'Design',
-              color: 'blue',
-              order: 0,
-              createdAt: '2026-01-01T00:00:00.000Z',
-              updatedAt: '2026-01-01T00:00:00.000Z',
-            },
-          ],
+          groups: hasNamedGroups
+            ? [
+                {
+                  id: 'design-group',
+                  name: 'Design',
+                  color: 'blue',
+                  order: 0,
+                  createdAt: '2026-01-01T00:00:00.000Z',
+                  updatedAt: '2026-01-01T00:00:00.000Z',
+                },
+              ]
+            : [],
         }),
       })),
     } as unknown as DaemonClient;
@@ -2409,6 +2412,62 @@ describe('WorkspaceSection pinned group members (issue #10391)', () => {
     expect(
       red!.compareDocumentPosition(named!) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+  });
+
+  it('renders color sections when the workspace has no named groups', async () => {
+    renderSection({
+      client: makeOrganizationClient(
+        [
+          {
+            sessionId: 'color-only',
+            displayName: 'Color only',
+            groupId: null,
+            color: 'red',
+          },
+        ] as Array<Partial<DaemonSessionSummary>>,
+        false,
+      ),
+      expanded: true,
+      organizationEnabled: true,
+      excludePinned: true,
+    });
+    await flush();
+
+    const color = container.querySelector<HTMLElement>(
+      'section[aria-label="Red"]',
+    );
+    expect(color?.textContent).toContain('· 1');
+    expect(color?.textContent).toContain('Color only');
+    expect(container.querySelector('section[aria-label="Design"]')).toBeNull();
+  });
+
+  it('keeps a pinned-only color section instead of the empty notice', async () => {
+    renderSection({
+      client: makeOrganizationClient(
+        [
+          {
+            sessionId: 'pinned-color',
+            displayName: 'Pinned color',
+            groupId: null,
+            color: 'blue',
+            isPinned: true,
+            pinnedAt: '2026-01-02T00:00:00.000Z',
+          },
+        ] as Array<Partial<DaemonSessionSummary>>,
+        false,
+      ),
+      expanded: true,
+      organizationEnabled: true,
+      excludePinned: true,
+    });
+    await flush();
+
+    const color = container.querySelector<HTMLElement>(
+      'section[aria-label="Blue"]',
+    );
+    expect(color?.textContent).toContain('· 1');
+    expect(color?.textContent).toContain('Pinned color');
+    expect(container.textContent ?? '').not.toContain('No sessions');
   });
 
   it('collapses a color section without collapsing named groups', async () => {
