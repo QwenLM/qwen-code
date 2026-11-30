@@ -504,6 +504,30 @@ describe('languageCommand', () => {
       expect(i18n.setLanguageAsync).toHaveBeenCalledWith('zh');
     });
 
+    it('reads the merged language after persisting --project', async () => {
+      if (!languageCommand.action) {
+        throw new Error('The language command must have an action.');
+      }
+      const settings = mockContext.services.settings as unknown as {
+        isTrusted?: boolean;
+        merged: { general?: { language?: string } };
+        setValue: (scope: string, key: string, value: string) => void;
+      };
+      settings.isTrusted = true;
+      settings.merged = { general: { language: 'zh' } };
+      settings.setValue = vi.fn(
+        (_scope: string, key: string, value: string) => {
+          if (key === 'general.language') {
+            settings.merged = { general: { language: value } };
+          }
+        },
+      );
+
+      await languageCommand.action(mockContext, 'ui de --project');
+
+      expect(i18n.setLanguageAsync).toHaveBeenCalledWith('de');
+    });
+
     it('uses QWEN_CODE_LANG over the saved setting when applying the language', async () => {
       if (!languageCommand.action) {
         throw new Error('The language command must have an action.');
