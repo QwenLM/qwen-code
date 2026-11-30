@@ -29,6 +29,7 @@ import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/mana
 import { HostedMcpSession } from './hosted-mcp-session.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
+import { HostedContextCompression } from './hosted-context-compression.js';
 
 // Phase 1 of the stateless Hosted Harness design: an idle Session drains
 // its non-terminal owners and seals its writer, and the next load cold-opens
@@ -810,6 +811,31 @@ describe('idle suspension', () => {
     });
     expect(pushed.status).toBe(200);
     expect(freeSlots()).toBe(0);
+  });
+
+  it('counts a Session only once while its open finishes', async () => {
+    const server = await app(false, undefined, true, { maxSessions: 2 });
+    const freeSlots = () =>
+      (
+        server as Server & {
+          harnessRegistration: { freeClaimSlots: () => number };
+        }
+      ).harnessRegistration.freeClaimSlots();
+    const original = HostedContextCompression.prototype.resume;
+    let duringOpen: number | undefined;
+    const resume = vi
+      .spyOn(HostedContextCompression.prototype, 'resume')
+      .mockImplementation(function (this: HostedContextCompression) {
+        duringOpen = freeSlots();
+        original.call(this);
+      });
+    try {
+      await createIdleSession(server);
+      expect(duringOpen).toBe(1);
+    } finally {
+      resume.mockRestore();
+    }
+    expect(freeSlots()).toBe(1);
   });
 
   it('a cap-refused create publishes nothing and leaves no opening debt', async () => {

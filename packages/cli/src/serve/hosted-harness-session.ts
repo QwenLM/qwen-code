@@ -343,7 +343,8 @@ export function registerHostedHarnessSessionRoutes(
       const max = options?.maxSessions;
       if (max === undefined) return freeColdOpenSlots();
       // Counts only claims: a push create past the limit is still served.
-      const held = sessions.size + openings.inFlight.size;
+      // A reopening resident appears in both collections until its open finishes.
+      const held = new Set([...sessions.keys(), ...openings.inFlight]).size;
       return Math.max(0, Math.min(freeColdOpenSlots(), max - held));
     },
     stopWriterRenewal: (id) => sessions.get(id)?.stores?.stopWriterRenewal(),
