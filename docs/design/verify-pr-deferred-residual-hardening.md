@@ -74,9 +74,10 @@ before being acted on; several are already covered or not reproducible:
 
 - **B1 — bound-refusal wording (round-7 #6).** The resource-bound refusal
   advises "echo the nonce into an early log", but the walk is unsorted, so
-  "early" does not control read order; the bound is on total bytes. Reword to
-  drop the ordering implication and name both remedies — reduce the
-  non-evidence log volume AND consolidate it into fewer files or directories,
+  "early" does not control read order; the bound is on non-evidence file bytes
+  (the top-level `evidence/` subtree is exempt). Reword to drop the ordering
+  implication and name both remedies — reduce the non-evidence byte volume AND
+  consolidate it into fewer files or directories,
   since directories and empty files charge the entry cap, not the byte budget
   (R1-7) — keeping main's execution-approval tail (re-run prepare with
   `--execution host|vm` and its approval arguments before the battery; never
@@ -85,7 +86,9 @@ before being acted on; several are already covered or not reproducible:
   numbers independently of the function-local `TOTAL_BUDGET` / `MAX_ENTRIES`,
   so a silent constant change red nothing (R1-5). Hoist both bounds to module
   scope and build the refusal from them; the message pin now asserts the
-  rendered `64 MiB total / 20000 entries`, so a constant change reds it. The
+  rendered `64 MiB of non-evidence/ file bytes / 20000 entries` (R4-1 names the
+  evidence/ exemption so the refusal agrees with the skill), so a constant
+  change reds it. The
   bounds are exported and the skill-side bound-phrase pin is built from them
   (R2-4), so a constant change reds the skill pin too without a SKILL edit —
   the operator-facing contract cannot drift from the scan.
@@ -100,7 +103,7 @@ before being acted on; several are already covered or not reproducible:
 - **C1 — nonce scan bound prose (round-7 #2).** The nonce contract omits the
   scan's 64 MiB / 20000-entry bound, so a compliant round can still be refused
   without the operator knowing why. Add a sentence naming the bound and both
-  remedies (reduce non-evidence log volume / consolidate into fewer files or
+  remedies (reduce non-evidence byte volume / consolidate into fewer files or
   directories / re-run prepare with `--execution host|vm` under its approval).
 - **C2 — scope the nonce claim to "cannot produce" (round-7 #3).** The step-5
   echo puts the nonce plaintext in the PR-writable log, so "a host battery

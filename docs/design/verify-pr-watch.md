@@ -56,8 +56,9 @@ probe stays a CLI command and the trigger stays a gated scheduled task.
   file two heads stale. The file holds three lists, `verifiedHeads`,
   `inFlightHeads` and `deferredHeads`, each entry carrying its own head,
   round, artifact directory and timestamp; an in-flight marker registered
-  ahead of prepare (R17-2) carries a `null` artifact directory until
-  `--complete` records it. Deferred entries and in-flight markers also
+  ahead of prepare (R17-2) — and a deferred entry recorded before its round
+  runs — carries a `null` artifact directory until `--complete` records it.
+  Deferred entries and in-flight markers also
   carry a monotonic `seq` and a retry count (below). The
   top-level `verifiedHead`/`previousHead` fields are a compatibility view
   over the most recent completions.
@@ -73,8 +74,10 @@ probe stays a CLI command and the trigger stays a gated scheduled task.
   dropped. The probe's cursor advances to the new head in the very call
   that emits the transition, so no second event will arrive; the deferred
   list is that head's only delivery. `--complete` and `--release` print
-  the deferred heads, and the watch prompt starts the latest one as the
-  next round. Push order is a monotonic `seq`, not the write clock: a start
+  the deferred heads, and the watch prompt starts the latest one the output
+  lists as **awaiting a round** (never a terminal not-covered head, which
+  prints last) as the next round. Push order is a monotonic `seq`, not the
+  write clock: a start
   of a genuinely new head, and every first deferral, consumes the next
   sequence number (the high-water mark persists in the state, so a completed
   round's seq is never reused); a start that answers an already-deferred

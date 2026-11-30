@@ -98,7 +98,11 @@ string is resting — admitted but never migrates to block a head).
 - `requireBoundary` stores `nonceSha256` (sha256 of the plaintext) in the record
   instead of the plaintext `nonce`. The plaintext is written only to the
   container-local `$HOME/.qwen-verify-nonce`. A host battery cannot recover the
-  plaintext from the hash, so it cannot produce a matching log line.
+  plaintext from the hash; the binding is that the round's harness read the
+  container-local value at echo time — the mandated echo copies the plaintext
+  into the PR-writable round dir, so a matching line does not establish where
+  the battery ran (R2-1 / R3-7 scope this consistently across the skill, the
+  checker refusals and the gate comment).
 - `verify-pr-check.mjs` adds the authoritative machine-owned enforcement:
   `containerNonceErrors(boundaryText, gateText, roundDir)`, run from `main`
   (the round dir is available there, not in `checkArtifacts`). For a

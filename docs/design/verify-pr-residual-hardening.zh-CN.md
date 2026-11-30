@@ -75,8 +75,10 @@ _resting_ 的空 `inFlightHeads: []` 旁也消费裸 `inFlightHead`（非空字�
 ### B —— 记录只存 nonce 哈希；佐证由 checker 强制
 
 - `requireBoundary` 在记录里存 `nonceSha256`（明文的 sha256）而非明文 `nonce`。明文
-  只写到容器本地 `$HOME/.qwen-verify-nonce`。宿主电池无法从哈希还原明文，因此产不出
-  匹配的日志行。
+  只写到容器本地 `$HOME/.qwen-verify-nonce`。宿主电池无法从哈希还原明文；绑定在于
+  轮次 harness 在 echo 时读到了容器本地值——强制 echo 把明文拷进 PR 可写 round dir，
+  故匹配行不说明电池在哪里运行（R2-1 / R3-7 在 skill、checker 拒绝与门禁注释间一致
+  限定此声称）。
 - `verify-pr-check.mjs` 新增权威的机器强制层：`containerNonceErrors(boundaryText,
 gateText, roundDir)`，由 `main` 调用（轮目录在那里可用，`checkArtifacts` 没
   有）。对由 `require-isolation` 记录支撑的 `mode:"container"` 声明，要求

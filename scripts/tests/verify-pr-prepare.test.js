@@ -4473,7 +4473,9 @@ describe.skipIf(process.platform === 'win32')('prepare (CLI)', () => {
   // fragment that actually occurs — the full wrapped phrase never matches.
   // The fragment must not match the true "an operator who ran the gate" line.
   it('describes the nonce binding as echo-time scoping, not battery location', () => {
-    const source = readFileSync('scripts/verify-pr-prepare.mjs', 'utf8');
+    // R4 deferred (#17371): read through the file-relative SCRIPT constant, not
+    // a cwd-relative literal, so the pin holds regardless of the process cwd.
+    const source = readFileSync(SCRIPT, 'utf8');
     expect(source).not.toContain(
       'corroborates an operator who ran the round in the',
     );

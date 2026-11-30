@@ -549,7 +549,7 @@ export function containerNonceErrors(boundaryText, gateText, roundDir) {
     if (found) return [];
     if (bounded) {
       return [
-        `the nonce log scan hit its resource bound (${TOTAL_BUDGET / (1024 * 1024)} MiB total / ${MAX_ENTRIES} entries) before reading a matching container-nonce line: refusing mode:"container" — the marker may exist beyond the bound; reduce the round's non-evidence byte volume and consolidate it into fewer files or directories so the scan reaches the marker within the bound (the walk is unsorted, so an 'early' log is not read first); if execution must move to a host or VM, keep the current head/round in-flight registration and re-run prepare with --execution host|vm and its approval arguments BEFORE the battery; never hand-write the declaration`,
+        `the nonce log scan hit its resource bound (${TOTAL_BUDGET / (1024 * 1024)} MiB of non-evidence/ file bytes / ${MAX_ENTRIES} entries) before reading a matching container-nonce line: refusing mode:"container" — the marker may exist beyond the bound; reduce the round's non-evidence byte volume and consolidate it into fewer files or directories so the scan reaches the marker within the bound (the walk is unsorted, so an 'early' log is not read first); if execution must move to a host or VM, keep the current head/round in-flight registration and re-run prepare with --execution host|vm and its approval arguments BEFORE the battery; never hand-write the declaration`,
       ];
     }
   }

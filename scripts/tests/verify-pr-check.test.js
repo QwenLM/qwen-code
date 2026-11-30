@@ -3416,7 +3416,12 @@ describe('containerNonceErrors (R16-1 / D17-1 / D17-2)', () => {
     expect(refusal).toMatch(/hit its resource bound/);
     // B2 (#17371 round-7): pin the exact constants the bound is documented at,
     // so a silent TOTAL_BUDGET / MAX_ENTRIES change reds this, not just the phrase.
-    expect(refusal).toMatch(/64 MiB total \/ 20000 entries/);
+    // R4-1 (#17371): the rendered bound names the evidence/ exemption, agreeing
+    // with the skill — the scan charges non-evidence file bytes, not "total".
+    expect(refusal).toMatch(
+      /64 MiB of non-evidence\/ file bytes \/ 20000 entries/,
+    );
+    expect(refusal).not.toMatch(/64 MiB total/);
     // B1 (#17371 round-7): the remedy must not imply log order controls the
     // unsorted walk — the "early log" advice is retracted.
     expect(refusal).toMatch(/unsorted/);
