@@ -141,8 +141,11 @@ SNAPSHOT），以及把依赖数据库的集成测试写进 _Not covered_。Java
 Java diff 上发生。最坏情况从约 180 分钟变为约 200 分钟。`timeout-minutes`
 改为 210，仍留 10 分钟余量。后来加深历史的步骤又加了一行 3 分钟（213），
 `packages/web-shell/` 路径门控的 Playwright WebKit 安装又增加最多约 10 分钟
-（apt 依赖与二进制下载各封顶 5 分钟），因此最坏情况约为 213 分钟，任务上限现为
-223。
+（apt 依赖与二进制下载各封顶 5 分钟），因此最坏情况达到约 213 分钟，任务上限
+223。后来 verify 代理预算抬到 260 分钟（skill 软预算 ≈250）；Java 下载去掉
+`--retry`，使单次 `--max-time 300` 封顶整次下载（约 15m 行），Chromium 两条腿
+都加上 `timeout -k 30 300`（约 10m 行）。最坏情况现为约 358 分钟，任务上限为
+360。
 
 ## 设计决定
 
@@ -186,9 +189,9 @@ Java diff 上发生。最坏情况从约 180 分钟变为约 200 分钟。`timeo
 - `scripts/tests/qwen-triage-workflow.test.js` 钉住路径开关、步骤顺序、校验和、
   与 `sdk-java.yml` 及生产者共享的 Maven 钉子、只恢复的缓存（相同的 path、
   key、runner 和容器）、被剥离的 artifact 集合、`runuser` 加 `timeout`、
-  有条件的代理环境，以及任务上限（现为 223 分钟）。
+  有条件的代理环境，以及任务上限（现为 360 分钟）。
 - `.github/scripts/qwen-triage-workflow.test.mjs` 要求
-  `timeout-minutes >= 223`。
+  `timeout-minutes > AGENT_BUDGET_M + 98`，从代理预算派生上界，而非手算字面量。
 - 本地 `node:22-bookworm` 演练跑下载、以 `node` 安装同级模块，以及只用代理
   环境变量跑 `mvn test`。
 - 合并之后：对同一个 Java PR 连续两次 `/verify`。第二次的步骤摘要显示

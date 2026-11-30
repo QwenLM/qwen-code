@@ -13397,10 +13397,28 @@ describe('qwen-triage verify Java toolchain', () => {
     expect(verifySkill).not.toContain('ships no JDK');
   });
 
-  it('keeps 7 minutes of headroom above the java- and webkit-inclusive worst case', () => {
+  it('keeps 2 minutes of headroom above the bounded-overhead worst case', () => {
     const verify = job('verify');
-    expect(verify).toContain('360 leaves 7m of headroom');
+    expect(verify).toContain('360 leaves 2m of headroom');
     expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('360');
+  });
+
+  // The published worst case is only a real bound if every prepare download
+  // is capped. Java downloads must be a single --max-time attempt (no --retry
+  // multiplying the cap), and both Chromium legs must carry the same timeout
+  // the WebKit install uses; otherwise a heavy round exceeds timeout-minutes
+  // and the job kills the container mid-run, bypassing ship-what-ran.
+  it('bounds every prepare download so the worst case is a real bound', () => {
+    const toolchain = stepIn('verify', 'Install Java toolchain');
+    expect(toolchain).toContain('curl -fsSL --max-time 300');
+    expect(toolchain).not.toMatch(/curl -fsSL --retry/);
+    const tools = stepIn('verify', 'Install verify runner tools');
+    expect(tools).toContain(
+      'timeout -k 30 300 npx --yes playwright install-deps chromium',
+    );
+    const browser = stepIn('verify', 'Install evidence browser');
+    expect(browser).toContain('timeout -k 30 300 runuser -u node');
+    expect(browser).toContain('node "$PW_CLI" install chromium');
   });
 });
 

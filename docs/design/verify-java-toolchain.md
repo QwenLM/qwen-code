@@ -157,8 +157,12 @@ from ~180 minutes to ~200 minutes. `timeout-minutes` becomes 210, leaving
 the same 10 minutes of headroom. The deepen-history step later added its own
 3-minute row (213), and the path-gated Playwright WebKit install for
 `packages/web-shell/` diffs added at most ~10 minutes (5 minutes capped for
-apt deps + 5 minutes capped for binary download), so the worst case is ~213
-minutes and the job limit is now 223.
+apt deps + 5 minutes capped for binary download), so the worst case reached
+~213 minutes and the job limit 223. The verify agent budget was later raised
+to 260 minutes (skill soft budget ≈250); the Java downloads dropped `--retry`
+so a single `--max-time 300` binds each whole download (~15m row), and both
+Chromium legs gained `timeout -k 30 300` (~10m row). The worst case is now
+~358 minutes and the job limit is 360.
 
 ## Design decisions
 
@@ -210,9 +214,10 @@ minutes and the job limit is now 223.
   checksums, Maven pins shared with `sdk-java.yml` and the producer, the
   restore-only cache (same path, key, runner, and container), the stripped
   artifact set, `runuser` plus `timeout`, conditional agent environment, and
-  the job limit (now 223 minutes).
+  the job limit (now 360 minutes).
 - `.github/scripts/qwen-triage-workflow.test.mjs` requires
-  `timeout-minutes >= 223`.
+  `timeout-minutes > AGENT_BUDGET_M + 98`, deriving the bound from the agent
+  budget rather than a hand-summed literal.
 - A local `node:22-bookworm` rehearsal runs the download, the sibling
   install as `node`, and `mvn test` with only the agent environment.
 - After merge: two `/verify` runs on the same Java pull request. The second

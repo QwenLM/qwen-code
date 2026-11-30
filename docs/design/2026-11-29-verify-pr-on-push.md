@@ -7,7 +7,7 @@ Scope: `.github/workflows/qwen-triage.yml` (trigger surface, `authorize`, `verif
 
 `/verify-pr` executes the PR's code and reports what actually happened. It ran only when someone asked: an `@qwen-code /verify` comment, or a `/triage` comment on a PR that piggybacks the lane. A maintainer who pushed a fix had to ask again, and the report on the PR described a head that no longer existed.
 
-The workflow said why it was not automatic, and the reason was **agent budget, not capacity**: a round is up to 120 minutes of model time, and every `synchronize` would spend one, including the ones that fix a typo.
+The workflow said why it was not automatic, and the reason was **agent budget, not capacity**: a round is up to 260 minutes of model time (120 when this lane was designed; the calculus is unchanged), and every `synchronize` would spend one, including the ones that fix a typo.
 
 Two things changed that calculus:
 

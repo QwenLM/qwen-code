@@ -3340,18 +3340,23 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
   });
 
   it('the verify job timeout still covers agent + prepare + gate', () => {
-    // agent 260m + install/build 15m + gate ~40m (the 15m round budget is
-    // checked BEFORE each reset, so the last invocation drags its reset
-    // plus its -k 30 600 cap; add the OID pin and the post-gate reset)
-    // + misc ~5m + deepen history ≤ 3m + java toolchain/repo/modules
-    // ≤ ~20m (Java diffs only, each download and mvn install capped)
-    // + webkit deps/binary ≤ ~10m (packages/web-shell/ diffs only, both
-    // capped at 300s) ≈ 353m — the job limit must stay above the sum or
-    // the container is killed mid-run and the ship-what-ran path is
-    // bypassed (see the budget comment).
+    // Derive the bound from AGENT_BUDGET_M — the knob the workflow calls
+    // authoritative and the one that moves — rather than a hand-summed
+    // literal that stays green when the agent budget is raised while the
+    // job limit is forgotten. The fixed overhead is the documented sum from
+    // the budget comment: install/build 15m + gate ~40m + misc ~5m +
+    // history ≤3m + java ≤15m + webkit ≤10m + chromium ≤10m ≈ 98m. The job
+    // limit must stay above agent + overhead or the container is killed
+    // mid-run and the ship-what-ran path is bypassed.
+    const runStep = verifyJob.steps.find((s) =>
+      /AGENT_BUDGET_M=\d+/.test(s.run ?? ''),
+    );
+    assert.ok(runStep, 'verify job must declare AGENT_BUDGET_M');
+    const agentMinutes = Number(runStep.run.match(/AGENT_BUDGET_M=(\d+)/)[1]);
+    const FIXED_OVERHEAD_M = 98;
     assert.ok(
-      verifyJob['timeout-minutes'] >= 353,
-      `timeout-minutes must cover the gate budget (got ${verifyJob['timeout-minutes']})`,
+      verifyJob['timeout-minutes'] > agentMinutes + FIXED_OVERHEAD_M,
+      `timeout-minutes must cover agent + fixed overhead (got ${verifyJob['timeout-minutes']}, agent ${agentMinutes}m)`,
     );
   });
 });
