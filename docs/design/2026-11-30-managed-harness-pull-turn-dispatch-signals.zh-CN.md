@@ -2,7 +2,7 @@
 
 [English](2026-11-30-managed-harness-pull-turn-dispatch-signals.md) | [简体中文](2026-11-30-managed-harness-pull-turn-dispatch-signals.zh-CN.md)
 
-状态：设计提案，2026-11-30。尚未实现任何部分。现状描述已对照 `main` 的 `245d03863f`（已包含 #18708 和 #18720）核实。本文是 #18514 拉取调度提案中的 P3 阶段，基于 [Managed Harness 对已释放 Session 的拉取（P1）](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md)和 [Harness 事件上报](2026-11-27-managed-harness-event-ingest.zh-CN.md)。各生产切片要等 §2 中 P1.2 的前置条件满足后再开始。
+状态：设计提案，2026-11-30。尚未实现任何部分。现状描述已对照 `main` 的 `245d03863f`（已包含 #18708 和 #18720）核实。本文是 #18514 拉取调度提案中的 P3 阶段，基于 [Managed Harness 对已释放 Session 的拉取（P1）](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md)和 [Harness 事件上报](2026-11-27-managed-harness-event-ingest.zh-CN.md)。每个切片现在都可以开始实现；§2 规定了 P3.2 何时可以合入、其开关何时可以打开。
 
 ## 1. 问题与现状
 
@@ -44,12 +44,12 @@
 
 ### 前置条件
 
-本设计现在即可评审。生产切片在以下 P1.2 事项完成后开始，这些事项由 #18514 跟踪：
+本设计现在即可评审，每个切片现在也都可以开始实现。#18514 跟踪的 P1.2 事项约束的是合入和启用，而不是编写代码：
 
-1. **P1.2 的 Hosted 门禁结果。** 池外用例 `anOutOfPoolPollerServesTheParkedQuestionAndACancelOnlyThroughItsPollOnMySql` 和两个 P1.1 拉取用例必须在 full 档上通过。撰写本设计时，#18708 head（`65a830f4a9`）上由审批触发的 full 档中，`Hosted process fault gates` 任务尚未运行；合并提交上的 push 运行使用的是 fast 档，会跳过该任务。该任务在 `main` 上已经因其他用例失败：2026-11-28 和 2026-11-29 的 nightly 在 `HostedPublicWorkspaceIT`、`HostedWorkspaceToolTurnIT` 和 `HostedAutomationFaultGatesIT` 中失败了同样的八个用例。因此这三个拉取用例需要单独判读。
-2. 从这些运行中得到的**认领到获取 writer 的耗时**，用于校准 `CLAIM_RESERVATION_MILLIS` 和 `CLAIM_FALLBACK_MILLIS`（均为 30 秒）。P3 在首次放置中复用这两个常量。
+1. **P3.2 的合入门禁：P1.2 的 Hosted 门禁结果。** 池外用例 `anOutOfPoolPollerServesTheParkedQuestionAndACancelOnlyThroughItsPollOnMySql` 和两个 P1.1 拉取用例必须在 full 档上通过之后，P3.2 才能合入，因为 P3.2 复用了这些用例所覆盖的认领、重新提供、通道下发以及对迟到获取的 fence。撰写本设计时，#18708 head（`65a830f4a9`）上由审批触发的 full 档中，`Hosted process fault gates` 任务仍在运行；合并提交上的 push 运行使用的是 fast 档，会跳过该任务。该任务在 `main` 上已经因其他用例失败：2026-11-28 和 2026-11-29 的 nightly 在 `HostedPublicWorkspaceIT`、`HostedWorkspaceToolTurnIT` 和 `HostedAutomationFaultGatesIT` 中失败了同样的八个用例。因此这三个拉取用例需要单独判读。#18708 head 上的本地真实进程运行已通过全部三个用例，这是在结果出来之前就实现 P3.2 的依据。
+2. **启用门禁：实测的窗口与商定的预算。** P3.2 把 `CLAIM_RESERVATION_MILLIS` 和 `CLAIM_FALLBACK_MILLIS`（均为 30 秒）作为首次放置的暂定值。在打开新开关之前，先依据 P3.0 商定 §7 的预算，并用实测的认领到获取 writer 的耗时重新校准这两个窗口：P3.0 测量已释放 Session 的耗时，P3.2 测量只占 placement 的认领的耗时，后者包括调用方的 create。
 
-测量切片 P3.0（§9）只改测试，可以并行进行。
+P3.0 和 P3.1 没有合入门禁：P3.0 只改测试；P3.1 只改 Harness，不设置 `QWEN_HOSTED_HARNESS_MAX_SESSIONS` 时不起任何作用。
 
 ## 3. 设计决策
 
@@ -172,12 +172,12 @@ P3 不改变 P1.2 通道的任何路由。它为 P1.2 已经路由的每一种�
 
 ## 9. 切片
 
-1. **P3.0 — 基线测量（只改测试）。** 为 `HostedProcessCrashIT.measuresIngestAndStreamingUnderTheSameLoadOnMySql` 增加拉模式，并在每种模式中加入取消、审批和消息的投递。拉模式使用的 Session 以 `HostedPublicWorkspaceIT` 池外用例的方式变为 pull-held：先在推送成员上停靠一个问题，再让池外 poller 认领该 Session。每种模式、每个信号至少测量 40 次操作，使 p95 不只是十几个样本中的最大值。记录 P1.2 所需的认领到获取耗时。依据结果商定 §7 的预算。
+1. **P3.0 — 基线测量（只改测试）。** 为 `HostedProcessCrashIT.measuresIngestAndStreamingUnderTheSameLoadOnMySql` 增加拉模式，并在每种模式中加入取消、审批和消息的投递。拉模式使用的 Session 以 `HostedPublicWorkspaceIT` 池外用例的方式变为 pull-held：先在推送成员上停靠一个问题，再让池外 poller 认领该 Session。每种模式、每个信号至少测量 40 次操作，使 p95 不只是十几个样本中的最大值。记录已释放 Session 的认领到获取耗时（§2）。依据结果商定 §7 的预算。
 2. **P3.1 — 常驻上限（只改 Harness）。** 见 §6。不设置该变量时行为不变。
-3. **P3.2 — 首次放置与认领等待。** 见 §4 和 §5，包括特性、开关和 poller 存活条件。认领等待也作用于 P1 的闸门；它改变的是等待中的调用方何时继续，而不是其调用去向何处。
+3. **P3.2 — 首次放置与认领等待。** 见 §4 和 §5，包括特性、开关和 poller 存活条件。认领等待也作用于 P1 的闸门；它改变的是等待中的调用方何时继续，而不是其调用去向何处。记录只占 placement 的认领的认领到获取耗时。P3.2 在拿到 Hosted 门禁结果后合入（§2）。
 4. **P3.3 — 唤醒 tick，仅在未达到某项预算时实施。** 见 §7。
 
-当 §14 在 P3.0 商定的预算下成立时，P3 退出。
+P3.0、P3.1 和 P3.2 并行推进。当 §14 在 P3.0 商定的预算下成立时，P3 退出。
 
 ## 10. 兼容性与上线
 
@@ -189,7 +189,7 @@ P3 不改变 P1.2 通道的任何路由。它为 P1.2 已经路由的每一种�
 | 新开关开启，无推送成员 | 有 `first-placement/1` poller                                      | 每个 Session 都由认领放置；没有认领时，调用方作为池等待持续等待 |
 | 任意                   | 有 `first-placement/1` 但未设置 `QWEN_HOSTED_HARNESS_MAX_SESSIONS` | 认领只受冷启动槽位约束，与现在一致                              |
 
-- **启用。** 先上线带 P3.2 的控制面，再上线带 `first-placement/1` 的 Harness，最后打开开关。poller 存活条件让顺序可以宽松：在带该特性的 poll 到达某个 Java 实例之前，该实例一直由推送分配。
+- **启用。** 先上线带 P3.2 的控制面，再上线带 `first-placement/1` 的 Harness，在 §2 的启用门禁满足后最后打开开关。poller 存活条件让顺序可以宽松：在带该特性的 poll 到达某个 Java 实例之前，该实例一直由推送分配。
 - **关闭。** 新 Session 立即由推送分配。只占 placement 的预留在 30 秒内过期。已经通过认领创建的 Session 保持 pull-held，直到它们被释放或其持有者死亡，与 P1.2 一致。
 - **Harness 回滚。** 没有该特性的 Harness 不会收到只占 placement 的认领。
 
@@ -255,8 +255,8 @@ P3 不改变 P1.2 通道的任何路由。它为 P1.2 已经路由的每一种�
 
 1. **信任。** P3 会把全新 Session 的 writer token 交给任何持有共享 Harness token 的进程，把 P1 §15.3 的范围从已释放 Session 扩大到所有 Session。因此 P3 只在一个相互信任的边界内的共享主体模式下运行，混合信任部署仍被禁止。把 poll、writer 授权和应答都绑定到实例的逐实例身份，是 #18514 评审者为跨越该边界设定的条件。它是 P5 独立调度的前置条件，不属于 P3。
 2. **预算数值。** §7 中的数值只是提议。P3.0 可能表明，在单台主机上推模式基线本身的波动就超出这些预算。
-3. **新 Session 的兜底。** 存活条件覆盖已停止的 poller，以及上次 poll 时全部满载的 poller。但一个在上次 poll 之后才变满的 poller，仍会让新 Session 等满 30 秒才由推送分配，这对第一个 Turn 造成的延迟比 P1 对已释放 Session 的更长。用 P1.2 的数据校准这个窗口。
-4. **create 的预留时长。** 只占 placement 的认领从认领到获取 writer 的时间，包括调用方注意到认领、create 的下发和启动。保留 30 秒之前，先在 P3.0 和 P3.2 中测量它。
+3. **新 Session 的兜底。** 存活条件覆盖已停止的 poller，以及上次 poll 时全部满载的 poller。但一个在上次 poll 之后才变满的 poller，仍会让新 Session 等满 30 秒才由推送分配，这对第一个 Turn 造成的延迟比 P1 对已释放 Session 的更长。30 秒是暂定值；在打开开关之前依据 P3.0 和 P3.2 重新校准（§2）。
+4. **create 的预留时长。** 只占 placement 的认领从认领到获取 writer 的时间，包括调用方注意到认领、create 的下发和启动。在 P3.2 测量之前，30 秒只是暂定值（§2）。
 5. **不及时重试的调用方。** 重试间隔超过预留时长的 relay，会让每一个只占 placement 的认领都过期。需要计量这种 churn。
 6. **纯拉模式部署**在 P5 之前，仍需要推送成员来处理 side query、包准备，以及没有存活持有者的 Session 上的生命周期操作。
 7. **认领等待与锁。** 等待期间绝不能持有事务或行锁（§5）。

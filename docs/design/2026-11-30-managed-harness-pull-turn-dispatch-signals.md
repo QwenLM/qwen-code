@@ -2,7 +2,7 @@
 
 [English](2026-11-30-managed-harness-pull-turn-dispatch-signals.md) | [简体中文](2026-11-30-managed-harness-pull-turn-dispatch-signals.zh-CN.md)
 
-Status: proposed design, 2026-11-30. Nothing in it is implemented. Current-state claims are checked against `main` at `245d03863f`, which includes #18708 and #18720. This is phase P3 of the pull-scheduling proposal in #18514. It builds on [Managed Harness Pull for Released Sessions (P1)](2026-11-27-managed-harness-pull-released-sessions.md) and [Harness event ingest](2026-11-27-managed-harness-event-ingest.md). Its production slices wait for the P1.2 prerequisites in §2.
+Status: proposed design, 2026-11-30. Nothing in it is implemented. Current-state claims are checked against `main` at `245d03863f`, which includes #18708 and #18720. This is phase P3 of the pull-scheduling proposal in #18514. It builds on [Managed Harness Pull for Released Sessions (P1)](2026-11-27-managed-harness-pull-released-sessions.md) and [Harness event ingest](2026-11-27-managed-harness-event-ingest.md). Every slice can be implemented now; §2 sets when P3.2 may merge and when its flag may be turned on.
 
 ## 1. Problem and current state
 
@@ -44,12 +44,12 @@ Calls that do not belong to one Session still need a push member: side queries (
 
 ### Prerequisites
 
-The design can be reviewed now. Its production slices start after these P1.2 items, which #18514 tracks:
+The design can be reviewed now, and every slice can be implemented now. The P1.2 items that #18514 tracks gate merging and enabling, not writing code:
 
-1. **The P1.2 Hosted gate result.** The out-of-pool case `anOutOfPoolPollerServesTheParkedQuestionAndACancelOnlyThroughItsPollOnMySql` and the two P1.1 pull cases must pass on a full tier. When this design was written, the `Hosted process fault gates` job of the approval-triggered full tier on #18708's head (`65a830f4a9`) had not run yet, and the push run on the merge commit used the fast tier, which skips that job. The job already fails on `main` for other cases: the 2026-11-28 and 2026-11-29 nightlies fail the same eight cases in `HostedPublicWorkspaceIT`, `HostedWorkspaceToolTurnIT` and `HostedAutomationFaultGatesIT`. The three pull cases are therefore read individually.
-2. **Claim-to-acquire timings** from those runs, to tune `CLAIM_RESERVATION_MILLIS` and `CLAIM_FALLBACK_MILLIS` (both 30 s). P3 reuses both constants for first placement.
+1. **Merge gate for P3.2: the P1.2 Hosted gate result.** The out-of-pool case `anOutOfPoolPollerServesTheParkedQuestionAndACancelOnlyThroughItsPollOnMySql` and the two P1.1 pull cases must pass on a full tier before P3.2 merges, because P3.2 reuses the claim, the re-offer, the channel delivery and the late-acquisition fence that those cases exercise. When this design was written, the `Hosted process fault gates` job of the approval-triggered full tier on #18708's head (`65a830f4a9`) was still running, and the push run on the merge commit used the fast tier, which skips that job. The job already fails on `main` for other cases: the 2026-11-28 and 2026-11-29 nightlies fail the same eight cases in `HostedPublicWorkspaceIT`, `HostedWorkspaceToolTurnIT` and `HostedAutomationFaultGatesIT`. The three pull cases are therefore read individually. Local real-process runs on #18708's head passed all three, which is why P3.2 is implemented before the result arrives.
+2. **Enable gate: measured windows and agreed budgets.** P3.2 uses `CLAIM_RESERVATION_MILLIS` and `CLAIM_FALLBACK_MILLIS` (both 30 s) as provisional values for first placement. Before the new flag is turned on, the budgets in §7 are agreed from P3.0, and both windows are re-tuned from measured claim-to-acquire times: P3.0 measures them for released Sessions, and P3.2 for placement-only claims, whose time includes the caller's create.
 
-The measurement slice P3.0 (§9) changes only tests and can run in parallel.
+P3.0 and P3.1 have no merge gate: P3.0 changes only tests, and P3.1 changes only the Harness and does nothing unless `QWEN_HOSTED_HARNESS_MAX_SESSIONS` is set.
 
 ## 3. Design decisions
 
@@ -172,12 +172,12 @@ P3 changes no route of P1.2's channel. It adds acceptance coverage and a latency
 
 ## 9. Slices
 
-1. **P3.0 — baseline measurement (tests only).** Extend `HostedProcessCrashIT.measuresIngestAndStreamingUnderTheSameLoadOnMySql` with a pull mode, and add cancellation, approval and message delivery to every mode. The pull mode uses Sessions made pull-held the way `HostedPublicWorkspaceIT`'s out-of-pool case does it, by parking a question on a push member and letting an out-of-pool poller claim the Session. Run at least 40 measured operations per mode and signal, so a p95 is not the largest of a dozen samples. Record the claim-to-acquire timings that P1.2 needs. Agree the budgets in §7 from the result.
+1. **P3.0 — baseline measurement (tests only).** Extend `HostedProcessCrashIT.measuresIngestAndStreamingUnderTheSameLoadOnMySql` with a pull mode, and add cancellation, approval and message delivery to every mode. The pull mode uses Sessions made pull-held the way `HostedPublicWorkspaceIT`'s out-of-pool case does it, by parking a question on a push member and letting an out-of-pool poller claim the Session. Run at least 40 measured operations per mode and signal, so a p95 is not the largest of a dozen samples. Record the claim-to-acquire timings of released Sessions (§2). Agree the budgets in §7 from the result.
 2. **P3.1 — resident limit (Harness only).** §6. Without the variable, behavior is unchanged.
-3. **P3.2 — first placement and claim wait.** §4 and §5, the feature, the flag and the poller-liveness condition. The claim wait also applies to P1's gate; it changes when a waiting caller proceeds, not where its call goes.
+3. **P3.2 — first placement and claim wait.** §4 and §5, the feature, the flag and the poller-liveness condition. The claim wait also applies to P1's gate; it changes when a waiting caller proceeds, not where its call goes. Record the claim-to-acquire time of placement-only claims. P3.2 merges after the Hosted gate result (§2).
 4. **P3.3 — wake tick, only if a budget is missed.** §7.
 
-P3 exits when §14 holds with the budgets agreed in P3.0.
+P3.0, P3.1 and P3.2 proceed in parallel. P3 exits when §14 holds with the budgets agreed in P3.0.
 
 ## 10. Compatibility and rollout
 
@@ -189,7 +189,7 @@ P3 exits when §14 holds with the budgets agreed in P3.0.
 | New flag on, no push members | `first-placement/1` pollers                                     | Every Session is placed by a claim; without a claim, its caller keeps waiting as a pool wait |
 | any                          | `first-placement/1` without `QWEN_HOSTED_HARNESS_MAX_SESSIONS`  | Claims are gated by cold-open slots only, as today                                           |
 
-- **Enable.** Roll out the control plane with P3.2 first, then the Harness with `first-placement/1`, then turn the flag on. The poller-liveness condition makes the order forgiving: until a poll with the feature reaches a Java instance, that instance assigns by push.
+- **Enable.** Roll out the control plane with P3.2 first, then the Harness with `first-placement/1`, then turn the flag on once the enable gate in §2 holds. The poller-liveness condition makes the order forgiving: until a poll with the feature reaches a Java instance, that instance assigns by push.
 - **Disable.** New Sessions are assigned by push at once. Placement-only reservations lapse within 30 s. Sessions already created through claims stay pull-held until they release or their holder dies, as in P1.2.
 - **Harness rollback.** A Harness without the feature receives no placement-only claim.
 
@@ -255,8 +255,8 @@ P3 exits when §14 holds with the budgets agreed in P3.0.
 
 1. **Trust.** P3 hands the writer tokens of brand-new Sessions to any holder of the shared Harness token, which widens P1 §15.3 from released Sessions to all Sessions. P3 therefore runs only in the shared-principal mode inside one mutually trusted boundary, and mixed-trust deployment stays prohibited. Per-instance identity that binds the poll, the writer grant and the reply to the instance is the condition #18514's reviewers set for crossing that boundary. It is a prerequisite for P5's independent scheduling, not part of P3.
 2. **Budget numbers.** The values in §7 are proposals. P3.0 may show that the push baseline itself varies more on one host than they allow.
-3. **Fallback for new Sessions.** The liveness condition covers pollers that stopped and pollers that were all full when they last polled. A poller that filled up since its last poll still makes a new Session wait the full 30 s before push assigns it, a longer delay on a first Turn than P1's on a released Session. Tune the window with P1.2's data.
-4. **Reservation length for creates.** The claim-to-acquire time of a placement-only claim includes the caller noticing the claim and the delivery and start of the create. Measure it in P3.0 and P3.2 before keeping 30 s.
+3. **Fallback for new Sessions.** The liveness condition covers pollers that stopped and pollers that were all full when they last polled. A poller that filled up since its last poll still makes a new Session wait the full 30 s before push assigns it, a longer delay on a first Turn than P1's on a released Session. The 30 s is provisional; re-tune it from P3.0 and P3.2 before the flag is turned on (§2).
+4. **Reservation length for creates.** The claim-to-acquire time of a placement-only claim includes the caller noticing the claim and the delivery and start of the create. Until P3.2 measures it, 30 s is a provisional value (§2).
 5. **Callers that do not retry promptly.** A relay whose retry interval exceeds the reservation lets each placement-only claim lapse. Measure the churn.
 6. **Pure-pull deployments** still need a push member for side queries, package preparation and lifecycle operations on Sessions without a live holder, until P5.
 7. **Claim wait and locks.** The wait must never run while a transaction or row lock is held (§5).
