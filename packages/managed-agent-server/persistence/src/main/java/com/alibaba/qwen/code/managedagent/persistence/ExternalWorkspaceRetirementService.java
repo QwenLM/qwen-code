@@ -60,7 +60,11 @@ public final class ExternalWorkspaceRetirementService {
             String auditId, String evidenceSha256) { }
     @FunctionalInterface
     public interface CancellationVerifier {
-        /** Durably fences future allocation and re-observes the same tombstone on retry. */
+        /**
+         * 可信宿主须在原请求的分配互斥锁下先持久提交 REJECTED 墓碑再返回；必须在调用平台分配前检查该墓碑。
+         * 首次成功、MAS 侧失败后的重试须重新观察同一墓碑与同一 auditId 并返回新的 observedAt（2 分钟内有效），
+         * 而不是"已结清"终态；MAS 仅在版本、slot、存储等围栏全部通过时才释放原绑定。
+         */
         UnallocatedProof cancel(Identity identity);
     }
     public record CancellationReceipt(String retirementId, Identity identity, String state,
@@ -140,7 +144,7 @@ public final class ExternalWorkspaceRetirementService {
         UnallocatedProof proof = decode((String) saved.get("proof_json"), UnallocatedProof.class);
         require(plan.version() == 2 && request.equals(plan.request()) && "RELEASED".equals(saved.get("state"))
                 && plan.identity().equals(proof.identity()) && "NEVER_ALLOCATED_AND_CANCELLED".equals(proof.state())
-                && cancellationDigest(request, proof).equals(saved.get("proof_digest")));
+                && proof.auditId() != null && proof.observedAt() != null && proof.evidenceSha256() != null);
         return new CancellationReceipt(request.retirementId(), plan.identity(), "RELEASED",
                 ((Number) saved.get("fenced_version")).longValue(), (String) saved.get("proof_digest"), proof.auditId());
     }

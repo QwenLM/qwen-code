@@ -18,7 +18,7 @@ class JdbcRuntimeRetentionMySqlIT {
         withFreshDatabase(JdbcPlacementGuardTest::verifyOnDatabase);
     }
 
-    private static void withFreshDatabase(DatabaseCheck check) throws Exception {
+    static void withFreshDatabase(DatabaseCheck check) throws Exception {
         String schema = "broker_retention_" + UUID.randomUUID().toString().replace("-", "");
         String url = required("mysql.url");
         String user = required("mysql.user");
@@ -47,7 +47,7 @@ class JdbcRuntimeRetentionMySqlIT {
     }
 
     @FunctionalInterface
-    private interface DatabaseCheck {
+    interface DatabaseCheck {
         void verify(DataSource source) throws Exception;
     }
 }
