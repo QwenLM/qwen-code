@@ -337,6 +337,16 @@ describe('Hosted process-global package preparation', () => {
             .query({ scope: JSON.stringify(scope) }),
         ).expect(204);
         await expect(fs.stat(openedArchive)).resolves.toBeDefined();
+        await headers(
+          supertest(app)
+            .get(`${url}/archive`)
+            .query({ scope: JSON.stringify(scope) }),
+        ).expect(404);
+        await headers(
+          supertest(app)
+            .delete(url)
+            .query({ scope: JSON.stringify(scope) }),
+        ).expect(204);
 
         const removal = vi.spyOn(fs, 'rm');
         if (retryCleanup) {
@@ -370,6 +380,40 @@ describe('Hosted process-global package preparation', () => {
       }
     },
   );
+
+  it('closes pending downloads and removes their preparations during shutdown', async () => {
+    const result = await prepare().expect(201);
+    const reader = new PassThrough();
+    let archivePath: string | undefined;
+    vi.spyOn(nodeFs, 'createReadStream').mockImplementationOnce((file) => {
+      archivePath = String(file);
+      return reader as unknown as nodeFs.ReadStream;
+    });
+    syncBuiltinESMExports();
+    const request = headers(
+      supertest(app)
+        .get(`${base}/${result.body.preparationId}/archive`)
+        .query({ scope: JSON.stringify(scope) }),
+    );
+    const download = request.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    try {
+      await vi.waitFor(() => expect(archivePath).toBeDefined());
+      if (!archivePath) throw new Error('Archive was not opened');
+      await close();
+      expect(reader.destroyed).toBe(true);
+      await expect(fs.stat(archivePath)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      expect(await download).toBeInstanceOf(Error);
+    } finally {
+      request.abort();
+      reader.destroy();
+      await download;
+    }
+  });
 
   it('reclaims a released preparation when a reader stalls past expiry', async () => {
     const result = await prepare().expect(201);

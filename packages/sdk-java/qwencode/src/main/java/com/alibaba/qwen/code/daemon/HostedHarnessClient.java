@@ -49,6 +49,8 @@ public final class HostedHarnessClient implements AutoCloseable {
 
     private static final int PROTOCOL_VERSION = 1;
     private static final Duration UNATTACHED_STATUS_TIMEOUT = Duration.ofSeconds(2);
+    private static final String PACKAGE_RELEASE_OPERATION = "Release managed package preparation";
+    private static final Duration PACKAGE_RELEASE_TIMEOUT = Duration.ofSeconds(5);
     private static final Pattern UUID_PATTERN = Pattern.compile(
             "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-"
                     + "[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -277,21 +279,40 @@ public final class HostedHarnessClient implements AutoCloseable {
     /** Releases an owned preparation after persistence or abandonment; repeat calls are safe. */
     public void releaseManagedPackage(String preparationId, Map<String, Object> scope) {
         ensureOpen();
-        String id = requireUuid(preparationId, "preparationId");
-        String path = "/internal/hosted-harness/v1/managed-packages/" + id + "?scope="
-                + encodeQuery(JsonSupport.encode(scope));
-        String operation = "Release managed package preparation";
         try {
-            var raw = send(path, "DELETE", null, null, Duration.ofSeconds(5), new AtomicBoolean(), true);
-            validateGeneration(raw.headers(), raw.statusCode());
-            var response = HttpSupport.consume(raw, operation);
-            DaemonClient.requireStatus(response, 204, operation);
+            requirePackageReleased(send(packageReleasePath(preparationId, scope), "DELETE", null, null,
+                    PACKAGE_RELEASE_TIMEOUT, new AtomicBoolean(), true));
         } catch (IOException error) {
-            throw new DaemonTransportException(operation + " transport failed", error);
+            throw new DaemonTransportException(PACKAGE_RELEASE_OPERATION + " transport failed", error);
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
-            throw new DaemonTransportException(operation + " was interrupted", error);
+            throw new DaemonTransportException(PACKAGE_RELEASE_OPERATION + " was interrupted", error);
         }
+    }
+
+    /** Releases an owned preparation without blocking the caller on the response. */
+    public CompletableFuture<Void> releaseManagedPackageAsync(String preparationId, Map<String, Object> scope) {
+        ensureOpen();
+        var request = sendAsync(packageReleasePath(preparationId, scope), "DELETE", null, null,
+                PACKAGE_RELEASE_TIMEOUT);
+        var released = request.thenAccept(this::requirePackageReleased);
+        released.orTimeout(PACKAGE_RELEASE_TIMEOUT.toNanos(), TimeUnit.NANOSECONDS).whenComplete((ignored, error) -> {
+            if (error != null) {
+                request.cancel(true);
+            }
+        });
+        return released;
+    }
+
+    private static String packageReleasePath(String preparationId, Map<String, Object> scope) {
+        return "/internal/hosted-harness/v1/managed-packages/" + requireUuid(preparationId, "preparationId")
+                + "?scope=" + encodeQuery(JsonSupport.encode(scope));
+    }
+
+    private void requirePackageReleased(HttpResponse<HttpSupport.Body> raw) {
+        validateGeneration(raw.headers(), raw.statusCode());
+        var response = HttpSupport.consume(raw, PACKAGE_RELEASE_OPERATION);
+        DaemonClient.requireStatus(response, 204, PACKAGE_RELEASE_OPERATION);
     }
 
     private static final class PackageInputStream extends java.io.FilterInputStream {
@@ -2727,34 +2748,7 @@ public final class HostedHarnessClient implements AutoCloseable {
             Map<String, Object> body, String clientId, Duration timeout,
             AtomicBoolean dispatched, boolean boundResponseBody)
             throws IOException, InterruptedException {
-        HttpRequest.Builder builder = sessionRequestBuilder(path, clientId)
-                .header("Accept", "application/json")
-                .header("Accept-Encoding", "identity")
-                .timeout(timeout);
-        if (body == null) {
-            builder.method(method, HttpRequest.BodyPublishers.noBody());
-        } else {
-            builder.header("Content-Type", "application/json; charset=utf-8")
-                    .method(method, HttpRequest.BodyPublishers.ofString(
-                            JsonSupport.encode(body),
-                            StandardCharsets.UTF_8));
-        }
-        HttpRequest request = builder.build();
-        CompletableFuture<HttpResponse<HttpSupport.Body>> pending;
-        try {
-            pending = httpClient.sendAsync(request, HttpSupport.bodyHandler(path.contains("/extensions/skills/")
-                    ? 8 * 1024 * 1024 : HttpSupport.MAXIMUM_JSON_BYTES));
-        } catch (RejectedExecutionException e) {
-            // sendAsync surfaces a submit-time rejection synchronously —
-            // for a saturated-but-running pool and a terminated one alike —
-            // so the request provably never left the JVM and its outcome is
-            // known, not unknown. The caller-supplied executor also runs
-            // response delivery, so a rejection reported through the future
-            // below proves nothing about dispatch and keeps its
-            // outcome-unknown classification.
-            throw new DaemonTransportException(
-                    "Hosted Harness HTTP executor is saturated", e);
-        }
+        var pending = sendAsync(path, method, body, clientId, timeout);
         // The future exists: the request was accepted for dispatch, so any
         // failure from here on is mid-flight.
         dispatched.set(true);
@@ -2776,6 +2770,37 @@ public final class HostedHarnessClient implements AutoCloseable {
                 throw (IOException) cause;
             }
             throw new IOException(cause);
+        }
+    }
+
+    private CompletableFuture<HttpResponse<HttpSupport.Body>> sendAsync(String path, String method,
+            Map<String, Object> body, String clientId, Duration timeout) {
+        HttpRequest.Builder builder = sessionRequestBuilder(path, clientId)
+                .header("Accept", "application/json")
+                .header("Accept-Encoding", "identity")
+                .timeout(timeout);
+        if (body == null) {
+            builder.method(method, HttpRequest.BodyPublishers.noBody());
+        } else {
+            builder.header("Content-Type", "application/json; charset=utf-8")
+                    .method(method, HttpRequest.BodyPublishers.ofString(
+                            JsonSupport.encode(body),
+                            StandardCharsets.UTF_8));
+        }
+        HttpRequest request = builder.build();
+        try {
+            return httpClient.sendAsync(request, HttpSupport.bodyHandler(path.contains("/extensions/skills/")
+                    ? 8 * 1024 * 1024 : HttpSupport.MAXIMUM_JSON_BYTES));
+        } catch (RejectedExecutionException e) {
+            // sendAsync surfaces a submit-time rejection synchronously —
+            // for a saturated-but-running pool and a terminated one alike —
+            // so the request provably never left the JVM and its outcome is
+            // known, not unknown. The caller-supplied executor also runs
+            // response delivery, so a rejection reported through the future
+            // below proves nothing about dispatch and keeps its
+            // outcome-unknown classification.
+            throw new DaemonTransportException(
+                    "Hosted Harness HTTP executor is saturated", e);
         }
     }
 

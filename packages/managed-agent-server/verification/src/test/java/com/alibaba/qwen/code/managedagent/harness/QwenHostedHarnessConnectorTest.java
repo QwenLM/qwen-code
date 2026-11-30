@@ -3216,6 +3216,7 @@ class QwenHostedHarnessConnectorTest {
         java.io.IOException failure = new java.io.IOException("close failed");
         doThrow(failure).when(archive).close();
         when(client.managedPackageArchive(any(), any())).thenReturn(archive);
+        when(client.releaseManagedPackageAsync(any(), any())).thenReturn(CompletableFuture.completedFuture(null));
         HarnessConnector.PreparedPackage prepared = connector.preparePackage(metadata,
                 java.io.InputStream.nullInputStream());
 
@@ -3224,7 +3225,7 @@ class QwenHostedHarnessConnectorTest {
 
         verify(client).managedPackageArchive(SESSION_ID,
                 Map.of("tenantId", "tenant", "workspaceId", "workspace", "actorKey", "actor"));
-        verify(client).releaseManagedPackage(SESSION_ID,
+        verify(client).releaseManagedPackageAsync(SESSION_ID,
                 Map.of("tenantId", "tenant", "workspaceId", "workspace", "actorKey", "actor"));
     }
 
@@ -3238,6 +3239,7 @@ class QwenHostedHarnessConnectorTest {
         var archiveQuery = new AtomicReference<String>();
         var releaseRequest = new AtomicReference<List<String>>();
         var released = new CountDownLatch(1);
+        var allowReleaseResponse = new CountDownLatch(1);
         var releasedWhileArchiveOpen = new CompletableFuture<Boolean>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/capabilities", exchange -> sendPackageJson(exchange, 200, """
@@ -3266,10 +3268,13 @@ class QwenHostedHarnessConnectorTest {
             try (exchange) {
                 releaseRequest.set(List.of(exchange.getRequestMethod(), exchange.getRequestURI().getRawPath(),
                         exchange.getRequestURI().getRawQuery(), exchange.getRequestHeaders().getFirst(BOOT_ID_HEADER)));
-                exchange.getResponseHeaders().set(BOOT_ID_HEADER, BOOT_ID);
-                exchange.sendResponseHeaders(204, -1);
-            } finally {
                 released.countDown();
+                if (allowReleaseResponse.await(8, TimeUnit.SECONDS)) {
+                    exchange.getResponseHeaders().set(BOOT_ID_HEADER, BOOT_ID);
+                    exchange.sendResponseHeaders(204, -1);
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
             }
         });
         properties.getHarness().setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
@@ -3284,11 +3289,19 @@ class QwenHostedHarnessConnectorTest {
                         java.io.InputStream.nullInputStream())) {
                     assertThat(prepared.archive().read()).isEqualTo((int) 'a');
                     assertThat(releaseRequest.get()).isNull();
+                    var close = executor.submit(() -> {
+                        prepared.close();
+                        return null;
+                    });
+                    assertThat(released.await(5, TimeUnit.SECONDS)).isTrue();
+                    close.get(2, TimeUnit.SECONDS);
+                    allowReleaseResponse.countDown();
                 }
                 assertThat(archiveQuery.get()).startsWith("scope=");
                 assertThat(releaseRequest.get()).containsExactly("DELETE", preparation, archiveQuery.get(), BOOT_ID);
                 assertThat(releasedWhileArchiveOpen.get(5, TimeUnit.SECONDS)).isTrue();
             } finally {
+                allowReleaseResponse.countDown();
                 released.countDown();
                 server.stop(0);
             }
@@ -3313,11 +3326,12 @@ class QwenHostedHarnessConnectorTest {
         when(client.prepareManagedPackage(any(), any())).thenReturn(Map.of("preparationId", SESSION_ID));
         IllegalStateException failure = new IllegalStateException("archive failed");
         doThrow(failure).when(client).managedPackageArchive(any(), any());
+        when(client.releaseManagedPackageAsync(any(), any())).thenReturn(CompletableFuture.completedFuture(null));
 
         assertThatThrownBy(() -> connector.preparePackage(Map.of("input", Map.of()),
                 java.io.InputStream.nullInputStream())).isSameAs(failure);
 
-        verify(client).releaseManagedPackage(SESSION_ID, Map.of());
+        verify(client).releaseManagedPackageAsync(SESSION_ID, Map.of());
     }
 
     // G3: a generation change adopts instead of pinning the Session. The

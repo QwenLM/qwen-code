@@ -47,12 +47,16 @@ interface Scope {
 interface Envelope extends Scope {
   input: ManagedPackageImportMetadata;
 }
+interface ArchiveReader {
+  stop: () => void;
+  closed: Promise<void>;
+}
 interface Artifact {
   directory: string;
   scope: string;
   expiresAt: number;
   byteLength: number;
-  readers: number;
+  readers: Set<ArchiveReader>;
   released: boolean;
   removal?: Promise<void>;
 }
@@ -160,7 +164,7 @@ export function registerHostedPackagePreparation(
     if (artifacts.get(id) !== entry) return Promise.resolve();
     entry.released = true;
     // Keep the reservation until every reader has closed and deletion succeeds.
-    if (entry.readers > 0) return Promise.resolve();
+    if (entry.readers.size > 0) return Promise.resolve();
     if (entry.removal) return entry.removal;
     entry.removal = fs
       .rm(entry.directory, { recursive: true, force: true })
@@ -273,7 +277,7 @@ export function registerHostedPackagePreparation(
             scope: scopeKey(input),
             expiresAt: Date.now() + TTL_MS,
             byteLength: prepared.byteLength,
-            readers: 0,
+            readers: new Set(),
             released: false,
           });
           retained += prepared.byteLength;
@@ -340,22 +344,29 @@ export function registerHostedPackagePreparation(
       res
         .type('application/octet-stream')
         .setHeader('Content-Length', entry.byteLength);
-      entry.readers++;
       const stream = createReadStream(
         path.join(entry.directory, 'package.tar.gz'),
       );
-      const expiry = setTimeout(() => {
+      const stop = () => {
         stream.destroy();
         res.destroy();
-      }, entry.expiresAt - Date.now());
+      };
+      const expiry = setTimeout(stop, entry.expiresAt - Date.now());
       expiry.unref();
-      stream.once('close', () => {
-        clearTimeout(expiry);
-        entry.readers--;
-        if (entry.released || entry.expiresAt <= Date.now() || closed) {
-          void release(id, entry).catch(reportCleanupFailure);
-        }
-      });
+      const reader: ArchiveReader = {
+        stop,
+        closed: new Promise<void>((resolve) => {
+          stream.once('close', () => {
+            clearTimeout(expiry);
+            entry.readers.delete(reader);
+            if (!closed && (entry.released || entry.expiresAt <= Date.now())) {
+              void release(id, entry).catch(reportCleanupFailure);
+            }
+            resolve();
+          });
+        }),
+      };
+      entry.readers.add(reader);
       stream.on('error', () => res.destroy());
       res.once('close', () => stream.destroy());
       stream.pipe(res);
@@ -394,6 +405,11 @@ export function registerHostedPackagePreparation(
     closed = true;
     clearInterval(sweep);
     controllers.forEach((controller) => controller.abort());
+    const readers = [...artifacts.values()].flatMap((entry) => [
+      ...entry.readers,
+    ]);
+    readers.forEach((reader) => reader.stop());
+    await Promise.all(readers.map((reader) => reader.closed));
     await expire();
   };
 }

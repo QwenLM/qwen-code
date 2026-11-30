@@ -1033,11 +1033,18 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             Map<String, Object> scope) {
         try {
             // Keep the original pool member and scope; a replacement Harness does not own this artifact.
-            owner.releaseManagedPackage(preparationId, scope);
+            owner.releaseManagedPackageAsync(preparationId, scope).exceptionally(error -> {
+                reportPreparationCleanupFailure(error);
+                return null;
+            });
         } catch (RuntimeException error) {
-            LOGGER.log(System.Logger.Level.WARNING,
-                    "Managed package preparation cleanup failed; TTL cleanup remains available", error);
+            reportPreparationCleanupFailure(error);
         }
+    }
+
+    private static void reportPreparationCleanupFailure(Throwable error) {
+        LOGGER.log(System.Logger.Level.WARNING,
+                "Managed package preparation cleanup failed; TTL cleanup remains available", error);
     }
 
     @Override
