@@ -3635,6 +3635,9 @@ describe('Recent sessions shared rows', () => {
             );
       expect(menu).not.toBeNull();
       if (kind === 'group') {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        });
         expect(menu!.contains(document.activeElement)).toBe(true);
       }
       await act(async () => {
