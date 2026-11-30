@@ -72,7 +72,8 @@
 
 - **与 `scrollToBottomButton` 水平错开**：34px 回到底部按钮继续水平居中；44px 展开按钮（加可选 44px 停止按钮与 8px 间距共 96px）靠右对齐（`right: 16px`）。即使在 320px 视口下（居中按钮占 143px–177px，双按钮组占 208px–304px），两者仍保留至少 31px 水平净距。无 `showBottomPanels` 时，`scrollToBottomLayer` 与右下角悬浮按钮垂直中线对齐。
 - **与 `TodoPanel`（`bottomPanels`）垂直避让**：收起态时 `contentStyle` 下发 `--web-shell-collapsed-composer-inset: 56px`（未收起为 `0px`）。`.bottomPanels` 将该变量计入 `bottom` 偏移，`.scrollToBottomLayerWithTodos` 随之继续位于 `bottomPanels` 上方。
-- **`MessageList` 底部阅读留白**：`MessageList.module.css` 已消费 `--web-shell-bottom-panel-inset` 控制 `padding-bottom` 和 `scroll-padding-bottom`。无 `TodoPanel` 的收起态下，`App.tsx` 提供 `56px` inset（底部总留白 64px）；有 `TodoPanel` 时，将 `effectiveComposerCollapsed` 加入现有 `useLayoutEffect` 依赖，重新测量 `footerRect.top - panelRect.top`，自动包含上移后的 `TodoPanel` 高度。
+- **`MessageList` 与 `.btwPanel` 底部阅读留白**：`MessageList.module.css` 已消费 `--web-shell-bottom-panel-inset` 控制 `padding-bottom` 和 `scroll-padding-bottom`，`.btwPanel` 同样将 `--web-shell-collapsed-composer-inset` 计入底部内边距，确保收起态下活动中的 `/btw` 侧边问答卡片稳稳位于悬浮按钮组上方。无 `TodoPanel` 的收起态下，`App.tsx` 提供 `56px` inset（底部总留白 64px）；有 `TodoPanel` 时，将 `effectiveComposerCollapsed` 加入现有 `useLayoutEffect` 依赖，重新测量 `footerRect.top - panelRect.top`，自动包含上移后的 `TodoPanel` 高度。
+- **展开时多行文本框高度重同步**：在不支持 CSS `field-sizing: content` 的浏览器（如 Safari/WebKit 回退路径）上，`useComposerCore` 通过 `ResizeObserver` 监听触控文本框宽度变化，使收起态（`display: none`，`scrollHeight === 0`）期间写入的多行草稿在重新展开时自动恢复到完整内容高度。
 - **底部安全区**：`.app` 已应用 `padding-bottom: env(safe-area-inset-bottom)`，悬浮按钮组天然避开 iOS Home Indicator。
 
 ### 4. 状态生命周期与自动展开规则
@@ -103,9 +104,10 @@
 
 - `packages/web-shell/client/components/ChatEditor.tsx` — 新增可选 `onCollapseComposer` prop，并在失焦时复用 `.mobileEditingTail` 第 6 槽。
 - `packages/web-shell/client/App.tsx` — 接入 `useIsTouchComposer()`、`mobileComposerCollapsed` 状态、草稿文本状态（`hasComposerText`）、自动展开触发器、`ComposerUsageStats` 收起隐藏、`--web-shell-collapsed-composer-inset` / 底部留白联动以及右下角悬浮展开与停止按钮。
-- `packages/web-shell/client/App.module.css` — 新增悬浮按钮组、草稿圆点角标、运行态停止按钮样式，以及 `.bottomPanels` / `.scrollToBottomLayer` 的收起态偏移规则。
+- `packages/web-shell/client/App.module.css` — 新增悬浮按钮组、草稿圆点角标、运行态停止按钮样式、`.btwPanel` 收起态底部留白，以及 `.bottomPanels` / `.scrollToBottomLayer` 的收起态偏移规则。
+- `packages/web-shell/client/hooks/useComposerCore.ts` — 在不支持 CSS `field-sizing: content` 的浏览器上通过按元素复用的 `ResizeObserver` 在从 `display: none` 展开时重同步多行触控文本框高度。
 - `packages/web-shell/client/i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、`i18n-ru-part2.ts`、`i18n.test.ts` — 补齐 3 个新 `composerMobile.*` 文案键的四语言翻译与一致性测试。
-- `packages/web-shell/client/components/ChatEditor.test.tsx`、`packages/web-shell/client/App.test.tsx`、`packages/web-shell/client/e2e/web-shell.composer.mobile.spec.ts` — 单元测试与移动端 Playwright E2E 覆盖。
+- `packages/web-shell/client/components/ChatEditor.test.tsx`、`packages/web-shell/client/App.test.tsx`、`packages/web-shell/client/hooks/useComposerCore.mobile.dom.test.tsx`、`packages/web-shell/client/e2e/web-shell.composer.mobile.spec.ts`、`packages/web-shell/client/e2e/web-shell.followup.mobile.spec.ts` — 单元测试与移动端 Playwright E2E 覆盖。
 - `docs/design/web-shell-mobile-composer-collapse.md` 与 `docs/design/web-shell-mobile-composer-collapse.zh-CN.md` — 中英双语设计文档。
 
 ## 约束与风险

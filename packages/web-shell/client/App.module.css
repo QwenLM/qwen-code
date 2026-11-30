@@ -1022,7 +1022,7 @@
   flex-shrink: 0;
   margin: 0 auto;
   width: min(100%, var(--chat-regular-shell-width, 1040px));
-  padding: 4px 20px;
+  padding: 4px 20px calc(4px + var(--web-shell-collapsed-composer-inset, 0px));
 }
 
 .composer {
