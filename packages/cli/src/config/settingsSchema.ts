@@ -1275,11 +1275,12 @@ const SETTINGS_SCHEMA = {
       },
       customWittyPhrases: {
         type: 'array',
-        label: 'Custom Witty Phrases',
+        label: 'Custom Witty Phrases (deprecated)',
         category: 'UI',
         requiresRestart: false,
         default: [] as string[],
-        description: 'Custom witty phrases to display during loading.',
+        description:
+          'Deprecated. Rotating loading phrases have been removed, so this value is ignored. The key is still accepted so that existing settings files keep loading without an unknown-key warning.',
         showInDialog: false,
       },
       showResponseTokensPerSecond: {
@@ -1353,12 +1354,13 @@ const SETTINGS_SCHEMA = {
         properties: {
           enableLoadingPhrases: {
             type: 'boolean',
-            label: 'Enable Loading Phrases',
+            label: 'Enable Loading Phrases (deprecated)',
             category: 'UI',
-            requiresRestart: true,
-            default: true,
-            description: 'Enable loading phrases (disable for accessibility)',
-            showInDialog: true,
+            requiresRestart: false,
+            default: false,
+            description:
+              'Deprecated. Rotating loading phrases have been removed, so this value is ignored. The key is still accepted so that existing settings files keep loading without an unknown-key warning.',
+            showInDialog: false,
           },
           screenReader: {
             type: 'boolean',

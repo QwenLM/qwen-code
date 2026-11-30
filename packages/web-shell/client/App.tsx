@@ -1891,10 +1891,7 @@ export interface WebShellProps {
   /** Custom Markdown behavior for assistant content only. */
   markdown?: WebShellMarkdownCustomization;
   /**
-   * Override the witty phrases cycled while a prompt is streaming. Receives the
-   * resolved UI language; return phrases to replace the built-in defaults, an
-   * empty array to hide the phrase, or `undefined`/`null` to keep the defaults.
-   * `ui.accessibility.enableLoadingPhrases: false` hides even custom phrases.
+   * @deprecated Rotating loading phrases have been removed; this prop is ignored.
    */
   loadingPhrases?: LoadingPhrasesResolver;
   /** When provided, all toast notifications are forwarded to this callback and the built-in ToastHost is hidden. */
@@ -4076,7 +4073,6 @@ export function App({
   overscan,
   conversationSearchThreshold = 10,
   markdown,
-  loadingPhrases,
   onAgentTasksChange,
   onTranscriptChange,
   onSessionArtifactsChange,
@@ -4485,7 +4481,6 @@ export function App({
       markdownTableMode,
       overscan,
       markdown,
-      loadingPhrases,
       fileUploadEnabled,
       fileUploadDirectory,
       fileDropAction,
@@ -4530,7 +4525,6 @@ export function App({
       markdownTableMode,
       overscan,
       markdown,
-      loadingPhrases,
       fileUploadEnabled,
       fileUploadDirectory,
       fileDropAction,
@@ -16453,10 +16447,6 @@ export function App({
     workspaceSettings.find(
       (setting) => setting.key === 'ui.showResponseTokensPerSecond',
     )?.values.effective === true;
-  const enableLoadingPhrases =
-    workspaceSettings.find(
-      (setting) => setting.key === 'ui.accessibility.enableLoadingPhrases',
-    )?.values.effective !== false;
   const defaultWorktreeForNewSessions =
     workspaceSettings.find(
       (setting) => setting.key === 'worktree.defaultForNewSessions',
@@ -17179,14 +17169,8 @@ export function App({
           ...(reloadSecondary ? [reloadSecondary()] : []),
         ]);
       };
-      if (
-        streamingStateRef.current !== 'idle' ||
-        sessionHasActivePromptRef.current ||
-        isGoalGateBlocked()
-      ) {
-        blockCommand();
-        return;
-      }
+      // No turn gate here: the sessionless language route only persists
+      // settings and switches process i18n, so it cannot split a running turn.
       // Switch optimistically only when settings own the language. An explicit
       // host prop remains authoritative while a workspace value is persisted.
       // onLanguageChange persists an accepted user-scoped choice as a new host
@@ -17239,7 +17223,6 @@ export function App({
         });
     },
     [
-      blockCommand,
       handleLanguageChange,
       reloadWorkspaceSettings,
       reportError,
@@ -17251,7 +17234,6 @@ export function App({
       sessionActions,
       sessionOwnerGuard,
       sessionIsStandalone,
-      isGoalGateBlocked,
       pushToast,
       t,
     ],
@@ -17261,12 +17243,18 @@ export function App({
     async (language: string): Promise<boolean> => {
       if (sessionWriteBlocked) return false;
       const owner = { current: sessionOwnerGuard.capture() };
+      const goalBlocked = isGoalGateBlocked();
       if (
         streamingStateRef.current !== 'idle' ||
         sessionHasActivePromptRef.current ||
-        isGoalGateBlocked()
+        goalBlocked
       ) {
-        blockCommand();
+        // A Goal blocks an idle session too, and while its state hydrates, so
+        // "try again when it's idle" would name a wait that never ends.
+        pushToast(
+          'error',
+          t(goalBlocked ? 'language.outputGoalBlocked' : 'language.outputBusy'),
+        );
         return false;
       }
       // Only the language command rewrites output-language.md and refreshes
@@ -17303,13 +17291,14 @@ export function App({
       return true;
     },
     [
-      blockCommand,
       reloadWorkspaceSettings,
       reportError,
       sessionWriteBlocked,
       sendPrompt,
       sessionOwnerGuard,
       isGoalGateBlocked,
+      pushToast,
+      t,
     ],
   );
 
@@ -29564,7 +29553,6 @@ export function App({
                         sessionHasActivePrompt ? (
                           suppressFailedPromptRetryStreaming ? null : (
                             <StreamingStatus
-                              showPhrase={enableLoadingPhrases}
                               showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
                               startedAt={
                                 failedPromptRetry?.startedAt ??

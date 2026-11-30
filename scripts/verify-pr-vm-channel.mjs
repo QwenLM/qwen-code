@@ -60,14 +60,83 @@ import { validateSocketPathLength } from './verify-pr-vm-collector.mjs';
 export const INPUT_SCHEMA_VERSION = 'verify-pr-input-v1';
 export const DEFAULT_INPUT_VSOCK_PORT = 53;
 export const DEFAULT_MODEL_VSOCK_PORT = 54;
-export const DEFAULT_MAX_BUNDLE_BYTES = 128 * 1024 * 1024;
+export const DEFAULT_DEP_VSOCK_PORT = 55;
+export const DEFAULT_MAX_BUNDLE_BYTES = 512 * 1024 * 1024;
 export const DEFAULT_MAX_MANIFEST_BYTES = 256 * 1024;
 export const DEFAULT_MAX_INPUT_READS = 4;
 export const DEFAULT_COMMAND_TIMEOUT_MS = 5_000;
 export const DEFAULT_MAX_COMMAND_BYTES = 128;
+export const DEFAULT_TRANSFER_IDLE_TIMEOUT_MS = 60_000;
+export const DEFAULT_MAX_PR_BODY_CHARS = 48 * 1024;
+export const DEFAULT_MAX_PREVIOUS_REPORT_CHARS = 48 * 1024;
+export const DEFAULT_MAX_PR_COMMITS = 100;
+// Above this payload budget, `git bundle create` writes straight to the output
+// file instead of being captured in one spawnSync stdout Buffer.
+export const IN_MEMORY_BUNDLE_CAP_BYTES = 128 * 1024 * 1024;
+
+// Child-process writer for the streaming branch: it caps the file at
+// `maxBundleBytes + 1`, kills the generator once the cap is crossed, and
+// forwards generator stderr. Exit code 42 means the budget was crossed; 43
+// means the output write failed.
+const CAPPED_BUNDLE_WRITER_SOURCE = `
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const [outPath, maxText, ...gitArgs] = process.argv.slice(1);
+const max = Number(maxText);
+const out = fs.openSync(outPath, 'w', 0o600);
+const child = spawn('git', gitArgs, {
+  env: process.env,
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+let bytes = 0;
+let capped = false;
+let writeError = null;
+child.stdout.on('data', (chunk) => {
+  if (capped || writeError) return;
+  const room = max + 1 - bytes;
+  if (room <= 0) {
+    capped = true;
+    child.kill('SIGKILL');
+    return;
+  }
+  const take = chunk.length > room ? chunk.subarray(0, room) : chunk;
+  try {
+    fs.writeSync(out, take);
+    bytes += take.length;
+  } catch (error) {
+    writeError = error;
+    child.kill('SIGKILL');
+    return;
+  }
+  if (bytes > max) {
+    capped = true;
+    child.kill('SIGKILL');
+  }
+});
+child.stderr.on('data', (chunk) => process.stderr.write(chunk));
+child.on('close', (code) => {
+  try { fs.closeSync(out); } catch (error) {}
+  if (writeError) {
+    process.stderr.write('capped-writer: ' + writeError.message + '\\n');
+    process.exit(43);
+  }
+  if (capped) process.exit(42);
+  process.exit(code === 0 ? 0 : code === null ? 1 : code);
+});
+`;
 
 const HEX40 = /^[0-9a-f]{40}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,199}$/;
+const DEP_ROUTE_RE = /^[a-z][a-z0-9-]{0,31}$/;
+const PR_CONTEXT_ALLOWED_KEYS = new Set([
+  'number',
+  'title',
+  'body',
+  'author',
+  'commits',
+  'previousReport',
+]);
 const PYTHON_ONLY_BLANKS = new Set([
   '\u001c',
   '\u001d',
@@ -200,6 +269,7 @@ export function createRoundInputBundle({
   headRefOid,
   outPath,
   maxBundleBytes = DEFAULT_MAX_BUNDLE_BYTES,
+  inMemoryBundleCapBytes = IN_MEMORY_BUNDLE_CAP_BYTES,
 }) {
   if (typeof repoDir !== 'string' || repoDir.trim() === '') {
     throw new Error('repoDir must be a non-empty path');
@@ -210,6 +280,14 @@ export function createRoundInputBundle({
   assertHex40('baseRefOid', baseRefOid);
   assertHex40('headRefOid', headRefOid);
   assertPositiveSafeInt('maxBundleBytes', maxBundleBytes);
+  if (
+    !Number.isSafeInteger(inMemoryBundleCapBytes) ||
+    inMemoryBundleCapBytes < 0
+  ) {
+    throw new Error(
+      'inMemoryBundleCapBytes must be a non-negative safe integer',
+    );
+  }
 
   try {
     const existing = lstatSync(outPath);
@@ -260,24 +338,67 @@ export function createRoundInputBundle({
       join(scratchBare, 'refs', 'verify', 'head'),
       `${headRefOid}\n`,
     );
-    const bundleBytes = runHardenedGit(
-      [
-        '--git-dir',
-        scratchBare,
-        'bundle',
-        'create',
-        '-',
-        'refs/verify/base',
-        'refs/verify/head',
-      ],
-      // Bound stderr within the total spawnSync cap without enlarging the payload.
-      {
+    const bundleArgs = [
+      '--git-dir',
+      scratchBare,
+      'bundle',
+      'create',
+      '-',
+      'refs/verify/base',
+      'refs/verify/head',
+    ];
+    if (maxBundleBytes <= inMemoryBundleCapBytes) {
+      const bundleBytes = runHardenedGit(bundleArgs, {
+        // Bound stderr within the total spawnSync cap without enlarging the
+        // payload.
         maxBuffer: maxBundleBytes + 64 * 1024,
         payloadLimit: maxBundleBytes,
         encoding: null,
-      },
-    );
-    writeFileSync(tmpOut, bundleBytes, { mode: 0o600 });
+      });
+      writeFileSync(tmpOut, bundleBytes, { mode: 0o600 });
+    } else {
+      // Stream through a capped child: the writer stops at maxBundleBytes + 1
+      // and kills the generator, so transient disk use is bounded by the
+      // budget instead of the produced bundle. Exit 42 lets the explicit size
+      // check below raise the public budget error.
+      const res = spawnSync(
+        process.execPath,
+        [
+          '-e',
+          CAPPED_BUNDLE_WRITER_SOURCE,
+          tmpOut,
+          String(maxBundleBytes),
+          ...HARDENED_GIT_PREFIX,
+          ...bundleArgs,
+        ],
+        {
+          env: {
+            ...process.env,
+            GIT_TERMINAL_PROMPT: '0',
+            GIT_CONFIG_NOSYSTEM: '1',
+          },
+          stdio: ['ignore', 'ignore', 'pipe'],
+          encoding: 'utf8',
+          maxBuffer: 64 * 1024,
+        },
+      );
+      if (res.error) {
+        if (res.error.code === 'ENOBUFS') {
+          const error = new Error(
+            `ENOBUFS: bundle size or diagnostic output exceeds allowed range (1..${maxBundleBytes})`,
+          );
+          error.cause = res.error;
+          error.code = res.error.code;
+          throw error;
+        }
+        throw res.error;
+      }
+      if (res.status !== 0 && res.status !== 42) {
+        throw new Error(
+          `git bundle failed (exit ${res.status}): ${String(res.stderr || '').trim()}`,
+        );
+      }
+    }
     chmodSync(tmpOut, 0o600);
     const { digest, bytes } = sha256FileChunked(tmpOut);
     if (bytes === 0 || bytes > maxBundleBytes) {
@@ -314,6 +435,229 @@ export function createRoundInputBundle({
   }
 }
 
+function truncateWithMarker(text, maxBytes) {
+  if (typeof text !== 'string') return '';
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  const suffix = '\n...[truncated]';
+  const suffixBytes = Buffer.byteLength(suffix, 'utf8');
+  const keepBytes = Math.max(0, maxBytes - suffixBytes);
+  // Slice on UTF-8 byte budget without splitting a surrogate pair or multi-byte char.
+  let used = 0;
+  let endIdx = 0;
+  for (const ch of text) {
+    const chBytes = Buffer.byteLength(ch, 'utf8');
+    if (used + chBytes > keepBytes) break;
+    used += chBytes;
+    endIdx += ch.length;
+  }
+  return `${text.slice(0, endIdx)}${suffix}`;
+}
+
+/**
+ * Extracts only guest-safe PR metadata fields from a host context snapshot,
+ * stripping host-only fields (such as `trustClassification`,
+ * `executionApproval`, and host paths) and bounding large prose payloads.
+ */
+export function sanitizePrContextForGuest(
+  snapshot,
+  {
+    previousReport = null,
+    maxBodyChars = DEFAULT_MAX_PR_BODY_CHARS,
+    maxPreviousReportChars = DEFAULT_MAX_PREVIOUS_REPORT_CHARS,
+    maxCommits = DEFAULT_MAX_PR_COMMITS,
+  } = {},
+) {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    throw new Error('context snapshot must be an object');
+  }
+  assertPositiveSafeInt('maxBodyChars', maxBodyChars);
+  assertPositiveSafeInt('maxPreviousReportChars', maxPreviousReportChars);
+  assertPositiveSafeInt('maxCommits', maxCommits);
+
+  const out = {};
+  const rawNumber = snapshot.number ?? snapshot.pr;
+  if (Number.isSafeInteger(rawNumber) && rawNumber > 0) {
+    out.number = rawNumber;
+  }
+  if (typeof snapshot.title === 'string') {
+    out.title = truncateWithMarker(snapshot.title, 2048);
+  }
+  if (typeof snapshot.body === 'string') {
+    out.body = truncateWithMarker(snapshot.body, maxBodyChars);
+  }
+  if (typeof snapshot.author === 'string') {
+    out.author = snapshot.author.slice(0, 256);
+  } else if (
+    snapshot.author &&
+    typeof snapshot.author === 'object' &&
+    !Array.isArray(snapshot.author) &&
+    typeof snapshot.author.login === 'string'
+  ) {
+    out.author = { login: snapshot.author.login.slice(0, 256) };
+  }
+  if (Array.isArray(snapshot.commits)) {
+    const commits = [];
+    for (const item of snapshot.commits.slice(0, maxCommits)) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const oid =
+        typeof item.oid === 'string'
+          ? item.oid.slice(0, 64)
+          : typeof item.sha === 'string'
+            ? item.sha.slice(0, 64)
+            : '';
+      const rawHeadline =
+        typeof item.messageHeadline === 'string'
+          ? item.messageHeadline
+          : typeof item.message === 'string'
+            ? item.message.split(/\r?\n/, 1)[0]
+            : '';
+      if (oid || rawHeadline) {
+        commits.push({
+          oid,
+          messageHeadline: rawHeadline.slice(0, 512),
+        });
+      }
+    }
+    out.commits = commits;
+  }
+  const rawPrev =
+    typeof previousReport === 'string'
+      ? previousReport
+      : typeof snapshot.previousReport === 'string'
+        ? snapshot.previousReport
+        : null;
+  if (rawPrev !== null) {
+    out.previousReport = truncateWithMarker(rawPrev, maxPreviousReportChars);
+  }
+  return out;
+}
+
+function validatePrContextObject(prContext, onInvalid) {
+  if (!prContext || typeof prContext !== 'object' || Array.isArray(prContext)) {
+    onInvalid('prContext');
+  }
+  const normalized = {};
+  for (const key of Object.keys(prContext)) {
+    if (FORBIDDEN_MANIFEST_KEYS.has(key)) {
+      throw new Error(
+        `refusing to embed forbidden secret field ${JSON.stringify(key)} in guest manifest`,
+      );
+    }
+    if (!PR_CONTEXT_ALLOWED_KEYS.has(key)) {
+      onInvalid(`prContext.${key}`);
+    }
+  }
+  if (prContext.number !== undefined) {
+    if (!Number.isSafeInteger(prContext.number) || prContext.number <= 0) {
+      onInvalid('prContext.number');
+    }
+    normalized.number = prContext.number;
+  }
+  if (prContext.title !== undefined) {
+    if (typeof prContext.title !== 'string') onInvalid('prContext.title');
+    normalized.title = prContext.title;
+  }
+  if (prContext.body !== undefined) {
+    if (typeof prContext.body !== 'string') onInvalid('prContext.body');
+    normalized.body = prContext.body;
+  }
+  if (prContext.author !== undefined) {
+    if (typeof prContext.author === 'string') {
+      normalized.author = prContext.author;
+    } else if (
+      prContext.author &&
+      typeof prContext.author === 'object' &&
+      !Array.isArray(prContext.author) &&
+      Object.keys(prContext.author).every((k) => k === 'login') &&
+      typeof prContext.author.login === 'string'
+    ) {
+      normalized.author = { login: prContext.author.login };
+    } else {
+      onInvalid('prContext.author');
+    }
+  }
+  if (prContext.commits !== undefined) {
+    if (
+      !Array.isArray(prContext.commits) ||
+      prContext.commits.length > DEFAULT_MAX_PR_COMMITS
+    ) {
+      onInvalid('prContext.commits');
+    }
+    normalized.commits = prContext.commits.map((entry) => {
+      if (
+        !entry ||
+        typeof entry !== 'object' ||
+        Array.isArray(entry) ||
+        Object.keys(entry).some(
+          (k) => k !== 'oid' && k !== 'messageHeadline',
+        ) ||
+        typeof entry.oid !== 'string' ||
+        typeof entry.messageHeadline !== 'string'
+      ) {
+        onInvalid('prContext.commits');
+      }
+      return { oid: entry.oid, messageHeadline: entry.messageHeadline };
+    });
+  }
+  if (prContext.previousReport !== undefined) {
+    if (typeof prContext.previousReport !== 'string') {
+      onInvalid('prContext.previousReport');
+    }
+    normalized.previousReport = prContext.previousReport;
+  }
+  return normalized;
+}
+
+function validateDepGatewayObject(depGateway, onInvalid) {
+  if (
+    !depGateway ||
+    typeof depGateway !== 'object' ||
+    Array.isArray(depGateway)
+  ) {
+    onInvalid('depGateway');
+  }
+  for (const key of Object.keys(depGateway)) {
+    if (FORBIDDEN_MANIFEST_KEYS.has(key)) {
+      throw new Error(
+        `refusing to embed forbidden secret field ${JSON.stringify(key)} in guest manifest`,
+      );
+    }
+    if (!['port', 'token', 'nonce', 'routes'].includes(key)) {
+      onInvalid(`depGateway.${key}`);
+    }
+  }
+  assertPositiveSafeInt('depGateway.port', depGateway.port);
+  if (depGateway.port > 0xfffffffe) onInvalid('depGateway.port');
+  for (const key of ['token', 'nonce']) {
+    if (
+      typeof depGateway[key] !== 'string' ||
+      isBlankCredential(depGateway[key])
+    ) {
+      onInvalid(`depGateway.${key}`);
+    }
+  }
+  if (
+    !Array.isArray(depGateway.routes) ||
+    depGateway.routes.length === 0 ||
+    depGateway.routes.length > 16
+  ) {
+    onInvalid('depGateway.routes');
+  }
+  const routes = [];
+  for (const r of depGateway.routes) {
+    if (!matchesExactPattern(DEP_ROUTE_RE, r)) {
+      onInvalid('depGateway.routes');
+    }
+    routes.push(r);
+  }
+  return {
+    port: depGateway.port,
+    token: depGateway.token,
+    nonce: depGateway.nonce,
+    routes,
+  };
+}
+
 /**
  * Builds the canonical read-only input manifest delivered to the guest over
  * vsock port 53. Rejects any accidental upstream secret fields.
@@ -327,7 +671,9 @@ export function buildInputManifest({
   bundleSha256,
   bundleBytes,
   modelProxy = null,
+  depGateway = null,
   entropyHex = null,
+  prContext = null,
 }) {
   if (!matchesExactPattern(/^[A-Za-z0-9._-]{1,32}$/, runId)) {
     throw new Error('runId must match /^[A-Za-z0-9._-]{1,32}$/');
@@ -377,6 +723,28 @@ export function buildInputManifest({
       token: modelProxy.token,
       nonce: modelProxy.nonce,
     };
+    if (modelProxy.model !== undefined && modelProxy.model !== null) {
+      if (!matchesExactPattern(MODEL_ID_RE, modelProxy.model)) {
+        throw new Error(
+          'modelProxy.model must be a single-line model identifier',
+        );
+      }
+      safeModelProxy.model = modelProxy.model;
+    }
+  }
+
+  let safeDepGateway = null;
+  if (depGateway !== null && depGateway !== undefined) {
+    safeDepGateway = validateDepGatewayObject(depGateway, (field) => {
+      throw new Error(`invalid ${field}`);
+    });
+  }
+
+  let safePrContext = null;
+  if (prContext !== null && prContext !== undefined) {
+    safePrContext = validatePrContextObject(prContext, (field) => {
+      throw new Error(`invalid ${field}`);
+    });
   }
 
   const manifest = {
@@ -390,6 +758,8 @@ export function buildInputManifest({
     bundleBytes,
     entropyHex: entropy,
     modelProxy: safeModelProxy,
+    ...(safeDepGateway !== null ? { depGateway: safeDepGateway } : {}),
+    ...(safePrContext !== null ? { prContext: safePrContext } : {}),
   };
   const manifestBytes = Buffer.from(
     `${JSON.stringify(manifest, null, 2)}\n`,
@@ -461,11 +831,13 @@ export function startInputServer({
   vmmGid = null,
   maxReads = DEFAULT_MAX_INPUT_READS,
   commandTimeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
+  transferIdleTimeoutMs = DEFAULT_TRANSFER_IDLE_TIMEOUT_MS,
   maxCommandBytes = DEFAULT_MAX_COMMAND_BYTES,
   maxConcurrent = 4,
 }) {
   assertPositiveSafeInt('maxReads', maxReads);
   assertPositiveSafeInt('commandTimeoutMs', commandTimeoutMs);
+  assertPositiveSafeInt('transferIdleTimeoutMs', transferIdleTimeoutMs);
   assertPositiveSafeInt('maxCommandBytes', maxCommandBytes);
   assertPositiveSafeInt('maxConcurrent', maxConcurrent);
   if (
@@ -572,19 +944,49 @@ export function startInputServer({
   let socketIdentity = null;
   let closed = false;
 
+  // Drain unread client bytes so close() never turns into an RST, and force a
+  // full close shortly after the write side flushes: Apple VZ / vfkit vsock
+  // bridges do not forward a one-way SHUT_WR half-close as guest EOF.
+  const scheduleCloseAfterFinish = (socket) => {
+    socket.resume();
+    let guard = null;
+    const armDestroy = () => {
+      if (socket.destroyed) return;
+      guard = setTimeout(() => {
+        if (!socket.destroyed) socket.destroy();
+      }, 150);
+      guard.unref?.();
+    };
+    socket.once('close', () => {
+      socket.off('finish', armDestroy);
+      if (guard) clearTimeout(guard);
+    });
+    if (socket.writableFinished) {
+      armDestroy();
+    } else {
+      socket.once('finish', armDestroy);
+    }
+  };
+
+  // Bounds a peer that stops draining: the command timer is cleared before the
+  // response starts, and the forced close above is gated on `finish`, which a
+  // backpressured stream never reaches. Node resets this idle timer on I/O, so
+  // a slow-but-progressing transfer is not cut.
+  const armTransferIdleTimeout = (socket) => {
+    socket.setTimeout(transferIdleTimeoutMs, () => {
+      socket.setTimeout(0);
+      if (!socket.destroyed) socket.destroy();
+    });
+  };
+
   // Flush the rejection message cleanly before closing so the kernel does not
   // turn unread client bytes into an immediate RST/EPIPE. Release the
   // concurrency slot immediately so a half-closed socket cannot falsely reject
   // the next sequential request under maxConcurrent=1.
   const endAndClose = (socket, message) => {
     inFlightSockets.delete(socket);
-    socket.resume();
     socket.end(message);
-    const guard = setTimeout(() => {
-      if (!socket.destroyed) socket.destroy();
-    }, 150);
-    guard.unref?.();
-    socket.once('close', () => clearTimeout(guard));
+    scheduleCloseAfterFinish(socket);
   };
 
   const createPinnedBundleStream = (fd, totalBytes) => {
@@ -623,7 +1025,7 @@ export function startInputServer({
     });
   };
 
-  const server = net.createServer((socket) => {
+  const server = net.createServer({ allowHalfOpen: true }, (socket) => {
     openSockets.add(socket);
     socket.once('error', () => {
       inFlightSockets.delete(socket);
@@ -651,6 +1053,7 @@ export function startInputServer({
 
     const finish = () => {
       clearTimeout(timer);
+      socket.setTimeout(0);
       inFlightSockets.delete(socket);
       openSockets.delete(socket);
     };
@@ -662,6 +1065,12 @@ export function startInputServer({
       stats[statKey] += 1;
       endAndClose(socket, `ERR ${code}\n`);
     };
+
+    socket.once('end', () => {
+      if (!handled) {
+        reject('unexpected-eof', 'rejectedInvalid');
+      }
+    });
 
     socket.on('data', (chunk) => {
       if (handled) return;
@@ -695,10 +1104,12 @@ export function startInputServer({
 
       if (line === 'GET manifest') {
         stats.servedManifest += 1;
+        armTransferIdleTimeout(socket);
         socket.write(`OK ${encodedManifest.length}\n`);
         socket.end(encodedManifest, () => {
           inFlightSockets.delete(socket);
         });
+        scheduleCloseAfterFinish(socket);
         return;
       }
 
@@ -734,6 +1145,7 @@ export function startInputServer({
           return;
         }
         stats.servedBundle += 1;
+        armTransferIdleTimeout(socket);
         socket.write(`OK ${fdStat.size}\n`);
         const rs = createPinnedBundleStream(bundleFd, fdStat.size);
         rs.on('end', () => {
@@ -746,6 +1158,7 @@ export function startInputServer({
         socket.on('close', () => {
           rs.destroy();
         });
+        scheduleCloseAfterFinish(socket);
         rs.pipe(socket);
         return;
       }
@@ -989,6 +1402,8 @@ function assertInputManifestShape(manifest) {
     'bundleBytes',
     'entropyHex',
     'modelProxy',
+    'depGateway',
+    'prContext',
   ]);
   if (Object.keys(manifest).some((key) => !allowed.has(key))) {
     invalid('unknown-field');
@@ -1023,7 +1438,7 @@ function assertInputManifestShape(manifest) {
     }
     if (
       Object.keys(proxy).some(
-        (key) => !['port', 'basePath', 'token', 'nonce'].includes(key),
+        (key) => !['port', 'basePath', 'token', 'nonce', 'model'].includes(key),
       )
     ) {
       invalid('modelProxy');
@@ -1036,6 +1451,18 @@ function assertInputManifestShape(manifest) {
     assertPositiveSafeInt('modelProxy.port', proxy.port);
     const basePath = proxy.basePath ?? '';
     if (typeof basePath !== 'string') invalid('modelProxy.basePath');
+    if (
+      proxy.model !== undefined &&
+      !matchesExactPattern(MODEL_ID_RE, proxy.model)
+    ) {
+      invalid('modelProxy.model');
+    }
+  }
+  if (manifest.depGateway !== undefined) {
+    validateDepGatewayObject(manifest.depGateway, invalid);
+  }
+  if (manifest.prContext !== undefined) {
+    validatePrContextObject(manifest.prContext, invalid);
   }
 }
 
