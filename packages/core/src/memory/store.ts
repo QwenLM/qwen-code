@@ -23,11 +23,15 @@ import {
   AUTO_MEMORY_INDEX_FILENAME,
   AUTO_MEMORY_METADATA_FILENAME,
   getAutoMemoryRoot,
+  getLegacyWorkspaceProjectMemoryRoot,
+  getMemoryBaseDir,
   getMemoryRootTrustedAnchor,
+  getWorkspaceProjectMemoryRoot,
   getUserAutoMemoryIndexPath,
   getUserAutoMemoryRoot,
   type ProjectMemoryOwner,
 } from './paths.js';
+import { realpathNearestExisting } from '../utils/paths.js';
 import { resolveTrustedMemoryRoot } from './trusted-memory-filesystem.js';
 import {
   AUTO_MEMORY_SCHEMA_VERSION,
@@ -182,6 +186,19 @@ export async function readAutoMemoryIndexWithStats(
 ): Promise<AutoMemoryIndexRead | null> {
   const root = getAutoMemoryRoot(projectRoot, owner);
   const anchor = getMemoryRootTrustedAnchor(root, owner);
+  // The new key normally has no index yet, but the project may already have
+  // been scaffolded under it. Looking at the index alone means a half-migrated
+  // root cannot mask the legacy memories.
+  if (
+    !owner &&
+    process.env['QWEN_CODE_MEMORY_LOCAL'] !== '1' &&
+    !(await readMemoryIndexWithStats(
+      path.join(root, AUTO_MEMORY_INDEX_FILENAME),
+    ))
+  ) {
+    const legacy = await readLegacyProjectMemoryIndex(projectRoot);
+    if (legacy) return legacy;
+  }
   await recoverProjectMemoryIndex(root, owner).catch((error: unknown) => {
     debugLogger.warn('Failed to repair the project memory index:', error);
   });
@@ -192,6 +209,36 @@ export async function readAutoMemoryIndexWithStats(
         true,
       )
     : null;
+}
+
+/**
+ * Reads a memory index written under the pre-injective `sanitizeCwd` key.
+ * The fallback is read-only: the first managed write lands in the new root, and
+ * `migrate-worktree-memory <old checkout>` carries the rest over.
+ */
+async function readLegacyProjectMemoryIndex(
+  projectRoot: string,
+): Promise<AutoMemoryIndexRead | null> {
+  const memoryBaseDir = getMemoryBaseDir();
+  const legacy = getLegacyWorkspaceProjectMemoryRoot(
+    projectRoot,
+    memoryBaseDir,
+  );
+  if (!legacy) return null;
+  const anchor = realpathNearestExisting(memoryBaseDir);
+  const trustedRoot = await resolveTrustedMemoryRoot(legacy, anchor);
+  const read = trustedRoot
+    ? await readMemoryIndexWithStats(
+        path.join(trustedRoot, AUTO_MEMORY_INDEX_FILENAME),
+        true,
+      )
+    : null;
+  if (read) {
+    debugLogger.info(
+      `Read project memory ${projectRoot} from its pre-injective legacy directory ${legacy}; /memory migrate-worktree <projectRoot> moves it to ${getWorkspaceProjectMemoryRoot(projectRoot, memoryBaseDir)}.`,
+    );
+  }
+  return read;
 }
 
 /**

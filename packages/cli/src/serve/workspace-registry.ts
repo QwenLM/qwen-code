@@ -7,8 +7,8 @@
 import * as path from 'node:path';
 import { getMemoryBaseDir } from '@qwen-code/qwen-code-core/memory/paths.js';
 import {
+  getProjectKey,
   realpathNearestExisting,
-  sanitizeCwd,
 } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
   SessionNotFoundError,
@@ -104,7 +104,8 @@ function sameRuntimeDirectory(left: string, right: string): boolean {
 }
 
 function workspaceMemoryKey(workspaceCwd: string): string {
-  const encoded = sanitizeCwd(workspaceCwd);
+  // Must mirror the project-memory directory name (see `getProjectKey`).
+  const encoded = getProjectKey(workspaceCwd);
   // A case-insensitive macOS volume can alias keys before either exists.
   return process.platform === 'darwin' ? encoded.toLowerCase() : encoded;
 }

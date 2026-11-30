@@ -24,7 +24,7 @@ import { runSideQuery } from '../utils/sideQuery.js';
 import {
   AUTO_MEMORY_INDEX_FILENAME,
   AUTO_MEMORY_PINNED_DIRNAME,
-  getWorkspaceProjectMemoryRoot,
+  getReadableProjectMemoryRoots,
 } from './paths.js';
 import { commitProjectMemoryWrites } from './project-write.js';
 import {
@@ -181,7 +181,9 @@ export async function prepareWorktreeMemoryMigration(
         'Provide a non-symlink old checkout or project memory directory.',
       );
     }
-    source = getWorkspaceProjectMemoryRoot(provided, base);
+    // A checkout named by path predates the injective key; pick whichever root
+    // holds an index so pre-injective memories are the ones migrated.
+    [source] = getReadableProjectMemoryRoots(provided, base);
   }
   const realSource = resolveLibraryPath(base, realBase, source);
   const realTarget = resolveLibraryPath(base, realBase, target);

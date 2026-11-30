@@ -26,7 +26,7 @@ import {
   readAutoMemoryIndexWithStats,
 } from './store.js';
 import { Storage } from '../config/storage.js';
-import { sanitizeCwd } from '../utils/paths.js';
+import { getProjectKey } from '../utils/paths.js';
 
 const ENV_KEYS = [
   'QWEN_CODE_MEMORY_LOCAL',
@@ -48,9 +48,18 @@ function resetMemoryState() {
   }
 }
 
-/** `<base>/projects/<sanitized dir>/memory`, the managed memory root. */
+/** `<base>/projects/<project key>/memory`, the managed memory root. */
 const managedRoot = (base: string, dir: string) =>
-  path.join(base, 'projects', sanitizeCwd(dir), 'memory');
+  path.join(base, 'projects', getProjectKey(dir), 'memory');
+
+/** The pre-injective `<base>/projects/<sanitizeCwd dir>/memory` root. */
+const legacyRoot = (base: string, dir: string) =>
+  path.join(
+    base,
+    'projects',
+    path.resolve(dir).replace(/[^a-zA-Z0-9]/g, '-'),
+    'memory',
+  );
 
 describe('auto-memory storage scaffold', () => {
   let tempDir: string;
@@ -286,6 +295,56 @@ describe('auto-memory storage scaffold', () => {
 
   it('returns null when the auto-memory index does not exist yet', async () => {
     await expect(readAutoMemoryIndex(projectRoot)).resolves.toBeNull();
+  });
+
+  it('gives sibling CJK workspaces distinct memory roots', async () => {
+    const runtimeDir = useRuntimeDir();
+    const [repo] = await makeCheckout('过山车', '热气球');
+    const coaster = path.join(repo, 'workspaces', '过山车');
+    const balloon = path.join(repo, 'workspaces', '热气球');
+
+    expect(legacyRoot(runtimeDir, coaster)).toBe(
+      legacyRoot(runtimeDir, balloon),
+    );
+    expect(getAutoMemoryRoot(coaster)).not.toBe(getAutoMemoryRoot(balloon));
+  });
+
+  it('reads pre-injective memories from the legacy root as a fallback', async () => {
+    const runtimeDir = useRuntimeDir();
+    const legacyIndex = path.join(
+      legacyRoot(runtimeDir, projectRoot),
+      'MEMORY.md',
+    );
+    await fs.mkdir(path.dirname(legacyIndex), { recursive: true });
+    await fs.writeFile(legacyIndex, '# Legacy\n\n- keep me\n', 'utf-8');
+
+    await expect(readAutoMemoryIndex(projectRoot)).resolves.toBe(
+      '# Legacy\n\n- keep me\n',
+    );
+    await expect(fs.stat(getAutoMemoryRoot(projectRoot))).rejects.toMatchObject(
+      { code: 'ENOENT' },
+    );
+
+    await ensureAutoMemoryScaffold(projectRoot);
+
+    expect(await readIndex()).toBe(createDefaultAutoMemoryIndex());
+    await expect(fs.readFile(legacyIndex, 'utf-8')).resolves.toBe(
+      '# Legacy\n\n- keep me\n',
+    );
+  });
+
+  it('prefers the current root once it has an index', async () => {
+    const runtimeDir = useRuntimeDir();
+    const legacyIndex = path.join(
+      legacyRoot(runtimeDir, projectRoot),
+      'MEMORY.md',
+    );
+    await fs.mkdir(path.dirname(legacyIndex), { recursive: true });
+    await fs.writeFile(legacyIndex, '# Legacy\n', 'utf-8');
+    await ensureAutoMemoryScaffold(projectRoot);
+    await writeIndex('# Current\n');
+
+    await expect(readAutoMemoryIndex(projectRoot)).resolves.toBe('# Current\n');
   });
 
   it('reads the managed auto-memory index after scaffold creation', async () => {

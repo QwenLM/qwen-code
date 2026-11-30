@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { Storage } from '../config/storage.js';
 import {
   QWEN_DIR,
+  getProjectKey,
   isSubpath,
   realpathNearestExisting,
   resolvePath,
@@ -99,9 +100,46 @@ export function getWorkspaceProjectMemoryRoot(
   return path.join(
     memoryBaseDir,
     'projects',
+    getProjectKey(projectRoot),
+    AUTO_MEMORY_DIRNAME,
+  );
+}
+
+/**
+ * Pre-injective memory root, keyed by `sanitizeCwd` alone. Read fallback only,
+ * so memories written before `getProjectKey` are not orphaned.
+ */
+export function getLegacyWorkspaceProjectMemoryRoot(
+  projectRoot: string,
+  memoryBaseDir: string,
+): string | null {
+  const legacy = path.join(
+    memoryBaseDir,
+    'projects',
     sanitizeCwd(path.resolve(projectRoot)),
     AUTO_MEMORY_DIRNAME,
   );
+  return legacy === getWorkspaceProjectMemoryRoot(projectRoot, memoryBaseDir)
+    ? null
+    : legacy;
+}
+
+/**
+ * Where reads should look for a project's memory: the current injective root
+ * first, then the legacy sanitized root when it still holds an index file.
+ */
+export function getReadableProjectMemoryRoots(
+  projectRoot: string,
+  memoryBaseDir: string,
+): string[] {
+  const current = getWorkspaceProjectMemoryRoot(projectRoot, memoryBaseDir);
+  const legacy = getLegacyWorkspaceProjectMemoryRoot(
+    projectRoot,
+    memoryBaseDir,
+  );
+  return legacy && fs.existsSync(path.join(legacy, AUTO_MEMORY_INDEX_FILENAME))
+    ? [current, legacy]
+    : [current];
 }
 
 export function getAutoMemoryRoot(
