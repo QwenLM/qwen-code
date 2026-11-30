@@ -1,0 +1,196 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { isEntryPoint } from './entry-point.js';
+
+const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+
+// Single source of truth shared by verify-pr-prepare.mjs and the CI
+// publish-verify sparse checkout (`scripts/lib/` is materialized without
+// transitive watch-state/watch-gate modules).
+export const REVIEW_STATE_QUERY =
+  'query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100) { nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } reviews(last: 100) { totalCount nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } comments(last: 100) { totalCount nodes { createdAt updatedAt url body author { login } authorAssociation isMinimized } } reviewThreads(first: 50, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated path line originalLine comments(first: 50) { totalCount nodes { createdAt url body author { login } authorAssociation originalCommit { oid } pullRequestReview { url } } } } } } } }';
+
+/**
+ * Reshapes `gh api graphql --paginate --slurp` pages of REVIEW_STATE_QUERY into
+ * the review state a round reads: every review thread, resolved ones included
+ * (resolving is the author's claim, not a measurement), each reviewer's
+ * standing CHANGES_REQUESTED review, non-empty formal review bodies from
+ * OWNER/MEMBER/COLLABORATOR reviewers across all review states (including
+ * COMMENTED and APPROVED), and non-minimized top-level PR comments from
+ * OWNER/MEMBER/COLLABORATOR reviewers. Returns null when the pages do not match
+ * that query's shape.
+ */
+export function reviewState(pages) {
+  if (!Array.isArray(pages) || pages.length === 0) return null;
+  const isObject = (value) =>
+    value !== null && typeof value === 'object' && !Array.isArray(value);
+  const isObjectOrNull = (value) => value == null || isObject(value);
+  const pulls = pages.map((page) => page?.data?.repository?.pullRequest);
+  if (
+    pulls.some(
+      (pull) =>
+        !isObject(pull) ||
+        !Array.isArray(pull?.reviewThreads?.nodes) ||
+        !Array.isArray(pull?.latestOpinionatedReviews?.nodes) ||
+        !Array.isArray(pull?.reviews?.nodes) ||
+        !Array.isArray(pull?.comments?.nodes) ||
+        !pull.latestOpinionatedReviews.nodes.every(
+          (review) =>
+            isObject(review) &&
+            isObjectOrNull(review.author) &&
+            isObjectOrNull(review.commit),
+        ) ||
+        !pull.reviews.nodes.every(
+          (review) =>
+            isObject(review) &&
+            isObjectOrNull(review.author) &&
+            isObjectOrNull(review.commit),
+        ) ||
+        !pull.comments.nodes.every(
+          (comment) => isObject(comment) && isObjectOrNull(comment.author),
+        ) ||
+        !pull.reviewThreads.nodes.every(
+          (thread) =>
+            isObject(thread) &&
+            Array.isArray(thread.comments?.nodes) &&
+            thread.comments.nodes.every(
+              (comment) =>
+                isObject(comment) &&
+                isObjectOrNull(comment.author) &&
+                isObjectOrNull(comment.originalCommit) &&
+                isObjectOrNull(comment.pullRequestReview),
+            ),
+        ),
+    )
+  ) {
+    return null;
+  }
+  const who = (node) => ({
+    author: node.author?.login ?? null,
+    association: node.authorAssociation ?? null,
+  });
+  return {
+    threads: pulls
+      .flatMap((pull) => pull.reviewThreads.nodes)
+      .map((thread) => ({
+        resolved: thread.isResolved ?? null,
+        outdated: thread.isOutdated ?? null,
+        path: thread.path ?? null,
+        line: thread.line ?? null,
+        originalLine: thread.originalLine ?? null,
+        commentCount: thread.comments.totalCount ?? null,
+        comments: thread.comments.nodes.map((comment) => ({
+          ...who(comment),
+          createdAt: comment.createdAt ?? null,
+          url: comment.url ?? null,
+          review: comment.pullRequestReview?.url ?? null,
+          commit: comment.originalCommit?.oid ?? null,
+          body: comment.body ?? null,
+        })),
+      })),
+    changeRequests: pulls[0].latestOpinionatedReviews.nodes
+      .filter((review) => review.state === 'CHANGES_REQUESTED')
+      .map((review) => ({
+        ...who(review),
+        submittedAt: review.submittedAt ?? null,
+        commit: review.commit?.oid ?? null,
+        url: review.url ?? null,
+        body: review.body ?? null,
+      })),
+    reviewCount: pulls[0].reviews.totalCount ?? null,
+    reviewBodies: pulls[0].reviews.nodes
+      .filter(
+        (review) =>
+          MAINTAINER_ASSOCIATIONS.has(review.authorAssociation) &&
+          typeof review.body === 'string' &&
+          review.body.trim() !== '',
+      )
+      .map((review) => ({
+        ...who(review),
+        state: review.state ?? null,
+        submittedAt: review.submittedAt ?? null,
+        commit: review.commit?.oid ?? null,
+        url: review.url ?? null,
+        body: review.body,
+      })),
+    issueCommentCount: pulls[0].comments.totalCount ?? null,
+    issueComments: pulls[0].comments.nodes
+      .filter(
+        (comment) =>
+          !comment.isMinimized &&
+          MAINTAINER_ASSOCIATIONS.has(comment.authorAssociation),
+      )
+      .map((comment) => ({
+        ...who(comment),
+        createdAt: comment.createdAt ?? null,
+        updatedAt: comment.updatedAt ?? null,
+        url: comment.url ?? null,
+        body: comment.body ?? null,
+      })),
+  };
+}
+
+/**
+ * Fetches live PR review state via `gh` and writes digest-bound host snapshots
+ * (`pr.json`, `pr.sha256`, and on success `review-threads.json` +
+ * `review-threads.sha256`) for the CI publish-verify lane. On fetch failure
+ * writes `reviewSha256: null` so the checker fails closed on `merge-ready`.
+ */
+export function writePublishReviewContext(outDir, repo, prNumber, headOid) {
+  mkdirSync(outDir, { recursive: true });
+  const [owner, name] = String(repo).split('/');
+  const pr = Number(prNumber);
+  let reviewSha256 = null;
+  try {
+    const raw = execFileSync(
+      'gh',
+      [
+        'api',
+        'graphql',
+        '--paginate',
+        '--slurp',
+        '-f',
+        `owner=${owner}`,
+        '-f',
+        `name=${name}`,
+        '-F',
+        `number=${pr}`,
+        '-f',
+        `query=${REVIEW_STATE_QUERY}`,
+      ],
+      { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+    );
+    const state = reviewState(JSON.parse(raw));
+    if (state) {
+      const revText = `${JSON.stringify(state, null, 2)}\n`;
+      writeFileSync(`${outDir}/review-threads.json`, revText);
+      reviewSha256 = createHash('sha256').update(revText, 'utf8').digest('hex');
+      writeFileSync(`${outDir}/review-threads.sha256`, `${reviewSha256}\n`);
+    }
+  } catch {
+    reviewSha256 = null;
+  }
+  const ctxText = `${JSON.stringify({ repo, pr, headRefOid: headOid, reviewSha256 }, null, 2)}\n`;
+  const ctxSha = createHash('sha256').update(ctxText, 'utf8').digest('hex');
+  writeFileSync(`${outDir}/pr.json`, ctxText);
+  writeFileSync(`${outDir}/pr.sha256`, `${ctxSha}\n`);
+  return { ctxSha, reviewSha256 };
+}
+
+if (isEntryPoint(import.meta.url, process.argv[1])) {
+  const [outDir, repo, prStr, headOid] = process.argv.slice(2);
+  if (!outDir || !repo || !prStr || !headOid) {
+    process.stderr.write(
+      'usage: verify-pr-review-state.js <outDir> <owner/repo> <pr> <headOid>\n',
+    );
+    process.exit(2);
+  }
+  writePublishReviewContext(outDir, repo, prStr, headOid);
+}

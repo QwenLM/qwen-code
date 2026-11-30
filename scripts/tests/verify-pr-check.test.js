@@ -11013,7 +11013,10 @@ describe('review 6104037283 (R2-1, R2-4, R2-5, R1-1/3/4/5/10/12) witnesses', () 
   });
 
   it('R2-4, R2-5 & R1-10: handles reviewCount > 100 with non-full reviewBodies, issueCommentCount > 100 Not-covered disclosure, thread commentCount hard truncation, and resolved-thread no-defect-claimed rationale', () => {
-    // 1. reviewCount: 150 with complete small reviewBodies (excess bot reviews) -> merge-ready allowed with warning.
+    // 1. reviewCount: 150 with complete small reviewBodies (excess bot reviews):
+    //    R3-5 requires Not covered disclosure across every window-truncation
+    //    channel — refused if undisclosed, allowed once disclosed (prose or
+    //    structured assertions.json notCovered).
     const excessBotReviews = JSON.stringify({
       threads: [],
       changeRequests: [],
@@ -11022,13 +11025,43 @@ describe('review 6104037283 (R2-1, R2-4, R2-5, R1-1/3/4/5/10/12) witnesses', () 
       issueCommentCount: 2,
       issueComments: [],
     });
-    const res150 = checkArtifacts({
+    const res150Undisclosed = checkArtifacts({
       files: validFiles(),
       evidence: ['01-ab.png'],
       reviewThreadsText: excessBotReviews,
     });
-    expect(res150.errors).toEqual([]);
-    expect(res150.warnings.join('\n')).toMatch(/reviews truncated/);
+    expect(res150Undisclosed.errors.length).toBeGreaterThan(0);
+    expect(res150Undisclosed.errors.join('\n')).toMatch(/Not covered/);
+    expect(res150Undisclosed.warnings.join('\n')).toMatch(/reviews truncated/);
+
+    const res150Disclosed = checkArtifacts({
+      files: validFiles({
+        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Not covered\n\nOnly the latest 100 formal reviews were snapshotted (150 total).\n\n## Methodology\n\n**Boundary.** Container.\n`,
+      }),
+      evidence: ['01-ab.png'],
+      reviewThreadsText: excessBotReviews,
+    });
+    expect(res150Disclosed.errors).toEqual([]);
+    expect(res150Disclosed.warnings.join('\n')).toMatch(/reviews truncated/);
+
+    const res150Structured = checkArtifacts({
+      files: validFiles({
+        assertions: JSON.stringify({
+          pass: 4,
+          fail: 0,
+          total: 4,
+          notCovered: [
+            {
+              kind: 'reviews',
+              detail: '150 formal reviews total; latest 100 snapshotted',
+            },
+          ],
+        }),
+      }),
+      evidence: ['01-ab.png'],
+      reviewThreadsText: excessBotReviews,
+    });
+    expect(res150Structured.errors).toEqual([]);
 
     // 2. issueCommentCount: 104 without Not covered disclosure -> refused; with disclosure -> allowed!
     const issue104 = JSON.stringify({
@@ -11228,6 +11261,322 @@ describe('review 6104037283 (R2-1, R2-4, R2-5, R1-1/3/4/5/10/12) witnesses', () 
     expect(standingCrRes.errors.length).toBeGreaterThan(0);
     expect(standingCrRes.errors.join('\n')).toMatch(
       /merge-ready cannot dismiss open blocking/,
+    );
+  });
+});
+
+describe('review 6105497074 (R3-2, R1-1/4/5, R2-4, R3-4/5/6) witnesses', () => {
+  const fold = (en, zh) =>
+    en +
+    '\n\n<details>\n<summary>中文说明</summary>\n\n' +
+    zh +
+    '\n\n</details>';
+
+  it('R3-2: evaluates long emoji/alert runs in linear time without ReDoS backtracking', () => {
+    const t0 = Date.now();
+    expect(hasBlockingSeverityTag('🎉'.repeat(40))).toBe(false);
+    expect(hasBlockingSeverityTag('❗'.repeat(40))).toBe(false);
+    expect(hasBlockingSeverityTag('⚠ '.repeat(40))).toBe(false);
+    expect(hasBlockingSeverityTag('🔴❗⚠'.repeat(20))).toBe(false);
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(extractBlockingFindings('🔴 P1 — maintainer blocker')).toHaveLength(
+      1,
+    );
+  });
+
+  it('R1-1: closes list-first-child fence, 4-space paragraph fence, linked severity cell, emphasized history heading and mixed fullwidth tags', () => {
+    // 1. List-item first-child fenced code block hides pasted `[P1]` code, and
+    //    under `### Blockers` does not turn the heading into a phantom finding.
+    expect(
+      extractBlockingFindings('- ```\n  [P1] pasted code line\n  ```'),
+    ).toHaveLength(0);
+    expect(
+      extractBlockingFindings(
+        '### Blockers\n\n- ```\n  [P1] pasted code line\n  ```',
+      ),
+    ).toHaveLength(0);
+    // 2. 4-space indented ``` immediately following a paragraph is paragraph text, not a fence.
+    expect(
+      extractBlockingFindings(
+        'Prose:\n    ```\n    [P1] rendered as paragraph\n    ```',
+      ),
+    ).toHaveLength(1);
+    // 3. Linked severity cell in a table extracts 1; same table inside a fence extracts 0.
+    expect(
+      extractBlockingFindings(
+        '| Severity | Desc |\n| --- | --- |\n| [P1](https://example.com/x) | real blocker |',
+      ),
+    ).toHaveLength(1);
+    expect(
+      extractBlockingFindings(
+        '```\n| Severity | Desc |\n| --- | --- |\n| [P1](https://example.com/x) | real blocker |\n```',
+      ),
+    ).toHaveLength(0);
+    // 4. Emphasized `## **Previous findings**` opens the historical section so fixed rows are skipped.
+    expect(
+      extractBlockingFindings(
+        '## **Previous findings**\n\n| ID | Severity | Status | Finding |\n| --- | --- | --- | --- |\n| R1-1 | P1 | fixed | `a.ts` |\n| R1-2 | P1 | reopened | `b.ts` |',
+      ),
+    ).toHaveLength(1);
+    // 5. Mixed fullwidth IME spellings (`［P１］`, `［Ｃｒｉｔｉｃａｌ］`) extract as blocking.
+    expect(extractBlockingFindings('［P１］ `a.ts` drops notes')).toHaveLength(
+      1,
+    );
+    expect(
+      extractBlockingFindings('［Ｃｒｉｔｉｃａｌ］ `b.ts` crashes'),
+    ).toHaveLength(1);
+  });
+
+  it('R1-5: rejects bare R2/P2 pairing tokens, handles CJK `已被修复`, and preserves code-span opening backticks after colon-id unwrap', () => {
+    // (a) Bare `R2` and `P2` must not pair an independent fold P1 with main P1s.
+    expect(
+      extractBlockingFindings(
+        fold(
+          '- **[P1]** Exporting invoices drops notes (seen in R2, see P2).\n- **[P1]** Saving settings loses keyboard focus.',
+          '- **[P1]** 重复导入生成两份订单（见 R2、P2）。',
+        ),
+      ),
+    ).toHaveLength(3);
+    // (b) `R1-8 已被修复。` strips the historical lead-in so R2-1 keeps its identity.
+    expect(
+      extractBlockingFindings(
+        fold(
+          '**[P1]** R1-8 was fixed. R2-1: `codec.ts` drops notes.',
+          '**[P1]** R1-8 已被修复。R2-1：`codec.ts` 导出丢备注。',
+        ),
+      ),
+    ).toHaveLength(1);
+    // (c) `**[P1] R2-1:** `useRetry` and `cache` ...` keeps the opening backtick.
+    expect(
+      extractBlockingFindings(
+        fold(
+          '**[P1] R2-1:** `useRetry` and `cache` drop notes.',
+          '**[P1]** `useRetry` 与 `cache` 丢备注。',
+        ),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('R1-4: records comment.review in knownUrls and bounds enclosing headings to immediately preceding heading lines', () => {
+    const ownUrl =
+      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7239376491';
+    const foreignReviewUrl =
+      'https://github.com/QwenLM/qwen-code/pull/18609#pullrequestreview-3000000123';
+    const threadCommentUrl =
+      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r1000000001';
+    const extracted = extractBlockingReviewItems({
+      threads: [
+        {
+          path: 'src/a.ts',
+          line: 1,
+          resolved: false,
+          commentCount: 1,
+          comments: [
+            {
+              url: threadCommentUrl,
+              review: foreignReviewUrl,
+              author: 'm',
+              association: 'MEMBER',
+              body: 'looks fine',
+            },
+          ],
+        },
+      ],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 1,
+      issueComments: [
+        {
+          author: 'm',
+          association: 'MEMBER',
+          url: ownUrl,
+          body: '- **[P1]** `a.ts` drops notes.\n- **[P1]** `b.ts` retries.',
+        },
+      ],
+    });
+    expect(extracted.knownUrls).toContain(foreignReviewUrl);
+    // (a) Bare `review 3000000123 finding 2` is now recognized as foreign.
+    const reportForeign = `Checked ${ownUrl} (finding 1).\n\nVerified review 3000000123 finding 2: not-reproduced.\n`;
+    expect(
+      reportMentionsReviewFinding(reportForeign, ownUrl, 2, 2, {
+        knownUrls: extracted.knownUrls,
+      }),
+    ).toBe(false);
+
+    // (b) Heading several paragraphs above a bare URL must NOT donate numbers,
+    //     while an immediately preceding heading (`### Finding 2 of 2\n\nCitation: <url>`) still does.
+    const distantHeading = [
+      '### Round 2 re-review of review A — findings 1 and 2',
+      '',
+      'First unrelated paragraph.',
+      '',
+      'Second unrelated paragraph.',
+      '',
+      `See ${ownUrl}.`,
+    ].join('\n');
+    expect(
+      reportMentionsReviewFinding(distantHeading, ownUrl, 1, 2, {
+        knownUrls: extracted.knownUrls,
+      }),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `### Finding 2 of 2\n\nCitation: ${ownUrl}\n`,
+        ownUrl,
+        2,
+        2,
+        { knownUrls: extracted.knownUrls },
+      ),
+    ).toBe(true);
+  });
+
+  it('R2-4 & R3-4: rejects unrelated log truncation under Not covered, accepts nested subheading disclosure, and rejects date/hex-word OIDs on resolved threads', () => {
+    const issue104 = JSON.stringify({
+      threads: [],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 104,
+      issueComments: [],
+    });
+    // Unrelated truncation sentence under `## Not covered` must NOT satisfy the 100-comment disclosure gate.
+    const unrelatedTrunc = checkArtifacts({
+      files: validFiles({
+        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Not covered\n\n- Harness log output beyond the 2000-line truncation was not re-read.\n\n## Methodology\n\n**Boundary.** Container.\n`,
+      }),
+      evidence: ['01-ab.png'],
+      reviewThreadsText: issue104,
+    });
+    expect(unrelatedTrunc.errors.length).toBeGreaterThan(0);
+    expect(unrelatedTrunc.errors.join('\n')).toMatch(/Not covered/);
+
+    // Real disclosure under a nested `### Review threads` subheading inside `## Not covered` passes!
+    const nestedDisclosure = checkArtifacts({
+      files: validFiles({
+        report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Not covered\n\n### Review threads\n\nOnly the latest 100 top-level comments were snapshotted (104 total).\n\n## Methodology\n\n**Boundary.** Container.\n`,
+      }),
+      evidence: ['01-ab.png'],
+      reviewThreadsText: issue104,
+    });
+    expect(nestedDisclosure.errors).toEqual([]);
+
+    // R3-4: dates (`20251129`), build numbers (`12345678`), and hex-alphabet
+    // words (`defaced`) must NOT satisfy the resolved-thread resolving-commit OID guard.
+    const resolvedUrl =
+      'https://github.com/QwenLM/qwen-code/pull/18609#discussion_r300001';
+    const resolvedRev = JSON.stringify({
+      threads: [
+        {
+          path: 'src/codec.ts',
+          line: 12,
+          resolved: true,
+          commentCount: 1,
+          comments: [
+            {
+              url: resolvedUrl,
+              author: 'maintainer-b',
+              association: 'MEMBER',
+              body: '**[P1]** `codec.ts` drops notes.',
+            },
+          ],
+        },
+      ],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 0,
+      issueComments: [],
+    });
+    for (const badReason of [
+      'resolved on 20251129 and verified',
+      'checked on 2025-11-29 build 12345678',
+      'the defaced logic was replaced',
+    ]) {
+      const r = checkArtifacts({
+        files: validFiles({
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            reviewCoverage: [
+              {
+                url: resolvedUrl,
+                status: 'no-defect-claimed',
+                reason: badReason,
+              },
+            ],
+          }),
+        }),
+        evidence: ['01-ab.png'],
+        reviewThreadsText: resolvedRev,
+      });
+      expect(r.errors.length, badReason).toBeGreaterThan(0);
+      expect(r.errors.join('\n'), badReason).toMatch(/resolving-commit OID/);
+    }
+    const full40Hex = checkArtifacts({
+      files: validFiles({
+        assertions: JSON.stringify({
+          pass: 4,
+          fail: 0,
+          total: 4,
+          reviewCoverage: [
+            {
+              url: resolvedUrl,
+              status: 'no-defect-claimed',
+              reason: `fixed at ${HEAD}`,
+            },
+          ],
+        }),
+      }),
+      evidence: ['01-ab.png'],
+      reviewThreadsText: resolvedRev,
+    });
+    expect(full40Hex.errors).toEqual([]);
+  });
+
+  it('R3-6: pins verifiedHead wiring through checkArtifacts for two-column `At <oid>` disposition tables', () => {
+    const parentOid = '1'.repeat(40);
+    const shortParent = parentOid.slice(0, 7);
+    const shortHead = HEAD.slice(0, 7);
+    const url =
+      'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7299999001';
+    const makeTableReview = (headStatus) =>
+      JSON.stringify({
+        threads: [],
+        changeRequests: [],
+        reviewCount: 0,
+        reviewBodies: [],
+        issueCommentCount: 1,
+        issueComments: [
+          {
+            author: 'maintainer-a',
+            association: 'MEMBER',
+            url,
+            body: `| ID | Severity | At \`${shortParent}\` | At \`${shortHead}\` | Finding |\n| --- | --- | --- | --- | --- |\n| R1-1 | P1 | open | ${headStatus} | \`codec.ts\` drops notes |`,
+          },
+        ],
+      });
+
+    // When expectedHead matches the `fixed` column, no blocking finding remains.
+    const fixedAtHead = checkArtifacts({
+      files: validFiles(),
+      evidence: ['01-ab.png'],
+      expectedHead: HEAD,
+      reviewThreadsText: makeTableReview('fixed'),
+    });
+    expect(fixedAtHead.errors).toEqual([]);
+
+    // When expectedHead matches a `reopened` column, merge-ready is refused.
+    const reopenedAtHead = checkArtifacts({
+      files: validFiles(),
+      evidence: ['01-ab.png'],
+      expectedHead: HEAD,
+      reviewThreadsText: makeTableReview('reopened'),
+    });
+    expect(reopenedAtHead.errors.length).toBeGreaterThan(0);
+    expect(reopenedAtHead.errors.join('\n')).toMatch(
+      /merge-ready omits open blocking/,
     );
   });
 });

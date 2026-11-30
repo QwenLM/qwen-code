@@ -1886,7 +1886,7 @@ describe('qwen-triage verify workflow', () => {
           ],
         };
         const allReviews = {
-          totalCount: 5,
+          totalCount: 6,
           nodes: [
             ...opinionated.nodes,
             {
@@ -1905,6 +1905,17 @@ describe('qwen-triage verify workflow', () => {
               body: '   ',
               author: { login: 'colleague' },
               authorAssociation: 'MEMBER',
+              commit: { oid: 'b'.repeat(40) },
+            },
+            // R3-8: non-maintainer review with a non-empty blocking body must
+            // be excluded by `isMaintainer` in both workflow jq and reviewState().
+            {
+              state: 'COMMENTED',
+              submittedAt: '2026-11-01T03:25:00Z',
+              url: 'https://github.com/QwenLM/qwen-code/pull/7999#pullrequestreview-6',
+              body: '[P0] outsider review body',
+              author: { login: 'outsider' },
+              authorAssociation: 'NONE',
               commit: { oid: 'b'.repeat(40) },
             },
           ],
@@ -2028,7 +2039,7 @@ describe('qwen-triage verify workflow', () => {
           ['maintainer', 'a'.repeat(40)],
           [null, null],
         ]);
-        expect(ok.state.reviewCount).toBe(5);
+        expect(ok.state.reviewCount).toBe(6);
         expect(
           ok.state.reviewBodies.map((r) => [r.author, r.state, r.url]),
         ).toEqual([
@@ -2343,9 +2354,14 @@ describe('qwen-triage verify workflow', () => {
     expect(flat).toContain('report item 7 (_Not covered_)');
     expect(verifySkill).toMatch(/^7\. \*\*Not covered\*\*/m);
     expect(flat).toContain('Title, body, comments, review threads,');
-    // Top-level maintainer blocking comments carry the same merge-ready bar.
+    // Top-level maintainer blocking comments carry the same merge-ready bar
+    // (R3-10: budget list matches item 4 by excluding only clean merge-ready /
+    // passed-without-findings /verify-pr reports, keeping findings/blocked in scope).
     expect(flat).toContain(
       "top-level blocking review comments in `review-threads.json`'s `issueComments`",
+    );
+    expect(flat).toContain(
+      'excluding only clean `merge-ready` / passed-without-findings `/verify-pr` reports and bot lifecycle/fallback comments; reports concluding `findings`, `blocked`, or `inconclusive` remain in scope',
     );
     expect(flat).toContain(
       'treat every remaining top-level comment tagged Critical, Blocker, P0, or P1 as an **open blocking review item** on par with open blocking review threads',
@@ -5930,7 +5946,6 @@ describe('qwen-triage verify hardening round 2', () => {
       'scripts/upload-aliyun-oss-assets.js',
       'scripts/release-script-utils.js',
       'scripts/verify-pr-check.mjs',
-      'scripts/verify-pr-prepare.mjs',
       'scripts/lib/',
     ]);
   });
@@ -9127,15 +9142,20 @@ describe('qwen-triage verify publish fidelity', () => {
         writeFileSync(join(art, 'report.md'), report);
         writeFileSync(join(art, 'assertions.json'), assertions);
         writeFileSync(join(art, 'verdict.txt'), 'merge-ready\n');
+        // Materialize ONLY the workflow's exact publisherSparseCheckout() into
+        // `work` and run both the review-state helper and checker from their
+        // production paths (R2-3 Fix witness: no fallback to process.cwd()).
+        const work = join(dir, 'work');
+        for (const entry of publisherSparseCheckout()) {
+          const rel = entry.replace(/^\//, '');
+          cpSync(rel, join(work, rel), { recursive: true });
+        }
         return publish(dir, {
           NAME: 'review-gate',
           AGENT_VERDICT: 'merge-ready',
           VERIFY_HEAD_OID: HEAD40,
-          VERIFY_PR_PREPARE: join(
-            process.cwd(),
-            'scripts',
-            'verify-pr-prepare.mjs',
-          ),
+          VERIFY_PR_CHECK: '',
+          VERIFY_PR_REVIEW_STATE: '',
         });
       } finally {
         rmSync(dir, { recursive: true, force: true });
@@ -9968,6 +9988,19 @@ describe('qwen-triage verify publish fidelity', () => {
         const rel = entry.replace(/^\//, '');
         cpSync(rel, join(work, rel), { recursive: true });
       }
+      // R2-3: also prove the review-state helper inside `scripts/lib/` runs
+      // standalone from the exact sparse checkout with zero missing imports.
+      const revHelperImport = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import { REVIEW_STATE_QUERY, reviewState } from './scripts/lib/verify-pr-review-state.js'; console.log(typeof REVIEW_STATE_QUERY, typeof reviewState);`,
+        ],
+        { cwd: work, encoding: 'utf8' },
+      );
+      expect(revHelperImport.status, revHelperImport.stderr).toBe(0);
+      expect(revHelperImport.stdout.trim()).toBe('string function');
       const body = render(dir, {
         NAME: 'rel',
         AGENT_VERDICT: 'findings',

@@ -1596,16 +1596,27 @@ node <trusted-clone>/scripts/verify-pr-guard.mjs --compare \
   > ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard.log 2>&1 || { cat ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard.log >&2; exit 1; }
 sed -n 's/^  guard-sha256  //p' ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard.log > ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard.sha256
 grep -Eq '^[0-9a-f]{64}$' ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard.sha256 || { echo "guard printed no valid guard-sha256; see guard.log" >&2; exit 1; }
-node <trusted-clone>/scripts/verify-pr-check.mjs \
-  --context ~/.cache/qwen-verify/pr<n>/pr.json \
-  --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" \
-  --context-root "<pr-clone>" \
-  --require-guard \
-  --guard ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard-verdict.json \
-  --guard-sha256 "$(cat ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard.sha256)" \
-  --review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json \
-  --review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" \
-  "$rd"
+if [ -f ~/.cache/qwen-verify/pr<n>/review-threads.json ] && [ -f ~/.cache/qwen-verify/pr<n>/review-threads.sha256 ]; then
+  node <trusted-clone>/scripts/verify-pr-check.mjs \
+    --context ~/.cache/qwen-verify/pr<n>/pr.json \
+    --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" \
+    --context-root "<pr-clone>" \
+    --require-guard \
+    --guard ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard-verdict.json \
+    --guard-sha256 "$(cat ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard.sha256)" \
+    --review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json \
+    --review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" \
+    "$rd"
+else
+  node <trusted-clone>/scripts/verify-pr-check.mjs \
+    --context ~/.cache/qwen-verify/pr<n>/pr.json \
+    --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" \
+    --context-root "<pr-clone>" \
+    --require-guard \
+    --guard ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard-verdict.json \
+    --guard-sha256 "$(cat ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard.sha256)" \
+    "$rd"
+fi
 ```
 
 For runner-backed VM rounds (`microvm` or `provider-vm`, such as Firecracker,
@@ -1615,17 +1626,29 @@ digest, and vault artifact directory in the same final check together with the
 guard and review-threads flags:
 
 ```bash
-node <trusted-clone>/scripts/verify-pr-check.mjs \
-  --context ~/.cache/qwen-verify/pr<n>/pr.json \
-  --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" \
-  --execution-record <execution-record> \
-  --execution-record-sha256 <execution-record-sha256> \
-  --require-guard \
-  --guard ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard-verdict.json \
-  --guard-sha256 "$(cat ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard.sha256)" \
-  --review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json \
-  --review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" \
-  <artifact-dir>
+if [ -f ~/.cache/qwen-verify/pr<n>/review-threads.json ] && [ -f ~/.cache/qwen-verify/pr<n>/review-threads.sha256 ]; then
+  node <trusted-clone>/scripts/verify-pr-check.mjs \
+    --context ~/.cache/qwen-verify/pr<n>/pr.json \
+    --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" \
+    --execution-record <execution-record> \
+    --execution-record-sha256 <execution-record-sha256> \
+    --require-guard \
+    --guard ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard-verdict.json \
+    --guard-sha256 "$(cat ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard.sha256)" \
+    --review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json \
+    --review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" \
+    <artifact-dir>
+else
+  node <trusted-clone>/scripts/verify-pr-check.mjs \
+    --context ~/.cache/qwen-verify/pr<n>/pr.json \
+    --context-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/pr.sha256)" \
+    --execution-record <execution-record> \
+    --execution-record-sha256 <execution-record-sha256> \
+    --require-guard \
+    --guard ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard-verdict.json \
+    --guard-sha256 "$(cat ~/.cache/qwen-verify-guard/pr<n>/<round-id>/guard.sha256)" \
+    <artifact-dir>
+fi
 ```
 
 When `prepare` failed to fetch `review-threads.json` (so neither the snapshot
@@ -1815,8 +1838,10 @@ secondary claims. Budget by value:
    verdict line. Apply the exact same budget and `merge-ready` bar to
    top-level blocking review comments in `review-threads.json`'s
    `issueComments` (`OWNER`, `MEMBER`, or `COLLABORATOR` comments tagged
-   Critical, Blocker, P0, or P1, excluding `/verify-pr` reports and bot
-   lifecycle/fallback comments).
+   Critical, Blocker, P0, or P1, excluding only clean `merge-ready` /
+   passed-without-findings `/verify-pr` reports and bot lifecycle/fallback
+   comments; reports concluding `findings`, `blocked`, or `inconclusive` remain
+   in scope).
 
 Everything else is explicitly out of scope — and is **listed as not covered**
 in the report. Never let breadth eat the A/B: one proven load-bearing claim
@@ -3191,13 +3216,16 @@ the report what the count holds.
    rule out `merge-ready` (degrading to `inconclusive` when nothing else
    failed) if any remains `not measured`.
    When `issueCommentCount > 100`, disclose under _Not covered_ that only the
-   latest 100 top-level comments were snapshotted, and `verify-pr-check.mjs` refuses
-   `merge-ready` if that window truncation is omitted from _Not covered_,
-   allowing `merge-ready` once disclosed. When `reviewCount > 100`
+   latest 100 top-level comments were snapshotted (or record
+   `{ kind: "issueComments", detail }` in `assertions.json` `notCovered`), and
+   `verify-pr-check.mjs` refuses `merge-ready` if that disclosure (naming the
+   comments subject and 100-item bound) is omitted from _Not covered_,
+   allowing `merge-ready` once disclosed. Likewise, when `reviewCount > 100`
    and fewer than 100 maintainer `reviewBodies` were returned (excess bot or
-   empty-body reviews), `verify-pr-check.mjs` warns without blocking
-   `merge-ready`; when maintainer `reviewBodies` fill the 100-item window or a
-   thread's `commentCount` exceeds its fetched comments,
+   empty-body reviews), disclose under _Not covered_ that only the latest 100
+   formal reviews were snapshotted (or record `{ kind: "reviews", detail }` in
+   `assertions.json` `notCovered`); when maintainer `reviewBodies` fill the
+   100-item window or a thread's `commentCount` exceeds its fetched comments,
    `verify-pr-check.mjs` refuses `merge-ready` so the round degrades to
    `inconclusive`.
    When `verify-pr-check.mjs` is invoked with `--review-threads` (required on

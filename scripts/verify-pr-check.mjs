@@ -84,7 +84,9 @@ const IGNORED_BOT_COMMENT_HEADER =
 const VERIFY_REPORT_HEADER_RE =
   /^\s*<!--\s*(?:qwen-triage:verify|qwen-verify)\b/i;
 const LEADING_HTML_COMMENT_LINE_RE = /^\s*<!--[\s\S]*?-->\s*$/;
-const LEADING_DECORATION_SOURCE = String.raw`(?:(?:\p{Extended_Pictographic}|\uFE0F|\u200D|[‼⁉❗❓❌⚠])+\s*)*`;
+// Unnested decoration prefix (all punctuation alerts like ❗/⚠/❌ are already
+// in \p{Extended_Pictographic}, so a single character alternative prevents ReDoS).
+const LEADING_DECORATION_SOURCE = String.raw`(?:(?:\p{Extended_Pictographic}|\uFE0F|\u200D)\s*)*`;
 const PR_URL_COORDINATES_RE =
   /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[#/?].*)?$/;
 const BRACKET_BLOCKING_TAG_RE =
@@ -315,8 +317,9 @@ missing --guard-sha256 fails closed. A guard-verdict.json planted inside the
 PR-writable artifact directory is always refused.
 
 With --review-threads <snapshot> (host-held review-threads.json prepared by
-verify-pr-prepare.mjs), the checker extracts open blocking inline threads,
-standing change-request bodies, and maintainer top-level blocking comments
+verify-pr-prepare.mjs), the checker extracts blocking inline threads (open or
+resolved), standing change-request bodies, maintainer formal review bodies
+(COMMENTED/APPROVED included), and maintainer top-level blocking comments
 (Critical, Blocker, P0, P1 — including severity-column table rows and multiple
 findings within one comment) and verifies that assertions.json reviewCoverage
 accounts for every finding (with per-finding { url, finding } entries when a
@@ -1925,8 +1928,11 @@ function isMarkdownTableSeparator(line, expectedCols) {
 
 function normalizeFullwidthSeverity(text) {
   return text
-    .replace(/Ｐ([０１])/g, (_, d) => (d === '０' ? 'P0' : 'P1'))
-    .replace(/［(\s*(?:P0|P1|Critical|Blocker)\s*)］/gi, '[$1]');
+    .replace(/[Ａ-Ｚａ-ｚ０-９]/g, (ch) =>
+      String.fromCharCode(ch.charCodeAt(0) - 0xfee0),
+    )
+    .replace(/［/g, '[')
+    .replace(/］/g, ']');
 }
 
 function normalizeTableCellToken(cell) {
@@ -1934,7 +1940,8 @@ function normalizeTableCellToken(cell) {
   for (let pass = 0; pass < 4; pass++) {
     const prev = text;
     text = text
-      .replace(/^(?:🔴|🟠|🟡|🚨|⛔|❌|⚠️|❗)\s*/u, '')
+      .replace(/^(?:\p{Extended_Pictographic}|\uFE0F|\u200D)\s*/u, '')
+      .replace(/^\[([^\]]+)\]\([^)]*\)$/, '$1')
       .replace(/^\*\*(.*)\*\*$/, '$1')
       .replace(/^__(.*)__$/, '$1')
       .replace(/^\*(.*)\*$/, '$1')
@@ -2067,14 +2074,35 @@ function scanMarkdownVisibility(body) {
     }
 
     if (!inInlineComment) {
-      const fenceMatch = /^(\s*(?:>\s*)?)(`{3,}|~{3,})/.exec(line);
+      // CommonMark §4.5 & §5.2: a fenced code block opens at 0..3 spaces past
+      // the active container content column (never at 4+ spaces after a
+      // paragraph, which renders as paragraph text), or as the first child of
+      // a list item (`- ``` `).
+      const directFence = /^((?: {0,3}> ?)*)([ \t]*)(`{3,}|~{3,})/.exec(line);
+      const listFirstChildFence =
+        fenceChar === null
+          ? /^((?: {0,3}> ?)*)([ \t]*(?:[-*+]\s+|\d+[.)]\s+))(`{3,}|~{3,})/.exec(
+              line,
+            )
+          : null;
+      const fenceMatch = directFence ?? listFirstChildFence;
       if (fenceMatch) {
         const prefix = fenceMatch[1];
-        const marker = fenceMatch[2];
+        const marker = fenceMatch[3];
         const rest = line.slice(fenceMatch[0].length);
+        const isListFence = !directFence && Boolean(listFirstChildFence);
+        const fenceCol = isListFence
+          ? lineIndentWidth(fenceMatch[2])
+          : unquotedIndent;
+        const allowedOpenIndent = isListFence
+          ? lineIndentWidth(/^([ \t]*)/.exec(fenceMatch[2])?.[1] ?? '') <=
+            listContentCol + 3
+          : unquotedIndent <= listContentCol + 3;
         if (fenceChar === null) {
-          if (marker[0] !== '`' || !rest.includes('`')) {
-            if (
+          if (allowedOpenIndent && (marker[0] !== '`' || !rest.includes('`'))) {
+            if (isListFence) {
+              listContentCol = fenceCol;
+            } else if (
               (prevLineKind === 'blank' || prevLineKind === 'block-end') &&
               unquotedIndent < listContentCol
             ) {
@@ -2091,7 +2119,8 @@ function scanMarkdownVisibility(body) {
         } else if (
           marker[0] === fenceChar &&
           marker.length >= fenceLen &&
-          rest.trim() === ''
+          rest.trim() === '' &&
+          unquotedIndent <= listContentCol + 3
         ) {
           fenceChar = null;
           fenceLen = 0;
@@ -2261,7 +2290,9 @@ function historySectionStates(lines, fenced) {
     const unquotedLine = line.replace(/^\s*(?:>\s*)+/, '');
 
     if (/^\s*#{1,6}\s+/.test(unquotedLine)) {
-      inSection = PREVIOUS_FINDING_SECTION_HEADING_RE.test(line);
+      inSection = PREVIOUS_FINDING_SECTION_HEADING_RE.test(
+        line.replace(/[*_~`]/g, ''),
+      );
       sectionQuoteDepth = inSection ? curQuoteDepth : 0;
       sawSectionMarker = true;
     } else if (/^\s*(?:[-*_]\s*){3,}$/.test(unquotedLine)) {
@@ -2278,7 +2309,9 @@ function historySectionStates(lines, fenced) {
       /^\s*(?:=+|-+)\s*$/.test(lines[i + 1].replace(/^\s*(?:>\s*)+/, ''))
     ) {
       underlineIdx = i + 1;
-      inSection = PREVIOUS_FINDING_SECTION_TITLE_RE.test(unquotedLine.trim());
+      inSection = PREVIOUS_FINDING_SECTION_TITLE_RE.test(
+        unquotedLine.replace(/[*_~`]/g, '').trim(),
+      );
       sectionQuoteDepth = inSection ? curQuoteDepth : 0;
       sawSectionMarker = true;
     }
@@ -3408,6 +3441,15 @@ function extractBlockingFindingsFromSection(
         i = nextIdx - 1;
         continue;
       }
+      // If a `### Blockers` heading is followed directly by a fenced code/log
+      // block (including a list-item first-child fence `- ``` ... ````), do not
+      // turn the bare heading itself into a phantom finding.
+      if (nextIdx < lines.length && fenced[nextIdx]) {
+        let afterFence = nextIdx;
+        while (afterFence < lines.length && fenced[afterFence]) afterFence++;
+        i = afterFence - 1;
+        continue;
+      }
       // If a bare tag line (`  - P1:`, `  P0:`) has a deeper continuation
       // body (`    R2-2: ...`) rather than a list, fall through to step 3 so
       // its continuation body is collected instead of emitting an empty tag.
@@ -3467,7 +3509,7 @@ const FIX_PREDICATE_AFTER_ID_RE = new RegExp(
     // right after the completion verb (so `已关闭的会话…` / `已关闭会话时…` never match).
     String.raw`^\s*(?:均已|都已|已经|已|在上一轮|上一轮(?:已|已经)?|上轮(?:已|已经)?|此前(?:已|已经)?|之前(?:已|已经)?|原(?:本)?已)(?:\s*(?:在|于|由|被)\s*(?:` +
       '`[^`\\n]+`' +
-      String.raw`|[^\s，。；,;!！?？]{1,32}?)(?:\s*(?:中|里|内))?\s*)?(?:修复|解决|关闭|验证|取代|处理|合并|合入|修正)(?:了|过|完毕|完成)?(?:\s*(?:于|在)\s*(?:` +
+      String.raw`|[^\s，。；,;!！?？]{0,32}?)(?:\s*(?:中|里|内))?\s*)?(?:修复|解决|关闭|验证|取代|处理|合并|合入|修正)(?:了|过|完毕|完成)?(?:\s*(?:于|在)\s*(?:` +
       '`[^`\\n]+`' +
       String.raw`|(?:[^\s，。；,.!?！？)）\]】]|\.(?!\s|$))+))?\s*(?:$|[，。；,.!?！？—–)）\]】\n])`,
   ].join('|'),
@@ -3538,17 +3580,30 @@ function unwrapLeadingIdMarkup(text) {
   return unlinked.replace(/^(?:\*\*|__|`|\[|【)+/, '');
 }
 
+function stripAfterLeadingId(after, idAlreadyConsumedColon) {
+  // Never cross whitespace to consume the opening backtick of a code span
+  // (`**[P1] R2-1:** `useRetry` and `cache` ...`).
+  if (idAlreadyConsumedColon) {
+    return after.replace(/^(?:\*\*|__|`|\]|】)*\s*/, '');
+  }
+  return after.replace(
+    /^(?:\*\*|__|`|\]|】)*\s*[:：](?:\*\*|__|`|\]|】)*\s*/,
+    '',
+  );
+}
+
 function parseIdFixClause(text) {
   const cleaned = unwrapLeadingIdMarkup(text.replace(/^[\s\-*•—–]+/, ''));
   const idMatch = LEADING_LEDGER_ID_RE.exec(cleaned);
   if (!idMatch) return null;
   const after = cleaned.slice(idMatch[0].length);
   const afterIds = after.replace(LISTED_IDS_AFTER_RE, '');
-  const hasColon =
-    /[:：]/.test(idMatch[0]) || /^(?:\*\*|__|`|\]|】|\s)*[:：]/.test(afterIds);
-  const predicateTail = afterIds
-    .replace(/^(?:\*\*|__|`|\]|】|\s)*[:：]?/, '')
-    .replace(/^(?:\*\*|__|`)+\s*/, '');
+  const consumedColon = /[:：]/.test(idMatch[0]);
+  const trailingColon = /^(?:\*\*|__|`|\]|】)*\s*[:：]/.test(afterIds);
+  const hasColon = consumedColon || trailingColon;
+  const predicateTail = hasColon
+    ? stripAfterLeadingId(afterIds, consumedColon && !trailingColon)
+    : afterIds.replace(/^(?:\*\*|__|`|\]|】)*\s*/, '');
   if (!FIX_PREDICATE_AFTER_ID_RE.test(predicateTail)) return null;
   return { predicateTail, hasColon };
 }
@@ -3658,11 +3713,11 @@ function currentStatement(text, { allowEmpty = false } = {}) {
   if (lead) {
     const id = lead[1].toLowerCase();
     const afterLead = cleaned.slice(lead[0].length);
+    const consumedColon = /[:：]/.test(lead[0]);
+    const trailingColon = /^(?:\*\*|__|`|\]|】)*\s*[:：]/.test(afterLead);
     const body =
-      /[:：]/.test(lead[0]) || /^(?:\*\*|__|`|\]|】|\s)*[:：]/.test(afterLead)
-        ? afterLead
-            .replace(/^(?:\*\*|__|`|\]|】|\s)*[:：]?/, '')
-            .replace(/^(?:\*\*|__|`)+\s*/, '')
+      consumedColon || trailingColon
+        ? stripAfterLeadingId(afterLead, consumedColon && !trailingColon)
         : rest;
     return { text: stripTrailingFixNoteClauses(body), id };
   }
@@ -3674,10 +3729,11 @@ function currentStatement(text, { allowEmpty = false } = {}) {
     .replace(PAREN_REF_OR_FIX_RE, ' ');
   for (const m of firstClause.matchAll(BODY_LEDGER_ID_CROSSREF_RE)) {
     const tail = firstClause.slice(m.index + m[0].length);
-    if (!/^(?:\*\*|__|`|\]\([^)]*\)|\]|】|\s)*[:：]/.test(tail)) continue;
-    const afterColon = tail
-      .replace(/^(?:\*\*|__|`|\]\([^)]*\)|\]|】|\s)*[:：]/, '')
-      .replace(/^(?:\*\*|__|`)+\s*/, '');
+    if (!/^(?:\*\*|__|`|\]\([^)]*\)|\]|】)*\s*[:：]/.test(tail)) continue;
+    const afterColon = tail.replace(
+      /^(?:\*\*|__|`|\]\([^)]*\)|\]|】)*\s*[:：](?:\*\*|__|`|\]|】)*\s*/,
+      '',
+    );
     if (FIX_PREDICATE_AFTER_ID_RE.test(afterColon)) continue;
     return { text: finalText, id: m[0].toLowerCase() };
   }
@@ -3686,6 +3742,9 @@ function currentStatement(text, { allowEmpty = false } = {}) {
 
 function isPairingToken(tok) {
   if (!tok || GENERIC_SEVERITY_TOKENS.has(tok)) return false;
+  // Bare non-blocking severities (`P2`..`P9`) and bare round labels (`R1`,
+  // `R2`) never identify a specific defect and must not pair unrelated items.
+  if (/^p[2-9]$/.test(tok) || /^r\d+$/.test(tok)) return false;
   if (/^\d+$/.test(tok) || /^#\d+$/.test(tok)) return false;
   // A bare commit OID identifies a revision, not a defect: two findings that
   // only share the commit an earlier item was fixed in are still distinct.
@@ -4422,6 +4481,9 @@ export function extractBlockingReviewItems(
       const commentUrl =
         typeof comment.url === 'string' ? comment.url.trim() : '';
       if (commentUrl !== '') knownUrls.add(commentUrl);
+      const commentReviewUrl =
+        typeof comment.review === 'string' ? comment.review.trim() : '';
+      if (commentReviewUrl !== '') knownUrls.add(commentReviewUrl);
       if (!requireAssociation(comment, 'thread comment')) continue;
       if (!MAINTAINER_ASSOCIATIONS.has(comment.association)) continue;
       if (extractBlockingFindings(comment.body, { verifiedHead }).length === 0)
@@ -4887,17 +4949,21 @@ function scopedCitationBlockForLine(
     end++;
   }
   const block = lines.slice(start, end + 1);
-  // Include an immediately enclosing finding heading (e.g. `### Finding 2 of 2\n\nCitation: <url>`)
-  // when no other review anchor appears between that heading and this paragraph.
+  // Include an immediately enclosing finding heading (`### Finding 2 of 2\n\nCitation: <url>`)
+  // ONLY when nothing but blank lines sits between that heading and this block,
+  // so a heading several paragraphs above cannot donate numbers to an unrelated
+  // bare URL below.
   for (let h = start - 1; h >= 0; h--) {
     const prev = lines[h];
+    if (prev.trim() === '') continue;
     if (lineMentionsOtherReviewAnchor(prev, ownTokens, knownReviewIds)) break;
-    if (/^\s*#{1,6}\s+/.test(prev)) {
-      if (extractReferencedFindingIntervals(prev).length > 0) {
-        block.unshift(prev);
-      }
-      break;
+    if (
+      /^\s*#{1,6}\s+/.test(prev) &&
+      extractReferencedFindingIntervals(prev).length > 0
+    ) {
+      block.unshift(prev);
     }
+    break;
   }
   // If this paragraph introduces a per-finding bullet list (ends with `:` / `：`),
   // include those bullets while they belong to this comment.
@@ -5163,10 +5229,9 @@ function checkReviewCoverage(
             `merge-ready with blocking review item ${entryLabel} marked not-measured: open blocking review findings must be verified not-reproduced before merge-ready`,
           );
         } else if (entry.status === 'no-defect-claimed' && !item.resolved) {
-          // Open blocking items can NEVER be dismissed by authorship (the
-          // motivating incident came from the PR author's own account) or when
-          // `prAuthor` is absent. Only a reply deduped against another blocking
-          // item already verified `not-reproduced` in this ledger is accepted.
+          // An open blocking item is refused unless `reason` explicitly cites
+          // a different blocking item in this same ledger whose findings are
+          // all verified `not-reproduced` (deduping fix-summary replies).
           const reasonText =
             typeof entry.reason === 'string' ? entry.reason : '';
           const dedupesVerifiedBlocker = [...verifiedNotReproducedUrls].some(
@@ -5182,11 +5247,15 @@ function checkReviewCoverage(
           }
         } else if (entry.status === 'no-defect-claimed' && item.resolved) {
           // Resolved maintainer blocking threads using `no-defect-claimed` must
-          // state a resolving commit OID in `reason` or cite the thread in
-          // `report.md` (free-text dismissal alone is refused).
+          // name a resolving commit (`commit <7-40 hex>` or a full 40-hex OID)
+          // in `reason`, or cite the thread in `report.md`. Bare 8-digit dates
+          // or hex-like words (`20251129`, `defaced`) do not satisfy this gate.
           const reasonText =
             typeof entry.reason === 'string' ? entry.reason : '';
-          const hasCommitOid = /\b[0-9a-f]{7,40}\b/i.test(reasonText);
+          const hasCommitOid =
+            /(?:\b(?:commit|commits|revision|sha|rev)\b[^.\n]{0,24}\b[0-9a-f]{7,40}\b|\b[0-9a-f]{40}\b)/i.test(
+              reasonText,
+            );
           const citedInReport = reportMentionsReviewFinding(
             reportText,
             item.url,
@@ -5196,7 +5265,7 @@ function checkReviewCoverage(
           );
           if (!hasCommitOid && !citedInReport) {
             errors.push(
-              `merge-ready cannot dismiss resolved blocking ${item.kind} ${item.url}${findingSuffix} as no-defect-claimed without a resolving-commit OID in reason or a published citation in report.md`,
+              `merge-ready cannot dismiss resolved blocking ${item.kind} ${item.url}${findingSuffix} as no-defect-claimed without a resolving-commit OID (commit <7-40 hex> or 40-hex SHA) in reason or a published citation in report.md`,
             );
           }
         } else if (entry.status === 'not-reproduced') {
@@ -5265,7 +5334,6 @@ export function checkArtifacts({
   reviewThreadsText = null,
   expectedReviewSha256 = undefined,
   hasHostContext = false,
-  prAuthor = null,
 }) {
   const errors = [];
   const warnings = [];
@@ -5299,6 +5367,7 @@ export function checkArtifacts({
   let attributions = null;
   let ledgerPresent = false;
   let reviewCoverage = undefined;
+  let notCoveredEntries = null;
   if (files.assertions && files.assertions.trim() !== '') {
     let parsed;
     let parsedOk = true;
@@ -5320,6 +5389,9 @@ export function checkArtifacts({
       );
     } else if (parsedOk) {
       reviewCoverage = parsed.reviewCoverage;
+      if (Array.isArray(parsed.notCovered)) {
+        notCoveredEntries = parsed.notCovered;
+      }
       const fields = ['pass', 'fail', 'total'];
       const valid = fields.every(
         (field) => Number.isInteger(parsed?.[field]) && parsed[field] >= 0,
@@ -5487,28 +5559,67 @@ export function checkArtifacts({
         }
       }
       if (reviewCheck.windowTruncations.length > 0) {
-        const notCoveredMatch =
-          typeof readableReportText === 'string'
-            ? /(?:^|\n)(?:#{1,6}\s+|\*\*)?(?:not\s+covered|未覆盖)[^\n]*(?:\n[\s\S]*?)?(?=\n#{1,6}\s+|$)/i.exec(
-                readableReportText,
-              )
-            : null;
-        const notCoveredSection = notCoveredMatch ? notCoveredMatch[0] : '';
-        const reportDisclosesIssueWindow =
-          notCoveredSection !== '' &&
-          /(?:\b(?:latest\s+100|100\b[^\n]{0,40}\b(?:comment|window|snapshot)|truncat\w*)|最新\s*100|截断)/i.test(
-            notCoveredSection,
+        let notCoveredSection = '';
+        if (typeof readableReportText === 'string') {
+          const { lines: rLines, fenced: rFenced } =
+            scanMarkdownVisibility(readableReportText);
+          let sectionLevel = 0;
+          const captured = [];
+          for (let li = 0; li < rLines.length; li++) {
+            if (rFenced[li]) continue;
+            const ln = rLines[li];
+            const hMatch = /^\s*(#{1,6})\s+(.*)$/.exec(ln);
+            if (sectionLevel === 0) {
+              if (
+                hMatch &&
+                /(?:\bnot\s+covered\b|未覆盖)/i.test(
+                  hMatch[2].replace(/[*_~`]/g, ''),
+                )
+              ) {
+                sectionLevel = hMatch[1].length;
+                captured.push(ln);
+              } else if (/^\s*\*\*(?:not\s+covered|未覆盖)\b/i.test(ln)) {
+                sectionLevel = 7;
+                captured.push(ln);
+              }
+            } else {
+              if (hMatch && hMatch[1].length <= sectionLevel) break;
+              captured.push(ln);
+            }
+          }
+          notCoveredSection = captured.join('\n');
+        }
+        const structuredHasKind = (kind) =>
+          Array.isArray(notCoveredEntries) &&
+          notCoveredEntries.some(
+            (e) =>
+              e &&
+              typeof e === 'object' &&
+              e.kind === kind &&
+              typeof e.detail === 'string' &&
+              e.detail.trim() !== '',
           );
+        const proseDisclosesKind = (kind) => {
+          if (notCoveredSection === '') return false;
+          const subjectRe =
+            kind === 'issueComments'
+              ? /(?:\b(?:issue\s*comments?|top[- ]level\s+comments?|comments?)\b|评论)/i
+              : /(?:\b(?:formal\s+)?reviews?\b|\breview\s+bod(?:y|ies)\b|评审|复评)/i;
+          const boundRe = /(?:\b100\b|最新\s*100)/i;
+          return notCoveredSection
+            .split(/\n\s*\n|\n(?=\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+))/)
+            .some((entry) => subjectRe.test(entry) && boundRe.test(entry));
+        };
         for (const wt of reviewCheck.windowTruncations) {
           const msg = `--review-threads snapshot is truncated (${wt.message})`;
           warnings.push(msg);
           if (
-            wt.kind === 'issueComments' &&
             verdict === 'merge-ready' &&
-            !reportDisclosesIssueWindow
+            !structuredHasKind(wt.kind) &&
+            !proseDisclosesKind(wt.kind)
           ) {
             errors.push(
-              `merge-ready requires disclosing under Not covered that ${msg}`,
+              `merge-ready requires disclosing under Not covered (naming the ${wt.kind} subject and 100-item window, or recording { kind: "${wt.kind}", detail } in assertions.json notCovered) that ${msg}`,
             );
           }
         }
@@ -5521,7 +5632,6 @@ export function checkArtifacts({
           reportText: readableReportText,
           commentText: readableCommentText,
           knownUrls: reviewCheck.knownUrls,
-          prAuthor,
         },
       );
       errors.push(...coverageCheck.errors);
@@ -5532,7 +5642,6 @@ export function checkArtifacts({
       verdict,
       reportText: readableReportText,
       commentText: readableCommentText,
-      prAuthor,
     });
     errors.push(...coverageCheck.errors);
     warnings.push(...coverageCheck.warnings);
@@ -6273,7 +6382,6 @@ function main(argv) {
   let requiredExecutionClass = null;
   let trustClassification = undefined;
   let expectedReviewSha256 = undefined;
-  let prAuthor = null;
   if (contextPath) {
     // A host-held snapshot: the PR clone is mounted read-write, so the round
     // can write ANY path inside it — the artifact dir AND the
@@ -6398,14 +6506,6 @@ function main(argv) {
         }
         trustedSnapshot = snapshot;
         coordinates = coordinatesFrom(snapshot);
-        if (typeof snapshot?.author === 'string' && snapshot.author.trim()) {
-          prAuthor = snapshot.author.trim();
-        } else if (
-          typeof snapshot?.author?.login === 'string' &&
-          snapshot.author.login.trim()
-        ) {
-          prAuthor = snapshot.author.login.trim();
-        }
         const tc = snapshot?.trustClassification;
         if (tc !== undefined) {
           trustClassification = tc;
@@ -6783,7 +6883,6 @@ function main(argv) {
     reviewThreadsText,
     expectedReviewSha256,
     hasHostContext: Boolean(contextPath),
-    prAuthor,
   });
   let executionMode = null;
   try {

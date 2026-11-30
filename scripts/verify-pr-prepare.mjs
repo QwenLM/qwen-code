@@ -70,6 +70,10 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { isEntryPoint } from './lib/entry-point.js';
+import {
+  REVIEW_STATE_QUERY,
+  reviewState,
+} from './lib/verify-pr-review-state.js';
 import { checkBoundary } from './verify-pr-check.mjs';
 import {
   inFlightRegistration,
@@ -544,133 +548,7 @@ export function validateContext(json) {
   };
 }
 
-const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
-
-// The CI lane's verify job runs this query and reshapes it with jq into the
-// same review-threads.json; a test runs both over the same pages.
-export const REVIEW_STATE_QUERY =
-  'query($owner: String!, $name: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { latestOpinionatedReviews(first: 100) { nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } reviews(last: 100) { totalCount nodes { state submittedAt url body author { login } authorAssociation commit { oid } } } comments(last: 100) { totalCount nodes { createdAt updatedAt url body author { login } authorAssociation isMinimized } } reviewThreads(first: 50, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isResolved isOutdated path line originalLine comments(first: 50) { totalCount nodes { createdAt url body author { login } authorAssociation originalCommit { oid } pullRequestReview { url } } } } } } } }';
-
-/**
- * Reshapes `gh api graphql --paginate --slurp` pages of REVIEW_STATE_QUERY into
- * the review state a round reads: every review thread, resolved ones included
- * (resolving is the author's claim, not a measurement), each reviewer's
- * standing CHANGES_REQUESTED review, non-empty formal review bodies from
- * OWNER/MEMBER/COLLABORATOR reviewers across all review states (including
- * COMMENTED and APPROVED), and non-minimized top-level PR comments from
- * OWNER/MEMBER/COLLABORATOR reviewers (so top-level `[P1]` / `Critical`
- * reviews are visible without exposing untrusted commenter prose). Null when
- * the pages are not that query's answer.
- */
-export function reviewState(pages) {
-  if (!Array.isArray(pages) || pages.length === 0) return null;
-  const isObject = (value) =>
-    value !== null && typeof value === 'object' && !Array.isArray(value);
-  const isObjectOrNull = (value) => value == null || isObject(value);
-  const pulls = pages.map((page) => page?.data?.repository?.pullRequest);
-  if (
-    pulls.some(
-      (pull) =>
-        !isObject(pull) ||
-        !Array.isArray(pull?.reviewThreads?.nodes) ||
-        !Array.isArray(pull?.latestOpinionatedReviews?.nodes) ||
-        !Array.isArray(pull?.reviews?.nodes) ||
-        !Array.isArray(pull?.comments?.nodes) ||
-        !pull.latestOpinionatedReviews.nodes.every(
-          (review) =>
-            isObject(review) &&
-            isObjectOrNull(review.author) &&
-            isObjectOrNull(review.commit),
-        ) ||
-        !pull.reviews.nodes.every(
-          (review) =>
-            isObject(review) &&
-            isObjectOrNull(review.author) &&
-            isObjectOrNull(review.commit),
-        ) ||
-        !pull.comments.nodes.every(
-          (comment) => isObject(comment) && isObjectOrNull(comment.author),
-        ) ||
-        !pull.reviewThreads.nodes.every(
-          (thread) =>
-            isObject(thread) &&
-            Array.isArray(thread.comments?.nodes) &&
-            thread.comments.nodes.every(
-              (comment) =>
-                isObject(comment) &&
-                isObjectOrNull(comment.author) &&
-                isObjectOrNull(comment.originalCommit) &&
-                isObjectOrNull(comment.pullRequestReview),
-            ),
-        ),
-    )
-  ) {
-    return null;
-  }
-  const who = (node) => ({
-    author: node.author?.login ?? null,
-    association: node.authorAssociation ?? null,
-  });
-  return {
-    threads: pulls
-      .flatMap((pull) => pull.reviewThreads.nodes)
-      .map((thread) => ({
-        resolved: thread.isResolved ?? null,
-        outdated: thread.isOutdated ?? null,
-        path: thread.path ?? null,
-        line: thread.line ?? null,
-        originalLine: thread.originalLine ?? null,
-        commentCount: thread.comments.totalCount ?? null,
-        comments: thread.comments.nodes.map((comment) => ({
-          ...who(comment),
-          createdAt: comment.createdAt ?? null,
-          url: comment.url ?? null,
-          review: comment.pullRequestReview?.url ?? null,
-          commit: comment.originalCommit?.oid ?? null,
-          body: comment.body ?? null,
-        })),
-      })),
-    changeRequests: pulls[0].latestOpinionatedReviews.nodes
-      .filter((review) => review.state === 'CHANGES_REQUESTED')
-      .map((review) => ({
-        ...who(review),
-        submittedAt: review.submittedAt ?? null,
-        commit: review.commit?.oid ?? null,
-        url: review.url ?? null,
-        body: review.body ?? null,
-      })),
-    reviewCount: pulls[0].reviews.totalCount ?? null,
-    reviewBodies: pulls[0].reviews.nodes
-      .filter(
-        (review) =>
-          MAINTAINER_ASSOCIATIONS.has(review.authorAssociation) &&
-          typeof review.body === 'string' &&
-          review.body.trim() !== '',
-      )
-      .map((review) => ({
-        ...who(review),
-        state: review.state ?? null,
-        submittedAt: review.submittedAt ?? null,
-        commit: review.commit?.oid ?? null,
-        url: review.url ?? null,
-        body: review.body,
-      })),
-    issueCommentCount: pulls[0].comments.totalCount ?? null,
-    issueComments: pulls[0].comments.nodes
-      .filter(
-        (comment) =>
-          !comment.isMinimized &&
-          MAINTAINER_ASSOCIATIONS.has(comment.authorAssociation),
-      )
-      .map((comment) => ({
-        ...who(comment),
-        createdAt: comment.createdAt ?? null,
-        updatedAt: comment.updatedAt ?? null,
-        url: comment.url ?? null,
-        body: comment.body ?? null,
-      })),
-  };
-}
+export { REVIEW_STATE_QUERY, reviewState };
 
 /** Drops C0/C1 control characters, which a terminal would interpret. */
 export function printable(text) {

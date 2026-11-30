@@ -94,9 +94,12 @@
     缺摘要、缺少宿主 `--context` 或 `--context` 缺少 `reviewSha256`，以及私自植入
     在 PR 可写产物目录内的 `review-threads.json`）。当宿主 `--context` 携带
     `reviewSha256` 摘要却省略 `--review-threads`（即使未传 `--require-guard`）、
-    `reviewSha256` 为 `null`（评审状态未知），或快照发生窗口截断
-    （`issueCommentCount > 100`、`reviewCount > 100` 或线程
-    `commentCount > comments.length`）时，均拒绝 `merge-ready`。
+    缺少 `reviewSha256`（旧快照）或 `reviewSha256` 为 `null`（评审状态未知），或
+    发生硬截断（单线程 `commentCount > comments.length` 或维护者 `reviewBodies`
+    占满 100 条窗口）时，均拒绝 `merge-ready`；对于 100 条窗口软截断
+    （`issueCommentCount > 100`，或 `reviewCount > 100` 且维护者 `reviewBodies`
+    不足 100 条），告警并要求在 _Not covered_ 中明确披露对象与 100 条上限（或在
+    `assertions.json` `notCovered` 记录 `{ kind, detail }`）后方可 `merge-ready`。
   - 导出 `extractBlockingFindings(body)`、`hasBlockingSeverityTag(body)`、
     `extractBlockingReviewItems(reviewData, { coordinates })`、
     `checkReviewThreads(text, { coordinates })` 与
@@ -219,39 +222,48 @@
       器人生命周期注释头（含 `qwen-triage:verify-state=running`）。
   - 宿主 `--context` 缺少 `reviewSha256` 字段（旧快照）、记录为 `null` 或出现硬截
     断（单线程 `commentCount > comments.length` 或维护者 `reviewBodies` 填满 100
-    条窗口）时拒绝 `merge-ready`；`issueCommentCount > 100` 时要求在 _Not covered_
-    披露后方可 `merge-ready`；`reviewCount > 100` 且维护者 `reviewBodies` 不足 100
-    条（多余为 bot/空正文评审）时仅告警而不死锁 `merge-ready`。
-  - 在 CI `publish-verify` 作业（`.github/workflows/qwen-triage.yml`）中稀疏签出
-    `scripts/verify-pr-prepare.mjs`，在可信发布宿主实时抓取并按 sha256 绑定当前 PR
-    的 review 快照，向 `verify-pr-check.mjs --publish-lane` 传入 `--context` 与
-    `--review-threads`（抓取失败时写 `reviewSha256: null` 令 `merge-ready`
-    fail-closed 拒绝）。
+    条窗口）时拒绝 `merge-ready`；对于 100 条窗口软截断（`issueCommentCount > 100`
+    或 `reviewCount > 100` 且维护者 `reviewBodies` 不足 100 条），告警并要求在
+    `Not covered` 小节（支持下属子标题）明确写出对象与 100 条上限，或在
+    `assertions.json` `notCovered` 写入 `{ kind, detail }` 后方可 `merge-ready`。
+  - 将 `REVIEW_STATE_QUERY` 与 `reviewState` 抽离至零依赖模块
+    `scripts/lib/verify-pr-review-state.js`（由 `scripts/verify-pr-prepare.mjs`
+    复导，且已处于 CI `publish-verify` 既有 `scripts/lib/` 稀疏签出内，无任何
+    `watch-state`/`watch-gate` 传递依赖），由 `.github/workflows/qwen-triage.yml`
+    的 `publish-verify` 作业在可信发布宿主直接调用并向 `verify-pr-check.mjs
+--publish-lane` 传入 `--context` 与 `--review-threads`（抓取失败时写
+    `reviewSha256: null` 令 `merge-ready` fail-closed 拒绝）；同步在
+    `scripts/verify-pr-vm-runner.mjs` 透传可选 `reviewThreadsPath`（校验字节匹
+    配 `contextSnapshot.reviewSha256` 并向终检转发 `--review-threads` 与
+    `--review-threads-sha256`）。
   - 校验 `assertions.json` 中可选的 `reviewCoverage` 数组，每条条目结构为
     `{ url, finding?, status, evidence | reason }`，其中 `status` 必须为
     `reproduced | not-reproduced | not-measured | no-defect-claimed` 之一：
     - 多发现评论强制要求逐项 `{ url, finding: 1..N }`；
     - 存在快照时允许对非阻塞已关闭线程诚实标注 `not-measured`（但仍无条件拒绝任意
       `reproduced` 或对应真实阻塞项的 `not-measured`）；
-    - 开放阻塞项一律禁止以 `no-defect-claimed` 驳回（无论作者是否等于 `prAuthor`、
-      亦无论 `prAuthor` 是否缺失），除非 `reason` 明确引用同一 `reviewCoverage` 账本
-      中已实测为 `not-reproduced` 的另一条不同阻塞项（用于去重作者修复总结回复）；
-      无 standing `CHANGES_REQUESTED` 的已解决维护者阻塞线程允许 `not-reproduced`，
-      或在 `reason` 含解决提交 OID 或 `report.md` 已引用该线程时允许
-      `no-defect-claimed`；
+    - 所有开放阻塞项一律禁止以 `no-defect-claimed` 驳回（不设作者豁免），除非
+      `reason` 明确引用同一 `reviewCoverage` 账本中已全部实测为 `not-reproduced`
+      的另一条不同阻塞项（用于去重作者修复总结回复）；无 standing
+      `CHANGES_REQUESTED` 的已解决维护者阻塞线程允许 `not-reproduced`，或在
+      `reason` 含提交关键字引导的 OID（`commit <7-40 hex>` 或 40 位完整 SHA）或
+      `report.md` 已引用该线程时允许 `no-defect-claimed`；
     - 对 `not-reproduced` 项在 **`report.md` 与 `comment.md`（存在时）两处可见正文**
       核对引用（清零包括围栏/缩进代码块在内的所有粘贴门禁报错行与 HTML 注释，并对
       锚点数字 ID 要求非数字尾边界），支持原子 Markdown 链接标签
-      `[finding 2](urlB)`、牛津逗号、发现编号在前的逗号并列子句、外层发现小标题
-      `### Finding 2 of 2`、真实 GFM 表格掩码（避免普通段落中的 `a|b` 截断）以及基于
-      快照已知锚点集合的隔离（不把 8 位日期 `20251129` 误判为外来锚点）。
+      `[finding 2](urlB)`、牛津逗号、发现编号在前的逗号并列子句、仅紧贴正文上方的
+      发现小标题（不跨越中间段落）、真实 GFM 表格掩码（避免普通段落中的 `a|b` 截
+      断）以及基于快照已知锚点集合（含 `comment.review` URL）的隔离（不把 8 位日
+      期 `20251129` 误判为外来锚点）。
 
 ### 3. Skill 规程加固（`.qwen/skills/verify-pr/SKILL.md`）
 
 - **Step 1、Step 7 与本地门禁**：当 `prepare` 写出 `pr<n>-review-threads.json` 时清
-  理并提取 `~/.cache/qwen-verify/pr<n>/review-threads.sha256`，两处总览命令与容器
-  Step 7 均以 `[ -f … ]` 条件保护，快照存在时强绑定 `--review-threads` 与
-  `--review-threads-sha256`，缺失时避免展开空 `$(cat …)` 报退出码 2（同步更新
+  理并提取 `~/.cache/qwen-verify/pr<n>/review-threads.sha256`，两处总览命令、容器
+  Step 7 以及容器与 runner-backed VM 两条 `--require-guard` 发布配方均以
+  `if [ -f …review-threads.json ] && [ -f …review-threads.sha256 ]` 条件保护，
+  快照存在时强绑定 `--review-threads` 与 `--review-threads-sha256`，缺失时避免展
+  开空 `$(cat …)` 报退出码 2（同步更新
   `scripts/tests/verify-pr-model-proxy.test.js` 的 shell AST 白名单与
   `scripts/tests/qwen-triage-workflow.test.js`）。
 - **Step 3**：说明 `boundary-gate.json` 的 `uid` 记录机制，明确涉及权限/所有权/非

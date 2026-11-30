@@ -7635,9 +7635,9 @@ describe('local container recipe pins', () => {
       const families = calls.map((call) => call.family);
       const actions = calls.map((call) => call.action);
       return (
-        calls.length === 32 &&
+        calls.length === 34 &&
         families.filter((family) => family === 'prepare').length === 4 &&
-        families.filter((family) => family === 'check').length === 8 &&
+        families.filter((family) => family === 'check').length === 10 &&
         families.filter((family) => family === 'guard').length === 3 &&
         families.filter((family) => family === 'watch-state').length === 12 &&
         families.filter((family) => family === 'watch-gate').length === 3 &&
@@ -10605,48 +10605,8 @@ describe('local container recipe pins', () => {
     expect(step7Block?.[0]).toContain(
       '--review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" \\',
     );
-    // R2-6: running the documented overview command when review-threads.sha256
-    // is absent must NOT fail with exit 2 (usage error from empty $(cat ...)).
-    const tmpOverview = mkdtempSync(join(tmpdir(), 'verify-overview-r26-'));
-    try {
-      const cacheDir = join(tmpOverview, '.cache', 'qwen-verify', 'pr42');
-      const artDir = join(tmpOverview, 'art');
-      mkdirSync(cacheDir, { recursive: true });
-      mkdirSync(artDir, { recursive: true });
-      const ctxText = `${JSON.stringify({ repo: 'QwenLM/qwen-code', pr: 42, headRefOid: 'a'.repeat(40), reviewSha256: null })}\n`;
-      writeFileSync(join(cacheDir, 'pr.json'), ctxText);
-      writeFileSync(
-        join(cacheDir, 'pr.sha256'),
-        `${createHash('sha256').update(ctxText).digest('hex')}\n`,
-      );
-      writeFileSync(join(artDir, 'verdict.txt'), 'inconclusive\n');
-      writeFileSync(
-        join(artDir, 'report.md'),
-        `Verdict: inconclusive (${'a'.repeat(40)})\n\n## Methodology\n\n**Boundary.** Container.\n`,
-      );
-      writeFileSync(
-        join(artDir, 'assertions.json'),
-        JSON.stringify({ pass: 1, fail: 0, total: 1 }),
-      );
-      writeFileSync(
-        join(artDir, 'boundary.json'),
-        JSON.stringify({ mode: 'container', detail: 'docker uid=1000' }),
-      );
-      const renderedCmd = overviewCmd
-        .replaceAll('~/.cache', join(tmpOverview, '.cache'))
-        .replaceAll('<n>', '42')
-        .replaceAll('<trusted-clone>', process.cwd())
-        .replaceAll('<host snapshot>', join(cacheDir, 'pr.json'))
-        .replaceAll('<artifact dir>', artDir);
-      const r26 = spawnSync('bash', ['-euo', 'pipefail', '-c', renderedCmd], {
-        encoding: 'utf8',
-      });
-      expect(r26.status, r26.stdout + r26.stderr).not.toBe(2);
-    } finally {
-      rmSync(tmpOverview, { recursive: true, force: true });
-    }
     const containerPublishBlock = skill.match(
-      /node <trusted-clone>\/scripts\/verify-pr-check\.mjs \\\n\s+--context ~\/\.cache\/qwen-verify\/pr<n>\/pr\.json \\\n\s+--context-sha256 "\$\(cat ~\/\.cache\/qwen-verify\/pr<n>\/pr\.sha256\)" \\\n\s+--context-root "<pr-clone>" \\\n[\s\S]*?"\$rd"/,
+      /if \[ -f ~\/\.cache\/qwen-verify\/pr<n>\/review-threads\.json \] && \[ -f ~\/\.cache\/qwen-verify\/pr<n>\/review-threads\.sha256 \]; then\n\s+node <trusted-clone>\/scripts\/verify-pr-check\.mjs \\\n\s+--context ~\/\.cache\/qwen-verify\/pr<n>\/pr\.json \\\n\s+--context-sha256 "\$\(cat ~\/\.cache\/qwen-verify\/pr<n>\/pr\.sha256\)" \\\n\s+--context-root "<pr-clone>" \\\n[\s\S]*?\nfi/,
     );
     expect(containerPublishBlock?.[0]).toContain(
       '--review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json \\',
@@ -10655,7 +10615,7 @@ describe('local container recipe pins', () => {
       '--review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" \\',
     );
     const vmPublishBlock = skill.match(
-      /node <trusted-clone>\/scripts\/verify-pr-check\.mjs \\\n\s+--context ~\/\.cache\/qwen-verify\/pr<n>\/pr\.json \\\n\s+--context-sha256 "\$\(cat ~\/\.cache\/qwen-verify\/pr<n>\/pr\.sha256\)" \\\n\s+--execution-record <execution-record> \\\n[\s\S]*?<artifact-dir>/,
+      /if \[ -f ~\/\.cache\/qwen-verify\/pr<n>\/review-threads\.json \] && \[ -f ~\/\.cache\/qwen-verify\/pr<n>\/review-threads\.sha256 \]; then\n\s+node <trusted-clone>\/scripts\/verify-pr-check\.mjs \\\n\s+--context ~\/\.cache\/qwen-verify\/pr<n>\/pr\.json \\\n\s+--context-sha256 "\$\(cat ~\/\.cache\/qwen-verify\/pr<n>\/pr\.sha256\)" \\\n\s+--execution-record <execution-record> \\\n[\s\S]*?\nfi/,
     );
     expect(vmPublishBlock?.[0]).toContain(
       '--review-threads ~/.cache/qwen-verify/pr<n>/review-threads.json \\',
@@ -10663,6 +10623,99 @@ describe('local container recipe pins', () => {
     expect(vmPublishBlock?.[0]).toContain(
       '--review-threads-sha256 "$(cat ~/.cache/qwen-verify/pr<n>/review-threads.sha256)" \\',
     );
+    // R2-6, R3-3 & R3-9: on POSIX with bash available, render and run the
+    // documented overview, container-publish, and VM-publish recipes with
+    // review-threads.sha256 absent and assert the checker ACTUALLY executed
+    // (no missing-module/command-not-found shell error, and exit is not 2).
+    const hasPosixBash =
+      process.platform !== 'win32' &&
+      spawnSync('bash', ['-c', 'true'], { encoding: 'utf8' }).status === 0;
+    if (hasPosixBash) {
+      const tmpOverview = mkdtempSync(join(tmpdir(), 'verify-overview-r26-'));
+      try {
+        const cacheDir = join(tmpOverview, '.cache', 'qwen-verify', 'pr42');
+        const guardDir = join(
+          tmpOverview,
+          '.cache',
+          'qwen-verify-guard',
+          'pr42',
+          'r1',
+        );
+        const cloneDir = join(tmpOverview, 'pr-clone');
+        const artDir = join(cloneDir, 'tmp', 'pr42-verify-20261130-000000');
+        mkdirSync(cacheDir, { recursive: true });
+        mkdirSync(guardDir, { recursive: true });
+        mkdirSync(artDir, { recursive: true });
+        const headOid = 'a'.repeat(40);
+        const ctxText = `${JSON.stringify({ repo: 'QwenLM/qwen-code', pr: 42, headRefOid: headOid, reviewSha256: null })}\n`;
+        writeFileSync(join(cacheDir, 'pr.json'), ctxText);
+        writeFileSync(
+          join(cacheDir, 'pr.sha256'),
+          `${createHash('sha256').update(ctxText).digest('hex')}\n`,
+        );
+        const nowIso = new Date().toISOString();
+        const guardText = `${JSON.stringify({ schema: 'verify-pr-guard-verdict-v1', repo: 'QwenLM/qwen-code', pr: 42, startHeadRefOid: headOid, nowHeadRefOid: headOid, startState: 'OPEN', nowState: 'OPEN', clean: true, reasons: [], startCapturedAt: nowIso, nowCapturedAt: nowIso, comparedAt: nowIso })}\n`;
+        writeFileSync(join(guardDir, 'guard-verdict.json'), guardText);
+        writeFileSync(
+          join(guardDir, 'guard.sha256'),
+          `${createHash('sha256').update(guardText).digest('hex')}\n`,
+        );
+        const execRecText = `${JSON.stringify({ schema: 'verify-pr-execution-record-v1' })}\n`;
+        const execRecPath = join(tmpOverview, 'exec-rec.json');
+        const execRecSha = createHash('sha256')
+          .update(execRecText)
+          .digest('hex');
+        writeFileSync(execRecPath, execRecText);
+        writeFileSync(join(artDir, 'verdict.txt'), 'inconclusive\n');
+        writeFileSync(
+          join(artDir, 'report.md'),
+          `Verdict: inconclusive (${headOid})\n\n## Methodology\n\n**Boundary.** Container.\n`,
+        );
+        writeFileSync(
+          join(artDir, 'assertions.json'),
+          JSON.stringify({ pass: 1, fail: 0, total: 1 }),
+        );
+        writeFileSync(
+          join(artDir, 'boundary.json'),
+          JSON.stringify({ mode: 'container', detail: 'docker uid=1000' }),
+        );
+        const render = (snippet) =>
+          snippet
+            .replaceAll('~/.cache', join(tmpOverview, '.cache'))
+            .replaceAll('<n>', '42')
+            .replaceAll('<round-id>', 'r1')
+            .replaceAll('<trusted-clone>', process.cwd())
+            .replaceAll('<pr-clone>', cloneDir)
+            .replaceAll('<host snapshot>', join(cacheDir, 'pr.json'))
+            .replaceAll('<artifact dir>', artDir)
+            .replaceAll('<artifact-dir>', artDir)
+            .replaceAll('<execution-record>', execRecPath)
+            .replaceAll('<execution-record-sha256>', execRecSha)
+            .replaceAll('"$rd"', `"${artDir}"`);
+        for (const [label, snippet] of [
+          ['overview', overviewCmd],
+          ['container-publish', containerPublishBlock[0]],
+          ['vm-publish', vmPublishBlock[0]],
+        ]) {
+          const runRes = spawnSync(
+            'bash',
+            ['-euo', 'pipefail', '-c', render(snippet)],
+            { encoding: 'utf8' },
+          );
+          const combined = `${runRes.stdout}\n${runRes.stderr}`;
+          expect(runRes.error, label).toBeUndefined();
+          expect(combined, label).not.toMatch(
+            /Cannot find module|command not found|No such file or directory/i,
+          );
+          expect(runRes.status, `${label}: ${combined}`).not.toBe(2);
+          expect(combined, label).toMatch(
+            /verdict=inconclusive|verify-pr check:/,
+          );
+        }
+      } finally {
+        rmSync(tmpOverview, { recursive: true, force: true });
+      }
+    }
     expect(flat).toContain(
       '`prepare` binds the review snapshot via `reviewSha256` inside the host `pr.json` snapshot',
     );

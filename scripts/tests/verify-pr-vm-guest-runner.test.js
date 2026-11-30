@@ -73,11 +73,15 @@ function makeTwoCommitRepo(repoDir) {
 }
 
 function makeHostContext(dir, baseRefOid, headRefOid) {
+  const revPath = join(dir, 'review-threads.json');
+  const revText = `${JSON.stringify({ threads: [], changeRequests: [], reviewCount: 0, reviewBodies: [], issueCommentCount: 0, issueComments: [] })}\n`;
+  writeFileSync(revPath, revText, { mode: 0o600 });
   const ctx = {
     repo: 'QwenLM/qwen-code',
     number: 18553,
     baseRefOid,
     headRefOid,
+    reviewSha256: sha256Text(revText),
     trustClassification: {
       prTrust: 'external',
       executionClass: 'hardware-isolated',
@@ -88,7 +92,7 @@ function makeHostContext(dir, baseRefOid, headRefOid) {
   const text = `${JSON.stringify(ctx, null, 2)}\n`;
   const path = join(dir, 'context.json');
   writeFileSync(path, text, { mode: 0o600 });
-  return { path, sha256: sha256Text(text) };
+  return { path, sha256: sha256Text(text), reviewThreadsPath: revPath };
 }
 
 afterEach(() => {
@@ -479,6 +483,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const res = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'launcher'),
         vaultDir: join(root, 'vault'),
         approvedRoots: [root],
@@ -651,6 +656,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const wlRes = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l1'),
         vaultDir: join(root, 'v1'),
         approvedRoots: [root],
@@ -746,6 +752,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const isoRes = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l2'),
         vaultDir: join(root, 'v2'),
         approvedRoots: [root],
@@ -842,6 +849,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const breachRes = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l-breach'),
         vaultDir: join(root, 'v-breach'),
         approvedRoots: [root],
@@ -939,6 +947,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const skipRes = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l-skip'),
         vaultDir: join(root, 'v-skip'),
         approvedRoots: [root],
@@ -1030,6 +1039,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const nonceRes = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l3'),
         vaultDir: join(root, 'v3'),
         approvedRoots: [root],
@@ -1197,6 +1207,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const portRes = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l-port'),
         vaultDir: join(root, 'v-port'),
         approvedRoots: [root],
@@ -1336,6 +1347,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const res = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l'),
         vaultDir: join(root, 'v'),
         approvedRoots: [root],
@@ -1474,6 +1486,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const res1 = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l1'),
         vaultDir: join(root, 'v1'),
         approvedRoots: [root],
@@ -1568,6 +1581,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const resExit7 = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l1b'),
         vaultDir: join(root, 'v1b'),
         approvedRoots: [root],
@@ -1703,6 +1717,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const resSetsid = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l1c'),
         vaultDir: join(root, 'v1c'),
         approvedRoots: [root],
@@ -1802,6 +1817,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const resEnospc = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l1d'),
         vaultDir: join(root, 'v1d'),
         approvedRoots: [root],
@@ -1867,6 +1883,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const resSkill = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'l2'),
         vaultDir: join(root, 'v2'),
         approvedRoots: [root],
@@ -1984,6 +2001,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
         const resLong = await runnerMod.runHardwareRound({
           contextPath: ctx.path,
           contextSha256: ctx.sha256,
+          reviewThreadsPath: ctx.reviewThreadsPath,
           launcherDir: join(root, 'l3'),
           vaultDir: join(root, 'v3'),
           approvedRoots: [root],
@@ -2120,6 +2138,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
       const res = await runHardwareRound({
         contextPath: ctx.path,
         contextSha256: ctx.sha256,
+        reviewThreadsPath: ctx.reviewThreadsPath,
         launcherDir: join(root, 'launcher'),
         vaultDir,
         approvedRoots: [root],
@@ -2260,6 +2279,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
         const out = await runHardwareRound({
           contextPath: ctx.path,
           contextSha256: ctx.sha256,
+          reviewThreadsPath: ctx.reviewThreadsPath,
           launcherDir: join(root, `l${tag}`),
           vaultDir: vDir,
           approvedRoots: [root],
@@ -2452,6 +2472,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
         const proxyRes = await runHardwareRound({
           contextPath: ctx.path,
           contextSha256: ctx.sha256,
+          reviewThreadsPath: ctx.reviewThreadsPath,
           launcherDir: join(root, 'lp'),
           vaultDir: proxyVault,
           approvedRoots: [root],
@@ -2630,6 +2651,7 @@ describe('verify-pr-vm-guest-runner and guest-init', () => {
         const bgRes = await runHardwareRound({
           contextPath: ctx.path,
           contextSha256: ctx.sha256,
+          reviewThreadsPath: ctx.reviewThreadsPath,
           launcherDir: join(root, 'lbg'),
           vaultDir: bgVault,
           approvedRoots: [root],

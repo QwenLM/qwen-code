@@ -537,8 +537,12 @@ describe('verify-pr-vm-lifecycle finalize -> verify-pr-check end-to-end', () => 
         JSON.stringify({ pass: 2, fail: 0, total: 2 }),
       );
 
+      const revPath = join(root, 'review-threads.json');
+      const revText = `${JSON.stringify({ threads: [], changeRequests: [], reviewCount: 0, reviewBodies: [], issueCommentCount: 0, issueComments: [] })}\n`;
+      writeFileSync(revPath, revText);
+      const revSha = sha256(revText);
       const snapPath = join(root, 'host-context.json');
-      const snapText = `${JSON.stringify(makePrepareSnapshot(), null, 2)}\n`;
+      const snapText = `${JSON.stringify({ ...makePrepareSnapshot(), reviewSha256: revSha }, null, 2)}\n`;
       writeFileSync(snapPath, snapText);
       const snapSha = sha256(snapText);
 
@@ -585,6 +589,10 @@ describe('verify-pr-vm-lifecycle finalize -> verify-pr-check end-to-end', () => 
           finOut.executionRecordPath,
           '--execution-record-sha256',
           finOut.executionRecordSha256,
+          '--review-threads',
+          revPath,
+          '--review-threads-sha256',
+          revSha,
           artifactDir,
         ],
         { encoding: 'utf8' },

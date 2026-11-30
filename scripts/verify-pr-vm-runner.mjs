@@ -1192,6 +1192,7 @@ export function deriveCollectorAcceptDeadlineMs(plan, collectorOptions = {}) {
 export async function runHardwareRound({
   contextPath,
   contextSha256,
+  reviewThreadsPath = null,
   launcherDir,
   vaultDir,
   approvedRoots = [],
@@ -1280,6 +1281,36 @@ export async function runHardwareRound({
     };
   }
   const contextSnapshot = ctxRead.parsed;
+  let realReviewThreads = null;
+  let reviewThreadsSha256 = null;
+  if (reviewThreadsPath !== null && reviewThreadsPath !== undefined) {
+    const revRead = readSingleLinkJsonFile(reviewThreadsPath);
+    if (revRead.error) {
+      return {
+        ok: false,
+        errors: [`host reviewThreadsPath rejected: ${revRead.error}`],
+      };
+    }
+    realReviewThreads = realpathSync(resolve(reviewThreadsPath));
+    if (withinDir(realVault, realReviewThreads)) {
+      return {
+        ok: false,
+        errors: ['reviewThreadsPath must not reside inside vaultDir'],
+      };
+    }
+    reviewThreadsSha256 = createHash('sha256')
+      .update(revRead.text, 'utf8')
+      .digest('hex');
+    if (
+      typeof contextSnapshot.reviewSha256 === 'string' &&
+      reviewThreadsSha256 !== contextSnapshot.reviewSha256
+    ) {
+      return {
+        ok: false,
+        errors: ['reviewThreadsPath bytes do not match context reviewSha256'],
+      };
+    }
+  }
   const tcCheck = checkTrustClassification(
     contextSnapshot.trustClassification,
     contextSnapshot.headRefOid ?? null,
@@ -2458,22 +2489,27 @@ export async function runHardwareRound({
   let checkStdout = '';
   let checkStderr = '';
   if (runChecker && finalized.executionRecordPath) {
-    const chk = spawnSync(
-      process.execPath,
-      [
-        CHECK_SCRIPT,
-        '--context',
-        realContext,
-        '--context-sha256',
-        contextSha256,
-        '--execution-record',
-        finalized.executionRecordPath,
-        '--execution-record-sha256',
-        finalized.executionRecordSha256,
-        realVault,
-      ],
-      { encoding: 'utf8' },
-    );
+    const checkArgs = [
+      CHECK_SCRIPT,
+      '--context',
+      realContext,
+      '--context-sha256',
+      contextSha256,
+      '--execution-record',
+      finalized.executionRecordPath,
+      '--execution-record-sha256',
+      finalized.executionRecordSha256,
+    ];
+    if (realReviewThreads && reviewThreadsSha256) {
+      checkArgs.push(
+        '--review-threads',
+        realReviewThreads,
+        '--review-threads-sha256',
+        reviewThreadsSha256,
+      );
+    }
+    checkArgs.push(realVault);
+    const chk = spawnSync(process.execPath, checkArgs, { encoding: 'utf8' });
     checkExitCode = chk.status;
     checkStdout = chk.stdout ?? '';
     checkStderr = chk.stderr ?? '';
@@ -2754,6 +2790,7 @@ async function main(argv) {
     const result = await runHardwareRound({
       contextPath: cfg.contextPath,
       contextSha256: cfg.contextSha256,
+      reviewThreadsPath: cfg.reviewThreadsPath ?? null,
       launcherDir: cfg.launcherDir,
       vaultDir: cfg.vaultDir,
       approvedRoots: Array.isArray(cfg.approvedRoots) ? cfg.approvedRoots : [],
