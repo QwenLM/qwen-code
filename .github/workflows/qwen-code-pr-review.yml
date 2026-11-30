@@ -4039,7 +4039,22 @@ jobs:
           node-version: '22.x'
       - name: 'Prepare the PR CLI'
         run: |-
-          corepack pnpm install --frozen-lockfile
+          # This job exists to publish a review that already cost a full
+          # agent budget, and its runner is cold: one registry blip in a bare
+          # `pnpm install` would discard that work and tell the author the
+          # review "did not complete", which is false. Same three-attempt
+          # loop as qwen-autofix.yml / repo-hygiene.yml, with a warning so a
+          # recovered attempt is visible instead of silent.
+          for attempt in 1 2 3; do
+            if corepack pnpm install --frozen-lockfile; then
+              break
+            fi
+            if [[ "${attempt}" == "3" ]]; then
+              exit 1
+            fi
+            echo "::warning::The publisher's dependency install failed on attempt ${attempt}; retrying."
+            sleep $((attempt * 15))
+          done
           npm run generate
       - name: 'Validate and publish COMMENT only'
         env:

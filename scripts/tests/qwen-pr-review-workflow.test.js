@@ -2578,6 +2578,91 @@ describe('docs-only medium gate', () => {
   });
 });
 
+describe('publisher install retry, executed', () => {
+  // The publisher exists to post a review that already cost a full agent
+  // budget. Its runner is cold and `pnpm install` is the step most likely to
+  // die on a registry blip, so a bare install discards that work and reports
+  // the review as unfinished. Replay the step body with a stubbed corepack.
+  const prepareStep = parse(workflow).jobs['publish-review'].steps.find(
+    (s) => s.name === 'Prepare the PR CLI',
+  );
+  expect(
+    prepareStep,
+    'publish-review must keep its Prepare the PR CLI step',
+  ).toBeTruthy();
+
+  function replayInstall({ failures }) {
+    // Inside the repo, not tmpdir(): the macOS dev seatbelt denies executing
+    // a freshly written script under the per-user temp dir, and CI runs the
+    // whole suite from the checkout anyway.
+    const root = join(process.cwd(), 'scripts', 'tests', '.publisher-prepare');
+    mkdirSync(root, { recursive: true });
+    // Realpath: the stub bodies embed this path, and /var -> /private/var on
+    // macOS would make the child write somewhere the readback never looks.
+    const dir = realpathSync(mkdtempSync(join(root, 'run-')));
+    try {
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      const stub = (name, body) => {
+        writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`);
+        chmodSync(join(bin, name), 0o755);
+      };
+      // Fail the first `failures` installs, recording each call.
+      stub(
+        'corepack',
+        `echo attempt >> "${join(dir, 'calls')}"\n` +
+          `count=$(wc -l < "${join(dir, 'calls')}")\n` +
+          `if [ "$count" -le ${failures} ]; then exit 1; fi\nexit 0`,
+      );
+      stub('npm', `echo generate >> "${join(dir, 'generated')}"`);
+      // The loop sleeps between attempts; recording it keeps the replay at
+      // less than a second without changing what the step does.
+      stub('sleep', `echo "$1" >> "${join(dir, 'slept')}"`);
+      let status = 0;
+      try {
+        execFileSync('bash', ['-e', '-o', 'pipefail', '-c', prepareStep.run], {
+          cwd: dir,
+          encoding: 'utf8',
+          env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+          stdio: 'pipe',
+        });
+      } catch (e) {
+        status = e.status;
+      }
+      const read = (name) =>
+        existsSync(join(dir, name))
+          ? readFileSync(join(dir, name), 'utf8').trim().split('\n')
+          : [];
+      return {
+        status,
+        installs: read('calls').length,
+        generated: read('generated').length,
+        slept: read('slept'),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      // The container is shared by both cases; leave the tree as it was.
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  it('retries a transient install failure and still generates', () => {
+    const r = replayInstall({ failures: 2 });
+    expect(r.status).toBe(0);
+    expect(r.installs).toBe(3);
+    expect(r.generated).toBe(1);
+    // Backoff is part of the loop: a recovered attempt must not busy-spin.
+    expect(r.slept).toEqual(['15', '30']);
+  });
+
+  it('gives up after three attempts and never generates', () => {
+    const r = replayInstall({ failures: 3 });
+    expect(r.status).toBe(1);
+    expect(r.installs).toBe(3);
+    expect(r.generated).toBe(0);
+  });
+});
+
 describe('fork agent launch environment, executed', () => {
   // Text pins on AGENT_ENV cannot tell an allowlist from a scrubber: a
   // `+ "SECURITY_GITHUB_TOKEN=$SECURITY_GITHUB_TOKEN"` inside the array leaves

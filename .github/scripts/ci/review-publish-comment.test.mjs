@@ -268,6 +268,30 @@ test('refuses an artifact for a different commit', () => {
   }
 });
 
+test('refuses an oversized draft even though it parses and matches the head', () => {
+  // The size cap is the one arm nothing exercised: a valid, correctly pinned
+  // JSON draft just past 8 MB is what a hijacked or runaway agent produces,
+  // and dropping the `stat.size` clause left the whole suite green.
+  const f = fixture();
+  try {
+    const draft = JSON.stringify({ commit_id: head, comments: [], state: {} });
+    const pad = 8 * 1024 * 1024 + 1 - Buffer.byteLength(draft);
+    writeFileSync(
+      join(f.dir, 'input', 'qwen-review-pr-17-review.json'),
+      `${draft}${' '.repeat(Math.max(pad, 1))}`,
+    );
+    assert.throws(
+      () => f.run({ REVIEW_COMPLETED: 'true' }),
+      /missing or invalid review draft/,
+    );
+    const log = f.logText();
+    assert.match(log, /did not produce a usable draft/);
+    assert.doesNotMatch(log, /npm run dev/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
 test('skips a superseded head without submitting, and resumes once stale is allowed', () => {
   const f = fixture();
   try {
