@@ -8536,6 +8536,8 @@ describe('AppContainer State Management', () => {
       // footer-measurement timing this test depends on. Kept per-test so
       // unrelated tests in this block still exercise the real init gate.
       vi.spyOn(mockConfig, 'initialize').mockResolvedValue(undefined);
+      // Keep randomized feedback out of this layout fixture's stub stats.
+      vi.spyOn(mockConfig, 'getUsageStatisticsEnabled').mockReturnValue(false);
 
       const historyManager = {
         history: makeTodoHistory('pending'),
@@ -8580,7 +8582,9 @@ describe('AppContainer State Management', () => {
       });
 
       expect(capturedUIState.availableTerminalHeight).toBe(heightAfterSettle);
-      expect(boxLayoutListeners.size).toBeGreaterThan(0);
+      await vi.waitFor(() =>
+        expect(boxLayoutListeners.size).toBeGreaterThan(0),
+      );
       mockedMeasureElement.mockReturnValue({ width: 80, height: 10 });
       await act(async () =>
         boxLayoutListeners.forEach((listener) => listener()),

@@ -335,6 +335,24 @@ describe('SkillReviewDialog', () => {
     );
   });
 
+  it('shows the preview fallback when the dialog inner width is too narrow', async () => {
+    const { lastFrame } = render(
+      <DialogSizeProvider value={{ columns: 5, rows: 30 }}>
+        <SkillReviewDialog
+          skills={skills}
+          onAccept={vi.fn()}
+          onReject={vi.fn()}
+          onClose={vi.fn()}
+          onDismiss={vi.fn()}
+        />
+      </DialogSizeProvider>,
+    );
+    await vi.waitFor(() =>
+      expect(lastFrame()).toContain('Preview unavailable'),
+    );
+    expect(lastFrame()).not.toContain('ALPHA_BODY_MARKER');
+  });
+
   it('shows loading, not the previous skill body, while the next preview loads', async () => {
     // Gate skill B's read behind a deferred promise so the window between
     // advancing and B's read resolving is reliably observable.

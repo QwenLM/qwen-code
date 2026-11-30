@@ -121,10 +121,7 @@ export const SkillReviewDialog = ({
   const { columns, isDialog } = useDialogSize();
   // A dialog context already supplies the container width. Only the fallback
   // terminal width needs the outer clamp; both lose border and padding here.
-  const previewWidth = Math.max(
-    1,
-    (isDialog ? columns : Math.min(columns - 4, 100)) - 4,
-  );
+  const previewWidth = (isDialog ? columns : Math.min(columns - 4, 100)) - 4;
 
   const current = snapshot[index];
   const stagedPath = current?.stagedManifestPath;
@@ -389,7 +386,7 @@ export const SkillReviewDialog = ({
       <Box marginTop={1} flexDirection="column">
         {visiblePreview.status === 'loading' ? (
           <Text color={theme.text.secondary}>{t('Loading preview…')}</Text>
-        ) : visiblePreview.status === 'error' ? (
+        ) : visiblePreview.status === 'error' || previewWidth < 2 ? (
           <Text color={theme.text.secondary}>{t('Preview unavailable')}</Text>
         ) : (
           <>
