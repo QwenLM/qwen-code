@@ -135,6 +135,20 @@ public interface TurnExecutionStore {
             String turnId, String owner, String eventEpoch, long lastEventId,
             String harnessOwner, Duration leaseDuration);
 
+    /**
+     * Where the dispatcher would open an event stream for a Session whose work poller is reached only through its
+     * poll, hands the running or cancelling Turn's live lease to {@code harnessOwner} at the recorded event epoch.
+     */
+    public boolean recordStreamHandOff(String tenantId, String sessionId,
+            String turnId, String owner, String eventEpoch, String harnessOwner,
+            Duration leaseDuration);
+
+    /** Cancelling Turns a pull holder holds whose cancel delivery is due; the holder keeps them. */
+    public List<DispatchTarget> findPullHeldCancels(long now, int limit);
+
+    /** Claims one cancel delivery to a Harness-held Turn and defers the next one by {@code pace}. */
+    public boolean paceHeldCancel(String tenantId, String sessionId, String turnId, Duration pace);
+
     public void recordRecoveryAdmission(String tenantId, String sessionId,
             String turnId, String owner, String expectedTurnEventEpoch,
             String expectedSessionEventEpoch, String eventEpoch,
