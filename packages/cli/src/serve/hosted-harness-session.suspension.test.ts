@@ -697,9 +697,9 @@ describe('idle suspension', () => {
     const freeSlots = () =>
       (
         server as Server & {
-          harnessRegistration: { freeColdOpenSlots: () => number };
+          harnessRegistration: { freeClaimSlots: () => number };
         }
-      ).harnessRegistration.freeColdOpenSlots();
+      ).harnessRegistration.freeClaimSlots();
     expect(freeSlots()).toBe(1);
     let release!: () => void;
     const stall = new Promise<void>((resolve) => {
@@ -753,15 +753,62 @@ describe('idle suspension', () => {
     const freeSlots = () =>
       (
         server as Server & {
-          harnessRegistration: { freeColdOpenSlots: () => number };
+          harnessRegistration: { freeClaimSlots: () => number };
         }
-      ).harnessRegistration.freeColdOpenSlots();
+      ).harnessRegistration.freeClaimSlots();
     expect(freeSlots()).toBe(1);
     await headers(
       supertest(server).post('/internal/hosted-harness/v1/instance:drain'),
     )
       .send({ operationId: randomUUID(), expectedBootId: BOOT_ID })
       .expect(202);
+    expect(freeSlots()).toBe(0);
+  });
+
+  it('counts opening and resident Sessions against the resident limit for claims only', async () => {
+    const server = await app(false, undefined, true, { maxSessions: 1 });
+    const freeSlots = () =>
+      (
+        server as Server & {
+          harnessRegistration: { freeClaimSlots: () => number };
+        }
+      ).harnessRegistration.freeClaimSlots();
+    expect(freeSlots()).toBe(1);
+    let release!: () => void;
+    const stall = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let stalled = false;
+    state.appendFault = async (_journal, _records, _append) => {
+      if (!stalled) {
+        stalled = true;
+        await stall;
+      }
+      return false;
+    };
+    const creating = headers(supertest(server).post('/session'))
+      .send({
+        sessionId: SESSION_ID,
+        sessionScope: 'thread',
+        managedSessionStore: store(),
+      })
+      .then((response) => response);
+    await vi.waitFor(
+      async () => {
+        expect(stalled).toBe(true);
+      },
+      { timeout: 5000 },
+    );
+    expect(freeSlots()).toBe(0);
+    release();
+    expect((await creating).status).toBe(200);
+    expect(freeSlots()).toBe(0);
+    const pushed = await headers(supertest(server).post('/session')).send({
+      sessionId: '44444444-4444-4444-8444-444444444444',
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+    });
+    expect(pushed.status).toBe(200);
     expect(freeSlots()).toBe(0);
   });
 
