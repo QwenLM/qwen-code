@@ -19,9 +19,11 @@ import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -165,15 +167,15 @@ class ExternalWorkspaceProvisionerTest {
     }
 
     @Test
-    void sharedExtensionWorkspacePinsTheConfigurationInItsHandleAndBoot() throws Exception {
+    void sharedExtensionWorkspacePinsTheConfigurationInItsHandleAndBoot(@TempDir Path extensionCache) throws Exception {
         var registered = registration(PROVIDER, 1, MOUNT);
         provisioner = new ExternalWorkspaceProvisioner(client, (tenant, alias) -> Optional.of(registered),
-                PROVIDER, Duration.ofSeconds(5), "/worker/extension-cache");
+                PROVIDER, Duration.ofSeconds(5), extensionCache.toString());
         var scope = new RuntimeScope(TENANT, ALIAS, "1", MOUNT,
                 ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
         var placement = place(provisioner, "shared-extensions", provisioner.createRequest(scope, null));
         var expected = Map.of("enabled", true, "mode", "developer-process-group",
-                "cacheDirectory", "/worker/extension-cache");
+                "cacheDirectory", extensionCache.toString());
         assertTrue(WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(placement.request()));
         assertEquals(ALIAS, placement.request().getStorageId());
         assertEquals("workspace", client.boot().get("isolationClass"));
