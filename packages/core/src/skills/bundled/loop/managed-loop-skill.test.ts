@@ -94,6 +94,16 @@ function declaredRouting(javaCode: string): Map<string, string> {
     }
     routed.set(profile!, key!);
   }
+  // Every entry names a profile constant, so an entry the pair pattern could
+  // not read — a key with a hyphen or a paren, a spelling this reader does not
+  // know — must not disappear quietly into a smaller mapping.
+  const named = [...declaration[1]!.matchAll(/WorkspaceToolProfiles\.\w+/g)]
+    .length;
+  if (named !== routed.size) {
+    throw new Error(
+      `PROFILE_KEYS names ${named} profiles but only ${routed.size} entries parsed`,
+    );
+  }
   return routed;
 }
 
@@ -502,21 +512,24 @@ describe('managed loop skill parity', () => {
       SHELL_V3: 'wakeup',
     };
     expect(Object.fromEntries(declaredRouting(declaration))).toEqual(expected);
-    // A commented-out entry must not be read. Each of these prepends a whole
-    // entry that would join the mapping if comments were not stripped, so
-    // dropping either comment form reddens.
+    // A commented-out entry must not be read. The comment sits INSIDE the
+    // declaration body: a comment before `Map.of(` is outside the captured
+    // group and would be ignored whether or not comments were stripped, so
+    // such a fixture proves nothing. Both forms were measured to survive
+    // before the entry moved inside.
+    const inside = (comment: string) =>
+      declaration.replace(
+        '        WorkspaceToolProfiles.SHELL_V4, "union",',
+        `        ${comment}\n        WorkspaceToolProfiles.SHELL_V4, "union",`,
+      );
     expect(
       Object.fromEntries(
-        declaredRouting(
-          `// WorkspaceToolProfiles.READ, "cron",\n${declaration}`,
-        ),
+        declaredRouting(inside('// WorkspaceToolProfiles.READ, "cron",')),
       ),
     ).toEqual(expected);
     expect(
       Object.fromEntries(
-        declaredRouting(
-          `/* WorkspaceToolProfiles.READ, "cron", */\n${declaration}`,
-        ),
+        declaredRouting(inside('/* WorkspaceToolProfiles.READ, "cron", */')),
       ),
     ).toEqual(expected);
     // Map.of rejects a duplicate key at class initialisation, so a repeated
@@ -530,6 +543,14 @@ describe('managed loop skill parity', () => {
         ),
       ),
     ).toThrow(/declares SHELL_V4 twice/);
+    // An entry the pair pattern cannot read must not shrink the mapping
+    // silently: both of these name a profile the reader then fails to pair.
+    expect(() =>
+      declaredRouting(declaration.replace('"cron",', '"cron-2",')),
+    ).toThrow(/names 4 profiles but only 3 entries parsed/);
+    expect(() =>
+      declaredRouting(declaration.replace('"union"', '"un(ion)"')),
+    ).toThrow(/names 4 profiles but only 3 entries parsed/);
     // A selector rewritten without the declaration leaves nothing to read:
     // the reader names that rather than returning an empty mapping that
     // would silently satisfy a subset assertion.

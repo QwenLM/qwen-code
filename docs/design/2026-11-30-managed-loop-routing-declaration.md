@@ -79,7 +79,13 @@ would be a second, weaker oracle for a fact that is already machine-readable.
   can no longer redden `packages/core`. Rewriting the _declaration itself_ into
   another construction (`Map.ofEntries(entry(...))`, a static block) would still
   break the reader. That surface is one declaration in one file, not an
-  unbounded family of rewrites, and the reader fails closed with a named message.
+  unbounded family of rewrites. The reader fails closed with a named message on
+  three shapes, each with a committed fixture: the declaration is gone, a
+  profile is declared twice (which `Map.of` would reject at class
+  initialisation), or an entry names a profile the pair pattern could not read
+  — a hyphenated or parenthesised key, for instance. That last check was added
+  after an adversarial pass measured the reader silently returning a smaller
+  mapping for those keys.
 - No change to which workspace receives which body. The equivalence is proved,
   not asserted: the Java test enumerates every declared constant and compares
   against the mapping the chain produced.
