@@ -3613,6 +3613,29 @@ class QwenHostedHarnessConnectorTest {
     }
 
     @Test
+    void aPushFollowsTheAdmittingAttachmentAndNeverLoadsOne() {
+        Object[] fixture = refetchFixture();
+        QwenHostedHarnessConnector connector = (QwenHostedHarnessConnector) fixture[0];
+        HostedHarnessClient original = (HostedHarnessClient) fixture[1];
+        HostedHarnessClient client = (HostedHarnessClient) fixture[2];
+        HarnessSessionRef ref = (HarnessSessionRef) fixture[3];
+        assertThatThrownBy(() -> connector.pushEvents("tenant-a", SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("unavailable");
+        for (HostedHarnessClient candidate : List.of(original, client)) {
+            verify(candidate, never()).loadSession(any());
+            verify(candidate, never()).pushEvents(any(), any(), any(), any(), anyLong());
+        }
+
+        connector.createOrLoad("tenant-a", SESSION_ID, true);
+        clearInvocations(original, client);
+        connector.pushEvents("tenant-a", SESSION_ID, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+
+        verify(client).pushEvents(ref, "turn", SUBMIT_PROMPT_ID, "epoch", 42);
+        verify(client, never()).loadSession(any());
+        verifyNoInteractions(original);
+    }
+
+    @Test
     void readOnlyObservationKeepsItsOriginalClientAndAttachment() {
         Object[] fixture = refetchFixture();
         QwenHostedHarnessConnector connector = (QwenHostedHarnessConnector) fixture[0];
