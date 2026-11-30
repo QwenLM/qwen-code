@@ -166,6 +166,11 @@ import {
 } from './routes/workspace-trust.js';
 import { registerPermissionRoutes } from './routes/permission.js';
 import { registerSessionRoutes } from './routes/session.js';
+import {
+  resolveRuntimeWorktreeRootSetting,
+  resolveWorkspaceWorktreeRootSetting,
+  tryReadRuntimeWorktreeRoot,
+} from './server/worktree-root.js';
 import { registerSessionCatalogRoutes } from './routes/session-catalog.js';
 import { registerSessionPrBackfillRoutes } from './routes/session-pr-backfill.js';
 import { registerSessionPrBindingsRoutes } from './routes/session-pr-bindings.js';
@@ -267,6 +272,7 @@ import {
   type WorkspaceVoiceRouteDeps,
 } from './routes/workspace-voice.js';
 import { registerWorkspaceModelsRoutes } from './routes/workspace-models.js';
+import { registerWorkspaceModelPreferencesRoutes } from './routes/workspace-model-preferences.js';
 import { WorkspaceVoiceCoordinator } from './voice/workspace-voice-coordinator.js';
 import { registerA2uiActionRoutes } from './routes/a2ui-action.js';
 import {
@@ -763,6 +769,7 @@ export interface ServeAppDeps {
     workspace: string,
     writes: import('./workspace-service/types.js').WorkspaceSettingsWrites,
     assertGenerationOpen?: () => void,
+    snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
   ) => Promise<void>;
   updateModelContextWindow?: import('./routes/workspace-models.js').WorkspaceModelsRouteDeps['updateModelContextWindow'];
   sessionArtifactsPersistenceAvailable?: boolean;
@@ -1252,6 +1259,10 @@ export function createServeApp(
       opts,
       boundWorkspace,
       persistSettingAvailable: deps.persistSetting !== undefined,
+      modelPreferencesAvailable:
+        deps.persistSettings !== undefined &&
+        opts.profile !== 'hosted-harness' &&
+        !opts.experimentalPairedEngines,
       sessionRetireIfIdleAvailable: () =>
         workspaceRegistry
           .listAll()
@@ -1529,6 +1540,17 @@ export function createServeApp(
       executionEngines: createPairedExecutionEngines({
         legacy: channelFactory ?? defaultSpawnChannelFactory,
         runtimeBaseDir: Storage.getRuntimeBaseDir(),
+        getWorktreeRoot: () => {
+          const primaryRuntime =
+            primaryTrustRegistry?.primaryEntry.current?.runtime;
+          if (primaryRuntime) {
+            return resolveRuntimeWorktreeRootSetting(primaryRuntime);
+          }
+          return resolveWorkspaceWorktreeRootSetting(boundWorkspace, {
+            environment: daemonEnv,
+            workspaceTrusted: isPrimaryWorkspaceTrusted(),
+          });
+        },
         managed: deps.managedExecutionEngine,
       }),
     };
@@ -1554,6 +1576,18 @@ export function createServeApp(
           );
         },
         artifactSnapshotRuntimeBaseDir: Storage.getRuntimeBaseDir(),
+        resolveWorktreeRoot: () => {
+          const primaryRuntime =
+            primaryTrustRegistry?.primaryEntry.current?.runtime;
+          if (primaryRuntime) {
+            return tryReadRuntimeWorktreeRoot(primaryRuntime)?.normalized;
+          }
+          const raw = resolveWorkspaceWorktreeRootSetting(boundWorkspace, {
+            environment: daemonEnv,
+            workspaceTrusted: isPrimaryWorkspaceTrusted(),
+          });
+          return raw.startsWith('\0') ? undefined : raw;
+        },
         sessionAttachmentsRoot: attachmentsRoots.root,
         sessionAttachmentsFallbackRoot: attachmentsRoots.fallback,
         maxSessions: opts.maxSessions,
@@ -1749,6 +1783,7 @@ export function createServeApp(
         env: primaryRuntimeEnvMetadata ?? {
           mode: 'parent-process',
           overlayKeys: [],
+          effectiveEnv: daemonEnv,
         },
         bridge,
         workspaceService: workspace,
@@ -2761,6 +2796,8 @@ export function createServeApp(
         token: opts.token!,
         contract: { ...hostedHarness, instanceId },
         freeSlots: ordinary.freeColdOpenSlots,
+        owns: ordinary.owns,
+        stopWriterRenewal: ordinary.stopWriterRenewal,
       });
       stopHostedWorkPoll = stop;
       // A runtime app disposed without its app drain stops here.
@@ -3707,6 +3744,20 @@ export function createServeApp(
     });
   }
 
+  if (
+    deps.persistSettings &&
+    opts.profile !== 'hosted-harness' &&
+    !opts.experimentalPairedEngines
+  ) {
+    registerWorkspaceModelPreferencesRoutes(app, {
+      workspaceRegistry,
+      mutate,
+      getEnv: (runtime) =>
+        getRuntimeEffectiveEnv(runtime.env) ?? daemonEnvAtBoot,
+      persistSettings: deps.persistSettings,
+    });
+  }
+
   // A2UI action inbound (the upstream half of A2UI-over-MCP): user
   // interactions from web clients are proxied to the UI MCP server's
   // standard `action` tool.
@@ -4288,6 +4339,7 @@ export function createServeApp(
           restoreSession: (request) =>
             restoreScheduledSession(runtime, request),
           boundWorkspace: runtime.workspaceCwd,
+          getWorktreeRoot: () => resolveRuntimeWorktreeRootSetting(runtime),
           loadTimeoutMs: scheduledTaskRestoreTimeoutMs,
           onTasksRead: (tasks) =>
             registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks),
@@ -4355,6 +4407,7 @@ export function createServeApp(
         intervalMs: keepaliveIntervalMs,
         reviveTimeoutMs: scheduledTaskRestoreTimeoutMs,
         runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+        getWorktreeRoot: () => resolveRuntimeWorktreeRootSetting(runtime),
         cleanupSession: (sessionId) => cleanupSession(runtime, sessionId),
         onTasksRead: (tasks) =>
           registerScheduledTaskAuthorizations(runtime.workspaceCwd, tasks),

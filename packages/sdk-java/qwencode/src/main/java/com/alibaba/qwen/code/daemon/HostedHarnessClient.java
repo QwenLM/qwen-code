@@ -144,15 +144,19 @@ public final class HostedHarnessClient implements AutoCloseable {
                 daemonThreadFactory(
                         "qwencode-hosted-harness-" + number + "-timer-"));
         this.scheduler.setRemoveOnCancelPolicy(true);
-        HttpClient.Builder transport = HttpClient.newBuilder()
-                .connectTimeout(builder.connectTimeout)
-                .executor(httpExecutor)
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .version(HttpClient.Version.HTTP_1_1);
-        if (builder.sslContext != null) {
-            transport.sslContext(builder.sslContext);
+        if (builder.httpClient != null) {
+            this.httpClient = builder.httpClient;
+        } else {
+            HttpClient.Builder transport = HttpClient.newBuilder()
+                    .connectTimeout(builder.connectTimeout)
+                    .executor(httpExecutor)
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .version(HttpClient.Version.HTTP_1_1);
+            if (builder.sslContext != null) {
+                transport.sslContext(builder.sslContext);
+            }
+            this.httpClient = transport.build();
         }
-        this.httpClient = transport.build();
         try {
             this.capabilities = negotiateCapabilities(expectedDigest);
         } catch (RuntimeException e) {
@@ -1647,6 +1651,27 @@ public final class HostedHarnessClient implements AutoCloseable {
                 || !targetPromptId.equals(JsonSupport.requiredString(body, "promptId", "recovery recheck"))) {
             throw new DaemonProtocolException("Hosted cleanup recheck identity does not match");
         }
+    }
+
+    /**
+     * Asks the Harness to push a Turn's committed events after {@code afterSequence} to the Session Store,
+     * in place of an event stream; the caller has already handed the Turn's dispatch lease to it.
+     */
+    public void pushEvents(HarnessSessionRef session, String turnId, String promptId, String eventEpoch,
+            long afterSequence) {
+        HarnessSessionRef ref = requireSessionRef(session);
+        if (turnId == null || turnId.isEmpty() || turnId.length() > 64 || afterSequence < 0) {
+            throw new IllegalArgumentException("Invalid Hosted event push");
+        }
+        Map<String, Object> body = Map.of("turnId", turnId, "promptId", requireUuid(promptId, "promptId"),
+                "eventEpoch", requireNonBlank(eventEpoch, "eventEpoch"), "afterSequence", afterSequence);
+        if (!capabilities().getFeatures().contains("holder-channel/1")) {
+            throw new DaemonException("Hosted event push is unavailable");
+        }
+        String operation = "POST /session/:id/events/push";
+        HttpSupport.Response response = sendMutation(sessionPath(ref.getHarnessSessionId()) + "/events/push",
+                body, ref.getHarnessSessionId(), ref.getHarnessClientId(), operation);
+        requireMutationStatus(response, 202, operation);
     }
 
     public HarnessTranscriptPage getTranscript(GetHarnessTranscript request) {
@@ -3155,6 +3180,7 @@ public final class HostedHarnessClient implements AutoCloseable {
         private int maximumSseFrameBytes = 16 * 1024 * 1024;
         private ExecutorService httpExecutorOverride;
         private SSLContext sslContext;
+        private HttpClient httpClient;
 
         private Builder() {
         }
@@ -3169,6 +3195,20 @@ public final class HostedHarnessClient implements AutoCloseable {
         /** Uses explicit client identity and trust while retaining HTTPS hostname verification. */
         public Builder sslContext(SSLContext value) {
             this.sslContext = value;
+            return this;
+        }
+
+        /**
+         * Sends every exchange, capability negotiation included, through
+         * this client instead of one the builder creates, so {@link
+         * #connectTimeout} and {@link #sslContext} do not apply. The caller
+         * keeps ownership of it: closing this client leaves it open.
+         */
+        public Builder httpClient(HttpClient value) {
+            if (value == null) {
+                throw new IllegalArgumentException("httpClient must not be null");
+            }
+            this.httpClient = value;
             return this;
         }
 

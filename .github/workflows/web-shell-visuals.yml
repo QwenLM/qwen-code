@@ -9,9 +9,13 @@ name: 'Web-shell Visuals'
 #
 # Security model: this workflow BUILDS AND RENDERS untrusted PR code, so it runs
 # on the `pull_request` trigger (fork PRs get a read-only token and NO secrets),
-# on the disposable ecs-qwen-ephemeral pool for every PR, with `contents: read`
-# and no secrets of its own. The repository kill-switch keeps a hosted fallback
-# for contexts where repository variables are available.
+# with `contents: read` and no secrets of its own. Both self-hosted arms share
+# that credential-free boundary, so the split between them is capacity, not
+# trust: trusted PRs (same repo, or authored by OWNER/MEMBER/COLLABORATOR) take
+# the persistent ecs-qwen fleet the rest of their CI already uses, and only
+# untrusted fork PRs keep the disposable ecs-qwen-ephemeral pool. The repository
+# kill-switch keeps a hosted fallback for contexts where repository variables
+# are available.
 # It produces only image/video bytes as an artifact. The privileged step
 # that needs a write token — pushing the images and commenting on the PR — lives
 # in the separate workflow_run workflow that never checks out PR code.
@@ -57,17 +61,44 @@ jobs:
   capture:
     name: 'Capture web-shell visuals (Node 22.x)'
     if: "${{ github.repository == 'QwenLM/qwen-code' }}"
-    # The capture executes PR code without long-lived credentials, matching the
-    # disposable pool's trust boundary for both fork and same-repository PRs.
+    # The capture executes PR code without long-lived credentials on either
+    # self-hosted arm, so this split is capacity, not a new trust boundary: the
+    # disposable pool is sized for untrusted forks, and a trusted PR queueing
+    # there delays a fork job that has nowhere else to run. Mirrors ci.yml's
+    # classify_pr trust rule and the managed-host / managed-loop selectors.
     # Fork runs receive empty repository variables, so the kill-switch cannot
     # reach them; the fork-path escape is changing this selector on main.
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "ecs-qwen-ephemeral"]'') || fromJSON(''["ubuntu-latest"]'') }}'
-    # Cold-store pool runs measured 22m+ installs before any render, so the
-    # pool arm gets 90 and the hosted fallback keeps 45. runner.environment is
-    # not available here; key off the same kill-switch term runs-on reads.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && ((github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association)) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["self-hosted", "ecs-qwen-ephemeral"]'')) || fromJSON(''["ubuntu-latest"]'') }}'
+    # Cold-store pool runs measured 22m+ installs before any render, so both
+    # self-hosted arms get 90 and the hosted fallback keeps 45. Unlike the
+    # managed-host ceiling this one deliberately does NOT split on trust: only
+    # the pool image bakes Chromium and sets PLAYWRIGHT_BROWSERS_PATH, so a fleet
+    # render can pay a browser download the pool skips on top of the same two
+    # render passes. The first fleet run (job 141358577155) took 61m31s end to
+    # end, so the hosted 45 would have cancelled it.
+    # runner.environment is not available here; key off the same kill-switch
+    # term runs-on reads.
     # Rationale and measurements: docs/design/2026-11-07-ephemeral-container-runners.md.
     timeout-minutes: "${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && 90 || 45 }}"
     steps:
+      # The trusted arm lands on runners whose workspaces survive between jobs,
+      # so root-owned leftovers and leftover sparse indexes must be healed
+      # before checkout, exactly as the managed lanes do. Pinned by
+      # qwen-runner-checkout-workflow.test.js.
+      - name: 'Restore workspace ownership'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          set -uo pipefail
+          RUNNER_UID="$(id -u)"
+          RUNNER_GID="$(id -g)"
+          if [ "$RUNNER_UID" != "0" ]; then
+            chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
+          fi
+          chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
+      - name: 'Recreate runner Git metadata'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          rm -rf -- "$GITHUB_WORKSPACE/.git"
       - name: 'Checkout PR head'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
@@ -158,6 +189,22 @@ jobs:
           port="$(node -e "const net=require('node:net');const server=net.createServer();server.listen(0,'127.0.0.1',()=>{console.log(server.address().port);server.close();});")"
           echo "PLAYWRIGHT_PORT=${port}" >> "${GITHUB_ENV}"
           echo "Using web-shell Playwright port ${port}"
+
+      # Unconditional, and BEFORE either render: on the persistent fleet
+      # `${RUNNER_TEMP}` outlives a job, and both output dirs sit at fixed paths
+      # under it. Nothing else clears them — the after pass is continue-on-error,
+      # the base pass is skipped whenever the merge-base lookup or the base
+      # checkout/install fails, and the compose step has no `if:` — so an
+      # inherited capture set would be diffed as THIS PR's baseline and uploaded
+      # as its preview, with another PR's image in the `PR base (before)` panel.
+      # gifs/ and video/ are only mkdir -p'd, so stale recordings would be
+      # converted and uploaded too. Same shape as serve-ab.yml's own
+      # `Clear stale capture dirs`; `:?` keeps an unset variable from turning the
+      # target into `/web-shell-visuals`.
+      - name: 'Clear stale capture dirs'
+        run: |-
+          set -euo pipefail
+          rm -rf -- "${RUNNER_TEMP:?}/web-shell-before" "${RUNNER_TEMP:?}/web-shell-visuals"
 
       # continue-on-error: a single failing/timing-out scenario must NOT discard
       # the whole preview. Playwright writes each PNG/webm as its test passes, so

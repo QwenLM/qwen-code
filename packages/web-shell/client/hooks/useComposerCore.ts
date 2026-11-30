@@ -3005,24 +3005,23 @@ export function useComposerCore(
   );
   const [hasInlineTags, setHasInlineTags] = useState(false);
   const hasInlineTagsRef = useRef(false);
-  const historyDraftComposerTagsRef = useRef<WebShellComposerTag[] | null>(
-    null,
-  );
-  const rememberPromptHistoryDraftTags = useCallback(() => {
-    if (historyDraftComposerTagsRef.current !== null) return;
-    historyDraftComposerTagsRef.current = [...composerTagsRef.current];
+  const historyDraftComposerTagsRef = useRef<
+    Record<DaemonInputHistoryKind, WebShellComposerTag[] | null>
+  >({ prompt: null, shell: null });
+  const rememberHistoryDraftTags = useCallback(() => {
+    const kind = shellModeRef.current ? 'shell' : 'prompt';
+    if (historyDraftComposerTagsRef.current[kind] !== null) return;
+    historyDraftComposerTagsRef.current[kind] = [...composerTagsRef.current];
   }, []);
-  const restorePromptHistoryDraftTags = useCallback(() => {
-    const tags = historyDraftComposerTagsRef.current;
+  const restoreHistoryDraftTags = useCallback(() => {
+    const kind = shellModeRef.current ? 'shell' : 'prompt';
+    const tags = historyDraftComposerTagsRef.current[kind];
     if (tags === null) return;
-    historyDraftComposerTagsRef.current = null;
+    historyDraftComposerTagsRef.current[kind] = null;
     const restoredTags = [...tags];
     composerTagsRef.current = restoredTags;
     setComposerTags(restoredTags);
   }, [setComposerTags]);
-  const clearPromptHistoryDraftTags = useCallback(() => {
-    historyDraftComposerTagsRef.current = null;
-  }, []);
   const clearRestoredComposerTags = useCallback(() => {
     composerTagsRef.current = [];
     setComposerTags([]);
@@ -3103,11 +3102,13 @@ export function useComposerCore(
       // flag and re-arms persistence (handleMobileChange or a programmatic
       // write on touch, the CodeMirror update listener on desktop).
       historyBrowseActiveRef.current = true;
-      (shellModeRef.current
-        ? shellHistoryActionsRef.current
-        : historyActionsRef.current
-      ).reset();
-      if (!shellModeRef.current) clearPromptHistoryDraftTags();
+      const kind = shellModeRef.current ? 'shell' : 'prompt';
+      const history =
+        kind === 'shell'
+          ? shellHistoryActionsRef.current
+          : historyActionsRef.current;
+      history.reset();
+      historyDraftComposerTagsRef.current[kind] = null;
       if (!view) {
         if (isTouchComposer) {
           // Plain-text restore: inline tag chips are not recreated on the
@@ -3119,7 +3120,6 @@ export function useComposerCore(
       restoreHistoryEntry(view, text);
     },
     [
-      clearPromptHistoryDraftTags,
       isTouchComposer,
       restoreHistoryEntry,
       restoreDeferredDraftReferences,
@@ -4584,6 +4584,8 @@ export function useComposerCore(
         historyActionsRef.current.reset();
         recordSlashHistory();
       }
+      historyDraftComposerTagsRef.current[isShellMode ? 'shell' : 'prompt'] =
+        null;
       historyBrowseActiveRef.current = false;
       if (!isComposerUnchanged()) return;
 
@@ -4598,7 +4600,6 @@ export function useComposerCore(
         onAcceptFollowupRef.current?.('enter', { skipOnAccept: true });
       }
       onDismissFollowupRef.current?.();
-      clearPromptHistoryDraftTags();
       composerTagsRef.current = [];
       setComposerTags([]);
       pastedImagesRef.current = [];
@@ -4964,6 +4965,7 @@ export function useComposerCore(
             const prev = history.navigateUp(current);
             if (prev === null) return true;
             if (!isBrowsingHistory) restoreDeferredDraftReferences();
+            rememberHistoryDraftTags();
             historyBrowseActiveRef.current = true;
             restoreHistoryEntry(view, prev);
             return true;
@@ -4984,7 +4986,7 @@ export function useComposerCore(
           const prev = history.navigateUp(current);
           if (prev === null) return false;
           if (!isBrowsingHistory) restoreDeferredDraftReferences();
-          rememberPromptHistoryDraftTags();
+          rememberHistoryDraftTags();
           historyBrowseActiveRef.current = true;
           restoreHistoryEntry(view, prev);
           return true;
@@ -5029,8 +5031,12 @@ export function useComposerCore(
           if (shellModeRef.current) {
             const next = history.navigateDown();
             if (next === null) return true;
-            historyBrowseActiveRef.current = history.isNavigating();
+            const returningToShellDraft = !history.isNavigating();
+            historyBrowseActiveRef.current = !returningToShellDraft;
             restoreHistoryEntry(view, next);
+            if (returningToShellDraft) {
+              restoreHistoryDraftTags();
+            }
             return true;
           }
           const next = canRecallHistory ? history.navigateDown() : null;
@@ -5042,7 +5048,7 @@ export function useComposerCore(
           historyBrowseActiveRef.current = !returningToPromptDraft;
           restoreHistoryEntry(view, next);
           if (returningToPromptDraft) {
-            restorePromptHistoryDraftTags();
+            restoreHistoryDraftTags();
           }
           return true;
         },
@@ -5510,7 +5516,7 @@ export function useComposerCore(
     historyActionsRef.current.reset();
     shellHistoryActionsRef.current.reset();
     historyBrowseActiveRef.current = false;
-    clearPromptHistoryDraftTags();
+    historyDraftComposerTagsRef.current = { prompt: null, shell: null };
     searchDraftRef.current = '';
     setSearchMode(false);
     setSearchQuery('');
@@ -5613,7 +5619,6 @@ export function useComposerCore(
   }, [
     storageScopeKey,
     cancelDeferredDraftReferences,
-    clearPromptHistoryDraftTags,
     enqueueDraftAttachments,
     composerDraftStorageKey,
     isTouchComposer,
@@ -5650,21 +5655,27 @@ export function useComposerCore(
       shellMode ||
       searchMode ||
       !historyBrowseActiveRef.current ||
-      !view
+      (!view && !isTouchComposer)
     ) {
       return;
     }
     const draft = endNavigation();
     if (draft === null) return;
     historyBrowseActiveRef.current = false;
-    restorePromptHistoryEntry(view, draft);
-    restorePromptHistoryDraftTags();
+    if (view) {
+      restorePromptHistoryEntry(view, draft);
+    } else {
+      setMobileText(draft);
+    }
+    restoreHistoryDraftTags();
   }, [
     arrowKeyHistoryEnabled,
     endNavigation,
-    restorePromptHistoryDraftTags,
+    isTouchComposer,
+    restoreHistoryDraftTags,
     restorePromptHistoryEntry,
     searchMode,
+    setMobileText,
     shellMode,
   ]);
 
@@ -6064,11 +6075,10 @@ export function useComposerCore(
   }, []);
 
   // Touch editing-row keys. The direction keys stay live without a
-  // suggestion (caret navigation the soft keyboard lacks); Right doubles as
-  // the desktop ArrowRight follow-up accept, replacing the draft with the
-  // completion exactly like the CodeMirror keymap. Slash inserts literally:
-  // the textarea backend has no slash menu, so the key is a character
-  // convenience and command browsing stays in the add drawer.
+  // suggestion (caret navigation the soft keyboard lacks); Up/Down mirror
+  // desktop ArrowUp/ArrowDown for prompt/shell history recall at single-line
+  // or document-edge boundaries, and Right doubles as the desktop ArrowRight
+  // follow-up accept.
   const pressEditingKey = useCallback(
     (key: 'up' | 'down' | 'right' | 'slash') => {
       if (!isTouchComposer || composingRef.current) return;
@@ -6125,6 +6135,20 @@ export function useComposerCore(
         revealCaret(el, text, target);
         return;
       }
+      const canRecallHistory =
+        shellModeRef.current || arrowKeyHistoryEnabledRef.current;
+      const history = shellModeRef.current
+        ? shellHistoryActionsRef.current
+        : historyActionsRef.current;
+      const isBrowsingHistory =
+        canRecallHistory && historyBrowseActiveRef.current;
+      if (!isBrowsingHistory && slashMenuRef.current) {
+        moveSlashCompletionSelection(key);
+        return;
+      }
+      if (isBrowsingHistory) {
+        closeSlashMenu();
+      }
       // Up/down: only the visual lines around the caret are measured, and
       // the preferred column is written here alone — a horizontal or slash
       // move clears it above and must not write the pre-move column back.
@@ -6136,10 +6160,90 @@ export function useComposerCore(
           ? (verticalLineStartRef.current ?? caret)
           : caret;
       const lineStarts = visualLineStartsAround(el, text, anchor);
+      const currentIndex = lineIndexAt(lineStarts, anchor);
+      const hasPrevRow = currentIndex > 0;
+      const hasNextRow =
+        currentIndex + 1 < lineStarts.length &&
+        !(
+          currentIndex + 1 === lineStarts.length - 1 &&
+          lineStarts[currentIndex + 1] === text.length &&
+          text[text.length - 1] !== '\n'
+        );
+      const isSingleVisualLine = !hasPrevRow && !hasNextRow;
+      const isPagingHistory = isBrowsingHistory && history.isNavigating();
+      const atHistoryBoundary =
+        start === end &&
+        ((isPagingHistory && !text.includes('\n')) ||
+          isSingleVisualLine ||
+          (key === 'up'
+            ? !hasPrevRow && caret === 0
+            : !hasNextRow && caret === text.length));
+
+      if (atHistoryBoundary) {
+        const applyMobileHistoryEntry = (nextText: string) => {
+          verticalColumnRef.current = null;
+          verticalLineStartRef.current = null;
+          verticalLayoutKeyRef.current = null;
+          closeSlashMenu();
+          clearRestoredComposerTags();
+          setMobileText(nextText);
+          const restoreCaret = () => {
+            if (!el.isConnected) return;
+            programmaticSelectionRef.current = [
+              nextText.length,
+              nextText.length,
+            ];
+            el.setSelectionRange(nextText.length, nextText.length);
+            revealCaret(el, nextText, nextText.length);
+          };
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(restoreCaret);
+          } else {
+            window.setTimeout(restoreCaret, 0);
+          }
+          el.focus();
+        };
+
+        if (key === 'up') {
+          if (
+            !shellModeRef.current &&
+            queuedMessagesRef.current.length > 0 &&
+            onPopQueuedMessagesRef.current?.()
+          ) {
+            return;
+          }
+          if (canRecallHistory) {
+            if (!isBrowsingHistory) {
+              saveCurrentDraftRef.current();
+              void syncRemoteHistoryRef.current(
+                shellModeRef.current ? 'shell' : 'prompt',
+              );
+            }
+            const prev = history.navigateUp(text);
+            if (prev !== null) {
+              rememberHistoryDraftTags();
+              historyBrowseActiveRef.current = true;
+              applyMobileHistoryEntry(prev);
+              return;
+            }
+          }
+        } else if (canRecallHistory) {
+          const next = history.navigateDown();
+          if (next !== null) {
+            const returningToDraft = !history.isNavigating();
+            historyBrowseActiveRef.current = !returningToDraft;
+            applyMobileHistoryEntry(next);
+            if (returningToDraft) {
+              restoreHistoryDraftTags();
+            }
+            return;
+          }
+        }
+      }
+
       const column =
         verticalColumnRef.current ??
         caretGraphemeColumn(text, anchor, lineStarts);
-      const currentIndex = lineIndexAt(lineStarts, anchor);
       const targetIndex = Math.max(
         0,
         Math.min(lineStarts.length - 1, currentIndex + (key === 'up' ? -1 : 1)),
@@ -6164,7 +6268,16 @@ export function useComposerCore(
       // Reveal after focus: focus-linked styles can change the layout.
       revealCaret(el, text, target);
     },
-    [insertText, isTouchComposer, setMobileText],
+    [
+      clearRestoredComposerTags,
+      closeSlashMenu,
+      insertText,
+      isTouchComposer,
+      moveSlashCompletionSelection,
+      rememberHistoryDraftTags,
+      restoreHistoryDraftTags,
+      setMobileText,
+    ],
   );
 
   const resetVerticalColumn = useCallback(() => {
@@ -6717,6 +6830,7 @@ export function useComposerCore(
       onDismissFollowupRef.current?.();
       shellHistoryActionsRef.current.push(text);
       shellHistoryActionsRef.current.reset();
+      historyDraftComposerTagsRef.current.shell = null;
       pastedImagesRef.current = [];
       pastedFilesRef.current = [];
       restoredInputAnnotationsRef.current = [];

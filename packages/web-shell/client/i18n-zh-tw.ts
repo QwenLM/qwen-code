@@ -2948,6 +2948,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'language.invalid': '語言無效。可用值：en, zh-CN, zh-TW, ru',
   'language.options': '可用選項：',
   'language.set': '設定 UI 語言',
+  'language.outputBusy': '工作階段忙碌時無法修改輸出語言，請在閒置後重試。',
+  'language.outputGoalBlocked':
+    'Goal 正在佔用會話或狀態仍在載入，暫時無法修改輸出語言。',
   'language.refreshFailed': 'UI 語言已儲存，但未能完全生效。',
   'language.usage':
     '用法：/language ui [en|zh-CN|zh-TW|ru] [--project|--global] | output <language>',
@@ -5433,6 +5436,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcpApp.generatedUi.reopenNotice':
     '重新開啟將從原始內容開始，此前互動不會恢復。請先檢查原會話：已傳送的分析不會撤銷，也不會自動重發。',
   'mcpApp.generatedUi.unavailable': '此會話未開啟互動檢視，僅顯示摘要。',
+  'mcpApp.generatedUi.replaced': '此檢視已被新版本取代。',
+  'mcpApp.generatedUi.goToNewer': '前往新版本',
   'mcpApp.generatedUi.title': '互動檢視',
   'mcpApp.generatedUi.contextTag': ({ title } = {}) => `互動檢視參數：${title}`,
   'mcpApp.generatedUi.loading': '正在載入互動檢視…',
@@ -5879,7 +5884,33 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.description.experimental.generatedUi':
     '在 Web Shell 等受支援的本地會話中，用內建 Generated UI 展示互動檢視。預設開啟。重新建立所屬會話後生效。',
 
-  'settings.models.editWindow': '配置視窗大小',
+  'settings.models.editWindow': '供應商視窗上限',
+  'settings.modelPreferences.title': '模型預設設定',
+  'settings.modelPreferences.name': '模型名稱',
+  'settings.modelPreferences.contextWindow': '上下文視窗',
+  'settings.modelPreferences.tokens': 'tokens',
+  'settings.modelPreferences.limit': (v) => `上限 ${v?.tokens ?? ''}`,
+  'settings.modelPreferences.invalidWindow': (v) =>
+    `請輸入 1 至 ${v?.tokens ?? ''} 之間的整數。`,
+  'settings.modelPreferences.alwaysOn': '一律開啟',
+  'settings.modelPreferences.providerDefault': '模型預設',
+  'settings.modelPreferences.providerSettings': '供應商設定',
+  'settings.modelPreferences.inherit': '恢復繼承',
+  'settings.modelPreferences.source.model': '模型預設',
+  'settings.modelPreferences.source.system': '管理政策',
+  'settings.modelPreferences.source.user': '使用者設定',
+  'settings.modelPreferences.source.workspace': '工作區設定',
+  'settings.modelPreferences.appliesNextTurn':
+    '這些設定從下一輪起對所有跟隨預設值的任務生效，包括既有任務。',
+  'settings.modelPreferences.save': '儲存設定',
+  'settings.modelPreferences.saveFailed': '無法儲存模型偏好',
+  'settings.modelPreferences.retry': '重試',
+  'settings.modelPreferences.catalogChanged':
+    '模型清單已變更，請重新載入模型並檢查你的修改。',
+  'settings.modelPreferences.reload': '重新載入模型',
+  'settings.modelPreferences.unavailableModel': (v) =>
+    `${v?.model ?? ''} 已無法使用。請放棄對該模型的修改後繼續。`,
+  'settings.modelPreferences.discardEdits': '放棄修改',
   'settings.models.windowHint':
     '留空根據模型 ID 自動推斷。已有會話需重啟後使用新視窗大小。',
   'settings.models.windowSaved': '已儲存，重啟已有會話後生效。',
@@ -6079,11 +6110,17 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.description.ui.showStatusInTitle':
     '在終端視窗標題中顯示 Qwen Code 會話名稱和狀態。',
   'settings.label.ui.showResponseTokensPerSecond': '顯示回覆 Tokens/秒',
-  'settings.label.ui.accessibility.enableLoadingPhrases': '啟用載入文案',
-  'settings.description.ui.accessibility.enableLoadingPhrases':
-    '顯示輪換載入文案。關閉後隱藏內建及宿主提供的文案。',
   'settings.description.ui.showResponseTokensPerSecond':
     '模型流式輸出時，在回覆 token 計數旁顯示實時的 tokens/秒估值。下個會話生效。',
+  'settings.label.ui.sidebar.showPrWatches': '顯示 PR 監視入口',
+  'settings.description.ui.sidebar.showPrWatches':
+    '在 Web Shell 側欄列出 PR 監視入口。關閉只隱藏按鈕——監視繼續執行，/autofix-pr 仍可開啟該頁面。',
+  'settings.label.ui.sidebar.showGoals': '顯示目標入口',
+  'settings.description.ui.sidebar.showGoals':
+    '在 Web Shell 側欄列出目標入口。關閉只隱藏按鈕——目標繼續執行，/goal 仍可開啟該頁面。',
+  'settings.label.ui.sidebar.showArtifacts': '顯示產物入口',
+  'settings.description.ui.sidebar.showArtifacts':
+    '在 Web Shell 側欄列出產物入口。關閉只隱藏工作區產物庫按鈕——會話自身的產物面板不受影響。',
   'settings.label.ui.showToolCallDetails': '顯示工具呼叫詳情',
   'settings.description.ui.showToolCallDetails':
     '內聯顯示工具的參數和結果。關閉後普通工具呼叫渲染為單行摘要；在虛擬化歷史中點選摘要或按 Ctrl+O 可展開詳情。審批提示、使用者主動發起的 shell 命令和獲得焦點的互動式 shell 保持展開。',
@@ -6225,6 +6262,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.omni.enabled': '啟用 Omni 媒體投遞',
   'settings.description.omni.enabled':
     '啟用 omni 媒體管線。用 @ 引用的媒體檔案（影片、圖片、音訊）以及 @https:// URL 提供的媒體會被識別（ffprobe）、以內容定址儲存在 .qwen/omni/objects/ 下，經 DashScope 臨時上傳通道上傳，並以 oss:// URL 投遞，而不是內聯 base64。僅對 DashScope 相容端點生效。也可透過 QWEN_CODE_ENABLE_OMNI=1 啟用。',
+  'settings.label.worktree.root': 'Worktree 根目錄',
+  'settings.description.worktree.root':
+    '建立通用 CLI worktree 與 Web Shell 會話 worktree 的倉庫內相對目錄（預設 .qwen/worktrees）。必須位於倉庫內部，拒絕絕對路徑、.. 穿越、.git 以及直接設為 .qwen。不影響 Arena worktree（agents.arena.worktreeBaseDir）。',
   'settings.label.worktree.maxRetained': '保留的會話 Worktree 上限',
   'settings.description.worktree.maxRetained':
     '每個歸屬唯一的管理根保留最近相應數量的合規會話 worktree，預設 15。活躍及置頂會話不佔刪除候選配額。設為 0 只關閉自動清掃，不禁止明確復原快照。歸屬不明、根重疊或設定不可讀時保留；不順帶刪除孤立快照。不影響工具/agent worktree。',

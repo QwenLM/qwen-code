@@ -509,6 +509,7 @@ import {
   type WebShellSidebarFooterOptions,
   type WebShellSidebarWorkspaceOverviewOptions,
   type WebShellSidebarLockedWorkspace,
+  type WebShellSidebarPrimaryNavItem,
   type WebShellSidebarPrimaryNavOptions,
   type WebShellSidebarSessionActionsOptions,
 } from './components/sidebar/WebShellSidebar';
@@ -1891,10 +1892,7 @@ export interface WebShellProps {
   /** Custom Markdown behavior for assistant content only. */
   markdown?: WebShellMarkdownCustomization;
   /**
-   * Override the witty phrases cycled while a prompt is streaming. Receives the
-   * resolved UI language; return phrases to replace the built-in defaults, an
-   * empty array to hide the phrase, or `undefined`/`null` to keep the defaults.
-   * `ui.accessibility.enableLoadingPhrases: false` hides even custom phrases.
+   * @deprecated Rotating loading phrases have been removed; this prop is ignored.
    */
   loadingPhrases?: LoadingPhrasesResolver;
   /** When provided, all toast notifications are forwarded to this callback and the built-in ToastHost is hidden. */
@@ -4076,7 +4074,6 @@ export function App({
   overscan,
   conversationSearchThreshold = 10,
   markdown,
-  loadingPhrases,
   onAgentTasksChange,
   onTranscriptChange,
   onSessionArtifactsChange,
@@ -4485,7 +4482,6 @@ export function App({
       markdownTableMode,
       overscan,
       markdown,
-      loadingPhrases,
       fileUploadEnabled,
       fileUploadDirectory,
       fileDropAction,
@@ -4530,7 +4526,6 @@ export function App({
       markdownTableMode,
       overscan,
       markdown,
-      loadingPhrases,
       fileUploadEnabled,
       fileUploadDirectory,
       fileDropAction,
@@ -4596,6 +4591,11 @@ export function App({
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const transcriptHistory = useTranscriptHistory();
   const workspace = useWorkspace();
+  const modelPreferencesSupported =
+    standalone &&
+    workspace.capabilities?.features?.includes(
+      'workspace_model_preferences',
+    ) === true;
   const [skillsSource, setSkillsSource] = useState<{
     client: typeof workspace.client;
     cwd: string;
@@ -5102,6 +5102,48 @@ export function App({
     workspace.capabilities?.features?.includes(
       WORKSPACE_ARTIFACT_LIBRARY_FEATURE,
     ) === true;
+  // Read here, beside the other sidebar availability gates, rather than next
+  // to the settings panel's own consumers: the rail predicate below and the
+  // nav the sidebar renders must read one settings-applied list, and the rail
+  // predicate runs first.
+  const workspaceSettingsState = useSettings({
+    autoLoad: projectFeaturesAvailable,
+    enabled: projectFeaturesAvailable,
+  });
+  const {
+    settings: loadedWorkspaceSettings,
+    setValue: setWorkspaceSetting,
+    reload: reloadWorkspaceSettings,
+  } = workspaceSettingsState;
+  const workspaceSettings = useMemo(
+    () => (projectFeaturesAvailable ? loadedWorkspaceSettings : []),
+    [loadedWorkspaceSettings, projectFeaturesAvailable],
+  );
+  // Only an explicit `false` hides an entry, so an unset or still-loading
+  // settings resource keeps the built-in nav instead of blanking it.
+  const sidebarEntryOff = (key: string) =>
+    workspaceSettings.find((setting) => setting.key === key)?.values
+      .effective === false;
+  const hidePrWatchesEntry = sidebarEntryOff('ui.sidebar.showPrWatches');
+  const hideGoalsEntry = sidebarEntryOff('ui.sidebar.showGoals');
+  const hideArtifactsEntry = sidebarEntryOff('ui.sidebar.showArtifacts');
+  const sidebarPrimaryNav = useMemo(() => {
+    const hiddenItems = new Set<WebShellSidebarPrimaryNavItem>();
+    if (hidePrWatchesEntry) hiddenItems.add('prWatches');
+    if (hideGoalsEntry) hiddenItems.add('goals');
+    if (hideArtifactsEntry) hiddenItems.add('artifacts');
+    return {
+      ...sidebarOptions.primaryNav,
+      items: (sidebarOptions.primaryNav?.items ?? []).filter(
+        (item) => !hiddenItems.has(item),
+      ),
+    };
+  }, [
+    sidebarOptions.primaryNav,
+    hidePrWatchesEntry,
+    hideGoalsEntry,
+    hideArtifactsEntry,
+  ]);
   const [pendingSessionContext, setPendingSessionContextState] = useState<
     DaemonProductSessionContext | undefined
   >(undefined);
@@ -12066,7 +12108,7 @@ export function App({
   const sidebarRailEnabled =
     sidebarOptions.enabled &&
     Boolean(
-      sidebarOptions.primaryNav?.items?.some((item) => {
+      sidebarPrimaryNav.items.some((item) => {
         if (item === 'newTask') return false;
         if (item === 'managed') return externalManagedAgentAvailable;
         if (!projectFeaturesAvailable) return false;
@@ -16347,10 +16389,6 @@ export function App({
     setShowHelpDialog(true);
   }, []);
 
-  const workspaceSettingsState = useSettings({
-    autoLoad: projectFeaturesAvailable,
-    enabled: projectFeaturesAvailable,
-  });
   const uiLanguageWorkspaceCwd =
     effectiveSessionContext?.kind === 'live'
       ? (workspace.capabilities?.workspaceCwd ?? workspace.workspaceCwd)
@@ -16362,6 +16400,15 @@ export function App({
       (entry) => entry.cwd === settingsWorkspaceCwd && entry.trusted,
     )
       ? settingsWorkspaceCwd
+      : undefined;
+  const preferenceWorkspace = settingsWorkspaceCwd ?? uiLanguageWorkspaceCwd;
+  const modelPreferencesWorkspaceCwd =
+    modelPreferencesSupported &&
+    ordinaryWorkspaces.some(
+      (entry) =>
+        entry.cwd === preferenceWorkspace && entry.trusted && !entry.ssh,
+    )
+      ? preferenceWorkspace
       : undefined;
   const secondarySettingsReloadRef = useRef<
     (() => Promise<unknown>) | undefined
@@ -16436,15 +16483,6 @@ export function App({
     modelActionTokenRef.current += 1;
     setModelActionBusy(false);
   }, [logicalSessionKey]);
-  const {
-    settings: loadedWorkspaceSettings,
-    setValue: setWorkspaceSetting,
-    reload: reloadWorkspaceSettings,
-  } = workspaceSettingsState;
-  const workspaceSettings = useMemo(
-    () => (projectFeaturesAvailable ? loadedWorkspaceSettings : []),
-    [loadedWorkspaceSettings, projectFeaturesAvailable],
-  );
   const availableApprovalModes = useApprovalModes(
     activeWorkspaceCwd,
     allowedApprovalModes,
@@ -16453,14 +16491,18 @@ export function App({
     workspaceSettings.find(
       (setting) => setting.key === 'ui.showResponseTokensPerSecond',
     )?.values.effective === true;
-  const enableLoadingPhrases =
-    workspaceSettings.find(
-      (setting) => setting.key === 'ui.accessibility.enableLoadingPhrases',
-    )?.values.effective !== false;
   const defaultWorktreeForNewSessions =
     workspaceSettings.find(
       (setting) => setting.key === 'worktree.defaultForNewSessions',
     )?.values.effective === true;
+  const effectiveWorktreeRootRaw = workspaceSettings.find(
+    (setting) => setting.key === 'worktree.root',
+  )?.values.effective;
+  const effectiveWorktreeRoot =
+    typeof effectiveWorktreeRootRaw === 'string' &&
+    effectiveWorktreeRootRaw.trim().length > 0
+      ? effectiveWorktreeRootRaw.trim()
+      : undefined;
   const handleGitModeIntentChange = useCallback((intent: SessionGitIntent) => {
     gitModeIntentTouchedRef.current = true;
     gitModeIntentRef.current = intent;
@@ -17171,14 +17213,8 @@ export function App({
           ...(reloadSecondary ? [reloadSecondary()] : []),
         ]);
       };
-      if (
-        streamingStateRef.current !== 'idle' ||
-        sessionHasActivePromptRef.current ||
-        isGoalGateBlocked()
-      ) {
-        blockCommand();
-        return;
-      }
+      // No turn gate here: the sessionless language route only persists
+      // settings and switches process i18n, so it cannot split a running turn.
       // Switch optimistically only when settings own the language. An explicit
       // host prop remains authoritative while a workspace value is persisted.
       // onLanguageChange persists an accepted user-scoped choice as a new host
@@ -17231,7 +17267,6 @@ export function App({
         });
     },
     [
-      blockCommand,
       handleLanguageChange,
       reloadWorkspaceSettings,
       reportError,
@@ -17243,7 +17278,6 @@ export function App({
       sessionActions,
       sessionOwnerGuard,
       sessionIsStandalone,
-      isGoalGateBlocked,
       pushToast,
       t,
     ],
@@ -17253,12 +17287,18 @@ export function App({
     async (language: string): Promise<boolean> => {
       if (sessionWriteBlocked) return false;
       const owner = { current: sessionOwnerGuard.capture() };
+      const goalBlocked = isGoalGateBlocked();
       if (
         streamingStateRef.current !== 'idle' ||
         sessionHasActivePromptRef.current ||
-        isGoalGateBlocked()
+        goalBlocked
       ) {
-        blockCommand();
+        // A Goal blocks an idle session too, and while its state hydrates, so
+        // "try again when it's idle" would name a wait that never ends.
+        pushToast(
+          'error',
+          t(goalBlocked ? 'language.outputGoalBlocked' : 'language.outputBusy'),
+        );
         return false;
       }
       // Only the language command rewrites output-language.md and refreshes
@@ -17295,13 +17335,14 @@ export function App({
       return true;
     },
     [
-      blockCommand,
       reloadWorkspaceSettings,
       reportError,
       sessionWriteBlocked,
       sendPrompt,
       sessionOwnerGuard,
       isGoalGateBlocked,
+      pushToast,
+      t,
     ],
   );
 
@@ -27447,7 +27488,7 @@ export function App({
                   }}
                   onNewWorktreeSession={handleNewWorktreeSession}
                   branding={sidebarOptions.branding}
-                  primaryNav={sidebarOptions.primaryNav}
+                  primaryNav={sidebarPrimaryNav}
                   showSessionSourceSwitch={
                     sidebarOptions.showSessionSourceSwitch
                   }
@@ -28004,6 +28045,9 @@ export function App({
                                   }
                                 />
                               ) : undefined
+                            }
+                            modelPreferencesWorkspaceCwd={
+                              modelPreferencesWorkspaceCwd
                             }
                             modelManagementSectionProps={
                               projectFeaturesAvailable
@@ -29556,7 +29600,6 @@ export function App({
                         sessionHasActivePrompt ? (
                           suppressFailedPromptRetryStreaming ? null : (
                             <StreamingStatus
-                              showPhrase={enableLoadingPhrases}
                               showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
                               startedAt={
                                 failedPromptRetry?.startedAt ??
@@ -29825,6 +29868,9 @@ export function App({
                             : undefined,
                           onGitModeIntentChange: gitModeEligible
                             ? handleGitModeIntentChange
+                            : undefined,
+                          gitWorktreeRoot: gitModeEligible
+                            ? effectiveWorktreeRoot
                             : undefined,
                           gitStatus: workspaceContextActive
                             ? selectedWorkspaceGitStatus

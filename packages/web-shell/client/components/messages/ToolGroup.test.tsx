@@ -32,6 +32,10 @@ import {
   ToolRevealProvider,
 } from '../../toolRevealContext';
 import { McpAppHostContext } from '../../mcpAppHostContext';
+import {
+  GeneratedUiRevisionsContext,
+  type GeneratedUiRevisions,
+} from '../../generated-ui/revisions';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
 import {
   result as managedResult,
@@ -721,6 +725,87 @@ describe('tool group summary logic', () => {
     expect(container.querySelector('iframe')).toBe(iframe);
     expect(iframe?.dataset['testState']).toBe('preserved');
     expect((content as HTMLElement | null)?.style.display).toBe('');
+  });
+
+  it('shows a Generated UI card a later version replaced as a static entry', () => {
+    const cardId = `gc_${'a'.repeat(22)}`;
+    const display = (id: string) => ({
+      type: 'mcp_app',
+      requiredFeature: 'generated-ui',
+      serverName: 'generated-ui',
+      resourceUri: 'ui://qwen-code-generated-ui/view-v1.html',
+      html: '<main>App</main>',
+      toolResult: {
+        structuredContent: { title: 'Plans', summary: 'Three plans.' },
+        _meta: { 'qwen/generated-ui': { cardId: id } },
+      },
+      toolArguments: {},
+      fallbackText: 'Plans',
+    });
+    const locate = vi.fn();
+    const revisions: GeneratedUiRevisions = {
+      replacedBy: new Map([[cardId, { messageId: 'm-2', callId: 'call-2' }]]),
+      locate,
+    };
+    const t = getTranslator('en');
+    const render = (tool: ACPToolCall) => {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <McpAppHostContext.Provider value="http://localhost:5173">
+              <GeneratedUiRevisionsContext.Provider value={revisions}>
+                <ToolLine tool={tool} />
+              </GeneratedUiRevisionsContext.Provider>
+            </McpAppHostContext.Provider>
+          </I18nProvider>,
+        );
+      });
+      mounted.push({ root, container });
+      return container;
+    };
+
+    const replaced = render(
+      makeTool({
+        toolName: 'mcp__generated-ui__generated_ui_show',
+        rawOutput: display(cardId),
+      }),
+    );
+    const entry = replaced.querySelector('[data-generated-ui-replaced-by]');
+    expect(entry?.getAttribute('data-generated-ui-replaced-by')).toBe('call-2');
+    expect(entry?.textContent).toContain('Plans');
+    expect(entry?.textContent).toContain(t('mcpApp.generatedUi.replaced'));
+    expect(replaced.querySelector('iframe')).toBeNull();
+    expect(replaced.querySelector('[data-testid="mcp-app"]')).toBeNull();
+    const button = [...entry!.querySelectorAll('button')].find(
+      (candidate) =>
+        candidate.textContent === t('mcpApp.generatedUi.goToNewer'),
+    );
+    act(() => button?.click());
+    expect(locate).toHaveBeenCalledWith({ messageId: 'm-2', callId: 'call-2' });
+
+    // Neither another card nor an App outside the bundled server is replaced.
+    const other = render(
+      makeTool({
+        callId: 'call-3',
+        toolName: 'mcp__generated-ui__generated_ui_show',
+        rawOutput: display(`gc_${'b'.repeat(22)}`),
+      }),
+    );
+    expect(other.querySelector('[data-generated-ui-replaced-by]')).toBeNull();
+    const { requiredFeature: _bundled, ...manual } = display(cardId);
+    const unbundled = render(
+      makeTool({
+        callId: 'call-4',
+        toolName: 'mcp__generated-ui__generated_ui_show',
+        rawOutput: manual,
+      }),
+    );
+    expect(
+      unbundled.querySelector('[data-generated-ui-replaced-by]'),
+    ).toBeNull();
   });
 
   it.each([
