@@ -27,7 +27,10 @@ import {
   readManagedExecutionEvidenceSync,
 } from '../utils/sessionStorageUtils.js';
 import { withoutCompactionTranscriptHint } from './compaction-transcript-hint.js';
-import { appendLegacySessionTranscriptLine } from './legacy-session-transcript-writer.js';
+import {
+  appendLegacySessionTranscriptLine,
+  SessionTranscriptRecordTooLargeError,
+} from './legacy-session-transcript-writer.js';
 import {
   SessionExecutionEngineError,
   type SessionExecutionEngine,
@@ -2203,6 +2206,21 @@ export class ChatRecordingService {
             );
             lock.assertHeld();
             afterWrite?.(legacyConversationFile);
+          } catch (error) {
+            // An oversized record is a property of the record, not of the
+            // transcript: the writer refused it before any byte landed, so
+            // dropping it — like `refusesManagedRecord` does — keeps the
+            // session recording instead of latching the writer. The bound
+            // removal is tracked as a follow-up.
+            if (error instanceof SessionTranscriptRecordTooLargeError) {
+              debugLogger.warn(
+                `Legacy session ${record.sessionId} dropped a ${record.type} record` +
+                  `${record.subtype ? ` with subtype ${record.subtype}` : ''} ` +
+                  'larger than the transcript verification bound',
+              );
+              return;
+            }
+            throw error;
           } finally {
             await lock.release();
           }

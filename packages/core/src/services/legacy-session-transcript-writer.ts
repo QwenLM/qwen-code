@@ -14,6 +14,28 @@ import * as jsonl from '../utils/jsonl-utils.js';
 import { SessionExecutionEngineError } from './session-execution-engine.js';
 import { SessionWriterUnavailableError } from './session-writer-lease.js';
 
+/**
+ * A record the legacy transcript writer cannot persist because its
+ * serialization exceeds the verification bound: a later append could not
+ * re-verify a line this large, so it is refused before it reaches the file.
+ * It describes the record, not the transcript, so callers drop the record and
+ * keep recording instead of latching the writer.
+ */
+export class SessionTranscriptRecordTooLargeError extends Error {
+  readonly errorKind = 'session_transcript_record_too_large';
+
+  constructor(
+    sessionId: string,
+    readonly maxRecordBytes: number,
+  ) {
+    super(
+      `A transcript record of session ${sessionId} exceeds the ` +
+        `${maxRecordBytes} byte verification bound and cannot be persisted.`,
+    );
+    this.name = 'SessionTranscriptRecordTooLargeError';
+  }
+}
+
 const EXECUTION_ENGINE_SUBTYPE = 'session_execution_engine';
 const MANAGED_HEADER_SUBTYPE = 'managed_session_header_v1';
 const NO_FOLLOW = nodeConstants.O_NOFOLLOW ?? 0;
@@ -265,17 +287,20 @@ function classifyLine(line: string): LineShape {
     } else {
       const next = skipJsonValue(line, index);
       if (next === undefined) {
-        // The remaining bytes must really be an unfinished JSON string inside
-        // the record's payload, not arbitrary malformed or trailing record
-        // data. A record whose bytes already name a non-system `type` can
-        // never become an ownership record (an owner is always
-        // `type: "system"`), whatever the unwritten tail would have added.
-        return isPayloadKey(key.value) &&
-          sawType &&
+        // The value is truncated mid-write. A record whose bytes already name
+        // a non-system `type` can never become an ownership record (an owner
+        // is always `type: "system"`), whatever the unwritten tail would have
+        // added, so any well-formed truncation of it is safe to continue
+        // past: the tear may land inside a payload string, a plain string
+        // field such as `cwd`, or mid-key — none of those bytes can hide an
+        // owner subtype or a duplicate owner field that `type`'s position
+        // does not already rule out. A truncated structural token (a key or
+        // scalar cut mid-token) still stays refused, and an owner subtype
+        // read in full above already returned 'owner'.
+        return sawType &&
           nonSystem &&
           !hasDuplicateOwnerFields(line) &&
-          isValidTornMessagePrefix(line, index) &&
-          isTornOrdinaryMessage(line.slice(index))
+          isValidTornValuePrefix(line, index)
           ? 'torn-user'
           : 'unknown';
       }
@@ -301,53 +326,16 @@ function classifyLine(line: string): LineShape {
   }
 }
 
-function isValidTornMessagePrefix(line: string, valueStart: number): boolean {
+function isValidTornValuePrefix(line: string, valueStart: number): boolean {
   try {
+    // Splice in a placeholder value and close the outer object: the torn
+    // prefix must itself be well-formed JSON up to the cut (a complete key,
+    // colon, and any number of complete earlier members). A cut inside an
+    // unfinished string or inside a nested container — where every crash
+    // tear lands — still satisfies this; a malformed byte sequence or a cut
+    // inside a bare token does not.
     JSON.parse(`${line.slice(0, valueStart)}null}`);
     return true;
-  } catch {
-    return false;
-  }
-}
-
-function isPayloadKey(key: string): boolean {
-  // Keys an ownership record's identifying fields live under: a torn value
-  // behind one of these could hide the record's identity, so it is never
-  // treated as an ordinary payload string.
-  return key === 'message' || key === 'content' || key === 'output';
-}
-
-function isTornOrdinaryMessage(value: string): boolean {
-  // Validate all bytes through the unfinished string as a JSON prefix by
-  // closing only the string and its containers. This excludes malformed values
-  // that merely happen to contain an unterminated quote. The completed value
-  // must be a message-shaped object (role + parts) — the shape every record
-  // type's payload shares — not a bare scalar that could be anything.
-  const stack: string[] = [];
-  let inString = false;
-  let escaped = false;
-  for (const char of value) {
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
-      else if (char === '"') inString = false;
-    } else if (char === '"') inString = true;
-    else if (char === '{') stack.push('}');
-    else if (char === '[') stack.push(']');
-    else if (char === '}' || char === ']') {
-      if (stack.pop() !== char) return false;
-    }
-  }
-  if (!inString || escaped || stack.length === 0) return false;
-  try {
-    const message: unknown = JSON.parse(`${value}"${stack.reverse().join('')}`);
-    return (
-      typeof message === 'object' &&
-      message !== null &&
-      !Array.isArray(message) &&
-      typeof (message as Record<string, unknown>)['role'] === 'string' &&
-      Array.isArray((message as Record<string, unknown>)['parts'])
-    );
   } catch {
     return false;
   }
@@ -398,18 +386,18 @@ function ownerEvidenceFromFd(
   const head = readFromFd(fd, headLength, 0);
   const linesToInspect = head.toString('utf8').split('\n');
   // A partial line at the end of the head must not hide owner evidence. Read
-  // it to its newline or EOF, but refuse rather than classify a bounded prefix.
+  // it to its newline or EOF; when the line itself exceeds the read bound,
+  // classify the readable prefix instead of refusing every later append —
+  // the per-line loop below still refuses that prefix if it could hide
+  // ownership, matching the config-side evidence reader, which maps the same
+  // over-bound read to "no Managed evidence in view".
   if (headLength < Number(stats.size)) {
     const lastNewline = head.lastIndexOf(10);
     const lineStart = lastNewline + 1;
     const boundary = readBoundaryLine(fd, lineStart, Number(stats.size));
-    if (boundary === undefined) {
-      throw new SessionExecutionEngineError(
-        sessionId,
-        'ownership could not be verified: line exceeds the read bound',
-      );
+    if (boundary !== undefined) {
+      linesToInspect[linesToInspect.length - 1] = boundary;
     }
-    linesToInspect[linesToInspect.length - 1] = boundary;
   }
 
   for (const line of linesToInspect) {
@@ -590,17 +578,16 @@ export async function appendLegacySessionTranscriptLine(
       }
       // Every later append verifies ownership by reading this record's
       // physical line. A record past the inspectable bound cannot be
-      // verified, so it is refused here rather than written; the recorder
-      // reports the failure for this record and stops, which keeps every
-      // persisted line verifiable. (Removing the bound entirely needs a
-      // streaming classifier — see the review thread.)
+      // verified, so it is refused before it is written. Unlike the other
+      // refusals this is a property of the record, not of the transcript or
+      // the filesystem: the caller drops the record and keeps recording.
+      // (Removing the bound entirely needs a streaming classifier — see the
+      // review thread.)
       if (Buffer.byteLength(serialized, 'utf8') > MAX_INSPECTED_LINE_BYTES) {
-        throw new SessionWriterUnavailableError({
-          message: `Transcript record exceeds the ${MAX_INSPECTED_LINE_BYTES} byte verification bound`,
-          cause: new Error(
-            'A record this large cannot be verified on later appends',
-          ),
-        });
+        throw new SessionTranscriptRecordTooLargeError(
+          sessionId,
+          MAX_INSPECTED_LINE_BYTES,
+        );
       }
       let fd: number | undefined;
       try {

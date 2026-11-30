@@ -56,6 +56,7 @@ import {
   deleteSessionGoalSidecar,
   writeSessionGoalSidecar,
 } from './session-goal-sidecar.js';
+import { SessionTranscriptRecordTooLargeError } from './legacy-session-transcript-writer.js';
 import type {
   GoalStateRecordPayloadV2,
   GoalTurnPermit,
@@ -177,7 +178,10 @@ vi.mock('node:crypto', () => ({
   })),
 }));
 vi.mock('../utils/jsonl-utils.js');
-vi.mock('./legacy-session-transcript-writer.js', () => ({
+vi.mock('./legacy-session-transcript-writer.js', async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import('./legacy-session-transcript-writer.js')
+  >()),
   appendLegacySessionTranscriptLine: (...args: unknown[]) =>
     mockLegacyTranscriptAppend(...args),
 }));
@@ -3302,15 +3306,23 @@ describe('ChatRecordingService', () => {
 
     it('latches a legacy append failure and refuses subsequent writes', async () => {
       const service = legacyRecorder();
-      user('create transcript before barrier');
+      // Create the transcript on the recorder under test: the module-level
+      // `user()` records onto the shared `svc`, which would pollute the
+      // append count below with an unrelated write.
+      await service.recordUserMessage([
+        { text: 'create transcript before barrier' },
+      ]);
       await service.flush();
+      legacyWriteMock().mockClear();
       legacyWriteMock().mockRejectedValueOnce(new Error('disk-full'));
       await expect(service.recordSessionWorkflowMode(true)).rejects.toThrow(
         'disk-full',
       );
       expect(service.getSessionWorkflowMode()).toBeUndefined();
+      // The latched recorder refuses the retry without another append: the
+      // count is exactly the one failed workflow-mode write.
       await expect(service.recordSessionWorkflowMode(true)).rejects.toThrow();
-      expect(mockLegacyTranscriptAppend).toHaveBeenCalledTimes(2);
+      expect(mockLegacyTranscriptAppend).toHaveBeenCalledTimes(1);
     });
 
     it('does not rewrite a failed workflow mode after recorder failure latches', async () => {
@@ -3319,16 +3331,44 @@ describe('ChatRecordingService', () => {
         turnParentUuids: [null],
         sessionWorkflowMode: { enabled: false },
       });
-      user('create transcript before barrier');
+      // Same as the latch test above: create the transcript on the recorder
+      // under test, not through the shared `svc` helper.
+      await service.recordUserMessage([
+        { text: 'create transcript before barrier' },
+      ]);
       await service.flush();
+      legacyWriteMock().mockClear();
       legacyWriteMock().mockRejectedValueOnce(new Error('append failure'));
 
       await expect(service.recordSessionWorkflowMode(true)).rejects.toThrow(
         'append failure',
       );
       expect(service.getSessionWorkflowMode()).toBe(false);
-      expect(mockLegacyTranscriptAppend).toHaveBeenCalledTimes(2);
+      expect(mockLegacyTranscriptAppend).toHaveBeenCalledTimes(1);
       await expect(service.flush()).rejects.toThrow('append failure');
+    });
+
+    it('drops an oversized record and keeps recording instead of latching', async () => {
+      const service = legacyRecorder();
+      await service.recordUserMessage([{ text: 'create transcript' }]);
+      await service.flush();
+      const bound = 32 * 1024 * 1024;
+      legacyWriteMock().mockRejectedValueOnce(
+        new SessionTranscriptRecordTooLargeError('test-session-id', bound),
+      );
+
+      // The oversized record is refused by the writer before any byte lands;
+      // the recorder drops it (like a record its Managed log cannot carry)
+      // instead of entering the write failure that would stop the session.
+      service.recordUserMessage([{ text: 'x'.repeat(bound) }]);
+      await service.flush();
+
+      // The session still records: a normal record after the drop reaches the
+      // transcript, and no failure latched.
+      legacyWriteMock().mockClear();
+      await service.recordUserMessage([{ text: 'after the drop' }]);
+      await service.flush();
+      expect(mockLegacyTranscriptAppend).toHaveBeenCalledTimes(1);
     });
 
     it('refuses a same-value request after writer ownership is lost', async () => {
@@ -3600,42 +3640,10 @@ describe('ChatRecordingService', () => {
       );
     });
 
-    it('does not touch a Managed transcript that a lease still owns', async () => {
-      const service = new ChatRecordingService(mockConfig, undefined, false);
-      vi.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
-        throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
-      });
-      // A Managed-owned transcript: its head names the execution engine.
-      const managedHead = `${JSON.stringify({
-        type: 'system',
-        subtype: 'session_execution_engine',
-        systemPayload: { engine: 'managed' },
-      })}\n`;
-      const headBytes = Buffer.from(managedHead, 'utf8');
-      vi.spyOn(fs, 'statSync').mockReturnValue({
-        size: headBytes.length,
-      } as unknown as fs.Stats);
-      vi.spyOn(fs, 'openSync').mockReturnValue(42);
-      vi.spyOn(fs, 'readSync').mockImplementation(((
-        _fd: number,
-        buffer: ArrayBufferView,
-      ) => {
-        const target = Buffer.isBuffer(buffer)
-          ? buffer
-          : Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-        headBytes.copy(target);
-        return headBytes.length;
-      }) as typeof fs.readSync);
-      const fchmodSync = vi
-        .spyOn(fs, 'fchmodSync')
-        .mockImplementation(() => undefined);
-
-      service.recordUserMessage([{ text: 'hello' }]);
-      await service.flush();
-
-      // Touching the mode would fail the lease's next append.
-      expect(fchmodSync).not.toHaveBeenCalled();
-    });
+    // 'does not touch a Managed transcript that a lease still owns' lives in
+    // the permissions suite (real temp dir, real writer): this file mocks the
+    // writer module wholesale, so no fchmod in that module is reachable here
+    // and a copy of the case could never fail.
   });
 
   describe('legacy recorder', () => {
@@ -3788,9 +3796,17 @@ describe('ChatRecordingService', () => {
         '/test/project/root/.gemini/projects/test-project/chats',
         { recursive: true },
       );
+      // The setup failure must not latch: once the directory can be created,
+      // the next record goes through. (chatsDirEnsured is only set on a
+      // successful mkdirSync, so the retry re-attempts the setup.)
+      mkdirSpy.mockRestore();
+      vi.mocked(fs.writeFileSync).mockImplementation(() => undefined);
+      service.recordUserMessage([{ text: 'after setup recovers' }]);
+      await service.flush();
+      expect(mockLegacyTranscriptAppend).toHaveBeenCalledOnce();
     });
 
-    it('latches an append failure without notifying for conversation-file setup', async () => {
+    it('notifies once for the first latched append failure and drops later records', async () => {
       const listener = vi.fn();
       const service = new ChatRecordingService(mockConfig, listener, false);
       failNextFileWrite('EACCES');

@@ -62,6 +62,14 @@ describe.skipIf(process.platform === 'win32')(
 
     const modeOf = (filePath: string) => fs.statSync(filePath).mode & 0o777;
 
+    // writeFileSync's mode is umask-masked; every world-readable fixture is
+    // seeded through this so the tests assert an observed 0644 regardless of
+    // the runner's umask.
+    const seedWorldReadable = (filePath: string, content: string) => {
+      fs.writeFileSync(filePath, content, { mode: 0o644 });
+      fs.chmodSync(filePath, 0o644);
+    };
+
     const MANAGED_OWNER_LINE = `${JSON.stringify({
       type: 'system',
       subtype: 'session_execution_engine',
@@ -79,8 +87,6 @@ describe.skipIf(process.platform === 'win32')(
     it('tightens a world-readable transcript left by an earlier version', async () => {
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
       fs.writeFileSync(transcriptPath, '', { flag: 'wx', mode: 0o644 });
-      // writeFileSync's mode is umask-masked; pin the fixture so the test
-      // asserts tightening regardless of the runner's umask.
       fs.chmodSync(transcriptPath, 0o644);
 
       await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
@@ -123,10 +129,7 @@ describe.skipIf(process.platform === 'win32')(
 
     it('does not touch a Managed transcript that a lease still owns', async () => {
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
-      fs.writeFileSync(transcriptPath, MANAGED_OWNER_LINE, {
-        flag: 'wx',
-        mode: 0o644,
-      });
+      seedWorldReadable(transcriptPath, MANAGED_OWNER_LINE);
 
       await expect(
         appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
@@ -142,7 +145,7 @@ describe.skipIf(process.platform === 'win32')(
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
       const target = path.join(projectDir, 'outside.jsonl');
       const original = `${JSON.stringify({ private: 'sentinel' })}\n`;
-      fs.writeFileSync(target, original, { mode: 0o644 });
+      seedWorldReadable(target, original);
       fs.symlinkSync(target, transcriptPath);
 
       await expect(
@@ -189,7 +192,7 @@ describe.skipIf(process.platform === 'win32')(
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
       const target = path.join(projectDir, 'linked.jsonl');
       const original = '{"message":"sentinel"}\n';
-      fs.writeFileSync(target, original, { mode: 0o644 });
+      seedWorldReadable(target, original);
       fs.linkSync(target, transcriptPath);
       const inode = fs.statSync(target).ino;
       await expect(
@@ -213,7 +216,7 @@ describe.skipIf(process.platform === 'win32')(
       vi.spyOn(fs, 'lstatSync').mockImplementation((...args) => {
         if (args[0] === transcriptPath && ++calls === 2) {
           fs.renameSync(transcriptPath, displaced);
-          fs.writeFileSync(transcriptPath, replacement, { mode: 0o644 });
+          seedWorldReadable(transcriptPath, replacement);
         }
         return realLstatSync(...args);
       });
@@ -271,7 +274,7 @@ describe.skipIf(process.platform === 'win32')(
       const torn =
         '{"uuid":"user-1","type":"user","message":{"role":"user","parts":[{"text":"Discuss session_execution_engine';
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
-      fs.writeFileSync(transcriptPath, torn, { mode: 0o644 });
+      seedWorldReadable(transcriptPath, torn);
       const records = [
         { type: 'assistant', message: 'one' },
         { type: 'user', message: 'two' },
@@ -298,7 +301,7 @@ describe.skipIf(process.platform === 'win32')(
           '{"uuid":"user-1","type":"user","message":{"role":"user","parts":[{"text":"Discuss session_execution_engine qqqys';
         const original = `${torn}${newline ? '\n' : ''}`;
         fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
-        fs.writeFileSync(transcriptPath, original, { mode: 0o644 });
+        seedWorldReadable(transcriptPath, original);
         for (const message of ['one', 'two']) {
           await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
             message,
@@ -322,6 +325,25 @@ describe.skipIf(process.platform === 'win32')(
       expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(
         `${torn}\n{"message":"next"}\n`,
       );
+    });
+
+    it('continues appending after a crash tear inside a non-payload string value', async () => {
+      // The tear lands in the plain `cwd` value, not the message payload, and
+      // an escaped ESC (`\u001b`) sits elsewhere in the line — the shape every
+      // ANSI-coloured tool result serializes to. The bytes already name a
+      // non-system `type`, so no completion of the record can carry ownership:
+      // the append proceeds and the torn bytes stay verbatim.
+      const torn =
+        '{"type":"user","uuid":"a1","message":{"role":"user","parts":[{"text":"\\u001b[31mok"}]},"cwd":"/wo';
+      fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+      fs.writeFileSync(transcriptPath, torn, { mode: 0o600 });
+      await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
+        message: 'next',
+      });
+      expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(
+        `${torn}\n{"message":"next"}\n`,
+      );
+      expect(modeOf(transcriptPath)).toBe(0o600);
     });
 
     it('reports incomplete ownership on resume after appending to a torn message', async () => {
@@ -397,7 +419,7 @@ describe.skipIf(process.platform === 'win32')(
       'refuses owner evidence without modifying bytes or mode: %s',
       async (original) => {
         fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
-        fs.writeFileSync(transcriptPath, original, { mode: 0o644 });
+        seedWorldReadable(transcriptPath, original);
 
         await expect(
           appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
@@ -413,7 +435,7 @@ describe.skipIf(process.platform === 'win32')(
       const original =
         '{"type":"user","message":{"role":"user","parts":[{"text":"session\\u005fexecution_engine qqqys';
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
-      fs.writeFileSync(transcriptPath, original, { mode: 0o644 });
+      seedWorldReadable(transcriptPath, original);
       for (const message of ['one', 'two']) {
         await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
           message,
@@ -428,7 +450,7 @@ describe.skipIf(process.platform === 'win32')(
     it('permits complete glued ordinary records that mention the marker', async () => {
       const original = `${JSON.stringify({ type: 'user', message: 'session_execution_engine' })}${JSON.stringify({ type: 'user', message: 'hello' })}\n`;
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
-      fs.writeFileSync(transcriptPath, original, { mode: 0o644 });
+      seedWorldReadable(transcriptPath, original);
       await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
         message: 'next',
       });
@@ -441,7 +463,7 @@ describe.skipIf(process.platform === 'win32')(
     it('permits a valid legacy owner glued to an ordinary record', async () => {
       const original = `${JSON.stringify({ type: 'user', message: 'hello' })}${JSON.stringify({ type: 'system', subtype: 'session_execution_engine', systemPayload: { version: 1, engine: 'legacy' } })}`;
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
-      fs.writeFileSync(transcriptPath, original, { mode: 0o644 });
+      seedWorldReadable(transcriptPath, original);
       await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
         message: 'next',
       });
@@ -459,7 +481,7 @@ describe.skipIf(process.platform === 'win32')(
         version: 'test',
       });
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
-      fs.writeFileSync(transcriptPath, original, { mode: 0o644 });
+      seedWorldReadable(transcriptPath, original);
       await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
         message: 'next',
       });
@@ -509,7 +531,7 @@ describe.skipIf(process.platform === 'win32')(
     ])('refuses owner evidence after an oversized prefix', async (makeLine) => {
       const original = makeLine('x'.repeat(1100 * 1024));
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
-      fs.writeFileSync(transcriptPath, original, { mode: 0o644 });
+      seedWorldReadable(transcriptPath, original);
       await expect(
         appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
           message: 'no',
@@ -558,9 +580,13 @@ describe.skipIf(process.platform === 'win32')(
       // Persisting the record would leave a line no later append can verify,
       // so the writer refuses it before it reaches the file: the failure lands
       // on the record that caused it instead of on a later, unrelated append.
+      // The refusal is a record-level error, not a writer-unavailable error,
+      // so callers drop the record and keep recording.
       await expect(
         appendLegacySessionTranscriptLine(transcriptPath, sessionId, record),
-      ).rejects.toThrow(/verification bound/);
+      ).rejects.toMatchObject({
+        name: 'SessionTranscriptRecordTooLargeError',
+      });
       expect(fs.existsSync(transcriptPath)).toBe(false);
       // Records the writer can verify still go through.
       await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
@@ -659,7 +685,7 @@ describe.skipIf(process.platform === 'win32')(
         systemPayload: { version: 1, engine: 'legacy' },
       })}${JSON.stringify({ type: 'user', message: 'hello' })}`;
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
-      fs.writeFileSync(transcriptPath, original, { mode: 0o644 });
+      seedWorldReadable(transcriptPath, original);
       await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
         message: 'next',
       });
@@ -675,7 +701,7 @@ describe.skipIf(process.platform === 'win32')(
         message: 'hello',
       })}`;
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
-      fs.writeFileSync(transcriptPath, original, { mode: 0o644 });
+      seedWorldReadable(transcriptPath, original);
       await expect(
         appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
           message: 'no',
@@ -837,8 +863,8 @@ describe.skipIf(process.platform === 'win32')(
 
       const buildTranscript = (rng: () => number) => {
         const lineCount = 1 + Math.floor(rng() * 4);
+        let content = '';
         const parts: string[] = [];
-        let glued = false;
         for (let i = 0; i < lineCount; i++) {
           let piece =
             recordBuilders[Math.floor(rng() * recordBuilders.length)]();
@@ -858,11 +884,13 @@ describe.skipIf(process.platform === 'win32')(
               1 + Math.floor(rng() * Math.max(1, parts[idx].length - 1));
             parts[idx] = parts[idx].slice(0, cut);
           }
+          // A glue decision drops the separator, so two records genuinely
+          // share one physical line (the docstring's advertised dimension).
+          const glued = rng() < 0.35 && i > 0;
+          content += (i > 0 && !glued ? '\n' : '') + piece;
           parts.push(piece);
-          glued = rng() < 0.35 && i < lineCount - 1;
         }
-        const separator = glued ? '' : '\n';
-        return parts.join('\n') + separator;
+        return content + '\n';
       };
 
       const ITERATIONS = 300;
@@ -962,7 +990,7 @@ describe.skipIf(process.platform === 'win32')(
         fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
         for (const size of [limit, limit + 1]) {
           const original = `${makeLine(size)}${newline ? '\n' : ''}`;
-          fs.writeFileSync(transcriptPath, original, { mode: 0o644 });
+          seedWorldReadable(transcriptPath, original);
           fs.chmodSync(transcriptPath, 0o644);
           const append = appendLegacySessionTranscriptLine(
             transcriptPath,
@@ -976,23 +1004,45 @@ describe.skipIf(process.platform === 'win32')(
             );
             expect(modeOf(transcriptPath)).toBe(0o600);
           } else {
-            await expect(append).rejects.toThrow(/line exceeds the read bound/);
-            expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(original);
-            expect(modeOf(transcriptPath)).toBe(0o644);
+            // A boundary line past the read bound is classified from its
+            // readable prefix: this one carries no ownership marker, so the
+            // append proceeds exactly as it did before the bound existed,
+            // leaving the oversized line and its mode untouched.
+            await expect(append).resolves.toBeUndefined();
+            expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(
+              `${original}${original.endsWith('\n') ? '' : '\n'}{"message":"next"}\n`,
+            );
+            expect(modeOf(transcriptPath)).toBe(0o600);
           }
         }
       },
     );
 
-    it('refuses a first line beyond the inspection bound rather than trusting its prefix', async () => {
+    it('classifies a first line beyond the inspection bound from its readable prefix', async () => {
       const original = `{"type":"user","message":"${'x'.repeat(32 * 1024 * 1024)}"}\n`;
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
-      fs.writeFileSync(transcriptPath, original, { mode: 0o644 });
+      seedWorldReadable(transcriptPath, original);
+      await appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
+        message: 'no',
+      });
+      expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(
+        `${original}{"message":"no"}\n`,
+      );
+      expect(modeOf(transcriptPath)).toBe(0o600);
+    });
+
+    it('refuses a first line beyond the inspection bound whose prefix carries owner evidence', async () => {
+      // The prefix names an owner subtype inside the head window, so the
+      // prefix classification refuses rather than append past unverifiable
+      // evidence — the fail-closed half of the over-bound trade-off.
+      const original = `{"type":"system","subtype":"session_execution_engine","systemPayload":{"version":1,"engine":"legacy"},"padding":"${'x'.repeat(32 * 1024 * 1024)}"}\n`;
+      fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+      seedWorldReadable(transcriptPath, original);
       await expect(
         appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
           message: 'no',
         }),
-      ).rejects.toThrow(/line exceeds the read bound/);
+      ).rejects.toMatchObject({ name: 'SessionExecutionEngineError' });
       expect(fs.readFileSync(transcriptPath, 'utf8')).toBe(original);
       expect(modeOf(transcriptPath)).toBe(0o644);
     });
@@ -1010,7 +1060,7 @@ describe.skipIf(process.platform === 'win32')(
         fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
         for (const owner of owners) {
           const original = `${owner}${newline ? '\n' : ''}`;
-          fs.writeFileSync(transcriptPath, original, { mode: 0o644 });
+          seedWorldReadable(transcriptPath, original);
           fs.chmodSync(transcriptPath, 0o644);
           await expect(
             appendLegacySessionTranscriptLine(transcriptPath, sessionId, {
@@ -1163,29 +1213,37 @@ describe.skipIf(process.platform === 'win32')(
       expect(modeOf(transcriptPath)).toBe(0o600);
     });
 
-    it('keeps appending to the pinned file descriptor if the path is unlinked', async () => {
+    it('fails closed when the path is unlinked after the fd is opened', async () => {
+      // The writer pins every check and the append to one descriptor, but its
+      // identity contract also requires the path to keep naming that inode
+      // (nlink 1) before and after the write. Unlinking once the descriptor
+      // exists — before any write — therefore fails closed on the orphaned
+      // inode instead of appending "successfully" against a path that no
+      // longer names the record. The sibling fsync-unlink case covers the
+      // write-then-vanish ordering; this covers vanish-before-write.
       const probed = path.join(projectDir, 'chats', 'probe-race.jsonl');
       fs.mkdirSync(path.dirname(probed), { recursive: true });
       fs.writeFileSync(probed, `${JSON.stringify({ seed: true })}\n`, {
         mode: 0o600,
       });
-      let openedFd: number | undefined;
       const realOpenSync = fs.openSync.bind(fs);
-      const realCloseSync = fs.closeSync.bind(fs);
+      let unlinked = false;
       vi.spyOn(fs, 'openSync').mockImplementation((...args) => {
         const fd = realOpenSync(...args);
-        if (args[0] === probed) openedFd = fd;
+        if (args[0] === probed && !unlinked) {
+          unlinked = true;
+          fs.rmSync(probed, { force: true });
+        }
         return fd;
       });
-      vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
-        if (fd === openedFd) fs.rmSync(probed, { force: true });
-        return realCloseSync(fd);
-      });
 
-      await appendLegacySessionTranscriptLine(probed, sessionId, {
-        after: 'probe',
-      });
+      await expect(
+        appendLegacySessionTranscriptLine(probed, sessionId, {
+          after: 'probe',
+        }),
+      ).rejects.toMatchObject({ name: 'SessionWriterUnavailableError' });
 
+      expect(unlinked).toBe(true);
       expect(fs.existsSync(probed)).toBe(false);
       const entries = fs.readdirSync(path.dirname(probed));
       expect(entries).toHaveLength(0);
@@ -1239,11 +1297,16 @@ describe.skipIf(process.platform === 'win32')(
     it('continues onto an existing transcript when the create attempt hits EEXIST', async () => {
       fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
       const seeded = `${JSON.stringify({ seeded: true })}\n`;
+      // Seed world-readable so the EEXIST fall-through's ownership
+      // preparation is observed: if it skipped prepareExistingTranscript (or
+      // reported `created: true` and skipped the chmod), the seeded 0644
+      // would survive and fail the 0600 assertion below.
       vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
         // A concurrent writer created the transcript between our lstat and
         // the exclusive create: the EEXIST falls through to the next
         // attempt, which opens and appends to the existing file.
-        fs.writeFileSync(transcriptPath, seeded, { mode: 0o600 });
+        fs.writeFileSync(transcriptPath, seeded, { mode: 0o644 });
+        fs.chmodSync(transcriptPath, 0o644);
         throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
       });
 
@@ -1290,9 +1353,7 @@ describe.skipIf(process.platform === 'win32')(
       fs.mkdirSync(path.dirname(probed), { recursive: true });
       // Start world-readable so the test also fails if the probe hook is
       // missed and the existing file is merely appended to in place.
-      fs.writeFileSync(probed, `${JSON.stringify({ seed: true })}\n`, {
-        mode: 0o644,
-      });
+      seedWorldReadable(probed, `${JSON.stringify({ seed: true })}\n`);
 
       const realOpenSync = fs.openSync.bind(fs);
       const realCloseSync = fs.closeSync.bind(fs);

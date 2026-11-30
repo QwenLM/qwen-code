@@ -1335,6 +1335,37 @@ describe('Managed Session log recording', () => {
     ).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it.skipIf(!arePermissionBitsEnforced())(
+    'treats an unstated transcript as unverifiable, not a new session',
+    async () => {
+      // A transcript that exists but cannot be stated (EACCES from an
+      // unreadable chats directory) must reach the `unknown` refusal, not the
+      // `absent` path that would let Managed activation strand its lease on a
+      // failed start.
+      const transcriptPath =
+        sessionService().getSessionTranscriptPath(SESSION_ID);
+      const chatsDir = path.dirname(transcriptPath);
+      await mkdir(chatsDir, { recursive: true });
+      await writeFile(transcriptPath, `${JSON.stringify({ seeded: true })}\n`);
+      const config = managedConfig();
+      vi.spyOn(
+        config as unknown as { initializeInternal(): Promise<void> },
+        'initializeInternal',
+      ).mockResolvedValue(undefined);
+      await chmod(chatsDir, 0o000);
+      try {
+        await expect(config.initialize()).rejects.toThrow(
+          'ownership could not be verified',
+        );
+        await expect(
+          stat(getSessionWriterLockPath(runtimeDir, SESSION_ID)),
+        ).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally {
+        await chmod(chatsDir, 0o755);
+      }
+    },
+  );
+
   it('derives navigation turns from the Managed log with the physical builder semantics', async () => {
     const config = await start(managedConfig());
     const recorder = config.getChatRecordingService()!;
