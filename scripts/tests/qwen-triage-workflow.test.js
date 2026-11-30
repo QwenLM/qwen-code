@@ -14793,13 +14793,20 @@ describe('qwen-triage workflow-command containment', () => {
   // this suite still reported green. The slug comes from the mint line, so a
   // step that streams without minting a token yields a slug that cannot be
   // found below and reds its own case.
+  // A comment mentioning the flag is not a streaming step. Both the YAML walk
+  // and the raw-text floor below use this same line-level test, so prose can
+  // neither add a phantom lane nor inflate the count.
+  const streamsJson = (text) =>
+    text
+      .split('\n')
+      .some(
+        (l) =>
+          !l.trimStart().startsWith('#') &&
+          l.includes('--output-format stream-json'),
+      );
   const LANES = Object.entries(parse(workflow).jobs).flatMap(([jobName, job]) =>
     (job.steps ?? [])
-      .filter(
-        (s) =>
-          typeof s.run === 'string' &&
-          s.run.includes('--output-format stream-json'),
-      )
+      .filter((s) => typeof s.run === 'string' && streamsJson(s.run))
       .map((s) => {
         const mint = s.run.match(/stop_token="qwen-([a-z-]+)-stop-/);
         return [jobName, s.name, mint ? mint[1] : `unbracketed-${s.name}`];
@@ -14989,8 +14996,13 @@ describe('qwen-triage workflow-command containment', () => {
     // The enumeration is only as good as its floor: a renamed flag would empty
     // it and every it.each above would pass over nothing. Count the flag in the
     // raw text so a step the YAML walk misses still shows up as a mismatch.
-    const occurrences = (workflow.match(/--output-format stream-json/g) ?? [])
-      .length;
+    const occurrences = workflow
+      .split('\n')
+      .filter(
+        (l) =>
+          !l.trimStart().startsWith('#') &&
+          l.includes('--output-format stream-json'),
+      ).length;
     expect(LANES.length).toBe(occurrences);
     expect(LANES.length).toBeGreaterThanOrEqual(3);
     // A streaming step with no mint is the regression this suite exists for;
