@@ -1702,20 +1702,31 @@ export function ChatPane({
 
   // The status-line stop must settle like the composer stop: through the
   // controller (so the turn enters its cancelling phase) and through the
-  // same failure sink, keeping the pending cancel queue paired 1:1.
+  // same failure sink, keeping the pending cancel queue paired 1:1. A late
+  // failure must not misattribute onto a newer turn of the same session.
   const handleStatusLineCancel = useCallback(() => {
     const owner = sessionOwnerGuard.capture();
+    const cancelTurnId = surfaceController.activeTurnId;
+    const stillCurrentTurn = (resultTurnId?: string) => {
+      const targetTurnId = resultTurnId ?? cancelTurnId;
+      return (
+        targetTurnId === undefined ||
+        surfaceController.activeTurnId === targetTurnId
+      );
+    };
     void surfaceController
       .cancel()
       .then((result) => {
-        if (!owner.isCurrent()) return;
+        if (!owner.isCurrent() || !stillCurrentTurn(result.target?.turnId)) {
+          return;
+        }
         if (result.admission !== 'accepted') {
           const message = t('chat.stopNotConfirmed');
           handleSurfaceError(new Error(message), message);
         }
       })
       .catch((cause: unknown) => {
-        if (!owner.isCurrent()) return;
+        if (!owner.isCurrent() || !stillCurrentTurn()) return;
         const message = t('chat.stopNotConfirmed');
         handleSurfaceError(new Error(message, { cause }), message);
       });
