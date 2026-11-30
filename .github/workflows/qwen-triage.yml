@@ -3056,27 +3056,32 @@ jobs:
     #                                history fetch, `timeout -k 5 25` on
     #                                the previous head; 7-10s measured
     #   java toolchain + Maven repo
-    #   + sibling modules            ≤ ~15m, and only when the diff touches
-    #                                a Java module. Each download is a single
-    #                                `curl --max-time 300` attempt (no --retry,
-    #                                so the cap binds the whole download, not
-    #                                each attempt); `timeout 300` caps the
-    #                                mvn install
-    #   webkit deps + binary         ≤ ~10m, and only when the diff touches
-    #                                packages/web-shell/. `timeout 300` caps
-    #                                both apt deps and binary download
-    #   chromium deps + binary       ≤ ~10m every round: `timeout -k 30 300`
-    #                                caps both the apt deps and the binary
-    #                                download (best-effort; failure degrades
-    #                                to a text-only report)
+    #   + sibling modules            ≤ ~16m, and only when the diff touches
+    #                                a Java module. Each download is
+    #                                `timeout -k 5 300 curl --retry 3
+    #                                --retry-delay 2 --max-time 300`: the outer
+    #                                timeout binds the whole retry loop to 305s
+    #                                (keeping resilience without letting --retry
+    #                                multiply the per-attempt cap); the run_mvn
+    #                                sibling install is `timeout -k 30 300` = 330s
+    #   webkit deps + binary         ≤ ~11m, and only when the diff touches
+    #                                packages/web-shell/. Each leg is
+    #                                `timeout -k 30 300` = 330s (TERM at 300s,
+    #                                KILL 30s later), deps + binary = 660s
+    #   chromium deps + binary       ≤ ~11m every round: each leg is
+    #                                `timeout -k 30 300` = 330s, deps + binary
+    #                                = 660s (best-effort; failure degrades to a
+    #                                text-only report)
     #   ------------------------------------
-    #   worst case                   ~358m  ⇒ 360 leaves 2m of headroom (the
-    #                                install/build budget alone carries ~9m of
-    #                                slack over its ~6m measured cost).
+    #   worst case                   ~361m  ⇒ 365 leaves 4m of headroom (each
+    #                                -k leg is counted at its TERM+KILL ceiling,
+    #                                not its TERM deadline; the install/build
+    #                                budget alone carries ~9m of slack over its
+    #                                ~6m measured cost).
     #
     # Cost of the raise, stated so it is a decision and not a surprise: a
-    # verify run now occupies one ECS slot for up to ~6h instead of 3.7h.
-    timeout-minutes: 360
+    # verify run now occupies one ECS slot for up to ~6.1h instead of 3.7h.
+    timeout-minutes: 365
     # Dedicated verify pool (hz14-hz16, 60 slots). Its runners carry EXACTLY
     # ONE label, `ecs-verify-pr`: the default self-hosted/Linux/X64 set is not
     # on them, so the four-label form the triage and tmux jobs use would match
@@ -3765,9 +3770,9 @@ jobs:
           esac
           temurin_url="https://github.com/adoptium/temurin21-binaries/releases/download/jdk-${TEMURIN_VERSION//+/%2B}/OpenJDK21U-jdk_${temurin_arch}_linux_hotspot_${TEMURIN_VERSION//+/_}.tar.gz"
           maven_url="https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          if curl -fsSL --max-time 300 -o "$work/jdk.tar.gz" "$temurin_url" \
+          if timeout -k 5 300 curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "$work/jdk.tar.gz" "$temurin_url" \
             && echo "${temurin_sha}  $work/jdk.tar.gz" | sha256sum --check --status \
-            && curl -fsSL --max-time 300 -o "$work/maven.tar.gz" "$maven_url" \
+            && timeout -k 5 300 curl -fsSL --retry 3 --retry-delay 2 --max-time 300 -o "$work/maven.tar.gz" "$maven_url" \
             && echo "${MAVEN_SHA512}  $work/maven.tar.gz" | sha512sum --check --status \
             && tar -xzf "$work/jdk.tar.gz" -C "$work" \
             && tar -xzf "$work/maven.tar.gz" -C "$work" \

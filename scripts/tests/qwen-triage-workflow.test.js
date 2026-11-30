@@ -13411,28 +13411,36 @@ describe('qwen-triage verify Java toolchain', () => {
     expect(verifySkill).not.toContain('ships no JDK');
   });
 
-  it('keeps 2 minutes of headroom above the bounded-overhead worst case', () => {
+  it('keeps 4 minutes of headroom above the bounded-overhead worst case', () => {
     const verify = job('verify');
-    expect(verify).toContain('360 leaves 2m of headroom');
-    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('360');
+    expect(verify).toContain('365 leaves 4m of headroom');
+    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('365');
   });
 
-  // The published worst case is only a real bound if every prepare download
-  // is capped. Java downloads must be a single --max-time attempt (no --retry
-  // multiplying the cap), and both Chromium legs must carry the same timeout
-  // the WebKit install uses; otherwise a heavy round exceeds timeout-minutes
-  // and the job kills the container mid-run, bypassing ship-what-ran.
-  it('bounds every prepare download so the worst case is a real bound', () => {
+  // The published worst case is only a real bound if each browser/Java prepare
+  // download is capped at its TERM+KILL ceiling. Java downloads keep --retry
+  // for resilience but under an outer hard timeout; both Chromium legs carry
+  // the same timeout as WebKit. Each assertion is anchored to its own command
+  // and counted, so deleting one wrapper — or restoring an unbounded
+  // per-attempt retry — reds it rather than passing on a sibling's copy.
+  it('bounds the browser and Java prepare downloads at their ceilings', () => {
     const toolchain = stepIn('verify', 'Install Java toolchain');
-    expect(toolchain).toContain('curl -fsSL --max-time 300');
-    expect(toolchain).not.toMatch(/curl -fsSL --retry/);
+    // Both downloads: the outer timeout binds the whole retry loop (305s).
+    expect(
+      toolchain.match(
+        /timeout -k 5 300 curl -fsSL --retry 3 --retry-delay 2 --max-time 300/g,
+      ),
+    ).toHaveLength(2);
     const tools = stepIn('verify', 'Install verify runner tools');
     expect(tools).toContain(
       'timeout -k 30 300 npx --yes playwright install-deps chromium',
     );
     const browser = stepIn('verify', 'Install evidence browser');
-    expect(browser).toContain('timeout -k 30 300 runuser -u node');
-    expect(browser).toContain('node "$PW_CLI" install chromium');
+    // Anchor to the Chromium leg (the step also holds WebKit's identical
+    // prefix), so deleting Chromium's wrapper reds the test.
+    expect(browser).toMatch(
+      /timeout -k 30 300 runuser -u node -- env[\s\S]*?node "\$PW_CLI" install chromium/,
+    );
   });
 });
 

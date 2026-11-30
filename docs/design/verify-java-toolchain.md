@@ -159,10 +159,11 @@ the same 10 minutes of headroom. The deepen-history step later added its own
 `packages/web-shell/` diffs added at most ~10 minutes (5 minutes capped for
 apt deps + 5 minutes capped for binary download), so the worst case reached
 ~213 minutes and the job limit 223. The verify agent budget was later raised
-to 260 minutes (skill soft budget ≈250); the Java downloads dropped `--retry`
-so a single `--max-time 300` binds each whole download (~15m row), and both
-Chromium legs gained `timeout -k 30 300` (~10m row). The worst case is now
-~358 minutes and the job limit is 360.
+to 260 minutes (skill soft budget ≈250); the Java downloads kept `--retry` for
+resilience but under an outer `timeout -k 5 300` (305s ceiling per download,
+~16m row), and both Chromium legs gained `timeout -k 30 300` (330s per leg,
+~11m row). Counting each `-k` leg at its TERM+KILL ceiling, the worst case is
+now ~361 minutes and the job limit is 365.
 
 ## Design decisions
 
@@ -214,9 +215,9 @@ Chromium legs gained `timeout -k 30 300` (~10m row). The worst case is now
   checksums, Maven pins shared with `sdk-java.yml` and the producer, the
   restore-only cache (same path, key, runner, and container), the stripped
   artifact set, `runuser` plus `timeout`, conditional agent environment, and
-  the job limit (now 360 minutes).
+  the job limit (now 365 minutes).
 - `.github/scripts/qwen-triage-workflow.test.mjs` requires
-  `timeout-minutes > AGENT_BUDGET_M + 98`, deriving the bound from the agent
+  `timeout-minutes > AGENT_BUDGET_M + 101`, deriving the bound from the agent
   budget rather than a hand-summed literal.
 - A local `node:22-bookworm` rehearsal runs the download, the sibling
   install as `node`, and `mvn test` with only the agent environment.

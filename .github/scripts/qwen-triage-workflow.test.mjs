@@ -3345,15 +3345,16 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
     // literal that stays green when the agent budget is raised while the
     // job limit is forgotten. The fixed overhead is the documented sum from
     // the budget comment: install/build 15m + gate ~40m + misc ~5m +
-    // history ≤3m + java ≤15m + webkit ≤10m + chromium ≤10m ≈ 98m. The job
-    // limit must stay above agent + overhead or the container is killed
-    // mid-run and the ship-what-ran path is bypassed.
+    // history ≤3m + java ≤16m + webkit ≤11m + chromium ≤11m ≈ 101m (each -k
+    // leg counted at its TERM+KILL ceiling). The job limit must stay above
+    // agent + overhead or the container is killed mid-run and the
+    // ship-what-ran path is bypassed.
     const runStep = verifyJob.steps.find((s) =>
       /AGENT_BUDGET_M=\d+/.test(s.run ?? ''),
     );
     assert.ok(runStep, 'verify job must declare AGENT_BUDGET_M');
     const agentMinutes = Number(runStep.run.match(/AGENT_BUDGET_M=(\d+)/)[1]);
-    const FIXED_OVERHEAD_M = 98;
+    const FIXED_OVERHEAD_M = 101;
     assert.ok(
       verifyJob['timeout-minutes'] > agentMinutes + FIXED_OVERHEAD_M,
       `timeout-minutes must cover agent + fixed overhead (got ${verifyJob['timeout-minutes']}, agent ${agentMinutes}m)`,
