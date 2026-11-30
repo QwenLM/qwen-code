@@ -43,13 +43,17 @@ import {
 } from '../../utils/media-mime.js';
 import { ToolNames } from '../../tools/tool-names.js';
 import { REATTACH_BOUNDARY_METADATA } from '../../services/image-payload-references.js';
+import { isDisclosureText } from '../../omni/disclosure.js';
 import type { ResponsesCacheBoundary } from './prompt-caching.js';
 import {
   getResponsesMessage,
   type ResponsesMessageMetadata,
   type ResponsesTextPart,
 } from '../../utils/responses-message.js';
-import { followingCallGroup } from './responses-reasoning-rejection.js';
+import {
+  followingCallGroup,
+  isToolMediaFollowUp,
+} from './responses-reasoning-rejection.js';
 import {
   OPENAI_RESPONSES_DIALECT,
   type ResponsesWireDialect,
@@ -710,9 +714,9 @@ export function convertResponsesEventToGemini(
         // reasoning items without encrypted_content: `{ type: 'reasoning', id,
         // status: 'completed', summary: [], content: [{ type: 'reasoning_text',
         // text }] }`. Capture the server item id whenever plaintext reasoning
-        // content was returned or streamed via `response.reasoning_text.delta`
-        // (never for OpenAI `summary_text`-only items without
-        // encrypted_content).
+        // content was returned, or when either streamed channel (plaintext or
+        // summary) already reached the client: the replay then carries only a
+        // signature, so the raw chain never replaces the streamed text.
         const streamedChannel = state.consumeReasoningChannel(
           data.output_index,
           reasoningItem.id,
@@ -1123,6 +1127,11 @@ export function convertGeminiContentsToResponsesInput(
         // string-only custom tool output still require promotion.
         const inlineToolImages: ResponsesApiContentPart[] = [];
         const promotedMediaNotes: string[] = [];
+        // An omni media-degradation disclosure is emitted immediately before
+        // its media part. When that media is promoted, the disclosure moves
+        // with it so the model can still attribute it (omni/disclosure.ts D8),
+        // mirroring the Chat converter's split-tool-media loop.
+        let lastText: string | undefined;
         const isCustomToolOutput =
           freeformExec &&
           (fr.name === ToolNames.EXEC || customCallIds.has(fr.id ?? ''));
@@ -1139,6 +1148,15 @@ export function convertGeminiContentsToResponsesInput(
           ) {
             inlineToolImages.push(mediaPart);
             return;
+          }
+          if (lastText !== undefined && isDisclosureText(lastText)) {
+            // The disclosure is the last text part, so its appended line is
+            // the output's tail; cut it and re-attach it to the media.
+            const suffix = `\n${lastText}`;
+            if (output.endsWith(suffix)) {
+              output = output.slice(0, -suffix.length);
+            }
+            pendingToolMediaParts.push({ type: 'input_text', text: lastText });
           }
           pendingToolMediaParts.push(mediaPart);
           if (mediaPart.type === 'input_image') {
@@ -1164,6 +1182,7 @@ export function convertGeminiContentsToResponsesInput(
           ) {
             const text = (frPart as { text: string }).text;
             output += (output ? '\n' : '') + text;
+            lastText = text;
           } else if (frPart.inlineData) {
             const converted = convertInlineDataToResponsesPart(
               frPart.inlineData,
@@ -1369,6 +1388,7 @@ export function cleanOrphanedFunctionCalls(
     }
   }
   const kept: ResponsesApiInputItem[] = [];
+  let droppedOutput = false;
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
     if (typeof item !== 'object' || item === null || !('type' in item)) {
@@ -1382,17 +1402,28 @@ export function cleanOrphanedFunctionCalls(
       continue;
     }
     if (item.type === 'function_call_output') {
-      if (callIds.has(`function_call:${item.call_id}`)) {
+      droppedOutput = !callIds.has(`function_call:${item.call_id}`);
+      if (!droppedOutput) {
         kept.push(item);
       }
       continue;
     }
     if (item.type === 'custom_tool_call_output') {
-      if (callIds.has(`custom_tool_call:${item.call_id}`)) {
+      droppedOutput = !callIds.has(`custom_tool_call:${item.call_id}`);
+      if (!droppedOutput) {
         kept.push(item);
       }
       continue;
     }
+    // The converter flushes promoted tool media as one follow-up user message
+    // directly after the turn's outputs; a follow-up adjacent to a dropped
+    // output must go with it, or every later request re-sends media that
+    // belongs to a call the model can no longer see.
+    if (droppedOutput && isToolMediaFollowUp(item)) {
+      droppedOutput = false;
+      continue;
+    }
+    droppedOutput = false;
     if (item.type === 'reasoning') {
       const unitCalls = followingCallGroup(items, i);
       if (

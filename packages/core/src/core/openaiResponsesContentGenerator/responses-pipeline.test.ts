@@ -414,6 +414,46 @@ describe('ResponsesPipeline', () => {
     },
   );
 
+  it('keeps the wire dialect bound to the endpoint it POSTs to under a DashScope proxy env', async () => {
+    const proxy = 'https://proxy.example/v1';
+    const original = process.env['DASHSCOPE_PROXY_BASE_URL'];
+    process.env['DASHSCOPE_PROXY_BASE_URL'] = proxy;
+    try {
+      // An unset/empty baseUrl is dialled onto api.openai.com, so it must get
+      // the strict dialect: plaintext reasoning degrades instead of replaying.
+      const body = await sendBody(pipe({ baseUrl: undefined }), {
+        model: 'gpt-5',
+        contents: [
+          content(
+            'model',
+            {
+              thought: true,
+              text: 'summary of the thought',
+              thoughtSignature: '{"id":"rs_1","plaintext":true}',
+            },
+            fnCall('Read', { path: 'a' }, 'c1'),
+          ),
+          content('user', fnResponse('Read', { output: 'ok' }, 'c1')),
+        ],
+      } as GenerateContentParameters);
+      expect(fetchMock.mock.calls[0]![0]).toBe(
+        'https://api.openai.com/v1/responses',
+      );
+      // A DashScope dialect would replay the thought as a plaintext reasoning
+      // item; OpenAI rejects that, so it degrades to an assistant message.
+      expect(body.input.some((item) => item.type === 'reasoning')).toBe(false);
+      expect(body.input).toContainEqual({
+        type: 'message',
+        role: 'assistant',
+        content: 'summary of the thought',
+      });
+    } finally {
+      if (original === undefined)
+        delete process.env['DASHSCOPE_PROXY_BASE_URL'];
+      else process.env['DASHSCOPE_PROXY_BASE_URL'] = original;
+    }
+  });
+
   it('POSTs to <baseUrl>/v1/responses with the converted request body', async () => {
     mockResponse([...deltaEvent('hi'), ...DONE_R1]);
     const chunks = await streamed(pipe(), textRequest('hello'), 'prompt-1');

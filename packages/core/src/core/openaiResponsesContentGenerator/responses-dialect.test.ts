@@ -64,7 +64,7 @@ describe('responses-dialect', () => {
     expect(resolveResponsesWireDialect(url)).toBe(OPENAI_RESPONSES_DIALECT);
   });
 
-  it('respects DASHSCOPE_PROXY_BASE_URL env with an explicit or omitted baseUrl', () => {
+  it('respects DASHSCOPE_PROXY_BASE_URL env only when baseUrl is that proxy', () => {
     const proxy = 'https://env-proxy.example/v1';
     process.env['DASHSCOPE_PROXY_BASE_URL'] = proxy;
     expect(resolveResponsesWireDialect(proxy)).toBe(
@@ -73,10 +73,12 @@ describe('responses-dialect', () => {
     expect(resolveResponsesWireDialect(`${proxy}/`)).toBe(
       DASHSCOPE_RESPONSES_DIALECT,
     );
+    // An omitted baseUrl is dialled onto DEFAULT_OPENAI_BASE_URL, so the
+    // dialect must stay strict even though the proxy env is set.
     expect(resolveResponsesWireDialect(undefined)).toBe(
-      DASHSCOPE_RESPONSES_DIALECT,
+      OPENAI_RESPONSES_DIALECT,
     );
-    expect(resolveResponsesWireDialect('')).toBe(DASHSCOPE_RESPONSES_DIALECT);
+    expect(resolveResponsesWireDialect('')).toBe(OPENAI_RESPONSES_DIALECT);
     expect(resolveResponsesWireDialect('https://api.openai.com/v1')).toBe(
       OPENAI_RESPONSES_DIALECT,
     );

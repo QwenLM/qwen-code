@@ -6,7 +6,6 @@
 
 import { AuthType } from '../../utils/auth-type.js';
 import { isDashScopeProvider } from '../openaiContentGenerator/provider/dashscope-detection.js';
-import { getDashscopeProxyBaseUrl } from '../openaiContentGenerator/constants.js';
 
 export type ResponsesWireDialectName = 'openai' | 'dashscope';
 
@@ -105,15 +104,19 @@ export const DASHSCOPE_RESPONSES_DIALECT: ResponsesWireDialect = Object.freeze({
 
 /**
  * Resolve the immutable `ResponsesWireDialect` for a target Responses `baseUrl`
- * (honoring `DASHSCOPE_PROXY_BASE_URL` via `isDashScopeProvider()`).
+ * (honoring `DASHSCOPE_PROXY_BASE_URL` when `baseUrl` is that proxy).
  *
- * An unset/empty `baseUrl` still honors the proxy environment, matching Chat
- * Completions' provider selection.
+ * Unset/empty `baseUrl` always resolves to strict `OPENAI_RESPONSES_DIALECT`
+ * (unlike Chat Completions' `isDashScopeProvider()`, which treats an omitted
+ * `baseUrl` as DashScope): this wire never dials `DASHSCOPE_PROXY_BASE_URL`
+ * itself — `connect()` falls back to `DEFAULT_OPENAI_BASE_URL` — so the
+ * dialect must follow the endpoint that is actually dialled. Proxy-routed
+ * traffic announces itself through an explicit proxy `baseUrl`.
  */
 export function resolveResponsesWireDialect(
   baseUrl?: string,
 ): ResponsesWireDialect {
-  if (!baseUrl && !getDashscopeProxyBaseUrl()) {
+  if (!baseUrl) {
     return OPENAI_RESPONSES_DIALECT;
   }
   return isDashScopeProvider({

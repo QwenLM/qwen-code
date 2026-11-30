@@ -20,7 +20,9 @@ const TOOL_MEDIA_CAPTION = '(attached media from previous tool call)';
  * to carry tool-returned media: a content array whose first part is the
  * caption. Detected positionally, the same way the converter emits it.
  */
-function isToolMediaFollowUp(item: ResponsesApiInputItem | undefined): boolean {
+export function isToolMediaFollowUp(
+  item: ResponsesApiInputItem | undefined,
+): boolean {
   if (
     typeof item !== 'object' ||
     item === null ||

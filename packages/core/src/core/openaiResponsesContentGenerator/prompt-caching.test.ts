@@ -9,6 +9,7 @@ import type { Content } from '@google/genai';
 import type { ContentGeneratorConfig } from '../contentGenerator.js';
 import type { ResponsesApiRequest, ResponsesApiInputItem } from './types.js';
 import { applyResponsesPromptCaching } from './prompt-caching.js';
+import type { ResponsesCacheBoundary } from './prompt-caching.js';
 import { convertGeminiContentsToResponsesInput } from './responses-converter.js';
 import { appendAutoMemoryContext } from '../../memory/request-context.js';
 import { REATTACH_BOUNDARY_METADATA } from '../../services/image-payload-references.js';
@@ -26,6 +27,7 @@ function prepare(
   contents: Content[],
   overrides: Partial<ContentGeneratorConfig> = {},
   options?: ResponsesApiRequest['prompt_cache_options'],
+  cacheBoundary?: ResponsesCacheBoundary,
 ) {
   const original = structuredClone(contents);
   const converted = convertGeminiContentsToResponsesInput({
@@ -43,7 +45,7 @@ function prepare(
   const result = applyResponsesPromptCaching(
     request,
     { ...config, ...overrides },
-    converted.cacheBoundary,
+    cacheBoundary ?? converted.cacheBoundary,
   );
   expect(contents).toEqual(original);
   expect(request).toEqual(before);
@@ -212,7 +214,7 @@ describe('Responses stable prefix caching', () => {
     imageResult.functionResponse!.parts = [
       { inlineData: { mimeType: 'image/png', data: 'AA==' } },
     ];
-    const { request, result } = prepare([
+    const turn = [
       userText('Inspect image'),
       content(
         'model',
@@ -220,19 +222,31 @@ describe('Responses stable prefix caching', () => {
         fnCall('read_file', {}, 'img'),
       ),
       content('user', imageResult),
-    ]);
-    expect(result.input.map((item) => item.type)).toEqual(
-      request.input.map((item) => item.type),
-    );
+    ];
+    const converted = convertGeminiContentsToResponsesInput({
+      model: config.model,
+      contents: appendAutoMemoryContext(turn, 'memory catalog'),
+    });
+    const { result } = prepare(turn, {}, undefined, converted.cacheBoundary);
+    // Promotion is the default, so the tool output carries only the pointer
+    // and the image arrives in its own trailing user message.
     expect(result.input.at(-1)).toEqual({
       type: 'message',
       role: 'user',
-      content: [{ type: 'input_text', text: 'memory catalog' }],
+      content: [
+        {
+          type: 'input_text',
+          text: '(attached media from previous tool call)',
+        },
+        {
+          type: 'input_image',
+          image_url: 'data:image/png;base64,AA==',
+        },
+      ],
     });
-    expect(result.input[1]).toEqual(request.input[1]);
+    expect(result.input[1]).toEqual(converted.input[1]);
     expect(breakpoints(result).at(-1)?.itemIndex).toBe(3);
   });
-
   it.each([
     { model: 'gpt-5.5' },
     { model: 'qwen3-coder-plus', enableCacheControl: true },

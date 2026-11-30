@@ -1317,6 +1317,28 @@ describe('convertGeminiContentsToResponsesInput', () => {
     ]);
   });
 
+  it('moves an omni degradation disclosure with the media part it describes', () => {
+    const disclosure = '【媒体降质】shot.png：原 4096px → 768px';
+    expect(
+      inputOf(
+        toolResponse({ output: 'Looks like this:' }, [
+          { text: disclosure },
+          png(),
+        ] as FunctionResponsePart[]),
+      ),
+    ).toEqual([
+      outItem(
+        'call_1',
+        'Looks like this:\n[Attached image media in following user message]',
+      ),
+      msgItem('user', [
+        inText('(attached media from previous tool call)'),
+        inText(disclosure),
+        inImage(PNG_URL),
+      ]),
+    ]);
+  });
+
   describe('Omni audio, video, fileData, modalities, and tool promotion', () => {
     const ALL_MOD = { image: true, audio: true, video: true };
     const inline = (mimeType: string, data: string): Part => ({
@@ -1505,6 +1527,55 @@ describe('convertGeminiContentsToResponsesInput', () => {
         {
           type: 'custom_tool_call_output',
           call_id: 'call_exec_img',
+          output:
+            'Captured screenshot\n[Attached image media in following user message]',
+        },
+        msgItem('user', [
+          inText('(attached media from previous tool call)'),
+          inImage('data:image/png;base64,PNG'),
+        ]),
+      ]);
+    });
+
+    it('still promotes a custom tool image when splitToolMedia is false', () => {
+      // custom_tool_call_output.output is a string, so the image has no inline
+      // slot and promotion is the only path that delivers it.
+      const input = convertGeminiContentsToResponsesInput(
+        {
+          model: 'qwen3.8-omni-flash',
+          contents: [
+            content(
+              'model',
+              fnCall('exec', { source: 'screenshot' }, 'call_exec_inline'),
+            ),
+            content('user', {
+              functionResponse: {
+                id: 'call_exec_inline',
+                name: 'exec',
+                response: { output: 'Captured screenshot' },
+                parts: [inline('image/png', 'PNG')] as FunctionResponsePart[],
+              },
+            }),
+          ],
+        },
+        true,
+        {
+          modalities: ALL_MOD,
+          dialect: DASHSCOPE_RESPONSES_DIALECT,
+          splitToolMedia: false,
+        },
+      ).input;
+
+      expect(input).toEqual([
+        {
+          type: 'custom_tool_call',
+          call_id: 'call_exec_inline',
+          name: 'exec',
+          input: 'screenshot',
+        },
+        {
+          type: 'custom_tool_call_output',
+          call_id: 'call_exec_inline',
           output:
             'Captured screenshot\n[Attached image media in following user message]',
         },
@@ -2035,6 +2106,27 @@ describe('cleanOrphanedFunctionCalls', () => {
       { type: 'function_call', call_id: 'b', name: 'g', arguments: '{}' },
       { type: 'function_call_output', call_id: 'b', output: 'ok' },
     ]);
+  });
+
+  it('drops the media follow-up of a removed output but keeps a paired one', () => {
+    // Promoted tool media travels in a user message right after the turn's
+    // outputs; when trimming removed the call, that message would otherwise
+    // re-send the image on every request.
+    const followUp = (text: string) =>
+      msgItem('user', [
+        inText('(attached media from previous tool call)'),
+        inImage(text),
+      ]);
+    const strip = followUp('data:image/png;base64,ORPHAN');
+    const paired = followUp('data:image/png;base64,KEPT');
+    const items = cleanOrphanedFunctionCalls([
+      msgItem('user', 'hi'),
+      outItem('a', 'orphaned'),
+      strip,
+      ...pairB(),
+      paired,
+    ]);
+    expect(items).toEqual([msgItem('user', 'hi'), ...pairB(), paired]);
   });
 });
 
