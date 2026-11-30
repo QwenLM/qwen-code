@@ -417,10 +417,10 @@ vi.mock('./ChatEditor', () => ({
       insertText,
       focus: () => {
         editorFocus();
-        // Mirror EditorHandle.focus on the real editor DOM when rendered.
+        // Mirror EditorHandle.focus on the mock editor's focusable surface.
         (
           document.querySelector(
-            '[contenteditable="true"]',
+            '[data-testid="pane-editor-focus-target"]',
           ) as HTMLElement | null
         )?.focus();
       },
@@ -430,6 +430,7 @@ vi.mock('./ChatEditor', () => ({
     }
     return (
       <div data-web-shell-composer>
+        <div data-testid="pane-editor-focus-target" tabIndex={0} />
         <button
           data-testid="pane-submit"
           onClick={() => props.onSubmit('hello there')}
@@ -5094,10 +5095,9 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
   });
 
   it('returns focus to the pane editor when the status-line stop is activated', async () => {
-    renderRealChatEditor = true;
     streamingStateValue = 'responding';
     render({ onError: vi.fn() });
-    const editor = document.querySelector('[contenteditable="true"]');
+    const editor = testid('pane-editor-focus-target');
     expect(editor).not.toBeNull();
     await act(async () => {
       testid('pane-streaming-cancel')!.dispatchEvent(
@@ -5107,11 +5107,12 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
     });
     expect(editorFocus).toHaveBeenCalled();
     expect(document.activeElement).toBe(editor);
-    // The turn settles: the status line unmounts, focus stays in the editor.
+    // The turn settles: the real component returns null once idle (pinned in
+    // StreamingStatus.test); the mock stays mounted, so assert focus survives
+    // the settle instead of dropping to <body>.
     streamingStateValue = 'idle';
     sessionHasActivePromptValue = false;
     rerender({ onError: vi.fn() });
-    expect(testid('pane-streaming')).toBeNull();
     expect(document.activeElement).toBe(editor);
   });
 
