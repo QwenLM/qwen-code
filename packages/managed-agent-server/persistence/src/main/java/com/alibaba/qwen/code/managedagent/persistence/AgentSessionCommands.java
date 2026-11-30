@@ -96,6 +96,7 @@ final class AgentSessionCommands {
         Optional<CommandRecord> existing = findCommand(tenantId, operation,
                 idempotencyKey);
         if (existing.isPresent()) {
+            requireReceiptVisibility(session, existing.get(), actorId);
             return replayCommand(tenantId, operation, idempotencyKey,
                     requestDigest);
         }
@@ -103,7 +104,7 @@ final class AgentSessionCommands {
             throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
         if (session.workspace() != null) {
-            if (workspaces.isExternal(session.workspace()) || WorkspaceToolProfiles.EXTERNAL_FILES.equals(session.toolProfile())) {
+            if (workspaces.isExternal(session.workspace()) || WorkspaceToolProfiles.isExternal(session.toolProfile())) {
                 sessionPolicies.requireExternalTurnAllowed(tenantId, actorId, sessionId, session, input);
             }
             if (sessionPolicies.isSshWorkspace(session.workspace())) {
@@ -303,6 +304,7 @@ final class AgentSessionCommands {
                 idempotencyKey, false);
         if (existing.isPresent()) {
             CommandRecord command = existing.get();
+            requireReceiptVisibility(session, command, actorId);
             requireSameMutation(command, requestDigest, sessionId);
             if ("FAILED".equals(command.status())) {
                 if (session.workspace() != null) {
@@ -342,6 +344,7 @@ final class AgentSessionCommands {
                 throw new ManagedAgentException(409, "idempotency_conflict",
                         "The idempotency key was reused with different content.");
             }
+            requireReceiptVisibility(session, winner, actorId);
             requireSameMutation(winner, requestDigest, sessionId);
             return new SessionMutationCommand(sessionId, winner.status(), true);
         }
@@ -602,10 +605,20 @@ final class AgentSessionCommands {
         }
     }
 
+    private void requireReceiptVisibility(SessionRecord target, CommandRecord receipt, String actorId) {
+        if (!target.sessionId().equals(receipt.sessionId())) {
+            ManagedWorkspaceRegistry.requireSessionVisibility(
+                    storeRows.requireSession(target.tenantId(), receipt.sessionId()), actorId, workspaces);
+        }
+    }
+
     Admission replayCommand(String tenantId, String operation,
             String idempotencyKey, String requestDigest) {
-        ManagedReceipts.Receipt command = ManagedReceipts.command(jdbc,
-                tenantId, operation, idempotencyKey, false);
+        return replayCommand(ManagedReceipts.command(jdbc, tenantId, operation, idempotencyKey, false),
+                requestDigest);
+    }
+
+    Admission replayCommand(ManagedReceipts.Receipt command, String requestDigest) {
         if (command == null) {
             throw new ManagedAgentException(409,
                     "idempotency_conflict",
@@ -643,13 +656,6 @@ final class AgentSessionCommands {
                         row.sessionStatusBefore(), row.actorKey(), row.createdAt(), row.updatedAt()));
     }
 
-    private static final String TURN_SESSION_PROJECTION_GUARD = " CASE WHEN ((agent_id=? AND agent_definition_digest IS NULL)"
-            + " OR (agent_id<>? AND agent_definition_digest IS NOT NULL))"
-            + " AND workspace_id IS NOT NULL AND tool_profile IN ('hosted-workspace-files/1',"
-            + " 'hosted-workspace-shell/1','hosted-workspace-shell/3','hosted-workspace-shell/4','hosted-workspace-files/3','hosted-workspace-files/4','hosted-workspace-external-files/1')"
-            + " AND (tool_profile <> 'hosted-workspace-external-files/1' OR"
-            + " (agent_id = 'qwen-code' AND agent_definition_digest IS NULL AND parent_session_id IS NULL))";
-
     void insertTurn(String tenantId, String sessionId,
             String turnId, String promptId, List<Map<String, Object>> input,
             String payloadDigest, long now) {
@@ -658,13 +664,13 @@ final class AgentSessionCommands {
                         + " status, gmt_create, gmt_modified, model_id, model_revision, approval_mode, approval_revision, is_plan_enabled, permission_rules_json) SELECT"
                         + " ?, ?, ?, ?, ?, ?, 'ACCEPTED', ?, ?, model_id,"
                         + " CASE WHEN model_id IS NULL THEN NULL ELSE model_revision END,"
-                        + TURN_SESSION_PROJECTION_GUARD
+                        + AgentTurnProjectionGuard.SESSION_GUARD
                         + " THEN COALESCE(selected_approval_mode, approval_mode) ELSE NULL END,"
-                        + TURN_SESSION_PROJECTION_GUARD
+                        + AgentTurnProjectionGuard.SESSION_GUARD
                         + " THEN approval_revision ELSE NULL END,"
-                        + TURN_SESSION_PROJECTION_GUARD
-                        + " THEN CASE WHEN tool_profile = 'hosted-workspace-external-files/1' THEN FALSE ELSE is_plan_enabled END ELSE NULL END,"
-                        + TURN_SESSION_PROJECTION_GUARD
+                        + AgentTurnProjectionGuard.SESSION_GUARD
+                        + " THEN" + AgentTurnProjectionGuard.PLAN_ENABLED + " ELSE NULL END,"
+                        + AgentTurnProjectionGuard.SESSION_GUARD
                         + " THEN permission_rules_json ELSE NULL END"
                         + " FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                 tenantId, sessionId, turnId, promptId, storeRows.writeJson(input),

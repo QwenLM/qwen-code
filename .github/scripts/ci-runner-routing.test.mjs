@@ -1154,63 +1154,60 @@ describe('credential-free jobs on the disposable pool', () => {
     );
   });
 
-  it('web-shell-visuals.yml capture: all PR renders ride the disposable pool', () => {
-    // The capture builds and renders untrusted PR code with a read-only
-    // token and no secrets — the disposable pool's exact security model.
-    // Same-repo and fork PRs use the same isolated execution boundary.
+  it('web-shell-visuals.yml capture: PR renders split on trust like the managed lanes', () => {
+    // The capture builds and renders untrusted PR code with a read-only token
+    // and no secrets on BOTH self-hosted arms, so the split is capacity, not a
+    // new trust boundary. It joins the split the managed lanes took in #17279:
+    // the disposable pool is sized for untrusted forks, and leaving trusted PRs
+    // there made every maintainer render queue behind fork traffic. Assert the
+    // effect per association rather than pinning the selector text, so flipping
+    // a term and updating a literal in the same commit cannot pass.
     const doc = parse(
       readFileSync(join(workflowsDir, 'web-shell-visuals.yml'), 'utf8'),
     );
     const runsOn = String(doc.jobs.capture['runs-on']);
     assert.match(runsOn, /github\.repository == 'QwenLM\/qwen-code'/);
-    assert.doesNotMatch(
-      runsOn,
-      /github\.event\.pull_request\.head\.repo\.full_name/,
-      'capture must not exclude same-repository PRs from the disposable pool',
-    );
-    for (const assoc of ASSOCIATIONS) {
-      // Fork PR: the disposable pool, whoever authored it.
+    for (const sameRepo of [true, false]) {
+      for (const assoc of ASSOCIATIONS) {
+        const trusted = sameRepo || TRUSTED.includes(assoc);
+        assert.deepEqual(
+          evalRunsOn(runsOn, {
+            ecsDisabled: false,
+            eventName: 'pull_request',
+            sameRepo,
+            assoc,
+          }),
+          trusted ? JSON.parse(ECS) : EPHEMERAL,
+          `capture PR routing sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+        // Where repository variables are visible the kill-switch must return
+        // every PR arm to hosted, trusted or not.
+        assert.deepEqual(
+          evalRunsOn(runsOn, {
+            ecsDisabled: true,
+            eventName: 'pull_request',
+            sameRepo,
+            assoc,
+          }),
+          JSON.parse(HOSTED),
+          `kill-switch must revert capture to hosted sameRepo=${sameRepo} assoc='${assoc}'`,
+        );
+      }
+    }
+    // A foreign repository must never reach either self-hosted arm: this
+    // workflow is copied by forks, and the repo term is what keeps a fork's own
+    // run off the upstream fleet.
+    for (const sameRepo of [true, false]) {
       assert.deepEqual(
         evalRunsOn(runsOn, {
           ecsDisabled: false,
           eventName: 'pull_request',
-          sameRepo: false,
-          assoc,
-        }),
-        EPHEMERAL,
-        `capture fork assoc='${assoc}'`,
-      );
-      // Same-repo PR: uses the disposable pool while the switch is enabled.
-      assert.deepEqual(
-        evalRunsOn(runsOn, {
-          ecsDisabled: false,
-          eventName: 'pull_request',
-          sameRepo: true,
-          assoc,
-        }),
-        EPHEMERAL,
-        `capture same-repo assoc='${assoc}'`,
-      );
-      assert.deepEqual(
-        evalRunsOn(runsOn, {
-          ecsDisabled: true,
-          eventName: 'pull_request',
-          sameRepo: true,
-          assoc,
+          sameRepo,
+          assoc: 'OWNER',
+          repoName: 'someone/qwen-code',
         }),
         JSON.parse(HOSTED),
-        `kill-switch must revert same-repo capture to hosted assoc='${assoc}'`,
-      );
-      // Kill-switch reverts fork runs to hosted too.
-      assert.deepEqual(
-        evalRunsOn(runsOn, {
-          ecsDisabled: true,
-          eventName: 'pull_request',
-          sameRepo: false,
-          assoc,
-        }),
-        JSON.parse(HOSTED),
-        `kill-switch must revert fork capture to hosted assoc='${assoc}'`,
+        `a foreign repository must stay hosted sameRepo=${sameRepo}`,
       );
     }
     // The pool image bakes Chromium and its system libraries, and it keeps the
@@ -1319,7 +1316,12 @@ describe('credential-free jobs on the disposable pool', () => {
     // Chromium still downloading at 36m48s), so the hosted 45-minute cap
     // cancels the job before any render. The ceiling is routed like
     // runs-on — runner.environment is not available in timeout-minutes —
-    // keyed off the same switch term: pool (not disabled) 90, else 45.
+    // keyed off the same switch term: self-hosted (not disabled) 90, else 45.
+    // Unlike managed-host it deliberately does NOT split on trust: only the
+    // pool image bakes Chromium, so the fleet arm can pay a browser download the
+    // pool skips and needs the same headroom. Splitting it here would price the
+    // fleet at the hosted 45 — and the first fleet run (job 141358577155) took
+    // 61m31s end to end, so that ceiling would have cancelled it.
     assert.equal(
       String(doc.jobs.capture['timeout-minutes']),
       "${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && 90 || 45 }}",
@@ -1334,6 +1336,53 @@ describe('credential-free jobs on the disposable pool', () => {
     assert.equal(renders.length, 2);
     for (const s of renders) {
       assert.match(String(s.run), /--workers=2/);
+    }
+    // Both passes write to FIXED paths under runner.temp, which on the
+    // persistent fleet outlives the job. Derive the dir set from the captures'
+    // own env rather than hardcoding a pair, so a renamed or newly added output
+    // dir cannot escape the clearing step. The clear must be UNCONDITIONAL (a
+    // gate reopens the hole on exactly the arm that needs it) and sit above both
+    // renders: the after pass is continue-on-error, the base pass is skipped on a
+    // failed merge-base/checkout/install, and compose has no `if:` — so an
+    // inherited capture set would be diffed as THIS PR's baseline and uploaded
+    // as its preview. serve-ab.yml carries the same step for the same reason.
+    const outputDirs = new Set();
+    for (const s of steps) {
+      const dir = s.env?.WEB_SHELL_VISUALS_OUTPUT_DIR;
+      if (dir === undefined) continue;
+      const under = String(dir).match(/^\$\{\{\s*runner\.temp\s*\}\}\/(.+)$/);
+      assert.ok(under, `capture output must live under runner.temp: ${dir}`);
+      outputDirs.add(under[1]);
+    }
+    assert.equal(
+      outputDirs.size,
+      2,
+      'expected the after and before output dirs',
+    );
+    const clear = steps.find((s) => {
+      const run = String(s.run || '');
+      return run.includes('rm -rf') && run.includes('RUNNER_TEMP');
+    });
+    assert.ok(
+      clear,
+      'the capture must clear inherited runner.temp output dirs',
+    );
+    assert.equal(
+      clear.if,
+      undefined,
+      'the clear must be unconditional — gating it reopens the stale-baseline hole',
+    );
+    for (const dir of outputDirs) {
+      assert.ok(
+        String(clear.run).includes(`"\${RUNNER_TEMP:?}/${dir}"`),
+        `the clear must remove ${dir}, with the :? guard against an unset variable`,
+      );
+    }
+    for (const s of renders) {
+      assert.ok(
+        steps.indexOf(clear) < steps.indexOf(s),
+        `the clear must precede ${s.name}`,
+      );
     }
     // The slim image needs the DejaVu baseline and ffmpeg at runtime; the
     // install must stay best-effort so its own failure degrades the
@@ -2053,6 +2102,18 @@ describe('trusted-PR lanes moved off the hosted queue (#13245)', () => {
       'mysql-integration',
       'pull_request_review',
       ['push', 'merge_group', 'workflow_dispatch'],
+    ],
+    [
+      'sdk-java.yml',
+      'hosted-harness-mysql',
+      'pull_request_review',
+      ['schedule', 'workflow_dispatch'],
+    ],
+    [
+      'sdk-java.yml',
+      'hosted-failover-e2e',
+      'pull_request_review',
+      ['schedule', 'workflow_dispatch'],
     ],
     // The gate's own jobs report the would-be required check, so a starved
     // hosted queue must not hold them; fork PRs and fork approvals stay hosted.

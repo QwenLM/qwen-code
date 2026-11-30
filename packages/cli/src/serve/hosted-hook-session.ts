@@ -17,6 +17,7 @@ import { matchesHookPattern } from '@qwen-code/qwen-code-core/hooks/hook-matcher
 import {
   HookEventName,
   HookType,
+  StopHookOutput,
   createHookOutput,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type {
@@ -162,6 +163,7 @@ function hookExecutionResult(
 }
 
 const CONFIG_SCOPED_OWNER_PREFIX = 'extensions-components-';
+const HOOK_COMMIT_OPERATION = 'commitHookRecord';
 
 /**
  * The config-scoped owner an active extension bundle names. The same id is
@@ -901,7 +903,15 @@ export class HostedHookSession {
     );
   }
 
-  async wasStopBlocked(promptId: string): Promise<boolean> {
+  async getStopContinuationOccurrences(
+    promptId: string,
+    latestGuidanceId?: string,
+  ): Promise<Set<string>> {
+    const guidanceSequence = latestGuidanceId
+      ? this.session.authority.committedEvent(`message:${latestGuidanceId}`)
+          ?.sequence
+      : undefined;
+    const occurrences = new Set<string>();
     for (const record of this.executions()) {
       if (
         record.hookId !== '__plan__' ||
@@ -922,15 +932,29 @@ export class HostedHookSession {
         this.stopPlans.set(planId, cached);
       }
       if (cached.promptId !== promptId) continue;
+      if (guidanceSequence !== undefined) {
+        const opening = this.session.authority.committedExtensionOperation(
+          HOOK_COMMIT_OPERATION,
+          record.occurrenceId,
+        );
+        if (
+          opening?.kind === 'record' &&
+          opening.result.receipt.firstSequence < guidanceSequence
+        )
+          continue;
+      }
       const output = await this.readOccurrenceOutput(
         record.occurrenceId,
         record.resultRef,
         cached.commandOrdinals,
       );
-      if (output?.decision === 'block' || output?.decision === 'deny')
-        return true;
+      if (
+        output &&
+        new StopHookOutput(output).getContinuationReason() !== undefined
+      )
+        occurrences.add(record.occurrenceId);
     }
-    return false;
+    return occurrences;
   }
 
   async needsPromptRunner(
@@ -2311,7 +2335,7 @@ export class HostedHookSession {
       if (previous && isDeepStrictEqual(previous.record, next)) return;
       await this.session.authority.commitExtensionRecord(
         {
-          operation: 'commitHookRecord',
+          operation: HOOK_COMMIT_OPERATION,
           commandId: previous ? `${id}:${previous.revision + 1}` : id,
           sessionKey: this.key,
           contentDigest: digest(next),

@@ -45,6 +45,32 @@ public class JdbcHarnessPlacementStore
         return rows.isEmpty() || rows.getFirst().instanceId() == null ? null : rows.getFirst();
     }
 
+    public Holder holder(String tenant, String session) {
+        var rows = jdbc.query("SELECT " + JOIN_COLUMNS + ", m.is_harness_pull_held, CASE"
+                + " WHEN m.harness_claim_reserved_until IS NOT NULL THEN CASE WHEN m.harness_claim_reserved_until > "
+                + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END"
+                + " WHEN EXISTS (SELECT 1 FROM ma_session_head h WHERE h.tenant_id = m.tenant_id"
+                + " AND h.harness_session_id = m.session_id AND h.head_kind = 'MANAGED_SESSION'"
+                + " AND h.writer_lease_until > " + ManagedSchemaTime.SQL_NOW + ") THEN 1 ELSE 0 END"
+                + " FROM ma_session m WHERE m.tenant_id = ? AND m.session_id = ?",
+                (row, index) -> new Holder(row.getString(4) == null ? null : new Placement(row.getString(1),
+                        row.getString(2), row.getString(3), row.getString(4), row.getString(5), row.getLong(6),
+                        row.getString(7)), row.getInt(8) == 1, row.getInt(9) == 1), tenant, session);
+        return rows.isEmpty() ? new Holder(null, false, false) : rows.getFirst();
+    }
+
+    public Placement placementOf(String instance, String boot, String session) {
+        var rows = placements(" WHERE harness_instance_id = ? AND harness_owner_boot_id = ? AND session_id = ? LIMIT 2",
+                instance, boot, session);
+        return rows.size() == 1 ? rows.getFirst() : null;
+    }
+
+    public boolean holdsPullHeld(String instance, String boot) {
+        return !jdbc.query("SELECT session_id FROM ma_session WHERE harness_instance_id = ?"
+                + " AND harness_owner_boot_id = ? AND harness_placement_state <> 'RELEASED'"
+                + " AND is_harness_pull_held = 1 LIMIT 1", (row, index) -> row.getString(1), instance, boot).isEmpty();
+    }
+
     public boolean hasUnreleasedOwnership(String instance, String boot) {
         return !jdbc.query("SELECT m.session_id FROM ma_session m WHERE m.harness_instance_id = ?"
                 + " AND m.harness_owner_boot_id = ? AND m.is_resource_gc_completed = FALSE"
@@ -145,15 +171,10 @@ public class JdbcHarnessPlacementStore
         if (current.instanceId() != null) {
             return current;
         }
-        // The private daemon indexes Sessions by id, independent of tenant.
-        // Reject an ambiguous CONTROL id before any handle is exposed.
-        Integer collisions = jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE session_id = ?",
-                Integer.class, session);
-        if (collisions == null || collisions != 1) {
-            throw blocked("harness_session_scope_ambiguous");
-        }
+        requireUnambiguous(session);
+        // A push assignment answers any claim demand, as a push takeover does.
         jdbc.update("UPDATE ma_session SET harness_instance_id = ?, harness_owner_boot_id = ?,"
-                + " harness_placement_epoch = 1, harness_placement_state = 'ACTIVE'"
+                + " harness_placement_epoch = 1, harness_placement_state = 'ACTIVE', harness_claim_requested_at = NULL"
                 + " WHERE tenant_id = ? AND session_id = ?", instance, boot, tenant, session);
         return new Placement(tenant, session, current.workspaceId(), instance, boot, 1, "ACTIVE");
     }
@@ -171,12 +192,13 @@ public class JdbcHarnessPlacementStore
 
     @Transactional
     public Placement takeover(String tenant, String session, Placement expected, String instance, String boot) {
-        return takeover(tenant, session, expected, instance, boot, null, false).placement();
+        return takeover(tenant, session, expected, instance, boot, null, false, false).placement();
     }
 
     @Transactional
     public Placement takeoverForLifecycle(OperationRecord operation, Placement expected, String instance, String boot) {
-        return takeover(operation.tenantId(), operation.sessionId(), expected, instance, boot, operation, false).placement();
+        return takeover(operation.tenantId(), operation.sessionId(), expected, instance, boot, operation, false, false)
+                .placement();
     }
 
     @Transactional
@@ -194,19 +216,29 @@ public class JdbcHarnessPlacementStore
     }
 
     @Transactional
-    public Claim claim(String tenant, String session, Placement expected, String instance, String boot) {
-        return takeover(tenant, session, expected, instance, boot, null, true);
+    public Claim claim(String tenant, String session, Placement expected, String instance, String boot,
+            boolean pullHeld) {
+        return takeover(tenant, session, expected, instance, boot, null, true, pullHeld);
     }
 
     public List<Placement> findClaimCandidates(int limit) {
+        return candidates(limit, false).stream().map(Candidate::placement).toList();
+    }
+
+    public List<Candidate> findFirstPlacementCandidates(int limit) {
+        return candidates(limit, true);
+    }
+
+    private List<Candidate> candidates(int limit, boolean unplaced) {
         requireLimit(limit);
         // Only Sessions takeover would admit, so demand no claim can satisfy never holds a place in the
         // batch: no head, a sealed release, or a lapsed writer whose activation is known and settled.
-        return jdbc.query("SELECT " + JOIN_COLUMNS + " FROM ma_session m LEFT JOIN ma_session_head h"
+        return jdbc.query("SELECT " + JOIN_COLUMNS + ", CASE WHEN h.session_id IS NULL THEN 0 ELSE 1 END"
+                + " FROM ma_session m LEFT JOIN ma_session_head h"
                 + " ON h.tenant_id = m.tenant_id AND h.session_id = m.session_id AND h.head_kind = 'MANAGED_SESSION'"
                 + " WHERE m.harness_claim_requested_at IS NOT NULL"
                 + " AND (m.harness_claim_reserved_until IS NULL OR m.harness_claim_reserved_until <= " + ManagedSchemaTime.SQL_NOW + ")"
-                + " AND m.harness_placement_state <> 'UNASSIGNED'"
+                + (unplaced ? "" : " AND m.harness_placement_state <> 'UNASSIGNED'")
                 + " AND (h.session_id IS NULL OR (m.harness_placement_state = 'RELEASED' AND h.state = 'SEALED')"
                 + " OR (h.writer_lease_until <= " + ManagedSchemaTime.SQL_NOW
                 + " AND (h.activation_head_revision = COALESCE(h.journal_revision, 0) OR COALESCE(h.activation_epoch, 0) = 0)"
@@ -215,20 +247,24 @@ public class JdbcHarnessPlacementStore
                 + " AND m.status = 'ACTIVE' AND m.deleted_at IS NULL AND m.retired_at IS NULL"
                 + " AND (m.session_kind = 'PUBLIC' OR m.workspace_id IS NOT NULL)"
                 + " ORDER BY m.harness_claim_requested_at, m.tenant_id, m.session_id LIMIT ?",
-                (row, index) -> new Placement(row.getString(1), row.getString(2), row.getString(3),
-                        row.getString(4), row.getString(5), row.getLong(6), row.getString(7)), limit);
+                (row, index) -> new Candidate(new Placement(row.getString(1), row.getString(2), row.getString(3),
+                        row.getString(4), row.getString(5), row.getLong(6), row.getString(7)), row.getInt(8) == 1),
+                limit);
     }
 
     public List<Claim> findReservedClaims(String instance, String boot, int limit) {
         identity(instance);
         BrokerValues.requireShortId(boot, "harnessOwnerBootId");
         requireLimit(limit);
-        return jdbc.query("SELECT " + COLUMNS + ", harness_claim_reserved_until FROM ma_session"
-                + " WHERE harness_instance_id = ? AND harness_owner_boot_id = ? AND harness_placement_state = 'ACTIVE'"
-                + " AND harness_claim_reserved_until > " + ManagedSchemaTime.SQL_NOW
-                + " ORDER BY tenant_id, session_id LIMIT ?",
+        return jdbc.query("SELECT " + JOIN_COLUMNS + ", m.harness_claim_reserved_until, CASE WHEN EXISTS (SELECT 1"
+                + " FROM ma_session_head h WHERE h.tenant_id = m.tenant_id AND h.harness_session_id = m.session_id"
+                + " AND h.head_kind = 'MANAGED_SESSION') THEN 1 ELSE 0 END FROM ma_session m"
+                + " WHERE m.harness_instance_id = ? AND m.harness_owner_boot_id = ? AND m.harness_placement_state = 'ACTIVE'"
+                + " AND m.harness_claim_reserved_until > " + ManagedSchemaTime.SQL_NOW
+                + " ORDER BY m.tenant_id, m.session_id LIMIT ?",
                 (row, index) -> new Claim(new Placement(row.getString(1), row.getString(2), row.getString(3),
-                        row.getString(4), row.getString(5), row.getLong(6), row.getString(7)), row.getLong(8)),
+                        row.getString(4), row.getString(5), row.getLong(6), row.getString(7)), row.getLong(8),
+                        row.getInt(9) == 1),
                 instance, boot, limit);
     }
 
@@ -241,12 +277,15 @@ public class JdbcHarnessPlacementStore
     }
 
     private Claim takeover(String tenant, String session, Placement expected, String instance, String boot,
-            OperationRecord operation, boolean reserve) {
+            OperationRecord operation, boolean reserve, boolean pullHeld) {
         identity(instance);
         BrokerValues.requireShortId(boot, "harnessOwnerBootId");
         Placement current = lockEligible(tenant, session, operation);
         if (!sameOwner(current, expected)) {
             throw blocked("harness_placement_changed");
+        }
+        if (current.instanceId() == null) {
+            requireUnambiguous(session);
         }
         var heads = jdbc.query("SELECT state, writer_lease_until, activation_phase, activation_expires_at,"
                 + " activation_head_revision, journal_revision, activation_epoch"
@@ -285,12 +324,16 @@ public class JdbcHarnessPlacementStore
         }
         long epoch = current.epoch() + 1;
         long until = reserve ? now + CLAIM_RESERVATION_MILLIS : 0;
+        JdbcHarnessRequestStore.expireThroughEpoch(jdbc, tenant, session, epoch - 1);
         // A claim keeps the demand until its writer acquires; a push takeover answers it.
+        // Every takeover writes the marker, so a push takeover or a claim without the channel clears it.
         jdbc.update("UPDATE ma_session SET harness_instance_id = ?, harness_owner_boot_id = ?,"
-                + " harness_placement_epoch = ?, harness_placement_state = 'ACTIVE', harness_claim_reserved_until = ?"
-                + (reserve ? "" : ", harness_claim_requested_at = NULL")
-                + " WHERE tenant_id = ? AND session_id = ?", instance, boot, epoch, reserve ? until : null, tenant, session);
-        return new Claim(new Placement(tenant, session, current.workspaceId(), instance, boot, epoch, "ACTIVE"), until);
+                + " harness_placement_epoch = ?, harness_placement_state = 'ACTIVE', harness_claim_reserved_until = ?,"
+                + " is_harness_pull_held = ?" + (reserve ? "" : ", harness_claim_requested_at = NULL")
+                + " WHERE tenant_id = ? AND session_id = ?", instance, boot, epoch, reserve ? until : null,
+                pullHeld ? 1 : 0, tenant, session);
+        return new Claim(new Placement(tenant, session, current.workspaceId(), instance, boot, epoch, "ACTIVE"), until,
+                !heads.isEmpty());
     }
 
     static Placement requireCurrent(JdbcTemplate jdbc, WriterCredentialPolicy credentials,
@@ -328,6 +371,16 @@ public class JdbcHarnessPlacementStore
                 (row, index) -> row.getString(1), tenant, session,
                 releaseId(epoch),
                 RELEASE_DOMAIN).isEmpty();
+    }
+
+    // The private daemon indexes Sessions by id, independent of tenant.
+    // Reject an ambiguous CONTROL id before any handle is exposed.
+    private void requireUnambiguous(String session) {
+        Integer collisions = jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE session_id = ?",
+                Integer.class, session);
+        if (collisions == null || collisions != 1) {
+            throw blocked("harness_session_scope_ambiguous");
+        }
     }
 
     private Placement lockEligible(String tenant, String session, OperationRecord operation) {

@@ -1249,14 +1249,22 @@ export function executionApprovalErrors(
     ];
   }
   if (approval.source === 'local-trust') {
+    const snapshotAuthorLogin =
+      typeof snapshot?.author?.login === 'string' &&
+      snapshot.author.login.trim() !== ''
+        ? snapshot.author.login
+        : null;
     const eligible =
-      (approval.basis === 'own-pr' &&
-        snapshot?.author?.login === approval.by) ||
+      (approval.basis === 'own-pr' && snapshotAuthorLogin === approval.by) ||
       (approval.basis === 'same-repository' &&
-        snapshot?.isCrossRepository === false);
+        snapshot?.isCrossRepository === false) ||
+      (approval.basis === 'external-fork' &&
+        snapshot?.isCrossRepository === true &&
+        snapshotAuthorLogin !== null &&
+        snapshotAuthorLogin !== approval.by);
     if (!eligible) {
       return [
-        'local-trust executionApproval does not match this snapshot: own-pr requires by == author.login; same-repository requires isCrossRepository == false',
+        'local-trust executionApproval does not match this snapshot: own-pr requires by == author.login; same-repository requires isCrossRepository == false; external-fork requires isCrossRepository == true and a non-empty author.login != by',
       ];
     }
   } else if (approval.source === 'comment') {

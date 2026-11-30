@@ -1720,6 +1720,7 @@ export async function loadCliConfig(
   hostPolicy?: {
     modelConfiguration?: ContentGeneratorConfig & { authType: AuthType };
     modelPreferences?: ConfigParameters['modelPreferences'];
+    workspaceModelPreferences?: boolean;
     toolInvocationGuard?: ToolInvocationGuard;
     workflowAncestorTrustProvider?: ConfigParameters['workflowAncestorTrustProvider'];
     shellExecutionSandbox?: ConfigParameters['shellExecutionSandbox'];
@@ -2325,7 +2326,9 @@ export async function loadCliConfig(
           },
           settings,
           selectedAuthType,
-          deferReasoningEffort: modelPreferences !== undefined,
+          deferReasoningEffort:
+            modelPreferences !== undefined &&
+            !hostPolicy?.workspaceModelPreferences,
           env: process.env as Record<string, string | undefined>,
         });
 
@@ -2369,7 +2372,11 @@ export async function loadCliConfig(
   let deferProjectionUntilWriterLease = false;
 
   if (argv.continue || argv.resume) {
-    const sessionService = new SessionService(cwd);
+    const worktreeRoot = settings.worktree?.root;
+    const sessionService =
+      worktreeRoot !== undefined
+        ? new SessionService(cwd, { worktreeRoot })
+        : new SessionService(cwd);
     if (argv.continue) {
       sessionData = await sessionService.loadLastSession({
         excludeSourceTypes: [
@@ -2469,7 +2476,11 @@ export async function loadCliConfig(
     // Daemon-generated fresh UUIDs and Hosted-store IDs with local recording
     // disabled (`sessionIdGenerated`) skip this local occupancy check.
     if (!argv.sessionIdGenerated) {
-      const sessionService = new SessionService(cwd);
+      const worktreeRoot = settings.worktree?.root;
+      const sessionService =
+        worktreeRoot !== undefined
+          ? new SessionService(cwd, { worktreeRoot })
+          : new SessionService(cwd);
       let occupied: boolean;
       try {
         occupied =
@@ -2643,6 +2654,8 @@ export async function loadCliConfig(
   const configParams: ConfigParameters = {
     sessionId,
     modelPreferences,
+    workspaceModelPreferences:
+      modelPreferences !== undefined && hostPolicy?.workspaceModelPreferences,
     modelPreferenceDefaultEffort:
       modelPreferences === undefined
         ? undefined
@@ -3095,6 +3108,7 @@ export async function loadCliConfig(
       : undefined,
     worktree: settings.worktree
       ? {
+          root: settings.worktree.root,
           symlinkDirectories: settings.worktree.symlinkDirectories,
         }
       : undefined,

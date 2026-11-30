@@ -103,6 +103,10 @@ final class ManagedSessionRetirementStore {
         if (!clientFilesBindings.isEmpty()) {
             return true;
         }
+        if (jdbc.update("DELETE FROM ma_harness_request WHERE tenant_id=? AND session_id=? LIMIT ?",
+                tenant, session, limit) > 0) {
+            return true;
+        }
         var messages =
                 jdbc.queryForList(
                         "SELECT item_id FROM ma_message WHERE tenant_id = ? AND session_id = ?"
