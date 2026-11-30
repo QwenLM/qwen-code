@@ -174,8 +174,11 @@ recorded 2,165,146 baseline). Following the single-source convention in
 `MEASURED_DOCUMENT_RUNTIME_BYTES` moved to that measurement with the cause
 commented. Merging main through `245d03863f1` (model-defaults settings rows,
 sidebar-entry toggles, generated-ui revisions) re-measured the merged tree
-at **2,169,496** (+316); the constant follows the merged measurement, and
-the derived warning/ceiling are 2,170,209 / 2,171,209.
+at **2,169,496** (+316); merging again through `c1a4b414294`
+(keyboard-aware mobile dialogs #18706, Responses/Gemini multimodal
+#18523/#18522) re-measured at **2,169,654** (+158). The constant follows
+the latest merged measurement; the derived warning/ceiling are
+2,170,367 / 2,171,367.
 
 ### B3. Local-time display for artifact timestamps
 

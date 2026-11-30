@@ -101,8 +101,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // settings rows, sidebar-entry toggles, generated-ui revisions, and their
 // catalog keys) re-measures the merged tree at 2,169,496 bytes (+316); the
 // constant follows the merged measurement and the derived warning/ceiling
-// become 2,170,209 / 2,171,209.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_496;
+// become 2,170,209 / 2,171,209. Merging main through c1a4b414294
+// (keyboard-aware mobile dialogs #18706, Responses/Gemini multimodal
+// #18523/#18522, and their catalog keys) re-measures at 2,169,654 bytes
+// (+158); the constant follows again, warning/ceiling 2,170,367 /
+// 2,171,367.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_654;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
