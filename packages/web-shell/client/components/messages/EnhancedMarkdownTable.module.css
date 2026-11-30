@@ -641,6 +641,30 @@ tr:hover .frozenCell.selectedCell {
   text-align: center;
 }
 
+.overflowTooltipContent {
+  pointer-events: auto;
+}
+
+.overflowTooltipBody {
+  box-sizing: border-box;
+  max-width: min(360px, 80vw);
+  max-height: min(
+    240px,
+    calc(var(--radix-tooltip-content-available-height, 240px) - 16px)
+  );
+  padding: 8px 10px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  cursor: text;
+}
+
 @supports (container-type: inline-size) {
   @container table-toolbar (max-width: 720px) {
     .selectionStatsSecondary {

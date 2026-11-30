@@ -2650,6 +2650,7 @@ describe('EnhancedMarkdownTable', () => {
   });
 
   it('collapses long cells with a tooltip and expands them from the toolbar', () => {
+    vi.useFakeTimers();
     const longText =
       'This is a long operational note with enough content to exceed the table preview threshold and prove that the full value remains available.';
     const container = renderTableContent([
@@ -2665,13 +2666,34 @@ describe('EnhancedMarkdownTable', () => {
       </tbody>,
     ]);
     const cell = dataCell(container, 0, 0);
+    const cellText = cell.querySelector<HTMLElement>(
+      '[data-overflow-tooltip="cell"]',
+    )!;
+    expect(cellText).not.toBeNull();
+    expect(cell.querySelector('[title]')).toBeNull();
+
+    Object.defineProperty(cellText, 'clientHeight', {
+      configurable: true,
+      value: 20,
+    });
+    Object.defineProperty(cellText, 'scrollHeight', {
+      configurable: true,
+      value: 60,
+    });
 
     expect(cell.textContent).not.toContain('Expand text');
     expect(textButton(container, 'Expand text')).toBeDefined();
     expect(
       textButton(container, 'Expand text').querySelector('svg'),
     ).not.toBeNull();
-    expect(cell.querySelector<HTMLElement>('[title]')?.title).toBe(longText);
+
+    act(() => {
+      cellText.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      vi.advanceTimersByTime(300);
+    });
+    expect(
+      container.querySelector('[data-overflow-tooltip-content]')?.textContent,
+    ).toBe(longText);
 
     click(textButton(container, 'Expand text'));
 
@@ -2680,14 +2702,39 @@ describe('EnhancedMarkdownTable', () => {
       textButton(container, 'Collapse text').querySelector('svg'),
     ).not.toBeNull();
     expect(container.textContent).not.toContain('Selected 1');
-    expect(cell.querySelector<HTMLElement>('[title]')).toBeNull();
+    expect(cell.querySelector('[title]')).toBeNull();
+    expect(cell.querySelector('[data-overflow-tooltip]')).toBeNull();
+    expect(
+      container.querySelector('[data-overflow-tooltip-content]'),
+    ).toBeNull();
 
     click(textButton(container, 'Collapse text'));
     expect(textButton(container, 'Expand text')).toBeDefined();
-    expect(cell.querySelector<HTMLElement>('[title]')?.title).toBe(longText);
+    const collapsedAgain = cell.querySelector<HTMLElement>(
+      '[data-overflow-tooltip="cell"]',
+    )!;
+    expect(collapsedAgain).not.toBeNull();
+    Object.defineProperty(collapsedAgain, 'clientHeight', {
+      configurable: true,
+      value: 20,
+    });
+    Object.defineProperty(collapsedAgain, 'scrollHeight', {
+      configurable: true,
+      value: 60,
+    });
+    act(() => {
+      collapsedAgain.dispatchEvent(
+        new MouseEvent('mouseover', { bubbles: true }),
+      );
+      vi.advanceTimersByTime(300);
+    });
+    expect(
+      container.querySelector('[data-overflow-tooltip-content]')?.textContent,
+    ).toBe(longText);
   });
 
   it('treats one-line long values as expandable text', () => {
+    vi.useFakeTimers();
     const longText =
       'A single line note can still be visually long enough to need the collapsed table preview.';
     const container = renderTableContent([
@@ -2703,14 +2750,37 @@ describe('EnhancedMarkdownTable', () => {
       </tbody>,
     ]);
     const cell = dataCell(container, 0, 0);
+    const cellText = cell.querySelector<HTMLElement>(
+      '[data-overflow-tooltip="cell"]',
+    )!;
+    expect(cellText).not.toBeNull();
+    expect(cell.querySelector('[title]')).toBeNull();
+
+    Object.defineProperty(cellText, 'clientWidth', {
+      configurable: true,
+      value: 100,
+    });
+    Object.defineProperty(cellText, 'scrollWidth', {
+      configurable: true,
+      value: 280,
+    });
 
     expect(textButton(container, 'Expand text')).toBeDefined();
-    expect(cell.querySelector<HTMLElement>('[title]')?.title).toBe(longText);
+    act(() => {
+      cellText.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      vi.advanceTimersByTime(300);
+    });
+    expect(
+      container.querySelector('[data-overflow-tooltip-content]')?.textContent,
+    ).toBe(longText);
 
     click(textButton(container, 'Expand text'));
 
     expect(textButton(container, 'Collapse text')).toBeDefined();
-    expect(cell.querySelector<HTMLElement>('[title]')).toBeNull();
+    expect(cell.querySelector('[data-overflow-tooltip]')).toBeNull();
+    expect(
+      container.querySelector('[data-overflow-tooltip-content]'),
+    ).toBeNull();
   });
 
   it('copies the full long cell value instead of the expanded preview text', () => {
@@ -4137,6 +4207,394 @@ describe('EnhancedMarkdownTable', () => {
     click(button(container, '筛选 Team'));
     expect(container.textContent).not.toContain('隐藏列');
     expect(container.textContent).not.toContain('升序排序');
+  });
+
+  describe('overflow tooltip', () => {
+    function setHorizontalOverflow(el: HTMLElement, overflowing: boolean) {
+      Object.defineProperty(el, 'clientWidth', {
+        configurable: true,
+        value: 120,
+      });
+      Object.defineProperty(el, 'scrollWidth', {
+        configurable: true,
+        value: overflowing ? 240 : 120,
+      });
+    }
+
+    function setVerticalOverflow(el: HTMLElement, overflowing: boolean) {
+      Object.defineProperty(el, 'clientHeight', {
+        configurable: true,
+        value: 20,
+      });
+      Object.defineProperty(el, 'scrollHeight', {
+        configurable: true,
+        value: overflowing ? 64 : 20,
+      });
+    }
+
+    function hoverTarget(el: HTMLElement, advanceMs = 300) {
+      act(() => {
+        el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        if (advanceMs > 0) vi.advanceTimersByTime(advanceMs);
+      });
+    }
+
+    function leaveTarget(
+      el: HTMLElement,
+      relatedTarget: EventTarget | null = null,
+    ) {
+      act(() => {
+        el.dispatchEvent(
+          new MouseEvent('mouseout', { bubbles: true, relatedTarget }),
+        );
+      });
+    }
+
+    it('renders zero tooltip DOM nodes or native titles while idle', () => {
+      const longText =
+        'This is a long note that exceeds sixty characters so the cell collapses cleanly.';
+      const container = renderTableContent([
+        <thead key="head">
+          <tr>
+            <th>VeryLongHeaderColumnName</th>
+          </tr>
+        </thead>,
+        <tbody key="body">
+          <tr>
+            <td>{longText}</td>
+          </tr>
+        </tbody>,
+      ]);
+
+      expect(
+        container.querySelector('[data-overflow-tooltip-anchor]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-overflow-tooltip-content]'),
+      ).toBeNull();
+      expect(container.querySelector('table [title]')).toBeNull();
+
+      click(button(container, 'View details for row 1'));
+      expect(container.querySelector('table [title]')).toBeNull();
+      expect(
+        container.querySelector('[data-overflow-tooltip-anchor]'),
+      ).toBeNull();
+    });
+
+    it('does not open a tooltip when targets are not overflowing', () => {
+      vi.useFakeTimers();
+      const longText =
+        'This is a long note that exceeds sixty characters so the cell collapses cleanly.';
+      const container = renderTableContent([
+        <thead key="head">
+          <tr>
+            <th>ColumnName</th>
+          </tr>
+        </thead>,
+        <tbody key="body">
+          <tr>
+            <td>{longText}</td>
+          </tr>
+        </tbody>,
+      ]);
+
+      const headerText = container.querySelector<HTMLElement>(
+        '[data-overflow-tooltip="header"]',
+      )!;
+      setHorizontalOverflow(headerText, false);
+      hoverTarget(headerText);
+      expect(
+        container.querySelector('[data-overflow-tooltip-content]'),
+      ).toBeNull();
+
+      const cellText = container.querySelector<HTMLElement>(
+        '[data-overflow-tooltip="cell"]',
+      )!;
+      setVerticalOverflow(cellText, false);
+      hoverTarget(cellText);
+      expect(
+        container.querySelector('[data-overflow-tooltip-content]'),
+      ).toBeNull();
+
+      click(button(container, 'View details for row 1'));
+      const detailLabel = container.querySelector<HTMLElement>(
+        '[data-overflow-tooltip="detail-label"]',
+      )!;
+      const detailValue = container.querySelector<HTMLElement>(
+        '[data-overflow-tooltip="detail-value"]',
+      )!;
+      setHorizontalOverflow(detailLabel, false);
+      setVerticalOverflow(detailValue, false);
+      hoverTarget(detailLabel);
+      expect(
+        container.querySelector('[data-overflow-tooltip-content]'),
+      ).toBeNull();
+      hoverTarget(detailValue);
+      expect(
+        container.querySelector('[data-overflow-tooltip-content]'),
+      ).toBeNull();
+    });
+
+    it('shows rich tooltip content for overflowing headers, cells, and row details', () => {
+      vi.useFakeTimers();
+      const longText =
+        'This operational rule has more than sixty characters and contains inline code so rich formatting renders.';
+      const container = renderTableContent([
+        <thead key="head">
+          <tr>
+            <th>
+              VeryLongHeaderWith<code>CodeTag</code>
+            </th>
+          </tr>
+        </thead>,
+        <tbody key="body">
+          <tr>
+            <td>
+              <code>rule_expr</code> {longText}
+            </td>
+          </tr>
+        </tbody>,
+      ]);
+
+      const headerText = container.querySelector<HTMLElement>(
+        '[data-overflow-tooltip="header"]',
+      )!;
+      setHorizontalOverflow(headerText, true);
+      hoverTarget(headerText);
+      const headerTooltip = container.querySelector(
+        '[data-overflow-tooltip-content]',
+      );
+      expect(headerTooltip?.textContent).toBe('VeryLongHeaderWithCodeTag');
+      expect(headerTooltip?.querySelector('code')?.textContent).toBe('CodeTag');
+
+      const cellText = container.querySelector<HTMLElement>(
+        '[data-overflow-tooltip="cell"]',
+      )!;
+      setVerticalOverflow(cellText, true);
+      hoverTarget(cellText, 0);
+      const cellTooltip = container.querySelector(
+        '[data-overflow-tooltip-content]',
+      );
+      expect(cellTooltip?.querySelector('code')?.textContent).toBe('rule_expr');
+      expect(cellTooltip?.textContent).toContain(longText);
+
+      click(button(container, 'View details for row 1'));
+      expect(
+        container.querySelector('[data-overflow-tooltip-content]'),
+      ).toBeNull();
+
+      const detailLabel = container.querySelector<HTMLElement>(
+        '[data-overflow-tooltip="detail-label"]',
+      )!;
+      setHorizontalOverflow(detailLabel, true);
+      hoverTarget(detailLabel);
+      expect(
+        container.querySelector('[data-overflow-tooltip-content]')?.textContent,
+      ).toBe('VeryLongHeaderWithCodeTag');
+
+      const detailValue = container.querySelector<HTMLElement>(
+        '[data-overflow-tooltip="detail-value"]',
+      )!;
+      setVerticalOverflow(detailValue, true);
+      hoverTarget(detailValue, 0);
+      const detailValueTooltip = container.querySelector(
+        '[data-overflow-tooltip-content]',
+      );
+      expect(detailValueTooltip?.querySelector('code')?.textContent).toBe(
+        'rule_expr',
+      );
+      expect(detailValueTooltip?.textContent).toContain(longText);
+    });
+
+    it('stays open when moving into the tooltip to select text and closes on leave', () => {
+      vi.useFakeTimers();
+      const longText =
+        'Hovering into this tooltip lets the user scroll and select text without closing prematurely.';
+      const container = renderTableContent([
+        <thead key="head">
+          <tr>
+            <th>Note</th>
+          </tr>
+        </thead>,
+        <tbody key="body">
+          <tr>
+            <td>{longText}</td>
+          </tr>
+        </tbody>,
+      ]);
+
+      const cellText = container.querySelector<HTMLElement>(
+        '[data-overflow-tooltip="cell"]',
+      )!;
+      setVerticalOverflow(cellText, true);
+      hoverTarget(cellText);
+
+      const body = container.querySelector<HTMLElement>(
+        '[data-overflow-tooltip-content]',
+      )!;
+      expect(body).not.toBeNull();
+      const tooltipWrapper = body.parentElement!;
+
+      leaveTarget(cellText);
+      act(() => {
+        vi.advanceTimersByTime(60);
+        tooltipWrapper.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true }),
+        );
+        vi.advanceTimersByTime(300);
+      });
+      expect(
+        container.querySelector('[data-overflow-tooltip-content]'),
+      ).not.toBeNull();
+
+      // Dragging selection outside the tooltip keeps it open while selection holds.
+      act(() => {
+        tooltipWrapper.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+        );
+        tooltipWrapper.dispatchEvent(
+          new MouseEvent('pointerout', { bubbles: true }),
+        );
+      });
+      const textNode = body.firstChild!;
+      const range = document.createRange();
+      range.setStart(textNode, 0);
+      range.setEnd(textNode, 12);
+      document.getSelection()?.removeAllRanges();
+      document.getSelection()?.addRange(range);
+
+      act(() => {
+        window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+        vi.advanceTimersByTime(300);
+      });
+      expect(
+        container.querySelector('[data-overflow-tooltip-content]'),
+      ).not.toBeNull();
+
+      // Clearing selection, re-entering and leaving closes after the grace delay.
+      document.getSelection()?.removeAllRanges();
+      act(() => {
+        tooltipWrapper.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true }),
+        );
+        tooltipWrapper.dispatchEvent(
+          new MouseEvent('pointerout', { bubbles: true }),
+        );
+        vi.advanceTimersByTime(160);
+      });
+      expect(
+        container.querySelector('[data-overflow-tooltip-content]'),
+      ).toBeNull();
+    });
+
+    it('renders and stays hoverable inside a shadow portal root', () => {
+      vi.useFakeTimers();
+      const longText =
+        'Shadow portal tooltips render in the shadow root and remain hoverable across the anchor gap.';
+      const container = renderTableContent(
+        [
+          <thead key="head">
+            <tr>
+              <th>Note</th>
+            </tr>
+          </thead>,
+          <tbody key="body">
+            <tr>
+              <td>{longText}</td>
+            </tr>
+          </tbody>,
+        ],
+        'en',
+        undefined,
+        { shadowPortal: true },
+      );
+
+      const portal = shadowPortalRoot(container);
+      const cellText = container.querySelector<HTMLElement>(
+        '[data-overflow-tooltip="cell"]',
+      )!;
+      setVerticalOverflow(cellText, true);
+      hoverTarget(cellText);
+
+      const body = portal.querySelector<HTMLElement>(
+        '[data-overflow-tooltip-content]',
+      )!;
+      expect(body).not.toBeNull();
+      expect(body.textContent).toBe(longText);
+
+      leaveTarget(cellText);
+      act(() => {
+        vi.advanceTimersByTime(60);
+        body.parentElement!.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true }),
+        );
+        vi.advanceTimersByTime(300);
+      });
+      expect(
+        portal.querySelector('[data-overflow-tooltip-content]'),
+      ).not.toBeNull();
+
+      act(() => {
+        body.parentElement!.dispatchEvent(
+          new MouseEvent('pointerout', { bubbles: true }),
+        );
+        vi.advanceTimersByTime(160);
+      });
+      expect(
+        portal.querySelector('[data-overflow-tooltip-content]'),
+      ).toBeNull();
+    });
+
+    it('closes the tooltip when scrolling the table or starting cell drag selection', () => {
+      vi.useFakeTimers();
+      const longText =
+        'This cell content is long enough to collapse and demonstrate dismissal on scroll and selection.';
+      const container = renderTableContent([
+        <thead key="head">
+          <tr>
+            <th>Note</th>
+          </tr>
+        </thead>,
+        <tbody key="body">
+          <tr>
+            <td>{longText}</td>
+          </tr>
+        </tbody>,
+      ]);
+
+      const cell = dataCell(container, 0, 0);
+      const cellText = cell.querySelector<HTMLElement>(
+        '[data-overflow-tooltip="cell"]',
+      )!;
+      setVerticalOverflow(cellText, true);
+
+      hoverTarget(cellText);
+      expect(
+        container.querySelector('[data-overflow-tooltip-content]'),
+      ).not.toBeNull();
+
+      const scroller = cell.closest('table')!.parentElement!;
+      act(() => {
+        scroller.dispatchEvent(new Event('scroll'));
+      });
+      expect(
+        container.querySelector('[data-overflow-tooltip-content]'),
+      ).toBeNull();
+
+      hoverTarget(cellText);
+      expect(
+        container.querySelector('[data-overflow-tooltip-content]'),
+      ).not.toBeNull();
+
+      act(() => {
+        cell.dispatchEvent(
+          new MouseEvent('mousedown', { bubbles: true, button: 0 }),
+        );
+      });
+      expect(
+        container.querySelector('[data-overflow-tooltip-content]'),
+      ).toBeNull();
+    });
   });
 });
 
