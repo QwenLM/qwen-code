@@ -3687,7 +3687,13 @@
   display: flex;
   width: calc(100% - 16px);
   max-width: 720px;
-  height: 85dvh;
+  /* Cap to the visible room above the software keyboard: on iOS the
+     keyboard overlays the layout viewport and dvh does not shrink for it.
+     With a 0 inset the min() keeps the 85dvh appearance. */
+  height: min(
+    85dvh,
+    calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px) - 16px)
+  );
   max-height: 100%;
   flex-direction: column;
   padding: 12px;
