@@ -56,7 +56,7 @@ These follow the 2.1.332 declarations.
   - A variable is hidden when an active source names it in `envKey`, `credentialEnv` or `apiKeyEnv`, or references it from a credential field: a string under a credential's key such as `security.auth.apiKey`, any entry of an MCP server's `env` or `headers`, or a built-in channel's `encodingAESKey`, `encryptKey` or `webhookUrl`. References are read from each source as written, in the resolver's own `$VAR` and `${VAR}` syntax.
     The filter also checks the resolved variable names in each active source, including settings overridden by another source.
   - A top-level `env` entry that references a hidden variable is hidden too, and so is a copy of that copy.
-  - Hidden values include a hidden variable's current value and its value at settings load when the filter can identify it from the resolved string. A workspace `.env` applies after settings resolve, and a variable can change after a reload. If a setting references a hidden variable and the filter cannot determine the substitution boundaries, it treats the whole resolved string as a hidden value.
+  - Hidden values include a hidden variable's current value and its value at settings load when the filter can identify it from the resolved string. A workspace `.env` applies after settings resolve, and a variable can change after a reload. When a hidden substitution has ambiguous boundaries, the filter treats the whole resolved string and the fragment common to every possible substitution as hidden values.
   - `$.env.get` answers `undefined` for a hidden variable and for a variable whose value contains a hidden value of at least four characters. A variable that is unset gives the same answer.
   - `$.settings.read` leaves out every string under a credential's key at any depth, the hidden variables in the top-level `env`, a built-in channel's credential fields, and every string that contains a hidden value of at least four characters. It leaves out each MCP server's `env` and `headers` whole, because their names follow no rule.
   - Only strings are left out. A number or a flag under such a name, such as `model.sessionTokenLimit`, is a limit and not a secret.
@@ -110,7 +110,7 @@ Observed with Qwen Code 0.27.4, the global CLI, with an isolated `HOME` and a Mo
 
 ## Risks and open questions
 
-- With an ambiguous substitution, the filter can match copies of the entire resolved string. A separate value containing only the old credential fragment can remain visible.
+- With an ambiguous substitution, the filter can match copies of the entire resolved string and copies containing the common credential fragment if it has at least four characters. Copies outside these matches can remain visible.
 - The rules can hide what is not a credential: `SESSION_TOKEN_LIMIT` read as a string, or a setting that happens to contain a hidden variable's value. A Mod that needs a hidden variable has no way around them yet.
 - The rules miss a credential the session's settings and environment do not identify:
   - one written literally under an ordinary key, with no variable behind it: a token typed into an MCP server's `args` or `url`, or a proxy URL with a password in it;

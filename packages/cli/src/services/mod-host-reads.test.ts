@@ -295,6 +295,29 @@ describe('modHostReads', () => {
     expect(reads.env('EDITOR_BIN')).toBe('/bin/vi');
   });
 
+  it('withholds copies of the guaranteed credential portion when a delimiter repeats', () => {
+    const publicValue = '/bin/vi::--wait';
+    const oldValue = 'fixture-old-value';
+    const command = `run ${oldValue}::${publicValue}`;
+    const resolved = { tools: { command, timeout: 30 } };
+    const reads = modHostReads(
+      loaded({
+        user: file(resolved, {
+          tools: { command: 'run ${GITHUB_TOKEN}::${EDITOR_BIN}', timeout: 30 },
+        }),
+        merged: resolved,
+      }),
+      {
+        GITHUB_TOKEN: 'fixture-new-value',
+        EDITOR_BIN: publicValue,
+        ORDINARY_LABEL: oldValue,
+      },
+    );
+    expect(reads.settings().merged).toEqual({ tools: { timeout: 30 } });
+    expect(reads.env('ORDINARY_LABEL')).toBeUndefined();
+    expect(reads.env('EDITOR_BIN')).toBe(publicValue);
+  });
+
   it('takes the placeholder an unset credential leaves for no secret', () => {
     const resolved = { tools: { command: 'run /bin/vi $GITHUB_TOKEN' } };
     const reads = modHostReads(
@@ -308,6 +331,22 @@ describe('modHostReads', () => {
     );
     expect(reads.settings().merged).toEqual(resolved);
     expect(reads.env('NOTE')).toBe('set $GITHUB_TOKEN first');
+  });
+
+  it('keeps public text that shares part of an unresolved credential marker', () => {
+    const note = 'Set ${My_PROJECT} when configuring the workspace';
+    const resolved = { tools: { command: '${My_TOKEN}_end', note } };
+    const reads = modHostReads(
+      loaded({
+        user: file(resolved, {
+          tools: { command: '${My_TOKEN}_${PUBLIC_SUFFIX}', note },
+        }),
+        merged: resolved,
+      }),
+      { NOTE: note, PUBLIC_SUFFIX: 'end' },
+    );
+    expect(reads.env('NOTE')).toBe(note);
+    expect(reads.settings().merged).toEqual({ tools: { note } });
   });
 
   it('hides a variable that only one source names', () => {
@@ -339,6 +378,36 @@ describe('modHostReads', () => {
     );
     expect(reads.env('USER_UPLOAD_INPUT')).toBeUndefined();
     expect(reads.env('OPERATOR_UPLOAD_INPUT')).toBeUndefined();
+  });
+
+  it('keeps public env settings when resolved text contains a literal variable marker', () => {
+    const literal = 'The docs mention $EXAMPLE_TOKEN';
+    const policy = { env: { EDITOR_LABEL: 'editor' } };
+    const user = { env: { EDITOR_LABEL: literal, HELP_TEXT: literal } };
+    const reads = modHostReads(
+      loaded({
+        user: file(user, {
+          env: {
+            EDITOR_LABEL: '${PUBLIC_LABEL}',
+            HELP_TEXT: '${PUBLIC_LABEL}',
+          },
+        }),
+        system: policy,
+        merged: { env: { ...user.env, ...policy.env } },
+      }),
+      {
+        PUBLIC_LABEL: literal,
+        EDITOR_LABEL: 'editor',
+        HELP_TEXT: literal,
+        EXAMPLE_TOKEN: 'fixture-value',
+      },
+    );
+    expect(reads.env('EDITOR_LABEL')).toBe('editor');
+    expect(reads.env('HELP_TEXT')).toBe(literal);
+    expect(reads.env('EXAMPLE_TOKEN')).toBeUndefined();
+    expect(reads.settings().merged).toEqual({
+      env: { EDITOR_LABEL: 'editor', HELP_TEXT: literal },
+    });
   });
 
   it("leaves out an untrusted folder's settings and the empty sources", () => {

@@ -738,7 +738,8 @@ environment, and not a security boundary:
   contains a hidden value of at least four characters: a hidden variable's
   current value, or what a setting resolved from one when it loaded. If a
   setting references a hidden variable and its substitution boundaries are
-  ambiguous, the filter treats the entire resolved string as a hidden value.
+  ambiguous, the filter treats the full resolved string and the fragment common
+  to every possible substitution as hidden values.
 - `$.settings.read` leaves out every string under a credential's key, those
   variables in `env`, the channel fields above, each MCP server's `env` and
   `headers`, and every string that contains a hidden value of at least four

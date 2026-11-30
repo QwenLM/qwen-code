@@ -36,7 +36,7 @@ function placeholders(value: string): { text: string[]; names: string[] } {
     new Proxy({} as Record<string, string>, {
       get: (_, name) => {
         if (typeof name !== 'string') return undefined;
-        seen.push(name.toUpperCase());
+        seen.push(name);
         return `\0${seen.length - 1}\0`;
       },
     }),
@@ -79,22 +79,29 @@ const isCredentialField = (path: Path) =>
 // The variables that hold a credential: by name, by a key that names them,
 // by a credential field that references them, and by a `settings.env` entry
 // that copies one of them.
-function hiddenVariables(sources: unknown[]): (name: string) => boolean {
+function hiddenVariables(
+  original: unknown[],
+  resolved: unknown[],
+): (name: string) => boolean {
   const names = new Set<string>();
-  for (const source of sources)
+  const addNamedVariable = (path: Path, value: string) => {
+    if (NAMES_A_VARIABLE.test(path.at(-1) ?? '')) {
+      names.add(value.toUpperCase());
+      names.add(value.trim().toUpperCase());
+    }
+  };
+  for (const source of resolved) eachString(source, addNamedVariable);
+  for (const source of original)
     eachString(source, (path, value) => {
-      if (NAMES_A_VARIABLE.test(path.at(-1) ?? '')) {
-        names.add(value.toUpperCase());
-        names.add(value.trim().toUpperCase());
-      }
+      addNamedVariable(path, value);
       if (isCredentialField(path))
-        for (const name of references(value)) names.add(name);
+        for (const name of references(value)) names.add(name.toUpperCase());
     });
   const hidden = (name: string) =>
     isCredentialName(name) || names.has(name.toUpperCase());
   for (let grew = true; grew; ) {
     grew = false;
-    for (const source of sources) {
+    for (const source of original) {
       const env = (source as Json)['env'];
       if (!env || typeof env !== 'object') continue;
       for (const [name, value] of Object.entries(env))
@@ -111,10 +118,10 @@ function hiddenVariables(sources: unknown[]): (name: string) => boolean {
   return hidden;
 }
 
-function resolvedValues(
+function resolvedSubstitutions(
   text: string[],
   resolved: string,
-): Array<string | undefined> | undefined {
+): Array<{ start: number; end: number; ambiguous: boolean }> | undefined {
   const prefix = text[0];
   const suffix = text.at(-1)!;
   const end = resolved.length - suffix.length;
@@ -141,12 +148,12 @@ function resolvedValues(
     cursor = resolved.lastIndexOf(literal, cursor - literal.length);
     latest[i] = cursor;
   }
-  // Both ends must agree, even when a different placeholder is ambiguous.
-  return earliest.slice(0, -1).map((start, i) => {
-    const end = earliest[i + 1];
-    if (start !== latest[i] || end !== latest[i + 1]) return undefined;
-    return resolved.slice(start + text[i].length, end);
-  });
+  // Every split assigns the overlap between these bounds to this placeholder.
+  return earliest.slice(0, -1).map((start, i) => ({
+    start: latest[i] + text[i].length,
+    end: earliest[i + 1],
+    ambiguous: start !== latest[i] || earliest[i + 1] !== latest[i + 1],
+  }));
 }
 
 // What each source put in place of a hidden variable as it loaded: the
@@ -161,13 +168,20 @@ function resolvedSecrets(
     if (raw === resolved) return;
     const { text, names } = placeholders(raw);
     if (!names.some(hidden)) return;
-    const values = resolvedValues(text, resolved);
+    const substitutions = resolvedSubstitutions(text, resolved);
     names.forEach((name, i) => {
       if (!hidden(name)) return;
-      const value = values?.[i];
-      if (value === undefined) secrets.add(resolved);
-      else if (![`$${name}`, `\${${name}}`].includes(value.toUpperCase()))
-        secrets.add(value);
+      const value = substitutions?.[i];
+      if (!value || value.ambiguous) secrets.add(resolved);
+      if (!value || value.end <= value.start) return;
+      const unresolved = [`$${name}`, `\${${name}}`].some((marker) => {
+        const offset = resolved.lastIndexOf(marker, value.start);
+        const end = offset + marker.length;
+        return value.ambiguous
+          ? offset >= 0 && end >= value.end
+          : offset === value.start && end === value.end;
+      });
+      if (!unresolved) secrets.add(resolved.slice(value.start, value.end));
     });
   } else if (
     raw &&
@@ -198,10 +212,10 @@ export function modHostReads(
       ...(includeProject ? [settings.workspace] : []),
       settings.system,
     ];
-    const hidden = hiddenVariables([
-      settings.merged,
-      ...scopes.flatMap((scope) => [scope.originalSettings, scope.settings]),
-    ]);
+    const hidden = hiddenVariables(
+      scopes.map((scope) => scope.originalSettings),
+      [settings.merged, ...scopes.map((scope) => scope.settings)],
+    );
     const secrets = new Set<string>();
     for (const [name, value] of Object.entries(env))
       if (value && hidden(name)) secrets.add(value);
