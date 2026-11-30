@@ -1,0 +1,18 @@
+# Headless compatibility tests
+
+These tests check that the 0.28 headless usages we promise to keep still work on this CLI, and that the usages we drop fail loudly. They run only the new CLI and assert the contract directly; they do not compare output with 0.28.
+
+```bash
+npm run build                          # from the repository root
+cd packages/qwen && npm run test:e2e
+```
+
+Each run gets its own temporary HOME, project and git config, an OpenAI-compatible fake model that replays a script in request order, and a black-hole proxy. Nothing from the developer's environment reaches the CLI except `PATH` and locale.
+
+## Conventions
+
+- A test name starts with the ledger ids it covers, for example `[H-OUT-json]`.
+- A compatibility item that is not implemented yet is written with `pending(name, today, contract)`. It passes only while `contract` fails the way listed in `today`: patterns matched against the assertion message and the last run's stderr and stdout. If the failure changes, or the item lands, the case goes red; for the latter, change it to `it`.
+- A missing `dist/main.js` stops the whole run, so a broken build cannot make pending cases look as expected.
+- 0.28 tool names (`run_shell_command`, `read_file`, ...) are not supported; naming one must be rejected at startup, and those cases live in `rejected.e2e.test.ts`.
+- Accepted differences (exit code numbers, extra stream-json frames, hook payload fields, and so on) belong in the release note, not here.
