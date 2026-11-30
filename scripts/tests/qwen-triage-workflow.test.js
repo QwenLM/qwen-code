@@ -8942,7 +8942,13 @@ describe('qwen-triage verify publish fidelity', () => {
       },
     });
     expect(res.status).toBe(0);
-    return { body: readFileSync(out, 'utf8'), log: res.stdout };
+    // The shared checker returns its state on stdout, so its diagnostics
+    // go to stderr; both streams land in the job log.
+    return {
+      body: readFileSync(out, 'utf8'),
+      log: res.stdout,
+      err: res.stderr,
+    };
   };
   const render = (dir, env) => publish(dir, env).body;
 
@@ -9036,28 +9042,28 @@ describe('qwen-triage verify publish fidelity', () => {
       // The clear must precede the write, and the write the checker: a
       // plain redirect into the PR-writable artifact tree would follow a
       // planted symlink instead of replacing it.
-      expect(
-        script.indexOf('rm -rf -- "$(dirname "$REPORT")/boundary.json"'),
-      ).toBeGreaterThan(-1);
-      expect(
-        script.indexOf('rm -rf -- "$(dirname "$REPORT")/boundary.json"'),
-      ).toBeLessThan(script.indexOf('CI verify lane'));
+      expect(script.indexOf('rm -rf -- "$dir/boundary.json"')).toBeGreaterThan(
+        -1,
+      );
+      expect(script.indexOf('rm -rf -- "$dir/boundary.json"')).toBeLessThan(
+        script.indexOf('CI verify lane'),
+      );
       expect(script.indexOf('CI verify lane')).toBeLessThan(
         script.indexOf('VERIFY_PR_CHECK'),
       );
       // The gate record is cleared and written before the checker too.
       expect(
-        script.indexOf('rm -rf -- "$(dirname "$REPORT")/boundary-gate.json"'),
+        script.indexOf('rm -rf -- "$dir/boundary-gate.json"'),
       ).toBeGreaterThan(-1);
       expect(
-        script.indexOf('rm -rf -- "$(dirname "$REPORT")/boundary-gate.json"'),
+        script.indexOf('rm -rf -- "$dir/boundary-gate.json"'),
       ).toBeLessThan(script.indexOf('"gate":"ci-lane"'));
       expect(script.indexOf('"gate":"ci-lane"')).toBeLessThan(
         script.indexOf('VERIFY_PR_CHECK'),
       );
       // The publish job passes its own --publish-lane signal: only under
       // it does the checker honor the ci-lane record.
-      expect(script).toContain('--publish-lane "$(dirname "$REPORT")"');
+      expect(script).toContain('--publish-lane "$dir"');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -9262,6 +9268,26 @@ describe('qwen-triage verify publish fidelity', () => {
       expect(flakyFailed).toContain('flakiness gate); the job then failed**');
       expect(flakyFailed).toContain('## real report');
 
+      // R2-1: the FLAKY arm of the same branch must not deny it either.
+      const flakyPartial = render(dir, {
+        NAME: 'rec-flaky-partial-dl',
+        DOWNLOAD_OUTCOME: 'failure',
+        FLAKE_VERDICT: 'flaky',
+      });
+      expect(flakyPartial).not.toContain(
+        'could not be retrieved for publishing',
+      );
+      expect(flakyPartial).not.toContain('未能取回用于发布');
+      expect(flakyPartial).toContain('## real report');
+      expect(flakyPartial.split('\n\n')[0].split('\n')).toContain(
+        '<!-- qwen-triage:verify-substantive -->',
+      );
+
+      // R2-5: this paragraph also renders on cancelled and download-failure
+      // arms, where no job-level failure happened.
+      expect(cancelled).not.toContain('job-level failure');
+      expect(cancelled).not.toContain('作业层面的失败');
+
       // R1-4: a partial extraction can leave a report on disk while the
       // download step still fails — that branch must not deny it either.
       const partial = render(dir, {
@@ -9271,6 +9297,7 @@ describe('qwen-triage verify publish fidelity', () => {
       expect(partial).not.toContain('nothing to report here');
       expect(partial).not.toContain('没有可报告的内容');
       expect(partial).toContain('## real report');
+      expect(partial).not.toContain('job-level failure');
       expect(partial.split('\n\n')[0].split('\n')).toContain(
         '<!-- qwen-triage:verify-substantive -->',
       );
@@ -9341,6 +9368,36 @@ describe('qwen-triage verify publish fidelity', () => {
       expect(forged).not.toContain('pwned');
       expect(forged).not.toContain('agent verdict:');
       expect(forged).toContain('## real report');
+
+      // R2-6: an ABSENT assertions.json is not an unusable tally.
+      rmSync(assertFile, { force: true });
+      const absent = render(dir, {
+        NAME: 'rec-absent-assert',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        AGENT_VERDICT: 'merge-ready',
+      });
+      expect(absent).not.toContain('agent verdict: `merge-ready`');
+      expect(absent).toContain('uploaded no `assertions.json`');
+      expect(absent).not.toContain('recorded no usable tally');
+      writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
+
+      // R2-2: the recovered path runs the SAME consistency checker; a round
+      // whose artifacts it refuses must not have its word quoted.
+      writeFileSync(
+        assertFile,
+        '{"pass":8,"fail":2,"total":10,"failures":[{"id":"a","attribution":"environment"},{"id":"b","attribution":"environment"}]}',
+      );
+      const refused = render(dir, {
+        NAME: 'rec-check-refused',
+        DOWNLOAD_OUTCOME: 'failure',
+        AGENT_VERDICT: 'findings',
+      });
+      expect(refused).not.toContain('agent verdict: `findings`');
+      expect(refused).toContain(
+        'its artifacts fail the consistency check (`verify-pr-check.mjs`)',
+      );
+      writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
 
       // Positive control: with no artifact the original wording is still
       // reachable, so the assertions above are not vacuous.
@@ -9581,13 +9638,14 @@ describe('qwen-triage verify publish fidelity', () => {
       expect(envOnly.body).toContain(
         'agent 报告了 `findings`，但其产物未通过一致性检查（`verify-pr-check.mjs`），因此该判定未被采信——检查的错误见工作流运行日志。',
       );
-      expect(envOnly.log).toContain(
+      expect(envOnly.err).toContain(
         '  error findings with 2 failed assertions and none attributed to the PR',
       );
       expect(envOnly.log).toContain('(artifact check: refused)');
       // This round's checker also warned (no PNG, verdict word not in the
       // report); warnings can name agent-chosen files and stay unprinted.
       expect(envOnly.log).not.toContain(' warn ');
+      expect(envOnly.err).not.toContain(' warn ');
 
       writeFileSync(
         assertionsFile,
@@ -9611,8 +9669,8 @@ describe('qwen-triage verify publish fidelity', () => {
         'agent 报告了 `findings`，但一致性检查（`verify-pr-check.mjs`）无法在其产物上运行，因此该判定未被采信——原因见工作流运行日志。',
       );
       expect(missing.body).not.toContain('lists the errors');
-      expect(missing.log).toContain('The artifact check could not run');
-      expect(missing.log).toContain('Cannot find module');
+      expect(missing.err).toContain('The artifact check could not run');
+      expect(missing.err).toContain('Cannot find module');
 
       // merge-ready over failures keeps its own explanation, not both.
       writeFileSync(
@@ -9753,19 +9811,35 @@ describe('qwen-triage verify publish fidelity', () => {
       ];
       const variants = [
         ['real report', strong, { AGENT_VERDICT: 'merge-ready' }],
-        ['incomplete — cancelled', weak, { VERIFY_RESULT: 'cancelled' }],
+        [
+          'incomplete — cancelled',
+          weak,
+          { VERIFY_RESULT: 'cancelled', NO_REPORT: '1' },
+        ],
         [
           'incomplete — infrastructure failure',
           weak,
-          { VERIFY_RESULT: 'failure', VERDICT: '' },
+          { VERIFY_RESULT: 'failure', VERDICT: '', NO_REPORT: '1' },
         ],
         [
           'not run — skipped',
           weak,
-          { VERDICT: 'skipped', SKIP_REASON: 'closed' },
+          { VERDICT: 'skipped', SKIP_REASON: 'closed', NO_REPORT: '1' },
         ],
-        ['not run — n/a', weak, { VERDICT: 'n/a' }],
-        ['results unavailable', weak, { DOWNLOAD_OUTCOME: 'failure' }],
+        ['not run — n/a', weak, { VERDICT: 'n/a', NO_REPORT: '1' }],
+        [
+          'results unavailable',
+          weak,
+          { DOWNLOAD_OUTCOME: 'failure', NO_REPORT: '1' },
+        ],
+        // The same arm WITH the report present: four-line header, and the
+        // report embedded. This row is what the derived-input helper hid.
+        ['results unavailable', strong, { DOWNLOAD_OUTCOME: 'failure' }],
+        [
+          'result artifact unavailable',
+          flakyStrong,
+          { DOWNLOAD_OUTCOME: 'failure', FLAKE_VERDICT: 'flaky' },
+        ],
         [
           'the PR could not be built',
           strong,
@@ -9774,7 +9848,11 @@ describe('qwen-triage verify publish fidelity', () => {
         [
           'was unreachable from the runner',
           weak,
-          { VERDICT: 'infra-error', PREPARE_FAILURE_PHASE: 'install' },
+          {
+            VERDICT: 'infra-error',
+            PREPARE_FAILURE_PHASE: 'install',
+            NO_REPORT: '1',
+          },
         ],
         [
           'non-deterministic tests (flakiness gate)**',
@@ -9803,7 +9881,11 @@ describe('qwen-triage verify publish fidelity', () => {
         [
           'result artifact unavailable',
           flakyWeak,
-          { DOWNLOAD_OUTCOME: 'failure', FLAKE_VERDICT: 'flaky' },
+          {
+            DOWNLOAD_OUTCOME: 'failure',
+            FLAKE_VERDICT: 'flaky',
+            NO_REPORT: '1',
+          },
         ],
         [
           'real report',
@@ -9812,16 +9894,12 @@ describe('qwen-triage verify publish fidelity', () => {
         ],
       ];
       variants.forEach(([shown, header, env], i) => {
-        // A header without the substantive marker means "no report was
-        // found": the fixture ships one, so those rows must remove it or
-        // they would be asserting a header the publisher no longer emits.
-        const wantsSubstantive = header.includes(
-          '<!-- qwen-triage:verify-substantive -->',
-        );
+        // NO_REPORT is declared per row, never derived from the expected
+        // header: deriving the input from the expectation lets a wrong
+        // expectation delete the report and pass instead of going red.
         const body = render(dir, {
           NAME: `hdr-${i}`,
           GITHUB_RUN_ID: '41',
-          ...(wantsSubstantive ? {} : { NO_REPORT: '1' }),
           ...env,
         });
         expect(body).toContain(shown);
@@ -11936,8 +12014,10 @@ describe('qwen-triage verify round-3 hardening', () => {
       'Post verification report comment',
     );
     const skipped = publish.indexOf('"${VERDICT:-}" = "skipped"');
+    // The branch itself, not the probe's checker gate, which reads the
+    // same condition earlier in the step.
     const download = publish.indexOf(
-      '"${DOWNLOAD_OUTCOME:-success}" != "success"',
+      'elif [ "${DOWNLOAD_OUTCOME:-success}" != "success" ]; then',
     );
     expect(skipped).toBeGreaterThan(-1);
     expect(download).toBeGreaterThan(skipped);
@@ -11961,6 +12041,43 @@ describe('qwen-triage verify round-3 hardening', () => {
     // with the header probe or the header carries the marker twice.
     expect(publish).toMatch(
       /if \[ -z "\$ROUND_REPORT" \]; then\s+printf '%s\\n' '<!-- qwen-triage:verify-substantive -->'\s+fi\s+printf '\\n'/,
+    );
+    // R2-4: one round selection, one verdict reader, one tally rule, one
+    // artifact check. These are duplications, not behaviour differences, so
+    // only a structural pin can hold them: re-running the find yields the
+    // same value and no rendered body would change.
+    expect(publish).toContain('REPORT="$ROUND_REPORT"');
+    expect(
+      publish.split(
+        "find verify-results -mindepth 2 -maxdepth 2 -type f -path '*-verify-*/report.md'",
+      ).length - 1,
+    ).toBe(1);
+    // Exactly one READ of verdict.txt (prose mentions are not reads).
+    expect(publish.split('head -c 4096 "$1/verdict.txt"').length - 1).toBe(1);
+    expect(publish.split('/verdict.txt"').length - 1).toBe(1);
+    expect(publish.split('$ROUND_TALLY_VALID').length - 1).toBe(2); // two uses
+    expect(publish.split('run_artifact_check()').length - 1).toBe(1);
+  });
+
+  // R2-3: the header matrix must declare NO_REPORT per row. Deriving the
+  // input from the expected header lets a wrong expectation delete the
+  // report and pass instead of going red.
+  it('never derives a fixture input from its own expectation', () => {
+    const src = readFileSync(
+      'scripts/tests/qwen-triage-workflow.test.js',
+      'utf8',
+    );
+    const matrix = src.slice(
+      src.indexOf("it('opens every terminal body with its header'"),
+      src.indexOf("it('marks a body substantive only when a report exists'"),
+    );
+    // Scoped to the matrix, not the whole file: this assertion names the
+    // removed helper, so a whole-file scan would match itself.
+    expect(matrix).not.toContain(['wants', 'Substantive'].join(''));
+    // The report-present flaky download row is the one the derived helper hid.
+    expect(matrix).toContain("'result artifact unavailable',");
+    expect(matrix).toMatch(
+      /flakyStrong,\s*\{ DOWNLOAD_OUTCOME: 'failure', FLAKE_VERDICT: 'flaky' \}/,
     );
   });
 });
