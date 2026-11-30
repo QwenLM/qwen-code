@@ -1485,9 +1485,11 @@ describe('SDK Java self-hosted workflow guards', () => {
     'seeds the in-house coordinates without hardlinked metadata',
     () => {
       // Maven's resolver rewrites its bookkeeping in place, so a hardlinked
-      // seed would mutate the host cache above the lock. Every seed (four in
-      // `sdk-java.yml` and the release lane's) must drop those names across
-      // the job-local copy and leave Maven to create them fresh.
+      // seed would mutate the host cache above the lock. Each inline seed
+      // and its Maven command are in one step; standalone Hosted seeds
+      // use the same helper and have their step order checked separately.
+      // Each seed must drop those names across the job-local copy and
+      // leave Maven to create them fresh.
       const reference = parse(
         readFileSync(
           '.github/workflows/release-managed-agent-reference.yml',
@@ -1496,7 +1498,9 @@ describe('SDK Java self-hosted workflow guards', () => {
       );
       const sdkJavaSeeds = Object.values(parse(workflow).jobs)
         .flatMap((entry) => entry.steps ?? [])
-        .filter((candidate) => candidate.run?.includes('maven-cache-seed.sh'));
+        .filter((candidate) =>
+          candidate.run?.includes('source "${seed_helper}"'),
+        );
       const referenceSeeds = Object.values(reference.jobs)
         .flatMap((entry) => entry.steps ?? [])
         .filter((candidate) => candidate.run?.includes('maven-cache-seed.sh'));
@@ -6127,12 +6131,28 @@ exec /usr/bin/find "$@"
     expect(block).toContain(
       "settings-path: '${{ runner.temp }}/setup-java-m2'",
     );
+    if (name.startsWith('hosted-')) {
+      const { steps } = parse(workflow).jobs[name];
+      const seed = steps.find((step) =>
+        step.run?.includes('maven-cache-seed.sh'),
+      );
+      expect(seed.if).toBe("${{ runner.environment == 'self-hosted' }}");
+      expect(seed.run).toContain('mkdir -- "${repo}"');
+      const mavenSteps = steps.filter((step) => step.run?.includes('mvn '));
+      expect(mavenSteps).toHaveLength(name === 'hosted-harness-mysql' ? 5 : 2);
+      expect(steps.indexOf(seed)).toBeLessThan(steps.indexOf(mavenSteps[0]));
+      for (const step of mavenSteps) {
+        expect(step.env.MAVEN_ARGS).toBe(
+          "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}",
+        );
+      }
+      return;
+    }
     // Two tail-anchored forms, no prefix match: mysql-integration appends
     // a job-local -Dmaven.repo.local to both Maven-bearing steps
     // (pinned by the 'installs and verifies against one job-local Maven
     // repository' test), the EventTransport lanes to both of theirs, and
-    // the test job to its self-hosted suite; the Hosted lanes explicitly bind
-    // every Maven-bearing step because runner is unavailable at job env scope;
+    // the test job to its self-hosted suite;
     // the other jobs must carry no suffix at all — an appended -DskipTests
     // would be word-split live by the mvn launcher.
     const exact = block.match(
@@ -6145,28 +6165,12 @@ exec /usr/bin/find "$@"
       {
         test: 6,
         'mysql-integration': 2,
-        'hosted-harness-mysql': 5,
-        'hosted-failover-e2e': 2,
         'daemon-e2e': 1,
         'event-transport-broker': 2,
         'event-transport-multi-node': 2,
       }[name],
     );
-    if (name.startsWith('hosted-')) {
-      expect(exact).toBeNull();
-      const jobLocalSteps = parse(workflow).jobs[name].steps.filter(
-        (candidate) => candidate.run?.includes('mvn '),
-      );
-      expect(jobLocalSteps).toHaveLength(jobLocal?.length ?? 0);
-      for (const step of jobLocalSteps) {
-        expect(step.env.MAVEN_ARGS).toContain(
-          '-Dmaven.repo.local=${{ runner.temp }}/m2-repo',
-        );
-      }
-      expect(block).toContain(
-        'source "${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"',
-      );
-    } else if (name.startsWith('event-transport-')) {
+    if (name.startsWith('event-transport-')) {
       expect(exact).toBeNull();
       expect(block).toContain('source "${seed_helper}"');
     } else if (name === 'test') {

@@ -408,6 +408,9 @@ describe('Hosted real-process gates', () => {
       'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin',
     );
     expect(mysql.run).toContain('type=tmpfs,destination=/var/lib/mysql');
+    expect(mysql.run).toContain("--publish '127.0.0.1::3306'");
+    expect(mysql.run).toContain("--env MYSQL_ROOT_PASSWORD='hosted-fixture'");
+    expect(mysql.run).toContain("--env MYSQL_DATABASE='hosted_harness_test'");
     expect(mysql.run).toContain(
       'echo "MYSQL_PORT=${MYSQL_PORT}" >> "${GITHUB_ENV}"',
     );
@@ -1122,6 +1125,7 @@ describe('Hosted real-process gates', () => {
     // abbreviates an array whose string runs long to `[ Array(1) ]`, and
     // the install step's own name is long enough to trip that.
     const setup = steps.slice(0, steps.indexOf(install) + 1);
+    expect(setup.filter((step) => 'continue-on-error' in step)).toEqual([]);
     const conditioned = setup
       .filter(
         (step) => step.if !== "${{ runner.environment == 'self-hosted' }}",
@@ -1134,11 +1138,11 @@ describe('Hosted real-process gates', () => {
       .filter(
         (step) => step.if !== "${{ runner.environment == 'github-hosted' }}",
       )
-      .filter((step) => 'if' in step || 'continue-on-error' in step)
+      .filter((step) => 'if' in step)
       .map((step) => step.name ?? step.id ?? step.uses);
     expect(
       conditioned,
-      `setup steps with if: or continue-on-error: ${conditioned.join(', ')}`,
+      `setup steps with unexpected if: ${conditioned.join(', ')}`,
     ).toEqual([]);
     const bundle = steps.findIndex(
       (step) => step.name === 'Install, build and bundle CLI',
@@ -1296,7 +1300,10 @@ describe('Hosted real-process gates', () => {
       ].join('\n'),
     );
     expect(admission.shell, admission.name).toBe('bash');
-    expect(admission.env.MAVEN_ARGS).toContain('-Dmaven.repo.local=');
+    expect(admission.env).toEqual({
+      MAVEN_ARGS:
+        "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}",
+    });
   });
 
   it('keeps failover MySQL private and disables native AIO on the pool', () => {
@@ -1312,11 +1319,15 @@ describe('Hosted real-process gates', () => {
     expect(step.run).not.toContain('apt-get');
     expect(step.run).not.toContain('ldd');
     expect(step.run).toContain('docker rm --force "${container}"');
-    const runner = read('scripts/run-managed-agent-server-e2e.ts');
-    expect(runner).toContain(
-      "process.env['RUNNER_ENVIRONMENT'] === 'self-hosted'",
+    expect(step.run).toContain(
+      '"${container}:/usr/share/mysql-8.4" "${root}/usr/share/"',
     );
-    expect(runner).toContain("['--innodb-use-native-aio=0']");
+    expect(step.run).toContain('set -- "$@" --innodb-use-native-aio=0');
+    expect(step.run).toContain('exec "${root}/usr/sbin/mysqld" "$@"');
+    expect(step.run).toContain(
+      '--initialize-insecure --datadir="${smoke_data}"',
+    );
+    expect(step.run).not.toMatch(/LD_LIBRARY_PATH[^\n]*GITHUB_ENV/);
   });
 
   it.each(['hosted-harness-mysql', 'hosted-failover-e2e'])(

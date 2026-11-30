@@ -91,9 +91,14 @@ const jobs = [
   // no .github/ behind. Run 43010833061 lost the sandbox:docker leg at the very
   // next step, which could not resolve .github/actions/self-hosted-node.
   ...['build', 'e2e-test-linux'].map((name) => ['e2e', name]),
-  ...['test', 'flyway-migrations', 'mysql-integration', 'daemon-e2e'].map(
-    (name) => ['sdk-java', name],
-  ),
+  ...[
+    'test',
+    'flyway-migrations',
+    'mysql-integration',
+    'hosted-harness-mysql',
+    'hosted-failover-e2e',
+    'daemon-e2e',
+  ].map((name) => ['sdk-java', name]),
   ...['issue-autofix', 'build-cli', 'review-address'].map((name) => [
     'qwen-autofix',
     name,

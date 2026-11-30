@@ -703,7 +703,8 @@ jobs:
       DISK_FLOOR_MIN_FREE_KB: '8388608'
       MYSQL_CONTAINER: 'qwen-code-sdk-java-mysql-${{ github.run_id }}-${{ github.run_attempt }}'
     steps:
-      - name: 'Restore workspace ownership'
+      - &sdk_java_restore_workspace
+        name: 'Restore workspace ownership'
         if: "${{ runner.environment == 'self-hosted' }}"
         run: |-
           set -uo pipefail
@@ -726,7 +727,8 @@ jobs:
       # (pinned in scripts/tests/sdk-java-workflow.test.js): residue left by
       # review/autofix jobs on the shared ECS pool fails actions/checkout's
       # clean — the #13506 failure. Hosted legs skip it on fresh VMs.
-      - name: 'Clean stale .qwen before checkout'
+      - &sdk_java_clean_stale_qwen
+        name: 'Clean stale .qwen before checkout'
         if: "${{ runner.environment == 'self-hosted' }}"
         run: |-
           set -uo pipefail
@@ -855,7 +857,8 @@ jobs:
         if: "${{ runner.environment == 'self-hosted' }}"
         run: 'bash .github/scripts/configure-maven-mirror.sh'
 
-      - name: 'Set up Maven (self-hosted)'
+      - &sdk_java_setup_pool_maven
+        name: 'Set up Maven (self-hosted)'
         if: "${{ runner.environment == 'self-hosted' }}"
         run: |-
           archive="${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
@@ -1343,112 +1346,13 @@ jobs:
       MYSQL_CONTAINER: 'qwen-code-hosted-mysql-${{ github.run_id }}-${{ github.run_attempt }}'
       QWEN_MANAGED_HOOK_CGROUP_ROOT: '/sys/fs/cgroup/fg8-${{ github.run_id }}-${{ github.run_attempt }}'
     steps:
-      - name: 'Restore workspace ownership'
-        if: "${{ runner.environment == 'self-hosted' }}"
-        run: |-
-          set -uo pipefail
-          RUNNER_UID="$(id -u)"
-          RUNNER_GID="$(id -g)"
-          if [ "$RUNNER_UID" != "0" ]; then
-            chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
-          fi
-          chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
-          # A leftover workspace owned by a different uid than the step user
-          # (e.g. a runner-user checkout under root-run steps) makes every git
-          # call fail with "detected dubious ownership". The pinned
-          # actions/checkout adds safe.directory only to its own temporary
-          # global config, so later steps are uncovered; trust the workspace
-          # here instead. The --get-all guard keeps a persistent runner's
-          # gitconfig from accumulating a duplicate entry per job.
-          git config --global --get-all safe.directory 2>/dev/null | grep -qxF "$GITHUB_WORKSPACE" || git config --global --add safe.directory "$GITHUB_WORKSPACE" || echo "::warning::could not mark the workspace as a git safe.directory; git steps may fail on a mismatched-ownership checkout"
+      - *sdk_java_restore_workspace
 
       # ci.yml's pre-checkout sweep, byte-identical to the ci.yml copies
       # (pinned in scripts/tests/sdk-java-workflow.test.js): residue left by
       # review/autofix jobs on the shared ECS pool fails actions/checkout's
       # clean — the #13506 failure. Hosted legs skip it on fresh VMs.
-      - name: 'Clean stale .qwen before checkout'
-        if: "${{ runner.environment == 'self-hosted' }}"
-        run: |-
-          set -uo pipefail
-          for stale_qwen in "$GITHUB_WORKSPACE/.qwen" "$GITHUB_WORKSPACE/.qwen.root-orig" "$GITHUB_WORKSPACE/trusted-ci-classifier"; do
-            if [ ! -e "$stale_qwen" ] && [ ! -L "$stale_qwen" ]; then
-              continue
-            fi
-            if [ -d "$stale_qwen" ] && [ ! -L "$stale_qwen" ]; then
-              chmod -R u+w "$stale_qwen" 2>/dev/null || true
-            fi
-            # A foreign-owned directory cannot always be renamed to a
-            # different parent: updating its .. entry can fail even when the
-            # workspace parent is writable. If that individual move fails,
-            # quarantine the runner-owned workspace itself, then recreate the
-            # empty checkout root. Warm contents are lost only on this
-            # otherwise unrecoverable path.
-            rm -rf -- "$stale_qwen" 2>/dev/null ||
-              sudo -n rm -rf -- "$stale_qwen" 2>/dev/null ||
-              {
-                quarantine="$(dirname -- "$GITHUB_WORKSPACE")/_qwen-quarantine"
-                mkdir -p "$quarantine" 2>/dev/null || true
-                stale_name="$(basename -- "$stale_qwen")"
-                if mv -- "$stale_qwen" "$quarantine/${stale_name#\.}-$(date -u +%Y%m%dT%H%M%SZ)-$$" 2>/dev/null; then
-                  echo "::warning::could not delete leaked $stale_name; moved it to $quarantine so this checkout can proceed — that directory needs manual cleanup"
-                else
-                  workspace_quarantine="$quarantine/workspace-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-                  if mv -- "$GITHUB_WORKSPACE" "$workspace_quarantine" 2>/dev/null &&
-                     mkdir -p "$GITHUB_WORKSPACE" 2>/dev/null &&
-                     cd "$GITHUB_WORKSPACE"; then
-                    echo "::warning::could not delete leaked $stale_name; moved the whole workspace to $workspace_quarantine so this checkout can proceed — that directory needs manual cleanup"
-                    break
-                  else
-                    echo "::warning::leaked $stale_name survived every recovery; runner needs manual cleanup"
-                  fi
-                fi
-              }
-          done
-          # Interrupted reviews leave worktree registrations under .qwen/tmp/
-          # and qwen-review/* branches behind. prune drops registrations whose
-          # directories the rm above removed; worktree remove --force then
-          # clears any still-registered leftover directory (--force tolerates
-          # dirty contents), since a branch checked out in a live worktree
-          # cannot be deleted. If removal still fails, the registration
-          # survives and the branch delete below warns. The sweep deletes all
-          # review artifacts, not just the current PR's: safe because a runner
-          # executes one job at a time. Kept inline rather than a shared
-          # script: this runs pre-checkout on shared runners, where leftover
-          # workspace files are untrusted.
-          if [ -e "$GITHUB_WORKSPACE/.git" ]; then
-            GIT_SAFE=(git -c core.hooksPath=/dev/null -c core.fsmonitor= -C "$GITHUB_WORKSPACE")
-            "${GIT_SAFE[@]}" worktree prune -v || true
-            "${GIT_SAFE[@]}" worktree list --porcelain \
-              | awk '$1 == "worktree" && index($0, "/.qwen/tmp/review-pr-") > 0 { sub(/^worktree /, ""); print }' \
-              | while read -r worktree; do
-                  [ -n "$worktree" ] || continue
-                  # Registered paths come from leftover git metadata and are
-                  # untrusted: the awk filter above matched by substring, so reject
-                  # `..` traversal and re-anchor to the review prefix before the
-                  # destructive remove.
-                  case "$worktree" in
-                    */../*|../*|*/..)
-                      echo "::warning::skipping suspicious review worktree path: $worktree"
-                      continue
-                      ;;
-                    "$GITHUB_WORKSPACE/.qwen/tmp/review-pr-"*) : ;;
-                    *)
-                      echo "::warning::skipping unexpected review worktree path: $worktree"
-                      continue
-                      ;;
-                  esac
-                  "${GIT_SAFE[@]}" worktree remove --force "$worktree" ||
-                    echo "::warning::could not remove review worktree: $worktree"
-                done || true
-            "${GIT_SAFE[@]}" worktree prune -v || true
-            "${GIT_SAFE[@]}" for-each-ref --format='%(refname:short)' 'refs/heads/qwen-review/*' \
-              | while read -r stale_ref; do
-                  if [ -n "$stale_ref" ]; then
-                    "${GIT_SAFE[@]}" branch -D "$stale_ref" ||
-                      echo "::warning::could not remove review branch: $stale_ref"
-                  fi
-                done || true
-          fi
+      - *sdk_java_clean_stale_qwen
 
       - name: 'Recreate runner Git metadata'
         if: "${{ runner.environment == 'self-hosted' }}"
@@ -1488,42 +1392,7 @@ jobs:
         if: "${{ runner.environment == 'self-hosted' }}"
         run: 'bash .github/scripts/configure-maven-mirror.sh'
 
-      - name: 'Set up Maven (self-hosted)'
-        if: "${{ runner.environment == 'self-hosted' }}"
-        run: |-
-          archive="${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          # Maven Central rate-limits the pool's shared egress for minutes at a
-          # time: 429 killed a lane before any test (run 40191430799), and a 2 s
-          # retry and then a 15 s one, 2.5 minutes in all, answered 429 on every
-          # attempt here. So a host keeps one copy and a cold fetch falls back
-          # to the mirror that serves the same bytes -- the pinned SHA-512 below
-          # still decides what gets extracted, so a bad mirror only fails.
-          cached="${HOME}/.cache/qwen-code-ci/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          if ! { [ -f "${cached}" ] && cp -- "${cached}" "${archive}" &&
-            echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; }; then
-            for base in \
-              'https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven' \
-              'https://maven.aliyun.com/repository/public/org/apache/maven/apache-maven'; do
-              if curl -fsSL --retry 2 --retry-delay 5 --retry-connrefused --retry-max-time 30 --max-time 300 \
-                "${base}/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz" -o "${archive}"; then
-                break
-              fi
-            done
-            if ! echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; then
-              echo "::error::no checksum-verified Maven ${MAVEN_VERSION} from Maven Central or its mirror"
-              exit 1
-            fi
-            # Best-effort: the archive is already verified job-locally, so an
-            # unwritable shared cache must not abort the step before tar.
-            if ! { mkdir -p -- "$(dirname -- "${cached}")" &&
-              cp -- "${archive}" "${cached}.$$" &&
-              mv -- "${cached}.$$" "${cached}"; }; then
-              rm -f -- "${cached}.$$"
-              echo "::warning::Maven cache write-back skipped: the shared cache is not writable; the verified job-local archive is used instead"
-            fi
-          fi
-          tar -xzf "${archive}" -C "${RUNNER_TEMP}"
-          echo "${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}/bin" >> "${GITHUB_PATH}"
+      - *sdk_java_setup_pool_maven
 
       - name: 'Set up Node.js 22 (hosted)'
         if: "${{ runner.environment == 'github-hosted' }}"
@@ -1541,7 +1410,11 @@ jobs:
         run: |-
           set -o pipefail
           repo="${RUNNER_TEMP}/m2-repo"
-          source "${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"
+          if [ -f "${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh" ]; then
+            source "${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"
+          else
+            mkdir -- "${repo}"
+          fi
 
       # A shared pool host has one fs.aio-nr budget; disable native AIO and
       # keep the disposable database, host port and datadir private to this job.
@@ -1557,7 +1430,7 @@ jobs:
             mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin
           probe_out="${RUNNER_TEMP:-/tmp}/hosted-mysql-readiness.out"
           for attempt in {1..60}; do
-            if docker exec "${MYSQL_CONTAINER}" mysqladmin ping --host=127.0.0.1 --user=root --password=hosted-fixture --silent >"${probe_out}" 2>&1; then
+            if docker exec --env MYSQL_PWD=hosted-fixture "${MYSQL_CONTAINER}" mysql --no-defaults --protocol=TCP --host=127.0.0.1 --user=root --database=hosted_harness_test -e 'SELECT 1' >"${probe_out}" 2>&1; then
               # Detect a broken probe before spending two minutes waiting.
               if grep -Eqi 'command not found|unknown command|permission denied|Operation not permitted|unable to execute' "${probe_out}"; then
                 cat "${probe_out}"
@@ -1603,7 +1476,7 @@ jobs:
       - name: 'Install Managed Agent dependencies'
         id: 'managed_dependencies'
         env:
-          MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml -Dmaven.repo.local=${{ runner.temp }}/m2-repo'
+          MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
         run: |-
           mvn --batch-mode --no-transfer-progress -f packages/sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true install
       # The drivers' proxy header filter only shows up in the gates below as
@@ -1655,7 +1528,7 @@ jobs:
         # reservations for the pool fixture and Action parking slice cases.
         timeout-minutes: 216
         env:
-          MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml -Dmaven.repo.local=${{ runner.temp }}/m2-repo'
+          MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
         run: >-
           echo $$ | sudo tee "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/cgroup.procs" &&
           mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml
@@ -1680,7 +1553,7 @@ jobs:
         # Outlive the 600 s surefire fork plus compilation and report teardown.
         timeout-minutes: 20
         env:
-          MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml -Dmaven.repo.local=${{ runner.temp }}/m2-repo'
+          MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
         run: >-
           mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml
           -Pfault-gates -Dqwen.cli.entry="${GITHUB_WORKSPACE}/dist/cli.js" test
@@ -1721,7 +1594,7 @@ jobs:
         if: "${{ !cancelled() && steps.managed_dependencies.outcome == 'success' }}"
         timeout-minutes: 50
         env:
-          MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml -Dmaven.repo.local=${{ runner.temp }}/m2-repo'
+          MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
         shell: 'bash'
         run: |-
           unset MYSQL_PWD
@@ -1748,7 +1621,7 @@ jobs:
         # lines (#13684). hosted-process-ci.test.js pins this ordering.
         timeout-minutes: 20
         env:
-          MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml -Dmaven.repo.local=${{ runner.temp }}/m2-repo'
+          MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
           QWEN_O4_MYSQL_PASSWORD: 'hosted-fixture'
         shell: 'bash'
         run: |-
@@ -1767,6 +1640,15 @@ jobs:
           name: 'o4-mysql-gate-reports'
           path: 'packages/managed-agent-server/verification/target/failsafe-reports/'
           retention-days: 7
+
+      - name: 'Clean up Hosted process cgroup'
+        if: '${{ always() }}'
+        run: |-
+          if [ -d "${QWEN_MANAGED_HOOK_CGROUP_ROOT}" ]; then
+            echo 1 | sudo -n tee "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/cgroup.kill" >/dev/null
+            sudo -n find "${QWEN_MANAGED_HOOK_CGROUP_ROOT}" -depth -type d -exec rmdir {} + ||
+              echo "::warning::could not remove ${QWEN_MANAGED_HOOK_CGROUP_ROOT}"
+          fi
 
       - name: 'Remove the MySQL container'
         if: '${{ always() }}'
@@ -1796,112 +1678,13 @@ jobs:
       QWEN_E2E_EXTENSION_CGROUP_ROOT: '/sys/fs/cgroup/a3-command-rewrite-${{ github.run_id }}-${{ github.run_attempt }}'
       QWEN_E2E_REGISTER_STORAGE: '1'
     steps:
-      - name: 'Restore workspace ownership'
-        if: "${{ runner.environment == 'self-hosted' }}"
-        run: |-
-          set -uo pipefail
-          RUNNER_UID="$(id -u)"
-          RUNNER_GID="$(id -g)"
-          if [ "$RUNNER_UID" != "0" ]; then
-            chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
-          fi
-          chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
-          # A leftover workspace owned by a different uid than the step user
-          # (e.g. a runner-user checkout under root-run steps) makes every git
-          # call fail with "detected dubious ownership". The pinned
-          # actions/checkout adds safe.directory only to its own temporary
-          # global config, so later steps are uncovered; trust the workspace
-          # here instead. The --get-all guard keeps a persistent runner's
-          # gitconfig from accumulating a duplicate entry per job.
-          git config --global --get-all safe.directory 2>/dev/null | grep -qxF "$GITHUB_WORKSPACE" || git config --global --add safe.directory "$GITHUB_WORKSPACE" || echo "::warning::could not mark the workspace as a git safe.directory; git steps may fail on a mismatched-ownership checkout"
+      - *sdk_java_restore_workspace
 
       # ci.yml's pre-checkout sweep, byte-identical to the ci.yml copies
       # (pinned in scripts/tests/sdk-java-workflow.test.js): residue left by
       # review/autofix jobs on the shared ECS pool fails actions/checkout's
       # clean — the #13506 failure. Hosted legs skip it on fresh VMs.
-      - name: 'Clean stale .qwen before checkout'
-        if: "${{ runner.environment == 'self-hosted' }}"
-        run: |-
-          set -uo pipefail
-          for stale_qwen in "$GITHUB_WORKSPACE/.qwen" "$GITHUB_WORKSPACE/.qwen.root-orig" "$GITHUB_WORKSPACE/trusted-ci-classifier"; do
-            if [ ! -e "$stale_qwen" ] && [ ! -L "$stale_qwen" ]; then
-              continue
-            fi
-            if [ -d "$stale_qwen" ] && [ ! -L "$stale_qwen" ]; then
-              chmod -R u+w "$stale_qwen" 2>/dev/null || true
-            fi
-            # A foreign-owned directory cannot always be renamed to a
-            # different parent: updating its .. entry can fail even when the
-            # workspace parent is writable. If that individual move fails,
-            # quarantine the runner-owned workspace itself, then recreate the
-            # empty checkout root. Warm contents are lost only on this
-            # otherwise unrecoverable path.
-            rm -rf -- "$stale_qwen" 2>/dev/null ||
-              sudo -n rm -rf -- "$stale_qwen" 2>/dev/null ||
-              {
-                quarantine="$(dirname -- "$GITHUB_WORKSPACE")/_qwen-quarantine"
-                mkdir -p "$quarantine" 2>/dev/null || true
-                stale_name="$(basename -- "$stale_qwen")"
-                if mv -- "$stale_qwen" "$quarantine/${stale_name#\.}-$(date -u +%Y%m%dT%H%M%SZ)-$$" 2>/dev/null; then
-                  echo "::warning::could not delete leaked $stale_name; moved it to $quarantine so this checkout can proceed — that directory needs manual cleanup"
-                else
-                  workspace_quarantine="$quarantine/workspace-$(date -u +%Y%m%dT%H%M%SZ)-$$"
-                  if mv -- "$GITHUB_WORKSPACE" "$workspace_quarantine" 2>/dev/null &&
-                     mkdir -p "$GITHUB_WORKSPACE" 2>/dev/null &&
-                     cd "$GITHUB_WORKSPACE"; then
-                    echo "::warning::could not delete leaked $stale_name; moved the whole workspace to $workspace_quarantine so this checkout can proceed — that directory needs manual cleanup"
-                    break
-                  else
-                    echo "::warning::leaked $stale_name survived every recovery; runner needs manual cleanup"
-                  fi
-                fi
-              }
-          done
-          # Interrupted reviews leave worktree registrations under .qwen/tmp/
-          # and qwen-review/* branches behind. prune drops registrations whose
-          # directories the rm above removed; worktree remove --force then
-          # clears any still-registered leftover directory (--force tolerates
-          # dirty contents), since a branch checked out in a live worktree
-          # cannot be deleted. If removal still fails, the registration
-          # survives and the branch delete below warns. The sweep deletes all
-          # review artifacts, not just the current PR's: safe because a runner
-          # executes one job at a time. Kept inline rather than a shared
-          # script: this runs pre-checkout on shared runners, where leftover
-          # workspace files are untrusted.
-          if [ -e "$GITHUB_WORKSPACE/.git" ]; then
-            GIT_SAFE=(git -c core.hooksPath=/dev/null -c core.fsmonitor= -C "$GITHUB_WORKSPACE")
-            "${GIT_SAFE[@]}" worktree prune -v || true
-            "${GIT_SAFE[@]}" worktree list --porcelain \
-              | awk '$1 == "worktree" && index($0, "/.qwen/tmp/review-pr-") > 0 { sub(/^worktree /, ""); print }' \
-              | while read -r worktree; do
-                  [ -n "$worktree" ] || continue
-                  # Registered paths come from leftover git metadata and are
-                  # untrusted: the awk filter above matched by substring, so reject
-                  # `..` traversal and re-anchor to the review prefix before the
-                  # destructive remove.
-                  case "$worktree" in
-                    */../*|../*|*/..)
-                      echo "::warning::skipping suspicious review worktree path: $worktree"
-                      continue
-                      ;;
-                    "$GITHUB_WORKSPACE/.qwen/tmp/review-pr-"*) : ;;
-                    *)
-                      echo "::warning::skipping unexpected review worktree path: $worktree"
-                      continue
-                      ;;
-                  esac
-                  "${GIT_SAFE[@]}" worktree remove --force "$worktree" ||
-                    echo "::warning::could not remove review worktree: $worktree"
-                done || true
-            "${GIT_SAFE[@]}" worktree prune -v || true
-            "${GIT_SAFE[@]}" for-each-ref --format='%(refname:short)' 'refs/heads/qwen-review/*' \
-              | while read -r stale_ref; do
-                  if [ -n "$stale_ref" ]; then
-                    "${GIT_SAFE[@]}" branch -D "$stale_ref" ||
-                      echo "::warning::could not remove review branch: $stale_ref"
-                  fi
-                done || true
-          fi
+      - *sdk_java_clean_stale_qwen
 
       - name: 'Recreate runner Git metadata'
         if: "${{ runner.environment == 'self-hosted' }}"
@@ -1941,42 +1724,7 @@ jobs:
         if: "${{ runner.environment == 'self-hosted' }}"
         run: 'bash .github/scripts/configure-maven-mirror.sh'
 
-      - name: 'Set up Maven (self-hosted)'
-        if: "${{ runner.environment == 'self-hosted' }}"
-        run: |-
-          archive="${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          # Maven Central rate-limits the pool's shared egress for minutes at a
-          # time: 429 killed a lane before any test (run 40191430799), and a 2 s
-          # retry and then a 15 s one, 2.5 minutes in all, answered 429 on every
-          # attempt here. So a host keeps one copy and a cold fetch falls back
-          # to the mirror that serves the same bytes -- the pinned SHA-512 below
-          # still decides what gets extracted, so a bad mirror only fails.
-          cached="${HOME}/.cache/qwen-code-ci/apache-maven-${MAVEN_VERSION}-bin.tar.gz"
-          if ! { [ -f "${cached}" ] && cp -- "${cached}" "${archive}" &&
-            echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; }; then
-            for base in \
-              'https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven' \
-              'https://maven.aliyun.com/repository/public/org/apache/maven/apache-maven'; do
-              if curl -fsSL --retry 2 --retry-delay 5 --retry-connrefused --retry-max-time 30 --max-time 300 \
-                "${base}/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz" -o "${archive}"; then
-                break
-              fi
-            done
-            if ! echo "${MAVEN_SHA512}  ${archive}" | sha512sum --check --status; then
-              echo "::error::no checksum-verified Maven ${MAVEN_VERSION} from Maven Central or its mirror"
-              exit 1
-            fi
-            # Best-effort: the archive is already verified job-locally, so an
-            # unwritable shared cache must not abort the step before tar.
-            if ! { mkdir -p -- "$(dirname -- "${cached}")" &&
-              cp -- "${archive}" "${cached}.$$" &&
-              mv -- "${cached}.$$" "${cached}"; }; then
-              rm -f -- "${cached}.$$"
-              echo "::warning::Maven cache write-back skipped: the shared cache is not writable; the verified job-local archive is used instead"
-            fi
-          fi
-          tar -xzf "${archive}" -C "${RUNNER_TEMP}"
-          echo "${RUNNER_TEMP}/apache-maven-${MAVEN_VERSION}/bin" >> "${GITHUB_PATH}"
+      - *sdk_java_setup_pool_maven
 
       - name: 'Set up Node.js 22 (hosted)'
         if: "${{ runner.environment == 'github-hosted' }}"
@@ -1994,7 +1742,11 @@ jobs:
         run: |-
           set -o pipefail
           repo="${RUNNER_TEMP}/m2-repo"
-          source "${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"
+          if [ -f "${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh" ]; then
+            source "${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"
+          else
+            mkdir -- "${repo}"
+          fi
       - name: 'Enable Corepack'
         run: |-
           if [ "${RUNNER_ENVIRONMENT}" = 'self-hosted' ]; then
@@ -2020,12 +1772,12 @@ jobs:
           done
       - name: 'Install Managed Agent dependencies'
         env:
-          MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml -Dmaven.repo.local=${{ runner.temp }}/m2-repo'
+          MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
         run: |-
           mvn --batch-mode --no-transfer-progress -f packages/sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true install
       - name: 'Package the Managed Agent server'
         env:
-          MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml -Dmaven.repo.local=${{ runner.temp }}/m2-repo'
+          MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
         run: >-
           mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml
           -DskipTests package
@@ -2036,23 +1788,40 @@ jobs:
           set -euo pipefail
           container="qwen-code-failover-mysql-bin-${{ github.run_id }}-${{ github.run_attempt }}"
           root="${RUNNER_TEMP}/mysql-8.4.6"
+          smoke_data="$(mktemp -d "${RUNNER_TEMP}/failover-mysql-smoke.XXXXXX")"
           cleanup() {
             docker rm --force "${container}" >/dev/null 2>&1 || true
+            rm -rf -- "${smoke_data}"
           }
           trap cleanup EXIT
           docker create --name "${container}" mysql:8.4.6 >/dev/null
-          mkdir -p "${root}/usr/bin" "${root}/usr/sbin" "${root}/usr/share/mysql"
-          docker cp -a "${container}:/usr/bin/mysql" "${root}/usr/bin/mysql"
-          docker cp -a "${container}:/usr/bin/mysqladmin" "${root}/usr/bin/mysqladmin"
-          docker cp -a "${container}:/usr/sbin/mysqld" "${root}/usr/sbin/mysqld"
-          docker cp -a "${container}:/usr/share/mysql/." "${root}/usr/share/mysql/"
-          for directory in /lib /usr/lib /usr/lib64 /lib64; do
-            mkdir -p "${root}${directory}"
-            docker cp -a "${container}:${directory}/." "${root}${directory}/"
-          done
+          mkdir -p "${root}/usr/bin" "${root}/usr/sbin" "${root}/usr/share" "${root}/usr/lib64/mysql" "${root}/lib"
+          docker cp -L "${container}:/usr/bin/mysql" "${root}/usr/bin/mysql"
+          docker cp -L "${container}:/usr/bin/mysqladmin" "${root}/usr/bin/mysqladmin"
+          docker cp -L "${container}:/usr/sbin/mysqld" "${root}/usr/sbin/mysqld"
+          docker cp "${container}:/usr/share/mysql-8.4" "${root}/usr/share/"
+          docker cp "${container}:/usr/lib64/mysql/private" "${root}/usr/lib64/mysql/"
+          docker cp -L "${container}:/usr/lib64/libaio.so.1" "${root}/lib/libaio.so.1"
+          cat > "${root}/usr/bin/mysqld" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          root="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
+          export LD_LIBRARY_PATH="${root}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+          if [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ]; then
+            set -- "$@" --innodb-use-native-aio=0
+          fi
+          exec "${root}/usr/sbin/mysqld" "$@"
+          EOF
+          chmod +x "${root}/usr/bin/mysqld"
+          "${root}/usr/bin/mysql" --no-defaults --version
+          "${root}/usr/bin/mysqladmin" --no-defaults --version
+          mysql_user=()
+          if [ "$(id -u)" = '0' ]; then
+            mysql_user+=(--user=root)
+          fi
+          "${root}/usr/bin/mysqld" --no-defaults "${mysql_user[@]}" --innodb-use-native-aio=0 \
+            --initialize-insecure --datadir="${smoke_data}"
           echo "${root}/usr/bin" >> "${GITHUB_PATH}"
-          echo "${root}/usr/sbin" >> "${GITHUB_PATH}"
-          echo "LD_LIBRARY_PATH=${root}/usr/lib64:${root}/usr/lib/x86_64-linux-gnu:${root}/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" >> "${GITHUB_ENV}"
       - name: 'Run managed PR-watch bound-session E2E'
         if: "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}"
         timeout-minutes: 10
@@ -2257,6 +2026,15 @@ jobs:
           # upload-artifact skips hidden paths such as .qwen/ unless asked.
           include-hidden-files: true
           retention-days: 7
+
+      - name: 'Clean up Hosted failover cgroup'
+        if: '${{ always() }}'
+        run: |-
+          if [ -d "${QWEN_E2E_EXTENSION_CGROUP_ROOT}" ]; then
+            echo 1 | sudo -n tee "${QWEN_E2E_EXTENSION_CGROUP_ROOT}/cgroup.kill" >/dev/null
+            sudo -n find "${QWEN_E2E_EXTENSION_CGROUP_ROOT}" -depth -type d -exec rmdir {} + ||
+              echo "::warning::could not remove ${QWEN_E2E_EXTENSION_CGROUP_ROOT}"
+          fi
 
   event-transport-broker:
     name: 'EventTransport broker gates / RocketMQ 5.5.1 / Java 21'
