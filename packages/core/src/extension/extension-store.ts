@@ -1081,15 +1081,9 @@ export class ExtensionStore {
       const importUnmappedLegacy =
         existing.legacyProjectionHash === projectionHash(legacy);
       let legacyProjectionIsNewer = false;
-      // An id-formula change (e.g. #7568 added the plugin name to the hash)
-      // leaves installed extensions pointing at ids the store has never
-      // seen. Without this re-key, the blocks below would mint a fresh
-      // default policy under the new id — resetting activation state — and
-      // strand the old policy as an orphan that later trips the
-      // name-conflict guard on update/uninstall. Names are unique in the
-      // store (enforced case-insensitively on every commit), so a loaded
-      // identity whose id is unknown safely claims the policy stored under
-      // its name, provided no loaded extension still owns that entry.
+      // An ID-formula change (e.g. #7568) can leave a primary policy under an
+      // old ID. A loaded primary can claim it by name when no loaded artifact
+      // owns the old ID. Versioned identities carry their own slot policies.
       const loadedIds = new Set(extensions.map((identity) => identity.id));
       for (const identity of extensions) {
         assertIdentity(identity);
@@ -1139,18 +1133,14 @@ export class ExtensionStore {
           }
           continue;
         }
+        if (identity.versionSlot) continue;
         const staleEntry = Object.entries(existing.extensions).find(
           ([id, policy]) =>
             !loadedIds.has(id) &&
             !policy.versionSlot &&
             policy.name.toLowerCase() === identity.name.toLowerCase(),
         );
-        const otherLoadedSameName = extensions.some(
-          (other) =>
-            other.id !== identity.id &&
-            other.name.toLowerCase() === identity.name.toLowerCase(),
-        );
-        if (staleEntry && !otherLoadedSameName) {
+        if (staleEntry) {
           const [staleId, policy] = staleEntry;
           if (!policy.declarationOnly && policy.name !== identity.name) {
             policy.artifactDirectory ??= policy.name;

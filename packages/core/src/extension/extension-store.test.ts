@@ -1070,23 +1070,35 @@ describe('ExtensionStore', () => {
     expect(await readProjection()).toEqual(legacy);
   });
 
-  it('re-keys a policy to a new id for the same name after an id-formula change', async () => {
-    const { store, identity } = await initStore('a'.repeat(64), 'dotnet');
-    const newId = 'b'.repeat(64);
-    await store.setDefaultActivation(identity, 'disabled');
-    await store.setWorkspaceActivation(identity, workspacePath('a'), 'enabled');
+  it.each([false, true])(
+    're-keys a primary policy after an id-formula change (versioned sibling: %s)',
+    async (withSibling) => {
+      const { store, identity } = await initStore('a'.repeat(64), 'dotnet');
+      const newId = 'b'.repeat(64);
+      const siblings = withSibling
+        ? [{ id: 'c'.repeat(64), name: 'dotnet', versionSlot: '2.0.0' }]
+        : [];
+      await store.setDefaultActivation(identity, 'disabled');
+      await store.setWorkspaceActivation(
+        identity,
+        workspacePath('a'),
+        'enabled',
+      );
+      await store.ensureInitialized([identity, ...siblings]);
 
-    const snapshot = await store.ensureInitialized([
-      { id: newId, name: 'dotnet' },
-    ]);
+      const snapshot = await store.ensureInitialized([
+        { id: newId, name: 'dotnet' },
+        ...siblings,
+      ]);
 
-    expect(snapshot.extensions[identity.id]).toBeUndefined();
-    expect(snapshot.extensions[newId]).toMatchObject({
-      name: 'dotnet',
-      defaultActivation: 'disabled',
-      workspaceOverrides: { [workspacePath('a')]: 'enabled' },
-    });
-  });
+      expect(snapshot.extensions[identity.id]).toBeUndefined();
+      expect(snapshot.extensions[newId]).toMatchObject({
+        name: 'dotnet',
+        defaultActivation: 'disabled',
+        workspaceOverrides: { [workspacePath('a')]: 'enabled' },
+      });
+    },
+  );
 
   it('preserves explicit workspace versions when enabling the primary for the user', async () => {
     const primary = { id: 'a'.repeat(64), name: 'DotNet' };
