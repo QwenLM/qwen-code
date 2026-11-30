@@ -94,6 +94,7 @@ import {
   type DaemonSessionOwnerSnapshot,
   type DaemonReasoningControls,
   type DaemonProductSessionContext,
+  type DaemonScheduledTask,
   type DaemonStreamingState,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
@@ -172,6 +173,7 @@ import {
   TranscriptViewport,
   type TranscriptViewportProps,
 } from './components/TranscriptViewport';
+import { DaemonTranscriptViewport } from './components/DaemonTranscriptViewport';
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
 import { TurnCallsProvider } from './turnCallsContext';
@@ -233,6 +235,9 @@ import { ChatSurface } from './chat-core/ChatSurface';
 import { useDaemonChatControllerFromState } from './daemon/useDaemonChatController';
 import type { ComposerToolbarAction } from './components/ChatEditor';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-composer-integrations';
+import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
+import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
+import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
 import {
   mapRestoredInputAnnotationsAfterTextChange,
@@ -408,6 +413,21 @@ import {
 import { ScheduledTasksDialog } from './components/dialogs/ScheduledTasksDialog';
 import { GoalsDialog } from './components/dialogs/GoalsDialog';
 import { AutofixPrWatchesDialog } from './components/dialogs/AutofixPrWatchesDialog';
+import {
+  AutofixPrContext,
+  type AutofixPrContextValue,
+  type AutofixPrStartSessionRequest,
+} from './components/autofixPr/AutofixPrContext';
+import {
+  autofixPrWatchesKey,
+  useAutofixPrWatches,
+} from './hooks/useAutofixPrWatches';
+import {
+  indexAutofixPrWatches,
+  nonEmptyCwd,
+  watchOfTask,
+  type IndexedAutofixPrWatch,
+} from './utils/autofixPrWatches';
 import { WorkflowRunsPage } from './components/workflows/WorkflowRunsPage';
 import { parseWebShellGoalCommand } from './utils/goalCondition';
 import { buildGoalControlRequest } from './utils/goalControlRequest';
@@ -1422,6 +1442,7 @@ const LiveMessageList = memo(
       <TranscriptViewport
         {...props}
         ref={ref}
+        sessionViewportComponent={DaemonTranscriptViewport}
         messages={displayMessages}
         transcriptBlockCount={live.blocks.length}
       />
@@ -1870,10 +1891,7 @@ export interface WebShellProps {
   /** Custom Markdown behavior for assistant content only. */
   markdown?: WebShellMarkdownCustomization;
   /**
-   * Override the witty phrases cycled while a prompt is streaming. Receives the
-   * resolved UI language; return phrases to replace the built-in defaults, an
-   * empty array to hide the phrase, or `undefined`/`null` to keep the defaults.
-   * `ui.accessibility.enableLoadingPhrases: false` hides even custom phrases.
+   * @deprecated Rotating loading phrases have been removed; this prop is ignored.
    */
   loadingPhrases?: LoadingPhrasesResolver;
   /** When provided, all toast notifications are forwarded to this callback and the built-in ToastHost is hidden. */
@@ -4055,7 +4073,6 @@ export function App({
   overscan,
   conversationSearchThreshold = 10,
   markdown,
-  loadingPhrases,
   onAgentTasksChange,
   onTranscriptChange,
   onSessionArtifactsChange,
@@ -4271,11 +4288,24 @@ export function App({
       // The fullscreen artifact surface owns Escape too (it shrinks back);
       // a force-hidden drawer must not swallow the key first.
       if (artifactPanelFullscreenRef.current) return;
+      // An open session action sheet or sidebar dropdown menu portals outside
+      // [data-sidebar-shell] and may leave focus on the underlying trigger, so
+      // let Escape dismiss the overlay first instead of closing the drawer.
+      const sidebarRoot = sidebarLayoutRef.current?.getRootNode();
+      const openOverlaySelector =
+        '[data-web-shell-session-action-sheet][data-state="open"], [data-slot="dropdown-menu-content"][data-state="open"]';
+      if (
+        document.querySelector(openOverlaySelector) !== null ||
+        (sidebarRoot instanceof ShadowRoot &&
+          sidebarRoot.querySelector(openOverlaySelector) !== null)
+      ) {
+        return;
+      }
       const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
       if (
         target instanceof Element &&
         target.closest(
-          '[data-web-shell-sidebar-more], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual], [data-slot="dropdown-menu-content"], [data-web-shell-session-group-menu]',
+          '[data-web-shell-session-action-sheet], [data-web-shell-sidebar-more], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual], [data-slot="dropdown-menu-content"], [data-web-shell-session-group-menu]',
         )
       ) {
         return;
@@ -4306,7 +4336,7 @@ export function App({
       if (
         el instanceof Element &&
         el.closest(
-          '[data-web-shell-dialog], [data-web-shell-sidebar-more], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual], [data-slot="dropdown-menu-content"], [data-web-shell-session-group-menu]',
+          '[data-web-shell-dialog], [data-web-shell-session-action-sheet], [data-web-shell-sidebar-more], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual], [data-slot="dropdown-menu-content"], [data-web-shell-session-group-menu]',
         )
       ) {
         return;
@@ -4451,7 +4481,6 @@ export function App({
       markdownTableMode,
       overscan,
       markdown,
-      loadingPhrases,
       fileUploadEnabled,
       fileUploadDirectory,
       fileDropAction,
@@ -4496,7 +4525,6 @@ export function App({
       markdownTableMode,
       overscan,
       markdown,
-      loadingPhrases,
       fileUploadEnabled,
       fileUploadDirectory,
       fileDropAction,
@@ -16419,14 +16447,18 @@ export function App({
     workspaceSettings.find(
       (setting) => setting.key === 'ui.showResponseTokensPerSecond',
     )?.values.effective === true;
-  const enableLoadingPhrases =
-    workspaceSettings.find(
-      (setting) => setting.key === 'ui.accessibility.enableLoadingPhrases',
-    )?.values.effective !== false;
   const defaultWorktreeForNewSessions =
     workspaceSettings.find(
       (setting) => setting.key === 'worktree.defaultForNewSessions',
     )?.values.effective === true;
+  const effectiveWorktreeRootRaw = workspaceSettings.find(
+    (setting) => setting.key === 'worktree.root',
+  )?.values.effective;
+  const effectiveWorktreeRoot =
+    typeof effectiveWorktreeRootRaw === 'string' &&
+    effectiveWorktreeRootRaw.trim().length > 0
+      ? effectiveWorktreeRootRaw.trim()
+      : undefined;
   const handleGitModeIntentChange = useCallback((intent: SessionGitIntent) => {
     gitModeIntentTouchedRef.current = true;
     gitModeIntentRef.current = intent;
@@ -17137,14 +17169,8 @@ export function App({
           ...(reloadSecondary ? [reloadSecondary()] : []),
         ]);
       };
-      if (
-        streamingStateRef.current !== 'idle' ||
-        sessionHasActivePromptRef.current ||
-        isGoalGateBlocked()
-      ) {
-        blockCommand();
-        return;
-      }
+      // No turn gate here: the sessionless language route only persists
+      // settings and switches process i18n, so it cannot split a running turn.
       // Switch optimistically only when settings own the language. An explicit
       // host prop remains authoritative while a workspace value is persisted.
       // onLanguageChange persists an accepted user-scoped choice as a new host
@@ -17197,7 +17223,6 @@ export function App({
         });
     },
     [
-      blockCommand,
       handleLanguageChange,
       reloadWorkspaceSettings,
       reportError,
@@ -17209,7 +17234,6 @@ export function App({
       sessionActions,
       sessionOwnerGuard,
       sessionIsStandalone,
-      isGoalGateBlocked,
       pushToast,
       t,
     ],
@@ -17219,12 +17243,18 @@ export function App({
     async (language: string): Promise<boolean> => {
       if (sessionWriteBlocked) return false;
       const owner = { current: sessionOwnerGuard.capture() };
+      const goalBlocked = isGoalGateBlocked();
       if (
         streamingStateRef.current !== 'idle' ||
         sessionHasActivePromptRef.current ||
-        isGoalGateBlocked()
+        goalBlocked
       ) {
-        blockCommand();
+        // A Goal blocks an idle session too, and while its state hydrates, so
+        // "try again when it's idle" would name a wait that never ends.
+        pushToast(
+          'error',
+          t(goalBlocked ? 'language.outputGoalBlocked' : 'language.outputBusy'),
+        );
         return false;
       }
       // Only the language command rewrites output-language.md and refreshes
@@ -17261,13 +17291,14 @@ export function App({
       return true;
     },
     [
-      blockCommand,
       reloadWorkspaceSettings,
       reportError,
       sessionWriteBlocked,
       sendPrompt,
       sessionOwnerGuard,
       isGoalGateBlocked,
+      pushToast,
+      t,
     ],
   );
 
@@ -20291,6 +20322,17 @@ export function App({
     taskIsStale?: () => boolean;
     beforeTaskDispatch?: () => void | Promise<void>;
   } | null>(null);
+  const pendingNewSessionRunRef = useRef<{
+    prompt: string;
+    targetCwd: string;
+    invocation: number;
+    runtimeClient: typeof workspace.client;
+    carriedManualTitleToken?: { displayName: string };
+    resolve: () => void;
+    reject: (err: unknown) => void;
+    timer?: ReturnType<typeof setTimeout>;
+  } | null>(null);
+  const autofixNewSessionAttemptRef = useRef(0);
   const clearPendingBoundRun = useCallback((sessionId: string) => {
     const cur = pendingBoundRunRef.current;
     if (cur && cur.sessionId === sessionId) {
@@ -20676,6 +20718,21 @@ export function App({
         pendingBoundRunRef.current = null;
         prev.reject(new Error('superseded by another run'));
       }
+      autofixNewSessionAttemptRef.current += 1;
+      const prevNew = pendingNewSessionRunRef.current;
+      if (prevNew) {
+        if (prevNew.timer !== undefined) clearTimeout(prevNew.timer);
+        if (
+          prevNew.carriedManualTitleToken &&
+          pendingManualTitleRef.current === prevNew.carriedManualTitleToken
+        ) {
+          pendingManualTitleRef.current = undefined;
+        }
+        pendingNewSessionRunRef.current = null;
+        prevNew.reject(
+          new DOMException('New session run was superseded', 'AbortError'),
+        );
+      }
       return new Promise<void>((resolve, reject) => {
         const pending: NonNullable<typeof pendingBoundRunRef.current> = {
           sessionId,
@@ -20769,6 +20826,401 @@ export function App({
     tryFireBoundRun,
     workspace.client,
   ]);
+  const disarmCarriedAutofixTitle = useCallback(
+    (carriedManualTitleToken?: { displayName: string }) => {
+      if (
+        carriedManualTitleToken &&
+        pendingManualTitleRef.current === carriedManualTitleToken
+      ) {
+        pendingManualTitleRef.current = undefined;
+      }
+    },
+    [],
+  );
+  const clearPendingNewSessionRun = useCallback(
+    (invocation?: number) => {
+      const cur = pendingNewSessionRunRef.current;
+      if (cur && (invocation === undefined || cur.invocation === invocation)) {
+        if (cur.timer !== undefined) clearTimeout(cur.timer);
+        disarmCarriedAutofixTitle(cur.carriedManualTitleToken);
+        pendingNewSessionRunRef.current = null;
+      }
+    },
+    [disarmCarriedAutofixTitle],
+  );
+  useEffect(
+    () => () => {
+      const cur = pendingNewSessionRunRef.current;
+      if (!cur) return;
+      if (cur.timer !== undefined) clearTimeout(cur.timer);
+      disarmCarriedAutofixTitle(cur.carriedManualTitleToken);
+      pendingNewSessionRunRef.current = null;
+      cur.reject(
+        new DOMException('New session run owner was unmounted', 'AbortError'),
+      );
+    },
+    [disarmCarriedAutofixTitle],
+  );
+  const tryFireNewSessionRun = useCallback(() => {
+    const pending = pendingNewSessionRunRef.current;
+    const conn = connectionRef.current;
+    if (!pending) return;
+    if (
+      pending.runtimeClient !== boundRunRuntimeClientRef.current ||
+      sessionOpenInvocationRef.current !== pending.invocation ||
+      pendingSessionContextRef.current?.kind !== 'workspace' ||
+      pendingSessionContextRef.current.cwd !== pending.targetCwd
+    ) {
+      clearPendingNewSessionRun(pending.invocation);
+      pending.reject(
+        new DOMException('New session run was superseded', 'AbortError'),
+      );
+      return;
+    }
+    if (conn.sessionId !== undefined || sessionWriteBlockedRef.current) {
+      if (pending.timer === undefined) {
+        pending.timer = setTimeout(() => {
+          clearPendingNewSessionRun(pending.invocation);
+          pending.reject(new Error(t('autofixPrWatches.startFailed')));
+        }, BOUND_RUN_SWITCH_TIMEOUT_MS);
+      }
+      return;
+    }
+    if (pending.timer !== undefined) clearTimeout(pending.timer);
+    pendingNewSessionRunRef.current = null;
+    enqueueManualRun(pending.prompt).then(
+      () => {
+        pending.resolve();
+      },
+      (error: unknown) => {
+        disarmCarriedAutofixTitle(pending.carriedManualTitleToken);
+        pending.reject(error);
+      },
+    );
+  }, [
+    clearPendingNewSessionRun,
+    disarmCarriedAutofixTitle,
+    enqueueManualRun,
+    t,
+  ]);
+  useEffect(() => {
+    tryFireNewSessionRun();
+  }, [
+    connection.sessionId,
+    sessionWriteBlocked,
+    tryFireNewSessionRun,
+    workspace.client,
+  ]);
+
+  const autofixPrWorkspaces = useMemo(
+    () => (lockedWorkspaceCwd ? visibleWorkspaces : ordinaryWorkspaces),
+    [lockedWorkspaceCwd, ordinaryWorkspaces, visibleWorkspaces],
+  );
+  const autofixPrOperableWorkspaces = useMemo(() => {
+    if (lockedWorkspaceCapability) return [lockedWorkspaceCapability];
+    if (autofixPrWorkspaces.length > 1) {
+      return autofixPrWorkspaces.filter((ws) => ws.primary || ws.trusted);
+    }
+    return autofixPrWorkspaces.filter((ws) => ws.primary);
+  }, [autofixPrWorkspaces, lockedWorkspaceCapability]);
+  const autofixPrWatchWorkspaceIds = useMemo(
+    () =>
+      autofixPrOperableWorkspaces.length > 0
+        ? autofixPrOperableWorkspaces.map((ws) =>
+            ws.primary ? undefined : ws.id,
+          )
+        : [undefined],
+    [autofixPrOperableWorkspaces],
+  );
+  const autofixPrEnabled =
+    prWatchesAvailable && projectFeaturesAvailable && !managedMode;
+  const sharedAutofixPrWatches = useAutofixPrWatches(
+    autofixPrEnabled,
+    autofixPrWatchWorkspaceIds,
+  );
+  const autofixPrWatchIndex = useMemo(() => {
+    const cwdByKey = new Map<string, string>();
+    autofixPrWatchWorkspaceIds.forEach((id, index) => {
+      const cwd =
+        autofixPrOperableWorkspaces[index]?.cwd ??
+        (id === undefined ? workspace.capabilities?.workspaceCwd : undefined);
+      if (cwd) cwdByKey.set(autofixPrWatchesKey(id), cwd);
+    });
+    return indexAutofixPrWatches(sharedAutofixPrWatches.lists, cwdByKey);
+  }, [
+    autofixPrOperableWorkspaces,
+    autofixPrWatchWorkspaceIds,
+    sharedAutofixPrWatches.lists,
+    workspace.capabilities?.workspaceCwd,
+  ]);
+  const resolveAutofixWorkspaceCwd = useCallback(
+    (requestedCwd?: string): string | undefined => {
+      const normalized = nonEmptyCwd(requestedCwd);
+      if (lockedWorkspaceCwd) {
+        if (lockedWorkspaceCapability?.trusted === false) return undefined;
+        if (normalized !== undefined && normalized !== lockedWorkspaceCwd) {
+          return undefined;
+        }
+        return lockedWorkspaceCwd;
+      }
+      if (normalized !== undefined) {
+        if (ordinaryWorkspaces.length > 0) {
+          return ordinaryWorkspaces.find(
+            (entry) => entry.cwd === normalized && entry.trusted !== false,
+          )?.cwd;
+        }
+        return normalized === workspace.capabilities?.workspaceCwd
+          ? normalized
+          : undefined;
+      }
+      return (
+        resolveWorkspaceMaintenanceTargetCwd() ??
+        (ordinaryWorkspaces.length === 0
+          ? workspace.capabilities?.workspaceCwd
+          : undefined)
+      );
+    },
+    [
+      lockedWorkspaceCapability?.trusted,
+      lockedWorkspaceCwd,
+      ordinaryWorkspaces,
+      resolveWorkspaceMaintenanceTargetCwd,
+      workspace.capabilities?.workspaceCwd,
+    ],
+  );
+  const canStartAutofixInWorkspace = useCallback(
+    (workspaceCwd?: string) =>
+      Boolean(resolveAutofixWorkspaceCwd(workspaceCwd)),
+    [resolveAutofixWorkspaceCwd],
+  );
+  const isAutofixWatchStateReadyForWorkspace = useCallback(
+    (workspaceCwd?: string): boolean => {
+      if (!sharedAutofixPrWatches.loaded) return false;
+      const targetCwd = resolveAutofixWorkspaceCwd(workspaceCwd);
+      if (!targetCwd) return false;
+      const idx = autofixPrOperableWorkspaces.findIndex(
+        (ws) => ws.cwd === targetCwd,
+      );
+      const id =
+        idx >= 0
+          ? autofixPrWatchWorkspaceIds[idx]
+          : targetCwd === workspace.capabilities?.workspaceCwd
+            ? undefined
+            : null;
+      if (id === null) return false;
+      return sharedAutofixPrWatches.lists.has(autofixPrWatchesKey(id));
+    },
+    [
+      autofixPrOperableWorkspaces,
+      autofixPrWatchWorkspaceIds,
+      resolveAutofixWorkspaceCwd,
+      sharedAutofixPrWatches.lists,
+      sharedAutofixPrWatches.loaded,
+      workspace.capabilities?.workspaceCwd,
+    ],
+  );
+  const canStartAnyAutofixWatch = useMemo(
+    () =>
+      autofixPrOperableWorkspaces.length > 0
+        ? autofixPrOperableWorkspaces.some((ws) =>
+            canStartAutofixInWorkspace(ws.cwd),
+          )
+        : canStartAutofixInWorkspace(),
+    [autofixPrOperableWorkspaces, canStartAutofixInWorkspace],
+  );
+  const defaultAutofixWorkspaceCwd = useMemo(
+    () =>
+      resolveAutofixWorkspaceCwd() ??
+      autofixPrOperableWorkspaces.find((ws) =>
+        canStartAutofixInWorkspace(ws.cwd),
+      )?.cwd,
+    [
+      autofixPrOperableWorkspaces,
+      canStartAutofixInWorkspace,
+      resolveAutofixWorkspaceCwd,
+    ],
+  );
+  const startAutofixPrInNewSession = useCallback(
+    async (request: AutofixPrStartSessionRequest): Promise<void> => {
+      const targetCwd = resolveAutofixWorkspaceCwd(request.workspaceCwd);
+      if (!targetCwd) {
+        throw new Error(t('autofixPr.error.workspaceUnavailable'));
+      }
+      const prevBound = pendingBoundRunRef.current;
+      if (prevBound) {
+        if (prevBound.dispatchStarted) {
+          throw createScheduledTaskCancellation(
+            'Another scheduled run is already dispatching',
+          );
+        }
+        if (prevBound.timer !== undefined) clearTimeout(prevBound.timer);
+        pendingBoundRunRef.current = null;
+        prevBound.reject(new Error('superseded by another run'));
+      }
+      const startAttempt = ++autofixNewSessionAttemptRef.current;
+      const prevNew = pendingNewSessionRunRef.current;
+      if (prevNew) {
+        if (prevNew.timer !== undefined) clearTimeout(prevNew.timer);
+        disarmCarriedAutofixTitle(prevNew.carriedManualTitleToken);
+        pendingNewSessionRunRef.current = null;
+        prevNew.reject(
+          new DOMException('New session run was superseded', 'AbortError'),
+        );
+      }
+      const prevTitleBeforeCreate = pendingManualTitleRef.current;
+      const createPromise = createNewSession(
+        { kind: 'workspace', cwd: targetCwd },
+        request.sessionTitle
+          ? { carryManualTitle: request.sessionTitle }
+          : undefined,
+      );
+      // Capture the exact object identity that `createNewSession` synchronously
+      // installed before its first `await`, so an overlapping run can neither
+      // claim nor clear another run's title object.
+      const carriedManualTitleToken =
+        request.sessionTitle &&
+        pendingManualTitleRef.current !== prevTitleBeforeCreate
+          ? pendingManualTitleRef.current
+          : undefined;
+      const created = await createPromise;
+      if (autofixNewSessionAttemptRef.current !== startAttempt) {
+        disarmCarriedAutofixTitle(carriedManualTitleToken);
+        throw new DOMException('New session run was superseded', 'AbortError');
+      }
+      if (!created) {
+        disarmCarriedAutofixTitle(carriedManualTitleToken);
+        return;
+      }
+      onSessionIdChange?.(undefined);
+      const invocation = sessionOpenInvocationRef.current;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const pending: NonNullable<typeof pendingNewSessionRunRef.current> = {
+            prompt: request.prompt,
+            targetCwd,
+            invocation,
+            runtimeClient: boundRunRuntimeClientRef.current,
+            carriedManualTitleToken,
+            resolve,
+            reject,
+          };
+          pendingNewSessionRunRef.current = pending;
+          tryFireNewSessionRun();
+        });
+      } catch (error) {
+        disarmCarriedAutofixTitle(carriedManualTitleToken);
+        throw error;
+      }
+    },
+    [
+      createNewSession,
+      disarmCarriedAutofixTitle,
+      onSessionIdChange,
+      resolveAutofixWorkspaceCwd,
+      t,
+      tryFireNewSessionRun,
+    ],
+  );
+  const startAutofixPrFromAction = useCallback(
+    async (request: AutofixPrStartSessionRequest): Promise<void> => {
+      try {
+        await startAutofixPrInNewSession(request);
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          return;
+        }
+        reportError(error, t('autofixPrWatches.startFailed'));
+      }
+    },
+    [reportError, startAutofixPrInNewSession, t],
+  );
+  const openAutofixPrWatch = useCallback(
+    async (entry: IndexedAutofixPrWatch): Promise<void> => {
+      const openSeq = sessionOpenInvocationRef.current;
+      const startClient = boundRunRuntimeClientRef.current;
+      const taskLists = await Promise.all(
+        autofixPrWatchWorkspaceIds.map(async (id, index) => {
+          try {
+            const list = await workspaceActions.listScheduledTasks(id);
+            return {
+              cwd:
+                autofixPrOperableWorkspaces[index]?.cwd ??
+                (id === undefined
+                  ? workspace.capabilities?.workspaceCwd
+                  : undefined),
+              tasks: Array.isArray(list) ? list : [],
+            };
+          } catch {
+            return { cwd: undefined, tasks: [] as DaemonScheduledTask[] };
+          }
+        }),
+      );
+      if (
+        sessionOpenInvocationRef.current !== openSeq ||
+        boundRunRuntimeClientRef.current !== startClient
+      ) {
+        return;
+      }
+      for (const { cwd, tasks } of taskLists) {
+        const owning = tasks.find((task) => {
+          const match = watchOfTask(task.prompt, [entry.watch]);
+          return (
+            match !== null &&
+            !match.stale &&
+            task.sessionId === entry.watch.session
+          );
+        });
+        if (owning?.sessionId) {
+          showChat();
+          await loadSidebarSession(owning.sessionId, cwd).catch(
+            (error: unknown) => {
+              reportError(error, 'Failed to open session');
+            },
+          );
+          return;
+        }
+      }
+      openPrWatches();
+    },
+    [
+      autofixPrOperableWorkspaces,
+      autofixPrWatchWorkspaceIds,
+      loadSidebarSession,
+      openPrWatches,
+      reportError,
+      showChat,
+      workspace.capabilities?.workspaceCwd,
+      workspaceActions,
+    ],
+  );
+  const autofixPrContextValue = useMemo<AutofixPrContextValue | null>(
+    () =>
+      autofixPrEnabled
+        ? {
+            watchIndex: autofixPrWatchIndex,
+            lists: sharedAutofixPrWatches.lists,
+            error: sharedAutofixPrWatches.error,
+            loaded: sharedAutofixPrWatches.loaded,
+            reload: sharedAutofixPrWatches.reload,
+            isWatchStateReady: isAutofixWatchStateReadyForWorkspace,
+            canStartInWorkspace: canStartAutofixInWorkspace,
+            startInNewSession: startAutofixPrFromAction,
+            openWatch: openAutofixPrWatch,
+          }
+        : null,
+    [
+      autofixPrEnabled,
+      autofixPrWatchIndex,
+      canStartAutofixInWorkspace,
+      isAutofixWatchStateReadyForWorkspace,
+      openAutofixPrWatch,
+      sharedAutofixPrWatches.error,
+      sharedAutofixPrWatches.lists,
+      sharedAutofixPrWatches.loaded,
+      sharedAutofixPrWatches.reload,
+      startAutofixPrFromAction,
+    ],
+  );
   useEffect(
     () => () => {
       const pending = pendingBoundRunRef.current;
@@ -26088,6 +26540,11 @@ export function App({
           {/* Compact view is fixed on for every message surface (main chat,
               split panes, subagent detail, drawer) — no toggle remains. */}
           <CompactModeContext.Provider value={true}>
+          <AutofixPrContext.Provider value={autofixPrContextValue}>
+          <WorkspaceRuntimeContext.Provider value={workspace}>
+          <DaemonStatusCardsContext.Provider
+            value={DAEMON_STATUS_CARD_RENDERERS}
+          >
           <ArrowKeyHistoryProvider disabledByHost={disableArrowKeyHistory}>
         <div
           ref={appRootRef}
@@ -28038,6 +28495,12 @@ export function App({
                         // Stopping runs the skill in the watch's own session,
                         // as a scheduled task's manual run does.
                         onRunPrompt={runTaskManually}
+                        onStartWatch={
+                          canStartAnyAutofixWatch
+                            ? startAutofixPrInNewSession
+                            : undefined
+                        }
+                        defaultWorkspaceCwd={defaultAutofixWorkspaceCwd}
                         workspaces={
                           lockedWorkspaceCwd
                             ? visibleWorkspaces
@@ -29090,7 +29553,6 @@ export function App({
                         sessionHasActivePrompt ? (
                           suppressFailedPromptRetryStreaming ? null : (
                             <StreamingStatus
-                              showPhrase={enableLoadingPhrases}
                               showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
                               startedAt={
                                 failedPromptRetry?.startedAt ??
@@ -29359,6 +29821,9 @@ export function App({
                             : undefined,
                           onGitModeIntentChange: gitModeEligible
                             ? handleGitModeIntentChange
+                            : undefined,
+                          gitWorktreeRoot: gitModeEligible
+                            ? effectiveWorktreeRoot
                             : undefined,
                           gitStatus: workspaceContextActive
                             ? selectedWorkspaceGitStatus
@@ -29929,6 +30394,9 @@ export function App({
           </GeneratedUiRuntimeProvider>
         </div>
         </ArrowKeyHistoryProvider>
+        </DaemonStatusCardsContext.Provider>
+        </WorkspaceRuntimeContext.Provider>
+        </AutofixPrContext.Provider>
         </CompactModeContext.Provider>
         </WebShellPortalRootContext.Provider>
         </McpAppHostContext.Provider>

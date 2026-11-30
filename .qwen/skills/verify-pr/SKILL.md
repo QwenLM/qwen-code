@@ -251,19 +251,23 @@ requirement. The shapes:
   compatibility with already-installed watches, omitting `--execution`
   defaults to `container`; it never means host/VM and never mints a
   declaration without the in-boundary gate.
-- **Local trusted-head approval for the maintainer's own PR or a
-  same-repository collaboration PR:** pass the explicit `--trust-pr-head`
-  after the maintainer approves that whole current head for this round. The
-  command is their local approval; it does not need a public comment. Prepare
-  resolves `gh api user`, verifies that login has `admin | maintain | write`
-  on the target repository, and accepts only `author.login == that login` or
-  `isCrossRepository == false`. Neither fact alone is an automatic waiver.
-  The flag trusts collaborator commits on that head too, so a changed head or
-  requested new round is a fresh decision. Never add it because a PR title,
-  branch name or origin looks familiar, never infer it just from authorship,
-  and never let an unattended watch apply it to unknown future heads.
-- **Approval comment for any other fork:** first register an unused positive
-  round, even on a fresh round:
+- **Local trusted-head approval (own PR, same-repository PR, or external
+  fork PR):** pass the explicit `--trust-pr-head` after the maintainer
+  approves that whole current head for this round. Choosing to run on the
+  maintainer's own host or VM is a private local decision; it does not
+  require posting a public approval comment to the PR. Prepare resolves
+  `gh api user`, verifies that login has `admin | maintain | write` on the
+  target repository, and records `basis` as `own-pr`, `same-repository`, or
+  `external-fork` from the trusted snapshot. None of those origins is an
+  automatic waiver. The flag trusts every commit on that head (including
+  external or collaborator commits), so a changed head or requested new
+  round is a fresh decision. Never add it because a PR title, branch name
+  or origin looks familiar, never infer it just from authorship, and never
+  let an unattended watch apply it to unknown future heads.
+- **Optional approval comment on the PR (alternative to `--trust-pr-head`):**
+  when the maintainer prefers to record approval as a public PR comment
+  (for example, approving a run for another operator), first register an
+  unused positive round, even on a fresh round:
 
   ```text
   node <trusted-clone>/scripts/verify-pr-watch-state.mjs <n> --start --head <40hex> --round <r> --repo <owner>/<repo> --state-root "<trusted-dir>"
@@ -842,6 +846,48 @@ guard snapshots are never mounted into the container.
    matches a loose `*verify*` glob. `<host snapshot>` throughout this recipe
    is `~/.cache/qwen-verify/pr<n>/pr.json`, the host copy step 1 made.
    Publishing still needs `gh`, so it stays on the host.
+
+### Local microVM recipe (hardware-isolated Firecracker / vfkit)
+
+When running on a Linux KVM host with real regular-file (non-symlink)
+`firecracker` and `jailer` binaries — or on Apple Silicon macOS with entitled
+`vfkit` and enforcing Seatbelt — you can run a hardware-isolated round instead
+of the container recipe above. Omitting `--execution` during host prepare
+still defaults to `container`; `--execution microvm` is distinct from the
+operator-attested `--execution vm` waiver (it takes no approval flags, writes
+no `executionApproval`, and relies on the host launcher's
+`execution-record.json` and post-teardown `boundary.json` with
+`mode: "microvm"`).
+
+1. **Build or stage the golden ext4 rootfs once** (outside the PR clone, as
+   non-symlink single-link regular files): build an OCI image from
+   `<trusted-clone>/scripts/verify-pr-vm-rootfs.Dockerfile` (passing
+   `QWEN_CLI_SPEC` and optional `APT_MIRROR` / `NPM_REGISTRY` build args), then
+   convert it offline with `<trusted-clone>/scripts/verify-pr-vm-image.mjs`
+   using the `build-golden` subcommand (`--from-docker-image`, `--out`,
+   `--manifest-out`, and matching `--approved-root`). Store the golden kernel
+   (`golden-vmlinuz` or `golden-vmlinuz-virt`), golden rootfs
+   (`golden-node22.ext4`), and manifest (`golden-node22.manifest.json`) in
+   `~/.local/share/qwen-verify/vm/` or `/var/lib/qwen-verify/vm/` (or set
+   `QWEN_VERIFY_VM_ASSETS_DIR`, `QWEN_VERIFY_VM_KERNEL`, and
+   `QWEN_VERIFY_VM_ROOTFS`).
+2. **Check host readiness** before touching PR code using
+   `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing `--preflight`
+   (exits 0 when KVM/vfkit and golden assets are ready, 1 with missing items
+   otherwise; never silently downgrades to container or host).
+3. **Run the full host-orchestrated microVM round** using
+   `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing the PR number
+   together with `--repo`, `--pr-clone`, `--model`, and `--upstream-url`. It
+   reads the upstream API key from `REVIEW_OPENAI_API_KEY` or mode-600
+   `~/.config/qwen-verify/review-openai-key` (never CLI argv), chains
+   `--execution microvm` host prepare, start guard snapshot, NIC-less vsock
+   ports 52/53/54 execution via `runHardwareRound`, teardown +
+   `execution-record.json` + `boundary.json` (`mode: "microvm"`), the host
+   checker, and end guard comparison. If host prepare already ran with
+   `--execution microvm` and `--context-out`, pass `--skip-prepare`,
+   `--context`, and `--context-sha256`. Guest rounds are NIC-less (offline):
+   PRs requiring uncached external package downloads stay under _Not covered_
+   until the host dependency gateway lands.
 
 ## Watch mode (local only)
 
@@ -1710,6 +1756,63 @@ secondary claims. Budget by value:
 Everything else is explicitly out of scope — and is **listed as not covered**
 in the report. Never let breadth eat the A/B: one proven load-bearing claim
 beats ten unverified observations.
+
+**A claim is tested only on the runtime it depends on.** Before crediting a
+claim, name the runtime its behaviour depends on — the database engine, the
+real process or service, the operating system, the device or API level, the
+network peer — and check that the round actually ran it. A substitute the
+repository uses for speed (an embedded or in-memory database standing in
+for the production engine, a stub for the real process, one OS for another,
+a fake of the very peer the claim is about) is a secondary signal, not a
+test of that claim, however green. A stand-in for a peer the claim does not
+depend on stays a fine harness. When the touched module's instructions — a
+nested `AGENTS.md`, or the test-profile section of its README — say that a
+substitute does not establish some behaviour, that settles it. The claim
+counts as tested only when the round ran the real runtime inside its
+boundary, and the report names that runtime beside the result so a reader
+can check it; otherwise the environment prevented the test: name the CI lane or
+profile that owns the real runtime under _Not covered_, and when it is the
+central claim the verdict is `inconclusive`, never `merge-ready`. Instance:
+`packages/managed-agent-server/AGENTS.md` states that H2 does not establish
+MySQL or process-recovery behaviour, so a claim about SQL, transactions,
+locking, writer leases or recovery is not tested by the H2 battery; its real
+runtime is the `mysql-integration`, `hosted-harness-mysql`,
+`hosted-harness-gates` and `o4-mysql-gates` profiles.
+
+**Name every triggered suite the round cannot run.** The round's environment
+carries a subset of the repository's toolchains, services and platforms. A
+toolchain or service missing from the round is never evidence that nothing
+needed it. Find the CI suites the diff triggers that need something the
+round lacks, from the **base** revision's workflow `on:` path filters, job
+conditions and any scope script those workflows call
+(`git show <base>:<path>`). The base is the floor: the head's copies, which
+the PR can edit, may add a suite but never remove one. Run a scope script
+the way its workflow invokes it, input format included.
+List each one the round did not run under _Not covered_, with its workflow
+and job. Instance: the verify lane provisions a JDK only for diffs under
+`packages/sdk-java/` and `packages/managed-agent-server/`, while
+`.github/scripts/managed-agent-gate-scope.mjs` also gives
+`packages/cli/src/serve/` and `packages/core/src/managed-runtime/` the
+`daemon` coverage that runs the `Real daemon E2E / Java 11` job in
+`sdk-java.yml`, so a round with no JDK lists that job under _Not covered_
+for a diff under those paths even when no Java changed. That script splits
+its input on NUL: the gate pipes it the output of
+`git diff --name-only --no-renames -z`. Measured example: a real commit
+touching `packages/cli/src/serve/` and design docs classified as `daemon`
+that way, and as `none` from a newline-separated list.
+
+**Module instructions bind the round, its budget included.** A nested
+`AGENTS.md` may cap local verification time, sometimes naming invoked skills.
+Invoking this skill is a request for verification, not a budget statement: a
+cap the user has not lifted governs the verification it covers, a budget the
+user states for the round replaces it, and the round never grants itself
+more than the environment contract allows. Whatever the governing budget
+left out goes under _Not covered_, and the methodology names that budget.
+The module's evidence rules bind too — which checks a change requires,
+environment preflight, isolated dependency caches, which full profiles stay
+with CI — and they feed the runtime rule above. When the diff edits those
+instructions, the round follows the base revision's copy, reviews the head's
+edit as part of the diff, and says so in the report.
 
 ## Method
 
@@ -2941,7 +3044,8 @@ the report what the count holds.
    fold and scroll the entire report to reach the one section written for
    them. Cite the tables below by name instead of restating their numbers in
    prose: a number written twice is a number that can disagree with itself.
-3. **Central claim + A/B table** (cells, oracles, head vs control counts).
+3. **Central claim + A/B table** (cells, oracles, the runtime each cell ran
+   on, head vs control counts).
    Reference the capture of those cells here by its filename — a table with
    no witness beside it is the shape every report has had so far.
 4. **Existing review findings**, from `review-threads.json`: one row per
@@ -3018,7 +3122,11 @@ the report what the count holds.
    or a detached linked worktree after `git worktree prune`) so the suggested
    fix does not seed the next round's defect.
 7. **Not covered** — every claim, surface, or gate you skipped. A silent cap
-   reads as "covered everything"; never allow that. When something failed to
+   reads as "covered everything"; never allow that. It also carries one row
+   per claim whose real runtime the round did not run, naming the lane or
+   profile that owns that runtime, and one row per CI suite the diff
+   triggers that the round could not run, naming its workflow and job (both
+   from Scope selection). When something failed to
    run rather than being skipped by choice, **prove it was environmental
    before saying so**: boot the identical thing on base and on head and show
    both fail the same way (an A/A control). "The dev harness renders blank —
@@ -3041,8 +3149,10 @@ the report what the count holds.
    the issue reported, not the model-side degradation that produces it" —
    because a reader otherwise credits the report with an end-to-end
    reproduction it never had.
-8. **Methodology** — one paragraph: environment, how each harness drove the
-   code, where the raw logs live. Open it with a `**Boundary.**` line naming
+8. **Methodology** — one paragraph: environment, the time budget that
+   governed the round (the environment contract's, a module cap, or one the
+   user stated), how each harness drove the code, where the raw logs live.
+   Open it with a `**Boundary.**` line naming
    the boundary the round ran in — the image and network policy, or the
    maintainer's recorded waiver. Write it from what you know at report
    time: on the CI path and the container recipe the operator writes
