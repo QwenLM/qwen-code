@@ -6084,6 +6084,15 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.ui.showResponseTokensPerSecond': '顯示回覆 Tokens/秒',
   'settings.description.ui.showResponseTokensPerSecond':
     '模型流式輸出時，在回覆 token 計數旁顯示實時的 tokens/秒估值。下個會話生效。',
+  'settings.label.ui.sidebar.showPrWatches': '顯示 PR 監視入口',
+  'settings.description.ui.sidebar.showPrWatches':
+    '在 Web Shell 側欄列出 PR 監視入口。關閉只隱藏按鈕——監視繼續執行，/autofix-pr 仍可開啟該頁面。',
+  'settings.label.ui.sidebar.showGoals': '顯示目標入口',
+  'settings.description.ui.sidebar.showGoals':
+    '在 Web Shell 側欄列出目標入口。關閉只隱藏按鈕——目標繼續執行，/goal 仍可開啟該頁面。',
+  'settings.label.ui.sidebar.showArtifacts': '顯示產物入口',
+  'settings.description.ui.sidebar.showArtifacts':
+    '在 Web Shell 側欄列出產物入口。關閉只隱藏工作區產物庫按鈕——會話自身的產物面板不受影響。',
   'settings.label.ui.showToolCallDetails': '顯示工具呼叫詳情',
   'settings.description.ui.showToolCallDetails':
     '內聯顯示工具的參數和結果。關閉後普通工具呼叫渲染為單行摘要；在虛擬化歷史中點選摘要或按 Ctrl+O 可展開詳情。審批提示、使用者主動發起的 shell 命令和獲得焦點的互動式 shell 保持展開。',

@@ -65,6 +65,12 @@ public class JdbcHarnessPlacementStore
         return rows.size() == 1 ? rows.getFirst() : null;
     }
 
+    public boolean holdsPullHeld(String instance, String boot) {
+        return !jdbc.query("SELECT session_id FROM ma_session WHERE harness_instance_id = ?"
+                + " AND harness_owner_boot_id = ? AND harness_placement_state <> 'RELEASED'"
+                + " AND is_harness_pull_held = 1 LIMIT 1", (row, index) -> row.getString(1), instance, boot).isEmpty();
+    }
+
     public boolean hasUnreleasedOwnership(String instance, String boot) {
         return !jdbc.query("SELECT m.session_id FROM ma_session m WHERE m.harness_instance_id = ?"
                 + " AND m.harness_owner_boot_id = ? AND m.is_resource_gc_completed = FALSE"
@@ -191,12 +197,13 @@ public class JdbcHarnessPlacementStore
 
     @Transactional
     public Placement takeover(String tenant, String session, Placement expected, String instance, String boot) {
-        return takeover(tenant, session, expected, instance, boot, null, false).placement();
+        return takeover(tenant, session, expected, instance, boot, null, false, false).placement();
     }
 
     @Transactional
     public Placement takeoverForLifecycle(OperationRecord operation, Placement expected, String instance, String boot) {
-        return takeover(operation.tenantId(), operation.sessionId(), expected, instance, boot, operation, false).placement();
+        return takeover(operation.tenantId(), operation.sessionId(), expected, instance, boot, operation, false, false)
+                .placement();
     }
 
     @Transactional
@@ -214,8 +221,9 @@ public class JdbcHarnessPlacementStore
     }
 
     @Transactional
-    public Claim claim(String tenant, String session, Placement expected, String instance, String boot) {
-        return takeover(tenant, session, expected, instance, boot, null, true);
+    public Claim claim(String tenant, String session, Placement expected, String instance, String boot,
+            boolean pullHeld) {
+        return takeover(tenant, session, expected, instance, boot, null, true, pullHeld);
     }
 
     public List<Placement> findClaimCandidates(int limit) {
@@ -261,7 +269,7 @@ public class JdbcHarnessPlacementStore
     }
 
     private Claim takeover(String tenant, String session, Placement expected, String instance, String boot,
-            OperationRecord operation, boolean reserve) {
+            OperationRecord operation, boolean reserve, boolean pullHeld) {
         identity(instance);
         BrokerValues.requireShortId(boot, "harnessOwnerBootId");
         Placement current = lockEligible(tenant, session, operation);
@@ -307,11 +315,12 @@ public class JdbcHarnessPlacementStore
         long until = reserve ? now + CLAIM_RESERVATION_MILLIS : 0;
         JdbcHarnessRequestStore.expireOlderEpochs(jdbc, tenant, session, epoch);
         // A claim keeps the demand until its writer acquires; a push takeover answers it.
-        // No claim marks its placement pull-held yet: that waits until pull-held Turns no longer stream.
+        // Every takeover writes the marker, so a push takeover or a claim without the channel clears it.
         jdbc.update("UPDATE ma_session SET harness_instance_id = ?, harness_owner_boot_id = ?,"
                 + " harness_placement_epoch = ?, harness_placement_state = 'ACTIVE', harness_claim_reserved_until = ?,"
-                + " is_harness_pull_held = 0" + (reserve ? "" : ", harness_claim_requested_at = NULL")
-                + " WHERE tenant_id = ? AND session_id = ?", instance, boot, epoch, reserve ? until : null, tenant, session);
+                + " is_harness_pull_held = ?" + (reserve ? "" : ", harness_claim_requested_at = NULL")
+                + " WHERE tenant_id = ? AND session_id = ?", instance, boot, epoch, reserve ? until : null,
+                pullHeld ? 1 : 0, tenant, session);
         return new Claim(new Placement(tenant, session, current.workspaceId(), instance, boot, epoch, "ACTIVE"), until);
     }
 
