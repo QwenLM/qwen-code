@@ -661,7 +661,6 @@ tr:hover .frozenCell.selectedCell {
   line-height: 1.5;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  user-select: text;
   cursor: text;
 }
 

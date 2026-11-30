@@ -4482,7 +4482,7 @@ describe('EnhancedMarkdownTable', () => {
       ).toBeNull();
     });
 
-    it('renders and stays hoverable inside a shadow portal root', () => {
+    it('keeps the shadow portal tooltip open while a composed selection is active', () => {
       vi.useFakeTimers();
       const longText =
         'Shadow portal tooltips render in the shadow root and remain hoverable across the anchor gap.';
@@ -4529,10 +4529,36 @@ describe('EnhancedMarkdownTable', () => {
         portal.querySelector('[data-overflow-tooltip-content]'),
       ).not.toBeNull();
 
+      const textNode = body.firstChild!;
+      const composedRange = {
+        startContainer: textNode,
+        startOffset: 0,
+        endContainer: textNode,
+        endOffset: 6,
+      };
+      const getComposedRanges = vi.fn(() => [composedRange]);
+      vi.spyOn(document, 'getSelection').mockReturnValue({
+        isCollapsed: true,
+        rangeCount: 1,
+        getComposedRanges,
+      } as unknown as Selection);
+
       act(() => {
         body.parentElement!.dispatchEvent(
           new MouseEvent('pointerout', { bubbles: true }),
         );
+        vi.advanceTimersByTime(160);
+      });
+      expect(
+        portal.querySelector('[data-overflow-tooltip-content]'),
+      ).not.toBeNull();
+      expect(getComposedRanges).toHaveBeenCalledWith({
+        shadowRoots: [portal.getRootNode()],
+      });
+
+      getComposedRanges.mockReturnValue([]);
+      act(() => {
+        document.dispatchEvent(new Event('selectionchange'));
         vi.advanceTimersByTime(160);
       });
       expect(

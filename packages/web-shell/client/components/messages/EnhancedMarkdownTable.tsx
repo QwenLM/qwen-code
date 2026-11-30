@@ -360,8 +360,26 @@ function hasSelectionInside(container: HTMLElement | null): boolean {
           root as ShadowRoot & { getSelection(): Selection | null }
         ).getSelection()
       : null;
-  const selection = shadowSelection ?? document.getSelection();
-  if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+  const selection = shadowSelection ?? container.ownerDocument.getSelection();
+  if (!selection) return false;
+  if (root instanceof ShadowRoot && !shadowSelection) {
+    // WebKit reports a collapsed document selection for selected shadow text.
+    const range = (
+      selection as Selection & {
+        getComposedRanges?: (options: {
+          shadowRoots: ShadowRoot[];
+        }) => StaticRange[];
+      }
+    ).getComposedRanges?.({ shadowRoots: [root] })[0];
+    if (range) {
+      const { startContainer, startOffset, endContainer, endOffset } = range;
+      return (
+        (startContainer !== endContainer || startOffset !== endOffset) &&
+        (container.contains(startContainer) || container.contains(endContainer))
+      );
+    }
+  }
+  if (selection.isCollapsed || selection.rangeCount === 0) {
     return false;
   }
   const { anchorNode, focusNode } = selection;
@@ -1826,7 +1844,7 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
               onMouseDown={(event) => event.stopPropagation()}
             >
               <div
-                className={styles.overflowTooltipBody}
+                className={`${styles.overflowTooltipBody} select-text`}
                 data-overflow-tooltip-content
               >
                 {active.content}
