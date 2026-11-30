@@ -1779,7 +1779,10 @@ jobs:
       # The arms need a server and its share tree. The hosted leg installs
       # them; a pool host stages the pinned image's binaries instead, never
       # its libc (#14416 and the fs.aio-nr budget), and passes the staged
-      # basedir and messages directory through the mysqld wrapper.
+      # basedir and messages directory through the mysqld wrapper. The image
+      # also bakes in absolute defaults the pool host has no directory for:
+      # secure-file-priv aborts every server start, and the mandatory
+      # reference-cache component is looked up under plugin-dir.
       - name: 'Install MySQL binaries for the failover E2E'
         id: 'failover_prerequisites'
         timeout-minutes: 10
@@ -1797,6 +1800,9 @@ jobs:
           smoke_data="${root}/smoke"
           cleanup() {
             docker rm --force "${container}" >/dev/null 2>&1 || true
+            if [ -n "${smoke_pid:-}" ]; then
+              kill "${smoke_pid}" >/dev/null 2>&1 || true
+            fi
             rm -rf -- "${smoke_data}"
           }
           trap cleanup EXIT
@@ -1807,6 +1813,11 @@ jobs:
           docker cp -L "${container}:/usr/sbin/mysqld" "${root}/usr/sbin/mysqld"
           docker cp "${container}:/usr/share/mysql-8.4" "${root}/usr/share/"
           docker cp "${container}:/usr/lib64/mysql/private" "${root}/usr/lib64/mysql/"
+          # mysqld names this component in a built-in URN, so every start
+          # loads it. Stage just that object, not the 20 MiB plugin tree.
+          mkdir -p "${root}/usr/lib64/mysql/plugin"
+          docker cp -L "${container}:/usr/lib64/mysql/plugin/component_reference_cache.so" \
+            "${root}/usr/lib64/mysql/plugin/component_reference_cache.so"
           docker cp -L "${container}:/usr/lib64/libaio.so.1" "${root}/lib/libaio.so.1"
           test -f "${root}/usr/share/mysql-8.4/english/errmsg.sys"
           test -d "${root}/usr/share/mysql-8.4/charsets"
@@ -1818,6 +1829,8 @@ jobs:
           exec "${root}/usr/sbin/mysqld" "$@" \
             --basedir="${root}/usr" \
             --lc-messages-dir="${root}/usr/share/mysql-8.4" \
+            --plugin-dir="${root}/usr/lib64/mysql/plugin" \
+            --secure-file-priv=NULL \
             --innodb-use-native-aio=0
           EOF
           chmod +x "${root}/usr/bin/mysqld"
@@ -1829,6 +1842,27 @@ jobs:
           fi
           "${root}/usr/bin/mysqld" --no-defaults ${smoke_user[@]+"${smoke_user[@]}"} \
             --initialize-insecure --datadir="${smoke_data}"
+          # Initialization skips the secure-file-priv check, so only a real
+          # start proves the arms' server can come up on this host.
+          "${root}/usr/bin/mysqld" --no-defaults ${smoke_user[@]+"${smoke_user[@]}"} \
+            --datadir="${smoke_data}" --socket="${root}/smoke.sock" \
+            --skip-networking --mysqlx=0 \
+            --pid-file="${root}/smoke.pid" --log-error="${root}/smoke.err" &
+          smoke_pid=$!
+          for attempt in {1..60}; do
+            if "${root}/usr/bin/mysqladmin" --no-defaults \
+              --socket="${root}/smoke.sock" --user=root ping >/dev/null 2>&1; then
+              break
+            fi
+            if [[ "${attempt}" == '60' ]] || ! kill -0 "${smoke_pid}" 2>/dev/null; then
+              cat "${root}/smoke.err" >&2 || true
+              exit 1
+            fi
+            sleep 1
+          done
+          "${root}/usr/bin/mysqladmin" --no-defaults \
+            --socket="${root}/smoke.sock" --user=root shutdown
+          wait "${smoke_pid}"
           echo "${root}/usr/bin" >> "${GITHUB_PATH}"
       - name: 'Run managed PR-watch bound-session E2E'
         if: "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}"

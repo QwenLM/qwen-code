@@ -1342,14 +1342,33 @@ describe('Hosted real-process gates', () => {
     expect(step.run).toContain(
       'test -d "${root}/usr/share/mysql-8.4/charsets"',
     );
+    // mysqld carries a built-in URN for this component, so every start loads
+    // it from plugin-dir; staging just the object keeps the 20 MiB plugin
+    // tree (and its libc dependencies) off the host.
+    expect(step.run).toContain(
+      'docker cp -L "${container}:/usr/lib64/mysql/plugin/component_reference_cache.so"',
+    );
+    expect(step.run).toContain('--plugin-dir="${root}/usr/lib64/mysql/plugin"');
     expect(step.run).toContain('--basedir="${root}/usr"');
     expect(step.run).toContain(
       '--lc-messages-dir="${root}/usr/share/mysql-8.4"',
     );
+    // The image bakes in /var/lib/mysql-files, which a pool host lacks; the
+    // server aborts on it at start (not at --initialize-insecure), so the
+    // wrapper has to lift the restriction and the smoke has to really start.
+    expect(step.run).toContain('--secure-file-priv=NULL');
     expect(step.run).toContain('--innodb-use-native-aio=0');
     expect(step.run).toContain(
       '--initialize-insecure --datadir="${smoke_data}"',
     );
+    expect(step.run).toContain('--skip-networking --mysqlx=0');
+    expect(step.run).toContain(
+      '--socket="${root}/smoke.sock" --user=root ping',
+    );
+    expect(step.run).toContain(
+      '--socket="${root}/smoke.sock" --user=root shutdown',
+    );
+    expect(step.run).toContain('kill "${smoke_pid}"');
     expect(step.run).not.toMatch(/LD_LIBRARY_PATH[^\n]*GITHUB_ENV/);
     expect(job.steps.at(-1).name).toBe('Clean up Hosted failover resources');
     expect(job.steps.at(-1).if).toBe('${{ always() }}');
