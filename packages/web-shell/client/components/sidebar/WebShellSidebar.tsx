@@ -208,6 +208,10 @@ import {
   type ScheduledTaskSessionSection,
 } from './scheduled-task-session-groups';
 import {
+  partitionSessionsByColor,
+  SESSION_GROUP_COLORS,
+} from './sessionColorGroups';
+import {
   SESSION_LIST_PAGE_SIZE,
   SESSION_ORGANIZATION_FEATURE,
   SIDEBAR_SESSION_EXPAND_STEP,
@@ -634,21 +638,6 @@ export const DEFAULT_SESSION_ACTION_ITEMS: readonly WebShellSidebarSessionAction
 
 export const DEFAULT_INLINE_ACTION_ITEMS: readonly WebShellSidebarSessionInlineActionItem[] =
   [];
-
-/**
- * Palette order for the quick color-grouping buckets. Mirrors core's
- * `GROUP_COLOR_OPTIONS`; kept as a local constant so the client never imports
- * from core. Used both to order the color sections and as a fallback when the
- * daemon's color catalog has not loaded yet.
- */
-const SESSION_GROUP_COLORS: DaemonSessionGroupPresetColor[] = [
-  'red',
-  'orange',
-  'yellow',
-  'green',
-  'blue',
-  'purple',
-];
 
 type GroupEditorMode = 'create' | 'edit';
 
@@ -2472,6 +2461,7 @@ export function WebShellSidebar({
   const groupMenuRef = useRef<HTMLDivElement>(null);
   // Portal content and the More trigger may live in different DOM roots.
   const groupMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const groupMenuOpeningRef = useRef(false);
   const focusGroupMenuSelection = useCallback(() => {
     const items = Array.from(
       groupMenuRef.current?.querySelectorAll<HTMLButtonElement>(
@@ -2521,6 +2511,7 @@ export function WebShellSidebar({
     () =>
       searchOpen ||
       sessionMenuOpenRef.current ||
+      groupMenuOpeningRef.current ||
       groupMenu !== null ||
       deleteCandidate !== null ||
       actionSheetTarget !== null ||
@@ -5538,6 +5529,9 @@ export function WebShellSidebar({
       if (!canOrganizeSession(session, 'group')) return;
       const returnFocus = groupMenuTriggerRef.current;
       const parentMenu = anchorEl.closest<HTMLElement>('[role="menu"]');
+      // Selection unmounts this dropdown item; preserve its geometry up front.
+      const rect = anchorEl.getBoundingClientRect();
+      groupMenuOpeningRef.current = true;
       let groupCount = 0;
       try {
         const sessionActions = getSessionWorkspaceActions(session);
@@ -5550,9 +5544,12 @@ export function WebShellSidebar({
       } catch (err) {
         onError(err, t('sidebar.groupsLoadFailed'));
         return;
+      } finally {
+        groupMenuOpeningRef.current = false;
       }
-      if (!anchorEl.isConnected) return;
-      const rect = anchorEl.getBoundingClientRect();
+      // The More trigger keeps the session row alive after the parent menu closes.
+      if (returnFocus ? !returnFocus.isConnected : !anchorEl.isConnected)
+        return;
       const viewportWidth =
         typeof window === 'undefined'
           ? rect.right + GROUP_MENU_WIDTH
@@ -5750,11 +5747,11 @@ export function WebShellSidebar({
   );
 
   const sessionSections = useMemo<SessionSection[]>(() => {
+    const { colorSections, remainingSessions } = partitionSessionsByColor(
+      sourceScopedSessions,
+      organizationEnabled,
+    );
     const validGroupIds = new Set(groups.map((group) => group.id));
-    const sessionsByColor = new Map<
-      DaemonSessionGroupPresetColor,
-      DaemonSessionSummary[]
-    >();
     const sessionsByGroupId = new Map<string, DaemonSessionSummary[]>();
     const scheduledTaskSections = new Map<
       string,
@@ -5764,27 +5761,10 @@ export function WebShellSidebar({
       sessionsByGroupId.set(group.id, []);
     }
     const recentSessions: DaemonSessionSummary[] = [];
-    // Bucket the source-filtered catalog in one pass, pinned rows included:
-    // they are lifted into the Pinned section, but their group/color section
-    // must keep them, otherwise a section whose members are all pinned
-    // rendered `· 0`, indistinguishable from lost memberships (#10391).
-    // One pass (instead of bucketing the unpinned rows first and appending
-    // the pinned ones) preserves the daemon catalog order — pinned rows sort
-    // first there — so a pinned member is never pushed behind its section's
-    // preview limit by rows it sorts ahead of.
-    for (const session of sourceScopedSessions) {
-      // Color takes precedence: the picker keeps color and group mutually
-      // exclusive, but stay defensive if a store somehow carries both.
-      if (
-        organizationEnabled &&
-        session.color &&
-        SESSION_GROUP_COLORS.includes(session.color)
-      ) {
-        const bucket = sessionsByColor.get(session.color) ?? [];
-        bucket.push(session);
-        sessionsByColor.set(session.color, bucket);
-        continue;
-      }
+    // Color partitioning and this pass both preserve catalog order, pinned rows
+    // included. Pinned members still count in their color/group section even
+    // when the rows are lifted into the Pinned section (#10391).
+    for (const session of remainingSessions) {
       const groupSessions =
         session.groupId && validGroupIds.has(session.groupId)
           ? sessionsByGroupId.get(session.groupId)
@@ -5808,11 +5788,9 @@ export function WebShellSidebar({
     const sections: SessionSection[] = [];
     // Color buckets first, in palette order; only render non-empty ones so the
     // sidebar never shows six empty color headers.
-    for (const color of SESSION_GROUP_COLORS) {
-      const colorSessions = sessionsByColor.get(color);
-      if (!colorSessions || colorSessions.length === 0) continue;
+    for (const { id, color, sessions: colorSessions } of colorSections) {
       sections.push({
-        id: `color:${color}`,
+        id,
         kind: 'color',
         label: t(`sidebar.groupColor.${color}`),
         countLabel: String(colorSessions.length),

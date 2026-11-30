@@ -2350,6 +2350,105 @@ describe('WorkspaceSection pinned group members (issue #10391)', () => {
     } as unknown as DaemonClient;
   }
 
+  it('renders color sections before named groups without duplicating members', async () => {
+    renderSection({
+      client: makeOrganizationClient([
+        {
+          sessionId: 'red-member',
+          displayName: 'Red member',
+          groupId: 'design-group',
+          color: 'red',
+        },
+        {
+          sessionId: 'named-member',
+          displayName: 'Named member',
+          groupId: 'design-group',
+          color: null,
+        },
+        {
+          sessionId: 'blue-pinned-member',
+          displayName: 'Blue pinned member',
+          groupId: null,
+          color: 'blue',
+          isPinned: true,
+        },
+        {
+          sessionId: 'plain-session',
+          displayName: 'Plain session',
+          groupId: null,
+          color: null,
+        },
+      ] as Array<Partial<DaemonSessionSummary>>),
+      expanded: true,
+      organizationEnabled: true,
+      excludePinned: true,
+    });
+    await flush();
+
+    const red = container.querySelector<HTMLElement>(
+      'section[aria-label="Red"]',
+    );
+    const blue = container.querySelector<HTMLElement>(
+      'section[aria-label="Blue"]',
+    );
+    const named = container.querySelector<HTMLElement>(
+      'section[aria-label="Design"]',
+    );
+    const ungrouped = container.querySelector<HTMLElement>(
+      'section[aria-label="Ungrouped"]',
+    );
+    expect(red?.textContent).toContain('· 1');
+    expect(red?.textContent).toContain('Red member');
+    expect(blue?.textContent).toContain('· 1');
+    expect(blue?.textContent).toContain('Blue pinned member');
+    expect(named?.textContent).toContain('Named member');
+    expect(named?.textContent ?? '').not.toContain('Red member');
+    expect(ungrouped?.textContent).toContain('Plain session');
+    expect(ungrouped?.textContent ?? '').not.toContain('Red member');
+    expect(ungrouped?.textContent ?? '').not.toContain('Blue pinned member');
+    expect(
+      red!.compareDocumentPosition(named!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('collapses a color section without collapsing named groups', async () => {
+    renderSection({
+      client: makeOrganizationClient([
+        {
+          sessionId: 'red-member',
+          displayName: 'Red member',
+          color: 'red',
+        },
+        {
+          sessionId: 'named-member',
+          displayName: 'Named member',
+          groupId: 'design-group',
+        },
+      ] as Array<Partial<DaemonSessionSummary>>),
+      expanded: true,
+      organizationEnabled: true,
+    });
+    await flush();
+
+    const red = container.querySelector<HTMLElement>(
+      'section[aria-label="Red"]',
+    );
+    const toggle = red?.querySelector<HTMLButtonElement>(
+      'button[aria-expanded="true"]',
+    );
+    expect(toggle).toBeDefined();
+    await act(async () => {
+      toggle!.click();
+      await Promise.resolve();
+    });
+
+    expect(red?.textContent ?? '').not.toContain('Red member');
+    expect(
+      container.querySelector<HTMLElement>('section[aria-label="Design"]')
+        ?.textContent,
+    ).toContain('Named member');
+  });
+
   it('keeps pinned members in their group section and count', async () => {
     renderSection({
       client: makeOrganizationClient([

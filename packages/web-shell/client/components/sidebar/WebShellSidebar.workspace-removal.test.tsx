@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import {
   DaemonHttpError,
   type DaemonClient,
+  type DaemonSessionGroupCatalog,
   type DaemonSessionSummary,
   type DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
@@ -1098,6 +1099,84 @@ describe('WebShellSidebar session split action', () => {
     await ensureWorkspaceExpanded('project');
     expect(container.textContent).toContain('Untrusted target');
     expect(sessionAction('Untrusted target')).toBeUndefined();
+  });
+});
+
+describe('WebShellSidebar delayed session group menu', () => {
+  async function prepareDelayedGroupMenu(): Promise<{
+    resolveGroups: (catalog: DaemonSessionGroupCatalog) => void;
+    trigger: HTMLButtonElement;
+  }> {
+    const organizationCapabilities = {
+      ...capabilities,
+      features: [...capabilities.features, 'session_organization'],
+    };
+    connection.capabilities = organizationCapabilities;
+    workspace.capabilities = organizationCapabilities;
+    active.sessions.push({
+      sessionId: 'delayed-group-session',
+      workspaceCwd: '/tmp/project',
+      displayName: 'Delayed group session',
+    });
+    renderSidebar({ sessionActions: { items: ['group'] } });
+    await ensureWorkspaceExpanded('project');
+
+    let resolveGroups!: (catalog: DaemonSessionGroupCatalog) => void;
+    workspaceActions.listSessionGroups.mockReset();
+    workspaceActions.listSessionGroups.mockReturnValue(
+      new Promise<DaemonSessionGroupCatalog>((resolve) => {
+        resolveGroups = resolve;
+      }),
+    );
+    const item = await openSessionMenuItem('Delayed group session', 'Group');
+    vi.spyOn(item, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(100, 100, 80, 32),
+    );
+    const trigger = sessionAction('Delayed group session');
+    expect(trigger).toBeDefined();
+    await act(async () => {
+      click(item);
+      await Promise.resolve();
+    });
+    // Let Radix finish closing and removing the parent dropdown item.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    expect(item.isConnected).toBe(false);
+    return { resolveGroups, trigger: trigger! };
+  }
+
+  it('opens at the saved anchor after the parent item unmounts', async () => {
+    const { resolveGroups } = await prepareDelayedGroupMenu();
+
+    await act(async () => {
+      resolveGroups({ groups: [], colorOptions: ['red'] });
+      await Promise.resolve();
+    });
+
+    const menu = document.querySelector<HTMLElement>(
+      '[data-web-shell-session-group-menu]',
+    );
+    expect(menu).not.toBeNull();
+    expect(menu?.style.top).toBe('100px');
+    expect(menu?.textContent).toContain('Red');
+  });
+
+  it('does not open a stale picker after the session row disappears', async () => {
+    const { resolveGroups, trigger } = await prepareDelayedGroupMenu();
+    // Simulate the row lifecycle boundary directly instead of relying on a
+    // catalog mock's retained render snapshot.
+    trigger.closest<HTMLElement>('[class*="sessionRow"]')?.remove();
+    expect(trigger.isConnected).toBe(false);
+
+    await act(async () => {
+      resolveGroups({ groups: [], colorOptions: ['red'] });
+      await Promise.resolve();
+    });
+
+    expect(
+      document.querySelector('[data-web-shell-session-group-menu]'),
+    ).toBeNull();
   });
 });
 
