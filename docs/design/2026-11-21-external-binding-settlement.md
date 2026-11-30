@@ -10,11 +10,17 @@ Historical EPHEMERAL bindings can block placement after their platform resource 
 
 Terminal retirement validates the saved provider, seed, request and handle identity structurally. The trusted host must independently reobserve the exact original allocation as terminated. Existing workspace-wide idle, ownership, version, slot and storage fences remain in place.
 
+Historical developer-process-group Workers saved their managed extension configuration in the version 1 handle. Terminal validation accepts that saved shape and checks the original configuration without rebuilding the boot. Their public Shell Sessions may remain attached when the existing workspace-wide idle checks pass.
+
+Terminal settlement of a LOST original requires registered EPHEMERAL storage and verified termination. The broker's normal LOST recovery continues to own durable storage and any original that still has a live operation claim.
+
 Never-allocated cancellation is separate. Under the same allocation mutex the host persists an immutable REJECTED cancellation tombstone for the exact original request. Every later allocation checks that tombstone before contacting the platform. An existing allocation receipt, including an unknown result, prevents cancellation.
 
 MAS accepts a trusted cancellation verifier, not client evidence. It checks OWNER, registered EPHEMERAL storage, exact workspace and binding generations/version, PROVISIONING or RECOVERY_BLOCKED state, no lease, no attestation, no live binding operation, no runtime-session/tool history and no storage holder owned by this binding. It releases only the original binding and its exact slot. A newer binding/slot, foreign holder, workspace state and business sessions remain unchanged.
 
-Both paths store immutable, distinct proof types in the existing WORKSPACE_RETIREMENT audit. Cancellation uses a version 2 plan and NEVER_ALLOCATED_AND_CANCELLED proof; it never fabricates a Sandbox or Terminated observation. No schema migration is needed. Host tombstone commit precedes MAS release; failure between commits safely leaves the request cancelled and supports retry.
+Cancellation keeps the Workspace ACTIVE and stores the version fenced on the original binding. Terminal retirement drains the Workspace until the trusted host records retirement of the original allocation and resumes it.
+
+Both paths store immutable, distinct proof types in the existing WORKSPACE_RETIREMENT audit. Cancellation uses a version 2 plan and NEVER_ALLOCATED_AND_CANCELLED proof; it never fabricates a Sandbox or Terminated observation. No schema migration is needed. Host tombstone commit precedes MAS release. After a failure between commits, the host re-observes the same tombstone with a fresh observation time and the original audit identity.
 
 ## Risks and validation
 
@@ -24,4 +30,4 @@ Focused regressions cover historical terminal identity without executable admiss
 
 ## Status
 
-Extracted for main with focused retirement/cancellation and provider regression coverage, adapted to the current raw storage and request identities. This revision received static inspection only; local tests, builds, typechecks and lint were not run. CI and host integration acceptance remain pending.
+Extracted for main with focused retirement, cancellation and provider regression coverage. Host integration acceptance is tracked with the PR verification results.

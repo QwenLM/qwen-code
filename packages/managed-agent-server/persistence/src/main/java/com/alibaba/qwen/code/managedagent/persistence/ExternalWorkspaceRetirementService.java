@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -59,7 +60,7 @@ public final class ExternalWorkspaceRetirementService {
             String auditId, String evidenceSha256) { }
     @FunctionalInterface
     public interface CancellationVerifier {
-        /** Durably fences the original host request against every future allocation attempt. */
+        /** Durably fences future allocation and re-observes the same tombstone on retry. */
         UnallocatedProof cancel(Identity identity);
     }
     public record CancellationReceipt(String retirementId, Identity identity, String state,
@@ -83,6 +84,7 @@ public final class ExternalWorkspaceRetirementService {
         RuntimeBindingRecord original = original(request);
         requireUnallocated(original);
         Identity identity = identity(request, original);
+        // The host serializes cancellation with platform allocation and commits the tombstone before returning proof.
         UnallocatedProof proof = Objects.requireNonNull(verifier, "Trusted cancellation verifier").cancel(identity);
         verifyCancellation(identity, proof);
         return transaction.execute(status -> {
@@ -100,8 +102,13 @@ public final class ExternalWorkspaceRetirementService {
             requireUnallocated(current);
             require(identity.equals(identity(request, current)));
             verifyCancellation(identity, proof);
-            RuntimeBindingRecord released = jdbc.execute((ConnectionCallback<RuntimeBindingRecord>) connection ->
-                    bindings.cancelUnallocatedExternal(connection, current));
+            RuntimeBindingRecord released;
+            try {
+                released = jdbc.execute((ConnectionCallback<RuntimeBindingRecord>) connection ->
+                        bindings.cancelUnallocatedExternal(connection, current));
+            } catch (IllegalStateException unavailable) {
+                throw blocked();
+            }
             operations.create(KIND, request.retirementId(), WorkspaceOperations.values(
                     "state", "RELEASED", "binding_id", current.getBindingId(),
                     "runtime_generation", current.getGeneration(), "storage_id", current.getRequest().getStorageId(),
@@ -118,12 +125,13 @@ public final class ExternalWorkspaceRetirementService {
                 && !binding.hasLiveOperationAt(Instant.now()));
     }
 
-    private void verifyCancellation(Identity identity, UnallocatedProof proof) {
+    private static void verifyCancellation(Identity identity, UnallocatedProof proof) {
+        Instant now = Instant.now();
         require(proof != null && identity.equals(proof.identity())
                 && "NEVER_ALLOCATED_AND_CANCELLED".equals(proof.state())
-                && proof.observedAt() != null && !proof.observedAt().isAfter(Instant.now().plusSeconds(5))
-                && Duration.between(proof.observedAt(), Instant.now()).compareTo(Duration.ofMinutes(2)) <= 0
-                && proof.auditId() != null && proof.auditId().matches("cancel-[0-9a-f-]{36}")
+                && proof.observedAt() != null && !proof.observedAt().isAfter(now.plusSeconds(5))
+                && Duration.between(proof.observedAt(), now).compareTo(Duration.ofMinutes(2)) <= 0
+                && proof.auditId() != null && proof.auditId().matches("cancel-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
                 && proof.evidenceSha256() != null && proof.evidenceSha256().matches("[0-9a-f]{64}"));
     }
 
@@ -202,7 +210,8 @@ public final class ExternalWorkspaceRetirementService {
             require(identity.equals(identity(request, current)));
             verifyProof(identity, proof);
             // placement、Workspace、Session/head 和 binding 的原生锁覆盖整个检查与提交，不留新准入空窗。
-            requireIdle(request);
+            requireIdle(request, ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(
+                    current.getRequest().getScope().getCapabilityDigest()));
             // The live provision/recovery lease on the binding itself is the
             // one refusal requireIdle does not cover; it must answer 409 like
             // the others, not surface as the repository's IllegalStateException.
@@ -309,17 +318,19 @@ public final class ExternalWorkspaceRetirementService {
                 binding.getProvisionSeed().getProvisionRequestId(), (String) binding.getResourceHandle().getValue().get("identity"));
     }
 
-    private void requireIdle(Request request) {
+    private void requireIdle(Request request, boolean historicalExtensionWorker) {
         requireNoOtherBinding(request, request.bindingId());
         var members = jdbc.query("SELECT session_id, session_kind, status, tool_profile, workspace_generation,"
                 + " workspace_storage_id FROM ma_session WHERE tenant_id = ? AND workspace_id = ? ORDER BY session_id FOR UPDATE",
                 (row, index) -> com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows.read(row),
                 request.tenantId(), request.workspaceId());
         for (var member : members) {
+            String profile = (String) member.get("tool_profile");
             require("PUBLIC".equals(member.get("session_kind"))
                     && List.of("ACTIVE", "CLOSED", "ARCHIVED", "DELETED").contains(member.get("status"))
-                    && List.of("none", WorkspaceToolProfiles.FILES, WorkspaceToolProfiles.EXTERNAL_FILES,
-                            WorkspaceToolProfiles.EXTERNAL_SHELL).contains(member.get("tool_profile"))
+                    && (List.of("none", WorkspaceToolProfiles.FILES, WorkspaceToolProfiles.EXTERNAL_FILES,
+                            WorkspaceToolProfiles.EXTERNAL_SHELL).contains(profile)
+                        || historicalExtensionWorker && WorkspaceToolProfiles.isPublicShell(profile))
                     && member.get("workspace_generation") instanceof Number generation
                     && generation.longValue() == request.workspaceGeneration()
                     && request.workspaceId().equals(member.get("workspace_storage_id")));

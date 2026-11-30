@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
@@ -535,8 +536,10 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                             .anyMatch(part -> part.isEmpty() || part.equals(".") || part.equals(".."))) {
                 throw conflict();
             }
-            validateHandleFields(request, seed, binding.getResourceHandle());
-            if (!(binding.getResourceHandle().getValue().get("identity") instanceof String identity)
+            var handle = binding.getResourceHandle();
+            validateHandleFields(request, seed, handle);
+            if (!hasHistoricalHandleShape(request, handle)
+                    || !(handle.getValue().get("identity") instanceof String identity)
                     || !identity.matches("[0-9a-f]{64}")) {
                 throw conflict();
             }
@@ -547,6 +550,25 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         if (binding.getLease() != null
                 && !seed.matches(binding.getLease())) {
             throw conflict();
+        }
+    }
+
+    private static boolean hasHistoricalHandleShape(RuntimeProvisionRequest request, RuntimeResourceHandle handle) {
+        var values = handle.getValue();
+        if (values.size() == 4) {
+            return true;
+        }
+        if (values.size() != 5 || !ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(
+                request.getScope().getCapabilityDigest())
+                || !(values.get("managedExtensions") instanceof Map<?, ?> extensions)
+                || !(extensions.get("cacheDirectory") instanceof String cacheDirectory)) {
+            return false;
+        }
+        try {
+            return ManagedExtensionExecutionProfile.configuration(request.getScope().getCapabilityDigest(),
+                    cacheDirectory, null).equals(extensions);
+        } catch (IllegalArgumentException invalidConfiguration) {
+            return false;
         }
     }
 
@@ -606,7 +628,7 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     private void validateHandle(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle handle, Map<String, Object> boot) {
         validateHandleFields(request, seed, handle);
-        if (!identity(request, boot).equals(handle.getValue().get("identity"))) {
+        if (handle.getValue().size() != 4 || !identity(request, boot).equals(handle.getValue().get("identity"))) {
             throw conflict();
         }
     }
@@ -614,7 +636,6 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     private void validateHandleFields(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle handle) {
         if (!supportsStartupRecovery(handle) || handle.getVersion() != handleVersion(request)
-                || handle.getValue().size() != 4
                 || !providerId.equals(handle.getValue().get("providerId"))
                 || !seed.getProvisionRequestId().equals(handle.getValue().get("provisionRequestId"))) {
             throw conflict();

@@ -10,11 +10,17 @@
 
 终态退役只对已保存的 provider、seed、request 与 handle 身份做结构校验。可信宿主必须独立重新观察原始分配确已终止。现有整个工作区的空闲、归属、版本、slot 和存储约束保持有效。
 
+历史 developer-process-group Worker 把扩展配置保存在 version 1 handle 中。终态校验接受这种已保存的结构，检查原始配置，无需重建 boot。这些 Worker 的公共 Shell 会话通过现有工作区空闲检查后，可保留会话及其 Workspace 归属。
+
+结清 LOST 原绑定需要登记为 EPHEMERAL 的存储及已核实的终止证明。持久存储和仍持有活动操作租约的原绑定继续由 Broker 的常规 LOST 恢复流程处理。
+
 从未分配的取消是独立路径。宿主在同一分配互斥锁下，为精确原请求持久写入不可变 REJECTED 取消墓碑。所有后续分配在调用平台前先检查墓碑。已有任何分配回执（包括结果未知）均拒绝取消。
 
 MAS 接受可信取消验证器，不接受客户端证据。检查 OWNER、已注册 EPHEMERAL 存储、精确工作区及绑定代次与版本、PROVISIONING 或 RECOVERY_BLOCKED 状态、无 lease、无 attestation、无存活绑定操作、无 runtime-session/tool 历史，且该绑定未占用存储。只释放原绑定及其精确 slot。较新绑定与 slot、其他绑定的 holder、工作区状态及业务会话保持不变。
 
-两条路径在既有 WORKSPACE_RETIREMENT 审计中保存不可变且独立的证明类型。取消使用 version 2 plan 和 NEVER_ALLOCATED_AND_CANCELLED 证明，不伪造 Sandbox 或 Terminated 观察。不新增 DDL。宿主墓碑先提交，MAS 再释放；两次提交之间失败会安全保留已取消请求，并支持重试。
+取消时工作区保持 ACTIVE，回执记录原绑定被围栏的版本。终态退役先暂停工作区，可信宿主记录原分配已退役后再恢复。
+
+两条路径在既有 WORKSPACE_RETIREMENT 审计中保存不可变且独立的证明类型。取消使用 version 2 plan 和 NEVER_ALLOCATED_AND_CANCELLED 证明，不伪造 Sandbox 或 Terminated 观察。不新增 DDL。宿主墓碑先提交，MAS 再释放。若两次提交之间失败，重试时宿主重新读取同一墓碑，更新观察时间并保留原审计身份。
 
 ## 风险与验证
 
@@ -24,4 +30,4 @@ MAS 接受可信取消验证器，不接受客户端证据。检查 OWNER、已�
 
 ## 状态
 
-已提取到 main，保留退役/取消及 provider 的定向回归覆盖，并适配当前存储和请求的原始身份。本版本仅做静态检查，未运行本地测试、构建、类型检查或 lint；CI 和宿主集成验收待完成。
+已提取到 main，包含退役、取消及 provider 的定向回归覆盖。宿主集成验收随 PR 验证结果跟踪。

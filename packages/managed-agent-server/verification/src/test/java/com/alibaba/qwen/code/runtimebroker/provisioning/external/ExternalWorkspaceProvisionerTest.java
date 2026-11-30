@@ -539,6 +539,8 @@ class ExternalWorkspaceProvisionerTest {
                 Map.of("provisionRequestId", "other-request"),
                 Map.of("provider", Map.of("requestId", "other-request")),
                 Map.of("identity", "not-a-digest"),
+                Map.of("managedExtensions", Map.of("enabled", true, "mode", "developer-process-group",
+                        "cacheDirectory", "relative")),
                 Map.of("unexpected", "field"))) {
             var values = new LinkedHashMap<>(handle.getValue());
             values.putAll(change);
@@ -561,14 +563,16 @@ class ExternalWorkspaceProvisionerTest {
     }
 
     private static RuntimeBindingRecord historicalTerminalOriginal() {
+        var digest = ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST;
         var request = new RuntimeProvisionRequest(new RuntimeScope(TENANT, ALIAS, "1", MOUNT,
-                "sha256:" + "c".repeat(64), "workspace"), null, ExternalWorkspaceProvisioner.KIND, ALIAS);
+                digest, "workspace"), null, ExternalWorkspaceProvisioner.KIND, ALIAS);
         var seed = RuntimeProvisionSeed.create("binding-a", 1);
         // The original digest is opaque here; the retirement service must demand
         // an independent match against the trusted host's persisted launch.
         var handle = new RuntimeResourceHandle(ExternalWorkspaceProvisioner.KIND, 1, Map.of(
                 "providerId", PROVIDER, "provisionRequestId", seed.getProvisionRequestId(),
-                "identity", "a".repeat(64), "provider", Map.of("requestId", seed.getProvisionRequestId())));
+                "identity", "a".repeat(64), "provider", Map.of("requestId", seed.getProvisionRequestId()),
+                "managedExtensions", ManagedExtensionExecutionProfile.configuration(digest, "/var/cache/extensions", null)));
         var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create(RecordingClient.ENDPOINT),
                 seed.getToken(), seed.getLeaseId(), seed.getEpoch());
         return draining(request, seed, handle, lease, false).withState(

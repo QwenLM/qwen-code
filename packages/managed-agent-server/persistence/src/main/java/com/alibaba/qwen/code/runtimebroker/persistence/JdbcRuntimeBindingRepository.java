@@ -20,7 +20,6 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
-import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
@@ -1428,7 +1427,7 @@ public final class JdbcRuntimeBindingRepository
         return selectSlot(connection, requestKey, forUpdate, 0);
     }
 
-    private static Slot selectSlot(Connection connection, String requestKey,
+    static Slot selectSlot(Connection connection, String requestKey,
             boolean forUpdate, int timeoutSeconds) throws SQLException {
         String sql = "SELECT tenant_id, workspace_id, "
                 + "workspace_generation, canonical_cwd, capability_digest, "
@@ -1497,207 +1496,14 @@ public final class JdbcRuntimeBindingRepository
         throw new IllegalStateException("Resident retirement is no longer supported");
     }
 
-    /** 平台已证明实例终止后结清 external binding；历史记录可保留，活动执行不可退役。 */
     public RuntimeBindingRecord retireUnacquiredExternal(Connection connection,
             RuntimeBindingRecord expected) throws SQLException {
-        RuntimeBindingRecord current = lockActiveForRetirement(
-                connection, expected);
-        Instant now = JdbcRepositorySupport.databaseNowPrecise(connection);
-        if (!WorkspaceExecutionProfile.isExternalWorkspaceRetirementRequest(
-                    current.getRequest())
-                || !"workspace".equals(
-                        current.getRequest().getScope().getIsolationClass())
-                || current.getVersion() != expected.getVersion()
-                || current.isDrainRequested()
-                || current.hasLiveOperationAt(now)
-                || current.getState()
-                        != RuntimeBindingRecord.State.PROVISIONING
-                        && current.getState()
-                                != RuntimeBindingRecord.State.RECOVERY_BLOCKED
-                        && current.getState()
-                                != RuntimeBindingRecord.State.READY
-                        && current.getState()
-                                != RuntimeBindingRecord.State.LOST) {
-            throw new IllegalStateException(
-                    "Original terminated external binding is unavailable");
-        }
-        for (String table : List.of("ma_runtime_session", "ma_tool_execution")) {
-            String nonterminal = "ma_runtime_session".equals(table)
-                    ? " AND session_state NOT IN ('RELEASED', 'FAILED')"
-                    : " AND execution_state NOT IN ('SETTLED', 'ABANDONED')";
-            try (var statement = connection.prepareStatement(
-                    "SELECT binding_id FROM " + table
-                            + " WHERE binding_id = ?"
-                            + " AND runtime_generation = ?" + nonterminal
-                            + " LIMIT 1 FOR UPDATE")) {
-                JdbcRepositorySupport.setIdentity(
-                        statement, 1, current.getBindingId());
-                statement.setLong(2, current.getGeneration());
-                try (var rows = statement.executeQuery()) {
-                    if (rows.next()) {
-                        throw new IllegalStateException(
-                                "Original runtime has nonterminal execution");
-                    }
-                }
-            }
-        }
-        byte[] storageOwnerKey;
-        try (var statement = connection.prepareStatement(
-                "SELECT physical_id, storage_kind FROM ma_storage WHERE tenant_id = ? AND storage_id = ?")) {
-            JdbcRepositorySupport.setIdentity(
-                    statement, 1, current.getRequest().getScope().getTenantId());
-            JdbcRepositorySupport.setIdentity(
-                    statement, 2, current.getRequest().getStorageId());
-            try (var rows = statement.executeQuery()) {
-                if (!rows.next()) {
-                    throw new IllegalStateException(
-                            "Workspace storage registration is unavailable");
-                }
-                storageOwnerKey = rows.getBytes(1);
-                if (current.getState() == RuntimeBindingRecord.State.LOST
-                        && !"EPHEMERAL".equals(rows.getString("storage_kind"))) {
-                    throw new IllegalStateException("Lost external retirement requires ephemeral storage");
-                }
-            }
-        }
-        try (var statement = connection.prepareStatement(
-                "SELECT holder_id, binding_id, runtime_generation, runtime_session_id,"
-                        + " maintenance_id, maintenance_generation"
-                        + " FROM ma_storage_owner WHERE physical_id = ? FOR UPDATE")) {
-            statement.setBytes(1, storageOwnerKey);
-            try (var rows = statement.executeQuery()) {
-                if (!rows.next()) {
-                    throw new IllegalStateException(
-                            "Workspace owner is unavailable");
-                }
-                boolean emptyOwner = rows.getObject("holder_id") == null
-                        && rows.getObject("binding_id") == null
-                        && rows.getObject("runtime_generation") == null
-                        && rows.getObject("runtime_session_id") == null;
-                boolean exactOwner = rows.getObject("holder_id") != null
-                        && current.getBindingId().equals(rows.getString("binding_id"))
-                        && rows.getObject("runtime_generation") != null
-                        && current.getGeneration() == rows.getLong("runtime_generation");
-                if (rows.getObject("maintenance_id") != null
-                        || rows.getObject("maintenance_generation") != null
-                        || !emptyOwner && !exactOwner) {
-                    throw new IllegalStateException(
-                            "Workspace owner does not match terminated binding");
-                }
-            }
-        }
-        try (var statement = connection.prepareStatement(
-                "UPDATE ma_storage_owner SET holder_id = NULL,"
-                        + " binding_id = NULL, runtime_generation = NULL,"
-                        + " runtime_session_id = NULL"
-                        + " WHERE physical_id = ? AND ((binding_id = ?"
-                        + " AND runtime_generation = ?) OR (holder_id IS NULL"
-                        + " AND binding_id IS NULL AND runtime_generation IS NULL"
-                        + " AND runtime_session_id IS NULL))")) {
-            statement.setBytes(1, storageOwnerKey);
-            JdbcRepositorySupport.setIdentity(
-                    statement, 2, current.getBindingId());
-            statement.setLong(3, current.getGeneration());
-            if (statement.executeUpdate() != 1) {
-                throw new IllegalStateException(
-                        "Terminated workspace owner changed");
-            }
-        }
-        RuntimeBindingRecord released =
-                current.withState(
-                                RuntimeBindingRecord.State.RELEASED,
-                                null,
-                                now)
-                        .withDrainRequested(true, now)
-                        .withOperation(
-                                null, null,
-                                current.getOperationGeneration() + 1)
-                        .withVersion(current.getVersion() + 1);
-        updateBinding(connection, released);
-        try (var statement = connection.prepareStatement(
-                "UPDATE ma_runtime_slot"
-                        + " SET active_binding_id = NULL"
-                        + " WHERE request_id = ?"
-                        + " AND active_binding_id = ?"
-                        + " AND last_generation = ?")) {
-            JdbcRepositorySupport.setIdentity(
-                    statement, 1, JdbcRepositorySupport.requestKey(
-                            current.getRequest()));
-            JdbcRepositorySupport.setIdentity(
-                    statement, 2, current.getBindingId());
-            statement.setLong(3, current.getGeneration());
-            if (statement.executeUpdate() != 1) {
-                throw new IllegalStateException(
-                        "Original external slot changed");
-            }
-        }
-        return released;
+        return ExternalRuntimeBindingSettlement.retireTerminated(connection, this, expected);
     }
 
-    /** Only called after a trusted host has durably cancelled this exact, never-allocated request. */
     public RuntimeBindingRecord cancelUnallocatedExternal(Connection connection,
             RuntimeBindingRecord expected) throws SQLException {
-        if (connection == null || connection.getAutoCommit() || expected == null) {
-            throw new IllegalArgumentException("An active transaction and binding are required");
-        }
-        lockPlacementDomain(connection, expected.getRequest().getScope().getTenantId(), 10);
-        String requestKey = JdbcRepositorySupport.requestKey(expected.getRequest());
-        Slot slot = selectSlot(connection, requestKey, true, 10);
-        if (slot == null) {
-            throw new IllegalStateException("Original slot is unavailable");
-        }
-        requireSlotIdentity(slot, expected.getRequest());
-        RuntimeBindingRecord current = selectById(connection, expected.getBindingId(), true, 10);
-        Instant now = JdbcRepositorySupport.databaseNowPrecise(connection);
-        if (current == null || !current.sameIdentity(expected) || current.getVersion() != expected.getVersion()
-                || !WorkspaceExecutionProfile.isExternalWorkspaceRetirementRequest(current.getRequest())
-                || current.isDrainRequested() || current.getLease() != null || current.getAttestationGeneration() != 0
-                || current.hasLiveOperationAt(now)
-                || current.getState() != RuntimeBindingRecord.State.PROVISIONING
-                        && current.getState() != RuntimeBindingRecord.State.RECOVERY_BLOCKED
-                || slot.lastGeneration < current.getGeneration()
-                || !current.getBindingId().equals(slot.activeBindingId) && slot.lastGeneration <= current.getGeneration()) {
-            throw new IllegalStateException("Original unallocated binding changed");
-        }
-        for (String table : List.of("ma_runtime_session", "ma_tool_execution")) {
-            // Never allocated means no execution history at all, including terminal history.
-            try (var statement = connection.prepareStatement("SELECT binding_id FROM " + table
-                    + " WHERE binding_id = ? LIMIT 1 FOR UPDATE")) {
-                JdbcRepositorySupport.setIdentity(statement, 1, current.getBindingId());
-                try (var rows = statement.executeQuery()) {
-                    if (rows.next()) {
-                        throw new IllegalStateException("Unallocated binding has execution history");
-                    }
-                }
-            }
-        }
-        try (var statement = connection.prepareStatement(
-                "SELECT o.binding_id FROM ma_storage s JOIN ma_storage_owner o ON o.physical_id = s.physical_id"
-                        + " WHERE s.tenant_id = ? AND s.storage_id = ? AND s.storage_kind = 'EPHEMERAL' FOR UPDATE")) {
-            JdbcRepositorySupport.setIdentity(statement, 1, current.getRequest().getScope().getTenantId());
-            JdbcRepositorySupport.setIdentity(statement, 2, current.getRequest().getStorageId());
-            try (var rows = statement.executeQuery()) {
-                if (!rows.next() || current.getBindingId().equals(rows.getString(1))) {
-                    throw new IllegalStateException("Unallocated storage owner evidence is unavailable");
-                }
-            }
-        }
-        RuntimeBindingRecord released = current.withState(RuntimeBindingRecord.State.RELEASED, null, now)
-                .withDrainRequested(true, now).withOperation(null, null, current.getOperationGeneration() + 1)
-                .withVersion(current.getVersion() + 1);
-        updateBinding(connection, released);
-        if (current.getBindingId().equals(slot.activeBindingId)) {
-            try (var statement = connection.prepareStatement("UPDATE ma_runtime_slot SET active_binding_id = NULL"
-                    + " WHERE request_id = ? AND active_binding_id = ? AND last_generation = ?")) {
-                JdbcRepositorySupport.setIdentity(statement, 1, requestKey);
-                JdbcRepositorySupport.setIdentity(statement, 2, current.getBindingId());
-                statement.setLong(3, current.getGeneration());
-                if (statement.executeUpdate() != 1) {
-                    throw new IllegalStateException("Original unallocated slot changed");
-                }
-            }
-        }
-        return released;
+        return ExternalRuntimeBindingSettlement.cancelUnallocated(connection, this, expected);
     }
 
     public RuntimeBindingRecord findByIdInReadOnlySnapshot(Connection connection,
@@ -1816,7 +1622,7 @@ public final class JdbcRuntimeBindingRepository
         }
     }
 
-    private void updateBinding(Connection connection,
+    void updateBinding(Connection connection,
             RuntimeBindingRecord record) throws SQLException {
         updateBinding(connection, record, null, null);
     }
@@ -2125,7 +1931,7 @@ public final class JdbcRuntimeBindingRepository
         }
     }
 
-    private static void requireSlotIdentity(Slot slot,
+    static void requireSlotIdentity(Slot slot,
             RuntimeProvisionRequest request) {
         if (!slot.request.equals(request)) {
             throw new IllegalStateException(
@@ -2145,10 +1951,10 @@ public final class JdbcRuntimeBindingRepository
         }
     }
 
-    private static final class Slot {
+    static final class Slot {
         private final RuntimeProvisionRequest request;
-        private final long lastGeneration;
-        private final String activeBindingId;
+        final long lastGeneration;
+        final String activeBindingId;
 
         private Slot(RuntimeProvisionRequest request, long lastGeneration,
                 String activeBindingId) {
