@@ -2523,6 +2523,21 @@ function sqlString(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
+function longAnswerRuntimeSession(
+  port: number,
+  tenant: string,
+  sessionId: string,
+): string {
+  const runtimeSessionId = runMysql(
+    port,
+    `SELECT runtime_session_id FROM qwen_managed_agent.ma_runtime_session WHERE harness_session_id=${sqlString(sessionId)} AND tenant_id=${sqlString(tenant)} AND session_state NOT IN ('RELEASED','FAILED') ORDER BY last_active_at DESC LIMIT 1`,
+  );
+  if (!runtimeSessionId) {
+    throw new Error('First long-answer Turn left no Runtime binding');
+  }
+  return runtimeSessionId;
+}
+
 // Mirrors ManagedIdentityRef.encode (v1|arity|len:percent-encoded-component)
 // so probes can match the canonical owner_ref the server writes. Unreserved
 // octets pass through; everything else percent-encodes with uppercase hex.
@@ -4511,13 +4526,11 @@ try {
         );
       }
       if (bigOutput) {
-        originalRuntimeSessionId = runMysql(
+        originalRuntimeSessionId = longAnswerRuntimeSession(
           mysqlPort,
-          `SELECT runtime_session_id FROM qwen_managed_agent.ma_runtime_session WHERE ${sessionFilter} AND harness_session_id=${sqlString(session.id)}`,
+          tenant,
+          session.id,
         );
-        if (!originalRuntimeSessionId) {
-          throw new Error('First long-answer Turn left no Runtime binding');
-        }
         firstRuntimeHeartbeat = runtimeSessionHeartbeat(
           originalRuntimeSessionId,
         );

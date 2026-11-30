@@ -2929,6 +2929,37 @@ describe('managed-agent-server e2e runner', () => {
     expect(source).toContain('adoptedOriginalWorker: true');
   });
 
+  it('reads the active long-answer Runtime binding before failover', () => {
+    let query = '';
+    const queryResult = vi.fn(() => 'original-runtime');
+    const { longAnswerRuntimeSession } = load(
+      ['longAnswerRuntimeSession'],
+      'longAnswerRuntimeSession',
+      'sqlString',
+      'runMysql',
+    )(
+      (value) => `'${value.replaceAll("'", "''")}'`,
+      (_port, sql) => {
+        query = sql;
+        return queryResult();
+      },
+    );
+    expect(longAnswerRuntimeSession(3306, 'tenant', 'session')).toBe(
+      'original-runtime',
+    );
+    expect(query).toContain(
+      "harness_session_id='session' AND tenant_id='tenant'",
+    );
+    expect(query).not.toMatch(/\bsession_id=/);
+    expect(query).toContain(
+      "session_state NOT IN ('RELEASED','FAILED') ORDER BY last_active_at DESC LIMIT 1",
+    );
+    queryResult.mockReturnValueOnce('');
+    expect(() => longAnswerRuntimeSession(3306, 'tenant', 'session')).toThrow(
+      'First long-answer Turn left no Runtime binding',
+    );
+  });
+
   // The frozen control-plane arm proves #12952 Q2's binding half only if the
   // woken former Spring really tried its stale claim: without the general-log
   // witness every unchanged row would hold just as well after a wake that
