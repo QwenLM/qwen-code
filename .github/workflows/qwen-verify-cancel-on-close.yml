@@ -61,18 +61,13 @@ jobs:
     timeout-minutes: 8
     permissions:
       actions: 'write'
-      # Cancelling the run also cancels publish-verify, which is the only
-      # thing that would have finalized this round's `running` comment. The
-      # sweep therefore has to close it out itself, or a merged PR keeps
-      # advertising a verification that will never finish. Writes are
-      # confined to bot-authored comments carrying this run's own marker
-      # and a fixed literal body — no PR-controlled text is ever written.
-      issues: 'write'
+      issues: 'read'
       pull-requests: 'read'
     steps:
       - name: 'Cancel active verify runs for this PR'
         env:
           GH_TOKEN: '${{ github.token }}'
+          FINALIZE_IDS: '${{ runner.temp }}/verify-finalize-ids.txt'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
           PR_HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}'
           PR_HEAD_BRANCH: '${{ github.event.pull_request.head.ref }}'
@@ -91,37 +86,6 @@ jobs:
           # was reopened", so the read is retried like the producer's, and an
           # unreadable answer is annotated rather than passed off as a fact.
           # No retry may let a cancel proceed without a confirmed `closed`.
-          # Close out the `running` receipt this cancel orphaned. Scoped to
-          # a comment that is (a) bot-authored, (b) starts with the verify
-          # marker, (c) carries THIS run id and the running marker in its
-          # header block. The replacement body is a fixed literal.
-          finalize_running_comment() {
-            local rid="$1" cid body
-            [ -n "${VERIFY_BOT_LOGIN:-}" ] || return 0
-            cid="$(
-              gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
-                --method GET --paginate -F per_page=100 |
-                jq -rs --arg bot "$VERIFY_BOT_LOGIN" \
-                  --arg m '<!-- qwen-triage:verify -->' \
-                  --arg s '<!-- qwen-triage:verify-state=running -->' \
-                  --arg run "<!-- qwen-triage:verify-run=${rid} -->" \
-                  '[.[][] | select((.body | startswith($m)) and .user.login == $bot)
-                    | select(.body | split("\n\n")[0] | split("\n") | any(.[]; . == $s) and any(.[]; . == $run))
-                    | .id] | last // ""' 2>/dev/null || true
-            )"
-            [ -n "$cid" ] || return 0
-            body="$(printf '%s\n%s\n\n%s\n\n%s\n' \
-              '<!-- qwen-triage:verify -->' \
-              "<!-- qwen-triage:verify-run=${rid} -->" \
-              '**Sandboxed verification: ⚠️ incomplete — cancelled when the PR closed**' \
-              'The PR closed while this round was still running, so the round was cancelled and will not produce a report.')"
-            if gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${cid}" \
-              -f body="$body" >/dev/null 2>&1; then
-              echo "Finalized the running receipt ${cid} for cancelled run ${rid}."
-            else
-              echo "::warning::Could not finalize the running receipt ${cid} for run ${rid}."
-            fi
-          }
           check_pr_still_closed() {
             local st attempt
             for attempt in 1 2 3; do
@@ -276,6 +240,11 @@ jobs:
           skipped=0
           failed=0
           for rid in "${candidate_ids[@]}"; do
+            # Every candidate is a finalization candidate: a round that
+            # ended by ANY means (this sweep, a hand cancel, a dead runner,
+            # an earlier sweep that died) took publish-verify down with it.
+            # The finalize step is a no-op unless a running receipt exists.
+            printf '%s\n' "$rid" >> "$FINALIZE_IDS"
             # Defence in depth: confirm the run belongs to qwen-triage.yml, is
             # not already completed, and predates this close event.
             if ! run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" 2>/dev/null)"; then
@@ -317,7 +286,7 @@ jobs:
             err_file="$(mktemp)"
             # The cancel is the one action this workflow exists to perform, and
             # `closed` fires once — a single transient 500 would leak the round
-            # for good. Retry bounded (job timeout is 5 min); 409 stays terminal.
+            # for good. Retry bounded (job timeout is 8 min); 409 stays terminal.
             cancel_outcome='failed'
             for attempt in 1 2 3; do
               if gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/cancel" >/dev/null 2>"$err_file"; then
@@ -339,28 +308,43 @@ jobs:
             # 06:30:54Z, run still in_progress 2.5 min later; force-cancel
             # landed within 45 s.
             if [ "$cancel_outcome" = 'cancelled' ]; then
-              sleep 3
-              st="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" --jq '.status' 2>/dev/null || true)"
-              if [ "$st" != 'completed' ]; then
-                echo "Run ${rid} did not terminate on the plain cancel (status='${st:-unreadable}'); escalating to force-cancel."
-                if gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/force-cancel" >/dev/null 2>"$err_file"; then
-                  sleep 3
-                  st="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" --jq '.status' 2>/dev/null || true)"
+              # An accepted cancel is NOT evidence, and neither is a single
+              # early read: force-cancel was measured taking up to 45 s to
+              # land. Poll to a bounded deadline; an unreadable status is a
+              # retry, never a verdict.
+              force_ok=true
+              st=''
+              for probe in 1 2 3 4 5 6 7 8; do
+                sleep 5
+                st="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" --jq '.status' 2>/dev/null || true)"
+                [ "$st" = 'completed' ] && break
+                if [ "$probe" = 1 ]; then
+                  echo "Run ${rid} still '${st:-unreadable}' after the plain cancel; escalating to force-cancel."
+                  if ! gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/force-cancel" >/dev/null 2>"$err_file"; then
+                    force_ok=false
+                    echo "::warning::force-cancel was REFUSED for run ${rid}: $(head -n 1 "$err_file")"
+                    echo "force-cancel refused for run ${rid}: $(head -n 1 "$err_file")" >> "$GITHUB_STEP_SUMMARY"
+                    break
+                  fi
                 fi
-                if [ "$st" != 'completed' ]; then
-                  cancel_outcome='stuck'
-                fi
+              done
+              if [ "$force_ok" != true ]; then
+                cancel_outcome='refused'
+              elif [ "$st" != 'completed' ]; then
+                cancel_outcome='stuck'
               fi
             fi
             case "$cancel_outcome" in
               cancelled)
                 echo "Cancelled verify run ${rid} for closed PR #${PR_NUMBER}."
                 cancelled=$((cancelled + 1))
-                finalize_running_comment "$rid"
                 ;;
               stuck)
-                echo "::warning::Run ${rid} accepted both cancel and force-cancel but is still not completed; it may keep running."
+                echo "::warning::Run ${rid} accepted cancel and force-cancel but is still not completed after the poll deadline; it may keep running."
                 echo "Run ${rid} did not terminate after force-cancel; still not completed." >> "$GITHUB_STEP_SUMMARY"
+                failed=$((failed + 1))
+                ;;
+              refused)
                 failed=$((failed + 1))
                 ;;
               gone)
@@ -376,3 +360,69 @@ jobs:
           done
 
           echo "PR #${PR_NUMBER} closed: cancelled ${cancelled} active verify run(s) (checked ${#candidate_ids[@]}, skipped ${skipped}, failed ${failed})." >> "$GITHUB_STEP_SUMMARY"
+
+      # Separate step, separate identity: the receipt is authored by the
+      # review bot (Resolve PR posts it with CI_BOT_PAT), and GitHub refuses
+      # an edit of another identity's comment. The sweep above runs on
+      # github.token, so finalizing there would 403 on every receipt.
+      - name: 'Finalize running receipts for closed PR'
+        if: always()
+        env:
+          GH_TOKEN: '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT }}'
+          PR_NUMBER: '${{ github.event.pull_request.number }}'
+          VERIFY_BOT_LOGIN: "${{ vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot' }}"
+          FINALIZE_IDS: '${{ runner.temp }}/verify-finalize-ids.txt'
+          RUN_URL_BASE: '${{ github.server_url }}/${{ github.repository }}/actions/runs'
+        run: |-
+          set -euo pipefail
+          [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] || exit 0
+          [ -s "${FINALIZE_IDS:-/nonexistent}" ] || exit 0
+          [ -n "${VERIFY_BOT_LOGIN:-}" ] || exit 0
+          # ONE listing for the whole sweep, not one per cancelled run.
+          if ! comments_json="$(
+            gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+              --method GET --paginate -F per_page=100
+          )"; then
+            echo "::warning::Could not list comments to finalize running receipts."
+            echo "Could not list comments; running receipts were not finalized." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          finalized=0
+          while IFS= read -r rid; do
+            [[ "$rid" =~ ^[0-9]+$ ]] || continue
+            # Same header grammar as the producer and Source 2: markers only
+            # count before the first blank line, and only on a bot-owned body.
+            cid="$(
+              jq -rs --arg bot "$VERIFY_BOT_LOGIN" \
+                --arg m '<!-- qwen-triage:verify -->' \
+                --arg s '<!-- qwen-triage:verify-state=running -->' \
+                --arg run "<!-- qwen-triage:verify-run=${rid} -->" \
+                '[.[][] | select(((.body // "") | startswith($m)) and .user.login == $bot)
+                  | select((.body // "") | split("\n\n")[0] | split("\n") | any(.[]; . == $s) and any(.[]; . == $run))
+                  | .id] | last // ""' <<< "$comments_json"
+            )"
+            [ -n "$cid" ] || continue
+            body_file="$(mktemp)"
+            {
+              printf '%s\n' '<!-- qwen-triage:verify -->'
+              printf '%s\n' "<!-- qwen-triage:verify-run=${rid} -->"
+              printf '\n'
+              printf '**Sandboxed verification: ⚠️ incomplete — cancelled when the PR closed** - [workflow run](%s/%s)\n\n' "$RUN_URL_BASE" "$rid"
+              printf 'The PR closed while this round was still in flight, so the round was cancelled and will not produce a report.\n\n'
+              printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · PR 关闭时已取消</summary>\n\n'
+              printf 'PR 关闭时本轮仍在进行，因此该轮已被取消，不会再产出报告。\n\n'
+              printf '</details>\n'
+            } > "$body_file"
+            if gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${cid}" \
+              -F body=@"$body_file" >/dev/null; then
+              echo "Finalized running receipt ${cid} for run ${rid}."
+              finalized=$((finalized + 1))
+            else
+              echo "::warning::Could not finalize running receipt ${cid} for run ${rid}."
+              echo "Could not finalize running receipt ${cid} (run ${rid})." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            rm -f "$body_file"
+          done < "$FINALIZE_IDS"
+          if [ "$finalized" -gt 0 ]; then
+            echo "Finalized ${finalized} running receipt(s) for closed PR #${PR_NUMBER}." >> "$GITHUB_STEP_SUMMARY"
+          fi
