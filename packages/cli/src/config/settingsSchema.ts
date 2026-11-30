@@ -1117,6 +1117,48 @@ const SETTINGS_SCHEMA = {
           },
         },
       },
+      sidebar: {
+        type: 'object',
+        label: 'Web Shell Sidebar',
+        category: 'UI',
+        requiresRestart: false,
+        default: {},
+        description:
+          'Which entries the Web Shell sidebar lists. Each switch hides only the sidebar button; the feature keeps running and its own commands and links still open the page.',
+        showInDialog: false,
+        properties: {
+          showPrWatches: {
+            type: 'boolean',
+            label: 'Show PR Watches Entry',
+            category: 'UI',
+            requiresRestart: false,
+            default: true,
+            description:
+              'List the PR watches entry in the Web Shell sidebar. Turning it off hides the button only — the watches keep running and /autofix-pr still opens the page.',
+            showInDialog: true,
+          },
+          showGoals: {
+            type: 'boolean',
+            label: 'Show Goals Entry',
+            category: 'UI',
+            requiresRestart: false,
+            default: true,
+            description:
+              'List the Goals entry in the Web Shell sidebar. Turning it off hides the button only — goals keep running and /goal still opens the page.',
+            showInDialog: true,
+          },
+          showArtifacts: {
+            type: 'boolean',
+            label: 'Show Artifacts Entry',
+            category: 'UI',
+            requiresRestart: false,
+            default: true,
+            description:
+              "List the Artifacts entry in the Web Shell sidebar. Turning it off hides the workspace artifact library button only — a session's own artifacts panel is unaffected.",
+            showInDialog: true,
+          },
+        },
+      },
       autoModeAcknowledged: {
         type: 'boolean',
         label: 'Auto Mode Acknowledged',

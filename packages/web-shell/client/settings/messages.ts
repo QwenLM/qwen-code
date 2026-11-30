@@ -337,6 +337,15 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.ui.showResponseTokensPerSecond': '显示回复 Tokens/秒',
   'settings.description.ui.showResponseTokensPerSecond':
     '模型流式输出时，在回复 token 计数旁显示实时的 tokens/秒估值。下个会话生效。',
+  'settings.label.ui.sidebar.showPrWatches': '显示 PR 监视入口',
+  'settings.description.ui.sidebar.showPrWatches':
+    '在 Web Shell 侧栏列出 PR 监视入口。关闭只隐藏按钮——监视继续运行，/autofix-pr 仍可打开该页面。',
+  'settings.label.ui.sidebar.showGoals': '显示目标入口',
+  'settings.description.ui.sidebar.showGoals':
+    '在 Web Shell 侧栏列出目标入口。关闭只隐藏按钮——目标继续运行，/goal 仍可打开该页面。',
+  'settings.label.ui.sidebar.showArtifacts': '显示产物入口',
+  'settings.description.ui.sidebar.showArtifacts':
+    '在 Web Shell 侧栏列出产物入口。关闭只隐藏工作区产物库按钮——会话自身的产物面板不受影响。',
   'settings.label.ui.showToolCallDetails': '显示工具调用详情',
   'settings.description.ui.showToolCallDetails':
     '内联显示工具的参数和结果。关闭后普通工具调用渲染为单行摘要；在虚拟化历史中点击摘要或按 Ctrl+O 可展开详情。审批提示、用户主动发起的 shell 命令和获得焦点的交互式 shell 保持展开。',
@@ -731,6 +740,16 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Показывать токены/сек ответа',
   'settings.description.ui.showResponseTokensPerSecond':
     'Пока модель стримит, рядом со счётчиком токенов ответа показывать оценку tokens/сек. Вступает в силу со следующей сессии.',
+  'settings.label.ui.sidebar.showPrWatches':
+    'Показывать пункт «Наблюдение за PR»',
+  'settings.description.ui.sidebar.showPrWatches':
+    'Показывать пункт «Наблюдение за PR» в боковой панели Web Shell. Выключение скрывает только кнопку — наблюдения продолжаются, а /autofix-pr по-прежнему открывает страницу.',
+  'settings.label.ui.sidebar.showGoals': 'Показывать пункт «Цели»',
+  'settings.description.ui.sidebar.showGoals':
+    'Показывать пункт «Цели» в боковой панели Web Shell. Выключение скрывает только кнопку — цели продолжают выполняться, а /goal по-прежнему открывает страницу.',
+  'settings.label.ui.sidebar.showArtifacts': 'Показывать пункт «Артефакты»',
+  'settings.description.ui.sidebar.showArtifacts':
+    'Показывать пункт «Артефакты» в боковой панели Web Shell. Выключение скрывает только кнопку библиотеки артефактов рабочей области — панель артефактов самой сессии не затрагивается.',
   'settings.label.ui.showToolCallDetails':
     'Показывать детали вызовов инструментов',
   'settings.description.ui.showToolCallDetails':
