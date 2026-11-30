@@ -1,4 +1,8 @@
 name: 'Qwen Triage'
+# Pin the target PR/issue number into the run's display_title so
+# qwen-verify-cancel-on-close.yml can attribute runs to their exact PR even
+# after GitHub clears or redirects `pull_requests` upon merge/close.
+run-name: 'Qwen Triage — PR/Issue #${{ github.event.pull_request.number || github.event.issue.number || inputs.number }}'
 
 on:
   issues:
@@ -92,8 +96,9 @@ jobs:
     # and each gh step pins GH_HOST plus a private GH_CONFIG_DIR (below) — so
     # it is safe on the persistent ECS pool whenever the trigger cannot carry
     # fork code into it:
-    # - pull_request_target keeps the canonical same-repo guard: a fork head
-    #   stays on hosted (ephemeral), an in-repo head uses ECS.
+    # - pull_request_target routes same-repo PRs and API-verified write-access
+    #   fork PRs (needs.precheck-pr.outputs.verified_write_permission == 'true')
+    #   to ECS; other fork heads stay on hosted.
     # - issue_comment (/triage, /tmux, /verify) and workflow_dispatch carry no
     #   github.event.pull_request payload at all, so the same-repo guard alone
     #   fell through to ubuntu-latest for EVERY command — the gate then sat in
@@ -103,7 +108,7 @@ jobs:
     # The job IS the write-permission check, so it cannot route on its own
     # output; downstream jobs (triage, tmux, verify) route on what it finds
     # instead.
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && ((github.event.pull_request && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == ''issue_comment'' || github.event_name == ''workflow_dispatch'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && ((github.event.pull_request && (github.event.pull_request.head.repo.full_name == github.repository || needs.precheck-pr.outputs.verified_write_permission == ''true'')) || github.event_name == ''issue_comment'' || github.event_name == ''workflow_dispatch'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     permissions:
       contents: 'read'
@@ -1427,12 +1432,41 @@ jobs:
             QWEN_ENV+=("OPENAI_MODEL=$OPENAI_MODEL")
           fi
 
+          # The agent streams its ENTIRE transcript to stdout and the runner
+          # scans every line for workflow commands. The legacy `##[cmd]` form
+          # matches ANYWHERE in the line (ActionCommand.TryParse uses IndexOf),
+          # so a tool result that merely QUOTES a file containing one gets
+          # executed. Observed on run 46283853224 (PR #18686): the verify agent
+          # read qwen-code-pr-review.yml, whose own comment carries a literal
+          # `## [add-matcher]${...}`, and the runner took the rest of the JSON
+          # line as a matcher path. `Unable to process command` sets
+          # CommandResult=Failed inside the runner, so that 59-minute round
+          # red the step despite exiting 0 with a merge-ready report, and the
+          # publisher announced "produced no report". Turn parsing off around
+          # the agent; the token is random per invocation so nothing the agent
+          # prints can guess it and resume parsing early.
+          # The space after `##` above is deliberate and load-bearing: writing
+          # the marker unbroken would make THIS comment the next trigger, since
+          # a later round quoting this file streams the literal straight back
+          # into the scanner. Run 46318837199 (PR #18700) red exactly that way
+          # on the first revision of this comment. Prose here names the marker
+          # with a space; only the executable lines below carry it unbroken.
+          stop_token="qwen-triage-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
+          echo "::stop-commands::${stop_token}"
           set +e
           timeout --kill-after=10s "${AGENT_BUDGET_M}m" runuser -u node -- env -i "${QWEN_ENV[@]}" "${QWEN_CMD[@]}" \
             --prompt "/triage ${NUMBER} --repo ${REPOSITORY}" \
             --output-format stream-json \
             | tee "$RUNNER_TEMP/triage-results/output.jsonl"
           EXIT_CODE=${PIPESTATUS[0]}
+          # Resume AFTER the status capture (printf clobbers PIPESTATUS, so
+          # resuming first would read its own status and report every timeout
+          # or crash as a clean run) and BEFORE anything else can exit, while
+          # errexit is still off. Lead with a newline: unlike `##[cmd]`, the
+          # `::token::` resume is only recognised at the start of a line, and
+          # `--kill-after` SIGKILLs the agent mid-write — an appended resume
+          # would be inert text, leaving parsing off for the rest of the job.
+          printf '\n::%s::\n' "$stop_token"
           set -e
 
           # Same `summary` output the action used to emit: the last result
@@ -2574,12 +2608,20 @@ jobs:
             QWEN_ENV+=("OPENAI_MODEL=$OPENAI_MODEL")
           fi
 
+          # Same containment as 'Run Qwen Triage' — see the rationale there.
+          # This lane reads PR-authored files too, so a quoted `##[cmd]` in
+          # its transcript would red the step the same way.
+          stop_token="qwen-tmux-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
+          echo "::stop-commands::${stop_token}"
           set +e
           timeout --kill-after=10s 20m runuser -u node -- env -i "${QWEN_ENV[@]}" "${QWEN_CMD[@]}" \
             --prompt "/tmux-real-user-testing ${PR_NUMBER} --repo ${REPOSITORY}" \
             --output-format stream-json \
             | tee "$RUNNER_TEMP/tmux-results/output.jsonl"
           EXIT_CODE=${PIPESTATUS[0]}
+          # After the status capture, before anything can exit, on its own
+          # line — see 'Run Qwen Triage'.
+          printf '\n::%s::\n' "$stop_token"
           set -e
 
           # Collect the skill's narrative artifacts (report.md, readable logs)
@@ -3019,12 +3061,15 @@ jobs:
     #                                a Java module. curl --max-time caps
     #                                each download; `timeout 300` caps each
     #                                mvn install
+    #   webkit deps + binary         ≤ ~10m, and only when the diff touches
+    #                                packages/web-shell/. `timeout 300` caps
+    #                                both apt deps and binary download
     #   ------------------------------------
-    #   worst case                   ~203m  ⇒ 213 leaves 10m of headroom.
+    #   worst case                   ~213m  ⇒ 223 leaves 10m of headroom.
     #
     # Cost of the raise, stated so it is a decision and not a surprise: a
-    # verify run now occupies one ECS slot for up to ~3.5h instead of 1h.
-    timeout-minutes: 213
+    # verify run now occupies one ECS slot for up to ~3.7h instead of 1h.
+    timeout-minutes: 223
     # Dedicated verify pool (hz14-hz16, 60 slots). Its runners carry EXACTLY
     # ONE label, `ecs-verify-pr`: the default self-hosted/Linux/X64 set is not
     # on them, so the four-label form the triage and tmux jobs use would match
@@ -3111,7 +3156,9 @@ jobs:
           # code has executed yet, and the diff it reads is data, not code.
           REVIEW_OPENAI_API_KEY: '${{ secrets.REVIEW_OPENAI_API_KEY }}'
           REVIEW_OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
-          OPENAI_MODEL: '${{ vars.QWEN_TRIAGE_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
+          # QWEN_VERIFY_MODEL overrides the model for the verify lane only;
+          # unset falls back to the shared triage chain (triage/tmux unchanged).
+          OPENAI_MODEL: '${{ vars.QWEN_VERIFY_MODEL || vars.QWEN_TRIAGE_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
         run: |-
           set -euo pipefail
           echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
@@ -3212,6 +3259,12 @@ jobs:
           # cannot run the database-backed Java ITs this lane does not host.
           if grep -qE '^packages/(sdk-java|managed-agent-server)/' <<< "$files"; then
             echo "java=true" >> "$GITHUB_OUTPUT"
+          fi
+          # Same path gate for Playwright WebKit (~40 GTK/GStreamer apt
+          # libraries + browser binary): only PRs touching packages/web-shell/
+          # pay for it.
+          if grep -qE '^packages/web-shell/' <<< "$files"; then
+            echo "web_shell=true" >> "$GITHUB_OUTPUT"
           fi
           # Snapshot PR metadata for the token-free agent: the agent env
           # carries no GitHub credential, so everything it may cite (title,
@@ -3497,17 +3550,23 @@ jobs:
             echo "::warning::Could not resolve the bot identity; posting a fresh status comment instead of reusing one."
             BOT_LOGIN=''
           fi
-          EXISTING_META=''
-          if [ -n "$BOT_LOGIN" ]; then
-            EXISTING_META="$(
-              gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-                --method GET --paginate -F per_page=100 |
-                jq -rs --arg m "$MARKER" --arg s "$STATUS_MARKER" --arg run "$RUN_MARKER" --arg sub "$SUBSTANTIVE_MARKER" --arg bot "$BOT_LOGIN" \
-                  '[.[][] | select((.body | startswith($m)) and .user.login == $bot)] as $mine
+          # One program, two call sites (initial lookup + POST-retry adoption).
+          # Keeping two hand-written copies let an edit to one silently leave
+          # the other returning no id, re-creating the duplicate `running`
+          # comment the adoption exists to prevent.
+          OWN_META_JQ='[.[][] | select((.body | startswith($m)) and .user.login == $bot)] as $mine
                    | ($mine | map(select(.body | split("\n\n")[0] | split("\n") | any(.[]; . == $s) and any(.[]; . == $run))) | last) as $own
                    | ($mine | map(select(.body | split("\n\n")[0] | split("\n") | any(.[]; . == $sub))) | last) as $report
                    | "\($own.id // "")\t\($report.id // "")"'
-            )" || EXISTING_META=''
+          lookup_own_meta() {
+            gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+              --method GET --paginate -F per_page=100 |
+              jq -rs --arg m "$MARKER" --arg s "$STATUS_MARKER" --arg run "$RUN_MARKER" --arg sub "$SUBSTANTIVE_MARKER" --arg bot "$BOT_LOGIN" \
+                "$OWN_META_JQ"
+          }
+          EXISTING_META=''
+          if [ -n "$BOT_LOGIN" ]; then
+            EXISTING_META="$(lookup_own_meta)" || EXISTING_META=''
           fi
           OWN_ID="${EXISTING_META%%$'\t'*}"
           # Snapshot the newest SUBSTANTIVE report, not simply the newest
@@ -3524,21 +3583,100 @@ jobs:
           # comment: replacing a previous round's REPORT with "running" would
           # destroy evidence that a cancelled or infra-failed re-run then
           # never restores.
-          if [ -n "$OWN_ID" ]; then
-            gh api --method PATCH \
-              "repos/$GITHUB_REPOSITORY/issues/comments/$OWN_ID" \
-              -f body="$BODY" >/dev/null ||
-              echo "::warning::Failed to update verify status comment; continuing." >&2
-          else
-            gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-              -f body="$BODY" >/dev/null ||
-              echo "::warning::Failed to post verify status comment; continuing." >&2
+          # Registration is MANDATORY, not best-effort: the close-time sweep in
+          # qwen-verify-cancel-on-close.yml attributes in-flight comment runs
+          # from this comment, so a round must not enter build/agent until the
+          # run ID is queryable there. Transient failures are retried.
+          status_registered=false
+          register_err=''
+          for attempt in 1 2 3; do
+            err_file="$RUNNER_TEMP/verify-status-attempt.err"
+            if [ -n "$OWN_ID" ]; then
+              if gh api --method PATCH \
+                "repos/$GITHUB_REPOSITORY/issues/comments/$OWN_ID" \
+                -f body="$BODY" >/dev/null 2>"$err_file"; then
+                status_registered=true
+                break
+              fi
+            else
+              # A POST is not idempotent: GitHub may have committed the comment
+              # while the client still saw an edge 502/504 or a read timeout —
+              # exactly the transient class this retry exists for. Re-run the
+              # SAME bot-owned header lookup before creating another, or the
+              # older duplicate keeps `verify-state=running` forever
+              # (publish-verify finalizes only the NEWEST one for this run id).
+              # With no bot login there is nothing to adopt by, so a blind
+              # re-POST is the one outcome we must not allow: stop and take the
+              # infrastructure exit instead of risking a stranded duplicate.
+              if [ "$attempt" -gt 1 ]; then
+                if [ -z "$BOT_LOGIN" ]; then
+                  break
+                fi
+                ADOPT_META="$(lookup_own_meta 2>/dev/null || true)"
+                ADOPT_ID="${ADOPT_META%%$'\t'*}"
+                if [ -n "$ADOPT_ID" ]; then
+                  # The failed POST DID land: this comment already carries this
+                  # run's markers and the running body, so it is registered.
+                  OWN_ID="$ADOPT_ID"
+                  status_registered=true
+                  break
+                fi
+              fi
+              if gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+                -f body="$BODY" >/dev/null 2>"$err_file"; then
+                status_registered=true
+                break
+              fi
+            fi
+            register_err="$(head -n 1 "$err_file" 2>/dev/null || true)"
+            [ "$attempt" -lt 3 ] && sleep 2
+          done
+          rm -f "$RUNNER_TEMP/verify-status-attempt.err"
+          if [ "$status_registered" != true ]; then
+            # Three consecutive API failures decide nothing about this PR, so
+            # this is an INFRASTRUCTURE failure (same rule as the unreadable
+            # author permission above): no verdict is written, and the non-zero
+            # exit routes publish-verify to its "no report, see the run" notice.
+            # Exiting 0 with verdict=skipped would let the automatic lane's
+            # silence rule drop the round without a trace on the PR.
+            echo "::error::Could not register verify run ID after retries (${register_err:-no stderr captured}); refusing to enter build/agent."
+            echo "decision=skip" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          # Post-registration PR state re-check (Dekker interlock with
+          # qwen-verify-cancel-on-close.yml): closes the TOCTOU window between
+          # the initial OPEN check at the top of this step and posting the
+          # `running` comment above (including up to 120s of external risk
+          # screening). Require a CONFIRMED OPEN answer: an unreadable state
+          # query fails closed rather than letting a closed PR slip through.
+          live_state=''
+          for attempt in 1 2 3; do
+            live_state="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state --jq '.state' 2>/dev/null || true)"
+            [ -n "$live_state" ] && break
+            [ "$attempt" -lt 3 ] && sleep 2
+          done
+          if [ -z "$live_state" ]; then
+            # Unreadable is not an answer: fail closed into the infrastructure
+            # branch rather than posting a benign skip (or, on an automatic
+            # round, nothing at all) for a round that never ran.
+            echo "::error::Could not re-read PR #${PR_NUMBER} state after status registration; refusing to enter build/agent."
+            echo "decision=skip" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          if [ "$live_state" != "OPEN" ]; then
+            echo "::notice::Skipping verification: PR #${PR_NUMBER} closed before verification started (state=${live_state})."
+            echo "decision=skip" >> "$GITHUB_OUTPUT"
+            echo "verdict=skipped" >> "$GITHUB_OUTPUT"
+            echo "skip_reason=the PR closed before verification started (state=${live_state})" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           echo "decision=run" >> "$GITHUB_OUTPUT"
 
       # Install before checkout so PR-controlled .npmrc cannot affect npm.
       - name: 'Install verify runner tools'
         if: "steps.pr.outputs.decision == 'run'"
+        env:
+          WEB_SHELL: '${{ steps.pr.outputs.web_shell }}'
         run: |-
           set -euo pipefail
           # zip pairs with the base image's unzip so the install-script archive
@@ -3572,6 +3710,20 @@ jobs:
           else
             rm -f "${RUNNER_TEMP:?}/verify-chromium-deps-ok"
             echo "::warning::Chromium system deps install failed; the verification agent will produce a text-only report."
+          fi
+
+          # WebKit system deps (~40 GTK/GStreamer libs) install separately on
+          # packages/web-shell/ diffs only. Markers live in root-only /opt
+          # (container-local; node cannot plant or symlink-swap them).
+          rm -rf /opt/verify-webkit
+          install -d -m 0700 -o root -g root /opt/verify-webkit
+          if [ "${WEB_SHELL:-}" = 'true' ]; then
+            if (cd "${RUNNER_TEMP:?}" && timeout -k 30 300 npx --yes playwright install-deps webkit); then
+              printf 'ok' > /opt/verify-webkit/deps-ok
+            else
+              rm -f /opt/verify-webkit/deps-ok
+              echo "::warning::WebKit system deps install failed; WebKit checks will be reported as not covered."
+            fi
           fi
 
       # Before checkout, as root, with no PR tree on disk — same supply-chain
@@ -4236,6 +4388,7 @@ jobs:
           # a browser it never installed.
           rm -rf "$RUNNER_TEMP/verify-results"
           rm -f "$RUNNER_TEMP/verify-chromium-path"
+          rm -f /opt/verify-webkit/browser-path
           mkdir -p "$RUNNER_TEMP/verify-results"
           chown -R node:node "$GITHUB_WORKSPACE"
           # Make the pnpm store readable+writable by the build user so
@@ -5102,6 +5255,7 @@ jobs:
         env:
           GITHUB_TOKEN: ''
           GH_TOKEN: ''
+          WEB_SHELL: '${{ steps.pr.outputs.web_shell }}'
         run: |-
           set -uo pipefail
           # Download the browser binary for the Playwright package the
@@ -5141,6 +5295,31 @@ jobs:
           else
             echo "::warning::Chromium unavailable (system deps or browser download failed); the verification agent will produce a text-only report."
           fi
+          # Path-gated WebKit binary for Web Shell PRs: resolve playwright
+          # through packages/web-shell's @playwright/test into the shared
+          # PW_PATH; control markers stay in root-only /opt/verify-webkit.
+          if [ "${WEB_SHELL:-}" = 'true' ]; then
+            if [ ! -f /opt/verify-webkit/deps-ok ]; then
+              echo "::warning::WebKit unavailable (system deps install did not succeed); WebKit checks will be reported as not covered."
+            else
+              PW_WEBKIT_CLI="$(runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+                -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL \
+                -u GITHUB_TOKEN -u GH_TOKEN \
+                node -p "require('path').join(require('path').dirname(require.resolve('playwright/package.json', { paths: [require('path').dirname(require.resolve('@playwright/test/package.json', { paths: ['./packages/web-shell'] }))] })), 'cli.js')" || true)"
+              if [ -z "$PW_WEBKIT_CLI" ] || [ ! -f "$PW_WEBKIT_CLI" ]; then
+                echo "::warning::WebKit unavailable (could not resolve playwright through packages/web-shell's @playwright/test); WebKit checks will be reported as not covered."
+              elif timeout -k 30 300 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+                -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL \
+                -u GITHUB_TOKEN -u GH_TOKEN \
+                PLAYWRIGHT_BROWSERS_PATH="$PW_PATH" \
+                node "$PW_WEBKIT_CLI" install webkit; then
+                printf '%s' "$PW_PATH" > /opt/verify-webkit/browser-path
+                echo "WebKit available for Web Shell verification." >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "::warning::WebKit unavailable (browser download failed); WebKit checks will be reported as not covered."
+              fi
+            fi
+          fi
 
       - name: 'Prepare verify scratch directory'
         id: 'verify_scratch'
@@ -5166,7 +5345,9 @@ jobs:
           GH_TOKEN: ''
           REVIEW_OPENAI_API_KEY: '${{ secrets.REVIEW_OPENAI_API_KEY }}'
           REVIEW_OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
-          OPENAI_MODEL: '${{ vars.QWEN_TRIAGE_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
+          # Same verify-only override as the risk screen above, so the screen
+          # and the agent always run on the same model.
+          OPENAI_MODEL: '${{ vars.QWEN_VERIFY_MODEL || vars.QWEN_TRIAGE_MODEL || vars.QWEN_PR_REVIEW_MODEL }}'
           PR_NUMBER: '${{ steps.pr.outputs.pr_number }}'
           REPOSITORY: '${{ github.repository }}'
           VERIFY_SCRATCH: '${{ steps.verify_scratch.outputs.dir }}'
@@ -5621,6 +5802,13 @@ jobs:
               "QWEN_VERIFY_CHROMIUM=1"
             )
           fi
+          if WEBKIT_PATH="$(cat /opt/verify-webkit/browser-path 2>/dev/null)" &&
+             [ -n "$WEBKIT_PATH" ]; then
+            QWEN_ENV+=(
+              "PLAYWRIGHT_BROWSERS_PATH=$WEBKIT_PATH"
+              "QWEN_VERIFY_WEBKIT=1"
+            )
+          fi
           # env applies QWEN_ENV left to right, so this PATH overrides the
           # one above. ready is root-owned under /opt; node cannot create it.
           if [ -f /opt/verify-java/ready ]; then
@@ -5642,6 +5830,13 @@ jobs:
           # and network setup, so an OOM kill late in the step could cross a
           # global threshold and be mislabeled a configured timeout.
           AGENT_START=$SECONDS
+          # Same containment as 'Run Qwen Triage' — see the rationale there.
+          # This is the lane the observed regression landed on: the round
+          # quoted this repository's own review workflow, and the runner
+          # executed a `## [add-matcher]` literal from that file's comment
+          # (space kept so this comment is not itself a trigger — see above).
+          stop_token="qwen-verify-stop-$(date +%s%N)-${RANDOM}${RANDOM}"
+          echo "::stop-commands::${stop_token}"
           set +e
           timeout --kill-after=10s "${AGENT_BUDGET_M}m" runuser -u node -- env -i "${QWEN_ENV[@]}" "${QWEN_CMD[@]}" \
             --prompt "/verify-pr ${PR_NUMBER} --repo ${REPOSITORY}" \
@@ -5656,6 +5851,11 @@ jobs:
           # [1] leaves the second read unset — which under `set -u` aborts
           # the step right after the agent finishes (verified).
           PIPE_STATUS=("${PIPESTATUS[@]}")
+          # After the snapshot (printf clobbers PIPESTATUS), before anything
+          # can exit, on its own line — see 'Run Qwen Triage'. Every branch
+          # below still has to report, so parsing must be back on for all of
+          # them: timeout, signal kill, tee failure and success alike.
+          printf '\n::%s::\n' "$stop_token"
           AGENT_STATUS=${PIPE_STATUS[0]}
           TEE_STATUS=${PIPE_STATUS[1]:-0}
           EXIT_CODE=$AGENT_STATUS
@@ -6215,76 +6415,25 @@ jobs:
     # inherit the 360-minute default and a hung gh call could hold a hosted
     # runner for six hours.
     timeout-minutes: 10
-    # This job carries OSS credentials, so it must stay isolated from the
-    # persistent runner pool that executes untrusted PR code.
+    # The publisher holds a write token and never executes PR code.
     runs-on: 'ubuntu-latest'
     permissions:
       contents: 'read'
       pull-requests: 'write'
     steps:
-      # Sparse — the uploader, the artifact checker, their helpers, and the
-      # root package.json that marks the uploader's `.js` as ESM (without it
-      # the uploader only parses on the Node versions that infer module
-      # syntax, and this job pins no Node).
-      - name: 'Checkout the OSS publisher scripts'
+      - name: 'Checkout the evidence publisher scripts'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
-          # Pin the trusted ref explicitly: publish-verify only runs under
-          # issue_comment and pull_request_target events (needs: verify), and
-          # BOTH resolve github.sha to the default-branch head — never a PR
-          # merge ref. The pin makes "never PR code" a property of this step
-          # instead of an inference from the event's default resolution.
+          # Only trusted publisher code receives the write token. On this
+          # lane's events github.sha is the base-repo ref, never the PR head.
           ref: '${{ github.sha }}'
           sparse-checkout: |-
             /package.json
-            scripts/upload-aliyun-oss-assets.js
-            scripts/release-script-utils.js
+            scripts/verify-pr-assets.mjs
             scripts/verify-pr-check.mjs
             scripts/lib/
           sparse-checkout-cone-mode: false
           persist-credentials: false
-
-      - name: 'Install ossutil'
-        id: 'install-ossutil'
-        # Evidence hosting is best-effort; the report still posts as text if
-        # the client cannot be installed.
-        continue-on-error: true
-        env:
-          OSSUTIL_URL: "${{ vars.OSSUTIL_URL || 'https://gosspublic.alicdn.com/ossutil/1.7.19/ossutil-v1.7.19-linux-amd64.zip' }}"
-          OSSUTIL_SHA256: "${{ vars.OSSUTIL_SHA256 || 'dcc512e4a893e16bbee63bc769339d8e56b21744fd83c8212a9d8baf28767343' }}"
-        run: |-
-          set -euo pipefail
-          tmp_dir="$(mktemp -d)"
-          trap 'rm -rf "$tmp_dir"' EXIT
-          # Retry, unlike the release syncs: a red run there is simply rerun,
-          # but a CDN blip here costs this PR its evidence images. The
-          # worst-case budget stays inside the 10-minute job cap: 3 attempts
-          # x 120s max-time + 2 x 2s delays ≈ 6.1 minutes (an unreachable
-          # mirror fails the connect-timeout long before that).
-          curl -fsSL --retry 2 --retry-delay 2 --retry-all-errors \
-            --connect-timeout 10 --max-time 120 "$OSSUTIL_URL" -o "$tmp_dir/ossutil.zip"
-          echo "$OSSUTIL_SHA256  $tmp_dir/ossutil.zip" | sha256sum -c -
-          unzip -q "$tmp_dir/ossutil.zip" -d "$tmp_dir"
-          ossutil_path="$(find "$tmp_dir" -type f \( -name 'ossutil' -o -name 'ossutil64' \) -print -quit)"
-          [ -n "$ossutil_path" ] || { echo '::error::ossutil binary not found'; exit 1; }
-          chmod +x "$ossutil_path"
-          install -m 0755 "$ossutil_path" "$RUNNER_TEMP/ossutil"
-          "$RUNNER_TEMP/ossutil" >/dev/null
-
-      - name: 'Configure Aliyun OSS credentials'
-        if: "${{ steps.install-ossutil.outcome == 'success' }}"
-        continue-on-error: true
-        env:
-          ALIYUN_OSS_ACCESS_KEY_ID: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}'
-          ALIYUN_OSS_ACCESS_KEY_SECRET: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}'
-          ALIYUN_OSS_ENDPOINT: "${{ vars.ALIYUN_OSS_ENDPOINT || 'https://oss-cn-hangzhou.aliyuncs.com' }}"
-        run: |-
-          set -euo pipefail
-          if [ -z "$ALIYUN_OSS_ACCESS_KEY_ID" ] || [ -z "$ALIYUN_OSS_ACCESS_KEY_SECRET" ]; then
-            echo '::error::Missing Aliyun OSS credentials.'
-            exit 1
-          fi
-          "$RUNNER_TEMP/ossutil" config -e "$ALIYUN_OSS_ENDPOINT" -i "$ALIYUN_OSS_ACCESS_KEY_ID" -k "$ALIYUN_OSS_ACCESS_KEY_SECRET" -L EN -c "$RUNNER_TEMP/.ossutilconfig"
 
       # Belt-and-braces against a stale download directory. The job moved to
       # an ephemeral hosted runner (and checkout cleans the workspace first),
@@ -6344,25 +6493,8 @@ jobs:
           VERIFY_RESULT: '${{ needs.verify.result }}'
           DOWNLOAD_OUTCOME: '${{ steps.download.outcome }}'
           RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
-          OSSUTIL_INSTALL_OUTCOME: '${{ steps.install-ossutil.outcome }}'
-          # PR evidence is untrusted, PR-derived content, so it gets its own
-          # bucket knob: set ALIYUN_OSS_PR_ASSETS_BUCKET to move it off the
-          # bucket that also serves release, desktop, and live-host downloads.
-          # Unset, it falls back to the shared bucket — today's behaviour.
-          # The default public URL is derived from the resolved bucket so that
-          # overriding only one of the two vars cannot post comment links
-          # that 404 against (or show stale objects from) the other bucket.
-          # A cross-region ALIYUN_OSS_ENDPOINT override must also override
-          # ALIYUN_OSS_PUBLIC_BASE_URL because the default host pins Hangzhou.
-          ALIYUN_OSS_BUCKET: "${{ vars.ALIYUN_OSS_PR_ASSETS_BUCKET || vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets' }}"
-          ALIYUN_OSS_PUBLIC_BASE_URL: "${{ vars.ALIYUN_OSS_PR_ASSETS_PUBLIC_BASE_URL || (vars.ALIYUN_OSS_PR_ASSETS_BUCKET == '' && vars.ALIYUN_OSS_PUBLIC_BASE_URL) || format('https://{0}.oss-cn-hangzhou.aliyuncs.com', vars.ALIYUN_OSS_PR_ASSETS_BUCKET || vars.ALIYUN_OSS_BUCKET || 'qwen-code-assets') }}"
-          # A stalled upload must not burn this job's 10-minute cap and take
-          # the whole report with it: bound every ossutil attempt so the
-          # uploader exhausts its retries and degrades to a text-only report
-          # instead of hanging one black-hole socket until the job dies.
-          # Worst case is one image's 3 attempts x 120s + backoffs ≈ 6.1 min
-          # (the uploader stops at the first image that fails all attempts).
-          OSS_UPLOAD_ATTEMPT_TIMEOUT_MS: '120000'
+          QWEN_VERIFY_ASSETS_REPO: "${{ vars.QWEN_VERIFY_ASSETS_REPO || 'qwen-code-review-bot/qwen-code' }}"
+          QWEN_VERIFY_ASSETS_BRANCH: "${{ vars.QWEN_VERIFY_ASSETS_BRANCH || 'pr-assets' }}"
         # shellcheck disable=SC2016
         run: |-
           set -euo pipefail
@@ -6680,7 +6812,7 @@ jobs:
             printf '\n'
           }
 
-          # Host the agent's evidence images (if any) on Aliyun OSS and build a
+          # Host the agent's evidence images in the external assets repo and build a
           # markdown section referencing them. Image bytes come from a run
           # that executed PR code: inert but untrusted, so filenames pass a
           # strict allowlist, count/size are capped (8 files, <2 MB each; the
@@ -6694,7 +6826,7 @@ jobs:
             local round="${1:-}" imgs=() f base safe seen=' ' hosted=0 total=0 skipped=0
             local prefix="pr-assets/verify/pr${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT:-1}"
             local stage_dir="${RUNNER_TEMP:-/tmp}/verify-assets-stage"
-            local uploader="${VERIFY_ASSETS_UPLOADER:-scripts/upload-aliyun-oss-assets.js}"
+            local uploader="${VERIFY_ASSETS_UPLOADER:-scripts/verify-pr-assets.mjs}"
             [ -n "$round" ] || return 0
             # `|| true` on every find: the artifact download is
             # continue-on-error, so verify-results may not exist at all, and
@@ -6728,12 +6860,7 @@ jobs:
               # second copy would silently overwrite the first and render
               # twice.
               case "$seen" in *" $safe "*) continue ;; esac
-              # Extension is attacker-choosable, and it is the enforcement
-              # point for what OSS serves: ossutil derives the object's
-              # Content-Type from the key's extension, so the .png allowlist
-              # above is what keeps these hosted as an image type. This
-              # magic-byte check then verifies the bytes actually match the
-              # claimed type. PNG only.
+              # Check the PNG signature as well as the untrusted extension.
               [ "$(head -c 8 "$f" | od -An -tx1 | tr -d ' \n')" = '89504e470d0a1a0a' ] || continue
               cp "$f" "$stage_dir/$safe" || continue
               seen="${seen}${safe} "
@@ -6744,53 +6871,30 @@ jobs:
               EVIDENCE_SECTION="_${total} evidence image(s) were produced but none passed the hosting checks (PNG magic, unique sanitized name, ≤2 MB, max 8); see the run artifacts._"$'\n\n'
               return 0
             fi
-            local upload_cmd=()
-            local upload_path="${PATH}"
-            local trusted_bin=''
+            local upload_cmd=() raw_base upload_error
+            upload_error="$(mktemp)"
             if [ -n "${VERIFY_ASSETS_UPLOADER:-}" ]; then
               upload_cmd=("$uploader")
-            elif [ "${OSSUTIL_INSTALL_OUTCOME:-}" = 'success' ] &&
-                 [ -f "${RUNNER_TEMP:-/tmp}/.ossutilconfig" ]; then
-              # Resolve node under the inherited PATH, never through the
-              # shared temp dir, and run ossutil from a fresh job-private
-              # copy of the sha256-verified binary installed above instead
-              # of resolving it through $RUNNER_TEMP (PATH hijack shape).
-              # Not exploitable on today's ephemeral ubuntu-latest runner,
-              # but the shape must not regress if this job ever moves to a
-              # persistent pool.
+            else
               local node_bin
               node_bin="$(command -v node || true)"
               upload_cmd=("$node_bin" "$uploader")
-              trusted_bin="$(mktemp -d || true)"
-              if [ -n "$trusted_bin" ]; then
-                install -m 0755 "${RUNNER_TEMP:-/tmp}/ossutil" "$trusted_bin/ossutil" 2>/dev/null || true
-                upload_path="$trusted_bin"
-              fi
-            else
-              # The install and configure steps are continue-on-error, so a
-              # failure there renders green; say which precondition is missing
-              # instead of burning three retry backoffs per image on an
-              # uploader that cannot possibly authenticate.
-              echo "::warning::OSS publishing unavailable (ossutil=$([ -x "${RUNNER_TEMP:-/tmp}/ossutil" ] && echo ok || echo MISSING), config=$([ -f "${RUNNER_TEMP:-/tmp}/.ossutilconfig" ] && echo ok || echo MISSING)); posting a text-only report." >&2
-              EVIDENCE_SECTION=''
-              return 0
             fi
-            if ! PATH="$upload_path" "${upload_cmd[@]}" \
-              --bucket "$ALIYUN_OSS_BUCKET" \
-              --config "${RUNNER_TEMP:-/tmp}/.ossutilconfig" \
+            if ! raw_base=$("${upload_cmd[@]}" \
+              --reviewed-repo "$GITHUB_REPOSITORY" \
               --prefix "$prefix" \
-              "$stage_dir"/*.png; then
-              if [ -n "$trusted_bin" ]; then rm -rf "$trusted_bin"; fi
-              # Report the local preconditions so a tooling/credential gap
-              # (the install/config steps are continue-on-error and render
-              # green when they fail) is distinguishable from a transient
-              # upload blip without trawling three steps of logs.
-              echo "::warning::Failed to upload evidence images (ossutil=$([ -x "${RUNNER_TEMP:-/tmp}/ossutil" ] && echo ok || echo MISSING), config=$([ -f "${RUNNER_TEMP:-/tmp}/.ossutilconfig" ] && echo ok || echo MISSING)); posting a text-only report." >&2
-              EVIDENCE_SECTION=''
+              "$stage_dir"/*.png 2>"$upload_error"); then
+              echo "::warning::Failed to upload evidence images; posting the report with an upload warning." >&2
+              cat "$upload_error" >&2
+              EVIDENCE_SECTION=$'### Screenshot upload failed / 截图上传失败\n\n'
+              EVIDENCE_SECTION+="Images remain in the [run artifacts]($RUN_URL). See the publish-verify log for details."$'\n\n'
+              EVIDENCE_SECTION+='```text'$'\n'
+              EVIDENCE_SECTION+="$(head -c 1000 "$upload_error" | tr '`' "'")"$'\n'
+              EVIDENCE_SECTION+='```'$'\n\n'
+              rm -f "$upload_error"
               return 0
             fi
-            if [ -n "$trusted_bin" ]; then rm -rf "$trusted_bin"; fi
-            local raw_base="${ALIYUN_OSS_PUBLIC_BASE_URL%/}/${prefix}"
+            rm -f "$upload_error"
             EVIDENCE_SECTION=$'### Evidence images\n\n'
             for f in "$stage_dir"/*.png; do
               [ -f "$f" ] || continue
@@ -6835,6 +6939,117 @@ jobs:
             printf '<!-- qwen-triage:verify-head=%s -->\n' "$VERIFY_HEAD_OID" >> "$BODY_FILE"
           fi
 
+          # Why the probe exists, and the shared readers: docs/design/2026-11-30-verify-publish-report-recovery.md §1.
+          read_round_verdict() {
+            local w
+            w="$(head -c 4096 "$1/verdict.txt" 2>/dev/null | tr -d '[:space:]' | cut -c1-32 || true)"
+            case "$w" in
+              merge-ready|findings|blocked|inconclusive) printf '%s' "$w" ;;
+              *) printf '' ;;
+            esac
+          }
+          ROUND_TALLY_VALID='(type == "object") and ([.pass, .fail, .total] | all(type == "number" and . >= 0 and . == floor)) and (.total > 0) and (.total == .pass + .fail)'
+          # Writes the lane's own boundary declaration and gate record, then
+          # runs the consistency checker. Echoes ok | refused | error.
+          run_artifact_check() {
+            local dir="$1" word="$2" check_log check_status=0
+            check_log="${RUNNER_TEMP:-/tmp}/verify-pr-check.log"
+            rm -rf -- "$dir/boundary.json"
+            printf '%s\n' '{"mode":"container","detail":"CI verify lane (credential-free container)"}' > "$dir/boundary.json"
+            rm -rf -- "$dir/boundary-gate.json"
+            printf '%s\n' '{"gate":"ci-lane","passed":true}' > "$dir/boundary-gate.json"
+            node "${VERIFY_PR_CHECK:-scripts/verify-pr-check.mjs}" --publish-lane "$dir" > "$check_log" 2> "$check_log.err" || check_status=$?
+            case "${check_status}:$(tail -n 1 "$check_log")" in
+              "0:  ok: verdict=${word} ("*) printf 'ok' ;;
+              '1:  failed: verdict='*)
+                printf 'refused'
+                grep '^  error ' "$check_log" | head -20 | cut -c1-300 >&2 || true
+                ;;
+              *)
+                printf 'error'
+                echo "::warning::The artifact check could not run (exit ${check_status}); not trusting the agent verdict." >&2
+                head -n 8 "$check_log.err" | cut -c1-300 >&2 || true
+                ;;
+            esac
+          }
+          ROUND_REPORT="$(find verify-results -mindepth 2 -maxdepth 2 -type f -path '*-verify-*/report.md' 2>/dev/null | sort | tail -1 || true)"
+          ROUND_VERDICT=''
+          ROUND_VERDICT_UNTRUSTED=''
+          if [ -n "$ROUND_REPORT" ]; then
+            ROUND_DIR_PROBE="$(dirname "$ROUND_REPORT")"
+            ROUND_VERDICT="$(read_round_verdict "$ROUND_DIR_PROBE")"
+          # `merge-ready` is a claim gated on the round tally: docs/design/2026-11-30-verify-publish-report-recovery.md §2.
+            if [ "$ROUND_VERDICT" = 'merge-ready' ]; then
+              ROUND_FAIL_COUNT="$(
+                jq -r "if $ROUND_TALLY_VALID then (.fail|floor|tostring) else empty end" \
+                  "$ROUND_DIR_PROBE/assertions.json" 2>/dev/null || true
+              )"
+              if [ ! -f "$ROUND_DIR_PROBE/assertions.json" ]; then
+                ROUND_VERDICT_UNTRUSTED='missing'
+                ROUND_VERDICT=''
+              elif [ -z "$ROUND_FAIL_COUNT" ]; then
+                # No usable tally at all: say so, rather than inventing a
+                # number or dropping the claim with no explanation.
+                ROUND_VERDICT_UNTRUSTED='unreadable'
+                ROUND_VERDICT=''
+              elif [ "$ROUND_FAIL_COUNT" != '0' ]; then
+                ROUND_VERDICT_UNTRUSTED="$ROUND_FAIL_COUNT"
+                ROUND_VERDICT=''
+              fi
+            fi
+          # The consistency checker gates the word too: docs/design/2026-11-30-verify-publish-report-recovery.md §3.
+            if [ -n "$ROUND_VERDICT" ] &&
+              { [ "${VERIFY_RESULT:-}" != "success" ] || [ -z "${VERDICT:-}" ] ||
+                [ "${DOWNLOAD_OUTCOME:-success}" != "success" ]; }; then
+              ROUND_CHECK="$(run_artifact_check "$ROUND_DIR_PROBE" "$ROUND_VERDICT")"
+              if [ "$ROUND_CHECK" != 'ok' ]; then
+                ROUND_VERDICT_UNTRUSTED="check-$ROUND_CHECK"
+                ROUND_VERDICT=''
+              fi
+            fi
+          fi
+          # Why a recovered body is substantive, and why the header: docs/design/2026-11-30-verify-publish-report-recovery.md §4.
+          if [ -n "$ROUND_REPORT" ]; then
+            printf '%s\n' "$SUBSTANTIVE_MARKER" >> "$BODY_FILE"
+          fi
+          # Same sanitizer, no evidence hosting, no promotion: docs/design/2026-11-30-verify-publish-report-recovery.md §5.
+          emit_recovered_report() {
+            [ -n "$ROUND_REPORT" ] || return 0
+            printf 'The verification round did produce a report before the job ended'
+            if [ -n "$ROUND_VERDICT" ]; then
+              printf ' (agent verdict: `%s`)' "$ROUND_VERDICT"
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-refused' ]; then
+              printf '. The agent reported a verdict, but its artifacts fail the consistency check (`verify-pr-check.mjs`), so that verdict was not trusted — the workflow run log lists the errors'
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-error' ]; then
+              printf '. The agent reported a verdict, but the consistency check (`verify-pr-check.mjs`) could not run on its artifacts, so that verdict was not trusted — the workflow run log shows why'
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'missing' ]; then
+              printf '. The agent reported `merge-ready`, but the round uploaded no `assertions.json`, so that claim was not trusted'
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'unreadable' ]; then
+              printf '. The agent reported `merge-ready`, but `assertions.json` recorded no usable tally, so that claim was not trusted'
+            elif [ -n "$ROUND_VERDICT_UNTRUSTED" ]; then
+              printf '. The agent reported `merge-ready`, but `assertions.json` recorded %s failures, so that claim was not trusted' "$ROUND_VERDICT_UNTRUSTED"
+            fi
+            printf '. It is embedded below and in the run artifact; the job-level result is a separate fact from the verification result.\n\n'
+            printf '<details>\n<summary>中文 — 本轮在作业结束前已生成报告</summary>\n\n'
+            printf '验证轮次在作业结束前已生成报告'
+            if [ -n "$ROUND_VERDICT" ]; then
+              printf '（agent 判定：`%s`）' "$ROUND_VERDICT"
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-refused' ]; then
+              printf '。agent 给出了判定，但其产物未通过一致性检查（`verify-pr-check.mjs`），因此该判定未被采信——检查的错误见工作流运行日志'
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-error' ]; then
+              printf '。agent 给出了判定，但一致性检查（`verify-pr-check.mjs`）无法在其产物上运行，因此该判定未被采信——原因见工作流运行日志'
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'missing' ]; then
+              printf '。agent 报称 `merge-ready`，但本轮未上传 `assertions.json`，因此该主张未被采信'
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'unreadable' ]; then
+              printf '。agent 报称 `merge-ready`，但 `assertions.json` 未记录可用的计数，因此该主张未被采信'
+            elif [ -n "$ROUND_VERDICT_UNTRUSTED" ]; then
+              printf '。agent 报称 `merge-ready`，但 `assertions.json` 记录了 %s 项失败，因此该主张未被采信' "$ROUND_VERDICT_UNTRUSTED"
+            fi
+            printf '。报告内嵌于下方，并保存在运行产物中；作业层面的结果与验证结果是两件独立的事实。\n\n'
+            printf '</details>\n\n'
+            emit_report "$ROUND_REPORT" 45000
+          }
+
           # The gate verdict travels via job outputs: it survives a later
           # agent-step failure, a job timeout, and a cancellation. A
           # recorded `flaky` must demote the headline in EVERY terminal
@@ -6844,19 +7059,38 @@ jobs:
             {
               printf '\n'
               if [ "${FLAKE_VERDICT:-}" = 'flaky' ]; then
-                printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); job cancelled before the report** - [workflow run](%s)\n\n' "$RUN_URL"
-                printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
-                printf 'The job was cancelled before producing a report, but the deterministic flakiness gate had already observed run-to-run divergence — the per-round matrix is in the gate step output of the workflow run log.\n\n'
-                printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业在报告前被取消</summary>\n\n'
-                printf '抖动门：❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
-                printf '作业在生成报告前被取消，但确定性抖动门已观测到轮间分歧——各轮矩阵见工作流运行日志中 gate step 的输出。\n\n'
-                printf '</details>\n\n'
+                if [ -n "$ROUND_REPORT" ]; then
+                  printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); job cancelled** - [workflow run](%s)\n\n' "$RUN_URL"
+                  printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
+                  printf 'The job was cancelled, but the deterministic flakiness gate had already observed run-to-run divergence — the per-round matrix is in the gate step output of the workflow run log.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业被取消</summary>\n\n'
+                  printf '抖动门：❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
+                  printf '作业被取消，但确定性抖动门已观测到轮间分歧——各轮矩阵见工作流运行日志中 gate step 的输出。\n\n'
+                  printf '</details>\n\n'
+                  emit_recovered_report
+                else
+                  printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); job cancelled before the report** - [workflow run](%s)\n\n' "$RUN_URL"
+                  printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
+                  printf 'The job was cancelled before producing a report, but the deterministic flakiness gate had already observed run-to-run divergence — the per-round matrix is in the gate step output of the workflow run log.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业在报告前被取消</summary>\n\n'
+                  printf '抖动门：❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
+                  printf '作业在生成报告前被取消，但确定性抖动门已观测到轮间分歧——各轮矩阵见工作流运行日志中 gate step 的输出。\n\n'
+                  printf '</details>\n\n'
+                fi
               else
                 printf '**Sandboxed verification: ⚠️ incomplete — cancelled** - [workflow run](%s)\n\n' "$RUN_URL"
-                printf 'The verification job was cancelled before producing a report.\n\n'
-                printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 已取消</summary>\n\n'
-                printf '验证作业在生成报告前被取消。\n\n'
-                printf '</details>\n\n'
+                if [ -n "$ROUND_REPORT" ]; then
+                  printf 'The verification job was cancelled, but the round had already uploaded a report.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 已取消（但本轮已产出报告）</summary>\n\n'
+                  printf '验证作业被取消，但本轮此前已上传报告。\n\n'
+                  printf '</details>\n\n'
+                  emit_recovered_report
+                else
+                  printf 'The verification job was cancelled before producing a report.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 已取消</summary>\n\n'
+                  printf '验证作业在生成报告前被取消。\n\n'
+                  printf '</details>\n\n'
+                fi
               fi
               printf '%s\n' '— _Qwen Code · sandboxed verification_'
             } >> "$BODY_FILE"
@@ -6864,19 +7098,32 @@ jobs:
             {
               printf '\n'
               if [ "${FLAKE_VERDICT:-}" = 'flaky' ]; then
-                printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); the job then failed before the report** - [workflow run](%s)\n\n' "$RUN_URL"
+                if [ -n "$ROUND_REPORT" ]; then
+                  printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); the job then failed** - [workflow run](%s)\n\n' "$RUN_URL"
+                else
+                  printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); the job then failed before the report** - [workflow run](%s)\n\n' "$RUN_URL"
+                fi
                 printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
                 printf 'The verification job did not complete, but the deterministic flakiness gate had already observed run-to-run divergence — the per-round matrix is in the gate step output of the workflow run log.\n\n'
-                printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业随后在报告前失败</summary>\n\n'
+                printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；作业随后失败</summary>\n\n'
                 printf '抖动门：❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
                 printf '验证作业未完成，但确定性抖动门已观测到轮间分歧——各轮矩阵见工作流运行日志中 gate step 的输出。\n\n'
                 printf '</details>\n\n'
+                emit_recovered_report
               else
                 printf '**Sandboxed verification: ⚠️ incomplete — infrastructure failure** - [workflow run](%s)\n\n' "$RUN_URL"
-                printf 'The verification job did not complete (checkout, runner, or setup error) and produced no report. See the workflow run for details.\n\n'
-                printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 基础设施故障</summary>\n\n'
-                printf '验证作业未完成（检出、runner 或初始化错误），未生成报告。详见工作流运行日志。\n\n'
-                printf '</details>\n\n'
+                if [ -n "$ROUND_REPORT" ]; then
+                  printf 'The verification job did not complete (checkout, runner, setup error, or a runner-side failure on the agent step), but the round uploaded a report. See the workflow run for why the job failed.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 基础设施故障（但本轮已产出报告）</summary>\n\n'
+                  printf '验证作业未完成（检出、runner、初始化错误，或 agent 步在 runner 侧判失败），但本轮已上传报告。作业失败的原因详见工作流运行日志。\n\n'
+                  printf '</details>\n\n'
+                  emit_recovered_report
+                else
+                  printf 'The verification job did not complete (checkout, runner, or setup error) and produced no report. See the workflow run for details.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 基础设施故障</summary>\n\n'
+                  printf '验证作业未完成（检出、runner 或初始化错误），未生成报告。详见工作流运行日志。\n\n'
+                  printf '</details>\n\n'
+                fi
               fi
               printf '%s\n' '— _Qwen Code · sandboxed verification_'
             } >> "$BODY_FILE"
@@ -6917,17 +7164,35 @@ jobs:
               if [ "${FLAKE_VERDICT:-}" = 'flaky' ]; then
                 printf '**Sandboxed verification: ❌ not passed — non-deterministic tests (flakiness gate); result artifact unavailable** - [workflow run](%s)\n\n' "$RUN_URL"
                 printf 'Flakiness gate: ❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
-                printf 'The verification ran and its deterministic flakiness gate observed run-to-run divergence, but the result artifact (report and per-round matrix) could not be retrieved for publishing. The run log still has the full output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
-                printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；结果产物不可用</summary>\n\n'
-                printf '抖动门：❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
-                printf '验证已执行，其确定性抖动门观测到轮间分歧，但结果产物（报告与各轮矩阵）未能取回用于发布。运行日志中仍有完整输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。\n\n'
-                printf '</details>\n\n'
+                if [ -n "$ROUND_REPORT" ]; then
+                  printf 'The verification ran and its deterministic flakiness gate observed run-to-run divergence. The result artifact could not be fully retrieved for publishing, but the round left a report on disk. The run log still has the full output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；产物未完整取回（但磁盘上仍有报告）</summary>\n\n'
+                  printf '抖动门：❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
+                  printf '验证已执行，其确定性抖动门观测到轮间分歧。结果产物未能完整取回用于发布，但本轮在磁盘上留下了报告。运行日志中仍有完整输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。\n\n'
+                  printf '</details>\n\n'
+                  emit_recovered_report
+                else
+                  printf 'The verification ran and its deterministic flakiness gate observed run-to-run divergence, but the result artifact (report and per-round matrix) could not be retrieved for publishing. The run log still has the full output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：❌ 不通过 · 测试结果不确定（抖动门）；结果产物不可用</summary>\n\n'
+                  printf '抖动门：❌ %s\n\n' "${FLAKE_SUMMARY:-changed test files returned different results across identical re-runs}"
+                  printf '验证已执行，其确定性抖动门观测到轮间分歧，但结果产物（报告与各轮矩阵）未能取回用于发布。运行日志中仍有完整输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。\n\n'
+                  printf '</details>\n\n'
+                fi
               else
                 printf '**Sandboxed verification: ⚠️ incomplete — results unavailable** - [workflow run](%s)\n\n' "$RUN_URL"
-                printf 'The verification ran, but its result artifact could not be retrieved for publishing, so there is nothing to report here. The run log still has the agent output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
-                printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 结果不可用</summary>\n\n'
-                printf '验证已执行，但结果产物未能取回用于发布，因此此处没有可报告的内容。运行日志中仍有 agent 输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。\n\n'
-                printf '</details>\n\n'
+          # Partial extraction can leave a report on disk: docs/design/2026-11-30-verify-publish-report-recovery.md §6.
+                if [ -n "$ROUND_REPORT" ]; then
+                  printf 'The verification ran, but its result artifact could not be fully retrieved for publishing. The run log still has the agent output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 结果不可用（但磁盘上仍有报告）</summary>\n\n'
+                  printf '验证已执行，但结果产物未能完整取回用于发布。运行日志中仍有 agent 输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。\n\n'
+                  printf '</details>\n\n'
+                  emit_recovered_report
+                else
+                  printf 'The verification ran, but its result artifact could not be retrieved for publishing, so there is nothing to report here. The run log still has the agent output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
+                  printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 结果不可用</summary>\n\n'
+                  printf '验证已执行，但结果产物未能取回用于发布，因此此处没有可报告的内容。运行日志中仍有 agent 输出；PR 未关闭时，如需完整报告请重新运行 `@qwen-code /verify`。\n\n'
+                  printf '</details>\n\n'
+                fi
               fi
               printf '%s\n' '— _Qwen Code · sandboxed verification_'
             } >> "$BODY_FILE"
@@ -6976,7 +7241,11 @@ jobs:
                 printf '`%s` 在验证开始前失败，且当时 runner 无法访问 `registry.npmjs.org`——因此更像基础设施问题而非本 PR 的代码问题。重新运行 `@qwen-code /verify` 有可能成功；下方安装日志可用于确认。\n\n' "$PREPARE_COMMAND"
                 printf '</details>\n\n'
               else
-                printf '%s\n\n' '<!-- qwen-triage:verify-substantive -->'
+          # Mutually exclusive with the header stamp: docs/design/2026-11-30-verify-publish-report-recovery.md §4.
+                if [ -z "$ROUND_REPORT" ]; then
+                  printf '%s\n' '<!-- qwen-triage:verify-substantive -->'
+                fi
+                printf '\n'
                 printf '**Sandboxed verification: ❌ not passed — the PR could not be built** - [workflow run](%s)\n\n' "$RUN_URL"
                 printf 'The PR could not be built because `%s` failed%s before any verification started. This is treated as a PR failure verdict rather than an infrastructure failure.\n\n' "$PREPARE_COMMAND" "${PREPARE_ATTEMPTS:-}"
                 printf '<details>\n<summary>中文 — 判定：❌ 不通过 · PR 构建失败</summary>\n\n'
@@ -6994,23 +7263,20 @@ jobs:
             # headline the run. Depth 2 exactly: a report.md nested in a
             # round (scratch/) sorts past the round's own and would stand in
             # for it.
-            REPORT="$(find verify-results -mindepth 2 -maxdepth 2 -type f -path '*-verify-*/report.md' 2>/dev/null | sort | tail -1 || true)"
+          # One find, one round — shared with the probe: docs/design/2026-11-30-verify-publish-report-recovery.md §1.
+            REPORT="$ROUND_REPORT"
             # The report's own directory is the round: its counts, its
             # verdict word and its images go with it, never another
-            # directory's. This is the only reader of verdict.txt, which
-            # untrusted PR code wrote.
+          # directory's. verdict.txt has one reader, shared with the probe:
+          # docs/design/2026-11-30-verify-publish-report-recovery.md §1.
             if [ -n "$REPORT" ]; then
               ROUND_DIR="$(dirname "$REPORT")"
               ASSERTIONS_FILE="$ROUND_DIR/assertions.json"
               [ -f "$ASSERTIONS_FILE" ] || ASSERTIONS_FILE=''
-              AGENT_VERDICT="$(head -c 4096 "$ROUND_DIR/verdict.txt" 2>/dev/null | tr -d '[:space:]' | cut -c1-32 || true)"
-              case "$AGENT_VERDICT" in
-                merge-ready|findings|blocked|inconclusive) ;;
-                *)
-                  echo "::warning::No usable verdict.txt beside the published report.md; the round has no agent verdict."
-                  AGENT_VERDICT=''
-                  ;;
-              esac
+              AGENT_VERDICT="$(read_round_verdict "$ROUND_DIR")"
+              if [ -z "$AGENT_VERDICT" ]; then
+                echo "::warning::No usable verdict.txt beside the published report.md; the round has no agent verdict."
+              fi
             else
               # No report, so no verdict to trust: the newest round's counts
               # and images are shown only as partial evidence under the
@@ -7042,12 +7308,8 @@ jobs:
               # fail; anything else yields no line and (below) no trusted
               # agent verdict.
               ASSERT_META="$(
-                jq -r 'if (type == "object")
-                          and ([.pass, .fail, .total] | all(type == "number" and . >= 0 and . == floor))
-                          and (.total > 0)
-                          and (.total == .pass + .fail)
-                       then "\(.pass|floor) \(.fail|floor) \(.total|floor)"
-                       else empty end' "$ASSERTIONS_FILE" 2>/dev/null || true
+                jq -r "if $ROUND_TALLY_VALID then \"\(.pass|floor) \(.fail|floor) \(.total|floor)\" else empty end" \
+                  "$ASSERTIONS_FILE" 2>/dev/null || true
               )"
               if [ -n "$ASSERT_META" ]; then
                 # Both language lines are built from the SAME validated
@@ -7102,40 +7364,9 @@ jobs:
             # node also exits 1 when the script cannot load; stderr says why.
             ARTIFACT_CHECK=''
             if [ "${VERDICT:-}" = 'pass' ] && [ -n "$REPORT" ] && [ -n "$ASSERT_LINE" ] && [ -n "${AGENT_VERDICT:-}" ]; then
-              check_log="${RUNNER_TEMP:-/tmp}/verify-pr-check.log"
-              check_status=0
-              # The boundary is the verify job's credential-free container;
-              # this publish-verify job holds the PAT and only writes the
-              # declaration. Declare it from the workflow, not the agent: a
-              # round whose base-pinned skill predates boundary.json still
-              # passes the checker's boundary rule, and a PR-authored file in
-              # the uploaded artifacts is overwritten, not trusted. Clear the
-              # reserved name first whatever node type was planted — a plain
-              # redirect follows a symlink, and rm -f aborts on a directory
-              # under set -euo pipefail, killing the verdict with no report.
-              rm -rf -- "$(dirname "$REPORT")/boundary.json"
-              printf '%s\n' '{"mode":"container","detail":"CI verify lane (credential-free container)"}' > "$(dirname "$REPORT")/boundary.json"
-              # The checker ties a container declaration to a gate record.
-              # This job IS the lane's operator: the verify job ran in the
-              # credential-free container, so the publish job writes the
-              # ci-lane record itself, alongside the declaration it owns.
-              rm -rf -- "$(dirname "$REPORT")/boundary-gate.json"
-              printf '%s\n' '{"gate":"ci-lane","passed":true}' > "$(dirname "$REPORT")/boundary-gate.json"
-              # --publish-lane is the publish job's own signal: only under it
-              # does the checker honor the ci-lane record written above.
-              node "${VERIFY_PR_CHECK:-scripts/verify-pr-check.mjs}" --publish-lane "$(dirname "$REPORT")" > "$check_log" 2> "$check_log.err" || check_status=$?
-              case "${check_status}:$(tail -n 1 "$check_log")" in
-                "0:  ok: verdict=${AGENT_VERDICT} ("*) ARTIFACT_CHECK=ok ;;
-                '1:  failed: verdict='*)
-                  ARTIFACT_CHECK=refused
-                  grep '^  error ' "$check_log" | head -20 | cut -c1-300 || true
-                  ;;
-                *)
-                  ARTIFACT_CHECK=error
-                  echo "::warning::The artifact check could not run (exit ${check_status}); not trusting the agent verdict."
-                  head -n 8 "$check_log.err" | cut -c1-300 || true
-                  ;;
-              esac
+              # Same checker, same declarations, same states as the
+              # recovered path — one implementation, run_artifact_check.
+              ARTIFACT_CHECK="$(run_artifact_check "$(dirname "$REPORT")" "$AGENT_VERDICT")"
             fi
             # The agent's own verdict is only honoured for a run that
             # actually completed AND left consistent evidence: an early
@@ -7262,12 +7493,7 @@ jobs:
               echo "::warning::${MISSING_REPORT_NOTE}"
             fi
             {
-              # Substantive marker: this body carries findings, so a later
-              # weak notice must not displace it as the follow-up round's
-              # previous-report snapshot.
-              if [ -n "$REPORT" ]; then
-                printf '%s\n' '<!-- qwen-triage:verify-substantive -->'
-              fi
+          # Stamped once in the header off the probe: docs/design/2026-11-30-verify-publish-report-recovery.md §4.
               printf '\n'
               # English is the unfolded default (matching the repo's PR-body
               # convention); the Chinese version folds into one <details>
@@ -7508,7 +7734,3 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" -F body=@"$BODY_FILE" >/dev/null
           fi
           echo "Posted verification result to PR #${PR_NUMBER} (verdict=${VERDICT}, agent=${AGENT_VERDICT:-none})." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: 'Cleanup Aliyun OSS credentials'
-        if: '${{ always() }}'
-        run: 'rm -f "$RUNNER_TEMP/.ossutilconfig"'

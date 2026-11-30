@@ -610,6 +610,7 @@ final class JournalWriterLifecycle {
         }
         jdbc.update("UPDATE ma_session SET harness_placement_state = 'RELEASED' WHERE tenant_id = ? AND session_id = ?",
                 tenantId, sessionId);
+        JdbcHarnessRequestStore.expireThroughEpoch(jdbc, tenantId, sessionId, request.placementEpoch());
         return receipt;
     }
 

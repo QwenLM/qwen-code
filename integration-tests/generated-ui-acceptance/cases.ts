@@ -1328,6 +1328,7 @@ export async function runComparator(
   await env.startSession(prompts.initial);
   const first = await env.waitForCard(0);
   await env.waitForIdle();
+  const firstId = await comparatorCardId(first.view).catch(() => null);
   // A view without a contract control still reports every check: the reads
   // degrade to null and the checks that need them fail with the reason.
   const initialSeats = await first.view
@@ -1402,12 +1403,27 @@ export async function runComparator(
         .locator('#support')
         .isChecked()
         .catch(() => false);
-      const reusedView = updated.view === first.view;
+      // A revision replaces the first card with a static entry that points
+      // at the follow-up card and runs nothing.
+      const firstEntry = env.page.locator(
+        `[data-transcript-tool-call-id="${firstId}"]`,
+      );
+      const replacedBy = await settle(
+        () =>
+          firstEntry
+            .locator('[data-generated-ui-replaced-by]')
+            .first()
+            .getAttribute('data-generated-ui-replaced-by', { timeout: 1_000 })
+            .catch(() => null),
+        (value) => value === updated.id,
+        Math.min(env.cardTimeoutMs, 5_000),
+      );
+      const firstFrames = await firstEntry.locator('iframe').count();
       return checks.expect(
         'extends-existing-card',
         'R5',
-        reusedView && support,
-        `follow-up call=${updated.id}, reused original view=${reusedView}, support=${support}`,
+        !!firstId && replacedBy === updated.id && firstFrames === 0 && support,
+        `first call=${firstId}, follow-up call=${updated.id}, first replaced by=${replacedBy}, frames left in the first card=${firstFrames}, support=${support}`,
       );
     },
     [
