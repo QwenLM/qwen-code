@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping, MutableMapping
 from dataclasses import dataclass
 from inspect import Parameter, Signature, iscoroutinefunction, signature
+from math import isfinite
 from typing import (
     Any,
     Literal,
@@ -79,6 +80,7 @@ class TimeoutOptionsDict(TypedDict, total=False):
     can_use_tool: float
     control_request: float
     stream_close: float
+    mcp_request: float
 
 
 @dataclass(frozen=True)
@@ -86,6 +88,16 @@ class TimeoutOptions:
     can_use_tool: float = 60.0
     control_request: float = 60.0
     stream_close: float = 60.0
+    # Match the existing CLI control deadline rather than shortening tool calls.
+    mcp_request: float = 30.0
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.mcp_request, bool)
+            or not isfinite(self.mcp_request)
+            or self.mcp_request <= 0
+        ):
+            raise ValueError("timeout.mcp_request must be finite and positive")
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any] | None) -> TimeoutOptions:
@@ -104,6 +116,7 @@ class TimeoutOptions:
             can_use_tool=_read("can_use_tool", 60.0),
             control_request=_read("control_request", 60.0),
             stream_close=_read("stream_close", 60.0),
+            mcp_request=_read("mcp_request", cls.mcp_request),
         )
 
 

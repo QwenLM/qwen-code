@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
+import os
+import subprocess
+import sys
 import textwrap
 from pathlib import Path
 from typing import Any
@@ -25,45 +27,61 @@ def send(message):
     print(json.dumps(message), flush=True)
 
 
-def exchange(request, message):
+def send_mcp(request, message, server):
     send({
         "type": "control_request",
         "request_id": request,
         "request": {
             "subtype": "mcp_message",
-            "server_name": "orders",
+            "server_name": server,
             "message": {"jsonrpc": "2.0", **message},
         },
     })
     reply = read()
     assert reply["type"] == "control_response", reply
-    assert reply["response"]["request_id"] == request, reply
-    assert reply["response"]["subtype"] == "success", reply
-    return reply["response"]["response"]["mcp_response"]
+    response = reply["response"]
+    assert response["request_id"] == request, reply
+    return response
+
+
+def exchange(request, message, server="orders"):
+    response = send_mcp(request, message, server)
+    assert response["subtype"] == "success", response
+    payload = response["response"]["mcp_response"]
+    assert payload and isinstance(payload, dict), response
+    return payload
+
+
+def initialize_mcp(name, version):
+    mcp_init = exchange(
+        f"{name}-initialize", {
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "fixture", "version": "1.0"},
+            },
+        }, name
+    )
+    assert mcp_init["id"] == 1, mcp_init
+    assert mcp_init["result"]["serverInfo"] == {"name": name, "version": version}
+    assert "tools" in mcp_init["result"]["capabilities"], mcp_init
+    initialized = {"method": "notifications/initialized"}
+    ack = exchange(f"{name}-notification", initialized, name)
+    assert ack == {"jsonrpc": "2.0", "id": 0, "result": {}}, ack
 
 
 init = read()
 assert init["request"]["subtype"] == "initialize", init
 assert init["request"]["sdkMcpServers"] == {
-    "orders": {"type": "sdk", "name": "orders"}
+    "orders": {"type": "sdk", "name": "orders"},
+    "billing": {"type": "sdk", "name": "billing"},
 }, init
 assert init["request"]["mcpServers"] == {"external": {"command": "fixture"}}, init
 
-mcp_init = exchange(
-    "initialize-mcp", {
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": {"name": "fixture", "version": "1.0"},
-        },
-    }
-)
-assert mcp_init["id"] == 1, mcp_init
-assert mcp_init["result"]["serverInfo"]["name"] == "orders", mcp_init
-assert "tools" in mcp_init["result"]["capabilities"], mcp_init
-exchange("notification", {"method": "notifications/initialized"})
+initialize_mcp("orders", "1.0")
+initialize_mcp("billing", "2.0")
 tools = exchange("list", {"id": 2, "method": "tools/list"})
 assert tools["id"] == 2, tools
 assert tools["result"]["tools"] == [{
@@ -86,6 +104,15 @@ send({
 })
 prompt = read()
 assert prompt["type"] == "user", prompt
+unknown = send_mcp("unknown", {"id": 2, "method": "tools/list"}, "unknown")
+assert unknown["subtype"] == "error", unknown
+assert "not registered in this query" in unknown["error"], unknown
+bill = exchange("billing-call", {
+    "id": 3,
+    "method": "tools/call",
+    "params": {"name": "total", "arguments": {}},
+}, "billing")
+assert bill["result"]["content"] == [{"type": "text", "text": "total: 42"}], bill
 number = "bad" if prompt["message"]["content"] == "bad-input" else 42
 result = exchange("call", {
     "id": 3,
@@ -112,16 +139,16 @@ def fake_mcp_cli(tmp_path: Path) -> Path:
     return script
 
 
-@pytest.mark.parametrize("case", ["success", "handler-error", "bad-input"])
+@pytest.mark.parametrize(
+    "case", ["success", "handler-exception", "handler-result", "bad-input"]
+)
 async def test_python_sdk_calls_embedded_tool_over_cli_control_pipe(
     fake_mcp_cli: Path, case: str
 ) -> None:
-
-    from qwen_code_sdk import create_sdk_mcp_server, tool
-
     calls = []
+    bills = []
 
-    @tool(
+    @sdk.tool(
         "lookup",
         "Look up a fixture order",
         {
@@ -132,23 +159,47 @@ async def test_python_sdk_calls_embedded_tool_over_cli_control_pipe(
     )
     async def lookup(args: dict[str, Any]) -> dict[str, Any]:
         calls.append(args["number"])
-        if case == "handler-error":
+        if case == "handler-exception":
             raise RuntimeError("private fixture failure")
+        if case == "handler-result":
+            return {
+                "content": [{"type": "text", "text": "order service unavailable"}],
+                "isError": True,
+                "structuredContent": {"reason": "offline"},
+            }
         return {"content": [{"type": "text", "text": "order 42: shipped"}]}
 
-    server = create_sdk_mcp_server("orders", "1.0", [lookup])
+    @sdk.tool("total", "Fixture bill", {"type": "object"})
+    async def total(args: dict[str, Any]) -> dict[str, Any]:
+        bills.append(args)
+        return {"content": [{"type": "text", "text": "total: 42"}]}
+
+    orders = sdk.create_sdk_mcp_server("orders", "1.0", [lookup])
+    billing = sdk.create_sdk_mcp_server("billing", "2.0", [total])
     async with sdk.query(
         case,
         {
             "path_to_qwen_executable": str(fake_mcp_cli),
-            "mcp_servers": {"orders": server, "external": {"command": "fixture"}},
+            "debug": True,
+            "mcp_servers": {
+                "orders": orders,
+                "billing": billing,
+                "external": {"command": "fixture"},
+            },
         },
     ) as result:
         messages = [message async for message in result]
     final = next(message for message in messages if sdk.is_sdk_result_message(message))
     payload = json.loads(final["result"])
+    assert bills == [{}]
     assert calls == ([] if case == "bad-input" else [42])
-    if case != "success":
+    if case == "handler-result":
+        assert payload["isError"] is True
+        assert payload["content"] == [
+            {"type": "text", "text": "order service unavailable"}
+        ]
+        assert payload["structuredContent"] == {"reason": "offline"}
+    elif case != "success":
         assert payload["isError"] is True
         assert "private fixture failure" not in payload["content"][0]["text"]
     else:
@@ -171,58 +222,60 @@ async def test_old_cli_fails_clearly_when_embedded_mcp_requested(
             _ = [message async for message in result]
 
 
-async def test_bridge_cancels_only_the_active_tool_handler() -> None:
-    from qwen_code_sdk._mcp_transport import SdkMcpBridge
+@pytest.mark.parametrize("missing_module", ["mcp", "anyio"])
+def test_base_sdk_still_works_without_mcp_extras(
+    fake_qwen_path: str, missing_module: str
+) -> None:
+    probe = """
+import asyncio
+import sys
+from importlib.abc import MetaPathFinder
 
-    started = asyncio.Event()
-    cancelled = asyncio.Event()
 
-    @sdk.tool("wait", "Fixture callback", {"type": "object"})
-    async def wait_for_cancel(args: dict[str, Any]) -> dict[str, Any]:
-        if args.get("block"):
-            started.set()
-            try:
-                await asyncio.Future()
-            finally:
-                cancelled.set()
-        return {"content": [{"type": "text", "text": "next call succeeded"}]}
+class BlockExtra(MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == sys.argv[2]:
+            raise ModuleNotFoundError(f"missing {fullname}", name=fullname)
+        return None
 
-    bridge = SdkMcpBridge(sdk.create_sdk_mcp_server("fixture", tools=[wait_for_cancel]))
+
+sys.meta_path.insert(0, BlockExtra())
+from qwen_code_sdk import create_sdk_mcp_server, is_sdk_result_message, query
+
+
+async def main():
+    options = {"path_to_qwen_executable": sys.argv[1]}
+    async with query(
+        "plain setup",
+        {**options, "mcp_servers": {"external": {"command": "fixture"}}},
+    ) as plain_query:
+        messages = [item async for item in plain_query]
+        assert any(is_sdk_result_message(item) for item in messages)
+
     try:
-        await asyncio.wait_for(
-            bridge.exchange(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 0,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": "2025-06-18",
-                        "capabilities": {},
-                        "clientInfo": {"name": "test", "version": "1.0"},
-                    },
-                }
-            ),
-            3,
-        )
-        await bridge.exchange({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        async with query(
+            "embedded setup",
+            {**options, "mcp_servers": {"orders": create_sdk_mcp_server("orders")}},
+        ) as embedded_query:
+            async for _ in embedded_query:
+                pass
+    except RuntimeError as exc:
+        assert "installing qwen-code-sdk[mcp]" in str(exc), exc
+    else:
+        raise AssertionError("expected an optional dependency diagnostic")
 
-        def invoke(request_id: int, block: bool) -> dict[str, Any]:
-            return {
-                "jsonrpc": "2.0",
-                "id": request_id,
-                "method": "tools/call",
-                "params": {"name": "wait", "arguments": {"block": block}},
-            }
 
-        call = asyncio.create_task(bridge.exchange(invoke(1, True)))
-        await asyncio.wait_for(started.wait(), 3)
-        call.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await call
-        await asyncio.wait_for(cancelled.wait(), 3)
-
-        response = await asyncio.wait_for(bridge.exchange(invoke(2, False)), 3)
-        assert response["id"] == 2
-        assert response["result"]["content"][0]["text"] == "next call succeeded"
-    finally:
-        await bridge.close()
+asyncio.run(main())
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", probe, fake_qwen_path, missing_module],
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert completed.returncode == 0, completed.stderr

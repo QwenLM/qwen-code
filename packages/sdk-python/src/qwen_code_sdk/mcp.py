@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
+from inspect import iscoroutinefunction
 from typing import Any
 
 from .errors import ValidationError
@@ -43,6 +44,10 @@ def tool(
         ) from exc
 
     def decorate(handler: ToolHandler) -> McpTool:
+        # Async functions and callable objects with an async __call__ both work.
+        handler_call = getattr(handler, "__call__", None)  # noqa: B004
+        if not (iscoroutinefunction(handler) or iscoroutinefunction(handler_call)):
+            raise ValidationError("MCP tool handler must be async")
         return McpTool(name, description, schema, handler)
 
     return decorate

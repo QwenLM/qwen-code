@@ -20,7 +20,8 @@ from .mcp import McpSdkServer
 
 
 class SdkMcpBridge:
-    def __init__(self, config: McpSdkServer) -> None:
+    def __init__(self, config: McpSdkServer, *, request_timeout: float) -> None:
+        self._request_timeout = request_timeout
         server: Server[Any, Any] = Server(config.name, config.version)
         registered = {tool.name: tool for tool in config.tools}
 
@@ -106,21 +107,26 @@ class SdkMcpBridge:
         )
         self._pending[request.id] = future
         sent = False
-        try:
+
+        async def send_and_wait() -> dict[str, Any]:
+            nonlocal sent
             await self._requests.send(SessionMessage(message))
             sent = True
             return await future
+
+        try:
+            return await asyncio.wait_for(send_and_wait(), self._request_timeout)
+        except asyncio.TimeoutError:
+            if sent and request.method != "initialize":
+                await self._cancel_request(request.id)
+            return {
+                "jsonrpc": "2.0",
+                "id": request.id,
+                "error": {"code": -32000, "message": "SDK MCP request timed out"},
+            }
         except asyncio.CancelledError:
-            if sent:
-                cancellation = types.JSONRPCMessage.model_validate(
-                    {
-                        "jsonrpc": "2.0",
-                        "method": "notifications/cancelled",
-                        "params": {"requestId": request.id},
-                    }
-                )
-                with contextlib.suppress(BrokenResourceError, ClosedResourceError):
-                    await self._requests.send(SessionMessage(cancellation))
+            if sent and request.method != "initialize":
+                await self._cancel_request(request.id)
             raise
         finally:
             self._pending.pop(request.id, None)
@@ -130,8 +136,25 @@ class SdkMcpBridge:
                 # The bridge can close while the send is still in progress.
                 future.exception()
 
+    async def _cancel_request(self, request_id: types.RequestId) -> None:
+        cancellation = types.JSONRPCMessage.model_validate(
+            {
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": {"requestId": request_id},
+            }
+        )
+        # Do not let delivery block the request's timeout or Query.close().
+        with contextlib.suppress(
+            BrokenResourceError, ClosedResourceError, asyncio.TimeoutError
+        ):
+            await asyncio.wait_for(
+                self._requests.send(SessionMessage(cancellation)), timeout=1.0
+            )
+
     async def close(self) -> None:
         self._task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await self._task
+        # If the task was cancelled before its first turn, its finally did not run.
         await self._requests.aclose()

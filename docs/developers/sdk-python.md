@@ -160,6 +160,7 @@ with query_sync(
 | `debug`                    | `bool`                                                     | Forward CLI stderr to stderr when no `stderr` hook exists.                                                                                                        |
 | `max_session_turns`        | `int`                                                      | Maximum turns before the CLI ends the session.                                                                                                                    |
 | `core_tools`               | `list[str]`                                                | Non-empty core-tool allowlist. Omitted or empty lists are unspecified; `core_tools=[]` does not disable tools.                                                    |
+| `mcp_servers`              | mapping                                                    | Optional MCP servers by name. See [Register Python tools in process](#register-python-tools-in-process) for embedded servers.                                     |
 | `exclude_tools`            | `list[str]`                                                | Exclude matching tools.                                                                                                                                           |
 | `allowed_tools`            | `list[str]`                                                | Allow matching tools without callback approval.                                                                                                                   |
 | `auth_type`                | `openai`, `anthropic`, `qwen-oauth`, `gemini`, `vertex-ai` | Authentication mode passed to the CLI.                                                                                                                            |
@@ -173,9 +174,8 @@ with query_sync(
 Use only one of `resume`, `continue_session`, or `session_id` in a request. The
 SDK raises `ValidationError` if these session options are combined.
 
-Unsupported in v1:
-
-- `mcp_servers`
+`mcp_servers` accepts `Mapping[str, dict[str, Any] | McpSdkServer]`. Values can
+be external server configurations or embedded servers whose names match their keys.
 
 ### Common Configuration
 
@@ -243,7 +243,10 @@ async def main():
     ) as result:
         async for message in result:
             if is_sdk_result_message(message):
-                print(message["result"])
+                if message["subtype"] == "success":
+                    print(message["result"])
+                else:
+                    print((message.get("error") or {}).get("message", message["subtype"]))
 
 
 asyncio.run(main())
@@ -254,6 +257,11 @@ such as `{"command": "..."}`, can share the same `mcp_servers` mapping. Embedded
 servers expose tools, not MCP resources or prompts. Their handlers run with the
 Python application's privileges, outside the CLI sandbox. Register only
 functions you want the model to call.
+
+`timeout.mcp_request` sets the Python-side deadline in seconds for an embedded
+MCP request. Its default matches the CLI's 30-second control deadline. Set it
+lower to receive a structured timeout earlier and cancel the tool's handler.
+Increasing it does not extend the CLI's own deadline.
 
 ## Permission Handling
 

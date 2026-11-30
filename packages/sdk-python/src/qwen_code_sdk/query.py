@@ -149,7 +149,9 @@ class Query:
                         raise RuntimeError(
                             "Embedded MCP requires installing qwen-code-sdk[mcp]"
                         ) from exc
-                    self._mcp_bridges[name] = SdkMcpBridge(config)
+                    self._mcp_bridges[name] = SdkMcpBridge(
+                        config, request_timeout=self._options.timeout.mcp_request
+                    )
                     sdk_servers[name] = {"type": "sdk", "name": name}
                 else:
                     external_servers[name] = config
