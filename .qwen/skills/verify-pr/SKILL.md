@@ -3031,6 +3031,14 @@ the report what the count holds.
    paragraph as one H1 because the title and the verdict shared a single
    `#` line — the comment opened as a wall of giant bold text.
 
+   A `merge-ready` verdict carries ✅ inside the bold —
+   `**Verdict: ✅ merge-ready**` — the same at-a-glance marker the CI
+   publisher's headline uses, so a reader scanning the PR can judge without
+   reading the word. The other three words stay bare: their reading follows
+   the counts (`findings` at `fail: 0` publishes as passed), which a single
+   emoji would misstate. The marker belongs to this rendered line only —
+   `verdict.txt` stays exactly one word.
+
    When the round read `review-threads.json`, the verdict line also gives
    the open blocking threads measured out of their total and how many of the
    others were left unmeasured (report item 4); when the file was missing,
