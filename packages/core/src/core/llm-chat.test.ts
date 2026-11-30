@@ -4475,6 +4475,17 @@ describe('LlmChat', async () => {
       );
     });
 
+    it('should preserve two back-to-back signature-only plaintext Responses reasoning episodes as separate signed parts', async () => {
+      const sigA = JSON.stringify({ id: 'rs_plain_1', plaintext: true });
+      const sigB = JSON.stringify({ id: 'rs_plain_2', plaintext: true });
+      await expectConsolidated(
+        [sig(sigA), sig(sigB), toolCall('call1')],
+        [signed('', sigA), signed('', sigB), toolCall('call1')],
+        'responses-plaintext-episodes',
+        'p-responses-plaintext-episodes',
+      );
+    });
+
     it.each([
       ['', ''],
       ['', 'second summary'],
