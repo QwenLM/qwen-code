@@ -1829,6 +1829,24 @@ describe('runPrepare (real git)', () => {
       expect(readState(statePath())!.inPlace).toBeUndefined();
     });
 
+    it('leaves a worktree watch restartable in its own mode, which the session menu relies on', () => {
+      // The Web Shell session menu restarts an ended watch with the mode it was
+      // started in. Forcing --in-place here dead-ends on "cleanup first" and
+      // discards the state; the classic retry must stay recoverable instead.
+      runPrepare({ pr: 7, repo: 'o/r' });
+      expect(() => runPrepare({ pr: 7, repo: 'o/r', inPlace: true })).toThrow(
+        /already has a watch/,
+      );
+      let classicMessage = '';
+      try {
+        runPrepare({ pr: 7, repo: 'o/r' });
+      } catch (err) {
+        classicMessage = (err as Error).message;
+      }
+      expect(classicMessage).not.toMatch(/cleanup 7/);
+      expect(readState(statePath())!.inPlace).toBeUndefined();
+    });
+
     it('classic prepare refuses an in-place state', () => {
       runPrepare({ pr: 7, repo: 'o/r', inPlace: true });
       let message = '';
