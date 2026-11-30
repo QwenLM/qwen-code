@@ -193,6 +193,12 @@ describe('qwen pr review runner routing', () => {
     expect(String(parse(workflow).jobs['review-pr'].container)).toContain(
       '--init --user root',
     );
+    // The container that runs contributor code is pinned by digest, like
+    // every `uses:` in this file: a retag of `22-bookworm` would otherwise
+    // choose the bytes handling the fork lane's credentials (R4-26).
+    expect(String(parse(workflow).jobs['review-pr'].container)).toMatch(
+      /image":"node:22-bookworm@sha256:[0-9a-f]{64}"/,
+    );
     expect(review.run).toContain('UPSTREAM_API_KEY_FILE="$proxy_key"');
     expect(review.run).toContain(
       'AGENT_LAUNCH=(runuser -u review-agent -- env -i',
@@ -257,20 +263,25 @@ describe('qwen pr review runner routing', () => {
     const forkEnvNames = [...forkEnvBlock[1].matchAll(/"([A-Z0-9_]+)=/g)]
       .map((m) => m[1])
       .filter((name) => !name.startsWith('QWEN_CI_REAL_'));
-    // Every entry the fork allowlist forwards must exist upstream in ONE of
-    // the two places — otherwise it forwards an empty string and the agent
-    // silently loses the decision.
+    // Every entry the fork allowlist forwards must forward a SOURCE that
+    // exists upstream in ONE of the two places — otherwise it forwards an
+    // empty string and the agent silently loses the decision. The source is
+    // the `${SOURCE:-}` group, not the TARGET name: asserting the target
+    // against the list it was parsed from can never fail (R4-20), which is
+    // how the bare `$VAR` entry R3-2 cited went unchecked.
     expect(stepEnv).toContain('QWEN_REVIEW_AUTOMATIC');
     expect(stepEnv).toContain('QWEN_STREAM_IDLE_TIMEOUT_MS');
     expect(shellNames).toContain('QWEN_CI_REVIEW_SALVAGE_OK_FILE');
     expect(shellNames).toContain('QWEN_REVIEW_SALVAGE_POST');
-    for (const [whole, forwarded] of forkEnvBlock[1].matchAll(
-      /"([A-Z0-9_]+)=\$\{([A-Z0-9_]+):?-\}/g,
+    let forwardedEntries = 0;
+    for (const [, , source] of forkEnvBlock[1].matchAll(
+      /"([A-Z0-9_]+)=\$\{([A-Z0-9_]+):?-\}"/g,
     )) {
-      if (forwarded.startsWith('QWEN_CI_REAL_')) continue;
-      expect(whole).toBeTruthy();
-      expect([...stepEnv, ...shellNames]).toContain(forwarded);
+      if (source.startsWith('QWEN_CI_REAL_')) continue;
+      forwardedEntries++;
+      expect([...stepEnv, ...shellNames]).toContain(source);
     }
+    expect(forwardedEntries).toBeGreaterThan(0);
     for (const key of [
       'QWEN_REVIEW_AUTOMATIC',
       'QWEN_CI_REVIEW_SALVAGE_OK_FILE',
@@ -303,17 +314,39 @@ describe('qwen pr review runner routing', () => {
     // each is checked in the place it lives: a literal `secrets.CI_BOT_PAT`
     // env needs the step-`if` guard, and the review step's inline
     // `cond && PAT || ''` needs the same condition inside the expression.
-    const patSteps = parse(workflow).jobs['review-pr'].steps.filter((step) =>
-      JSON.stringify(step).includes('secrets.CI_BOT_PAT'),
+    const patSteps = parse(workflow).jobs['review-pr'].steps.filter(
+      (step) =>
+        typeof step === 'object' &&
+        JSON.stringify(step).includes('secrets.CI_BOT_PAT'),
     );
     expect(patSteps.length).toBeGreaterThan(0);
     const inlineGuard = new RegExp(
       "^\\$\\{\\{\\s*needs\\.review-trust\\.outputs\\.untrusted != 'true'\\s*&&\\s*secrets\\.CI_BOT_PAT",
     );
     for (const step of patSteps) {
-      for (const value of Object.values(step.env ?? {})) {
-        if (!String(value).includes('secrets.CI_BOT_PAT')) continue;
-        if (inlineGuard.test(String(value))) continue;
+      // Judge every place the PAT rides, not `env` alone: a `with:` input
+      // selected the step but escaped the sweep, because `step.env` yielded
+      // nothing to iterate. Two shapes are valid: a literal PAT env needs
+      // the step-`if` guard, and the review step's inline `cond && PAT || ''`
+      // needs the same condition inside the expression (R4-12).
+      const occurrences = [];
+      const collect = (node, path) => {
+        if (typeof node === 'string') {
+          if (node.includes('secrets.CI_BOT_PAT'))
+            occurrences.push([path, node]);
+        } else if (node && typeof node === 'object') {
+          for (const [key, value] of Object.entries(node)) {
+            collect(value, [...path, key]);
+          }
+        }
+      };
+      collect(step, []);
+      // The selection matched the step, so the sweep must have found the hit
+      // it selected it for — an assertion vacuous over an empty set is what
+      // let the `with:` shape through (R4-12).
+      expect(occurrences.length).toBeGreaterThan(0);
+      for (const [path, value] of occurrences) {
+        if (path[0] === 'env' && inlineGuard.test(value)) continue;
         expect(step.if).toContain(
           "needs.review-trust.outputs.untrusted != 'true'",
         );
@@ -2636,7 +2669,7 @@ describe('failure markers and trust gates, executed', () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(anchor);
     const block = reviewStep.run.slice(start, end);
-    const serve = (eventName) => {
+    const serve = (eventName, autoReview) => {
       const status = spawnSync(
         'bash',
         [
@@ -2645,6 +2678,7 @@ describe('failure markers and trust gates, executed', () => {
             'set -uo pipefail',
             'fail() { echo "$1"; echo "failure_reason=$1" >> "$GITHUB_OUTPUT"; exit "${2:-1}"; }',
             `EVENT_NAME=${eventName}`,
+            `AUTO_REVIEW=${autoReview}`,
             `TRUSTED_HEAD_SHA=${'a'.repeat(40)}`,
             `CURRENT_HEAD_SHA=${'b'.repeat(40)}`,
             'PR_NUMBER=17',
@@ -2663,13 +2697,16 @@ describe('failure markers and trust gates, executed', () => {
       );
       return { status: status.status, stdout: status.stdout };
     };
-    // The automatic lane keeps its silent skip; the explicit lane reports.
-    expect(serve('pull_request_target').status).toBe(0);
-    expect(serve('issue_comment').status).not.toBe(0);
-    expect(serve('issue_comment').stdout).toContain(
+    // The automatic lane keeps its silent skip; the explicit lane reports —
+    // including `review_requested`, which shares the event name with the
+    // automatic review and is still an explicit ask (R4-21).
+    expect(serve('pull_request_target', 'true').status).toBe(0);
+    expect(serve('pull_request_target', 'false').status).not.toBe(0);
+    expect(serve('issue_comment', 'false').status).not.toBe(0);
+    expect(serve('issue_comment', 'false').stdout).toContain(
       'before the requested review started',
     );
-    expect(serve('workflow_dispatch').status).not.toBe(0);
+    expect(serve('workflow_dispatch', 'false').status).not.toBe(0);
   });
 });
 
@@ -4366,11 +4403,13 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
       step.run.match(/See \[workflow logs\]\(\$\{RUN_URL\}\)\./g),
     ).toHaveLength(4);
     // A failed trust lookup never fills the review's reason/kind, so its
-    // body is typed in this job — ahead of every lookup that can only speak
-    // for a review that actually ran.
-    expect(step.run.indexOf('REVIEW_TRUST_RESULT" = "failure"')).toBeLessThan(
-      step.run.indexOf('never_started='),
-    );
+    // body is selected by its own arm, not by the never-started one. That
+    // arm lives in the fallback job, after the dedup and PR-state guards
+    // every body shares — posted above them it duplicated on a re-run and
+    // landed on a closed PR (R4-10).
+    expect(
+      step.run.indexOf('**Qwen Code review could not start.**'),
+    ).toBeGreaterThan(step.run.indexOf('pr_state="$(gh pr view'));
     expect(step.env.REVIEW_TRUST_RESULT).toBe(
       '${{ needs.review-trust.result }}',
     );
@@ -4672,6 +4711,7 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
       runStartedAttempt = '',
       reviewPrResult = 'failure',
       jobs = '',
+      trustResult = '',
     } = {},
   ) {
     const dir = mkdtempSync(join(tmpdir(), 'fallback-comment-'));
@@ -4811,7 +4851,7 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
               RUN_CREATED: runCreated,
               RUN_STARTED_ATTEMPT: runStartedAttempt,
               REVIEW_PR_RESULT: reviewPrResult,
-              REVIEW_TRUST_RESULT: '',
+              REVIEW_TRUST_RESULT: trustResult,
               JOBS_JSON: jobs,
             },
           },
@@ -5056,6 +5096,38 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
 
   it('skips a non-OPEN PR with exit 0', () => {
     const r = runFallbackStep('pr_closed');
+    expect(r.status).toBe(0);
+    expect(r.posted).toBe('');
+    expect(r.summary).toContain('MERGED');
+  });
+
+  it('posts the typed trust body once the guards pass', () => {
+    const r = runFallbackStep('trust', { trustResult: 'failure' });
+    expect(r.status).toBe(0);
+    expect(r.posted.startsWith(`${marker}\n\n`)).toBe(true);
+    expect(r.posted).toContain('could not start');
+    expect(r.posted).toContain('actions/runs/12345)');
+    // review-pr never ran, so nothing is asked of its job list.
+    expect(r.calls).not.toContain('/jobs');
+  });
+
+  it('skips the typed trust body when this run already posted it', () => {
+    // A re-run keeps the run id; the typed body carries the same marker+URL
+    // the dedup matches, so it must pass the dedup before posting (R4-10).
+    const r = runFallbackStep('trust_posted', {
+      trustResult: 'failure',
+      comments: `${marker}\n\n**Qwen Code review could not start.** See [workflow logs](https://github.com/QwenLM/qwen-code/actions/runs/12345).`,
+    });
+    expect(r.status).toBe(0);
+    expect(r.posted).toBe('');
+    expect(r.summary).toContain('already exists');
+  });
+
+  it('skips the typed trust body on a PR that closed', () => {
+    // A trust failure is not exempt from the PR-state guard: the typed body
+    // used to post above it, so a PR closed since the failure still got it
+    // (R4-10).
+    const r = runFallbackStep('pr_closed', { trustResult: 'failure' });
     expect(r.status).toBe(0);
     expect(r.posted).toBe('');
     expect(r.summary).toContain('MERGED');
@@ -5406,8 +5478,12 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
     // The assertion must be exhaustive, not a single-key spot check: a later
     // round re-adding `RELAY_HEAD: needs.review-pr.outputs.expected_head_sha`
     // plus a comparison in `run` is exactly the regression this pins (R3-22),
-    // so every `needs.review-pr.outputs.*` reference in the fallback job —
-    // env, `if`, and every step's run — is inspected.
+    // Every `needs.review-pr.outputs.*` reference in the fallback job — env,
+    // `if`, and every step's run — is inspected, with NO name filter: a
+    // head-valued output need not have `head` in its name (`salvage_moved_to`
+    // is a commit SHA), so a name filter would miss exactly the case this
+    // pins (R4-13). No reference is correct today; a re-added one must be
+    // classified here rather than slipping past (R3-22).
     const fallbackJob = doc.jobs['fallback-comment'];
     expect(typeof fallbackJob.outputs).not.toBe('object');
     const wired = [];
@@ -5419,7 +5495,7 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
         ].map((m) => m[1]),
       );
     }
-    expect(wired.filter((name) => /head/i.test(name))).toEqual([]);
+    expect(wired).toEqual([]);
     // And the head comparison itself: neither the fallback job's gate nor any
     // of its step bodies may compare against a reviewed head. YAML comments
     // are stripped first — one here explains the trust clause — so this stays
