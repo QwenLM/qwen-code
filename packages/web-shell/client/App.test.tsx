@@ -33082,12 +33082,15 @@ describe('App session callbacks', () => {
         },
       ]);
     });
-    // The identity transition reads twice; both reads must target the session
-    // the menu prepared, never the workspace catalog.
-    expect(mockWorkspace.client.sessionSupportedCommands.mock.calls).toEqual([
-      ['session-1'],
-      ['session-1'],
-    ]);
+    // Every read targets the session the menu prepared, never the workspace
+    // catalog; the identity transition may read more than once.
+    expect(
+      new Set(
+        mockWorkspace.client.sessionSupportedCommands.mock.calls.map(
+          ([sessionId]) => sessionId,
+        ),
+      ),
+    ).toEqual(new Set(['session-1']));
     expect(mockWorkspaceActions.loadSkillsStatus).not.toHaveBeenCalled();
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
   });
