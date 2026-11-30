@@ -10424,6 +10424,9 @@ child.on("exit", (c) => process.exit(c ?? 1));
           innerAlive: isAlive(innerPid),
           grandchildAlive: isAlive(grandchildPid),
           decoyAlive: isAlive(decoyPid),
+          // The reaper logs what its walk collected; carry it into the
+          // assertion so a missed hop names its own depth in the failure.
+          stderr: res.stderr,
         };
       } finally {
         for (const pid of [grandchildPid, innerPid, decoyPid]) {
@@ -10440,8 +10443,8 @@ child.on("exit", (c) => process.exit(c ?? 1));
     };
 
     const fixed = runCedeCase();
-    expect(fixed.innerAlive).toBe(false);
-    expect(fixed.grandchildAlive).toBe(false);
+    expect(fixed.innerAlive, fixed.stderr).toBe(false);
+    expect(fixed.grandchildAlive, fixed.stderr).toBe(false);
     expect(fixed.decoyAlive).toBe(true);
 
     // Discriminating mutant: truncating BFS from 4 hops to 3 leaves the hop-4

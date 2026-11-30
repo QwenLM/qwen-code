@@ -2879,6 +2879,10 @@ jobs:
                   [ "${#_next[@]}" -gt 0 ] || break
                   _frontier=("${_next[@]}")
                 done
+                # Record what the walk collected: a cede that misses the inner
+                # group leaves a TERM-immune tree holding the pipe, and the job
+                # log is the only place that shows which depth it reached.
+                echo "supersede_reap attempt_pgid=${attempt_pgid:-none} inner_pgids=${inner_pgids[*]-none}" >&2
               fi
               "${QWEN_CI_REAL_PKILL:-pkill}" -U "$("${QWEN_CI_REAL_ID:-id}" -u)" -P "$$" -TERM -f "${REVIEW_URL}($|[^0-9])" 2>/dev/null || true
               local _ipgid
