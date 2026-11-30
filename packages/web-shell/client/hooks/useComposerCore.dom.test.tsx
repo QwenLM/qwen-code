@@ -4218,6 +4218,23 @@ it('retains the guarded retry draft across its initial session allocation and cl
   expect(latest!.getText()).toBe('');
 });
 
+it('retains the draft when a menu prepares an initial session', async () => {
+  const onSubmit = vi.fn(() => false);
+  const mounted = await mount({ onSubmit, atWorkspaceCwd: '/work/b' });
+  act(() => latest!.setText('menu draft'));
+  await latest!.handle.retainDraftDuringSessionCreation(
+    async (onSessionAllocated) => {
+      onSessionAllocated('created-session');
+      mounted.switchSession('created-session', '/work/b');
+      await act(async () => {});
+      expect(latest!.getText()).toBe('menu draft');
+      expect(localStorage.getItem(getSessionDraftKey('created-session'))).toBe(
+        'menu draft',
+      );
+    },
+  );
+});
+
 it('unrelated existing session keeps its draft during retry creation', async () => {
   const onSubmit = vi.fn(() => false);
   const mounted = await mount({ onSubmit, atWorkspaceCwd: '/work/b' });

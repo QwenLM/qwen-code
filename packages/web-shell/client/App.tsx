@@ -10992,6 +10992,11 @@ export function App({
     showHelpDialog ||
     (!skillsRequireSession && Boolean(renderFooter));
   const skillsCatalogForNewSession = connection.sessionId === undefined;
+  // Only a session-scoped catalog follows the session; the workspace catalog
+  // must not reload just because a prompt materialized one.
+  const skillsCatalogSessionId = skillsRequireSession
+    ? connection.sessionId
+    : undefined;
   const [skillsLoading, setSkillsLoading] = useState(false);
   const [skillsLoadError, setSkillsLoadError] = useState(false);
   const skillsLoadRef = useRef<
@@ -11015,7 +11020,7 @@ export function App({
   const skillsCatalogKey = useMemo(
     () => ({
       cwd: connection.workspaceCwd,
-      sessionId: connection.sessionId,
+      sessionId: skillsCatalogSessionId,
       forNewSession: skillsCatalogForNewSession,
       client: workspace.client,
       settings: workspaceEventSignals?.settingsVersion,
@@ -11024,7 +11029,7 @@ export function App({
     }),
     [
       connection.workspaceCwd,
-      connection.sessionId,
+      skillsCatalogSessionId,
       skillsCatalogForNewSession,
       workspace.client,
       workspaceEventSignals?.settingsVersion,
@@ -11087,7 +11092,8 @@ export function App({
               await workspace.client.sessionSupportedCommands(sessionId);
             if (
               request !== loadedSkillsRequestRef.current ||
-              connectionRef.current.sessionId !== sessionId
+              (connectionRef.current.sessionId !== undefined &&
+                connectionRef.current.sessionId !== sessionId)
             )
               return;
             if (status.sessionId !== sessionId)
@@ -11237,7 +11243,7 @@ export function App({
     setSkillsLoadError(false);
     setLoadedSkillsFallback(undefined);
   }, [
-    connection.sessionId,
+    skillsCatalogSessionId,
     connection.workspaceCwd,
     workspaceContextActive,
     reloadLoadedSkills,
@@ -14220,7 +14226,8 @@ export function App({
       allocation?.detachedSession ||
       sourceVersion !== composerSourceVersionRef.current ||
       !sessionId ||
-      connectionRef.current.sessionId !== sessionId
+      (connectionRef.current.sessionId !== undefined &&
+        connectionRef.current.sessionId !== sessionId)
     )
       throw new DOMException('The composer changed', 'AbortError');
     return sessionId;

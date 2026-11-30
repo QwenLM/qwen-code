@@ -415,6 +415,7 @@ type ChatEditorTestProps = {
   onInputTextChange?: (text: string) => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
   onStartNewSessionSuggestion?: () => void;
+  onSkillsOpenChange?: (open: boolean) => void;
   newSessionSuggestion?: { isVisible: boolean; classifiedInput: string } | null;
   skills?: Array<{ name: string; description: string }>;
   commands?: Array<{ name: string }>;
@@ -636,6 +637,7 @@ const {
     sessionStatus: vi.fn(() =>
       Promise.resolve({ workspaceCwd: '/tmp/project' }),
     ),
+    sessionSupportedCommands: vi.fn(),
     startLive: vi.fn().mockResolvedValue({
       v: 1,
       available: true,
@@ -1702,6 +1704,11 @@ vi.mock('./components/ChatEditor', async () => {
           restoreInputAnnotations: (
             inputAnnotations: readonly DaemonInputAnnotation[],
           ) => void;
+          retainDraftDuringSessionCreation: <T>(
+            operation: (
+              onSessionAllocated: (sessionId: string) => void,
+            ) => Promise<T>,
+          ) => Promise<T>;
           submit: (input?: { text?: string }) => void;
           focus: () => void;
         }>,
@@ -1744,6 +1751,8 @@ vi.mock('./components/ChatEditor', async () => {
           restoreImages: editorRestoreImages,
           restoreFiles: editorRestoreFiles,
           restoreInputAnnotations: editorRestoreInputAnnotations,
+          retainDraftDuringSessionCreation: async (operation) =>
+            operation(() => {}),
           submit: (input) => {
             const accepted = props.onSubmit(
               input?.text ?? testState.prompt,
@@ -15957,6 +15966,13 @@ beforeEach(() => {
   mockWorkspace.client.sessionStatus.mockReset();
   mockWorkspace.client.sessionStatus.mockResolvedValue({
     workspaceCwd: '/tmp/project',
+  });
+  mockWorkspace.client.sessionSupportedCommands.mockReset();
+  mockWorkspace.client.sessionSupportedCommands.mockResolvedValue({
+    v: 1,
+    sessionId: 'session-1',
+    availableCommands: [],
+    availableSkills: [],
   });
   mockWorkspace.client.startLive.mockReset();
   mockWorkspace.client.startLive.mockResolvedValue({
@@ -33025,6 +33041,159 @@ describe('App session callbacks', () => {
       5_000,
     );
     expect(mockWorkspaceActions.loadSkillsStatus).toHaveBeenCalledTimes(3);
+  });
+
+  it('prepares a session for a session-required Skills menu without submitting', async () => {
+    mockConnection.sessionId = undefined;
+    const attach = Promise.withResolvers<void>();
+    mockSessionActions.attachSession.mockReturnValue(attach.promise);
+    mockSessionActions.createSession.mockImplementation(async () => {
+      mockConnection.sessionId = 'session-1';
+      return { sessionId: 'session-1' };
+    });
+    mockWorkspace.client.sessionSupportedCommands.mockResolvedValue({
+      v: 1,
+      sessionId: 'session-1',
+      availableSkills: ['session-skill'],
+      availableCommands: [
+        {
+          name: 'session-skill',
+          description: 'Session skill',
+          input: { hint: '<request>' },
+        },
+      ],
+    });
+    const { rerender } = renderApp({ skillsRequireSession: true });
+    await flush();
+    act(() => testState.latestChatEditorProps?.onSkillsOpenChange?.(true));
+    await flush();
+    expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
+    // The real connection hook commits the allocated id before attach resolves.
+    rerender({ skillsRequireSession: true });
+    await act(async () => attach.resolve());
+    await flush();
+    await vi.waitFor(async () => {
+      await flush();
+      expect(testState.latestChatEditorProps?.skills).toEqual([
+        {
+          name: 'session-skill',
+          description: 'Session skill',
+          argumentHint: '<request>',
+        },
+      ]);
+    });
+    // The identity transition reads twice; both reads must target the session
+    // the menu prepared, never the workspace catalog.
+    expect(mockWorkspace.client.sessionSupportedCommands.mock.calls).toEqual([
+      ['session-1'],
+      ['session-1'],
+    ]);
+    expect(mockWorkspaceActions.loadSkillsStatus).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it('reuses the session a Skills menu is preparing for a prompt sent meanwhile', async () => {
+    mockConnection.sessionId = undefined;
+    const created = Promise.withResolvers<void>();
+    const attach = Promise.withResolvers<void>();
+    mockSessionActions.createSession.mockImplementation(async () => {
+      await created.promise;
+      mockConnection.sessionId = 'session-1';
+      return { sessionId: 'session-1' };
+    });
+    mockSessionActions.attachSession.mockReturnValue(attach.promise);
+    const { rerender } = renderApp({ skillsRequireSession: true });
+    await flush();
+    act(() => testState.latestChatEditorProps?.onSkillsOpenChange?.(true));
+    await flush();
+    expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
+    // The menu's creation is still in flight when the prompt arrives.
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(
+        'hello',
+        undefined,
+        undefined,
+        editorCommit,
+      );
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
+    await act(async () => created.resolve());
+    rerender({ skillsRequireSession: true });
+    await act(async () => attach.resolve());
+    await flush();
+    expect(mockSessionActions.createSession).toHaveBeenCalledOnce();
+    await vi.waitFor(async () => {
+      await flush();
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalled();
+    });
+  });
+
+  it('drops a session Skills read that resolves after the composer switched sessions', async () => {
+    mockConnection.sessionId = undefined;
+    mockSessionActions.createSession.mockImplementation(async () => {
+      mockConnection.sessionId = 'session-1';
+      return { sessionId: 'session-1' };
+    });
+    const stale = deferred<{
+      v: number;
+      sessionId: string;
+      availableSkills: string[];
+      availableCommands: Array<{ name: string; description: string }>;
+    }>();
+    mockWorkspace.client.sessionSupportedCommands.mockImplementation(
+      (sessionId: string) =>
+        sessionId === 'session-1'
+          ? stale.promise
+          : Promise.resolve({
+              v: 1,
+              sessionId,
+              availableSkills: ['fresh-skill'],
+              availableCommands: [
+                { name: 'fresh-skill', description: 'Fresh' },
+              ],
+            }),
+    );
+    const { rerender } = renderApp({ skillsRequireSession: true });
+    await flush();
+    act(() => testState.latestChatEditorProps?.onSkillsOpenChange?.(true));
+    await flush();
+    mockConnection.sessionId = 'session-2';
+    rerender({ skillsRequireSession: true });
+    await flush();
+    await vi.waitFor(() =>
+      expect(
+        testState.latestChatEditorProps?.skills?.map((skill) => skill.name),
+      ).toEqual(['fresh-skill']),
+    );
+    stale.resolve({
+      v: 1,
+      sessionId: 'session-1',
+      availableSkills: ['stale-skill'],
+      availableCommands: [{ name: 'stale-skill', description: 'Stale' }],
+    });
+    await flush();
+    expect(
+      testState.latestChatEditorProps?.skills?.map((skill) => skill.name),
+    ).toEqual(['fresh-skill']);
+  });
+
+  it('keeps the workspace catalog across a session switch when session Skills are not required', async () => {
+    mockConnection.skills = undefined;
+    const skills = [{ name: 'review', description: 'Review', status: 'ok' }];
+    mockWorkspaceActions.loadSkillsStatus.mockResolvedValue({ skills });
+    const { rerender } = renderApp({ renderFooter: () => null });
+    await flush();
+    await vi.waitFor(() =>
+      expect(mockWorkspaceActions.loadSkillsStatus).toHaveBeenCalledOnce(),
+    );
+    mockConnection.sessionId = 'session-2';
+    rerender({ renderFooter: () => null });
+    await flush();
+    expect(mockWorkspaceActions.loadSkillsStatus).toHaveBeenCalledOnce();
+    expect(
+      mockWorkspace.client.sessionSupportedCommands,
+    ).not.toHaveBeenCalled();
   });
 
   it('shows command refresh failures and clears them on retry', async () => {
