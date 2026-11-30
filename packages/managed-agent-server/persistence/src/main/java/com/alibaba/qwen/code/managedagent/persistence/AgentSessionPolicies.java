@@ -637,7 +637,6 @@ final class AgentSessionPolicies {
             throw new ManagedAgentException(400, "unsupported_approval_mode", "The approval mode is unavailable");
         }
         if (!WorkspaceToolProfiles.admitsExternalApprovalMode(session.toolProfile(), mode)) {
-            throw new ManagedAgentException(400, "unsupported_approval_mode", "The approval mode is unavailable");
             throw new ManagedAgentException(400, "unsupported_approval_mode",
                     "The approval mode is unavailable for this tool profile");
         }

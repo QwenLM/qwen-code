@@ -19,6 +19,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
+
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -26,26 +27,26 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * The non-transactional session/turn read arm of the Managed Agent facade,
- * pure-moved out of ManagedAgentStore to keep the facade under the
- * class-size ratchet while the principal mutation overrides live on the
- * facade itself. Only unannotated read delegates belong here: a
- * {@code @Transactional} entry must stay declared on the facade, because
- * moving an annotated entry into a superclass makes javac emit an
- * annotation-less bridge on the facade (the contract interfaces declare
- * same-signature defaults) and Spring's AnnotationTransactionAttributeSource
- * then resolves no transaction attribute for it. The bodies are the ones
- * the facade declared inline.
+ * Read-only Session, Turn, Workspace, event, message-projection and dispatch-scan delegates. Transactional
+ * entries stay on the facade.
  */
-class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
+class ManagedAgentReadEntries {
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionQueries sessionQueries;
+    private final AgentEventJournal eventJournal;
+    private final AgentMessageProjection messageProjection;
+    private final AgentTurnExecution turnExecution;
+    private final AgentTurnHandOff turnHandOff;
 
-    protected ManagedAgentReadEntries(AgentSessionAdmissions sessionAdmissions,
-            AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries) {
-        super(sessionAdmissions, sessionCommands, sessionQueries);
+    ManagedAgentReadEntries(AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries,
+            AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
+            AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff) {
         this.sessionCommands = sessionCommands;
         this.sessionQueries = sessionQueries;
+        this.eventJournal = eventJournal;
+        this.messageProjection = messageProjection;
+        this.turnExecution = turnExecution;
+        this.turnHandOff = turnHandOff;
     }
 
     public Admission replayCommand(String tenantId, String operation,

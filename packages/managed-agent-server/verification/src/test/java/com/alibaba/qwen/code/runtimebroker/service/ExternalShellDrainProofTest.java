@@ -62,7 +62,6 @@ class ExternalShellDrainProofTest {
     void cancellingAShellInFlightStillAbortsItButRefusesToSettleAnUndrainedCapture() {
         var fixture = new Fixture();
         fixture.cancelAnswer = Map.of("state", "settled", "result", fixture.workerEnvelope());
-        var cancelled = fixture.cancellation.cancelExecution("harness", "runtime", "execution")
         var cancelled = fixture.cancellation.cancelExecution("harness", "runtime", "execution",
                 fixture.registry::requireReadySession)
                 .toCompletableFuture().join();
@@ -81,7 +80,6 @@ class ExternalShellDrainProofTest {
         var fixture = new Fixture();
         fixture.finished = true;
         fixture.cancelAnswer = Map.of("state", "settled", "result", fixture.workerEnvelope());
-        fixture.cancellation.cancelExecution("harness", "runtime", "execution")
         fixture.cancellation.cancelExecution("harness", "runtime", "execution",
                 fixture.registry::requireReadySession)
                 .toCompletableFuture().join();
@@ -105,7 +103,6 @@ class ExternalShellDrainProofTest {
         unstarted.put("responseParts", List.of());
         unstarted.put("capture", null);
         fixture.cancelAnswer = Map.of("state", "settled", "result", unstarted);
-        fixture.cancellation.cancelExecution("harness", "runtime", "execution")
         fixture.cancellation.cancelExecution("harness", "runtime", "execution",
                 fixture.registry::requireReadySession)
                 .toCompletableFuture().join();

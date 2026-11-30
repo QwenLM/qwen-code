@@ -1254,7 +1254,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         if (policy != null && policy.revision() > 0) {
             requireExtendedApprovalSupport(policy);
             if (supportsApprovalSelection(session)) {
-                if (policy.planMode() && (WorkspaceToolProfiles.isExternal(session.toolProfile()) || !supportsPlanMode())) {
                 if (policy.planMode() && (WorkspaceToolProfiles.isExternal(session.toolProfile())
                         || !supportsPlanMode())) {
                     throw new IllegalStateException("Hosted Plan mode is unavailable");
@@ -2538,7 +2537,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 if (policy.revision() < selected.revision() && !supportsLiveApprovalSelection()) {
                     throw new IllegalStateException("Hosted live approval selection is unavailable");
                 }
-                if (policy.planMode() && (WorkspaceToolProfiles.isExternal(session.toolProfile()) || !supportsPlanMode())) {
                 if (policy.planMode() && (WorkspaceToolProfiles.isExternal(session.toolProfile())
                         || !supportsPlanMode())) {
                     throw new IllegalStateException("Hosted Plan mode is unavailable");
@@ -2661,9 +2659,6 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         // workspace-child-agents-enabled switch: toggling that switch stops new
         // launches (publicChildLaunchAvailable) but must not strand an already
         // admitted Session's attach surface.
-        //
-        // The external foreground-Shell lane has no background surface at all,
-        // so its Sessions stay foreground-only whatever their child version.
         // The external Shell lane is foreground-only by contract (#15512 slice
         // C): background Shell and monitor need their own evidence story. For
         // SSH, an admitted public child keeps the persisted background surface;

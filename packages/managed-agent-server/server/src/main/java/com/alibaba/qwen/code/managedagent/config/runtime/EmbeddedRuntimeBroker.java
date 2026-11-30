@@ -313,23 +313,6 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
             }
             throw failure;
         }
-        try {
-            this.server = new RuntimeBrokerHttpServer(
-                    new InetSocketAddress(broker.getHost(), broker.getPort()),
-                    broker.getToken(), service, broker.isAllowNonLoopback());
-            server.start();
-        } catch (IOException | IllegalArgumentException error) {
-            service.close();
-            if (externalShellProducer != null) {
-                externalShellProducer.close();
-            }
-            // The same catch covers the token and port validation, so name
-            // the actual refusal instead of blaming the listener for all of
-            // them.
-            throw new IllegalStateException(
-                    "Runtime Broker listener could not start: "
-                            + error.getMessage(), error);
-        }
         this.recovery = broker.isTrustedLocalRebootRecovery()
                 ? new RuntimeRecoveryCoordinator(service, bindingRepository) : null;
         this.coordinator = new ManagedRuntimeCoordinator(
@@ -372,7 +355,9 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
 
     @Override
     public boolean supportsWorkspaceClose(String profile) {
-        return WorkspaceToolProfiles.isExternal(profile)
+        return (WorkspaceToolProfiles.isExternal(profile)
+                || RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(brokerSettings.getProvisioner())
+                        && WorkspaceToolProfiles.isPublicShell(profile))
                 ? RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(brokerSettings.getProvisioner())
                         && externalRegistrations != null
                         && service.supportsDrainedStopKind(RuntimeProviderKinds.EXTERNAL_WORKSPACE)
@@ -531,14 +516,6 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
     public void close() {
         if (recovery != null) {
             recovery.close();
-        }
-        // The listener's close also closes the Service, which interrupts the
-        // dispatch lanes. The producer's lane blocks inside guarded repository
-        // calls, so it is torn down only after that, never underneath an
-        // invocation that is still running.
-        server.close();
-        if (externalShellProducer != null) {
-            externalShellProducer.close();
         }
         service.close();
         if (externalShellProducer != null) {

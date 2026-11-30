@@ -946,9 +946,6 @@ jobs:
           for fork in 1 2; do
             docker exec "${MYSQL_CONTAINER}-${fork}" sh -c 'MYSQL_PWD="${MYSQL_ROOT_PASSWORD}" mysql --user=root --execute="SET GLOBAL max_allowed_packet=134217728; SELECT @@GLOBAL.max_allowed_packet"'
           done
-          # SessionOssStorageMySqlIT takes a dedicated qwen_o4_ database from
-          # qwen.o4.mysql.url; its validator rejects createDatabaseIfNotExist,
-          # so create the database before Maven connects.
           # Pre-provisioned for #17471, which moves SessionOssStorageMySqlIT
           # from the isolated schema helper onto the O4 settings. That class
           # validates qwen.o4.mysql.url and rejects createDatabaseIfNotExist,
@@ -994,8 +991,6 @@ jobs:
           # resolve from this job's seeded copy (pinned in
           # scripts/tests/sdk-java-workflow.test.js).
           MAVEN_ARGS: '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml -Dmaven.repo.local=${{ runner.temp }}/m2-repo'
-          # SessionOssStorageMySqlIT takes its own database from the O4 settings
-          # and reads the password from the environment.
           # Password for the -Dqwen.o4.mysql.url below, read from the
           # environment by the O4 helper that #17471 moves the OSS IT onto.
           QWEN_O4_MYSQL_PASSWORD: 'runtime-broker'
@@ -1045,9 +1040,11 @@ jobs:
             if [ "${mvn_status}" -eq 0 ]; then
               # Keep mysql.url for release runs that check out an older tag.
               mvn_stage='mysql integration suite'
+              # #17471 moves SessionOssStorageMySqlIT onto these O4 settings,
+              # which the O4 URL validator only accepts against an existing
+              # database; until then no *MySqlIT here reads them.
               # SessionOssStorageMySqlIT is a non-Hosted *MySqlIT, so the split
-              # roster expects it here; it takes its own database from the
-              # O4 settings and reads the password from the environment.
+              # roster expects it in this lane.
               mvn --batch-mode --no-transfer-progress -Pmysql-integration \
                 -Dmysql.integration.forks=2 \
                 -Dmysql.url="jdbc:mysql://127.0.0.1:${MYSQL_PORT_1}/managed_agent_test?createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false" \

@@ -29,8 +29,9 @@ public class ManagedAgentInternalConfiguration {
         return new TenantContextFilter(mapper) {
             @Override
             protected boolean shouldNotFilter(HttpServletRequest request) {
-                return !PublicSurface.pathWithinApplication(request)
-                        .startsWith("/internal/managed-session-store/v1/");
+                String path = PublicSurface.pathWithinApplication(request);
+                return !path.startsWith("/internal/managed-session-store/v1/")
+                        && !path.startsWith("/internal/managed-tool-publications/v1/");
             }
         };
     }

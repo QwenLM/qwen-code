@@ -15,13 +15,9 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelChangeRes
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptions;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.AcceptanceVerdict;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.EventPage;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationAdmission;
@@ -141,19 +137,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         this.executionOperations = assembly.executionOperations();
     }
 
-    private ManagedAgentStore(ManagedStoreAssembly assembly) {
-        super(assembly.sessionAdmissions(), assembly.sessionCommands(), assembly.sessionQueries());
-        this.eventJournal = assembly.eventJournal();
-        this.sessionQueries = assembly.sessionQueries();
-        this.messageProjection = assembly.messageProjection();
-        this.sessionPolicies = assembly.sessionPolicies();
-        this.sessionCommands = assembly.sessionCommands();
-        this.lifecycleOperations = assembly.lifecycleOperations();
-        this.sessionAdmissions = assembly.sessionAdmissions();
-        this.turnExecution = assembly.turnExecution();
-        this.actionParking = assembly.actionParking();
-        this.executionOperations = assembly.executionOperations();
-    }
     @Override
     public JdbcSessionWorktreeStore.Descriptor findSessionWorktree(String tenantId, String sessionId) {
         return sessionQueries.findSessionWorktree(tenantId, sessionId);
@@ -190,84 +173,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             List<Map<String, Object>> input, String payloadDigest, SessionModelConfig modelConfig, String memoryStoreId) {
         return sessionAdmissions.insertSessionCommand(tenantId, actorId, operation, idempotencyKey,
                 requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig, memoryStoreId);
-    }
-
-    // The principal-carrying mutation entries must stay DECLARED on the
-    // facade with their transaction attribute. Inheriting them from
-    // ManagedAgentPrincipalEntries made javac emit annotation-less
-    // ACC_BRIDGE delegates here (the contract interfaces declare
-    // same-signature defaults), and Spring's
-    // AnnotationTransactionAttributeSource resolved no attribute through
-    // the interface path — silently dropping the transaction boundary the
-    // ownership contract requires (ownership row, Session, receipt and
-    // creation event in one transaction). These overrides restore the
-    // pre-decomposition boundary; the bodies remain pure super delegates.
-    // PrincipalEntryTransactionBoundaryTest is the permanent witness.
-
-    @Override
-    @Transactional
-    public Admission insertSessionCommand(String tenantId,
-            SessionPrincipal principal, String operation,
-            String idempotencyKey, String requestDigest, String agentId,
-            String requestedRevision, String title,
-            List<Map<String, Object>> input, String payloadDigest) {
-        return super.insertSessionCommand(tenantId, principal, operation, idempotencyKey, requestDigest, agentId, requestedRevision, title, input, payloadDigest);
-    }
-
-    @Override
-    @Transactional
-    public Admission insertSessionCommand(String tenantId,
-            SessionPrincipal principal, String operation,
-            String idempotencyKey, String requestDigest, String agentId,
-            String requestedRevision, String title,
-            List<Map<String, Object>> input, String payloadDigest,
-            SessionModelConfig modelConfig) {
-        return super.insertSessionCommand(tenantId, principal, operation, idempotencyKey, requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig);
-    }
-
-    @Override
-    @Transactional
-    public Admission insertSessionCommand(String tenantId,
-            SessionPrincipal principal, String operation,
-            String idempotencyKey, String requestDigest, String agentId,
-            String requestedRevision, String title,
-            List<Map<String, Object>> input, String payloadDigest,
-            SessionModelConfig modelConfig, String memoryStoreId) {
-        return super.insertSessionCommand(tenantId, principal, operation, idempotencyKey, requestDigest, agentId, requestedRevision, title, input, payloadDigest, modelConfig, memoryStoreId);
-    }
-
-    @Override
-    @Transactional
-    public Admission insertTurnCommand(String tenantId, String operation,
-            String idempotencyKey, String requestDigest, String sessionId,
-            List<Map<String, Object>> input, String payloadDigest,
-            SessionPrincipal principal) {
-        return super.insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, principal);
-    }
-
-    @Override
-    @Transactional
-    public Admission insertCancelCommand(String tenantId, String operation,
-            String idempotencyKey, String requestDigest, String sessionId,
-            String turnId, SessionPrincipal principal) {
-        return super.insertCancelCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, turnId, principal);
-    }
-
-    @Override
-    @Transactional
-    public SyncRename settleRenameSync(String tenantId,
-            String idempotencyKey, String requestDigest, String sessionId,
-            String title, String actorId, SessionPrincipal principal) {
-        return super.settleRenameSync(tenantId, idempotencyKey, requestDigest, sessionId, title, actorId, principal);
-    }
-
-    @Override
-    @Transactional
-    public SessionMutationCommand beginSessionMutation(String tenantId,
-            String operation, String idempotencyKey, String requestDigest,
-            String sessionId, SessionMutationKind kind, String actorId,
-            SessionPrincipal principal) {
-        return super.beginSessionMutation(tenantId, operation, idempotencyKey, requestDigest, sessionId, kind, actorId, principal);
     }
 
     @Override
@@ -388,7 +293,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String idempotencyKey, String requestDigest, String sessionId,
             List<Map<String, Object>> input, String payloadDigest) {
         return sessionCommands.insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input,
-                payloadDigest, (String) null);
+                payloadDigest, null);
     }
 
     @Transactional
@@ -404,7 +309,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String idempotencyKey, String requestDigest, String sessionId,
             String turnId) {
         return sessionCommands.insertCancelCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId,
-                turnId, (String) null);
+                turnId, null);
     }
 
     @Transactional
@@ -425,7 +330,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String operation, String idempotencyKey, String requestDigest,
             String sessionId, SessionMutationKind kind) {
         return sessionCommands.beginSessionMutation(tenantId, operation, idempotencyKey, requestDigest, sessionId,
-                kind, (String) null);
+                kind, null);
     }
 
     @Transactional

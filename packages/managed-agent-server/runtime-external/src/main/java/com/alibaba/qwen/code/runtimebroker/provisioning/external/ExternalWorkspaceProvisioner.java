@@ -296,8 +296,7 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
     @Override
     protected Map<String, Object> bootDocument(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         ExternalStorageRegistry.RegisteredExternalStorage storage = binding(request);
-        Map<String, Object> boot = new LinkedHashMap<>(ManagedContextProtocol.boot(request, seed,
-                extensionConfiguration(request)).toWire());
+        Map<String, Object> boot = new LinkedHashMap<>(ManagedContextProtocol.boot(request, seed, extensionConfiguration(request)).toWire());
         boot.put("storage", storage.bootStorage(seed));
         return Map.copyOf(boot);
     }

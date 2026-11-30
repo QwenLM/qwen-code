@@ -309,11 +309,11 @@ class ExternalWorkspaceOwnershipTest {
         releaseStoppedMember(throughBroker, first);
         assertThat(memberStorageKey(first)).isNull();
         assertThat(memberStorageKey(second)).isNotNull();
-        assertThat(jdbc.queryForObject("SELECT holder_key FROM ma_storage_owner", String.class)).isNotNull();
+        assertThat(jdbc.queryForObject("SELECT holder_id FROM ma_storage_owner", String.class)).isNotNull();
 
         releaseStoppedMember(throughBroker, second);
         assertThat(memberStorageKey(second)).isNull();
-        assertThat(jdbc.queryForMap("SELECT holder_key, binding_id, runtime_generation, runtime_session_id"
+        assertThat(jdbc.queryForMap("SELECT holder_id, binding_id, runtime_generation, runtime_session_id"
                 + " FROM ma_storage_owner").values()).containsOnlyNulls();
     }
 

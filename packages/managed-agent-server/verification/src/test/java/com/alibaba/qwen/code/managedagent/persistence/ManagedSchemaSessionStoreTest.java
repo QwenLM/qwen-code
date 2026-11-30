@@ -621,8 +621,7 @@ public class ManagedSchemaSessionStoreTest {
                                                 "digest",
                                                 session,
                                                 List.of(),
-                                                "payload",
-                                                "actor"))
+                                                "payload"))
                         .turnId();
         tx.execute(
                 status -> store.claimTurn(tenant, session, turn, "owner", Duration.ofMinutes(1)));
@@ -732,8 +731,7 @@ public class ManagedSchemaSessionStoreTest {
                                                 "digest",
                                                 session,
                                                 List.of(),
-                                                "payload",
-                                                "actor"))
+                                                "payload"))
                         .turnId();
         tx.execute(
                 status -> store.claimTurn(tenant, session, turn, "owner", Duration.ofMinutes(1)));

@@ -10,7 +10,6 @@ import com.alibaba.qwen.code.runtimebroker.RuntimePublicationVerifier;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeToolMeasurements;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
-import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload;
@@ -145,23 +144,30 @@ final class RuntimeExecutionDispatcher {
             ToolExecutionRecord prepared, Map<String, Object> payload,
             RuntimePublicationGrant grant,
             VerifiedDispatchPayload verifiedPayload, String externalChannelId) {
-        if (com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.isExternalShellRequest(
+        // Only the placement's publication-v3 Shell call is the Broker-moved
+        // lane, so only it must carry a grant and a foreground payload. A
+        // deferred file Tool on the same profile publishes nothing and takes
+        // the file arm below; a v2 Shell call still fails that arm's tool set.
+        if (WorkspaceExecutionProfile.isExternalShellRequest(
                 context.binding().getRequest())
-                && (!isPublicationV3(prepared.getReference())
-                        || prepared.getReference().containsKey("runtimeProtocol")
+                && isPublicationV3(prepared.getReference())
+                && (prepared.getReference().containsKey("runtimeProtocol")
                         || !prepared.isCancelRequested() && (grant == null
                                 || publicationVerifier == null
                                 || publicationVerifier.externalShell() == null
                                 || payload == null
                                 || !"run_shell_command".equals(String.valueOf(payload.get("toolName")))
                                 || !(payload.get("input") instanceof Map<?, ?> input)
-                                || input.containsKey("is_background") || input.containsKey("is_monitor")))) {
+                                || Boolean.TRUE.equals(input.get("is_background"))
+                                || Boolean.TRUE.equals(input.get("is_monitor"))))) {
             throw invalid("runtime_payload_invalid",
                     "External Shell requires a foreground Tool v3 Shell payload");
         }
-        if (!com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.isExternalShellRequest(
-                context.binding().getRequest())
-                && com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest())
+        // The file arm: a Tool v2 reservation on either external placement. A
+        // publication-v3 record is the Shell lane above, which this arm would
+        // otherwise refuse for its non-file payload.
+        if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest())
+                && !isPublicationV3(prepared.getReference())
                 && !WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(context.binding().getRequest())
                 && (!"deferred".equals(prepared.getReference().get("dispatchMode"))
                         || prepared.getReference().containsKey("runtimeProtocol") || grant != null
@@ -219,7 +225,6 @@ final class RuntimeExecutionDispatcher {
                                 context.binding().getRequest())
                 && HarnessOwnership.sharesRuntimeSessions(
                         context.binding().getRequest())) {
-            return awaitSharedDispatch(context, prepared, payload, grant,
             return sharedDispatchWait.await(context, prepared, payload, grant,
                     verifiedPayload, externalChannelId);
         }
@@ -241,134 +246,6 @@ final class RuntimeExecutionDispatcher {
         return executionRepository.claimValidatedDispatch(
                 prepared.getExecutionCallId(), brokerOwnerId,
                 dispatchLeaseDuration, payload);
-    }
-
-    private CompletionStage<Void> awaitSharedDispatch(
-            SessionContext context, ToolExecutionRecord prepared,
-            Map<String, Object> payload, RuntimePublicationGrant grant,
-            VerifiedDispatchPayload verifiedPayload, String externalChannelId) {
-        // Keep a single Future per waiting request; a long-lived UNKNOWN
-        // occupant must not build a recursive chain. The wait is bounded like
-        // the v3 result poll: backoff between attempts and a deadline, so an
-        // occupant that never settles answers a conflict instead of retrying
-        // forever on the shared coordination thread.
-        CompletableFuture<Void> queued = new CompletableFuture<>();
-        Awaiting wait = new Awaiting(queued, prepared);
-        awaiting.put(prepared.getExecutionCallId(), wait);
-        queued.whenComplete((ignored, error) ->
-                awaiting.remove(prepared.getExecutionCallId(), wait));
-        java.time.Instant deadline = clock.instant().plus(v3ResultWindow);
-        java.util.concurrent.atomic.AtomicInteger attempt =
-                new java.util.concurrent.atomic.AtomicInteger();
-        Runnable tick = new Runnable() {
-            @Override
-            public void run() {
-                if (queued.isDone()) {
-                    return;
-                }
-                try {
-                    com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport
-                            .requireOpen(closed);
-                    if (!clock.instant().isBefore(deadline)) {
-                        // The slot never freed. The conflict below feeds a
-                        // write-only future (dispatches is consumed solely by
-                        // cancelPendingOperations), so it can never surface to
-                        // the caller on its own. Settle the stranded PREPARED
-                        // execution first, so the record the caller polls
-                        // carries the refusal instead of hanging PREPARED with
-                        // no dispatch owner.
-                        settleStrandedPrepared(prepared, "dispatch_timeout",
-                                "Shared Workspace dispatch slot did not free in time");
-                        throw conflict("runtime_execution_conflict",
-                                "Shared Workspace dispatch slot did not free in time");
-                    }
-                    ToolExecutionRecord waiting =
-                            executionRepository.findByExecutionCallId(
-                                    prepared.getExecutionCallId());
-                    if (waiting == null || !waiting.sameIdentity(prepared)
-                            || waiting.getState()
-                                    != ToolExecutionRecord.State.PREPARED) {
-                        queued.complete(null);
-                        return;
-                    }
-                    ToolExecutionRecord next;
-                    context.lock();
-                    try {
-                        bindingRegistry.requireReadySessionRecord(context);
-                        bindingRepository.requireHarnessAdmission(
-                                context.binding().getRequest(),
-                                context.session().getScope(),
-                                context.session().getHarnessSessionId(),
-                                null);
-                        next = claimDispatchForPayload(
-                                context, prepared, verifiedPayload);
-                    } finally {
-                        context.unlock();
-                    }
-                    if (next == null) {
-                        scheduler.schedule(this,
-                                v3PollDelayMillis(attempt.getAndIncrement()),
-                                TimeUnit.MILLISECONDS);
-                    } else {
-                        dispatchClaimed(
-                                context, next, payload, grant, externalChannelId)
-                                .whenComplete((ignored, error) -> {
-                                    if (error == null) {
-                                        queued.complete(null);
-                                    } else {
-                                        queued.completeExceptionally(
-                                                unwrap(error));
-                                    }
-                                });
-                    }
-                } catch (RuntimeException | Error error) {
-                    // Every exceptional exit feeds the same write-only future,
-                    // so the stranded PREPARED row must settle here too or it
-                    // hangs the caller's poll and fences the binding's release
-                    // forever (the reconciler skips PREPARED rows).
-                    try {
-                        settleStrandedPrepared(prepared, "dispatch_failed",
-                                "Shared Workspace dispatch failed before claim");
-                    } catch (RuntimeException | Error settleFailure) {
-                        error.addSuppressed(settleFailure);
-                    }
-                    queued.completeExceptionally(error);
-                }
-            }
-        };
-        try {
-            requireOpen(closed);
-            scheduler.schedule(tick, 250, TimeUnit.MILLISECONDS);
-        } catch (RuntimeException | Error rejected) {
-            // The dispatch between the null claim and this first schedule can
-            // race a closing broker: the scheduler is shut down, so the
-            // PREPARED row would otherwise stay active with no owner and fence
-            // the binding's release forever. Settle it before propagating,
-            // exactly like the tick's own exceptional exit.
-            awaiting.remove(prepared.getExecutionCallId(), wait);
-            try {
-                settleStrandedPrepared(prepared, "dispatch_failed",
-                        "Shared Workspace dispatch failed before claim");
-            } catch (RuntimeException | Error settleFailure) {
-                rejected.addSuppressed(settleFailure);
-            }
-            throw rejected;
-        }
-        return queued;
-    }
-
-    private void settleStrandedPrepared(ToolExecutionRecord prepared,
-            String errorType, String message) {
-        ToolExecutionRecord stranded = executionRepository
-                .findByExecutionCallId(prepared.getExecutionCallId());
-        if (stranded != null && stranded.sameIdentity(prepared)
-                && stranded.getState() == ToolExecutionRecord.State.PREPARED) {
-            executionRepository.settlePrepared(stranded, Map.of(
-                    "executionStatus", "not_started",
-                    "responseParts", List.of(),
-                    "error", Map.of("type", errorType, "message", message)),
-                    clock.instant());
-        }
     }
 
     private CompletionStage<Void> dispatchClaimed(
@@ -661,63 +538,6 @@ final class RuntimeExecutionDispatcher {
 
     CompletionStage<Void> acknowledgePersistedTools(RuntimeBindingRecord binding, ToolExecutionRecord execution) {
         return acknowledgements.acknowledgePersistedTools(binding, execution);
-        boolean external = WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest());
-        if (external && (!execution.isSettled() || execution.getResult() == null
-                || execution.getResult().containsKey("capture")
-                || !execution.getReference().keySet().equals(
-                        Set.of("sessionId", "promptId", "callId", "argsDigest", "dispatchMode"))
-                || !"deferred".equals(execution.getReference().get("dispatchMode")))) {
-            return failed(conflict("workspace_close_identity_unverified", "External drain requires settled file Tool v2 results"));
-        }
-        if ((!RuntimeProviderKinds.SSH_PROCESS.equals(binding.getRequest().getProvisionerKind())
-                        && !RuntimeToolMeasurements.selected(execution.getReference()) && !external)
-                || !execution.isSettled() || execution.getResult() == null
-                || ProviderRuntimeProtocol.isReference(execution.getReference())) {
-            return CompletableFuture.completedFuture(null);
-        }
-        Map<String, Object> noStart = sshNoStartReceipt(binding, execution);
-        if (noStart == null && (execution.getResult().containsKey("capture")
-                || isV3Family(execution.getReference()))) {
-            return CompletableFuture.completedFuture(null);
-        }
-        RuntimeSessionRecord session = sessionRepository.findById(binding.getRequest().getScope(),
-                execution.getRuntimeSessionId());
-        if (binding.getLease() == null || session == null || !execution.belongsTo(session)
-                || !binding.getBindingId().equals(execution.getBindingId())
-                || binding.getGeneration() != execution.getRuntimeGeneration()
-                || !binding.getRequest().getScope().equals(session.getSession().getScope())
-                // Shared workspace bindings carry no session isolation key; ownership
-                // there rests on belongsTo + bindingId + generation + scope above, the
-                // same shape acquireRecovery uses (#16023 R1-25).
-                || !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
-                        && !execution.getHarnessSessionId().equals(binding.getRequest().getIsolationKey())) {
-            return failed(conflict("workspace_close_identity_unverified", "Persisted Tool ownership conflicts"));
-        }
-        if (noStart != null) {
-            CompletionStage<Map<String, Object>> acknowledgement = isPublicationV3(execution.getReference())
-                    ? transport.acknowledgeV3(binding.getLease(), session.getSession(), execution.getReference(), noStart)
-                    : transport.acknowledge(binding.getLease(), session.getSession(), execution.getReference(), noStart);
-            return acknowledgement.thenAccept(answer -> {
-                if (answer == null || !Set.of("settled", "unknown").contains(answer.get("state"))) {
-                    throw conflict("runtime_execution_conflict", "Original Runtime did not confirm the no-start acknowledgement");
-                }
-            });
-        }
-        var original = session.getSession();
-        var authority = binding.getRequest().getScope().getLifecycleAuthority();
-        if (external && authority != null) {
-            original = new RuntimeSession(original.getHarnessSessionId(), original.getRuntimeSessionId(),
-                    original.getTurnKind(), original.getScope().withLifecycleAuthority(authority));
-        }
-        return RuntimeToolMeasurements.selected(
-                        execution.getReference())
-                ? transport.acknowledgeV4(
-                        binding.getLease(),
-                        original,
-                        execution.getReference(),
-                        execution.getResult(),
-                        null)
-                : transport.acknowledgeV2(binding.getLease(), original, execution.getReference());
     }
 
     private static boolean ownsDispatch(ToolExecutionRecord current,
@@ -782,8 +602,7 @@ final class RuntimeExecutionDispatcher {
                     }
                 } catch (RuntimeException exception) {
                     if (exception instanceof RuntimeBrokerException failure && !failure.isRetryable()
-                            && (failure.getCode().startsWith("csi_")
-                                    || "runtime_admission_closed".equals(failure.getCode()))) {
+                            && "runtime_admission_closed".equals(failure.getCode())) {
                         closeLocked();
                     }
                     // A transient repository failure does not prove claim loss.

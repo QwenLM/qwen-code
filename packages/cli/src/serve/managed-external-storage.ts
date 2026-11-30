@@ -164,15 +164,6 @@ export async function readManagedExternalBoot(
       (boot.isolationClass !== 'session' || storage.kind !== 'external')
     )
       throw new Error(INVALID);
-    // The external Shell lane drains one worker's foreground captures before
-    // its storage may be released, so it is session-isolated over durable
-    // registered storage: neither a shared worker nor a sandbox-owned
-    // directory can produce that proof.
-    if (
-      boot.capabilityDigest === EXTERNAL_SHELL_CAPABILITY_DIGEST &&
-      (boot.isolationClass !== 'session' || storage.kind !== 'external')
-    )
-      throw new Error(INVALID);
     const directory = path.dirname(bootPath);
     if (
       directory === boot.mountRoot ||

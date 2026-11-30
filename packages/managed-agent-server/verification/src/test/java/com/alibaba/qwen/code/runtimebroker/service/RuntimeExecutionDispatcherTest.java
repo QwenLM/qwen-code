@@ -7,7 +7,6 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimePublicationVerifier;
-import com.alibaba.qwen.code.runtimebroker.spi.ExternalShellPublication;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
@@ -442,12 +441,286 @@ class RuntimeExecutionDispatcherTest {
                 any(Instant.class));
     }
 
-    // The initial schedule is the one exit the tick's own catch cannot cover:
-    // a dispatch that lost the race to RuntimeBrokerService.close() (scheduler
-    // shut down after the null claim) must still settle its PREPARED row, or
-    // the record stays active and fences the binding's release forever.
+    // A store read that fails while the shared dispatch waits is transient:
+    // the claim is retried under the same deadline instead of settling the
+    // PREPARED row, which would fail a dispatch another attempt can still
+    // drive.
     @Test
-    void aRejectedInitialScheduleSettlesTheStrandedPreparedRecord() {
+    void aRetryableStoreFailureReschedulesTheWaitInsteadOfSettlingTheRecord()
+            throws Exception {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var bindings = mock(RuntimeBindingRepository.class);
+        var sessions = mock(RuntimeSessionRepository.class);
+        var executions = mock(ToolExecutionRepository.class);
+        var scheduler = mock(ScheduledExecutorService.class);
+        var context = mock(SessionContext.class);
+        var binding = mock(RuntimeBindingRecord.class);
+        var session = mock(RuntimeSession.class);
+        var prepared = mock(ToolExecutionRecord.class);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var request = new RuntimeProvisionRequest(scope, null,
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE,
+                "workspace");
+        when(binding.getRequest()).thenReturn(request);
+        when(context.binding()).thenReturn(binding);
+        when(context.session()).thenReturn(session);
+        when(session.getScope()).thenReturn(scope);
+        when(session.getHarnessSessionId()).thenReturn("harness");
+        when(prepared.getExecutionCallId()).thenReturn("execution");
+        when(prepared.getState()).thenReturn(ToolExecutionRecord.State.PREPARED);
+        when(prepared.sameIdentity(prepared)).thenReturn(true);
+        when(prepared.getReference()).thenReturn(Map.of("sessionId", "runtime", "dispatchMode", "deferred"));
+        when(executions.findByExecutionCallId("execution")).thenReturn(prepared);
+        var ticks = new java.util.ArrayList<Runnable>();
+        when(scheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS))).thenAnswer(call -> {
+            ticks.add(call.getArgument(0));
+            return mock(ScheduledFuture.class);
+        });
+        var now = new AtomicReference<>(Instant.parse("2026-11-01T00:00:00Z"));
+        var mutableClock = new Clock() {
+            @Override
+            public java.time.ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(java.time.ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return now.get();
+            }
+        };
+        var dispatcher = new RuntimeExecutionDispatcher(registry, mock(RuntimeExecutionState.class), bindings,
+                sessions, executions, mock(RuntimeProvisioner.class), mock(RuntimeTransport.class),
+                mock(RuntimePublicationVerifier.class), "broker", Duration.ofSeconds(60),
+                Duration.ofSeconds(10), mutableClock,
+                scheduler, mock(ScheduledExecutorService.class), new AtomicBoolean());
+        dispatcher.beginDispatch(context, prepared, Map.of("toolName", "read_file", "input", Map.of()), null,
+                com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload.of("digest", "read_file"));
+        var field = RuntimeExecutionDispatcher.class.getDeclaredField("dispatches");
+        field.setAccessible(true);
+        var dispatches = (java.util.concurrent.ConcurrentMap<String, CompletableFuture<Void>>) field.get(dispatcher);
+        var queued = dispatches.get("execution");
+        assertNotNull(queued);
+        when(executions.claimValidatedDispatch(eq("execution"), eq("broker"),
+                any(Duration.class), any())).thenThrow(new com.alibaba.qwen.code.runtimebroker.StoreFailureException(
+                        "lock wait timeout exceeded",
+                        new java.sql.SQLException("timeout")));
+        ticks.getFirst().run();
+        verify(executions, never()).settlePrepared(any(), any(), any());
+        assertFalse(queued.isDone());
+        assertEquals(2, ticks.size());
+        // Still inside the same deadline: the next attempt retries too rather
+        // than answering the caller a terminal failure.
+        ticks.get(1).run();
+        verify(executions, never()).settlePrepared(any(), any(), any());
+        assertFalse(queued.isDone());
+        assertEquals(3, ticks.size());
+        // The deadline is the retry's ceiling too: once the window closes the
+        // next tick stops retrying and answers the same timeout refusal the
+        // occupied-slot path uses, settling the row it can no longer dispatch.
+        now.set(now.get().plus(Duration.ofSeconds(11)));
+        ticks.get(2).run();
+        assertEquals(3, ticks.size());
+        verify(executions).settlePrepared(eq(prepared), argThat(result ->
+                "not_started".equals(result.get("executionStatus"))
+                        && result.get("error") instanceof Map<?, ?> refusal
+                        && "dispatch_timeout".equals(refusal.get("type"))),
+                any(Instant.class));
+        var error = assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> queued.get(1, TimeUnit.SECONDS));
+        assertTrue(error.getCause() instanceof RuntimeBrokerException);
+        assertEquals("runtime_execution_conflict",
+                ((RuntimeBrokerException) error.getCause()).getCode());
+        dispatcher.cancelPendingOperations();
+        scheduler.shutdownNow();
+    }
+
+    // The wait's success exit: by the next tick another attempt already moved
+    // the row out of PREPARED, so the wait completes instead of rescheduling
+    // and deregisters its awaiting entry. Without it the caller's request
+    // would hang until the deadline even though the slot is free.
+    @Test
+    @Timeout(15)
+    @SuppressWarnings("unchecked")
+    void aRowReleasedByAnotherAttemptCompletesTheWaitAndLeavesTheAwaitingSet()
+            throws Exception {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var bindings = mock(RuntimeBindingRepository.class);
+        var sessions = mock(RuntimeSessionRepository.class);
+        var executions = mock(ToolExecutionRepository.class);
+        var scheduler = mock(ScheduledExecutorService.class);
+        var context = mock(SessionContext.class);
+        var binding = mock(RuntimeBindingRecord.class);
+        var session = mock(RuntimeSession.class);
+        var prepared = mock(ToolExecutionRecord.class);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var request = new RuntimeProvisionRequest(scope, null,
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE,
+                "workspace");
+        when(binding.getRequest()).thenReturn(request);
+        when(context.binding()).thenReturn(binding);
+        when(context.session()).thenReturn(session);
+        when(session.getScope()).thenReturn(scope);
+        when(session.getHarnessSessionId()).thenReturn("harness");
+        when(prepared.getExecutionCallId()).thenReturn("execution");
+        when(prepared.getState()).thenReturn(ToolExecutionRecord.State.PREPARED);
+        when(prepared.sameIdentity(prepared)).thenReturn(true);
+        when(prepared.getReference()).thenReturn(Map.of("sessionId", "runtime", "dispatchMode", "deferred"));
+        when(executions.findByExecutionCallId("execution")).thenReturn(prepared);
+        var ticks = new java.util.ArrayList<Runnable>();
+        when(scheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS))).thenAnswer(call -> {
+            ticks.add(call.getArgument(0));
+            return mock(ScheduledFuture.class);
+        });
+        var dispatcher = new RuntimeExecutionDispatcher(registry, mock(RuntimeExecutionState.class), bindings,
+                sessions, executions, mock(RuntimeProvisioner.class), mock(RuntimeTransport.class),
+                mock(RuntimePublicationVerifier.class), "broker", Duration.ofSeconds(60),
+                Duration.ofSeconds(10), Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC),
+                scheduler, mock(ScheduledExecutorService.class), new AtomicBoolean());
+        dispatcher.beginDispatch(context, prepared, Map.of("toolName", "read_file", "input", Map.of()), null,
+                com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload.of("digest", "read_file"));
+        var field = RuntimeExecutionDispatcher.class.getDeclaredField("dispatches");
+        field.setAccessible(true);
+        var dispatches = (java.util.concurrent.ConcurrentMap<String, CompletableFuture<Void>>) field.get(dispatcher);
+        var queued = dispatches.get("execution");
+        assertNotNull(queued);
+        var waitField = RuntimeExecutionDispatcher.class.getDeclaredField("sharedDispatchWait");
+        waitField.setAccessible(true);
+        var awaitingField = SharedDispatchWait.class.getDeclaredField("awaiting");
+        awaitingField.setAccessible(true);
+        var awaiting = (java.util.Map<String, ?>) awaitingField.get(waitField.get(dispatcher));
+        assertTrue(awaiting.containsKey("execution"));
+
+        // Still occupied: another tick is scheduled and the caller keeps
+        // waiting.
+        ticks.getFirst().run();
+        assertFalse(queued.isDone());
+        assertTrue(awaiting.containsKey("execution"));
+        assertEquals(2, ticks.size());
+
+        // The occupant finishes elsewhere; the row is no longer PREPARED, so
+        // this tick is the wait's successful exit.
+        var released = mock(ToolExecutionRecord.class);
+        when(released.getState()).thenReturn(ToolExecutionRecord.State.EXECUTING);
+        when(executions.findByExecutionCallId("execution")).thenReturn(released);
+        ticks.get(1).run();
+        queued.get(1, TimeUnit.SECONDS);
+        assertFalse(awaiting.containsKey("execution"));
+        assertEquals(2, ticks.size());
+        verify(executions, never()).settlePrepared(any(), any(), any());
+    }
+
+    // R5-2: a claim this wait committed, whose dispatch then failed retryably
+    // before the row reached EXECUTING, leaves a DISPATCHING row owned by this
+    // broker. The next tick must re-drive it: completing the wait there would
+    // report a call that never ran as successful.
+    @Test
+    @Timeout(15)
+    @SuppressWarnings("unchecked")
+    void aClaimWhoseDispatchFailedRetryablyIsRedrivenInsteadOfCompleted()
+            throws Exception {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var bindings = mock(RuntimeBindingRepository.class);
+        var sessions = mock(RuntimeSessionRepository.class);
+        var executions = mock(ToolExecutionRepository.class);
+        var scheduler = mock(ScheduledExecutorService.class);
+        var context = mock(SessionContext.class);
+        var binding = mock(RuntimeBindingRecord.class);
+        var session = mock(RuntimeSession.class);
+        var prepared = mock(ToolExecutionRecord.class);
+        var claimed = mock(ToolExecutionRecord.class);
+        var executing = mock(ToolExecutionRecord.class);
+        var provisioner = mock(RuntimeProvisioner.class);
+        var transport = mock(RuntimeTransport.class);
+        var state = mock(RuntimeExecutionState.class);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var request = new RuntimeProvisionRequest(scope, null,
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE,
+                "workspace");
+        when(binding.getRequest()).thenReturn(request);
+        when(binding.getBindingId()).thenReturn("binding");
+        when(binding.getGeneration()).thenReturn(1L);
+        when(context.binding()).thenReturn(binding);
+        when(context.session()).thenReturn(session);
+        when(context.lease()).thenReturn(mock(RuntimeLease.class));
+        when(session.getScope()).thenReturn(scope);
+        when(session.getHarnessSessionId()).thenReturn("harness");
+        when(prepared.getExecutionCallId()).thenReturn("execution");
+        when(prepared.getState()).thenReturn(ToolExecutionRecord.State.PREPARED);
+        when(prepared.sameIdentity(prepared)).thenReturn(true);
+        when(prepared.getReference()).thenReturn(Map.of("sessionId", "runtime", "dispatchMode", "deferred"));
+        when(claimed.getExecutionCallId()).thenReturn("execution");
+        when(claimed.getState()).thenReturn(ToolExecutionRecord.State.DISPATCHING);
+        when(claimed.getDispatchOwner()).thenReturn("broker");
+        when(claimed.getDispatchGeneration()).thenReturn(7L);
+        when(claimed.getReference()).thenReturn(Map.of("sessionId", "runtime"));
+        when(claimed.sameIdentity(prepared)).thenReturn(true);
+        when(claimed.isCancelRequested()).thenReturn(false);
+        when(executing.getExecutionCallId()).thenReturn("execution");
+        when(executing.getState()).thenReturn(ToolExecutionRecord.State.EXECUTING);
+        when(executing.getDispatchOwner()).thenReturn("broker");
+        when(executing.getDispatchGeneration()).thenReturn(7L);
+        when(executing.getReference()).thenReturn(Map.of("sessionId", "runtime"));
+        // First the slot is occupied; the first tick takes it and its dispatch
+        // fails retryably; the next tick re-reads the DISPATCHING row.
+        when(executions.findByExecutionCallId("execution")).thenReturn(prepared, claimed);
+        when(executions.claimValidatedDispatch(eq("execution"), eq("broker"), any(Duration.class), any()))
+                .thenReturn(null, claimed);
+        when(bindings.authorizeDispatch(sessions, executions, claimed, "broker", 7L))
+                .thenReturn(executing);
+        // The first dispatch cannot even read the provisioner: a transient
+        // store failure after the claim committed. The second tick, re-driving
+        // the same claim, succeeds.
+        org.mockito.Mockito.doThrow(new com.alibaba.qwen.code.runtimebroker.StoreFailureException(
+                        "connection reset", new java.sql.SQLException("reset")))
+                .doReturn(true).when(provisioner).isUsable(any());
+        Map<String, Object> result = Map.of("executionStatus", "success");
+        Map<String, Object> payload = Map.of("toolName", "read_file", "input", Map.of());
+        when(transport.execute(any(), any(), any(), eq(payload)))
+                .thenReturn(CompletableFuture.completedFuture(result));
+        var ticks = new java.util.ArrayList<Runnable>();
+        when(scheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS))).thenAnswer(call -> {
+            ticks.add(call.getArgument(0));
+            return mock(ScheduledFuture.class);
+        });
+        var renewalScheduler = mock(ScheduledExecutorService.class);
+        when(renewalScheduler.scheduleWithFixedDelay(any(Runnable.class), anyLong(), anyLong(),
+                eq(TimeUnit.MILLISECONDS))).thenReturn(mock(ScheduledFuture.class));
+        var dispatcher = new RuntimeExecutionDispatcher(registry, state, bindings,
+                sessions, executions, provisioner, transport,
+                mock(RuntimePublicationVerifier.class), "broker", Duration.ofSeconds(60),
+                Duration.ofSeconds(10), Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC),
+                scheduler, renewalScheduler, new AtomicBoolean());
+        dispatcher.beginDispatch(context, prepared, payload, null,
+                com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload.of("digest", "read_file"));
+        var field = RuntimeExecutionDispatcher.class.getDeclaredField("dispatches");
+        field.setAccessible(true);
+        var dispatches = (java.util.concurrent.ConcurrentMap<String, CompletableFuture<Void>>) field.get(dispatcher);
+        var queued = dispatches.get("execution");
+        assertNotNull(queued);
+
+        // Tick 1 claims, then the dispatch fails retryably: the row stays
+        // DISPATCHING under this broker and the wait reschedules.
+        ticks.getFirst().run();
+        assertFalse(queued.isDone());
+        assertEquals(2, ticks.size());
+
+        // Tick 2 re-reads the claim this wait owns and drives it, instead of
+        // treating "not PREPARED" as another attempt's success.
+        ticks.get(1).run();
+        queued.get(1, TimeUnit.SECONDS);
+        verify(transport).execute(any(), any(), any(), eq(payload));
+        verify(state).settleExecution(executing, result);
+        verify(state, never()).markUnknown(any());
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void aClosingBrokerSettlesTheStrandedPreparedRecord(boolean alreadyClosed) {
@@ -455,8 +728,6 @@ class RuntimeExecutionDispatcherTest {
         var bindings = mock(RuntimeBindingRepository.class);
         var sessions = mock(RuntimeSessionRepository.class);
         var executions = mock(ToolExecutionRepository.class);
-        var scheduler = new java.util.concurrent.ScheduledThreadPoolExecutor(1);
-        scheduler.shutdownNow();
         var scheduler = mock(ScheduledExecutorService.class);
         if (!alreadyClosed) {
             when(scheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS)))
@@ -487,14 +758,10 @@ class RuntimeExecutionDispatcherTest {
                 sessions, executions, mock(RuntimeProvisioner.class), mock(RuntimeTransport.class),
                 mock(RuntimePublicationVerifier.class), "broker", Duration.ofSeconds(60),
                 Duration.ofSeconds(10), Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC),
-                scheduler, mock(ScheduledExecutorService.class), new AtomicBoolean());
+                scheduler, mock(ScheduledExecutorService.class), new AtomicBoolean(alreadyClosed));
         var failure = assertThrows(RuntimeBrokerException.class, () -> dispatcher.beginDispatch(
                 context, prepared, Map.of("toolName", "read_file", "input", Map.of()), null,
                 com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload.of("digest", "read_file")));
-        // The caller still observes the rejection; only the stranded row is
-        // settled first.
-        assertEquals("runtime_execution_dispatch_failed", failure.getCode());
-        assertTrue(failure.getCause() instanceof java.util.concurrent.RejectedExecutionException);
         if (alreadyClosed) {
             assertEquals("runtime_admission_closed", failure.getCode());
             verify(scheduler, never()).schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS));
@@ -637,8 +904,6 @@ class RuntimeExecutionDispatcherTest {
         private final ToolExecutionRepository executions = mock(ToolExecutionRepository.class);
         private final RuntimeProvisioner provisioner = mock(RuntimeProvisioner.class);
         private final RuntimeTransport transport = mock(RuntimeTransport.class);
-        private final RuntimePublicationVerifier publicationVerifier =
-                mock(RuntimePublicationVerifier.class);
         private final RuntimeSessionRepository sessions = mock(RuntimeSessionRepository.class);
         private final RuntimeBindingRecord binding = mock(RuntimeBindingRecord.class);
         private final ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
@@ -680,7 +945,6 @@ class RuntimeExecutionDispatcherTest {
             when(renewalScheduler.scheduleWithFixedDelay(any(Runnable.class), anyLong(), anyLong(),
                     eq(TimeUnit.MILLISECONDS))).thenAnswer(call -> renewal);
             dispatcher = new RuntimeExecutionDispatcher(registry, state, bindings, sessions, executions,
-                    provisioner, transport, publicationVerifier, "broker", LEASE,
                     provisioner, transport, verifier, "broker", LEASE,
                     Duration.ofMinutes(30), Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC),
                     scheduler, renewalScheduler, closed);
@@ -689,9 +953,6 @@ class RuntimeExecutionDispatcherTest {
 
     @Test
     void anExternalShellDispatchPassesTheFilesGate() {
-        // The request gate in front of the files rule: an external Shell
-        // dispatch is not a file payload, so the guard on the same reference
-        // shape must refuse it for the Shell-lane reason alone.
         dispatchExternalShell(Map.of("command", "printf hi"));
     }
 
@@ -706,6 +967,8 @@ class RuntimeExecutionDispatcherTest {
 
     private void dispatchExternalShell(Map<String, Object> input) {
         var fixture = new Fixture();
+        // Bind the external Shell placement: same provisioner, session
+        // isolation and storage identity as files, but the Shell digest.
         var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
                 WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
         var request = new RuntimeProvisionRequest(scope, "harness", "external-workspace", "workspace");
@@ -718,14 +981,13 @@ class RuntimeExecutionDispatcherTest {
                 "The request must be an external Workspace");
         assertTrue(WorkspaceExecutionProfile.isExternalShellRequest(request),
                 "The request must be an external Shell");
-        // A Shell dispatch names run_shell_command, which the files rule used
-        // to refuse; without an admitted publication it is refused as Shell.
+        // A Tool v3 Shell dispatch carries the publication grant and names
+        // run_shell_command — the exact shape the files gate used to refuse.
         Map<String, Object> reference = Map.of("sessionId", "runtime", "promptId", "turn",
                 "callId", "call", "argsDigest", "sha256:" + "a".repeat(64),
                 "dispatchMode", "deferred_v3");
         when(fixture.prepared.getReference()).thenReturn(reference);
         Map<String, Object> payload = Map.of("toolName", "run_shell_command",
-                "input", Map.of("command", "printf hi"));
                 "input", input);
         // The capture map the dispatcher derives from the grant's binding.
         var grant = new com.alibaba.qwen.code.runtimebroker.RuntimePublicationGrant(
@@ -749,12 +1011,20 @@ class RuntimeExecutionDispatcherTest {
         when(fixture.transport.executeV3(eq(fixture.lease), eq(fixture.session), eq(reference),
                 eq(payload), any())).thenReturn(CompletableFuture.completedFuture(settled));
 
-        var refused = assertThrows(RuntimeBrokerException.class,
-                () -> fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, payload, null));
-
-        assertEquals("runtime_payload_invalid", refused.getCode());
-        assertTrue(refused.getMessage().startsWith("External Shell requires"),
-                "The files rule must not answer an external Shell dispatch: " + refused.getMessage());
+        try {
+            fixture.dispatcher.beginDispatch(fixture.context, fixture.prepared, payload, grant);
+            // The dispatch reached the transport, not the files-gate refusal.
+            verify(fixture.transport).executeV3(eq(fixture.lease), eq(fixture.session), eq(reference),
+                    eq(payload), any());
+            // The synchronous settle completes the dispatch before
+            // beginDispatch returns, so the outcome — not the membership —
+            // is the assertion.
+            verify(fixture.state).settleExecution(fixture.executing,
+                    Map.of("executionStatus", "not_started"));
+        } catch (RuntimeException failure) {
+            throw new AssertionError("The files gate refused the Shell dispatch: "
+                    + failure.getMessage(), failure);
+        }
     }
 
     // R5-1/R1-10: the external Shell profile advertises the file Tools as well

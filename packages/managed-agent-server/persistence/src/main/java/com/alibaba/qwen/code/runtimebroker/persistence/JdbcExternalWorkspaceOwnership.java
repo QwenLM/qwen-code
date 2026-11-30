@@ -2,7 +2,6 @@ package com.alibaba.qwen.code.runtimebroker.persistence;
 
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
-import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.RuntimeAdmission;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -17,7 +16,6 @@ import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry.RegisteredExternalStorage;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -140,6 +138,10 @@ public final class JdbcExternalWorkspaceOwnership {
         }
         var boot = new TreeMap<String, Object>(ManagedContextProtocol.boot(binding.getRequest(), seed, extensions).toWire());
         boot.remove("token");
+        // Match the provisioner's canonical ordering for the nested execution contract.
+        if (extensions != null) {
+            boot.put("managedExtensions", new TreeMap<>(extensions));
+        }
         boot.put("storage", new TreeMap<>(registration.bootStorage(seed)));
         Map<String, Object> identityFields = new TreeMap<>();
         identityFields.put("version", 1);
@@ -150,7 +152,6 @@ public final class JdbcExternalWorkspaceOwnership {
         String identity = DigestUtils.sha256Hex(
                 JsonCodec.encode(identityFields));
         Map<String, Object> expected = new TreeMap<>(Map.of("providerId", registration.providerId(),
-        if (!handle.getValue().equals(Map.of("providerId", registration.providerId(),
                 "provisionRequestId", seed.getProvisionRequestId(), "identity", identity,
                 "provider", Map.of("requestId", seed.getProvisionRequestId())));
         if (extensions != null) {
@@ -543,7 +544,6 @@ public final class JdbcExternalWorkspaceOwnership {
     private static boolean hasMembers(Connection connection, Owner owner) throws SQLException {
         try (var statement = connection.prepareStatement("SELECT binding_id FROM ma_runtime_session"
                 + " WHERE execution_storage_id = ? FOR UPDATE")) {
-            statement.setString(1, owner.registration().ownerKey());
             JdbcRepositorySupport.setIdentity(statement, 1, owner.registration().ownerKey());
             try (var row = statement.executeQuery()) {
                 return row.next();
@@ -561,7 +561,6 @@ public final class JdbcExternalWorkspaceOwnership {
     }
 
     private static String sharedHolderKey(RuntimeBindingRecord binding) {
-        return ManagedSchemaKeys.key("external-workspace-shared/1",
         return ManagedIdentityRefs.ref(ManagedIdentityRefs.HOLDER_REF_BYTES,
                 "external-workspace-shared/1",
                 binding.getBindingId(),

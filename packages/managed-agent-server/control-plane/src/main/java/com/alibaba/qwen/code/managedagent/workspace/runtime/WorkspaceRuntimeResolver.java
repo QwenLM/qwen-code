@@ -158,8 +158,6 @@ public final class WorkspaceRuntimeResolver {
                     Long.toString(saved.getWorkspaceGeneration()), registered.mountRoot(),
                     executable ? com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
                             : externalDigest(session.toolProfile()),
-                    WorkspaceExecutionProfile.CAPABILITY_DIGEST,
-                    externalDigest(session.toolProfile()),
                     boundSessionIsolationClass)
                     .withLifecycleAuthority(lifecycle));
         }
@@ -283,11 +281,12 @@ public final class WorkspaceRuntimeResolver {
                     ? WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST
                     : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
         }
-        if ("linux".equals(platform)) {
-            return ManagedExtensionExecutionProfile.LINUX_CAPABILITY_DIGEST;
-        }
-        if ("darwin".equals(platform) && "developer-process-group".equals(managedExtensions.getMode())) {
+        if ("developer-process-group".equals(managedExtensions.getMode())
+                && Set.of("linux", "darwin").contains(platform)) {
             return ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST;
+        }
+        if ("linux".equals(platform) && "linux-cgroup".equals(managedExtensions.getMode())) {
+            return ManagedExtensionExecutionProfile.LINUX_CAPABILITY_DIGEST;
         }
         throw new IllegalStateException("Native extension execution requires an explicit supported platform mode");
     }
@@ -388,30 +387,6 @@ public final class WorkspaceRuntimeResolver {
             throw WorkspaceExecutionStore.unavailable();
         }
         verifyMountIntact(mount);
-    }
-
-    /** 共享 external Workspace 没有 owning Session，只校验原注册和 scope 连续性。 */
-    public void requireExternalWorkspaceCurrent(
-            RuntimeScope scope, String storageId) {
-        if (externalRegistrations == null
-                || !scope.getWorkspaceId().equals(storageId)
-                // The shared worker retains its registered scope; each logical
-                // Session is independently authorized before acquiring a member.
-                || !(WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
-                        || managedExtensions.isEnabled()
-                                && "developer-process-group".equals(managedExtensions.getMode())
-                                && com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
-                                        .equals(scope.getCapabilityDigest()))
-                || !"workspace".equals(scope.getIsolationClass())) {
-            throw WorkspaceExecutionStore.unavailable();
-        }
-        var registered = externalRegistrations.find(
-                        scope.getTenantId(), storageId)
-                .orElseThrow(WorkspaceExecutionStore::unavailable);
-        if (!storageId.equals(registered.tenantWorkspaceId())
-                || !scope.getCanonicalCwd().equals(registered.mountRoot())) {
-            throw WorkspaceExecutionStore.unavailable();
-        }
     }
 
     private Mount mount(ContextBinding binding) {

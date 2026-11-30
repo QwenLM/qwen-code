@@ -4297,14 +4297,12 @@ class ManagedAgentApiContractTest {
     }
 
     // Creation requires a trusted actor, but these contract probes read and
-    // mutate anonymously afterwards: restore the genuine legacy row-less
-    // state (ownership row deleted, structured receipt mark cleared) right
+    // mutate anonymously afterwards: restore the historical shared state right
     // after the create so the anonymous arms keep exercising the legacy
     // tenant-wide authority instead of the new owner-only one.
     private void legacyState(String tenant, String sessionId) {
-        jdbc.update("DELETE FROM ma_session_principal WHERE tenant_id = ? AND session_id = ?", tenant, sessionId);
-        jdbc.update("UPDATE ma_request_receipt SET actor_id = NULL WHERE tenant_id = ? AND session_id = ?"
-                + " AND namespace = 'SESSION_COMMAND' AND operation = 'CREATE_SESSION'", tenant, sessionId);
+        jdbc.update("UPDATE ma_session SET owner_only = 0 WHERE tenant_id = ? AND session_id = ?"
+                + " AND memory_store_id IS NULL", tenant, sessionId);
     }
 
     @TestConfiguration

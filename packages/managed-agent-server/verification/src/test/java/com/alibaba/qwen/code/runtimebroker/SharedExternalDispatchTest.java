@@ -36,8 +36,6 @@ class SharedExternalDispatchTest {
         String writeJson = "{\"toolName\":\"write_file\",\"input\":{}}";
         String writeDigest = "sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest(writeJson.getBytes(StandardCharsets.UTF_8)));
-        var read = VerifiedDispatchPayload.verify(json, digest);
-        var writePayload = VerifiedDispatchPayload.verify(writeJson, writeDigest);
         var read = VerifiedDispatchPayload.of(digest, "read_file");
         var writePayload = VerifiedDispatchPayload.of(writeDigest, "write_file");
         var first = prepare(fixture, "first", digest);
@@ -62,8 +60,6 @@ class SharedExternalDispatchTest {
         // writer and refused while a read runs on the same binding.
         try (var connection = source.getConnection();
                 var statement = connection.prepareStatement("UPDATE ma_tool_execution SET dispatch_lease_until = 1"
-                        + " WHERE execution_call_id_hash = ?")) {
-            statement.setString(1, JdbcRepositorySupport.valueKey(second.getExecutionCallId()));
                         + " WHERE execution_call_id = ?")) {
             JdbcRepositorySupport.setIdentity(statement, 1, second.getExecutionCallId());
             statement.executeUpdate();
@@ -71,8 +67,6 @@ class SharedExternalDispatchTest {
         assertNotNull(executions.claimDispatch(second.getExecutionCallId(), "owner-takeover", lease));
         try (var connection = source.getConnection();
                 var statement = connection.prepareStatement("UPDATE ma_tool_execution SET execution_state = 'UNKNOWN'"
-                        + " WHERE execution_call_id_hash = ?")) {
-            statement.setString(1, JdbcRepositorySupport.valueKey(first.getExecutionCallId()));
                         + " WHERE execution_call_id = ?")) {
             JdbcRepositorySupport.setIdentity(statement, 1, first.getExecutionCallId());
             statement.executeUpdate();

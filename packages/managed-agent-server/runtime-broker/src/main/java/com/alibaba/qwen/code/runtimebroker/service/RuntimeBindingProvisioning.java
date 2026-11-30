@@ -901,22 +901,6 @@ final class RuntimeBindingProvisioning {
                         binding.getBindingId(), binding.getGeneration());
     }
 
-    private boolean externalRecoveryEligible(RuntimeBindingRecord binding) {
-        return !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
-                || WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
-                && "workspace".equals(
-                        binding.getRequest().getScope().getIsolationClass())
-                && (binding.getState() == RuntimeBindingRecord.State.READY
-                        || binding.getState()
-                                == RuntimeBindingRecord.State.RECOVERY_BLOCKED)
-                && !binding.isDrainRequested() && binding.getLease() != null
-                && binding.getProvisionSeed() != null
-                && binding.getProvisionSeed().matches(binding.getLease())
-                && !retirementOwns(binding)
-                && !executionRepository.hasActiveByBinding(
-                        binding.getBindingId(), binding.getGeneration());
-    }
-
     CompletionStage<RuntimeBindingRecord> recoverBinding(String bindingId, long expectedGeneration, boolean lookupOnly) {
         return recoverBinding(bindingId, expectedGeneration, lookupOnly, null);
     }

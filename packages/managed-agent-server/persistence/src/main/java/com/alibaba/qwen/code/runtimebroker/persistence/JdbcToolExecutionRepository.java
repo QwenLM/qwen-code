@@ -344,9 +344,6 @@ public final class JdbcToolExecutionRepository
                         try (var classification = connection.prepareStatement(
                                 "SELECT shared_dispatch_class"
                                         + " FROM ma_tool_execution"
-                                        + " WHERE execution_call_id_hash = ? FOR UPDATE")) {
-                            classification.setString(
-                                    1, JdbcRepositorySupport.valueKey(id));
                                         + " WHERE execution_call_id = ? FOR UPDATE")) {
                             JdbcRepositorySupport.setIdentity(
                                     classification, 1, id);
@@ -390,10 +387,10 @@ public final class JdbcToolExecutionRepository
                         try (var classify = connection.prepareStatement(
                                 "UPDATE ma_tool_execution"
                                         + " SET shared_dispatch_class = 'READ'"
-                                        + " WHERE execution_call_id_hash = ?"
+                                        + " WHERE execution_call_id = ?"
                                         + " AND shared_dispatch_class IS NULL")) {
-                            classify.setString(
-                                    1, JdbcRepositorySupport.valueKey(id));
+                            JdbcRepositorySupport.setIdentity(
+                                    classify, 1, id);
                             if (classify.executeUpdate() != 1) {
                                 throw new SQLException(
                                         "Tool execution classification update failed");
@@ -436,7 +433,6 @@ public final class JdbcToolExecutionRepository
         try (var active = connection.prepareStatement(
                 "SELECT execution_call_id FROM ma_tool_execution"
                         + " WHERE binding_id = ? AND runtime_generation = ?"
-                        + " AND execution_call_id_hash <> ?"
                         + " AND execution_call_id <> ?"
                         + " AND execution_state NOT IN"
                         + " ('PREPARED', 'SETTLED', 'ABANDONED')"
@@ -449,9 +445,6 @@ public final class JdbcToolExecutionRepository
             JdbcRepositorySupport.setIdentity(
                     active, 1, candidate.getBindingId());
             active.setLong(2, candidate.getRuntimeGeneration());
-            active.setString(
-                    3, JdbcRepositorySupport.valueKey(
-                            candidate.getExecutionCallId()));
             JdbcRepositorySupport.setIdentity(
                     active, 3, candidate.getExecutionCallId());
             try (var rows = active.executeQuery()) {

@@ -17,7 +17,6 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.RecoveryRecheckRequest
 import com.alibaba.qwen.code.managedagent.model.ApiModels.SessionEventRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.SessionRecovery;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.UpdateSessionRequest;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
@@ -110,12 +109,7 @@ public class PublicAgentController {
             throw new ManagedAgentException(400, "invalid_tool_profile",
                     "A requested tool profile requires a bound Workspace.");
         }
-        // Resolve the recorded identity before the commit so a construction
-        // error can never strand a Session the create just persisted; the
-        // trusted boundary already rejected an unrepresentable subject.
-        SessionPrincipal principal = tenant.subjectPrincipal();
         CommandAdmission admission = selection == null
-                ? service.createSession(tenant.requirePrincipal(),
                 ? service.createSession(tenant.tenantId(), tenant.requireActorId(),
                         idempotencyKey, request.agentId(),
                         request.agentRevision(), null, request.metadata(),
@@ -140,23 +134,15 @@ public class PublicAgentController {
             @RequestParam(defaultValue = "20") int limit,
             @RequestParam(name = "archive_state", required = false) String archiveState,
             @RequestParam(name = "title_query", required = false) String titleQuery) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return principal == null
-                ? service.listPublicSessions(tenant.tenantId(),
-                        tenant.actorId(), cursor, limit, archiveState,
-                        titleQuery)
-                : service.listPublicSessions(principal, cursor, limit,
-                        archiveState, titleQuery);
+        return service.listPublicSessions(tenant.tenantId(), tenant.actorId(),
+                cursor, limit, archiveState, titleQuery);
     }
 
     @GetMapping("/{sessionId}")
     public PublicSession get(TenantContext tenant,
             @PathVariable String sessionId) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return principal == null
-                ? service.getPublicSession(tenant.tenantId(),
-                        tenant.actorId(), sessionId)
-                : service.getPublicSession(principal, sessionId);
+        return service.getPublicSession(tenant.tenantId(),
+                tenant.actorId(), sessionId);
     }
 
     @GetMapping("/{sessionId}/recovery")
@@ -170,11 +156,8 @@ public class PublicAgentController {
     public ResponseEntity<SessionRecovery> recheckRecovery(TenantContext tenant,
             @PathVariable String sessionId,
             @Valid @RequestBody RecoveryRecheckRequest request) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return ResponseEntity.accepted().body(principal == null
-                ? recovery.recheck(tenant.tenantId(), tenant.actorId(),
-                        sessionId, request.turnId())
-                : recovery.recheck(principal, sessionId, request.turnId()));
+        return ResponseEntity.accepted().body(recovery.recheck(tenant.tenantId(),
+                tenant.actorId(), sessionId, request.turnId()));
     }
 
     @PatchMapping("/{sessionId}")
@@ -182,12 +165,8 @@ public class PublicAgentController {
             @PathVariable String sessionId,
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody UpdateSessionRequest request) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return mutation(principal == null
-                ? service.renameSession(tenant.tenantId(), tenant.actorId(),
-                        idempotencyKey, sessionId, request.title())
-                : service.renameSession(principal, idempotencyKey, sessionId,
-                        request.title()));
+        return mutation(service.renameSession(tenant.tenantId(), tenant.actorId(),
+                idempotencyKey, sessionId, request.title()));
     }
 
     @PostMapping("/{sessionId}/close")
@@ -210,12 +189,8 @@ public class PublicAgentController {
     public ResponseEntity<PublicSession> unarchive(TenantContext tenant,
             @PathVariable String sessionId,
             @RequestHeader("Idempotency-Key") String idempotencyKey) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return mutation(principal == null
-                ? service.unarchiveSession(tenant.tenantId(),
-                        tenant.actorId(), idempotencyKey, sessionId)
-                : service.unarchiveSession(principal, idempotencyKey,
-                        sessionId));
+        return mutation(service.unarchiveSession(tenant.tenantId(), tenant.actorId(),
+                idempotencyKey, sessionId));
     }
 
     @DeleteMapping("/{sessionId}")
@@ -230,12 +205,8 @@ public class PublicAgentController {
     public Object getOperation(TenantContext tenant,
             @PathVariable String sessionId,
             @PathVariable String operationId) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return principal == null
-                ? lifecycle.getPublicOperation(tenant.tenantId(),
-                        tenant.actorId(), sessionId, operationId)
-                : lifecycle.getPublicOperation(principal, sessionId,
-                        operationId);
+        return lifecycle.getPublicOperation(tenant.tenantId(),
+                tenant.actorId(), sessionId, operationId);
     }
 
     @PostMapping("/{sessionId}/compress")
@@ -243,14 +214,8 @@ public class PublicAgentController {
             TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody CompressSessionRequest request) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return ResponseEntity.accepted().body(principal == null
-                ? compressions.admitPublic(tenant.tenantId(),
-                        tenant.actorId(), sessionId, idempotencyKey,
-                        request.expectedCompactionRevision())
-                : compressions.admitPublic(principal, sessionId,
-                        idempotencyKey,
-                        request.expectedCompactionRevision()));
+        return ResponseEntity.accepted().body(compressions.admitPublic(tenant.tenantId(),
+                tenant.actorId(), sessionId, idempotencyKey, request.expectedCompactionRevision()));
     }
 
     @PostMapping("/{sessionId}/events")
@@ -258,25 +223,18 @@ public class PublicAgentController {
             @PathVariable String sessionId,
             @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody SessionEventRequest request) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
         CommandAdmission admission;
         if ("agent.session.input.message".equals(request.type())) {
-            admission = principal == null
-                    ? service.submitTurn(tenant.tenantId(), tenant.actorId(),
-                            idempotencyKey, sessionId, request.input())
-                    : service.submitTurn(principal, idempotencyKey, sessionId,
-                            request.input());
+            admission = service.submitTurn(tenant.tenantId(), tenant.actorId(),
+                    idempotencyKey, sessionId, request.input());
         } else if ("agent.session.cancel".equals(request.type())) {
             if (request.turnId() == null || request.turnId().isBlank()) {
                 throw new ManagedAgentException(400,
                         "turn_id_required",
                         "Cancellation requires turn_id.");
             }
-            admission = principal == null
-                    ? service.cancelTurn(tenant.tenantId(), tenant.actorId(),
-                            idempotencyKey, sessionId, request.turnId())
-                    : service.cancelTurn(principal, idempotencyKey, sessionId,
-                            request.turnId());
+            admission = service.cancelTurn(tenant.tenantId(), tenant.actorId(),
+                    idempotencyKey, sessionId, request.turnId());
         } else {
             throw new ManagedAgentException(400,
                     "unsupported_event",
@@ -300,17 +258,12 @@ public class PublicAgentController {
         long cursor = parseSequence(lastEventId, after);
         boolean wantsStream = stream || (accept != null
                 && accept.contains(MediaType.TEXT_EVENT_STREAM_VALUE));
-        SessionPrincipal principal = tenant.subjectPrincipal();
         if (wantsStream) {
-            return principal == null
-                    ? streams.publicStream(tenant.tenantId(),
-                            tenant.actorId(), sessionId, cursor)
-                    : streams.publicStream(principal, sessionId, cursor);
+            return streams.publicStream(tenant.tenantId(), tenant.actorId(),
+                    sessionId, cursor);
         }
-        return principal == null
-                ? service.publicEvents(tenant.tenantId(), tenant.actorId(),
-                        sessionId, cursor, limit)
-                : service.publicEvents(principal, sessionId, cursor, limit);
+        return service.publicEvents(tenant.tenantId(), tenant.actorId(),
+                sessionId, cursor, limit);
     }
 
     @GetMapping("/{sessionId}/items")
@@ -332,12 +285,7 @@ public class PublicAgentController {
         } else if (cursor == null) {
             cursor = after;
         }
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return principal == null
-                ? service.listPublicItems(tenant.tenantId(), tenant.actorId(),
-                        sessionId, cursor, sequence, limit)
-                : service.listPublicItems(principal, sessionId, cursor,
-                        sequence, limit);
+        return service.listPublicItems(tenant.tenantId(), tenant.actorId(), sessionId, cursor, sequence, limit);
     }
 
     @GetMapping("/{sessionId}/turns")
@@ -345,22 +293,15 @@ public class PublicAgentController {
             @PathVariable String sessionId,
             @RequestParam(required = false) String cursor,
             @RequestParam(defaultValue = "20") int limit) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return principal == null
-                ? service.listPublicTurns(tenant.tenantId(),
-                        tenant.actorId(), sessionId, cursor, limit)
-                : service.listPublicTurns(principal, sessionId, cursor,
-                        limit);
+        return service.listPublicTurns(tenant.tenantId(), tenant.actorId(),
+                sessionId, cursor, limit);
     }
 
     @GetMapping("/{sessionId}/turns/{turnId}")
     public PublicTurn turn(TenantContext tenant,
             @PathVariable String sessionId, @PathVariable String turnId) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return principal == null
-                ? service.getPublicTurn(tenant.tenantId(), tenant.actorId(),
-                        sessionId, turnId)
-                : service.getPublicTurn(principal, sessionId, turnId);
+        return service.getPublicTurn(tenant.tenantId(), tenant.actorId(),
+                sessionId, turnId);
     }
 
     @GetMapping("/{sessionId}/tasks")
@@ -368,21 +309,15 @@ public class PublicAgentController {
             @PathVariable String sessionId,
             @RequestParam(required = false) String cursor,
             @RequestParam(defaultValue = "20") int limit) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return principal == null
-                ? tasks.listPublicTasks(tenant.tenantId(), tenant.actorId(),
-                        sessionId, cursor, limit)
-                : tasks.listPublicTasks(principal, sessionId, cursor, limit);
+        return tasks.listPublicTasks(tenant.tenantId(), tenant.actorId(),
+                sessionId, cursor, limit);
     }
 
     @GetMapping("/{sessionId}/tasks/{taskId}")
     public PublicTask task(TenantContext tenant,
             @PathVariable String sessionId, @PathVariable String taskId) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return principal == null
-                ? tasks.getPublicTask(tenant.tenantId(), tenant.actorId(),
-                        sessionId, taskId)
-                : tasks.getPublicTask(principal, sessionId, taskId);
+        return tasks.getPublicTask(tenant.tenantId(), tenant.actorId(),
+                sessionId, taskId);
     }
 
     @GetMapping("/{sessionId}/tasks/{taskId}/events")
@@ -390,12 +325,8 @@ public class PublicAgentController {
             @PathVariable String sessionId, @PathVariable String taskId,
             @RequestParam(required = false) String after,
             @RequestParam(defaultValue = "20") int limit) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return principal == null
-                ? tasks.listPublicTaskEvents(tenant.tenantId(),
-                        tenant.actorId(), sessionId, taskId, after, limit)
-                : tasks.listPublicTaskEvents(principal, sessionId, taskId,
-                        after, limit);
+        return tasks.listPublicTaskEvents(tenant.tenantId(), tenant.actorId(),
+                sessionId, taskId, after, limit);
     }
 
     @PostMapping("/{sessionId}/tasks/{taskId}/cancel")
@@ -403,12 +334,9 @@ public class PublicAgentController {
             TenantContext tenant, @PathVariable String sessionId,
             @PathVariable String taskId,
             @RequestHeader("Idempotency-Key") String idempotencyKey) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return ResponseEntity.accepted().body(principal == null
-                ? taskCancels.cancelPublic(tenant.tenantId(),
-                        tenant.actorId(), idempotencyKey, sessionId, taskId)
-                : taskCancels.cancelPublic(principal, idempotencyKey,
-                        sessionId, taskId));
+        return ResponseEntity.accepted().body(taskCancels.cancelPublic(
+                tenant.tenantId(), tenant.actorId(), idempotencyKey,
+                sessionId, taskId));
     }
 
     private static long parseSequence(String header, long fallback) {
@@ -430,12 +358,9 @@ public class PublicAgentController {
     private ResponseEntity<PublicCommandOperation> operation(
             TenantContext tenant, String idempotencyKey, String sessionId,
             OperationKind kind) {
-        SessionPrincipal principal = tenant.subjectPrincipal();
-        return ResponseEntity.accepted().body(principal == null
-                ? lifecycle.admitPublic(tenant.tenantId(), tenant.actorId(),
-                        idempotencyKey, sessionId, kind)
-                : lifecycle.admitPublic(principal, idempotencyKey, sessionId,
-                        kind));
+        return ResponseEntity.accepted().body(lifecycle.admitPublic(
+                tenant.tenantId(), tenant.actorId(), idempotencyKey,
+                sessionId, kind));
     }
 
     private static ResponseEntity<PublicSession> mutation(

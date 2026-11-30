@@ -236,11 +236,6 @@ public class SurfaceAdmissionAcceptanceTest {
                 StandardCharsets.UTF_8));
         bound = createSession(tenant, OWNER, true);
         legacy = createSession(tenant, OWNER, false);
-        // Positive pins for the list filter: a stranger's own row-present
-        // Session lists for that stranger but not anonymously, while a genuine
-        // actorless Session that never wrote a row lists tenant-wide. Without
-        // them an empty page would satisfy the negative half with the filter
-        // removed.
         // Exercise both an owned Session and a historical shared Session.
         strangerOwned = createSession(tenant, STRANGER, false);
         actorless = createLegacySession(tenant);
@@ -479,14 +474,6 @@ public class SurfaceAdmissionAcceptanceTest {
                     expect(entry, null, 404, "automation_not_found");
                     expectAdmitted(entry, READER);
                 } else if (entry.capabilities().contains(Capability.SESSION_LIST)) {
-                    // Unified ownership rule (round-4 contract change): a
-                    // present ownership row is the sole authority, so the
-                    // OWNER's row-present Sessions — bound and unbound alike —
-                    // stay invisible to a stranger and to an anonymous caller.
-                    // Only a genuine legacy Session that never wrote a row
-                    // lists tenant-wide. The positive pins (the stranger's own
-                    // row and the actorless row) keep the 200 from passing on
-                    // an empty page with the filter removed.
                     MvcResult strangers = expect(entry, STRANGER, 200, null);
                     MvcResult anonymous = expect(entry, null, 200, null);
                     assertThat(strangers.getResponse().getContentAsString())
@@ -911,10 +898,6 @@ public class SurfaceAdmissionAcceptanceTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"sessionId\":\"" + bound + "\"}"))
                 .andExpect(status().isOk());
-        // The legacy arm is tenant-wide, anonymous callers included — but
-        // only for a genuine no-row Session: the OWNER-created unbound
-        // Session carries an ownership row, so an actorless by-id read of it
-        // answers 404 exactly as the anonymous list page hides it.
         // A historical shared Session remains tenant-wide. A new private
         // Session hides its existence from an anonymous caller.
         mvc.perform(get("/v1/agents/sessions/" + legacy)
@@ -930,10 +913,6 @@ public class SurfaceAdmissionAcceptanceTest {
     @Test
     public void submitterRoutesAdmitTheLegacyArmAndAnOperatorHitsDomainRefusal()
             throws Exception {
-        // Every admitted mutation gets its own genuine legacy Session — one
-        // created without a principal, so it never wrote an ownership row and
-        // mutates tenant-wide — and no in-progress operation or Turn collides
-        // with the next probe.
         // Each mutation uses a separate historical shared Session.
         String renamed = createLegacySession(tenant);
         mvc.perform(patch("/v1/agents/sessions/" + renamed)
@@ -1039,11 +1018,6 @@ public class SurfaceAdmissionAcceptanceTest {
                                 + "\",\"idempotencyKey\":\"" + nextKey()
                                 + "\"}"))
                 .andExpect(status().isAccepted());
-        // The legacy arm of respond: a genuine no-row Session keeps its raw
-        // creator key on ma_session, so the unbound Action gate is owner-only
-        // and refuses a foreign actor with 403. The carrying Session is fresh:
-        // an accepted response parks an ACTION_RESPONSE operation that must not
-        // shadow later probes.
         // The legacy arm of respond: this no-row Session still carries the
         // raw creator key, so its unbound Action gate is owner-only and a
         // stranger is refused 403 (pinned by
@@ -2316,21 +2290,6 @@ public class SurfaceAdmissionAcceptanceTest {
                 .getContentAsString()).path("id").asText();
     }
 
-    // A genuine pre-V40 row-less Session: creation now requires an actor on
-    // both surfaces, so the legacy fixture is created with one and its
-    // ownership row is removed, exactly the state a historical Session is
-    // in. Its tenant-wide reads and mutations stay pinned by the probes.
-    private String createLegacySession(String tenant) throws Exception {
-        String session = createSession(tenant, OWNER, false);
-        jdbc.update("DELETE FROM ma_session_principal"
-                + " WHERE tenant_id = ? AND session_id = ?", tenant, session);
-        // The structured principal key on the CREATE_SESSION receipt is the
-        // durable exclusion mark; a genuine legacy row carries the raw
-        // creator key (or none), so restore that state too.
-        jdbc.update("UPDATE ma_request_receipt SET actor_id = NULL"
-                + " WHERE tenant_id = ? AND session_id = ?"
-                + " AND namespace = 'SESSION_COMMAND'"
-                + " AND operation = 'CREATE_SESSION'", tenant, session);
     private String createLegacySession(String tenant) {
         String session = store.insertSessionCommand(tenant,
                 "CREATE_SESSION", UUID.randomUUID().toString(), "legacy-fixture",

@@ -98,7 +98,6 @@ public class JdbcWorkspaceExecutionStore
         authorizePassiveAttachment(session);
         if (storageGuard != null
                 && !externalSession(session)) {
-                && !(WorkspaceToolProfiles.isExternal(session.toolProfile()) && isExternal(session.workspace()))) {
             storageGuard.verify(session.workspace());
         }
     }
@@ -112,7 +111,6 @@ public class JdbcWorkspaceExecutionStore
         authorizePassiveAttachment(session, authority);
         if (storageGuard != null
                 && !externalSession(session)) {
-                && !(WorkspaceToolProfiles.isExternal(session.toolProfile()) && isExternal(session.workspace()))) {
             storageGuard.verify(session.workspace());
         }
     }
@@ -124,7 +122,6 @@ public class JdbcWorkspaceExecutionStore
         authorizePassiveAttachment(session, null, true);
         if (storageGuard != null
                 && !externalSession(session)) {
-                && !(WorkspaceToolProfiles.isExternal(session.toolProfile()) && isExternal(session.workspace()))) {
             storageGuard.verify(session.workspace());
         }
     }
@@ -196,7 +193,7 @@ public class JdbcWorkspaceExecutionStore
 
     public void authorizeExternal(SessionRecord session,
             RuntimeLifecycleAuthority authority) {
-        if (!isExternal(session.workspace()) || !WorkspaceToolProfiles.isExternal(session.toolProfile())
+        if (!externalSession(session)
                 || !"qwen-code".equals(session.agentId()) || session.agentDefinitionDigest() != null) {
             throw unavailable();
         }
@@ -623,21 +620,6 @@ public class JdbcWorkspaceExecutionStore
                 || saved.getOperationOwner() == null) {
             return false;
         }
-        if (HarnessOwnership.sharesRuntimeSessions(saved.getRequest())) {
-            if (!com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
-                    .equals(saved.getRequest().getScope().getCapabilityDigest())) {
-                return false;
-            }
-            if (!(repository instanceof JdbcRuntimeBindingRepository original) || !original.usesDataSource(jdbc.getDataSource())) {
-                throw unavailable();
-            }
-            WorkspaceStorageKindGuard.requireFreshTransaction();
-            return transaction.execute(status -> jdbc.execute((ConnectionCallback<Boolean>) connection -> {
-                var owner = JdbcExternalWorkspaceOwnership.lockOwner(connection, saved);
-                var current = JdbcExternalWorkspaceOwnership.requireCurrent(connection, original, saved, false);
-                // 共享 worker 只能由存储级 retirement 停止；owner 锁同时持有原 storage 行，禁止校验期间撤销 fence。
-                if (!original.isStorageFenced(current.getRequest().getScope().getTenantId(),
-                        current.getRequest().getStorageId(), null)) {
         boolean shared = HarnessOwnership.sharesRuntimeSessions(saved.getRequest());
         return external(null, saved, repository,
                 saved.getRequest().getScope(), shared ? null : saved.getRequest().getIsolationKey(), false,
@@ -645,14 +627,6 @@ public class JdbcWorkspaceExecutionStore
                 if (shared && !JdbcExternalWorkspaceOwnership.storageFenced(connection, current.getRequest())) {
                     return false;
                 }
-                JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, current);
-                return noActiveExecutions(current);
-            }));
-        }
-        return external(null, saved, repository,
-                saved.getRequest().getScope(),
-                saved.getRequest().getIsolationKey(), false,
-                (connection, owner, current) -> {
                 JdbcExternalWorkspaceOwnership.requireDrainMembers(connection, owner, current);
                 return noActiveExecutions(current);
             });

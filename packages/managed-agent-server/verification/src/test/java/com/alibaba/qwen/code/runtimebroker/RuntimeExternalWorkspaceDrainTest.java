@@ -508,18 +508,7 @@ class RuntimeExternalWorkspaceDrainTest {
                 WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
         // The stopped-release ownership guard verifies the boot identity the real
         // provisioner derives from the registration, so the ensure step uses it.
-        private final ExternalWorkspaceProvisioner bootIdentity = new ExternalWorkspaceProvisioner(
-                new ExternalRuntimeClient() {
-                    public CompletionStage<Map<String, Object>> provision(Map<String, Object> ignored) {
-                        return CompletableFuture.failedFuture(new AssertionError("No allocation in drain fixture"));
-                    }
-                    public CompletionStage<Map<String, Object>> observe(Map<String, Object> ignored) {
-                        return CompletableFuture.failedFuture(new AssertionError("No observation in drain fixture"));
-                    }
-                    public CompletionStage<Map<String, Object>> reattach(Map<String, Object> ignored) {
-                        return CompletableFuture.failedFuture(new AssertionError("No reattach in drain fixture"));
-                    }
-                }, registrations, "provider", Duration.ofSeconds(5));
+        private final ExternalWorkspaceProvisioner bootIdentity;
         private final List<String> events = new ArrayList<>();
         private boolean failAck;
         private boolean failCleanup;

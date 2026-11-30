@@ -41,13 +41,10 @@ final class RuntimeDispatchPayloadAdmission {
     }
 
     /**
-     * The admitted payload and its verified classification. A Resident refusal
-     * settles the PREPARED row and reports {@code refused} instead, so the caller
-     * answers that record rather than dispatching; its own settle may answer null
-     * when the row moved on, which the caller re-reads.
+     * The admitted payload and its verified classification. Every refusal throws
+     * after settling the PREPARED row, so an admitted value always dispatches.
      */
-    record Admitted(Map<String, Object> payload, VerifiedDispatchPayload verified,
-            boolean refused, ToolExecutionRecord settled) {
+    record Admitted(Map<String, Object> payload, VerifiedDispatchPayload verified) {
     }
 
     Admitted admit(SessionContext context, ToolExecutionRecord record,
@@ -80,17 +77,22 @@ final class RuntimeDispatchPayloadAdmission {
         // instead of hashing and parsing the same bytes a second time.
         VerifiedDispatchPayload verifiedPayload =
                 VerifiedDispatchPayload.of(digest, toolName);
-        if (WorkspaceExecutionProfile.isExternalShellRequest(context.binding().getRequest())) {
+        boolean externalShell = WorkspaceExecutionProfile.isExternalShellRequest(
+                context.binding().getRequest());
+        if (externalShell && v3) {
             // The external foreground-Shell lane admits exactly one Tool v3
             // family member. Background Shell and Monitor keep their own
             // ledgers and holds, which this placement's single-worker drain
-            // cannot prove.
+            // cannot prove. The lane is foreground-only by construction, so
+            // the marker is judged by its VALUE: the control plane validates
+            // `is_background` as any boolean and does not strip the key, so a
+            // foreground command carrying an explicit `false` must admit.
             Map<?, ?> shellInput = payload.get("input") instanceof Map<?, ?> value
                     ? value : Map.of();
-            if (!v3 || record.getReference().containsKey("runtimeProtocol")
+            if (record.getReference().containsKey("runtimeProtocol")
                     || !"run_shell_command".equals(toolName)
-                    || shellInput.containsKey("is_background")
-                    || shellInput.containsKey("is_monitor")
+                    || Boolean.TRUE.equals(shellInput.get("is_background"))
+                    || Boolean.TRUE.equals(shellInput.get("is_monitor"))
                     || publicationVerifier == null
                     || publicationVerifier.externalShell() == null) {
                 Map<String, Object> refusal = new LinkedHashMap<>();
@@ -103,10 +105,9 @@ final class RuntimeDispatchPayloadAdmission {
                 throw invalid("runtime_payload_invalid",
                         "External Shell requires a foreground Tool v3 Shell payload");
             }
-        } else if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest())
-                && !WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(context.binding().getRequest())
         } else if ((externalShell
                 || WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest()))
+                && !WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(context.binding().getRequest())
                 && (v3 || record.getReference().containsKey("runtimeProtocol")
                         || !Set.of("read_file", "write_file", "edit", "glob").contains(toolName))) {
             executionRepository.settlePrepared(record, Map.of(
@@ -115,7 +116,6 @@ final class RuntimeDispatchPayloadAdmission {
                             "message", "External Workspace requires a file Tool v2 payload")), clock.instant());
             throw invalid("runtime_payload_invalid", "External Workspace requires a file Tool v2 payload");
         }
-        return new Admitted(payload, verifiedPayload, false, null);
         return new Admitted(payload, verifiedPayload);
     }
 }

@@ -237,10 +237,6 @@ class ManagedWebShellRenameTest {
                 .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString());
         String id = response.get("sessionId").asText();
         // Creation requires a trusted actor; these probes read and rename
-        // anonymously, so restore the genuine legacy row-less state.
-        jdbc.update("DELETE FROM ma_session_principal WHERE tenant_id = ? AND session_id = ?", tenant, id);
-        jdbc.update("UPDATE ma_request_receipt SET actor_id = NULL WHERE tenant_id = ? AND session_id = ?"
-                + " AND namespace = 'SESSION_COMMAND' AND operation = 'CREATE_SESSION'", tenant, id);
         // anonymously, so model the historical shared state.
         jdbc.update("UPDATE ma_session SET owner_only = 0 WHERE tenant_id = ? AND session_id = ?"
                 + " AND memory_store_id IS NULL", tenant, id);

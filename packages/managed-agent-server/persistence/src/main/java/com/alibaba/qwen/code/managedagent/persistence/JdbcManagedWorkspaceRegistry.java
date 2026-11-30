@@ -104,7 +104,7 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     public boolean externalExtensionsAllowed(ContextBinding binding) {
-        return externalExtensionsAvailable() && externalBindingCurrent(binding);
+        return externalExtensionsAvailable() && externalBindingCurrent(binding, false);
     }
 
     public boolean isExternal(ContextBinding binding) {
@@ -116,7 +116,6 @@ public class JdbcManagedWorkspaceRegistry
     }
 
     public boolean externalShellAllowed(ContextBinding binding) {
-        return externalShellAvailable() && externalBindingCurrent(binding);
         return externalShellAvailable() && externalBindingCurrent(binding, true);
     }
 
@@ -127,11 +126,11 @@ public class JdbcManagedWorkspaceRegistry
      * Shell still requires its own flag and negotiation.
      */
     public boolean externalExecutionAllowed(ContextBinding binding) {
-        return externalFilesAllowed(binding)
-                || (externalShellAvailable() || externalExtensionsAvailable()) && externalBindingCurrent(binding);
+        return externalFilesAllowed(binding) || externalShellAllowed(binding)
+                || externalExtensionsAllowed(binding);
     }
 
-    private boolean externalBindingCurrent(ContextBinding binding) {
+    private boolean externalBindingCurrent(ContextBinding binding, boolean requireDurableStorage) {
         if (binding == null || properties == null || externalRegistrations == null
                 || !".".equals(binding.getCwdRelative())
                 || !WorkspaceExecutionProfile.CONTEXT_CONFIG_REF.equals(binding.getContextConfigRef())) {
@@ -559,8 +558,6 @@ public class JdbcManagedWorkspaceRegistry
             throw new ManagedAgentException(404, "workspace_not_found", "Workspace not found.");
         }
         if (isExternal(binding)
-                && (!(externalFilesAvailable() || externalShellAvailable() || externalExtensionsAvailable())
-                        || !externalBindingCurrent(binding)
                 && (!ExternalWorkspaceSessionPolicies.externalExecutionAllowedOrRefuse(this, binding)
                         || !".".equals(binding.getCwdRelative()))) {
             throw new ManagedAgentException(HttpStatus.CONFLICT.value(), "workspace_unavailable", "External Workspace execution is unavailable.");

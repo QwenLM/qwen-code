@@ -55,15 +55,6 @@ public final class ExternalWorkspaceRetirementService {
             long runtimeGeneration, String providerId, String provisionRequestId, String handleIdentity) { }
     public record TerminationProof(Identity identity, String sandboxId, String state, Instant observedAt,
             String auditId, String evidenceSha256) { }
-    public record UnallocatedProof(Identity identity, String state, Instant observedAt,
-            String auditId, String evidenceSha256) { }
-    @FunctionalInterface
-    public interface CancellationVerifier {
-        /** Durably fences the original host request against every future allocation attempt. */
-        UnallocatedProof cancel(Identity identity);
-    }
-    public record CancellationReceipt(String retirementId, Identity identity, String state,
-            long fencedVersion, String proofDigest, String auditId) { }
     @FunctionalInterface
     public interface TerminationVerifier {
         /** 可信宿主须从原分配回执核对身份并重新 GET 同一实例；禁止采纳用户自报状态或创建/删除实例。 */
@@ -73,77 +64,6 @@ public final class ExternalWorkspaceRetirementService {
             String proofDigest, String sandboxId, String auditId, Instant observedAt, String evidenceSha256,
             boolean resumed) { }
     private record Plan(int version, Request request, Identity identity) { }
-
-    public CancellationReceipt cancelUnallocated(Request request, CancellationVerifier verifier) {
-        requireOwner(request);
-        var prior = operations(request).find(KIND, request.retirementId(), false);
-        if (prior != null) {
-            return cancellationReceipt(request, prior);
-        }
-        RuntimeBindingRecord original = original(request);
-        requireUnallocated(original);
-        Identity identity = identity(request, original);
-        UnallocatedProof proof = Objects.requireNonNull(verifier, "Trusted cancellation verifier").cancel(identity);
-        verifyCancellation(identity, proof);
-        return transaction.execute(status -> {
-            lock(request);
-            var operations = operations(request);
-            var saved = operations.find(KIND, request.retirementId(), true);
-            if (saved != null) {
-                return cancellationReceipt(request, saved);
-            }
-            requireWorkspace(request, "ACTIVE");
-            RuntimeBindingRecord current = jdbc.execute((ConnectionCallback<RuntimeBindingRecord>) connection ->
-                    bindings.findByIdForUpdate(connection, original.getBindingId()));
-            require(current != null && current.getVersion() == request.expectedVersion());
-            requireOriginal(request, current);
-            requireUnallocated(current);
-            require(identity.equals(identity(request, current)));
-            verifyCancellation(identity, proof);
-            RuntimeBindingRecord released = jdbc.execute((ConnectionCallback<RuntimeBindingRecord>) connection ->
-                    bindings.cancelUnallocatedExternal(connection, current));
-            operations.create(KIND, request.retirementId(), WorkspaceOperations.values(
-                    "state", "RELEASED", "binding_id", current.getBindingId(),
-                    "runtime_generation", current.getGeneration(), "storage_id", current.getRequest().getStorageId(),
-                    "request_json", encode(new Plan(2, request, identity)), "proof_json", encode(proof),
-                    "proof_digest", cancellationDigest(request, proof), "fenced_version", released.getVersion(), "resumed", true));
-            return cancellationReceipt(request, operations.find(KIND, request.retirementId(), true));
-        });
-    }
-
-    private static void requireUnallocated(RuntimeBindingRecord binding) {
-        require((binding.getState() == RuntimeBindingRecord.State.PROVISIONING
-                || binding.getState() == RuntimeBindingRecord.State.RECOVERY_BLOCKED)
-                && binding.getLease() == null && binding.getAttestationGeneration() == 0
-                && !binding.hasLiveOperationAt(Instant.now()));
-    }
-
-    private void verifyCancellation(Identity identity, UnallocatedProof proof) {
-        require(proof != null && identity.equals(proof.identity())
-                && "NEVER_ALLOCATED_AND_CANCELLED".equals(proof.state())
-                && proof.observedAt() != null && !proof.observedAt().isAfter(Instant.now().plusSeconds(5))
-                && Duration.between(proof.observedAt(), Instant.now()).compareTo(Duration.ofMinutes(2)) <= 0
-                && proof.auditId() != null && proof.auditId().matches("cancel-[0-9a-f-]{36}")
-                && proof.evidenceSha256() != null && proof.evidenceSha256().matches("[0-9a-f]{64}"));
-    }
-
-    private CancellationReceipt cancellationReceipt(Request request, Map<String, Object> saved) {
-        Plan plan = decode((String) saved.get("request_json"), Plan.class);
-        UnallocatedProof proof = decode((String) saved.get("proof_json"), UnallocatedProof.class);
-        require(plan.version() == 2 && request.equals(plan.request()) && "RELEASED".equals(saved.get("state"))
-                && plan.identity().equals(proof.identity()) && "NEVER_ALLOCATED_AND_CANCELLED".equals(proof.state())
-                && cancellationDigest(request, proof).equals(saved.get("proof_digest")));
-        return new CancellationReceipt(request.retirementId(), plan.identity(), "RELEASED",
-                ((Number) saved.get("fenced_version")).longValue(), (String) saved.get("proof_digest"), proof.auditId());
-    }
-
-    private static String cancellationDigest(Request request, UnallocatedProof proof) {
-        Identity id = proof.identity();
-        return WorkspaceOperations.hash("external-unallocated-cancellation/1", request.retirementId(), request.ownerUserId(),
-                id.tenantId(), id.workspaceId(), Long.toString(id.workspaceGeneration()), id.bindingId(),
-                Long.toString(id.runtimeGeneration()), id.providerId(), id.provisionRequestId(), id.handleIdentity(),
-                proof.state(), proof.observedAt().toString(), proof.auditId(), proof.evidenceSha256());
-    }
 
     public ExternalWorkspaceRetirementService(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager,
@@ -187,9 +107,6 @@ public final class ExternalWorkspaceRetirementService {
                 return receipt(request, saved);
             }
             requireWorkspace(request, "ACTIVE");
-            RuntimeBindingRecord current = jdbc.execute((ConnectionCallback<RuntimeBindingRecord>) connection ->
-                    bindings.lockActiveForRetirement(connection, original));
-            require(current != null && current.getVersion() == request.expectedVersion());
             RuntimeBindingRecord current;
             try {
                 current = jdbc.execute((ConnectionCallback<RuntimeBindingRecord>) connection ->
@@ -205,20 +122,27 @@ public final class ExternalWorkspaceRetirementService {
             require(identity.equals(identity(request, current)));
             verifyProof(identity, proof);
             // placement、Workspace、Session/head 和 binding 的原生锁覆盖整个检查与提交，不留新准入空窗。
-            requireIdle(request, current);
+            requireIdle(request);
+            // The live provision/recovery lease on the binding itself is the
+            // one refusal requireIdle does not cover; it must answer 409 like
+            // the others, not surface as the repository's IllegalStateException.
+            require(!current.hasLiveOperationAt(databaseNow()));
             require(jdbc.update("UPDATE ma_workspace SET state = 'DRAINING' WHERE tenant_id = ? AND workspace_id = ?"
                     + " AND workspace_generation = ? AND state = 'ACTIVE'", request.tenantId(), request.workspaceId(),
                     request.workspaceGeneration()) == 1);
-            RuntimeBindingRecord released = jdbc.execute((ConnectionCallback<RuntimeBindingRecord>) connection ->
-                    bindings.retireUnacquiredExternal(connection, current));
+            RuntimeBindingRecord released;
+            try {
+                released = jdbc.execute((ConnectionCallback<RuntimeBindingRecord>) connection ->
+                        bindings.retireUnacquiredExternal(connection, current));
+            } catch (IllegalStateException unavailable) {
+                throw blocked();
+            }
             String digest = proofDigest(request, proof);
             operations.create(KIND, request.retirementId(), WorkspaceOperations.values(
-                    "state", "DRAINING", "binding_id", current.getBindingId(),
+                    "state", "RELEASED", "binding_id", current.getBindingId(),
                     "runtime_generation", current.getGeneration(), "storage_id", current.getRequest().getStorageId(),
                     "request_json", encode(new Plan(1, request, identity)), "proof_json", encode(proof),
                     "proof_digest", digest, "fenced_version", released.getVersion(), "resumed", false));
-            operations.update(KIND, request.retirementId(), WorkspaceOperations.values("state", "PLATFORM_CLEANED"));
-            operations.update(KIND, request.retirementId(), WorkspaceOperations.values("state", "RELEASED"));
             return receipt(request, operations.find(KIND, request.retirementId(), true));
         });
     }
@@ -240,7 +164,6 @@ public final class ExternalWorkspaceRetirementService {
             require(original != null && original.getState() == RuntimeBindingRecord.State.RELEASED
                     && original.getGeneration() == request.runtimeGeneration()
                     && original.getVersion() == receipt.fencedVersion());
-            requireNoOtherBinding(request, null);
             // A successor generation admitted after the retirement commit does
             // not block resume: the original binding is pinned to the fenced
             // version above, and this decision is about the workspace state
@@ -259,8 +182,7 @@ public final class ExternalWorkspaceRetirementService {
         JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, request.tenantId(), 10);
         require(jdbc.queryForList("SELECT role FROM ma_workspace_access WHERE tenant_id = ? AND workspace_id = ?"
                 + " AND actor_id = ? FOR UPDATE", String.class, request.tenantId(), request.workspaceId(),
-                com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey(
-                        request.tenantId(), request.ownerUserId()))
+                request.ownerUserId())
                 .equals(List.of("OWNER")));
     }
 
@@ -285,7 +207,6 @@ public final class ExternalWorkspaceRetirementService {
 
     private void requireOriginal(Request request, RuntimeBindingRecord binding) {
         require(binding != null
-                && WorkspaceExecutionProfile.isExternalWorkspaceRetirementRequest(
                 && WorkspaceExecutionProfile.isExternalWorkspaceRequest(
                         binding.getRequest()));
         var scope = binding.getRequest().getScope();
@@ -295,8 +216,7 @@ public final class ExternalWorkspaceRetirementService {
                 && request.runtimeGeneration() == binding.getGeneration() && !binding.isDrainRequested()
                 && (binding.getState() == RuntimeBindingRecord.State.PROVISIONING
                         || binding.getState() == RuntimeBindingRecord.State.RECOVERY_BLOCKED
-                        || binding.getState() == RuntimeBindingRecord.State.READY
-                        || binding.getState() == RuntimeBindingRecord.State.LOST));
+                        || binding.getState() == RuntimeBindingRecord.State.READY));
         broker.validateExternalTerminalOriginal(binding);
         var registered = storage.find(request.tenantId(), request.workspaceId()).orElseThrow(ExternalWorkspaceRetirementService::blocked);
         require(registered.ephemeral() && request.tenantId().equals(registered.ephemeralTenantId()));
@@ -308,7 +228,7 @@ public final class ExternalWorkspaceRetirementService {
                 binding.getProvisionSeed().getProvisionRequestId(), (String) binding.getResourceHandle().getValue().get("identity"));
     }
 
-    private void requireIdle(Request request, RuntimeBindingRecord binding) {
+    private void requireIdle(Request request) {
         requireNoOtherBinding(request, request.bindingId());
         var members = jdbc.query("SELECT session_id, session_kind, status, tool_profile, workspace_generation,"
                 + " workspace_storage_id FROM ma_session WHERE tenant_id = ? AND workspace_id = ? ORDER BY session_id FOR UPDATE",
@@ -335,7 +255,6 @@ public final class ExternalWorkspaceRetirementService {
                         && (head.get("recovery_status") == null || "READY".equals(head.get("recovery_status")))
                         && (head.get("state") == null || List.of("ACTIVE", "SEALED", "DELETED").contains(head.get("state"))));
             }
-            JdbcWorkspaceLifecycleStore.requireIdleJournal(jdbc, json, request.tenantId(), session);
             try {
                 JdbcWorkspaceLifecycleStore.requireIdleJournalForRetirement(jdbc, json, request.tenantId(), session);
             } catch (ManagedAgentException busy) {

@@ -291,7 +291,6 @@ final class RuntimeExecutionReconciler {
                 // envelope is the outcome, and it needs no worker: this arm
                 // runs precisely when the original worker may be gone.
                 return CompletableFuture.completedFuture(absorbRuntimeStatus(unknown,
-                        requireRuntimeStatus(Map.of("state", "settled", "result", durable)), takeover, false));
                         requireRuntimeStatus(Map.of("state", "settled", "result", durable)), takeover));
             }
             bindingRegistry.requireLiveBinding(context.binding());
@@ -448,25 +447,12 @@ final class RuntimeExecutionReconciler {
                     "External Shell capture has not been drained into its publication");
         }
         try {
-            if (drainProofLane && !externalShellNoStartAnswer(result)) {
-                if (takeover) {
-                    return new ExecutionReconciliation(unknown,
-                            ExecutionReconciliation.Outcome.UNRESOLVED, null);
-                }
-                throw conflict("workspace_close_identity_unverified",
-                        "External Shell capture has not been drained into its publication");
-            }
             // Validate before writing, so an invalid result is reported as
             // the Runtime's fault rather than as a repository failure. A
             // not_started status is accepted only as the Runtime's own
             // terminal answer; the Broker never derives it.
             unknown.resolveUnsettled(result, clock.instant());
-        } catch (IllegalArgumentException exception) {
-            throw invalidStatus(exception);
-        } catch (RuntimeBrokerException exception) {
-            if ("workspace_close_identity_unverified".equals(exception.getCode())) {
-                throw exception;
-            }
+        } catch (IllegalArgumentException | RuntimeBrokerException exception) {
             throw invalidStatus(exception);
         }
         ToolExecutionRecord current = unknown;
