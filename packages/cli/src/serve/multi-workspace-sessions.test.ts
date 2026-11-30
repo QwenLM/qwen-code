@@ -46,6 +46,7 @@ import {
 import { ClientMcpSenderRegistry } from './acp-http/client-mcp-sender-registry.js';
 import type { DaemonLogger } from './daemon-logger.js';
 import { createServeApp } from './server.js';
+import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import type { WorkspaceFileSystemFactory } from './fs/index.js';
 import type { ServeOptions } from './types.js';
 import type { DaemonWorkspaceService } from './workspace-service/types.js';
@@ -1070,6 +1071,9 @@ function makeBridge(
       closeCalls.push(sessionId);
       live.delete(sessionId);
     },
+    async hasSessionAttachments() {
+      return false;
+    },
     async deleteSessionAttachments() {},
     getPendingPrompts(sessionId: string) {
       if (!live.has(sessionId)) throw new SessionNotFoundError(sessionId);
@@ -1183,6 +1187,7 @@ function makeHarness(opts?: {
   secondaryKillSessionResult?: boolean;
   secondaryProvenance?: WorkspaceRuntimeProvenance;
   liveConversationWorkspace?: ConversationWorkspace;
+  checkLegacyConversationOwner?: () => Promise<void>;
   serveOptions?: Partial<ServeOptions>;
   primaryRuntimeBaseDir?: string;
   secondaryRuntimeBaseDir?: string;
@@ -1267,6 +1272,9 @@ function makeHarness(opts?: {
       ...(opts?.daemonLog ? { daemonLog: opts.daemonLog } : {}),
       ...(opts?.liveConversationWorkspace
         ? { liveConversationWorkspace: opts.liveConversationWorkspace }
+        : {}),
+      ...(opts?.checkLegacyConversationOwner
+        ? { checkLegacyConversationOwner: opts.checkLegacyConversationOwner }
         : {}),
     },
   );
@@ -9747,6 +9755,45 @@ describe('session move between workspaces', () => {
     expect(response.status).toBe(400);
     expect(response.body.code).toBe('workspace_mismatch');
     expect(primaryBridge.closeCalls).toEqual([]);
+  });
+
+  it('rejects a cold Conversations source without bootstrapping its runtime', async () => {
+    const conversationCwd = path.join(UNKNOWN_CWD, '.conversations');
+    const checkLegacyConversationOwner = vi.fn(async () => {
+      throw new Error('The move must not start the Conversations runtime');
+    });
+    const { app, registry } = makeHarness({
+      liveConversationWorkspace: {
+        rootPath: conversationCwd,
+      } as ConversationWorkspace,
+      checkLegacyConversationOwner,
+    });
+    const lifecycle = getServeAppLifecycle(app);
+    const server = createServer(app);
+    lifecycle.bindServer(server);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+
+      const response = await request(server)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ cwd: conversationCwd, targetCwd: PRIMARY_CWD });
+
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({
+        code: 'unsupported_action',
+        sessionId,
+      });
+      expect(checkLegacyConversationOwner).not.toHaveBeenCalled();
+      expect(
+        registry.getManagedEntryByWorkspaceCwd(conversationCwd),
+      ).toBeUndefined();
+    } finally {
+      await lifecycle.close();
+    }
   });
 
   it('rejects an untrusted primary target without touching the source', async () => {

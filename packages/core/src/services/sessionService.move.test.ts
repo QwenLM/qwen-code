@@ -286,6 +286,9 @@ describe('SessionService.moveSessionToProject', () => {
     await source.archiveSessions([SESSION_ID]);
 
     await expect(
+      source.assertSessionMoveSupported(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'archived' });
+    await expect(
       source.moveSessionToProject(SESSION_ID, target),
     ).rejects.toMatchObject({ reason: 'archived' });
     await expect(source.getSessionLocation(SESSION_ID)).resolves.toBe(
@@ -299,10 +302,82 @@ describe('SessionService.moveSessionToProject', () => {
     writeFileSync(source.getWorktreeSessionPath(SESSION_ID), '{}');
 
     await expect(
+      source.assertSessionMoveSupported(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'worktree' });
+    await expect(
       source.moveSessionToProject(SESSION_ID, target),
     ).rejects.toMatchObject({ reason: 'worktree' });
     expect(await listedIds(source)).toEqual([SESSION_ID]);
   });
+
+  it('refuses a managed session at preflight and commit', async () => {
+    const sourcePath = writeTranscript();
+    appendFileSync(
+      sourcePath,
+      `${JSON.stringify({
+        ...record('system', 'owner', 'a1'),
+        subtype: 'session_execution_engine',
+        systemPayload: { engine: 'managed' },
+      })}\n`,
+    );
+
+    await expect(
+      source.assertSessionMoveSupported(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'managed' });
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'managed' });
+    expect(existsSync(sourcePath)).toBe(true);
+    expect(existsSync(target.getSessionTranscriptPath(SESSION_ID))).toBe(false);
+  });
+
+  it.each([false, true])(
+    'preserves both subagent directories on a move conflict (appears during move: %s)',
+    async (appearsDuringMove) => {
+      const sourcePath = writeTranscript();
+      const targetPath = target.getSessionTranscriptPath(SESSION_ID);
+      const sourceAgent = path.join(
+        path.dirname(path.dirname(sourcePath)),
+        'subagents',
+        SESSION_ID,
+        'agent-source.jsonl',
+      );
+      const targetAgent = path.join(
+        path.dirname(path.dirname(targetPath)),
+        'subagents',
+        SESSION_ID,
+        'agent-target.jsonl',
+      );
+      mkdirSync(path.dirname(sourceAgent), { recursive: true });
+      writeFileSync(sourceAgent, '{"uuid":"source"}\n');
+      const writeTargetAgent = () => {
+        mkdirSync(path.dirname(targetAgent), { recursive: true });
+        writeFileSync(targetAgent, '{"uuid":"target"}\n');
+      };
+      if (!appearsDuringMove) writeTargetAgent();
+
+      if (appearsDuringMove) {
+        expect(() =>
+          source.assertSessionMoveStorageCompatible(SESSION_ID, target),
+        ).not.toThrow();
+      } else {
+        expect(() =>
+          source.assertSessionMoveStorageCompatible(SESSION_ID, target),
+        ).toThrow(expect.objectContaining({ reason: 'subagent_conflict' }));
+      }
+      await expect(
+        source.moveSessionToProject(SESSION_ID, target, {
+          assertStorageUnchanged: async () => {
+            if (appearsDuringMove) writeTargetAgent();
+          },
+        }),
+      ).rejects.toMatchObject({ reason: 'subagent_conflict' });
+      expect(existsSync(sourcePath)).toBe(true);
+      expect(existsSync(targetPath)).toBe(false);
+      expect(readFileSync(sourceAgent, 'utf8')).toBe('{"uuid":"source"}\n');
+      expect(readFileSync(targetAgent, 'utf8')).toBe('{"uuid":"target"}\n');
+    },
+  );
 
   it('refuses when the target already has the session id', async () => {
     const sourcePath = writeTranscript();

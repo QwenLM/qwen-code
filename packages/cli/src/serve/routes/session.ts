@@ -2152,11 +2152,23 @@ export function registerSessionRoutes(
     });
   };
 
+  const sendUnsupportedSessionMoveWorkspace = (
+    res: Response,
+    sessionId: string,
+  ): void => {
+    res.status(400).json({
+      error: 'Sessions of this workspace cannot be moved',
+      code: 'unsupported_action',
+      sessionId,
+    });
+  };
+
   const resolveRuntimeForSessionRestore = async (
     body: Record<string, unknown>,
     res: Response,
     route: string,
     sessionId: string,
+    options: { forMove?: boolean } = {},
   ): Promise<
     { runtime: WorkspaceRuntime; workspaceCwd: string } | undefined
   > => {
@@ -2165,12 +2177,17 @@ export function registerSessionRoutes(
     const configuredRoot = deps.liveConversationRootPath
       ? path.resolve(deps.liveConversationRootPath)
       : undefined;
-    const bootstrappedRuntime =
+    const requestedConversationRoot =
       'cwd' in body &&
       configuredRoot !== undefined &&
       path.isAbsolute(cwd) &&
-      path.resolve(cwd) === configuredRoot &&
-      deps.ensureConversationRuntime
+      path.resolve(cwd) === configuredRoot;
+    if (options.forMove && requestedConversationRoot) {
+      sendUnsupportedSessionMoveWorkspace(res, sessionId);
+      return undefined;
+    }
+    const bootstrappedRuntime =
+      requestedConversationRoot && deps.ensureConversationRuntime
         ? await deps.ensureConversationRuntime()
         : undefined;
     let key: string;
@@ -6767,6 +6784,7 @@ export function registerSessionRoutes(
         res,
         route,
         sessionId,
+        { forMove: true },
       );
       if (!resolvedSource) return;
       const source = resolvedSource.runtime;
@@ -6786,11 +6804,7 @@ export function registerSessionRoutes(
         source.routeFileSystemFactory.sshWorkspace ||
         targetEntry.current?.runtime.routeFileSystemFactory.sshWorkspace
       ) {
-        res.status(400).json({
-          error: 'Sessions of this workspace cannot be moved',
-          code: 'unsupported_action',
-          sessionId,
-        });
+        sendUnsupportedSessionMoveWorkspace(res, sessionId);
         return;
       }
       const target =

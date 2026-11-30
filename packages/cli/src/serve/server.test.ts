@@ -3143,6 +3143,9 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
         }),
       );
     },
+    async hasSessionAttachments() {
+      return sessionAttachments.size > 0;
+    },
     async removeSessionAttachment(_sessionId, attachmentId) {
       return sessionAttachments.delete(attachmentId);
     },

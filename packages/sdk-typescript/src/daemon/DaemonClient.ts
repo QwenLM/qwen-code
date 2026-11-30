@@ -4433,7 +4433,7 @@ export class DaemonClient {
    * names the source workspace of a persisted session, as for `loadSession`.
    * The session is closed if live, then listed and loadable only in
    * `targetCwd`. Refuses a busy session (`session_busy`), and sessions that
-   * are archived, worktree-bound, managed or have scheduled tasks
+   * are archived, worktree-bound, managed, or have attachments or scheduled tasks
    * (`session_move_unsupported`).
    */
   async moveSession(

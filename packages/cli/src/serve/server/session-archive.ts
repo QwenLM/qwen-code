@@ -1201,13 +1201,16 @@ export async function archiveDaemonSessions(params: {
 
 /**
  * Moves one idle session from `source`'s workspace storage into `target`'s.
- * Checks channel origin, scheduled tasks, and snapshot storage before close.
+ * Checks move eligibility before closing the source session.
  */
 export async function moveDaemonSession(params: {
   sessionId: string;
   source: SessionService;
   target: SessionService;
-  bridge: Pick<AcpSessionBridge, 'closeSession' | 'getSessionSummary'>;
+  bridge: Pick<
+    AcpSessionBridge,
+    'closeSession' | 'getSessionSummary' | 'hasSessionAttachments'
+  >;
   assertCanMutate: () => void;
 }): Promise<void> {
   const { sessionId, source, target, bridge, assertCanMutate } = params;
@@ -1226,6 +1229,15 @@ export async function moveDaemonSession(params: {
   assertNoScheduledTasks(await readCronTasks(projectRoot));
   const persistedSessionId =
     (await resolveSessionIdForRestore(source, sessionId)) ?? sessionId;
+  const assertNoAttachments = async () => {
+    if (
+      (await bridge.hasSessionAttachments(sessionId)) ||
+      (persistedSessionId !== sessionId &&
+        (await bridge.hasSessionAttachments(persistedSessionId)))
+    ) {
+      throw new SessionMoveError(sessionId, 'attachments');
+    }
+  };
   source.assertSessionMoveStorageCompatible(persistedSessionId, target);
   try {
     if (bridge.getSessionSummary(sessionId).sourceType === 'channel') {
@@ -1235,6 +1247,7 @@ export async function moveDaemonSession(params: {
     if (!isSessionNotFoundError(error)) throw error;
   }
   await source.assertSessionMoveSupported(persistedSessionId, target);
+  await assertNoAttachments();
   assertCanMutate();
   try {
     await bridge.closeSession(sessionId, undefined, {
@@ -1260,6 +1273,7 @@ export async function moveDaemonSession(params: {
         assertNoScheduledTasks(tasks);
         return tasks;
       });
+      await assertNoAttachments();
       await source.moveSessionToProject(persistedSessionId, target, {
         assertStorageUnchanged: assertOwnedAndUnchanged,
         assertCanMutate,

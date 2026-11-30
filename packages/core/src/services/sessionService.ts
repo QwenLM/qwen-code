@@ -330,8 +330,10 @@ export type SessionMoveRefusal =
   | 'managed'
   | 'channel'
   | 'artifact_snapshot'
+  | 'attachments'
   | 'scheduled_task'
   | 'cross_device'
+  | 'subagent_conflict'
   | 'target_exists';
 
 export class SessionMoveError extends Error {
@@ -5355,9 +5357,21 @@ export class SessionService {
       target.storage.getProjectDir(),
       'subagents',
     );
+    const hasSourceSubagents =
+      fs.lstatSync(path.join(sourceSubagents, sessionId), {
+        throwIfNoEntry: false,
+      }) !== undefined;
+    if (
+      hasSourceSubagents &&
+      fs.lstatSync(path.join(targetSubagents, sessionId), {
+        throwIfNoEntry: false,
+      })
+    ) {
+      throw new SessionMoveError(sessionId, 'subagent_conflict');
+    }
     if (
       !isSameStorageMount(this.getChatsDir(), target.getChatsDir()) ||
-      (fs.existsSync(path.join(sourceSubagents, sessionId)) &&
+      (hasSourceSubagents &&
         !isSameStorageMount(sourceSubagents, targetSubagents))
     ) {
       throw new SessionMoveError(sessionId, 'cross_device');
@@ -5385,8 +5399,37 @@ export class SessionService {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       throw new SessionMoveError(sessionId, 'not_found');
     }
-    // Archive state is resolved by the maintenance snapshot before a move.
-    if (fs.existsSync(this.getSessionFilePath(sessionId, 'archived'))) return;
+    let location: SessionLocation;
+    try {
+      location = await this.getMaintainableSessionLocation(sessionId);
+    } catch (error) {
+      // An in-flight write can invalidate the preflight read. The bridge's
+      // idle check and the locked storage check still govern the move.
+      if (error instanceof SessionTranscriptChangedError) return;
+      throw error;
+    }
+    if (location === undefined) return;
+    await this.assertStoredSessionMoveSupported(sessionId, target, location);
+  }
+
+  private async assertStoredSessionMoveSupported(
+    sessionId: string,
+    target: SessionService,
+    location: NonNullable<SessionLocation>,
+  ): Promise<void> {
+    if (location !== 'active') {
+      throw new SessionMoveError(sessionId, 'archived');
+    }
+    if (fs.existsSync(this.getWorktreeSessionPath(sessionId))) {
+      throw new SessionMoveError(sessionId, 'worktree');
+    }
+    if (
+      isManagedExecutionTranscriptSync(
+        this.getSessionFilePath(sessionId, 'active'),
+      )
+    ) {
+      throw new SessionMoveError(sessionId, 'managed');
+    }
     if (
       (await this.readCreationMetadataInternal(sessionId, ['active'], false))
         ?.sourceType === 'channel'
@@ -5455,16 +5498,11 @@ export class SessionService {
       if (snapshot.location === undefined) {
         throw new SessionMoveError(sessionId, 'not_found');
       }
-      if (snapshot.location !== 'active') {
-        throw new SessionMoveError(sessionId, 'archived');
-      }
-      if (fs.existsSync(this.getWorktreeSessionPath(sessionId))) {
-        throw new SessionMoveError(sessionId, 'worktree');
-      }
-      if (isManagedExecutionTranscriptSync(sourcePath)) {
-        throw new SessionMoveError(sessionId, 'managed');
-      }
-      await this.assertSessionMoveSupported(sessionId, target);
+      await this.assertStoredSessionMoveSupported(
+        sessionId,
+        target,
+        snapshot.location,
+      );
       const createdDirectory = fs.mkdirSync(targetDirectory, {
         recursive: true,
       });
