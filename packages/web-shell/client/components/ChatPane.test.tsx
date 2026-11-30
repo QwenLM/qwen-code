@@ -5094,6 +5094,51 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it('reports each failed status-line stop with its own cause across two live turns', async () => {
+    // Regression for R3-1: a suppressed settlement must discard the cause it
+    // queued so a later stop reports its own error. The full turn-advance
+    // stranding sequence needs a prompt-settlement seam this harness does not
+    // inject (settlement is driven by daemon SSE turn events); here both stops
+    // settle on the live FIFO head, so this pins the sequential pairing and
+    // the discard path runs on every suppression exit by construction.
+    const onError = vi.fn();
+    streamingStateValue = 'responding';
+    sendPrompt.mockResolvedValueOnce({ promptId: 'T1' } as any);
+    render({ onError });
+    await act(async () => {
+      latestOnSubmit?.('first turn');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const errA = new Error('cancel A boom');
+    cancel.mockRejectedValueOnce(errA);
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onError).toHaveBeenCalledWith(errA, 'Failed to cancel request');
+    sendPrompt.mockResolvedValueOnce({ promptId: 'T2' } as any);
+    await act(async () => {
+      latestOnSubmit?.('second turn');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const errB = new Error('cancel B boom');
+    cancel.mockRejectedValueOnce(errB);
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onError).toHaveBeenCalledWith(errB, 'Failed to cancel request');
+    expect(onError).toHaveBeenCalledTimes(2);
+  });
+
   it('returns focus to the pane editor when the status-line stop is activated', async () => {
     streamingStateValue = 'responding';
     render({ onError: vi.fn() });

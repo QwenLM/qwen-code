@@ -1560,8 +1560,12 @@ export function ChatPane({
   // preserve exact 1:1 cause pairing without double-reporting.
   const pendingSurfaceFailuresRef = useRef<{
     permission: Array<{ error: unknown; fallback: string }>;
-    cancel: Array<{ error: unknown; fallback: string }>;
+    cancel: Array<{ error: unknown; fallback: string; attempt?: symbol }>;
   }>({ permission: [], cancel: [] });
+  // Tags the cancel failure pushed by the in-flight status-line attempt so a
+  // suppressed settlement can discard its own entry instead of stranding it
+  // for the next stop to misreport (the queue is a shared FIFO).
+  const paneCancelAttemptRef = useRef<symbol | null>(null);
   useEffect(() => {
     pendingSurfaceFailuresRef.current.permission = [];
     pendingSurfaceFailuresRef.current.cancel = [];
@@ -1664,6 +1668,7 @@ export function ChatPane({
         pendingSurfaceFailuresRef.current.cancel.push({
           error,
           fallback: 'Failed to cancel request',
+          attempt: paneCancelAttemptRef.current ?? undefined,
         });
       }
       return 'unknown';
@@ -1712,10 +1717,14 @@ export function ChatPane({
   // The status-line stop must settle like the composer stop: through the
   // controller (so the turn enters its cancelling phase) and through the
   // same failure sink, keeping the pending cancel queue paired 1:1. A late
-  // failure must not misattribute onto a newer turn of the same session.
+  // failure must not misattribute onto a newer turn of the same session, and
+  // a suppressed settlement must discard the cause this attempt queued so the
+  // next stop does not report it.
   const handleStatusLineCancel = useCallback(() => {
     const owner = sessionOwnerGuard.capture();
     const cancelTurnId = surfaceController.activeTurnId;
+    const attempt = Symbol('pane-status-line-cancel');
+    paneCancelAttemptRef.current = attempt;
     const stillCurrentTurn = (resultTurnId?: string) => {
       const targetTurnId = resultTurnId ?? cancelTurnId;
       return (
@@ -1723,14 +1732,22 @@ export function ChatPane({
         surfaceController.activeTurnId === targetTurnId
       );
     };
+    const discardOwnFailure = () => {
+      const bucket = pendingSurfaceFailuresRef.current.cancel;
+      for (let i = bucket.length - 1; i >= 0; i -= 1) {
+        if (bucket[i].attempt === attempt) bucket.splice(i, 1);
+      }
+    };
     void surfaceController
       .cancel()
       .then((result) => {
+        paneCancelAttemptRef.current = null;
         if (
           !mountedRef.current ||
           !owner.isCurrent() ||
           !stillCurrentTurn(result.target?.turnId)
         ) {
+          discardOwnFailure();
           return;
         }
         if (result.admission !== 'accepted') {
@@ -1739,7 +1756,9 @@ export function ChatPane({
         }
       })
       .catch((cause: unknown) => {
+        paneCancelAttemptRef.current = null;
         if (!mountedRef.current || !owner.isCurrent() || !stillCurrentTurn()) {
+          discardOwnFailure();
           return;
         }
         const message = t('chat.stopNotConfirmed');

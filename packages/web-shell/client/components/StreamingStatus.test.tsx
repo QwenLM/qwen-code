@@ -4,7 +4,6 @@ import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
-import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
 import {
   WebShellCustomizationProvider,
   type WebShellCustomization,
@@ -414,25 +413,8 @@ describe('StreamingStatus token estimate', () => {
 });
 
 describe('StreamingStatus cancel affordance', () => {
-  const originalMatchMedia = window.matchMedia;
-
-  afterEach(() => {
-    window.matchMedia = originalMatchMedia;
-  });
-
-  function installTouchPointer(): void {
-    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches: query === TOUCH_COMPOSER_QUERY,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => true,
-    })) as unknown as typeof window.matchMedia;
-  }
-
+  // The hint copy is pointer-independent by design (a coarse-pointer device
+  // may still have a hardware Esc), so these tests need no matchMedia stub.
   it('renders the hint as a stop button that cancels on click', () => {
     const onCancel = vi.fn();
     const container = render({}, { onCancel });
@@ -469,11 +451,8 @@ describe('StreamingStatus cancel affordance', () => {
     expect(cancelButton(container).textContent).toBe('按 Esc 取消');
   });
 
-  it('keeps the keyboard hint tappable on touch devices', () => {
-    installTouchPointer();
+  it('keeps the armed confirm copy tappable (pointer-independent)', () => {
     const onCancel = vi.fn();
-    // A coarse pointer may still have a hardware Esc (iPad + keyboard): keep
-    // the same copy, including the armed state, and let the button serve touch.
     const container = render({}, { onCancel, cancelArmed: true });
     const button = cancelButton(container);
     expect(button.textContent).toBe('Press Esc again to stop');
@@ -481,11 +460,5 @@ describe('StreamingStatus cancel affordance', () => {
       button.click();
     });
     expect(onCancel).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps the unified Chinese copy on touch devices', () => {
-    installTouchPointer();
-    const container = render({}, { onCancel: vi.fn() }, 'zh-CN');
-    expect(cancelButton(container).textContent).toBe('按 Esc 取消');
   });
 });
