@@ -110,7 +110,7 @@ public class PublicAgentController {
                     "A requested tool profile requires a bound Workspace.");
         }
         CommandAdmission admission = selection == null
-                ? service.createSession(tenant.tenantId(), tenant.actorId(),
+                ? service.createSession(tenant.tenantId(), tenant.requireActorId(),
                         idempotencyKey, request.agentId(),
                         request.agentRevision(), null, request.metadata(),
                         request.input(), SessionModelConfig.parse(request.modelConfig()),
