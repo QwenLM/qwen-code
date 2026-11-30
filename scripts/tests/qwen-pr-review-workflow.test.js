@@ -9637,169 +9637,219 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
     expect(fgMutant.grandchildStillAlive).toBe(true);
   });
 
-  it('reaps a TERM-immune inner timeout process group below attempt_pgid on supersede cede without touching concurrent runs (R1-1 / R25-1)', () => {
+  it('reaps a TERM-immune inner timeout process group up to 4 hops below attempt_pgid on supersede cede without touching concurrent runs (R1-1 / R25-1)', () => {
     if (!realPkillPath || !realPgrepPath) return;
-    const dir = realpathSync(
-      mkdtempSync(join(offTmpTestBase(), 'review-supersede-2hop-')),
-    );
-    let decoyPid = 0;
-    try {
-      const bin = join(dir, 'bin');
-      const salvageDir = join(dir, 'salvage');
-      const innerPidFile = join(dir, 'inner-qwen.pid');
-      const innerGrandchildFile = join(dir, 'inner-grandchild.pid');
-      const decoyPidFile = join(dir, 'decoy.pid');
-      mkdirSync(bin);
-      mkdirSync(salvageDir);
-      writeFileSync(join(salvageDir, 'attempt-start'), '1000\n');
+    const isAlive = (pid) => {
+      if (!pid || pid <= 0) return false;
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
 
-      const writeExe = (name, body) => {
-        const p = join(bin, name);
-        writeFileSync(p, body);
-        chmodSync(p, 0o755);
-        return p;
-      };
-      const ghStub = writeExe(
-        'gh',
-        '#!/bin/bash\necho "2222222222222222222222222222222222222222"\n',
+    const runCedeCase = ({ truncateTo3HopsMutant = false } = {}) => {
+      const dir = realpathSync(
+        mkdtempSync(join(offTmpTestBase(), 'review-supersede-4hop-')),
       );
-      const dateStub = writeExe('date', '#!/bin/bash\necho 1005\n');
-      const sleepStub = writeExe(
-        'sleep',
-        '#!/bin/bash\nif [ "${1:-}" = "15" ]; then /bin/sleep 0.2; else /bin/sleep 0.1; fi\n',
-      );
+      let decoyPid = 0;
+      let innerPid = 0;
+      let grandchildPid = 0;
+      try {
+        const bin = join(dir, 'bin');
+        const salvageDir = join(dir, 'salvage');
+        const innerPidFile = join(dir, 'inner-qwen.pid');
+        const innerGrandchildFile = join(dir, 'inner-grandchild.pid');
+        const decoyPidFile = join(dir, 'decoy.pid');
+        mkdirSync(bin);
+        mkdirSync(salvageDir);
+        writeFileSync(join(salvageDir, 'attempt-start'), '1000\n');
 
-      // Concurrent unrelated process carrying the same REVIEW_URL outside this
-      // shell's child tree (R25-1: watcher must NOT kill it).
-      const url = 'https://github.com/QwenLM/qwen-code/pull/18686';
-      const decoy = spawnSync(
-        'bash',
-        [
-          '-c',
-          `bash -c 'trap "" TERM; exec /bin/sleep 30' -- "${url}" >/dev/null 2>&1 & echo $! > "${decoyPidFile}"`,
-        ],
-        { encoding: 'utf8' },
-      );
-      expect(decoy.status).toBe(0);
-      decoyPid = Number(readFileSync(decoyPidFile, 'utf8').trim());
-      expect(decoyPid).toBeGreaterThan(0);
+        const writeExe = (name, body) => {
+          const p = join(bin, name);
+          writeFileSync(p, body);
+          chmodSync(p, 0o755);
+          return p;
+        };
+        const ghStub = writeExe(
+          'gh',
+          '#!/bin/bash\necho "2222222222222222222222222222222222222222"\n',
+        );
+        const dateStub = writeExe('date', '#!/bin/bash\necho 1005\n');
+        const sleepStub = writeExe(
+          'sleep',
+          '#!/bin/bash\nif [ "${1:-}" = "15" ]; then /bin/sleep 0.2; else /bin/sleep 0.1; fi\n',
+        );
 
-      // Extract the real supersede_watcher + helpers from Run review.
-      const run = runReviewStep();
-      const readHeadFn = run.match(/read_head_signal\(\) \{[\s\S]*?\n\}/)?.[0];
-      const writeSigFn = run.match(/write_signal\(\) \{[\s\S]*?\n\}/)?.[0];
-      const salvageFn = run.match(/salvage_eligible\(\) \{[\s\S]*?\n\}/)?.[0];
-      const watcherStart = run.indexOf('supersede_watcher() {');
-      const watcherEnd = run.indexOf('\nWATCHER_PID=""', watcherStart);
-      expect(readHeadFn).toBeTruthy();
-      expect(writeSigFn).toBeTruthy();
-      expect(salvageFn).toBeTruthy();
-      expect(watcherStart).toBeGreaterThan(-1);
-      expect(watcherEnd).toBeGreaterThan(watcherStart);
-      const watcherFn = run.slice(watcherStart, watcherEnd);
+        // Concurrent unrelated process whose live cmdline retains REVIEW_URL
+        // outside this shell's child tree (R25-1 / R6-1: do NOT exec /bin/sleep
+        // which would drop REVIEW_URL from argv).
+        const url = 'https://github.com/QwenLM/qwen-code/pull/18686';
+        const decoy = spawnSync(
+          'bash',
+          [
+            '-c',
+            `"${process.execPath}" -e 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 30000);' -- "${url}" >/dev/null 2>&1 & echo $! > "${decoyPidFile}"`,
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(decoy.status).toBe(0);
+        decoyPid = Number(readFileSync(decoyPidFile, 'utf8').trim());
+        expect(decoyPid).toBeGreaterThan(0);
+        // Positive precondition: an unscoped pgrep -f MUST see decoyPid so its
+        // survival proves -P "$$" / subtree scoping genuinely protected it.
+        const pgrepDecoy = spawnSync(
+          realPgrepPath,
+          ['-U', String(process.getuid()), '-f', `${url}($|[^0-9])`],
+          { encoding: 'utf8' },
+        );
+        const matchedDecoyPids = pgrepDecoy.stdout
+          .split('\n')
+          .map((line) => Number(line.trim()))
+          .filter(Boolean);
+        expect(matchedDecoyPids).toContain(decoyPid);
 
-      // Build a 3-hop child tree directly under this bash shell ($$):
-      //   $$ -> outer_timeout (pgid P1, cmdline has REVIEW_URL)
-      //      -> bwrap_shim (pgid P1)
-      //      -> inner_group_leader (detached new pgid P3!)
-      //         -> TERM-immune qwen + TERM-immune grandchild holding stdout pipe
-      const innerLauncher = writeExe(
-        'inner-launcher',
-        `#!/bin/bash\nexec "${process.execPath}" -e '
+        // Extract the real supersede_watcher + helpers from Run review.
+        const run = runReviewStep();
+        const readHeadFn = run.match(
+          /read_head_signal\(\) \{[\s\S]*?\n\}/,
+        )?.[0];
+        const writeSigFn = run.match(/write_signal\(\) \{[\s\S]*?\n\}/)?.[0];
+        const salvageFn = run.match(/salvage_eligible\(\) \{[\s\S]*?\n\}/)?.[0];
+        const watcherStart = run.indexOf('supersede_watcher() {');
+        const watcherEnd = run.indexOf('\nWATCHER_PID=""', watcherStart);
+        expect(readHeadFn).toBeTruthy();
+        expect(writeSigFn).toBeTruthy();
+        expect(salvageFn).toBeTruthy();
+        expect(watcherStart).toBeGreaterThan(-1);
+        expect(watcherEnd).toBeGreaterThan(watcherStart);
+        let watcherFn = run.slice(watcherStart, watcherEnd);
+        if (truncateTo3HopsMutant) {
+          const mutated = watcherFn.replace(
+            'for _ in 1 2 3 4; do',
+            'for _ in 1 2 3; do',
+          );
+          expect(mutated).not.toBe(watcherFn);
+          watcherFn = mutated;
+        }
+
+        // Build a 4-hop child tree directly under this bash shell ($$) with
+        // `set -m` so outerWrapper leads its own process group (pgid P0):
+        //   $$ -> outerWrapper (hop 0, pgid P0, cmdline has REVIEW_URL)
+        //      -> hop1Shim     (hop 1, pgid P0)
+        //      -> hop2Shim     (hop 2, pgid P0)
+        //      -> innerLauncher(hop 3, pgid P0)
+        //      -> detached bash(hop 4, new pgid P4!) -> TERM-immune qwen + grandchild
+        const innerLauncher = writeExe(
+          'inner-launcher',
+          `#!/bin/bash\nexec "${process.execPath}" -e '
 const cp = require("node:child_process");
 const child = cp.spawn("bash", ["-c", "trap \\"\\" TERM; (trap \\"\\" TERM; exec /bin/sleep 25) & echo $! > \\"$INNER_GRANDCHILD_FILE\\"; echo $$ > \\"$INNER_PID_FILE\\"; exec /bin/sleep 25"], { stdio: "inherit", detached: true });
 child.on("exit", (c) => process.exit(c ?? 1));
 ' -- "$@"\n`,
-      );
-      const bwrapShim = writeExe(
-        'bwrap-shim',
-        `#!/bin/bash\n"${innerLauncher}" "$@" & wait\n`,
-      );
-      const outerWrapper = writeExe(
-        'outer-wrapper',
-        `#!/bin/bash\n"${bwrapShim}" "$@" & wait\n`,
-      );
+        );
+        const hop2Shim = writeExe(
+          'hop2-shim',
+          `#!/bin/bash\n"${innerLauncher}" "$@" & wait\n`,
+        );
+        const hop1Shim = writeExe(
+          'hop1-shim',
+          `#!/bin/bash\n"${hop2Shim}" "$@" & wait\n`,
+        );
+        const outerWrapper = writeExe(
+          'outer-wrapper',
+          `#!/bin/bash\n"${hop1Shim}" "$@" & wait\n`,
+        );
 
-      const harness = [
-        'set -uo pipefail',
-        `export SALVAGE_DIR="${salvageDir}"`,
-        `export COMPOSED_ARTIFACT="${join(dir, 'composed.json')}"`,
-        `export SUPERSEDE_FILE="${join(salvageDir, 'superseded')}"`,
-        `export QWEN_CI_REVIEW_SALVAGE_OK_FILE="${join(salvageDir, 'salvage-ok')}"`,
-        `export REVIEW_URL="${url}"`,
-        'export PR_NUMBER="18686"',
-        'export REPO="QwenLM/qwen-code"',
-        'export EXPECTED_HEAD_SHA="1111111111111111111111111111111111111111"',
-        'export START_TS="1000"',
-        'export BUDGET_SECONDS="10800"',
-        'export SALVAGE_ELAPSED_PERCENT="50"',
-        'export SALVAGE_POLL_SECONDS="1"',
-        'export DOCS_ONLY_MEDIUM="false"',
-        `export QWEN_CI_REAL_GH="${ghStub}"`,
-        `export QWEN_CI_REAL_DATE="${dateStub}"`,
-        `export QWEN_CI_REAL_SLEEP="${sleepStub}"`,
-        `export QWEN_CI_REAL_PGREP="${realPgrepPath}"`,
-        `export QWEN_CI_REAL_PKILL="${realPkillPath}"`,
-        `export QWEN_CI_REAL_ID="${realIdPath}"`,
-        `export QWEN_CI_REAL_MKTEMP="${realUtilityPath('mktemp')}"`,
-        `export QWEN_CI_REAL_MV="${realUtilityPath('mv')}"`,
-        `export QWEN_CI_REAL_RM="${realUtilityPath('rm')}"`,
-        `export QWEN_CI_REAL_TIMEOUT="${realUtilityPath('timeout')}"`,
-        readHeadFn,
-        writeSigFn,
-        salvageFn,
-        watcherFn,
-        // Launch 3-hop tree as a direct child of $$ carrying REVIEW_URL.
-        `"${outerWrapper}" --prompt "/review ${url}" >/dev/null 2>&1 &`,
-        'outer_pid=$!',
-        // Wait until inner TERM-immune qwen and grandchild have written their PIDs.
-        'for _ in $(seq 1 50); do [ -s "$INNER_PID_FILE" ] && [ -s "$INNER_GRANDCHILD_FILE" ] && break; /bin/sleep 0.05; done',
-        'supersede_watcher',
-        'wait "$outer_pid" 2>/dev/null || true',
-      ].join('\n');
+        const harness = [
+          'set -uo pipefail',
+          'set -m',
+          `export SALVAGE_DIR="${salvageDir}"`,
+          `export COMPOSED_ARTIFACT="${join(dir, 'composed.json')}"`,
+          `export SUPERSEDE_FILE="${join(salvageDir, 'superseded')}"`,
+          `export QWEN_CI_REVIEW_SALVAGE_OK_FILE="${join(salvageDir, 'salvage-ok')}"`,
+          `export REVIEW_URL="${url}"`,
+          'export PR_NUMBER="18686"',
+          'export REPO="QwenLM/qwen-code"',
+          'export EXPECTED_HEAD_SHA="1111111111111111111111111111111111111111"',
+          'export START_TS="1000"',
+          'export BUDGET_SECONDS="10800"',
+          'export SALVAGE_ELAPSED_PERCENT="50"',
+          'export SALVAGE_POLL_SECONDS="1"',
+          'export DOCS_ONLY_MEDIUM="false"',
+          `export QWEN_CI_REAL_GH="${ghStub}"`,
+          `export QWEN_CI_REAL_DATE="${dateStub}"`,
+          `export QWEN_CI_REAL_SLEEP="${sleepStub}"`,
+          `export QWEN_CI_REAL_PGREP="${realPgrepPath}"`,
+          `export QWEN_CI_REAL_PKILL="${realPkillPath}"`,
+          `export QWEN_CI_REAL_ID="${realIdPath}"`,
+          `export QWEN_CI_REAL_MKTEMP="${realUtilityPath('mktemp')}"`,
+          `export QWEN_CI_REAL_MV="${realUtilityPath('mv')}"`,
+          `export QWEN_CI_REAL_RM="${realUtilityPath('rm')}"`,
+          `export QWEN_CI_REAL_TIMEOUT="${realUtilityPath('timeout')}"`,
+          readHeadFn,
+          writeSigFn,
+          salvageFn,
+          watcherFn,
+          // Launch 4-hop tree as a direct child of $$ leading its own PGID.
+          `"${outerWrapper}" --prompt "/review ${url}" >/dev/null 2>&1 &`,
+          'outer_pid=$!',
+          // Wait until hop-4 TERM-immune qwen and grandchild have written PIDs.
+          'for _ in $(seq 1 60); do [ -s "$INNER_PID_FILE" ] && [ -s "$INNER_GRANDCHILD_FILE" ] && break; /bin/sleep 0.05; done',
+          'supersede_watcher',
+          'wait "$outer_pid" 2>/dev/null || true',
+        ].join('\n');
 
-      const res = spawnSync('bash', ['-c', harness], {
-        timeout: 15_000,
-        env: {
-          ...process.env,
-          ...neutralizedRealPins(),
-          INNER_PID_FILE: innerPidFile,
-          INNER_GRANDCHILD_FILE: innerGrandchildFile,
-        },
-        encoding: 'utf8',
-      });
-      expect(res.error).toBeUndefined();
-      expect(res.status, res.stderr).toBe(0);
+        const res = spawnSync('bash', ['-c', harness], {
+          timeout: 15_000,
+          env: {
+            ...process.env,
+            ...neutralizedRealPins(),
+            INNER_PID_FILE: innerPidFile,
+            INNER_GRANDCHILD_FILE: innerGrandchildFile,
+          },
+          encoding: 'utf8',
+        });
+        expect(res.error).toBeUndefined();
+        expect(res.status, res.stderr).toBe(0);
 
-      const isAlive = (pid) => {
-        try {
-          process.kill(pid, 0);
-          return true;
-        } catch {
-          return false;
+        innerPid = Number(readFileSync(innerPidFile, 'utf8').trim());
+        grandchildPid = Number(
+          readFileSync(innerGrandchildFile, 'utf8').trim(),
+        );
+        expect(innerPid).toBeGreaterThan(0);
+        expect(grandchildPid).toBeGreaterThan(0);
+        return {
+          innerAlive: isAlive(innerPid),
+          grandchildAlive: isAlive(grandchildPid),
+          decoyAlive: isAlive(decoyPid),
+        };
+      } finally {
+        for (const pid of [grandchildPid, innerPid, decoyPid]) {
+          if (pid > 0) {
+            try {
+              process.kill(pid, 'SIGKILL');
+            } catch {
+              // Already exited.
+            }
+          }
         }
-      };
-      const innerPid = Number(readFileSync(innerPidFile, 'utf8').trim());
-      const grandchildPid = Number(
-        readFileSync(innerGrandchildFile, 'utf8').trim(),
-      );
-      expect(innerPid).toBeGreaterThan(0);
-      expect(grandchildPid).toBeGreaterThan(0);
-      // Both TERM-immune processes inside the 2-hop inner group must be dead.
-      expect(isAlive(innerPid)).toBe(false);
-      expect(isAlive(grandchildPid)).toBe(false);
-      // Concurrent unrelated process carrying the same URL must remain alive.
-      expect(isAlive(decoyPid)).toBe(true);
-    } finally {
-      if (decoyPid > 0) {
-        try {
-          process.kill(decoyPid, 'SIGKILL');
-        } catch {
-          // Already exited.
-        }
+        rmSync(dir, { recursive: true, force: true });
       }
-      rmSync(dir, { recursive: true, force: true });
-    }
+    };
+
+    const fixed = runCedeCase();
+    expect(fixed.innerAlive).toBe(false);
+    expect(fixed.grandchildAlive).toBe(false);
+    expect(fixed.decoyAlive).toBe(true);
+
+    // Discriminating mutant: truncating BFS from 4 hops to 3 leaves the hop-4
+    // inner group alive, proving the 4th hop is pinned by this test.
+    const mutant = runCedeCase({ truncateTo3HopsMutant: true });
+    expect(mutant.innerAlive).toBe(true);
+    expect(mutant.grandchildAlive).toBe(true);
+    expect(mutant.decoyAlive).toBe(true);
   });
 
   it('skips bwrap and inner timeout completely on github-hosted runners', () => {

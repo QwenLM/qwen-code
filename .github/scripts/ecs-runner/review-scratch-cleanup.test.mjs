@@ -122,6 +122,52 @@ test('review scratch cleanup runs after artifacts and only removes its own direc
     } finally {
       if (existsSync(noRealpathNested)) chmodSync(noRealpathNested, 0o755);
     }
+    // When both realpath calls succeed and disagree (path resolves outside
+    // RUNNER_TEMP), the refusal arm must warn and skip chmod/rm repair (R5-1).
+    const refusedScratch = join(root, 'qwen-review-scratch.refused');
+    const refusedNested = join(refusedScratch, 'locked');
+    const refusedBin = join(root, 'refused-realpath-bin');
+    mkdirSync(refusedNested, { recursive: true });
+    mkdirSync(refusedBin);
+    writeFileSync(join(refusedNested, 'file'), 'locked');
+    writeFileSync(
+      join(refusedBin, 'realpath'),
+      [
+        '#!/bin/bash',
+        'if [ "${1:-}" = "--" ]; then shift; fi',
+        'if [ "${1:-}" = "$REFUSED_SCRATCH" ]; then',
+        '  printf "%s\\n" "$REFUSED_OUTSIDE/escaped"',
+        'else',
+        '  printf "%s\\n" "$1"',
+        'fi',
+      ].join('\n') + '\n',
+      { mode: 0o755 },
+    );
+    chmodSync(join(refusedNested, 'file'), 0o444);
+    chmodSync(refusedNested, 0o000);
+    try {
+      const refusedCleanup = run(cleanup.run, {
+        REVIEW_SCRATCH: refusedScratch,
+        PATH: `${refusedBin}:${process.env.PATH}`,
+        REFUSED_SCRATCH: refusedScratch,
+        REFUSED_OUTSIDE: outside,
+      });
+      assert.equal(refusedCleanup.status, 0);
+      if (process.getuid?.() !== 0) {
+        assert.match(
+          refusedCleanup.stdout,
+          /::warning::Refusing to repair review scratch directory: path resolved outside runner temp/,
+        );
+        assert.doesNotMatch(
+          refusedCleanup.stdout,
+          /after repairing read-only permissions/,
+        );
+        assert.equal(existsSync(refusedScratch), true);
+        assert.equal(statSync(refusedNested).mode & 0o777, 0o000);
+      }
+    } finally {
+      if (existsSync(refusedNested)) chmodSync(refusedNested, 0o755);
+    }
     for (const invalid of [
       root,
       outside,

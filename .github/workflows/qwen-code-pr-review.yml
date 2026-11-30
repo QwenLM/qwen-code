@@ -2651,7 +2651,7 @@ jobs:
                   for _parent in ${_frontier[@]+"${_frontier[@]}"}; do
                     while IFS= read -r _child; do
                       case "$_child" in ''|*[!0-9]*) continue ;; esac
-                      if [ "$_child" != "$attempt_pgid" ] && kill -0 -- "-${_child}" 2>/dev/null; then
+                      if kill -0 -- "-${_child}" 2>/dev/null; then
                         inner_pgids+=("$_child")
                       fi
                       _next+=("$_child")
