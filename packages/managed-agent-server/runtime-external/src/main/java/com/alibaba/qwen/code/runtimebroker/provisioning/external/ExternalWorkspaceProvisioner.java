@@ -8,12 +8,15 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeObservation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.ManagedContextProtocol;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceAcquisitionVerifier;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceRecoverySupport;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -44,8 +47,8 @@ import java.util.concurrent.CompletionStage;
  * reply or the boot document. Any disagreement is a permanent refusal.
  */
 public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvisioner
-        implements com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceAcquisitionVerifier,
-        com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceRecoverySupport {
+        implements ExternalWorkspaceAcquisitionVerifier,
+        ExternalWorkspaceRecoverySupport {
     public static final String KIND = "external-workspace";
     private static final List<String> CONTINUITY = List.of("confirms", "denies", "unknown");
     /**
@@ -181,6 +184,11 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
     }
 
     @Override
+    public RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+        return isWorkspaceRequest(binding.getRequest()) && !binding(binding.getRequest()).ephemeral() ? this : null;
+    }
+
+    @Override
     public boolean supportsDrainedStop(RuntimeBindingRecord binding) {
         try {
             validatedSavedBoot(binding);
@@ -259,7 +267,7 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
     @Override
     protected Map<String, Object> bootDocument(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
         ExternalStorageRegistry.RegisteredExternalStorage storage = binding(request);
-        Map<String, Object> boot = new LinkedHashMap<>(ManagedContextProtocol.boot(request, seed));
+        Map<String, Object> boot = new LinkedHashMap<>(ManagedContextProtocol.boot(request, seed).toWire());
         boot.put("storage", storage.bootStorage(seed));
         return Map.copyOf(boot);
     }
@@ -343,9 +351,8 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
                 throw refuse("external_storage_registration_mismatch",
                         "External storage evidence does not match the registration.");
             }
-            ExternalStorageRegistry.RegisteredExternalStorage storage = binding(request);
-            if (!storageRef(storage).equals(evidence.get("storageRef"))
-                    || !storage.mountRoot().equals(evidence.get("mountRoot"))) {
+            if (!storageRef(registered).equals(evidence.get("storageRef"))
+                    || !registered.mountRoot().equals(evidence.get("mountRoot"))) {
                 throw refuse("external_storage_registration_mismatch",
                         "External storage evidence does not match the registration.");
             }

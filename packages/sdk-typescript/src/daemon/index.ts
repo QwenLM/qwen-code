@@ -29,6 +29,7 @@ export {
   type NonBlockingPromptAccepted,
   type PromptRequest,
   type RestoreSessionRequest,
+  type RestoreWorktreeSessionRequest,
   type ResumeSessionRequest,
   type SubscribeOptions,
   type WorktreeResetSessionRequest,
@@ -76,6 +77,7 @@ export {
   type DaemonSessionClientOptions,
   type DaemonSessionRestoreStrategy,
   type DaemonSessionSubscribeOptions,
+  type StandaloneSessionMetadata,
 } from './DaemonSessionClient.js';
 export {
   DaemonStandaloneCreationOutcomeUnknownError,
@@ -127,7 +129,12 @@ export {
   reduceDaemonSessionEvent,
   reduceDaemonSessionEvents,
 } from './events.js';
-export { parseSseStream, SseFramingError } from './sse.js';
+export {
+  parseNamedSseStream,
+  parseSseStream,
+  SseFramingError,
+  type NamedSseFrame,
+} from './sse.js';
 export {
   appendLocalUserTranscriptMessage,
   createDaemonToolPreview,
@@ -542,6 +549,14 @@ export type {
   DaemonSettingUpdateResult,
   DaemonModelConfiguration,
   DaemonModelConfigurationUpdateResult,
+  DaemonModelPreference,
+  DaemonModelPreferenceEffort,
+  DaemonModelPreferenceField,
+  DaemonModelPreferenceRow,
+  DaemonModelPreferenceScope,
+  DaemonModelPreferenceSource,
+  DaemonModelPreferences,
+  DaemonModelPreferencesPatch,
   DaemonModelDeleteRequest,
   DaemonModelDeleteResult,
   DaemonModelProviderRuntimeSyncResult,
@@ -766,6 +781,8 @@ export type {
   DaemonSessionShellTaskRuntime,
   DaemonSessionShellTaskStatus,
   DaemonSessionSupportedCommandsStatus,
+  DaemonSessionCancelableTaskKind,
+  DaemonSessionScheduledTaskStatus,
   DaemonSessionTaskLifecycleStatus,
   DaemonSessionTaskRuntimeStatus,
   DaemonSessionTaskStatus,
@@ -970,6 +987,11 @@ export type {
   DaemonSessionArtifactRestoreState,
   DaemonSessionArtifactRetention,
   DaemonSessionArtifactsEnvelope,
+  DaemonArtifactLibraryMemberError,
+  DaemonArtifactLibrarySessionEnvelope,
+  DaemonArtifactLibrarySessionMetadata,
+  DaemonWorkspaceArtifactLibraryResult,
+  DaemonWorkspaceArtifactLibraryStreamEvent,
   SessionSource,
   SessionSourceLocator,
   SessionSourceInput,

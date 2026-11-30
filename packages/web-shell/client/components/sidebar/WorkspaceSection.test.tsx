@@ -62,6 +62,11 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => {
   };
 });
 
+import {
+  AutofixPrContext,
+  type AutofixPrContextValue,
+} from '../autofixPr/AutofixPrContext';
+
 // A stable client whose `workspaceByCwd` always returns the same `workspaceGit`
 // mock, so call assertions accumulate regardless of how often the component
 // re-resolves the workspace handle.
@@ -85,6 +90,9 @@ function makeClient(): DaemonClient {
 }
 
 const { I18nProvider } = await import('../../i18n');
+const { SidebarHoverSuppressionContext } = await import(
+  './sidebar-hover-suppression'
+);
 const { WorkspaceSection } = await import('./WorkspaceSection');
 const { readWorkspaceExpanded, writeWorkspaceExpanded } = await import(
   './workspaceExpansion'
@@ -164,55 +172,58 @@ function renderSection(
     onOpenGitDiff: (workspaceCwd: string) => void;
     onOpenCommit: (workspaceCwd: string) => void;
   }> = {},
+  hoverSuppressed = false,
 ): void {
   act(() => {
     root.render(
-      <I18nProvider language="en">
-        <WorkspaceSection
-          workspace={overrides.workspace ?? trustedWorkspace}
-          client={overrides.client ?? makeClient()}
-          reloadToken={overrides.reloadToken ?? 0}
-          expanded={overrides.expanded}
-          temporarilyCollapsed={overrides.temporarilyCollapsed}
-          expansionRequest={overrides.expansionRequest}
-          untrustedLabel="Untrusted"
-          readOnlyLabel="Read-only"
-          trustToOpenLabel="Trust to open"
-          noSessionsLabel="No sessions"
-          loadErrorLabel="Load failed"
-          untitledSessionLabel={overrides.untitledSessionLabel}
-          organizationEnabled={overrides.organizationEnabled ?? false}
-          sessionCatalogRequestsEnabled={
-            overrides.sessionCatalogRequestsEnabled
-          }
-          sessionGroupCatalog={overrides.sessionGroupCatalog}
-          sessionLiveStateEnabled={overrides.sessionLiveStateEnabled}
-          excludePinned={overrides.excludePinned}
-          limitSessions={overrides.limitSessions}
-          editingSessionId={overrides.editingSessionId}
-          searchQuery={overrides.searchQuery}
-          sourceType={overrides.sourceType}
-          channelGroupingEnabled={overrides.channelGroupingEnabled}
-          ungroupedLabel="Ungrouped"
-          renderSession={
-            overrides.renderSession ??
-            ((session: DaemonSessionSummary): ReactNode => (
-              <div key={session.sessionId}>{session.displayName}</div>
-            ))
-          }
-          overviewEnabled={overrides.overviewEnabled}
-          overviewMenuOpen={overrides.overviewMenuOpen}
-          renderHeader={overrides.renderHeader}
-          headerActions={overrides.headerActions}
-          sessionStats={overrides.sessionStats}
-          renderSessions={overrides.renderSessions}
-          gitBranchWanted={overrides.gitBranchWanted}
-          onOpenPathLocally={overrides.onOpenPathLocally}
-          onOpenTerminalLocally={overrides.onOpenTerminalLocally}
-          onOpenGitDiff={overrides.onOpenGitDiff}
-          onOpenCommit={overrides.onOpenCommit}
-        />
-      </I18nProvider>,
+      <SidebarHoverSuppressionContext.Provider value={hoverSuppressed}>
+        <I18nProvider language="en">
+          <WorkspaceSection
+            workspace={overrides.workspace ?? trustedWorkspace}
+            client={overrides.client ?? makeClient()}
+            reloadToken={overrides.reloadToken ?? 0}
+            expanded={overrides.expanded}
+            temporarilyCollapsed={overrides.temporarilyCollapsed}
+            expansionRequest={overrides.expansionRequest}
+            untrustedLabel="Untrusted"
+            readOnlyLabel="Read-only"
+            trustToOpenLabel="Trust to open"
+            noSessionsLabel="No sessions"
+            loadErrorLabel="Load failed"
+            untitledSessionLabel={overrides.untitledSessionLabel}
+            organizationEnabled={overrides.organizationEnabled ?? false}
+            sessionCatalogRequestsEnabled={
+              overrides.sessionCatalogRequestsEnabled
+            }
+            sessionGroupCatalog={overrides.sessionGroupCatalog}
+            sessionLiveStateEnabled={overrides.sessionLiveStateEnabled}
+            excludePinned={overrides.excludePinned}
+            limitSessions={overrides.limitSessions}
+            editingSessionId={overrides.editingSessionId}
+            searchQuery={overrides.searchQuery}
+            sourceType={overrides.sourceType}
+            channelGroupingEnabled={overrides.channelGroupingEnabled}
+            ungroupedLabel="Ungrouped"
+            renderSession={
+              overrides.renderSession ??
+              ((session: DaemonSessionSummary): ReactNode => (
+                <div key={session.sessionId}>{session.displayName}</div>
+              ))
+            }
+            overviewEnabled={overrides.overviewEnabled}
+            overviewMenuOpen={overrides.overviewMenuOpen}
+            renderHeader={overrides.renderHeader}
+            headerActions={overrides.headerActions}
+            sessionStats={overrides.sessionStats}
+            renderSessions={overrides.renderSessions}
+            gitBranchWanted={overrides.gitBranchWanted}
+            onOpenPathLocally={overrides.onOpenPathLocally}
+            onOpenTerminalLocally={overrides.onOpenTerminalLocally}
+            onOpenGitDiff={overrides.onOpenGitDiff}
+            onOpenCommit={overrides.onOpenCommit}
+          />
+        </I18nProvider>
+      </SidebarHoverSuppressionContext.Provider>,
     );
   });
 }
@@ -400,6 +411,159 @@ describe('WorkspaceSection label', () => {
     expect(tooltip?.textContent).toContain('danger');
     expect(tooltip?.querySelector('[title="/tmp/danger"]')).not.toBeNull();
     vi.useRealTimers();
+  });
+
+  it('passes readOnly to untrusted row hover details so autofix PR buttons never appear', async () => {
+    const listWorkspaceSessionsPage = vi.fn().mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'session-untrusted-pr',
+          displayName: 'Untrusted PR session',
+          workspaceCwd: '/tmp/danger',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          prs: [
+            {
+              number: 77,
+              url: 'https://github.com/o/r/pull/77',
+              state: 'open',
+            },
+          ],
+        } as DaemonSessionSummary,
+      ],
+    });
+    const client = {
+      workspaceByCwd: vi.fn(() => ({
+        workspaceGit,
+        listWorkspaceSessionsPage,
+        listSessionGroups: vi.fn().mockResolvedValue({ groups: [] }),
+      })),
+    } as unknown as DaemonClient;
+    const permissiveCtx: AutofixPrContextValue = {
+      watchIndex: new Map(),
+      lists: new Map([['', { available: true, watches: [] }]]),
+      error: null,
+      loaded: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+      canStartInWorkspace: () => true,
+      startInNewSession: vi.fn().mockResolvedValue(undefined),
+      openWatch: vi.fn().mockResolvedValue(undefined),
+    };
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={permissiveCtx}>
+            <WorkspaceSection
+              workspace={untrustedWorkspace}
+              client={client}
+              expanded
+              onToggle={() => {}}
+              onNewSession={() => {}}
+              onSelectSession={() => {}}
+              activeSessionId={undefined}
+              renderSessionRow={() => null}
+            />
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    const row = container.querySelector<HTMLElement>('[role="note"]');
+    if (!row) throw new Error('read-only row was not rendered');
+    vi.useFakeTimers();
+    act(() => {
+      row.dispatchEvent(new Event('pointerover', { bubbles: true }));
+      vi.advanceTimersByTime(300);
+    });
+    const tooltip = document.querySelector('[role="dialog"]');
+    expect(tooltip?.textContent).toContain('Pull Request #77');
+    expect(
+      tooltip?.querySelector('[data-testid="autofix-pr-action"]'),
+    ).toBeNull();
+    // Positive control: the exact same permissiveCtx renders Autofix when readOnly is absent.
+    const { SessionDetailsTooltip } = await import('./SessionDetailsTooltip');
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={permissiveCtx}>
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'session-trusted-pr',
+                workspaceCwd: '/tmp/danger',
+                clientCount: 1,
+                prs: [
+                  {
+                    number: 77,
+                    url: 'https://github.com/o/r/pull/77',
+                    state: 'open',
+                  },
+                ],
+              }}
+              label="Trusted PR session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Trusted PR session</button>
+            </SessionDetailsTooltip>
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    const trustedTrigger = container.querySelector<HTMLElement>('button')!;
+    act(() => {
+      trustedTrigger.dispatchEvent(new Event('pointerover', { bubbles: true }));
+      vi.advanceTimersByTime(300);
+    });
+    expect(
+      document.querySelector('[data-testid="autofix-pr-action"]')?.textContent,
+    ).toBe('Autofix');
+    vi.useRealTimers();
+  });
+
+  it('suppresses queued and existing read-only hover details and restores them', async () => {
+    const client = {
+      workspaceByCwd: vi.fn(() => ({
+        workspaceGit,
+        listWorkspaceSessionsPage: vi.fn().mockResolvedValue({
+          sessions: [
+            {
+              sessionId: 'readonly-hover',
+              displayName: 'Read-only detail',
+              workspaceCwd: '/tmp/second',
+              createdAt: '2026-01-01T00:00:00.000Z',
+            } as DaemonSessionSummary,
+          ],
+        }),
+        listSessionGroups: vi.fn().mockResolvedValue({ groups: [] }),
+      })),
+    } as unknown as DaemonClient;
+    const overrides = {
+      workspace: untrustedWorkspace,
+      client,
+      expanded: true,
+    };
+    renderSection(overrides, true);
+    await flush();
+    const row = container.querySelector<HTMLElement>('[role="note"]');
+    expect(row).not.toBeNull();
+    const hover = () => {
+      act(() => {
+        row!.dispatchEvent(new Event('pointerover', { bubbles: true }));
+        vi.advanceTimersByTime(300);
+      });
+    };
+    vi.useFakeTimers();
+    hover();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    renderSection(overrides, false);
+    hover();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    renderSection(overrides, true);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    renderSection(overrides, false);
+    hover();
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   });
 
   it('restores and writes the workspace expansion preference', () => {

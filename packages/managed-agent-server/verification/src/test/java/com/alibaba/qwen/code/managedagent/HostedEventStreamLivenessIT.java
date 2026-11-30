@@ -83,7 +83,7 @@ class HostedEventStreamLivenessIT {
     private final CountDownLatch modelHeld = new CountDownLatch(1);
     private final CountDownLatch releaseModel = new CountDownLatch(1);
     private final StringBuilder output = new StringBuilder();
-    private final String tenant = "hosted-liveness-" + UUID.randomUUID();
+    private final String tenant = UUID.randomUUID().toString();
     private final ExecutorService modelExecutor =
             Executors.newCachedThreadPool();
     private final ListAppender<ILoggingEvent> coordinatorLog =
@@ -352,10 +352,6 @@ class HostedEventStreamLivenessIT {
                     URI.create("http://127.0.0.1:" + springPort + path))
                     .timeout(Duration.ofSeconds(10))
                     .header("X-Qwen-Tenant-Id", tenant)
-                    // The ownership migration refuses actorless Session
-                    // creation; the in-process stand-in supplies the trusted
-                    // actor header, so this lane authenticates the way the
-                    // packaged-HTTP lanes do.
                     .header("X-Qwen-Actor-Id", "liveness-gate")
                     .header("Accept", "application/json")
                     .method(method, body == null

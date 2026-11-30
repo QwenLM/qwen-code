@@ -242,8 +242,6 @@ class ManagedApprovalSelectionTest {
                                         "{\"agentId\":\"qwen-code\",\"idempotencyKey\":\"unbound\",\"approvalMode\":\"default\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error.code").value("unsupported_approval_mode"));
-        // An unbound Session still requires a verified principal; only the
-        // approval-mode selection needs a Workspace.
         String legacy =
                 mvc.perform(
                                 post(BASE + "/sessions/create")
@@ -286,7 +284,7 @@ class ManagedApprovalSelectionTest {
     }
 
     private String workspace() {
-        String tenant = "approval-" + UUID.randomUUID();
+        String tenant = UUID.randomUUID().toString();
         jdbc.update(
                 "INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation,"
                     + " storage_id, display_name, config_ref, policy_ref, state) VALUES (?, 'ws',"

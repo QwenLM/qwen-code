@@ -198,7 +198,7 @@ public class EventTransportMultiNodeGate {
 
     @BeforeEach
     public void prepareCase(TestInfo test) throws IOException {
-        tenant = "mq3-" + UUID.randomUUID();
+        tenant = UUID.randomUUID().toString();
         caseRoot = Path.of("target", "mq3-multi-node",
                 test.getTestMethod().orElseThrow().getName()).toAbsolutePath();
         deleteRecursively(caseRoot);
@@ -768,11 +768,6 @@ public class EventTransportMultiNodeGate {
                     URI.create("http://127.0.0.1:" + node.springPort + path))
                     .timeout(Duration.ofSeconds(20))
                     .header("X-Qwen-Tenant-Id", tenant)
-                    // Session creation and every row-bearing Session surface
-                    // refuse an actorless request since the ownership
-                    // migration; this gate's in-process stand-in supplies the
-                    // trusted actor header, so the gate authenticates the same
-                    // way the other packaged-HTTP lanes do.
                     .header("X-Qwen-Actor-Id", "mq3-gate")
                     .header("Accept", "application/json")
                     .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
@@ -1092,13 +1087,13 @@ public class EventTransportMultiNodeGate {
     private long stream(String session, String column) {
         return jdbc.queryForObject("SELECT " + column + " FROM ma_event_stream WHERE"
                 + " tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION'"
-                + " AND stream_id = X''", Long.class, tenant, session);
+                + " AND stream_id = ''", Long.class, tenant, session);
     }
 
     private Long wakeWatermark(String session) {
         return jdbc.queryForObject("SELECT wake_covered_sequence FROM ma_event_stream"
                 + " WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION'"
-                + " AND stream_id = X''", Long.class, tenant, session);
+                + " AND stream_id = ''", Long.class, tenant, session);
     }
 
     private long writerGeneration(String session) {

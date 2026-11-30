@@ -2,8 +2,8 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 
 @Service
 @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -28,21 +29,7 @@ public class ManagedSessionActivityService {
     }
 
     public JsonNode statistics(String tenant, String actor, String session) {
-        return statistics(tenant, actor, null, session);
-    }
-
-    public JsonNode statistics(SessionPrincipal principal, String session) {
-        return statistics(principal.tenantId(), principal.userId(),
-                principal, session);
-    }
-
-    private JsonNode statistics(String tenant, String actor,
-            SessionPrincipal principal, String session) {
-        if (principal == null) {
-            sessions.requireReadableSession(tenant, actor, session);
-        } else {
-            sessions.requireReadableSession(principal, session);
-        }
+        sessions.requireReadableSession(tenant, actor, session);
         JsonNode statistics = records.findActivityStatistics(tenant, session);
         ObjectNode result = envelope(tenant, session, statistics);
         if (statistics == null || !"ready".equals(statistics.path("readiness").asText())) {
@@ -67,23 +54,7 @@ public class ManagedSessionActivityService {
     }
 
     public JsonNode list(String tenant, String actor, String session, String kind, String cursor, int limit) {
-        return list(tenant, actor, null, session, kind, cursor, limit);
-    }
-
-    public JsonNode list(SessionPrincipal principal, String session,
-            String kind, String cursor, int limit) {
-        return list(principal.tenantId(), principal.userId(), principal,
-                session, kind, cursor, limit);
-    }
-
-    private JsonNode list(String tenant, String actor,
-            SessionPrincipal principal, String session, String kind,
-            String cursor, int limit) {
-        if (principal == null) {
-            sessions.requireReadableSession(tenant, actor, session);
-        } else {
-            sessions.requireReadableSession(principal, session);
-        }
+        sessions.requireReadableSession(tenant, actor, session);
         String domain = switch (kind) {
             case "tools" -> ManagedActivityDiagnostics.TOOLS;
             case "files" -> ManagedActivityDiagnostics.FILES;
@@ -110,14 +81,21 @@ public class ManagedSessionActivityService {
             result.withArray("coverageReasons").add("page_budget_exhausted");
         }
         var items = result.putArray("items");
+        List<String> taskIds = page.items().stream()
+                .map(saved -> saved.path("taskId"))
+                .filter(node -> !node.isNull())
+                .map(JsonNode::asText)
+                .toList();
+        Map<String, TaskRow> tasks = records.findTasks(tenant, session, taskIds);
         for (JsonNode saved : page.items()) {
             ObjectNode item = saved.deepCopy();
             item.remove(List.of("_measurementEvidenceDigest", "_measurementOutcomeKnown"));
             if (!saved.path("taskId").isNull()) {
-                records.findTask(tenant, session, saved.path("taskId").asText()).ifPresent(task -> {
+                TaskRow task = tasks.get(saved.path("taskId").asText());
+                if (task != null) {
                     item.put("taskState", task.projection().state());
                     item.put("taskRuntimeState", task.projection().runtimeState());
-                });
+                }
             }
             items.add(item);
         }

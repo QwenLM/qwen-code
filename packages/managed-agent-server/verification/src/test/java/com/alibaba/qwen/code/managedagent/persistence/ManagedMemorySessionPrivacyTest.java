@@ -9,19 +9,14 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
-import com.alibaba.qwen.code.managedagent.session.ActionResponseCoordinator;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
-import com.alibaba.qwen.code.managedagent.session.ManagedActionService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.ManagedUserMessagePolicy;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
@@ -51,7 +46,7 @@ public class ManagedMemorySessionPrivacyTest {
     private JdbcManagedWorkspaceRegistry workspaces;
     private ManagedAgentService service;
     private HarnessConnector harness;
-    private final String tenant = "memory-privacy-" + UUID.randomUUID();
+    private final String tenant = UUID.randomUUID().toString();
 
     protected DataSource dataSource() {
         JdbcDataSource source = new JdbcDataSource();
@@ -113,31 +108,11 @@ public class ManagedMemorySessionPrivacyTest {
         String shared = workspaceSession("owner", "workspace-a", null);
         assertThat(service.requireReadableSession(tenant, "other", shared).sessionId()).isEqualTo(shared);
         notFound(() -> service.requireReadableSession(tenant, "other", session));
-        // R13-1: the principal twin carries the same owner_only fence; a
-        // workspace OPERATOR that is not the owner reads nothing.
-        notFound(() -> service.requireReadableSession(tenant,
-                SessionPrincipal.ofUser(tenant, "other"), session));
-        notFound(() -> service.requireReadableSession(
-                SessionPrincipal.ofUser(tenant, "other"), session));
         notFound(() -> service.submitTurn(tenant, "other", "submit", session, List.of(new InputBlock("text", "hello"))));
         notFound(() -> service.cancelTurn(tenant, "other", "cancel", session, "turn"));
         notFound(() -> service.renameSession(tenant, "other", "rename", session, "renamed"));
         notFound(() -> new ManagedUserMessagePolicy(store, new RequestDigests(), harness, workspaces)
                 .authorizeUserMessageActor(tenant, "other", session));
-        notFound(() -> new ManagedUserMessagePolicy(store, new RequestDigests(), harness, workspaces)
-                .authorizeUserMessageActor(SessionPrincipal.ofUser(tenant, "other"), session));
-        // R13-3/R13-4: answering the private Session's Actions runs the full
-        // read grant, so the non-owner operator is refused at the gate
-        // instead of being admitted by the store's Workspace-operator arm.
-        notFound(() -> actions().respond(tenant, "other", session,
-                "tool_approval_missing", "private-action", "permission",
-                JsonNodeFactory.instance.numberNode(1L), "policy", "allow",
-                null, false));
-        notFound(() -> actions().respond(tenant,
-                SessionPrincipal.ofUser(tenant, "other"), session,
-                "tool_approval_missing", "private-action-principal", "permission",
-                JsonNodeFactory.instance.numberNode(1L), "policy", "allow",
-                null, false));
         notFound(() -> transaction.execute(status -> store.changeSessionModel(
                 tenant, "other", session, "model", "digest", "model", 0, true)));
         notFound(() -> transaction.execute(status -> store.changeSessionApproval(
@@ -205,7 +180,7 @@ public class ManagedMemorySessionPrivacyTest {
             after = last.sessionId();
         }
         assertThat(visible).containsExactlyInAnyOrder(personal, shared).doesNotContain(hidden);
-        assertThat(store.listSessions(tenant + "other", "owner", null, null, 10).sessions()).isEmpty();
+        assertThat(store.listSessions(tenant.substring(0, 31) + "other", "owner", null, null, 10).sessions()).isEmpty();
     }
 
     @Test
@@ -213,7 +188,7 @@ public class ManagedMemorySessionPrivacyTest {
         String memory = memory("owner");
         String parent = workspaceSession("owner", "workspace-a", memory);
         jdbc.update("UPDATE ma_session SET creator_actor_key=? WHERE tenant_id=? AND session_id=?",
-                actorKey("other"), tenant, parent);
+                "other", tenant, parent);
         String child = transaction.execute(status -> store.insertChildSessionCommand(tenant, parent,
                 "child", "child-digest", "child", List.of(), null,
                 new StoreModels.SessionLineage(parent, parent, "run-child", 1))).sessionId();
@@ -253,14 +228,6 @@ public class ManagedMemorySessionPrivacyTest {
         return id;
     }
 
-    private ManagedActionService actions() {
-        return new ManagedActionService(service,
-                new JdbcManagedActionStore(jdbc, store),
-                new JdbcManagedExtensionRecordStore(jdbc),
-                mock(ActionResponseCoordinator.class), new RequestDigests(),
-                Clock.systemUTC(), new ObjectMapper());
-    }
-
     private String workspaceSession(String actor, String workspace, String memory) {
         return transaction.execute(status -> store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
                 .tenantId(tenant).actorId(actor).idempotencyKey(UUID.randomUUID().toString()).requestDigest("digest")
@@ -270,9 +237,9 @@ public class ManagedMemorySessionPrivacyTest {
 
     private String memory(String actor) {
         String id = "memstore_" + UUID.randomUUID();
-        jdbc.update("INSERT INTO ma_memory_store (owner_key,tenant_id,memory_store_id,owner_actor_key,namespace,gmt_create)"
-                        + " VALUES (?,?,?,?,?,1)", ManagedSchemaKeys.key(tenant, actor),
-                tenant, id, actorKey(actor), "memory-namespace-" + UUID.randomUUID());
+        jdbc.update("INSERT INTO ma_memory_store (tenant_id,memory_store_id,owner_actor_key,namespace,gmt_create)"
+                        + " VALUES (?,?,?,?,1)",
+                tenant, id, actor, "memory-namespace-" + UUID.randomUUID());
         return id;
     }
 

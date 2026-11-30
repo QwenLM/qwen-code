@@ -2,10 +2,11 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 
-import java.util.List;
 import java.util.Set;
 
 /**
@@ -31,7 +32,23 @@ final class ExternalWorkspaceSessionPolicies {
             return WorkspaceToolProfiles.isExternalShell(profile)
                     ? workspaces.externalShellAllowed(binding)
                     : workspaces.externalFilesAllowed(binding);
-        } catch (com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException unreadable) {
+        } catch (RuntimeBrokerException unreadable) {
+            return false;
+        }
+    }
+
+    /**
+     * Workspace resolution precedes the profile choice, so it admits either
+     * negotiated external profile. The registry predicate throws so execution
+     * paths fail closed; on admission an unreadable or drifted registration is
+     * a permanent record defect, so the caller answers its own 409 instead of
+     * the registry's retryable 503.
+     */
+    static boolean externalExecutionAllowedOrRefuse(JdbcManagedWorkspaceRegistry workspaces,
+            ContextBinding binding) {
+        try {
+            return workspaces.externalExecutionAllowed(binding);
+        } catch (RuntimeBrokerException unreadable) {
             return false;
         }
     }
@@ -69,6 +86,8 @@ final class ExternalWorkspaceSessionPolicies {
             // Shell/MCP lifecycle that external profiles never negotiate.
             effective = new AgentSessionPolicies.AgentPin(resolvedPin.revision(), null, resolvedPin.approvalMode(),
                     profile, false, false, command.skills());
+        } else if (command.requestedToolProfile() != null) {
+            throw AgentSessionPolicies.workspaceExecutionUnavailable();
         }
         return selectApprovalMode(effective, command.requestedApprovalMode(), command.approvalSelectionSupported());
     }
@@ -82,7 +101,7 @@ final class ExternalWorkspaceSessionPolicies {
         if (!AgentSessionPolicies.availableApprovalModes(pin).contains(requested)
                 && !(supported && pin.digest() == null && "yolo".equals(requested)
                         && WorkspaceToolProfiles.isPublicShell(pin.toolProfile()))) {
-            throw new com.alibaba.qwen.code.managedagent.exception.ManagedAgentException(400,
+            throw new ManagedAgentException(400,
                     "unsupported_approval_mode",
                     "The selected approval mode is not available for this Agent.");
         }

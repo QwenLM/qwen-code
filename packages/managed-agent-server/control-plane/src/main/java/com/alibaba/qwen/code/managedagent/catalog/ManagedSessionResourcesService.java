@@ -8,7 +8,6 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedMcpRecord
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSkill;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
@@ -25,10 +24,12 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 @Service
@@ -61,22 +62,16 @@ public class ManagedSessionResourcesService {
         return new Query(tenant, sessionId).get(session);
     }
 
-    @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public JsonNode get(SessionPrincipal principal, String sessionId) {
-        SessionRecord session = sessions.requireReadableSession(principal, sessionId);
-        return new Query(principal.tenantId(), sessionId).get(session);
-    }
-
-    java.util.Optional<List<WebShellSkill>> installedSkills(SessionRecord session) {
+    Optional<List<WebShellSkill>> installedSkills(SessionRecord session) {
         var query = new Query(session.tenantId(), session.sessionId());
         query.attempt("configCoverage", () -> query.configuration(true));
         if (!"complete".equals(query.result.path("configCoverage").asText())) {
             throw new ManagedAgentException(409, "session_skills_unavailable", "The installed Skill catalog could not be read.");
         }
         if (query.result.path("activeConfigRevision").asLong(0) == 0) {
-            return java.util.Optional.empty();
+            return Optional.empty();
         }
-        var visible = new java.util.ArrayList<WebShellSkill>();
+        var visible = new ArrayList<WebShellSkill>();
         for (JsonNode skill : query.skillItems) {
             // Bundle commands share the skill item list but are not Skills;
             // admitting them here would show them as Skills and count them
@@ -85,7 +80,7 @@ public class ManagedSessionResourcesService {
                 visible.add(new WebShellSkill(skill.get("name").textValue(), skill.get("description").textValue()));
             }
         }
-        return java.util.Optional.of(visible);
+        return Optional.of(visible);
     }
 
     private final class Query {

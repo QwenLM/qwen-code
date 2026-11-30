@@ -21,7 +21,6 @@ import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationAdmissionSt
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationArtifactReader;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.SshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceTerminalRelayService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
@@ -107,6 +106,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
             "qwen.managed-agent.session-store.enabled=true",
             "qwen.managed-agent.session-store.binding-key=" + "0123456789abcdef0123456789abcdef",
             "qwen.managed-agent.client-files.enabled=true",
+            "qwen.managed-agent.harness.pool.enabled=true",
+            "qwen.managed-agent.harness-pull.enabled=true",
             "qwen.managed-agent.runtime-broker.ssh.enabled=false",
             "qwen.managed-agent.runtime-broker.web-terminal=true",
             "qwen.managed-agent.tool-publication.entry-concurrency=4",
@@ -167,7 +168,7 @@ public class SurfaceAdmissionAcceptanceTest {
     @Autowired
     private JdbcSshWorkspaceStore sshWorkspaces;
 
-    private final String tenant = "acc-" + UUID.randomUUID();
+    private final String tenant = UUID.randomUUID().toString();
     private final AtomicInteger keys = new AtomicInteger();
     private String bound;
     private String legacy;
@@ -235,11 +236,7 @@ public class SurfaceAdmissionAcceptanceTest {
                 StandardCharsets.UTF_8));
         bound = createSession(tenant, OWNER, true);
         legacy = createSession(tenant, OWNER, false);
-        // Positive pins for the list filter: a stranger's own row-present
-        // Session lists for that stranger but not anonymously, while a genuine
-        // actorless Session that never wrote a row lists tenant-wide. Without
-        // them an empty page would satisfy the negative half with the filter
-        // removed.
+        // Exercise both an owned Session and a historical shared Session.
         strangerOwned = createSession(tenant, STRANGER, false);
         actorless = createLegacySession(tenant);
         pendingAction = insertAction(tenant, bound);
@@ -271,17 +268,18 @@ public class SurfaceAdmissionAcceptanceTest {
     @Test
     public void aRetainedCancelKeyNeverBypassesCurrentAccess() throws Exception {
         String session = createSession(tenant, OWNER, true);
-        String recordKey = "e".repeat(64);
+        String recordKey = com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection
+                .recordKey(session, "child_run", "run-retained");
         jdbc.update("INSERT INTO ma_session_record"
-                        + " (record_key, tenant_id,"
+                        + " (tenant_id,"
                         + " workspace_id, session_id, domain, record_id,"
-                        + " operation_hash, revision, record_resource_id,"
+                        + " operation_id, revision, record_resource_id,"
                         + " task_kind, task_state, delivery_target,"
                         + " delivery_state, gmt_create)"
-                        + " VALUES (?, ?, 'ws', ?, 'child_run',"
+                        + " VALUES (?, 'ws', ?, 'child_run',"
                         + " 'run-retained', ?, 1, 'resource-retained',"
                         + " 'child_agent', 'running', 'session', 'planned', 1)",
-                recordKey, tenant, session, "f".repeat(64));
+                tenant, session, "f".repeat(64));
         String key = nextKey();
         java.util.function.Supplier<MockHttpServletRequestBuilder> cancel =
                 () -> post("/v1/agents/sessions/{session}/tasks/{task}/cancel",
@@ -298,7 +296,7 @@ public class SurfaceAdmissionAcceptanceTest {
                 .isEqualTo(admitted);
         byte[] operator = OPERATOR.getBytes(StandardCharsets.UTF_8);
         jdbc.update("UPDATE ma_workspace_access SET role = 'READER'"
-                + " WHERE tenant_id = ? AND workspace_id = X'7773'"
+                + " WHERE tenant_id = ? AND workspace_id = 'ws'"
                 + " AND actor_id = ?", tenant, operator);
         try {
             assertThat(mvc.perform(cancel.get())
@@ -308,7 +306,7 @@ public class SurfaceAdmissionAcceptanceTest {
         } finally {
             jdbc.update("UPDATE ma_workspace_access SET role ="
                     + " 'OPERATOR' WHERE tenant_id = ? AND workspace_id ="
-                    + " X'7773' AND actor_id = ?", tenant, operator);
+                    + " 'ws' AND actor_id = ?", tenant, operator);
         }
         jdbc.update("UPDATE ma_session SET status = 'DELETED'"
                 + " WHERE tenant_id = ? AND session_id = ?", tenant, session);
@@ -320,32 +318,30 @@ public class SurfaceAdmissionAcceptanceTest {
     /** A settled child-agent task of the bound Session: the cancel probes
      * pass every admission rule and stop at the task's own state. */
     private String insertSettledTask(String tenant, String session) {
-        String recordKey = "a".repeat(64);
+        String recordKey = com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection
+                .recordKey(session, "child_run", "run-settled");
         jdbc.update("INSERT INTO ma_session_record"
-                        + " (record_key, tenant_id,"
+                        + " (tenant_id,"
                         + " workspace_id, session_id, domain, record_id,"
-                        + " operation_hash, revision, record_resource_id,"
+                        + " operation_id, revision, record_resource_id,"
                         + " task_kind, task_state, delivery_target,"
                         + " delivery_state, gmt_create, settled_at)"
-                        + " VALUES (?, ?, 'ws', ?, 'child_run',"
+                        + " VALUES (?, 'ws', ?, 'child_run',"
                         + " 'run-settled', ?, 1, 'resource-settled',"
                         + " 'child_agent', 'completed', 'session',"
                         + " 'consumed', 1, 2)",
-                recordKey, tenant, session, "b".repeat(64));
+                tenant, session, "b".repeat(64));
         // The task view reads a child task's committed body for its child
         // Session link (#13746 F2), so the list probes need one.
-        String scope = ManagedSessionStore.sessionScopeKey(tenant, session);
         byte[] body = "{\"childSessionId\":null}".getBytes(
                 StandardCharsets.UTF_8);
-        jdbc.update("INSERT INTO ma_resource (resource_key,"
-                        + " tenant_id, workspace_id,"
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id,"
                         + " session_id, resource_id, kind, schema_version,"
                         + " byte_length, sha256, storage_kind, inline_bytes,"
-                        + " publish_command_id, state, gmt_create) VALUES (?,"
+                        + " publish_command_id, state, gmt_create) VALUES ("
                         + " ?, 'ws', ?, 'resource-settled',"
                         + " 'managed-child_run', 1, ?, ?, 'MYSQL_INLINE', ?,"
                         + " 'command', 'REFERENCED', 1)",
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(scope, "resource-settled"),
                 tenant, session, body.length,
                 org.apache.commons.codec.digest.DigestUtils.sha256Hex(body),
                 body);
@@ -353,11 +349,14 @@ public class SurfaceAdmissionAcceptanceTest {
     }
 
     public static Stream<SurfaceRegistry> everyRoute() {
-        // The client-files MCP leg carries no tenant context by design: the
-        // relay credential is its only admission (probed in the rule-class
-        // matrix), so a cross-tenant principal is not a meaningful probe.
+        // The client-files MCP leg and the Harness work routes carry no tenant
+        // context by design: the relay credential or the Harness token is
+        // their only admission (probed in the rule-class matrix), so a
+        // cross-tenant principal is not a meaningful probe.
         return Stream.of(SurfaceRegistry.values())
-                .filter(entry -> entry != SurfaceRegistry.INTERNAL_CLIENT_FILES_MCP);
+                .filter(entry -> entry != SurfaceRegistry.INTERNAL_CLIENT_FILES_MCP
+                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_POLL
+                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_REPLY);
     }
 
     public static Stream<SurfaceRegistry> refusalProbedRoutes() {
@@ -416,6 +415,7 @@ public class SurfaceAdmissionAcceptanceTest {
                 }
             }
             case INTERNAL_CLIENT_FILES -> expect(entry, null, 403, "client_files_credential_invalid");
+            case INTERNAL_HARNESS_WORK -> expect(entry, null, 403, "harness_work_poller_refused");
             case PERSONAL_MEMORY -> {
                 expect(entry, null, 401, "actor_required");
                 expect(entry, STRANGER, 503, "memory_disabled");
@@ -474,14 +474,6 @@ public class SurfaceAdmissionAcceptanceTest {
                     expect(entry, null, 404, "automation_not_found");
                     expectAdmitted(entry, READER);
                 } else if (entry.capabilities().contains(Capability.SESSION_LIST)) {
-                    // Unified ownership rule (round-4 contract change): a
-                    // present ownership row is the sole authority, so the
-                    // OWNER's row-present Sessions — bound and unbound alike —
-                    // stay invisible to a stranger and to an anonymous caller.
-                    // Only a genuine legacy Session that never wrote a row
-                    // lists tenant-wide. The positive pins (the stranger's own
-                    // row and the actorless row) keep the 200 from passing on
-                    // an empty page with the filter removed.
                     MvcResult strangers = expect(entry, STRANGER, 200, null);
                     MvcResult anonymous = expect(entry, null, 200, null);
                     assertThat(strangers.getResponse().getContentAsString())
@@ -691,7 +683,7 @@ public class SurfaceAdmissionAcceptanceTest {
         // The state gate fires after the grants: a non-ACTIVE Workspace is
         // a domain refusal on the same family.
         jdbc.update("UPDATE ma_workspace SET state = 'DRAINING'"
-                + " WHERE tenant_id = ? AND workspace_id = X'7773'", tenant);
+                + " WHERE tenant_id = ? AND workspace_id = 'ws'", tenant);
         mvc.perform(post("/v1/agents/sessions")
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", nextKey())
@@ -702,7 +694,7 @@ public class SurfaceAdmissionAcceptanceTest {
                 .andExpect(jsonPath("$.error.code")
                         .value("workspace_unavailable"));
         jdbc.update("UPDATE ma_workspace SET state = 'ACTIVE'"
-                + " WHERE tenant_id = ? AND workspace_id = X'7773'", tenant);
+                + " WHERE tenant_id = ? AND workspace_id = 'ws'", tenant);
         // The legacy creation arm now requires a trusted actor: the
         // ownership row is mandatory on every fresh Session, so a
         // tenant-header-only create answers 401 instead of writing a
@@ -906,10 +898,8 @@ public class SurfaceAdmissionAcceptanceTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"sessionId\":\"" + bound + "\"}"))
                 .andExpect(status().isOk());
-        // The legacy arm is tenant-wide, anonymous callers included — but
-        // only for a genuine no-row Session: the OWNER-created unbound
-        // Session carries an ownership row, so an actorless by-id read of it
-        // answers 404 exactly as the anonymous list page hides it.
+        // A historical shared Session remains tenant-wide. A new private
+        // Session hides its existence from an anonymous caller.
         mvc.perform(get("/v1/agents/sessions/" + legacy)
                         .header(TenantContextFilter.HEADER, tenant))
                 .andExpect(status().isNotFound())
@@ -923,10 +913,7 @@ public class SurfaceAdmissionAcceptanceTest {
     @Test
     public void submitterRoutesAdmitTheLegacyArmAndAnOperatorHitsDomainRefusal()
             throws Exception {
-        // Every admitted mutation gets its own genuine legacy Session — one
-        // created without a principal, so it never wrote an ownership row and
-        // mutates tenant-wide — and no in-progress operation or Turn collides
-        // with the next probe.
+        // Each mutation uses a separate historical shared Session.
         String renamed = createLegacySession(tenant);
         mvc.perform(patch("/v1/agents/sessions/" + renamed)
                         .header(TenantContextFilter.HEADER, tenant)
@@ -994,7 +981,7 @@ public class SurfaceAdmissionAcceptanceTest {
         // reaches the files gate's domain 409 rather than the role
         // family's 403.
         jdbc.update("UPDATE ma_workspace_access SET role = 'READER'"
-                + " WHERE tenant_id = ? AND workspace_id = X'7773'"
+                + " WHERE tenant_id = ? AND workspace_id = 'ws'"
                 + " AND actor_id = ?", tenant,
                 OWNER.getBytes(StandardCharsets.UTF_8));
         mvc.perform(post("/v1/agents/sessions/" + bound + "/close")
@@ -1005,7 +992,7 @@ public class SurfaceAdmissionAcceptanceTest {
                 .andExpect(jsonPath("$.error.code")
                         .value("workspace_unavailable"));
         jdbc.update("UPDATE ma_workspace_access SET role = 'OPERATOR'"
-                + " WHERE tenant_id = ? AND workspace_id = X'7773'"
+                + " WHERE tenant_id = ? AND workspace_id = 'ws'"
                 + " AND actor_id = ?", tenant,
                 OWNER.getBytes(StandardCharsets.UTF_8));
         // Action respond by the recorded owner is admitted.
@@ -1031,11 +1018,12 @@ public class SurfaceAdmissionAcceptanceTest {
                                 + "\",\"idempotencyKey\":\"" + nextKey()
                                 + "\"}"))
                 .andExpect(status().isAccepted());
-        // The legacy arm of respond: a genuine no-row Session keeps its raw
-        // creator key on ma_session, so the unbound Action gate is owner-only
-        // and refuses a foreign actor with 403. The carrying Session is fresh:
-        // an accepted response parks an ACTION_RESPONSE operation that must not
-        // shadow later probes.
+        // The legacy arm of respond: this no-row Session still carries the
+        // raw creator key, so its unbound Action gate is owner-only and a
+        // stranger is refused 403 (pinned by
+        // actionRespondOnLegacyRefusesTheNonOwnerWithTheFamilyCode). The
+        // carrying Session is fresh: an accepted response parks an
+        // ACTION_RESPONSE operation that must not shadow later probes.
         String answered = createLegacySession(tenant);
         String action = insertAction(tenant, answered);
         String body = "{\"sessionId\":\"" + answered + "\",\"actionId\":\""
@@ -1109,7 +1097,7 @@ public class SurfaceAdmissionAcceptanceTest {
         for (String caller : List.of(OPERATOR, OWNER)) {
             String action = insertAction(tenant, bound);
             jdbc.update("UPDATE ma_workspace_access SET role = 'READER'"
-                    + " WHERE tenant_id = ? AND workspace_id = X'7773'"
+                    + " WHERE tenant_id = ? AND workspace_id = 'ws'"
                     + " AND actor_id = ?", tenant,
                     OWNER.getBytes(StandardCharsets.UTF_8));
             mvc.perform(post("/v1/agents/sessions/" + bound + "/actions/"
@@ -1124,7 +1112,7 @@ public class SurfaceAdmissionAcceptanceTest {
                             .value("workspace_unavailable"));
             jdbc.update("UPDATE ma_workspace_access"
                     + " SET role = 'OPERATOR'"
-                    + " WHERE tenant_id = ? AND workspace_id = X'7773'"
+                    + " WHERE tenant_id = ? AND workspace_id = 'ws'"
                     + " AND actor_id = ?", tenant,
                     OWNER.getBytes(StandardCharsets.UTF_8));
             mvc.perform(post("/v1/agents/sessions/" + bound + "/actions/"
@@ -1159,7 +1147,7 @@ public class SurfaceAdmissionAcceptanceTest {
         String operationId = JSON.readTree(first.getResponse()
                 .getContentAsString()).path("id").asText();
         jdbc.update("UPDATE ma_workspace_access SET role = 'READER'"
-                + " WHERE tenant_id = ? AND workspace_id = X'7773'"
+                + " WHERE tenant_id = ? AND workspace_id = 'ws'"
                 + " AND actor_id = ?", tenant,
                 OPERATOR.getBytes(StandardCharsets.UTF_8));
         mvc.perform(post("/v1/agents/sessions/" + bound + "/actions/"
@@ -1182,7 +1170,7 @@ public class SurfaceAdmissionAcceptanceTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.error.code").value("action_forbidden"));
         jdbc.update("UPDATE ma_workspace_access SET role = 'OPERATOR'"
-                + " WHERE tenant_id = ? AND workspace_id = X'7773'"
+                + " WHERE tenant_id = ? AND workspace_id = 'ws'"
                 + " AND actor_id = ?", tenant,
                 OPERATOR.getBytes(StandardCharsets.UTF_8));
     }
@@ -1375,8 +1363,7 @@ public class SurfaceAdmissionAcceptanceTest {
             jdbc.update("UPDATE ma_session SET owner_only = 1, owner_actor_key = ?"
                     + " WHERE tenant_id = ? AND session_id = ?",
                     new com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceActor(
-                            ARTIFACT_TENANT, OWNER).getActorId()
-                            .getBytes(StandardCharsets.UTF_8),
+                            ARTIFACT_TENANT, OWNER).getActorId(),
                     ARTIFACT_TENANT, ARTIFACT_SESSION);
             mvc.perform(query.apply(READER))
                     .andExpect(status().isOk())
@@ -1428,8 +1415,7 @@ public class SurfaceAdmissionAcceptanceTest {
         jdbc.update("UPDATE ma_session SET owner_actor_key = ?"
                 + " WHERE tenant_id = ? AND session_id = ?",
                 new com.alibaba.qwen.code.runtimebroker.managedworkspace
-                        .WorkspaceActor(tenant, OWNER_RANK).getActorId()
-                        .getBytes(StandardCharsets.UTF_8),
+                        .WorkspaceActor(tenant, OWNER_RANK).getActorId(),
                 tenant, scratch);
         assertThat(store.hasExecutionRegistryFacts(tenant, scratch)).isTrue();
         mvc.perform(post("/v1/agents/sessions/" + scratch + "/actions/"
@@ -1639,7 +1625,7 @@ public class SurfaceAdmissionAcceptanceTest {
         Object[] values = publicationColumns.stream().map(col ->
                         "publication_id".equals(col) ? "pub-open"
                                 : "state".equals(col) ? "OPEN"
-                                : "execution_key".equals(col)
+                                : "execution_call_id".equals(col)
                                         ? "b".repeat(64)
                                 : "capture_id".equals(col) ? "pub-open-cap"
                                                         : row.get(col))
@@ -1691,7 +1677,7 @@ public class SurfaceAdmissionAcceptanceTest {
     private void expectInternal(SurfaceRegistry entry) throws Exception {
         int status = switch (entry.capabilities().iterator().next()) {
             case STORE_MEMORY_QUERY, STORE_USER_MESSAGE_CLAIM, STORE_WRITER_ACQUIRE, STORE_WRITER_RENEW, STORE_WRITER_SEAL,
-                    STORE_RECOVERY_BLOCK, STORE_TRANSACTION_COMMIT,
+                    STORE_RECOVERY_BLOCK, STORE_EVENT_INGEST, STORE_TRANSACTION_COMMIT,
                     STORE_RESTORE, STORE_TOOL_RESULT_PUBLISH,
                     STORE_TRANSACTION_LIST, STORE_RESOURCE_GET, STORE_SNAPSHOT_PUBLISH,
                     STORE_SNAPSHOT_GET, STORE_SNAPSHOT_PAGES, PUB_FINISHED,
@@ -1856,6 +1842,7 @@ public class SurfaceAdmissionAcceptanceTest {
         variables.put("kind", "stdout.raw");
         variables.put("slot", "0");
         variables.put("ordinal", "0");
+        variables.put("requestId", "request-probe");
         String path = entry.template();
         for (Map.Entry<String, String> variable : variables.entrySet()) {
             String placeholder = "{" + variable.getKey() + "}";
@@ -1992,6 +1979,7 @@ public class SurfaceAdmissionAcceptanceTest {
             case CLIENT_FILES_RESPOND -> "{\"sessionId\":\"" + session
                     + "\",\"generation\":1,\"rpcRequestId\":\"probe\",\"responseJson\":\"{}\"}";
             case INTERNAL_CLIENT_FILES_MCP -> "{\"jsonrpc\":\"2.0\",\"id\":\"probe\",\"method\":\"tools/list\"}";
+            case HARNESS_WORK_POLL, HARNESS_WORK_REPLY -> "{}";
             case SIDE_QUERY_GET, SIDE_QUERY_STREAM, SIDE_QUERY_CANCEL -> "{\"sessionId\":\"" + session
                     + "\",\"queryId\":\"11111111-1111-4111-8111-111111111111\"}";
             case STORE_SIDE_QUERY -> {
@@ -2162,6 +2150,11 @@ public class SurfaceAdmissionAcceptanceTest {
                     + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"
                     + "\"recoveryStatus\":\"BLOCKED_WORKSPACE\","
                     + "\"recoveryDetailCode\":\"probe\"}";
+            case STORE_EVENT_INGEST -> "{\"workspaceId\":\"ws\","
+                    + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"
+                    + "\"eventEpoch\":\"epoch\",\"turnId\":\"turn\","
+                    + "\"promptId\":\"prompt\",\"afterSequence\":0,"
+                    + "\"throughSequence\":0,\"events\":[]}";
             case STORE_TRANSACTION_COMMIT -> "{\"workspaceId\":\"ws\","
                     + "\"writerId\":\"writer-probe\",\"writerGeneration\":1,"
                     + "\"expectedJournalRevision\":0,"
@@ -2232,6 +2225,54 @@ public class SurfaceAdmissionAcceptanceTest {
         return "0".repeat(64);
     }
 
+    @Test
+    void unboundSessionCreationAndReplayStayWithTheAuthenticatedOwner() throws Exception {
+        String key = nextKey();
+        String create = "{\"agent_id\":\"qwen-code\",\"input\":[]}";
+        String sessionId = JSON.readTree(mvc.perform(post("/v1/agents/sessions")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", key).principal(actor(tenant, OWNER))
+                        .contentType(MediaType.APPLICATION_JSON).content(create))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString())
+                .path("id").asText();
+        mvc.perform(post("/v1/agents/sessions")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", key).principal(actor(tenant, OWNER))
+                        .contentType(MediaType.APPLICATION_JSON).content(create))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.id").value(sessionId));
+        for (String body : List.of(create, "{\"agent_id\":\"qwen-code\",\"metadata\":{\"title\":\"changed\"}}")) {
+            mvc.perform(post("/v1/agents/sessions")
+                            .header(TenantContextFilter.HEADER, tenant)
+                            .header("Idempotency-Key", key).principal(actor(tenant, STRANGER))
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.error.code").value("session_not_found"));
+        }
+        mvc.perform(post("/api/agent/web-shell/v1/sessions/get")
+                        .header(TenantContextFilter.HEADER, tenant).principal(actor(tenant, OWNER))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsString(Map.of("sessionId", sessionId))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.sessionId").value(sessionId));
+        mvc.perform(post("/api/agent/web-shell/v1/sessions/get")
+                        .header(TenantContextFilter.HEADER, tenant).principal(actor(tenant, STRANGER))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsString(Map.of("sessionId", sessionId))))
+                .andExpect(status().isNotFound());
+        String renameKey = nextKey();
+        mvc.perform(patch("/v1/agents/sessions/{id}", sessionId)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", renameKey).principal(actor(tenant, OWNER))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"owner title\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(patch("/v1/agents/sessions/{id}", strangerOwned)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", renameKey).principal(actor(tenant, STRANGER))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"other title\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("session_not_found"));
+    }
+
     private String createSession(String tenant, String actor, boolean workspace)
             throws Exception {
         MockHttpServletRequestBuilder create = post("/v1/agents/sessions")
@@ -2249,21 +2290,12 @@ public class SurfaceAdmissionAcceptanceTest {
                 .getContentAsString()).path("id").asText();
     }
 
-    // A genuine pre-V40 row-less Session: creation now requires an actor on
-    // both surfaces, so the legacy fixture is created with one and its
-    // ownership row is removed, exactly the state a historical Session is
-    // in. Its tenant-wide reads and mutations stay pinned by the probes.
-    private String createLegacySession(String tenant) throws Exception {
-        String session = createSession(tenant, OWNER, false);
-        jdbc.update("DELETE FROM ma_session_principal"
-                + " WHERE tenant_id = ? AND session_id = ?", tenant, session);
-        // The structured principal key on the CREATE_SESSION receipt is the
-        // durable exclusion mark; a genuine legacy row carries the raw
-        // creator key (or none), so restore that state too.
-        jdbc.update("UPDATE ma_request_receipt SET actor_id = NULL"
-                + " WHERE tenant_id = ? AND session_id = ?"
-                + " AND namespace = 'SESSION_COMMAND'"
-                + " AND operation = 'CREATE_SESSION'", tenant, session);
+    private String createLegacySession(String tenant) {
+        String session = store.insertSessionCommand(tenant,
+                "CREATE_SESSION", UUID.randomUUID().toString(), "legacy-fixture",
+                "qwen-code", null, "Legacy", List.of(), null).sessionId();
+        jdbc.update("UPDATE ma_session SET creator_actor_key = ?, owner_actor_key = ?"
+                + " WHERE tenant_id = ? AND session_id = ?", OWNER, OWNER, tenant, session);
         return session;
     }
 
@@ -2279,10 +2311,9 @@ public class SurfaceAdmissionAcceptanceTest {
             throws Exception {
         String action = "tool_approval_"
                 + UUID.randomUUID().toString().replace("-", "");
-        jdbc.update("INSERT INTO ma_session_record (record_kind, record_key, domain, record_id, revision, tenant_id,"
+        jdbc.update("INSERT INTO ma_session_record (record_kind, domain, record_id, revision, tenant_id,"
                 + " session_id, action_id, action_version, state, options_json, gmt_create)"
-                + " VALUES ('ACTION', ?, 'action', ?, 1, ?, ?, ?, 1, 'requested', ?, 0)",
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(tenant, session, "action", action),
+                + " VALUES ('ACTION', 'action', ?, 1, ?, ?, ?, 1, 'requested', ?, 0)",
                 action, tenant, session, action, JSON.writeValueAsString(Map.of("expiresAt",
                         System.currentTimeMillis() + 3_600_000L,
                         "inputRevision", 1, "policyRevision", "policy",
@@ -2463,7 +2494,7 @@ public class SurfaceAdmissionAcceptanceTest {
                     new WorkspaceTerminalRelayService(sessions,
                             mock(com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations.class),
                             settings),
-                    new TerminalTicketStore(java.time.Clock.systemUTC()));
+                    mock(TerminalTicketStore.class));
         }
     }
 

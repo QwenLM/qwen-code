@@ -11,7 +11,6 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
-import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
@@ -245,7 +244,32 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                 // endpoint; never enter provisioning or mint a replacement.
                 if (observation.getOutcome() == RuntimeObservation.Outcome.UNKNOWN
                         && lastLease != null && supportsReattach(request)) {
-                    observation = reattach(request, seed, handle, originalEndpoint);
+                    try {
+                        observation = reattach(request, seed, handle, originalEndpoint);
+                    } catch (RuntimeBrokerException failure) {
+                        if ("runtime_broker_resource_conflict".equals(failure.getCode())) {
+                            // A GONE reattach answer is an identity verdict
+                            // (the worker is provably gone), not a transient
+                            // failure: keep it on the permanent-conflict path.
+                            throw failure;
+                        }
+                        // Any other non-retryable refusal is an evidence
+                        // verdict (for example a continuity denial), not a
+                        // transport failure: keep it on the permanent arm
+                        // instead of retrying until the reconcile timeout.
+                        if (!failure.isRetryable()
+                                && !"runtime_external_provider_failed".equals(failure.getCode())) {
+                            throw failure;
+                        }
+                        // A retryable failing reattach proves nothing about
+                        // identity: the observed worker may still be running,
+                        // so this must stay retryable and never reach the
+                        // conflict arm that permanently fences the binding.
+                        // Assign instead of returning so the endpoint
+                        // bookkeeping below still runs, keeping the lease
+                        // usable for a later confirm.
+                        observation = RuntimeObservation.unknown(handle);
+                    }
                 }
                 if (observation.getOutcome() == RuntimeObservation.Outcome.READY
                         && originalEndpoint != null && !originalEndpoint.equals(observation.getEndpoint())) {
@@ -485,41 +509,21 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         }
     }
 
-    /**
-     * Validates saved terminal identity, never execution admission. A historical
-     * boot cannot safely be reconstructed from today's profile. The caller must
-     * independently prove either termination of the matching original allocation
-     * or cancellation of a never-allocated request with future allocation fenced.
-     * This structural check itself requires no host resource receipt.
-     */
+    /** Validates an unleased first-start original without adopting a replacement endpoint. */
     public final void validateTerminalOriginal(RuntimeBindingRecord binding) {
-        if (binding == null || executor.isShutdown()) {
+        if (binding == null) {
             throw conflict();
         }
-        var request = binding.getRequest();
-        var seed = binding.getProvisionSeed();
-        if (WorkspaceExecutionProfile.isExternalWorkspaceRetirementRequest(request)
-                && !WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)) {
-            String cwd = request.getScope().getCanonicalCwd();
-            if (seed == null || !kind().equals(request.getProvisionerKind())
-                    || seed.getEpoch() > 9_007_199_254_740_991L
-                    || !cwd.startsWith("/") || Arrays.stream(cwd.substring(1).split("/", -1))
-                            .anyMatch(part -> part.isEmpty() || part.equals(".") || part.equals(".."))) {
-                throw conflict();
-            }
-            validateHandleFields(request, seed, binding.getResourceHandle());
-            if (!(binding.getResourceHandle().getValue().get("identity") instanceof String identity)
-                    || !identity.matches("[0-9a-f]{64}")) {
-                throw conflict();
-            }
-        } else {
-            validate(request, seed);
-            validateHandle(request, seed, binding.getResourceHandle());
+        if (executor.isShutdown()) {
+            throw unavailable();
         }
+        validate(binding.getRequest(), binding.getProvisionSeed());
         if (binding.getLease() != null
-                && !seed.matches(binding.getLease())) {
+                && !binding.getProvisionSeed().matches(binding.getLease())) {
             throw conflict();
         }
+        validateHandle(binding.getRequest(), binding.getProvisionSeed(),
+                binding.getResourceHandle());
     }
 
     /** Exports the original boot only to the trusted local recovery host. */
@@ -577,18 +581,11 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
 
     private void validateHandle(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
             RuntimeResourceHandle handle, Map<String, Object> boot) {
-        validateHandleFields(request, seed, handle);
-        if (!identity(request, boot).equals(handle.getValue().get("identity"))) {
-            throw conflict();
-        }
-    }
-
-    private void validateHandleFields(RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
-            RuntimeResourceHandle handle) {
         if (!supportsStartupRecovery(handle) || handle.getVersion() != handleVersion(request)
                 || handle.getValue().size() != 4
                 || !providerId.equals(handle.getValue().get("providerId"))
-                || !seed.getProvisionRequestId().equals(handle.getValue().get("provisionRequestId"))) {
+                || !seed.getProvisionRequestId().equals(handle.getValue().get("provisionRequestId"))
+                || !identity(request, boot).equals(handle.getValue().get("identity"))) {
             throw conflict();
         }
         if (!Map.of("requestId", seed.getProvisionRequestId()).equals(handle.getValue().get("provider"))) {

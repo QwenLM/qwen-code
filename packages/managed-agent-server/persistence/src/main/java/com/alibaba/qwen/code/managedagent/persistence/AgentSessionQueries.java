@@ -1,26 +1,27 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
-import com.alibaba.qwen.code.managedagent.model.SessionPrincipal;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -33,12 +34,12 @@ import java.util.Set;
 
 final class AgentSessionQueries {
     private final AgentStoreRows storeRows;
-    private final com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles worktreeFiles;
+    private final WorktreeFiles worktreeFiles;
     private final JdbcTemplate jdbc;
     private final List<WebShellModelOption> modelCatalog;
 
     AgentSessionQueries(AgentStoreRows storeRows,
-            com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles worktreeFiles,
+            WorktreeFiles worktreeFiles,
             JdbcTemplate jdbc,
             List<WebShellModelOption> modelCatalog) {
         this.storeRows = storeRows;
@@ -109,10 +110,11 @@ final class AgentSessionQueries {
         }
         List<Object> arguments = new ArrayList<>(sessionIds.size() + 1);
         arguments.add(tenantId);
-        sessionIds.forEach(id -> arguments.add(ManagedSessionStore.sessionScopeKey(tenantId, id)));
+        sessionIds.forEach(id -> arguments.add(
+                ManagedSchemaKeys.identity(id)));
         return new HashSet<>(jdbc.queryForList("SELECT session_id FROM"
                         + " ma_operation WHERE tenant_id = ?"
-                        + " AND scope_key IN (" + AgentStoreRows.placeholders(sessionIds.size())
+                        + " AND scope_kind = 'SESSION' AND scope_id IN (" + AgentStoreRows.placeholders(sessionIds.size())
                         + ") AND operation_kind = 'CLOSE' AND state = 'COMPLETED'"
                         + " AND receipt_id IS NOT NULL",
                 String.class, arguments.toArray()));
@@ -134,7 +136,7 @@ final class AgentSessionQueries {
 
     /** The batch twin of {@link #hasExecutionRegistryFacts}. */
     Set<String> sessionsWithExecutionRegistryFacts(String tenantId,
-            java.util.Collection<String> sessionIds) {
+            Collection<String> sessionIds) {
         if (sessionIds.isEmpty()) {
             return Set.of();
         }
@@ -156,7 +158,8 @@ final class AgentSessionQueries {
                                 + " s.workspace_storage_id AND r.state = 'ACTIVE' LEFT JOIN"
                                 + " ma_workspace_access a ON a.tenant_id = r.tenant_id AND"
                                 + " a.workspace_id = r.workspace_id AND a.actor_id ="
-                                + " s.creator_actor_key AND a.role IN ('OPERATOR', 'OWNER') WHERE"
+                                + " s.creator_actor_key"
+                                + " AND a.role IN ('OPERATOR', 'OWNER') WHERE"
                                 + " s.tenant_id = ? AND s.session_id IN ("
                                     + AgentStoreRows.placeholders(pending.size())
                                     + ")",
@@ -219,97 +222,13 @@ final class AgentSessionQueries {
 
     SessionPage listSessions(String tenantId, String actorId,
             Long beforeCreatedAt, String beforeSessionId, int limit, String archiveState, String titleQuery) {
-        // The raw-actor page keeps the filter's code-point-bounded actor
-        // verbatim: a principal's byte bound would 400 a long non-ASCII
-        // actor whose Workspace Sessions this page listed before (R7-1).
-        // A String actor never carries a business-actor subject, so the
-        // ownership clause matches the absent-subject row exactly as a
-        // subjectless principal would.
-        return listSessionPage(tenantId, actorId, false, null,
-                beforeCreatedAt, beforeSessionId, limit, archiveState,
-                titleQuery);
-    }
-
-    /**
-     * Bound Sessions keep Workspace read grants. Unbound Sessions require
-     * the immutable ownership row to match tenant, user and actor presence
-     * plus subject exactly. A genuine legacy unbound Session that never
-     * wrote an ownership row (and carries no principal-created creation
-     * receipt) lists tenant-wide, anonymous callers included; only
-     * row-bearing Sessions are owner-scoped.
-     */
-    SessionPage listSessions(String tenantId,
-            SessionPrincipal principal, Long beforeCreatedAt,
-            String beforeSessionId, int limit, String archiveState,
-            String titleQuery) {
-        if (principal != null) {
-            ManagedSessionPrincipal.requireTenant(tenantId, principal);
+        if (actorId != null) {
+            ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
         }
-        return listSessionPage(tenantId,
-                principal == null ? null : principal.userId(),
-                principal != null && principal.actorPresent(),
-                principal == null ? null : principal.actorSubjectId(),
-                beforeCreatedAt, beforeSessionId, limit, archiveState,
-                titleQuery);
-    }
-
-    private SessionPage listSessionPage(String tenantId,
-            String actorId, boolean actorPresent, String actorSubjectId,
-            Long beforeCreatedAt,
-            String beforeSessionId, int limit, String archiveState,
-            String titleQuery) {
         List<Object> arguments = new ArrayList<>();
         arguments.add(tenantId);
-        arguments.add(actorId == null ? null
-                : com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey(
-                        tenantId, actorId));
-        // A legacy unbound Session — one that never wrote an ownership row —
-        // lists tenant-wide. The CREATE_SESSION receipt is an exclusion mark,
-        // not a required one: a principal-created Session stamps the non-empty
-        // structured principal key, which never equals the raw creator key, so
-        // a deleted row cannot resurrect the Session into the page. A legacy
-        // create (raw creator key or empty UNATTRIBUTED key) and the oldest
-        // rows that predate the receipt altogether carry no such mark and stay
-        // visible.
-        String legacyUnbound = " (ma_session.workspace_id IS NULL AND NOT"
-                + " EXISTS (SELECT 1 FROM ma_session_principal sp WHERE"
-                + " sp.tenant_id = ma_session.tenant_id AND"
-                + " sp.session_id = ma_session.session_id) AND NOT EXISTS"
-                + " (SELECT 1 FROM ma_request_receipt r WHERE"
-                + " r.tenant_id = ma_session.tenant_id AND"
-                + " r.session_id = ma_session.session_id AND"
-                + " r.namespace = 'SESSION_COMMAND' AND"
-                + " r.operation = 'CREATE_SESSION' AND"
-                + " r.actor_id IS NOT NULL AND LENGTH(r.actor_id) > 0 AND"
-                + " r.actor_id <> ma_session.creator_actor_key))";
-        String ownershipClause;
-        if (actorId != null) {
-            // A present ownership row is the sole authority over an unbound
-            // Session; the legacy arm below adds the tenant-wide no-row rows.
-            ownershipClause = " OR EXISTS (SELECT 1 FROM"
-                    + " ma_session_principal sp WHERE"
-                    + " ma_session.workspace_id IS NULL AND sp.tenant_id ="
-                    + " ma_session.tenant_id AND sp.session_id ="
-                    + " ma_session.session_id AND sp.version = "
-                    + ManagedSessionPrincipal.VERSION
-                    + " AND sp.user_id = ? AND sp.actor_present = ? AND"
-                    + " (sp.actor_subject_id = ? OR"
-                    + " (sp.actor_subject_id IS NULL AND ? IS NULL)))"
-                    + " OR" + legacyUnbound;
-            arguments.add(actorId);
-            arguments.add(actorPresent);
-            arguments.add(actorSubjectId);
-            arguments.add(actorSubjectId);
-        } else {
-            // The anonymous arm sees only the tenant-wide legacy rows; a
-            // row-present Session is its owner's alone.
-            ownershipClause = " OR" + legacyUnbound;
-        }
-        // The owner-only privacy fence is unconditional on the completion base:
-        // a memory-bound Session lists only for the actor that owns it.
-        arguments.add(actorId == null ? null
-                : com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey(
-                        tenantId, actorId));
+        arguments.add(actorId);
+        arguments.add(actorId);
         String archiveClause = switch (archiveState) {
             case "archived" -> " AND ma_session.status = 'ARCHIVED'";
             case "unarchived" -> " AND ma_session.status <> 'ARCHIVED'";
@@ -356,21 +275,18 @@ final class AgentSessionQueries {
                             + " o.phase AS worktree_phase, o.attempt_count AS worktree_attempt_count FROM"
                             + " ma_session LEFT JOIN ma_event_stream es ON es.tenant_id ="
                             + " ma_session.tenant_id AND es.session_id = ma_session.session_id AND"
-                            + " es.stream_kind = 'SESSION' AND es.stream_id = X''"
+                            + " es.stream_kind = 'SESSION' AND es.stream_id = ''"
                             + " LEFT JOIN ma_session_worktree w ON w.tenant_id = ma_session.tenant_id"
                             + " AND w.session_id = ma_session.session_id LEFT JOIN ma_operation o"
                             + " ON o.operation_kind = 'SESSION_WORKTREE' AND o.tenant_id = w.tenant_id"
                             + " AND o.operation_id = w.operation_id WHERE"
                             + " ma_session.session_kind = 'PUBLIC' AND ma_session.tenant_id = ? AND"
-                            + " ma_session.status <> 'DELETED' AND (EXISTS (SELECT 1"
+                            + " ma_session.status <> 'DELETED' AND (ma_session.workspace_id IS NULL OR EXISTS (SELECT 1"
                             + " FROM ma_workspace_access wa WHERE wa.tenant_id ="
                             + " ma_session.tenant_id AND wa.workspace_id = ma_session.workspace_id"
                             + " AND wa.actor_id = ? AND wa.role IN ('READER', 'OPERATOR',"
-                            + " 'OWNER'))"
-                                + ownershipClause + ")"
-                                + " AND (ma_session.owner_only = 0 OR"
-                                + " COALESCE(ma_session.owner_actor_key,"
-                                + " ma_session.creator_actor_key) = ?)"
+                            + " 'OWNER'))) AND (ma_session.owner_only = 0 OR"
+                            + " COALESCE(ma_session.owner_actor_key, ma_session.creator_actor_key) = ?)"
                                 + archiveClause + titleClause + cursorClause
                                 + " ORDER BY ma_session.gmt_create DESC, ma_session.session_id DESC"
                                 + " LIMIT ?",
@@ -387,7 +303,7 @@ final class AgentSessionQueries {
             rows = new ArrayList<>(rows.subList(0, limit));
         }
         var selectedWorktrees = rows.stream().map(row -> worktrees.get(row.sessionId()))
-                .filter(java.util.Objects::nonNull).toList();
+                .filter(Objects::nonNull).toList();
         return new SessionPage(List.copyOf(rows), hasMore, JdbcSessionWorktreeStore.descriptors(worktreeFiles, jdbc, selectedWorktrees));
     }
 
@@ -460,13 +376,13 @@ final class AgentSessionQueries {
                                 + " event.turn_id FROM ma_public_event event JOIN (SELECT"
                                 + " accepted.session_id, MAX(accepted.sequence_id) AS max_sequence FROM"
                                 + " ma_public_event accepted WHERE accepted.stream_kind = 'SESSION' AND accepted.stream_id ="
-                                + " X'' AND accepted.tenant_id = ? AND accepted.session_id IN ("
+                                + " '' AND accepted.tenant_id = ? AND accepted.session_id IN ("
                                 + AgentStoreRows.placeholders(sessionIds.size())
                                 + ") AND accepted.event_type = 'turn.accepted' GROUP BY"
                                 + " accepted.session_id) latest ON latest.session_id ="
                                 + " event.session_id AND latest.max_sequence ="
                                 + " event.sequence_id WHERE event.tenant_id = ? AND event.stream_kind = 'SESSION'"
-                                + " AND event.stream_id = X'')"
+                                + " AND event.stream_id = '')"
                                 + " latest_turn ON latest_turn.session_id ="
                                 + " turn_record.session_id AND latest_turn.turn_id ="
                                 + " turn_record.turn_id WHERE turn_record.tenant_id ="
@@ -543,7 +459,7 @@ final class AgentSessionQueries {
         }
         List<Object> args = new ArrayList<>();
         args.add(tenantId);
-        args.add(ManagedWorkspaceRegistry.actorKey(tenantId, actorId));
+        args.add(actorId);
         args.addAll(sessionIds);
         return new HashSet<>(jdbc.queryForList("SELECT session_id FROM ma_session WHERE tenant_id=?"
                         + " AND COALESCE(owner_actor_key, creator_actor_key)=? AND session_id IN ("
@@ -622,13 +538,13 @@ final class AgentSessionQueries {
     Optional<String> findLastVisibleStatusBeforeDelete(String tenantId,
             String sessionId) {
         return jdbc.query("SELECT session_status_before FROM ma_operation"
-                        + " WHERE scope_key = ? AND operation_kind = 'DELETE'"
-                        + " AND target_key = ? AND tenant_id = ? AND session_id = ?"
+                        + " WHERE scope_kind = 'SESSION' AND scope_id = ? AND operation_kind = 'DELETE'"
+                        + " AND target_id = ? AND tenant_id = ? AND session_id = ?"
                         + " AND session_status_before IS NOT NULL"
                         + " ORDER BY gmt_create DESC LIMIT 1",
                 (rows, row) -> rows.getString(1),
-                ManagedSessionStore.sessionScopeKey(tenantId, sessionId),
-                AgentStoreRows.sessionOperationTarget(sessionId), tenantId, sessionId)
+                ManagedSchemaKeys.identity(sessionId),
+                ManagedSchemaKeys.identity(AgentStoreRows.sessionOperationTarget(sessionId)), tenantId, sessionId)
                 .stream().findFirst();
     }
 
