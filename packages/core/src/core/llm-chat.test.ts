@@ -19,7 +19,7 @@ import {
   setToolOutputRecovery,
 } from '../tools/tool-output-recovery.js';
 import { HookSystem } from '../hooks/hookSystem.js';
-import { HookEventName, HookType } from '../hooks/types.js';
+import { DefaultHookOutput, HookEventName, HookType } from '../hooks/types.js';
 import { logToolResultSize } from '../telemetry/loggers.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type OpenAI from 'openai';
@@ -19202,6 +19202,39 @@ describe('LlmChat', async () => {
         expect(caught?.message).not.toMatch(/start a new session/i);
         expect(caught?.message).not.toMatch(/\/clear/);
         expect(caught?.message).toMatch(/reduce the current request/i);
+      });
+
+      it('reports a PreCompact veto during HTTP 413 recovery with existing history', async () => {
+        chat.setHistory([
+          userText('Earlier question'),
+          { role: 'model', parts: [{ text: 'Earlier answer' }] },
+        ]);
+        const firePreCompactEvent = vi.fn().mockResolvedValue(
+          new DefaultHookOutput({
+            decision: 'block',
+            reason: 'archive pending',
+          }),
+        );
+        const firePostCompactEvent = vi.fn();
+        vi.mocked(mockConfig.getHookSystem).mockReturnValue({
+          firePreCompactEvent,
+          firePostCompactEvent,
+        } as unknown as HookSystem);
+        const overflow = sdkStyle413();
+        failThen([overflow]);
+
+        const caught = await sendCaught('prompt-id-413-precompact-veto');
+
+        expect(firePreCompactEvent).toHaveBeenCalledOnce();
+        expect(firePostCompactEvent).not.toHaveBeenCalled();
+        expectStreamCalls(1);
+        expect(caught).toMatchObject({ status: 413, cause: overflow });
+        expect(caught?.message).toContain(
+          'Automatic compaction was blocked by a PreCompact hook: archive pending',
+        );
+        expect(caught?.message).not.toMatch(
+          /no earlier conversation history|reduce the current request|start a new session/i,
+        );
       });
     });
   });
