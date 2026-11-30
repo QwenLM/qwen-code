@@ -3343,21 +3343,35 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
   });
 
   it('the verify job timeout still covers agent + prepare + gate', () => {
-    // Derive the bound from AGENT_BUDGET_M — the knob the workflow calls
-    // authoritative and the one that moves — rather than a hand-summed
-    // literal that stays green when the agent budget is raised while the
-    // job limit is forgotten. The fixed overhead is the documented sum from
-    // the budget comment: install/build 15m + gate ~40m + misc ~5m +
-    // history ≤3m + java ≤16m + webkit ≤11m + chromium ≤11m ≈ 101m (each -k
-    // leg counted at its TERM+KILL ceiling). The job limit must stay above
-    // agent + overhead or the container is killed mid-run and the
-    // ship-what-ran path is bypassed.
+    // Derive both halves from the workflow rather than hand-summed literals:
+    // AGENT_BUDGET_M is the knob the workflow calls authoritative, and the
+    // install cap and documented overhead rows are read from their own lines.
+    // A future edit of any one of them must not leave this guard behind.
     const runStep = verifyJob.steps.find((s) =>
       /AGENT_BUDGET_M=\d+/.test(s.run ?? ''),
     );
     assert.ok(runStep, 'verify job must declare AGENT_BUDGET_M');
     const agentMinutes = Number(runStep.run.match(/AGENT_BUDGET_M=(\d+)/)[1]);
-    const FIXED_OVERHEAD_M = 101;
+    const workflowText = readFileSync(workflowPath, 'utf8');
+    const rowMinutes = (name) => {
+      const match = workflowText.match(
+        new RegExp(`#   ${name}[\\s\\S]*?~?(\\d+(?:\\.\\d+)?)m\\b`),
+      );
+      assert.ok(match, `missing budget row: ${name}`);
+      return Number(match[1]);
+    };
+    const installMinutes = verifyJob.steps.find((s) => s.id === 'prepare')[
+      'timeout-minutes'
+    ];
+    assert.equal(installMinutes, 18);
+    const FIXED_OVERHEAD_M =
+      installMinutes +
+      rowMinutes('flakiness gate') +
+      rowMinutes('resolver/tools, checkout,') +
+      rowMinutes('deepen history') +
+      rowMinutes('java toolchain \\+ Maven repo') +
+      rowMinutes('webkit deps \\+ binary') +
+      rowMinutes('chromium deps \\+ binary');
     assert.ok(
       verifyJob['timeout-minutes'] > agentMinutes + FIXED_OVERHEAD_M,
       `timeout-minutes must cover agent + fixed overhead (got ${verifyJob['timeout-minutes']}, agent ${agentMinutes}m)`,

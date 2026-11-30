@@ -145,7 +145,9 @@ Java diff 上发生。最坏情况从约 180 分钟变为约 200 分钟。`timeo
 223。后来 verify 代理预算抬到 260 分钟（skill 软预算 ≈250）；Java 下载保留
 `--retry` 以维持韧性，但套外层 `timeout -k 5 300`（每下载 305s 上限，约 16m
 行），Chromium 两条腿都加上 `timeout -k 30 300`（每腿 330s，约 11m 行）。按
-TERM+KILL 上限计入每条 `-k` 腿，最坏情况现为约 361 分钟，任务上限为 365。
+install/build 步以 18 分钟硬封顶（2026-11-30 的 23 个 verify job 实测中位约 14.5
+分钟、p90 约 14.8 分钟）。按 TERM+KILL 上限计入每条 `-k` 腿，最坏情况现为约
+364 分钟，任务上限为 365。
 
 ## 设计决定
 
@@ -191,7 +193,7 @@ TERM+KILL 上限计入每条 `-k` 腿，最坏情况现为约 361 分钟，任�
   key、runner 和容器）、被剥离的 artifact 集合、`runuser` 加 `timeout`、
   有条件的代理环境，以及任务上限（现为 365 分钟）。
 - `.github/scripts/qwen-triage-workflow.test.mjs` 要求
-  `timeout-minutes > AGENT_BUDGET_M + 101`，从代理预算派生上界，而非手算字面量。
+  `timeout-minutes > AGENT_BUDGET_M + 104`，从代理预算派生上界，而非手算字面量。
 - 本地 `node:22-bookworm` 演练跑下载、以 `node` 安装同级模块，以及只用代理
   环境变量跑 `mvn test`。
 - 合并之后：对同一个 Java PR 连续两次 `/verify`。第二次的步骤摘要显示

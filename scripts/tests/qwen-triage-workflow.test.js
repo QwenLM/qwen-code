@@ -13086,10 +13086,17 @@ describe('qwen-triage verify Java toolchain', () => {
     expect(verifySkill).not.toContain('ships no JDK');
   });
 
-  it('keeps 4 minutes of headroom above the bounded-overhead worst case', () => {
+  it('keeps 1 minute of headroom above the bounded-overhead worst case', () => {
     const verify = job('verify');
-    expect(verify).toContain('365 leaves 4m of headroom');
+    expect(verify).toContain('365 leaves 1m of headroom');
     expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('365');
+  });
+
+  it('caps install/build above its measured cost', () => {
+    const doc = parse(workflow);
+    const prepare = doc.jobs.verify.steps.find((s) => s.id === 'prepare');
+    expect(prepare['timeout-minutes']).toBe(18);
+    expect(job('verify')).toContain('~14.5m median / ~14.8m p90 measured');
   });
 
   // The published worst case is only a real bound if each browser/Java prepare
@@ -13115,6 +13122,12 @@ describe('qwen-triage verify Java toolchain', () => {
     // prefix), so deleting Chromium's wrapper reds the test.
     expect(browser).toMatch(
       /timeout -k 30 300 runuser -u node -- env[\s\S]*?node "\$PW_CLI" install chromium/,
+    );
+    expect(tools).toContain(
+      'timeout -k 30 300 npx --yes playwright install-deps webkit',
+    );
+    expect(browser).toMatch(
+      /elif timeout -k 30 300 runuser -u node -- env[\s\S]*?node "\$PW_WEBKIT_CLI" install webkit/,
     );
   });
 });
