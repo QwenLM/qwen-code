@@ -194,7 +194,7 @@ export class ToolCallEvent implements BaseTelemetryEvent {
   duration_ms: number;
   /** Measured duration that is not recorded elsewhere. */
   duration_attributed_ms?: number;
-  /** Part of duration_ms already measured by child calls. Absent if unknown. */
+  /** Part of duration_ms already measured by nested tool or API calls. */
   duration_overlap_ms?: number;
   /**
    * Epoch ms at which `duration_ms` started counting: when the call was

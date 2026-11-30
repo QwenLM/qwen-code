@@ -370,10 +370,10 @@ function useTimeBreakdown(
   for (const [name, tool] of Object.entries(byName ?? {})) {
     if (tool.count <= 0) continue;
     const wrapper = NESTED_RUN_TOOLS.has(name);
+    const overlap = tool.timing?.overlapMs ?? 0;
     const attributed = wrapper
       ? (tool.timing?.attributedMs ?? 0)
-      : tool.durationMs;
-    const overlap = wrapper ? (tool.timing?.overlapMs ?? 0) : 0;
+      : tool.durationMs - overlap;
     const unallocated = Math.max(0, tool.durationMs - attributed - overlap);
     const excluded = overlap > 0 || unallocated > 0;
     const row: TimeRow = {
@@ -493,6 +493,7 @@ function Section({
       data-testid={`token-usage-${id}`}
       open={open}
       onToggle={(event) => {
+        if (event.target !== event.currentTarget) return;
         const next = event.currentTarget.open;
         setOpen(next);
         try {
@@ -1060,7 +1061,14 @@ function TrendSection({
       title={t('tokenUsage.speedDetails')}
       summary={t('tokenUsage.timedRequests', {
         count: formatCount(
-          trendSeries.reduce((sum, series) => sum + series.samples.length, 0),
+          entries.reduce(
+            (sum, { metrics }) =>
+              sum +
+              (metrics.generation?.timedRequests ??
+                metrics.timingSamples?.length ??
+                0),
+            0,
+          ),
         ),
       })}
     >

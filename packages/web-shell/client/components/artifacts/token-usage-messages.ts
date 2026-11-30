@@ -76,7 +76,7 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.overlapTime': (v) => `Overlap: ${v?.duration ?? ''}`,
   'tokenUsage.unallocatedTime': (v) => `Unallocated: ${v?.duration ?? ''}`,
   'tokenUsage.overlapTimeNote':
-    'Overlapping time was recorded on nested calls. Some of those calls may have unallocated time.',
+    'Overlapping time also appears in nested tool or API calls.',
   'tokenUsage.unallocatedTimeNote':
     'Unallocated time may include work already counted elsewhere or work missing from the total.',
   'tokenUsage.cached': 'Cache',
@@ -174,8 +174,7 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.excludedTime': '未计入的工具耗时',
   'tokenUsage.overlapTime': (v) => `重叠：${v?.duration ?? ''}`,
   'tokenUsage.unallocatedTime': (v) => `未归类：${v?.duration ?? ''}`,
-  'tokenUsage.overlapTimeNote':
-    '重叠耗时已记录在嵌套调用中，其中部分耗时可能尚未归类。',
+  'tokenUsage.overlapTimeNote': '重叠耗时也记录在嵌套工具调用或 API 请求中。',
   'tokenUsage.unallocatedTimeNote':
     '未归类耗时可能包含已计入其他项目的工作，也可能包含累计耗时中没有记录的工作。',
   'tokenUsage.cached': '缓存',
@@ -275,7 +274,7 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.overlapTime': (v) => `Пересечение: ${v?.duration ?? ''}`,
   'tokenUsage.unallocatedTime': (v) => `Не распределено: ${v?.duration ?? ''}`,
   'tokenUsage.overlapTimeNote':
-    'Пересекающееся время записано для вложенных вызовов. Часть их времени может быть не распределена.',
+    'Пересекающееся время также учтено во вложенных вызовах инструментов или API.',
   'tokenUsage.unallocatedTimeNote':
     'Нераспределённое время может включать операции, уже учтённые в других строках, или операции, отсутствующие в итоге.',
   'tokenUsage.cached': 'Кэш',

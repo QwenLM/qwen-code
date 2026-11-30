@@ -3936,8 +3936,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.excludedTime': '未計入的工具耗時',
   'tokenUsage.overlapTime': (v) => `重疊：${v?.duration ?? ''}`,
   'tokenUsage.unallocatedTime': (v) => `未歸類：${v?.duration ?? ''}`,
-  'tokenUsage.overlapTimeNote':
-    '重疊耗時已記錄在巢狀呼叫中，其中部分耗時可能尚未歸類。',
+  'tokenUsage.overlapTimeNote': '重疊耗時也記錄在巢狀工具呼叫或 API 請求中。',
   'tokenUsage.unallocatedTimeNote':
     '未歸類耗時可能包含已計入其他項目的工作，也可能包含累計耗時中沒有記錄的工作。',
   'tokenUsage.cached': '快取',

@@ -53,7 +53,7 @@ The session success rate is not a headline figure. The Models board summary stat
 
 - The bar splits attributed time into API and tools.
   - API time is the sum of every model's `api.totalLatencyMs`.
-  - Ordinary tools contribute their recorded call duration, which includes any wait for approval. Calls that wrap nested runs contribute the non-overlapping part of their measured execution.
+  - Ordinary tools contribute their recorded call duration, including any wait for approval, minus prompt hook time already recorded as API latency. Calls that wrap nested runs contribute the non-overlapping part of their measured execution.
 - The board summary is the time bar; the open board starts with the total.
 - The rows rank model requests and tools together by duration, so the single largest cost is always first. Model rows keep their model color and a round swatch. Tool rows use a neutral color and a square swatch.
 - Tool rows show their call count, plus a warning-colored failure count when there are failures. Opening a tool row shows the wire name, average recorded call duration and successes.
@@ -73,17 +73,18 @@ The session success rate is not a headline figure. The Models board summary stat
 
 ### Speed trend
 
-- The existing speed-over-time chart, followed by each model's speed spread.
+- The summary shows all timed requests. The existing speed-over-time chart and each model's speed spread use retained samples.
 - The body is rendered only while the board is open, because the chart measures its own width.
 - Shown only when the daemon reports timing samples or recent failures.
 
 ### How nested tool time is attributed
 
-The optional `tools.byName[*].timing` fields describe the part of the wrapper call for which attribution is known. `attributedMs` is measured execution time outside overlap. `overlapMs` is the portion also recorded on child calls, which can themselves have unallocated time. The remainder of the raw `durationMs`, including outer approval waits and hooks, stays unallocated. The raw duration and call counts are retained for diagnostics.
+The optional `tools.byName[*].timing` fields describe measured parts of a tool call. `attributedMs` is measured time outside overlap. `overlapMs` is the portion also recorded for nested tools or API requests. The remaining wrapper time, including outer approval waits and hooks, stays unallocated. The raw duration and call counts are retained for diagnostics.
 
 - A foreground external agent contributes the time spent running the external executor. The surrounding agent hooks and approval wait stay unallocated. Any prompt hook requests are still counted by the API metrics.
 - A native `agent`, `workflow` or `advisor` call can include model requests and tool calls that appear independently. Without measured overlap, its wrapper duration stays visible as unallocated. The API and tool rows still include any independently recorded work.
-- The shared scheduler and legacy ACP Code Mode paths subtract the union of recorded child tool intervals within the parent `exec` execution window. The shared scheduler also leaves nested `PostToolBatch` hook time unallocated where it falls outside those intervals. Child tool rows retain their own durations. An `exec` call without child tool calls contributes its full measured execution window.
+- The shared scheduler and legacy ACP Code Mode paths subtract the union of recorded child tool and prompt hook API intervals within the parent `exec` execution window. The shared scheduler leaves any remaining nested `PostToolBatch` hook time unallocated. An `exec` call without child tool calls contributes its full measured execution window.
+- An ordinary tool's raw duration can include a prompt hook request. Its Time row excludes the part also recorded as API latency, including when the tool is nested in `exec`.
 
 ### Why the denominator is API plus tools
 

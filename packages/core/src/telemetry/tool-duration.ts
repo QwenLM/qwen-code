@@ -4,9 +4,62 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { canonicalToolName, ToolNames } from '../tools/tool-names.js';
 import type { ToolCallEvent } from './types.js';
 
 export type ToolTimeRange = readonly [startMs: number, endMs: number];
+
+export const PROMPT_HOOK_ID = 'prompt_hook';
+
+const toolHookApiTiming = new AsyncLocalStorage<{
+  sessionId: string;
+  ranges: ToolTimeRange[];
+}>();
+
+export function runWithToolHookApiTiming<T>(
+  sessionId: string,
+  ranges: ToolTimeRange[],
+  run: () => T,
+): T {
+  return toolHookApiTiming.run({ sessionId, ranges }, run);
+}
+
+export function recordToolHookApiTiming(
+  sessionId: string,
+  event: { prompt_id: string; duration_ms: number },
+): void {
+  if (event.prompt_id !== PROMPT_HOOK_ID || event.duration_ms <= 0) return;
+  const timing = toolHookApiTiming.getStore();
+  if (timing?.sessionId === sessionId) {
+    const end = Date.now();
+    timing.ranges.push([end - event.duration_ms, end]);
+  }
+}
+
+export function getToolHookDurationOverlap(
+  name: string,
+  call: ToolTimeRange,
+  hookApiRanges: readonly ToolTimeRange[],
+): number | undefined {
+  if (hookApiRanges.length === 0) return undefined;
+  switch (canonicalToolName(name)) {
+    case ToolNames.AGENT:
+    case ToolNames.WORKFLOW:
+    case ToolNames.ADVISOR:
+    case ToolNames.EXEC:
+      // Wrapper timings already exclude outer hooks.
+      return undefined;
+    default: {
+      const overlap = getToolDurationAttribution(
+        call,
+        call,
+        hookApiRanges,
+      ).duration_overlap_ms;
+      return overlap || undefined;
+    }
+  }
+}
 
 export function getToolDurationAttribution(
   call: ToolTimeRange,

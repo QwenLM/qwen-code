@@ -152,6 +152,7 @@ import type {
 import type { HookCallEvent } from './types.js';
 import type { UiEvent, UiSubagentIdentity } from './uiTelemetry.js';
 import { uiTelemetryService } from './uiTelemetry.js';
+import { recordToolHookApiTiming } from './tool-duration.js';
 import { apiActivityTracker } from './api-activity-tracker.js';
 import { recordTokenUsageFromApiResponseBestEffort } from '../services/tokenUsageService.js';
 import { isChatRecordingSuppressed } from '../utils/chat-recording-suppression-context.js';
@@ -598,7 +599,9 @@ export function logApiError(
     'event.name': EVENT_API_ERROR,
     'event.timestamp': new Date().toISOString(),
   } as UiEvent;
-  uiTelemetryService.addEvent(uiEvent, config.getSessionId());
+  const ownerSessionId = config.getSessionId();
+  uiTelemetryService.addEvent(uiEvent, ownerSessionId);
+  recordToolHookApiTiming(ownerSessionId, event);
   // Feed the daemon-status model-API-health charts: one model API error per
   // failed attempt, drained per live model round by the ACP MessageEmitter.
   apiActivityTracker.recordError();
@@ -687,7 +690,9 @@ export function logApiResponse(
     'event.name': EVENT_API_RESPONSE,
     'event.timestamp': new Date().toISOString(),
   } as UiEvent;
-  uiTelemetryService.addEvent(uiEvent, config.getSessionId());
+  const ownerSessionId = config.getSessionId();
+  uiTelemetryService.addEvent(uiEvent, ownerSessionId);
+  recordToolHookApiTiming(ownerSessionId, event);
   if (config.getUsageStatisticsEnabled()) {
     recordTokenUsageFromApiResponseBestEffort(config, event);
   }

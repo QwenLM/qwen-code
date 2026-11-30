@@ -90,9 +90,9 @@ for (const { width, language, theme } of [
               timedRequests: 4,
               totalTtftMs: 4800,
               totalGenerationDurationMs: 2000,
-              totalThroughputOutputTokens: 898,
+              totalThroughputOutputTokens: 7480,
               totalTimedGenerationDurationMs: 2000,
-              totalOutputSpeedTokens: 898,
+              totalOutputSpeedTokens: 7480,
               totalOutputSpeedDurationMs: 6800,
             },
           },
@@ -188,10 +188,21 @@ for (const { width, language, theme } of [
       // Include measured external agent and exec time; identify partial coverage.
       await expect(hero).toHaveText(
         zh
-          ? '总 Token19.99M缓存命中88.4%已归类耗时1h 17m 32s输出速度132.1 tok/s首 token1.2s'
-          : 'Total tokens19.99MCache hit88.4%Attributed time1h 17m 32sOutput speed132.1 tok/sFirst token1.2s',
+          ? '总 Token19.99M缓存命中88.4%已归类耗时1h 17m 32s输出速度1100.0 tok/s首 token1.2s'
+          : 'Total tokens19.99MCache hit88.4%Attributed time1h 17m 32sOutput speed1100.0 tok/sFirst token1.2s',
       );
       await expect(hero.locator('[data-level]')).toHaveCount(0);
+      const checkHeroOverflow = async () => {
+        const clipped = await hero
+          .locator('dd')
+          .evaluateAll((elements) =>
+            elements
+              .filter((element) => element.scrollWidth > element.clientWidth)
+              .map((element) => element.textContent),
+          );
+        expect(clipped).toEqual([]);
+      };
+      await checkHeroOverflow();
       const checkContrast = async (
         target: Locator,
         property: 'color' | 'outlineColor',
@@ -463,13 +474,13 @@ for (const { width, language, theme } of [
         .filter({ has: page.locator('[title="qwen3.8-flash"]') });
       const timing = zh
         ? [
-            ['输出速度', '132.1 tok/s'],
+            ['输出速度', '1100.0 tok/s'],
             ['首 token', '1.2s'],
             ['生成', '500ms'],
             ['平均延迟', '22.9s'],
           ]
         : [
-            ['Output speed', '132.1 tok/s'],
+            ['Output speed', '1100.0 tok/s'],
             ['First token', '1.2s'],
             ['Generation', '500ms'],
             ['Avg latency', '22.9s'],
@@ -533,7 +544,7 @@ for (const { width, language, theme } of [
       const speedBoard = panel.getByTestId('token-usage-speed');
       const speedDetails = speedBoard.locator(':scope > summary');
       await expect(speedDetails).toContainText(
-        zh ? '40 次计时请求' : '40 timed requests',
+        zh ? '44 次计时请求' : '44 timed requests',
       );
       await expect(panel.getByTestId('token-usage-trend')).toHaveCount(0);
       await expect(panel.getByTestId('token-usage-speed-spread')).toHaveCount(
@@ -686,6 +697,7 @@ for (const { width, language, theme } of [
             String(targetWidth),
           );
           expect(await fits()).toBe(true);
+          await checkHeroOverflow();
           await checkTimingOverflow();
           if (targetWidth === minWidth) {
             const minPath = testInfo.outputPath(

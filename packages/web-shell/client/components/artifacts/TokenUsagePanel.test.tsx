@@ -332,6 +332,29 @@ describe('TokenUsagePanel', () => {
     window.localStorage.clear();
   });
 
+  it('does not change the remembered board state when a nested row opens', async () => {
+    window.localStorage.clear();
+    const first = await renderLoaded(statsFixture());
+    const second = await renderLoaded(statsFixture());
+    const firstTokens = section(first, 'tokens') as HTMLDetailsElement;
+    const secondTokens = section(second, 'tokens') as HTMLDetailsElement;
+    const row = secondTokens.querySelector('details')!;
+    expect(secondTokens.open).toBe(true);
+
+    await act(async () => {
+      firstTokens.open = false;
+      firstTokens.dispatchEvent(new Event('toggle'));
+      row.open = true;
+      row.dispatchEvent(new Event('toggle'));
+    });
+
+    const reopened = await renderLoaded(statsFixture());
+    expect((section(reopened, 'tokens') as HTMLDetailsElement).open).toBe(
+      false,
+    );
+    window.localStorage.clear();
+  });
+
   it('lists tools by how often they ran', async () => {
     const tools = section(await renderLoaded(statsFixture()), 'tools');
     expect(rows(tools).map((row) => row.getAttribute('title'))).toEqual([
@@ -1065,6 +1088,26 @@ describe('TokenUsagePanel', () => {
     );
   });
 
+  it('subtracts prompt-hook API time while keeping ordinary calls without timing', async () => {
+    const stats = statsFixture();
+    stats.tools.byName = {
+      read: {
+        ...toolStats(2, 3_000),
+        timing: { attributedMs: 500, overlapMs: 1_000 },
+      },
+    };
+    const time = section(await renderLoaded(stats), 'time');
+    const read = rows(time).find(
+      (row) => row.getAttribute('title') === 'read',
+    )!;
+    expect(rowCells(read).slice(1)).toEqual(['2 calls', '2.0s', '31.3%']);
+    const excluded = time.querySelector(
+      '[data-testid="token-usage-excluded-time"]',
+    )!;
+    expect(excluded.textContent).toContain('Overlap: 1.0s');
+    expect(excluded.textContent).not.toContain('Unallocated:');
+  });
+
   it('keeps unclassified wrapper time and per-tool diagnostics outside the ranked time', async () => {
     const stats = statsFixture();
     stats.tools.byName.agent = toolStats(2, 200_000, 1);
@@ -1163,7 +1206,7 @@ describe('TokenUsagePanel', () => {
       'Excluded tool time',
     );
     expect(excluded.textContent).toContain(
-      'Overlapping time was recorded on nested calls. Some of those calls may have unallocated time.',
+      'Overlapping time also appears in nested tool or API calls.',
     );
     expect(excluded.textContent).toContain('Overlap: 1.5s');
     expect(excluded.textContent).toContain('Unallocated: 500ms');
@@ -1825,6 +1868,29 @@ describe('TokenUsagePanel', () => {
       dot.getAttribute('data-share-color'),
     );
   }
+
+  it('counts timed requests outside the retained trend samples', async () => {
+    const stats = timedStats();
+    const model = stats.models['qwen-plus::hybrid'];
+    model.api.totalRequests = 201;
+    model.generation = {
+      timedRequests: 201,
+      totalTtftMs: 201_000,
+      totalGenerationDurationMs: 402_000,
+      totalThroughputOutputTokens: 20_100,
+    };
+    model.timingSamples = Array.from({ length: 200 }, (_, index) => ({
+      at: index * 3_000,
+      ttftMs: 1_000,
+      generationMs: 2_000,
+      outputTokens: 100,
+    }));
+
+    const board = section(await renderLoaded(stats), 'speed');
+    expect(board.querySelector('summary')?.textContent).toContain(
+      '203 timed requests',
+    );
+  });
 
   it('keeps the speed board unrendered until it is opened', async () => {
     const container = await renderLoaded(timedStats());

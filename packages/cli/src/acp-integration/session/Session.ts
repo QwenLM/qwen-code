@@ -19,6 +19,8 @@ import { resolveWorkflowIntent } from '@qwen-code/qwen-code-core/core/workflow-i
 import { logWorkflowKeyword } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import {
   getToolDurationAttribution,
+  getToolHookDurationOverlap,
+  runWithToolHookApiTiming,
   type ToolTimeRange,
 } from '@qwen-code/qwen-code-core/telemetry/tool-duration.js';
 import {
@@ -17507,16 +17509,21 @@ export class Session implements SessionContext {
     }
 
     const startTime = Date.now();
+    const hookApiRanges: ToolTimeRange[] = [];
     let codeModeTiming:
       | { execution: ToolTimeRange; children: ToolTimeRange[] }
       | undefined;
-    const durationFields = (durationMs: number) => {
+    const durationFields = (durationMs: number, name: string) => {
       const call: ToolTimeRange = [startTime, startTime + durationMs];
       if (durationMs > 0) codeModeContext?.recordChildTiming(call);
       const attributed = builtInvocation?.getAttributedDurationMs?.();
+      const hookOverlap = getToolHookDurationOverlap(name, call, hookApiRanges);
       return {
         duration_ms: durationMs,
         started_at_ms: startTime,
+        ...(hookOverlap === undefined
+          ? {}
+          : { duration_overlap_ms: hookOverlap }),
         ...(codeModeTiming
           ? getToolDurationAttribution(
               call,
@@ -17581,7 +17588,7 @@ export class Session implements SessionContext {
           prompt_id: promptId,
           function_name: toolName,
           function_args: args,
-          ...durationFields(durationMs),
+          ...durationFields(durationMs, toolName),
           status,
           execution_status: executionStatus,
           success: false,
@@ -17872,8 +17879,12 @@ export class Session implements SessionContext {
       tool.description,
       promptId,
     );
+    const runInToolContext = <T>(run: () => T): T =>
+      runWithToolHookApiTiming(this.config.getSessionId(), hookApiRanges, () =>
+        runInToolSpanContext(toolSpan, run),
+      );
     try {
-      return await runInToolSpanContext(toolSpan, async () => {
+      return await runInToolContext(async () => {
         const entryCancellation = cancelBeforeExecutionIfAborted(toolName);
         if (entryCancellation) return entryCancellation;
 
@@ -20458,7 +20469,7 @@ export class Session implements SessionContext {
                 : {}),
               function_name: toolName,
               function_args: args,
-              ...durationFields(durationMs),
+              ...durationFields(durationMs, toolName),
               status,
               execution_status: executionStatus,
               success: succeeded,
@@ -20626,7 +20637,7 @@ export class Session implements SessionContext {
             },
           );
         }
-      }); // end runInToolSpanContext
+      }); // end runInToolContext
     } catch (e) {
       // A Managed Runtime call without a known outcome has no result to
       // report: the prompt fails, and the session refuses to continue.

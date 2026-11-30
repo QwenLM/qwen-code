@@ -95,6 +95,8 @@ import { ApprovalMode } from '../config/approval-mode.js';
 import { logToolCall } from '../telemetry/loggers.js';
 import {
   getToolDurationAttribution,
+  getToolHookDurationOverlap,
+  runWithToolHookApiTiming,
   type ToolTimeRange,
 } from '../telemetry/tool-duration.js';
 import { ToolCallEvent } from '../telemetry/types.js';
@@ -2078,7 +2080,11 @@ export class CoreToolScheduler {
     ToolCallRequestInfo,
     CodeModeTiming
   >();
-  private toolTimingSink?: (event: ToolCallEvent) => void;
+  private readonly toolHookApiTimings = new Map<string, ToolTimeRange[]>();
+  private toolTimingSink?: (
+    event: ToolCallEvent,
+    hookApiRanges: readonly ToolTimeRange[],
+  ) => void;
   private batchHookTimingSink?: (
     calls: CompletedToolCall[],
     range: ToolTimeRange,
@@ -2182,11 +2188,18 @@ export class CoreToolScheduler {
       },
     });
     this.nestedToolScheduler = scheduler;
-    scheduler.toolTimingSink = ({ call_id, started_at_ms, duration_ms }) => {
-      if (call_id && started_at_ms !== undefined && duration_ms > 0) {
-        this.nestedResolvers
-          .get(call_id)
-          ?.timing?.children.push([started_at_ms, started_at_ms + duration_ms]);
+    scheduler.toolTimingSink = (
+      { call_id, started_at_ms, duration_ms },
+      hookApiRanges,
+    ) => {
+      const timing = call_id
+        ? this.nestedResolvers.get(call_id)?.timing
+        : undefined;
+      if (!timing) return;
+      // PreToolUse can run before the child duration starts, inside exec.
+      timing.children.push(...hookApiRanges);
+      if (started_at_ms !== undefined && duration_ms > 0) {
+        timing.children.push([started_at_ms, started_at_ms + duration_ms]);
       }
     };
     scheduler.batchHookTimingSink = (calls, range) => {
@@ -4851,15 +4864,17 @@ export class CoreToolScheduler {
                       shouldAllow: true,
                       updatedPermissions: permissionRequestGrant,
                     }
-                  : await runInRequestGoalContext(reqInfo, () =>
-                      firePermissionRequestHook(
-                        messageBus,
-                        canonicalName,
-                        (reqInfo.args as Record<string, unknown>) || {},
-                        permissionMode,
-                        undefined,
-                        signal,
-                        this.hookOwners.get(reqInfo.callId),
+                  : await this.withToolHookApiTiming(reqInfo.callId, () =>
+                      runInRequestGoalContext(reqInfo, () =>
+                        firePermissionRequestHook(
+                          messageBus,
+                          canonicalName,
+                          (reqInfo.args as Record<string, unknown>) || {},
+                          permissionMode,
+                          undefined,
+                          signal,
+                          this.hookOwners.get(reqInfo.callId),
+                        ),
                       ),
                     );
               if (
@@ -6060,6 +6075,15 @@ export class CoreToolScheduler {
     if (failure) throw failure.error;
   }
 
+  private withToolHookApiTiming<T>(callId: string, run: () => T): T {
+    let ranges = this.toolHookApiTimings.get(callId);
+    if (!ranges) {
+      ranges = [];
+      this.toolHookApiTimings.set(callId, ranges);
+    }
+    return runWithToolHookApiTiming(this.config.getSessionId(), ranges, run);
+  }
+
   private async executeSingleToolCall(
     toolCall: ToolCall,
     signal: AbortSignal,
@@ -6138,7 +6162,9 @@ export class CoreToolScheduler {
         },
         () =>
           runInToolSpanContext(toolSpan, () =>
-            this._executeToolCallBody(scheduledCall, signal, toolSpan),
+            this.withToolHookApiTiming(callId, () =>
+              this._executeToolCallBody(scheduledCall, signal, toolSpan),
+            ),
           ),
       );
     } catch (error) {
@@ -6229,15 +6255,17 @@ export class CoreToolScheduler {
         this.withHookSpan(
           { hookEvent: 'PreToolUse', toolName: canonicalName, toolUseId },
           () =>
-            firePreToolUseHook(
-              messageBus,
-              canonicalName,
-              toolInput,
-              toolUseId,
-              this.config.getApprovalMode(),
-              signal,
-              callId, // Original API call ID (e.g., call_xxx)
-              this.hookOwners.get(callId),
+            this.withToolHookApiTiming(callId, () =>
+              firePreToolUseHook(
+                messageBus,
+                canonicalName,
+                toolInput,
+                toolUseId,
+                this.config.getApprovalMode(),
+                signal,
+                callId, // Original API call ID (e.g., call_xxx)
+                this.hookOwners.get(callId),
+              ),
             ),
           (r) =>
             r.hookError
@@ -8679,6 +8707,8 @@ export class CoreToolScheduler {
           this.runtimeContentGeneratorViews.delete(call.request.callId);
           const timing = this.codeModeTimings.get(call.request);
           this.codeModeTimings.delete(call.request);
+          const hookApiRanges =
+            this.toolHookApiTimings.get(call.request.callId) ?? [];
           // A call its owner refused to launch never ran.
           if (
             !this.launchRefusedCallIds.delete(call.request.callId) &&
@@ -8700,13 +8730,20 @@ export class CoreToolScheduler {
                     event.started_at_ms + event.duration_ms,
                   ],
                   [timing.startTime, timing.endTime],
-                  timing.children,
+                  [...timing.children, ...hookApiRanges],
                   timing.unallocated,
                 ),
               );
+            } else if (event.started_at_ms !== undefined) {
+              const overlap = getToolHookDurationOverlap(
+                event.function_name,
+                [event.started_at_ms, event.started_at_ms + event.duration_ms],
+                hookApiRanges,
+              );
+              if (overlap !== undefined) event.duration_overlap_ms = overlap;
             }
             logToolCall(this.config, event);
-            this.toolTimingSink?.(event);
+            this.toolTimingSink?.(event, hookApiRanges);
           }
         }
 
@@ -8733,6 +8770,7 @@ export class CoreToolScheduler {
           // for PostToolBatch open when one of them throws.
           for (const call of completedCalls) {
             this.hookOwners.delete(call.request.callId);
+            this.toolHookApiTimings.delete(call.request.callId);
             this.preToolUseContexts.delete(call.request.callId);
             this.hookStopReasons.delete(call.request.callId);
             this.nestedHookContexts.delete(call.request.callId);

@@ -81,9 +81,7 @@
 
 .hero dd {
   margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   font-family: ui-monospace, monospace;
   font-size: 18px;
   font-variant-numeric: tabular-nums;
