@@ -25,19 +25,27 @@ import {
 // Shared per defaults object so every service reuses one compiled validator.
 const schemas = new WeakMap<SettingsSchemaDefaults, SettingsSchema>();
 
-// Track already-wrapped sources so repeated getUser/getProject calls stay idempotent.
-const wrappedSources = new WeakSet<SettingsFileSource>();
+// Cache proxies per underlying source without mutating the source instance.
+const wrappedSources = new WeakMap<SettingsFileSource, SettingsFileSource>();
 
 function wrapSourceWithLegacyReadAdapter<T extends SettingsFileSource>(
   source: T,
 ): T {
-  if (wrappedSources.has(source)) {
-    return source;
+  const existing = wrappedSources.get(source);
+  if (existing) {
+    return existing as T;
   }
-  const originalRead = source.read.bind(source);
-  source.read = () => adaptLegacySettingsText(originalRead());
-  wrappedSources.add(source);
-  return source;
+  const proxy = new Proxy(source, {
+    get(target, prop) {
+      if (prop === 'read') {
+        return () => adaptLegacySettingsText(target.read());
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  wrappedSources.set(source, proxy);
+  return proxy;
 }
 
 /**
