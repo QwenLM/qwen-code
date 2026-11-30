@@ -708,8 +708,7 @@ public class ManagedAgentService implements UserMessagePolicy {
             if (!workspace.canCreateSession()) {
                 throw new ManagedAgentException(403, "workspace_forbidden", "Workspace cannot be used.");
             }
-            String profile = store.creationToolProfile(tenantId, actorId, agentId, agentRevision,
-                    workspace.workspaceId(), requestedToolProfile);
+            String profile = store.creationToolProfile(tenantId, actorId, agentId, agentRevision, workspace.workspaceId());
             if (profile != null
                     && (WorkspaceToolProfiles.isPublicShell(profile) || WorkspaceToolProfiles.MCP.equals(profile))
                     && harness.supportsLifecycle(profile)

@@ -42,15 +42,13 @@ public interface SessionPolicyStore {
     public default boolean hasMcpServers(SessionRecord session) { return false; }
 
     /**
-     * Resolved tool profile for the extension defaults of a prospective
-     * workspace creation that requests {@code requestedProfile}, or null when
-     * the Workspace can never admit extension pins (external storage) or the
-     * create explicitly asked for an external profile. Read-only: takes no
-     * Workspace locks, so an omitted default selection keeps its tenant-scan
-     * lock order until admission.
+     * Resolved tool profile of a prospective workspace creation, or null when
+     * the Workspace can never admit extension pins (external storage).
+     * Read-only: takes no Workspace locks, so an omitted default selection
+     * keeps its tenant-scan lock order until admission.
      */
     public default String creationToolProfile(String tenantId, String actorId,
-            String agentId, String requestedRevision, String workspaceId, String requestedProfile) {
+            String agentId, String requestedRevision, String workspaceId) {
         return null;
     }
 
