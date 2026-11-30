@@ -2798,17 +2798,27 @@ export async function runHardwareRound({
   };
 }
 
-// `verify-pr-prepare.mjs` writes `pr.json` and `review-threads.json` into the
-// same host-held directory, so the snapshot beside the context is the default
-// source. Absent file -> null, and the checker then refuses merge-ready.
+// `verify-pr-prepare.mjs` writes `pr<N>.json` plus `pr<N>-review-threads.json`
+// into the same host-held directory; a caller may instead pass a context copied
+// beside a plain `review-threads.json`. Probe both names, preferring prepare's
+// own. Absent file -> null, and the checker then refuses merge-ready.
 export function defaultReviewThreadsPathForContext(contextPath) {
   if (typeof contextPath !== 'string' || contextPath.trim() === '') return null;
-  const sibling = join(dirname(resolve(contextPath)), 'review-threads.json');
-  try {
-    return lstatSync(sibling).isFile() ? sibling : null;
-  } catch {
-    return null;
+  const real = resolve(contextPath);
+  const dir = dirname(real);
+  const stem = basename(real).replace(/\.json$/i, '');
+  const candidates = [
+    join(dir, `${stem}-review-threads.json`),
+    join(dir, 'review-threads.json'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (lstatSync(candidate).isFile()) return candidate;
+    } catch {
+      // keep probing
+    }
   }
+  return null;
 }
 
 async function main(argv) {
@@ -2820,10 +2830,11 @@ async function main(argv) {
         '  node scripts/verify-pr-vm-runner.mjs run --config <host-run-config.json> [--review-threads <host-review-threads.json>]\n' +
         '\n' +
         'run: the final check needs the review snapshot whenever the host context\n' +
-        'records reviewSha256. It defaults to review-threads.json beside --context\n' +
-        '(where verify-pr-prepare.mjs writes it) and is hash-checked against that\n' +
-        'digest; --review-threads overrides the path. With no snapshot the round\n' +
-        'cannot claim merge-ready.\n',
+        'records reviewSha256. It defaults to pr<N>-review-threads.json beside\n' +
+        'pr<N>.json (the name verify-pr-prepare.mjs writes), falling back to a\n' +
+        'plain review-threads.json in the same directory, and is hash-checked\n' +
+        'against that digest; --review-threads overrides the path. With no\n' +
+        'snapshot the round cannot claim merge-ready.\n',
     );
     return 0;
   }

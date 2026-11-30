@@ -1881,7 +1881,9 @@ secondary claims. Budget by value:
    `merge-ready`, because the checker refuses a `not-measured` entry for it, so
    it competes for the same budget rather than getting whatever is left. Only
    **non-blocking** threads may be deferred, and the ones left unmeasured are
-   counted in the verdict line. Apply the exact same budget and `merge-ready` bar to
+   counted in the verdict line. Apply the exact same budget and `merge-ready` bar
+   to blocking formal review bodies in `reviewBodies`, each row keyed by the
+   review's own `url` (`pullrequestreview-…`), and to
    top-level blocking review comments in `review-threads.json`'s
    `issueComments` (`OWNER`, `MEMBER`, or `COLLABORATOR` comments tagged
    Critical, Blocker, P0, or P1, excluding only clean `merge-ready` /
@@ -3214,7 +3216,10 @@ the report what the count holds.
    `COLLABORATOR`. A standing change request's body or any formal review body
    that carries one of those blocking tags requires its own `reviewCoverage`
    entry and blocks `merge-ready` while `not-measured`; an untagged change
-   request still gets a row describing what it asks for. A resolved maintainer
+   request still gets a row describing what it asks for. A `DISMISSED` review
+   body is captured in the snapshot as context only and is **not** a blocking
+   item — the maintainer withdrew it, so no `reviewCoverage` row is owed for it.
+   A resolved maintainer
    thread whose blocking comment belongs to a standing `CHANGES_REQUESTED`
    review is reclassified as an **open** blocking item (and cannot use
    `no-defect-claimed` unless deduped against an already-verified blocker);
@@ -3262,12 +3267,11 @@ the report what the count holds.
    threads — list one row per distinct finding, measure each at the verified head, and
    rule out `merge-ready` (degrading to `inconclusive` when nothing else
    failed) if any remains `not measured`.
-   When `issueCommentCount > 100`, disclose under _Not covered_ that only the
-   latest 100 top-level comments were snapshotted (or record
-   `{ kind: "issueComments", detail }` in `assertions.json` `notCovered`), and
-   `verify-pr-check.mjs` refuses `merge-ready` if that disclosure (naming the
-   comments subject and 100-item bound) is omitted from _Not covered_,
-   allowing `merge-ready` once disclosed. Likewise, when `reviewCount > 100`
+   When `issueCommentCount > 100`, record
+   `{ kind: "issueComments", detail }` in `assertions.json` `notCovered` — that
+   structured entry is the only disclosure `verify-pr-check.mjs` reads, and it
+   refuses `merge-ready` without it. Also say it under _Not covered_ for the
+   reader; prose alone is advisory and never satisfies the gate. Likewise, when `reviewCount > 100`
    and fewer than 100 maintainer `reviewBodies` were returned (excess bot or
    empty-body reviews), disclose under _Not covered_ that only the latest 100
    formal reviews were snapshotted (or record `{ kind: "reviews", detail }` in

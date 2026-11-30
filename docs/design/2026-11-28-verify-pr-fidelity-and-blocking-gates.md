@@ -328,6 +328,16 @@ the certified head `2490bb3f` using real `e2fsprogs`:
     - Allow honest `not-measured` entries for non-blocking closed threads when a
       review snapshot is present (while still refusing any `reproduced` entry or
       any `not-measured` entry matching a blocking item).
+    - Treat a `DISMISSED` maintainer review body as snapshot context only, never
+      as a blocking item: the maintainer withdrew it, so no `reviewCoverage` row
+      is owed. `CHANGES_REQUESTED`, `COMMENTED` and `APPROVED` bodies still block.
+    - Accept the structured `assertions.json notCovered: [{ kind, detail }]`
+      entry as the **only** disclosure for a detected 100-item window truncation;
+      prose under _Not covered_ is advisory and never satisfies the gate.
+    - Refuse `merge-ready` when no host `--context` was supplied at all (no
+      review-coverage rule could run), when `boundary-gate.json` records
+      `uid: 0` without a `{ kind: "root-only", detail }` entry, and when an
+      extract-repack round has not declared all five `fidelityAxes` measured.
     - Refuse `no-defect-claimed` on every open blocking item unless `reason`
       explicitly cites a different blocking item in the same `reviewCoverage`
       ledger whose findings are all verified `not-reproduced` (deduping

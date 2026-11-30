@@ -2367,7 +2367,7 @@ describe('qwen-triage verify workflow', () => {
       'treat every remaining top-level comment tagged Critical, Blocker, P0, or P1 as an **open blocking review item** on par with open blocking review threads',
     );
     expect(flat).toContain(
-      'When `issueCommentCount > 100`, disclose under _Not covered_ that only the latest 100 top-level comments were snapshotted',
+      'When `issueCommentCount > 100`, record `{ kind: "issueComments", detail }` in `assertions.json` `notCovered`',
     );
   });
 
@@ -9011,11 +9011,34 @@ describe('qwen-triage verify publish fidelity', () => {
       writeFileSync(reportFile, '## real report\n');
       reportRemovedByHelper = false;
     }
+    // The publish lane now refuses merge-ready without a host context (R5-12),
+    // so every fidelity fixture must supply one. These cases assert headline
+    // formatting, so a deterministic review-state writer stands in for gh; the
+    // real sparse-checkout lib is exercised by the R2-3 binding test.
+    const reviewStateStub = join(dir, 'review-state-stub.mjs');
+    writeFileSync(
+      reviewStateStub,
+      [
+        "import { createHash } from 'node:crypto';",
+        "import { mkdirSync, writeFileSync } from 'node:fs';",
+        'const [outDir, repo, pr, head] = process.argv.slice(2);',
+        'mkdirSync(outDir, { recursive: true });',
+        "const rev = JSON.stringify({ threads: [], changeRequests: [], reviewCount: 0, reviewBodies: [], issueCommentCount: 0, issueComments: [] }, null, 2) + '\\n';",
+        "const revSha = createHash('sha256').update(rev).digest('hex');",
+        'writeFileSync(`${outDir}/review-threads.json`, rev);',
+        "writeFileSync(`${outDir}/review-threads.sha256`, revSha + '\\n');",
+        'const ctx = JSON.stringify({ repo, pr: Number(pr), headRefOid: head, reviewSha256: revSha }, null, 2) + String.fromCharCode(10);',
+        'writeFileSync(`${outDir}/pr.json`, ctx);',
+        "writeFileSync(`${outDir}/pr.sha256`, createHash('sha256').update(ctx).digest('hex') + '\\n');",
+      ].join('\n'),
+    );
     const res = spawnSync('bash', ['-c', publishScript()], {
       cwd: work,
       encoding: 'utf8',
       env: {
         ...process.env,
+        VERIFY_PR_REVIEW_STATE: reviewStateStub,
+        VERIFY_HEAD_OID: 'a'.repeat(40),
         PATH: `${dir}:${process.env.PATH}`,
         GH_STUB_OUT: out,
         GH_TOKEN: 'x',
@@ -10064,15 +10087,20 @@ describe('qwen-triage verify publish fidelity', () => {
   it('opens every terminal body with its header', () => {
     const dir = fixture();
     try {
-      const weak = [
+      // The shared fixture now pins VERIFY_HEAD_OID so the publish lane has a
+      // host context (R5-12); the pinned head therefore travels as its own
+      // header marker, ahead of the substantive marker.
+      const runMarks = [
         '<!-- qwen-triage:verify -->',
         '<!-- qwen-triage:verify-run=41 -->',
       ];
+      const pinnedHeadMark = `<!-- qwen-triage:verify-head=${'a'.repeat(40)} -->`;
+      const weak = [...runMarks, pinnedHeadMark];
       const strong = [...weak, '<!-- qwen-triage:verify-substantive -->'];
       // Every body a flaky verdict can reach is demoted, and its header says
       // so ahead of the substantive marker.
       const flakyMark = '<!-- qwen-triage:verify-flaky -->';
-      const flakyWeak = [...weak, flakyMark];
+      const flakyWeak = [...runMarks, flakyMark, pinnedHeadMark];
       const flakyStrong = [
         ...flakyWeak,
         '<!-- qwen-triage:verify-substantive -->',
@@ -10186,7 +10214,7 @@ describe('qwen-triage verify publish fidelity', () => {
         VERIFY_HEAD_OID: oid,
       });
       expect(withHead.split('\n\n')[0].split('\n')).toEqual([
-        ...weak,
+        ...runMarks,
         headMark,
         substantive,
       ]);
@@ -10198,7 +10226,8 @@ describe('qwen-triage verify publish fidelity', () => {
         VERIFY_HEAD_OID: oid,
       });
       expect(flakyWithHead.split('\n\n')[0].split('\n')).toEqual([
-        ...flakyWeak,
+        ...runMarks,
+        flakyMark,
         headMark,
         substantive,
       ]);
@@ -10212,7 +10241,12 @@ describe('qwen-triage verify publish fidelity', () => {
             AGENT_VERDICT: 'merge-ready',
             VERIFY_HEAD_OID: bad,
           });
-          expect(body.split('\n\n')[0].split('\n')).toEqual(strong);
+          // A malformed oid never becomes a marker, so this body carries the
+          // run marks and the substantive marker only.
+          expect(body.split('\n\n')[0].split('\n')).toEqual([
+            ...runMarks,
+            substantive,
+          ]);
         },
       );
       // A run whose artifact holds no report has no findings to keep.

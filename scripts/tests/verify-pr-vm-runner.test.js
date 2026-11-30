@@ -3176,6 +3176,12 @@ describe('R3-2: the review-snapshot requirement has a producer on the run path',
     const sibling = join(root, 'review-threads.json');
     writeFileSync(sibling, '{"threads":[]}\n');
     expect(defaultReviewThreadsPathForContext(ctxPath)).toBe(sibling);
+    // prepare writes pr<N>.json + pr<N>-review-threads.json; that name wins.
+    const numbered = join(root, 'pr18609.json');
+    writeFileSync(numbered, '{}\n');
+    const numberedSnap = join(root, 'pr18609-review-threads.json');
+    writeFileSync(numberedSnap, '{"threads":[]}\n');
+    expect(defaultReviewThreadsPathForContext(numbered)).toBe(numberedSnap);
     expect(defaultReviewThreadsPathForContext(null)).toBeNull();
     expect(defaultReviewThreadsPathForContext('')).toBeNull();
   });
@@ -3189,8 +3195,9 @@ describe('R3-2: the review-snapshot requirement has a producer on the run path',
       'run --config <host-run-config.json> [--review-threads',
     );
     expect(help.stdout).toContain(
-      'defaults to review-threads.json beside --context',
+      'defaults to pr<N>-review-threads.json beside',
     );
+    expect(help.stdout).toContain('plain review-threads.json in the same');
     const root = mkdtempSync(join(tmpdir(), 'qc-r32-cli-'));
     tmpDirs.push(root);
     const cfgPath = join(root, 'cfg.json');

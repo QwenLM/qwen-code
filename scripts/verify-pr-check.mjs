@@ -98,7 +98,7 @@ const BRACKET_BLOCKING_TAG_RE =
 const LINE_PREFIX_SOURCE = String.raw`^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:\[[ xX]\]\s+)?(?:#{1,6}\s+)?${LEADING_DECORATION_SOURCE}`;
 // Inline emphasis that can wrap a severity token: Markdown strong/emphasis/code
 // and the inline HTML emphasis tags GitHub renders.
-const SEVERITY_WORD = String.raw`(?:P0|P1|Critical|Blocker)`;
+const SEVERITY_WORD = String.raw`(?:P0\s*/\s*P1|P0|P1|Critical|Blocker)`;
 const EMPHASIS_PAIRS = [
   [String.raw`\*\*`, String.raw`\*\*`],
   ['__', '__'],
@@ -120,7 +120,7 @@ const LEADING_BRACKET_BLOCKING_TAG_RE = new RegExp(
 // `Approved — no [P1] issues remaining` reports the ABSENCE of blockers, while
 // a tag after an inline code span on the same line still names one.
 const NEGATED_TAG_CUE_RE =
-  /(?:\b(?:no|none|zero|without|neither|nor)\b|\bnot\b|\bn't\b|没有|无任何|无|不存在|未见)\s*(?:\*\*|__|\*|_)?\s*$/i;
+  /(?:\b(?:no|none|zero|without|neither|nor|cannot)\b|\bnot\b|\b\w+n['\u2019]t\b|没有|无任何|无|不存在|未见)\s*(?:\*\*|__|\*|_)?\s*(?:(?:any|more|further|remaining|left|open)\s+)*$/i;
 function hasUnnegatedInlineBlockingTag(line) {
   const re = new RegExp(BRACKET_BLOCKING_TAG_RE.source, 'giu');
   for (const m of line.matchAll(re)) {
@@ -137,7 +137,7 @@ const LEADING_BACKTICK_BRACKET_TAG_RE = new RegExp(
 );
 const LEADING_FORMATTED_BLOCKING_TAG_RE = new RegExp(
   `${LINE_PREFIX_SOURCE}(?:${EMPHASIS_PAIRS.map(
-    ([o, c]) => `${o}${SEVERITY_WORD}\\.?${c}`,
+    ([o, c]) => `${o}${LEADING_DECORATION_SOURCE}${SEVERITY_WORD}\\.?${c}`,
   ).join('|')})(?:\\s+\\S|\\s*[:：—–-])`,
   'iu',
 );
@@ -148,7 +148,7 @@ const LIST_P0_P1_TAG_RE = new RegExp(
 const TRANSLATION_SUMMARY_RE =
   /^\s*<summary>\s*(?:中文说明|中文|Chinese(?:\s+(?:summary|translation))?)\s*<\/summary>\s*$/i;
 const LINE_LEADING_BLOCKING_TAG_RE = new RegExp(
-  `${LINE_PREFIX_SOURCE}(?:${EMPHASIS_OPEN_SOURCE}(?:P0|P1)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–-]|$|\\(|（)|\\.\\s+\\S)|${EMPHASIS_OPEN_SOURCE}(?:Critical|Blocker|Blockers)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–-]|$|\\(|（)))`,
+  `${LINE_PREFIX_SOURCE}(?:${EMPHASIS_OPEN_SOURCE}(?:P0\\s*/\\s*P1|P0|P1)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–-]|$|\\(|（)|\\.\\s+\\S)|${EMPHASIS_OPEN_SOURCE}(?:Critical|Blocker|Blockers)(?:\\*\\*|__|${'`'}|\\*)?(?:\\s*(?:[:：—–-]|$|\\(|（)))`,
   'iu',
 );
 const BLOCKING_SECTION_HEADING_RE = new RegExp(
@@ -240,7 +240,7 @@ const TABLE_SEPARATOR_CELL_RE = /^:?-{1,}:?$/;
 const REVIEW_ANCHOR_TOKEN_RE =
   /(?:issuecomment-|discussion_r|pullrequestreview-)\d+/g;
 const PASTED_CHECKER_ERROR_LINE_RE =
-  /^\s*(?:>\s*)*(?:(?:error|warn)\s+)?(?:report\.md does not reference verified blocking|comment\.md does not reference verified blocking|merge-ready omits (?:open|resolved) blocking|merge-ready with blocking review item|merge-ready cannot dismiss (?:open|resolved) blocking|assertions\.json reviewCoverage omits (?:open|resolved) blocking)/i;
+  /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)?(?:(?:error|warn)\s+)?(?:report\.md does not reference verified blocking|comment\.md does not reference verified blocking|merge-ready omits (?:open|resolved) blocking|merge-ready with blocking review item|merge-ready cannot dismiss (?:open|resolved) blocking|assertions\.json reviewCoverage omits (?:open|resolved) blocking)/i;
 // Project-wide test/build/lint commands without a specific file target: kept in
 // `descriptionTokens` so two defects naming DIFFERENT broken commands still
 // conflict, while Pass-1 bilingual merging requires at least one non-generic
@@ -2021,6 +2021,7 @@ function scanMarkdownVisibility(body) {
   let fenceChar = null;
   let fenceLen = 0;
   let fenceQuoted = false;
+  let fenceListIndent = null;
   let inBlockComment = false;
   let inInlineComment = false;
   // CommonMark §4.4 + §5.2 state for indented code blocks:
@@ -2126,6 +2127,20 @@ function scanMarkdownVisibility(body) {
       continue;
     }
 
+    // A fence opened as a list item's first child ends when a sibling item at
+    // the same (or shallower) indent starts: `- ``` ` must not hide the rest of
+    // the list, which is how a following `- P0: …` blocker disappeared.
+    if (fenceChar !== null && fenceListIndent !== null && !inInlineComment) {
+      const sibling = LIST_ITEM_RE.exec(line);
+      if (sibling && lineIndentWidth(sibling[1]) <= fenceListIndent) {
+        fenceChar = null;
+        fenceLen = 0;
+        fenceQuoted = false;
+        fenceListIndent = null;
+        prevLineKind = 'block-end';
+      }
+    }
+
     if (!inInlineComment) {
       // CommonMark §4.5 & §5.2: a fenced code block opens at 0..3 spaces past
       // the active container content column (never at 4+ spaces after a
@@ -2164,6 +2179,9 @@ function scanMarkdownVisibility(body) {
             fenceChar = marker[0];
             fenceLen = marker.length;
             fenceQuoted = prefix.includes('>');
+            fenceListIndent = isListFence
+              ? lineIndentWidth(/^([ \t]*)/.exec(fenceMatch[2])?.[1] ?? '')
+              : null;
             lines.push(line);
             fenced.push(true);
             prevQuoted = curQuoted;
@@ -2178,6 +2196,7 @@ function scanMarkdownVisibility(body) {
           fenceChar = null;
           fenceLen = 0;
           fenceQuoted = false;
+          fenceListIndent = null;
           lines.push(line);
           fenced.push(true);
           prevLineKind = 'block-end';
@@ -2299,7 +2318,7 @@ function scanMarkdownVisibility(body) {
     }
     prevQuoted = curQuoted;
   }
-  return { lines, fenced, visibleText: lines.join('\n') };
+  return { lines, fenced };
 }
 
 function countDetailsTagDelta(unquotedLine) {
@@ -3031,16 +3050,13 @@ function extractBlockingFindingsFromSection(
           isDispositionTable && !hasInlineTagInRow && rowStatusTerminal;
         const isPureCountSummaryRow =
           rowHasCountValues && !hasDescriptionCell && !hasInlineTagInRow;
-        // A breakdown row that reports a zero anywhere (`| P1 | 0 | 2 |`) does
-        // not state an open blocker: without prose the checker cannot tell which
-        // column counts open items, so it must not invent a finding from it. An
-        // all-nonzero count row stays a blocking inventory (fail-closed).
+        // The first count column is the open count: `| P1 | 0 | 2 |` states zero
+        // open P1s, while `| P1 | 1 | 0 |` states one. Later columns are other
+        // dispositions and must not silence the open count.
         const isZeroCountSummary =
           isPureCountSummaryRow &&
-          nonSeverityCellIndices.some((idx) =>
-            ZERO_OR_NONE_CELL_RE.test(
-              normalizeTableCellToken(cells[idx] ?? ''),
-            ),
+          ZERO_OR_NONE_CELL_RE.test(
+            normalizeTableCellToken(cells[nonSeverityCellIndices[0]] ?? ''),
           );
         if (
           !isResolvedStatusRow &&
@@ -3528,6 +3544,16 @@ function extractBlockingFindingsFromSection(
     // 3. Inline / bulleted / numbered / heading blocking line.
     if (isStandaloneBlockingLine(line)) {
       const isList = LIST_ITEM_RE.test(line);
+      // One item per blocking tag on the line: `- [P1] A. [P1] B.` states two
+      // blockers, and a single record would let one citation cover both.
+      const tagCount = Math.max(
+        1,
+        (
+          normalizeFullwidthSeverity(stripInlineCodeSpans(line)).match(
+            new RegExp(BRACKET_BLOCKING_TAG_RE.source, 'giu'),
+          ) ?? []
+        ).length,
+      );
       if (
         isList ||
         (stripLeadingSeverity(line) === '' &&
@@ -3536,14 +3562,18 @@ function extractBlockingFindingsFromSection(
         const { itemLines, endIdx } = collectIndentedContinuationLines(i, {
           isList,
         });
-        findings.push(
-          buildFindingRecord(itemLines.join('\n'), {
-            excerptLine: formatMultiLineExcerpt(itemLines),
-          }),
-        );
+        for (let k = 0; k < tagCount; k++) {
+          findings.push(
+            buildFindingRecord(itemLines.join('\n'), {
+              excerptLine: formatMultiLineExcerpt(itemLines),
+            }),
+          );
+        }
         i = endIdx - 1;
       } else {
-        findings.push(buildFindingRecord(normalizedLine));
+        for (let k = 0; k < tagCount; k++) {
+          findings.push(buildFindingRecord(normalizedLine));
+        }
       }
     }
   }
@@ -4250,6 +4280,10 @@ function mergeBilingualFindings(mainFindings, translationFindings) {
         const t = translationFindings[tIdx];
         if (!severitiesCompatible(m, t)) continue;
         if (findingsExplicitlyConflict(m, t)) continue;
+        // Positional pairing needs positive evidence on BOTH sides. When one
+        // side names technical tokens and the other names none, the token-less
+        // item is an independent prose blocker, not this item's translation.
+        if (m.tokens.size > 0 !== t.tokens.size > 0) continue;
         if (
           m.tokens.size > 0 &&
           t.tokens.size > 0 &&
@@ -4328,7 +4362,8 @@ export function hasBlockingSeverityTag(body) {
 }
 
 function isIgnoredTopLevelReviewComment(comment) {
-  const body = normalizeNewlines(comment?.body ?? '');
+  const body =
+    typeof comment?.body === 'string' ? normalizeNewlines(comment.body) : '';
   const rawLines = body.split('\n');
   let cursor = 0;
   let hasVerifyHeader = false;
@@ -4868,7 +4903,7 @@ const STARTS_NEW_FINDING_PHRASE_RE =
 // A findings phrase bound to the FOLLOWING anchor by `of` / `见` belongs to that
 // anchor, not to the one before it.
 const FINDINGS_PHRASE_BOUND_FORWARD_RE =
-  /(?:\b(?:and|&)\s+)?(?:\b(?:findings?|items?|points?|issues?)\b|(?:第|发现|问题|阻塞项|缺陷))[^]*?(?:\bof|见|参见|另见|參見|另請參見)\s*$/i;
+  /(?:\b(?:and|&)\s+)?(?:\b(?:findings?|items?|points?|issues?)\b|(?:第|发现|问题|阻塞项|缺陷))[^]*?(?:\bof|见|参见|另见|參見|另請參見)\b[^]*?$/i;
 
 function splitTopLevelCommasPreservingAnchors(
   text,
@@ -5047,12 +5082,19 @@ function scopedCitationBlockForLine(
       // announces its OWN finding numbers opens a sibling finding section and
       // must close this one — otherwise `### Finding 1 of 2 — A` absorbs the
       // `#### Finding 2 of 2` below it and credits A with finding 2.
-      if (
-        nextHeading &&
-        (nextHeading[1].length <= level ||
-          extractReferencedFindingIntervals(next).length > 0)
-      ) {
-        break;
+      if (nextHeading) {
+        if (nextHeading[1].length <= level) break;
+        const nextClaimsNumbers =
+          extractReferencedFindingIntervals(next).length > 0;
+        const thisClaimsNumbers =
+          extractReferencedFindingIntervals(line).length > 0;
+        if (
+          nextClaimsNumbers &&
+          (thisClaimsNumbers ||
+            lineMentionsOtherReviewAnchor(next, ownTokens, knownReviewIds))
+        ) {
+          break;
+        }
       }
       if (lineMentionsOtherReviewAnchor(next, ownTokens, knownReviewIds)) break;
       block.push(next);
@@ -5525,6 +5567,7 @@ export function checkArtifacts({
   let ledgerPresent = false;
   let reviewCoverage = undefined;
   let notCoveredEntries = null;
+  let fidelityAxes = null;
   if (files.assertions && files.assertions.trim() !== '') {
     let parsed;
     let parsedOk = true;
@@ -5548,6 +5591,9 @@ export function checkArtifacts({
       reviewCoverage = parsed.reviewCoverage;
       if (Array.isArray(parsed.notCovered)) {
         notCoveredEntries = parsed.notCovered;
+      }
+      if (Array.isArray(parsed.fidelityAxes)) {
+        fidelityAxes = parsed.fidelityAxes;
       }
       const fields = ['pass', 'fail', 'total'];
       const valid = fields.every(
@@ -5669,6 +5715,14 @@ export function checkArtifacts({
       'merge-ready is not allowed when host --context recorded reviewSha256=null (review snapshot fetch failed): re-run prepare to capture review state or degrade verdict to inconclusive',
     );
   }
+  // The publish lane is the surface that turns a verdict into a published
+  // "verified" claim, so it must never run without the host context that makes
+  // the review-coverage rules fire. Other invocations stay advisory.
+  if (publishLane && !hasHostContext && verdict === 'merge-ready') {
+    errors.push(
+      'merge-ready on the publish lane requires a host --context snapshot: without it no review-coverage rule can run, so the round cannot be published as verified',
+    );
+  }
   if (hasHostContext && expectedReviewSha256 === undefined) {
     const legacyMsg =
       'the bound host --context snapshot predates reviewSha256: re-run verify-pr-prepare.mjs to bind the review snapshot digest';
@@ -5786,13 +5840,19 @@ export function checkArtifacts({
         for (const wt of reviewCheck.windowTruncations) {
           const msg = `--review-threads snapshot is truncated (${wt.message})`;
           warnings.push(msg);
-          if (
+          // Prose co-occurrence certifies nothing: an unrelated "2000-line log"
+          // bullet mentions a subject, `100` and `truncation` too. Only the
+          // structured entry is authoritative; prose is advisory.
+          if (verdict === 'merge-ready' && !structuredHasKind(wt.kind)) {
+            errors.push(
+              `merge-ready requires { kind: "${wt.kind}", detail } in assertions.json notCovered for the detected window truncation: ${msg}`,
+            );
+          } else if (
             verdict === 'merge-ready' &&
-            !structuredHasKind(wt.kind) &&
             !proseDisclosesKind(wt.kind)
           ) {
-            errors.push(
-              `merge-ready requires disclosing under Not covered (naming the ${wt.kind} subject and 100-item window, or recording { kind: "${wt.kind}", detail } in assertions.json notCovered) that ${msg}`,
+            warnings.push(
+              `the Not covered section does not name the ${wt.kind} window in prose; the structured notCovered entry is what the gate reads`,
             );
           }
         }
@@ -5962,17 +6022,68 @@ export function checkArtifacts({
   ) {
     try {
       const parsedGate = JSON.parse(files.boundaryGate);
-      if (
-        isPlainObject(parsedGate) &&
-        parsedGate.gate !== 'ci-lane' &&
-        parsedGate.uid === 0
-      ) {
+      // Root execution is a gap on EVERY lane, the CI lane included: it is the
+      // lane that publishes the claim, so exempting it would hide exactly the
+      // ownership paths this gate family exists to prove.
+      if (isPlainObject(parsedGate) && parsedGate.uid === 0) {
         warnings.push(
           'boundary-gate.json records uid=0 (root) inside the verification container: root bypasses non-root permission, chown, and ownership-warning code paths (such as debugfs rdump ownership warnings); run the container with --user "$(id -u):$(id -g)" or explicitly exercise non-root paths and record any root-only coverage under Not covered',
         );
+        // Root execution stays permitted (documented non-goal), but it silently
+        // skips the ownership paths this PR family exists to prove, so the round
+        // must declare that gap structurally before it can be merge-ready.
+        const rootOnlyDeclared =
+          Array.isArray(notCoveredEntries) &&
+          notCoveredEntries.some(
+            (e) =>
+              e &&
+              typeof e === 'object' &&
+              e.kind === 'root-only' &&
+              typeof e.detail === 'string' &&
+              e.detail.trim() !== '',
+          );
+        if (verdict === 'merge-ready' && !rootOnlyDeclared) {
+          errors.push(
+            'merge-ready with boundary-gate.json uid=0 requires { kind: "root-only", detail } in assertions.json notCovered: root skips the non-root permission, chown and ownership-warning paths, so the round must declare which of them it did not exercise',
+          );
+        }
       }
     } catch {
       // Malformed boundary-gate.json is reported by checkBoundary above.
+    }
+  }
+
+  // An extract-repack round proves image fidelity, so its five axes are the
+  // claim, not optional breadth: leaving one under Not covered certifies the
+  // FIFO / hard-link / xattr loss this gate family exists to catch (#18581).
+  const FIDELITY_AXES = [
+    'file-type',
+    'inode-topology',
+    'metadata',
+    'content',
+    'sparse-layout',
+  ];
+  if (
+    verdict === 'merge-ready' &&
+    typeof readableReportText === 'string' &&
+    /extract[- ]repack|rdump[\s\S]{0,80}repack/i.test(readableReportText)
+  ) {
+    const declared = new Set(
+      (Array.isArray(fidelityAxes) ? fidelityAxes : [])
+        .filter(
+          (a) =>
+            a &&
+            typeof a === 'object' &&
+            typeof a.axis === 'string' &&
+            a.measured === true,
+        )
+        .map((a) => a.axis.trim().toLowerCase()),
+    );
+    const missing = FIDELITY_AXES.filter((a) => !declared.has(a));
+    if (missing.length > 0) {
+      errors.push(
+        `merge-ready on an extract-repack round requires assertions.json fidelityAxes to declare every axis measured; missing: ${missing.join(', ')} (expected ${FIDELITY_AXES.join(', ')})`,
+      );
     }
   }
 

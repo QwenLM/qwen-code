@@ -7064,6 +7064,13 @@ jobs:
               ROUND_CHECK="$(run_artifact_check "$ROUND_DIR_PROBE" "$ROUND_VERDICT")"
               if [ "$ROUND_CHECK" != 'ok' ]; then
                 ROUND_VERDICT_UNTRUSTED="check-$ROUND_CHECK"
+                # A round is judged against a snapshot fetched at publish time.
+                # When the PR gained review items after the round started, the
+                # artifacts are fine and the review state moved: say so instead
+                # of reporting a correct round as broken.
+                if [ "$ROUND_CHECK" = 'refused' ] && [ "$(node "${VERIFY_PR_REVIEW_STATE:-scripts/lib/verify-pr-review-state.js}" --advanced "$ROUND_DIR_PROBE" "${RUNNER_TEMP:-/tmp}/verify-publish-context/review-threads.sha256" 2>/dev/null || true)" = 'yes' ]; then
+                  ROUND_VERDICT_UNTRUSTED='review-state-advanced'
+                fi
                 ROUND_VERDICT=''
               fi
             fi
@@ -7078,6 +7085,8 @@ jobs:
             printf 'The verification round did produce a report before the job ended'
             if [ -n "$ROUND_VERDICT" ]; then
               printf ' (agent verdict: `%s`)' "$ROUND_VERDICT"
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'review-state-advanced' ]; then
+              printf '. The PR gained blocking review items after this round started: its artifacts are consistent, but a fresh round is required'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-refused' ]; then
               printf '. The agent reported a verdict, but its artifacts fail the consistency check (`verify-pr-check.mjs`), so that verdict was not trusted — the workflow run log lists the errors'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-error' ]; then
@@ -7094,6 +7103,8 @@ jobs:
             printf '验证轮次在作业结束前已生成报告'
             if [ -n "$ROUND_VERDICT" ]; then
               printf '（agent 判定：`%s`）' "$ROUND_VERDICT"
+            elif [ "$ROUND_VERDICT_UNTRUSTED" = 'review-state-advanced' ]; then
+              printf '. The PR gained blocking review items after this round started: its artifacts are consistent, but a fresh round is required'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-refused' ]; then
               printf '。agent 给出了判定，但其产物未通过一致性检查（`verify-pr-check.mjs`），因此该判定未被采信——检查的错误见工作流运行日志'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-error' ]; then

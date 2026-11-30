@@ -69,6 +69,29 @@ const GATE_RECORD = JSON.stringify({
   credentialFree: true,
   nonceSha256: NONCE_SHA256,
 });
+// The publish lane now requires a host context (R5-12), so a ci-lane acceptance
+// fixture must supply one alongside the record it is actually testing.
+function publishLaneContextArgs() {
+  const hostDir = mkdtempSync(join(tmpdir(), 'verify-pr-publish-ctx-'));
+  tmpDirs.push(hostDir);
+  const rev = writeEmptyReviewBinding(hostDir);
+  const text = JSON.stringify({
+    repo: 'QwenLM/qwen-code',
+    pr: 18609,
+    headRefOid: HEAD,
+    reviewSha256: rev.reviewSha256,
+  });
+  const ctx = join(hostDir, 'pr.json');
+  writeFileSync(ctx, text);
+  return [
+    '--context',
+    ctx,
+    '--context-sha256',
+    createHash('sha256').update(text).digest('hex'),
+    ...rev.reviewArgs,
+  ];
+}
+
 const APPROVAL =
   'https://github.com/QwenLM/qwen-code/pull/17185#issuecomment-1234567890';
 const EMPTY_REVIEW_TEXT = JSON.stringify({
@@ -1249,7 +1272,7 @@ describe.skipIf(process.platform === 'win32')('check (CLI)', () => {
     expect(local.stdout).toMatch(/does not record a passed isolation gate/);
     const publish = spawnSync(
       process.execPath,
-      [SCRIPT, '--publish-lane', dir],
+      [SCRIPT, '--publish-lane', ...publishLaneContextArgs(), dir],
       { encoding: 'utf8', env: { ...process.env, QWEN_VERIFY_CONTEXT: '' } },
     );
     expect(publish.status).toBe(0);
@@ -3645,10 +3668,14 @@ describe('containerNonceErrors (R16-1 / D17-1 / D17-2)', () => {
       }),
     );
     rmSync(join(dir, 'harness.log'));
-    const res = spawnSync(process.execPath, [SCRIPT, '--publish-lane', dir], {
-      encoding: 'utf8',
-      env: { ...process.env, QWEN_VERIFY_CONTEXT: '' },
-    });
+    const res = spawnSync(
+      process.execPath,
+      [SCRIPT, '--publish-lane', ...publishLaneContextArgs(), dir],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, QWEN_VERIFY_CONTEXT: '' },
+      },
+    );
     expect(res.status).toBe(0);
   });
 
@@ -6863,7 +6890,7 @@ describe('container boundary-gate.json uid check and --review-threads blocking-r
       evidence: ['01-ab.png'],
       expectedHead: HEAD_OID,
     });
-    expect(asRoot.errors).toEqual([]);
+    expect(asRoot.errors.join('\n')).toMatch(/root-only/);
     expect(
       asRoot.warnings.some((w) =>
         w.includes('boundary-gate.json records uid=0 (root)'),
@@ -11029,7 +11056,7 @@ describe('review 6104037283 (R2-1, R2-4, R2-5, R1-1/3/4/5/10/12) witnesses', () 
       reviewThreadsText: excessBotReviews,
     });
     expect(res150Undisclosed.errors.length).toBeGreaterThan(0);
-    expect(res150Undisclosed.errors.join('\n')).toMatch(/Not covered/);
+    expect(res150Undisclosed.errors.join('\n')).toMatch(/notCovered/);
     expect(res150Undisclosed.warnings.join('\n')).toMatch(/reviews truncated/);
 
     const res150Disclosed = checkArtifacts({
@@ -11039,7 +11066,8 @@ describe('review 6104037283 (R2-1, R2-4, R2-5, R1-1/3/4/5/10/12) witnesses', () 
       evidence: ['01-ab.png'],
       reviewThreadsText: excessBotReviews,
     });
-    expect(res150Disclosed.errors).toEqual([]);
+    // R2-4 (round 5): prose alone is advisory; only the structured entry passes.
+    expect(res150Disclosed.errors.join('\n')).toMatch(/notCovered/);
     expect(res150Disclosed.warnings.join('\n')).toMatch(/reviews truncated/);
 
     const res150Structured = checkArtifacts({
@@ -11076,7 +11104,7 @@ describe('review 6104037283 (R2-1, R2-4, R2-5, R1-1/3/4/5/10/12) witnesses', () 
       reviewThreadsText: issue104,
     });
     expect(res104Undisclosed.errors.length).toBeGreaterThan(0);
-    expect(res104Undisclosed.errors.join('\n')).toMatch(/Not covered/);
+    expect(res104Undisclosed.errors.join('\n')).toMatch(/notCovered/);
 
     const res104Elsewhere = checkArtifacts({
       files: validFiles({
@@ -11086,7 +11114,7 @@ describe('review 6104037283 (R2-1, R2-4, R2-5, R1-1/3/4/5/10/12) witnesses', () 
       reviewThreadsText: issue104,
     });
     expect(res104Elsewhere.errors.length).toBeGreaterThan(0);
-    expect(res104Elsewhere.errors.join('\n')).toMatch(/Not covered/);
+    expect(res104Elsewhere.errors.join('\n')).toMatch(/notCovered/);
 
     const res104Disclosed = checkArtifacts({
       files: validFiles({
@@ -11095,7 +11123,8 @@ describe('review 6104037283 (R2-1, R2-4, R2-5, R1-1/3/4/5/10/12) witnesses', () 
       evidence: ['01-ab.png'],
       reviewThreadsText: issue104,
     });
-    expect(res104Disclosed.errors).toEqual([]);
+    // R2-4 (round 5): prose alone is advisory; the structured entry below passes.
+    expect(res104Disclosed.errors.join('\n')).toMatch(/notCovered/);
 
     // 3. Per-thread commentCount > comments.length -> hard refusal (degrade to inconclusive, no unsatisfiable paginated-audit prompt).
     const threadTrunc = JSON.stringify({
@@ -11447,9 +11476,10 @@ describe('review 6105497074 (R3-2, R1-1/4/5, R2-4, R3-4/5/6) witnesses', () => {
       reviewThreadsText: issue104,
     });
     expect(unrelatedTrunc.errors.length).toBeGreaterThan(0);
-    expect(unrelatedTrunc.errors.join('\n')).toMatch(/Not covered/);
+    expect(unrelatedTrunc.errors.join('\n')).toMatch(/notCovered/);
 
-    // Real disclosure under a nested `### Review threads` subheading inside `## Not covered` passes!
+    // A nested `### Review threads` subheading is still parsed, but prose alone
+    // no longer satisfies the gate (R2-4, round 5).
     const nestedDisclosure = checkArtifacts({
       files: validFiles({
         report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Not covered\n\n### Review threads\n\nOnly the latest 100 top-level comments were snapshotted (104 total).\n\n## Methodology\n\n**Boundary.** Container.\n`,
@@ -11457,7 +11487,7 @@ describe('review 6105497074 (R3-2, R1-1/4/5, R2-4, R3-4/5/6) witnesses', () => {
       evidence: ['01-ab.png'],
       reviewThreadsText: issue104,
     });
-    expect(nestedDisclosure.errors).toEqual([]);
+    expect(nestedDisclosure.errors.join('\n')).toMatch(/notCovered/);
 
     // R3-4: dates (`20251129`), build numbers (`12345678`), and hex-alphabet
     // words (`defaced`) must NOT satisfy the resolved-thread resolving-commit OID guard.
@@ -11782,12 +11812,14 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
       withNotCovered(
         '- The 100-line fixture and the reviewer comments it carried were re-verified by hand.',
       ).errors.join('\n'),
-    ).toMatch(/Not covered/);
+    ).toMatch(/notCovered/);
+    // R2-4 (round 5): prose alone no longer satisfies the gate; the structured
+    // notCovered entry is authoritative.
     expect(
       withNotCovered(
         'Only the latest 100 top-level comments were snapshotted (104 total).',
-      ).errors,
-    ).toEqual([]);
+      ).errors.join('\n'),
+    ).toMatch(/notCovered/);
     expect(
       checkArtifacts({
         files: passingFiles({
@@ -11805,6 +11837,8 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
         }),
         evidence: ['01-ab.png'],
         publishLane: true,
+        hasHostContext: true,
+        expectedReviewSha256: createHash('sha256').update(rev).digest('hex'),
         reviewThreadsText: rev,
       }).errors,
     ).toEqual([]);
@@ -11817,9 +11851,19 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
         checkArtifacts({
           files: passingFiles({
             report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n${header}\n\nOnly the latest 100 top-level comments were snapshotted (104 total).\n\n## Methodology\n\n**Boundary.** Container.\n`,
+            assertions: JSON.stringify({
+              pass: 4,
+              fail: 0,
+              total: 4,
+              notCovered: [
+                { kind: 'issueComments', detail: '104 comments; latest 100' },
+              ],
+            }),
           }),
           evidence: ['01-ab.png'],
           publishLane: true,
+          hasHostContext: true,
+          expectedReviewSha256: createHash('sha256').update(rev).digest('hex'),
           reviewThreadsText: rev,
         }).errors,
         header,
@@ -11850,6 +11894,8 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
     });
     const withReason = (reason) =>
       checkArtifacts({
+        hasHostContext: true,
+        expectedReviewSha256: createHash('sha256').update(rev).digest('hex'),
         files: passingFiles({
           assertions: JSON.stringify({
             pass: 4,
@@ -11871,5 +11917,266 @@ describe('review 6107622626 (R1-1/R1-4/R1-5/R2-4/R4-1/R3-10/R4-6) witnesses', ()
       );
     }
     expect(withReason('resolved in commit deadbeef1').errors).toEqual([]);
+  });
+});
+
+describe('review 6111651489 (round 5) witnesses', () => {
+  const HEAD_OID = 'a'.repeat(40);
+  const A =
+    'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7240861153';
+  const B =
+    'https://github.com/QwenLM/qwen-code/pull/18609#issuecomment-7241663536';
+  const fold = (en, zh) =>
+    en +
+    '\n\n<details>\n<summary>中文说明</summary>\n\n' +
+    zh +
+    '\n\n</details>';
+  const files = (over = {}) => ({
+    report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container.\n`,
+    verdict: 'merge-ready\n',
+    assertions: JSON.stringify({ pass: 4, fail: 0, total: 4 }),
+    boundary: JSON.stringify({ mode: 'container', detail: 'docker uid=1000' }),
+    boundaryGate: JSON.stringify({ gate: 'ci-lane', passed: true }),
+    ...over,
+  });
+  const rev = (o = {}) =>
+    JSON.stringify({
+      threads: [],
+      changeRequests: [],
+      reviewCount: 0,
+      reviewBodies: [],
+      issueCommentCount: 0,
+      issueComments: [],
+      ...o,
+    });
+  const REV104 = rev({ issueCommentCount: 104 });
+  const CTX = {
+    hasHostContext: true,
+    expectedReviewSha256: createHash('sha256').update(REV104).digest('hex'),
+    reviewThreadsText: REV104,
+  };
+
+  it('R1-1: emphasis-wrapped decoration, P0/P1, open-count rows, list fences and per-tag counting', () => {
+    expect(
+      extractBlockingFindings('1. **🔴 Critical** export drops notes on retry')
+        .length,
+    ).toBe(1);
+    expect(extractBlockingFindings('P0/P1: data loss on resume').length).toBe(
+      1,
+    );
+    expect(
+      extractBlockingFindings(
+        '| Severity | Open | Fixed |\n| --- | --- | --- |\n| P1 | 1 | 0 |',
+      ).length,
+    ).toBe(1);
+    expect(
+      extractBlockingFindings(
+        '| Severity | Open | Fixed |\n| --- | --- | --- |\n| P1 | 0 | 2 |',
+      ).length,
+    ).toBe(0);
+    expect(
+      extractBlockingFindings('- ```\n- P0: the guard is missing.').length,
+    ).toBe(1);
+    expect(extractBlockingFindings('- [P1] A. [P1] B.').length).toBe(2);
+    // pinned negatives stay green
+    expect(extractBlockingFindings('### Critical (0)').length).toBe(0);
+    expect(extractBlockingFindings('**Blockers**: None').length).toBe(0);
+    expect(extractBlockingFindings('| Critical | 0 |').length).toBe(0);
+    expect(extractBlockingFindings('- P2 minor nit').length).toBe(0);
+  });
+
+  it('R1-4: prose-bound phrases, bulleted pastes and nested per-finding sections', () => {
+    const bound = `${A} does not restate findings 1 and 2 of the comment at ${B}.`;
+    expect(reportMentionsReviewFinding(bound, A, 2, 2)).toBe(false);
+    expect(reportMentionsReviewFinding(bound, B, 2, 2)).toBe(true);
+    expect(
+      reportMentionsReviewFinding(
+        `- report.md does not reference verified blocking issue-comment ${A} (finding 2 of 2)`,
+        A,
+        2,
+        2,
+      ),
+    ).toBe(false);
+    const nested = `#### [comment A](${A})\n##### Finding 1 of 2\nok\n##### Finding 2 of 2\nok\n`;
+    expect(reportMentionsReviewFinding(nested, A, 1, 2)).toBe(true);
+    expect(reportMentionsReviewFinding(nested, A, 2, 2)).toBe(true);
+    // a section that already claims numbers still closes at a sibling claim
+    expect(
+      reportMentionsReviewFinding(
+        `### Finding 1 of 2 — ${A}\n#### Finding 2 of 2 — other\n${B}\n`,
+        A,
+        2,
+        2,
+      ),
+    ).toBe(false);
+    expect(
+      reportMentionsReviewFinding(
+        `${A} findings 1 and 2. ${B} finding 1.`,
+        A,
+        2,
+        2,
+      ),
+    ).toBe(true);
+  });
+
+  it('R2-4: only the structured notCovered entry discloses a window truncation', () => {
+    const prose = (s) =>
+      checkArtifacts({
+        ...CTX,
+        files: files({
+          report: `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Not covered\n\n${s}\n\n## Methodology\n\n**Boundary.** Container.\n`,
+        }),
+        evidence: ['01.png'],
+        publishLane: true,
+      });
+    expect(
+      prose(
+        '- Harness log output beyond the 2000-line truncation was not re-read; the 100 comment IDs it printed were verified.',
+      ).errors.join('\n'),
+    ).toMatch(/notCovered/);
+    expect(
+      prose(
+        'Only the latest 100 top-level comments were snapshotted (104 total).',
+      ).errors.join('\n'),
+    ).toMatch(/notCovered/);
+    expect(
+      checkArtifacts({
+        ...CTX,
+        files: files({
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            notCovered: [
+              {
+                kind: 'issueComments',
+                detail: '104 comments; latest 100 only',
+              },
+            ],
+          }),
+        }),
+        evidence: ['01.png'],
+        publishLane: true,
+      }).errors,
+    ).toEqual([]);
+  });
+
+  it('R1-5: an equal-count fold never absorbs a token-less prose blocker', () => {
+    expect(
+      extractBlockingFindings(
+        fold(
+          '- **[P1]** retries in `payments.ts` double-charge the customer.\n- **[P1]** retries in `orders.ts` lose the receipt.',
+          '- **[P1]** `orders.ts` 重试丢收据。\n- **[P1]** 重试导入会重复创建订单。',
+        ),
+      ).length,
+    ).toBe(3);
+  });
+
+  it('R5-5: a non-string snapshot body fails closed instead of throwing', () => {
+    expect(() =>
+      extractBlockingReviewItems({
+        threads: [],
+        changeRequests: [],
+        reviewCount: 0,
+        reviewBodies: [],
+        issueCommentCount: 1,
+        issueComments: [{ url: A, association: 'MEMBER', body: 42 }],
+      }),
+    ).not.toThrow();
+  });
+
+  it('R5-6: a contraction negation is recognised like the spelled-out form', () => {
+    for (const body of [
+      "Approved — there isn't any [P1] issue remaining, nice work.",
+      'Approved — there is no [P1] issue remaining, nice work.',
+      'Approved — there are not any [P1] issues remaining.',
+    ]) {
+      expect(extractBlockingFindings(body).length, body).toBe(0);
+    }
+    expect(
+      extractBlockingFindings('**[P1]** no cache invalidation').length,
+    ).toBe(1);
+  });
+
+  it('R5-12: merge-ready without a host context is refused', () => {
+    const res = checkArtifacts({
+      files: files(),
+      evidence: ['01.png'],
+      publishLane: true,
+    });
+    expect(res.errors.join('\n')).toMatch(
+      /publish lane requires a host --context snapshot/,
+    );
+  });
+
+  it('R5-10: uid=0 needs a structured root-only disclosure', () => {
+    const CLEAN = {
+      hasHostContext: true,
+      expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
+      reviewThreadsText: rev(),
+    };
+    const gate0 = JSON.stringify({ gate: 'ci-lane', passed: true, uid: 0 });
+    const base = {
+      ...CLEAN,
+      publishLane: true,
+      files: files({ boundaryGate: gate0 }),
+      evidence: ['01.png'],
+    };
+    expect(checkArtifacts(base).errors.join('\n')).toMatch(/root-only/);
+    expect(
+      checkArtifacts({
+        ...base,
+        files: files({
+          boundaryGate: gate0,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            notCovered: [
+              { kind: 'root-only', detail: 'ownership paths not exercised' },
+            ],
+          }),
+        }),
+      }).errors,
+    ).toEqual([]);
+  });
+
+  it('R5-9: an extract-repack round must declare all five fidelity axes measured', () => {
+    const CLEAN = {
+      hasHostContext: true,
+      expectedReviewSha256: createHash('sha256').update(rev()).digest('hex'),
+      reviewThreadsText: rev(),
+    };
+    const report = `Verdict: merge-ready · 4 passed · 0 failed · 4 total · ${HEAD_OID}\n\n## Methodology\n\n**Boundary.** Container. Extract-repack via debugfs rdump then repack.\n`;
+    expect(
+      checkArtifacts({
+        ...CTX,
+        files: files({ report }),
+        evidence: ['01.png'],
+      }).errors.join('\n'),
+    ).toMatch(/fidelityAxes/);
+    const axes = [
+      'file-type',
+      'inode-topology',
+      'metadata',
+      'content',
+      'sparse-layout',
+    ].map((axis) => ({ axis, measured: true }));
+    expect(
+      checkArtifacts({
+        ...CLEAN,
+        publishLane: true,
+        files: files({
+          report,
+          assertions: JSON.stringify({
+            pass: 4,
+            fail: 0,
+            total: 4,
+            fidelityAxes: axes,
+          }),
+        }),
+        evidence: ['01.png'],
+      }).errors,
+    ).toEqual([]);
   });
 });

@@ -6,7 +6,8 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { isEntryPoint } from './entry-point.js';
 
 const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -184,7 +185,33 @@ export function writePublishReviewContext(outDir, repo, prNumber, headOid) {
   return { ctxSha, reviewSha256 };
 }
 
+// A round is judged against a snapshot fetched at publish time. When the PR
+// gained review items after the round started, its artifacts are consistent and
+// the review state moved — a distinct reason, not "artifacts fail the check".
+export function reviewStateAdvanced(roundDir, liveShaPath) {
+  try {
+    const recorded = JSON.parse(
+      readFileSync(join(roundDir, 'context.json'), 'utf8'),
+    );
+    const live = readFileSync(liveShaPath, 'utf8').trim();
+    return (
+      typeof recorded?.reviewSha256 === 'string' &&
+      recorded.reviewSha256 !== '' &&
+      live !== '' &&
+      recorded.reviewSha256 !== live
+    );
+  } catch {
+    return false;
+  }
+}
+
 if (isEntryPoint(import.meta.url, process.argv[1])) {
+  if (process.argv[2] === '--advanced') {
+    process.stdout.write(
+      reviewStateAdvanced(process.argv[3], process.argv[4]) ? 'yes' : 'no',
+    );
+    process.exit(0);
+  }
   const [outDir, repo, prStr, headOid] = process.argv.slice(2);
   if (!outDir || !repo || !prStr || !headOid) {
     process.stderr.write(

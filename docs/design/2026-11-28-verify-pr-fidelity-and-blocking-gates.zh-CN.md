@@ -243,6 +243,14 @@
     - 多发现评论强制要求逐项 `{ url, finding: 1..N }`；
     - 存在快照时允许对非阻塞已关闭线程诚实标注 `not-measured`（但仍无条件拒绝任意
       `reproduced` 或对应真实阻塞项的 `not-measured`）；
+    - `DISMISSED` 的维护者评审正文仅作快照上下文，**不算**阻塞项（维护者已撤回，
+      不欠 `reviewCoverage` 行）；`CHANGES_REQUESTED`/`COMMENTED`/`APPROVED` 仍阻塞。
+    - 检测到 100 条窗口截断时，**只**承认 `assertions.json`
+      `notCovered: [{ kind, detail }]` 结构化条目；_Not covered_ 散文仅供阅读，
+      永不满足门禁。
+    - 完全没有宿主 `--context`（任何评审覆盖规则都无法运行）、`boundary-gate.json`
+      记 `uid: 0` 却无 `{ kind: "root-only", detail }`、或 extract-repack 轮次未声明
+      五轴 `fidelityAxes` 全部已测时，均拒绝 `merge-ready`。
     - 所有开放阻塞项一律禁止以 `no-defect-claimed` 驳回（不设作者豁免），除非
       `reason` 明确引用同一 `reviewCoverage` 账本中已全部实测为 `not-reproduced`
       的另一条不同阻塞项（用于去重作者修复总结回复）；无 standing
