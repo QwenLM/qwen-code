@@ -4033,7 +4033,7 @@ ACP-over-HTTP uses the same request and response bodies through vendor methods `
 
 ### `POST /session/:id/move`
 
-Move an idle session into another registered workspace. After the move the session is listed, loaded and run only in the target workspace; its tools run in the target root. Pre-flight `caps.features.session_move_v1`.
+Move an idle session into another registered workspace. After the move the session is listed, loaded and run only in the target workspace; its tools run in the target root. Check `caps.features.includes('session_move_v1')` before calling.
 
 Request:
 
@@ -4051,9 +4051,9 @@ Response `200`:
 
 A live session is first closed with the same strict, idle-only close as `POST /sessions/archive` with `requireIdle: true`; a session with active or unconfirmed work returns `409 session_busy` and nothing changes. The route does not open the session in the target; call `POST /session/:id/load` with the returned `workspaceCwd`.
 
-The transcript is copied into the target workspace with its first record's `cwd` set to the target root (that record decides workspace membership), then removed from the source. Title, goal, PR binding, branch point, prompt ledger, artifact summary and subagent transcripts move with it; the session's sidebar group and pin in the source workspace are dropped. The transcript keeps its modification time, so the move does not reorder session lists. Background shell outputs, truncated tool outputs, checkpoints and workflow runs stay in the source workspace's storage. History is not rewritten: earlier turns still mention source paths, and file checkpoints that refer to source files are not usable in the target.
+The transcript is copied into the target workspace with its first readable record's `cwd` set to the target root (that record decides workspace membership), then removed from the source. Title, goal, PR binding, branch point, prompt ledger, artifact summary and subagent transcripts move with it; the session's sidebar group and pin in the source workspace are dropped. The transcript keeps its modification time, so the move does not reorder session lists. Background shell outputs, truncated tool outputs, checkpoints and workflow runs stay in the source workspace's storage. History is not rewritten: earlier turns still mention source paths, and file checkpoints that refer to source files are not usable in the target.
 
-The daemon refuses to move the transcript with `409 session_move_unsupported` for these reasons: `archived`, `worktree` (worktree-bound session), `managed`, `scheduled_task` (a task is bound in the source workspace), or `cross_device` (the session data would have to move across filesystems). A session id that already exists in the target returns `409 session_move_conflict`. An unknown session returns `404 session_not_found`. An active Live Voice session returns `409 live_session_active`, as for delete and archive.
+The daemon returns `409 session_move_unsupported` with a `reason` for archived (`archived`), worktree-bound (`worktree`), managed (`managed`), channel (`channel`), and scheduled-task-bound (`scheduled_task`) sessions. It also refuses moves across filesystems (`cross_device`) and moves of sessions with saved webpage versions between different runtime storage roots (`artifact_snapshot`). A session id that already exists in the target returns `409 session_move_conflict`. An unknown session returns `404 session_not_found`. An active Live Voice session returns `409 live_session_active`, as for delete and archive.
 
 ### Multi-workspace live-session routing
 

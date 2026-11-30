@@ -30,7 +30,7 @@ import fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import readline from 'node:readline';
-import { pipeline } from 'node:stream/promises';
+import { pathToFileURL } from 'node:url';
 import type { Content, Part } from '@google/genai';
 import * as jsonl from '../utils/jsonl-utils.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
@@ -297,7 +297,7 @@ interface MaintainableSessionSnapshot {
   identities: MaintainableSessionFileIdentity[];
 }
 
-const MAX_MAINTAINABLE_FIRST_RECORD_BYTES = 1024 * 1024;
+const MAX_MAINTAINABLE_FIRST_RECORD_CODE_UNITS = 1024 * 1024;
 
 export class SessionStorageEntryError extends Error {
   override readonly name = 'SessionStorageEntryError';
@@ -325,6 +325,8 @@ export type SessionMoveRefusal =
   | 'archived'
   | 'worktree'
   | 'managed'
+  | 'channel'
+  | 'artifact_snapshot'
   | 'scheduled_task'
   | 'cross_device'
   | 'target_exists';
@@ -1802,10 +1804,9 @@ export class SessionService {
         filePath,
         await fileHandle.stat(),
       );
-      const firstRecord = await this.readFirstMaintainableRecord(
-        fileHandle,
-        filePath,
-      );
+      const firstRecord = (
+        await findFirstMaintainableRecord(fileHandle, filePath)
+      )?.record;
       if (firstRecord) {
         if (
           typeof firstRecord.sessionId !== 'string' ||
@@ -1847,52 +1848,6 @@ export class SessionService {
       return captureIdentity ? current : opened;
     } finally {
       await fileHandle.close();
-    }
-  }
-
-  private async readFirstMaintainableRecord(
-    fileHandle: fs.promises.FileHandle,
-    filePath: string,
-  ): Promise<Partial<ChatRecord> | undefined> {
-    const buffer = Buffer.allocUnsafe(64 * 1024);
-    const decoder = new TextDecoder();
-    let pending = '';
-    while (true) {
-      const { bytesRead } = await fileHandle.read(buffer);
-      pending += decoder.decode(buffer.subarray(0, bytesRead), {
-        stream: bytesRead > 0,
-      });
-      let newline = pending.indexOf('\n');
-      const firstLineLength = newline >= 0 ? newline : pending.length;
-      if (
-        firstLineLength > MAX_MAINTAINABLE_FIRST_RECORD_BYTES &&
-        newline < 0
-      ) {
-        const prefix = pending.trimStart();
-        if (!prefix || prefix.startsWith('{')) {
-          throw new SessionTranscriptIdentityUnavailableError();
-        }
-        return undefined;
-      }
-      while (newline >= 0) {
-        const line = pending.slice(0, newline).trim();
-        pending = pending.slice(newline + 1);
-        if (line) {
-          const record = jsonl.parseLineTolerant<Partial<ChatRecord>>(
-            line,
-            filePath,
-          )[0];
-          if (record) return record;
-        }
-        newline = pending.indexOf('\n');
-      }
-      if (bytesRead === 0) {
-        if (!pending.trim()) return undefined;
-        return jsonl.parseLineTolerant<Partial<ChatRecord>>(
-          pending.trim(),
-          filePath,
-        )[0];
-      }
     }
   }
 
@@ -3955,9 +3910,11 @@ export class SessionService {
     return this.loadSessionFromState(sessionId, 'active');
   }
 
-  private async readArtifactLibraryState(sessionId: string) {
+  private async readArtifactLibraryState(sessionId: string, forMove = false) {
     const physical = await this.resolveMaintainableSessionSnapshot(sessionId);
-    if (!physical.location) return undefined;
+    if (!physical.location || (forMove && physical.location !== 'active')) {
+      return undefined;
+    }
     if (physical.location === 'conflict' || physical.identities.length !== 1) {
       throw new SessionTranscriptChangedError();
     }
@@ -3989,7 +3946,8 @@ export class SessionService {
         rawLine.length > 0 && rawLine[rawLine.length - 1] === 0x0d
           ? rawLine.subarray(0, rawLine.length - 1)
           : rawLine;
-      const line = trimmedBuf.toString('utf8');
+      const decoded = trimmedBuf.toString('utf8');
+      const line = forMove ? decoded.trim() : decoded;
       if (!line.trim()) return;
       const parsed = jsonl.parseLineTolerantWithIntegrity<ChatRecord>(
         line,
@@ -4124,10 +4082,16 @@ export class SessionService {
     } finally {
       await handle.close();
     }
+    const stableSessionId = forMove ? sessionId.toLowerCase() : sessionId;
     if (
-      !complete ||
+      (!complete && !forMove) ||
       !records.length ||
-      records.some((record) => record.sessionId !== sessionId)
+      records.some(
+        (record) =>
+          (forMove && typeof record.sessionId === 'string'
+            ? record.sessionId.toLowerCase()
+            : record.sessionId) !== stableSessionId,
+      )
     ) {
       throw new SessionArtifactLibraryError(
         sessionId,
@@ -4141,7 +4105,7 @@ export class SessionService {
       detectGaps: true,
     });
     const sideRecordsOnly = isSideRecordsOnlyTranscript(records);
-    if (gaps.length || (!messages.length && !sideRecordsOnly)) {
+    if ((!forMove && gaps.length) || (!messages.length && !sideRecordsOnly)) {
       throw new SessionArtifactLibraryError(
         sessionId,
         'session_transcript_corrupt',
@@ -5402,6 +5366,47 @@ export class SessionService {
     }
   }
 
+  async assertSessionMoveSupported(
+    sessionId: string,
+    target: SessionService,
+  ): Promise<void> {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+      throw new SessionMoveError(sessionId, 'not_found');
+    }
+    // Archive state is resolved by the maintenance snapshot before a move.
+    if (fs.existsSync(this.getSessionFilePath(sessionId, 'archived'))) return;
+    if (
+      (await this.readCreationMetadataInternal(sessionId, ['active'], false))
+        ?.sourceType === 'channel'
+    ) {
+      throw new SessionMoveError(sessionId, 'channel');
+    }
+    const targetSnapshotRoot = path.join(
+      target.storage.getRuntimeBaseDir(),
+      'artifacts',
+      'snapshots',
+    );
+    if (
+      path.join(this.storage.getRuntimeBaseDir(), 'artifacts', 'snapshots') ===
+      targetSnapshotRoot
+    ) {
+      return;
+    }
+    const state = await this.readArtifactLibraryState(sessionId, true);
+    if (
+      state?.snapshot?.artifacts.some((artifact) => {
+        const id = getWebPreviewSnapshotId(artifact);
+        return (
+          id !== undefined &&
+          artifact.url !==
+            pathToFileURL(path.join(targetSnapshotRoot, id, 'index.html')).href
+        );
+      })
+    ) {
+      throw new SessionMoveError(sessionId, 'artifact_snapshot');
+    }
+  }
+
   /**
    * Moves an active session into `target`'s project storage. Project
    * membership is decided by the transcript's first record `cwd`, so the
@@ -5447,6 +5452,7 @@ export class SessionService {
       if (isManagedExecutionTranscriptSync(sourcePath)) {
         throw new SessionMoveError(sessionId, 'managed');
       }
+      await this.assertSessionMoveSupported(sessionId, target);
       const createdDirectory = fs.mkdirSync(targetDirectory, {
         recursive: true,
       });
@@ -5516,6 +5522,10 @@ export class SessionService {
       } catch (error) {
         if (targetPublished) {
           assertCleanupOwned();
+          targetLock.assertHeld();
+          // A legacy recorder can have observed the temporary published copy
+          // while waiting for the archive lock. Fence it before removing it.
+          advanceSessionArchiveGeneration(targetPath);
           this.removeFileIfExists(targetPath);
         }
         this.removeFileIfExists(tempPath);
@@ -7107,48 +7117,128 @@ async function copyTranscriptWithCwd(
   destinationPath: string,
   cwd: string,
 ): Promise<void> {
-  const source = await fs.promises.open(sourcePath, 'r');
-  const sourceStats = await source.stat();
-  let headEnd = -1;
-  const chunks: Buffer[] = [];
+  const source = await fs.promises.open(
+    sourcePath,
+    fs.constants.O_RDONLY |
+      (process.platform === 'win32'
+        ? 0
+        : (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)),
+  );
   try {
-    const chunk = Buffer.alloc(64 * 1024);
-    let position = 0;
-    while (headEnd < 0) {
-      const { bytesRead } = await source.read(chunk, 0, chunk.length, position);
-      if (bytesRead === 0) break;
-      const newline = chunk.subarray(0, bytesRead).indexOf(0x0a);
-      chunks.push(
-        Buffer.from(chunk.subarray(0, newline < 0 ? bytesRead : newline)),
-      );
-      if (newline >= 0) headEnd = position + newline;
-      position += bytesRead;
+    const sourceStats = await source.stat();
+    if (!sourceStats.isFile()) throw new SessionTranscriptChangedError();
+    const first = await findFirstMaintainableRecord(source, sourcePath);
+    if (!first) throw new SessionTranscriptIdentityUnavailableError();
+    const written = await fs.promises.open(destinationPath, 'wx', 0o600);
+    try {
+      const buffer = Buffer.allocUnsafe(64 * 1024);
+      const copyRange = async (from: number, to: number) => {
+        for (let position = from; position < to; ) {
+          const length = Math.min(to - position, buffer.length);
+          const { bytesRead } = await source.read(buffer, 0, length, position);
+          if (bytesRead === 0) throw new SessionTranscriptChangedError();
+          await written.writeFile(buffer.subarray(0, bytesRead));
+          position += bytesRead;
+        }
+      };
+      await copyRange(0, first.start);
+      await written.writeFile(JSON.stringify({ ...first.record, cwd }));
+      await copyRange(first.end, sourceStats.size);
+      // Session lists order by modification time; a move is not activity.
+      await written.utimes(sourceStats.atime, sourceStats.mtime);
+      await written.sync();
+    } finally {
+      await written.close();
     }
   } finally {
     await source.close();
   }
-  const head = JSON.parse(Buffer.concat(chunks).toString('utf8')) as ChatRecord;
-  await fs.promises.writeFile(
-    destinationPath,
-    JSON.stringify({ ...head, cwd }),
-    { flag: 'wx', mode: 0o600 },
-  );
-  if (headEnd >= 0) {
-    await pipeline(
-      fs.createReadStream(sourcePath, { start: headEnd }),
-      fs.createWriteStream(destinationPath, { flags: 'a' }),
-    );
-  }
-  // Session lists order by modification time; a move is not activity.
-  await fs.promises.utimes(
-    destinationPath,
-    sourceStats.atime,
-    sourceStats.mtime,
-  );
-  const written = await fs.promises.open(destinationPath, 'r+');
-  try {
-    await written.sync();
-  } finally {
-    await written.close();
+}
+
+async function findFirstMaintainableRecord(
+  handle: FileHandle,
+  filePath: string,
+): Promise<
+  { record: Partial<ChatRecord>; start: number; end: number } | undefined
+> {
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  const decoder = new TextDecoder();
+  let lineOffset = 0;
+  let lineLength = 0;
+  let lineCodeUnits = 0;
+  let chunks: Buffer[] = [];
+  const parseLine = (bytes: Buffer) => {
+    const decoded = bytes.toString('utf8');
+    const trimmed = decoded.trim();
+    if (!trimmed) return undefined;
+    const trimOffset = decoded.length - decoded.trimStart().length;
+    let first: { start: number; end: number } | undefined;
+    const { records } = jsonl.parseLineTolerantWithIntegrity<
+      Partial<ChatRecord>
+    >(trimmed, filePath, (start, end) => {
+      first ??= { start: start + trimOffset, end: end + trimOffset };
+    });
+    const record = records[0];
+    if (!first || !record) return undefined;
+    // An invalid UTF-8 sequence may decode to a replacement character with
+    // a different byte length. Count ASCII braces in both views instead.
+    const braceOffset = (character: '{' | '}', offset: number) => {
+      let position = -1;
+      for (
+        let index = decoded.indexOf(character);
+        index !== -1 && index <= offset;
+        index = decoded.indexOf(character, index + 1)
+      ) {
+        position = bytes.indexOf(character, position + 1);
+      }
+      return position;
+    };
+    return {
+      record,
+      start: lineOffset + braceOffset('{', first.start),
+      end: lineOffset + braceOffset('}', first.end - 1) + 1,
+    };
+  };
+
+  for (let position = 0; ; ) {
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+    if (bytesRead === 0) return parseLine(Buffer.concat(chunks, lineLength));
+    const chunk = buffer.subarray(0, bytesRead);
+    let segmentStart = 0;
+    while (segmentStart < chunk.length) {
+      const newline = chunk.indexOf(0x0a, segmentStart);
+      const segment = chunk.subarray(
+        segmentStart,
+        newline < 0 ? undefined : newline,
+      );
+      lineLength += segment.length;
+      if (newline < 0) {
+        chunks.push(Buffer.from(segment));
+        lineCodeUnits += decoder.decode(segment, { stream: true }).length;
+        if (lineCodeUnits > MAX_MAINTAINABLE_FIRST_RECORD_CODE_UNITS) {
+          const prefix = Buffer.concat(chunks, lineLength)
+            .toString('utf8')
+            .trimStart();
+          if (!prefix || prefix.startsWith('{')) {
+            throw new SessionTranscriptIdentityUnavailableError();
+          }
+          return undefined;
+        }
+        break;
+      }
+      const first = parseLine(
+        chunks.length === 0
+          ? segment
+          : Buffer.concat([...chunks, segment], lineLength),
+      );
+      if (first) return first;
+      if (chunks.length > 0) decoder.decode();
+      lineOffset += lineLength + 1;
+      lineLength = 0;
+      lineCodeUnits = 0;
+      chunks = [];
+      segmentStart = newline + 1;
+    }
+    position += bytesRead;
   }
 }

@@ -533,7 +533,13 @@ it('refuses to move a session when an in-flight task binding commits after close
         ensureDefaultSessionPersisted: vi.fn().mockResolvedValue(undefined),
         getSessionSummary: () => {
           if (!live) throw new SessionNotFoundError(sessionId);
-          return { workspaceCwd: sourceCwd, hasActivePrompt: false };
+          return {
+            sessionId,
+            workspaceCwd: sourceCwd,
+            createdAt: '2024-01-01T00:00:00.000Z',
+            clientCount: 1,
+            hasActivePrompt: false,
+          };
         },
         spawnOrAttach: vi.fn(),
         updateSessionMetadata: vi.fn(),

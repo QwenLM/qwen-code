@@ -56,9 +56,11 @@ keep working from the wrong directory.
 - Moving a session that is busy: an in-flight turn, a pending permission
   request, running background tasks, side tasks, or attached sub-sessions.
 - Moving worktree-bound sessions, managed-engine sessions, virtual subagent
-  sessions, archived sessions, sessions with scheduled tasks, or sessions of
-  internal or SSH workspaces. Scheduled tasks live in the source workspace's
-  store and fire inside the session, so moving one would orphan them.
+  sessions, archived sessions, channel sessions, sessions with scheduled tasks,
+  or sessions of internal or SSH workspaces. Channel bindings and scheduled
+  tasks still point to the source workspace.
+- Moving a session with saved webpage versions between different runtime
+  storage roots. Those snapshots are stored and served under their runtime root.
 - Moving sessions across filesystems. The transcript and sidecar directories
   must support same-filesystem renames between the two workspaces.
 - Rewriting history. File paths that earlier turns mention keep pointing at
@@ -101,8 +103,9 @@ filesystem step.
    `409 session_move_unsupported` with a `reason` for the rest).
 2. Take the archive coordinator's exclusive lock on the session id, so no
    load, archive, delete or handoff can interleave. Resolve the stored spelling
-   of older session IDs, check for scheduled tasks, and reject cross-filesystem
-   storage before closing a live session.
+   of older session IDs. Check for scheduled tasks, channel origin, saved
+   webpage versions across runtime roots, and cross-filesystem storage before
+   closing a live session.
 3. If the session is live in S, close it with
    `{ requireAgentClose: true, requireIdle: true }`. A busy session fails
    with the existing busy error and nothing changes. Attached clients get the
@@ -115,13 +118,14 @@ filesystem step.
      exists in T (`session_move_conflict`). Reserve T's writer slot if T uses
      a separate writer lock directory.
    - Write T's transcript as a temporary file with owner-only permissions.
-     Set the first record's `cwd` to T's root, copy the remaining bytes, and
+     Set the first readable record's `cwd` to T's root, copy the remaining bytes, and
      preserve the source's modification time. Sync the file, check the lease
      and source identity, and publish the file without replacing an existing
      target.
    - Sync T's directory entries before advancing S's archive generation and
-     unlinking S's transcript. If either source operation fails, remove T's
-     copy and keep S's transcript.
+     unlinking S's transcript. If either source operation fails, advance T's
+     archive generation under its write lock, remove T's copy, and keep S's
+     transcript.
    - Then, best effort with warnings as archive does, move every active
      sidecar the archive path already knows (PR, goal, prompt ledger, title,
      branch, artifact summary, prompt-time) and the subagent transcript

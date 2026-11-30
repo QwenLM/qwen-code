@@ -9565,13 +9565,17 @@ describe('workspace session live-state route', () => {
 
 describe('session move between workspaces', () => {
   const sessionId = '550e8400-e29b-41d4-a716-446655440201';
-  const writeSecondarySession = (storageSessionId = sessionId) =>
+  const writeSecondarySession = (
+    storageSessionId = sessionId,
+    sourceType?: string,
+  ) =>
     writeStoredSession({
       sessionId: storageSessionId,
       cwd: SECONDARY_CWD,
       timestamp: '2026-11-30T00:00:00.000Z',
       prompt: 'move me',
       mtime: new Date('2026-11-30T00:00:00.000Z'),
+      ...(sourceType === undefined ? {} : { sourceType }),
     });
   const locations = async () => ({
     primary: await new SessionService(PRIMARY_CWD).getSessionLocation(
@@ -9649,6 +9653,45 @@ describe('session move between workspaces', () => {
       await expect(locations()).resolves.toEqual({
         primary: undefined,
         secondary: 'active',
+      });
+    });
+  });
+
+  it.each([
+    ['a live channel session without persisted source metadata', true],
+    ['a cold persisted channel session', false],
+  ])('refuses %s before closing it', async (_label, live) => {
+    await withRuntimeDir(async () => {
+      await writeSecondarySession(sessionId, live ? undefined : 'channel');
+      const sourceTranscript = new SessionService(
+        SECONDARY_CWD,
+      ).getSessionTranscriptPath(sessionId);
+      const targetTranscript = new SessionService(
+        PRIMARY_CWD,
+      ).getSessionTranscriptPath(sessionId);
+      const original = await fsp.readFile(sourceTranscript);
+      const { app, primaryBridge, secondaryBridge } = makeHarness({
+        secondarySummaries: live
+          ? [makeSummary(sessionId, SECONDARY_CWD, { sourceType: 'channel' })]
+          : [],
+      });
+
+      const response = await request(app)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ cwd: SECONDARY_CWD, targetCwd: PRIMARY_CWD });
+
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        code: 'session_move_unsupported',
+        reason: 'channel',
+        sessionId,
+      });
+      expect(secondaryBridge.closeCalls).toEqual([]);
+      expect(primaryBridge.closeCalls).toEqual([]);
+      await expect(fsp.readFile(sourceTranscript)).resolves.toEqual(original);
+      await expect(fsp.stat(targetTranscript)).rejects.toMatchObject({
+        code: 'ENOENT',
       });
     });
   });

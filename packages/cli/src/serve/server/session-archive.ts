@@ -1201,15 +1201,13 @@ export async function archiveDaemonSessions(params: {
 
 /**
  * Moves one idle session from `source`'s workspace storage into `target`'s.
- * A live session is closed first and only when idle, exactly as archive does.
- * Scheduled tasks live in the source workspace's store and fire inside the
- * session, so a session that has any is refused rather than orphaned.
+ * Checks channel origin, scheduled tasks, and snapshot storage before close.
  */
 export async function moveDaemonSession(params: {
   sessionId: string;
   source: SessionService;
   target: SessionService;
-  bridge: Pick<AcpSessionBridge, 'closeSession'>;
+  bridge: Pick<AcpSessionBridge, 'closeSession' | 'getSessionSummary'>;
   assertCanMutate: () => void;
 }): Promise<void> {
   const { sessionId, source, target, bridge, assertCanMutate } = params;
@@ -1229,6 +1227,14 @@ export async function moveDaemonSession(params: {
   const persistedSessionId =
     (await resolveSessionIdForRestore(source, sessionId)) ?? sessionId;
   source.assertSessionMoveStorageCompatible(persistedSessionId, target);
+  try {
+    if (bridge.getSessionSummary(sessionId).sourceType === 'channel') {
+      throw new SessionMoveError(sessionId, 'channel');
+    }
+  } catch (error) {
+    if (!isSessionNotFoundError(error)) throw error;
+  }
+  await source.assertSessionMoveSupported(persistedSessionId, target);
   assertCanMutate();
   try {
     await bridge.closeSession(sessionId, undefined, {

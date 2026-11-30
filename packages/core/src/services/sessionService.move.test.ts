@@ -5,6 +5,7 @@
  */
 
 import fs, {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -19,7 +20,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatRecord } from './chatRecordingService.js';
+import {
+  readArtifactSnapshot,
+  saveArtifactSnapshot,
+} from '../tools/artifact/artifact-snapshots.js';
 import { SessionMoveError, SessionService } from './sessionService.js';
+import {
+  assertSessionArchiveGeneration,
+  readSessionArchiveGeneration,
+} from './session-archive-write-fence.js';
 import {
   sessionTitleSidecarPath,
   writeSessionTitleSidecar,
@@ -137,6 +146,121 @@ describe('SessionService.moveSessionToProject', () => {
       ),
     ).toBe(true);
     expect(existsSync(subagentDir)).toBe(false);
+  });
+
+  it('rewrites the first recoverable object and preserves every surrounding byte', async () => {
+    const sourcePath = writeTranscript();
+    const prefix = Buffer.concat([
+      Buffer.from('\uFEFF \r\n\r\n'),
+      Buffer.from([0xff]),
+      Buffer.from(' {broken} \t'),
+    ]);
+    const first = record('user', 'u1', null);
+    const suffix = Buffer.from(
+      `${JSON.stringify(record('assistant', 'a1', 'u1'))}\r\n`,
+    );
+    writeFileSync(
+      sourcePath,
+      Buffer.concat([prefix, Buffer.from(JSON.stringify(first)), suffix]),
+    );
+
+    await expect(source.getSessionLocation(SESSION_ID)).resolves.toBe('active');
+    await source.moveSessionToProject(SESSION_ID, target);
+
+    expect(readFileSync(target.getSessionTranscriptPath(SESSION_ID))).toEqual(
+      Buffer.concat([
+        prefix,
+        Buffer.from(JSON.stringify({ ...first, cwd: targetRoot })),
+        suffix,
+      ]),
+    );
+    await expect(target.getSessionLocation(SESSION_ID)).resolves.toBe('active');
+  });
+
+  it('preserves the decoded size allowance for an existing non-ASCII transcript', async () => {
+    const sourcePath = writeTranscript();
+    const first = {
+      ...record('user', 'u1', null),
+      message: { role: 'user', parts: [{ text: '字'.repeat(400_000) }] },
+    };
+    writeFileSync(sourcePath, `${JSON.stringify(first)}\n`);
+
+    await source.moveSessionToProject(SESSION_ID, target);
+
+    expect(
+      readFileSync(target.getSessionTranscriptPath(SESSION_ID), 'utf8'),
+    ).toBe(`${JSON.stringify({ ...first, cwd: targetRoot })}\n`);
+  });
+
+  it('rejects a stored channel session', async () => {
+    const sourcePath = writeTranscript();
+    const metadata = {
+      ...record('system', 'source', 'a1'),
+      subtype: 'session_source',
+      systemPayload: { sourceType: 'channel' },
+    };
+    appendFileSync(sourcePath, `${JSON.stringify(metadata)}\n`);
+
+    await expect(
+      source.assertSessionMoveSupported(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'channel' });
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'channel' });
+    expect(existsSync(sourcePath)).toBe(true);
+  });
+
+  it('rejects a saved webpage only when the target snapshot namespace differs', async () => {
+    const sourcePath = writeTranscript();
+    const snapshot = await saveArtifactSnapshot(
+      '<p>saved</p>',
+      'Saved webpage',
+      'https://example.com/',
+      SESSION_ID,
+      runtimeBaseDir,
+    );
+    const timestamp = record('user', 'u1', null).timestamp;
+    const snapshotRecord = {
+      ...record('system', 'artifact', 'a1'),
+      subtype: 'session_artifact_snapshot',
+      systemPayload: {
+        v: 2,
+        sessionId: SESSION_ID,
+        sequence: 1,
+        recordedAt: timestamp,
+        artifacts: [
+          {
+            ...snapshot,
+            id: 'saved-webpage',
+            source: 'tool',
+            toolName: 'artifact',
+            status: 'available',
+            retention: 'restorable',
+            clientRetained: false,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          },
+        ],
+      },
+    };
+    appendFileSync(sourcePath, `${JSON.stringify(snapshotRecord)}\n`);
+    const separateTarget = new SessionService(targetRoot, {
+      runtimeBaseDir: path.join(root, 'other-runtime'),
+    });
+
+    await expect(
+      source.assertSessionMoveSupported(SESSION_ID, separateTarget),
+    ).rejects.toMatchObject({ reason: 'artifact_snapshot' });
+    await expect(
+      source.moveSessionToProject(SESSION_ID, separateTarget),
+    ).rejects.toMatchObject({ reason: 'artifact_snapshot' });
+    expect(existsSync(sourcePath)).toBe(true);
+    await source.moveSessionToProject(SESSION_ID, target);
+    const saved = await target.readSessionArtifactSnapshot(SESSION_ID);
+    expect(saved?.artifacts).toHaveLength(1);
+    await expect(
+      readArtifactSnapshot(saved!.artifacts[0], runtimeBaseDir),
+    ).resolves.toBe('<p>saved</p>');
   });
 
   it('refuses an archived session and leaves both workspaces unchanged', async () => {
@@ -289,12 +413,16 @@ describe('SessionService.moveSessionToProject', () => {
     const targetPath = target.getSessionTranscriptPath(SESSION_ID);
     const generationPath = `${sourcePath}.archive-generation`;
     mkdirSync(generationPath);
+    const previousTargetGeneration = readSessionArchiveGeneration(targetPath);
 
     await expect(
       source.moveSessionToProject(SESSION_ID, target),
     ).rejects.toThrow('archive-generation');
     expect(existsSync(sourcePath)).toBe(true);
     expect(existsSync(targetPath)).toBe(false);
+    expect(() =>
+      assertSessionArchiveGeneration(targetPath, previousTargetGeneration),
+    ).toThrow();
     rmSync(generationPath, { recursive: true });
 
     await source.moveSessionToProject(SESSION_ID, target);
