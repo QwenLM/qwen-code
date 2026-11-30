@@ -46,14 +46,19 @@ function readPrState() {
     ]),
   );
 }
-const current = readPrState();
-if (current.state !== 'OPEN') {
-  console.log('Review target is closed; nothing to publish.');
+// A step that exits here writes nothing and concludes green. That conclusion
+// is what the fallback job reads, so the reason is logged — and an explicit
+// exit 0 keeps the skip from reading as a crash.
+function skip(reason) {
+  console.log(reason);
   process.exit(0);
 }
+const current = readPrState();
+if (current.state !== 'OPEN') {
+  skip('Review target is closed; nothing to publish.');
+}
 if (current.headRefOid !== expectedHead && process.env.ALLOW_STALE !== 'true') {
-  console.log('Review target moved; skip this historical review.');
-  process.exit(0);
+  skip('Review target moved; skip this historical review.');
 }
 const docsMarker = '<!-- qwen-review docs-only-medium -->';
 // FALLBACK_MARKER is defined once at the workflow's top-level `env:` so the
@@ -193,8 +198,7 @@ if (
 }
 if (process.env.REVIEW_FAILED === 'true') {
   if (current.headRefOid !== expectedHead) {
-    console.log('Review target moved; skip this historical failure comment.');
-    process.exit(0);
+    skip('Review target moved; skip this historical failure comment.');
   }
   const reason =
     process.env.FAILURE_REASON ||
@@ -212,8 +216,7 @@ if (process.env.REVIEW_FAILED === 'true') {
 }
 if (process.env.DOCS_ONLY === 'true') {
   if (current.headRefOid !== expectedHead) {
-    console.log('Review target moved; skip this historical medium review.');
-    process.exit(0);
+    skip('Review target moved; skip this historical medium review.');
   }
   const completion =
     /^Review complete: pr-\d+ — (Comment|Request changes), not posted \(\d+ Critical, \d+ Suggestion\)$/.test(

@@ -4122,6 +4122,7 @@ jobs:
           PR_NUMBER: '${{ github.event.pull_request.number || github.event.issue.number || github.event.inputs.pr_number }}'
           REVIEW_PR_RESULT: '${{ needs.review-pr.result }}'
           REVIEW_TRUST_RESULT: '${{ needs.review-trust.result }}'
+          REVIEWED_HEAD: '${{ needs.review-pr.outputs.expected_head_sha }}'
           RUN_URL: '${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}'
         run: |-
           set -uo pipefail
@@ -4286,8 +4287,28 @@ jobs:
           # gets one body accurate for both flavors. It keeps the
           # `[workflow logs](RUN_URL)` markdown link the cross-job dedup
           # anchors on, and the retry instruction the timeout flavor needs.
+          # A publish-review that skipped is SUCCESS, which `needs` cannot tell
+          # from a publication. Losing nothing matters more than noticing a
+          # skip: GitHub reports a job killed by its job-level timeout as
+          # failure, but a run cancelled from outside can leave a result that
+          # is neither success nor failure, so an exempting clause would turn a
+          # lost publication into silence (the #10109 class). The notice is
+          # therefore allowed to post and dedups on marker + run URL; its body
+          # says "not published", not "failed", and names the reviewed head the
+          # publisher's own skip log would have named.
+          #
+          # Ordered after the never-started body: that one describes a
+          # review-pr no runner picked up, which no publisher skip can know.
+          PUBLISH_SKIPPED=""
+          if [ "$REVIEW_TRUST_RESULT" != "failure" ] \
+            && [ "$never_started" != "true" ] \
+            && { [ "$REVIEW_PR_RESULT" = "success" ] || [ "$REVIEW_PR_RESULT" = "cancelled" ]; }; then
+            PUBLISH_SKIPPED="The run ended without publishing a review for \`${REVIEWED_HEAD}\`: the PR had moved past it (or closed) when the publisher looked, or the publication itself was cancelled. A review of the current head is retried automatically after a new push, and you can request one with \`@qwen-code /review\`."
+          fi
           if [ "$never_started" = "true" ]; then
             body="**Qwen Code review never started.** The job ended before a runner picked it up, so no review ran for this head. This can happen when a queued run is cancelled or expires; this step cannot determine the cause. See [workflow logs](${RUN_URL}). Check the latest \`qwen-review-runner-schedule.yml\` run. If you still want a review, re-request with \`@qwen-code /review\` when the \`ecs-review\` pool is available."
+          elif [ -n "${PUBLISH_SKIPPED}" ]; then
+            body="**Qwen Code review was not published.** ${PUBLISH_SKIPPED} See [workflow logs](${RUN_URL})."
           elif [ "$REVIEW_PR_RESULT" = "cancelled" ]; then
             body="**Qwen Code review was cancelled before a review could be posted.** Nothing failed and nothing is retried automatically: the run was cancelled — by an operator, an upstream event, or the job exceeding its execution time limit. If you still want a review of this PR, request one with \`@qwen-code /review\`. See [workflow logs](${RUN_URL})."
           else
