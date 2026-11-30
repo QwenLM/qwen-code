@@ -5,21 +5,26 @@ import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeAdmission;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.protocol.ManagedContextProtocol;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry.RegisteredExternalStorage;
-import com.alibaba.qwen.code.runtimebroker.protocol.ManagedContextProtocol;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 
 /** EXTERNAL physical ownership under the caller's transaction; never contacts a worker. */
@@ -51,8 +56,9 @@ public final class JdbcExternalWorkspaceOwnership {
         String storage = request.getStorageId();
         JdbcRuntimeBindingRepository.lockPlacementDomain(connection, tenant);
         RegisteredExternalStorage registration;
-        try (var statement = connection.prepareStatement("SELECT * FROM ma_storage WHERE alias_key = ? FOR UPDATE")) {
-            statement.setString(1, RuntimeAdmissionFences.storageAliasKey(tenant, storage));
+        try (var statement = connection.prepareStatement("SELECT * FROM ma_storage WHERE tenant_id = ? AND storage_id = ? FOR UPDATE")) {
+            JdbcRepositorySupport.setIdentity(statement, 1, tenant);
+            JdbcRepositorySupport.setIdentity(statement, 2, storage);
             try (var row = statement.executeQuery()) {
                 if (!row.next() || !tenant.equals(row.getString("tenant_id")) || !storage.equals(row.getString("storage_id"))
                         || !java.util.Set.of("EXTERNAL", "EPHEMERAL")
@@ -73,30 +79,29 @@ public final class JdbcExternalWorkspaceOwnership {
                                         registration.ephemeralTenantId())
                         || !storage.equals(registration.tenantWorkspaceId())
                         || !registration.ownerKey().equals(row.getString("physical_key"))
+                        || !registration.ownerKey().equals(ManagedSchemaRows.identity(row, "physical_id"))
                         || registration.registrationRevision() != row.getLong("registration_revision")) {
                     throw unavailable();
                 }
             }
         }
         requireBoot(binding, registration);
-        try (var statement = connection.prepareStatement("SELECT * FROM ma_storage_owner WHERE storage_key = ? FOR UPDATE")) {
-            statement.setString(1, registration.ownerKey());
+        try (var statement = connection.prepareStatement("SELECT * FROM ma_storage_owner WHERE physical_id = ? FOR UPDATE")) {
+            JdbcRepositorySupport.setIdentity(statement, 1, registration.ownerKey());
             try (var row = statement.executeQuery()) {
                 if (!row.next() || !registration.ownerKey().equals(row.getString("physical_key"))
+                if (!row.next() || !registration.ownerKey().equals(ManagedSchemaRows.identity(row, "physical_id"))
                         || !registration.storageKind().equals(
                                 row.getString("storage_kind"))
                         || !tenant.equals(row.getString("tenant_id")) || !storage.equals(row.getString("storage_id"))
                         || !registration.mountRoot().equals(row.getString("mount_root"))
                         || registration.registrationRevision() != row.getLong("mount_revision")
                         || !"UNVERIFIED".equals(row.getString("mount_state"))
-                        || row.getObject("maintenance_id") != null || row.getObject("maintenance_generation") != null
-                        || !"RELEASED".equals(row.getString("csi_phase")) || row.getLong("csi_revision") != 0
-                        || row.getObject("csi_reservation_id") != null || row.getObject("csi_registration_key") != null
-                        || row.getObject("csi_registration_revision") != null || row.getObject("csi_provision_request_id") != null) {
+                        || row.getObject("maintenance_id") != null || row.getObject("maintenance_generation") != null) {
                     throw unavailable();
                 }
                 Long generation = row.getObject("runtime_generation") == null ? null : row.getLong("runtime_generation");
-                Owner owner = new Owner(registration, row.getString("holder_key"), row.getString("binding_id"),
+                Owner owner = new Owner(registration, ManagedSchemaRows.identity(row, "holder_id"), row.getString("binding_id"),
                         generation, row.getString("runtime_session_id"));
                 if (!owner.empty() && (owner.holder() == null || owner.bindingId() == null
                         || owner.generation() == null
@@ -113,13 +118,15 @@ public final class JdbcExternalWorkspaceOwnership {
     private static void requireBoot(RuntimeBindingRecord binding, RegisteredExternalStorage registration) {
         var seed = binding.getProvisionSeed();
         var handle = binding.getResourceHandle();
+        int expectedHandleVersion = WorkspaceExecutionProfile.isExternalShellRequest(binding.getRequest())
+                ? WorkspaceExecutionProfile.EXTERNAL_SHELL_HANDLE_VERSION : 1;
         if (seed == null || binding.getLease() == null || !seed.matches(binding.getLease()) || handle == null
-                || handle.getVersion() != 1 || !com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(handle.getKind())
+                || handle.getVersion() != expectedHandleVersion || !RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(handle.getKind())
                 || binding.getAttestationGeneration() <= 0
                 || !registration.mountRoot().equals(binding.getRequest().getScope().getCanonicalCwd())) {
             throw unavailable();
         }
-        var boot = new TreeMap<String, Object>(ManagedContextProtocol.boot(binding.getRequest(), seed));
+        var boot = new TreeMap<String, Object>(ManagedContextProtocol.boot(binding.getRequest(), seed).toWire());
         boot.remove("token");
         boot.put("storage", new TreeMap<>(registration.bootStorage(seed)));
         Map<String, Object> identityFields = new TreeMap<>();
@@ -195,7 +202,8 @@ public final class JdbcExternalWorkspaceOwnership {
                         || !harness.equals(row.getString("session_id")) || row.getObject("deleted_at") != null
                         || !"qwen-code".equals(row.getString("agent_id")) || row.getObject("agent_definition_digest") != null
                         || row.getObject("parent_session_id") != null
-                        || !"hosted-workspace-external-files/1".equals(row.getString("tool_profile"))
+                        || !com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles
+                                .isExternal(row.getString("tool_profile"))
                         || !WorkspaceExecutionProfile.CONFIG_REF.equals(row.getString("workspace_config_ref"))
                         || !WorkspaceExecutionProfile.POLICY_REF.equals(row.getString("workspace_policy_ref"))
                         || !WorkspaceExecutionProfile.CONTEXT_CONFIG_REF.equals(row.getString("context_config_ref"))
@@ -219,7 +227,8 @@ public final class JdbcExternalWorkspaceOwnership {
         try (var statement = connection.prepareStatement("SELECT w.workspace_generation, w.storage_id FROM ma_workspace w"
                 + " JOIN ma_session s ON s.tenant_id = w.tenant_id AND s.workspace_id = w.workspace_id"
                 + " JOIN ma_workspace_access a ON a.tenant_id = w.tenant_id AND a.workspace_id = w.workspace_id"
-                + " AND a.actor_id = COALESCE(s.owner_actor_key, s.creator_actor_key) WHERE w.tenant_id = ? AND w.workspace_id = ?"
+                + " AND a.actor_id = COALESCE(s.owner_actor_key,"
+                + " s.creator_actor_key) WHERE w.tenant_id = ? AND w.workspace_id = ?"
                 + " AND s.session_id = ? AND w.state = 'ACTIVE' AND a.role IN ('OPERATOR', 'OWNER') FOR UPDATE")) {
             JdbcRepositorySupport.setIdentity(statement, 1, scope.getTenantId());
             JdbcRepositorySupport.setIdentity(statement, 2, scope.getWorkspaceId());
@@ -259,14 +268,15 @@ public final class JdbcExternalWorkspaceOwnership {
                         || !scope.getCanonicalCwd().equals(row.getString("canonical_cwd"))
                         || !scope.getCapabilityDigest().equals(row.getString("capability_digest"))
                         || !scope.getIsolationClass().equals(row.getString("isolation_class"))
-                        || acquiring && (!session.isAcquirable() || !java.util.Set.of("ACQUIRING", "READY").contains(row.getString("session_state"))
+                        || acquiring && (!session.isAcquirable() || !Set.of("ACQUIRING", "READY").contains(row.getString("session_state"))
                                 || session.getState() == RuntimeSessionRecord.State.READY && !"READY".equals(row.getString("session_state")))
-                        || !acquiring && !java.util.Set.of("ACQUIRING", "READY", "RELEASING", "RELEASED").contains(row.getString("session_state"))
+                        || !acquiring && !Set.of("ACQUIRING", "READY", "RELEASING", "RELEASED").contains(row.getString("session_state"))
                         || row.getBoolean("is_rewind_pending")
-                        || row.getString("execution_storage_key") != null && !physical.equals(row.getString("execution_storage_key"))) {
+                        || ManagedSchemaRows.identity(row, "execution_storage_id") != null
+                                && !physical.equals(ManagedSchemaRows.identity(row, "execution_storage_id"))) {
                     throw unavailable();
                 }
-                return physical.equals(row.getString("execution_storage_key"));
+                return physical.equals(ManagedSchemaRows.identity(row, "execution_storage_id"));
             }
         }
     }
@@ -284,8 +294,8 @@ public final class JdbcExternalWorkspaceOwnership {
     private static void requireSoleMember(Connection connection, Owner owner, RuntimeBindingRecord binding,
             RuntimeSessionRecord session) throws SQLException {
         try (var statement = connection.prepareStatement("SELECT binding_id, runtime_generation, runtime_session_id"
-                + " FROM ma_runtime_session WHERE execution_storage_key = ? FOR UPDATE")) {
-            statement.setString(1, owner.registration().ownerKey());
+                + " FROM ma_runtime_session WHERE execution_storage_id = ? FOR UPDATE")) {
+            JdbcRepositorySupport.setIdentity(statement, 1, owner.registration().ownerKey());
             try (var row = statement.executeQuery()) {
                 while (row.next()) {
                     if (!binding.getBindingId().equals(row.getString("binding_id"))
@@ -305,9 +315,9 @@ public final class JdbcExternalWorkspaceOwnership {
             RuntimeSessionRecord session) throws SQLException {
         held(connection, owner, binding, session, true);
         if (owner.empty()) {
-            try (var statement = connection.prepareStatement("UPDATE ma_storage_owner SET holder_key = ?, binding_id = ?,"
-                    + " runtime_generation = ?, runtime_session_id = ? WHERE storage_key = ?")) {
-                statement.setString(1, holderKey(binding, session));
+            try (var statement = connection.prepareStatement("UPDATE ma_storage_owner SET holder_id = ?, binding_id = ?,"
+                    + " runtime_generation = ?, runtime_session_id = ? WHERE physical_id = ?")) {
+                JdbcRepositorySupport.setIdentity(statement, 1, holderKey(binding, session));
                 JdbcRepositorySupport.setIdentity(statement, 2, binding.getBindingId());
                 statement.setLong(3, binding.getGeneration());
                 JdbcRepositorySupport.setIdentity(statement, 4,
@@ -316,14 +326,15 @@ public final class JdbcExternalWorkspaceOwnership {
                                         ? null
                                         : session.getRuntimeSessionId());
                 statement.setString(5, owner.registration().ownerKey());
+                JdbcRepositorySupport.setIdentity(statement, 5, owner.registration().ownerKey());
                 if (statement.executeUpdate() != 1) {
                     throw unavailable();
                 }
             }
         }
-        try (var statement = connection.prepareStatement("UPDATE ma_runtime_session SET execution_storage_key = ?"
+        try (var statement = connection.prepareStatement("UPDATE ma_runtime_session SET execution_storage_id = ?"
                 + " WHERE binding_id = ? AND runtime_generation = ? AND runtime_session_id = ?")) {
-            statement.setString(1, owner.registration().ownerKey());
+            JdbcRepositorySupport.setIdentity(statement, 1, owner.registration().ownerKey());
             JdbcRepositorySupport.setIdentity(statement, 2, binding.getBindingId());
             statement.setLong(3, binding.getGeneration());
             JdbcRepositorySupport.setIdentity(statement, 4, session.getRuntimeSessionId());
@@ -334,10 +345,10 @@ public final class JdbcExternalWorkspaceOwnership {
     public static void releaseMember(Connection connection, Owner owner, RuntimeBindingRecord binding,
             RuntimeSessionRecord session) throws SQLException {
         held(connection, owner, binding, session, false);
-        try (var statement = connection.prepareStatement("UPDATE ma_runtime_session SET execution_storage_key = NULL,"
-                + " is_rewind_pending = FALSE WHERE execution_storage_key = ? AND binding_id = ?"
+        try (var statement = connection.prepareStatement("UPDATE ma_runtime_session SET execution_storage_id = NULL,"
+                + " is_rewind_pending = FALSE WHERE execution_storage_id = ? AND binding_id = ?"
                 + " AND runtime_generation = ? AND runtime_session_id = ? AND harness_session_id = ?")) {
-            statement.setString(1, owner.registration().ownerKey());
+            JdbcRepositorySupport.setIdentity(statement, 1, owner.registration().ownerKey());
             JdbcRepositorySupport.setIdentity(statement, 2, binding.getBindingId());
             statement.setLong(3, binding.getGeneration());
             JdbcRepositorySupport.setIdentity(statement, 4, session.getRuntimeSessionId());
@@ -455,6 +466,8 @@ public final class JdbcExternalWorkspaceOwnership {
                         binding.getRequest())
                 ? sharedHolderKey(binding)
                 : ManagedSchemaKeys.key("external-workspace-holder/1",
+                : ManagedIdentityRefs.ref(ManagedIdentityRefs.HOLDER_REF_BYTES,
+                        "external-workspace-holder/1",
                         binding.getBindingId(),
                         Long.toString(binding.getGeneration()),
                         owner.sessionId());
@@ -481,8 +494,8 @@ public final class JdbcExternalWorkspaceOwnership {
             held(connection, owner, binding, session, false);
         }
         try (var statement = connection.prepareStatement("SELECT binding_id, runtime_generation, runtime_session_id"
-                + " FROM ma_runtime_session WHERE execution_storage_key = ? FOR UPDATE")) {
-            statement.setString(1, owner.registration().ownerKey());
+                + " FROM ma_runtime_session WHERE execution_storage_id = ? FOR UPDATE")) {
+            JdbcRepositorySupport.setIdentity(statement, 1, owner.registration().ownerKey());
             try (var row = statement.executeQuery()) {
                 while (row.next()) {
                     if (owner.empty() || !binding.getBindingId().equals(row.getString("binding_id"))
@@ -511,11 +524,15 @@ public final class JdbcExternalWorkspaceOwnership {
             return sharedHolderKey(binding);
         }
         return ManagedSchemaKeys.key("external-workspace-holder/1", binding.getBindingId(),
+        return ManagedIdentityRefs.ref(ManagedIdentityRefs.HOLDER_REF_BYTES,
+                "external-workspace-holder/1", binding.getBindingId(),
                 Long.toString(binding.getGeneration()), session.getRuntimeSessionId());
     }
 
     private static String sharedHolderKey(RuntimeBindingRecord binding) {
         return ManagedSchemaKeys.key("external-workspace-shared/1",
+        return ManagedIdentityRefs.ref(ManagedIdentityRefs.HOLDER_REF_BYTES,
+                "external-workspace-shared/1",
                 binding.getBindingId(),
                 Long.toString(binding.getGeneration()));
     }
@@ -529,9 +546,9 @@ public final class JdbcExternalWorkspaceOwnership {
     }
 
     private static boolean isExternalWorkspaceRequest(
-            com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest request) {
+            RuntimeProvisionRequest request) {
         return request != null
-                && com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE
+                && RuntimeProviderKinds.EXTERNAL_WORKSPACE
                         .equals(request.getProvisionerKind())
                 && request.getScope() != null
                 && request.getScope().getWorkspaceId().equals(request.getStorageId());

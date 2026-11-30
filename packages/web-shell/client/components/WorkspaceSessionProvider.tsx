@@ -24,8 +24,8 @@ import {
   WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
 } from '../constants/sessions';
 import {
-  getTranslator,
   normalizeLanguage,
+  useTranslator,
   type WebShellLanguage,
 } from '../i18n';
 import { WebShellThemeId, type WebShellTheme } from '../themeContext';
@@ -36,6 +36,7 @@ import {
   hasManagedLocalTarget,
   managedSelectionFromRoute,
 } from './managed/managed-session-storage';
+import type { WebShellSessionAdapter } from '../daemon/session/session-adapter.js';
 
 function surfaceTheme(theme: WebShellTheme | undefined): WebShellTheme {
   return theme ?? WebShellThemeId.Dark;
@@ -66,6 +67,7 @@ interface WorkspaceSessionProviderProps {
   workspaceId?: string;
   workspaceCwd?: string;
   sessionContext?: DaemonProductSessionContext;
+  sessionAdapter?: WebShellSessionAdapter;
   lockWorkspaceCwd?: string;
   clientId?: string;
   restartSseOnPrompt?: boolean;
@@ -154,7 +156,7 @@ function ResolvedWorkspaceSessionProvider(
   ) {
     standaloneGateActiveRef.current = true;
   }
-  const t = getTranslator(surfaceLanguage(webShellProps.language));
+  const t = useTranslator(surfaceLanguage(webShellProps.language));
   const contextConflictsWithWorkspace =
     sessionContext?.kind !== undefined &&
     sessionContext.kind !== 'workspace' &&
@@ -197,6 +199,7 @@ function WorkspaceSessionProviderWorkspace({
   workspaceId,
   workspaceCwd,
   sessionContext,
+  sessionAdapter,
   lockWorkspaceCwd,
   clientId,
   restartSseOnPrompt,
@@ -265,10 +268,7 @@ function WorkspaceSessionProviderWorkspace({
     : workspace.capabilities?.workspaces?.find(
         (entry) => entry.id === effectiveWorkspaceId,
       );
-  const t = useMemo(
-    () => getTranslator(surfaceLanguage(webShellProps.language)),
-    [webShellProps.language],
-  );
+  const t = useTranslator(surfaceLanguage(webShellProps.language));
 
   useEffect(() => {
     if (!lockWorkspaceCwd || !workspace.capabilities || pathWorkspace) return;
@@ -453,6 +453,11 @@ function WorkspaceSessionProviderWorkspace({
               ? { kind: 'workspace', cwd: targetWorkspace.cwd }
               : undefined))
       }
+      sessionAdapter={
+        !usePrimaryNewSession && sessionContext?.kind === 'standalone'
+          ? sessionAdapter
+          : undefined
+      }
       workspaceCwd={
         sessionContext?.kind === 'workspace' || !sessionContext
           ? targetWorkspace?.cwd
@@ -502,6 +507,7 @@ type StandaloneResolution =
 function StandaloneSessionGate({
   sessionId,
   sessionContext,
+  sessionAdapter,
   attachedSessionId,
   chromeTheme,
   chromeLanguage,
@@ -520,10 +526,7 @@ function StandaloneSessionGate({
   );
   const [resolutionSessionId, setResolutionSessionId] = useState(sessionId);
   const resolutionGenerationRef = useRef(0);
-  const t = useMemo(
-    () => getTranslator(surfaceLanguage(webShellProps.language)),
-    [webShellProps.language],
-  );
+  const t = useTranslator(surfaceLanguage(webShellProps.language));
 
   const standaloneSupported =
     workspace.capabilities?.features?.includes(
@@ -545,11 +548,13 @@ function StandaloneSessionGate({
       }),
     ).open;
 
+  const hasSessionAdapter = sessionAdapter !== undefined;
   useEffect(() => {
     if (
       sessionContext?.kind !== 'standalone' ||
       !standaloneSupported ||
-      managedProvided
+      managedProvided ||
+      hasSessionAdapter
     )
       return;
     const generation = resolutionGenerationRef.current + 1;
@@ -622,6 +627,7 @@ function StandaloneSessionGate({
     sessionContext?.kind,
     standaloneSupported,
     managedProvided,
+    hasSessionAdapter,
     workspace.client,
   ]);
 
@@ -629,6 +635,7 @@ function StandaloneSessionGate({
     ...workspaceProviderProps,
     sessionId,
     sessionContext,
+    sessionAdapter,
     chromeTheme,
     chromeLanguage,
     webShellProps: appProps,
@@ -671,7 +678,7 @@ function StandaloneSessionGate({
       </div>
     );
   }
-  if (!managedProvided && !standaloneSupported) {
+  if (!managedProvided && !hasSessionAdapter && !standaloneSupported) {
     return (
       <WorkspaceUnavailableState
         title={t('session.standaloneUnavailable')}
@@ -692,7 +699,7 @@ function StandaloneSessionGate({
   if (managedProvided) {
     return <WorkspaceSessionProviderWorkspace {...routedProps} />;
   }
-  if (attachedSessionId === sessionId) {
+  if (sessionAdapter || attachedSessionId === sessionId) {
     return <WorkspaceSessionProviderWorkspace {...routedProps} />;
   }
   if (resolutionSessionId !== sessionId || resolution.status === 'loading') {

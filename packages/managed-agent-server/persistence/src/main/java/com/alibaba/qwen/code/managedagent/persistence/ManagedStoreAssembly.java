@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher;
 import com.alibaba.qwen.code.managedagent.contracts.event.JournalEventTransport;
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -28,6 +30,8 @@ final class ManagedStoreAssembly {
     private final AgentLifecycleOperations lifecycleOperations;
     private final AgentSessionAdmissions sessionAdmissions;
     private final AgentTurnExecution turnExecution;
+    private final AgentTurnHandOff turnHandOff;
+    private final AgentActionParking actionParking;
     private final AgentExecutionOperations executionOperations;
 
     ManagedStoreAssembly(JdbcTemplate jdbc, ObjectMapper objectMapper,
@@ -104,6 +108,14 @@ final class ManagedStoreAssembly {
 
     AgentTurnExecution turnExecution() {
         return turnExecution;
+    }
+
+    AgentTurnHandOff turnHandOff() {
+        return turnHandOff;
+    }
+
+    AgentActionParking actionParking() {
+        return actionParking;
     }
 
     AgentExecutionOperations executionOperations() {

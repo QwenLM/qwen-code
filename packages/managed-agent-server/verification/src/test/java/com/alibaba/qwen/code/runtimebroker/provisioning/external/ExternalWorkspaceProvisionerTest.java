@@ -501,7 +501,7 @@ class ExternalWorkspaceProvisionerTest {
                 return;
             }
             attestations.incrementAndGet();
-            byte[] bytes = JsonCodec.encode(ManagedContextProtocol.attestationResponse(ManagedContextProtocol.boot(request, seed)));
+            byte[] bytes = JsonCodec.encode(ManagedContextProtocol.attestationResponse(ManagedContextProtocol.boot(request, seed).toWire()));
             exchange.getResponseHeaders().set("Cache-Control", "no-store");
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, bytes.length);
@@ -672,6 +672,16 @@ class ExternalWorkspaceProvisionerTest {
         assertEquals(original.lease().getEndpoint().toString(), body.get("endpoint"));
         assertTrue(body.get("scope") instanceof Map<?, ?>);
         assertTrue(body.get("boot") instanceof Map<?, ?>);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> scope = (Map<String, Object>) body.get("scope");
+        assertEquals("workspace", scope.get("isolationClass"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> reattachBoot = (Map<String, Object>) body.get("boot");
+        assertEquals("managed-context/1", reattachBoot.get("managedContext"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> storage = (Map<String, Object>) reattachBoot.get("storage");
+        assertEquals(MOUNT, storage.get("mountRoot"),
+                "reattach must carry the storage-bearing boot, not the base document");
         assertTrue(subject.isUsable(original.lease()));
     }
 
@@ -711,6 +721,40 @@ class ExternalWorkspaceProvisionerTest {
         assertEquals(1, client.reattaches.size());
         assertEquals(provisions, client.provisions.size());
         assertTrue(subject.isUsable(original.lease()));
+    }
+
+    @Test
+    void retryableReattachFailureKeepsThePlacementUsableAsUnknown() throws Exception {
+        var first = provisioner(registration(PROVIDER, 1, MOUNT));
+        var original = place(first, "reattach-retryable", residentRequest());
+        first.close();
+
+        var subject = provisioner(registration(PROVIDER, 1, MOUNT));
+        client.observeState = "UNKNOWN";
+        client.reattachFailure = new RuntimeBrokerException(503,
+                "runtime_external_provider_failed", "Reattach timed out.", true);
+
+        assertEquals(RuntimeObservation.Outcome.UNKNOWN, join(subject.reconcile(original.request(),
+                original.seed(), original.handle(), original.lease())).getOutcome());
+        assertEquals(1, client.reattaches.size());
+        assertTrue(subject.isUsable(original.lease()));
+    }
+
+    @Test
+    void nonRetryableReattachEvidenceFailureStaysPermanent() throws Exception {
+        var first = provisioner(registration(PROVIDER, 1, MOUNT));
+        var original = place(first, "reattach-evidence", residentRequest());
+        first.close();
+
+        var subject = provisioner(registration(PROVIDER, 1, MOUNT));
+        client.observeState = "UNKNOWN";
+        client.reattachFailure = new RuntimeBrokerException(409,
+                "ephemeral_workspace_continuity_lost", "Continuity is lost.", false);
+
+        assertEquals(RuntimeObservation.Outcome.CONFLICT, join(subject.reconcile(original.request(),
+                original.seed(), original.handle(), original.lease())).getOutcome());
+        assertEquals(1, client.reattaches.size());
+        assertFalse(subject.isUsable(original.lease()));
     }
 
     @Test
@@ -760,7 +804,7 @@ class ExternalWorkspaceProvisionerTest {
         subject = provisioner(registration(PROVIDER, 1, MOUNT));
         AtomicInteger attestations = new AtomicInteger();
         AtomicReference<Map<String, Object>> attestation = new AtomicReference<>(
-                ManagedContextProtocol.attestationResponse(ManagedContextProtocol.boot(request, seed)));
+                ManagedContextProtocol.attestationResponse(ManagedContextProtocol.boot(request, seed).toWire()));
         HttpServer worker = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         worker.createContext(ManagedContextProtocol.ATTEST_PATH, exchange -> {
             exchange.getRequestBody().readAllBytes();
@@ -815,6 +859,7 @@ class ExternalWorkspaceProvisionerTest {
                 "handle", Map.of("requestId", "request-a"), "endpoint", ENDPOINT);
         private String observeState = "STARTING";
         private String reattachState = "UNKNOWN";
+        private RuntimeBrokerException reattachFailure;
         private String endpoint = ENDPOINT;
         private String reattachEndpoint = ENDPOINT;
         private Map<String, Object> storage;
@@ -844,6 +889,9 @@ class ExternalWorkspaceProvisionerTest {
         @Override
         public CompletionStage<Map<String, Object>> reattach(Map<String, Object> request) {
             reattaches.add(request);
+            if (reattachFailure != null) {
+                return CompletableFuture.failedFuture(reattachFailure);
+            }
             Map<String, Object> response = new LinkedHashMap<>();
             response.put("protocolVersion", 1);
             response.put("state", reattachState);

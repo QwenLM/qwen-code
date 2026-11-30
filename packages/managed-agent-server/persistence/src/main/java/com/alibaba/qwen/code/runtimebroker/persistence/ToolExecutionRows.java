@@ -18,9 +18,28 @@ import static com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionR
  * JSON codecs and the candidate/replacement identity guards. Split out of
  * JdbcToolExecutionRepository verbatim; the SQL and verdicts are the ones the
  * repository ran inline.
+ * JSON codecs and the candidate/replacement identity guards.
  */
 final class ToolExecutionRows {
     private ToolExecutionRows() {
+    }
+
+    static ToolExecutionRecord selectByIdempotencyKey(
+            Connection connection, String key) throws SQLException {
+        String sql = "SELECT " + EXECUTION_COLUMNS
+                + " FROM ma_tool_execution WHERE idempotency_key = ?";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            JdbcRepositorySupport.setIdentity(statement, 1, key);
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) {
+                    return null;
+                }
+                if (!key.equals(result.getString("idempotency_key"))) {
+                    throw new IllegalStateException("Tool idempotency hash collision");
+                }
+                return mapExecution(result);
+            }
+        }
     }
 
     static ToolExecutionRecord selectByExecutionId(
@@ -28,6 +47,7 @@ final class ToolExecutionRows {
             throws SQLException {
         String sql = "SELECT " + EXECUTION_COLUMNS
                 + " FROM ma_tool_execution WHERE execution_call_id_hash = ?"
+                + " FROM ma_tool_execution WHERE execution_call_id = ?"
                 + (forUpdate ? " FOR UPDATE" : "");
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             if (forUpdate) {
@@ -35,6 +55,7 @@ final class ToolExecutionRows {
             }
             statement.setString(1, JdbcRepositorySupport.valueKey(
                     executionCallId));
+            JdbcRepositorySupport.setIdentity(statement, 1, executionCallId);
             try (ResultSet result = statement.executeQuery()) {
                 if (!result.next()) {
                     return null;
@@ -54,6 +75,7 @@ final class ToolExecutionRows {
         String sql = "INSERT INTO ma_tool_execution (" + EXECUTION_COLUMNS
                 + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
                 + "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                + "?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             setExecution(statement, record);
             statement.executeUpdate();
@@ -70,6 +92,7 @@ final class ToolExecutionRows {
                 + "settled_at = ?, abandoned_at = ?, loss_evidence_id = ?, "
                 + "authorized_dispatch_generation = ?, authorized_binding_version = ? "
                 + "WHERE execution_call_id_hash = ?";
+                + "WHERE execution_call_id = ?";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, record.getState().name());
             statement.setString(2, record.getExecutionStatus());
@@ -89,6 +112,7 @@ final class ToolExecutionRows {
             statement.setObject(14, record.getAuthorizedBindingVersion(), java.sql.Types.BIGINT);
             statement.setString(15, JdbcRepositorySupport.valueKey(
                     record.getExecutionCallId()));
+            JdbcRepositorySupport.setIdentity(statement, 15, record.getExecutionCallId());
             if (statement.executeUpdate() != 1) {
                 throw new SQLException("Tool execution update failed");
             }

@@ -128,12 +128,18 @@ final class RuntimeBindingSessionRelease {
 
     static void clearStoppedMember(Connection connection, String key, RuntimeSessionRecord session) throws SQLException {
         try (var read = connection.prepareStatement("SELECT execution_storage_key FROM ma_runtime_session"
+        try (var read = connection.prepareStatement("SELECT execution_storage_id FROM ma_runtime_session"
                 + " WHERE binding_id = ? AND runtime_generation = ? AND runtime_session_id = ? FOR UPDATE")) {
             JdbcRepositorySupport.setIdentity(read, 1, session.getBindingId());
             read.setLong(2, session.getRuntimeGeneration());
             JdbcRepositorySupport.setIdentity(read, 3, session.getRuntimeSessionId());
             try (var rows = read.executeQuery()) {
                 if (!rows.next() || rows.getString(1) != null && !key.equals(rows.getString(1))) {
+                if (!rows.next()) {
+                    throw unverifiedWorkspaceHolder();
+                }
+                String stored = com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows.identity(rows, "execution_storage_id");
+                if (stored != null && !key.equals(stored)) {
                     throw unverifiedWorkspaceHolder();
                 }
             }

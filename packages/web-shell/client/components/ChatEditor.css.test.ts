@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import postcss, { type ChildNode, type Rule } from 'postcss';
 import { describe, expect, it } from 'vitest';
+import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
 
 // jsdom does not compute the cascade, so pin the stylesheet's source shape
 // instead. The Plan chip's close mark is stacked over the Plan icon and the
@@ -223,6 +224,112 @@ describe('Composer tag right inset', () => {
     expect(shorthand).toEqual([
       'padding: 3px 0 3px 7px',
       'padding: 3px 0 3px 0.5ch',
+    ]);
+  });
+});
+
+describe('Model sheet touch floor', () => {
+  // The sheet also stands in for the popover in narrow desktop windows, so
+  // every sizing rule it carries must stay behind the same pointer query the
+  // search field is gated on in JS. Restating the query here would let the two
+  // drift apart silently; hoisting a rule out of the block would size a
+  // mouse-driven window for touch.
+  const sizing = entries(
+    (selector) =>
+      selector.includes('[data-web-shell-model-sheet]') &&
+      !selector.endsWith('.dropdownItemLabel'),
+  ).filter((entry) =>
+    entry.decls.some((decl) =>
+      /^(min-height|min-width|inset-block):/.test(decl),
+    ),
+  );
+
+  it('has sizing rules to gate', () => {
+    expect(sizing.length).toBeGreaterThan(0);
+  });
+
+  it('keeps every sizing rule inside the shared touch query', () => {
+    expect(sizing.map((entry) => entry.at)).toEqual(
+      sizing.map(() => `@media ${TOUCH_COMPOSER_QUERY}`),
+    );
+  });
+
+  it('covers the rows, the footer button, the refresh icon and the switch', () => {
+    const selectors = sizing.flatMap((entry) => entry.selectors).join(' ');
+    for (const marker of [
+      '.dropdownItem:not(.sheetSectionRow)',
+      '.reasoningThinkingRow',
+      '.reasoningEffortRow',
+      '[data-web-shell-model-sheet-done]',
+      '.dropdownSearchRow > button',
+      '[data-web-shell-thinking-toggle]::after',
+    ]) {
+      expect(selectors).toContain(marker);
+    }
+  });
+});
+
+describe('Mobile expanded editor keyboard clearance', () => {
+  it('caps the dialog height to the visible viewport above the keyboard', () => {
+    // The whole rule: a dropped inset term, a stray override or a moved
+    // guard would let the expanded textarea fall back behind the iOS
+    // software keyboard, which overlays without resizing the layout
+    // viewport. Whitespace is normalized because the formatter may wrap
+    // the long min()/calc() value.
+    const found = entries(
+      (selector) => selector === '.mobileExpandedEditor',
+    ).map((entry) => ({
+      ...entry,
+      decls: entry.decls.map((decl) =>
+        decl.replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')'),
+      ),
+    }));
+    expect(found).toEqual([
+      {
+        at: '',
+        selectors: ['.mobileExpandedEditor'],
+        decls: [
+          'display: flex',
+          'width: calc(100% - 16px)',
+          'max-width: 720px',
+          'height: min(85dvh, calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px) - 16px))',
+          'max-height: 100%',
+          'flex-direction: column',
+          'padding: 12px',
+          'gap: 8px',
+        ],
+      },
+    ]);
+  });
+});
+
+describe('Compact git badge visibility', () => {
+  it('hides .gitBranchBadgeDot by default and shows it in compact chips', () => {
+    expect(entries((selector) => selector === '.gitBranchBadgeDot')).toEqual([
+      {
+        at: '',
+        selectors: ['.gitBranchBadgeDot'],
+        decls: expect.arrayContaining(['display: none']),
+      },
+    ]);
+
+    expect(
+      entries(
+        (selector) =>
+          selector === ".gitBranchBadgeDot[data-compact='true']" ||
+          selector === ".gitBranchBadgeDot[data-details-collapsed='true']" ||
+          selector === '.gitBranchChipCompact .gitBranchBadgeDot',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          ".gitBranchBadgeDot[data-compact='true']",
+          ".gitBranchBadgeDot[data-details-collapsed='true']",
+          '.gitBranchChipCompact .gitBranchBadgeDot',
+        ],
+        decls: ['display: block'],
+      },
     ]);
   });
 });

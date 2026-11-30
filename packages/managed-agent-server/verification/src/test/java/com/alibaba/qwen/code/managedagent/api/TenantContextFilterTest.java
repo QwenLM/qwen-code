@@ -45,6 +45,8 @@ class TenantContextFilterTest {
         for (String actorId : new String[] {"alice@example.com",
                 "a".repeat(512), "𝄞".repeat(128), "𝄞".repeat(300),
                 "𝄞".repeat(512)}) {
+        for (String actorId : new String[] {"alice@example.com", "a",
+                "𝄞".repeat(18)}) {
             MockHttpServletRequest request = request("tenant-a");
             request.setUserPrincipal(actor("tenant-a", actorId));
             MockHttpServletResponse response = new MockHttpServletResponse();
@@ -87,6 +89,8 @@ class TenantContextFilterTest {
                 actor("tenant-a", " "),
                 actor("tenant-a", "actor-a", "subject\nsplit"),
                 actor("tenant-a", null, "subject-a")
+                actor("tenant-a", "𝄞".repeat(19)),
+                actor("tenant-a", "𝄞".repeat(37))
         }) {
             MockHttpServletRequest request = request("tenant-a");
             request.setUserPrincipal(actor);
@@ -96,6 +100,19 @@ class TenantContextFilterTest {
             assertThat(response.getStatus()).isEqualTo(403);
             assertThat(response.getContentAsString())
                     .contains("actor_scope_mismatch");
+            assertThat(chain.getRequest()).isNull();
+        }
+    }
+
+    @Test
+    void rejectsInvalidTenantHeaders() throws Exception {
+        for (String tenant : new String[] {"tenant a", "tenant/a", "é",
+                "t".repeat(37)}) {
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            MockFilterChain chain = new MockFilterChain();
+            filter.doFilter(request(tenant), response, chain);
+            assertThat(response.getStatus()).isEqualTo(400);
+            assertThat(response.getContentAsString()).contains("invalid_tenant");
             assertThat(chain.getRequest()).isNull();
         }
     }

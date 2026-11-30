@@ -31,6 +31,7 @@ import {
   readHistory,
   readRegularFile,
   readState,
+  requireState,
   stateDefect,
   writeState,
   assertOwnedBySession,
@@ -271,7 +272,10 @@ describe('stateDefect', () => {
       ['pushCount', '0'],
       ['watch', { every: 3, reply: true, instructions: '' }],
       ['watch', { every: 2, reply: 'yes', instructions: '' }],
+      ['watch', { every: 2, reply: true, resolve: 'no', instructions: '' }],
       ['watch', { every: 2, reply: true, instructions: 'a\nb' }],
+      ['lastPush', { sha: 'not-a-sha', snapshotRoundId: 'r1' }],
+      ['lastPush', { sha: 'a'.repeat(40), snapshotRoundId: '' }],
       ['watch', { every: 2, reply: true, instructions: 'a\u0085b' }],
       ['watch', { every: 2, reply: true, instructions: 'a\u202eb' }],
       ['watch', { every: 2, reply: true, instructions: '', task: 'x; id' }],
@@ -279,10 +283,26 @@ describe('stateDefect', () => {
       ['preparedAt', 3],
       ['watch', { every: 2, reply: true, instructions: 'x'.repeat(2001) }],
       ['needsHuman', [{ sha: 'a', at: 'b' }]],
+      ['inPlace', 'yes'],
+      ['inPlaceWatch', 1],
     ] as const) {
       expect(stateDefect({ ...valid, [field]: value } as AutofixPrState)).toBe(
         field,
       );
+    }
+  });
+
+  it('requireState refuses a state file whose prNumber mismatches the requested PR', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'autofix-reqstate-'));
+    try {
+      const p = autofixPrPaths(dir, 7);
+      mkdirSync(dirname(p.statePath), { recursive: true });
+      writeState(p.statePath, { ...valid, prNumber: 99 });
+      expect(() => requireState(p.statePath, 7)).toThrow(
+        /records PR #99.*delete/,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

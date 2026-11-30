@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedSchemaConfiguration;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 import org.flywaydb.core.Flyway;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
@@ -28,6 +29,7 @@ class BackfillWitnessesTest {
         // the PR's ma_session_principal ownership row table, and the base's
         // ma_client_files_binding and ma_client_files_request. Replaying the
         // activation above must not add any table beyond this pinned catalog.
+        // The baseline catalog plus the Flyway history table must survive replay unchanged.
         assertThat(
                         new JdbcTemplate(source)
                                 .queryForObject(
@@ -36,6 +38,7 @@ class BackfillWitnessesTest {
                                             + " TABLE'",
                                         Integer.class))
                 .isEqualTo(48);
+                .isEqualTo(ManagedSchemaContract.TABLES.size() + 1);
         assertThat(
                         new JdbcTemplate(source)
                                 .queryForObject(

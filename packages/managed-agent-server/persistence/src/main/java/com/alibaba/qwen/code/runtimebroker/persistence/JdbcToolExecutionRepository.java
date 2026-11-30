@@ -2,10 +2,10 @@ package com.alibaba.qwen.code.runtimebroker.persistence;
 
 import com.alibaba.qwen.code.managedagent.persistence.JdbcJournalPacks;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
-import com.alibaba.qwen.code.runtimebroker.RuntimeAdmission;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeToolMeasurements;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolHoldRow;
@@ -31,6 +31,7 @@ import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.
 import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.requireCandidate;
 import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.requireReplacement;
 import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.selectByExecutionId;
+import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.selectByIdempotencyKey;
 import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.updateExecution;
 
 /** JDBC ledger for idempotent Tool executions. */
@@ -39,8 +40,9 @@ public final class JdbcToolExecutionRepository
     static final String EXECUTION_COLUMNS = String.join(", ",
             "execution_call_id_hash", "execution_call_id",
             "idempotency_key_hash", "idempotency_key",
+            "execution_call_id", "idempotency_key",
             "binding_id", "runtime_generation", "harness_session_id",
-            "runtime_session_id", "runtime_session_key", "turn_id",
+            "runtime_session_id", "turn_id",
             "tool_call_id", "request_digest", "reference_json",
             "execution_state", "execution_status", "result_json",
             "last_sequence", "is_cancel_requested", "dispatch_owner",
@@ -48,19 +50,14 @@ public final class JdbcToolExecutionRepository
             "settled_at", "abandoned_at", "loss_evidence_id",
             "authorized_dispatch_generation", "authorized_binding_version");
     private final DataSource dataSource;
-    private final JdbcRuntimeBindingRepository csiBindings;
 
     public JdbcToolExecutionRepository(DataSource dataSource) {
-        this(dataSource, null);
+        this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
     }
 
     public JdbcToolExecutionRepository(
             DataSource dataSource, JdbcRuntimeBindingRepository csiBindings) {
-        this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
-        if (csiBindings != null && !csiBindings.usesDataSource(this.dataSource)) {
-            throw new IllegalArgumentException("CSI continuation requires the same DataSource");
-        }
-        this.csiBindings = csiBindings;
+        this(dataSource);
     }
 
     static void abandonByBinding(Connection connection, RuntimeBindingRecord binding)
@@ -69,7 +66,7 @@ public final class JdbcToolExecutionRepository
         String sql = "SELECT " + EXECUTION_COLUMNS + " FROM ma_tool_execution "
                 + "WHERE binding_id = ? AND runtime_generation = ? "
                 + "AND execution_state NOT IN ('SETTLED', 'ABANDONED') "
-                + "ORDER BY execution_call_id_hash LIMIT 100 FOR UPDATE";
+                + "ORDER BY execution_call_id LIMIT 100 FOR UPDATE";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             JdbcRepositorySupport.setIdentity(statement, 1, binding.getBindingId());
             statement.setLong(2, binding.getGeneration());
@@ -115,7 +112,7 @@ public final class JdbcToolExecutionRepository
                 connection.prepareStatement(
                         "SELECT " + ManagedSchemaProjection.TOOL_EXECUTION.columns("e") + ", b.isolation_class, b.isolation_key, "
                                 + JdbcRuntimeBindingRepository.REQUEST_COLUMNS_AS_B
-                                + " FROM ma_tool_execution e JOIN ma_runtime_binding b ON b.binding_id = e.binding_id WHERE b.tenant_id = ? AND e.harness_session_id = ? ORDER BY e.execution_call_id_hash FOR UPDATE")) {
+                                + " FROM ma_tool_execution e JOIN ma_runtime_binding b ON b.binding_id = e.binding_id WHERE b.tenant_id = ? AND e.harness_session_id = ? ORDER BY e.execution_call_id FOR UPDATE")) {
             JdbcRepositorySupport.setIdentity(statement, 1, tenantId);
             JdbcRepositorySupport.setIdentity(statement, 2, harnessSessionId);
             try (ResultSet rows = statement.executeQuery()) {
@@ -141,13 +138,8 @@ public final class JdbcToolExecutionRepository
     @Override
     public ToolExecutionRecord findOrCreate(ToolExecutionRecord candidate) {
         requireCandidate(candidate);
-        JdbcRepositorySupport.read(
-                dataSource,
-                connection -> {
-                    JdbcCsiActivationAdmission.refuseUnqualifiedWriter(
-                            connection, candidate.getBindingId());
-                    return null;
-                });
+        BrokerValues.requireIdempotencyKey(candidate.getIdempotencyKey(),
+                "idempotencyKey");
         ToolExecutionRecord existing = findByIdempotencyKey(
                 candidate.getIdempotencyKey());
         if (existing != null) {
@@ -156,8 +148,6 @@ public final class JdbcToolExecutionRepository
         try {
             return JdbcRepositorySupport.transaction(dataSource,
                     connection -> {
-                        JdbcCsiActivationAdmission.refuseUnqualifiedWriter(
-                                connection, candidate.getBindingId());
                         insertExecution(connection, candidate);
                         return candidate;
                     });
@@ -181,6 +171,22 @@ public final class JdbcToolExecutionRepository
         }
     }
 
+    public static ToolExecutionRecord settleBackgroundProcessOnConnection(
+            Connection connection,
+            String processExecutionCallId,
+            Map<String, Object> result) throws SQLException {
+        ToolExecutionRecord current = selectByExecutionId(connection, processExecutionCallId, true);
+        if (current == null || current.isTerminal()
+                || current.getState() != ToolExecutionRecord.State.PREPARED) {
+            return current;
+        }
+        Instant now = JdbcRepositorySupport.databaseNow(connection);
+        ToolExecutionRecord settled = current.withResult(result, current.getLastSequence(), now)
+                .withVersion(current.getVersion() + 1);
+        updateExecution(connection, settled);
+        return settled;
+    }
+
     @Override
     public ToolExecutionRecord findByExecutionCallId(String executionCallId) {
         String id = BrokerValues.requireId(executionCallId,
@@ -191,38 +197,19 @@ public final class JdbcToolExecutionRepository
 
     @Override
     public ToolExecutionRecord findByIdempotencyKey(String idempotencyKey) {
-        String key = BrokerValues.requireId(idempotencyKey,
-                "idempotencyKey");
+        String key;
+        try {
+            key = BrokerValues.requireIdempotencyKey(idempotencyKey,
+                    "idempotencyKey");
+        } catch (IllegalArgumentException malformed) {
+            // A malformed key can never equal a stored well-formed key; treat
+            // the read-only lookup as a miss. The write path (findOrCreate)
+            // re-validates the key at entry, so a forbidden key is refused
+            // there rather than written unvalidated.
+            return null;
+        }
         return JdbcRepositorySupport.read(dataSource,
                 connection -> selectByIdempotencyKey(connection, key));
-    }
-
-    static ToolExecutionRecord selectByIdempotencyKey(Connection connection,
-            String key) throws SQLException {
-        return selectByIdempotencyKey(connection, key, false);
-    }
-
-    static ToolExecutionRecord selectByIdempotencyKey(
-            Connection connection, String key, boolean lock) throws SQLException {
-        String sql = "SELECT " + EXECUTION_COLUMNS
-                + " FROM ma_tool_execution "
-                + "WHERE idempotency_key_hash = ?"
-                        + (lock ? " FOR UPDATE" : "");
-        try (PreparedStatement statement = connection.prepareStatement(
-                sql)) {
-            statement.setString(1, JdbcRepositorySupport.valueKey(key));
-            try (ResultSet result = statement.executeQuery()) {
-                if (!result.next()) {
-                    return null;
-                }
-                ToolExecutionRecord record = mapExecution(result);
-                if (!key.equals(record.getIdempotencyKey())) {
-                    throw new IllegalStateException(
-                            "Tool idempotency hash collision");
-                }
-                return record;
-            }
-        }
     }
 
     public boolean usesDataSource(DataSource source) {
@@ -251,43 +238,25 @@ public final class JdbcToolExecutionRepository
                     if (hint == null) {
                         return null;
                     }
-                    var continuation = lockCsiContinuation(connection, hint);
-                    if (continuation != null) {
-                        var current =
-                                selectByExecutionId(
-                                        connection, expected.getExecutionCallId(), true);
-                        continuation.require(current);
-                        if (!running(current)
-                                || replacement.getState() != ToolExecutionRecord.State.SETTLED
-                                        && replacement.getState()
-                                                != ToolExecutionRecord.State.UNKNOWN
-                                || current.isCancelRequested() != replacement.isCancelRequested()
-                                || replacement.getLastSequence() < current.getLastSequence()) {
-                            throw csiContinuationUnavailable();
-                        }
-                    }
                     return compareAndSet(
                             connection,
                             expected,
                             replacement,
                             owner,
                             dispatchGeneration,
-                            false,
-                            continuation);
+                            false);
                 });
     }
 
     static ToolExecutionRecord authorizeDispatch(Connection connection, ToolExecutionRecord expected,
             String owner, long dispatchGeneration, long bindingVersion) throws SQLException {
         return compareAndSet(connection, expected, expected.authorizeDispatch(bindingVersion),
-                owner, dispatchGeneration, true,
-                null);
+                owner, dispatchGeneration, true);
     }
 
     private static ToolExecutionRecord compareAndSet(Connection connection, ToolExecutionRecord expected,
             ToolExecutionRecord replacement, String owner, long dispatchGeneration,
-            boolean authorizing,
-            CsiContinuation continuation) throws SQLException {
+            boolean authorizing) throws SQLException {
         requireReplacement(expected, replacement);
         if (!authorizing && !expected.sameAuthorization(replacement)) {
             throw new IllegalArgumentException("replacement must preserve dispatch authorization");
@@ -328,7 +297,6 @@ public final class JdbcToolExecutionRepository
         }
         ToolExecutionRecord updated = replacement.withVersion(
                 expected.getVersion() + 1);
-        requireCsiCurrentTime(connection, continuation);
         updateExecution(connection, updated);
         return updated;
     }
@@ -378,7 +346,7 @@ public final class JdbcToolExecutionRepository
                             continuation.original().requireAdmission();
                         }
                     }
-                    requireCsiCurrentTime(connection, continuation);
+                    ToolExecutionRecord current = selectByExecutionId(connection, id, true);
                     if (current == null
                             || current.isTerminal()
                             || current.getState() == ToolExecutionRecord.State.UNKNOWN) {
@@ -392,6 +360,9 @@ public final class JdbcToolExecutionRepository
                                         + " WHERE execution_call_id_hash = ? FOR UPDATE")) {
                             classification.setString(
                                     1, JdbcRepositorySupport.valueKey(id));
+                                        + " WHERE execution_call_id = ? FOR UPDATE")) {
+                            JdbcRepositorySupport.setIdentity(
+                                    classification, 1, id);
                             try (var row = classification.executeQuery()) {
                                 if (!row.next()) {
                                     throw new IllegalStateException(
@@ -420,13 +391,27 @@ public final class JdbcToolExecutionRepository
                             || current.getState() == ToolExecutionRecord.State.CANCEL_REQUESTED) {
                         ToolExecutionRecord unknown =
                                 current.withUnknown().withVersion(current.getVersion() + 1);
-                        requireCsiCurrentTime(connection, continuation);
                         updateExecution(connection, unknown);
                         return null;
                     }
-                    if (continuation != null) {
-                        JdbcCsiExecutionAdmission.requireDispatch(
-                                connection, continuation.original(), current, journalPacks());
+                    if (payload != null
+                            && !payload.digest().equals(current.getRequestDigest())) {
+                        throw new IllegalStateException(
+                                "Tool execution digest changed");
+                    }
+                    if (payload != null && payload.readOnly() && storedClass == null) {
+                        try (var classify = connection.prepareStatement(
+                                "UPDATE ma_tool_execution"
+                                        + " SET shared_dispatch_class = 'READ'"
+                                        + " WHERE execution_call_id = ?"
+                                        + " AND shared_dispatch_class IS NULL")) {
+                            JdbcRepositorySupport.setIdentity(
+                                    classify, 1, id);
+                            if (classify.executeUpdate() != 1) {
+                                throw new SQLException(
+                                        "Tool execution classification update failed");
+                            }
+                        }
                     }
                     if (payload != null
                             && !payload.digest().equals(current.getRequestDigest())) {
@@ -454,15 +439,6 @@ public final class JdbcToolExecutionRepository
                                             current.getDispatchGeneration() + 1,
                                             ToolExecutionRecord.State.DISPATCHING)
                                     .withVersion(current.getVersion() + 1);
-                    if (continuation != null) {
-                        continuation
-                                .progress()
-                                .requireLease(
-                                        connection,
-                                        claimed.getDispatchLeaseUntil().toEpochMilli(),
-                                        claimed.getDispatchLeaseUntil().toEpochMilli());
-                    }
-                    requireCsiCurrentTime(connection, continuation);
                     updateExecution(connection, claimed);
                     return claimed;
                 });
@@ -493,6 +469,7 @@ public final class JdbcToolExecutionRepository
                 "SELECT execution_call_id FROM ma_tool_execution"
                         + " WHERE binding_id = ? AND runtime_generation = ?"
                         + " AND execution_call_id_hash <> ?"
+                        + " AND execution_call_id <> ?"
                         + " AND execution_state NOT IN"
                         + " ('PREPARED', 'SETTLED', 'ABANDONED')"
                         + (sharedRead
@@ -507,6 +484,8 @@ public final class JdbcToolExecutionRepository
             active.setString(
                     3, JdbcRepositorySupport.valueKey(
                             candidate.getExecutionCallId()));
+            JdbcRepositorySupport.setIdentity(
+                    active, 3, candidate.getExecutionCallId());
             try (var rows = active.executeQuery()) {
                 return !rows.next();
             }
@@ -528,17 +507,7 @@ public final class JdbcToolExecutionRepository
                     if (hint == null) {
                         return null;
                     }
-                    var continuation = lockCsiContinuation(connection, hint);
                     ToolExecutionRecord current = selectByExecutionId(connection, id, true);
-                    if (continuation != null) {
-                        continuation.require(current);
-                        if (!current.isTerminal()
-                                && current.getState() != ToolExecutionRecord.State.UNKNOWN
-                                && !running(current)) {
-                            continuation.original().requireAdmission();
-                        }
-                    }
-                    requireCsiCurrentTime(connection, continuation);
                     if (current == null
                             || current.isTerminal()
                             || current.getState() == ToolExecutionRecord.State.UNKNOWN) {
@@ -557,15 +526,6 @@ public final class JdbcToolExecutionRepository
                                             dispatchGeneration,
                                             current.getState())
                                     .withVersion(current.getVersion() + 1);
-                    if (continuation != null) {
-                        continuation
-                                .progress()
-                                .requireLease(
-                                        connection,
-                                        current.getDispatchLeaseUntil().toEpochMilli(),
-                                        renewed.getDispatchLeaseUntil().toEpochMilli());
-                    }
-                    requireCsiCurrentTime(connection, continuation);
                     updateExecution(connection, renewed);
                     return renewed;
                 });
@@ -583,23 +543,11 @@ public final class JdbcToolExecutionRepository
                     if (hint == null) {
                         return null;
                     }
-                    var continuation = lockCsiContinuation(connection, hint);
                     ToolExecutionRecord current = selectByExecutionId(connection, id, true);
-                    if (continuation != null) {
-                        continuation.require(current);
-                    }
-                    requireCsiCurrentTime(connection, continuation);
                     if (current == null
                             || current.isTerminal()
                             || current.getVersion() != expectedVersion) {
                         return null;
-                    }
-                    if (continuation != null && current.getAuthorizedDispatchGeneration() != null) {
-                        throw new RuntimeBrokerException(
-                                409,
-                                "csi_execution_cancel_unavailable",
-                                "An authorized private CSI execution does not support cancellation",
-                                false);
                     }
                     if (current.isCancelRequested()) {
                         return current;
@@ -610,21 +558,7 @@ public final class JdbcToolExecutionRepository
                                             ? ToolExecutionRecord.State.CANCEL_REQUESTED
                                             : current.getState(),
                                     true);
-                    if (continuation != null
-                            && current.getAuthorizedDispatchGeneration() == null
-                            && (current.getState() == ToolExecutionRecord.State.PREPARED
-                                    || current.getState()
-                                            == ToolExecutionRecord.State.DISPATCHING)) {
-                        requested =
-                                requested.withResult(
-                                        Map.of(
-                                                "executionStatus",
-                                                "not_started",
-                                                "responseParts",
-                                                List.of()),
-                                        current.getLastSequence(),
-                                        JdbcRepositorySupport.databaseNow(connection));
-                    } else if (current.getState() == ToolExecutionRecord.State.PREPARED) {
+                    if (current.getState() == ToolExecutionRecord.State.PREPARED) {
                         requested =
                                 requested.withResult(
                                         current.cancellationBeforeDispatch(),
@@ -632,7 +566,6 @@ public final class JdbcToolExecutionRepository
                                         JdbcRepositorySupport.databaseNow(connection));
                     }
                     ToolExecutionRecord updated = requested.withVersion(current.getVersion() + 1);
-                    requireCsiCurrentTime(connection, continuation);
                     updateExecution(connection, updated);
                     return updated;
                 });
@@ -648,8 +581,6 @@ public final class JdbcToolExecutionRepository
         return JdbcRepositorySupport.transaction(
                 dataSource,
                 connection -> {
-                    JdbcCsiActivationAdmission.refuseUnqualifiedWriter(
-                            connection, expected.getBindingId());
                     ToolExecutionRecord current =
                             selectByExecutionId(connection, expected.getExecutionCallId(), true);
                     if (current == null
@@ -675,7 +606,7 @@ public final class JdbcToolExecutionRepository
 
     @Override
     public ToolExecutionRecord attachMeasurements(
-            ToolExecutionRecord expected, Map<String, Object> metadata) {
+            ToolExecutionRecord expected, RuntimeToolMeasurements.Metadata metadata) {
         return JdbcToolExecutionObservations.attachMeasurements(dataSource, expected, metadata);
     }
 
@@ -685,110 +616,12 @@ public final class JdbcToolExecutionRepository
         return JdbcToolExecutionObservations.resolve(dataSource, expected, resolutionResult, resolutionTime, false);
     }
 
-    private JdbcJournalPacks journalPacks() {
-        return csiBindings == null ? null : csiBindings.journalPacks();
-    }
-
-    private CsiContinuation lockCsiContinuation(Connection connection, ToolExecutionRecord hint)
-            throws SQLException {
-        var scope =
-                JdbcCsiActivationAdmission.lockForContinuation(
-                        connection, hint.getBindingId(), csiBindings, journalPacks());
-        if (scope == null) {
-            return null;
-        }
-        var original = scope.original();
-        JdbcCsiActivationAdmission.requireExecution(original, hint);
-        JdbcCsiFilesRetirementGuard.requireSingleSession(connection, original);
-        var runtime =
-                JdbcRuntimeSessionRepository.selectSession(
-                        connection,
-                        original.request().getScope(),
-                        hint.getRuntimeSessionId(),
-                        true);
-        original.requireSession(runtime);
-        var continuation = new CsiContinuation(original, scope.progress(), scope.head(), runtime);
-        continuation.require(hint);
-        if (JdbcCsiExecutionAdmission.legacyReference(hint)) {
-            throw new RuntimeBrokerException(
-                    409,
-                    "csi_native_execution_unavailable",
-                    "The private CSI profile requires original native execution evidence.",
-                    false);
-        } else {
-            JdbcCsiExecutionAdmission.verifyRelated(connection, original, journalPacks());
-        }
-        requireCsiCurrentTime(connection, continuation);
-        return continuation;
-    }
-
-    private static void requireCsiCurrentTime(Connection connection, CsiContinuation continuation)
-            throws SQLException {
-        if (continuation != null) {
-            continuation.progress().requireCurrentTime(connection);
-            continuation.head().requireCurrentTime(connection);
-        }
-    }
-
-    private static boolean running(ToolExecutionRecord current) {
-        return current.getState() == ToolExecutionRecord.State.EXECUTING
-                || current.getState() == ToolExecutionRecord.State.CANCEL_REQUESTED;
-    }
-
-    private static RuntimeBrokerException csiContinuationUnavailable() {
-        return new RuntimeBrokerException(
-                409,
-                "csi_execution_continuation_unavailable",
-                "The original CSI execution continuation is unavailable.",
-                false);
-    }
-
-    private record CsiContinuation(
-            JdbcCsiFilesRetirementGuard.Original original,
-            JdbcCsiApplicationProgress.Continuation progress,
-            JdbcCsiActivationAdmission.NativeHead head,
-            RuntimeSessionRecord runtime) {
-        void require(ToolExecutionRecord execution) {
-            JdbcCsiActivationAdmission.requireExecution(original, execution);
-            RuntimeAdmission.requireSession(runtime, execution);
-            if (!"deferred".equals(execution.getReference().get("dispatchMode"))
-                    || !execution
-                            .getReference()
-                            .keySet()
-                            .equals(
-                                    Set.of(
-                                            "dispatchMode",
-                                            "sessionId",
-                                            "promptId",
-                                            "callId",
-                                            "argsDigest",
-                                            "batchId",
-                                            "functionCallId",
-                                            "partIndex",
-                                            "ordinal",
-                                            "inputRef",
-                                            "toolDefinitionRef"))
-                    || !execution.getRequestDigest().matches("sha256:[0-9a-f]{64}")) {
-                throw csiContinuationUnavailable();
-            }
-            Long authorized = execution.getAuthorizedBindingVersion();
-            if (authorized != null) {
-                if (authorized <= 0 || authorized > original.version()) {
-                    throw csiContinuationUnavailable();
-                }
-            } else if (running(execution)
-                    || execution.getState() == ToolExecutionRecord.State.UNKNOWN) {
-                throw csiContinuationUnavailable();
-            }
-        }
-    }
-
     private static String scanCursor(RuntimeSessionRecord session, String afterExecutionCallId, int limit) {
         if (session == null || limit < 1 || limit > 100) {
             throw new IllegalArgumentException("session and limit in [1, 100] are required");
         }
         return afterExecutionCallId == null ? ""
-                : JdbcRepositorySupport.valueKey(BrokerValues.requireId(afterExecutionCallId, "cursor"));
+                : BrokerValues.requireId(afterExecutionCallId, "cursor");
     }
 
     @Override
@@ -802,18 +635,18 @@ public final class JdbcToolExecutionRepository
                             "SELECT "
                                     + EXECUTION_COLUMNS
                                     + " FROM ma_tool_execution WHERE binding_id = ? AND"
-                                    + " runtime_generation = ? AND runtime_session_key = ? AND"
-                                    + " harness_session_id = ? AND execution_call_id_hash > ? AND"
+                                    + " runtime_generation = ? AND runtime_session_id = ? AND"
+                                    + " harness_session_id = ? AND execution_call_id > ? AND"
                                     + " execution_state IN ('EXECUTING', 'CANCEL_REQUESTED',"
-                                    + " 'UNKNOWN') ORDER BY execution_call_id_hash LIMIT ?";
+                                    + " 'UNKNOWN') ORDER BY execution_call_id LIMIT ?";
                     try (PreparedStatement statement = connection.prepareStatement(sql)) {
                         JdbcRepositorySupport.setIdentity(statement, 1, session.getBindingId());
                         statement.setLong(2, session.getRuntimeGeneration());
-                        statement.setString(
-                                3, JdbcRepositorySupport.valueKey(session.getRuntimeSessionId()));
+                        JdbcRepositorySupport.setIdentity(
+                                statement, 3, session.getRuntimeSessionId());
                         JdbcRepositorySupport.setIdentity(
                                 statement, 4, session.getSession().getHarnessSessionId());
-                        statement.setString(5, after);
+                        JdbcRepositorySupport.setIdentity(statement, 5, after);
                         statement.setInt(6, limit);
                         List<ToolExecutionRecord> records = new ArrayList<>();
                         try (ResultSet result = statement.executeQuery()) {
@@ -849,20 +682,19 @@ public final class JdbcToolExecutionRepository
                                 "SELECT "
                                         + EXECUTION_COLUMNS
                                         + " FROM ma_tool_execution WHERE binding_id = ? AND"
-                                        + " runtime_generation = ? AND runtime_session_key = ? AND"
-                                        + " harness_session_id = ? AND execution_call_id_hash > ?"
+                                        + " runtime_generation = ? AND runtime_session_id = ? AND"
+                                        + " harness_session_id = ? AND execution_call_id > ?"
                                         + " AND execution_state NOT IN ('SETTLED', 'ABANDONED')"
-                                        + " ORDER BY execution_call_id_hash LIMIT ?";
+                                        + " ORDER BY execution_call_id LIMIT ?";
                         List<ToolExecutionRecord> batch = new ArrayList<>();
                         try (PreparedStatement statement = connection.prepareStatement(sql)) {
                             JdbcRepositorySupport.setIdentity(statement, 1, session.getBindingId());
                             statement.setLong(2, session.getRuntimeGeneration());
-                            statement.setString(
-                                    3,
-                                    JdbcRepositorySupport.valueKey(session.getRuntimeSessionId()));
+                            JdbcRepositorySupport.setIdentity(
+                                    statement, 3, session.getRuntimeSessionId());
                             JdbcRepositorySupport.setIdentity(
                                     statement, 4, session.getSession().getHarnessSessionId());
-                            statement.setString(5, cursor);
+                            JdbcRepositorySupport.setIdentity(statement, 5, cursor);
                             statement.setInt(6, limit);
                             try (ResultSet result = statement.executeQuery()) {
                                 while (result.next()) {
@@ -889,9 +721,7 @@ public final class JdbcToolExecutionRepository
                         if (batch.size() < limit) {
                             return List.copyOf(matches);
                         }
-                        cursor =
-                                JdbcRepositorySupport.valueKey(
-                                        batch.get(batch.size() - 1).getExecutionCallId());
+                        cursor = batch.get(batch.size() - 1).getExecutionCallId();
                     }
                 });
     }
@@ -904,7 +734,7 @@ public final class JdbcToolExecutionRepository
                     "harnessSessionId and limit in [1, 100] are required");
         }
         String after = afterExecutionCallId == null ? ""
-                : JdbcRepositorySupport.valueKey(BrokerValues.requireId(afterExecutionCallId, "cursor"));
+                : BrokerValues.requireId(afterExecutionCallId, "cursor");
         return JdbcRepositorySupport.read(dataSource, connection -> {
             List<ToolHoldRow> matches = new ArrayList<>();
             String cursor = after;
@@ -920,22 +750,22 @@ public final class JdbcToolExecutionRepository
             for (;;) {
                 String sql = "SELECT execution_call_id, harness_session_id, "
                         + "runtime_session_id, reference_json FROM ma_tool_execution "
-                        + "WHERE harness_session_id = ? AND execution_call_id_hash > ? "
-                        + "ORDER BY execution_call_id_hash LIMIT ?";
+                        + "WHERE harness_session_id = ? AND execution_call_id > ? "
+                        + "ORDER BY execution_call_id LIMIT ?";
                 List<ToolHoldRow> batch = new ArrayList<>();
                 int scanned = 0;
                 String lastScanned = null;
                 try (PreparedStatement statement = connection.prepareStatement(sql)) {
                     JdbcRepositorySupport.setIdentity(statement, 1, harnessSessionId);
-                    statement.setString(2, cursor);
+                    JdbcRepositorySupport.setIdentity(statement, 2, cursor);
                     statement.setInt(3, limit);
                     try (ResultSet result = statement.executeQuery()) {
                         while (result.next()) {
                             scanned++;
                             lastScanned = result.getString("execution_call_id");
-                            // The canonical schema stores identities in
-                            // VARBINARY, so the SQL's `=` is already
-                            // byte-exact; this fence keeps the exact Harness
+                            // The canonical schema compares identities
+                            // byte-exactly, so the SQL's `=` is already
+                            // exact; this fence keeps the exact Harness
                             // identity guarantee independent of the store's
                             // comparison semantics (#13986 review).
                             if (!harnessSessionId.equals(
@@ -964,7 +794,7 @@ public final class JdbcToolExecutionRepository
                 if (scanned < limit) {
                     return List.copyOf(matches);
                 }
-                cursor = JdbcRepositorySupport.valueKey(lastScanned);
+                cursor = lastScanned;
             }
         });
     }
@@ -972,14 +802,14 @@ public final class JdbcToolExecutionRepository
     @Override
     public List<ToolExecutionRecord> findByBinding(String bindingId,
             long runtimeGeneration, String afterExecutionCallId, int limit) {
-        String id = BrokerValues.requireId(bindingId, "bindingId");
+        String id = BrokerValues.requireBindingId(bindingId, "bindingId");
         if (runtimeGeneration <= 0 || limit < 1 || limit > 100) {
             throw new IllegalArgumentException(
                     "positive runtimeGeneration and limit in [1, 100] are required");
         }
         String after = afterExecutionCallId == null ? ""
-                : JdbcRepositorySupport.valueKey(BrokerValues.requireWellFormed(
-                        BrokerValues.requireId(afterExecutionCallId, "cursor"), "cursor"));
+                : BrokerValues.requireWellFormed(
+                        BrokerValues.requireId(afterExecutionCallId, "cursor"), "cursor");
         return JdbcRepositorySupport.read(
                 dataSource,
                 connection -> {
@@ -988,12 +818,12 @@ public final class JdbcToolExecutionRepository
                                     + EXECUTION_COLUMNS
                                     + " FROM ma_tool_execution "
                                     + "WHERE binding_id = ? AND runtime_generation = ? "
-                                    + "AND execution_call_id_hash > ? "
-                                    + "ORDER BY execution_call_id_hash LIMIT ?";
+                                    + "AND execution_call_id > ? "
+                                    + "ORDER BY execution_call_id LIMIT ?";
                     try (PreparedStatement statement = connection.prepareStatement(sql)) {
                         JdbcRepositorySupport.setIdentity(statement, 1, id);
                         statement.setLong(2, runtimeGeneration);
-                        statement.setString(3, after);
+                        JdbcRepositorySupport.setIdentity(statement, 3, after);
                         statement.setInt(4, limit);
                         List<ToolExecutionRecord> records = new ArrayList<>();
                         try (ResultSet result = statement.executeQuery()) {
@@ -1017,7 +847,7 @@ public final class JdbcToolExecutionRepository
     @Override
     public boolean hasActiveByBinding(String bindingId,
             long runtimeGeneration) {
-        String id = BrokerValues.requireId(bindingId, "bindingId");
+        String id = BrokerValues.requireBindingId(bindingId, "bindingId");
         if (runtimeGeneration <= 0) {
             throw new IllegalArgumentException(
                     "runtimeGeneration must be positive");
@@ -1028,16 +858,16 @@ public final class JdbcToolExecutionRepository
 
     @Override
     public boolean hasActiveByRuntimeSession(String runtimeSessionId) {
-        String id = BrokerValues.requireId(runtimeSessionId,
+        String id = BrokerValues.requireRuntimeSessionId(runtimeSessionId,
                 "runtimeSessionId");
         return JdbcRepositorySupport.read(dataSource, connection -> {
             String sql = "SELECT runtime_session_id "
                     + "FROM ma_tool_execution "
-                    + "WHERE runtime_session_key = ? "
+                    + "WHERE runtime_session_id = ? "
                     + "AND execution_state NOT IN ('SETTLED', 'ABANDONED')";
             try (PreparedStatement statement = connection.prepareStatement(
                     sql)) {
-                statement.setString(1, JdbcRepositorySupport.valueKey(id));
+                statement.setString(1, id);
                 try (ResultSet result = statement.executeQuery()) {
                     while (result.next()) {
                         if (id.equals(result.getString(
@@ -1057,13 +887,13 @@ public final class JdbcToolExecutionRepository
         return JdbcRepositorySupport.read(dataSource, connection ->
                 hasActiveByRuntimeSession(connection, bindingId,
                         runtimeGeneration, runtimeSessionId,
-                        java.util.Set.of()));
+                        Set.of()));
     }
 
     @Override
     public boolean hasActiveByRuntimeSession(String bindingId,
             long runtimeGeneration, String runtimeSessionId,
-            java.util.Set<String> excludingExecutionCallIds) {
+            Set<String> excludingExecutionCallIds) {
         return JdbcRepositorySupport.read(dataSource, connection ->
                 hasActiveByRuntimeSession(connection, bindingId,
                         runtimeGeneration, runtimeSessionId,
@@ -1077,10 +907,10 @@ public final class JdbcToolExecutionRepository
             try (PreparedStatement statement = connection.prepareStatement(
                     "SELECT binding_id, runtime_session_id, result_json FROM"
                             + " ma_tool_execution WHERE binding_id = ? AND runtime_generation = ?"
-                            + " AND runtime_session_key = ? AND execution_state = 'SETTLED'")) {
+                            + " AND runtime_session_id = ? AND execution_state = 'SETTLED'")) {
                 JdbcRepositorySupport.setIdentity(statement, 1, bindingId);
                 statement.setLong(2, runtimeGeneration);
-                statement.setString(3, JdbcRepositorySupport.valueKey(runtimeSessionId));
+                statement.setString(3, runtimeSessionId);
                 try (ResultSet result = statement.executeQuery()) {
                     while (result.next()) {
                         if (bindingId.equals(result.getString("binding_id"))
@@ -1099,22 +929,21 @@ public final class JdbcToolExecutionRepository
     static boolean hasActiveByRuntimeSession(Connection connection,
             String bindingId, long runtimeGeneration, String runtimeSessionId)
             throws SQLException {
-        return hasActiveByRuntimeSession(connection, bindingId,
-                runtimeGeneration, runtimeSessionId, java.util.Set.of());
+        return hasActiveByRuntimeSession(connection, bindingId, runtimeGeneration, runtimeSessionId, Set.of());
     }
 
     static boolean hasActiveByRuntimeSession(Connection connection,
             String bindingId, long runtimeGeneration, String runtimeSessionId,
-            java.util.Set<String> excludingExecutionCallIds)
+            Set<String> excludingExecutionCallIds)
             throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
                         "SELECT binding_id, runtime_session_id, execution_call_id FROM"
                             + " ma_tool_execution WHERE binding_id = ? AND runtime_generation = ?"
-                            + " AND runtime_session_key = ? AND execution_state NOT IN ('SETTLED',"
+                            + " AND runtime_session_id = ? AND execution_state NOT IN ('SETTLED',"
                             + " 'ABANDONED')")) {
             JdbcRepositorySupport.setIdentity(statement, 1, bindingId);
             statement.setLong(2, runtimeGeneration);
-            statement.setString(3, JdbcRepositorySupport.valueKey(runtimeSessionId));
+            statement.setString(3, runtimeSessionId);
             try (ResultSet result = statement.executeQuery()) {
                 while (result.next()) {
                     if (bindingId.equals(result.getString("binding_id"))

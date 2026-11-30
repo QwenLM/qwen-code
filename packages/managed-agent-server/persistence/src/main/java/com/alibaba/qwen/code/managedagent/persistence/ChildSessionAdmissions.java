@@ -1,19 +1,25 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.CsiFilesRetirementProfile;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ChildActorId;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -34,12 +40,14 @@ final class ChildSessionAdmissions {
     private final ManagedSessionModelConfigs modelConfigs;
     private final JdbcManagedSessionSkills creationSkills;
     private final ResidentWorkspaces residentWorkspaces;
+    private final JdbcManagedAgentDefinitionStore definitions;
     private final boolean workspaceFilesEnabled;
 
     ChildSessionAdmissions(JdbcTemplate jdbc, Clock clock, AgentStoreRows storeRows,
             AgentEventJournal eventJournal, AgentSessionCommands sessionCommands,
             JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
             JdbcManagedSessionSkills creationSkills, ResidentWorkspaces residentWorkspaces,
+            JdbcManagedSessionSkills creationSkills, JdbcManagedAgentDefinitionStore definitions,
             boolean workspaceFilesEnabled) {
         this.jdbc = jdbc;
         this.clock = clock;
@@ -50,11 +58,13 @@ final class ChildSessionAdmissions {
         this.modelConfigs = modelConfigs;
         this.creationSkills = creationSkills;
         this.residentWorkspaces = residentWorkspaces;
+        this.definitions = definitions;
         this.workspaceFilesEnabled = workspaceFilesEnabled;
     }
 
     static String childActorOf(String parentSessionId) {
         return "child:" + parentSessionId;
+        return ChildActorId.of(parentSessionId);
     }
 
     Admission insertChildSessionCommand(String tenantId,
@@ -80,7 +90,7 @@ final class ChildSessionAdmissions {
 
     Admission insertPublicChildSessionCommand(String tenantId, String parentSessionId,
             String idempotencyKey, String requestDigest, String title, List<Map<String, Object>> input,
-            String payloadDigest, StoreModels.SessionLineage lineage, com.fasterxml.jackson.databind.JsonNode snapshot) {
+            String payloadDigest, StoreModels.SessionLineage lineage, JsonNode snapshot) {
         return insertChildSession(tenantId, parentSessionId, idempotencyKey, requestDigest,
                 title, input, payloadDigest, lineage, null, snapshot);
     }
@@ -90,6 +100,8 @@ final class ChildSessionAdmissions {
             String requestDigest, String title, List<Map<String, Object>> input,
             String payloadDigest, StoreModels.SessionLineage lineage,
             String childCwdRelative, com.fasterxml.jackson.databind.JsonNode snapshot) {
+            String childCwdRelative, JsonNode snapshot) {
+        BrokerValues.requireChildRunId(lineage.parentChildRunId(), "parentChildRunId");
         WorkspaceMigrationAdmission.lockTenant(jdbc, tenantId);
         List<WorkspaceCommand> existing = findWorkspaceCommand(tenantId,
                 childActorOf(parentSessionId), idempotencyKey);
@@ -100,6 +112,8 @@ final class ChildSessionAdmissions {
                 parentSessionId);
         if (parent.workspace() == null || residentWorkspaces.find(parent.workspace()) != null || !"ACTIVE".equals(parent.status())
                 || CsiFilesRetirementProfile.isProfile(parent.toolProfile())) {
+        if (parent.workspace() == null || !"ACTIVE".equals(parent.status())
+                || WorkspaceToolProfiles.EXTERNAL_FILES.equals(parent.toolProfile())) {
             throw new ManagedAgentException(409,
                     "child_parent_unavailable",
                     "The parent Session cannot admit a child.");
@@ -114,6 +128,7 @@ final class ChildSessionAdmissions {
                     || !snapshot.path("approvalRevision").canConvertToLong() || snapshot.path("approvalRevision").asLong() > 9_007_199_254_740_991L
                     || !snapshot.path("modelId").isTextual() || snapshot.path("modelId").asText().isBlank()
                     || snapshot.path("modelId").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 512
+                    || snapshot.path("modelId").asText().length() > 128
                     || !snapshot.path("modelRevision").isIntegralNumber() || snapshot.path("modelRevision").asLong(-1) < 0
                     || !snapshot.path("modelRevision").canConvertToLong() || snapshot.path("modelRevision").asLong() > 9_007_199_254_740_991L
                     || !snapshot.has("skillsRef") || snapshot.path("modelRoute").size() != (snapshot.path("modelRoute").has("origin") ? 4 : 3)
@@ -135,6 +150,7 @@ final class ChildSessionAdmissions {
                 var origin = snapshot.path("modelRoute").get("origin");
                 if (origin.size() != 4 || !origin.path("modelId").isTextual() || origin.path("modelId").asText().isBlank()
                         || origin.path("modelId").asText().getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 512
+                        || origin.path("modelId").asText().length() > 128
                         || !origin.path("authType").isTextual()
                         || !origin.path("authType").asText().matches("[a-z][a-z0-9_-]{0,63}")
                         || !origin.path("endpointDigest").isTextual()
@@ -242,6 +258,7 @@ final class ChildSessionAdmissions {
         }
         if (snapshot != null) {
             byte[] owner = jdbc.queryForObject("SELECT COALESCE(owner_actor_key, creator_actor_key) FROM ma_session WHERE tenant_id=? AND session_id=?", byte[].class, tenantId, parentSessionId);
+            String owner = jdbc.queryForObject("SELECT COALESCE(owner_actor_key, creator_actor_key) FROM ma_session WHERE tenant_id=? AND session_id=?", String.class, tenantId, parentSessionId);
             jdbc.update("UPDATE ma_session SET public_child_agents_version=1, owner_actor_key=?, approval_mode=?, selected_approval_mode=NULL, approval_revision=0, model_id=?, model_revision=1 WHERE tenant_id=? AND session_id=?",
                     owner, snapshot.path("approvalMode").asText(), snapshot.path("modelId").asText(), tenantId, sessionId);
         }
@@ -336,7 +353,7 @@ final class ChildSessionAdmissions {
     List<WorkspaceCommand> findWorkspaceCommand(String tenantId,
             String actorId, String idempotencyKey) {
         ManagedReceipts.Receipt row = ManagedReceipts.creation(jdbc, tenantId,
-                com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey(tenantId, actorId), idempotencyKey);
+                ManagedWorkspaceRegistry.actorKey(tenantId, actorId), idempotencyKey);
         return row == null
                 ? List.of()
                 : List.of(

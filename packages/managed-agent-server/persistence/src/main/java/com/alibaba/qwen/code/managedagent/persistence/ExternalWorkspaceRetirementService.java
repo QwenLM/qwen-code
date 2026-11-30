@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -109,6 +110,14 @@ public final class ExternalWorkspaceRetirementService {
             RuntimeBindingRecord current = jdbc.execute((ConnectionCallback<RuntimeBindingRecord>) connection ->
                     bindings.lockActiveForRetirement(connection, original));
             if (current == null) {
+            RuntimeBindingRecord current;
+            try {
+                current = jdbc.execute((ConnectionCallback<RuntimeBindingRecord>) connection ->
+                        bindings.lockActiveForRetirement(connection, original));
+            } catch (IllegalStateException unavailable) {
+                // A concurrent re-provision between the pre-transaction read
+                // and the lock refuses retirement like any other missing
+                // evidence, not as an unmapped 500.
                 throw blocked();
             }
             require(current.getVersion() == request.expectedVersion());
@@ -117,6 +126,7 @@ public final class ExternalWorkspaceRetirementService {
             verifyProof(identity, proof);
             // placement、Workspace、Session/head 和 binding 的原生锁覆盖整个检查与提交，不留新准入空窗。
             requireIdle(request, current);
+            requireIdle(request);
             // The live provision/recovery lease on the binding itself is the
             // one refusal requireIdle does not cover; it must answer 409 like
             // the others, not surface as the repository's IllegalStateException.
@@ -180,6 +190,7 @@ public final class ExternalWorkspaceRetirementService {
                 + " AND actor_id = ? FOR UPDATE", String.class, request.tenantId(), request.workspaceId(),
                 com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey(
                         request.tenantId(), request.ownerUserId()))
+                request.ownerUserId())
                 .equals(List.of("OWNER")));
     }
 
@@ -226,6 +237,7 @@ public final class ExternalWorkspaceRetirementService {
     }
 
     private void requireIdle(Request request, RuntimeBindingRecord binding) {
+    private void requireIdle(Request request) {
         requireNoOtherBinding(request, request.bindingId());
         var members = jdbc.query("SELECT session_id, session_kind, status, tool_profile, workspace_generation,"
                 + " workspace_storage_id FROM ma_session WHERE tenant_id = ? AND workspace_id = ? ORDER BY session_id FOR UPDATE",
@@ -235,6 +247,8 @@ public final class ExternalWorkspaceRetirementService {
             require("PUBLIC".equals(member.get("session_kind"))
                     && List.of("ACTIVE", "CLOSED", "ARCHIVED", "DELETED").contains(member.get("status"))
                     && List.of("none", WorkspaceToolProfiles.FILES, WorkspaceToolProfiles.EXTERNAL_FILES).contains(member.get("tool_profile"))
+                    && List.of("none", WorkspaceToolProfiles.FILES, WorkspaceToolProfiles.EXTERNAL_FILES,
+                            WorkspaceToolProfiles.EXTERNAL_SHELL).contains(member.get("tool_profile"))
                     && member.get("workspace_generation") instanceof Number generation
                     && generation.longValue() == request.workspaceGeneration()
                     && request.workspaceId().equals(member.get("workspace_storage_id")));
@@ -252,6 +266,14 @@ public final class ExternalWorkspaceRetirementService {
                         && (head.get("state") == null || List.of("ACTIVE", "SEALED", "DELETED").contains(head.get("state"))));
             }
             JdbcWorkspaceLifecycleStore.requireIdleJournal(jdbc, json, request.tenantId(), session);
+            try {
+                JdbcWorkspaceLifecycleStore.requireIdleJournalForRetirement(jdbc, json, request.tenantId(), session);
+            } catch (ManagedAgentException busy) {
+                // An unsettled journal or an active Turn is idle evidence the
+                // documented retirement refusal must answer, not a pass-through
+                // of the journal store's own code.
+                throw blocked();
+            }
             empty("SELECT turn_id FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
                     + " AND status NOT IN ('COMPLETED','FAILED','CANCELLED') LIMIT 1 FOR UPDATE", request.tenantId(), session);
             // A decided approval is a recorded decision: any continuation it
