@@ -53,25 +53,25 @@ P3.0 和 P3.1 没有合入门禁：P3.0 只改测试；P3.1 只改 Harness，不
 
 ## 3. 设计决策
 
-| 决策               | 选择                                                                                                                                                   | 理由                                                                        |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| 由谁放置新 Session | 新开关开启、且本 Java 实例在 60 秒内见过一个有空闲槽位的首次放置 poller 时，由认领它的 poller 放置。否则按现在的方式由推送立即分配                     | 只有 Harness 知道自己的容量。没有存活的 poller 时，等待只会白白多出兜底时长 |
-| 首次认领           | 对 `UNASSIGNED` placement 的 `claim`：即 `assign` 的准入检查，加上预留和 pull-held 标记，在同一事务中完成                                              | 与 P1 相同的预留和 fence；不引入第二套所有权协议                            |
-| 认领内容           | 对没有 managed head 的 Session 的认领只占 placement（`load: null`）。调用方自己的 create 或 load 经通道送达认领者                                      | 此时没有可 load 的内容，而调用方本来就会构造 create；无需第二份 create 实现 |
-| 无 head 规则       | 在第一次获取 writer 之前，只靠预留保护认领。预留过期而仍未获取时，下一次认领依然只占 placement，并使用新的 epoch                                       | 覆盖 #18514 和 #18561 推迟到 P3 的无 managed head 路径                      |
-| 等待码             | 复用 `harness_placement_released`                                                                                                                      | 所有调用方都已把它当作池等待处理（P1 §6）；新码需要重新做一遍同样的审计     |
-| 认领等待           | 记录需求后，调用方每 100 毫秒重查一次 placement，最长 2 秒；一旦出现存活的 pull-held placement，立即改走通道。只有等待结束仍未认领，才返回等待码       | 把 1 秒的重试退避从常见路径中去掉；调用方运行在虚拟线程上                   |
-| 容量               | Harness 上报的 `freeSlots` 取空闲冷启动槽位与 `QWEN_HOSTED_HARNESS_MAX_SESSIONS`（若设置）剩余额度中的较小者。Java 已把存活的预留从 `freeSlots` 中扣除 | 为认领定义"满载"；不设置时保持现在的计数                                    |
-| 特性               | Harness 特性 `first-placement/1`。Java 只向声明了它的持有者通道 poller 提供只占 placement 的认领                                                       | 旧版 Harness 会拒绝没有 `load` 的认领，连带拒绝整个 poll 应答               |
-| 启用               | `qwen.managed-agent.harness-pull.first-placement.enabled`（默认 `false`），仅在 `harness-pull` 和 `event-ingest` 都开启时生效                          | 按阶段回滚，符合提案要求                                                    |
-| 信号延迟           | 先测量（P3.0）。只有通道未达到商定预算时，才加入共享唤醒 tick（§7）                                                                                    | P1 承诺只在测量表明需要的地方加原生信号                                     |
-| Turn 派发          | 留在 Java                                                                                                                                              | 通道已让它与传输方式无关；移出 Java 会让恢复逻辑在两种语言里各写一份        |
+| 决策               | 选择                                                                                                                                                                                                           | 理由                                                                        |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| 由谁放置新 Session | 新开关开启、且本 Java 实例在 60 秒内见过一个有空闲槽位的首次放置 poller 时，由认领它的 poller 放置。否则按现在的方式由推送立即分配                                                                             | 只有 Harness 知道自己的容量。没有存活的 poller 时，等待只会白白多出兜底时长 |
+| 首次认领           | 对 `UNASSIGNED` placement 的 `claim`：即 `assign` 的准入检查，加上预留和 pull-held 标记，在同一事务中完成                                                                                                      | 与 P1 相同的预留和 fence；不引入第二套所有权协议                            |
+| 认领内容           | 对没有 managed head 的 Session 的认领只占 placement（`load: null`）。调用方自己的 create 或 load 经通道送达认领者                                                                                              | 此时没有可 load 的内容，而调用方本来就会构造 create；无需第二份 create 实现 |
+| 无 head 规则       | 在第一次获取 writer 之前，只靠预留保护认领。预留过期而仍未获取时，下一次认领依然只占 placement，并使用新的 epoch                                                                                               | 覆盖 #18514 和 #18561 推迟到 P3 的无 managed head 路径                      |
+| 等待码             | 复用 `harness_placement_released`                                                                                                                                                                              | 所有调用方都已把它当作池等待处理（P1 §6）；新码需要重新做一遍同样的审计     |
+| 认领等待           | 记录需求后，虚拟线程上的调用方（例如派发器）每 100 毫秒重查一次 placement，最长 2 秒；一旦出现存活的 pull-held placement，立即改走通道。只有等待结束仍未认领，才返回等待码。调度线程上的扫描与现在一样立即返回 | 把 1 秒的重试退避从常见路径中去掉，同时不拖慢逐个 Session 调用的扫描        |
+| 容量               | Harness 上报的 `freeSlots` 取空闲冷启动槽位与 `QWEN_HOSTED_HARNESS_MAX_SESSIONS`（若设置）剩余额度中的较小者。Java 已把存活的预留从 `freeSlots` 中扣除                                                         | 为认领定义"满载"；不设置时保持现在的计数                                    |
+| 特性               | Harness 特性 `first-placement/1`。Java 只向声明了它的持有者通道 poller 提供只占 placement 的认领                                                                                                               | 旧版 Harness 会拒绝没有 `load` 的认领，连带拒绝整个 poll 应答               |
+| 启用               | `qwen.managed-agent.harness-pull.first-placement.enabled`（默认 `false`），仅在 `harness-pull` 和 `event-ingest` 都开启时生效                                                                                  | 按阶段回滚，符合提案要求                                                    |
+| 信号延迟           | 先测量（P3.0）。只有通道未达到商定预算时，才加入共享唤醒 tick（§7）                                                                                                                                            | P1 承诺只在测量表明需要的地方加原生信号                                     |
+| Turn 派发          | 留在 Java                                                                                                                                                                                                      | 通道已让它与传输方式无关；移出 Java 会让恢复逻辑在两种语言里各写一份        |
 
 ## 4. 由认领完成首次放置
 
 ### 闸门
 
-在 `HarnessPoolConnector.select` 中，当 `mayAcquire` 为真、不是生命周期操作、work pull 与上报均开启、且新开关开启时，如果本 Java 实例在过去 60 秒内收到过某个持有者通道 poller 的 poll，且该 poller 声明了 `first-placement/1` 并上报了至少一个空闲槽位，那么没有 placement 的 Session 不再直接走 `assign`。本实例已经为每个持有者通道 poller 保留其能力文档 60 秒（`holderPollers`）；闸门读取同一个映射，该映射同时记录每次上报的空闲槽位。闸门随后：
+在 `HarnessPoolConnector.select` 中，当 `mayAcquire` 为真、不是生命周期操作、work pull 与上报均开启、且新开关开启时，如果本 Java 实例在过去 60 秒内收到过某个持有者通道 poller 的 poll，且该 poller 声明了 `first-placement/1` 并上报了至少一个空闲槽位，那么没有 placement 的 Session 不再直接走 `assign`。本实例已经为每个持有者通道 poller 保留其能力文档 60 秒（`holderPollers`）；闸门读取同一个映射，该映射同时记录每个 poller 最近一次 poll 是否声明了 `first-placement/1` 并带有空闲槽位。闸门随后：
 
 1. 在 Session 行上记录需求（`recordDemand`，不变），并唤醒本实例的 poll 等待者；
 2. 只要需求存在时间短于 `CLAIM_FALLBACK_MILLIS`，就执行认领等待（§5），其结果是改走通道或返回 409 `harness_placement_released`；
@@ -81,7 +81,7 @@ P3.0 和 P3.1 没有合入门禁：P3.0 只改测试；P3.1 只改 Harness，不
 
 ### 认领
 
-`findClaimCandidates` 在与现在相同的准入谓词下纳入带需求的 `UNASSIGNED` 行，并报告每个候选是否有 managed head。查询带一个参数，表示该 poller 能否接收只占 placement 的认领，这样它接不了的候选永远不会挤占它的批次。`HarnessWorkPoll` 只为声明了 `first-placement/1` 的持有者通道 poller 请求这类候选；其他每个 poller 的应答都保持现在的形状。
+第二个候选查询 `findFirstPlacementCandidates` 在与 `findClaimCandidates` 相同的准入谓词下，还纳入带需求的 `UNASSIGNED` 行，并报告每个候选是否有 managed head。`HarnessWorkPoll` 只为声明了 `first-placement/1` 的持有者通道 poller 使用它，这样 poller 接不了的候选永远不会挤占它的批次；其他每个 poller 继续使用 `findClaimCandidates`，应答保持现在的形状。
 
 对 `UNASSIGNED` 候选，`claim` 在 `lockEligible` 下执行，应用 `assign` 的 Session id 冲突检查（`harness_session_scope_ambiguous`），并要求该行仍是 `UNASSIGNED`；否则返回 `harness_placement_changed`，poll 会跳过它。它在一次更新中设置实例、boot、epoch 1、`ACTIVE`、`harness_claim_reserved_until = now + CLAIM_RESERVATION_MILLIS` 和 `is_harness_pull_held = TRUE`。与每一次认领一样，需求保留到获取 writer 为止。有 placement 但没有 managed head 的候选，是先前某个认领者预留过期后留下的，它走现有的 `takeover` CAS；该 CAS 的 head 检查找不到 head，于是它得到同样的预留和标记。
 
@@ -113,13 +113,14 @@ P3.0 和 P3.1 没有合入门禁：P3.0 只改测试；P3.1 只改 Harness，不
 
 ## 5. 认领等待
 
-两个闸门在返回等待码之前都会等待认领：P1 针对已释放或不可达 pull-held placement 的闸门，以及 §4 针对没有 placement 的 Session 的闸门。
+对于虚拟线程上的调用方，两个闸门在返回等待码之前都会等待认领：P1 针对已释放或不可达 pull-held placement 的闸门，以及 §4 针对没有 placement 的 Session 的闸门。
 
 - 只要需求存在时间短于兜底时长，调用方就以通道应答的节奏，每 100 毫秒重查一次 `placements.holder`，最长 2 秒。
 - 一旦发现存活的 pull-held placement，`select` 立即返回它的通道。
 - 等待结束仍未发现时，按现在的方式返回等待码。需求存在时间已超过兜底时长时，不等待，立即分配。
+- 平台线程上的调用方不等待。wake 恢复以及消息和子结果 relay 运行在调度线程上，逐个 Session 调用连接器，若在那里等待，每个在等认领的 Session 都会让一轮扫描最多多出 2 秒。它们与现在一样立即返回等待码，并在下一轮重试。
 
-这个等待无需测量来证明其必要：选择结果为等待码的 Turn 至少要等 1 秒的重试延迟，单这一项就超过了 §7 提议的首个可见文本预算。发现认领的 wake 调用方会经通道发出它的被动 load，该 load 会汇合到认领时已加载的常驻实例上（P1 §6）。等待发生在任何连接器调用之前，也在调用方的事务之外；实现时需确认，没有任何 `select` 调用方在这一点持有事务或行锁。`managedAgentExecutor` 在虚拟线程上运行每个任务，所以一批等待中的调用方不会占住平台线程。等待超时的调用方会留下已记录的需求；它之后的重试会找到认领，该认领保持预留 30 秒。
+这个等待无需测量来证明其必要：选择结果为等待码的 Turn 至少要等 1 秒的重试延迟，单这一项就超过了 §7 提议的首个可见文本预算。发现认领的 wake 调用方会经通道发出它的被动 load，该 load 会汇合到认领时已加载的常驻实例上（P1 §6）。等待发生在任何连接器调用之前，也在调用方的事务之外：调用连接器的类都不会在调用外开启事务，带只读事务的服务只会为读取而到达 `select`，而读取从不记录需求。派发器的 `managedAgentExecutor` 在虚拟线程上运行每个任务，所以一批等待中的调用方不会占住平台线程。等待超时的调用方会留下已记录的需求；它之后的重试会找到认领，该认领保持预留 30 秒。
 
 2 秒覆盖另一个 Java 实例上 poll 的四次 500 毫秒重查。如果唤醒 tick 落地（§7），同一个等待改为读取 tick 而不是轮询 SQL，上限也可以缩短。
 
@@ -213,7 +214,7 @@ P3.0、P3.1 和 P3.2 并行推进。当 §14 在 P3.0 商定的预算下成立�
 
 ### 控制面
 
-- `adapters/.../harness/HarnessPoolConnector.java`：首次放置闸门、两个闸门共用的认领等待、从 `holderPollers` 读取的 poller 存活条件、每次 poll 上报的空闲槽位，以及对没有 managed head 的 Session 不再构造认领 load。
+- `adapters/.../harness/HarnessPoolConnector.java`：首次放置闸门、两个闸门共用的认领等待、从 `holderPollers` 读取的 poller 存活条件、每个 poller 最近一次 poll 能否接首次放置，以及对没有 managed head 的 Session 不再构造认领 load。
 - `persistence/.../JdbcHarnessPlacementStore.java`：对 `UNASSIGNED` placement 的 `claim`，纳入 `UNASSIGNED` 需求并报告 managed head 的候选查询和重投查询，以及 `assign` 中的需求清除。
 - `contracts/.../repository/HarnessPlacementStore.java` 和 `contracts/.../harness/HarnessConnector.java`：对应的签名。
 - `control-plane/.../session/HarnessWorkPoll.java`：只向 `first-placement/1` 持有者通道 poller 提供只占 placement 的认领，以及本身不结束 poll 的只占 placement 重投。
