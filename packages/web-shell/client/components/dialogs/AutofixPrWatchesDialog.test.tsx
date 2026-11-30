@@ -572,6 +572,7 @@ describe('AutofixPrWatchesDialog', () => {
       reload,
       canStartInWorkspace: () => true,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),
     };
     actions.listScheduledTasks.mockResolvedValue([]);

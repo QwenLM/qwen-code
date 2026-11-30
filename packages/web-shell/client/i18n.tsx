@@ -2320,7 +2320,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'This pull request already has an active watch.',
   'autofixPr.error.workspaceUnavailable':
     'The selected workspace is unavailable or untrusted.',
-  'autofixPr.menu.start': (v) => `Autofix PR #${v?.number ?? ''}`,
+  'autofixPr.menu.start': (v) =>
+    `Autofix PR #${v?.number ?? ''} in this session`,
   'autofixPr.menu.resume': (v) => `Resume autofix PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `PR #${v?.number ?? ''} watch (${v?.status ?? ''})`,

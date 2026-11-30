@@ -416,6 +416,7 @@ import { AutofixPrWatchesDialog } from './components/dialogs/AutofixPrWatchesDia
 import {
   AutofixPrContext,
   type AutofixPrContextValue,
+  type AutofixPrInSessionRequest,
   type AutofixPrStartSessionRequest,
 } from './components/autofixPr/AutofixPrContext';
 import {
@@ -21134,6 +21135,21 @@ export function App({
     },
     [reportError, startAutofixPrInNewSession, t],
   );
+  const startAutofixPrInSession = useCallback(
+    async (request: AutofixPrInSessionRequest): Promise<void> => {
+      try {
+        await runTaskManually(
+          request.prompt,
+          request.sessionId,
+          request.workspaceCwd,
+        );
+      } catch (error) {
+        if (isScheduledTaskCancellation(error)) return;
+        reportError(error, t('autofixPrWatches.startFailed'));
+      }
+    },
+    [reportError, runTaskManually, t],
+  );
   const openAutofixPrWatch = useCallback(
     async (entry: IndexedAutofixPrWatch): Promise<void> => {
       const openSeq = sessionOpenInvocationRef.current;
@@ -21205,6 +21221,7 @@ export function App({
             isWatchStateReady: isAutofixWatchStateReadyForWorkspace,
             canStartInWorkspace: canStartAutofixInWorkspace,
             startInNewSession: startAutofixPrFromAction,
+            startInSession: startAutofixPrInSession,
             openWatch: openAutofixPrWatch,
           }
         : null,
@@ -21219,6 +21236,7 @@ export function App({
       sharedAutofixPrWatches.loaded,
       sharedAutofixPrWatches.reload,
       startAutofixPrFromAction,
+      startAutofixPrInSession,
     ],
   );
   useEffect(

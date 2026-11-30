@@ -2142,7 +2142,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPr.dialog.openWatch': '檢視監視',
   'autofixPr.dialog.alreadyWatched': '該拉取請求已有正在執行的監視。',
   'autofixPr.error.workspaceUnavailable': '所選工作區不可用或未受信任。',
-  'autofixPr.menu.start': (v) => `自動修復 PR #${v?.number ?? ''}`,
+  'autofixPr.menu.start': (v) => `在本會話中自動修復 PR #${v?.number ?? ''}`,
   'autofixPr.menu.resume': (v) => `恢復監視 PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `檢視 PR #${v?.number ?? ''} 監視（${v?.status ?? ''}）`,

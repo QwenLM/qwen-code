@@ -6147,16 +6147,13 @@ export function WebShellSidebar({
           if (entry && (entry.phase === 'merged' || entry.phase === 'closed')) {
             return [];
           }
-          const targetWorkspaceCwd = entry
-            ? (nonEmptyCwd(entry.workspaceCwd) ?? sessionTargetCwd)
-            : sessionTargetCwd;
           if (
             !entry &&
-            !isAutofixWatchStateReady(autofixPrCtx, targetWorkspaceCwd)
+            !isAutofixWatchStateReady(autofixPrCtx, sessionTargetCwd)
           ) {
             return [];
           }
-          if (!autofixPrCtx.canStartInWorkspace(targetWorkspaceCwd)) {
+          if (!autofixPrCtx.canStartInWorkspace(sessionTargetCwd)) {
             return [];
           }
           if (entry && entry.phase === 'idle') {
@@ -6166,37 +6163,38 @@ export function WebShellSidebar({
                 label: t('autofixPr.menu.resume', { number: pr.number }),
                 kind: 'resume' as const,
                 run: () => {
-                  void autofixPrCtx.startInNewSession({
+                  void autofixPrCtx.startInSession({
                     prompt: resumeCommand(entry.watch),
-                    workspaceCwd: targetWorkspaceCwd,
-                    sessionTitle: t('autofixPr.sessionTitle', {
-                      number: pr.number,
-                    }),
+                    sessionId: session.sessionId,
+                    workspaceCwd: sessionTargetCwd,
                   });
                 },
               },
             ];
           }
+          // The menu belongs to a session, so the fix runs in that session's
+          // own checkout (`--in-place`) instead of a new worktree session.
           const startPrompt = entry
             ? buildAutofixPrRestartCommand({
                 pr: entry.watch.pr,
                 url: entry.watch.url || canonicalPrUrl,
-                inPlace: entry.watch.inPlace,
+                inPlace: true,
                 watch: entry.watch.watch,
               })
-            : buildAutofixPrStartCommand({ pr: canonicalPrUrl });
+            : buildAutofixPrStartCommand({
+                pr: canonicalPrUrl,
+                inPlaceWatch: true,
+              });
           return [
             {
               key: `${index}:start:${pr.url}`,
               label: t('autofixPr.menu.start', { number: pr.number }),
               kind: 'start' as const,
               run: () => {
-                void autofixPrCtx.startInNewSession({
+                void autofixPrCtx.startInSession({
                   prompt: startPrompt,
-                  workspaceCwd: targetWorkspaceCwd,
-                  sessionTitle: t('autofixPr.sessionTitle', {
-                    number: pr.number,
-                  }),
+                  sessionId: session.sessionId,
+                  workspaceCwd: sessionTargetCwd,
                 });
               },
             },

@@ -576,6 +576,7 @@ describe('WebShellSidebar bind PR', () => {
 
   it('offers state-aware autofix-pr items in the session overflow menu for open PRs only', async () => {
     const startInNewSession = vi.fn().mockResolvedValue(undefined);
+    const startInSession = vi.fn().mockResolvedValue(undefined);
     const openWatch = vi.fn().mockResolvedValue(undefined);
     const lists = new Map([
       [
@@ -647,6 +648,7 @@ describe('WebShellSidebar bind PR', () => {
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
       startInNewSession,
+      startInSession,
       openWatch,
     };
 
@@ -681,8 +683,8 @@ describe('WebShellSidebar bind PR', () => {
     await flushSidebar();
 
     let menu = await openSessionMenu();
-    expect(menuItem(menu, 'Autofix PR #100')).toBeUndefined();
-    const startItem = menuItem(menu, 'Autofix PR #101');
+    expect(menuItem(menu, 'Autofix PR #100 in this session')).toBeUndefined();
+    const startItem = menuItem(menu, 'Autofix PR #101 in this session');
     const watchItem = menuItem(menu, 'PR #102 watch (Watching)');
     const resumeItem = menuItem(menu, 'Resume autofix PR #103');
     expect(startItem).not.toBeUndefined();
@@ -691,10 +693,10 @@ describe('WebShellSidebar bind PR', () => {
 
     act(() => click(startItem!));
     await flushSidebar();
-    expect(startInNewSession).toHaveBeenCalledWith({
-      prompt: '/autofix-pr https://github.com/o/r/pull/101',
+    expect(startInSession).toHaveBeenCalledWith({
+      prompt: '/autofix-pr https://github.com/o/r/pull/101 --in-place --watch',
+      sessionId: 's1',
       workspaceCwd: '/tmp/project',
-      sessionTitle: 'Autofix PR #101',
     });
 
     menu = await openSessionMenu();
@@ -707,11 +709,14 @@ describe('WebShellSidebar bind PR', () => {
     menu = await openSessionMenu();
     act(() => click(menuItem(menu, 'Resume autofix PR #103')!));
     await flushSidebar();
-    expect(startInNewSession).toHaveBeenLastCalledWith({
+    expect(startInSession).toHaveBeenLastCalledWith({
       prompt: '/autofix-pr resume 103',
+      sessionId: 's1',
       workspaceCwd: '/tmp/project',
-      sessionTitle: 'Autofix PR #103',
     });
+
+    // The session menu never spawns a dedicated autofix session.
+    expect(startInNewSession).not.toHaveBeenCalled();
   });
 
   it('shows active and needsHuman indicators on the PR watches navigation item in expanded and collapsed states', async () => {
@@ -759,6 +764,7 @@ describe('WebShellSidebar bind PR', () => {
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),
     };
 
@@ -829,8 +835,9 @@ describe('WebShellSidebar bind PR', () => {
     ).toBe('');
   });
 
-  it('prefers the watch clone workspaceCwd, preserves --in-place --watch, suppresses merged watches, and gates on loaded state in the session menu', async () => {
+  it("runs autofix in the session's own workspace, keeps --in-place --watch, suppresses merged watches, and gates on loaded state in the session menu", async () => {
     const startInNewSession = vi.fn().mockResolvedValue(undefined);
+    const startInSession = vi.fn().mockResolvedValue(undefined);
     const lists = new Map([
       ['', { available: true, watches: [] }],
       [
@@ -923,8 +930,9 @@ describe('WebShellSidebar bind PR', () => {
       error: null,
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
-      canStartInWorkspace: (cwd) => cwd === '/tmp/second',
+      canStartInWorkspace: (cwd) => cwd === '/tmp/project',
       startInNewSession,
+      startInSession,
       openWatch: vi.fn().mockResolvedValue(undefined),
     };
 
@@ -955,28 +963,32 @@ describe('WebShellSidebar bind PR', () => {
 
     let menu = await openSessionMenu();
     // Merged watch suppresses menu item even when session PR state is still 'open'.
-    expect(menuItem(menu, 'Autofix PR #203')).toBeUndefined();
+    expect(menuItem(menu, 'Autofix PR #203 in this session')).toBeUndefined();
     const resumeItem = menuItem(menu, 'Resume autofix PR #201')!;
-    const restartInPlaceItem = menuItem(menu, 'Autofix PR #202')!;
+    const restartInPlaceItem = menuItem(
+      menu,
+      'Autofix PR #202 in this session',
+    )!;
     expect(resumeItem).not.toBeUndefined();
     expect(restartInPlaceItem).not.toBeUndefined();
 
     act(() => click(resumeItem));
     await flushSidebar();
-    expect(startInNewSession).toHaveBeenLastCalledWith({
+    expect(startInSession).toHaveBeenLastCalledWith({
       prompt: '/autofix-pr resume 201',
-      workspaceCwd: '/tmp/second',
-      sessionTitle: 'Autofix PR #201',
+      sessionId: 's-cross',
+      workspaceCwd: '/tmp/project',
     });
 
     menu = await openSessionMenu();
-    act(() => click(menuItem(menu, 'Autofix PR #202')!));
+    act(() => click(menuItem(menu, 'Autofix PR #202 in this session')!));
     await flushSidebar();
-    expect(startInNewSession).toHaveBeenLastCalledWith({
+    expect(startInSession).toHaveBeenLastCalledWith({
       prompt: '/autofix-pr https://github.com/o/r/pull/202 --in-place --watch',
-      workspaceCwd: '/tmp/second',
-      sessionTitle: 'Autofix PR #202',
+      sessionId: 's-cross',
+      workspaceCwd: '/tmp/project',
     });
+    expect(startInNewSession).not.toHaveBeenCalled();
 
     // While watch state is still loading (!loaded), unwatched PRs do not show Autofix.
     renderSidebar({
@@ -989,7 +1001,88 @@ describe('WebShellSidebar bind PR', () => {
     });
     await flushSidebar();
     menu = await openSessionMenu();
-    expect(menuItem(menu, 'Autofix PR #201')).toBeUndefined();
+    expect(menuItem(menu, 'Autofix PR #201 in this session')).toBeUndefined();
+  });
+
+  it('restarts an ended worktree watch in place, keeping its interval, reply opt-out and instructions', async () => {
+    const startInNewSession = vi.fn().mockResolvedValue(undefined);
+    const startInSession = vi.fn().mockResolvedValue(undefined);
+    const lists = new Map([
+      [
+        '',
+        {
+          available: true,
+          watches: [
+            {
+              pr: 204,
+              repo: 'o/r',
+              host: 'github.com',
+              url: 'https://github.com/o/r/pull/204',
+              headRefName: 'feat/ended-worktree',
+              headSha: 'a'.repeat(40),
+              pushes: 1,
+              maxPushes: 10,
+              session: 'ended-sess',
+              preparedAt: null,
+              lastCheck: null,
+              checkedRecently: false,
+              lastRound: null,
+              stopped: null,
+              watch: {
+                every: 5,
+                reply: false,
+                instructions: 'keep the API',
+                task: 'feedc0ffee24',
+              },
+              ended: {
+                at: '2026-01-01T00:00:00.000Z',
+                reason: 'stopped by the user',
+              },
+              needsHuman: [],
+              worktreeExists: true,
+              fix: null,
+            },
+          ],
+        },
+      ],
+    ]);
+    const ctx: AutofixPrContextValue = {
+      watchIndex: indexAutofixPrWatches(lists, new Map([['', '/tmp/project']])),
+      lists,
+      error: null,
+      loaded: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+      canStartInWorkspace: () => true,
+      startInNewSession,
+      startInSession,
+      openWatch: vi.fn().mockResolvedValue(undefined),
+    };
+
+    active.sessions = [
+      makeSession('s-ended', {
+        prs: [
+          {
+            number: 204,
+            url: 'https://github.com/o/r/pull/204',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar({ autofixCtx: ctx });
+    await flushSidebar();
+
+    const menu = await openSessionMenu();
+    act(() => click(menuItem(menu, 'Autofix PR #204 in this session')!));
+    await flushSidebar();
+    expect(startInSession).toHaveBeenCalledWith({
+      prompt:
+        '/autofix-pr https://github.com/o/r/pull/204 --in-place --watch --every 5 --no-reply keep the API',
+      sessionId: 's-ended',
+      workspaceCwd: '/tmp/project',
+    });
+    expect(startInNewSession).not.toHaveBeenCalled();
   });
 
   it('distinguishes Needs you, Fixing, and Retrying active watch statuses in the session overflow menu', async () => {
@@ -1100,6 +1193,7 @@ describe('WebShellSidebar bind PR', () => {
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),
     };
     active.sessions = [
