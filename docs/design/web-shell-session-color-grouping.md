@@ -29,7 +29,7 @@ Read the dropdown item rectangle and capture the current More trigger before awa
 
 Track the catalog request as an opening state for the collapsed-sidebar close guard. Clear this state on success, failure, and every early return. The existing permission recheck, error handling, focus behavior, and outside dismissal remain unchanged.
 
-Each open increments a request generation. Only the latest generation can replace the catalog or picker, and stale responses or errors are discarded. The opening flag is cleared only for that same generation, so an older completion cannot unprotect a newer pending request. EXTENDED_EVOLUTION: an independent A-slow/B-fast review demonstrated that this generation is required in addition to the stable anchor, rather than a broader cancellation system.
+Each open increments a request generation. Only the latest generation can replace the catalog or picker, and stale responses or errors are discarded. The opening flag is cleared only for that same generation, so an older completion cannot unprotect a newer pending request. An independent A-slow/B-fast review demonstrated that this generation is required in addition to the stable anchor, rather than a broader cancellation system.
 
 ## Decisions and rationale
 
