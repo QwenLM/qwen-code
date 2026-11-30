@@ -16,7 +16,7 @@ OpenTUI footer 已经会在模型名称旁显示当前 reasoning tier（`<model>
 
 - 只让 status line 中的 tier run 可点；模型名称与其他 status-line 内容保持不可点。
 - 打开既有 effort picker，并预选 footer 当前显示的 tier。
-- 通过 Ink `/effort` 相同的 `useEffortCommand` 路径套用与持久化：`applyReasoningEffort` 加 `settings.setValue(getPersistScopeForModelSelection(settings), ...)`。
+- 通过 Ink `/effort` 共用的 `applyModelReasoningEffort` helper 套用与持久化：它把 tier 套用到 live config，并依 model-selection scope 规则写入 —— config 暴露 preference key 时写 `model.preferences[routeKey].reasoning.effort`，否则 fallback 到旧版 `model.reasoningEffort`。
 - 与选择自动复制共存：在 footer 拖拽选择文字不可打开 picker。
 - Ink 行为保持不变。
 
@@ -38,7 +38,7 @@ OpenTUI footer 已经会在模型名称旁显示当前 reasoning tier（`<model>
 
 ### 点击与拖拽
 
-OpenTUI 在可选中文字上按左键会先启动选择并在派送 `onMouseDown` 前返回，因此无法用 mousedown 锚点区分点击与拖拽。Footer 在 `mouseUp` 时检查 renderer 当前的选择是否包含文字：
+OpenTUI 在可选中文字上按左键会启动选择，而无论该次按下最后是点击还是拖拽，当下 selection 都还是空的，因此无法用 mousedown 锚点区分两者。Footer 在 `mouseUp` 时检查 renderer 当前的选择是否包含文字：
 
 - 空选择：视为点击，打开 picker
 - 非空选择：可能是拖拽自动复制，不打开
@@ -57,7 +57,7 @@ Footer 以 `openedFromFooter: true` 打开 effort 对话框。对话框：
 
 ### 持久化
 
-选择完全复用 Ink `/effort` 的路径：`applyReasoningEffort` 先把 tier 套用到 live config，再用 `getPersistScopeForModelSelection(settings)` 持久化 `model.reasoningEffort`。这与 Ink 写入同一个 scope，两个 renderer 不会分歧；不会改写或删除其他设置。
+选择调用与 Ink `/effort` 相同的 `applyModelReasoningEffort` helper。该 helper 先把 tier 套用到 live config，再依 model-selection scope 规则持久化：config 暴露 preference key 时（正常交互情境）写 `model.preferences[routeKey].reasoning.effort`，只有没有 preference key 时才 fallback 到旧版 `model.reasoningEffort`。这与 Ink 使用同一个 writer 与 scope，两个 renderer 不会分歧；不会改写或删除其他设置。
 
 因此 static provider/global knob 会原样保留。它们存在时仍可能压过持久化 tier，与 Ink `/effort` 完全一致；既有 `formatEffortChangeMessage` 是 override 的反馈路径。footer picker 不额外增加警告，也不走 settings 改写。
 
@@ -84,7 +84,7 @@ Footer 以 `openedFromFooter: true` 打开 effort 对话框。对话框：
 
 - 点击 tier 会打开 picker；点击其他 status-line 内容不会。
 - 拖拽选择后在 tier 上放开不会打开 picker。
-- 选择 tier 后会把 `model.reasoningEffort` 持久化到与 Ink 相同的 scope。Footer 会依显示路径重新渲染；当 static knob 在请求时仍胜出，它可能显示刚选的 tier，而请求会保留配置的 static 值。
+- 选择 tier 后会通过与 Ink 相同的 writer 与 scope 持久化（`model.preferences[routeKey].reasoning.effort`，或没有 preference key 时的旧版 `model.reasoningEffort`）。Footer 会依显示路径重新渲染；当 static knob 在请求时仍胜出，它可能显示刚选的 tier，而请求会保留配置的 static 值。
 - 重启后选择的 tier 仍生效，除非用户配置的 static knob 压过它，行为与 Ink `/effort` 一致。
 - Provider/global static knob 与 provider array 保持逐字节不变。
 - Ink 输出与交互不变。

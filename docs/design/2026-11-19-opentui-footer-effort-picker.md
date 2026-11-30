@@ -28,9 +28,11 @@ single source of override feedback.
   other status-line run stay inert.
 - Open the existing effort picker, with the tier currently shown in the footer
   preselected.
-- Apply and persist the pick through the same `useEffortCommand` path as Ink's
-  `/effort`: `applyReasoningEffort` plus
-  `settings.setValue(getPersistScopeForModelSelection(settings), ...)`.
+- Apply and persist the pick through the shared `applyModelReasoningEffort`
+  helper Ink's `/effort` uses: it applies the tier to the live config and
+  persists it with the model-selection scope rules — `model.preferences`
+  `[routeKey].reasoning.effort` when the config exposes a preference key,
+  otherwise the legacy `model.reasoningEffort`.
 - Coexist with selection auto-copy: dragging text in the footer must not open
   the picker.
 - Keep Ink behaviour unchanged.
@@ -62,9 +64,9 @@ column.
 
 ### Click vs drag
 
-OpenTUI starts a selection on left mousedown over selectable text and returns
-before dispatching `onMouseDown`, so a mousedown anchor cannot distinguish a
-tap from a drag. On `mouseUp` the footer checks whether the renderer's current
+OpenTUI starts a selection on left mousedown over selectable text, and the
+selection is still empty whether the press becomes a tap or a drag, so a
+mousedown anchor cannot distinguish the two. On `mouseUp` the footer checks whether the renderer's current
 selection contains text:
 
 - empty selection: a tap; open the picker
@@ -86,10 +88,13 @@ Direct `/effort` keeps its existing preselect and recording behaviour.
 
 ### Persistence
 
-The pick reuses Ink's `/effort` path exactly: `applyReasoningEffort` applies the
-tier to the live config, then the dialog persists `model.reasoningEffort` with
-`getPersistScopeForModelSelection(settings)`. That is the same scope Ink writes,
-so the two renderers cannot drift. No other setting is written or deleted.
+The pick calls the same `applyModelReasoningEffort` helper as Ink's `/effort`.
+That helper applies the tier to the live config and persists it through the
+model-selection scope rules: `model.preferences[routeKey].reasoning.effort`
+when the config exposes a preference key (the normal interactive case), with
+the legacy `model.reasoningEffort` only as the fallback. That is the same
+writer and scope Ink uses, so the two renderers cannot drift. No other setting
+is written or deleted.
 
 Static provider/global knobs therefore remain in place. When they are present
 they can still outrank the persisted tier, exactly as they do for Ink's
@@ -142,7 +147,9 @@ displayed.
 - Clicking the tier opens the picker; clicking any other status-line run does
   not.
 - A drag selection that ends on the tier does not open the picker.
-- Choosing a tier persists `model.reasoningEffort` to the same scope Ink uses.
+- Choosing a tier persists it through the same writer and scope Ink uses
+  (`model.preferences[routeKey].reasoning.effort`, or the legacy
+  `model.reasoningEffort` when no preference key is exposed).
   The footer re-renders from the display path, which can show the picked tier
   even when a static knob still wins at request time; the request keeps the
   configured static value.
