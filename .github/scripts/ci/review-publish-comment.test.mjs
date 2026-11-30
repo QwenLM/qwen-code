@@ -345,6 +345,44 @@ test('retries a transient read failure before giving up on the gate', () => {
   }
 });
 
+test('names a head that moved during the long submit', () => {
+  // The submit is minutes long: the gate's snapshot says `head`, the author
+  // pushes `moved` while it runs, and the review lands pinned to the OLD head.
+  // The post-submit re-read is the only place that notices (R4-23), and
+  // discarding it presented a stale review as current with a green run.
+  const headB = 'c'.repeat(40);
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.stateFile,
+      `${JSON.stringify({ state: 'OPEN', headRefOid: head })}\n` +
+        `${JSON.stringify({ state: 'OPEN', headRefOid: headB })}\n`,
+    );
+    writeFileSync(
+      f.env.GH_REVIEWS_AFTER,
+      `${JSON.stringify({ id: 31, user: { login: 'bot' }, commit_id: head })}\n`,
+    );
+    f.run({ REVIEW_COMPLETED: 'true' });
+    const log = f.logText();
+    assert.match(log, /npm run dev/);
+    assert.match(log, /qwen-review-salvaged/);
+    assert.match(log, new RegExp(`The current head is\\s+\`${headB}\``));
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('posts no stale note when the head did not move', () => {
+  // Polarity: a comparison that always fires would annotate every review.
+  const f = fixture();
+  try {
+    f.run({ REVIEW_COMPLETED: 'true' });
+    assert.doesNotMatch(f.logText(), /qwen-review-salvaged/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
 test('a review that closed during the long submit posts nothing more', () => {
   const f = fixture();
   try {

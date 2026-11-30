@@ -358,6 +358,18 @@ if (process.env.ALLOW_STALE === 'true') {
   comment(body, `<!-- qwen-review-salvaged ${expectedHead} -->`);
   process.exit(0);
 }
+// A head that moves DURING the multi-minute submit pins the review to the old
+// one, and a closed PR turns the publication into nothing at all. Re-read the
+// live state so both are named instead of leaving a green run that presents a
+// stale review as current (R4-23); the note dedups on its marker, so a crash
+// between the submit and this line only costs the notice, never a duplicate.
 submit();
-if (!liveState()) process.exit(0);
+const live = liveState();
+if (!live) process.exit(0);
+if (live.headRefOid !== expectedHead) {
+  comment(
+    `<!-- qwen-review-salvaged ${expectedHead} -->\n\n⏳ **Historical-head review** — this COMMENT-only review targets \`${expectedHead}\`. The current head is \`${live.headRefOid}\`; a later review covers the new head. See [workflow logs](${runUrl}).`,
+    `<!-- qwen-review-salvaged ${expectedHead} -->`,
+  );
+}
 process.exit(0);
