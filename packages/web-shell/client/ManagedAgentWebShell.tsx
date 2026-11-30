@@ -21,6 +21,7 @@ import {
 } from './components/managed/java-managed-agent-provider';
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
 import { RootErrorFallback } from './components/RootErrorFallback';
+import { WindowToastHost } from './components/ToastHost';
 import { WebShellCustomizationProvider } from './customization';
 import { I18nProvider, normalizeLanguage, type WebShellLanguage } from './i18n';
 import { WebShellPortalRootContext } from './portalRoot';
@@ -29,7 +30,11 @@ import {
   WebShellThemeId,
   type WebShellTheme,
 } from './themeContext';
-import { CompactModeContext, TodoContextsProvider } from './WebShellContexts';
+import {
+  ArrowKeyHistoryProvider,
+  CompactModeContext,
+  TodoContextsProvider,
+} from './WebShellContexts';
 
 /**
  * 会话列表 portal 到宿主导航槽位所需的 props，直接从 ManagedSessionsPage 的
@@ -87,6 +92,8 @@ export interface ManagedAgentWebShellProps
   baseUrl?: string;
   /** Only open the existing Session explicitly selected by the host. */
   hostSessionOnly?: boolean;
+  /** Turn off Up/Down prompt recall for this shell, regardless of the browser preference. */
+  disableArrowKeyHistory?: boolean;
   sessionId?: string;
   onSessionChange?: (sessionId: string | undefined) => void;
   language?: WebShellLanguage;
@@ -119,7 +126,9 @@ export function ManagedAgentWebShell(props: ManagedAgentWebShellProps) {
       resetKeys={[props.baseUrl, props.managedAgentProvider]}
       fallback={shellErrorFallback(normalizeLanguage(props.language))}
     >
-      <ManagedAgentWebShellRoot {...props} />
+      <ArrowKeyHistoryProvider disabledByHost={props.disableArrowKeyHistory}>
+        <ManagedAgentWebShellRoot {...props} />
+      </ArrowKeyHistoryProvider>
     </ErrorBoundary>
   );
 }
@@ -412,6 +421,12 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                           navigationSearch={navigationSearch}
                         />
                       )}
+                      {/* The managed-only shell has no App toast state; host
+                          the window toast channel here so nested controls'
+                          requestToast notices are not silently dropped. The
+                          scope keeps co-mounted shells from showing each
+                          other's notices. */}
+                      <WindowToastHost scope={portalRoot} />
                     </div>
                   </CompactModeContext.Provider>
                 </TodoContextsProvider>

@@ -43,6 +43,11 @@ public interface RuntimeProvisioner extends AutoCloseable {
     public default void reserveResource(RuntimeBindingRecord binding) {
     }
 
+    /** Returns the startup provider for replay of the saved seed under the Broker's drain fence and claim. */
+    default RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+        return null;
+    }
+
     /**
      * Provisions with credentials the Broker created and persisted, so a
      * later Broker process can prove the same identity. The default ignores
@@ -105,6 +110,11 @@ public interface RuntimeProvisioner extends AutoCloseable {
 
     public default boolean supportsDrainedStop() {
         return false;
+    }
+
+    /** Implementation eligibility only; a saved original still requires binding proof. */
+    default boolean supportsDrainedStopKind(String kind) {
+        return kind != null && supportsKind(kind) && supportsDrainedStop();
     }
 
     /** Stop eligibility belongs to the saved placement, not another routed provider. */

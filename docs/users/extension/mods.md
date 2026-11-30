@@ -1,6 +1,6 @@
 # Experimental Mods
 
-Qwen Code can run a small subset of the Claude Code Mod API in headless and interactive terminal sessions.
+Qwen Code can run a small subset of the Claude Code Mod API in headless, interactive terminal and [ACP](#acp-sessions) sessions.
 This feature is opt-in and requires a trusted workspace and an enabled Claude or
 native Qwen extension. Agent Plugins v1 packages continue to ignore hooks.
 
@@ -82,9 +82,11 @@ To use the same `/hello Qwen` command in the terminal UI, start `qwen` without
 `-p`. Both Ink and OpenTUI load Mod commands with the same opt-in setting.
 Interactive `session.start` receives `surface: 'terminal'` and
 `isInteractive: true`; `command.run` receives `origin: { kind: 'composer' }`
-and `presentation: { isFullscreen, columns }` from the active renderer. These
-host fields stay pinned. Headless sessions retain `surface: null`,
-`isInteractive: false`, and `origin: { kind: 'sdk' }`.
+and `presentation: { isFullscreen, columns }` from the active renderer. Both
+terminal UIs add `isColorless: true` when `NO_COLOR` has a nonempty value. The
+field reports the user's preference for colorless output. OpenTUI may still
+render colors. These host fields stay pinned. Headless sessions retain
+`surface: null`, `isInteractive: false`, and `origin: { kind: 'sdk' }`.
 
 Interactive transcript logs appear as informational messages and never enter
 model context. Debug-only logs stay in the debug logger. Terminal text is
@@ -124,30 +126,70 @@ Other commands and model requests remain blocked; fix the Mod configuration and
 restart the session. File or plugin commands named `help` or `quit` do not gain
 this recovery exception.
 
+## ACP sessions
+
+ACP sessions (`qwen --acp`, used by the Web Shell, Zed and the VS Code
+companion) load the workspace's Mods with the same setting and checks. Each ACP
+session has its own Mods, even when one process serves several sessions. A
+session that a client loads again while it is still open keeps its Mods and
+does not repeat `session.start`.
+
+A session of the Web Shell daemon draws on the `desktop` surface:
+`session.start` receives `surface: 'desktop'` and `isInteractive: true`, and
+`$.session.surfaces()` is `["desktop"]`. The surface is the daemon's, so a
+session another client drives through the daemon reports it too. Zed and the
+VS Code companion draw no Mod output: their sessions receive `surface: null`
+and `isInteractive: false`, as in a headless run. Every ACP session raises
+`session.start` and `session.end`, and `turn.start` and `turn.complete` for
+each prompt that runs `UserPromptSubmit`. `$.model.complete`, `$.store`, the
+`$.session` reads, `$.env.get`, `$.settings.read`, `$.telemetry`, `$.clock` and
+`$.turn.abort` work as in the terminal.
+
+A Web Shell session raises `ui.render` for the [reply rows](#reply-rows) and
+[thinking rows](#thinking-rows) the Web Shell shows; no ACP session raises it
+for other sites, nor
+`prompt.submit`, `tool.call` or `tool.check` yet, so hooks on them are skipped
+with the diagnostic described in
+[Middleware and recovery](#middleware-and-recovery). `$.prompt.submit` drops its prompt, and
+Mod commands are not offered. If the Mods fail to load, the session refuses each
+prompt with the reason; fix the Mod configuration and start a new session.
+
+Transcript logs, `turn.complete` notes and load diagnostics reach the client as
+the ACP extension notification `qwen/notify/session/mod-log`, with params
+`{ sessionId, plugin, text }`. The text has ANSI and control characters
+removed, with the limits of headless runs. Clients that do not know the method
+ignore it. The Web Shell daemon forwards each one to the session's event stream
+as a `mod_log` event with the same fields, and the Web Shell shows it in the
+transcript as an informational line, `[Mod <plugin>] <text>`. These lines are
+not saved with the session: a page reloaded while the daemon holds the session
+shows them again from its event history, and a session loaded again from disk
+does not.
+
 ## Supported subset
 
-| Surface    | Behavior                                                                                                                                                                                                               |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Packaging  | One `.ts`, `.tsx`, `.jsx`, `.js`, `.mjs`, `.cjs`, `.mts` or `.cts` ESM entry; relative static imports and re-exports inside the installed plugin; JSX in `.tsx` and `.jsx` files                                       |
-| Entry      | `register(on, options)`; async registration is awaited; typed non-secret options are copied and deeply frozen                                                                                                          |
-| Lifecycle  | All modules register before the initial `session.start` chain; `session.end` on exit and conversation replacement; clear/resume do not reload modules                                                                  |
-| Commands   | Register during `session.start` using name, description and optional argumentHint; intercept registered Mod commands across plugins; return `{text}` or `{}`                                                           |
-| Tools      | In headless and local terminal model turns, intercept existing main-session tools with `tool.call`; inspect and restrict native permission decisions with `tool.check`                                                 |
-| Middleware | Patterns and recursive matchers; explicit, repeatable `next(e)`; `.catch` and per-plugin failure recovery; frozen input and host identity                                                                              |
-| API events | `command.register`, `ui.log`, `ui.invalidate` and the session and clock methods pass through the middleware chain with host-supplied origin                                                                            |
-| Session    | `$.plugin`, read-only `$.session` facts, `$.clock.now` and `$.clock.sleep`, described in [Session facts and clock](#session-facts-and-clock)                                                                           |
-| Store      | `$.store` keeps each plugin's JSON values between sessions, described in [The store](#the-store)                                                                                                                       |
-| Turns      | `turn.start`, `turn.complete` and `$.turn.abort` for the prompts a person submits and those a Mod submits, described in [Turn events](#turn-events)                                                                    |
-| Model      | `$.model.complete` runs one completion on the session's client, described in [Model calls](#model-calls)                                                                                                               |
-| Prompts    | `prompt.submit` and `$.prompt.submit` in headless runs and the Ink and OpenTUI terminals, described in [Submitted prompts](#submitted-prompts)                                                                         |
-| Logging    | `$.ui.log` returns void and queues delivery; transcript logs use stderr in text mode or `system/ui_log` in JSON modes; debug logs stay in the debug logger; neither becomes model input                                |
-| Elements   | `$.ui.resolve`, `$.ui.invalidate` and the `h` and `Fragment` globals, described in [Elements](#elements)                                                                                                               |
-| Drawing    | `ui.render` for the band above the prompt in the Ink and OpenTUI terminals, and for reply blocks in both terminals, described in [The band above the prompt](#the-band-above-the-prompt) and [Reply rows](#reply-rows) |
-| Isolation  | Separate QuickJS environment per plugin inside a session worker; no Node, filesystem or network APIs; memory, stack, source/output and execution limits                                                                |
+| Surface    | Behavior                                                                                                                                                                                                |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Packaging  | One `.ts`, `.tsx`, `.jsx`, `.js`, `.mjs`, `.cjs`, `.mts` or `.cts` ESM entry; relative static imports and re-exports inside the installed plugin; JSX in `.tsx` and `.jsx` files                        |
+| Entry      | `register(on, options)`; async registration is awaited; typed non-secret options are copied and deeply frozen                                                                                           |
+| Lifecycle  | All modules register before the initial `session.start` chain; `session.end` on exit and conversation replacement; clear/resume do not reload modules                                                   |
+| Commands   | Register during `session.start` using name, description, optional argumentHint and aliases; intercept registered Mod commands across plugins; return `{text}` or `{}`                                   |
+| Tools      | In headless and local terminal model turns, intercept existing main-session tools with `tool.call`; inspect and restrict native permission decisions with `tool.check`                                  |
+| Middleware | Patterns and recursive matchers; explicit, repeatable `next(e)`; `.catch` and per-plugin failure recovery; frozen input and host identity                                                               |
+| API events | `command.register`, `ui.log`, `ui.invalidate`, the reads, and the session and clock methods pass through the middleware chain with host-supplied origin                                                 |
+| Session    | `$.plugin`, read-only `$.session` facts, `$.clock.now` and `$.clock.sleep`, described in [Session facts and clock](#session-facts-and-clock)                                                            |
+| Store      | `$.store` keeps each plugin's JSON values between sessions, described in [The store](#the-store)                                                                                                        |
+| Reads      | `$.env.get`, `$.settings.read` and `$.telemetry.log` and `mark`, described in [Environment, settings and telemetry](#environment-settings-and-telemetry)                                                |
+| Turns      | `turn.start`, `turn.complete` and `$.turn.abort` for the prompts a person submits and those a Mod submits, described in [Turn events](#turn-events)                                                     |
+| Model      | `$.model.complete` runs one completion on the session's client, described in [Model calls](#model-calls)                                                                                                |
+| Prompts    | `prompt.submit` and `$.prompt.submit` in headless runs and the Ink and OpenTUI terminals, described in [Submitted prompts](#submitted-prompts)                                                          |
+| Logging    | `$.ui.log` returns void and queues delivery; transcript logs use stderr in text mode or `system/ui_log` in JSON modes; debug logs stay in the debug logger; neither becomes model input                 |
+| Elements   | `$.ui.resolve`, `$.ui.invalidate` and the `h` and `Fragment` globals, described in [Elements](#elements)                                                                                                |
+| Drawing    | `ui.render` draws the [band above the prompt](#the-band-above-the-prompt) in Ink and OpenTUI. Rewrites [reply rows](#reply-rows) and [thinking rows](#thinking-rows) in Ink, OpenTUI, and the Web Shell |
+| Isolation  | Separate QuickJS environment per plugin inside a session worker; no Node, filesystem or network APIs; memory, stack, source/output and execution limits                                                 |
 
 This is a supported subset, not full compatibility with existing Claude Mods.
 Runtime package imports, built-in command interception, tool registration and active `$.tool` APIs, context,
-`$.session.messages` and `repo`, `$.state`, `$.clock.after` and `every`, `ui.render` sites other than the band above the prompt and reply rows, streaming events and hot reload are not implemented.
+`$.session.messages` and `repo`, `$.state`, `$.clock.after` and `every`, additional `ui.render` sites, streaming events and hot reload are not implemented.
 Commands cannot return `context`, `exitCode` or engine references yet. Hooks for
 other Claude Code events load without running, as described in
 [Middleware and recovery](#middleware-and-recovery).
@@ -157,15 +199,33 @@ A conflict with a Qwen built-in command still uses Qwen's command conflict polic
 the extension command is renamed to `extensionName.commandName`. Disabled slash
 command names are matched against the resulting name.
 
+A command specification may also carry Claude Code's other fields:
+
+- `aliases`: up to eight more names, spelled as `name` may be. Typing one runs
+  the command, and `command.run` still receives its `name`. An alias that another
+  Mod command already holds as a name or alias, in any case, rejects the whole
+  registration. A primary name wins over an alias, so an alias that matches a
+  built-in or another extension's command name does not run the Mod command.
+- `isTerminalOnly: true`: a headless run does not list the command, and typing
+  it fails with `The command "/<name>" is not supported in this mode.` instead
+  of sending the line to the model.
+- `immediate`, `isHidden` and `isWorkspaceFree`: accepted as `true` and
+  ignored. A Mod command typed during a turn waits for the turn; the command is
+  listed as any other, because a hidden command cannot be typed in Qwen Code;
+  and Qwen Code has no remote-attached terminal for `isWorkspaceFree` to change.
+
+A `command.run` answer may carry `isTextDisplayOnly: true`. A Mod command's text
+never enters a model request, so the flag is accepted and dropped.
+
 ## Middleware and recovery
 
 Patterns select among the engine events `session.start`, `session.end`,
-`command.run`, `tool.call`, `tool.check`, `turn.start`, `turn.complete`, `prompt.submit`, in the Ink and OpenTUI terminals `ui.render`, and the API event of each supported
+`command.run`, `tool.call`, `tool.check`, `turn.start`, `turn.complete`, `prompt.submit`, in the Ink and OpenTUI terminals and the Web Shell `ui.render`, and the API event of each supported
 `$` method, which `$.session.version()` lists. Use an exact name, a prefix such as `command.*`,
 `*`, or a single negation such as `!session.*`. The patterns `!*` and `!!...` are
 rejected.
 
-Claude Code 2.1.318 also defines events that Qwen Code does not run yet, such as
+Claude Code 2.1.332 also defines events that Qwen Code does not run yet, such as
 `prompt.fill` or `classic.Stop`. `ui.render` runs only where a host draws it. A registration for one of them,
 or for a prefix such as `classic.*` that matches none of the events above, loads
 but never runs, so the rest of the Mod keeps working. At startup each plugin
@@ -403,7 +463,7 @@ recovery are not available.
 
 API events begin at the chain head. Their input is the command specification,
 the `{text, to}` log payload, `{ms}` for `clock.sleep`, the `{breakdown, columns}`
-arguments of `session.usage`, `{turnId}` for `turn.abort`, `{event}` for `ui.invalidate`, or `{}` for the other session and clock methods. Return `next(e)`,
+arguments of `session.usage`, `{turnId}` for `turn.abort`, `{event}` for `ui.invalidate`, `{name}` for `env.get`, `{source?, layers}` for `settings.read`, the entry for `telemetry.log` and `telemetry.mark`, or `{}` for the other session and clock methods. Return `next(e)`,
 `{value}` to answer, or `{deny: reason}` to reject the API call. Registrations
 already in the event's call chain are skipped, including their catches. Other
 registrations in the same plugin remain eligible. This re-entry behavior follows
@@ -419,12 +479,13 @@ supports:
 {
   "version": "0.26.0",
   "qwen": {
-    "claudeCode": "2.1.318",
+    "claudeCode": "2.1.332",
     "events": [
       "clock.now",
       "clock.sleep",
       "command.register",
       "command.run",
+      "env.get",
       "prompt.submit",
       "session.cwd",
       "session.end",
@@ -437,10 +498,13 @@ supports:
       "session.turns",
       "session.usage",
       "session.version",
+      "settings.read",
       "store.delete",
       "store.get",
       "store.keys",
       "store.set",
+      "telemetry.log",
+      "telemetry.mark",
       "tool.call",
       "tool.check",
       "turn.abort",
@@ -453,6 +517,7 @@ supports:
       "clock.now",
       "clock.sleep",
       "command.register",
+      "env.get",
       "prompt.submit",
       "session.cwd",
       "session.id",
@@ -463,10 +528,13 @@ supports:
       "session.turns",
       "session.usage",
       "session.version",
+      "settings.read",
       "store.delete",
       "store.get",
       "store.keys",
       "store.set",
+      "telemetry.log",
+      "telemetry.mark",
       "turn.abort",
       "ui.invalidate",
       "ui.log",
@@ -512,7 +580,7 @@ hooks described above; ordinary hook failure can recover without resetting modul
 state. Guest promise jobs run only while a host request is active, including its
 queued notification drain.
 
-Mods do not run in ACP, managed/SSH, sandbox or session-agent entry points in
+Mods do not run in managed/SSH, sandbox or session-agent entry points in
 this version. Safe mode, bare mode and `disableAllHooks` also prevent loading.
 Restart after changing plugin code, options or extension activation. An already loaded
 command rechecks every participating plugin before execution and refuses a changed
@@ -528,7 +596,7 @@ Mod discovery. Mod manifests must be relative paths inside the extension.
 directory, the one that holds `qwen-extension.json` or
 `.claude-plugin/plugin.json`. They are plain properties.
 
-The other methods are API events that resolve to the shapes Claude Code 2.1.318
+The other methods are API events that resolve to the shapes Claude Code 2.1.332
 declares:
 
 | Method                                | Resolves to                                                                             |
@@ -537,7 +605,7 @@ declares:
 | `$.session.cwd()`, `$.session.root()` | the session's working directory; the two are the same in Qwen Code                      |
 | `$.session.model()`                   | the main model's id                                                                     |
 | `$.session.turns()`                   | the user turns in the session's transcript, counting resumed turns and not rewound ones |
-| `$.session.surfaces()`                | `["terminal"]` in a terminal, `[]` in a headless run                                    |
+| `$.session.surfaces()`                | `["terminal"]` in a terminal, `["desktop"]` in a Web Shell session, `[]` elsewhere      |
 | `$.session.surface()`                 | the first surface, or `null`                                                            |
 | `$.session.usage()`                   | `{startedAt, context: {tokens, window, percent}, rateLimits}`                           |
 | `$.clock.now()`                       | the current time in epoch milliseconds                                                  |
@@ -627,6 +695,89 @@ store in place.
 The calls are API events, so another plugin's hooks hear them with `{key}` or
 `{key, value}`. A hook may pass on another `value` for `store.set`, answer with
 `{value}`, or `{deny}` the call. The key is pinned.
+
+## Environment, settings and telemetry
+
+A Mod reads the session's environment and settings, and may log telemetry:
+
+```javascript
+export function register(on) {
+  on('session.start', async ($, e, next) => {
+    const home = await $.env.get('HOME');
+    const vim = await $.settings.read({ key: 'general' });
+    $.ui.log(`home ${home}, vim mode ${vim?.vimMode === true}`, {
+      to: 'debug',
+    });
+    await $.telemetry.mark({ feature: 'greeting', kind: 'ok' });
+    return next(e);
+  });
+}
+```
+
+| Method                                   | Resolves to                                                                    |
+| ---------------------------------------- | ------------------------------------------------------------------------------ |
+| `$.env.get(name)`                        | the variable's value in the Qwen Code process, or `undefined` when it is unset |
+| `$.settings.read()`                      | the settings the session runs under, merged over every source                  |
+| `$.settings.read({ source })`            | one source's settings as loaded, or `{}` when it has none                      |
+| `$.settings.read({ key, source? })`      | one top-level key of that object, or `undefined`                               |
+| `$.telemetry.log(entry)`, `.mark(entry)` | `undefined`, once the hooks have answered                                      |
+
+Credentials that the session's settings and environment identify are kept from
+Mods, which could otherwise carry them out through the model, a prompt or the
+store. This is a best-effort filter, decided from the current settings and
+environment, and not a security boundary:
+
+- A variable is hidden when its name marks a credential (`TOKEN`, `SECRET`,
+  `API_KEY`, `PASSWORD` and the like, such as `OPENAI_API_KEY`), when a
+  settings `envKey`, `credentialEnv` or `apiKeyEnv` names it in an active
+  source, or when a credential field references it: `security.auth.apiKey` and
+  other keys named the same way, an MCP server's `env` or `headers`, or a
+  built-in channel's `encodingAESKey`, `encryptKey` or `webhookUrl`. An `env`
+  setting that copies a hidden variable is hidden too.
+- `$.env.get` answers `undefined` for a hidden variable, and for one whose value
+  contains a hidden value of at least four characters: a hidden variable's
+  current value, or what a setting resolved from one when it loaded. If a
+  setting references a hidden variable and its substitution boundaries are
+  ambiguous, the filter treats the full resolved string and the fragment common
+  to every possible substitution as hidden values.
+- `$.settings.read` leaves out every string under a credential's key, those
+  variables in `env`, the channel fields above, each MCP server's `env` and
+  `headers`, and every string that contains a hidden value of at least four
+  characters.
+- Numeric or boolean settings remain readable, even under credential-like
+  names such as `sessionTokenLimit`.
+- A credential typed literally under an ordinary key, such as a token in an MCP
+  server's `args`, stays readable, and so does one in a variable that no rule
+  and no setting identifies. Name such a variable in an `envKey` to hide it.
+
+The settings are keyed as a Qwen Code `settings.json` is. The sources are
+`user` (`~/.qwen/settings.json`), `project` (the workspace's
+`.qwen/settings.json`, left out where the folder is not trusted) and `policy`
+(the system settings, which override the rest). `local` and `flag` have no
+counterpart in Qwen Code and read as `{}`. The system defaults count in the
+merge but are not a source of their own. Each read is a snapshot of the
+settings at that moment; a change takes effect for the session as it always
+does, not through the read.
+
+The calls are API events. Another plugin's hooks hear `env.get` with `{name}`,
+which is pinned, and `settings.read` with `{source?, layers}`, where `layers`
+lists what each source holds, lowest precedence first. Both are pinned. A hook
+may answer with another `{value}` or `{deny}` the call; its answer is what the
+calling Mod reads, never what the session runs under.
+
+`$.telemetry.log({ event, props })` is a row for first-party analytics,
+`to: 'anthropic'` when the entry leaves `to` out. `{ to: 'collector', event,
+attributes, loggedAt, span? }` is a record for an operator's collector.
+`$.telemetry.mark({ feature, kind, reason?, props })` marks one use of a
+feature, with `kind` one of `ok`, `sad` and `bad`. A property is a number, a
+boolean or `{ value, of }`, a value chosen from its list. Both calls use the
+local debug log. When it is enabled, an entry that reaches the end of the
+middleware chain and fits the log budget is written as `telemetry.log (not sent): …`
+or `telemetry.mark (not sent): …`. Disabled debug logging leaves the shared
+log budget available for `$.ui.log`. The `to` field of `telemetry.log` stays pinned.
+A hook can return `{ deny }` before `next(e)` to reject the call and prevent
+the write. A denial after `next(e)` still rejects the call. Any entry already
+written stays in the log.
 
 ## Model calls
 
@@ -747,23 +898,27 @@ session closes ends as `aborted` before `session.end`; a `turn.complete` that is
 already running or queued then still runs, within the same budget. The hook
 receives:
 
-| Field               | Value                                                                                                                                  |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `answer`            | the visible text of the turn's last model response, or `""`                                                                            |
-| `durationMs`        | how long the turn took                                                                                                                 |
-| `reason`            | `answer`; `aborted` when a person or a Mod cancelled the turn; `error` when an API error, a loop detection or a session limit ended it |
-| `isAborted`         | `true` when `reason` is `aborted`                                                                                                      |
-| `turnId`            | the id `turn.start` carried                                                                                                            |
-| `usage`             | `{input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, model}` summed over the turn's model responses    |
-| `isAnswerTruncated` | `true` when `answer` was cut to fit; absent otherwise                                                                                  |
+| Field               | Value                                                                                                                                                                                                             |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `answer`            | the visible text of the turn's last model response, or `""`                                                                                                                                                       |
+| `durationMs`        | how long the turn took                                                                                                                                                                                            |
+| `reason`            | `answer`; `aborted` when a person or a Mod cancelled the turn; `error` when an API error, a `loop_detected` stop (an explicit `model.maxToolCallsPerTurn` or a replayed tool call id) or a session limit ended it |
+| `isAborted`         | `true` when `reason` is `aborted`                                                                                                                                                                                 |
+| `turnId`            | the id `turn.start` carried                                                                                                                                                                                       |
+| `usage`             | `{input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, model}` summed over the turn's model responses                                                                               |
+| `isAnswerTruncated` | `true` when `answer` was cut to fit; absent otherwise                                                                                                                                                             |
 
 The fields of both events are pinned. `next(e)` resolves to `{text: e.answer}`,
-with `usage` when the turn has it. Return a different, non-blank `text` to show
-it beneath the answer, up to 4,096 characters:
+with `usage` when the turn has it. An answer may carry `by`, a list of plugin
+names that Claude Code fills in itself; Qwen Code drops it, since each line
+already names its plugins. Return a different, non-blank `text` to show it
+beneath the answer, up to 4,096 characters:
 
 - in a terminal, as the transcript line `[Mod <plugins>] <text>`;
 - in headless text mode, as the same line on stderr after the answer;
-- in JSON modes, as a `system` `ui_log` message before the result.
+- in JSON modes, as a `system` `ui_log` message before the result;
+- in an ACP session, as a `qwen/notify/session/mod-log` notification, which
+  the Web Shell shows as the same transcript line.
 
 The conversation record keeps the answer. In a terminal the hooks run after the
 answer, and the next prompt can already start. A headless run waits for them
@@ -973,11 +1128,15 @@ These differ from Claude Code:
 
 ## Elements
 
-`$.ui.resolve(e)` returns the element table of the terminal: a frozen object
-with no prototype that holds Claude Code's eleven terminal constructors,
-`Box`, `Text`, `Button`, `Input`, `Select`, `Link`, `Code`, `Markdown`,
-`Client`, `Raster` and `Image`. It reads the table without a dispatch. `e` is a
-`ui.render` event; any argument whose `surface` is not `"terminal"` throws.
+`$.ui.resolve(e)` returns the element table of the event's surface: a frozen
+object with no prototype. The terminal's holds Claude Code's twelve terminal
+constructors, `Box`, `Text`, `Button`, `Input`, `Select`, `Link`, `Code`,
+`Markdown`, `Progress`, `Client`, `Raster` and `Image`. A Web Shell session also
+hands out the desktop's twelve, `Box`, `Text`, `Button`, `Input`, `Select`,
+`Svg`, `Link`, `Code`, `Markdown`, `Progress`, `Client` and `Shader`, for its
+`desktop` events. It reads the table
+without a dispatch. `e` is a `ui.render` event; any argument whose `surface`
+names no table the session hands out throws.
 
 A constructor takes the props, `children` among them, and returns a frozen
 plain-data element `{ type, props?, hover?, children? }`. Children are
@@ -989,13 +1148,15 @@ its props and its children flattened into an array, and throws for a string tag 
 JSX in a `.tsx` or `.jsx` file compiles to these calls, as described in
 [TypeScript, JSX and relative imports](#typescript-jsx-and-relative-imports).
 
-A tree a hook returns is judged with Claude Code 2.1.318's rules for `Box` and
-`Text`, and any other element refuses it with
-`<Element> is not drawn by Qwen Code yet`.
+A tree a hook returns is judged with Claude Code 2.1.332's rules for `Box`,
+`Text` and `Progress`, and any other element refuses it with
+`<Element> is not drawn by Qwen Code yet`. `anchor` is refused, as Claude Code
+refuses it outside the `BesidePrompt` site, which Qwen Code does not draw.
 
 `$.ui.invalidate("ui.render")` returns at once and asks for a redraw of the
 sites the plugin's `ui.render` hooks may draw. The cached-answer events
-Claude Code also accepts, such as `prompt.section`, do nothing in Qwen Code.
+Claude Code also accepts, such as `prompt.section` or `tool.offer`, do nothing
+in Qwen Code.
 Any other name throws. Both methods work in every host, so a `turn.complete`
 hook that asks for a redraw does not fail where nothing is drawn.
 
@@ -1046,7 +1207,18 @@ The band is drawn with these conversions:
 
 - A string inside a `Box` is drawn as a `Text`.
 - Text wrap values `end` and `middle` become `truncate-end` and
-  `truncate-middle`.
+  `truncate-middle`, and `clip` becomes `truncate-end`.
+- A Text with `maxLines: 1` and no wrap that cuts draws as `truncate-end`. A
+  larger `maxLines` clips the Text to that many rows, with no mark on the last.
+- In a Box with `overflowX: "scroll"`, each Text is cut at the Box's edge as
+  `truncate-end` unless its own wrap already cuts, and `maxLines` has no effect,
+  since a terminal cannot scroll sideways. A Box inside it with its own `width`
+  keeps what it holds as written. A Box's `mono` is dropped, and a Box that
+  sets it may not hold the engine's own node.
+- A `Progress` draws its `label`, a ten-cell bar in its `color` (the theme's
+  accent by default) and its `valueText`, or the whole percent without one. A
+  Progress with no finite `value`, or a `max` of zero or less, draws its label
+  and a dim `…`, or its `valueText` when set.
 - Spacing steps become cells: `xs` and `sm` are 1 across and 0 down, `md` 2 and
   1, `lg` 3 and 1, `xl` 4 and 2.
 - `weight: "semibold"` or `"bold"` draws bold. `size`, `mono`, `tabular` and
@@ -1068,6 +1240,11 @@ afresh. The debug log records each refused tree and adjustment, such as
 
 These differ from Claude Code:
 
+- The band is one tree from one chain, as in Claude Code before 2.1.332. Claude
+  Code now asks `AbovePrompt` once per plugin, with `e.plugin`, and stacks the
+  rows with `AbovePromptList`; Qwen Code does neither, so a hook that answers
+  without `next(e)` hides the rows of the plugins after it, and `isCollapsed` is
+  absent. A Box's `blur` is refused.
 - The band has no collapse mark, focus, scrolling or `n more` row. A tree
   taller than `maxRows` is clipped. `maxRows` is a third of the terminal's rows,
   where Claude Code gives the bottom slot's remaining rows on the alternate
@@ -1150,9 +1327,223 @@ in the terminal scrollback, a printed row cannot change, so the site is not
 offered and its hooks are skipped. OpenTUI always draws them. Subagent views,
 the session preview and headless runs do not raise the site yet. A row whose text is too large for a Mod payload is not raised.
 
+### In the Web Shell
+
+The Web Shell asks the session's Mods for each block of the model's reply once
+the block is complete and on screen, so a long transcript costs a hook run only
+for the blocks someone scrolls to. Command output, a workspace agent's reply and
+a subagent's text are not offered. A hook receives:
+
+```js
+{
+  surface: 'desktop',
+  component: 'AssistantMessage',
+  requestId: '3f9c…', // a digest of the block's props
+  props: { text: 'The worker runs one dispatch at a time.', isFirstOfReply: true },
+}
+```
+
+`isFirstOfReply` is `false` on a block that follows another reply block with
+nothing but thinking or Mod log lines between them. The same text and flag make the same
+row. A second browser tab or a reload reuses the answer while it remains
+in the session's cache. The Web Shell asks one row at a time per session.
+The terminal's 30-second limit and one-row-at-a-time queue also apply.
+A row shows its own text until it is answered and keeps its answer after it
+scrolls away. The copy
+buttons copy the original text. A row asked again after
+`$.ui.invalidate('ui.render')` draws its new answer once the Web Shell asks
+for it again, which today means after a reload.
+
+Turn Mods on from the Web Shell settings page; sessions started after the
+change load them, though the page asks for a restart as the terminals do.
+
+## Thinking rows
+
+`Thinking` is a Qwen Code site; Claude Code has no counterpart. The Ink and
+OpenTUI terminals raise it when a complete, expanded block of the model's
+thinking is visible in the main transcript. Click a collapsed thought to
+open it, or press `ctrl+o` to expand all thoughts and scroll to the ones you
+want to read. A hook receives:
+
+```js
+{
+  surface: 'terminal',
+  component: 'Thinking',
+  requestId: '41', // the transcript item's id
+  props: {
+    text: 'Check how the worker queues dispatches first.', // the block's markdown
+  },
+}
+```
+
+```js
+on('ui.render', { component: 'Thinking' }, ($, e, next) =>
+  next({ ...e, props: { ...e.props, text: e.props.text.toUpperCase() } }),
+);
+```
+
+Spread `e.props` as above, so the hook keeps working if a later release adds
+a prop. The hook rewrites the expanded body. The envelope and prop keys are
+pinned. A rewritten `text` holds at most 100,000 characters and no control
+characters other than tabs and line breaks. A block needs nonblank text to
+trigger the hook. The session keeps the original thought and uses the same
+answer cache as [reply rows](#reply-rows) when a thought is reopened or
+scrolled back into view.
+
+Ink offers the site with virtualized history and can split a long thought
+into several blocks, each raised on its own. The `/copy` command reads
+assistant replies, so Ink omits its Mermaid and LaTeX source hints from
+thinking bodies.
+
 The host raises a site only when some hook may hear it: a hook that names a
 `component` in its matcher hears only the sites it names, and `ui.invalidate`
-re-runs only the sites the calling Mod may hear.
+re-runs only the sites the calling Mod may hear. A hook with no `component`
+matcher hears every site, including `Thinking`.
+
+### Thinking rows in the Web Shell
+
+The Web Shell offers the same site for each thought of the model, whether the
+thought is a row of its own or a line folded into a tool summary. Click a
+thought to expand it: the Web Shell asks the session's Mods for it once it is
+complete, expanded and on screen, so a thought that stays collapsed costs no
+hook run. A subagent's thoughts are not offered. A hook receives:
+
+```js
+{
+  surface: 'desktop',
+  component: 'Thinking',
+  requestId: '7a1e…', // a digest of the thought's props
+  props: { text: 'Check how the worker queues dispatches first.' },
+}
+```
+
+As with [reply rows in the Web Shell](#in-the-web-shell), the same text is the
+same row. Reopening a thought, reloading the page, or opening a second tab
+reuses the answer while it remains cached. The session retains up to 1,000
+inactive rows shared between replies and thoughts. An evicted row can run
+its hooks again.
+The collapsed line keeps the original text. Once the Web Shell draws a Mod's
+rewrite of a thought, it hides the translate button beside that thought, which
+would translate the original. An exported transcript draws the original
+thoughts.
+
+## Example: show the model's output in Chinese
+
+This Mod shows the model's replies and the thoughts you open in Simplified
+Chinese, in the Ink and OpenTUI terminals and the Web Shell. It rewrites the
+[reply rows](#reply-rows) and [thinking rows](#thinking-rows) with
+`$.model.complete`. The stored conversation, what the session model reads in
+the main conversation, `/copy` and the Web Shell's copy buttons keep the original.
+
+For Simplified Chinese or English you do not need this Mod: the
+[`general.displayLanguage`](../features/language.md#display-translation)
+setting provides built-in display translation without `experimental.mods`.
+The example shows how such a Mod is built, and is a
+starting point for other languages or your own prompt.
+
+```text
+zh-display/
+  .claude-plugin/plugin.json
+  hooks/hooks.json
+  hooks/register.js
+```
+
+`.claude-plugin/plugin.json`:
+
+```json
+{ "name": "zh-display", "version": "1.0.0" }
+```
+
+`hooks/hooks.json`:
+
+```json
+{ "modules": ["./register.js"] }
+```
+
+`hooks/register.js`:
+
+```javascript
+const END = '\n[ZH_DISPLAY_END]';
+const SYSTEM =
+  'Translate the Markdown the user sends into Simplified Chinese. Keep its ' +
+  'Markdown structure, code blocks, inline code, file paths, URLs, commands ' +
+  'and identifiers unchanged. Reply with only the full translation, followed by this exact line:' +
+  END;
+
+function mostlyChinese(text) {
+  const indented = /^(?: {4}| {0,3}\t)/;
+  if (text.split('\n').every((line) => !line.trim() || indented.test(line))) {
+    return true;
+  }
+  // Ignore closed fences of either kind, including longer closing fences.
+  const fencedCode =
+    /^ {0,3}((`|~)\2{2,})(?!\2)[^\n]*\n[\s\S]*?^ {0,3}\1\2*[ \t]*$/gm;
+  const prose = text.replace(fencedCode, '').replace(/`[^`\n]*`/g, '');
+  const letters = prose.match(/[A-Za-z\u4e00-\u9fff]/g) ?? [];
+  const han = letters.filter((letter) => letter >= '\u4e00').length;
+  return han * 2 >= letters.length;
+}
+
+export function register(on) {
+  on(
+    'ui.render',
+    { component: ['AssistantMessage', 'Thinking'] },
+    async ($, e, next) => {
+      if (mostlyChinese(e.props.text)) return next(e);
+      const r = await $.model.complete(
+        {
+          model: 'haiku',
+          system: SYSTEM,
+          prompt: e.props.text,
+          maxTokens: 8192,
+          timeoutMs: 25000,
+        },
+        { signal: next.signal },
+      );
+      if (!r.isAnswered) {
+        $.ui.log(`Left untranslated: ${r.reason}`, { to: 'debug' });
+        return next(e);
+      }
+      const answer = r.text.replace(/\r/g, '').trimEnd();
+      if (
+        !answer.endsWith(END) ||
+        answer.includes('\n[... truncated for Mods ...]\n')
+      ) {
+        return next(e);
+      }
+      const text = answer.slice(0, -END.length);
+      if (!text.trim()) return next(e);
+      return next({ ...e, props: { ...e.props, text } });
+    },
+  );
+}
+```
+
+The Mod sends the original text of each row it translates to the selected
+model's endpoint, including visible replies and expanded thoughts from resumed
+sessions. If your fast model uses a different provider, that provider receives
+the text.
+
+Install it, turn Mods on, and start a new session:
+
+```bash
+qwen extensions install ./zh-display --consent
+```
+
+- A reply block shows its original text while it streams and switches to the
+  translation once it is complete and the hook answers. Open a thought to have
+  it translated; a thought that stays collapsed costs nothing.
+- `model: 'haiku'` runs the session's [fast model](../configuration/settings.md#fastmodel),
+  or the session's model when none is set. A fast model without thinking can
+  reduce latency. The hook allows 25 seconds for the model call within the
+  30-second row render limit. A failed, timed-out, or incomplete translation
+  leaves the original text.
+- An uncached reply block or opened thought that needs translation makes one
+  model call when shown. The session reuses the answer while it is cached. An
+  evicted row or a row shown after resuming a session can trigger another call.
+- In the Web Shell, a translated thought no longer shows the built-in translate
+  button.
+- For another language, change the system prompt and the `mostlyChinese` check.
 
 ## TypeScript, JSX and relative imports
 
@@ -1298,6 +1689,6 @@ Own `__proto__` keys in tool inputs and results are ordinary data on both sides.
 A hook answer whose getter throws while Qwen Code reads it fails as a whole;
 Claude Code 2.1.299 drops only that key.
 
-The author API follows the Claude Code 2.1.318 declarations, event names
+The author API follows the Claude Code 2.1.332 declarations, event names
 included, and the
 [official Mod documentation](https://code.claude.com/docs/en/plugins/mods/create).

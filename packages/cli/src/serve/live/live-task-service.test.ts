@@ -284,15 +284,27 @@ function makeHarness() {
     workspaceCwd: '/conversations',
     sessionRuntimeBaseDir: '/runtime/conversations',
     provenance: 'live-conversation',
+    trusted: true,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
     bridge,
-  } as WorkspaceRuntime;
+  } as unknown as WorkspaceRuntime;
   const projectBridge = { ...bridge } as AcpSessionBridge;
   const projectRuntime = {
     workspaceId: 'project-1',
     workspaceCwd: '/project',
     sessionRuntimeBaseDir: '/runtime/project',
+    trusted: true,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
     bridge: projectBridge,
-  } as WorkspaceRuntime;
+  } as unknown as WorkspaceRuntime;
   const registry = {
     list: () => [projectRuntime],
     listAll: () => [runtime, projectRuntime],
@@ -574,19 +586,50 @@ describe('LiveTaskService', () => {
       expect.objectContaining({
         conversationKind: 'standalone-top-level',
       }),
-      { runtimeBaseDir: '/runtime/conversations' },
+      {
+        runtimeBaseDir: '/runtime/conversations',
+      },
     );
     expect(listWorkspaceSessionsForResponse).toHaveBeenNthCalledWith(
       2,
       harness.projectBridge,
       '/project',
       expect.objectContaining({ view: 'organized', group: 'all' }),
-      { runtimeBaseDir: '/runtime/project' },
+      {
+        runtimeBaseDir: '/runtime/project',
+        worktreeRoot: '.qwen/worktrees',
+      },
     );
     expect(listWorkspaceSessionsForResponse.mock.calls[1]?.[0]).toBe(
       harness.projectBridge,
     );
     expect(harness.bridge.spawnOrAttach).not.toHaveBeenCalled();
+  });
+
+  it('passes allowSidecarWrite: false when listing an untrusted project runtime (R2-3)', async () => {
+    const harness = makeHarness();
+    (harness.projectRuntime as { trusted: boolean }).trusted = false;
+    listWorkspaceSessionsForResponse
+      .mockResolvedValueOnce({ sessions: [] })
+      .mockResolvedValueOnce({ sessions: [] });
+
+    await harness.service.handle({
+      callerSessionId: 'live-root',
+      name: 'list_threads',
+      arguments: { limit: 10 },
+    });
+
+    expect(listWorkspaceSessionsForResponse).toHaveBeenNthCalledWith(
+      2,
+      harness.projectBridge,
+      '/project',
+      expect.objectContaining({ view: 'organized', group: 'all' }),
+      {
+        runtimeBaseDir: '/runtime/project',
+        allowSidecarWrite: false,
+        worktreeRoot: '.qwen/worktrees',
+      },
+    );
   });
 
   it('returns every pinned task while applying limit only to ordinary tasks', async () => {

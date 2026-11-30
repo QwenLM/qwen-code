@@ -8,6 +8,11 @@ import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../i18n';
 import { useExternalLinkOpener } from '../hooks/useExternalLinkOpener';
 import { isExternalOpenUrl } from '../utils/externalOpen';
+import {
+  isPrOpenForAutofix,
+  summarizeSessionPrWatchStatus,
+} from '../utils/autofixPrWatches';
+import { useAutofixPrOptional } from './autofixPr/AutofixPrContext';
 import { SessionPrStateIcon, sessionPrStateLabel } from './SessionPrStateIcon';
 import styles from './SessionPrBadge.module.css';
 
@@ -19,6 +24,8 @@ interface SessionPrBadgeProps {
    * owns roving-tabindex keyboard navigation (e.g. picker dialogs).
    */
   tabIndex?: number;
+  /** Uses less spacing and no pill background in sidebar session rows. */
+  compact?: boolean;
 }
 
 /**
@@ -40,9 +47,14 @@ export function openableSessionPrs(
  * PR with an overflow count and opens it through the desktop-aware
  * external-link opener.
  */
-export function SessionPrBadge({ prs, tabIndex }: SessionPrBadgeProps) {
+export function SessionPrBadge({
+  prs,
+  tabIndex,
+  compact = false,
+}: SessionPrBadgeProps) {
   const { t } = useI18n();
   const openExternalLink = useExternalLinkOpener();
+  const autofixPr = useAutofixPrOptional();
   const openable = openableSessionPrs(prs);
   if (openable.length === 0) return null;
   const latest = openable[openable.length - 1];
@@ -54,14 +66,43 @@ export function SessionPrBadge({ prs, tabIndex }: SessionPrBadgeProps) {
       })
     : t('sidebar.sessionPr', { number: latest.number });
   const stateSuffix = sessionPrStateLabel(t, latest.state);
+  const watchStatus =
+    autofixPr && isPrOpenForAutofix(latest.state)
+      ? summarizeSessionPrWatchStatus(autofixPr.watchIndex, openable)
+      : null;
+  const watchLabel = watchStatus
+    ? watchStatus.status === 'needsHuman'
+      ? t('autofixPr.action.needsHuman', {
+          count: watchStatus.needsHumanCount,
+        })
+      : watchStatus.status === 'fixing'
+        ? t('autofixPr.action.fixing')
+        : watchStatus.status === 'retrying'
+          ? t('autofixPr.action.retrying')
+          : t('autofixPr.action.watching')
+    : null;
+  const ariaParts = [label, stateSuffix, watchLabel].filter(Boolean);
+  const baseTitle = multiple ? label : latest.url;
+  const title = watchLabel ? `${baseTitle} · ${watchLabel}` : baseTitle;
+  const dotClass = watchStatus
+    ? watchStatus.status === 'watching'
+      ? styles.watchDotWatching
+      : watchStatus.status === 'fixing'
+        ? styles.watchDotFixing
+        : styles.watchDotAttention
+    : undefined;
   return (
     <a
-      className={styles.sessionPrBadge}
+      className={
+        compact
+          ? `${styles.sessionPrBadge} ${styles.sessionPrBadgeCompact}`
+          : styles.sessionPrBadge
+      }
       href={latest.url}
       target="_blank"
       rel="noreferrer"
-      aria-label={stateSuffix ? `${label} · ${stateSuffix}` : label}
-      title={multiple ? label : latest.url}
+      aria-label={ariaParts.join(' · ')}
+      title={title}
       {...(tabIndex !== undefined ? { tabIndex } : {})}
       onClick={(event) => {
         event.stopPropagation();
@@ -78,6 +119,13 @@ export function SessionPrBadge({ prs, tabIndex }: SessionPrBadgeProps) {
     >
       <SessionPrStateIcon state={latest.state} />#{latest.number}
       {multiple ? ` +${openable.length - 1}` : ''}
+      {watchStatus && (
+        <span
+          className={`${styles.watchDot} ${dotClass}`}
+          data-autofix-pr-badge-state={watchStatus.status}
+          aria-hidden="true"
+        />
+      )}
     </a>
   );
 }

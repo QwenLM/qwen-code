@@ -29,6 +29,7 @@ import {
 } from '../workspace-registry.js';
 import {
   autofixPrPaths,
+  MAX_PUSHES,
   writeState,
   type AutofixPrState,
 } from '../../commands/autofix-pr/state.js';
@@ -129,7 +130,7 @@ describe('autofix-pr watch routes', () => {
           repo: 'o/r',
           url: 'https://github.com/o/r/pull/7',
           pushes: 2,
-          maxPushes: 10,
+          maxPushes: MAX_PUSHES,
           session: 'session-a',
           lastCheck: expect.any(String),
           needsHuman: [

@@ -8,14 +8,21 @@ import { randomUUID } from 'node:crypto';
 import type { Application, RequestHandler } from 'express';
 import { markAccessLogError } from './server/access-log.js';
 import type { HostedHarnessCapabilities } from './types.js';
+import {
+  HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
+  HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
+} from './hosted-workspace-profiles.js';
 
 export const HOSTED_HARNESS_CAPABILITY_DIGEST_ENV =
   'QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST';
 export const HOSTED_LIFECYCLE_V2_PROFILES_ENV =
   'QWEN_HOSTED_LIFECYCLE_V2_PROFILES';
+export const HOSTED_HARNESS_WORK_URL_ENV = 'QWEN_MANAGED_HARNESS_WORK_URL';
 const LIFECYCLE_V2_PROFILES = [
+  'hosted-workspace-files/1',
   'hosted-workspace-shell/1',
   'hosted-workspace-shell/3',
+  'hosted-workspace-shell/4',
   'hosted-workspace-mcp/1',
 ] as const;
 export const HOSTED_HARNESS_PROTOCOL_VERSION = 1 as const;
@@ -37,13 +44,15 @@ export function createHostedHarnessContract(
   capabilityDigest: string,
   bootId: string = randomUUID(),
   lifecycleV2Profiles: readonly string[] = (
-    process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ?? 'hosted-workspace-shell/1'
+    process.env[HOSTED_LIFECYCLE_V2_PROFILES_ENV] ??
+    'hosted-workspace-files/1,hosted-workspace-shell/1'
   )
     .split(',')
     .filter(Boolean),
   instanceId: string | undefined = process.env[
     'QWEN_HOSTED_HARNESS_INSTANCE_ID'
   ],
+  workPull: boolean = process.env[HOSTED_HARNESS_WORK_URL_ENV] !== undefined,
 ): HostedHarnessContract {
   if (
     lifecycleV2Profiles.some(
@@ -80,7 +89,19 @@ export function createHostedHarnessContract(
     features: Object.freeze([
       ...(instanceId === undefined
         ? []
-        : ['harness-pool-owner/1', 'harness-instance-lifecycle/1']),
+        : [
+            'harness-pool-owner/1',
+            'harness-instance-lifecycle/1',
+            // Advertised only where the work poll runs: the control plane
+            // stops placing released Sessions by push once a pool has it,
+            // and reaches the Sessions a poller claimed through its poll,
+            // asking it to push their Turns' events (events/push). With
+            // first placement it also takes claims of Sessions never created,
+            // whose create then arrives through its poll.
+            ...(workPull
+              ? ['work-pull/1', 'holder-channel/1', 'first-placement/1']
+              : []),
+          ]),
       'hosted_approval_resume_v1',
       'hosted_model_round_recovery_v1',
       'model-selection/1',
@@ -110,7 +131,12 @@ export function createHostedHarnessContract(
       // GET /session/:id/events writes keepalive comments while no event
       // is committed, so a client may bound a stream by its silence.
       'event-keepalive/1',
+      // POST /events:ingest on the Session Store delivers an admitted
+      // Turn's events when its submission asks for it.
+      'event-ingest/1',
       'web-fetch/1',
+      HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
+      HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
     ]),
   });
 }
