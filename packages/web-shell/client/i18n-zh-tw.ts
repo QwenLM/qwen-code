@@ -493,7 +493,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '將放棄所有未提交的修改（包括未跟蹤檔案），此操作無法撤銷。',
   'branchPicker.pullDiscardGo': '放棄並更新',
   'branchPicker.pullStashConflict': (v) =>
-    `更新成功，但恢復 Stash 中的修改失敗。修改仍保留在 Stash 條目 ${String(v?.sha ?? '').slice(0, 12) || '（見 git stash list）'} 中 —— 請先解決衝突標記，再手動恢復。`,
+    `更新成功，但恢復 Stash 中的修改失敗。修改仍保留在 Stash 條目 ${String(v?.sha ?? '').slice(0, 12) || '（見 git stash list）'} 中。請手動恢復修改。如有衝突標記，請先解決衝突。`,
   'branchPicker.cancel': '取消',
   'branchPicker.hint.upToDate': '已是最新',
   'branchPicker.hint.noUpstream': '無上游分支',

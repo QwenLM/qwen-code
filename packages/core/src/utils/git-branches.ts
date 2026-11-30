@@ -1136,7 +1136,12 @@ async function restoreStash(
   // the pull's own output; keep the restore silent unless something is off.
   let output = '';
   try {
-    await runGit(cwd, ['stash', 'apply', sha], env);
+    // A user's apply.whitespace=fix would rewrite the saved index on restore.
+    await runGit(
+      cwd,
+      ['-c', 'apply.whitespace=nowarn', 'stash', 'apply', '--index', sha],
+      env,
+    );
   } catch (err) {
     return { restored: false, output: gitDetail(err) };
   }
