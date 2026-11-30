@@ -721,12 +721,14 @@ describe('SDK Java self-hosted workflow guards', () => {
 
   it('keeps every seed de-alias and write-back exclusion list in step', () => {
     // Six SDK callers share this seed implementation, the Hosted seeds
-    // included. Validate its list directly, while still checking that each
-    // write-back excludes the same mutable resolver and transfer state.
+    // included; the two Hosted lanes share one anchored step, so the file
+    // spells the source five times. Validate its list directly, while still
+    // checking that each write-back excludes the same mutable resolver and
+    // transfer state.
     const names = (text, pattern) =>
       [...text.matchAll(pattern)].map((match) => match[1]).sort();
     expect([...workflow.matchAll(/source "\$\{seed_helper\}"/g)]).toHaveLength(
-      6,
+      5,
     );
     const helper = readFileSync(
       '.github/scripts/maven-cache-seed.sh',
@@ -1951,7 +1953,7 @@ describe('SDK Java self-hosted workflow guards', () => {
     }
     expect(seedStarts.size).toBe(1);
     expect([...workflow.matchAll(/source "\$\{seed_helper\}"/g)]).toHaveLength(
-      6,
+      5,
     );
     // Maven rewrites resolver tracking files and version metadata in place,
     // and a half-written transfer leaves *.tmp fragments, so every seed
@@ -2551,7 +2553,7 @@ cp "\${HELPER_DOWNLOAD_SOURCE}" "$output"
       const traps = readSeedHelperSteps().flatMap(({ run }) =>
         readStepTraps(run),
       );
-      expect(traps).toHaveLength(4);
+      expect(traps).toHaveLength(6);
       expect(new Set(traps.map((entry) => entry.trim())).size).toBe(1);
       const [trap] = traps;
       for (const expected of [0, 37]) {

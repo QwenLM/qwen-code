@@ -1752,27 +1752,7 @@ jobs:
         if: "${{ runner.environment == 'self-hosted' }}"
         uses: './.github/actions/self-hosted-node'
 
-      - name: 'Seed the job-local Maven repository'
-        run: |-
-          set -o pipefail
-          repo="${RUNNER_TEMP}/m2-repo"
-          seed_helper="${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"
-          if [ ! -f "${seed_helper}" ]; then
-            # The helper must follow this workflow revision. Older immutable
-            # release checkouts may predate it; acquire that same revision
-            # rather than falling back to the unsafe host repository.
-            seed_helper="$(mktemp "${RUNNER_TEMP}/maven-cache-seed.XXXXXX")" || exit 1
-            # Remove only the downloaded copy. Isolate warning output so a
-            # closed log pipe cannot replace the saved step status.
-            trap 'seed_helper_status=$?; rm -f -- "${seed_helper}" || (echo "::warning::Maven cache seed helper cleanup failed; leaving ${seed_helper} in place") || true; exit "${seed_helper_status}"' EXIT
-            curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 \
-              "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/scripts/maven-cache-seed.sh" \
-              -o "${seed_helper}" || {
-              echo "::error::Maven cache seed helper is unavailable at workflow revision ${GITHUB_SHA}"
-              exit 1
-            }
-          fi
-          source "${seed_helper}"
+      - *sdk_java_seed_hosted_maven_cache
       - *sdk_java_enable_hosted_corepack
       - name: 'Install, build and bundle CLI'
         run: |-
@@ -1860,19 +1840,16 @@ jobs:
             echo "MYSQL_PORT=3306"
             echo "MYSQL_ROOT_PASSWORD=hosted-fixture"
           } >> "${GITHUB_ENV}"
-      # Hosts left with a server from the earlier staging step keep binaries
-      # on PATH that run against the stage instead of their own install; a
-      # host that ran a since-superseded head has them, not a fresh one.
       - name: 'Start the failover MySQL container'
         if: "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}"
         timeout-minutes: 5
         id: 'failover_mysql'
         run: |-
           set -euo pipefail
-          staged="${RUNNER_TEMP}/mysql-8.4.6"
-          if [ -x "${staged}/usr/sbin/mysqld" ]; then
-            echo "::error::${staged} still holds a staged mysqld from a superseded head; remove that directory before this lane runs"
-            exit 1
+          # The hosted leg installs its own server above and exports no
+          # container name; the arms start their own mysqld either way.
+          if [ -z "${MYSQL_CONTAINER:-}" ]; then
+            exit 0
           fi
           container="${MYSQL_CONTAINER}-server"
           docker rm --force "${container}" >/dev/null 2>&1 || true
@@ -1884,21 +1861,12 @@ jobs:
             --env MYSQL_DATABASE='qwen_managed_agent' \
             --env MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD}" \
             mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin
-          probe_out="${RUNNER_TEMP:-/tmp}/failover-mysql-readiness.out"
           for attempt in {1..60}; do
-            if docker exec "${container}" mysqladmin ping --host=127.0.0.1 --user=root --password="${MYSQL_ROOT_PASSWORD}" --silent >"${probe_out}" 2>&1; then
-              # Detect a broken probe before spending two minutes waiting.
-              if grep -Eqi 'command not found|unknown command|permission denied|Operation not permitted|unable to execute' "${probe_out}"; then
-                cat "${probe_out}"
-                exit 1
-              fi
+            if probe="$(docker exec "${container}" mysqladmin ping --host=127.0.0.1 --user=root --password="${MYSQL_ROOT_PASSWORD}" --silent 2>&1)"; then
               break
             fi
-            if ! docker inspect --format '{{.State.Running}}' "${container}" | grep -qx true; then
-              docker logs "${container}" || true
-              exit 1
-            fi
-            if [[ "${attempt}" == '60' ]]; then
+            if [[ "${attempt}" == '60' ]] || ! docker inspect --format '{{.State.Running}}' "${container}" | grep -qx true; then
+              printf '%s\n' "${probe}" >&2
               docker logs "${container}" || true
               exit 1
             fi

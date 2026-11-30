@@ -1349,8 +1349,16 @@ describe('Hosted real-process gates', () => {
     expect(step.run).toContain(
       'export QWEN_E2E_MYSQL_SHARE_DIR="${root}/usr/share/mysql-8.4"',
     );
-    // The shared cleanup anchor already reaps the delegated cgroup root and
-    // the tool directory, so no separate container-removal step remains.
+    // The container the arms' fixture leaves behind is reaped by its own
+    // always() step; the shared cleanup anchor then reaps the delegated
+    // cgroup root and the private tool directory.
+    const removeContainer = job.steps.find(
+      (candidate) => candidate.name === 'Remove the failover MySQL container',
+    );
+    expect(removeContainer.if).toBe('always()');
+    expect(removeContainer.run).toContain(
+      'docker rm --force "${MYSQL_CONTAINER}-server"',
+    );
     expect(job.steps.at(-1).name).toBe('Clean up Hosted failover resources');
     expect(job.steps.at(-1).if).toBe('${{ always() }}');
     expect(job.env.QWEN_E2E_EXTENSION_CGROUP_ROOT).toBeDefined();
