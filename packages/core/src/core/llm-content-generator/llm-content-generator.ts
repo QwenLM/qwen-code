@@ -1077,31 +1077,20 @@ export class LlmContentGenerator implements ContentGenerator {
   private stripContentFieldsList(
     content: Content | Part | string,
     allowNestedAudioVideo: boolean,
-  ): Array<Content | Part | string> {
+  ): Array<Content | string> {
     if (typeof content === 'string') {
       return [content];
     }
 
-    // Handle Part directly (for arrays of parts)
+    // A bare Part cannot reach the wire on its own: `@google/genai` rejects a
+    // top-level functionResponse Part and refuses to mix Parts with Contents.
+    // `Part[]` is only the history-side shape, so wrap it the way a tool turn
+    // is sent and let the Content branch above apply the shared promotion.
     if (!('role' in content) && !('parts' in content)) {
-      const promotedMediaParts: Part[] = [];
-      const strippedPart = this.stripPartFields(
-        content as Part,
+      return this.stripContentFieldsList(
+        { role: 'user', parts: [content as Part] },
         allowNestedAudioVideo,
-        promotedMediaParts,
       );
-      return promotedMediaParts.length > 0
-        ? [
-            strippedPart,
-            {
-              role: 'user',
-              parts: [
-                { text: 'Attached media from tool output:' },
-                ...promotedMediaParts,
-              ],
-            },
-          ]
-        : [strippedPart];
     }
 
     // Handle Content object

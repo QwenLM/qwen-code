@@ -223,6 +223,30 @@ it('leaves failed HTTP attempts to the outer retry policy', async () => {
   );
 });
 
+it('sends a bare functionResponse Part array as Content turns the real SDK accepts', async () => {
+  // `@google/genai` rejects a top-level functionResponse Part ("wrap them ...
+  // in Content objects") and mixed Part/Content arrays ("Mixing Content and
+  // Parts is not supported") before dispatch, so assert on the wire payload
+  // the real SDK produced rather than on its input.
+  const generator = makeGen();
+  await generator.generateContent(
+    {
+      model: 'gemini-2.5-flash',
+      contents: [{ functionResponse: { id: 'call-1', name: 'Read' } }],
+    },
+    'prompt-id',
+  );
+
+  expect(runtimeFetch).toHaveBeenCalledTimes(1);
+  const body = JSON.parse(String(runtimeFetch.mock.calls[0]?.[1]?.body));
+  expect(body.contents).toEqual([
+    {
+      role: 'user',
+      parts: [{ functionResponse: { id: 'call-1', name: 'Read' } }],
+    },
+  ]);
+});
+
 it('does not leak abort listeners on completed turns/streams and propagates in-flight unary and stream aborts', async () => {
   const shared = new AbortController();
   const generator = makeGen({ timeout: 5_000 });

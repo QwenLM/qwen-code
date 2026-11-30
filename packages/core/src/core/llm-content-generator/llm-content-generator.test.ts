@@ -849,15 +849,23 @@ describe('LlmContentGenerator', () => {
       { model: 'gemini-2.5-flash', contents: [part] },
       'prompt-id',
     );
+    // Bare Parts are wrapped into Content turns: `@google/genai` rejects a
+    // top-level functionResponse Part and would never dispatch this request.
     expect(models.generateContent.mock.calls[0][0].contents).toEqual([
       {
-        functionResponse: {
-          id: 'call-1',
-          name: 'Read',
-          response: {
-            output: 'content\nAttached video/mp4 in following user message.',
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'Read',
+              response: {
+                output:
+                  'content\nAttached video/mp4 in following user message.',
+              },
+            },
           },
-        },
+        ],
       },
       {
         role: 'user',
@@ -880,7 +888,7 @@ describe('LlmContentGenerator', () => {
     // so this is the second recorded call (after the Gemini 2.5 one above).
     expect(
       gemini3Models.generateContent.mock.calls.at(-1)![0].contents,
-    ).toEqual([part]);
+    ).toEqual([{ role: 'user', parts: [part] }]);
   });
 
   it('keeps trailing bare parts after a promoted functionResponse media turn', async () => {
@@ -902,16 +910,22 @@ describe('LlmContentGenerator', () => {
       'prompt-id',
     );
     // The functionResponse promotes its video into a labelled follow-up user
-    // turn; the caller's trailing text part is preserved verbatim after it.
+    // turn; the caller's trailing bare part becomes its own wrapped turn.
     expect(models.generateContent.mock.calls.at(-1)![0].contents).toEqual([
       {
-        functionResponse: {
-          id: 'call-1',
-          name: 'Read',
-          response: {
-            output: 'content\nAttached video/mp4 in following user message.',
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'Read',
+              response: {
+                output:
+                  'content\nAttached video/mp4 in following user message.',
+              },
+            },
           },
-        },
+        ],
       },
       {
         role: 'user',
@@ -920,7 +934,7 @@ describe('LlmContentGenerator', () => {
           { inlineData: { mimeType: 'video/mp4', data: 'videodata' } },
         ],
       },
-      followUpText,
+      { role: 'user', parts: [followUpText] },
     ]);
   });
 
