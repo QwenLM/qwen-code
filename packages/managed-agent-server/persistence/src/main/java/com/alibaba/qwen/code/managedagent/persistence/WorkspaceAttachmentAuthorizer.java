@@ -161,6 +161,35 @@ final class WorkspaceAttachmentAuthorizer {
         }
     }
 
+    void authorizeExternalWorkspace(String tenantId, String workspaceId,
+            long workspaceGeneration, String actorId) {
+        List<Boolean> grants = jdbc.query("SELECT r.tenant_id, r.workspace_id, r.workspace_generation,"
+                + " r.storage_id, r.config_ref, r.policy_ref, r.state, r.workspace_kind,"
+                + " s.storage_kind, s.registration_state, a.role"
+                + " FROM ma_workspace r"
+                + " JOIN ma_storage s ON s.tenant_id = r.tenant_id AND s.storage_id = r.storage_id"
+                + " JOIN ma_workspace_access a ON a.tenant_id = r.tenant_id"
+                + " AND a.workspace_id = r.workspace_id AND a.actor_id = ?"
+                + " AND a.role IN ('OPERATOR', 'OWNER')"
+                + " WHERE r.tenant_id = ? AND r.workspace_id = ?",
+                (row, index) -> tenantId.equals(row.getString("tenant_id"))
+                        && workspaceId.equals(row.getString("workspace_id"))
+                        && workspaceGeneration == row.getLong("workspace_generation")
+                        && workspaceId.equals(row.getString("storage_id"))
+                        && WorkspaceExecutionProfile.CONFIG_REF.equals(row.getString("config_ref"))
+                        && WorkspaceExecutionProfile.POLICY_REF.equals(row.getString("policy_ref"))
+                        && "ACTIVE".equals(row.getString("state"))
+                        && "ROOT".equals(row.getString("workspace_kind"))
+                        && "EXTERNAL".equals(row.getString("storage_kind"))
+                        && "REGISTERED".equals(row.getString("registration_state"))
+                        && WorkspaceAccess.valueOf(row.getString("role"))
+                                .atLeast(WorkspaceAccess.OPERATOR),
+                actorId, tenantId, workspaceId);
+        if (grants.size() != 1 || !Boolean.TRUE.equals(grants.getFirst())) {
+            throw unavailable();
+        }
+    }
+
     private void requireWorktreeAncestorsReady(JdbcTemplate jdbc, String tenantId, String sessionId) {
         Set<String> visited = new HashSet<>();
         String current = sessionId;
