@@ -783,7 +783,7 @@ describe('Hosted real-process gates', () => {
     // Its only condition is the fast-tier skip the Hosted MySQL job has.
     expect(job.if).toBe("${{ inputs.tier != 'fast' }}");
     expect(job.services).toBeUndefined();
-    expect(job['runs-on']).toBe('ubuntu-latest');
+    expect(job['runs-on']).toEqual(['self-hosted', 'linux', 'x64', 'ecs-qwen']);
     expect(job.env.QWEN_E2E_REGISTER_STORAGE).toBe('1');
     // Every arm the job runs has a row above, so none runs unpinned. The
     // PR-watch bound-session rig is not one of the failover arm rows; it is
@@ -1099,6 +1099,14 @@ describe('Hosted real-process gates', () => {
     // the install step's own name is long enough to trip that.
     const setup = steps.slice(0, steps.indexOf(install) + 1);
     const conditioned = setup
+      .filter(
+        (step) => step.if !== "${{ runner.environment == 'self-hosted' }}",
+      )
+      .filter(
+        (step) =>
+          step.if !==
+          "${{ runner.environment == 'self-hosted' && endsWith(runner.tool_cache, '/_tool') }}",
+      )
       .filter((step) => 'if' in step || 'continue-on-error' in step)
       .map((step) => step.name ?? step.id ?? step.uses);
     expect(

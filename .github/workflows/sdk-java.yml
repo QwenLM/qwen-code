@@ -1464,6 +1464,11 @@ jobs:
         run: |-
           rm -rf -- "$GITHUB_WORKSPACE/.git"
 
+      - name: 'Checkout'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ inputs.ref || github.sha }}'
+
       - name: 'Restore runner-local Java tool cache'
         if: "${{ runner.environment == 'self-hosted' && endsWith(runner.tool_cache, '/_tool') }}"
         run: |-
@@ -1801,6 +1806,11 @@ jobs:
         if: "${{ runner.environment == 'self-hosted' }}"
         run: |-
           rm -rf -- "$GITHUB_WORKSPACE/.git"
+
+      - name: 'Checkout'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ inputs.ref || github.sha }}'
 
       - name: 'Restore runner-local Java tool cache'
         if: "${{ runner.environment == 'self-hosted' && endsWith(runner.tool_cache, '/_tool') }}"
