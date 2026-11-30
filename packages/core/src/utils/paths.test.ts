@@ -913,8 +913,15 @@ describe('getProjectHash', () => {
 
 describe('getProjectKey', () => {
   it('keeps a readable prefix followed by a 16-hex path hash', () => {
-    expect(getProjectKey('/work/apps/api')).toMatch(
-      /^-work-apps-api-[0-9a-f]{16}$/,
+    // Derived through the same two functions `getProjectKey` calls: on win32
+    // the path gains a drive and `sanitizeCwd` lowercases it.
+    const project = '/work/apps/api';
+    const resolved = path.resolve(project);
+    expect(getProjectKey(project)).toBe(
+      `${sanitizeCwd(resolved).slice(0, 120)}-${getProjectHash(resolved).slice(
+        0,
+        16,
+      )}`,
     );
   });
 

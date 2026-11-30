@@ -25,6 +25,7 @@ import {
   readAutoMemoryIndex,
   readAutoMemoryIndexWithStats,
 } from './store.js';
+import * as store from './store.js';
 import { Storage } from '../config/storage.js';
 import { getProjectKey, sanitizeCwd } from '../utils/paths.js';
 
@@ -304,19 +305,31 @@ describe('auto-memory storage scaffold', () => {
     expect(getAutoMemoryRoot(coaster)).not.toBe(getAutoMemoryRoot(balloon));
   });
 
-  it('reads pre-injective memories with an owner while the legacy root is the only index', async () => {
+  /** Seeds `<root>/<name>.md` with the frontmatter a managed topic needs. */
+  const seedTopic = async (root: string, name: string, body = 'Fact.\n') => {
+    await fs.mkdir(root, { recursive: true });
+    await fs.writeFile(
+      path.join(root, `${name}.md`),
+      `---\nname: ${name}\ndescription: ${name} topic\ntype: project\n---\n\n${body}`,
+      'utf-8',
+    );
+  };
+
+  it('does not serve a legacy index under the current root', async () => {
     const runtimeDir = useRuntimeDir();
     const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
-    const legacyIndex = path.join(
-      legacyRoot(runtimeDir, projectRoot),
-      'MEMORY.md',
+    const legacy = legacyRoot(runtimeDir, projectRoot);
+    await seedTopic(legacy, 'pnpm', 'Use pnpm.\n');
+    await fs.writeFile(
+      path.join(legacy, 'MEMORY.md'),
+      '# Legacy\n\n- [Pnpm](pnpm.md) — package manager preference\n',
+      'utf-8',
     );
-    await fs.mkdir(path.dirname(legacyIndex), { recursive: true });
-    await fs.writeFile(legacyIndex, '# Legacy\n\n- keep me\n', 'utf-8');
 
-    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBe(
-      '# Legacy\n\n- keep me\n',
-    );
+    // A served index is rendered under the current root, where `pnpm.md` does
+    // not exist, so the pointer would dangle; the topic sites are the only
+    // consumers that resolve it.
+    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBe('');
     await expect(
       fs.stat(getAutoMemoryRoot(projectRoot, owner)),
     ).rejects.toMatchObject({ code: 'ENOENT' });
@@ -326,12 +339,12 @@ describe('auto-memory storage scaffold', () => {
     expect(
       await fs.readFile(getAutoMemoryIndexPath(projectRoot, owner), 'utf-8'),
     ).toBe(createDefaultAutoMemoryIndex());
-    await expect(fs.readFile(legacyIndex, 'utf-8')).resolves.toBe(
-      '# Legacy\n\n- keep me\n',
-    );
+    await expect(
+      await fs.readFile(path.join(legacy, 'pnpm.md'), 'utf-8'),
+    ).toContain('Use pnpm');
   });
 
-  it('does not let an empty scaffolded index mask the legacy memories', async () => {
+  it('does not serve a legacy index whose topics are gone', async () => {
     const runtimeDir = useRuntimeDir();
     const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
     const legacyIndex = path.join(
@@ -339,28 +352,100 @@ describe('auto-memory storage scaffold', () => {
       'MEMORY.md',
     );
     await fs.mkdir(path.dirname(legacyIndex), { recursive: true });
-    await fs.writeFile(legacyIndex, '# Legacy\n', 'utf-8');
-    await ensureAutoMemoryScaffold(projectRoot, new Date(), owner);
-    await expect(
-      fs.readFile(getAutoMemoryIndexPath(projectRoot, owner), 'utf-8'),
-    ).resolves.toBe(createDefaultAutoMemoryIndex());
+    await fs.writeFile(
+      legacyIndex,
+      '# Legacy\n\n- [Gone](gone.md) — deleted topic\n',
+      'utf-8',
+    );
 
-    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBe(
-      '# Legacy\n',
+    // A stale scaffold would still report an index for memories that no longer
+    // have a topic file to point at; so would a raw read of its MEMORY.md.
+    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBeNull();
+  });
+
+  it('reports an empty index rather than injecting the legacy text', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    const legacy = legacyRoot(runtimeDir, projectRoot);
+    await seedTopic(legacy, 'old', 'Old fact.\n');
+    await fs.writeFile(path.join(legacy, 'MEMORY.md'), '- [Old](old.md)\n');
+
+    const read = await readAutoMemoryIndexWithStats(projectRoot, owner);
+
+    // The legacy text names `old.md`, which only exists under the legacy root
+    // while the prompt renders this content under the current one.
+    expect(read?.content).toBe('');
+    await expect(store.readAutoMemoryIndex(projectRoot, owner)).resolves.toBe(
+      '',
     );
   });
+
+  it('keeps a deleted last topic deleted instead of resurrecting it', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    const legacy = legacyRoot(runtimeDir, projectRoot);
+    await seedTopic(legacy, 'old', 'Old fact.\n');
+    await ensureAutoMemoryScaffold(projectRoot, new Date(), owner);
+    await seedTopic(
+      getAutoMemoryRoot(projectRoot, owner),
+      'new',
+      'New fact.\n',
+    );
+    await fs.writeFile(
+      getAutoMemoryIndexPath(projectRoot, owner),
+      createDefaultAutoMemoryIndex(),
+      'utf-8',
+    );
+
+    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBe('');
+  });
+
+  it('keeps a whitespace-only current index that was written to', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    const legacy = legacyRoot(runtimeDir, projectRoot);
+    await seedTopic(legacy, 'old', 'Old fact.\n');
+    await ensureAutoMemoryScaffold(projectRoot, new Date(), owner);
+    await fs.writeFile(
+      getAutoMemoryIndexPath(projectRoot, owner),
+      '\n',
+      'utf-8',
+    );
+
+    // The cursor records that this root was written, so a blank index is the
+    // user's clearing, not a project that never migrated.
+    await expect(store.readAutoMemoryIndex(projectRoot, owner)).resolves.toBe(
+      '\n',
+    );
+  });
+
+  it.runIf(process.platform !== 'win32')(
+    'finds the legacy memories when the memory base is reached through a symlink',
+    async () => {
+      const runtimeDir = useRuntimeDir();
+      const owner = {
+        cwd: projectRoot,
+        memoryBaseDir: path.join(tempDir, 'runtime-link'),
+      };
+      await fs.symlink(runtimeDir, owner.memoryBaseDir, 'dir');
+      const legacy = legacyRoot(runtimeDir, projectRoot);
+      await seedTopic(legacy, 'old', 'Old fact.\n');
+      await fs.writeFile(path.join(legacy, 'MEMORY.md'), '- [Old](old.md)\n');
+
+      // An anchor resolved through the symlink throws out of the detection,
+      // which every caller reads as "no memory at all".
+      await expect(store.readAutoMemoryIndex(projectRoot, owner)).resolves.toBe(
+        '',
+      );
+    },
+  );
 
   it.runIf(process.platform !== 'win32')(
     'does not fall back past a dangling current index symlink',
     async () => {
       const runtimeDir = useRuntimeDir();
       const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
-      const legacyIndex = path.join(
-        legacyRoot(runtimeDir, projectRoot),
-        'MEMORY.md',
-      );
-      await fs.mkdir(path.dirname(legacyIndex), { recursive: true });
-      await fs.writeFile(legacyIndex, '# Legacy\n', 'utf-8');
+      await seedTopic(legacyRoot(runtimeDir, projectRoot), 'old');
       await fs.mkdir(getAutoMemoryRoot(projectRoot, owner), {
         recursive: true,
       });

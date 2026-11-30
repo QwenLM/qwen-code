@@ -125,6 +125,48 @@ describe('worktree memory migration', () => {
     });
   });
 
+  it('migrates a legacy library whose generated index is missing', async () => {
+    const legacy = getLegacyWorkspaceProjectMemoryRoot(oldCheckout, base)!;
+    await fs.rm(path.dirname(source), { recursive: true, force: true });
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, 'old.md'), original);
+
+    const plan = await prepareWorktreeMemoryMigration(
+      config,
+      oldCheckout,
+      signal,
+    );
+
+    expect(plan).toMatchObject({ source: legacy });
+    expect(generateJson.mock.calls[0][0].contents[0].parts[0].text).toContain(
+      'old.md',
+    );
+  });
+
+  it('feeds the legacy topics of a checkout reused since the upgrade too', async () => {
+    const legacy = getLegacyWorkspaceProjectMemoryRoot(oldCheckout, base)!;
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, 'MEMORY.md'), '- old.md\n');
+    await fs.writeFile(path.join(legacy, 'old.md'), original);
+    await fs.mkdir(source, { recursive: true });
+    await fs.writeFile(
+      path.join(source, 'newer.md'),
+      '---\nname: Newer\ndescription: Written after the upgrade\ntype: project\n---\n\nNewer fact.\n',
+    );
+
+    const plan = await prepareWorktreeMemoryMigration(
+      config,
+      oldCheckout,
+      signal,
+    );
+
+    expect(plan).toMatchObject({ source });
+    const sent = generateJson.mock.calls[0][0].contents[0].parts[0].text;
+    // Reading only the current root silently drops `old.md` from the result.
+    expect(sent).toContain('newer.md');
+    expect(sent).toContain('old.md');
+  });
+
   it('checks a target topic against its version before model generation', async () => {
     await fs.mkdir(target, { recursive: true });
     const file = path.join(target, topic.filename);

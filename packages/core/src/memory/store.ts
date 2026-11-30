@@ -15,7 +15,9 @@ import {
   recoverProjectMemoryIndex,
 } from './indexer.js';
 import {
+  readProjectMemoryCursor,
   readProjectMemoryCursorLocked,
+  readProjectMemoryMetadata,
   withProjectMemoryCommit,
   writeProjectMemoryCursorLocked,
 } from './project-commit.js';
@@ -31,8 +33,10 @@ import {
   getUserAutoMemoryRoot,
   type ProjectMemoryOwner,
 } from './paths.js';
-import { realpathNearestExisting } from '../utils/paths.js';
-import { resolveTrustedMemoryRoot } from './trusted-memory-filesystem.js';
+import {
+  listTrustedMemoryMarkdownFiles,
+  resolveTrustedMemoryRoot,
+} from './trusted-memory-filesystem.js';
 import {
   AUTO_MEMORY_SCHEMA_VERSION,
   type AutoMemoryExtractCursor,
@@ -197,50 +201,105 @@ export async function readAutoMemoryIndexWithStats(
       true,
     );
   };
-  // The scaffold writes an empty index, so an empty one means the project's
-  // memories still live under the pre-injective key. Reading the guarded root
-  // first keeps an unreadable entry failing closed instead of falling back.
+  // An empty index is ambiguous on its own: the scaffold writes one, but so
+  // does a project whose last topic the user deleted, and resurrecting those
+  // is worse than serving an empty section. Only a root that was never written
+  // (no cursor exists until the first scaffold or topic write) defers to the
+  // pre-injective key. Reading the guarded root first keeps an unreadable
+  // entry failing closed instead of falling back.
   if (process.env['QWEN_CODE_MEMORY_LOCAL'] !== '1') {
     const current = await readCurrent();
     if (current?.content) return current;
-    const legacy = await readLegacyProjectMemoryIndex(
+    if (!(await currentRootIsUnwritten(projectRoot, owner))) return current;
+    const legacy = await findLegacyProjectMemoryIndex(
       owner?.cwd ?? projectRoot,
       owner?.memoryBaseDir ?? getMemoryBaseDir(),
     );
-    if (legacy?.content) return legacy;
-    return current;
+    // Empty rather than the legacy text: `AutoMemoryIndexRead` carries one
+    // file's content, and every consumer renders it under the current root,
+    // where the entries it describes do not resolve.
+    return legacy ? { content: '', stats: legacy.stats } : current;
   }
   return readCurrent();
 }
 
 /**
- * Reads a memory index written under the pre-injective `sanitizeCwd` key.
- * The fallback is read-only: the first managed write lands in the new root, and
- * `migrate-worktree <old checkout>` carries the rest over.
+ * True when nothing has been written under the injective key yet, so any
+ * memories are only in the pre-injective directory. The cursor settles it,
+ * except in the one case where time-out-of-order corrupts it: a project
+ * scaffolded this session by `migrate-worktree` keeps memories moved in from
+ * a checkout whose cursor predates the scaffold, and its own empty index.
  */
-async function readLegacyProjectMemoryIndex(
+async function currentRootIsUnwritten(
+  projectRoot: string,
+  owner?: ProjectMemoryOwner,
+): Promise<boolean> {
+  const root = getAutoMemoryRoot(projectRoot, owner);
+  const cursor = await readProjectMemoryCursor(root, owner).catch(() => null);
+  if (!cursor) return true;
+  const metadata = await readProjectMemoryMetadata(projectRoot, owner).catch(
+    () => undefined,
+  );
+  return (
+    !metadata ||
+    (cursor.updatedAt < metadata.createdAt &&
+      (await autoMemoryIndexHasEntries(
+        root,
+        getMemoryRootTrustedAnchor(root, owner),
+      )))
+  );
+}
+
+/**
+ * True when `root` holds at least one topic file. An index reading as empty
+ * cannot say whether the project was never written or the user deleted its
+ * last topic, but the topic files can: serving an index from the pre-injective
+ * key for the former, and resurrecting for the latter, both depend on it.
+ */
+async function autoMemoryIndexHasEntries(
+  root: string,
+  anchor: string,
+): Promise<boolean> {
+  return (await listTrustedMemoryMarkdownFiles(root, anchor, '')).some(
+    (file) => path.basename(file.relativePath) !== AUTO_MEMORY_INDEX_FILENAME,
+  );
+}
+
+/**
+ * Detects a memory index written under the pre-injective `sanitizeCwd` key.
+ * A hit is a signal, never content: the directory is shared by every project
+ * whose paths sanitize alike, holds no record of who wrote it, and its topic
+ * files are resolved by consumers under the current root, so an index served
+ * from it would list pointers that do not resolve. Callers therefore only use
+ * this to avoid reporting "no memory" for a project whose memories are intact
+ * but stranded, and point at `migrate-worktree <old checkout>` to move them.
+ */
+async function findLegacyProjectMemoryIndex(
   projectRoot: string,
   memoryBaseDir: string,
-): Promise<AutoMemoryIndexRead | null> {
+): Promise<{ directory: string; stats: Stats } | null> {
   const legacy = getLegacyWorkspaceProjectMemoryRoot(
     projectRoot,
     memoryBaseDir,
   );
   if (!legacy) return null;
-  const anchor = realpathNearestExisting(memoryBaseDir);
-  const trustedRoot = await resolveTrustedMemoryRoot(legacy, anchor);
-  const read = trustedRoot
-    ? await readMemoryIndexWithStats(
-        path.join(trustedRoot, AUTO_MEMORY_INDEX_FILENAME),
-        true,
-      )
-    : null;
-  if (read) {
-    debugLogger.info(
-      `Read project memory ${projectRoot} from its pre-injective legacy directory ${legacy}; /memory migrate-worktree <old checkout path> moves it to ${getWorkspaceProjectMemoryRoot(projectRoot, memoryBaseDir)}.`,
-    );
-  }
-  return read;
+  // Unresolved, like every other trusted anchor: the containment check is
+  // lexical, so a base dir reached through a symlink must compare as spelled.
+  const trustedRoot = await resolveTrustedMemoryRoot(legacy, memoryBaseDir);
+  if (!trustedRoot) return null;
+  // The legacy directory is a whole-library check, not a single trusted file:
+  // an unreadable subdirectory there must not be mistaken for "no memory" when
+  // the index beside it still points at topics.
+  const entries = await autoMemoryIndexHasEntries(legacy, memoryBaseDir);
+  if (!entries) return null;
+  const stats = await fs
+    .lstat(path.join(trustedRoot, AUTO_MEMORY_INDEX_FILENAME))
+    .catch(() => undefined);
+  if (!stats) return null;
+  debugLogger.info(
+    `Found project memory for ${projectRoot} in its pre-injective legacy directory ${legacy}; /memory migrate-worktree <old checkout path> moves it to ${getWorkspaceProjectMemoryRoot(projectRoot, memoryBaseDir)}.`,
+  );
+  return { directory: trustedRoot, stats };
 }
 
 /**
