@@ -6922,22 +6922,7 @@ jobs:
             printf '<!-- qwen-triage:verify-head=%s -->\n' "$VERIFY_HEAD_OID" >> "$BODY_FILE"
           fi
 
-          # A job-level conclusion and the round's own output are TWO
-          # independent facts and can contradict each other: the runner fails
-          # a step on a workflow-command parse error in the agent's transcript
-          # even when the agent exited 0 with a full report, and the upload
-          # step is `if: always()`, so a cancelled job can upload one too.
-          # Probe the artifact ONCE, here, before any terminal branch claims
-          # "produced no report" — that claim used to be inferred from
-          # `needs.verify.result` alone and hid a completed round from the
-          # author (measured on run 46283853224: verdict merge-ready, 54/54
-          # assertions, 572 KB artifact, PR told "did not complete … no
-          # report"). Same glob and same verdict whitelist as the success
-          # branch; the word is untrusted PR output, so anything off-list is
-          # discarded rather than quoted.
-          # One reader for verdict.txt, one tally rule, one artifact check —
-          # shared by the header probe and the success branch so a later
-          # change cannot land on only one of them.
+          # Why the probe exists, and the shared readers: docs/design/2026-11-30-verify-publish-report-recovery.md §1.
           read_round_verdict() {
             local w
             w="$(head -c 4096 "$1/verdict.txt" 2>/dev/null | tr -d '[:space:]' | cut -c1-32 || true)"
@@ -6976,12 +6961,7 @@ jobs:
           if [ -n "$ROUND_REPORT" ]; then
             ROUND_DIR_PROBE="$(dirname "$ROUND_REPORT")"
             ROUND_VERDICT="$(read_round_verdict "$ROUND_DIR_PROBE")"
-            # `merge-ready` is a CLAIM, and the success path only repeats it
-            # when assertions.json agrees (fail == 0). Apply the same rule
-            # here: a recovered round must not present an unqualified
-            # merge-ready that the round's own numbers contradict. Same
-            # whole-object validation as the success branch — three
-            # non-negative integers, positive total, total == pass + fail.
+          # `merge-ready` is a claim gated on the round tally: docs/design/2026-11-30-verify-publish-report-recovery.md §2.
             if [ "$ROUND_VERDICT" = 'merge-ready' ]; then
               ROUND_FAIL_COUNT="$(
                 jq -r "if $ROUND_TALLY_VALID then (.fail|floor|tostring) else empty end" \
@@ -7000,13 +6980,7 @@ jobs:
                 ROUND_VERDICT=''
               fi
             fi
-            # The success path repeats the agent's word only when the
-            # consistency checker accepts the artifacts. Same rule here: a
-            # forged word from a round whose artifacts would be refused must
-            # not reach a failed round's comment unqualified.
-            # Only on the branches that actually render a recovered report:
-            # a completed round with its own verdict goes through the success
-            # path's checker instead, and must not consult it twice.
+          # The consistency checker gates the word too: docs/design/2026-11-30-verify-publish-report-recovery.md §3.
             if [ -n "$ROUND_VERDICT" ] &&
               { [ "${VERIFY_RESULT:-}" != "success" ] || [ -z "${VERDICT:-}" ] ||
                 [ "${DOWNLOAD_OUTCOME:-success}" != "success" ]; }; then
@@ -7017,33 +6991,20 @@ jobs:
               fi
             fi
           fi
-          # A body that embeds a report IS substantive, whichever terminal
-          # branch renders it. The marker must sit in the HEADER (before the
-          # first blank line) because both consumers read it there: the
-          # ownership guard below refuses to let a later weak notice PATCH
-          # over a substantive body, and the next round snapshots
-          # previous-report.md only from a comment carrying it. Without this,
-          # a re-run attempt — whose artifact name carries run_attempt, so it
-          # cannot download attempt 1's artifact — would overwrite the
-          # recovered report with "produced no report" and destroy the very
-          # evidence this branch exists to publish.
+          # Why a recovered body is substantive, and why the header: docs/design/2026-11-30-verify-publish-report-recovery.md §4.
           if [ -n "$ROUND_REPORT" ]; then
             printf '%s\n' "$SUBSTANTIVE_MARKER" >> "$BODY_FILE"
           fi
-          # The report is embedded through the SAME sanitizer and cap as the
-          # success path. Evidence hosting is deliberately NOT invoked here:
-          # it is tied to the success branch's guarantees, and a broken round
-          # must not widen that surface. The headline stays ⚠️ incomplete —
-          # a produced report is evidence, never a promotion to passed.
+          # Same sanitizer, no evidence hosting, no promotion: docs/design/2026-11-30-verify-publish-report-recovery.md §5.
           emit_recovered_report() {
             [ -n "$ROUND_REPORT" ] || return 0
             printf 'The verification round did produce a report before the job ended'
             if [ -n "$ROUND_VERDICT" ]; then
               printf ' (agent verdict: `%s`)' "$ROUND_VERDICT"
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-refused' ]; then
-              printf '. The agent reported a verdict, but its artifacts fail the consistency check (`verify-pr-check.mjs`), so that verdict was not trusted'
+              printf '. The agent reported a verdict, but its artifacts fail the consistency check (`verify-pr-check.mjs`), so that verdict was not trusted — the workflow run log lists the errors'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-error' ]; then
-              printf '. The agent reported a verdict, but the consistency check (`verify-pr-check.mjs`) could not run on its artifacts, so that verdict was not trusted'
+              printf '. The agent reported a verdict, but the consistency check (`verify-pr-check.mjs`) could not run on its artifacts, so that verdict was not trusted — the workflow run log shows why'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'missing' ]; then
               printf '. The agent reported `merge-ready`, but the round uploaded no `assertions.json`, so that claim was not trusted'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'unreadable' ]; then
@@ -7057,9 +7018,9 @@ jobs:
             if [ -n "$ROUND_VERDICT" ]; then
               printf '（agent 判定：`%s`）' "$ROUND_VERDICT"
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-refused' ]; then
-              printf '。agent 给出了判定，但其产物未通过一致性检查（`verify-pr-check.mjs`），因此该判定未被采信'
+              printf '。agent 给出了判定，但其产物未通过一致性检查（`verify-pr-check.mjs`），因此该判定未被采信——检查的错误见工作流运行日志'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'check-error' ]; then
-              printf '。agent 给出了判定，但一致性检查（`verify-pr-check.mjs`）无法在其产物上运行，因此该判定未被采信'
+              printf '。agent 给出了判定，但一致性检查（`verify-pr-check.mjs`）无法在其产物上运行，因此该判定未被采信——原因见工作流运行日志'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'missing' ]; then
               printf '。agent 报称 `merge-ready`，但本轮未上传 `assertions.json`，因此该主张未被采信'
             elif [ "$ROUND_VERDICT_UNTRUSTED" = 'unreadable' ]; then
@@ -7202,11 +7163,7 @@ jobs:
                 fi
               else
                 printf '**Sandboxed verification: ⚠️ incomplete — results unavailable** - [workflow run](%s)\n\n' "$RUN_URL"
-                # The download is continue-on-error AND the action streams
-                # the archive straight into verify-results, so a partial
-                # extraction can leave a usable report on disk while the
-                # step still fails. Denying it here would repeat the exact
-                # false claim this change removes, one branch over.
+          # Partial extraction can leave a report on disk: docs/design/2026-11-30-verify-publish-report-recovery.md §6.
                 if [ -n "$ROUND_REPORT" ]; then
                   printf 'The verification ran, but its result artifact could not be fully retrieved for publishing. The run log still has the agent output; while the PR is open, re-run `@qwen-code /verify` for a fresh report.\n\n'
                   printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 结果不可用（但磁盘上仍有报告）</summary>\n\n'
@@ -7267,10 +7224,7 @@ jobs:
                 printf '`%s` 在验证开始前失败，且当时 runner 无法访问 `registry.npmjs.org`——因此更像基础设施问题而非本 PR 的代码问题。重新运行 `@qwen-code /verify` 有可能成功；下方安装日志可用于确认。\n\n' "$PREPARE_COMMAND"
                 printf '</details>\n\n'
               else
-                # A build failure with an install log is finding-bearing even
-                # with no report, so this branch keeps its own stamp — but
-                # only when the header probe did not already write one, or
-                # the header would carry the marker twice.
+          # Mutually exclusive with the header stamp: docs/design/2026-11-30-verify-publish-report-recovery.md §4.
                 if [ -z "$ROUND_REPORT" ]; then
                   printf '%s\n' '<!-- qwen-triage:verify-substantive -->'
                 fi
@@ -7292,15 +7246,12 @@ jobs:
             # headline the run. Depth 2 exactly: a report.md nested in a
             # round (scratch/) sorts past the round's own and would stand in
             # for it.
-            # Same selection the header probe already made — one find, one
-            # round. Re-running it here let the two paths disagree about
-            # which directory is "the round".
+          # One find, one round — shared with the probe: docs/design/2026-11-30-verify-publish-report-recovery.md §1.
             REPORT="$ROUND_REPORT"
             # The report's own directory is the round: its counts, its
             # verdict word and its images go with it, never another
-            # directory's. verdict.txt is untrusted PR code output; it is
-            # read in exactly one place, read_round_verdict below, shared
-            # with the header probe.
+          # directory's. verdict.txt has one reader, shared with the probe:
+          # docs/design/2026-11-30-verify-publish-report-recovery.md §1.
             if [ -n "$REPORT" ]; then
               ROUND_DIR="$(dirname "$REPORT")"
               ASSERTIONS_FILE="$ROUND_DIR/assertions.json"
@@ -7525,10 +7476,7 @@ jobs:
               echo "::warning::${MISSING_REPORT_NOTE}"
             fi
             {
-              # The substantive marker is stamped once, in the header, as
-              # soon as the artifact probe finds a report — see the probe
-              # above. It covers this branch and every recovered-report
-              # branch alike, so it must not be written a second time here.
+          # Stamped once in the header off the probe: docs/design/2026-11-30-verify-publish-report-recovery.md §4.
               printf '\n'
               # English is the unfolded default (matching the repo's PR-body
               # convention); the Chinese version folds into one <details>

@@ -87,6 +87,8 @@ export const TEST_READ_MARKDOWN = new Set([
   '.qwen/skills/verify-pr/references/web-shell.md',
   'AGENTS.md',
   'CLAUDE.md',
+  'docs/design/2026-11-30-verify-publish-report-recovery.md',
+  'docs/design/2026-11-30-verify-publish-report-recovery.zh-CN.md',
   'docs/users/configuration/settings.md',
   'integrations/generated-ui/README.md',
   'integrations/generated-ui/skills/generated-ui/SKILL.md',

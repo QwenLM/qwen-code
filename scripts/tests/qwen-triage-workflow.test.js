@@ -9399,6 +9399,46 @@ describe('qwen-triage verify publish fidelity', () => {
       );
       writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
 
+      // R3-3: the checker CANNOT RUN state is its own cause, and the
+      // recovered path must render it (the success-path arms run with
+      // VERDICT=pass, where the probe gate is false).
+      const cannotRun = render(dir, {
+        NAME: 'rec-check-error',
+        DOWNLOAD_OUTCOME: 'failure',
+        AGENT_VERDICT: 'findings',
+        VERIFY_PR_CHECK: join(dir, 'absent-checker.mjs'),
+      });
+      expect(cannotRun).not.toContain('agent verdict: `findings`');
+      expect(cannotRun).toContain(
+        'could not run on its artifacts, so that verdict was not trusted — the workflow run log shows why',
+      );
+      expect(cannotRun).toContain(
+        '一致性检查（`verify-pr-check.mjs`）无法在其产物上运行',
+      );
+      expect(cannotRun).toContain('## real report');
+
+      // R3-1: the recovered notes carry the same run-log pointer as the
+      // success path, in both languages.
+      expect(refused).toContain(
+        'so that verdict was not trusted — the workflow run log lists the errors',
+      );
+      expect(refused).toContain('检查的错误见工作流运行日志');
+
+      // R3-3: the Chinese fold is asserted POSITIVELY, so deleting or
+      // mistranslating it cannot pass while the English still carries the
+      // caveat.
+      expect(infra).toContain('本轮在作业结束前已生成报告');
+      expect(infra).toContain('（agent 判定：`merge-ready`）');
+      expect(infra).toContain('报告内嵌于下方，并保存在运行产物中');
+      expect(infra).toContain('作业层面的结果与验证结果是两件独立的事实');
+      expect(contradicted).toContain(
+        '但 `assertions.json` 记录了 1 项失败，因此该主张未被采信',
+      );
+      expect(absent).toContain(
+        '但本轮未上传 `assertions.json`，因此该主张未被采信',
+      );
+      expect(invalidAssert).toContain('但 `assertions.json` 未记录可用的计数');
+
       // Positive control: with no artifact the original wording is still
       // reachable, so the assertions above are not vacuous.
       const bare = render(dir, {
@@ -12059,6 +12099,33 @@ describe('qwen-triage verify round-3 hardening', () => {
     expect(publish.split('run_artifact_check()').length - 1).toBe(1);
   });
 
+  // The rationale moved out of the workflow into a sibling design doc to
+  // reclaim size-gate headroom. A pointer that no longer resolves would send
+  // a reader nowhere, so pin every pointer to a real file AND a real section.
+  it('keeps every rationale pointer in the workflow resolvable', () => {
+    const publish = stepIn(
+      'publish-verify',
+      'Post verification report comment',
+    );
+    const refs = [
+      ...publish.matchAll(/(docs\/design\/[0-9a-z-]+\.md) \u00a7(\d+)\./g),
+    ];
+    expect(refs.length).toBeGreaterThan(5);
+    const doc = readFileSync(
+      'docs/design/2026-11-30-verify-publish-report-recovery.md',
+      'utf8',
+    );
+    const zh = readFileSync(
+      'docs/design/2026-11-30-verify-publish-report-recovery.zh-CN.md',
+      'utf8',
+    );
+    for (const [, file, section] of refs) {
+      expect(existsSync(file), file).toBe(true);
+      expect(doc).toContain(`## ${section}.`);
+      expect(zh).toContain(`## ${section}.`);
+    }
+  });
+
   // R2-3: the header matrix must declare NO_REPORT per row. Deriving the
   // input from the expected header lets a wrong expectation delete the
   // report and pass instead of going red.
@@ -12067,13 +12134,15 @@ describe('qwen-triage verify round-3 hardening', () => {
       'scripts/tests/qwen-triage-workflow.test.js',
       'utf8',
     );
+    // Whole file, not a slice: a derivation could equally live in the
+    // publish()/run() fixture helpers, which sit outside the matrix. The
+    // joined literal appears nowhere in this source, so it cannot self-match.
+    expect(src).not.toContain(['wants', 'Substantive'].join(''));
+    expect(src).not.toMatch(/NO_REPORT:\s*header\b/);
     const matrix = src.slice(
       src.indexOf("it('opens every terminal body with its header'"),
       src.indexOf("it('marks a body substantive only when a report exists'"),
     );
-    // Scoped to the matrix, not the whole file: this assertion names the
-    // removed helper, so a whole-file scan would match itself.
-    expect(matrix).not.toContain(['wants', 'Substantive'].join(''));
     // The report-present flaky download row is the one the derived helper hid.
     expect(matrix).toContain("'result artifact unavailable',");
     expect(matrix).toMatch(
