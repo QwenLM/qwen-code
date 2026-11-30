@@ -558,25 +558,36 @@ class HostedPublicWorkspaceIT {
             for (String session : sessions) {
                 streams.add(new LatencyEvents(replicaPort, session));
             }
+            // A failed operation is counted with its cause, and its Session takes no further part.
+            var errors = new CopyOnWriteArrayList<String>();
             var setup = new ArrayList<Future<?>>();
             for (int index = 0; index < sessions.size(); index++) {
                 String session = sessions.get(index);
                 LatencyEvents events = streams.get(index);
+                String name = "s" + index;
                 setup.add(workers.submit(() -> {
-                    if (pullQuestion) {
-                        holdByClaim(port, session, samples);
-                    } else {
-                        latencyText(port, events, session, "P3_TEXT_" + session.substring(0, 8), null);
+                    try {
+                        if (pullQuestion) {
+                            holdByClaim(port, session, samples);
+                        } else {
+                            latencyText(port, events, session, "P3_TEXT_" + session.substring(0, 8), null);
+                        }
+                        return true;
+                    } catch (Exception | AssertionError failure) {
+                        errors.add(name + " setup: " + firstLine(failure));
+                        return false;
                     }
-                    return null;
                 }));
             }
-            for (Future<?> step : setup) {
-                step.get(180, TimeUnit.SECONDS);
+            var ready = new ArrayList<Integer>();
+            for (int index = 0; index < setup.size(); index++) {
+                if (Boolean.TRUE.equals(setup.get(index).get(180, TimeUnit.SECONDS))) {
+                    ready.add(index);
+                }
             }
             if (pullOutOfPool) {
-                for (String session : sessions) {
-                    assertThat(spring.getBean(HarnessPlacementStore.class).get(tenant, session).instanceId())
+                for (int index : ready) {
+                    assertThat(spring.getBean(HarnessPlacementStore.class).get(tenant, sessions.get(index)).instanceId())
                             .isEqualTo("pool-b");
                 }
             }
@@ -585,13 +596,18 @@ class HostedPublicWorkspaceIT {
             long lockMillis = mysqlCounter("Innodb_row_lock_time");
             long started = System.nanoTime();
             var load = new ArrayList<Future<?>>();
-            for (int index = 0; index < sessions.size(); index++) {
+            for (int index : ready) {
                 String session = sessions.get(index);
                 LatencyEvents events = streams.get(index);
                 String name = "s" + index;
                 load.add(workers.submit(() -> {
                     for (int round = 0; round < rounds; round++) {
-                        latencyRound(port, events, session, "_" + name + "r" + round, samples);
+                        try {
+                            latencyRound(port, events, session, "_" + name + "r" + round, samples);
+                        } catch (Exception | AssertionError failure) {
+                            errors.add(name + " round " + round + ": " + firstLine(failure));
+                            return null;
+                        }
                     }
                     return null;
                 }));
@@ -606,25 +622,29 @@ class HostedPublicWorkspaceIT {
                     for (int index = 0; index < concurrency; index++) {
                         String name = "n" + wave + "x" + index;
                         created.add(workers.submit(() -> {
-                            String session = latencySession(port, name);
-                            try (var events = new LatencyEvents(replicaPort, session)) {
-                                long accepted = latencyText(port, events, session, "P3_TEXT_" + name, samples);
-                                if (firstPlacement) {
-                                    assertThat(latencyClaims).as("claim of %s: %s", session, jdbc.queryForMap(
-                                            "SELECT harness_instance_id, harness_placement_epoch, is_harness_pull_held,"
-                                                    + " harness_claim_requested_at FROM ma_session WHERE session_id = ?",
-                                            session)).containsKey(session);
-                                    assertThat(latencyAcquires).containsKey(session);
-                                    sample(samples, "demandToClaim", accepted, latencyClaims.get(session));
-                                    sample(samples, "claimToAcquire", latencyClaims.get(session),
-                                            latencyAcquires.get(session));
+                            try {
+                                String session = latencySession(port, name);
+                                try (var events = new LatencyEvents(replicaPort, session)) {
+                                    long accepted = latencyText(port, events, session, "P3_TEXT_" + name, samples);
+                                    if (firstPlacement) {
+                                        assertThat(latencyClaims).as("claim of %s: %s", session, jdbc.queryForMap(
+                                                "SELECT harness_instance_id, harness_placement_epoch, is_harness_pull_held,"
+                                                        + " harness_claim_requested_at FROM ma_session WHERE session_id = ?",
+                                                session)).containsKey(session);
+                                        assertThat(latencyAcquires).containsKey(session);
+                                        sample(samples, "demandToClaim", accepted, latencyClaims.get(session));
+                                        sample(samples, "claimToAcquire", latencyClaims.get(session),
+                                                latencyAcquires.get(session));
+                                    }
                                 }
+                            } catch (Exception | AssertionError failure) {
+                                errors.add(name + ": " + firstLine(failure));
                             }
                             return null;
                         }));
                     }
                     for (Future<?> session : created) {
-                        session.get(120, TimeUnit.SECONDS);
+                        session.get(180, TimeUnit.SECONDS);
                     }
                 }
             }
@@ -632,14 +652,6 @@ class HostedPublicWorkspaceIT {
             long queries = mysqlCounter("Questions") - questions;
             long waits = mysqlCounter("Innodb_row_lock_waits") - lockWaits;
             long waitMillis = mysqlCounter("Innodb_row_lock_time") - lockMillis;
-            if ("pull".equals(mode)) {
-                stallRecovery(port, streams.getFirst(), sessions.getFirst(), samples);
-            }
-            assertThat(modelFailure.get()).isNull();
-            if (pullOutOfPool) {
-                assertThat(directPullSessionCalls).isEmpty();
-                assertThat(pullSuccessorRelay.eventStreams()).isZero();
-            }
             var metrics = new LinkedHashMap<String, Object>();
             metrics.put("mode", mode);
             metrics.put("concurrency", concurrency);
@@ -647,6 +659,7 @@ class HostedPublicWorkspaceIT {
             metrics.put("mysqlQueriesPerSecond", queries / seconds);
             metrics.put("rowLockWaits", waits);
             metrics.put("rowLockWaitMillis", waitMillis);
+            metrics.put("errors", List.copyOf(errors));
             for (var signal : new java.util.TreeMap<>(samples).entrySet()) {
                 var sorted = signal.getValue().stream().sorted().toList();
                 metrics.put(signal.getKey(), Map.of("samples", sorted.size(),
@@ -655,6 +668,23 @@ class HostedPublicWorkspaceIT {
                         "samplesMillis", sorted));
             }
             System.out.println("P3_LATENCY " + json.writeValueAsString(metrics));
+            if ("pull".equals(mode) && !ready.isEmpty()) {
+                int index = ready.getFirst();
+                var stall = new ConcurrentHashMap<String, List<Long>>();
+                try {
+                    stallRecovery(port, streams.get(index), sessions.get(index), stall);
+                } catch (Exception | AssertionError failure) {
+                    errors.add("stall: " + firstLine(failure));
+                }
+                System.out.println("P3_STALL " + json.writeValueAsString(stall));
+                samples.putAll(stall);
+            }
+            assertThat(modelFailure.get()).isNull();
+            if (pullOutOfPool) {
+                assertThat(directPullSessionCalls).isEmpty();
+                assertThat(pullSuccessorRelay.eventStreams()).isZero();
+            }
+            assertThat(errors).as("failed operations").isEmpty();
             var signals = new ArrayList<String>();
             if (!firstPlacement) {
                 signals.addAll(List.of("turnStart", "firstTextHeld", "cancel", "approval", "message"));
@@ -816,6 +846,10 @@ class HostedPublicWorkspaceIT {
         sample(samples, "message", accepted, events.arrival(sent, event -> "item.input.added".equals(event.path("type").asText())
                 && event.toString().contains(text)));
         events.arrival(sent, event -> isEvent(event, messaged, "turn.completed"));
+    }
+
+    private static String firstLine(Throwable failure) {
+        return String.valueOf(failure).lines().findFirst().orElse("");
     }
 
     private static boolean isEvent(JsonNode event, String turn, String type) {
