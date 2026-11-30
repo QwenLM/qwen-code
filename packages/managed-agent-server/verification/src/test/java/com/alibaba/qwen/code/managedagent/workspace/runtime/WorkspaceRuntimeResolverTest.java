@@ -111,6 +111,7 @@ class WorkspaceRuntimeResolverTest {
     @Test
     void linuxSshPlacementKeepsItsCgroupDigest() {
         when(authority.isExternal(binding)).thenReturn(false);
+        properties.getExtensions().setEnabled(true);
         properties.getManagedExtensions().setEnabled(true);
         properties.getManagedExtensions().setMode("developer-process-group");
         var ssh = mock(SshWorkspaceService.class);

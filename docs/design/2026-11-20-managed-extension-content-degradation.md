@@ -152,11 +152,11 @@ Out of scope:
 
 ## Design decisions and rationale
 
-- **D1 — Derive at view time, not in the receipt.** Storing degradation in the
-  receipt would fork the receipt format and the drift comparison; deriving it
-  from `stage` presence plus the untouched contributions keeps both paths
-  (fresh prepare, exact re-prepare, restart load) producing one identical view
-  with zero receipt-format change.
+- **D1 — Derive the view from runtime capabilities.** The runtime derives degradation from the original package contributions and the
+  support available to its execution profile. The stage determines whether
+  hooks and MCP can run, and the profile determines whether agents can be
+  published. Fresh prepare, exact re-prepare and restart load share the same
+  view and receipt format.
 - **D2 — Per-package optional field, canonical order, omitted when empty.**
   Additive and backward compatible: old runtimes emit nothing, new parsers
   accept absence, Java bundle readers already tolerate extra entry fields.
@@ -187,23 +187,22 @@ Out of scope:
 
 - Bundle inline capacity is 64 KiB
   (`managedSessionInlineResourceBytes('managed-extension-config-bundle')`).
-  Measured shapes (32 packages all degraded with `["mcp","hooks"]`, 96 MCP
+  Measured shapes (32 packages all degraded with `["agents","mcp","hooks"]`, 96 MCP
   selection entries, 16 base pins, widest identities): without
-  `settingsRevision` and with 32 effective pins, 65107 bytes ≤ 65536 (margin
-  429 bytes); the fully-optioned synthetic worst case adds `settingsRevision`
-  on every package pin and reaches 66259 bytes > 65536 — the publish-time
+  `settingsRevision` and with 32 effective pins, 65395 bytes ≤ 65536 (margin
+  141 bytes); the fully-optioned synthetic worst case adds `settingsRevision`
+  on every package pin and reaches 66547 bytes > 65536 — the publish-time
   capacity guard rejects that corner fail-closed, a pre-existing mechanism
   (the same shape without degradation was 65075 bytes, inside the bound).
   The reachable content-only worst case always has an empty effective MCP
-  list and measures 57812 bytes, inside the bound. Both boundaries are pinned
-  by the byte tests; re-measure before the #17424 wiring lands.
+  list and measures 58100 bytes, inside the bound. The byte tests cover these shapes.
 - Prepare-result size limit (8 MiB) is unaffected.
 - The prepare operation's closed key set in `ManagedExtensionProtocol`
   (request direction) is unchanged.
 
 ## Risks
 
-- Byte budget: the without-`settingsRevision` worst case has a thin 429-byte
+- Byte budget: the without-`settingsRevision` worst case has a thin 141-byte
   margin, and the fully-optioned synthetic worst case (`settingsRevision` on
   every package pin) exceeds the inline bound and is rejected fail-closed by
   the publish-time capacity guard; the reachable content-only shape stays
@@ -225,7 +224,8 @@ Out of scope:
   table passes array rows unspread), the byte-budget test and the
   fully-optioned/reachable byte-boundary test; runtime tests for degradation
   derivation, mixed-package success, inert catalogs, exact re-prepare and
-  restart determinism, no-degradation with `stage`, the
+  restart determinism, hooks and MCP loading with `stage`, agent degradation
+  when the execution profile cannot publish agents, the
   `hosted-workspace-mcp/1` pre-admission acceptance case (removing the
   admission view must throw the profile error), and the staged-runtime gate
   staying strict; harness test that the published bundle carries the field;
@@ -260,7 +260,8 @@ Out of scope:
    preserve this invariant (#17424).
 3. Exact re-prepare and restart recovery return the identical view; drift
    checks stay green.
-4. With `stage`, no `degradedComponents` is emitted and behavior is unchanged.
+4. With `stage`, hooks and MCP load normally. External extension Workers still
+   report `agents` when they cannot publish the declared agents.
 5. The extensions API snapshot shows the `degradedComponents` map for an active
    degraded configuration and omits it otherwise; pin array shapes unchanged.
 6. The byte tests pin the documented shapes: the without-`settingsRevision`

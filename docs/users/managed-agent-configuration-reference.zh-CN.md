@@ -229,7 +229,7 @@ Workspace 扩展包的发布与管理，以及哪些 actor 有权执行这些操
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `cache-directory` | `QWEN_MANAGED_AGENT_EXTENSION_CACHE_DIRECTORY` | 字符串 | *（空）* | Runtime worker 缓存其所运行扩展包的绝对目录，应保持私有并位于所有 Workspace 之外。`qwen.managed-agent.managed-extensions.enabled` 为 true 时必填：当 Runtime Broker 使用 local-process 或 SSH worker 时，相对路径或空值会在启动时被拒绝。 |
+| `cache-directory` | `QWEN_MANAGED_AGENT_EXTENSION_CACHE_DIRECTORY` | 字符串 | *（空）* | Runtime worker 缓存扩展包的绝对目录，应保持私有并位于所有 Workspace 之外。`qwen.managed-agent.managed-extensions.enabled` 为 true 时，local-process、SSH 和 external-workspace 扩展执行均须配置。 |
 | `cgroup-root` | `QWEN_MANAGED_AGENT_EXTENSION_CGROUP_ROOT` | 字符串 | *（空）* | 可写且已委派的 cgroup v2 子树的绝对路径，Linux Runtime worker 会把扩展进程限制在其下。`qwen.managed-agent.managed-extensions.enabled` 为 true 时，Linux 上的 local-process 和 SSH worker 必须设置（缺失时 Runtime 启动失败）；`developer-process-group` 模式下必须为空。 |
 | `enabled` | `QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_ENABLED` | 布尔 | `false` | Workspace Runtime 是否以托管扩展执行配置运行，使所选扩展包能在 Runtime worker 中运行其进程（如 Hook 和 MCP 服务器）。需要开启 `qwen.managed-agent.extensions.enabled`（否则启动时拒绝）并设置 `qwen.managed-agent.managed-extensions.cache-directory`。Linux 上的 local-process 和 SSH worker 还需设置 `qwen.managed-agent.managed-extensions.cgroup-root`。 |
 | `mode` | `QWEN_MANAGED_AGENT_EXTENSION_EXECUTION_MODE` | 字符串 | `linux-cgroup` | 扩展执行模式：`linux-cgroup` 将扩展进程限制在已委派的 cgroup v2 子树中；`developer-process-group` 为原生 macOS 开发和外部 Workspace 扩展 worker 提供进程组隔离。Linux 上的 local-process 和 SSH worker 使用 `linux-cgroup`。原生 macOS 扩展执行需要 `developer-process-group`。 |
@@ -258,7 +258,7 @@ tool publication 与 Session 资源 / journal 冷存储共用的通用 Aliyun OS
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `bound-session-isolation-class` | — | 字符串 | `session` | 绑定到本地挂载 Workspace 的 Session 如何共享 Runtime worker：`session` 为每个 Session 单独启动 worker，`workspace` 让同一 Workspace 的 Session 共用一个 worker。其他取值启动时拒绝。`workspace` 要求使用 `local-process` provisioner 并开启 `qwen.managed-agent.runtime-broker.durable-local-process`，且不能与 `qwen.managed-agent.runtime-broker.child-workspaces-enabled` 同时使用；Session worktree 与公开子 agent 需要 `session`。SSH 绑定的 Session 始终使用 `session`。 |
+| `bound-session-isolation-class` | — | 字符串 | `session` | Workspace 绑定的 Session 如何共享 Runtime worker。`session` 为每个 Session 使用独立 worker，`workspace` 让同一 Workspace 共享 worker。关闭外部前台 Shell 开关时，external-workspace 文件与扩展执行支持共享。关闭子 Workspace 的持久 local-process Broker 也支持共享。外部前台 Shell profile、SSH 绑定的 Session、Session worktree 和公开子 agent 要求 `session`。 |
 | `child-snapshots-enabled` | — | 布尔 | `false` | 是否允许 Hosted Session 额外启动只读的快照子 agent：子 agent 通过不含写入工具的工具 profile 读取父 Workspace 的冻结副本，该副本总会被丢弃。需要 `qwen.managed-agent.runtime-broker.child-workspaces-enabled`；单独开启时启动时拒绝，使用外部 provisioner 时也启动时拒绝。 |
 | `child-workspace-git` | — | 字符串 | `git` | 子 Workspace 与 Session worktree 步骤所调用的 Git 可执行文件；只写名称时在服务端的 `PATH` 中查找。须为 Git 2.40 及以上。开启 `qwen.managed-agent.runtime-broker.child-workspaces-enabled` 时，启动会探测其版本，更旧的 Git 启动时拒绝。 |
 | `child-workspace-git-timeout` | — | 时长 | `2m` | 子 Workspace 或 Session worktree 步骤中每条 Git 命令最长可运行多久，超时即被终止。不带单位的数字按毫秒绑定，请写明单位。开启 `qwen.managed-agent.runtime-broker.child-workspaces-enabled` 时，超出 1s 到 1h 范围的值启动时拒绝。 |

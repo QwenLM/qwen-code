@@ -527,8 +527,8 @@
       "zh": "内部路由（`/internal/**`，包括 Session Store 与启用后的 Runtime Broker）独立监听器的端口；`0` 或更小的值表示这些路由由公共监听器提供。设置后，两个监听器对彼此的路由都返回 404。与 `server.port` 相同时启动时拒绝；Broker 启用且 `server.address` 为非回环地址时必须配置独立内部监听器；`qwen.managed-agent.channels.enabled` 也需要设置此端口。该监听器不会继承 `server.ssl`。"
     },
     "qwen.managed-agent.managed-extensions.cache-directory": {
-      "en": "The absolute directory where Runtime workers cache the extension packages they run; keep it private and outside every Workspace. Required when `qwen.managed-agent.managed-extensions.enabled` is true: a relative or empty path is refused at startup when the Runtime Broker uses local-process or SSH workers.",
-      "zh": "Runtime worker 缓存其所运行扩展包的绝对目录，应保持私有并位于所有 Workspace 之外。`qwen.managed-agent.managed-extensions.enabled` 为 true 时必填：当 Runtime Broker 使用 local-process 或 SSH worker 时，相对路径或空值会在启动时被拒绝。"
+      "en": "The absolute directory where Runtime workers cache extension packages. Keep it private and outside all Workspaces. Required for local-process, SSH and external-workspace extension execution when `qwen.managed-agent.managed-extensions.enabled` is true.",
+      "zh": "Runtime worker 缓存扩展包的绝对目录，应保持私有并位于所有 Workspace 之外。`qwen.managed-agent.managed-extensions.enabled` 为 true 时，local-process、SSH 和 external-workspace 扩展执行均须配置。"
     },
     "qwen.managed-agent.managed-extensions.cgroup-root": {
       "en": "The absolute path of a writable, delegated cgroup v2 subtree under which Linux Runtime workers contain extension processes. Required for Linux local-process and SSH workers when `qwen.managed-agent.managed-extensions.enabled` is true (a Runtime launch fails without it); must be empty in `developer-process-group` mode.",
@@ -571,8 +571,8 @@
       "default": ""
     },
     "qwen.managed-agent.runtime-broker.bound-session-isolation-class": {
-      "en": "How Runtime workers are shared among Sessions bound to a mounted local Workspace: `session` gives each Session its own worker, `workspace` lets the Sessions of one Workspace share one. Startup refuses other values. `workspace` requires the `local-process` provisioner with `qwen.managed-agent.runtime-broker.durable-local-process` and cannot combine with `qwen.managed-agent.runtime-broker.child-workspaces-enabled`; Session worktrees and public child agents need `session`. SSH-bound Sessions always use `session`.",
-      "zh": "绑定到本地挂载 Workspace 的 Session 如何共享 Runtime worker：`session` 为每个 Session 单独启动 worker，`workspace` 让同一 Workspace 的 Session 共用一个 worker。其他取值启动时拒绝。`workspace` 要求使用 `local-process` provisioner 并开启 `qwen.managed-agent.runtime-broker.durable-local-process`，且不能与 `qwen.managed-agent.runtime-broker.child-workspaces-enabled` 同时使用；Session worktree 与公开子 agent 需要 `session`。SSH 绑定的 Session 始终使用 `session`。"
+      "en": "How Runtime workers are shared among Workspace-bound Sessions. `session` gives each Session its own worker, and `workspace` shares a worker within a Workspace. Workspace sharing is available for external-workspace files and extension execution with the external foreground-Shell switch off, and on durable local-process Brokers with child Workspaces disabled. The external foreground-Shell profile, SSH-bound Sessions, Session worktrees and public child agents require `session`.",
+      "zh": "Workspace 绑定的 Session 如何共享 Runtime worker。`session` 为每个 Session 使用独立 worker，`workspace` 让同一 Workspace 共享 worker。关闭外部前台 Shell 开关时，external-workspace 文件与扩展执行支持共享。关闭子 Workspace 的持久 local-process Broker 也支持共享。外部前台 Shell profile、SSH 绑定的 Session、Session worktree 和公开子 agent 要求 `session`。"
     },
     "qwen.managed-agent.runtime-broker.child-snapshots-enabled": {
       "en": "Whether Hosted Sessions may also launch read-only snapshot child agents, which read a frozen, always-discarded copy of the parent's Workspace through a tool profile without writing tools. Requires `qwen.managed-agent.runtime-broker.child-workspaces-enabled`; startup refuses it alone, and also refuses it with an external provisioner.",
