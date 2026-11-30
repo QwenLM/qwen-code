@@ -257,7 +257,19 @@ describe('qwen pr review runner routing', () => {
     const trustedUnsetNames = [...launchBlock.matchAll(/-u ([A-Z0-9_]+)/g)].map(
       (m) => m[1],
     );
-    expect(trustedUnsetNames.length).toBe(9);
+    // Membership, not length: an equal-size swap of two names kept this list
+    // green while the swapped-in credential was forwarded to the agent.
+    expect([...trustedUnsetNames].sort()).toEqual([
+      'ACTIONS_CACHE_URL',
+      'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+      'ACTIONS_ID_TOKEN_REQUEST_URL',
+      'ACTIONS_RUNTIME_TOKEN',
+      'ACTIONS_RUNTIME_URL',
+      'GITHUB_TOKEN',
+      'REVIEW_API_KEY_CANARY',
+      'REVIEW_BASE_URL_CANARY',
+      'SECURITY_GITHUB_TOKEN',
+    ]);
     // Only the AGENT_ENV array entries — the launch line's own `env -i` and
     // the step-level exports above it are not the allowlist.
     const forkEnvBlock = agentLaunch.match(/AGENT_ENV=\(([\s\S]*?)\n\s*\)/);
@@ -2563,6 +2575,127 @@ describe('docs-only medium gate', () => {
     expect(ci).not.toContain(
       "--jq '.[] | {filename, status, previous_filename}'",
     );
+  });
+});
+
+describe('fork agent launch environment, executed', () => {
+  // Text pins on AGENT_ENV cannot tell an allowlist from a scrubber: a
+  // `+ "SECURITY_GITHUB_TOKEN=$SECURITY_GITHUB_TOKEN"` inside the array leaves
+  // every substring assertion above green. Execute the real fork branch of
+  // the assignment and let `env -i` print what the child actually inherits.
+  const doc = parse(workflow);
+  const reviewStep = doc.jobs['review-pr'].steps.find((s) => s.id === 'review');
+  // Cut the array at its own closing paren: the step has other `)` lines
+  // (nested command substitutions) between `AGENT_ENV=(` and that paren, so
+  // walk the text with quote state instead of searching for a fixed marker.
+  const open = reviewStep.run.indexOf('AGENT_ENV=(');
+  let depth = 0;
+  let quote = null;
+  let close = -1;
+  const first = open + 'AGENT_ENV=('.length - 1;
+  for (let i = first; i < reviewStep.run.length; i++) {
+    const ch = reviewStep.run[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') depth++;
+    else if (ch === ')' && --depth === 0) {
+      close = i + 1;
+      break;
+    }
+  }
+  const forkEnvAssignment = reviewStep.run.slice(open, close);
+  const secrets = [
+    'SECURITY_GITHUB_TOKEN',
+    'GITHUB_TOKEN',
+    'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+    'REVIEW_API_KEY_CANARY',
+    'FORK_OPENAI_API_KEY',
+    'PROXY_TOKEN',
+  ];
+
+  /**
+   * Plant every secret in the parent, then publish only AGENT_ENV.
+   *
+   * The child is `env -i … bash -c` rather than an executable file on PATH:
+   * macOS denies executing a script under the per-user temp dir, and a stub
+   * named after a real binary (`node`) is exactly the shadowing this suite
+   * avoids elsewhere. runuser is a function that drops its three arguments and
+   * runs the rest, so AGENT_LAUNCH reaches the same `env -i` launch. Both
+   * shells inherit PATH, so the `env -i` side still decides what survives.
+   */
+  function childEnvironment({ untrustedPr }) {
+    const script = [
+      'set -euo pipefail',
+      // The block ends with `AGENT_LAUNCH=(runuser …)`, a command
+      // substitution, so the stub has to exist before the block runs.
+      'runuser() { shift 3; "$@"; }',
+      'GH_TOKEN=gh-token',
+      'GITHUB_WORKSPACE=/workspace',
+      'AGENT_WORKSPACE=/agent-workspace',
+      'GITHUB_REPOSITORY=org/repo',
+      'GITHUB_SERVER_URL=https://github.com',
+      'GITHUB_API_URL=https://api.github.com',
+      'GITHUB_RUN_ID=1',
+      'OPENAI_API_KEY=proxy-token',
+      'OPENAI_BASE_URL=http://127.0.0.1:9/v1',
+      'QWEN_HOME=/qwen-home',
+      'TMPDIR=/scratch',
+      'QWEN_CI_REAL_DATE=/bin/date',
+      'QWEN_CI_REAL_RM=/bin/rm',
+      'QWEN_CI_REAL_TEE=/usr/bin/tee',
+      'QWEN_CI_REAL_SLEEP=/bin/sleep',
+      'QWEN_CI_REAL_TIMEOUT=/usr/bin/timeout',
+      'QWEN_CI_REAL_HEAD=/usr/bin/head',
+      'QWEN_CI_REAL_NODE=/usr/bin/node',
+      'QWEN_CI_REAL_MKTEMP=/usr/bin/mktemp',
+      'QWEN_CI_REAL_MV=/bin/mv',
+      'QWEN_CI_REVIEW_REPO=org/repo',
+      'QWEN_CI_REVIEW_PR_NUMBER=17',
+      'QWEN_CI_REVIEW_EXPECTED_HEAD_SHA=HEAD',
+      'QWEN_CI_REVIEW_SALVAGE_OK_FILE=/scratch/ok',
+      'QWEN_REVIEW_AUTOMATIC=true',
+      'QWEN_REVIEW_DEADLINE_EPOCH=1',
+      'QWEN_REVIEW_DEADLINE_RESERVE_SECONDS=600',
+      `UNTRUSTED_PR=${untrustedPr}`,
+      'shift 2',
+      forkEnvAssignment,
+      'env -i "${AGENT_ENV[@]}" bash -c \'exec /usr/bin/env\'',
+    ].join('\n');
+    const out = execFileSync('bash', ['-c', script, 'harness', 'x', 'x'], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ...Object.fromEntries(secrets.map((name) => [name, `secret-${name}`])),
+      },
+    });
+    return new Set(
+      out
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => line.slice(0, line.indexOf('='))),
+    );
+  }
+
+  it('hands the fork agent the allowlist and none of the planted secrets', () => {
+    const seen = childEnvironment({ untrustedPr: 'true' });
+    // Evidence the real branch ran: its entries are what the child sees.
+    expect(seen.has('OPENAI_API_KEY')).toBe(true);
+    expect(seen.has('OPENAI_BASE_URL')).toBe(true);
+    for (const name of secrets) {
+      expect(seen.has(name)).toBe(false);
+    }
+    expect(seen.has('GITHUB_EVENT_PATH')).toBe(false);
+  });
+
+  it('never even names a secret in the fork allowlist', () => {
+    for (const name of secrets) {
+      expect(forkEnvAssignment).not.toMatch(
+        new RegExp(`"${name}=\\$?\\{?${name}`),
+      );
+    }
   });
 });
 
@@ -6108,6 +6241,10 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
     for (const s of fallbackJob.steps ?? []) {
       wired.push(...references(JSON.stringify(s)));
     }
+    // The job's own `if` carries the clause that reads those outputs, so it
+    // is the first place a re-added head comparison lands — the env and step
+    // scans above never see it.
+    wired.push(...references(fallbackJob.if));
     expect(wired).toEqual([]);
     // And the reviewed-head comparison itself: neither the fallback job's gate
     // nor any of its step bodies may compare against a reviewed head. YAML
@@ -7060,6 +7197,69 @@ describe('review supersede salvage (#10110)', () => {
     expect(headPlant.marker).toBe('head-a');
     expect(headPlant.superseded).toBeNull();
   });
+
+  it.skipIf(!arePermissionBitsEnforced())(
+    'group-reads the fork lane markers and leaves the trusted lane alone (replayed write_signal)',
+    () => {
+      // The agent re-anchors by READING this marker (guarded_pr_write), and
+      // the root-umask temp is 0600. Only this branch's chgrp/chmod makes it
+      // readable, so the branch itself is the subject — the string pins
+      // beside SALVAGE_DIR's own chmod pin a different pair of lines.
+      const script = writeSignalSource();
+      const writeSignal = (untrusted) => {
+        const dir = mkdtempSync(join(tmpdir(), 'review-signal-'));
+        try {
+          const canary = join(dir, 'chgrp-ran');
+          const bin = join(dir, 'bin');
+          mkdirSync(bin);
+          // This host may have no review-agent group (or no chgrp at all):
+          // record that the branch ran instead of pinning a group it cannot
+          // set. Either way the trusted lane must never reach these lines.
+          writeFileSync(
+            join(bin, 'chgrp'),
+            `#!/bin/bash\ntouch "${canary}"\nexit 1\n`,
+          );
+          chmodSync(join(bin, 'chgrp'), 0o755);
+          const target = join(dir, 'signal');
+          const env = {
+            ...process.env,
+            ...neutralizedRealPins(),
+            PATH: `${bin}:${process.env.PATH}`,
+          };
+          if (untrusted === null) delete env.UNTRUSTED_PR;
+          else env.UNTRUSTED_PR = untrusted;
+          execFileSync('bash', ['-c', `set -euo pipefail\n${script}`], {
+            env,
+            stdio: 'ignore',
+          });
+          return {
+            mode: existsSync(target)
+              ? (statSync(target).mode & 0o777).toString(8)
+              : null,
+            ran: existsSync(canary),
+          };
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      };
+
+      const fork = writeSignal('true');
+      expect(fork.ran).toBe(true);
+      // 0600 because the stubbed chgrp failed: the chmod still ran, so a
+      // reorder or a dropped line reddens here on a host where chgrp is a
+      // no-op.
+      expect(fork.mode).toBe('600');
+
+      // The trusted lanes share the job and have no review-agent user: the
+      // same write must not touch the marker's group at all ("false" and a
+      // deleted UNTRUSTED_PR both mean trusted).
+      for (const lane of ['false', null]) {
+        const trusted = writeSignal(lane);
+        expect(trusted.mode, `${lane}`).toBe('600');
+        expect(trusted.ran, `${lane}`).toBe(false);
+      }
+    },
+  );
 
   it('cleans a failed signal write through the captured rm pin (replayed watcher)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'review-rm-pin-'));
