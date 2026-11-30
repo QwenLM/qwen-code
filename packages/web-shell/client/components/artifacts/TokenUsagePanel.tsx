@@ -457,18 +457,21 @@ function SuccessRateValue({
 
 const BOARD_STATE_KEY = 'qwen-code-web-shell-usage-boards';
 
+/** Open until the user says otherwise. */
+const DEFAULT_OPEN_BOARDS = ['tokens'];
+
 function readOpenBoards(): string[] {
   try {
     const stored: unknown = JSON.parse(
-      window.localStorage.getItem(BOARD_STATE_KEY) ?? '[]',
+      window.localStorage.getItem(BOARD_STATE_KEY) ?? 'null',
     );
-    return Array.isArray(stored) ? stored.map(String) : [];
+    return Array.isArray(stored) ? stored.map(String) : DEFAULT_OPEN_BOARDS;
   } catch {
-    return [];
+    return DEFAULT_OPEN_BOARDS;
   }
 }
 
-/** A collapsed-by-default board; its summary stays readable while closed. */
+/** A collapsible board; its summary stays readable while closed. */
 function Section({
   id,
   title,

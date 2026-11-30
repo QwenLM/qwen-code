@@ -275,7 +275,7 @@ for (const { width, language, theme } of [
           ),
         );
 
-      // Every board starts collapsed and still summarizes itself.
+      // Only Tokens starts open; a closed board still summarizes itself.
       const boards = panel.locator('details[data-testid^="token-usage-"]', {
         has: page.locator(':scope > summary > h3'),
       });
@@ -284,13 +284,13 @@ for (const { width, language, theme } of [
         await boards.evaluateAll((nodes) =>
           nodes.map((node) => (node as HTMLDetailsElement).open),
         ),
-      ).toEqual([false, false, false, false, false]);
+      ).toEqual([true, false, false, false, false]);
       await expect(
         panel
           .getByTestId('token-usage-performance')
           .locator(':scope > summary'),
       ).toContainText(zh ? '5 个 · 518/525' : '5 models · 518/525');
-      for (const id of ['tokens', 'time', 'performance', 'tools']) {
+      for (const id of ['time', 'performance', 'tools']) {
         await panel
           .getByTestId(`token-usage-${id}`)
           .locator(':scope > summary')

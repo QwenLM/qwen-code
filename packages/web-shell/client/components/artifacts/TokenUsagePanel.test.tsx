@@ -274,7 +274,8 @@ describe('TokenUsagePanel', () => {
     expect(hero.querySelector('[data-level]')).toBeNull();
   });
 
-  it('lists the boards collapsed, in a fixed order', async () => {
+  it('lists the boards in a fixed order with only Tokens open', async () => {
+    window.localStorage.clear();
     const container = await renderLoaded(timedStats());
     const boards = Array.from(
       container.querySelectorAll<HTMLDetailsElement>('details[data-testid]'),
@@ -286,7 +287,13 @@ describe('TokenUsagePanel', () => {
       'token-usage-tools',
       'token-usage-speed',
     ]);
-    expect(boards.every((board) => !board.open)).toBe(true);
+    expect(boards.map((board) => board.open)).toEqual([
+      true,
+      false,
+      false,
+      false,
+      false,
+    ]);
     // A closed board still says what is inside.
     expect(
       boards.map((board) => {
@@ -313,8 +320,14 @@ describe('TokenUsagePanel', () => {
       time.open = true;
       time.dispatchEvent(new Event('toggle'));
     });
+    const tokens = section(first, 'tokens') as HTMLDetailsElement;
+    await act(async () => {
+      tokens.open = false;
+      tokens.dispatchEvent(new Event('toggle'));
+    });
     const second = await renderLoaded(statsFixture());
     expect((section(second, 'time') as HTMLDetailsElement).open).toBe(true);
+    // Closing the default-open board is remembered too.
     expect((section(second, 'tokens') as HTMLDetailsElement).open).toBe(false);
     window.localStorage.clear();
   });

@@ -34,7 +34,7 @@ The panel itself had also grown by accretion:
 
 The panel is renamed "Usage & Time" (zh-CN "用量与耗时") and has two parts: headline figures on top, and five collapsible boards below, ordered Tokens, Time, Models, Tools and Speed trend. The figures answer the common questions without a click; the boards hold the detail.
 
-Every board is a `<details>` element and starts collapsed. Its summary line stays informative while closed: Tokens and Time show their composition bar, Models shows the model count and the request outcome, Tools shows calls and failures, and Speed trend shows the number of timed requests. Several boards can be open at once, and the open set is remembered in `localStorage`. Tokens and Time each show a legend and ranked rows when open. Each ranked row shows a name, a gray caption, a value, a percentage and a thin share bar.
+Every board is a `<details>` element. Tokens starts open and the others start collapsed, until the user changes that. Its summary line stays informative while closed: Tokens and Time show their composition bar, Models shows the model count and the request outcome, Tools shows calls and failures, and Speed trend shows the number of timed requests. Several boards can be open at once, and the open set is remembered in `localStorage`. Tokens and Time each show a legend and ranked rows when open. Each ranked row shows a name, a gray caption, a value, a percentage and a thin share bar.
 
 ### Hero
 
@@ -135,7 +135,7 @@ The session-wide success rate percentage was dropped on purpose: a failure is wo
 
 ## Acceptance criteria
 
-- Opening the panel shows total tokens, cache hit rate, time, output speed and first-token time as figures, and the token and API vs tool time splits as bars on the collapsed boards, with nothing expanded.
+- Opening the panel shows total tokens, cache hit rate, time, output speed and first-token time as figures, the token detail in the open Tokens board, and the API vs tool time split as a bar on the collapsed Time board, with nothing clicked.
 - The tool share includes measured external executor time and measured `exec` execution time after subtracting child overlap. The panel labels partial totals and shows overlap and unallocated time for each affected tool on demand. When the attributed total is positive, the displayed API and tool percentages add up to 100%.
 - Every figure from the old panel is reachable, except the session-wide success rate percentage.
 - The panel fits the minimum panel width without horizontal overflow.
