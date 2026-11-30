@@ -56,9 +56,11 @@ probe stays a CLI command and the trigger stays a gated scheduled task.
   file two heads stale. The file holds three lists, `verifiedHeads`,
   `inFlightHeads` and `deferredHeads`, each entry carrying its own head,
   round, artifact directory and timestamp; an in-flight marker registered
-  ahead of prepare (R17-2) — and a deferred entry recorded before its round
-  runs — carries a `null` artifact directory until `--complete` records it.
-  Deferred entries and in-flight markers also
+  ahead of prepare (R17-2) — and a deferred entry recorded by a `--start`
+  that carried no `--artifact-dir` — carries a `null` artifact directory until
+  a later `--complete` records the directory prepare printed. A `--start` that
+  carried `--artifact-dir` and was refused persists that directory on the
+  deferred entry it creates. Deferred entries and in-flight markers also
   carry a monotonic `seq` and a retry count (below). The
   top-level `verifiedHead`/`previousHead` fields are a compatibility view
   over the most recent completions.
