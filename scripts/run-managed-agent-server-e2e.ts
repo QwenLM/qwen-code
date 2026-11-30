@@ -349,10 +349,19 @@ const java = command('java');
 const mysqld = command('mysqld');
 const mysql = command('mysql');
 const mysqladmin = command('mysqladmin');
+// A pool host shares one fs.aio-nr budget, and InnoDB reserves those contexts
+// at --initialize-insecure before the server starts (#14416), so both mysqld
+// launches carry the switch. The lane's mysqld wrapper also appends it, which
+// keeps the hosted apt-installed server out of the same budget.
 const mysqldPoolArguments =
   process.env['RUNNER_ENVIRONMENT'] === 'self-hosted'
     ? ['--innodb-use-native-aio=0']
     : [];
+// A bare pool host lacks the server's share trees; the lane stages them from
+// the pinned image and names the directory here.
+const mysqldShareArguments = process.env['QWEN_E2E_MYSQL_SHARE_DIR']
+  ? [`--lc-messages-dir=${process.env['QWEN_E2E_MYSQL_SHARE_DIR']}`]
+  : [];
 const mysqldUserArguments = process.getuid?.() === 0 ? ['--user=root'] : [];
 let receivedSignal: NodeJS.Signals | undefined;
 const handleSignal = (signal: NodeJS.Signals) => {
@@ -3329,13 +3338,7 @@ try {
       '--no-defaults',
       ...mysqldUserArguments,
       ...mysqldPoolArguments,
-      // A pool host without /usr/share/mysql resolves the messages, charset
-      // and plugin trees from the staged tree the lane names here; on a host
-      // with a server install the directory is absent and the compiled-in
-      // defaults stay in effect (#14416 bootstrap smoke).
-      ...(process.env['QWEN_E2E_MYSQL_SHARE_DIR']
-        ? [`--lc-messages-dir=${process.env['QWEN_E2E_MYSQL_SHARE_DIR']}`]
-        : []),
+      ...mysqldShareArguments,
       '--initialize-insecure',
       `--datadir=${mysqlData}`,
     ],
@@ -3350,9 +3353,7 @@ try {
       '--no-defaults',
       ...mysqldUserArguments,
       ...mysqldPoolArguments,
-      ...(process.env['QWEN_E2E_MYSQL_SHARE_DIR']
-        ? [`--lc-messages-dir=${process.env['QWEN_E2E_MYSQL_SHARE_DIR']}`]
-        : []),
+      ...mysqldShareArguments,
       `--datadir=${mysqlData}`,
       `--socket=${mysqlSocket}`,
       `--port=${mysqlPort}`,
