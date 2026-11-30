@@ -144,7 +144,7 @@ function builtPaths(dirs = []) {
       '--exclude-standard',
       '--directory',
       '--',
-      ...dirs,
+      ...dirs.map((dir) => `${dir}/`),
     ],
     { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
   )
