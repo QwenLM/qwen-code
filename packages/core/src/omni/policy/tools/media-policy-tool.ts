@@ -386,15 +386,24 @@ export async function assertMediaPolicyIo(
   return { inputSizeBytes: inputStat.size };
 }
 
+const SHORT_BYTE_UNITS = ['B', 'KB', 'MB', 'GB'] as const;
+
 /** Compact human-readable byte count for disclosure texts ("8.2MB",
  * "0.9MB", "2GB", "180MB", "512KB"). */
 export function formatBytesShort(bytes: number): string {
+  const roundToTenth = (n: number): number => Math.round(n * 10) / 10;
   const trim = (n: number): string =>
-    (Math.round(n * 10) / 10).toString().replace(/\.0$/, '');
-  if (bytes >= 1024 ** 3) return `${trim(bytes / 1024 ** 3)}GB`;
-  if (bytes >= 1024 ** 2) return `${trim(bytes / 1024 ** 2)}MB`;
-  if (bytes >= 1024) return `${trim(bytes / 1024)}KB`;
-  return `${bytes}B`;
+    roundToTenth(n).toString().replace(/\.0$/, '');
+  // Choose the unit from the value as displayed, not as stored: a count just
+  // below a boundary rounds up into it, and 1048575 B would otherwise print as
+  // "1024KB" instead of "1MB".
+  let value = bytes;
+  let unit = 0;
+  while (unit < SHORT_BYTE_UNITS.length - 1 && roundToTenth(value) >= 1024) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${trim(value)}${SHORT_BYTE_UNITS[unit]}`;
 }
 
 /** "立体声" / "单声道" / "N声道" for disclosure texts (leading space so
