@@ -253,7 +253,7 @@ the parentheses are omitted.
 
 **timeout (request timeout):**
 
-`timeout` is the per-request timeout in milliseconds (default `120000` for OpenAI-compatible and Anthropic providers; disabled by default for Gemini/Vertex generation so long reasoning or multimodal turns are not aborted before headers arrive, while `embedContent` keeps a `300000` ms default). Set it to `0` to disable the request timeout — matching the `QWEN_STREAM_IDLE_TIMEOUT_MS=0` convention — rather than aborting the request. It can also be set via the `QWEN_CODE_API_TIMEOUT_MS` environment variable. This is distinct from the two stream guards below.
+`timeout` is the per-request timeout in milliseconds (default `120000` for OpenAI-compatible and Anthropic providers; `600000` ms for Gemini/Vertex generation so long reasoning or multimodal turns are not aborted prematurely while stalled connections and bodies still fail closed, and `300000` ms for `embedContent`). Set it to `0` to disable the request timeout — matching the `QWEN_STREAM_IDLE_TIMEOUT_MS=0` convention — rather than aborting the request. It can also be set via the `QWEN_CODE_API_TIMEOUT_MS` environment variable. This is distinct from the two stream guards below.
 
 **stream guards (all providers):**
 

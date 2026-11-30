@@ -69,6 +69,7 @@ const DEFAULT_SDK_RETRY_ATTEMPTS = 5;
 const DEFAULT_SDK_RETRY_BASE_DELAY_MS = 1_000;
 const DEFAULT_SDK_RETRY_MAX_DELAY_MS = 60_000;
 const DEFAULT_SDK_RETRY_JITTER_RATIO = 0.3;
+const DEFAULT_GEMINI_TIMEOUT_MS = 600_000;
 const DEFAULT_EMBED_TIMEOUT_MS = 300_000;
 
 /**
@@ -739,15 +740,17 @@ export class LlmContentGenerator implements ContentGenerator {
     // `httpOptions.timeout` nor `contentGeneratorConfig.timeout` was set:
     // long Gemini/Vertex reasoning and multimodal turns can exceed 300s before
     // initial headers arrive (the Node 22 undici default this dispatcher lifts).
-    // Explicit `timeout` values (including `0` to disable) still flow through
-    // `resolveRequestTimeout`. `embedContent` retains a 300s default bound when
-    // no timeout is configured (disabled if `timeout: 0` is explicitly set).
+    // Use a large finite default (600s) so healthy long turns are not aborted
+    // prematurely while hung pre-header streams and stalled unary bodies still
+    // fail closed. Explicit `timeout` values (including `0` to disable) flow
+    // through `resolveRequestTimeout`. `embedContent` retains a 300s default
+    // bound when no timeout is configured (disabled if `timeout: 0` is set).
     let connectTimeoutMs: number | undefined;
     if (finalOptions.httpOptions?.timeout === undefined) {
       if (normalizedTimeout !== undefined) {
         connectTimeoutMs = resolveRequestTimeout(normalizedTimeout);
       } else {
-        connectTimeoutMs = DISABLED_REQUEST_TIMEOUT_MS;
+        connectTimeoutMs = DEFAULT_GEMINI_TIMEOUT_MS;
       }
     }
     this.requestTimeoutMs = connectTimeoutMs;

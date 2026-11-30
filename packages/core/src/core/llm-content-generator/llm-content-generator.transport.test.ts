@@ -435,8 +435,10 @@ it('cancels a late Response.body when connect timeout wins Promise.race', async 
 it('bounds non-streaming response body stalls (including elapsed-time remainder), honors default/0/sentinel+1 and request httpOptions.timeout, and bounds embedContent', async () => {
   vi.useFakeTimers();
 
-  // R3-1: Default (unconfigured timeout) does NOT synthesize a 120s or 300s
-  // deadline on generateContent, keeping long reasoning/multimodal turns alive.
+  // R3-1 + R1-1: Default (unconfigured timeout) uses a 600s finite bound on
+  // Gemini/Vertex generation — staying alive past 300s for long reasoning/
+  // multimodal turns while still failing closed on stalled unary bodies and
+  // hung pre-header streams.
   let defaultSettled = false;
   let resolveDefaultSlow!: (res: Response) => void;
   runtimeFetch.mockImplementationOnce(
@@ -453,9 +455,57 @@ it('bounds non-streaming response body stalls (including elapsed-time remainder)
     });
   await vi.advanceTimersByTimeAsync(300_001);
   expect(defaultSettled).toBe(false);
-  expect(vi.getTimerCount()).toBe(0);
   resolveDefaultSlow(okResponse());
   expect((await defaultPending).text).toBe('answer');
+  expect(vi.getTimerCount()).toBe(0);
+
+  // R1-1 (non-streaming default): 200 headers followed by a stalled JSON body
+  // stays alive past 300s and fails closed at 600s with GeminiRequestTimeoutError.
+  runtimeFetch.mockImplementationOnce(
+    async () =>
+      new Response(new ReadableStream<Uint8Array>({ start() {} }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+  );
+  let defaultBodySettled = false;
+  const defaultBodyCaught = makeGen()
+    .generateContent(HELLO_REQ, 'default-stalled-body')
+    .catch((err: unknown) => {
+      defaultBodySettled = true;
+      return err;
+    });
+  await vi.advanceTimersByTimeAsync(300_001);
+  expect(defaultBodySettled).toBe(false);
+  await vi.advanceTimersByTimeAsync(300_000);
+  const defaultBodyErr = await defaultBodyCaught;
+  expect(defaultBodyErr).toBeInstanceOf(GeminiRequestTimeoutError);
+  expect((defaultBodyErr as GeminiRequestTimeoutError).code).toBe('ETIMEDOUT');
+  expect((defaultBodyErr as GeminiRequestTimeoutError).timeoutMs).toBe(600_000);
+  expect(vi.getTimerCount()).toBe(0);
+
+  // R1-1 (streaming default): a fetch that never writes headers stays alive
+  // past 300s and fails closed at 600s with GeminiConnectTimeoutError.
+  runtimeFetch.mockImplementationOnce(() => new Promise<Response>(() => {}));
+  let defaultStreamSettled = false;
+  const defaultStreamCaught = makeGen()
+    .generateContentStream(HELLO_REQ, 'default-stalled-stream-headers')
+    .catch((err: unknown) => {
+      defaultStreamSettled = true;
+      return err;
+    });
+  await vi.advanceTimersByTimeAsync(300_001);
+  expect(defaultStreamSettled).toBe(false);
+  await vi.advanceTimersByTimeAsync(300_000);
+  const defaultStreamErr = await defaultStreamCaught;
+  expect(defaultStreamErr).toBeInstanceOf(GeminiConnectTimeoutError);
+  expect((defaultStreamErr as GeminiConnectTimeoutError).code).toBe(
+    'ETIMEDOUT',
+  );
+  expect((defaultStreamErr as GeminiConnectTimeoutError).connectTimeoutMs).toBe(
+    600_000,
+  );
+  expect(vi.getTimerCount()).toBe(0);
 
   // R2-2: Body-phase deadline subtracts connect elapsed time from total timeout
   // (timeout=100ms, headers arrive at 60ms -> still pending at 90ms, times out by 105ms).

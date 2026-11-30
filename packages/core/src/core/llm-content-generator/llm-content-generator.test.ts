@@ -1171,6 +1171,18 @@ describe('LlmContentGenerator', () => {
     ]);
   });
 
+  it('retains a lone unsigned empty text part instead of emitting an empty parts array', async () => {
+    await generator.generateContent(
+      {
+        model: 'gemini-3.0-pro',
+        contents: [{ role: 'user', parts: [{ text: '' }] }],
+      },
+      'prompt-id',
+    );
+
+    expect(sent().contents).toEqual([{ role: 'user', parts: [{ text: '' }] }]);
+  });
+
   it('prepends Gemini 2.5 promoted tool media ahead of split reattach-boundary bundles on user turns', async () => {
     await generator.generateContent(
       {
