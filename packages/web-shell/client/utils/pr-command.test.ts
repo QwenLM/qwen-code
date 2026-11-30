@@ -455,6 +455,31 @@ describe('executeDirectPrCommand', () => {
         },
       ],
     });
+
+    // Explicit worktreePath from the caller takes precedence over status.worktree.path.
+    h.workspaceGitHubResolvePullRequest.mockResolvedValueOnce({
+      v: 1,
+      workspaceCwd: '/work/repo',
+      status: 'pr',
+      number: 16865,
+      url: 'https://github.com/o/r/pull/16865',
+      state: 'merged',
+    });
+    await executeDirectPrCommand({
+      rawArgs: '16865',
+      sessionId: 'sess-captured',
+      clientId: 'cli-1',
+      workspaceCwd: '/work/repo',
+      worktreePath: '/work/repo/.qwen/worktrees/explicit-wt',
+      client: h.client,
+      capabilities: h.capabilities,
+      t,
+    });
+    expect(h.workspaceGitHubResolvePullRequest).toHaveBeenLastCalledWith(
+      '16865',
+      '/work/repo/.qwen/worktrees/explicit-wt',
+      'sess-captured',
+    );
   });
 
   it('treats case-only owner/repo URL differences as already bound while keeping different repos distinct', async () => {
@@ -510,38 +535,41 @@ describe('executeDirectPrCommand', () => {
     );
   });
 
-  it('falls back to canonical URL binding when gh is unavailable/fails for a full URL', async () => {
-    const h = createHarness();
-    h.workspaceGitHubResolvePullRequest.mockResolvedValueOnce({
-      v: 1,
-      workspaceCwd: '/work/repo',
-      status: 'error',
-      reason: 'unavailable',
-    });
+  it.each(['unavailable', 'failed', 'timeout'] as const)(
+    'falls back to canonical URL binding when gh returns %s for a full URL',
+    async (reason) => {
+      const h = createHarness();
+      h.workspaceGitHubResolvePullRequest.mockResolvedValueOnce({
+        v: 1,
+        workspaceCwd: '/work/repo',
+        status: 'error',
+        reason,
+      });
 
-    const res = await executeDirectPrCommand({
-      rawArgs: 'https://github.com/o/r/pull/88/files',
-      sessionId: 'sess-1',
-      workspaceCwd: '/work/repo',
-      client: h.client,
-      capabilities: h.capabilities,
-      t,
-    });
+      const res = await executeDirectPrCommand({
+        rawArgs: 'https://github.com/o/r/pull/88/files',
+        sessionId: 'sess-1',
+        workspaceCwd: '/work/repo',
+        client: h.client,
+        capabilities: h.capabilities,
+        t,
+      });
 
-    expect(h.updateSessionMetadata).toHaveBeenCalledWith(
-      'sess-1',
-      {
-        pr: {
-          number: 88,
-          url: 'https://github.com/o/r/pull/88',
+      expect(h.updateSessionMetadata).toHaveBeenCalledWith(
+        'sess-1',
+        {
+          pr: {
+            number: 88,
+            url: 'https://github.com/o/r/pull/88',
+          },
         },
-      },
-      undefined,
-    );
-    expect(res.message).toBe(
-      'Bound PR #88 to this session: https://github.com/o/r/pull/88',
-    );
-  });
+        undefined,
+      );
+      expect(res.message).toBe(
+        'Bound PR #88 to this session: https://github.com/o/r/pull/88',
+      );
+    },
+  );
 
   it('reports distinct messages when bare-number resolution fails vs gh unavailable/timeout', async () => {
     const h = createHarness();

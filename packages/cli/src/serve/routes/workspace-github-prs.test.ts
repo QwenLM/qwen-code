@@ -1500,6 +1500,10 @@ describe('workspace GitHub PR routes — caching', () => {
           .query({ ref: 'https://ghe.remote.example/o/r/pull/13' });
         expect(viaRemote.status).toBe(200);
         expect(viaRemote.body.number).toBe(13);
+        expect(fetchRemoteWebUrlMock).toHaveBeenCalledWith('/work/main', {
+          GH_HOST: 'ghe.env.example:8443',
+          GH_CONFIG_DIR: tmpConfigDir,
+        });
 
         for (const badPortUrl of [
           'https://ghe.env.example:9999/o/r/pull/11',

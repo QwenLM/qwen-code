@@ -20479,9 +20479,7 @@ describe('App read-only local commands mid-turn', () => {
     }
   });
 
-  it('falls through to prompt creation on a session-less New chat draft instead of blocking with noSession toast', async () => {
-    const onToast = vi.fn();
-    mockConnection.sessionId = null;
+  it('does not intercept /pr when hidden by hiddenSlashCommands', async () => {
     mockConnection.commands = [
       {
         name: 'pr',
@@ -20489,11 +20487,23 @@ describe('App read-only local commands mid-turn', () => {
         source: 'builtin-command',
       },
     ];
-    mockSessionActions.createNewSession.mockResolvedValue({
-      sessionId: 'session-created',
-    });
+    const updateSessionMetadata = vi.fn();
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: vi.fn(),
+      updateSessionMetadata,
+    }));
 
-    renderApp({ onToast });
+    renderApp({ hiddenSlashCommands: ['pr'] });
     await flush();
 
     await act(async () => {
@@ -20501,11 +20511,43 @@ describe('App read-only local commands mid-turn', () => {
       await flush();
     });
 
-    expect(onToast).not.toHaveBeenCalled();
+    expect(updateSessionMetadata).not.toHaveBeenCalled();
     expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
       '/pr 42',
       expect.anything(),
     );
+  });
+
+  it('falls through to prompt creation for /pr on a session-less New chat draft instead of blocking with noSession toast', async () => {
+    const onToast = vi.fn();
+    mockConnection.sessionId = undefined;
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    mockSessionActions.createSession.mockImplementation(async () => {
+      mockConnection.sessionId = 'session-created';
+      return { sessionId: 'session-created' };
+    });
+
+    renderApp({ onToast });
+    await flush();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr 42');
+      await vi.waitFor(() => {
+        expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+          '/pr 42',
+          expect.anything(),
+        );
+      });
+    });
+
+    expect(mockSessionActions.createSession).toHaveBeenCalledTimes(1);
+    expect(onToast).not.toHaveBeenCalled();
   });
 
   it('refuses /pr with images, files, or inputAnnotations with an error toast and preserves the draft', async () => {
@@ -20544,19 +20586,13 @@ describe('App read-only local commands mid-turn', () => {
         >,
       ]
     > = [
-      [
-        'image',
-        [
-          '/pr 16865',
-          [{ data: 'abc', mimeType: 'image/png', name: 'shot.png' }],
-        ],
-      ],
+      ['image', ['/pr 16865', [{ data: 'abc', media_type: 'image/png' }]]],
       [
         'file',
         [
           '/pr 16865',
           undefined,
-          [{ data: 'abc', mimeType: 'text/plain', name: 'note.txt' }],
+          [{ name: 'note.txt', media_type: 'text/plain', text: 'abc' }],
         ],
       ],
       [

@@ -5168,6 +5168,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         ],
       });
 
+      const begin = vi.spyOn(messageDeletion, 'beginLocalCommand');
       render();
       let accepted: boolean | undefined;
       await act(async () => {
@@ -5178,6 +5179,10 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
       });
 
       expect(accepted).toBe(true);
+      expect(begin).toHaveBeenCalledTimes(1);
+      const [localStore] = begin.mock.calls[0]!;
+      expect(messageDeletion.hasPendingLocalCommands(localStore)).toBe(false);
+      begin.mockRestore();
       expect(enqueuePrompt).not.toHaveBeenCalled();
       expect(sendPrompt).not.toHaveBeenCalled();
       expect(appendLocalUserMessage).not.toHaveBeenCalled();
@@ -5352,18 +5357,30 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
       expect(appendLocalUserMessage).not.toHaveBeenCalled();
     });
 
+    it('refuses /pr when the pane connection is in error without starting a local command or mutating metadata', async () => {
+      connectionState.status = 'error';
+      render();
+      let accepted: boolean | undefined;
+      await act(async () => {
+        accepted = latestOnSubmit?.('/pr 42');
+      });
+
+      expect(accepted).toBe(false);
+      expect(appendLocalUserMessage).not.toHaveBeenCalled();
+      expect(enqueuePrompt).not.toHaveBeenCalled();
+      expect(paneResolvePr).not.toHaveBeenCalled();
+      expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
+    });
+
     it('refuses /pr with images, files, or inputAnnotations and preserves the draft without writing metadata', async () => {
       const onError = vi.fn();
       render({ onError });
       const cases: Array<Parameters<NonNullable<typeof latestOnSubmit>>> = [
-        [
-          '/pr 16865',
-          [{ data: 'abc', mimeType: 'image/png', name: 'shot.png' }],
-        ],
+        ['/pr 16865', [{ data: 'abc', media_type: 'image/png' }]],
         [
           '/pr 16865',
           undefined,
-          [{ data: 'abc', mimeType: 'text/plain', name: 'note.txt' }],
+          [{ name: 'note.txt', media_type: 'text/plain', text: 'abc' }],
         ],
         [
           '/pr 16865',
