@@ -11,9 +11,11 @@ import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
@@ -31,9 +33,13 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Work pull: hands released Sessions to the Harness poller that claims them, and its held Sessions' requests. */
+/**
+ * Work pull: hands released Sessions to the Harness poller that claims them, and its held Sessions' requests.
+ * A pull-held Session is reached only through its holder's poll, so with work pull turned off the routes still
+ * serve a holder's requests until it holds none.
+ */
 @Service
-@ConditionalOnProperty(prefix = "qwen.managed-agent.harness-pull", name = "enabled", havingValue = "true")
+@ConditionalOnProperty(prefix = "qwen.managed-agent.harness.pool", name = "enabled", havingValue = "true")
 public class HarnessWorkPoll {
     public static final long MAX_WAIT_MILLIS = 20_000;
     private static final long RECHECK_MILLIS = 500;
@@ -42,6 +48,8 @@ public class HarnessWorkPoll {
     private static final int MAX_REQUESTS = 32;
     private static final long MAX_REQUEST_BYTES = 16L << 20;
     private static final String HOLDER_CHANNEL = "holder-channel/1";
+    private static final List<String> HOLDER_FEATURES = List.of(HOLDER_CHANNEL, "event-ingest/1");
+    private static final int MAX_CAPABILITIES_BYTES = 64 << 10;
     private static final List<String> REQUIRED_FEATURES =
             List.of("work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1");
     private static final Set<String> SKIPPED_CLAIMS = Set.of("harness_owner_still_live",
@@ -53,6 +61,8 @@ public class HarnessWorkPoll {
     private final HarnessConnector harness;
     private final ManagedAgentSettings settings;
     private final WriterCredentialPolicy credentials;
+    private final boolean pullEnabled;
+    private final boolean ingestEnabled;
     private final ConcurrentMap<ProcessKey, Waiter> waiters = new ConcurrentHashMap<>();
     private final ConcurrentMap<ProcessKey, Waiter> inFlight = new ConcurrentHashMap<>();
     private final AtomicBoolean wakePending = new AtomicBoolean();
@@ -62,8 +72,13 @@ public class HarnessWorkPoll {
         return thread;
     });
 
+    /** {@code capabilities} is the poller's own capabilities document, sent by a Harness that serves events/push. */
     public record Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
-            int freeSlots, long waitMillis) {
+            int freeSlots, long waitMillis, JsonNode capabilities) {
+        public Poll(String instanceId, String bootId, String capabilityDigest, List<String> features,
+                int freeSlots, long waitMillis) {
+            this(instanceId, bootId, capabilityDigest, features, freeSlots, waitMillis, null);
+        }
     }
 
     public record ClaimOffer(String tenantId, String sessionId, long placementEpoch, long reservedUntil,
@@ -85,15 +100,20 @@ public class HarnessWorkPoll {
     private record ProcessKey(String instanceId, String bootId) {
     }
 
-    private record Waiter(ProcessKey key, Poll poll, long deadline, CompletableFuture<Reply> reply) {
+    /** {@code holder}: whether this poller's claims are pull-held. */
+    private record Waiter(ProcessKey key, Poll poll, boolean holder, long deadline, CompletableFuture<Reply> reply) {
     }
 
     public HarnessWorkPoll(HarnessPlacementStore placements, HarnessRequestStore requests, HarnessConnector harness,
-            ManagedAgentSettings settings) {
+            ManagedAgentSettings settings,
+            @Value("${qwen.managed-agent.harness-pull.enabled:false}") boolean pullEnabled,
+            @Value("${qwen.managed-agent.event-ingest.enabled:false}") boolean ingestEnabled) {
         this.placements = placements;
         this.requests = requests;
         this.harness = harness;
         this.settings = settings;
+        this.pullEnabled = pullEnabled;
+        this.ingestEnabled = ingestEnabled;
         this.credentials = new WriterCredentialPolicy(settings);
         harness.onClaimDemand(this::wake);
     }
@@ -106,6 +126,13 @@ public class HarnessWorkPoll {
     /** Answers with claims at once when there are any, otherwise when one appears or the wait elapses. */
     public CompletableFuture<Reply> poll(String token, Poll poll) {
         authenticate(token, poll);
+        byte[] capabilities = holderCapabilities(poll);
+        if (capabilities != null) {
+            harness.recordHolderPoller(poll.instanceId(), poll.bootId(), capabilities);
+        }
+        if (!pullEnabled && !placements.holdsPullHeld(poll.instanceId(), poll.bootId())) {
+            throw new ManagedAgentException(404, "harness_work_pull_disabled", "Harness work pull is disabled.");
+        }
         long wait = Math.min(Math.max(poll.waitMillis(), 0), MAX_WAIT_MILLIS);
         var key = new ProcessKey(poll.instanceId(), poll.bootId());
         var reply = new CompletableFuture<Reply>();
@@ -114,7 +141,7 @@ public class HarnessWorkPoll {
         if (wait > 0) {
             reply.completeOnTimeout(Reply.EMPTY, wait, TimeUnit.MILLISECONDS);
         }
-        var waiter = new Waiter(key, poll, System.currentTimeMillis() + wait, reply);
+        var waiter = new Waiter(key, poll, capabilities != null, System.currentTimeMillis() + wait, reply);
         // One open poll per process: a newer poll supersedes an older one, whose caller has given up,
         // so the same reserved claim is never offered twice and free slots are never counted twice.
         Waiter older = waiters.put(key, waiter);
@@ -163,6 +190,19 @@ public class HarnessWorkPoll {
         }
     }
 
+    /**
+     * The capabilities of a holder-channel poller, whose claims are pull-held: only a Harness that serves
+     * events/push sends them, so its Turns never need a stream. Null for any other poller.
+     */
+    private byte[] holderCapabilities(Poll poll) {
+        if (!ingestEnabled || !poll.features().containsAll(HOLDER_FEATURES) || poll.capabilities() == null
+                || !poll.capabilities().isObject()) {
+            return null;
+        }
+        byte[] document = poll.capabilities().toString().getBytes(StandardCharsets.UTF_8);
+        return document.length <= MAX_CAPABILITIES_BYTES ? document : null;
+    }
+
     private void wake() {
         // One pending sweep at a time; it only adds checks, so each waiter's recheck chain stays single.
         if (wakePending.compareAndSet(false, true)) {
@@ -197,7 +237,7 @@ public class HarnessWorkPoll {
             }
             List<ClaimOffer> offers;
             try {
-                offers = offers(waiter.poll());
+                offers = offers(waiter.poll(), waiter.holder());
             } catch (RuntimeException failure) {
                 LOG.warn("work poll attempt failed instance={} failure={}", waiter.poll().instanceId(),
                         failure.getMessage(), failure);
@@ -228,7 +268,11 @@ public class HarnessWorkPoll {
         }
     }
 
-    private List<ClaimOffer> offers(Poll poll) {
+    private List<ClaimOffer> offers(Poll poll, boolean holder) {
+        if (!pullEnabled) {
+            // With work pull off, a holder still polls, but only for its requests.
+            return List.of();
+        }
         boolean acceptsNew = harness.acceptsWorkPullClaims(poll.instanceId(), poll.bootId());
         List<ClaimOffer> offers = new ArrayList<>();
         // Re-offering an existing reservation is recovery, not new-work admission:
@@ -261,7 +305,7 @@ public class HarnessWorkPoll {
             Claim claim;
             try {
                 claim = placements.claim(candidate.tenantId(), candidate.sessionId(), candidate,
-                        poll.instanceId(), poll.bootId());
+                        poll.instanceId(), poll.bootId(), holder);
             } catch (ManagedAgentException refused) {
                 if (!SKIPPED_CLAIMS.contains(refused.getCode())) {
                     throw refused;

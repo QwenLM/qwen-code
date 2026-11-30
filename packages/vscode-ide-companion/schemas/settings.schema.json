@@ -410,6 +410,27 @@
             }
           }
         },
+        "sidebar": {
+          "description": "Which entries the Web Shell sidebar lists. Each switch hides only the sidebar button; the feature keeps running and its own commands and links still open the page.",
+          "type": "object",
+          "properties": {
+            "showPrWatches": {
+              "description": "List the PR watches entry in the Web Shell sidebar. Turning it off hides the button only — the watches keep running and /autofix-pr still opens the page.",
+              "type": "boolean",
+              "default": true
+            },
+            "showGoals": {
+              "description": "List the Goals entry in the Web Shell sidebar. Turning it off hides the button only — goals keep running and /goal still opens the page.",
+              "type": "boolean",
+              "default": true
+            },
+            "showArtifacts": {
+              "description": "List the Artifacts entry in the Web Shell sidebar. Turning it off hides the workspace artifact library button only — a session's own artifacts panel is unaffected.",
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
         "autoModeAcknowledged": {
           "description": "True once the user has seen the first-time information message about the AUTO approval mode. Set automatically; not intended for manual configuration.",
           "type": "boolean",
