@@ -23,6 +23,8 @@ import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceRecoveryGateway;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 
 import javax.sql.DataSource;
@@ -56,15 +58,17 @@ class ExternalBindingSettlementMySqlIT {
         });
     }
 
-    @Test
-    void neverAllocatedCancellationOnMySql() throws Exception {
+    @ParameterizedTest
+    @EnumSource(value = RuntimeBindingRecord.State.class, names = {"PROVISIONING", "RECOVERY_BLOCKED"})
+    void neverAllocatedCancellationOnMySql(RuntimeBindingRecord.State state) throws Exception {
         JdbcRuntimeRetentionMySqlIT.withFreshDatabase(source -> {
             Fixture fixture = new Fixture(source);
-            RuntimeBindingRecord original = fixture.originalIn(RuntimeBindingRecord.State.PROVISIONING);
+            RuntimeBindingRecord original = fixture.originalIn(state);
             Request request = fixture.request(original);
+            Instant observedAt = Instant.ofEpochSecond(Instant.now().getEpochSecond() - 1, 123_456_789);
 
             CancellationReceipt receipt = fixture.service.cancelUnallocated(request, identity -> new UnallocatedProof(
-                    identity, "NEVER_ALLOCATED_AND_CANCELLED", Instant.now(), "cancel-" + UUID.randomUUID(),
+                    identity, "NEVER_ALLOCATED_AND_CANCELLED", observedAt, "cancel-" + UUID.randomUUID(),
                     "b".repeat(64)));
 
             assertEquals("RELEASED", receipt.state());
@@ -73,6 +77,9 @@ class ExternalBindingSettlementMySqlIT {
             assertEquals("ACTIVE", fixture.jdbc.queryForObject("SELECT state FROM ma_workspace", String.class));
             // The released original must not fence a successor generation on the same request.
             assertEquals(original.getGeneration() + 1, fixture.bindings.findOrCreate(fixture.placement).getGeneration());
+            assertEquals(receipt, fixture.service.cancelUnallocated(request, identity -> {
+                throw new AssertionError("Replay must use the stored proof");
+            }));
         });
     }
 

@@ -137,12 +137,13 @@ class ExternalWorkspaceRetirementServiceTest {
         assertThat(bindings.findActive(placement).getBindingId()).isEqualTo(next.getBindingId());
     }
 
-    @Test
-    void cancellationReplayRefusesInconsistentStoredProof() {
+    @ParameterizedTest
+    @ValueSource(strings = {"proof_digest", "proof_json"})
+    void cancellationReplayRefusesInconsistentStoredProof(String field) {
         service.cancelUnallocated(request, this::cancelled);
         var operations = new WorkspaceOperations(jdbc, request.tenantId());
         operations.update(WorkspaceOperations.Kind.WORKSPACE_RETIREMENT, request.retirementId(),
-                Map.of("proof_digest", "c".repeat(64)));
+                Map.of(field, "null"));
 
         assertThatThrownBy(() -> service.cancelUnallocated(request, ignored -> {
             throw new AssertionError("Replay must not call the host");
