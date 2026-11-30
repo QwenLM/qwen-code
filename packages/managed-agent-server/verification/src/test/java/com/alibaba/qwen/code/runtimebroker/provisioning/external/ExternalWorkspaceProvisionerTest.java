@@ -493,6 +493,27 @@ class ExternalWorkspaceProvisionerTest {
     }
 
     @Test
+    void historicalTerminalValidationRequiresAllFourCanonicalHandleFields() {
+        var subject = provisioner(null);
+        var original = historicalTerminalOriginal("sha256:" + "c".repeat(64));
+        var handle = original.getResourceHandle();
+
+        assertFalse(ExternalWorkspaceProvisioner.isWorkspaceRequest(original.getRequest()));
+        assertEquals(4, handle.getValue().size());
+        assertDoesNotThrow(() -> subject.validateTerminalOriginal(original));
+
+        var values = new LinkedHashMap<>(handle.getValue());
+        values.remove("provider");
+        values.put("unexpected", "field");
+        var malformed = new RuntimeResourceHandle(handle.getKind(), handle.getVersion(), values);
+        var failure = assertThrows(RuntimeBrokerException.class, () -> subject.validateTerminalOriginal(
+                original.withResourceHandle(malformed, Instant.now())));
+        assertEquals(409, failure.getStatusCode());
+        assertEquals("runtime_broker_resource_conflict", failure.getCode());
+        assertFalse(failure.isRetryable());
+    }
+
+    @Test
     void admittedWorkspaceTerminalValidationStillRecomputesIdentity() throws Exception {
         var subject = provisioner(registration(PROVIDER, 1, MOUNT));
         var request = residentRequest();
@@ -563,16 +584,23 @@ class ExternalWorkspaceProvisionerTest {
     }
 
     private static RuntimeBindingRecord historicalTerminalOriginal() {
-        var digest = ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST;
+        return historicalTerminalOriginal(ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST);
+    }
+
+    private static RuntimeBindingRecord historicalTerminalOriginal(String digest) {
         var request = new RuntimeProvisionRequest(new RuntimeScope(TENANT, ALIAS, "1", MOUNT,
                 digest, "workspace"), null, ExternalWorkspaceProvisioner.KIND, ALIAS);
         var seed = RuntimeProvisionSeed.create("binding-a", 1);
         // The original digest is opaque here; the retirement service must demand
         // an independent match against the trusted host's persisted launch.
-        var handle = new RuntimeResourceHandle(ExternalWorkspaceProvisioner.KIND, 1, Map.of(
+        var values = new LinkedHashMap<String, Object>(Map.of(
                 "providerId", PROVIDER, "provisionRequestId", seed.getProvisionRequestId(),
-                "identity", "a".repeat(64), "provider", Map.of("requestId", seed.getProvisionRequestId()),
-                "managedExtensions", ManagedExtensionExecutionProfile.configuration(digest, "/var/cache/extensions", null)));
+                "identity", "a".repeat(64), "provider", Map.of("requestId", seed.getProvisionRequestId())));
+        if (ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(digest)) {
+            values.put("managedExtensions",
+                    ManagedExtensionExecutionProfile.configuration(digest, "/var/cache/extensions", null));
+        }
+        var handle = new RuntimeResourceHandle(ExternalWorkspaceProvisioner.KIND, 1, values);
         var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create(RecordingClient.ENDPOINT),
                 seed.getToken(), seed.getLeaseId(), seed.getEpoch());
         return draining(request, seed, handle, lease, false).withState(

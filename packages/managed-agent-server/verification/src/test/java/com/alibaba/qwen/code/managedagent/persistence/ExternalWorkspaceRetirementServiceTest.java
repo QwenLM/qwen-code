@@ -22,10 +22,12 @@ import com.alibaba.qwen.code.runtimebroker.provisioning.external.ExternalWorkspa
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceRecoveryGateway;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
@@ -145,6 +147,25 @@ class ExternalWorkspaceRetirementServiceTest {
         operations.update(WorkspaceOperations.Kind.WORKSPACE_RETIREMENT, request.retirementId(),
                 Map.of(field, "null"));
 
+        assertCancellationReplayBlocked();
+    }
+
+    @Test
+    void cancellationReplayRefusesAStoredPlanForAnotherIdentity() throws Exception {
+        service.cancelUnallocated(request, this::cancelled);
+        var operations = new WorkspaceOperations(jdbc, request.tenantId());
+        var kind = WorkspaceOperations.Kind.WORKSPACE_RETIREMENT;
+        var saved = operations.find(kind, request.retirementId(), false);
+        var plan = new ObjectMapper().readTree((String) saved.get("request_json"));
+        // Keep the proof and its digest intact so only the identity cross-check can reject the replay.
+        ((ObjectNode) plan.required("identity")).put("handleIdentity", "c".repeat(64));
+        assertThat(jdbc.update("UPDATE ma_operation SET request_json = ? WHERE operation_kind = ? AND operation_id = ?",
+                plan.toString(), kind.name(), request.retirementId())).isEqualTo(1);
+
+        assertCancellationReplayBlocked();
+    }
+
+    private void assertCancellationReplayBlocked() {
         assertThatThrownBy(() -> service.cancelUnallocated(request, ignored -> {
             throw new AssertionError("Replay must not call the host");
         })).isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
@@ -173,8 +194,10 @@ class ExternalWorkspaceRetirementServiceTest {
         var ownerBefore = WorkspaceOperations.rows(jdbc, "SELECT * FROM ma_storage_owner");
         var otherBefore = bindings.findById(other.getBindingId());
 
-        service.cancelUnallocated(request, this::cancelled);
+        var receipt = service.cancelUnallocated(request, this::cancelled);
 
+        assertThat(receipt.state()).isEqualTo("RELEASED");
+        assertThat(bindings.findById(original.getBindingId()).getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
         assertThat(WorkspaceOperations.rows(jdbc, "SELECT * FROM ma_storage_owner")).isEqualTo(ownerBefore);
         assertThat(bindings.findById(other.getBindingId()).getVersion()).isEqualTo(otherBefore.getVersion());
         assertThat(bindings.findActive(placement).getBindingId()).isEqualTo(other.getBindingId());
@@ -192,14 +215,53 @@ class ExternalWorkspaceRetirementServiceTest {
     }
 
     @Test
-    void cancellationRefusesExecutionHistoryAndUntrustedProofWithoutRelease() {
+    void cancellationRefusesExecutionHistoryWithoutRelease() {
         runtimeSession(RuntimeSessionRecord.State.RELEASED);
         var before = durableState();
         assertThatThrownBy(() -> service.cancelUnallocated(request, this::cancelled)).isInstanceOf(RuntimeBrokerException.class);
         assertThat(durableState()).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Terminated,0", "NEVER_ALLOCATED_AND_CANCELLED,-180", "NEVER_ALLOCATED_AND_CANCELLED,120"})
+    void cancellationRefusesAnInvalidObservationWithoutRelease(String state, long offsetSeconds) {
+        var before = durableState();
+        String audit = "cancel-" + UUID.randomUUID();
         assertThatThrownBy(() -> service.cancelUnallocated(request, identity ->
-                new ExternalWorkspaceRetirementService.UnallocatedProof(identity, "Terminated", Instant.now(), "audit", "b".repeat(64))))
-                .isInstanceOf(RuntimeBrokerException.class);
+                new ExternalWorkspaceRetirementService.UnallocatedProof(identity, state,
+                        Instant.now().plusSeconds(offsetSeconds), audit, "b".repeat(64))))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> assertThat(error.getStatusCode()).isEqualTo(409));
+        assertThat(durableState()).isEqualTo(before);
+    }
+
+    @Test
+    void aLiveProvisionClaimBlocksCancellationBeforeHostVerification() {
+        original = bindings.claimOperation(original.getBindingId(), "in-flight", Duration.ofMinutes(1));
+        request = requestForOriginal();
+        var before = durableState();
+        assertThatThrownBy(() -> service.cancelUnallocated(request, ignored -> {
+            throw new AssertionError("An active provision claim must fence host cancellation");
+        })).isInstanceOfSatisfying(RuntimeBrokerException.class, error -> assertThat(error.getStatusCode()).isEqualTo(409));
+        assertThat(durableState()).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UPDATE ma_storage_owner SET binding_id = ?",
+            "UPDATE ma_runtime_slot SET active_binding_id = NULL WHERE active_binding_id = ?"})
+    void cancellationKeepsAConflictingStorageOwnerOrAnEmptyOriginalSlot(String seedHistory) {
+        jdbc.update(seedHistory, original.getBindingId());
+        var before = durableState();
+        assertThatThrownBy(() -> service.cancelUnallocated(request, this::cancelled))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> assertThat(error.getStatusCode()).isEqualTo(409));
+        assertThat(durableState()).isEqualTo(before);
+    }
+
+    @Test
+    void ordinaryExternalWorkerWithAnIdlePublicShellSessionCannotRetire() {
+        jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE session_id = 'user-session'", WorkspaceToolProfiles.SHELL);
+        var before = durableState();
+        assertThatThrownBy(() -> service.retire(request, this::terminated))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> assertThat(error.getStatusCode()).isEqualTo(409));
         assertThat(durableState()).isEqualTo(before);
     }
 

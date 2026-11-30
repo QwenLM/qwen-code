@@ -1,11 +1,13 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
 import com.alibaba.qwen.code.managedagent.persistence.EphemeralWorkspaceRegistration;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceMaterializationStore;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceRegistrationService;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceRetirementService;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceRetirementService.CancellationReceipt;
+import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceRetirementService.CancellationVerifier;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceRetirementService.Request;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceRetirementService.TerminationProof;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceRetirementService.UnallocatedProof;
@@ -32,6 +34,11 @@ import javax.sql.DataSource;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -41,10 +48,11 @@ import static org.mockito.Mockito.mock;
 
 /** Settlement fences are transaction and lock-order sensitive; H2 alone does not establish them. */
 class ExternalBindingSettlementMySqlIT {
+    private static final String MOUNT_ROOT = "/var/lib/managed-workspace";
+
     @Test
     void terminalRetirementOnMySql() throws Exception {
-        JdbcRuntimeRetentionMySqlIT.withFreshDatabase(source -> {
-            Fixture fixture = new Fixture(source);
+        withFixture(true, fixture -> {
             RuntimeBindingRecord original = fixture.originalIn(RuntimeBindingRecord.State.RECOVERY_BLOCKED);
             Request request = fixture.request(original);
 
@@ -61,8 +69,7 @@ class ExternalBindingSettlementMySqlIT {
     @ParameterizedTest
     @EnumSource(value = RuntimeBindingRecord.State.class, names = {"PROVISIONING", "RECOVERY_BLOCKED"})
     void neverAllocatedCancellationOnMySql(RuntimeBindingRecord.State state) throws Exception {
-        JdbcRuntimeRetentionMySqlIT.withFreshDatabase(source -> {
-            Fixture fixture = new Fixture(source);
+        withFixture(true, fixture -> {
             RuntimeBindingRecord original = fixture.originalIn(state);
             Request request = fixture.request(original);
             Instant observedAt = Instant.ofEpochSecond(Instant.now().getEpochSecond() - 1, 123_456_789);
@@ -84,15 +91,66 @@ class ExternalBindingSettlementMySqlIT {
     }
 
     @Test
+    void overlappingCancellationRetriesReturnOneCommittedReceiptOnMySql() throws Exception {
+        withFixture(true, fixture -> {
+            RuntimeBindingRecord original = fixture.originalIn(RuntimeBindingRecord.State.PROVISIONING);
+            Request request = fixture.request(original);
+            var bothAtHost = new CyclicBarrier(2);
+            String auditId = "cancel-" + UUID.randomUUID();
+            CancellationVerifier host = identity -> {
+                // Both requests must reach proof verification before either can commit the receipt.
+                try {
+                    bothAtHost.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError("Interrupted while waiting for both cancellation requests", interrupted);
+                } catch (BrokenBarrierException | TimeoutException failure) {
+                    throw new AssertionError("Both cancellation requests must reach the host", failure);
+                }
+                return new UnallocatedProof(identity, "NEVER_ALLOCATED_AND_CANCELLED", Instant.now(),
+                        auditId, "b".repeat(64));
+            };
+
+            try (var executor = Executors.newFixedThreadPool(2)) {
+                var first = executor.submit(() -> fixture.service.cancelUnallocated(request, host));
+                var second = executor.submit(() -> fixture.service.cancelUnallocated(request, host));
+                CancellationReceipt receipt = first.get(15, TimeUnit.SECONDS);
+                assertEquals(receipt, second.get(15, TimeUnit.SECONDS));
+                assertEquals(auditId, receipt.auditId());
+                assertEquals(original.getVersion() + 1, receipt.fencedVersion());
+            }
+            assertEquals(RuntimeBindingRecord.State.RELEASED,
+                    fixture.bindings.findById(original.getBindingId()).getState());
+            assertEquals(1, fixture.jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_operation WHERE operation_kind = 'WORKSPACE_RETIREMENT'", Integer.class));
+        });
+    }
+
+    @Test
     void terminalRetirementRefusesADurableLostOriginalOnMySql() throws Exception {
-        JdbcRuntimeRetentionMySqlIT.withFreshDatabase(source -> {
-            Fixture fixture = new Fixture(source);
+        withFixture(false, fixture -> {
             RuntimeBindingRecord original = fixture.originalIn(RuntimeBindingRecord.State.LOST);
-            fixture.jdbc.update("UPDATE ma_storage SET storage_kind = 'DURABLE' WHERE storage_id = 'workspace'");
+            fixture.provider.validateTerminalOriginal(original);
 
             RuntimeBrokerException refusal = assertThrows(RuntimeBrokerException.class,
                     () -> fixture.service.retire(fixture.request(original), identity -> {
                         throw new AssertionError("Durable storage must be refused before checking termination");
+                    }));
+            assertEquals(409, refusal.getStatusCode());
+            assertEquals("external_workspace_retirement_blocked", refusal.getCode());
+            assertEquals(RuntimeBindingRecord.State.LOST, fixture.bindings.findById(original.getBindingId()).getState());
+        });
+    }
+
+    @Test
+    void terminalRetirementRefusesAnInactiveStorageRegistrationOnMySql() throws Exception {
+        withFixture(true, fixture -> {
+            RuntimeBindingRecord original = fixture.originalIn(RuntimeBindingRecord.State.LOST);
+            fixture.jdbc.update("UPDATE ma_storage SET registration_state = 'RETIRED' WHERE storage_id = 'workspace'");
+
+            RuntimeBrokerException refusal = assertThrows(RuntimeBrokerException.class,
+                    () -> fixture.service.retire(fixture.request(original), identity -> {
+                        throw new AssertionError("An inactive registration must be refused before checking termination");
                     }));
             assertEquals(409, refusal.getStatusCode());
             assertEquals("external_storage_registration_not_found", refusal.getCode());
@@ -100,25 +158,45 @@ class ExternalBindingSettlementMySqlIT {
         });
     }
 
-    private static final class Fixture {
+    private static void withFixture(boolean ephemeral, FixtureCheck check) throws Exception {
+        JdbcRuntimeRetentionMySqlIT.withFreshDatabase(source -> {
+            try (var fixture = new Fixture(source, ephemeral)) {
+                check.verify(fixture);
+            }
+        });
+    }
+
+    @FunctionalInterface
+    private interface FixtureCheck {
+        void verify(Fixture fixture) throws Exception;
+    }
+
+    private static final class Fixture implements AutoCloseable {
         private final ManagedSchemaJdbcTemplate jdbc;
         private final JdbcRuntimeBindingRepository bindings;
         private final ExternalWorkspaceProvisioner provider;
         private final ExternalWorkspaceRetirementService service;
         private final RuntimeProvisionRequest placement;
 
-        Fixture(DataSource source) throws Exception {
+        Fixture(DataSource source, boolean ephemeral) throws Exception {
             ManagedSchema.initialize(source);
             jdbc = new ManagedSchemaJdbcTemplate(source);
             var manager = new DataSourceTransactionManager(source);
             var registration = new ExternalStorageRegistrationStore(jdbc, manager);
-            new ExternalWorkspaceRegistrationService(registration, new ExternalWorkspaceMaterializationStore(jdbc, manager))
-                    .ensureEphemeralRegistered("tenant", "owner", "register",
-                            new EphemeralWorkspaceRegistration("provider", "workspace", "/var/lib/managed-workspace", 1),
-                            "Personal");
+            var workspaces = new ExternalWorkspaceRegistrationService(registration,
+                    new ExternalWorkspaceMaterializationStore(jdbc, manager));
+            if (ephemeral) {
+                workspaces.ensureEphemeralRegistered("tenant", "owner", "register",
+                        new EphemeralWorkspaceRegistration("provider", "workspace", MOUNT_ROOT, 1), "Personal");
+            } else {
+                workspaces.ensureRegistered("tenant", "owner", "register", new ExternalStorageRegistration(
+                        new ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 1),
+                        new ExternalStorageRegistration.StorageAlias("workspace", "/aliases/workspace", MOUNT_ROOT)),
+                        "Personal");
+            }
             bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32]));
             placement = new RuntimeProvisionRequest(new RuntimeScope("tenant", "workspace", "1",
-                    "/var/lib/managed-workspace", WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace"),
+                    MOUNT_ROOT, WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace"),
                     null, "external-workspace", "workspace");
             provider = new ExternalWorkspaceProvisioner(mock(ExternalRuntimeClient.class), registration, "provider",
                     Duration.ofSeconds(1));
@@ -144,6 +222,11 @@ class ExternalBindingSettlementMySqlIT {
         Request request(RuntimeBindingRecord original) {
             return new Request("tenant", "owner", "workspace", 1, original.getBindingId(),
                     original.getGeneration(), original.getVersion(), UUID.randomUUID().toString());
+        }
+
+        @Override
+        public void close() {
+            provider.close();
         }
     }
 }
