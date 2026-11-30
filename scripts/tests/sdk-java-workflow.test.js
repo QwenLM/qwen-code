@@ -414,12 +414,10 @@ describe('SDK Java self-hosted workflow guards', () => {
 
   it('gates every pool-capable Java job and calibrates its floor', () => {
     const jobs = parse(workflow).jobs;
-    // Fail closed: only these two jobs are hosted by construction, so every
-    // other job — including one routed through a runs-on expression or a job
-    // output — must carry the gate. The allowlist is the thing a reviewer
-    // sees; rewording an expression can no longer walk a lane out of the
-    // corpus while the suite stays green.
-    const hostedOnly = new Set(['hosted-harness-mysql', 'hosted-failover-e2e']);
+    // Fail closed: every job must carry the self-hosted-only gate. Hosted
+    // fallback lanes simply leave it inactive; an exemption caught outside
+    // this test would need the same careful justification.
+    const hostedOnly = new Set();
     const gated = new Set();
 
     for (const [name, definition] of Object.entries(jobs)) {
@@ -457,6 +455,8 @@ describe('SDK Java self-hosted workflow guards', () => {
     const heavyFloors = {
       test: 8388608,
       'mysql-integration': 8388608,
+      'hosted-harness-mysql': 8388608,
+      'hosted-failover-e2e': 8388608,
       'event-transport-broker': 8388608,
       'event-transport-multi-node': 8388608,
       'daemon-e2e': 8388608,
@@ -6117,6 +6117,8 @@ exec /usr/bin/find "$@"
   it.each([
     'test',
     'mysql-integration',
+    'hosted-harness-mysql',
+    'hosted-failover-e2e',
     'daemon-e2e',
     'event-transport-broker',
     'event-transport-multi-node',
@@ -6129,9 +6131,10 @@ exec /usr/bin/find "$@"
     // a job-local -Dmaven.repo.local to both Maven-bearing steps
     // (pinned by the 'installs and verifies against one job-local Maven
     // repository' test), the EventTransport lanes to both of theirs, and
-    // the test job to its self-hosted suite; the other jobs must carry no
-    // suffix at all — an appended -DskipTests would be word-split live by
-    // the mvn launcher.
+    // the test job to its self-hosted suite; the Hosted lanes explicitly bind
+    // every Maven-bearing step because runner is unavailable at job env scope;
+    // the other jobs must carry no suffix at all — an appended -DskipTests
+    // would be word-split live by the mvn launcher.
     const exact = block.match(
       /MAVEN_ARGS: '--settings \$\{\{ runner\.temp \}\}\/setup-java-m2\/settings\.xml --toolchains \$\{\{ runner\.temp \}\}\/setup-java-m2\/toolchains\.xml'/g,
     );
@@ -6142,12 +6145,28 @@ exec /usr/bin/find "$@"
       {
         test: 6,
         'mysql-integration': 2,
+        'hosted-harness-mysql': 5,
+        'hosted-failover-e2e': 2,
         'daemon-e2e': 1,
         'event-transport-broker': 2,
         'event-transport-multi-node': 2,
       }[name],
     );
-    if (name.startsWith('event-transport-')) {
+    if (name.startsWith('hosted-')) {
+      expect(exact).toBeNull();
+      const jobLocalSteps = parse(workflow).jobs[name].steps.filter(
+        (candidate) => candidate.run?.includes('mvn '),
+      );
+      expect(jobLocalSteps).toHaveLength(jobLocal?.length ?? 0);
+      for (const step of jobLocalSteps) {
+        expect(step.env.MAVEN_ARGS).toContain(
+          '-Dmaven.repo.local=${{ runner.temp }}/m2-repo',
+        );
+      }
+      expect(block).toContain(
+        'source "${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"',
+      );
+    } else if (name.startsWith('event-transport-')) {
       expect(exact).toBeNull();
       expect(block).toContain('source "${seed_helper}"');
     } else if (name === 'test') {
@@ -6185,6 +6204,8 @@ exec /usr/bin/find "$@"
       ...[
         'test',
         'mysql-integration',
+        'hosted-harness-mysql',
+        'hosted-failover-e2e',
         'daemon-e2e',
         'event-transport-broker',
         'event-transport-multi-node',

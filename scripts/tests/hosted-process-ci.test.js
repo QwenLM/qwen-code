@@ -395,10 +395,24 @@ describe('Hosted real-process gates', () => {
 
   it('keeps Hosted MySQL separate from the non-Hosted MySQL slice and fails on missing tests', () => {
     const job = java.jobs['hosted-harness-mysql'];
-    expect(job['runs-on']).toEqual(['self-hosted', 'linux', 'x64', 'ecs-qwen']);
-    expect(job.services.mysql.image).toBe('mysql:8.4.6');
-    expect(job.services.mysql.ports).toEqual(['3306/tcp']);
+    expect(job['runs-on']).toBe(java.jobs['mysql-integration']['runs-on']);
+    expect(job.services).toBeUndefined();
     expect(job.if).toBe("${{ inputs.tier != 'fast' }}");
+    expect(job.env.MYSQL_CONTAINER).toBe(
+      'qwen-code-hosted-mysql-${{ github.run_id }}-${{ github.run_attempt }}',
+    );
+    const mysql = job.steps.find(
+      (step) => step.name === 'Start MySQL without native AIO',
+    );
+    expect(mysql.run).toContain(
+      'mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin',
+    );
+    expect(mysql.run).toContain('type=tmpfs,destination=/var/lib/mysql');
+    expect(mysql.run).toContain(
+      'echo "MYSQL_PORT=${MYSQL_PORT}" >> "${GITHUB_ENV}"',
+    );
+    expect(mysql.run).toContain('probe_out=');
+    expect(job.steps.at(-1).name).toBe('Remove the MySQL container');
     // Hosted*IT executes only in the separate Hosted lane.
     const nonHostedLane = java.jobs['mysql-integration'];
     expect(nonHostedLane.strategy).toBeUndefined();
@@ -677,18 +691,28 @@ describe('Hosted real-process gates', () => {
     // Without the root the gates refuse admission and burn their full
     // driver budget before red — so the delegation must land first.
     expect(job.steps.indexOf(delegate)).toBeLessThan(job.steps.indexOf(verify));
-    expect(verify.env.QWEN_MANAGED_HOOK_CGROUP_ROOT).toBe('/sys/fs/cgroup/fg8');
+    expect(job.env.QWEN_MANAGED_HOOK_CGROUP_ROOT).toBe(
+      '/sys/fs/cgroup/fg8-${{ github.run_id }}-${{ github.run_attempt }}',
+    );
     // Create/export coupling: a path rename on only one side fails the gates
     // as a missing root, never as a red pin.
-    expect(delegate.run).toContain('mkdir -p /sys/fs/cgroup/fg8');
-    expect(delegate.run).toContain('test -f /sys/fs/cgroup/fg8/cgroup.kill');
+    expect(delegate.run).toContain(
+      'mkdir -p "${QWEN_MANAGED_HOOK_CGROUP_ROOT}"',
+    );
+    expect(delegate.run).toContain(
+      'test -f "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/cgroup.kill"',
+    );
     // The Verify shell must be born inside the subtree: a process outside
     // it cannot migrate into fg8 — the common ancestor's cgroup.procs is
     // root-owned (kernel delegation containment).
-    expect(verify.run).toContain('sudo tee /sys/fs/cgroup/fg8/cgroup.procs');
+    expect(verify.run).toContain(
+      'sudo tee "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/cgroup.procs"',
+    );
     // The delegation step smoke-tests admission with a real child joining a
     // unit — cgroup.kill existing alone proves nothing about migration.
-    expect(delegate.run).toContain('/sys/fs/cgroup/fg8/smoke/cgroup.procs');
+    expect(delegate.run).toContain(
+      '${QWEN_MANAGED_HOOK_CGROUP_ROOT}/smoke/cgroup.procs',
+    );
   });
 
   it('delegates and enters the rewritten-command arm cgroup before its real stack starts', () => {
@@ -705,20 +729,20 @@ describe('Hosted real-process gates', () => {
     expect(arm, 'the rewritten-command arm').toBeDefined();
     expect(job.steps.indexOf(delegate)).toBeLessThan(job.steps.indexOf(arm));
     expect(delegate.if).toBe(arm.if);
-    expect(arm.env.QWEN_E2E_EXTENSION_CGROUP_ROOT).toBe(
-      '/sys/fs/cgroup/a3-command-rewrite',
+    expect(job.env.QWEN_E2E_EXTENSION_CGROUP_ROOT).toBe(
+      '/sys/fs/cgroup/a3-command-rewrite-${{ github.run_id }}-${{ github.run_attempt }}',
     );
     expect(delegate.run).toContain(
-      'mkdir -p /sys/fs/cgroup/a3-command-rewrite',
+      'mkdir -p "${QWEN_E2E_EXTENSION_CGROUP_ROOT}"',
     );
     expect(delegate.run).toContain(
-      'test -f /sys/fs/cgroup/a3-command-rewrite/cgroup.kill',
+      'test -f "${QWEN_E2E_EXTENSION_CGROUP_ROOT}/cgroup.kill"',
     );
     expect(delegate.run).toContain(
-      '/sys/fs/cgroup/a3-command-rewrite/smoke/cgroup.procs',
+      '${QWEN_E2E_EXTENSION_CGROUP_ROOT}/smoke/cgroup.procs',
     );
     expect(arm.run).toContain(
-      'echo $$ | sudo tee /sys/fs/cgroup/a3-command-rewrite/cgroup.procs',
+      'echo $$ | sudo tee "${QWEN_E2E_EXTENSION_CGROUP_ROOT}/cgroup.procs"',
     );
   });
 
@@ -747,7 +771,7 @@ describe('Hosted real-process gates', () => {
     // Thirty deterministic E2E arms at 10 each plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
     // bound-session rig at 10; the allowance is ~13 minutes of setup plus 2.
-    ['hosted-failover-e2e', 320, 335, 15],
+    ['hosted-failover-e2e', 330, 345, 15],
   ])(
     'keeps the %s job ceiling above its summed step ceilings',
     (name, steps, ceiling, allowance) => {
@@ -783,7 +807,7 @@ describe('Hosted real-process gates', () => {
     // Its only condition is the fast-tier skip the Hosted MySQL job has.
     expect(job.if).toBe("${{ inputs.tier != 'fast' }}");
     expect(job.services).toBeUndefined();
-    expect(job['runs-on']).toEqual(['self-hosted', 'linux', 'x64', 'ecs-qwen']);
+    expect(job['runs-on']).toBe(java.jobs['mysql-integration']['runs-on']);
     expect(job.env.QWEN_E2E_REGISTER_STORAGE).toBe('1');
     // Every arm the job runs has a row above, so none runs unpinned. The
     // PR-watch bound-session rig is not one of the failover arm rows; it is
@@ -1107,6 +1131,9 @@ describe('Hosted real-process gates', () => {
           step.if !==
           "${{ runner.environment == 'self-hosted' && endsWith(runner.tool_cache, '/_tool') }}",
       )
+      .filter(
+        (step) => step.if !== "${{ runner.environment == 'github-hosted' }}",
+      )
       .filter((step) => 'if' in step || 'continue-on-error' in step)
       .map((step) => step.name ?? step.id ?? step.uses);
     expect(
@@ -1258,7 +1285,8 @@ describe('Hosted real-process gates', () => {
     // database. The default shell's -e stops it when CREATE DATABASE fails.
     expect(admission.run).toBe(
       [
-        `mysql --no-defaults --protocol=TCP --host=127.0.0.1 --port="\${MYSQL_PORT}" --user=root -e 'CREATE DATABASE qwen_admission_ci'`,
+        `unset MYSQL_PWD`,
+        `docker exec --env MYSQL_PWD=hosted-fixture "\${MYSQL_CONTAINER}" mysql --no-defaults --protocol=TCP --host=127.0.0.1 --port=3306 --user=root -e 'CREATE DATABASE qwen_admission_ci'`,
         'mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml \\',
         '  -Phosted-harness-gates \\',
         '  -Dnode.executable="$(command -v node)" \\',
@@ -1267,14 +1295,28 @@ describe('Hosted real-process gates', () => {
         '  -Dmysql.user=root -Dmysql.password=hosted-fixture clean verify checkstyle:check',
       ].join('\n'),
     );
-    expect(admission.shell, admission.name).toBeUndefined();
-    expect(admission.env).toEqual({
-      MAVEN_ARGS:
-        '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml',
-      MYSQL_PORT: "${{ job.services.mysql.ports['3306'] }}",
-      MYSQL_PWD: 'hosted-fixture',
-    });
-    expect(job.services.mysql.env.MYSQL_ROOT_PASSWORD).toBe('hosted-fixture');
+    expect(admission.shell, admission.name).toBe('bash');
+    expect(admission.env.MAVEN_ARGS).toContain('-Dmaven.repo.local=');
+  });
+
+  it('keeps failover MySQL private and disables native AIO on the pool', () => {
+    const job = java.jobs['hosted-failover-e2e'];
+    const step = job.steps.find(
+      (candidate) =>
+        candidate.name === 'Install MySQL binaries for the failover E2E',
+    );
+    expect(step.run).toContain(
+      'docker create --name "${container}" mysql:8.4.6',
+    );
+    expect(step.run).toContain('root="${RUNNER_TEMP}/mysql-8.4.6"');
+    expect(step.run).not.toContain('apt-get');
+    expect(step.run).not.toContain('ldd');
+    expect(step.run).toContain('docker rm --force "${container}"');
+    const runner = read('scripts/run-managed-agent-server-e2e.ts');
+    expect(runner).toContain(
+      "process.env['RUNNER_ENVIRONMENT'] === 'self-hosted'",
+    );
+    expect(runner).toContain("['--innodb-use-native-aio=0']");
   });
 
   // The Hosted*IT classes share one failsafe fork, so a case stalled to its

@@ -349,6 +349,10 @@ const java = command('java');
 const mysqld = command('mysqld');
 const mysql = command('mysql');
 const mysqladmin = command('mysqladmin');
+const mysqldPoolArguments =
+  process.env['RUNNER_ENVIRONMENT'] === 'self-hosted'
+    ? ['--innodb-use-native-aio=0']
+    : [];
 const mysqldUserArguments = process.getuid?.() === 0 ? ['--user=root'] : [];
 let receivedSignal: NodeJS.Signals | undefined;
 const handleSignal = (signal: NodeJS.Signals) => {
@@ -3337,6 +3341,7 @@ try {
     [
       '--no-defaults',
       ...mysqldUserArguments,
+      ...mysqldPoolArguments,
       `--datadir=${mysqlData}`,
       `--socket=${mysqlSocket}`,
       `--port=${mysqlPort}`,
