@@ -259,6 +259,7 @@ export interface HostedHarnessSessionOptions {
   suspendRetryCap?: number;
   suspendReconcileMs?: number;
   coldOpenLimit?: number;
+  maxSessions?: number;
   sseAdmissionCaps?: SseAdmissionCaps;
   daemonLog?: DaemonLogger;
 }

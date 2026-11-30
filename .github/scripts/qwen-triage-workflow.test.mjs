@@ -780,28 +780,31 @@ describe('qwen-triage: runner routing under token isolation', () => {
     assert.doesNotMatch(runsOn, /event_name/);
   });
 
-  it('keeps the authorize gate itself on the same-repo guard', () => {
-    // authorize IS the permission check (and loads CI_BOT_PAT); it cannot
-    // route on its own output and must not widen to association-based trust.
+  it('keeps the authorize gate itself on same-repo or API-verified write permission', () => {
+    // authorize IS the permission check (and loads CI_BOT_PAT); it may admit
+    // fork PRs only when precheck-pr verified admin/maintain/write via the
+    // collaborators permission API, never on association strings alone.
     assert.match(
       authorizeRunsOn,
       /head\.repo\.full_name == github\.repository/,
     );
+    assert.match(
+      authorizeRunsOn,
+      /needs\.precheck-pr\.outputs\.verified_write_permission == 'true'/,
+    );
     assert.doesNotMatch(authorizeRunsOn, /author_association/);
-    assert.doesNotMatch(authorizeRunsOn, /needs\./);
   });
 
-  it('routes the payload-less command triggers to ECS and keeps the gate hardened', () => {
+  it('routes the payload-less command triggers and write-access fork PRs to ECS and keeps the gate hardened', () => {
     // Same fix as qwen-code-pr-review.yml's authorize: issue_comment
-    // (/triage, /tmux, /verify) and workflow_dispatch carry no
-    // github.event.pull_request payload, so the same-repo guard alone fell
-    // through to ubuntu-latest for every command. Route them to the pool,
-    // keeping the hosted fallback and the kill switch.
+    // (/triage, /tmux, /verify), workflow_dispatch, and API-verified
+    // write-access fork PRs route to the ECS pool while keeping the hosted
+    // fallback and the kill switch.
     // Exact pin, not substrings: a regrouping that defeats the repo guard or
     // the kill switch must red this, like the review-workflow gate pin.
     assert.equal(
       authorizeRunsOn,
-      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && ((github.event.pull_request && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'issue_comment' || github.event_name == 'workflow_dispatch')) && fromJSON('[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]') || fromJSON('[\"ubuntu-latest\"]') }}",
+      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && ((github.event.pull_request && (github.event.pull_request.head.repo.full_name == github.repository || needs.precheck-pr.outputs.verified_write_permission == 'true')) || github.event_name == 'issue_comment' || github.event_name == 'workflow_dispatch')) && fromJSON('[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]') || fromJSON('[\"ubuntu-latest\"]') }}",
     );
     // The gate stays checkout-free and splices no event value into a shell
     // (everything arrives through env:). Pin the step inventory too, so a new
@@ -3345,11 +3348,12 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
     // plus its -k 30 600 cap; add the OID pin and the post-gate reset)
     // + misc ~5m + deepen history ≤ 3m + java toolchain/repo/modules
     // ≤ ~20m (Java diffs only, each download and mvn install capped)
-    // ≈ 203m — the job limit must stay comfortably above the sum or the
-    // container is killed mid-run and the ship-what-ran path is bypassed
-    // (see the budget comment).
+    // + webkit deps/binary ≤ ~10m (packages/web-shell/ diffs only, both
+    // capped at 300s) ≈ 213m — the job limit must stay comfortably above
+    // the sum or the container is killed mid-run and the ship-what-ran
+    // path is bypassed (see the budget comment).
     assert.ok(
-      verifyJob['timeout-minutes'] >= 213,
+      verifyJob['timeout-minutes'] >= 223,
       `timeout-minutes must cover the gate budget (got ${verifyJob['timeout-minutes']})`,
     );
   });

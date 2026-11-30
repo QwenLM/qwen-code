@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeStageStore.PullerClaim;
 import com.alibaba.qwen.code.runtimebroker.RuntimeStageStore.StageBatchRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeStageStore.StageOutcome;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.BindingContext;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 
@@ -38,7 +39,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.immutableMap;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapFailure;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.notFound;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.requireOpen;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.requireSameSession;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unavailable;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unwrap;
@@ -167,6 +170,16 @@ final class RuntimeObservationCoordinator {
 
     CompletionStage<SessionContext> requireOrAdoptReadySession(
             String harnessSessionId, String runtimeSessionId) {
+        return resolveReadySession(harnessSessionId, runtimeSessionId, true);
+    }
+
+    CompletionStage<SessionContext> requireRequestSession(
+            String harnessSessionId, String runtimeSessionId) {
+        return resolveReadySession(harnessSessionId, runtimeSessionId, false);
+    }
+
+    private CompletionStage<SessionContext> resolveReadySession(
+            String harnessSessionId, String runtimeSessionId, boolean observation) {
         String harnessId = BrokerValues.requireHarnessSessionId(harnessSessionId, "harnessSessionId");
         String runtimeId = BrokerValues.requireRuntimeSessionId(runtimeSessionId, "runtimeSessionId");
         if (bindingRegistry.session(runtimeId) != null) {
@@ -174,18 +187,32 @@ final class RuntimeObservationCoordinator {
         }
         return bindingRegistry.persistedSession(harnessId, runtimeId)
                 .thenCompose(saved -> {
+                    RuntimeBindingRecord binding = bindingRepository.findById(saved.getBindingId());
+                    if (!observation && !isExternalFilesBinding(binding)) {
+                        throw notFound("runtime_session_not_found",
+                                "Runtime Session is not active in this Broker process");
+                    }
                     if (saved.getState() != RuntimeSessionRecord.State.READY) {
                         throw conflict("runtime_session_not_ready", "Runtime Session is not ready");
                     }
-                    RuntimeBindingRecord binding = bindingRepository.findById(saved.getBindingId());
                     if (binding == null || binding.getGeneration() != saved.getRuntimeGeneration()
                             || (binding.getState() != RuntimeBindingRecord.State.READY
                                     && binding.getState() != RuntimeBindingRecord.State.DRAINING)) {
                         throw conflict("runtime_admission_closed", "Runtime generation is no longer live");
                     }
-                    return ensureLiveBinding(binding).thenCompose(live -> adoptSession(saved, live));
+                    return ensureLiveBinding(binding).thenCompose(live -> adoptSession(saved, live, observation));
                 })
                 .thenCompose(ignored -> bindingRegistry.requireReadySession(harnessId, runtimeId));
+    }
+
+    static boolean isExternalFilesBinding(RuntimeBindingRecord binding) {
+        return binding != null && WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
+                && WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(binding.getRequest().getScope().getCapabilityDigest());
+    }
+
+    CompletionStage<SessionContext> adoptExternalFileRelease(RuntimeSessionRecord saved, RuntimeBindingRecord binding) {
+        // The binding must be locally attested before the release path can use it.
+        return ensureLiveBinding(binding).thenCompose(live -> adoptSession(saved, live, false));
     }
 
     CompletionStage<Map<String, Object>> installPublisher(
@@ -342,18 +369,29 @@ final class RuntimeObservationCoordinator {
     }
 
     private CompletionStage<SessionContext> adoptSession(
-            RuntimeSessionRecord saved, BindingContext live) {
+            RuntimeSessionRecord saved, BindingContext live, boolean scanExecutions) {
         CompletableFuture<SessionContext> adopted = new CompletableFuture<>();
         CompletableFuture<SessionContext> existing = bindingRegistry.registerSession(
                 saved.getRuntimeSessionId(), adopted);
         if (existing != null) {
-            return existing;
+            return existing.thenApply(context -> {
+                requireSameSession(context.session(), saved.getSession());
+                if (!context.binding().sameIdentity(live.record())) {
+                    throw conflict("runtime_session_conflict", "Runtime Session binding differs");
+                }
+                return context;
+            });
         }
-        safeStage(() -> executionRecovery.scanExecutions(
-                new SessionContext(saved.getSession(), live.record(), live.lease()), saved, null))
-                .whenComplete((context, error) -> {
+        SessionContext context = new SessionContext(saved.getSession(), live.record(), live.lease());
+        if (!scanExecutions) {
+            // A routine request attaches a route; dispatch and reconciliation still own execution state.
+            adopted.complete(context);
+            return adopted;
+        }
+        safeStage(() -> executionRecovery.scanExecutions(context, saved, null))
+                .whenComplete((scanned, error) -> {
                     if (error == null) {
-                        adopted.complete(context);
+                        adopted.complete(scanned);
                     } else {
                         bindingRegistry.removeSession(saved.getRuntimeSessionId(), adopted);
                         adopted.completeExceptionally(unwrap(error));
