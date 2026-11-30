@@ -15953,13 +15953,12 @@ describe('verify-pr database recipe', () => {
   const databasePath = '.qwen/skills/verify-pr/references/database.md';
 
   // In the verify lane, qwen-triage.yml checks out refs/pull/<n>/merge and
-  // replaces .qwen with `git archive HEAD^1 -- .qwen`. When HEAD^2 exists,
-  // HEAD^2:<rel> differs from HEAD^1:<rel>, and disk matches HEAD^1:<rel>
-  // (the exact base-pinned verify state, even when main also edited <rel> so
-  // HEAD:<rel> differs from HEAD^2:<rel>), return the merged HEAD:<rel> blob
-  // (falling back to HEAD^2:<rel>). Normal checkouts, developer merges of main
-  // (where HEAD:<rel> equals the feature branch), uncommitted edits and
-  // working-tree mutations always read the checked-out or merged tree accurately.
+  // replaces the entire .qwen tree with `git archive HEAD^1 -- .qwen`. Only
+  // when that whole-.qwen base-pinned state holds (HEAD^2 exists, HEAD differs
+  // from HEAD^1 under .qwen, the entire working-tree .qwen matches HEAD^1 with
+  // no untracked files) do we read HEAD:<rel>. Deleting or mutating individual
+  // files on a merge checkout (e.g. removing database.md while SKILL.md stays
+  // at HEAD) does not match HEAD^1 across .qwen and therefore reads disk.
   const gitShow = (rev, rel) => {
     try {
       return execFileSync('git', ['show', `${rev}:${rel}`], {
@@ -15970,15 +15969,37 @@ describe('verify-pr database recipe', () => {
       return null;
     }
   };
+  const isVerifyLaneBasePinnedQwen = () => {
+    const hasSecondParent =
+      spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD^2'], {
+        stdio: 'ignore',
+      }).status === 0;
+    if (!hasSecondParent) return false;
+    const prChangedQwen =
+      spawnSync('git', ['diff', '--quiet', 'HEAD^1', 'HEAD', '--', '.qwen'], {
+        stdio: 'ignore',
+      }).status === 1;
+    if (!prChangedQwen) return false;
+    const diskMatchesBaseQwen =
+      spawnSync('git', ['diff', '--quiet', 'HEAD^1', '--', '.qwen'], {
+        stdio: 'ignore',
+      }).status === 0;
+    if (!diskMatchesBaseQwen) return false;
+    const untrackedQwen = spawnSync(
+      'git',
+      ['ls-files', '--others', '--exclude-standard', '--', '.qwen'],
+      { encoding: 'utf8' },
+    );
+    return untrackedQwen.status === 0 && untrackedQwen.stdout.trim() === '';
+  };
   const readPrDoc = (rel) => {
-    const onDisk = existsSync(rel) ? readFileSync(rel, 'utf8') : null;
-    const prBlob = gitShow('HEAD^2', rel);
-    if (prBlob !== null) {
-      const baseBlob = gitShow('HEAD^1', rel);
-      if (baseBlob !== prBlob && onDisk === baseBlob) {
-        return gitShow('HEAD', rel) ?? prBlob;
+    if (isVerifyLaneBasePinnedQwen()) {
+      const merged = gitShow('HEAD', rel);
+      if (merged !== null) {
+        return merged;
       }
     }
+    const onDisk = existsSync(rel) ? readFileSync(rel, 'utf8') : null;
     expect(onDisk, `expected ${rel} to exist`).not.toBeNull();
     return onDisk;
   };
@@ -16470,7 +16491,14 @@ describe('verify-pr database recipe', () => {
     );
     expect(databaseFlat).toContain('performance_schema.data_lock_waits');
     expect(databaseFlat).toContain('CREATE`/`DROP DATABASE');
-    expect(databaseFlat).toContain('qwen.o4.required=true');
+    const o4RequiredMentions = [
+      ...new Set(
+        [...databaseFlat.matchAll(/qwen\.o4\.required=[a-z]+/g)].map(
+          (m) => m[0],
+        ),
+      ),
+    ];
+    expect(o4RequiredMentions).toEqual(['qwen.o4.required=true']);
     for (const opt of [
       'allowPublicKeyRetrieval',
       'useSSL',
@@ -16490,6 +16518,18 @@ describe('verify-pr database recipe', () => {
     );
     expect(databaseFlat).toContain('HostedRecoveryWedgeGate');
     expect(databaseFlat).toContain('EventTransportMultiNodeGate');
+    expect(databaseFlat).not.toContain(
+      '`-Dmysql.password` (hard-asserted by `HostedRecoveryWedgeGate`)',
+    );
+    expect(databaseFlat).not.toContain(
+      '`-Dmysql.password` (hard-asserted in `EventTransportMultiNodeGate`',
+    );
+    expect(databaseFlat).toContain(
+      'and `-Dmysql.user` (hard-asserted by `HostedRecoveryWedgeGate`), plus `-Dmysql.password` (defaults to `""` and fails later at MySQL authentication if omitted)',
+    );
+    expect(databaseFlat).toContain(
+      'and `-Dmysql.user` (hard-asserted alongside `qwen.cli.entry` and `qwen.gate.rocketmq.*` in `EventTransportMultiNodeGate` `@BeforeAll` — hard-fails rather than skipping), plus `-Dmysql.password` (not asserted in `@BeforeAll`; fails later at MySQL authentication if omitted)',
+    );
     expect(databaseFlat).toContain('ships no Node runtime');
     expect(databaseFlat).toContain(
       'check-failsafe-reports.js o4-mysql packages/managed-agent-server',
@@ -16548,6 +16588,120 @@ describe('verify-pr database recipe', () => {
     ]) {
       expect(databaseFlat).toContain(`-P${profile}`);
       expect(verificationPom).toContain(`<id>${profile}</id>`);
+    }
+  });
+
+  it('executes extracted workload seed-guard and teardown volume/network cleanup against a recording docker stub', () => {
+    if (process.platform === 'win32') return;
+    const { raw: databaseRaw } = readDatabaseRecipe();
+    const shellBlocks = extractFencedBlocks(databaseRaw)
+      .filter((f) => f.lang === 'bash' || f.lang === 'sh')
+      .map((f) => f.body);
+    const workloadBlock = shellBlocks.find(
+      (b) => b.includes('mvn -o ') && b.includes('failsafe:integration-test'),
+    );
+    const teardownBlock = shellBlocks.find(
+      (b) =>
+        b.includes('source "$STATE_FILE"') &&
+        b.includes('docker network rm "$NET"'),
+    );
+    expect(workloadBlock).toBeDefined();
+    expect(teardownBlock).toBeDefined();
+
+    const dir = mkdtempSync(join(tmpdir(), 'verify-db-recipe-'));
+    try {
+      const binDir = join(dir, 'bin');
+      const logFile = join(dir, 'docker.log');
+      const failFlag = join(dir, 'fail-volume-rm');
+      const m2Dir = join(dir, 'unseeded-m2');
+      const treeDir = join(dir, 'tree');
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(m2Dir, { recursive: true });
+      mkdirSync(treeDir, { recursive: true });
+
+      const stubDocker = join(binDir, 'docker');
+      writeFileSync(
+        stubDocker,
+        `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> ${JSON.stringify(logFile)}
+if [ "\${1:-}" = "volume" ] && [ "\${2:-}" = "rm" ] && [ -f ${JSON.stringify(failFlag)} ]; then
+  exit 1
+fi
+exit 0
+`,
+        'utf8',
+      );
+      chmodSync(stubDocker, 0o755);
+
+      const envBase = {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      };
+
+      // Workload block must refuse an unseeded ARM_M2 lacking seed.json
+      // before invoking docker (kills m25).
+      const unseededState = join(dir, 'unseeded.env');
+      writeFileSync(
+        unseededState,
+        [
+          'NET=net1',
+          `ARM_M2=${m2Dir}`,
+          'DB_HOST=db1',
+          'DB_HOST_1=db1',
+          'DB_PASSWORD=p',
+          'QWEN_DB_PASSWORD=q',
+          'QWEN_O4_MYSQL_PASSWORD=o',
+        ].join('\n') + '\n',
+        'utf8',
+      );
+      const workRes = spawnSync('bash', ['-c', workloadBlock], {
+        env: { ...envBase, STATE_FILE: unseededState, ARM_TREE: treeDir },
+        encoding: 'utf8',
+      });
+      expect(workRes.status).toBe(2);
+      expect(workRes.stderr).toContain('Refusing unseeded ARM_M2');
+      expect(existsSync(logFile)).toBe(false);
+
+      // Teardown block must actually invoke docker rm, docker volume rm for
+      // every volume, docker network rm, and remove STATE_FILE (kills m23).
+      const tdState = join(dir, 'td.env');
+      writeFileSync(
+        tdState,
+        ['NET=net1', 'CONTAINERS=( c1 c2 )', 'VOLUMES=( v1 v2 )'].join('\n') +
+          '\n',
+        'utf8',
+      );
+      const tdRes = spawnSync('bash', ['-c', teardownBlock], {
+        env: { ...envBase, STATE_FILE: tdState },
+        encoding: 'utf8',
+      });
+      expect(tdRes.status, tdRes.stderr).toBe(0);
+      expect(existsSync(tdState)).toBe(false);
+      const calls = readFileSync(logFile, 'utf8').trim().split('\n');
+      expect(calls).toContain('rm -f c1');
+      expect(calls).toContain('rm -f c2');
+      expect(calls).toContain('volume rm v1');
+      expect(calls).toContain('volume rm v2');
+      expect(calls).toContain('network rm net1');
+
+      // When docker volume rm fails, teardown must exit non-zero and keep
+      // STATE_FILE so the operator can retry.
+      const tdFailState = join(dir, 'td-fail.env');
+      writeFileSync(
+        tdFailState,
+        ['NET=net2', 'CONTAINERS=( c3 )', 'VOLUMES=( v3 )'].join('\n') + '\n',
+        'utf8',
+      );
+      writeFileSync(failFlag, '1', 'utf8');
+      const tdFailRes = spawnSync('bash', ['-c', teardownBlock], {
+        env: { ...envBase, STATE_FILE: tdFailState },
+        encoding: 'utf8',
+      });
+      expect(tdFailRes.status).toBe(1);
+      expect(existsSync(tdFailState)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
