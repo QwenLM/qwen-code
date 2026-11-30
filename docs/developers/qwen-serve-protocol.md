@@ -2954,13 +2954,13 @@ workspaceCwd, label, status, startTime, endTime?, runtimeMs, byPerson,
 waitingForInput }`, where `id` is the completion's task id, `sessionId` and
 `workspaceCwd` name the target, and `status` changes from `running` to
 `completed`, `failed`, or `cancelled`. An entry may instead carry `remote:
-{ hostId, runId, target }`: an Agent Collaboration run this session's model
-started on another runtime, listed from its first publish and settled by its
-outcome (`offline`, a Host that went away, as `failed`). Its `sessionId` is the
-agent's native session on that Host and `workspaceCwd` the source session's own
-workspace, so `target` says whether this daemon can open it; it is `remote`
-today, and `local` is reserved for a target this daemon can open as any send
-does.
+{ hostId, runId, target: "remote" }`: an Agent Collaboration run this
+session's model started on another runtime, listed from its first publish and
+settled by its outcome (`offline`, a Host that went away, as `failed`). Its
+`sessionId` is the agent's native session on that Host and `workspaceCwd` the
+source session's own workspace, so such an entry is not a session this daemon
+can open or address, whatever `workspaceCwd` says; `target` marks it so and is
+`"remote"` for every entry listed today.
 
 A 30-minute observation timeout
 produces `failed` and pauses while `waitingForInput` indicates a pending

@@ -87,9 +87,6 @@ function taskLabel(task: ComposerChipTask): string {
     case 'monitor':
       return task.description;
     case 'session':
-      // A remote run's target is a hidden native session id; its label is
-      // the agent's name, which is what the reader recognises.
-      return task.label || task.sessionId.slice(0, 8);
     case 'agent':
     case 'workflow':
       return task.label;
@@ -262,12 +259,15 @@ export const ComposerTaskChips = forwardRef<
   if (groups.length === 0 && !showScheduledChip) return null;
 
   const selectTask = (task: ComposerChipTask, toggle = false) => {
-    chipRefs.current.get(task.kind)?.focus({ preventScroll: true });
     setOpenKind(null);
     // A run on another runtime is listed for its state only: its target is a
     // session only that runtime can address, so activating it would mount a
     // panel this browser cannot fill.
-    if (task.kind === 'session' && task.remote?.target === 'remote') return;
+    if (task.kind === 'session' && task.remote?.target === 'remote') {
+      onReturnToInput?.();
+      return;
+    }
+    chipRefs.current.get(task.kind)?.focus({ preventScroll: true });
     if (toggle) {
       onSelectTask(task, true);
     } else {

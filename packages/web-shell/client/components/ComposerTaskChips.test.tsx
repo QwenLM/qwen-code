@@ -217,7 +217,7 @@ describe('ComposerTaskChips', () => {
     };
     // Two sessions, so the chip opens the list both rows are picked from.
     const other = sent('kid-1');
-    const { onSelectTask } = render([other, run]);
+    const { onSelectTask, onReturnToInput } = render([other, run]);
     expect(chips().map((chip) => chip.textContent)).toEqual([
       '2 other sessions',
     ]);
@@ -237,10 +237,15 @@ describe('ComposerTaskChips', () => {
     act(() => rows()[0]!.click());
     expect(onSelectTask).toHaveBeenCalledWith(other);
 
-    // The remote row stays inert: its target lives on a Host.
+    // The remote row stays inert: its target lives on a Host. The list still
+    // closes, and the composer takes the focus the row could not use.
     act(() => chips()[0].click());
     act(() => rows()[1]!.click());
     expect(onSelectTask).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('[data-testid="composer-task-list"]'),
+    ).toBeNull();
+    expect(onReturnToInput).toHaveBeenCalledOnce();
   });
 
   it('lists the tasks of a chip that stands for several, and opens the picked one', () => {
