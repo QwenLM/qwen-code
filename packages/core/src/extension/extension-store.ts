@@ -437,6 +437,18 @@ function findLegacyRules(
   );
 }
 
+/**
+ * How far a policy carries its name into the V1 enablement projection: 2 for
+ * an installed primary, 1 for a declaration, 0 for a versioned slot that
+ * cannot express the name's legacy rules. Only a policy ranking above 0 may
+ * consume the legacy projection remainder, so a workspace-scoped install with
+ * no primary keeps the name's preserved rules for a later primary install.
+ */
+function policyRepresentationRank(policy: ExtensionPolicy): number {
+  if (policy.versionSlot) return 0;
+  return policy.declarationOnly ? 1 : 2;
+}
+
 export function isExtensionVersionSlot(value: unknown): value is string {
   return (
     typeof value === 'string' &&
@@ -2347,19 +2359,19 @@ export class ExtensionStore {
     if (policy.versionSlot) {
       releaseWorkspaceReplacements(snapshot, id, workspace, false);
     } else {
-      const selected = this.getWorkspaceExtensionId(
-        snapshot,
-        policy.name,
-        workspacePath,
+      // A matching legacy rule still counts as an override once the primary is
+      // cleared, so the single selected id resolves back to the primary
+      // itself. Scan the same-name slots for the one this workspace runs.
+      const enabledSlot = Object.entries(snapshot.extensions).find(
+        ([otherId, other]) =>
+          otherId !== id &&
+          other.versionSlot &&
+          !other.declarationOnly &&
+          other.name.toLowerCase() === policy.name.toLowerCase() &&
+          this.getActivation(snapshot, otherId, other.name, workspacePath)
+            .effective === 'enabled',
       );
-      const slot = selected ? snapshot.extensions[selected] : undefined;
-      if (
-        selected &&
-        slot?.versionSlot &&
-        slot.workspaceOverrides[workspace] === 'enabled'
-      ) {
-        displacePrimary(policy, workspace, selected);
-      }
+      if (enabledSlot) displacePrimary(policy, workspace, enabledSlot[0]);
     }
   }
 
@@ -2576,9 +2588,9 @@ export class ExtensionStore {
   ): AllExtensionsEnablementConfig {
     const projection = Object.create(null) as AllExtensionsEnablementConfig;
     const representedNames = new Set(
-      Object.values(snapshot.extensions).map((policy) =>
-        policy.name.toLowerCase(),
-      ),
+      Object.values(snapshot.extensions)
+        .filter((policy) => policyRepresentationRank(policy) > 0)
+        .map((policy) => policy.name.toLowerCase()),
     );
     for (const [name, config] of Object.entries(
       snapshot.legacyProjectionRemainder ?? {},
@@ -2599,7 +2611,9 @@ export class ExtensionStore {
     const projectedNames = new Set<string>();
     for (const policy of orderedPolicies) {
       const lower = policy.name.toLowerCase();
-      if (projectedNames.has(lower)) continue;
+      if (projectedNames.has(lower) || policyRepresentationRank(policy) === 0) {
+        continue;
+      }
       projectedNames.add(lower);
       const overrides: string[] = [];
       if (policy.defaultActivation === 'disabled') overrides.push('!/*');
@@ -2626,9 +2640,9 @@ export class ExtensionStore {
     legacy: AllExtensionsEnablementConfig,
   ): boolean {
     const representedNames = new Set(
-      Object.values(snapshot.extensions).map((policy) =>
-        policy.name.toLowerCase(),
-      ),
+      Object.values(snapshot.extensions)
+        .filter((policy) => policyRepresentationRank(policy) > 0)
+        .map((policy) => policy.name.toLowerCase()),
     );
     const remainder = Object.create(null) as AllExtensionsEnablementConfig;
     for (const [name, config] of Object.entries(legacy)) {

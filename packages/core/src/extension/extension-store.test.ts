@@ -885,6 +885,41 @@ describe('ExtensionStore', () => {
     expect(await readProjection()).toEqual(projection);
   });
 
+  it('keeps preserved legacy rules for a later primary when only a slot installs', async () => {
+    const { store } = newStore('bb'.repeat(32), 'trigger');
+    const preserved = { demo: rules('/work/'), unrelated };
+    await writeProjection(preserved);
+    const declared = await store.setDefaultActivations(
+      [{ id: 'bc'.repeat(32), name: 'trigger' }],
+      'enabled',
+    );
+    // A later, non-importing initialization leaves the slot-only name in the
+    // remainder instead of folding it into a policy that cannot hold it.
+    const remainder = await store.ensureInitialized([]);
+    expect(remainder.legacyProjectionRemainder).toEqual(preserved);
+
+    const slot = { id: 'be'.repeat(32), name: 'demo' };
+    const installed = await install(store, slot, {
+      versionSlot: '2.0.0',
+      destinationDirectory: store.resolveVersionedDirectory(slot.name, '2.0.0'),
+      initialActivation: {
+        scope: 'workspace',
+        workspacePath: workspacePath('a'),
+      },
+    });
+    expect(installed.legacyProjectionRemainder).toEqual(preserved);
+    expect(await readProjection()).toEqual(preserved);
+    expect(declared.generation).toBeLessThan(installed.generation);
+
+    const primary = { id: 'bf'.repeat(32), name: 'demo' };
+    const promoted = await install(store, primary);
+    expect(promoted.extensions[primary.id]).toMatchObject({
+      name: 'demo',
+      legacyPathRules: ['/work/'],
+    });
+    expect(promoted.legacyProjectionRemainder).toEqual({ unrelated });
+  });
+
   it('imports legacy rules case-insensitively for a batch declaration', async () => {
     const { store, identity } = newStore('c0'.repeat(32), 'declared');
     await writeProjection({ Declared: rules('!/legacy/*') });
@@ -1332,6 +1367,44 @@ describe('ExtensionStore', () => {
       store.getActivation(cleared.snapshot, primary.id, primary.name, b)
         .effective,
     ).toBe('enabled');
+  });
+
+  it('keeps the slot selected when clearing a primary a legacy rule matched', async () => {
+    const store = makeStore();
+    const slot = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
+    const primary = { id: 'a'.repeat(64), name: 'demo' };
+    const a = workspacePath('a');
+    await store.ensureInitialized([primary]);
+    await install(store, slot, {
+      versionSlot: slot.versionSlot,
+      destinationDirectory: store.resolveVersionedDirectory(
+        slot.name,
+        slot.versionSlot,
+      ),
+      initialActivation: { scope: 'workspace', workspacePath: a },
+    });
+    // The ordinary shape after a user-scope enable: a home-rooted rule on the
+    // primary that matches this workspace.
+    const enabled = await store.setLegacyPathActivation(
+      primary,
+      '/',
+      'enabled',
+    );
+    expect(
+      store.getActivation(enabled, primary.id, primary.name, a).effective,
+    ).toBe('disabled');
+
+    const cleared = await store.clearWorkspaceActivation(primary, a);
+
+    expect(cleared.extensions[primary.id]?.workspaceOverrides[a]).toBe(
+      'disabled',
+    );
+    expect(store.getActivation(cleared, slot.id, slot.name, a).effective).toBe(
+      'enabled',
+    );
+    expect(store.getWorkspaceExtensionId(cleared, primary.name, a)).toBe(
+      slot.id,
+    );
   });
 
   it('deletes a stored Git credential only after reclaiming its slot', async () => {

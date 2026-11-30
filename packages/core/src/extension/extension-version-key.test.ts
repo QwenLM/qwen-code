@@ -133,6 +133,18 @@ describe('extension-version-key', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
+    'skips a symlink cycle the copy step would also skip',
+    async () => {
+      const source = await makeTempDir();
+      await fs.writeFile(path.join(source, 'README.md'), 'demo');
+      await fs.symlink('loop', path.join(source, 'loop'));
+      await expect(computeDirectoryContentHash(source)).resolves.toMatch(
+        /^[a-f0-9]{64}$/,
+      );
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'distinguishes executable files and empty directories in copied sources',
     async () => {
       const source = await makeTempDir();

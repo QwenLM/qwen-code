@@ -64,9 +64,13 @@ export async function computeDirectoryContentHash(
       }
       const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
       if (skipSymlinks && entry.isSymbolicLink()) continue;
+      // copyExtension skips any entry it cannot stat, so the hash skips the
+      // same entries: an unresolvable link must not fail the install alone.
       const stats = entry.isSymbolicLink()
         ? await fsp.stat(fullPath).catch((error: NodeJS.ErrnoException) => {
-            if (error.code === 'ENOENT') return undefined;
+            if (error.code === 'ENOENT' || error.code === 'ELOOP') {
+              return undefined;
+            }
             throw error;
           })
         : entry;
