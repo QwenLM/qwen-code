@@ -70,6 +70,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.attachment;
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.attachmentsOf;
@@ -112,12 +113,18 @@ class HostedPublicWorkspaceIT {
     private IsolatedManagedSchemaMySqlTestDatabase poolDatabase;
     private ServletWebServerApplicationContext pullReplica;
     private HostedEventStreamRelay pullSuccessorRelay;
+    private HostedEventStreamRelay pullPredecessorRelay;
     private boolean pullQuestion;
     private boolean dropPullClaim;
     // B polls without being in Java's pool configuration, so only its poll reaches it.
     private boolean pullOutOfPool;
     private final AtomicReference<JsonNode> firstPullClaim = new AtomicReference<>();
     private final AtomicReference<JsonNode> reofferedPullClaim = new AtomicReference<>();
+    private final List<String> directPullSessionCalls = new CopyOnWriteArrayList<>();
+    private final AtomicReference<String> lostCancelPoll = new AtomicReference<>();
+    private final AtomicReference<String> lostCancelReply = new AtomicReference<>();
+    private final CountDownLatch cancelReplyRetried = new CountDownLatch(1);
+    private volatile String pullCancelTurn;
     private final AtomicReference<HttpRequest> predecessorCommit = new AtomicReference<>();
     private JdbcTemplate jdbc;
     private int port;
@@ -353,6 +360,10 @@ class HostedPublicWorkspaceIT {
         var original = placements.get(tenant, session);
         var parked = parkedAction.get();
         assertThat(original.instanceId()).isEqualTo("pool-a");
+        String eventsRoute = route + "/events";
+        long cursor = publicEvents(port, eventsRoute, 0, event -> turn.equals(event.path("turn_id").asText()))
+                .getLast().path("sequence").asLong();
+        assertThat(cursor).isPositive();
 
         String actionRoute = route + "/actions/" + parked.actionId();
         JsonNode action = request("GET", actionRoute, null, null, "actor", 200);
@@ -371,12 +382,22 @@ class HostedPublicWorkspaceIT {
         var successor = placements.get(tenant, session);
         assertThat(successor.instanceId()).isEqualTo("pool-b");
         assertThat(successor.epoch()).isEqualTo(original.epoch() + 1);
+        var resumed = publicEvents(replicaPort, eventsRoute, cursor, event -> event.path("terminal").asBoolean());
+        var terminal = resumed.getLast();
+        assertThat(terminal.path("type").asText()).isEqualTo("turn.completed");
+        assertThat(terminal.path("turn_id").asText()).isEqualTo(turn);
+        assertThat(resumed).extracting(event -> event.path("sequence").asLong()).containsExactlyElementsOf(
+                jdbc.queryForList("SELECT sequence_id FROM ma_public_event WHERE tenant_id = ? AND session_id = ?"
+                        + " AND sequence_id > ? AND sequence_id <= ? ORDER BY sequence_id",
+                        Long.class, tenant, session, cursor, terminal.path("sequence").asLong()));
+        assertThat(modelRequests).hasSize(2);
         assertThat(jdbc.queryForObject("SELECT is_harness_pull_held FROM ma_session WHERE tenant_id = ?"
                 + " AND session_id = ?", Integer.class, tenant, session)).isEqualTo(1);
         JsonNode claim = firstPullClaim.get();
         assertThat(claim).as("a claim for the poller Java was never configured with").isNotNull();
         assertThat(claim.path("placementEpoch").asLong()).isEqualTo(successor.epoch());
         assertThat(reofferedPullClaim.get()).as("a fresh poll recovered the lost reply").isNotNull();
+        assertThat(reofferedPullClaim.get().path("placementEpoch")).isEqualTo(claim.path("placementEpoch"));
         assertThat(reofferedPullClaim.get().path("reservedUntil")).isEqualTo(claim.path("reservedUntil"));
         // Java has no address for B: the decision and the Turn's events travelled through its poll.
         var items = jdbc.queryForList("SELECT method, path, state, reply_status FROM ma_harness_request"
@@ -391,23 +412,66 @@ class HostedPublicWorkspaceIT {
                 assertThat(request(replicaPort, "POST", "/api/agent/web-shell/v1/transcript/query", Map.of("sessionId", session),
                         null, "actor", 200).toString()).contains("G0_USER_QUESTION_DONE"));
 
-        // A later Turn's cancel reaches B through its poll; its pusher ingests the terminal.
+        // Drop a cancel before it reaches B, then drop B's reply to the retried cancel.
         int beforeCancel = modelRequests.size();
         String heldTurn = request("POST", route + "/events", Map.of("type", "agent.session.input.message",
                 "input", List.of(Map.of("type", "input_text", "text", "G0_CANCEL"))),
                 "channel-cancel-turn", "actor", 202).path("turn_id").asText();
+        pullCancelTurn = heldTurn;
         await().atMost(Duration.ofSeconds(60)).until(() -> modelRequests.size() > beforeCancel);
         request("POST", route + "/events", Map.of("type", "agent.session.cancel", "turn_id", heldTurn),
                 "channel-cancel", "actor", 202);
-        await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> assertThat(jdbc.queryForObject(
-                "SELECT status FROM ma_turn WHERE session_id = ? AND turn_id = ?", String.class, session, heldTurn))
-                .isEqualTo("CANCELLED"));
+        await().atMost(Duration.ofSeconds(35)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            assertThat(lostCancelPoll.get()).isNotNull();
+            assertThat(lostCancelReply.get()).isNotNull().isNotEqualTo(lostCancelPoll.get());
+            assertThat(cancelReplyRetried.getCount()).isZero();
+            assertThat(turnStatus(session, heldTurn)).isEqualTo("CANCELLED");
+        });
         heldReply.countDown();
         heldReply = new CountDownLatch(1);
         assertThat(placements.get(tenant, session).instanceId()).isEqualTo("pool-b");
-        assertThat(jdbc.queryForList("SELECT path FROM ma_harness_request WHERE tenant_id = ? AND session_id = ?",
-                String.class, tenant, session)).anySatisfy(path -> assertThat(path).endsWith("/cancel"));
+        assertThat(jdbc.queryForList("SELECT event_type FROM ma_public_event WHERE tenant_id = ? AND session_id = ?"
+                + " AND turn_id = ? AND event_type IN ('turn.completed', 'turn.failed', 'turn.cancelled')",
+                String.class, tenant, session, heldTurn)).containsExactly("turn.cancelled");
+        assertThat(jdbc.queryForList("SELECT request_id FROM ma_harness_request WHERE tenant_id = ?"
+                + " AND session_id = ? AND request_id IN (?, ?) AND reply_status IS NULL",
+                String.class, tenant, session, lostCancelPoll.get(), lostCancelReply.get()))
+                .containsExactlyInAnyOrder(lostCancelPoll.get(), lostCancelReply.get());
+        assertThat(directPullSessionCalls).isEmpty();
+        assertThat(pullSuccessorRelay.eventStreams()).isZero();
+        assertThat(pullPredecessorRelay.faults()).isEmpty();
+        assertThat(pullSuccessorRelay.faults()).isEmpty();
         assertThat(modelFailure.get()).isNull();
+    }
+
+    private List<JsonNode> publicEvents(int replica, String route, long cursor, Predicate<JsonNode> stop)
+            throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + replica + route))
+                .timeout(Duration.ofSeconds(20)).header("Accept", "text/event-stream")
+                .header("X-Qwen-Tenant-Id", tenant).header("X-G0-Fixture-Actor", "actor")
+                .header("Last-Event-ID", Long.toString(cursor)).build();
+        var response = http.send(request, HttpResponse.BodyHandlers.ofLines());
+        try (var lines = response.body()) {
+            assertThat(response.statusCode()).isEqualTo(200);
+            var events = new ArrayList<JsonNode>();
+            var iterator = lines.iterator();
+            String id = "";
+            while (iterator.hasNext()) {
+                String line = iterator.next();
+                if (line.startsWith("id:")) {
+                    id = line.substring(3).strip();
+                } else if (line.startsWith("data:")) {
+                    JsonNode event = json.readTree(line.substring(5));
+                    assertThat(event.path("sequence").asText()).isEqualTo(id);
+                    events.add(event);
+                    if (stop.test(event)) {
+                        return events;
+                    }
+                }
+            }
+            throw new AssertionError("Public SSE ended before the expected event: " + events);
+        }
     }
 
     @Test
@@ -2299,15 +2363,29 @@ class HostedPublicWorkspaceIT {
             }
         }
         if (pullQuestion) {
-            pullSuccessorRelay = new HostedEventStreamRelay(poolSuccessorPort, this::waitForPullWriterBeforePushLoad);
+            pullSuccessorRelay = new HostedEventStreamRelay(poolSuccessorPort, pullOutOfPool
+                    ? directPullSessionCalls::add : this::waitForPullWriterBeforePushLoad);
+        }
+        if (pullOutOfPool) {
+            pullPredecessorRelay = new HostedEventStreamRelay(harnessPort, request -> {
+                JsonNode claim = firstPullClaim.get();
+                if (claim != null) {
+                    String sessionPath = "/session/" + claim.path("sessionId").asText();
+                    String path = request.split(" ", 3)[1].split("\\?", 2)[0];
+                    if (path.equals(sessionPath) || path.startsWith(sessionPath + "/")) {
+                        directPullSessionCalls.add(request);
+                    }
+                }
+            });
         }
         if (parkingStore != null) {
             parkingStore.backend(URI.create("http://127.0.0.1:" + port));
         }
-        startSpring(cli, roots, harnessPort);
+        int pushPort = pullPredecessorRelay == null ? harnessPort : pullPredecessorRelay.port();
+        startSpring(cli, roots, pushPort);
         if (pullQuestion) {
             // Both embedded Brokers run on this host and recover the same local Worker.
-            pullReplica = startControlPlane(cli, roots, harnessPort, 0, temporary.resolve("broker"), null);
+            pullReplica = startControlPlane(cli, roots, pushPort, 0, temporary.resolve("broker"), null);
         }
         startHarness(cli, harnessPort, brokerPort);
         if (poolDatabase != null) {
@@ -3350,7 +3428,8 @@ class HostedPublicWorkspaceIT {
                     .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(poll))).build();
             var reply = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
             assertThat(reply.statusCode()).isEqualTo(200);
-            var claims = json.readTree(reply.body()).path("claims");
+            JsonNode payload = json.readTree(reply.body());
+            var claims = payload.path("claims");
             if (successor && !claims.isEmpty()) {
                 assertThat(claims.size()).isEqualTo(1);
                 JsonNode claim = claims.get(0);
@@ -3368,6 +3447,21 @@ class HostedPublicWorkspaceIT {
                     reofferedPullClaim.compareAndSet(null, claim);
                 }
             }
+            if (pullOutOfPool && successor && lostCancelPoll.get() == null) {
+                for (JsonNode item : payload.path("requests")) {
+                    if (item.path("path").asText().endsWith("/cancel")) {
+                        String id = item.path("requestId").asText();
+                        assertThat(jdbc.queryForObject("SELECT state FROM ma_harness_request"
+                                + " WHERE tenant_id = ? AND request_id = ?", String.class, tenant, id))
+                                .isEqualTo("DELIVERED");
+                        assertThat(jdbc.queryForList("SELECT status FROM ma_turn WHERE tenant_id = ?"
+                                + " AND session_id = ? AND status = 'CANCELLING'",
+                                String.class, tenant, item.path("sessionId").asText())).containsExactly("CANCELLING");
+                        lostCancelPoll.set(id);
+                        return;
+                    }
+                }
+            }
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, reply.body().length);
             exchange.getResponseBody().write(reply.body());
@@ -3378,18 +3472,39 @@ class HostedPublicWorkspaceIT {
 
     private void relayWorkReply(HttpExchange exchange) {
         try (exchange) {
+            byte[] body = exchange.getRequestBody().readAllBytes();
+            String path = exchange.getRequestURI().getRawPath();
+            boolean retry = false;
+            if (pullOutOfPool && lostCancelPoll.get() != null) {
+                String id = path.substring(WORK_REPLY.length(), path.length() - ":reply".length());
+                String holderRoute = jdbc.queryForObject("SELECT path FROM ma_harness_request"
+                        + " WHERE tenant_id = ? AND request_id = ?", String.class, tenant, id);
+                if (holderRoute.endsWith("/cancel")) {
+                    assertThat(id).isNotEqualTo(lostCancelPoll.get());
+                    assertThat(json.readTree(body).path("status").asInt()).isEqualTo(204);
+                    if (lostCancelReply.compareAndSet(null, id)) {
+                        return;
+                    }
+                    assertThat(id).isNotEqualTo(lostCancelReply.get());
+                    retry = true;
+                }
+            }
             var reply = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
-                            + exchange.getRequestURI().getRawPath()))
+                            + path))
                     .timeout(Duration.ofSeconds(15))
                     .header("Authorization", exchange.getRequestHeaders().getFirst("Authorization"))
                     .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(exchange.getRequestBody().readAllBytes())).build(),
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build(),
                     HttpResponse.BodyHandlers.ofByteArray());
+            if (retry) {
+                assertThat(reply.statusCode()).isEqualTo(204);
+                cancelReplyRetried.countDown();
+            }
             exchange.sendResponseHeaders(reply.statusCode(), reply.body().length == 0 ? -1 : reply.body().length);
             if (reply.body().length > 0) {
                 exchange.getResponseBody().write(reply.body());
             }
-        } catch (Exception failure) {
+        } catch (Exception | AssertionError failure) {
             modelFailure.compareAndSet(null, failure);
         }
     }
@@ -3399,6 +3514,16 @@ class HostedPublicWorkspaceIT {
         try {
             byte[] body = exchange.getRequestBody().readAllBytes();
             JsonNode fields = body.length == 0 ? json.createObjectNode() : json.readTree(body);
+            if (exchange.getRequestURI().getPath().endsWith("/events:ingest")
+                    && Objects.equals(pullCancelTurn, fields.path("turnId").asText())) {
+                for (JsonNode event : fields.path("events")) {
+                    if ("turn_complete".equals(event.path("type").asText())) {
+                        // Withhold the terminal so Java retries the cancel despite the lost route reply.
+                        assertThat(cancelReplyRetried.await(15, TimeUnit.SECONDS)).isTrue();
+                        break;
+                    }
+                }
+            }
             String records = fields.has("recordBytesBase64")
                     ? new String(Base64.getDecoder().decode(fields.path("recordBytesBase64").asText()), StandardCharsets.UTF_8) : "";
             receipt = shellFault != null && records.lines().anyMatch(line -> {
@@ -3532,6 +3657,9 @@ class HostedPublicWorkspaceIT {
                 } },
                 () -> { if (pullSuccessorRelay != null) {
                     pullSuccessorRelay.close();
+                } },
+                () -> { if (pullPredecessorRelay != null) {
+                    pullPredecessorRelay.close();
                 } },
                 () -> { if (storeRelay != null) {
                     storeRelay.stop(0);

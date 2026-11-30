@@ -10,6 +10,10 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Outcome;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Reply;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.State;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import org.apache.commons.codec.digest.DigestUtils;
@@ -29,6 +33,7 @@ import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -329,9 +334,21 @@ public class HarnessPlacementStoreTest {
         jdbc.update("UPDATE ma_session_head SET journal_revision = 1, committed_sequence = 3, last_commit_digest = ?,"
                 + " activation_epoch = 1, activation_phase = 'released', activation_head_revision = 1"
                 + " WHERE tenant_id = ? AND session_id = ? AND head_kind = 'MANAGED_SESSION'", "a".repeat(64), TENANT, SESSION);
+        var requests = new JdbcHarnessRequestStore(jdbc);
+        var exchange = new Exchange("POST", "/session/" + SESSION + "/cancel", Map.of(), null);
+        tx.executeWithoutResult(status -> requests.enqueue(owner, "delivered", exchange, 60_000));
+        var beforeRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024));
+        assertThat(beforeRelease).hasSize(1);
+        tx.executeWithoutResult(status -> requests.enqueue(owner, "pending", exchange, 60_000));
         var receipt = tx.execute(status -> store.releaseOwnership(TENANT, SESSION, token, release));
         assertThat(receipt.path("state").asText()).isEqualTo("RELEASED");
         assertThat(placements.get(TENANT, SESSION).state()).isEqualTo("RELEASED");
+        var afterRelease = tx.execute(status -> requests.deliver("boot-a", 1, 1024));
+        assertThat(afterRelease).isEmpty();
+        assertThat(tx.<Boolean>execute(status ->
+                requests.reply(TENANT, "delivered", "boot-a", new Reply(200, Map.of(), null)))).isFalse();
+        assertThat(requests.find(TENANT, "delivered")).isEqualTo(new Outcome(State.EXPIRED, true, null));
+        assertThat(requests.find(TENANT, "pending")).isEqualTo(new Outcome(State.EXPIRED, false, null));
         assertThat(tx.<Boolean>execute(status -> placements.quiesce(TENANT, SESSION, owner))).isFalse();
         assertThat(placements.hasUnreleasedOwnership("pod-a", "boot-a")).isFalse();
         assertThat(placements.releaseReceipt(TENANT, SESSION, 1, "release-one")).containsEntry("state", "RELEASED");
