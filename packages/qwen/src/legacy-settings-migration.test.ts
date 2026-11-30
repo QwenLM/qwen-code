@@ -96,6 +96,7 @@ describe('applyLegacySettingsMigration', () => {
       },
       idealab: {
         protocol: 'anthropic',
+        authType: 'api-key',
         baseUrl: 'https://idealab.example.com',
         apiKey: '${IDEALAB_KEY}',
         model: 'claude-sonnet',
@@ -283,6 +284,29 @@ describe('applyLegacySettingsMigration', () => {
     );
     expect(memoryCopy['skills']).toEqual({ enabled: true });
     expect(memoryCopy['output']).toEqual({});
+  });
+
+  it('skips outputLanguage=auto, skips preset statusLine, and sets google-api-key for gemini', () => {
+    const settings: Record<string, unknown> = {
+      modelProviders: {
+        gemini: [{ id: 'gemini-2.5-pro', envKey: 'GEMINI_API_KEY' }],
+      },
+      general: { outputLanguage: 'auto' },
+      ui: {
+        statusLine: { type: 'preset', items: ['model', 'git-branch'] },
+      },
+    };
+
+    expect(applyLegacySettingsMigration(settings, { mode: 'persist' })).toBe(
+      true,
+    );
+    expect(settings['language']).toBeUndefined();
+    expect(settings['statusLine']).toBeUndefined();
+    expect(
+      (settings['providers'] as Record<string, Record<string, unknown>>)[
+        'gemini'
+      ]?.['authType'],
+    ).toBe('google-api-key');
   });
 });
 

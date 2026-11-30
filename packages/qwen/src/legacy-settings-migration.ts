@@ -51,6 +51,16 @@ const DEFAULT_API_KEY_ENV_BY_PROTOCOL: Record<
   gemini: '${GEMINI_API_KEY}',
 };
 
+const DEFAULT_AUTH_TYPE_BY_PROTOCOL: Partial<
+  Record<
+    NonNullable<CustomProviderSetting['protocol']>,
+    NonNullable<CustomProviderSetting['authType']>
+  >
+> = {
+  anthropic: 'api-key',
+  gemini: 'google-api-key',
+};
+
 function isRecord(value: unknown): value is Record<string | symbol, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -292,8 +302,10 @@ function migrateModelProviders(
         const primaryModel =
           group.entries.find((e) => !e.fastOnly) ?? group.entries[0];
 
+        const defaultAuthType = DEFAULT_AUTH_TYPE_BY_PROTOCOL[group.protocol];
         const provider: CustomProviderSetting = {
           protocol: group.protocol,
+          ...(defaultAuthType ? { authType: defaultAuthType } : {}),
           baseUrl: group.baseUrl,
           apiKey: group.apiKey,
           ...(primaryModel ? { model: primaryModel.id } : {}),
@@ -305,10 +317,12 @@ function migrateModelProviders(
   } else if (legacyAuthApiKey || legacyAuthBaseUrl) {
     const selectedProtocol =
       normalizeProtocol(auth?.['selectedType']) ?? 'openai';
+    const defaultAuthType = DEFAULT_AUTH_TYPE_BY_PROTOCOL[selectedProtocol];
     const providerKey =
       selectedProtocol === 'openai-responses' ? 'openai' : selectedProtocol;
     builtProviders[providerKey] = {
       protocol: selectedProtocol,
+      ...(defaultAuthType ? { authType: defaultAuthType } : {}),
       baseUrl:
         legacyAuthBaseUrl ?? DEFAULT_BASE_URL_BY_PROTOCOL[selectedProtocol],
       apiKey:
@@ -456,10 +470,11 @@ export function applyLegacySettingsMigration(
     changed = true;
   }
 
-  // 6. general.outputLanguage -> language (AI response language)
+  // 6. general.outputLanguage -> language (AI response language; skip 'auto')
   if (
     general &&
     isNonEmptyString(general['outputLanguage']) &&
+    general['outputLanguage'].trim().toLowerCase() !== 'auto' &&
     target['language'] === undefined
   ) {
     target['language'] = general['outputLanguage'].trim();
@@ -478,11 +493,20 @@ export function applyLegacySettingsMigration(
     }
   }
 
-  // 8. ui.statusLine -> statusLine
+  // 8. ui.statusLine -> statusLine (Harness only supports type: 'command')
   const ui = isRecord(target['ui']) ? target['ui'] : undefined;
   if (ui && isRecord(ui['statusLine']) && target['statusLine'] === undefined) {
-    target['statusLine'] = structuredClone(ui['statusLine']);
-    changed = true;
+    const statusLine = ui['statusLine'];
+    if (
+      statusLine['type'] === 'command' &&
+      isNonEmptyString(statusLine['command'])
+    ) {
+      target['statusLine'] = {
+        type: 'command',
+        command: statusLine['command'].trim(),
+      };
+      changed = true;
+    }
   }
 
   // 9. agents.crossSessionInbound / crossSessionMessaging -> security.crossSessionInbound
