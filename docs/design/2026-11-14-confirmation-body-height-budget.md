@@ -3,8 +3,10 @@
 [English](2026-11-14-confirmation-body-height-budget.md) | [简体中文](2026-11-14-confirmation-body-height-budget.zh-CN.md)
 
 Status: implemented on branch `fix/confirmation-body-height-cap` (PR #17132).
-The scope was cut back after a later review round; this document describes the
-change that shipped together with the holes it deliberately leaves open, so
+The scope was cut back twice: once when a review round showed the change had
+grown past the bug, and again when the capped wrapper that round left behind was
+itself removed, for the reason recorded under Design. This document describes
+the change that shipped together with the holes it deliberately leaves open, so
 that a reader can tell a known gap from an unnoticed one.
 
 ## Problem
@@ -43,25 +45,51 @@ Together these make an approval that is not informed: a prompt that names no
 host can offer `Yes, allow once` while the authorized destinations are
 invisible.
 
+A fifth finding arrived during the cut-back and removed the wrapper itself. An
+ancestor with `maxHeight` shrinks an over-tall child, but the child's `Text`
+still paints every line, so those lines land on top of the rows drawn after
+them. With the wrapper in place, an inline-Markdown fetch prompt, 30 hosts and a
+12-row grant rendered this:
+
+```text
+   finding 1: the ordering caveat restated at
+   URLs to fetch:
+    - https://e.com/0
+    - https://e.com/1ering caveat restated at
+```
+
+The last row is two different lines printed into one row. The same wrapper at a
+10-row grant bounded the frame by dropping every host: header, count and
+addresses all gone, prose kept its row. A cap that cannot be paired with a
+measurement of what it is clipping is not a truncation; it is an overlap and an
+eviction. The shipped change sizes each body branch against its own grant and
+adds no box around the result.
+
 ## What this change guarantees
 
 Measured against the render, not inferred from the code:
 
-- For every confirmation type whose body this component sizes, the question
-  line and the options stay on screen at any granted height that can hold them —
-  the cap bounds the body and the chrome sits outside it. The frame witnesses
-  behind that claim are the `info`, `exec` and `edit` cases in this component's
-  test file; `plan` and `mcp` rest on the shared cap, and what they lose inside
-  the body is in the gap list below. Two arms sit outside the claim:
-  `ask_user_question` returns its own dialog before any budget is taken, and the
-  body grant floors at one row, so a height shorter than the chrome plus that row
-  yields a frame taller than the grant.
-- The body is never taller than one number — the body budget — plus the
-  measured auto-mode banner.
+- For every confirmation type whose body this component sizes, the question line
+  and the options stay on screen at any granted height that can hold them. The
+  frames witnessing that claim are the `info`, `exec` and `edit` cases in this
+  component's test file; `plan` and `mcp` rest on the chrome-only grant their
+  branches already took, and what they lose inside the body is in the gap list
+  below. Two arms sit outside the claim: `ask_user_question` returns its own
+  dialog before any budget is taken, and the body grant floors at one row — a
+  floor that predates this change — so a height shorter than the chrome plus that
+  row yields a frame taller than the grant.
+- A confirmation with destinations to name never shows none of them. The host
+  block gives up its counted footer, then its extra hosts, and never its last
+  host.
+- Except at a grant smaller than that block's own cost, a body this component
+  sizes stays within the rows its branch was granted. At such a grant the block
+  is drawn anyway and the frame runs past the grant by up to two rows; the
+  transcript's own crop takes those rows off the top, which is what this
+  confirmation already relied on before the change.
 - In compact mode a confirmation body never exceeds `COMPACT_BODY_MAX_LINES` of
-  content plus the measured banner, including when it is hosted inside a compact
-  subagent banner.
-- When a fetched-host list is cut and at least one host still shows, the block
+  content plus the measured auto-mode banner, including when it is hosted inside
+  a compact subagent banner.
+- When a fetched-host list is cut and a row was left for the footer, the block
   says how many hosts are missing.
 - When prose is cut to make room for the hosts it describes, the cut is
   announced in place whenever a row was spare to announce it. That is the
@@ -69,41 +97,41 @@ Measured against the render, not inferred from the code:
 
 ## Design
 
-### One budget, read before the extra option is spliced in
+### One grant per branch, and no cap added
 
-`availableBodyContentHeight()` is the only source of body rows. The cap reads it
-into `bodyBudget`, positioned before the extra `Switch to Default Mode` option
-is spliced into the list: measuring after that splice would charge the body for
-a row that the chrome count already carries. Every other read in this component
-sits at the same moment — after its own branch has pushed its options, before
-that splice — so each branch and the cap hold the same number, and the cap does
-not measure again for itself:
+`availableBodyContentHeight()` is the only source of body rows. It subtracts the
+surrounding chrome — outer padding, the question line, the margins, the option
+list and the measured auto-mode banner — from the grant, and floors the
+remainder at one row. The option count already carries the extra `Switch to
+Default Mode` row that is spliced in later, so every branch reads the grant at
+the same moment: after its own branch has pushed its options, before that
+splice. The `info` branch reads it into `grantedBodyHeight` and spends it across
+the host block and the prose; the `exec`, `edit` and `plan` branches still size
+themselves with the arithmetic they had before this change.
 
-```tsx
-maxHeight={
-  bodyBudget === undefined ? undefined : bodyBudget + autoModeFallbackHeight
-}
-```
+The box around the body stays exactly as this change found it: a `flexGrow` box
+with no height cap, so it clips nothing on its own. Clipping belongs where the
+measurement is: a branch that has counted its own rows can cut them and say what
+it cut, while a box capped around the whole body can only clip blind, and blind
+clipping is the overlap quoted above. This is also why the unmeasured arms in the
+gap list stay visible gaps instead of vanishing inside a fixed-height frame —
+that frame never described them either.
 
-### The banner is measured once, and the cap adds it back
+### The banner is measured once
 
-The auto-mode fallback banner is folded into the body, so the body budget gives
-up its rows and the outer cap has to give them back. Both sites read the single
+The auto-mode fallback banner is chrome folded into the body, so the body grant
+gives up its rows. The grant and the banner's own render read the single
 `autoModeFallbackHeight` measurement, which is why the banner is charged exactly
 once — the double charge in defect 1 came from measuring it in one place only.
 
-### The compact ceiling belongs to the shared budget
+### The compact ceiling
 
-`compactClamp` applies `COMPACT_BODY_MAX_LINES` at the two places this change
-takes a budget: the `info` branch and the outer cap. The other branches keep the
-compact clamps they already had, and the edit and plan branches size themselves
-at or below what the cap allows (exec's uncapped warning list is the exception
-the gap list records). Bounding every body type at all is what defect 2 lacked;
-the cap supplies that without touching those branches.
-
-A grant of `undefined` is left uncapped on purpose: no height means full-detail
-mode, and capping it would hide rows no shortcut can bring back. The older
-per-branch clamps instead folded an undefined grant into the compact ceiling
+`compactClamp` applies `COMPACT_BODY_MAX_LINES` to the `info` grant, the one
+branch that had been ignoring it; the `exec`, `edit` and `plan` branches already
+clamped their own bodies to the same ceiling, and this change leaves those
+clamps alone. An undefined grant is left uncapped on purpose: no height means
+full-detail mode, and capping it would hide rows no shortcut can bring back. The
+older per-branch clamps instead fold an undefined grant into the compact ceiling
 (`bodyHeight ?? COMPACT_BODY_MAX_LINES`), so the two conventions differ and are
 worth reading together.
 
@@ -117,64 +145,77 @@ counted — because `MaxSizedBox` cannot carry it: its row walker only
 understands `<Box>` rows whose descendants are all `<Text>`, and each URL row
 renders inline Markdown, so handing it those rows would drop text silently.
 
+The block surrenders rows in a fixed order: first its counted footer, then its
+extra hosts, and never its last host. What is left for addresses once the header
+and the trailing margin are paid for decides how much prose survives. Below two
+address rows the footer is dropped rather than a host, because one destination
+named on screen beats none named plus a count of what is missing. Below the
+block's own cost the block is drawn anyway: the frame runs past the grant by up
+to two rows instead of rendering a confirmation that names nothing. Observed at a
+one-row grant — three block rows where one was granted — with the question line
+and both options still on screen beneath it.
+
 `MaxSizedBox` keeps a row for its own hidden-lines footer and floors its budget
 at `MINIMUM_MAX_HEIGHT` (2). A prose budget below that floor cannot hold prose
 _and_ announce losing it through that box, so the branch writes the
-announcement itself. One spare row renders `... prompt hidden ...`, which keeps
-the body exactly at its budget. No spare row renders nothing: hosts were sliced
-in that case, so their block already spent every row, and any prose row added
-there is cut back by the cap — the row Ink drops being the host block's last.
-Slicing hosts at all therefore drops the prose silently, which is a gap entry
-below.
+announcement itself. One spare row renders `... prompt hidden ...`. No spare row
+renders nothing: hosts were sliced in that case, so their block already spent
+every row. Slicing hosts at all therefore drops plain-text prose silently, which
+is a gap entry below.
 
 ## What is still missing
 
 Each of these was checked against a render. They are open on purpose: closing
 them means moving layout code that this PR's size no longer justifies.
 
-- **A grant too small to hold the host block drops the block entirely.** Header,
-  one host and the counted footer need four rows. At a body budget of three or
-  fewer, the branch shows no hosts at all — no header, no footer, no count.
-  Observed with 30 hosts, a plain-text prompt, a 10-row terminal — which leaves
-  a three-row body budget — and a 50-column width: the prose renders with
-  `... last 77 lines hidden ...` and the host block is absent. The same grant
-  with an inline prompt drops the block and says
-  nothing at all. This is the case that most directly undercuts the informed
-  approval this PR is about, and it is the strongest argument for the
-  protocol-level answer tracked as issue #17715 (see
-  [permission decision readiness](2026-11-18-permission-decision-readiness.md))
-  rather than for more arithmetic here.
 - **Inline-Markdown prose is never measured.** The built-in WebFetch
   confirmation draws its prompt through the inline renderer, which has no budget
-  of its own, so the cap squeezes that prose down silently. Observed with 30
-  hosts, an inline prompt, a 12-row grant and an 80-column width: one finding
-  row survives above the host block, and that block keeps its two hosts and its
-  counted footer. Nothing says how much prose was dropped — no marker, and the
-  reveal hint does not light for it. Measuring it properly means measuring how
-  the inline renderer draws — indents, stripped markers, rendered link targets —
-  which is Markdown layout work a confirmation component should not own.
+  of its own and gets none from this component, so that arm stays unbounded.
+  Observed with 30 hosts, a 40-paragraph inline prompt, a 12-row grant and a
+  50-column width: the frame is 131 rows and the question line lands on row 127,
+  even though the host block inside it is cut to two hosts and counted. The same
+  input on `main` gives 158 rows and row 154, because there the block paints all
+  30 addresses — so this arm moved towards the fold without reaching it. Nothing
+  says how much prose was dropped: no marker, and the reveal hint does not light
+  for it. Measuring it properly means measuring how the inline renderer draws —
+  indents, stripped markers, rendered link targets — which is Markdown layout
+  work a confirmation component should not own. The capped wrapper this branch
+  carried for a round made that frame fit by printing the prose across the host
+  block, quoted in the Problem section: it hid the gap rather than closing it.
+  This is the case that most directly undercuts the informed approval the change
+  is about, and the strongest argument for the protocol-level answer tracked as
+  issue #17715 (see
+  [permission decision readiness](2026-11-18-permission-decision-readiness.md))
+  rather than for more arithmetic here.
+- **A grant smaller than the host block's own cost lets the frame run past it.**
+  At a one-row body grant the block costs three rows, so this component's frame
+  comes out two rows taller than the grant. The transcript's pending-region crop
+  takes those rows off the head. The alternative — drop the block — is what the
+  capped head did at the same grant, and it produced a fetch confirmation naming
+  no destination while still offering approval.
 - **A prose block dropped with no row spare is not announced in place.** This is
   the ordinary outcome whenever the host list gets sliced at all: the block
   costs the whole grant and the prose takes zero rows. Only the reveal hint can
   say anything was lost, and it does not light for a hand-cut host list or a
   dropped prose block: overflow registration comes from `MaxSizedBox`, and those
   two cuts are made by this component.
-- **Exec warnings under the cap can be scattered and uncounted.** The warning
-  list is still uncapped, so it shrinks rather than truncates: observed with
-  eight long warnings in a 12-row grant at 50 columns, warnings 2, 4, 6 and 7
-  printed and the rest did not, with no marker, and the command lost all but its
-  first row.
+- **Exec warnings are not measured.** Eight long warnings in a 12-row grant at
+  50 columns print all eight under a two-row command, and the frame comes to 18
+  rows against a grant of 12. The list neither truncates nor scatters; it
+  over-runs, and the crop decides. The frame is byte-for-byte what `main` renders
+  for the same input — the change leaves the exec branch's own arithmetic alone.
+- **MCP identity rows are two unmeasured rows.** Long server and tool names wrap
+  to four rows at 50 columns and the frame comes to 13 rows against a 4-row
+  grant, again identical to `main`.
 - **Plan cuts inside `MarkdownDisplay` still go unannounced to the reveal
   hint.** That component draws its own in-place hint and registers no overflow,
   and this change does not register one on its behalf. The
   `o open full plan in editor` row stays always present, as before.
-- **MCP identity rows are two uncapped rows.** They survive ordinary grants by
-  wrapping, and at a one-row grant one of them loses.
 - **The reveal shortcut is not unconditional.** `ctrl-s` clears the height
   constraint only when the input buffer is empty; with a draft typed, the same
-  key stashes it and the cap stays. The hint does not know that. Making the
-  reveal win while a confirmation holds the keyboard means suppressing an
-  intentional binding, which is a larger change than this PR.
+  key stashes it and every height budget stays. The hint does not know that.
+  Making the reveal win while a confirmation holds the keyboard means suppressing
+  an intentional binding, which is a larger change than this PR.
 - **Other destinations are untouched.** The alternate confirmation renderer
   (`packages/cli/src/ui/opentui/dialogs-confirm.tsx`) draws its own layout, and
   the shell-level pending-region clamp in `MainContent.tsx` is unchanged.
@@ -190,13 +231,16 @@ them means moving layout code that this PR's size no longer justifies.
 - `MaxSizedBox` cuts from the tail only when told to: content whose head is the
   part that matters needs `overflowDirection="bottom"`, and the default cuts the
   head and prints `... first N line(s) hidden ...`.
-- The outer cap is a layout backstop, not a formatter. It can never announce
-  what it clipped, because it never measures layout — so anything that might
-  overflow has to announce its own truncation, and the backstop only bounds the
-  damage. That is exactly why the unmeasured arms above stay visible gaps.
-- Fixing defect 1 required only that the budget be read once, before the splice,
-  and that the banner be measured once. Anything else added to that fix was
-  scope, and was removed.
+- Clipping and measurement have to meet in one place. A box that knows only its
+  own height can never say what it cut, and Ink shrinks an over-tall child while
+  its `Text` still paints every line — so an unmeasured body under a `maxHeight`
+  ancestor overlaps the rows drawn after it. Anything that might overflow has to
+  announce its own truncation, and a backstop that cannot announce anything is
+  worse than the overflow it hides.
+- Fixing defect 1 required only that the grant be read at one moment, before the
+  splice, and that the banner be measured once. Anything else added to that fix
+  was scope, and was removed — including the wrapper cap that defect 1's fix
+  originally lived in.
 
 ## Reading the whole body
 
@@ -214,16 +258,23 @@ question line and the options are visible.
 
 ## Validation plan
 
-Unit tests colocated with the component. The first four were red before the
-change; the fifth passes before it too and is a guard against the double charge
-of defect 1, which this branch shipped and then removed.
+Unit tests colocated with the component. The file holds 60 tests; the six in the
+new describe were written for this change, and five of them are red on the merge
+base (5 failed | 55 passed) while all 60 are green here. The sixth guards against
+charging the auto-mode banner twice; it is green on the merge base too because
+that double charge was introduced and then removed inside this branch's own
+history.
 
-- A long inline-Markdown `info` prompt in a 12-row grant: the frame is no taller
-  than the grant, the first finding survives, the last does not, and the question
-  line and both options are on screen.
-- 30 hosts with a plain-text prompt in the same grant: the `URLs to fetch:`
-  header, the first two hosts and `... 28 more URLs hidden ...` are visible, no
-  scattered sample appears, and the question line and options are on screen.
+- 30 hosts with a plain-text prompt in a 12-row grant: the frame is 12 rows, the
+  question line is on row 8, and the `URLs to fetch:` header, the first two hosts
+  and `... 28 more URLs hidden ...` are visible with no scattered sample. The
+  same input on the merge base measures 44 rows with the question line on row 40.
+- The same confirmation in a 10-row grant: the header and one host and no footer
+  — the count is what gets given up — and the frame still fits the grant.
+- The same confirmation in an 8-row grant: one host named, the question line and
+  both options on screen, and deliberately no height assertion, because this is
+  the grant at which the block runs past what it was given rather than name
+  nothing.
 - Two hosts with a plain-text prompt in the same grant: the prose gives way and
   the cut is announced as `... prompt hidden ...`, while both hosts survive.
 - A compact `info` body in a 40-row grant — 40 rather than 8 because at 8 the
@@ -235,16 +286,19 @@ of defect 1, which this branch shipped and then removed.
   used to be.
 
 Every case asserts that body content survives, not only that the frame is under
-a bound — an empty body satisfies a bound.
+a bound — an empty body satisfies a bound. The arms this change does not bound —
+the inline-Markdown prompt, the exec warning list, the MCP identity rows — are
+recorded in the gap list rather than asserted, and their frames are byte-for-byte
+what the merge base renders.
 
-Still to run, not yet performed here: real-terminal end-to-end (tmux, small
-terminal) against a local mock model — a fetch confirmation whose body overflows
-a small terminal, then the same path with
-the approval classifier deliberately failed so the banner is present. The
-question line and options stay visible, the counted footer appears, and `ctrl-s`
-reveals the whole body without answering. The 30-host and over-long MCP label
-paths are unit-tested only: no built-in tool produces a multi-host confirmation,
-and an implausibly long MCP tool name needs a server nobody runs.
+End-to-end, performed: tmux at 100 columns driving a fetch confirmation whose
+prompt runs to three long paragraphs, against a local OpenAI-compatible mock
+model, with only the component file swapped between this tree and the merge base.
+At 24 rows the two arms render the same frame — host block, question line and all
+four choices on screen, the prose above them cut by the transcript's own crop —
+because that prompt is inline Markdown, the arm this change does not measure. At
+16 rows both arms still name a host; the capped wrapper this branch carried for a
+round named none, which is the regression that removed it.
 
 Build, typecheck, and this component's own test file.
 
@@ -252,13 +306,17 @@ Build, typecheck, and this component's own test file.
 
 - No confirmation whose body this component sizes can push the question line or
   the options below the fold at a height that can hold them.
-- For each confirmation type, the body ceiling equals the single body budget
-  plus the measured auto-mode banner.
+- A confirmation with destinations to name never offers approval while naming
+  none of them, at any grant — including one below the block's own cost.
+- Except at that grant, a body this component sizes is never taller than the rows
+  its branch was given.
 - A compact confirmation's body never exceeds `COMPACT_BODY_MAX_LINES` of
   content plus the measured banner.
-- A cut host list shows a contiguous prefix and says how many hosts are hidden,
-  whenever at least one host is shown; a cut plain-text prose block says so when
-  a row was spare. Where neither holds, the gaps listed above are the documented
-  behaviour, not an unnoticed omission.
+- A cut host list shows a contiguous prefix, and says how many hosts are hidden
+  whenever a row was left for the count; a cut plain-text prose block says so
+  whenever a row was spare. Where neither holds, the gaps listed above are the
+  documented behaviour, not an unnoticed omission.
+- No row of a rendered frame carries text from two different lines of it — the
+  property the capped wrapper broke.
 - A reviewer can reproduce defect 1's blank command block on the commit that
   shipped it, and see it fixed here.

@@ -245,8 +245,8 @@ export const ToolConfirmationMessage: React.FC<
     1,
   );
 
-  // Each body budget gives up the banner's rows and the outer cap adds them
-  // back, so the two sites must measure it once.
+  // The banner is chrome, so every body budget subtracts it. Measuring it here
+  // once keeps that subtraction from drifting from what actually gets drawn.
   const autoModeFallbackHeight = autoModeFallback
     ? wrapAnsi(`⚠ ${autoModeFallback.message}`, warningContentWidth, {
         trim: false,
@@ -633,16 +633,24 @@ export const ToolConfirmationMessage: React.FC<
     // counted — because MaxSizedBox's row walker skips non-<Text> rows.
     const grantedBodyHeight = compactClamp(availableBodyContentHeight());
     const urlEntries = displayUrls && infoProps.urls ? infoProps.urls : [];
+    const entryRows =
+      grantedBodyHeight === undefined
+        ? undefined
+        : Math.max(grantedBodyHeight - URL_BLOCK_CHROME_ROWS, 0);
+    // The counted footer costs a row, and it is only worth paying for when a
+    // host is named beside it. The block never surrenders every host: one
+    // address on screen beats none on screen and a count of what is missing.
     const shownUrlCount =
-      grantedBodyHeight === undefined ||
-      grantedBodyHeight >= urlEntries.length + URL_BLOCK_CHROME_ROWS
+      entryRows === undefined || entryRows >= urlEntries.length
         ? urlEntries.length
-        : Math.max(grantedBodyHeight - URL_BLOCK_CHROME_ROWS - 1, 0);
+        : Math.max(entryRows - 1, 1);
     const hiddenUrlCount = urlEntries.length - shownUrlCount;
+    const countHiddenUrls =
+      hiddenUrlCount > 0 && entryRows !== undefined && entryRows >= 2;
     const urlRows =
       shownUrlCount === 0
         ? 0
-        : shownUrlCount + URL_BLOCK_CHROME_ROWS + (hiddenUrlCount > 0 ? 1 : 0);
+        : shownUrlCount + URL_BLOCK_CHROME_ROWS + (countHiddenUrls ? 1 : 0);
     const proseHeight =
       grantedBodyHeight === undefined
         ? undefined
@@ -694,7 +702,7 @@ export const ToolConfirmationMessage: React.FC<
                 - <RenderInline text={url} />
               </Text>
             ))}
-            {hiddenUrlCount > 0 && (
+            {countHiddenUrls && (
               <Text color={theme.text.secondary}>
                 ... {hiddenUrlCount} more URL{hiddenUrlCount === 1 ? '' : 's'}{' '}
                 hidden ...
@@ -770,11 +778,6 @@ export const ToolConfirmationMessage: React.FC<
       key: 'No, suggest changes (esc)',
     });
   }
-
-  // The budget every body branch sized itself against. Read before the extra
-  // option is spliced in below: measuring after that would charge the row
-  // twice. The cap adds the banner back because the budget gave its rows up.
-  const bodyBudget = compactClamp(availableBodyContentHeight());
 
   if (offersSwitchToDefault) {
     const cancelIndex = options.findIndex(
@@ -863,19 +866,11 @@ export const ToolConfirmationMessage: React.FC<
 
   return (
     <Box flexDirection="column" padding={outerPadding} width={outerWidth}>
-      {/* Without a cap, a body taller than the terminal pushes the question and
-          every option below the fold. The cap cannot announce what it clipped,
-          which is why each body branch sizes itself against the same budget. */}
       <Box
         flexGrow={1}
         flexShrink={1}
         overflow="hidden"
         marginBottom={sectionMargin}
-        maxHeight={
-          bodyBudget === undefined
-            ? undefined
-            : bodyBudget + autoModeFallbackHeight
-        }
       >
         {bodyContent}
       </Box>

@@ -1408,34 +1408,6 @@ describe('ToolConfirmationMessage', () => {
       (_, i) => `finding ${i + 1}`,
     ).join('\n\n');
 
-    it('caps a long inline-Markdown info prompt', () => {
-      const availableTerminalHeight = 12;
-      const { lastFrame } = renderWithProviders(
-        <ToolConfirmationMessage
-          confirmationDetails={{
-            type: 'info',
-            title: 'Confirm',
-            prompt: longPrompt,
-            hideAlwaysAllow: true,
-            onConfirm: vi.fn(),
-          }}
-          config={mockConfig}
-          availableTerminalHeight={availableTerminalHeight}
-          contentWidth={50}
-        />,
-      );
-
-      const frame = lastFrame() ?? '';
-      expect(frame.split(EOL).length).toBeLessThanOrEqual(
-        availableTerminalHeight,
-      );
-      expect(frame).toContain('finding 1');
-      expect(frame).not.toContain('finding 40');
-      expect(frame).toContain('Do you want to proceed?');
-      expect(frame).toContain('Yes, allow once');
-      expect(frame).toContain('No, suggest changes (esc)');
-    });
-
     it('shows the fetched hosts and counts the ones that did not fit', () => {
       const availableTerminalHeight = 12;
       const { lastFrame } = renderWithProviders(
@@ -1468,6 +1440,70 @@ describe('ToolConfirmationMessage', () => {
       expect(frame).toContain('No, suggest changes (esc)');
     });
 
+    it('names one host when the budget holds the block and nothing else', () => {
+      // One row of room for the entries: paying for the counted footer would
+      // buy zero hosts, so the header and one host win and the count is the
+      // thing given up.
+      const availableTerminalHeight = 10;
+      const { lastFrame } = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            type: 'info',
+            title: 'Confirm Web Fetch',
+            prompt: longPrompt,
+            renderPromptAsPlainText: true,
+            urls: Array.from({ length: 30 }, (_, i) => `https://e.com/${i}`),
+            hideAlwaysAllow: true,
+            onConfirm: vi.fn(),
+          }}
+          config={mockConfig}
+          availableTerminalHeight={availableTerminalHeight}
+          contentWidth={50}
+        />,
+      );
+
+      const frame = lastFrame() ?? '';
+      expect(frame.split(EOL).length).toBeLessThanOrEqual(
+        availableTerminalHeight,
+      );
+      expect(frame).toContain('URLs to fetch:');
+      expect(frame).toContain('https://e.com/0');
+      expect(frame).not.toContain('https://e.com/1');
+      expect(frame).toContain('Do you want to proceed?');
+      expect(frame).toContain('No, suggest changes (esc)');
+    });
+
+    it('names a host when the grant cannot hold the block at all', () => {
+      // The grant here is one row: the block cannot fit beside it, and the
+      // hosts outrank the prose that only describes them, so the block is
+      // drawn anyway and the transcript region's own crop absorbs the row it
+      // costs. No height assertion: this is the one case where the body
+      // deliberately runs past the grant rather than dropping the hosts.
+      const { lastFrame } = renderWithProviders(
+        <ToolConfirmationMessage
+          confirmationDetails={{
+            type: 'info',
+            title: 'Confirm Web Fetch',
+            prompt: longPrompt,
+            renderPromptAsPlainText: true,
+            urls: Array.from({ length: 30 }, (_, i) => `https://e.com/${i}`),
+            hideAlwaysAllow: true,
+            onConfirm: vi.fn(),
+          }}
+          config={mockConfig}
+          availableTerminalHeight={8}
+          contentWidth={50}
+        />,
+      );
+
+      const frame = lastFrame() ?? '';
+      expect(frame).toContain('URLs to fetch:');
+      expect(frame).toContain('https://e.com/0');
+      expect(frame).not.toContain('https://e.com/1');
+      expect(frame).toContain('Do you want to proceed?');
+      expect(frame).toContain('No, suggest changes (esc)');
+    });
+
     it('announces a prompt dropped for the hosts it describes', () => {
       const { lastFrame } = renderWithProviders(
         <ToolConfirmationMessage
@@ -1496,7 +1532,8 @@ describe('ToolConfirmationMessage', () => {
 
     it('caps the body of a compact confirmation', () => {
       // 40 rows, not 8: at 8 the terminal itself is the tighter bound, so the
-      // frame fits with or without the compact ceiling.
+      // frame fits with or without the compact ceiling. Plain text because the
+      // ceiling only bounds a body this component measures row by row.
       const availableTerminalHeight = 40;
       const { lastFrame } = renderWithProviders(
         <ToolConfirmationMessage
@@ -1504,6 +1541,7 @@ describe('ToolConfirmationMessage', () => {
             type: 'info',
             title: 'Confirm',
             prompt: longPrompt,
+            renderPromptAsPlainText: true,
             hideAlwaysAllow: true,
             onConfirm: vi.fn(),
           }}
