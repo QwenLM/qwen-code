@@ -1747,6 +1747,19 @@ describe('qwen-triage: pnpm store restore-only invariant', () => {
         prepareStep.run.includes(`--store-dir "$RUNNER_TEMP/${dir}"`),
         `pnpm install must use --store-dir "$RUNNER_TEMP/${dir}"`,
       );
+      // Skip scripts/prepare.js during pnpm install so the explicit
+      // `npm run build` below does not run a second full monorepo build and
+      // compile errors cannot trip the install retry loop.
+      assert.equal(
+        prepareStep.env?.QWEN_SKIP_PREPARE,
+        '1',
+        `${jobName}: Install and build PR app must set QWEN_SKIP_PREPARE=1`,
+      );
+      assert.match(
+        prepareStep.run,
+        /QWEN_SKIP_PREPARE=1\b/,
+        `${jobName}: pnpm install must pass QWEN_SKIP_PREPARE=1 explicitly`,
+      );
     });
 
     it(`${jobName}: clears stale pnpm store before restore`, () => {
@@ -1816,6 +1829,41 @@ describe('qwen-triage: pnpm store producer workflow', () => {
     assert.ok(push, 'must have a push trigger');
     assert.deepEqual(push.branches, ['main']);
     assert.deepEqual(push.paths, ['pnpm-lock.yaml']);
+    const schedule =
+      cacheProducerDoc.on.schedule ?? cacheProducerDoc[true]?.schedule;
+    assert.deepEqual(
+      schedule,
+      [{ cron: '17 */6 * * *' }],
+      'must keep the 6h re-seed cadence so 10 GB cache evictions self-heal quickly',
+    );
+  });
+
+  it('probes with lookup-only before installing and gates install/save on a miss', () => {
+    const lookupStep = saveJob.steps.find((s) => s.id === 'lookup');
+    const saveStep = saveJob.steps.find((s) =>
+      s.uses?.startsWith('actions/cache/save@'),
+    );
+    assert.ok(lookupStep, 'must have a lookup-only restore step');
+    assert.equal(
+      lookupStep.uses,
+      'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
+    );
+    assert.equal(lookupStep['continue-on-error'], true);
+    assert.equal(lookupStep.with['lookup-only'], true);
+    assert.equal(lookupStep.with.path, saveStep.with.path);
+    assert.equal(lookupStep.with.key, saveStep.with.key);
+    for (const name of [
+      'Isolate the corepack cache',
+      'Populate pnpm store',
+      'Save pnpm store',
+    ]) {
+      const stepDef = saveJob.steps.find((s) => s.name === name);
+      assert.equal(
+        stepDef?.if,
+        "steps.lookup.outputs.cache-hit != 'true'",
+        `${name} must run only on cache miss`,
+      );
+    }
   });
 
   it('saves with the same key and path the triage lanes restore', () => {
@@ -3297,11 +3345,12 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
     // plus its -k 30 600 cap; add the OID pin and the post-gate reset)
     // + misc ~5m + deepen history ≤ 3m + java toolchain/repo/modules
     // ≤ ~20m (Java diffs only, each download and mvn install capped)
-    // ≈ 203m — the job limit must stay comfortably above the sum or the
-    // container is killed mid-run and the ship-what-ran path is bypassed
-    // (see the budget comment).
+    // + webkit deps/binary ≤ ~10m (packages/web-shell/ diffs only, both
+    // capped at 300s) ≈ 213m — the job limit must stay comfortably above
+    // the sum or the container is killed mid-run and the ship-what-ran
+    // path is bypassed (see the budget comment).
     assert.ok(
-      verifyJob['timeout-minutes'] >= 213,
+      verifyJob['timeout-minutes'] >= 223,
       `timeout-minutes must cover the gate budget (got ${verifyJob['timeout-minutes']})`,
     );
   });

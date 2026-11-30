@@ -1166,6 +1166,25 @@ describe('touch follow-up catalog parity', () => {
   });
 });
 
+const OUTPUT_LANGUAGE_GATE_KEYS = [
+  'language.outputBusy',
+  'language.outputGoalBlocked',
+] as const;
+
+describe('output-language gate catalog parity', () => {
+  it('carries both gate messages in every shipped catalog', () => {
+    for (const key of OUTPUT_LANGUAGE_GATE_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+      }
+    }
+  });
+});
+
 describe('overload strip messages interpolate their readings', () => {
   const vars = { ratio: '2.50', lag: 20, reason: 'cpu_load' };
 

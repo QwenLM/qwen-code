@@ -5318,13 +5318,7 @@ export class LlmChat {
               // still a payload overflow, the wrap below turns it into an
               // actionable error (#10380).
               let attemptedPayloadRecovery = false;
-              // Which outcome the one-shot payload-overflow recovery ended
-              // on. The wrap below advises by outcome: a transient
-              // compaction failure keeps the original 413 (the next send
-              // gets a fresh one-shot), a NOOP means the oversize sits in
-              // the current request itself, and only "compaction ran and
-              // still did not fit" earns the new-session advice (#10380).
-              let payloadRecoveryNoop = false;
+              let reactiveInfo: ChatCompressionInfo | undefined;
               let payloadRecoveryThrew = false;
               if (!exactRoute && !reactiveCompressionAttempted) {
                 reactiveCompressionAttempted = true;
@@ -5365,7 +5359,7 @@ export class LlmChat {
                   pendingTransportPrefix = transportContinuationParts;
                 }
                 try {
-                  const reactiveInfo = await self.tryCompress(
+                  reactiveInfo = await self.tryCompress(
                     prompt_id,
                     true,
                     params.config?.abortSignal,
@@ -5462,11 +5456,6 @@ export class LlmChat {
                     continue;
                   }
 
-                  if (
-                    reactiveInfo.compressionStatus === CompressionStatus.NOOP
-                  ) {
-                    payloadRecoveryNoop = true;
-                  }
                   debugLogger.warn(
                     requestPayloadOverflow.isTooLarge
                       ? `Reactive compression did not recover request ` +
@@ -5547,17 +5536,19 @@ export class LlmChat {
                   // the gateway's byte limit. Re-sending the same history
                   // would keep failing every prompt, so surface an
                   // actionable next step instead of the bare 413 (#10380).
-                  // A NOOP means the oversize sits in the current request
-                  // itself (no earlier history to compress), where a new
-                  // session would reproduce the identical failure.
+                  // A NOOP without a hook veto means there was no earlier
+                  // history to compress, so a new session would not help.
                   debugLogger.warn(
                     'Request payload overflow recovery exhausted; ' +
                       'surfacing actionable 413 error.',
                   );
                   const actionableError = new Error(
-                    payloadRecoveryNoop
-                      ? REQUEST_PAYLOAD_TOO_LARGE_NOOP_MESSAGE
-                      : REQUEST_PAYLOAD_TOO_LARGE_RECOVERY_MESSAGE,
+                    reactiveInfo?.hookBlockReason !== undefined
+                      ? `Model request exceeds the endpoint request-body limit (HTTP 413). Automatic compaction was blocked by a PreCompact hook: ${reactiveInfo.hookBlockReason}`
+                      : reactiveInfo?.compressionStatus ===
+                          CompressionStatus.NOOP
+                        ? REQUEST_PAYLOAD_TOO_LARGE_NOOP_MESSAGE
+                        : REQUEST_PAYLOAD_TOO_LARGE_RECOVERY_MESSAGE,
                     { cause: error },
                   );
                   // Reuse the cause-aware lookup that detected the 413: the
