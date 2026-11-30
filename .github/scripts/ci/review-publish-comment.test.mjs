@@ -49,11 +49,21 @@ function fixture({ fallbackMarker = '<!-- qwen-review-fallback -->' } = {}) {
       '    printf "%s\\n" "$answer"',
       '    ;;',
       "  'api user'*) printf '%s\\n' bot ;;",
+      "  'api --paginate'*'issues/17/comments'*) cat \"$GH_COMMENTS\" ;;",
       '  \'api --paginate\'*) printf \'%s\\n\' "{\\"user\\":{\\"login\\":\\"bot\\"},\\"commit_id\\":\\"$EXPECTED_HEAD_SHA\\"}" ;;',
       'esac',
     ].join('\n') + '\n',
   );
   chmodSync(join(bin, 'gh'), 0o755);
+  // The publisher's bounded retry sleeps between attempts; a real sleep would
+  // put ten seconds of wall clock in the pre-install helper lane (R4-6).
+  writeFileSync(
+    join(bin, 'sleep'),
+    '#!/bin/bash\nprintf "sleep %s\\n" "$*" >> "$LOG"\n',
+  );
+  chmodSync(join(bin, 'sleep'), 0o755);
+  const commentsFile = join(dir, 'comments.json');
+  writeFileSync(commentsFile, '');
   writeFileSync(
     join(bin, 'npm'),
     '#!/bin/bash\nprintf "npm %s\\n" "$*" >> "$LOG"\nexit "${NPM_STATUS:-0}"\n',
@@ -86,6 +96,7 @@ function fixture({ fallbackMarker = '<!-- qwen-review-fallback -->' } = {}) {
     PATH: `${bin}:${process.env.PATH}`,
     LOG: log,
     GH_STATE: stateFile,
+    GH_COMMENTS: commentsFile,
     GH_VIEW_FAIL: join(dir, 'view-fail'),
     CI_CURRENT_HEAD: head,
     GITHUB_REPOSITORY: 'org/repo',
@@ -133,7 +144,6 @@ test('validates artifact identity before invoking the trusted CLI', () => {
     f.run({
       REVIEW_COMPLETED: 'true',
       SUPERSEDE_DOCS_ONLY: 'true',
-      BADGE_STATUS: '1',
     });
     const log = f.logText();
     assert.match(
@@ -141,6 +151,12 @@ test('validates artifact identity before invoking the trusted CLI', () => {
       /npm run dev -- review submit --pr 17 --repo org\/repo .*--user-authorized --comment-only/,
     );
     assert.doesNotMatch(log, /gh api .*pulls.*reviews/);
+    // The supersede call must PATCH the badge, never POST one on a PR that
+    // never had it (R4-7).
+    assert.match(
+      f.logText(),
+      /upsert-bot-comment\.sh org\/repo 17 <!-- qwen-review docs-only-medium --> .*qwen-review-relay\.md --update-only/,
+    );
     assert.deepEqual(JSON.parse(readFileSync(draft, 'utf8')), {
       commit_id: head,
       comments,
@@ -307,6 +323,92 @@ test('failure reporting never invokes the review publisher', () => {
     // The marker is the workflow's single definition, not a copy (R3-12).
     assert.match(log, /<!-- sentinel -->/);
     assert.doesNotMatch(log, /npm run dev/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('failure notice is deduplicated on a multi-line body of this run', () => {
+  // The posted body puts the marker on line 1 and the run URL on a later
+  // line; matching line-by-line can never see both, so a re-run of the same
+  // run id posted a byte-identical duplicate (R4-1).
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.env.GH_COMMENTS,
+      `${JSON.stringify({
+        author: 'bot',
+        body: `<!-- qwen-review-fallback -->\n\n**Qwen Code review timed out.** See [workflow logs](${runUrl}).`,
+      })}\n`,
+    );
+    f.run({ REVIEW_FAILED: 'true', FAILURE_KIND: 'timeout' });
+    const log = f.logText();
+    assert.doesNotMatch(log, /gh pr comment/);
+    // The marker on line 1 and the URL on line 3 must match the whole body,
+    // not one line of it.
+    assert.match(log, /issues\/17\/comments/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('a foreign marker comment never suppresses the notice', () => {
+  // Only the account this token posts as is a dedup target (R4-19).
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.env.GH_COMMENTS,
+      `${JSON.stringify({
+        author: 'someone-else',
+        body: `<!-- qwen-review-fallback -->\n\nSee [workflow logs](${runUrl}).`,
+      })}\n`,
+    );
+    f.run({ REVIEW_FAILED: 'true', FAILURE_KIND: 'timeout' });
+    assert.match(f.logText(), /gh pr comment 17/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('a failed dedup listing posts nothing', () => {
+  // A failed listing must not read as "not posted": posting on it mints a
+  // permanent duplicate (R4-24).
+  const f = fixture();
+  try {
+    rmSync(f.env.GH_COMMENTS);
+    assert.throws(() =>
+      f.run({ REVIEW_FAILED: 'true', FAILURE_KIND: 'timeout' }),
+    );
+    assert.doesNotMatch(f.logText(), /gh pr comment/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('the salvage notice carries the run URL and is deduplicated', () => {
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.stateFile,
+      `${JSON.stringify({ state: 'OPEN', headRefOid: 'b'.repeat(40) })}\n`,
+    );
+    f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' });
+    assert.match(
+      f.logText(),
+      /gh pr comment 17[^\n]*\n\n⏳ \*\*Historical-head review\*\*[\s\S]*See \[workflow logs\]/,
+    );
+    // Second entry into the lane: the note is already on the PR.
+    writeFileSync(
+      f.env.GH_COMMENTS,
+      `${JSON.stringify({
+        author: 'bot',
+        body: `<!-- qwen-review-salvaged ${head} -->\n\n⏳ note. See [workflow logs](${runUrl}).`,
+      })}\n`,
+    );
+    const before = f.logText().match(/gh pr comment/g)?.length ?? 0;
+    f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' });
+    const after = f.logText().match(/gh pr comment/g)?.length ?? 0;
+    assert.equal(after, before);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }

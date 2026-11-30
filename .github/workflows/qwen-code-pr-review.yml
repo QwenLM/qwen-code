@@ -566,13 +566,20 @@ jobs:
     # (default: 360); must stay above QWEN_REVIEW_MAX_TIMEOUT_MINUTES so
     # retry plus posting never hit the cap.
     timeout-minutes: '${{ fromJSON(vars.QWEN_REVIEW_JOB_TIMEOUT_MINUTES) }}'
-    # The schedule switches the managed fleet to `ecs-review` at 17:00
+    # The schedule switches the managed fleet to `ecs-review` at 17:00 and
+    # back to CI at 05:00 (Asia/Shanghai, qwen-review-runner-schedule.yml);
+    # reviews queue while the pool is closed.
     # Trust is resolved before the head repo is known for comment/dispatch
     # events. Every fork lane uses a disposable VM, not only lifecycle events.
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && needs.review-trust.outputs.untrusted != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-review"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    # Pin the image by digest like every `uses:` above: the fork lane runs the
+    # PR's install scripts and a yolo agent inside it, so whoever can retag
+    # `22-bookworm` would choose the bytes handling the lane's credentials, and
+    # a substitution leaves no trace in the run. Digest read from the tag's
+    # manifest index (linux/amd64).
     container: >-
       ${{ needs.review-trust.outputs.untrusted == 'true' &&
-          fromJSON('{"image":"node:22-bookworm","options":"--init --user root --security-opt=no-new-privileges"}') ||
+          fromJSON('{"image":"node:22-bookworm@sha256:7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e","options":"--init --user root --security-opt=no-new-privileges"}') ||
           null }}
     defaults:
       run:
@@ -1934,13 +1941,15 @@ jobs:
           fi
           EXPECTED_HEAD_SHA="$CURRENT_HEAD_SHA"
           if [ "$CURRENT_HEAD_SHA" != "$TRUSTED_HEAD_SHA" ]; then
-            if [ "$EVENT_NAME" != "pull_request_target" ]; then
-              # An explicit request is a promise to one person: a push landing
-              # before the review starts arms no successor run, and a bare
-              # skip leaves an all-green run with no review (R3-15). Report
-              # it as the failure it is so the publisher and the fallback
-              # both see it. The automatic lane keeps its silent skip — the
-              # successor lifecycle run owns the newer head.
+            # Keyed on the request's origin, not the event name: an explicit
+            # request is a promise to one person, and `review_requested` is a
+            # pull_request_target action too. A push landing before the
+            # review starts arms no successor run, and a bare skip leaves an
+            # all-green run with no review (R3-15). Report it as the failure
+            # it is so the publisher and the fallback both see it. The
+            # automatic lane keeps its silent skip — the successor lifecycle
+            # run owns the newer head.
+            if [ "${AUTO_REVIEW:-false}" != 'true' ]; then
               echo "review_completed=false" >> "$GITHUB_OUTPUT"
               fail "PR #${PR_NUMBER} moved from ${TRUSTED_HEAD_SHA} to ${CURRENT_HEAD_SHA} before the requested review started." 1
             fi
@@ -3922,17 +3931,14 @@ jobs:
             echo "Could not determine the PR number; skipping fallback comment." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # A failed trust lookup is the one path whose body must be typed:
-          # review-pr never ran, so its failure reason and kind are empty.
-          if [ "$REVIEW_TRUST_RESULT" = "failure" ]; then
-            body="**Qwen Code review could not start.** The request was accepted, but the trust lookup for this PR failed, so no review ran and no verdict was posted. Retry with \`@qwen-code /review\`. See [workflow logs](${RUN_URL})."
-            body="$(printf '%s\n\n%s' "$FALLBACK_MARKER" "$body")"
-            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$body"
-            exit 0
-          fi
-          # A review-pr job no runner ever picked up has no runner and no
-          # steps: GitHub ends a job queued for 24 hours (as failure or
-          # cancelled), and the `ecs-review` pool is closed by day
+          # A failed trust lookup gets its own TYPED body: review-pr never
+          # ran, so its failure reason and kind are empty. It is selected
+          # below, once the dedup and PR-state guards have run — the typed
+          # body carries this run's URL like every other, so posting it
+          # ahead of them made a re-run duplicate it and let it land on a
+          # closed PR (R4-10). A review-pr job no runner ever picked up has
+          # no runner and no steps: GitHub ends a job queued for 24 hours (as
+          # failure or cancelled), and the `ecs-review` pool is closed by day
           # (qwen-review-runner-schedule.yml). The generic body's "did not
           # complete successfully / retried automatically" would both be
           # false, and silence is not the alternative: ack-review-request
@@ -3941,7 +3947,10 @@ jobs:
           # below. An unreadable job list keeps the generic comment (fail
           # toward telling the author something).
           never_started="unknown"
-          if [ "$REVIEW_PR_RESULT" = "failure" ] || [ "$REVIEW_PR_RESULT" = "cancelled" ]; then
+          if [ "$REVIEW_TRUST_RESULT" = "failure" ]; then
+            # review-pr never ran, so its job list has nothing to classify.
+            never_started="false"
+          elif [ "$REVIEW_PR_RESULT" = "failure" ] || [ "$REVIEW_PR_RESULT" = "cancelled" ]; then
             never_started="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID:?}/jobs?per_page=100" \
               --jq '[.jobs[] | select(.name == "review-pr")] | if length == 0 then "unknown" elif all(.[]; (.runner_name // "") == "" and ((.steps // []) | length) == 0) then "true" else "false" end' 2>/dev/null)" || never_started="unknown"
             if [ "$never_started" = "true" ]; then
@@ -4001,6 +4010,12 @@ jobs:
           }
           if [ "$pr_state" != "OPEN" ]; then
             echo "Skipping fallback comment: PR #${PR_NUMBER} is ${pr_state}." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$REVIEW_TRUST_RESULT" = "failure" ]; then
+            body="**Qwen Code review could not start.** The request was accepted, but the trust lookup for this PR failed, so no review ran and no verdict was posted. Retry with \`@qwen-code /review\`. See [workflow logs](${RUN_URL})."
+            body="$(printf '%s\n\n%s' "$FALLBACK_MARKER" "$body")"
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$body"
             exit 0
           fi
           # A run that DID post its review must not be announced as one that

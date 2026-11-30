@@ -21,8 +21,11 @@ const timeoutMs = Number(process.env.OPENAI_PROXY_TIMEOUT_MS || 600_000);
 function bearerMatches(header) {
   if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
   const presented = Buffer.from(header.slice('Bearer '.length));
+  // Compare BYTE lengths: `presented` is bytes and timingSafeEqual throws on
+  // unequal lengths, so a UTF-16 `token.length` rejected every non-ASCII
+  // token and let a byte-matching wrong one crash the proxy (R4-4).
   return (
-    presented.length === token.length &&
+    presented.length === tokenBuf.length &&
     presented.length > 0 &&
     timingSafeEqual(presented, tokenBuf)
   );

@@ -422,16 +422,28 @@ describe('review artifact upload — the stage step, extracted and run', () => {
       const cwd = mkdtempSync(join(tmpdir(), 'review-stage-cwd-'));
       const scratch = mkdtempSync(join(tmpdir(), 'review-stage-scratch-'));
       // The local replay supplies only the host-specific Linux utilities.
+      // Both stubs RECORD the call they stand in for, so a stage step that
+      // reads the draft as a plain runner-side `cat` (no bounded read, no
+      // privilege drop) fails here instead of staging silently (R4-14).
       const stubDir = join(runnerTemp, 'bounded-stubs');
       mkdirSync(stubDir, { recursive: true });
+      const markerFile = join(runnerTemp, 'stub-calls');
+      writeFileSync(markerFile, '');
       writeFileSync(
         join(stubDir, 'timeout'),
-        '#!/bin/bash\nshift\nexec "$@"\n',
+        '#!/bin/bash\nprintf "timeout %s\\n" "$*" >> "$STUB_MARKER"\nshift\nexec "$@"\n',
         { mode: 0o755 },
       );
       writeFileSync(
         join(stubDir, 'runuser'),
-        '#!/bin/bash\nwhile [ "$1" != "--" ]; do shift; done\nshift\ncmd="$1"\nshift\nexec "$cmd" "$@"\n',
+        [
+          '#!/bin/bash',
+          'printf "runuser %s\\n" "$*" >> "$STUB_MARKER"',
+          'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done',
+          '[ "$#" -gt 0 ] || exit 1',
+          'shift',
+          'exec "$@"',
+        ].join('\n') + '\n',
         { mode: 0o755 },
       );
       const pinnedLaunch = 'timeout 5s /usr/sbin/runuser -u review-agent --';
@@ -448,6 +460,7 @@ describe('review artifact upload — the stage step, extracted and run', () => {
           env: {
             PATH: process.env.PATH,
             STUB_PATH: stubDir,
+            STUB_MARKER: markerFile,
             RUNNER_TEMP: runnerTemp,
             GITHUB_OUTPUT: githubOutput,
             PR_NUMBER: '42',
@@ -494,6 +507,9 @@ describe('review artifact upload — the stage step, extracted and run', () => {
           '{}',
         );
         expect(readdirSync(stage())).toEqual(['qwen-review-pr-42-review.json']);
+        expect(readFileSync(markerFile, 'utf8')).toMatch(
+          /^runuser -u review-agent -- \/usr\/bin\/head -c 8388609 -- .*review\.json$/m,
+        );
         const cap = 8 * 1024 * 1024 + 1;
         writeFileSync(join(scratch, 'review.json'), Buffer.alloc(cap + 1));
         expect(

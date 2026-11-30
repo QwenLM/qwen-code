@@ -68,35 +68,38 @@ const fallbackMarker =
       'utf8',
     ),
   )?.[1] || '<!-- qwen-review-fallback -->';
-// The in-workflow steps this job replaces skip a body already carrying the
-// fallback marker AND this run's URL, so a re-run does not duplicate it.
-function alreadyPosted() {
-  const url = process.env.RUN_URL;
-  if (!url) return false;
-  let listing;
-  try {
-    listing = gh([
-      'pr',
-      'view',
-      String(pr),
-      '--repo',
-      repository,
-      '--json',
-      'comments',
-      '--jq',
-      '.comments[].body',
-    ]);
-  } catch {
-    // A failed listing is never "already posted": post rather than lose the
-    // notice, exactly as the fallback step does.
-    return false;
-  }
+// The in-workflow steps this job replaces skip a body already carrying a
+// marker AND this run's URL, so a re-run does not duplicate it. The listing
+// is one JSON document per comment, so the marker and the URL are matched
+// anywhere in a body (they sit on different lines), scoped to the account
+// this token posts as and paginated — a participant posting the marker can
+// never capture the lookup, and a long thread cannot hide the bot's own
+// notice. A FAILED listing exits: posting on it is how a transient 5xx mints
+// a permanent duplicate (same norm as upsert-bot-comment.sh).
+const runUrl = process.env.RUN_URL;
+function alreadyPosted(marker = fallbackMarker) {
+  if (!runUrl) return false;
+  const bot = gh(['api', 'user', '--jq', '.login']);
+  const listing = gh([
+    'api',
+    '--paginate',
+    `repos/${repository}/issues/${pr}/comments?per_page=100`,
+    '--jq',
+    '.[] | {author: .user.login, body: .body}',
+  ]);
   return listing
     .split('\n')
-    .some((body) => body.includes(fallbackMarker) && body.includes(url));
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .some(
+      (comment) =>
+        comment.author === bot &&
+        comment.body.includes(marker) &&
+        comment.body.includes(runUrl),
+    );
 }
-function comment(body) {
-  if (alreadyPosted()) {
+function comment(body, marker) {
+  if (alreadyPosted(marker)) {
     console.log('This run already posted its notice; skip the duplicate.');
     return;
   }
@@ -287,8 +290,8 @@ if (process.env.ALLOW_STALE === 'true') {
   const movedTo = /^[a-f0-9]{40}$/.test(process.env.MOVED_TO || '')
     ? process.env.MOVED_TO
     : live.headRefOid;
-  const body = `<!-- qwen-review-salvaged ${expectedHead} -->\n\n⏳ **Historical-head review** — this COMMENT-only review targets \`${expectedHead}\`. The current head is \`${movedTo}\`; a later review covers the new head.`;
-  comment(body);
+  const body = `<!-- qwen-review-salvaged ${expectedHead} -->\n\n⏳ **Historical-head review** — this COMMENT-only review targets \`${expectedHead}\`. The current head is \`${movedTo}\`; a later review covers the new head. See [workflow logs](${runUrl}).`;
+  comment(body, `<!-- qwen-review-salvaged ${expectedHead} -->`);
   process.exit(0);
 }
 submit();
