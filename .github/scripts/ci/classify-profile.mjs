@@ -48,6 +48,10 @@ export const GITHUB_CI_ONLY_FILES = new Set([
   // read by packages/cli/src/config/settings-docs-sync.test.ts (full-only),
   // so it lives in TEST_READ_MARKDOWN instead.
   'docs/users/features/headless.md',
+  // Read directly by contributor-merge-gate-docs.test.mjs (dep-free helper
+  // lane on github_ci_only/full, skipped on docs_only).
+  'CONTRIBUTING.md',
+  'docs/developers/contributing.md',
 ]);
 
 function isDocsOnlyFile(file) {
@@ -84,9 +88,12 @@ export const TEST_READ_MARKDOWN = new Set([
   '.qwen/skills/triage/references/pr-workflow.md',
   '.qwen/skills/verify-pr/SKILL.md',
   '.qwen/skills/verify-pr/references/android.md',
+  '.qwen/skills/verify-pr/references/ios-browser.md',
   '.qwen/skills/verify-pr/references/web-shell.md',
   'AGENTS.md',
   'CLAUDE.md',
+  'docs/design/2026-11-30-verify-publish-report-recovery.md',
+  'docs/design/2026-11-30-verify-publish-report-recovery.zh-CN.md',
   'docs/users/configuration/settings.md',
   'integrations/generated-ui/README.md',
   'integrations/generated-ui/skills/generated-ui/SKILL.md',

@@ -39,6 +39,7 @@ import {
 } from '@qwen-code/qwen-code-core/mods/types.js';
 import type {
   ModCommandPresentation,
+  ModHostReads,
   ModLog,
   ModPromptSubmit,
   ModQueuedPrompt,
@@ -61,7 +62,10 @@ import {
   uiTelemetryService,
 } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import { isInternalPromptId } from '@qwen-code/qwen-code-core/utils/internalPromptIds.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import {
+  createDebugLogger,
+  isDebugLogFileEnabled,
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 import type { LoadedSettings } from '../config/settings.js';
 import type { ICommandLoader } from '../services/types.js';
@@ -77,6 +81,7 @@ import { registerCleanup } from '../utils/cleanup.js';
 import { flushOutput } from '../utils/flush-output.js';
 import { projectJsonStringToByteBudget } from '../utils/json-string-byte-projection.js';
 import { completeModModel, modModelUsage } from './mod-model.js';
+import { modHostReads } from './mod-host-reads.js';
 import {
   ModRows,
   type ModRowAuthorization,
@@ -295,6 +300,8 @@ export class ModSession implements ICommandLoader {
       extensions: boolean;
       translation?: DisplayTranslationTarget;
     } = { extensions: true },
+    // What Mods read of the environment and settings; absent, neither.
+    private readonly reads?: ModHostReads,
   ) {
     this.sessionId = config.getSessionId();
     allowTelemetryListener(1);
@@ -325,6 +332,7 @@ export class ModSession implements ICommandLoader {
             settings.system.settings.pluginConfigs,
           ],
           { extensions, translation },
+          modHostReads(settings),
         )
       : undefined;
   }
@@ -531,6 +539,8 @@ export class ModSession implements ICommandLoader {
             ),
           new ModStore(path.join(Storage.getGlobalQwenDir(), 'mods', 'store')),
           !this.acp,
+          this.reads,
+          isDebugLogFileEnabled,
         );
         this.mods.push(
           ...ordered.map(({ extension }) => ({
