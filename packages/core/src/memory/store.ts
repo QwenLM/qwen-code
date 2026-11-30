@@ -28,7 +28,6 @@ import {
   getLegacyWorkspaceProjectMemoryRoot,
   getMemoryBaseDir,
   getMemoryRootTrustedAnchor,
-  getWorkspaceProjectMemoryRoot,
   getUserAutoMemoryIndexPath,
   getUserAutoMemoryRoot,
   type ProjectMemoryOwner,
@@ -188,10 +187,12 @@ export async function readAutoMemoryIndexWithStats(
   projectRoot: string,
   owner?: ProjectMemoryOwner,
 ): Promise<AutoMemoryIndexRead | null> {
-  const root = getAutoMemoryRoot(projectRoot, owner);
-  const anchor = getMemoryRootTrustedAnchor(root, owner);
-  const trustedRoot = await resolveTrustedMemoryRoot(root, anchor);
-  const readCurrent = async () => {
+  const readRoot = async () => {
+    const root = getAutoMemoryRoot(projectRoot, owner);
+    const trustedRoot = await resolveTrustedMemoryRoot(
+      root,
+      getMemoryRootTrustedAnchor(root, owner),
+    );
     if (!trustedRoot) return null;
     await recoverProjectMemoryIndex(root, owner).catch((error: unknown) => {
       debugLogger.warn('Failed to repair the project memory index:', error);
@@ -204,31 +205,34 @@ export async function readAutoMemoryIndexWithStats(
   // An empty index is ambiguous on its own: the scaffold writes one, but so
   // does a project whose last topic the user deleted, and resurrecting those
   // is worse than serving an empty section. Only a root that was never written
-  // (no cursor exists until the first scaffold or topic write) defers to the
+  // (no cursor exists until the first scaffold or topic write) imports the
   // pre-injective key. Reading the guarded root first keeps an unreadable
   // entry failing closed instead of falling back.
   if (process.env['QWEN_CODE_MEMORY_LOCAL'] !== '1') {
-    const current = await readCurrent();
+    const current = await readRoot();
     if (current?.content) return current;
     if (!(await currentRootIsUnwritten(projectRoot, owner))) return current;
-    const legacy = await findLegacyProjectMemoryIndex(
-      owner?.cwd ?? projectRoot,
-      owner?.memoryBaseDir ?? getMemoryBaseDir(),
-    );
-    // Empty rather than the legacy text: `AutoMemoryIndexRead` carries one
-    // file's content, and every consumer renders it under the current root,
-    // where the entries it describes do not resolve.
-    return legacy ? { content: '', stats: legacy.stats } : current;
+    // The import may create the root that did not exist when this read
+    // resolved it, so the index is read again from a fresh resolution.
+    if (
+      await importLegacyProjectMemory(
+        projectRoot,
+        owner?.memoryBaseDir ?? getMemoryBaseDir(),
+      )
+    ) {
+      return readRoot();
+    }
+    return current;
   }
-  return readCurrent();
+  return readRoot();
 }
 
 /**
  * True when nothing has been written under the injective key yet, so any
- * memories are only in the pre-injective directory. The cursor settles it,
- * except in the one case where time-out-of-order corrupts it: a project
- * scaffolded this session by `migrate-worktree` keeps memories moved in from
- * a checkout whose cursor predates the scaffold, and its own empty index.
+ * memories are only in the pre-injective directory. The cursor settles it, and
+ * so does an import this root recorded: a project scaffolded by the import
+ * starts its cursor later than its `meta.json`, and reading its own index again
+ * would otherwise import the shared legacy directory on every read.
  */
 async function currentRootIsUnwritten(
   projectRoot: string,
@@ -266,40 +270,105 @@ async function autoMemoryIndexHasEntries(
 }
 
 /**
- * Detects a memory index written under the pre-injective `sanitizeCwd` key.
- * A hit is a signal, never content: the directory is shared by every project
- * whose paths sanitize alike, holds no record of who wrote it, and its topic
- * files are resolved by consumers under the current root, so an index served
- * from it would list pointers that do not resolve. Callers therefore only use
- * this to avoid reporting "no memory" for a project whose memories are intact
- * but stranded, and point at `migrate-worktree <old checkout>` to move them.
+ * Copies the topics written under the pre-injective `sanitizeCwd` key into the
+ * current root, so an upgraded project keeps recalling them and every consumer
+ * (prompt, recall, forget, status, the sandbox write boundary) keeps reading
+ * one directory. Returns true when anything was imported.
+ *
+ * Topics only, never the legacy `MEMORY.md`: that directory is shared by every
+ * project whose paths sanitize alike and records no owner, so its generated
+ * index may list another project's memories, while the topics it names are the
+ * only copy of this project's own. The current index is rebuilt from them, and
+ * the root is marked as the project's own so the shared directory is not
+ * imported again on the next read. The legacy directory is never written or
+ * deleted - `migrate-worktree <old checkout>` is the explicit command that
+ * retires it.
  */
-async function findLegacyProjectMemoryIndex(
+async function importLegacyProjectMemory(
   projectRoot: string,
   memoryBaseDir: string,
-): Promise<{ directory: string; stats: Stats } | null> {
+): Promise<boolean> {
   const legacy = getLegacyWorkspaceProjectMemoryRoot(
     projectRoot,
     memoryBaseDir,
   );
-  if (!legacy) return null;
-  // Unresolved, like every other trusted anchor: the containment check is
-  // lexical, so a base dir reached through a symlink must compare as spelled.
-  const trustedRoot = await resolveTrustedMemoryRoot(legacy, memoryBaseDir);
-  if (!trustedRoot) return null;
-  // The legacy directory is a whole-library check, not a single trusted file:
-  // an unreadable subdirectory there must not be mistaken for "no memory" when
-  // the index beside it still points at topics.
-  const entries = await autoMemoryIndexHasEntries(legacy, memoryBaseDir);
-  if (!entries) return null;
-  const stats = await fs
-    .lstat(path.join(trustedRoot, AUTO_MEMORY_INDEX_FILENAME))
-    .catch(() => undefined);
-  if (!stats) return null;
-  debugLogger.info(
-    `Found project memory for ${projectRoot} in its pre-injective legacy directory ${legacy}; /memory migrate-worktree <old checkout path> moves it to ${getWorkspaceProjectMemoryRoot(projectRoot, memoryBaseDir)}.`,
+  if (!legacy) return false;
+  // The base dir as spelled, like every other trusted anchor: the containment
+  // check is lexical, so a base reached through a symlink must compare as such.
+  if (!(await resolveTrustedMemoryRoot(legacy, memoryBaseDir))) return false;
+  // A whole-library read: an unreadable subdirectory there must not hide the
+  // topics beside it. Only top-level topics are importable, because that is the
+  // layer the managed index and the sandbox boundary resolve.
+  const topics = await listTrustedMemoryMarkdownFiles(
+    legacy,
+    memoryBaseDir,
+    '',
+  ).catch((error: unknown) => {
+    debugLogger.warn(
+      'Failed to read the pre-injective memory directory:',
+      error,
+    );
+    return [];
+  });
+  const imports = topics.filter(
+    (file) =>
+      path.basename(file.relativePath) !== AUTO_MEMORY_INDEX_FILENAME &&
+      file.relativePath === path.basename(file.relativePath),
   );
-  return { directory: trustedRoot, stats };
+  if (imports.length === 0) return false;
+  const owner = { cwd: projectRoot, memoryBaseDir };
+  const root = getAutoMemoryRoot(projectRoot, owner);
+  // Its index cannot be trusted, but the topics are the only copy, so they are
+  // copied and the index is rebuilt from what landed in the current root.
+  await fs.mkdir(root, { recursive: true });
+  await withProjectMemoryCommit(
+    root,
+    async () => {
+      for (const topic of imports) {
+        try {
+          // `COPYFILE_EXCL` keeps a topic the project already wrote under this
+          // key; the next scan reads every topic either way.
+          await fs.copyFile(
+            topic.resolvedPath,
+            path.join(root, topic.relativePath),
+            fs.constants.COPYFILE_EXCL,
+          );
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+      }
+      // `meta.json` marks this root as the project's own, which is what stops
+      // the shared legacy directory being imported again on the next read.
+      const metadataFile = path.join(
+        path.dirname(root),
+        AUTO_MEMORY_METADATA_FILENAME,
+      );
+      await fs
+        .lstat(metadataFile)
+        .catch(async (error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error;
+          await atomicWriteFile(
+            metadataFile,
+            `${JSON.stringify(createDefaultAutoMemoryMetadata(), null, 2)}\n`,
+            { encoding: 'utf-8', noFollow: true },
+          );
+        });
+      await rebuildProjectMemoryIndexLocked(root, owner);
+    },
+    owner,
+  );
+  // The cursor says this root is the project's from then on: `updatedAt` no
+  // longer predates the scaffold, so the shared legacy directory is not
+  // imported again on the next read.
+  await writeProjectMemoryCursorLocked(
+    root,
+    (await readProjectMemoryCursor(root, owner)) ??
+      createDefaultAutoMemoryExtractCursor(),
+  );
+  debugLogger.info(
+    `Imported project memory for ${projectRoot} from its pre-injective legacy directory ${legacy}; /memory migrate-worktree <old checkout path> retires it.`,
+  );
+  return true;
 }
 
 /**

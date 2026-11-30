@@ -167,6 +167,24 @@ describe('worktree memory migration', () => {
     expect(sent).toContain('old.md');
   });
 
+  it('still refuses a checkout whose memory the upgrade already imported', async () => {
+    await fs.rm(path.dirname(source), { recursive: true, force: true });
+
+    // The `current` root exists only as the migration target, empty because
+    // the live checkout has not written memory yet; naming it as the source
+    // must not report the empty target as a migration.
+    const error = await prepareWorktreeMemoryMigration(
+      config,
+      oldCheckout,
+      signal,
+    ).catch((caught: Error) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(
+      'Project memory directory was not found',
+    );
+    expect(generateJson).not.toHaveBeenCalled();
+  });
+
   it('checks a target topic against its version before model generation', async () => {
     await fs.mkdir(target, { recursive: true });
     const file = path.join(target, topic.filename);

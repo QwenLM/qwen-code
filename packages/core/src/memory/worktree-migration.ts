@@ -226,15 +226,26 @@ export async function prepareWorktreeMemoryMigration(
       );
     }
     // A checkout reused since the upgrade holds its newest topics under the
-    // injective key and its pre-upgrade ones under the legacy key.
+    // injective key and its pre-upgrade ones under the legacy key. The current
+    // key names the target for the same cwd, and naming the live checkout has
+    // to keep failing the "must be different" check, so it wins when populated.
     const current = getWorkspaceProjectMemoryRoot(provided, base);
     const legacy = getLegacyWorkspaceProjectMemoryRoot(provided, base);
-    source = (await hasProjectMemoryContent(current, base))
-      ? current
-      : legacy && (await hasProjectMemoryContent(legacy, base))
-        ? legacy
-        : current;
-    sibling = source === current ? legacy : current;
+    const populatedLegacy =
+      legacy && (await hasProjectMemoryContent(legacy, base)) ? legacy : null;
+    if (await hasProjectMemoryContent(current, base)) {
+      source = current;
+      sibling = populatedLegacy;
+    } else if (populatedLegacy) {
+      source = populatedLegacy;
+      sibling = current;
+    } else {
+      // Neither root holds memory: report both, as one directory did before.
+      throw new Error(
+        `Project memory directory was not found: ${current}` +
+          (legacy ? ` or ${legacy}` : ''),
+      );
+    }
   }
   const realSource = resolveLibraryPath(base, realBase, source);
   const realTarget = resolveLibraryPath(base, realBase, target);

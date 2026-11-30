@@ -106,14 +106,13 @@ export function getWorkspaceProjectMemoryRoot(
 }
 
 /**
- * Pre-injective memory root, keyed by `sanitizeCwd` alone. Read fallback only,
- * so memories written before `getProjectKey` are not orphaned.
+ * Pre-injective memory root, keyed by `sanitizeCwd` alone. Read source only, so
+ * memories written before `getProjectKey` are not orphaned.
  *
  * The legacy key is lossy, so this directory may be shared by sibling projects
  * (`过山车` and `热气球` both land here) and records no owner. Readers must
- * treat it as a signal that memories exist, never as this project's index: its
- * entries are resolved by consumers under the current root, so serving it would
- * list pointers that do not resolve.
+ * treat it as a source of topic files to import, never as this project's
+ * index: its generated `MEMORY.md` may list another project's memories.
  */
 export function getLegacyWorkspaceProjectMemoryRoot(
   projectRoot: string,

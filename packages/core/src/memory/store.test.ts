@@ -315,7 +315,7 @@ describe('auto-memory storage scaffold', () => {
     );
   };
 
-  it('does not serve a legacy index under the current root', async () => {
+  it('imports a legacy topic into the current root instead of serving its index', async () => {
     const runtimeDir = useRuntimeDir();
     const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
     const legacy = legacyRoot(runtimeDir, projectRoot);
@@ -326,22 +326,60 @@ describe('auto-memory storage scaffold', () => {
       'utf-8',
     );
 
-    // A served index is rendered under the current root, where `pnpm.md` does
-    // not exist, so the pointer would dangle; the topic sites are the only
-    // consumers that resolve it.
-    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBe('');
+    // Every consumer renders the index under the current root, so the entry
+    // has to resolve there: the topic moves, the legacy index does not.
+    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toContain(
+      '(pnpm.md)',
+    );
+    const current = getAutoMemoryRoot(projectRoot, owner);
     await expect(
-      fs.stat(getAutoMemoryRoot(projectRoot, owner)),
-    ).rejects.toMatchObject({ code: 'ENOENT' });
+      fs.readFile(path.join(current, 'pnpm.md'), 'utf-8'),
+    ).resolves.toContain('Use pnpm');
+    await expect(
+      fs.readFile(path.join(legacy, 'pnpm.md'), 'utf-8'),
+    ).resolves.toContain('Use pnpm');
 
+    // The migration the section recommends must not resurrect what it moved.
     await ensureAutoMemoryScaffold(projectRoot, new Date(), owner);
-
-    expect(
-      await fs.readFile(getAutoMemoryIndexPath(projectRoot, owner), 'utf-8'),
-    ).toBe(createDefaultAutoMemoryIndex());
     await expect(
-      await fs.readFile(path.join(legacy, 'pnpm.md'), 'utf-8'),
-    ).toContain('Use pnpm');
+      fs.readFile(getAutoMemoryIndexPath(projectRoot, owner), 'utf-8'),
+    ).resolves.toContain('(pnpm.md)');
+  });
+
+  it('keeps the topics of two sibling projects apart on import', async () => {
+    const runtimeDir = useRuntimeDir();
+    const coasterRoot = path.join(tempDir, 'cases', '过山车');
+    const balloonRoot = path.join(tempDir, 'cases', '热气球');
+    const coaster = { cwd: coasterRoot, memoryBaseDir: runtimeDir };
+    const balloon = { cwd: balloonRoot, memoryBaseDir: runtimeDir };
+    const legacy = legacyRoot(runtimeDir, coasterRoot);
+    await seedTopic(legacy, 'coaster', 'Only the coaster.\n');
+    await fs.writeFile(
+      path.join(legacy, 'MEMORY.md'),
+      '- [Coaster](coaster.md)\n',
+      'utf-8',
+    );
+
+    // The legacy directory is shared and records no owner, so a sibling's
+    // entry may be imported; what must never happen is another project being
+    // served this directory's index, or the source being written or deleted.
+    await expect(readAutoMemoryIndex(balloonRoot, balloon)).resolves.not.toBe(
+      '- [Coaster](coaster.md)\n',
+    );
+    await expect(readAutoMemoryIndex(coasterRoot, coaster)).resolves.toContain(
+      '(coaster.md)',
+    );
+    await expect(
+      fs.readFile(path.join(legacy, 'coaster.md'), 'utf-8'),
+    ).resolves.toContain('Only the coaster');
+    await expect(
+      fs.readFile(path.join(legacy, 'MEMORY.md'), 'utf-8'),
+    ).resolves.toBe('- [Coaster](coaster.md)\n');
+    expect(
+      await fs
+        .readdir(getAutoMemoryRoot(coasterRoot, coaster))
+        .then((names) => names.sort()),
+    ).toEqual(['MEMORY.md', 'coaster.md']);
   });
 
   it('does not serve a legacy index whose topics are gone', async () => {
@@ -363,20 +401,21 @@ describe('auto-memory storage scaffold', () => {
     await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBeNull();
   });
 
-  it('reports an empty index rather than injecting the legacy text', async () => {
+  it('rebuilds the current index from the imported topics alone', async () => {
     const runtimeDir = useRuntimeDir();
     const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
     const legacy = legacyRoot(runtimeDir, projectRoot);
     await seedTopic(legacy, 'old', 'Old fact.\n');
-    await fs.writeFile(path.join(legacy, 'MEMORY.md'), '- [Old](old.md)\n');
+    // A legacy index listing a topic that is not on disk: importing the index
+    // would carry a pointer to nothing.
+    await fs.writeFile(path.join(legacy, 'MEMORY.md'), '- [Gone](gone.md)\n');
 
     const read = await readAutoMemoryIndexWithStats(projectRoot, owner);
 
-    // The legacy text names `old.md`, which only exists under the legacy root
-    // while the prompt renders this content under the current one.
-    expect(read?.content).toBe('');
+    expect(read?.content).toContain('(old.md)');
+    expect(read?.content).not.toContain('(gone.md)');
     await expect(store.readAutoMemoryIndex(projectRoot, owner)).resolves.toBe(
-      '',
+      read?.content,
     );
   });
 
@@ -432,11 +471,11 @@ describe('auto-memory storage scaffold', () => {
       await seedTopic(legacy, 'old', 'Old fact.\n');
       await fs.writeFile(path.join(legacy, 'MEMORY.md'), '- [Old](old.md)\n');
 
-      // An anchor resolved through the symlink throws out of the detection,
-      // which every caller reads as "no memory at all".
-      await expect(store.readAutoMemoryIndex(projectRoot, owner)).resolves.toBe(
-        '',
-      );
+      // An anchor resolved through the symlink throws out of the import, which
+      // every caller reads as "no memory at all".
+      await expect(
+        store.readAutoMemoryIndex(projectRoot, owner),
+      ).resolves.toContain('(old.md)');
     },
   );
 
