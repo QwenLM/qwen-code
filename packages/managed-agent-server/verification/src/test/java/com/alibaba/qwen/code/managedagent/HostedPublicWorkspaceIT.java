@@ -181,6 +181,7 @@ class HostedPublicWorkspaceIT {
     private String shellFault;
     private HttpServer storeRelay;
     private ExecutorService relayExecutor;
+    private ExecutorService modelExecutor;
     private HostedShellOutputProbe shellProbe;
     private Map<String, Object> faultSession;
     private final List<byte[]> receiptRequests = new CopyOnWriteArrayList<>();
@@ -2795,6 +2796,11 @@ class HostedPublicWorkspaceIT {
             harnessPort = harnessSocket.getLocalPort();
             brokerPort = port;
             model = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            if (latency) {
+                // Held model calls must not queue the other Sessions' calls behind them.
+                modelExecutor = Executors.newVirtualThreadPerTaskExecutor();
+                model.setExecutor(modelExecutor);
+            }
             model.createContext("/v1/chat/completions", this::modelReply);
             if (personalMemory) {
                 model.createContext("/v1/memories/", this::memoryReply);
@@ -4229,6 +4235,9 @@ class HostedPublicWorkspaceIT {
                 } },
                 () -> { if (model != null) {
                     model.stop(0);
+                } },
+                () -> { if (modelExecutor != null) {
+                    modelExecutor.shutdownNow();
                 } },
                 () -> { if (parkingDatabase != null) {
                     parkingDatabase.close();
