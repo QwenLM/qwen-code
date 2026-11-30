@@ -81,6 +81,7 @@ const SUPPORTED_RESPONSE_VIDEO_MIME_TYPES = new Set([
 export interface ResponsesInputConversionOptions {
   modalities?: InputModalities;
   imageDetail?: 'low' | 'high' | 'auto';
+  splitToolMedia?: boolean;
   /**
    * Declarative wire capabilities for the target Responses endpoint.
    * Defaults to `OPENAI_RESPONSES_DIALECT` (strict OpenAI Responses spec).
@@ -716,7 +717,7 @@ export function convertResponsesEventToGemini(
           data.output_index,
           reasoningItem.id,
         );
-        const alreadyStreamed = streamedChannel === 'reasoning_text';
+        const alreadyStreamed = streamedChannel !== undefined;
         const plaintextChunks = Array.isArray(reasoningItem.content)
           ? reasoningItem.content
               .filter(
@@ -729,7 +730,7 @@ export function convertResponsesEventToGemini(
           : [];
         if (
           reasoningItem.id &&
-          (plaintextChunks.length > 0 || streamedChannel === 'reasoning_text')
+          (plaintextChunks.length > 0 || alreadyStreamed)
         ) {
           const thoughtSignature = encodeReasoningSignature({
             id: reasoningItem.id,
@@ -1116,11 +1117,10 @@ export function convertGeminiContentsToResponsesInput(
           output = JSON.stringify(fr.response ?? {});
         }
         // A tool can return media (e.g. read_file on an image, audio, or video)
-        // in functionResponse.parts alongside its textual output. Keep
-        // `input_image` inline inside `function_call_output.output`, and
-        // promote `input_audio` / `input_video` (as well as images on
-        // string-only `custom_tool_call_output`) to a trailing `user` message
-        // with a concise pointer in the tool output.
+        // in functionResponse.parts alongside its textual output. By default
+        // tool media is promoted to a trailing user message; explicit inline
+        // mode retains images in function_call_output, while audio/video and
+        // string-only custom tool output still require promotion.
         const inlineToolImages: ResponsesApiContentPart[] = [];
         const promotedMediaNotes: string[] = [];
         const isCustomToolOutput =
@@ -1132,7 +1132,11 @@ export function convertGeminiContentsToResponsesInput(
             | ResponsesApiAudioPart
             | ResponsesApiVideoPart,
         ): void => {
-          if (mediaPart.type === 'input_image' && !isCustomToolOutput) {
+          if (
+            mediaPart.type === 'input_image' &&
+            options?.splitToolMedia === false &&
+            !isCustomToolOutput
+          ) {
             inlineToolImages.push(mediaPart);
             return;
           }

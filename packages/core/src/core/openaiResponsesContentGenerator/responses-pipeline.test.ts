@@ -31,7 +31,10 @@ import {
 } from './responses-pipeline.js';
 import type { Config } from '../../config/config.js';
 import type { ContentGeneratorConfig } from '../contentGenerator.js';
-import type { ResponsesApiRequest } from './types.js';
+import type {
+  ResponsesApiFunctionCallOutputItem,
+  ResponsesApiRequest,
+} from './types.js';
 import { preloadRuntimeFetchModule } from '../../utils/runtimeFetchOptions.js';
 import { classifyRetryError } from '../../utils/retryErrorClassification.js';
 import { retryContext } from '../../utils/retryContext.js';
@@ -349,6 +352,65 @@ describe('ResponsesPipeline', () => {
         call,
         `${call}_output`,
       ]);
+    },
+  );
+
+  it.each([undefined, true, false])(
+    'applies splitToolMedia=%s to tool images in the request body',
+    async (splitToolMedia) => {
+      const body = await sendBody(pipe({ splitToolMedia }), {
+        model: 'gpt-5',
+        contents: [
+          content('model', fnCall('Read', { path: 'image.png' }, 'c1')),
+          content('user', {
+            functionResponse: {
+              id: 'c1',
+              name: 'Read',
+              response: { output: 'Loaded image' },
+              parts: [
+                {
+                  inlineData: { mimeType: 'image/png', data: 'YWJj' },
+                },
+              ],
+            },
+          }),
+        ],
+      });
+      const toolOutput = body.input.at(-1) as
+        | ResponsesApiFunctionCallOutputItem
+        | undefined;
+      if (splitToolMedia === false) {
+        expect(toolOutput).toMatchObject({
+          type: 'function_call_output',
+          call_id: 'c1',
+        });
+        expect(toolOutput?.output).toEqual([
+          { type: 'input_text', text: 'Loaded image' },
+          {
+            type: 'input_image',
+            image_url: 'data:image/png;base64,YWJj',
+          },
+        ]);
+      } else {
+        const splitOutput = body.input.at(-2) as
+          | ResponsesApiFunctionCallOutputItem
+          | undefined;
+        expect(splitOutput).toMatchObject({
+          type: 'function_call_output',
+          call_id: 'c1',
+        });
+        expect(splitOutput?.output).toBe(
+          'Loaded image\n[Attached image media in following user message]',
+        );
+      }
+      expect(
+        body.input.some(
+          (item) =>
+            item.type === 'message' &&
+            item.role === 'user' &&
+            JSON.stringify(item).includes('data:image/png;base64,YWJj'),
+        ),
+      ).toBe(splitToolMedia !== false);
     },
   );
 

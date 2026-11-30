@@ -6,6 +6,7 @@
 
 import { AuthType } from '../../utils/auth-type.js';
 import { isDashScopeProvider } from '../openaiContentGenerator/provider/dashscope-detection.js';
+import { getDashscopeProxyBaseUrl } from '../openaiContentGenerator/constants.js';
 
 export type ResponsesWireDialectName = 'openai' | 'dashscope';
 
@@ -106,14 +107,13 @@ export const DASHSCOPE_RESPONSES_DIALECT: ResponsesWireDialect = Object.freeze({
  * Resolve the immutable `ResponsesWireDialect` for a target Responses `baseUrl`
  * (honoring `DASHSCOPE_PROXY_BASE_URL` via `isDashScopeProvider()`).
  *
- * Unset/empty `baseUrl` always resolves to strict `OPENAI_RESPONSES_DIALECT`
- * (unlike Chat Completions' `isDashScopeProvider()`, which treats an omitted
- * `baseUrl` as DashScope).
+ * An unset/empty `baseUrl` still honors the proxy environment, matching Chat
+ * Completions' provider selection.
  */
 export function resolveResponsesWireDialect(
   baseUrl?: string,
 ): ResponsesWireDialect {
-  if (!baseUrl) {
+  if (!baseUrl && !getDashscopeProxyBaseUrl()) {
     return OPENAI_RESPONSES_DIALECT;
   }
   return isDashScopeProvider({

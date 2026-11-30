@@ -64,7 +64,7 @@ describe('responses-dialect', () => {
     expect(resolveResponsesWireDialect(url)).toBe(OPENAI_RESPONSES_DIALECT);
   });
 
-  it('respects DASHSCOPE_PROXY_BASE_URL env (including trailing slash) without breaking unset baseUrl', () => {
+  it('respects DASHSCOPE_PROXY_BASE_URL env with an explicit or omitted baseUrl', () => {
     const proxy = 'https://env-proxy.example/v1';
     process.env['DASHSCOPE_PROXY_BASE_URL'] = proxy;
     expect(resolveResponsesWireDialect(proxy)).toBe(
@@ -74,8 +74,9 @@ describe('responses-dialect', () => {
       DASHSCOPE_RESPONSES_DIALECT,
     );
     expect(resolveResponsesWireDialect(undefined)).toBe(
-      OPENAI_RESPONSES_DIALECT,
+      DASHSCOPE_RESPONSES_DIALECT,
     );
+    expect(resolveResponsesWireDialect('')).toBe(DASHSCOPE_RESPONSES_DIALECT);
     expect(resolveResponsesWireDialect('https://api.openai.com/v1')).toBe(
       OPENAI_RESPONSES_DIALECT,
     );

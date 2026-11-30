@@ -455,6 +455,7 @@ export class ResponsesPipeline {
       convertGeminiContentsToResponsesInput(request, freeformExec, {
         modalities: this.config.modalities,
         imageDetail: this.config.imageDetail,
+        splitToolMedia: this.config.splitToolMedia ?? true,
         dialect: this.dialect,
       });
     const tools = convertGeminiToolsToResponsesTools(request, freeformExec);
