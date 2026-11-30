@@ -366,11 +366,12 @@ def ensure_traverse_ancestors(target_dir):
 def resolve_drop_user():
     """Returns `(pw_name, uid, gid)` when running as guest root with a non-root user.
 
-    When `QWEN_VERIFY_AGENT_USER` is explicitly set (non-empty), fails closed
-    with RuntimeError if that account does not exist or resolves to UID 0 so an
-    explicit privilege-drop request can never silently run as guest root. When
-    unset, prefers `node` (Debian Bookworm Node images) and falls back to
-    `nobody` (Alpine/minimal images). Set `QWEN_VERIFY_KEEP_ROOT=1` to opt out.
+    When `QWEN_VERIFY_AGENT_USER` is explicitly set, fails closed with
+    RuntimeError if empty, missing, or UID 0 so an explicit privilege-drop
+    request can never silently run as guest root. When unset, prefers `node`
+    (Debian Bookworm Node images), falls back to `nobody` (Alpine/minimal
+    images), and fails closed if neither non-root account exists. Set
+    `QWEN_VERIFY_KEEP_ROOT=1` to opt out explicitly.
     """
     if os.geteuid() != 0:
         return None
@@ -401,7 +402,9 @@ def resolve_drop_user():
             continue
         if pw.pw_uid != 0:
             return (pw.pw_name, pw.pw_uid, pw.pw_gid)
-    return None
+    raise RuntimeError(
+        "no non-root guest agent user ('node' or 'nobody') exists; refusing to run as guest root (set QWEN_VERIFY_KEEP_ROOT=1 to opt out)"
+    )
 
 
 def _is_regular_file_nofollow(path):

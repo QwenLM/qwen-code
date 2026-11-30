@@ -1984,6 +1984,46 @@ describe('verify-pr-vm-host asset staging, rollback, and runner integration', ()
         homebrewPrefixes: [fakeBrew],
       });
       expect(dMacUntrusted.vfkitBin).toBe(untrustedVfSym);
+
+      // (d) R2-3a: Stray wrapper symlink at a standard prefix with NO Cellar/vfkit dir
+      // must NOT throw ENOENT — stays unresolved and fails closed with symlink-refused.
+      const noCellarPrefix = join(root, 'brew-no-cellar');
+      const noCellarBin = join(noCellarPrefix, 'bin');
+      mkdirSync(noCellarBin, { recursive: true, mode: 0o700 });
+      const noCellarSym = join(noCellarBin, 'vfkit');
+      symlinkSync(outsideTarget, noCellarSym);
+      const dNoCellar = discoverLocalVmDefaults({
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { PATH: noCellarBin },
+        homeDir: root,
+        standardBinDirs: [noCellarBin],
+        assetSearchDirs: [macAssets],
+        homebrewPrefixes: [noCellarPrefix],
+      });
+      expect(dNoCellar.vfkitBin).toBe(noCellarSym);
+      const pNoCellar = probeHostCapabilities({
+        platform: 'darwin',
+        arch: 'arm64',
+        envPath: noCellarBin,
+        homebrewPrefixes: [noCellarPrefix],
+        sandboxExecBin: join(root, 'no-sb'),
+        codesignBin: join(root, 'no-cs'),
+      });
+      expect(pNoCellar.vfkit.reasons).toContain('vfkit-binary:symlink-refused');
+
+      // (e) R2-3b: Empty PATH (e.g. GUI/launchd shell) still resolves the Homebrew
+      // wrapper symlink via standardBinDirs (fallbackDirs arm of findLocalBinary).
+      const dEmptyPath = discoverLocalVmDefaults({
+        platform: 'darwin',
+        arch: 'arm64',
+        env: { PATH: '' },
+        homeDir: root,
+        standardBinDirs: [fakeBrewBin],
+        assetSearchDirs: [macAssets],
+        homebrewPrefixes: [fakeBrew],
+      });
+      expect(dEmptyPath.vfkitBin).toBe(cellarRealVfkit);
     },
   );
 });

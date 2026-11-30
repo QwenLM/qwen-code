@@ -1005,7 +1005,7 @@ export async function runLocalMicrovmRound({
       realTmp = resolve(rawTmp);
     }
     const tmpCandidate = join(realTmp, 'qc-vm');
-    const sampleSock = join(tmpCandidate, 'p999999-ffffff', 's', 'mp.sock');
+    const sampleSock = join(tmpCandidate, runId, 's', 'mp.sock');
     defaultJailBase = validateSocketPathLength(sampleSock, 'darwin').ok
       ? tmpCandidate
       : existsSync('/tmp')

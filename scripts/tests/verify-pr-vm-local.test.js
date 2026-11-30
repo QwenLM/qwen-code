@@ -904,6 +904,61 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
         expect(Buffer.byteLength(sock)).toBeLessThan(103);
       }
       rmSync(dirname(shortPlan.socketDir), { recursive: true, force: true });
+
+      // 3. R2-1 boundary: 7-digit PR (pr = 1000000, 15-byte runId) with TMPDIR sized so
+      // join(realTmp, 'qc-vm') is exactly 77 bytes — a hardcoded 14-byte sample would measure
+      // 102 bytes (< 103) and blow up buildVfkitLaunchPlan at 103 bytes, whereas probing with
+      // the actual runId cleanly falls back to /tmp/qc-vm.
+      const baseLen = Buffer.byteLength(join(root, 'qc-vm'));
+      const padNeeded = 77 - baseLen - 1; // -1 for path separator before pad segment
+      expect(padNeeded).toBeGreaterThan(0);
+      const boundaryTmp = join(root, 'x'.repeat(padNeeded));
+      mkdirSync(boundaryTmp, { recursive: true, mode: 0o700 });
+      expect(Buffer.byteLength(join(realpathSync(boundaryTmp), 'qc-vm'))).toBe(
+        77,
+      );
+      let boundaryPlan = null;
+      const resBoundary = await runLocalMicrovmRound({
+        pr: 1000000,
+        repo: 'QwenLM/qwen-code',
+        prClone: repoDir,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'https://api.example.test/v1',
+        outDir: join(root, 'out-boundary'),
+        skipPrepare: true,
+        contextPath: ctxPath,
+        contextSha256: sha256Text(ctxText),
+        skipGuard: true,
+        enableDepGateway: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'dummy',
+          PATH: binDir,
+          TMPDIR: boundaryTmp,
+        },
+        homeDir: root,
+        platform: 'darwin',
+        arch: 'arm64',
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubDarwinProbe,
+        runRound: async ({ plan }) => {
+          boundaryPlan = plan;
+          return {
+            ok: true,
+            outputStatus: 'complete',
+            teardownStatus: 'destroyed',
+            checkExitCode: 0,
+            sourceRootfsUnchanged: true,
+            errors: [],
+          };
+        },
+      });
+      expect(resBoundary.ok, JSON.stringify(resBoundary.errors)).toBe(true);
+      expect(boundaryPlan).not.toBeNull();
+      expect(boundaryPlan.socketDir).toMatch(
+        /^\/(?:private\/)?tmp\/qc-vm\/p1000000-[0-9a-f]{6}\/s$/,
+      );
+      rmSync(dirname(boundaryPlan.socketDir), { recursive: true, force: true });
     },
   );
 });

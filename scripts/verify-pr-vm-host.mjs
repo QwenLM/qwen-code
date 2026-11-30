@@ -864,7 +864,11 @@ function findSingleLinkRegularAsset(searchDirs, fileNames) {
  * Discovers local microVM binaries, Linux non-root VMM UID/GID (auto-matching
  * `/dev/kvm`'s non-zero group when group-rw), and golden kernel/rootfs/manifest
  * assets from explicit overrides, environment variables, `PATH`, and standard
- * host locations without relaxing the non-symlink regular-file policy.
+ * host locations without relaxing the non-symlink regular-file policy — except
+ * for auto-discovered standard macOS Homebrew wrappers (`/opt/homebrew/bin/<name>`,
+ * `/usr/local/bin/<name>`), which are resolved to the regular executable inside
+ * the matching `Cellar/<name>/` directory when the target stays within it, keeps
+ * the same basename, and is executable (explicit symlink overrides stay refused).
  */
 export function discoverLocalVmDefaults({
   platform = process.platform,

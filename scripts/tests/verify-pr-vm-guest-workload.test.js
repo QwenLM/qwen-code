@@ -917,13 +917,51 @@ print(json.dumps({
   );
 
   it.skipIf(process.platform === 'win32')(
-    'resolve_drop_user falls back from node to nobody, skips uid-0 entries, and fails closed on missing or uid-0 explicit QWEN_VERIFY_AGENT_USER',
+    'resolve_drop_user falls back from node to nobody, fails closed when neither non-root account exists or explicit QWEN_VERIFY_AGENT_USER is empty/missing/uid-0, and run_workload converts resolution errors to inconclusive',
     () => {
+      const root = makeTempDir('vgw-drop-');
+      const repoDir = join(root, 'repo');
+      const { baseRefOid, headRefOid } = makeFixtureRepo(repoDir);
+      const inputsDir = join(root, 'inputs');
+      const artifactsDir = join(root, 'artifacts');
+      mkdirSync(inputsDir, { mode: 0o700 });
+      mkdirSync(artifactsDir, { mode: 0o700 });
+      const fakeQwen = join(root, 'fake-qwen');
+      writeFileSync(fakeQwen, '#!/bin/sh\necho "0.28.7"\n', { mode: 0o755 });
+      writeFileSync(
+        join(inputsDir, 'manifest.json'),
+        JSON.stringify({
+          schemaVersion: 'verify-pr-vm-input-v1',
+          runId: 'drop-fail-closed-1',
+          repo: 'QwenLM/qwen-code',
+          prNumber: 18697,
+          baseRefOid,
+          headRefOid,
+          bundleSha256: '0'.repeat(64),
+          bundleBytes: 64,
+          entropyHex: 'a'.repeat(64),
+          modelProxy: {
+            port: 54,
+            nonce: 'n',
+            token: 't',
+            basePath: '/v1',
+            model: 'test-model',
+          },
+          prContext: {
+            repo: 'QwenLM/qwen-code',
+            pr: 18697,
+            baseRefOid,
+            headRefOid,
+            title: 'Drop user fail-closed test',
+          },
+        }),
+      );
+
       const pyOut = execFileSync(
         'python3',
         [
           '-c',
-          `import importlib.util, json, os, types
+          `import importlib.util, json, os, pathlib, types
 spec = importlib.util.spec_from_file_location("gw", ${JSON.stringify(GUEST_WORKLOAD_PY)})
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
@@ -938,6 +976,13 @@ def fake_getpwnam(name):
     raise KeyError(name)
 mod.pwd.getpwnam = fake_getpwnam
 
+def capture_err(fn):
+    try:
+        fn()
+        return None
+    except RuntimeError as exc:
+        return str(exc)
+
 os.environ.pop("QWEN_VERIFY_AGENT_USER", None)
 os.environ.pop("QWEN_VERIFY_KEEP_ROOT", None)
 r_fallback = mod.resolve_drop_user()
@@ -946,44 +991,67 @@ r_fallback = mod.resolve_drop_user()
 fake_pw["node"] = types.SimpleNamespace(pw_name="node", pw_uid=0, pw_gid=0)
 r_skip_uid0_node = mod.resolve_drop_user()
 
-# Both node and nobody having uid 0 must return None (never return a uid-0 tuple)
+# Both node and nobody having uid 0 must fail closed (never silently run as UID 0)
 fake_pw["nobody"] = types.SimpleNamespace(pw_name="nobody", pw_uid=0, pw_gid=0)
-r_both_uid0 = mod.resolve_drop_user()
+both_uid0_err = capture_err(mod.resolve_drop_user)
+
+# Neither node nor nobody present in /etc/passwd must fail closed
+fake_pw.clear()
+neither_present_err = capture_err(mod.resolve_drop_user)
 
 # Normal non-root node takes precedence over nobody
 fake_pw["nobody"] = types.SimpleNamespace(pw_name="nobody", pw_uid=65534, pw_gid=65534)
 fake_pw["node"] = types.SimpleNamespace(pw_name="node", pw_uid=1000, pw_gid=1000)
 r_prefers_node = mod.resolve_drop_user()
 
+# Explicit empty / whitespace QWEN_VERIFY_AGENT_USER fails closed
+os.environ["QWEN_VERIFY_AGENT_USER"] = ""
+explicit_empty_err = capture_err(mod.resolve_drop_user)
+os.environ["QWEN_VERIFY_AGENT_USER"] = "   "
+explicit_space_err = capture_err(mod.resolve_drop_user)
+
 # Explicit missing user fails closed instead of silently running as UID 0
 os.environ["QWEN_VERIFY_AGENT_USER"] = "missing-custom-user"
-explicit_missing_err = None
-try:
-    mod.resolve_drop_user()
-except RuntimeError as exc:
-    explicit_missing_err = str(exc)
+explicit_missing_err = capture_err(mod.resolve_drop_user)
 
 # Explicit uid-0 user fails closed instead of silently running as UID 0
 fake_pw["root"] = types.SimpleNamespace(pw_name="root", pw_uid=0, pw_gid=0)
 os.environ["QWEN_VERIFY_AGENT_USER"] = "root"
-explicit_uid0_err = None
-try:
-    mod.resolve_drop_user()
-except RuntimeError as exc:
-    explicit_uid0_err = str(exc)
+explicit_uid0_err = capture_err(mod.resolve_drop_user)
 
 os.environ.pop("QWEN_VERIFY_AGENT_USER", None)
 os.environ["QWEN_VERIFY_KEEP_ROOT"] = "1"
 r_keep_root = mod.resolve_drop_user()
 
+# End-to-end run_workload wiring: empty QWEN_VERIFY_AGENT_USER turns into inconclusive fail_closed
+os.environ.pop("QWEN_VERIFY_KEEP_ROOT", None)
+os.environ["QWEN_VERIFY_AGENT_USER"] = ""
+os.environ["QWEN_VERIFY_WORKSPACE"] = ${JSON.stringify(repoDir)}
+os.environ["QWEN_VERIFY_INPUTS_DIR"] = ${JSON.stringify(inputsDir)}
+os.environ["QWEN_VERIFY_ARTIFACTS_DIR"] = ${JSON.stringify(artifactsDir)}
+os.environ["QWEN_VERIFY_BASE_OID"] = ${JSON.stringify(baseRefOid)}
+os.environ["QWEN_VERIFY_HEAD_OID"] = ${JSON.stringify(headRefOid)}
+os.environ["OPENAI_BASE_URL"] = "http://127.0.0.1:9/v1"
+os.environ["OPENAI_API_KEY"] = "round-token"
+os.environ["QWEN_VERIFY_CLI_BIN"] = ${JSON.stringify(fakeQwen)}
+wl_rc = mod.run_workload()
+wl_verdict = (pathlib.Path(${JSON.stringify(artifactsDir)}) / "verdict.txt").read_text().strip()
+wl_summary = json.loads((pathlib.Path(${JSON.stringify(artifactsDir)}) / "logs" / "workload-summary.json").read_text())
+
 print(json.dumps({
     "fallback": list(r_fallback) if r_fallback else None,
     "skipUid0Node": list(r_skip_uid0_node) if r_skip_uid0_node else None,
-    "bothUid0": list(r_both_uid0) if r_both_uid0 else None,
+    "bothUid0Err": both_uid0_err,
+    "neitherPresentErr": neither_present_err,
     "prefersNode": list(r_prefers_node) if r_prefers_node else None,
+    "explicitEmptyErr": explicit_empty_err,
+    "explicitSpaceErr": explicit_space_err,
     "explicitMissingErr": explicit_missing_err,
     "explicitUid0Err": explicit_uid0_err,
     "keepRoot": list(r_keep_root) if r_keep_root else None,
+    "wlRc": wl_rc,
+    "wlVerdict": wl_verdict,
+    "wlFallbackReason": wl_summary.get("fallbackReason"),
 }))`,
         ],
         { encoding: 'utf8' },
@@ -991,11 +1059,19 @@ print(json.dumps({
       const parsed = JSON.parse(pyOut);
       expect(parsed.fallback).toEqual(['nobody', 65534, 65534]);
       expect(parsed.skipUid0Node).toEqual(['nobody', 65534, 65534]);
-      expect(parsed.bothUid0).toBeNull();
+      expect(parsed.bothUid0Err).toMatch(/no non-root guest agent user/);
+      expect(parsed.neitherPresentErr).toMatch(/no non-root guest agent user/);
       expect(parsed.prefersNode).toEqual(['node', 1000, 1000]);
+      expect(parsed.explicitEmptyErr).toMatch(/is empty/);
+      expect(parsed.explicitSpaceErr).toMatch(/is empty/);
       expect(parsed.explicitMissingErr).toMatch(/does not exist.*refusing/);
       expect(parsed.explicitUid0Err).toMatch(/resolves to uid 0.*refusing/);
       expect(parsed.keepRoot).toBeNull();
+      expect(parsed.wlRc).toBe(0);
+      expect(parsed.wlVerdict).toBe('inconclusive');
+      expect(parsed.wlFallbackReason).toMatch(
+        /failed to resolve non-root agent user:.*is empty/,
+      );
     },
   );
 });
