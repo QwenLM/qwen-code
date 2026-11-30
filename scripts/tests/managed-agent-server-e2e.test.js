@@ -4720,7 +4720,7 @@ describe('managed-agent-server e2e runner', () => {
   // runMysql and the mysqladmin readiness probe — run against an isolated
   // environment: an empty HOME under the runner's one scratch root (so the
   // finally reclaims it) with MYSQL_PWD and MYSQL_TEST_LOGIN_FILE stripped;
-  // the two mysqld server launches deliberately keep the real HOME.
+  // the mysqld launches deliberately keep the real HOME.
   it('isolates the MySQL client HOME under the runner scratch root', () => {
     const source = read('scripts/run-managed-agent-server-e2e.ts');
     expect(source).toContain("path.join(temporary, 'mysql-client-home')");
@@ -4741,8 +4741,17 @@ describe('managed-agent-server e2e runner', () => {
     // that silently stops seeing a call site or a declaration fails here
     // instead of passing against a collapsed population.
     expect([...binaries].sort()).toEqual(['mysql', 'mysqladmin', 'mysqld']);
-    expect(calls).toHaveLength(4);
-    for (const call of calls) {
+    // A call whose argument list does not start with an option (the staged
+    // binary's own path derivation) hands the binary nowhere, so it is not a
+    // launch; every real launch leads with --no-defaults.
+    const launches = calls.filter((call) => call.firstArg !== undefined);
+    expect(launches.map((call) => call.binary).sort()).toEqual([
+      'mysql',
+      'mysqladmin',
+      'mysqld',
+      'mysqld',
+    ]);
+    for (const call of launches) {
       // MySQL honors --no-defaults only as the first option, so pin the
       // position: containment would survive the flag moving off index 0.
       expect(

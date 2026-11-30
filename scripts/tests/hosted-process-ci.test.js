@@ -1135,6 +1135,9 @@ describe('Hosted real-process gates', () => {
     // abbreviates an array whose string runs long to `[ Array(1) ]`, and
     // the install step's own name is long enough to trip that.
     const setup = steps.slice(0, steps.indexOf(install) + 1);
+    // The setup guard's two halves: no step whose failure would be absorbed
+    // may carry continue-on-error, and only the named runner-preparation
+    // steps may be skipped by their own `if:`.
     expect(setup.filter((step) => 'continue-on-error' in step)).toEqual([]);
     const runnerSetup = new Set([
       'Restore workspace ownership',
@@ -1146,7 +1149,7 @@ describe('Hosted real-process gates', () => {
       'Set up Maven (self-hosted)',
       'Set up Node.js 22 (hosted)',
       'Use pre-installed Node.js (self-hosted)',
-      'Seed the job-local Maven repository (self-hosted)',
+      'Seed the job-local Maven repository',
     ]);
     const conditioned = setup
       .filter((step) => 'if' in step && !runnerSetup.has(step.name))
