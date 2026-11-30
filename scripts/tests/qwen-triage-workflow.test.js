@@ -24,6 +24,7 @@ import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { bracketOf } from './workflow-helpers.js';
 
 const workflow = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
 const cacheProducerWorkflow = readFileSync(
@@ -14787,11 +14788,23 @@ describe('qwen-triage workflow-command containment', () => {
   // marker here would make the fix's own test file the next trigger. Run
   // 46318837199 (PR #18700) red exactly that way on the first revision.
   const MARKER = '##[' + 'add-matcher]';
-  const LANES = [
-    ['triage', 'Run Qwen Triage', 'triage'],
-    ['tmux-testing', 'Run tmux real-user testing', 'tmux'],
-    ['verify', 'Run verification agent', 'verify'],
-  ];
+  // Derived from the workflow, not hand-listed: a streaming step added later
+  // must be bracketed too, and a literal list would leave it untested while
+  // this suite still reported green. The slug comes from the mint line, so a
+  // step that streams without minting a token yields a slug that cannot be
+  // found below and reds its own case.
+  const LANES = Object.entries(parse(workflow).jobs).flatMap(([jobName, job]) =>
+    (job.steps ?? [])
+      .filter(
+        (s) =>
+          typeof s.run === 'string' &&
+          s.run.includes('--output-format stream-json'),
+      )
+      .map((s) => {
+        const mint = s.run.match(/stop_token="qwen-([a-z-]+)-stop-/);
+        return [jobName, s.name, mint ? mint[1] : `unbracketed-${s.name}`];
+      }),
+  );
 
   const RESUME = String.raw`          printf '\n::%s::\n' "$stop_token"`;
   const SET_E = '\n          set -e\n';
@@ -14810,24 +14823,8 @@ describe('qwen-triage workflow-command containment', () => {
     return body.slice(start, end + SET_E.length).replace(/^ {10}/gm, '');
   }
 
-  // The runner only recognises the `::cmd::` form after TrimStart, so both
-  // ends of the bracket are located as WHOLE lines: a resume glued onto a
-  // partial transcript line is inert text, and a substring search would
-  // report a bracket the runner never closed.
-  function bracketOf(raw) {
-    const lines = raw.split('\n');
-    const stopIdx = lines.findIndex((l) => l.startsWith('::stop-commands::'));
-    const token =
-      stopIdx === -1
-        ? undefined
-        : lines[stopIdx].slice('::stop-commands::'.length);
-    return {
-      token,
-      lines,
-      stopAt: stopIdx === -1 ? -1 : raw.indexOf(lines[stopIdx]),
-      resumeAt: token ? raw.indexOf(`\n::${token}::\n`) : -1,
-    };
-  }
+  // bracketOf is shared with the review suite via workflow-helpers.js, so the
+  // whole-line resume rule is asserted from one copy.
 
   function runBracket(jobName, stepName, lane, opts = {}) {
     const slice = bracketSlice(jobName, stepName, lane);
@@ -14987,6 +14984,23 @@ describe('qwen-triage workflow-command containment', () => {
       expect(resume).toBeGreaterThan(capture);
     },
   );
+
+  it('enumerates every streaming step, and each one mints a token', () => {
+    // The enumeration is only as good as its floor: a renamed flag would empty
+    // it and every it.each above would pass over nothing. Count the flag in the
+    // raw text so a step the YAML walk misses still shows up as a mismatch.
+    const occurrences = (workflow.match(/--output-format stream-json/g) ?? [])
+      .length;
+    expect(LANES.length).toBe(occurrences);
+    expect(LANES.length).toBeGreaterThanOrEqual(3);
+    // A streaming step with no mint is the regression this suite exists for;
+    // name it here rather than letting it fail later as a missing anchor.
+    for (const [jobName, stepName, slug] of LANES) {
+      expect(slug, `${jobName} / ${stepName} mints no token`).not.toMatch(
+        /^unbracketed-/,
+      );
+    }
+  });
 
   it('keeps the unbroken legacy marker out of the workflow and this file', () => {
     // Without this, restoring the marker to a single literal would keep every
