@@ -13513,7 +13513,12 @@ describe('verify lane path-gated WebKit', () => {
 
   it('clears stale WebKit path marker, downloads WebKit unprivileged, and hands QWEN_VERIFY_WEBKIT to the agent', () => {
     const prepare = stepIn('verify', 'Install and build PR app');
-    expect(prepare).toContain('rm -f /opt/verify-webkit/browser-path');
+    // Best-effort cleanup: the flakiness gate replays this step as the non-root
+    // test harness, where the root-only /opt/verify-webkit makes a bare `rm -f`
+    // die under `set -e` before prepare.log is written.
+    expect(prepare).toContain(
+      'rm -f /opt/verify-webkit/browser-path 2>/dev/null || true',
+    );
 
     const doc = parse(workflow);
     const browserStep = doc.jobs.verify.steps.find(

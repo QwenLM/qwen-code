@@ -4400,7 +4400,12 @@ jobs:
           # a browser it never installed.
           rm -rf "$RUNNER_TEMP/verify-results"
           rm -f "$RUNNER_TEMP/verify-chromium-path"
-          rm -f /opt/verify-webkit/browser-path
+          # Best-effort: /opt/verify-webkit is root-only 0700, and the flakiness
+          # gate replays this step as the non-root test harness, where a bare
+          # `rm -f` under `set -e` dies on EACCES before prepare.log is written.
+          # The deps step recreates the directory fresh each run, so a marker
+          # this cannot clear is already gone in production (root).
+          rm -f /opt/verify-webkit/browser-path 2>/dev/null || true
           mkdir -p "$RUNNER_TEMP/verify-results"
           chown -R node:node "$GITHUB_WORKSPACE"
           # Make the pnpm store readable+writable by the build user so
