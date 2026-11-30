@@ -124,6 +124,7 @@ import {
   type FileEncodingType,
 } from '../services/fileSystemService.js';
 import { cleanupStaleAgentWorktrees } from '../services/worktreeCleanup.js';
+import { resolveWorktreeRootPath } from '../utils/worktree-root.js';
 import {
   CronScheduler,
   DEFAULT_RECURRING_MAX_AGE_DAYS,
@@ -305,6 +306,7 @@ import { shouldAttemptBrowserLaunch } from '../utils/browser.js';
 import { FileExclusions } from '../utils/ignorePatterns.js';
 import { shouldDefaultToNodePty } from '../utils/shell-utils.js';
 import { WorkspaceContext } from '../utils/workspaceContext.js';
+import { isSubpath } from '../utils/paths.js';
 import { type ToolName } from '../tools/tool-utils.js';
 import { FatalConfigError, getErrorMessage } from '../utils/errors.js';
 import { normalizeProxyUrl } from '../utils/proxyUtils.js';
@@ -428,9 +430,11 @@ import {
 import {
   getAutoMemoryRoot,
   getAutoMemoryIndexPath,
+  getMemoryBaseDir,
   getTeamAutoMemoryRoot,
   getUserAutoMemoryIndexPath,
   getUserAutoMemoryRoot,
+  type ProjectMemoryOwner,
 } from '../memory/paths.js';
 import {
   type AutoMemoryIndexRead,
@@ -1079,15 +1083,23 @@ export interface SandboxConfig {
  */
 export interface WorktreeSettings {
   /**
+   * Repository-relative directory where general-purpose and Web Shell
+   * managed worktrees are created (default: `.qwen/worktrees`).
+   * Must stay inside the repository: absolute paths, `..`, `.git`,
+   * and `.qwen` directly are rejected.
+   */
+  root?: string;
+  /**
    * Directories under the main repository to symlink into every
    * general-purpose worktree on creation (the `enter_worktree` tool,
    * `agent isolation: "worktree"`, and the `--worktree` startup flag).
    *
    * Paths must be relative to the repo root; absolute paths and any
    * entry containing `..` are rejected by the service. Entries that
-   * resolve to git-internal paths (`.git`, `.qwen`) are also rejected
-   * — symlinking those would either break git inside the worktree or
-   * create a worktrees-inside-worktrees loop. Missing source dirs and
+   * resolve to git-internal paths (`.git`, `.qwen`) or overlap the
+   * configured `worktree.root` are also rejected — symlinking those
+   * would either break git inside the worktree or create a
+   * worktrees-inside-worktrees loop. Missing source dirs and
    * pre-existing destinations are silently skipped.
    */
   symlinkDirectories?: readonly string[];
@@ -2624,6 +2636,7 @@ export type DerivedConfigOverrides = Partial<
     | 'getCwd'
     | 'getWorkingDir'
     | 'getProjectRoot'
+    | 'getProjectMemoryOwner'
     | 'getPlanFilePath'
     | 'getWorkspaceContext'
     | 'getFileService'
@@ -2864,11 +2877,13 @@ export function deriveWorktreeConfig(
     options.customIgnoreFiles,
   );
   const workspaceContext = new WorkspaceContext(worktreePath);
+  const memoryOwner = base.getProjectMemoryOwner();
   const derived = deriveConfig(base, {
     getTargetDir: () => worktreePath,
     getCwd: () => worktreePath,
     getWorkingDir: () => worktreePath,
     getProjectRoot: () => worktreePath,
+    getProjectMemoryOwner: () => memoryOwner,
     getFileService: () => fileService,
     getWorkspaceContext: () => workspaceContext,
   });
@@ -3068,6 +3083,11 @@ export class Config {
   private readonly providerProtocolConfig?: ProviderProtocolConfig;
   private readonly sandbox: SandboxConfig | undefined;
   private targetDir: string;
+  private readonly projectMemoryBaseDir: string;
+  private projectMemoryBinding?: {
+    owner: ProjectMemoryOwner;
+    worktreeRoot?: string;
+  };
   private workspaceContext: WorkspaceContext;
   private readonly debugMode: boolean;
   private readonly inputFormat: InputFormat;
@@ -3577,6 +3597,7 @@ export class Config {
     this.fileSystemService = new StandardFileSystemService();
     this.sandbox = params.sandbox;
     this.targetDir = path.resolve(params.targetDir);
+    this.projectMemoryBaseDir = getMemoryBaseDir(this.sessionRuntimeBaseDir);
     this.plansDirectoryConfigured = Boolean(params.plansDirectory?.trim());
     this.plansDir = Storage.getPlansDir(this.targetDir, params.plansDirectory);
     this.explicitIncludeDirectories = Array.from(
@@ -5084,7 +5105,8 @@ export class Config {
           // sweep was permanently a no-op. Fast-bail still happens, just
           // against the *correct* directory.
           const root = findGitRoot(this.targetDir) ?? this.targetDir;
-          const worktreesDir = path.join(root, '.qwen', 'worktrees');
+          const worktreeRoot = this.getWorktreeRoot();
+          const worktreesDir = resolveWorktreeRootPath(root, worktreeRoot);
           try {
             await fsPromises.access(worktreesDir);
           } catch {
@@ -5098,7 +5120,9 @@ export class Config {
             );
             return;
           }
-          const removed = await cleanupStaleAgentWorktrees(root);
+          const removed = await cleanupStaleAgentWorktrees(root, {
+            worktreeRoot,
+          });
           if (removed > 0) {
             // Only the "actually removed something" path warrants
             // `info` — that's the signal an operator chasing a leak
@@ -5878,13 +5902,18 @@ export class Config {
         this.memoryCorpusRevision = corpusStatus?.revision ?? '';
         this.memoryRecallModeInitialized = true;
       }
+      const projectRoot = this.getProjectRoot();
+      const owner = this.getProjectMemoryOwner();
       const [managedAutoMemoryIndexRead, userAutoMemoryIndexRead] =
         await Promise.all([
-          readAutoMemoryIndexWithStats(this.getProjectRoot()),
+          readAutoMemoryIndexWithStats(projectRoot, owner).catch((error) => {
+            this.debugLogger.warn('Project memory index read failed', error);
+            return null;
+          }),
           readUserAutoMemoryIndexWithStats().catch(() => null),
         ]);
       this.recordAutoMemoryIndexRead(
-        getAutoMemoryIndexPath(this.getProjectRoot()),
+        getAutoMemoryIndexPath(projectRoot, owner),
         managedAutoMemoryIndexRead,
       );
       this.recordAutoMemoryIndexRead(
@@ -5900,7 +5929,7 @@ export class Config {
       // empty" placeholder — the same shape the per-project layer has used
       // since day one — so the cost is one extra index header.
       this.setUserMemory(memoryContent);
-      const memoryDir = getAutoMemoryRoot(this.getProjectRoot());
+      const memoryDir = getAutoMemoryRoot(projectRoot, owner);
       const userSection = {
         memoryDir: getUserAutoMemoryRoot(),
         indexContent: userAutoMemoryIndex,
@@ -5923,6 +5952,7 @@ export class Config {
           managedAutoMemoryIndex,
           userSection,
           teamSection,
+          this.getModelContextWindowSize(),
         );
         this.autoMemoryPrompt = buildResidentAutoMemoryPrompt(
           memoryDir,
@@ -5958,11 +5988,16 @@ export class Config {
     });
   }
 
-  private buildMemoryContextWarning(memoryContent: string): string | undefined {
-    const contextWindowSize =
+  getModelContextWindowSize(): number {
+    return (
       this.getContentGeneratorConfig()?.contextWindowSize ??
       this.modelsConfig.getGenerationConfig().contextWindowSize ??
-      tokenLimit(this.getModel(), 'input');
+      tokenLimit(this.getModel(), 'input')
+    );
+  }
+
+  private buildMemoryContextWarning(memoryContent: string): string | undefined {
+    const contextWindowSize = this.getModelContextWindowSize();
     if (!contextWindowSize || contextWindowSize <= 0 || !memoryContent) {
       return undefined;
     }
@@ -8385,6 +8420,7 @@ export class Config {
     const newChatsDir = path.join(newStorage.getProjectDir(), 'chats');
     return [
       `${this.sessionId}.jsonl`,
+      `${this.sessionId}.prompt-time.json`,
       `${this.sessionId}.runtime.json`,
       `${this.sessionId}.worktree.json`,
       `${this.sessionId}.pr.json`,
@@ -8563,6 +8599,10 @@ export class Config {
     }
 
     this.backgroundTaskRegistry.disposeResidentAgents();
+    const worktreeRoot = this.projectMemoryBinding?.worktreeRoot;
+    if (worktreeRoot && !isSubpath(worktreeRoot, expected)) {
+      this.projectMemoryBinding = undefined;
+    }
     this.targetDir = expected;
     this.cwd = expected;
     await this.hookSystem?.refreshFileWatchingForWorkingDirectory();
@@ -8646,6 +8686,34 @@ export class Config {
 
   getProjectRoot(): string {
     return this.targetDir;
+  }
+
+  bindProjectMemoryToWorkspace(
+    memoryBaseDir = this.projectMemoryBaseDir,
+  ): void {
+    this.projectMemoryBinding = {
+      owner: { cwd: this.storage.getProjectRoot(), memoryBaseDir },
+    };
+  }
+
+  bindProjectMemoryToWorktree(root: string, owner: ProjectMemoryOwner): void {
+    this.projectMemoryBinding = { owner, worktreeRoot: root };
+  }
+
+  getProjectMemoryOwner(): ProjectMemoryOwner {
+    return (
+      this.projectMemoryBinding?.owner ?? {
+        cwd: this.getProjectRoot(),
+        memoryBaseDir: this.projectMemoryBaseDir,
+      }
+    );
+  }
+
+  getProjectAutoMemoryRoot(): string {
+    return getAutoMemoryRoot(
+      this.getProjectRoot(),
+      this.getProjectMemoryOwner(),
+    );
   }
 
   getCwd(): string {
@@ -10021,8 +10089,9 @@ export class Config {
       return undefined;
     }
     const projectRoot = this.getProjectRoot();
+    const owner = this.getProjectMemoryOwner();
     const teamEnabled = this.getTeamMemoryEnabled() && this.isTrustedFolder();
-    const configuredProjectRoot = getAutoMemoryRoot(projectRoot);
+    const configuredProjectRoot = getAutoMemoryRoot(projectRoot, owner);
     // Index rebuilds refresh the legacy MEMORY.md artifacts; the structured
     // prompt is built from scans, not these indexes, so a tier that cannot be
     // read or written (EACCES, a rejected root) must not block the
@@ -10032,10 +10101,11 @@ export class Config {
         ...getProjectMetadataMigrationRoots(
           projectRoot,
           this.isTrustedFolder(),
+          owner,
         ).map((root) =>
           root === configuredProjectRoot
-            ? rebuildManagedAutoMemoryIndex(projectRoot)
-            : rebuildAutoMemoryIndexAtRoot(root, 'project'),
+            ? rebuildManagedAutoMemoryIndex(projectRoot, owner)
+            : rebuildAutoMemoryIndexAtRoot(root, 'project', owner),
         ),
         rebuildUserAutoMemoryIndex(),
         ...(teamEnabled ? [rebuildTeamAutoMemoryIndex(projectRoot)] : []),
@@ -10048,7 +10118,7 @@ export class Config {
       ),
     );
     const autoMemoryPrompt = await buildStructuredAutoMemoryPrompt(
-      getAutoMemoryRoot(projectRoot),
+      configuredProjectRoot,
       getUserAutoMemoryRoot(),
       teamEnabled ? getTeamAutoMemoryRoot(projectRoot) : undefined,
     );
@@ -10097,6 +10167,7 @@ export class Config {
   private scanMemoryRecallCorpusStatus(): Promise<MemoryMetadataCorpusStatus> {
     return scanMemoryMetadataCorpusStatus({
       projectRoot: this.getProjectRoot(),
+      projectMemoryOwner: this.getProjectMemoryOwner(),
       teamMemoryEnabled: this.getTeamMemoryEnabled(),
       trustedProject: this.isTrustedFolder(),
     });
@@ -10229,6 +10300,14 @@ export class Config {
   /** The worktree settings for consumers beyond symlink-only callers. */
   getWorktreeSettings(): Readonly<WorktreeSettings> {
     return this.worktreeSettings;
+  }
+
+  /**
+   * Configured `worktree.root` relative path (undefined when using default
+   * `.qwen/worktrees`).
+   */
+  getWorktreeRoot(): string | undefined {
+    return this.getWorktreeSettings().root;
   }
 
   /**
@@ -13387,6 +13466,7 @@ export class Config {
     if (!this.sessionService) {
       this.sessionService = new SessionService(this.storage.getProjectRoot(), {
         runtimeBaseDir: this.sessionRuntimeBaseDir,
+        worktreeRoot: this.getWorktreeRoot(),
       });
     }
     return this.sessionService;

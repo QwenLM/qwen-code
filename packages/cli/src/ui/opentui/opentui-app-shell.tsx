@@ -316,6 +316,7 @@ interface ActionModal {
   kind: 'action';
   id: number;
   prompt: ReactNode;
+  allowHistoryScroll?: boolean;
   resolve: (confirmed: boolean) => void;
 }
 
@@ -685,7 +686,10 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
         }),
       presentAction: (
         prompt: ReactNode,
-        options?: Pick<ConfirmationRequest, 'signal' | 'isCurrent'>,
+        options?: Pick<
+          ConfirmationRequest,
+          'signal' | 'isCurrent' | 'allowHistoryScroll'
+        >,
       ) =>
         new Promise<boolean>((resolve) => {
           const signal = options?.signal;
@@ -720,6 +724,7 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
               kind: 'action',
               id,
               prompt,
+              allowHistoryScroll: options?.allowHistoryScroll,
               resolve: (confirmed) => finish(confirmed),
             },
           ]);
@@ -888,13 +893,15 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
   // whether Tab was already spent on a completion.
   useKeyboard((key: KeyEvent) => {
     const historyScroll = historyScrollRef.current;
+    const reviewingHistory =
+      activeModal?.kind === 'action' && activeModal.allowHistoryScroll;
     if (
-      props.screenReader &&
+      (props.screenReader || reviewingHistory) &&
       historyScroll &&
       key.eventType !== 'release' &&
       !shellFocused &&
       !dialog &&
-      !activeModal &&
+      (!activeModal || reviewingHistory) &&
       !activeToolCall &&
       !mcpApproval.isMcpApprovalDialogOpen &&
       !hooksApproval.isProjectHooksApprovalDialogOpen
@@ -1808,10 +1815,6 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
     return [...new Set([...typed].reverse().concat(pastMessages))].reverse();
   }, [props.userMessages, hostHistory, pastMessages]);
 
-  // ink's Composer drops the phrase (not the row) when this setting is off.
-  const showLoadingPhrases =
-    config.getAccessibility()?.enableLoadingPhrases !== false;
-
   return (
     <OpenTuiErrorBoundary
       recordForExitEcho
@@ -1923,7 +1926,6 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
                   screenReader={props.screenReader}
                   streaming={Boolean(streaming)}
                   waiting
-                  showPhrase={showLoadingPhrases}
                 />
               </box>
             </box>
@@ -2019,7 +2021,6 @@ export function OpenTuiApp(props: OpenTuiAppProps) {
                 streaming={Boolean(streaming) && !shellFocused}
                 streamingCharsRef={streamingCharsRef}
                 isReceivingContent={isReceivingContent}
-                showPhrase={showLoadingPhrases}
               />
               <OpenTuiQueuedMessageDisplay messageQueue={displayedQueue} />
               <OpenTuiModBand
