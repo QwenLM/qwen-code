@@ -44,6 +44,7 @@ import {
 import { transcriptBlocksToLocalizedMessages } from '../adapters/localizedMessages';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { computeTodoDetails, computeTodoTimeline } from '../utils/todos';
+import { useShallowMemo } from '../hooks/useShallowMemo';
 import {
   ThemeProvider,
   WebShellThemeId,
@@ -162,7 +163,7 @@ function WebShellTranscriptContent({
   getAssistantSourcesIcon,
   onSourceOpen,
   composerTagIcons,
-  artifact,
+  artifact: artifactProp,
   renderToolHeaderExtra,
   parseUserMessageContent,
   renderUserMessageContent,
@@ -176,6 +177,7 @@ function WebShellTranscriptContent({
     !documentMode && (collapseCompletedTurns ?? true);
   const effectiveMarkdownTableMode = documentMode ? 'basic' : markdownTableMode;
   const resolvedLanguage = resolveLanguage(language);
+  const artifact = useShallowMemo(artifactProp);
   const t = useTranslator(resolvedLanguage);
   const messages = useMemo(
     () => transcriptBlocksToLocalizedMessages(blocks, t, documentMode),
