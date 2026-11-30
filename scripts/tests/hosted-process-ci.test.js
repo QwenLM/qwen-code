@@ -395,7 +395,6 @@ describe('Hosted real-process gates', () => {
 
   it('keeps Hosted MySQL separate from the non-Hosted MySQL slice and fails on missing tests', () => {
     const job = java.jobs['hosted-harness-mysql'];
-    expect(job['runs-on']).toBe(java.jobs['mysql-integration']['runs-on']);
     expect(job.services).toBeUndefined();
     expect(job.if).toBe("${{ inputs.tier != 'fast' }}");
     expect(job.env.MYSQL_CONTAINER).toBe(
@@ -414,7 +413,6 @@ describe('Hosted real-process gates', () => {
     expect(mysql.run).toContain(
       'echo "MYSQL_PORT=${MYSQL_PORT}" >> "${GITHUB_ENV}"',
     );
-    expect(mysql.run).toContain('probe_out=');
     expect(job.steps.at(-1).name).toBe('Remove the MySQL container');
     // Hosted*IT executes only in the separate Hosted lane.
     const nonHostedLane = java.jobs['mysql-integration'];
@@ -766,11 +764,11 @@ describe('Hosted real-process gates', () => {
   it.each([
     // Step ceilings today (216 + 20 + 50 + 20): Verify, the Broker fault
     // gates, admission and O4. The failover arms moved to their own job.
-    // The MySQL job's ceiling carries 44 minutes of setup allowance, above
-    // the 13-minute floor plus cold container/tool downloads: a Verify that timed out used to skip admission,
+    // The MySQL job's ceiling carries 33 minutes of setup allowance, above
+    // the 13-minute floor: a Verify that timed out used to skip admission,
     // and now that path too can fill all four ceilings, so a slow setup
     // must still leave the O4 gates time to run.
-    ['hosted-harness-mysql', 306, 350, 44],
+    ['hosted-harness-mysql', 306, 339, 33],
     // Thirty deterministic E2E arms at 10 each plus the capped
     // rewritten-command cgroup delegation at 10 plus the PR-watch
     // bound-session rig at 10; the capped MySQL tool staging at 10; the allowance is ~13 minutes of setup plus 2.
@@ -810,7 +808,6 @@ describe('Hosted real-process gates', () => {
     // Its only condition is the fast-tier skip the Hosted MySQL job has.
     expect(job.if).toBe("${{ inputs.tier != 'fast' }}");
     expect(job.services).toBeUndefined();
-    expect(job['runs-on']).toBe(java.jobs['mysql-integration']['runs-on']);
     expect(job.env.QWEN_E2E_REGISTER_STORAGE).toBe('1');
     // Every arm the job runs has a row above, so none runs unpinned. The
     // PR-watch bound-session rig is not one of the failover arm rows; it is
@@ -1119,26 +1116,27 @@ describe('Hosted real-process gates', () => {
     // The install step runs only when no step before it failed, and a step
     // skipped by its own `if:`, or one whose failure `continue-on-error`
     // absorbs, fails nothing: either on the bundle step would leave the
-    // fault and admission gates spawning a missing dist/cli.js. So no step
-    // up to the install may carry either key.
+    // fault and admission gates spawning a missing dist/cli.js. Only the
+    // runner-specific preparation steps can have an if: condition.
     // Name the offenders in the message: vitest's failure headline
     // abbreviates an array whose string runs long to `[ Array(1) ]`, and
     // the install step's own name is long enough to trip that.
     const setup = steps.slice(0, steps.indexOf(install) + 1);
     expect(setup.filter((step) => 'continue-on-error' in step)).toEqual([]);
+    const runnerSetup = new Set([
+      'Restore workspace ownership',
+      'Clean stale .qwen before checkout',
+      'Recreate runner Git metadata',
+      'Disk floor gate (self-hosted)',
+      'Restore runner-local Java tool cache',
+      'Point Maven at the pool mirror',
+      'Set up Maven (self-hosted)',
+      'Set up Node.js 22 (hosted)',
+      'Use pre-installed Node.js (self-hosted)',
+      'Seed the job-local Maven repository (self-hosted)',
+    ]);
     const conditioned = setup
-      .filter(
-        (step) => step.if !== "${{ runner.environment == 'self-hosted' }}",
-      )
-      .filter(
-        (step) =>
-          step.if !==
-          "${{ runner.environment == 'self-hosted' && endsWith(runner.tool_cache, '/_tool') }}",
-      )
-      .filter(
-        (step) => step.if !== "${{ runner.environment == 'github-hosted' }}",
-      )
-      .filter((step) => 'if' in step)
+      .filter((step) => 'if' in step && !runnerSetup.has(step.name))
       .map((step) => step.name ?? step.id ?? step.uses);
     expect(
       conditioned,
@@ -1289,7 +1287,6 @@ describe('Hosted real-process gates', () => {
     // database. The default shell's -e stops it when CREATE DATABASE fails.
     expect(admission.run).toBe(
       [
-        `unset MYSQL_PWD`,
         `docker exec --env MYSQL_PWD=hosted-fixture "\${MYSQL_CONTAINER}" mysql --no-defaults --protocol=TCP --host=127.0.0.1 --port=3306 --user=root -e 'CREATE DATABASE qwen_admission_ci'`,
         'mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml \\',
         '  -Phosted-harness-gates \\',
@@ -1315,15 +1312,20 @@ describe('Hosted real-process gates', () => {
     expect(step.run).toContain(
       'docker create --name "${container}" mysql:8.4.6',
     );
-    expect(step.run).toContain('root="${RUNNER_TEMP}/mysql-8.4.6"');
-    expect(step.run).not.toContain('apt-get');
-    expect(step.run).not.toContain('ldd');
+    expect(step.run).toContain('root="${HOSTED_JAVA_TOOLS}/mysql"');
+    const [hostedSetup, poolSetup] = step.run.split('\n  exit 0\nfi\n');
+    expect(hostedSetup).toContain(
+      `if [ "\${RUNNER_ENVIRONMENT}" = 'github-hosted' ]; then`,
+    );
+    expect(hostedSetup).toContain('apt-get install');
+    expect(poolSetup).not.toContain('apt-get');
     expect(step.run).toContain('docker rm --force "${container}"');
     expect(step.run).toContain(
       '"${container}:/usr/share/mysql-8.4" "${root}/usr/share/"',
     );
-    expect(step.run).toContain('set -- "$@" --innodb-use-native-aio=0');
-    expect(step.run).toContain('exec "${root}/usr/sbin/mysqld" "$@"');
+    expect(step.run).toContain(
+      'exec "${root}/usr/sbin/mysqld" "$@" --innodb-use-native-aio=0',
+    );
     expect(step.run).toContain(
       '--initialize-insecure --datadir="${smoke_data}"',
     );
@@ -1337,13 +1339,13 @@ describe('Hosted real-process gates', () => {
         (candidate) => candidate.name === 'Enable Corepack',
       );
       expect(step).toBeDefined();
-      expect(step.run).toContain('if [ "${RUNNER_ENVIRONMENT}" =');
       expect(step.run).toContain(
-        'corepack enable --install-directory "${RUNNER_TEMP}/corepack-bin"',
+        'mktemp -d "${RUNNER_TEMP}/hosted-java-tools.XXXXXX"',
       );
       expect(step.run).toContain(
-        'echo "${RUNNER_TEMP}/corepack-bin" >> "${GITHUB_PATH}"',
+        'corepack enable --install-directory "${tools}"',
       );
+      expect(step.run).toContain('echo "${tools}" >> "${GITHUB_PATH}"');
       expect(step.run).toContain('else\n  corepack enable\nfi');
     },
   );

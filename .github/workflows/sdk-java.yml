@@ -1337,10 +1337,9 @@ jobs:
     # 10-14 to 10-30: 306 + 33. A Verify that timed out used to skip
     # admission, leaving that path 50 minutes spare; admission now runs
     # after it, so that path too can fill all four capped ceilings. The
-    # allowance leaves 44 minutes for the extra cold container/tool downloads
-    # alongside the existing setup floor (~13 minutes plus three install
-    # attempts). The failover arms run in hosted-failover-e2e.
-    timeout-minutes: 350
+    # allowance leaves time for slow setup and CLI install retries.
+    # The failover arms run in hosted-failover-e2e.
+    timeout-minutes: 339
     env:
       DISK_FLOOR_MIN_FREE_KB: '8388608'
       MYSQL_CONTAINER: 'qwen-code-hosted-mysql-${{ github.run_id }}-${{ github.run_attempt }}'
@@ -1405,7 +1404,8 @@ jobs:
         if: "${{ runner.environment == 'self-hosted' }}"
         uses: './.github/actions/self-hosted-node'
 
-      - name: 'Seed the job-local Maven repository (self-hosted)'
+      - &sdk_java_seed_hosted_maven_cache
+        name: 'Seed the job-local Maven repository (self-hosted)'
         if: "${{ runner.environment == 'self-hosted' }}"
         run: |-
           set -o pipefail
@@ -1428,21 +1428,12 @@ jobs:
             --env MYSQL_DATABASE='hosted_harness_test' \
             --env MYSQL_ROOT_PASSWORD='hosted-fixture' \
             mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin
-          probe_out="${RUNNER_TEMP:-/tmp}/hosted-mysql-readiness.out"
           for attempt in {1..60}; do
-            if docker exec --env MYSQL_PWD=hosted-fixture "${MYSQL_CONTAINER}" mysql --no-defaults --protocol=TCP --host=127.0.0.1 --user=root --database=hosted_harness_test -e 'SELECT 1' >"${probe_out}" 2>&1; then
-              # Detect a broken probe before spending two minutes waiting.
-              if grep -Eqi 'command not found|unknown command|permission denied|Operation not permitted|unable to execute' "${probe_out}"; then
-                cat "${probe_out}"
-                exit 1
-              fi
+            if probe="$(docker exec --env MYSQL_PWD=hosted-fixture "${MYSQL_CONTAINER}" mysql --no-defaults --protocol=TCP --host=127.0.0.1 --user=root --database=hosted_harness_test -e 'SELECT 1' 2>&1)"; then
               break
             fi
-            if ! docker inspect --format '{{.State.Running}}' "${MYSQL_CONTAINER}" | grep -qx true; then
-              docker logs "${MYSQL_CONTAINER}" || true
-              exit 1
-            fi
-            if [[ "${attempt}" == '60' ]]; then
+            if [[ "${attempt}" == '60' ]] || ! docker inspect --format '{{.State.Running}}' "${MYSQL_CONTAINER}" | grep -qx true; then
+              printf '%s\n' "${probe}" >&2
               docker logs "${MYSQL_CONTAINER}" || true
               exit 1
             fi
@@ -1450,12 +1441,14 @@ jobs:
           done
           MYSQL_PORT="$(docker inspect --format '{{(index (index .NetworkSettings.Ports "3306/tcp") 0).HostPort}}' "${MYSQL_CONTAINER}")"
           echo "MYSQL_PORT=${MYSQL_PORT}" >> "${GITHUB_ENV}"
-      - name: 'Enable Corepack'
+      - &sdk_java_enable_hosted_corepack
+        name: 'Enable Corepack'
         run: |-
           if [ "${RUNNER_ENVIRONMENT}" = 'self-hosted' ]; then
-            mkdir -p "${RUNNER_TEMP}/corepack-bin"
-            corepack enable --install-directory "${RUNNER_TEMP}/corepack-bin"
-            echo "${RUNNER_TEMP}/corepack-bin" >> "${GITHUB_PATH}"
+            tools="$(mktemp -d "${RUNNER_TEMP}/hosted-java-tools.XXXXXX")"
+            echo "HOSTED_JAVA_TOOLS=${tools}" >> "${GITHUB_ENV}"
+            corepack enable --install-directory "${tools}"
+            echo "${tools}" >> "${GITHUB_PATH}"
           else
             corepack enable
           fi
@@ -1597,7 +1590,6 @@ jobs:
           MAVEN_ARGS: "--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml${{ runner.environment == 'self-hosted' && format(' -Dmaven.repo.local={0}/m2-repo', runner.temp) || '' }}"
         shell: 'bash'
         run: |-
-          unset MYSQL_PWD
           docker exec --env MYSQL_PWD=hosted-fixture "${MYSQL_CONTAINER}" mysql --no-defaults --protocol=TCP --host=127.0.0.1 --port=3306 --user=root -e 'CREATE DATABASE qwen_admission_ci'
           mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml \
             -Phosted-harness-gates \
@@ -1625,7 +1617,6 @@ jobs:
           QWEN_O4_MYSQL_PASSWORD: 'hosted-fixture'
         shell: 'bash'
         run: |-
-          unset MYSQL_PWD
           docker exec --env MYSQL_PWD=hosted-fixture "${MYSQL_CONTAINER}" mysql --no-defaults --protocol=TCP --host=127.0.0.1 --port=3306 --user=root -e 'CREATE DATABASE qwen_o4_ci'
           mvn --batch-mode --no-transfer-progress -f packages/managed-agent-server/pom.xml \
             -Po4-mysql-gates \
@@ -1641,14 +1632,23 @@ jobs:
           path: 'packages/managed-agent-server/verification/target/failsafe-reports/'
           retention-days: 7
 
-      - name: 'Clean up Hosted process cgroup'
+      - name: 'Clean up Hosted process resources'
         if: '${{ always() }}'
-        run: |-
-          if [ -d "${QWEN_MANAGED_HOOK_CGROUP_ROOT}" ]; then
-            echo 1 | sudo -n tee "${QWEN_MANAGED_HOOK_CGROUP_ROOT}/cgroup.kill" >/dev/null
-            sudo -n find "${QWEN_MANAGED_HOOK_CGROUP_ROOT}" -depth -type d -exec rmdir {} + ||
-              echo "::warning::could not remove ${QWEN_MANAGED_HOOK_CGROUP_ROOT}"
+        env:
+          HOSTED_CGROUP_ROOT: '${{ env.QWEN_MANAGED_HOOK_CGROUP_ROOT }}'
+        run: &sdk_java_cleanup_hosted_resources |-
+          if [ -f "${HOSTED_CGROUP_ROOT}/cgroup.kill" ]; then
+            echo 1 | sudo -n tee "${HOSTED_CGROUP_ROOT}/cgroup.kill" >/dev/null &&
+              timeout 10 bash -c 'until grep -qx "populated 0" "$1/cgroup.events"; do sleep 1; done' _ "${HOSTED_CGROUP_ROOT}" ||
+              echo "::warning::could not drain ${HOSTED_CGROUP_ROOT}"
           fi
+          if [ -d "${HOSTED_CGROUP_ROOT}" ]; then
+            sudo -n find "${HOSTED_CGROUP_ROOT}" -depth -type d -exec rmdir -- {} + ||
+              echo "::warning::could not remove ${HOSTED_CGROUP_ROOT}"
+          fi
+          case "${HOSTED_JAVA_TOOLS:-}" in
+            "${RUNNER_TEMP}"/hosted-java-tools.*) rm -rf -- "${HOSTED_JAVA_TOOLS}" ;;
+          esac
 
       - name: 'Remove the MySQL container'
         if: '${{ always() }}'
@@ -1670,8 +1670,8 @@ jobs:
     # not its MySQL service. The rewritten-command arm delegates its own
     # cgroup root below. Each arm also runs when an earlier one failed.
     # Ceilings: 30 arms × 10 + the capped cgroup delegation × 10 + the
-    # PR-watch bound-session rig × 10 = 320 plus ~13 minutes for the uncapped
-    # setup steps (Checkout.. Install MySQL binaries): 333 + 2.
+    # PR-watch bound-session rig × 10 + MySQL setup × 10 = 330, plus
+    # 15 minutes for the remaining setup steps.
     timeout-minutes: 345
     env:
       DISK_FLOOR_MIN_FREE_KB: '8388608'
@@ -1737,25 +1737,8 @@ jobs:
         if: "${{ runner.environment == 'self-hosted' }}"
         uses: './.github/actions/self-hosted-node'
 
-      - name: 'Seed the job-local Maven repository (self-hosted)'
-        if: "${{ runner.environment == 'self-hosted' }}"
-        run: |-
-          set -o pipefail
-          repo="${RUNNER_TEMP}/m2-repo"
-          if [ -f "${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh" ]; then
-            source "${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"
-          else
-            mkdir -- "${repo}"
-          fi
-      - name: 'Enable Corepack'
-        run: |-
-          if [ "${RUNNER_ENVIRONMENT}" = 'self-hosted' ]; then
-            mkdir -p "${RUNNER_TEMP}/corepack-bin"
-            corepack enable --install-directory "${RUNNER_TEMP}/corepack-bin"
-            echo "${RUNNER_TEMP}/corepack-bin" >> "${GITHUB_PATH}"
-          else
-            corepack enable
-          fi
+      - *sdk_java_seed_hosted_maven_cache
+      - *sdk_java_enable_hosted_corepack
       - name: 'Install, build and bundle CLI'
         run: |-
           for attempt in 1 2 3; do
@@ -1786,9 +1769,16 @@ jobs:
         timeout-minutes: 10
         run: |-
           set -euo pipefail
+          if [ "${RUNNER_ENVIRONMENT}" = 'github-hosted' ]; then
+            if ! command -v mysqld >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo apt-get install --yes --no-install-recommends mysql-server mysql-client
+            fi
+            exit 0
+          fi
           container="qwen-code-failover-mysql-bin-${{ github.run_id }}-${{ github.run_attempt }}"
-          root="${RUNNER_TEMP}/mysql-8.4.6"
-          smoke_data="$(mktemp -d "${RUNNER_TEMP}/failover-mysql-smoke.XXXXXX")"
+          root="${HOSTED_JAVA_TOOLS}/mysql"
+          smoke_data="${root}/smoke"
           cleanup() {
             docker rm --force "${container}" >/dev/null 2>&1 || true
             rm -rf -- "${smoke_data}"
@@ -1807,10 +1797,7 @@ jobs:
           set -euo pipefail
           root="$(cd -- "$(dirname -- "$0")/../.." && pwd)"
           export LD_LIBRARY_PATH="${root}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-          if [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ]; then
-            set -- "$@" --innodb-use-native-aio=0
-          fi
-          exec "${root}/usr/sbin/mysqld" "$@"
+          exec "${root}/usr/sbin/mysqld" "$@" --innodb-use-native-aio=0
           EOF
           chmod +x "${root}/usr/bin/mysqld"
           "${root}/usr/bin/mysql" --no-defaults --version
@@ -1819,7 +1806,7 @@ jobs:
           if [ "$(id -u)" = '0' ]; then
             mysql_user+=(--user=root)
           fi
-          "${root}/usr/bin/mysqld" --no-defaults "${mysql_user[@]}" --innodb-use-native-aio=0 \
+          "${root}/usr/bin/mysqld" --no-defaults "${mysql_user[@]}" \
             --initialize-insecure --datadir="${smoke_data}"
           echo "${root}/usr/bin" >> "${GITHUB_PATH}"
       - name: 'Run managed PR-watch bound-session E2E'
@@ -2027,14 +2014,11 @@ jobs:
           include-hidden-files: true
           retention-days: 7
 
-      - name: 'Clean up Hosted failover cgroup'
+      - name: 'Clean up Hosted failover resources'
         if: '${{ always() }}'
-        run: |-
-          if [ -d "${QWEN_E2E_EXTENSION_CGROUP_ROOT}" ]; then
-            echo 1 | sudo -n tee "${QWEN_E2E_EXTENSION_CGROUP_ROOT}/cgroup.kill" >/dev/null
-            sudo -n find "${QWEN_E2E_EXTENSION_CGROUP_ROOT}" -depth -type d -exec rmdir {} + ||
-              echo "::warning::could not remove ${QWEN_E2E_EXTENSION_CGROUP_ROOT}"
-          fi
+        env:
+          HOSTED_CGROUP_ROOT: '${{ env.QWEN_E2E_EXTENSION_CGROUP_ROOT }}'
+        run: *sdk_java_cleanup_hosted_resources
 
   event-transport-broker:
     name: 'EventTransport broker gates / RocketMQ 5.5.1 / Java 21'

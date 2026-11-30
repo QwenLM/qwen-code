@@ -414,23 +414,11 @@ describe('SDK Java self-hosted workflow guards', () => {
 
   it('gates every pool-capable Java job and calibrates its floor', () => {
     const jobs = parse(workflow).jobs;
-    // Fail closed: every job must carry the self-hosted-only gate. Hosted
-    // fallback lanes simply leave it inactive; an exemption caught outside
-    // this test would need the same careful justification.
-    const hostedOnly = new Set();
-    const gated = new Set();
-
     for (const [name, definition] of Object.entries(jobs)) {
       const steps = definition.steps ?? [];
       const gateIndex = steps.findIndex(
         (candidate) => candidate.name === 'Disk floor gate (self-hosted)',
       );
-      if (hostedOnly.has(name)) {
-        // runner.environment is github-hosted there, so the step's `if:` is
-        // permanently false and a gate reads as protection without being any.
-        expect(gateIndex, name).toBe(-1);
-        continue;
-      }
       expect(gateIndex, name).toBeGreaterThan(-1);
       expect(steps[gateIndex - 1]?.uses, name).toMatch(/^actions\/checkout@/);
       expect(steps[gateIndex].if, name).toBe(
@@ -442,11 +430,7 @@ describe('SDK Java self-hosted workflow guards', () => {
       // continue-on-error would neuter the gate while every other assertion
       // stays true; the job must actually stop on a saturated host.
       expect(steps[gateIndex]['continue-on-error'], name).toBeUndefined();
-      gated.add(name);
     }
-
-    // A job that matches neither list fails here instead of shipping ungated.
-    expect(gated.size + hostedOnly.size).toBe(Object.keys(jobs).length);
 
     // The shared 2 GiB default is a light-lane floor. These lanes install,
     // build and fork JUnit, so they need the repo's build-sized figure; the
