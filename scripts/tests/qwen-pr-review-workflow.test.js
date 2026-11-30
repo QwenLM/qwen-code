@@ -6090,37 +6090,41 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
     // The assertion must be exhaustive, not a single-key spot check: a later
     // round re-adding `RELAY_HEAD: needs.review-pr.outputs.expected_head_sha`
     // plus a comparison in `run` is exactly the regression this pins (R3-22),
-    // Every `needs.review-pr.outputs.*` reference in the fallback job — env,
-    // `if`, and every step's run — is inspected, with NO name filter: a
-    // head-valued output need not have `head` in its name (`salvage_moved_to`
-    // is a commit SHA), so a name filter would miss exactly the case this
-    // pins (R4-13). No reference is correct today; a re-added one must be
-    // classified here rather than slipping past (R3-22).
+    // Every `needs.<job>.outputs.*` reference in the fallback job — the job's
+    // own `env`, its `if`, and every step's run — is inspected, from any job,
+    // with NO name filter: a head-valued output need not have `head` in its
+    // name (`salvage_moved_to` is a commit SHA), so a name filter would miss
+    // exactly the case this pins (R4-13). No reference is correct today; a
+    // re-added one must be classified here rather than slipping past (R3-22).
     const fallbackJob = doc.jobs['fallback-comment'];
     expect(typeof fallbackJob.outputs).not.toBe('object');
-    const wired = [];
+    const references = (text) =>
+      [
+        ...String(text ?? '').matchAll(
+          /needs\.[\w-]+\.outputs\.([A-Za-z0-9_]+)/g,
+        ),
+      ].map((m) => m[1]);
+    const wired = references(JSON.stringify(fallbackJob.env));
     for (const s of fallbackJob.steps ?? []) {
-      const text = JSON.stringify(s);
-      wired.push(
-        ...[
-          ...text.matchAll(/needs\.review-pr\.outputs\.([A-Za-z0-9_]+)/g),
-        ].map((m) => m[1]),
-      );
+      wired.push(...references(JSON.stringify(s)));
     }
     expect(wired).toEqual([]);
-    // And the head comparison itself: neither the fallback job's gate nor any
-    // of its step bodies may compare against a reviewed head. YAML comments
-    // are stripped first — one here explains the trust clause — so this stays
-    // an assertion about the expression, not about prose.
+    // And the reviewed-head comparison itself: neither the fallback job's gate
+    // nor any of its step bodies may compare against a reviewed head. YAML
+    // comments are stripped first — one here explains the trust clause — so
+    // this stays an assertion about the expression, not about prose. The
+    // post-step's own `headRefOid` read is the drift check, not a review
+    // head, so the A-* names are the precise alternative the R4-13
+    // case-insensitive `head` reading would also have called a regression.
     const withoutComments = (text) =>
       String(text ?? '')
         .split('\n')
         .filter((line) => !/^\s*#/.test(line))
         .join('\n');
-    expect(withoutComments(fallbackJob.if)).not.toMatch(/head/i);
+    const reviewedHead = /reviewed_head|expected_head|relay_head|head_sha\b/i;
+    expect(withoutComments(fallbackJob.if)).not.toMatch(reviewedHead);
     for (const s of fallbackJob.steps ?? []) {
-      expect(withoutComments(s.run)).not.toContain('REVIEWED_HEAD_SHA');
-      expect(withoutComments(s.run)).not.toContain('EXPECTED_HEAD_SHA');
+      expect(withoutComments(s.run)).not.toMatch(reviewedHead);
     }
     expect(inJobStep.run).not.toContain('commit_id ==');
     expect(step.run).not.toContain('commit_id ==');

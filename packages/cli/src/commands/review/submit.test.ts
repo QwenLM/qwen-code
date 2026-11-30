@@ -3575,6 +3575,41 @@ describe('trusted CI COMMENT-only publication', () => {
       'COMMENT-only publication leaves 1 historical thread(s) unchanged; resolve them separately.',
     );
   });
+
+  it('discloses carried findings re-posted as new threads under COMMENT-only', () => {
+    // The lane never reaches the thread lifecycle, so a carried id still
+    // rides the new COMMENT review and opens a SECOND thread per finding.
+    // Saying so is the only thing that keeps the duplicate visible.
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    runSubmit(
+      args({
+        userAuthorized: true,
+        commentOnly: true,
+        review: file(
+          `review-${seq++}.json`,
+          JSON.stringify({
+            ...REVIEW,
+            comments: [
+              {
+                path: 'src/foo.ts',
+                line: 12,
+                body: '**[Suggestion]** R1-2: still stands at HEAD',
+              },
+            ],
+            state: {
+              ...REVIEW.state,
+              fixedFindings: [{ id: 'R1-1', by: 'the reworked guard' }],
+            },
+          }),
+        ),
+      }),
+    );
+    expect(process.exitCode).toBeUndefined();
+    const stderr = writeStderrSpy.mock.calls.map((c) => String(c[0])).join('');
+    expect(stderr).toContain(
+      'COMMENT-only publication re-posts 1 carried finding(s) as new threads; the earlier threads stay open.',
+    );
+  });
 });
 
 // The failure this whole change exists for.

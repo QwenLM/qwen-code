@@ -1787,6 +1787,36 @@ function submit(
     commentId: number;
     body: string;
   }> = [];
+  // The DRAFTED bodies, at the same indices `finalComments` maps —
+  // the projection the ledger builder and `stampCarriedId` read, so
+  // this agrees with the id a comment is actually posted under. Reading
+  // the POST here instead let the diversion act on ids the gate could
+  // not see (a payload then replied "still stands" AND "fixed by" into
+  // one thread and resolved it); the gate now reads a superset of this
+  // set, which is the safe direction (`carriedInEitherProjection`).
+  // A strip-only id is fresh work to the ledger — minted, stamped, and
+  // excluded below — so diverting it here would answer a thread under
+  // an id the post no longer claims (#9940 review, round 30).
+  // Computed for both lanes: the skipped lanes still name how many of
+  // these post as NEW threads instead of replies.
+  const carried = (payload.comments ?? [])
+    .map((c, index) => ({
+      index,
+      finding: carriedFindingOf(c.body ?? ''),
+    }))
+    // A stamped-fresh id was minted THIS round; no existing thread can
+    // carry it, so it is no carry candidate — left in, it would pay the
+    // thread read on every round with new findings for a match that
+    // cannot exist, and cost a first round its short-circuit.
+    .filter((x) => !stampedFresh.has(x.index))
+    .filter(
+      (
+        x,
+      ): x is {
+        index: number;
+        finding: { id: string; fixInduced: boolean };
+      } => x.finding !== null && !x.finding.fixInduced,
+    );
   if (aoneWrite || commentOnly) {
     if (fixedFindings.length > 0) {
       writeStderrLine(
@@ -1798,36 +1828,18 @@ function submit(
               `historical thread(s) unchanged; resolve them separately.`,
       );
     }
-  } else {
-    // The DRAFTED bodies, at the same indices `finalComments` maps —
-    // the projection the ledger builder and `stampCarriedId` read, so
-    // this agrees with the id a comment is actually posted under. Reading
-    // the POST here instead let the diversion act on ids the gate could
-    // not see (a payload then replied "still stands" AND "fixed by" into
-    // one thread and resolved it); the gate now reads a superset of this
-    // set, which is the safe direction (`carriedInEitherProjection`).
-    // A strip-only id is fresh work to the ledger — minted, stamped, and
-    // excluded below — so diverting it here would answer a thread under
-    // an id the post no longer claims (#9940 review, round 30).
-    const carried = (payload.comments ?? [])
-      .map((c, index) => ({
-        index,
-        finding: carriedFindingOf(c.body ?? ''),
-      }))
-      // A stamped-fresh id was minted THIS round; no existing thread can
-      // carry it, so it is no carry candidate — left in, it would pay the
-      // thread read on every round with new findings for a match that
-      // cannot exist, and cost a first round its short-circuit.
-      .filter((x) => !stampedFresh.has(x.index))
-      .filter(
-        (
-          x,
-        ): x is {
-          index: number;
-          finding: { id: string; fixInduced: boolean };
-        } => x.finding !== null && !x.finding.fixInduced,
+    if (carried.length > 0) {
+      writeStderrLine(
+        aoneWrite
+          ? `Note: ${carried.length} carried finding(s) re-post as new ` +
+              `discussion(s); Aone's thread lifecycle stays as posted.`
+          : `COMMENT-only publication re-posts ${carried.length} carried ` +
+              `finding(s) as new threads; the earlier threads stay open.`,
       );
-    if ((carried.length > 0 || fixedFindings.length > 0) && !commentOnly) {
+    }
+  } else {
+    // (commentOnly never reaches here: the gate above refused it.)
+    if (carried.length > 0 || fixedFindings.length > 0) {
       const threads = fetchReviewThreads(args.repo, args.pr);
       const plan = planThreadActions(
         threads,
