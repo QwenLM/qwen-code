@@ -37,6 +37,7 @@ import {
   hasManagedLocalTarget,
   managedSelectionFromRoute,
 } from './managed/managed-session-storage';
+import type { WebShellSessionAdapter } from '../daemon/session/session-adapter.js';
 
 function surfaceTheme(theme: WebShellTheme | undefined): WebShellTheme {
   return theme ?? WebShellThemeId.Dark;
@@ -67,6 +68,7 @@ interface WorkspaceSessionProviderProps {
   workspaceId?: string;
   workspaceCwd?: string;
   sessionContext?: DaemonProductSessionContext;
+  sessionAdapter?: WebShellSessionAdapter;
   lockWorkspaceCwd?: string;
   clientId?: string;
   restartSseOnPrompt?: boolean;
@@ -200,6 +202,7 @@ function WorkspaceSessionProviderWorkspace({
   workspaceId,
   workspaceCwd,
   sessionContext,
+  sessionAdapter,
   lockWorkspaceCwd,
   clientId,
   restartSseOnPrompt,
@@ -462,6 +465,11 @@ function WorkspaceSessionProviderWorkspace({
               ? { kind: 'workspace', cwd: targetWorkspace.cwd }
               : undefined))
       }
+      sessionAdapter={
+        !usePrimaryNewSession && sessionContext?.kind === 'standalone'
+          ? sessionAdapter
+          : undefined
+      }
       workspaceCwd={
         sessionContext?.kind === 'workspace' || !sessionContext
           ? targetWorkspace?.cwd
@@ -511,6 +519,7 @@ type StandaloneResolution =
 function StandaloneSessionGate({
   sessionId,
   sessionContext,
+  sessionAdapter,
   attachedSessionId,
   chromeTheme,
   chromeLanguage,
@@ -553,11 +562,13 @@ function StandaloneSessionGate({
       }),
     ).open;
 
+  const hasSessionAdapter = sessionAdapter !== undefined;
   useEffect(() => {
     if (
       sessionContext?.kind !== 'standalone' ||
       !standaloneSupported ||
-      managedProvided
+      managedProvided ||
+      hasSessionAdapter
     )
       return;
     const generation = resolutionGenerationRef.current + 1;
@@ -630,6 +641,7 @@ function StandaloneSessionGate({
     sessionContext?.kind,
     standaloneSupported,
     managedProvided,
+    hasSessionAdapter,
     workspace.client,
   ]);
 
@@ -637,6 +649,7 @@ function StandaloneSessionGate({
     ...workspaceProviderProps,
     sessionId,
     sessionContext,
+    sessionAdapter,
     chromeTheme,
     chromeLanguage,
     webShellProps: appProps,
@@ -682,7 +695,7 @@ function StandaloneSessionGate({
       </div>
     );
   }
-  if (!managedProvided && !standaloneSupported) {
+  if (!managedProvided && !hasSessionAdapter && !standaloneSupported) {
     return (
       <WorkspaceUnavailableState
         title={t('session.standaloneUnavailable')}
@@ -704,7 +717,7 @@ function StandaloneSessionGate({
   if (managedProvided) {
     return <WorkspaceSessionProviderWorkspace {...routedProps} />;
   }
-  if (attachedSessionId === sessionId) {
+  if (sessionAdapter || attachedSessionId === sessionId) {
     return <WorkspaceSessionProviderWorkspace {...routedProps} />;
   }
   if (resolutionSessionId !== sessionId || resolution.status === 'loading') {

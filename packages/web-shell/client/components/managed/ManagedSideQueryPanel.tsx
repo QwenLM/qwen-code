@@ -184,7 +184,7 @@ export function ManagedSideQueryPanel({
       }}
     >
       <DialogContent
-        className="flex max-h-[85vh] flex-col sm:max-w-2xl"
+        className="flex max-h-[calc(85vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] flex-col sm:max-w-2xl"
         data-managed-side-query-panel={kind}
       >
         <DialogHeader>

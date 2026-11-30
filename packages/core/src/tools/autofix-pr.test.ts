@@ -64,7 +64,7 @@ else if (command === 'prepare') process.stdout.write(JSON.stringify({ worktreePa
 else if (command === 'status') process.stdout.write(process.env.FAKE_STATUS + '\\n');
 else if (command === 'fix-start') process.stdout.write(JSON.stringify({ attempt: (rest.find((a) => a.startsWith('--attempt=')) || '').slice(10), task: process.env.FAKE_TASK || 'feedc0ffee12' }) + '\\n');
 else if (command === 'fix-end') process.stdout.write(JSON.stringify({ attempt: (rest.find((a) => a.startsWith('--attempt=')) || '').slice(10), snapshot: 'snap.json', brief: 'brief.md', head: 'abc' }) + '\\n');
-else if (command === 'schedule') process.stdout.write(JSON.stringify({ task: process.env.FAKE_TASK || 'feedc0ffee12', reply: process.env.FAKE_REPLY !== '0', instructions: process.env.FAKE_INSTRUCTIONS || '' }) + '\\n');
+else if (command === 'schedule') process.stdout.write(JSON.stringify({ task: process.env.FAKE_TASK || 'feedc0ffee12', reply: process.env.FAKE_REPLY !== '0', resolve: process.env.FAKE_RESOLVE !== '0', instructions: process.env.FAKE_INSTRUCTIONS || '' }) + '\\n');
 else process.stdout.write(JSON.stringify({ command, rest, session: process.env.QWEN_CODE_SESSION_ID, cwd: process.cwd() }) + '\\n');
 `;
 
@@ -166,6 +166,11 @@ describe('validateAutofixPrParams', () => {
     [{ command: 'sync', pr: 1, discard: 'yes' as never }, /must be a boolean/],
     [{ command: 'schedule', pr: 1, every: 2.5 }, /positive integer/],
     [{ command: 'push', pr: 1, in_place: true }, /does not take "in_place"/],
+    [{ command: 'push', pr: 1, watch: true }, /does not take "watch"/],
+    [
+      { command: 'prepare', pr: 1, repo: 'o/r', watch: true },
+      /needs "in_place"/,
+    ],
     // The plan is the one the skill writes beside the worktree, never a file
     // of another PR, a relative path, or one the PR's own tree carries.
     [
@@ -214,6 +219,7 @@ describe('validateAutofixPrParams', () => {
     for (const params of [
       { command: 'prepare', pr: 1, repo: 'o/r', host: 'github.com' },
       { command: 'prepare', pr: 1, repo: 'o/r', in_place: true },
+      { command: 'prepare', pr: 1, repo: 'o/r', in_place: true, watch: true },
       { command: 'snapshot', pr: 1, task: '0123456789ab' },
       { command: 'reply', pr: 1, plan, task: 't1' },
       { command: 'status' },
@@ -236,6 +242,10 @@ describe('autofixPrArgs', () => {
       ['prepare', '5', '--repo=o/r', '--in-place'],
     ],
     [
+      { command: 'prepare', pr: 5, repo: 'o/r', in_place: true, watch: true },
+      ['prepare', '5', '--repo=o/r', '--in-place', '--watch'],
+    ],
+    [
       { command: 'ci-log', pr: 5, run_id: '99', lines: 300, task: 't1' },
       ['ci-log', '5', '99', '--lines=300', '--task=t1'],
     ],
@@ -245,8 +255,15 @@ describe('autofixPrArgs', () => {
         pr: 5,
         plan: '/x/.qwen/tmp/autofix-pr-5-plan.json',
         no_post: true,
+        no_resolve: true,
       },
-      ['reply', '5', '/x/.qwen/tmp/autofix-pr-5-plan.json', '--no-post'],
+      [
+        'reply',
+        '5',
+        '/x/.qwen/tmp/autofix-pr-5-plan.json',
+        '--no-post',
+        '--no-resolve',
+      ],
     ],
     [
       { command: 'sync', pr: 5, discard: true, task: 't1' },
@@ -258,11 +275,23 @@ describe('autofixPrArgs', () => {
         pr: 5,
         every: 5,
         no_reply: true,
+        no_resolve: true,
         instructions: true,
       },
-      ['schedule', '5', '--every=5', '--no-reply', '--instructions'],
+      [
+        'schedule',
+        '5',
+        '--every=5',
+        '--no-reply',
+        '--no-resolve',
+        '--instructions',
+      ],
     ],
     [{ command: 'schedule', pr: 5, again: true }, ['schedule', '5', '--again']],
+    [
+      { command: 'push', pr: 5, task: 't1', snapshot_round: 'round-abc-123' },
+      ['push', '5', '--task=t1', '--snapshot-round=round-abc-123'],
+    ],
     [{ command: 'sync', pr: 5, discard: false }, ['sync', '5']],
     [{ command: 'status' }, ['status']],
   ])('builds %j', (params, args) => {
@@ -278,6 +307,20 @@ describe('autofixPrArgs', () => {
       expect(validateAutofixPrParams(params)).not.toBeNull();
       expect(() => autofixPrArgs(params)).toThrow(/would read as an option/);
     }
+    expect(
+      validateAutofixPrParams({
+        command: 'push',
+        pr: 5,
+        snapshot_round: '-bad',
+      }),
+    ).not.toBeNull();
+    expect(
+      validateAutofixPrParams({
+        command: 'push',
+        pr: 5,
+        snapshot_round: 'round-abc-123',
+      }),
+    ).toBeNull();
   });
 });
 
@@ -647,15 +690,25 @@ describe('permission rules', () => {
     ).toMatch(/Takes the watch of PR #12 over/);
   });
 
-  it('says what an in-place start does', async () => {
-    const details = await invocation({
+  it('says what an in-place start and take-over do', async () => {
+    const start = await invocation({
       command: 'prepare',
       pr: 12,
       repo: 'o/r',
       in_place: true,
     }).getConfirmationDetails(signal());
-    expect((details as { warnings?: string[] }).warnings?.join(' ')).toMatch(
+    expect((start as { warnings?: string[] }).warnings?.join(' ')).toMatch(
       /Starts an in-place watch of PR #12: the fix agent works in your own checkout/,
+    );
+    const takeOver = await invocation({
+      command: 'prepare',
+      pr: 12,
+      repo: 'o/r',
+      in_place: true,
+      take_over: true,
+    }).getConfirmationDetails(signal());
+    expect((takeOver as { warnings?: string[] }).warnings?.join(' ')).toMatch(
+      /Takes the in-place watch of PR #12 over/,
     );
   });
 
@@ -1182,9 +1235,17 @@ describe('unattended', () => {
     expect(await granted()).toBe(false);
   });
 
-  it('refuses an in-place watch: its fixes always run attended', async () => {
+  it('refuses an in-place watch: its fixes always run attended, even when scheduled', async () => {
+    vi.stubEnv('FAKE_IN_PLACE', '1');
     await prepare();
     vi.stubEnv('FAKE_STATUS', status({ inPlace: true }));
+    const scheduled = await invocation({
+      command: 'schedule',
+      pr: 12,
+      every: 5,
+    }).execute(signal());
+    expect(scheduled.error).toBeUndefined();
+    expect(watchTask('session-a', 12)).toMatchObject({ task: 'feedc0ffee12' });
     const result = await confirmAndRun();
     expect(result.error?.message).toMatch(/in-place watch/);
     expect(await granted()).toBe(false);
@@ -1349,6 +1410,37 @@ describe('background fixes', () => {
     expect(watchTask('session-a', 12)).toEqual({
       task: 'feedc0ffee12',
       reply: false,
+      resolve: true,
+      instructions: 'keep the API',
+    });
+  });
+
+  it('propagates resolve: false from schedule through recordTask, followUp, and fix-end', async () => {
+    vi.stubEnv('FAKE_RESOLVE', '0');
+    await granted();
+    expect(watchTask('session-a', 12)).toEqual({
+      task: 'feedc0ffee12',
+      reply: false,
+      resolve: false,
+      instructions: 'keep the API',
+    });
+    const fix = await launched();
+    expect(fix.followUp()?.split('\n').at(-1)).toBe(
+      `after-fix o/r#12 --task feedc0ffee12 --attempt ${fix.attempt} --no-reply --no-resolve -- keep the API`,
+    );
+    fix.end({ status: 'completed', report: '{"verified":true}' });
+    const claiming = run({
+      command: 'fix-end',
+      pr: 12,
+      task: 'feedc0ffee12',
+      attempt: fix.attempt,
+    });
+    await vi.advanceTimersByTimeAsync(15_000);
+    const ended = JSON.parse((await claiming).llmContent as string);
+    expect(ended.watch).toEqual({
+      task: 'feedc0ffee12',
+      reply: false,
+      resolve: false,
       instructions: 'keep the API',
     });
   });
@@ -1461,6 +1553,7 @@ describe('background fixes', () => {
       watch: {
         task: 'feedc0ffee12',
         reply: false,
+        resolve: true,
         instructions: 'keep the API',
       },
     });
@@ -1962,7 +2055,7 @@ describe('background fixes', () => {
       expect(fix.done).toBe(false);
     });
 
-    it('waits for a claim until 40 minutes after it opened, however late the agent ended', async () => {
+    it('waits for a claim until 250 minutes after it opened, however late the agent ended', async () => {
       writeMarker(fix.attempt);
       await vi.advanceTimersByTimeAsync(FIX_CLAIM_DEADLINE_MS - 60_000);
       fix.end({ status: 'completed', report: 'done' });
@@ -2094,6 +2187,28 @@ describe('background fixes', () => {
       const instructed = bare({ reply: true, instructions: 'keep the API' });
       expect(argsOf(instructed)).toBe(
         `after-fix o/r#12 --task feedc0ffee12 --attempt ${instructed.attempt} -- keep the API`,
+      );
+      const noResolve = new BackgroundFix(
+        'session-c',
+        12,
+        'o/r',
+        worktree,
+        {
+          task: 'feedc0ffee12',
+          reply: true,
+          resolve: false,
+          instructions: 'keep the API',
+        },
+        {
+          pr: 12,
+          worktree,
+          check: async () => true,
+          open: async () => ({ task: 'feedc0ffee12' }),
+          close: async () => {},
+        },
+      );
+      expect(argsOf(noResolve)).toBe(
+        `after-fix o/r#12 --task feedc0ffee12 --attempt ${noResolve.attempt} --no-resolve -- keep the API`,
       );
     });
   });

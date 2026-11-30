@@ -282,6 +282,40 @@ describe('Model sheet touch floor', () => {
   });
 });
 
+describe('Mobile expanded editor keyboard clearance', () => {
+  it('caps the dialog height to the visible viewport above the keyboard', () => {
+    // The whole rule: a dropped inset term, a stray override or a moved
+    // guard would let the expanded textarea fall back behind the iOS
+    // software keyboard, which overlays without resizing the layout
+    // viewport. Whitespace is normalized because the formatter may wrap
+    // the long min()/calc() value.
+    const found = entries(
+      (selector) => selector === '.mobileExpandedEditor',
+    ).map((entry) => ({
+      ...entry,
+      decls: entry.decls.map((decl) =>
+        decl.replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')'),
+      ),
+    }));
+    expect(found).toEqual([
+      {
+        at: '',
+        selectors: ['.mobileExpandedEditor'],
+        decls: [
+          'display: flex',
+          'width: calc(100% - 16px)',
+          'max-width: 720px',
+          'height: min(85dvh, calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px) - 16px))',
+          'max-height: 100%',
+          'flex-direction: column',
+          'padding: 12px',
+          'gap: 8px',
+        ],
+      },
+    ]);
+  });
+});
+
 describe('Compact git badge visibility', () => {
   it('hides .gitBranchBadgeDot by default and shows it in compact chips', () => {
     expect(entries((selector) => selector === '.gitBranchBadgeDot')).toEqual([

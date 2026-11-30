@@ -4,6 +4,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -42,6 +43,7 @@ import { useWorkflowDetails } from '../../workflowDetailsContext';
 import {
   REVEAL_REMOUNT_GRACE_MS,
   useToolRevealRequest,
+  useToolRevealStore,
 } from '../../toolRevealContext';
 import { findWorkflowTaskForTool } from '../../utils/workflowTasks';
 import { TodoEventSummary, TodoFullList } from './TodoView';
@@ -102,8 +104,18 @@ import {
 } from '../../customization';
 import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './tools/ToolChrome.module.css';
-import { getMcpAppDisplay, McpApp, GeneratedUiFallback } from './McpApp';
-import { useMcpAppAdmission } from '../../mcpAppHostContext';
+import {
+  getMcpAppDisplay,
+  McpApp,
+  GeneratedUiFallback,
+  GeneratedUiReplaced,
+} from './McpApp';
+import { GeneratedUiRevisionsContext } from '../../generated-ui/revisions';
+import { generatedUiCardId } from '../../generated-ui/view-state';
+import {
+  isBundledGeneratedUi,
+  useMcpAppAdmission,
+} from '../../mcpAppHostContext';
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import { ToolFilePreviewButton } from './ToolFilePreviewButton';
 import { ManagedToolResultSummary } from '../managed/ManagedToolResultSummary';
@@ -1350,6 +1362,15 @@ export const ToolLine = memo(function ToolLine({
   const monitorDetailsAvailable = monitorDetails !== undefined;
   const mcpApp = getMcpAppDisplay(tool.rawOutput);
   const mcpAppAllowed = useMcpAppAdmission(mcpApp);
+  const revisions = useContext(GeneratedUiRevisionsContext);
+  const mcpAppCardId =
+    import.meta.env.MODE !== 'transcript' && isBundledGeneratedUi(mcpApp)
+      ? generatedUiCardId(mcpApp?.toolResult)
+      : undefined;
+  const replacedBy = mcpAppCardId
+    ? revisions?.replacedBy.get(mcpAppCardId)
+    : undefined;
+  const locateRevision = revisions?.locate;
   const isForcedExpanded = forceExpanded || Boolean(mcpApp);
   const hasApproval = approval?.toolCallId === tool.callId;
   const isHostOwnedEditApproval = Boolean(
@@ -1809,7 +1830,15 @@ export const ToolLine = memo(function ToolLine({
       )}
       {mcpApp &&
         (!summaryOnly || expanded) &&
-        (mcpAppAllowed ? (
+        (import.meta.env.MODE !== 'transcript' && replacedBy ? (
+          <GeneratedUiReplaced
+            display={mcpApp}
+            replacedBy={replacedBy.callId}
+            onLocate={
+              locateRevision ? () => locateRevision(replacedBy) : undefined
+            }
+          />
+        ) : mcpAppAllowed ? (
           <McpApp
             display={mcpApp}
             toolId={tool.generatedUiToolCallId}
@@ -2214,6 +2243,11 @@ export const ToolGroup = memo(function ToolGroup({
   // group's calls: unfold the group and tell that call's row to open.
   const [reveal, setReveal] = useState<{ callId: string; seq: number }>();
   const revealSequence = useRef(0);
+  const revealStore = useToolRevealStore();
+  const revealTargetRef = useRef<HTMLElement | null>(null);
+  const setRevealTarget = useCallback((element: HTMLElement | null) => {
+    revealTargetRef.current = element;
+  }, []);
   useToolRevealRequest(
     (callId) => tools.some((tool) => toolContainsCallId(tool, callId)),
     (callId) => {
@@ -2221,6 +2255,17 @@ export const ToolGroup = memo(function ToolGroup({
       setReveal({ callId, seq: ++revealSequence.current });
     },
   );
+  useLayoutEffect(() => {
+    const target = revealTargetRef.current;
+    if (
+      import.meta.env.MODE !== 'transcript' &&
+      reveal &&
+      showGroupContent &&
+      target
+    ) {
+      revealStore?.notifyRevealed(reveal.callId, target);
+    }
+  }, [reveal, revealStore, showGroupContent]);
   useEffect(() => {
     if (!reveal) return;
     const timer = setTimeout(
@@ -2265,6 +2310,7 @@ export const ToolGroup = memo(function ToolGroup({
     return (
       <div className={isLocateFlashing ? flashStyles.flash : undefined}>
         <button
+          ref={setRevealTarget}
           type="button"
           disabled={documentMode}
           aria-disabled={!!unavailableReason || undefined}
@@ -2419,6 +2465,8 @@ export const ToolGroup = memo(function ToolGroup({
 
   return (
     <div
+      ref={setRevealTarget}
+      tabIndex={hasMcpApp ? -1 : undefined}
       className={`${styles.group}${
         isLocateFlashing ? ` ${flashStyles.flash}` : ''
       }`}

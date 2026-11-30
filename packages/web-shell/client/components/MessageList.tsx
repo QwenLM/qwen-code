@@ -92,6 +92,17 @@ import {
 } from './messages/toolFormatting';
 import { McpAppSessionContext } from '../mcpAppHostContext';
 import { getMcpAppDisplay } from './messages/McpApp';
+import {
+  collectCardRevisions,
+  GeneratedUiRevisionsContext,
+  type GeneratedUiRevision,
+  type GeneratedUiRevisions,
+} from '../generated-ui/revisions';
+import {
+  createToolRevealStore,
+  ToolRevealProvider,
+  useToolRevealStore,
+} from '../toolRevealContext';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
@@ -3063,6 +3074,51 @@ function LoadingTranscriptSkeleton({ label }: { label: string }) {
         </div>
       </div>
     </>
+  );
+}
+
+function GeneratedUiRevisionsProvider({
+  messages,
+  scrollToMessage,
+  children,
+}: {
+  messages: readonly Message[];
+  scrollToMessage: (messageId: string, callId: string) => boolean;
+  children: ReactNode;
+}) {
+  const parentRevealStore = useToolRevealStore();
+  const revealStore = useMemo(
+    () => parentRevealStore ?? createToolRevealStore(),
+    [parentRevealStore],
+  );
+  // Keyed by content so streaming updates elsewhere keep the same value.
+  const revisionKey = useMemo(
+    () => JSON.stringify([...collectCardRevisions(messages)]),
+    [messages],
+  );
+  const revisions = useMemo<GeneratedUiRevisions>(
+    () => ({
+      replacedBy: new Map(
+        JSON.parse(revisionKey) as Array<[string, GeneratedUiRevision]>,
+      ),
+      locate: ({ messageId, callId }) => {
+        const scroll = () => scrollToMessage(messageId, callId);
+        revealStore.request(callId, (target) => {
+          target.focus({ preventScroll: true });
+          scroll();
+        });
+        if (!scroll()) revealStore.cancel(callId);
+      },
+    }),
+    [revisionKey, revealStore, scrollToMessage],
+  );
+
+  return (
+    <ToolRevealProvider store={revealStore}>
+      <GeneratedUiRevisionsContext.Provider value={revisions}>
+        {children}
+      </GeneratedUiRevisionsContext.Provider>
+    </ToolRevealProvider>
   );
 }
 
@@ -6366,7 +6422,7 @@ export const MessageList = memo(
       );
     };
 
-    return (
+    const list = (
       <McpAppSessionContext.Provider value={mcpAppSessionId}>
         <div className={styles.listFrame}>
           <SessionTimeline
@@ -6483,6 +6539,18 @@ export const MessageList = memo(
           </div>
         </div>
       </McpAppSessionContext.Provider>
+    );
+
+    return import.meta.env.MODE !== 'transcript' &&
+      transcriptRenderMode !== 'document' ? (
+      <GeneratedUiRevisionsProvider
+        messages={messages}
+        scrollToMessage={scrollToMessage}
+      >
+        {list}
+      </GeneratedUiRevisionsProvider>
+    ) : (
+      list
     );
   }),
 );

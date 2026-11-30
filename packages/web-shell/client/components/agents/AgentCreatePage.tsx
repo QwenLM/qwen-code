@@ -1128,7 +1128,7 @@ export function AgentCreatePage({
       </div>
 
       <Dialog open={generationOpen} onOpenChange={setGenerationDialogOpen}>
-        <DialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="max-h-[calc(100vh_-_2rem_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
             <DialogTitle>{t('agent.create.modelGenerate')}</DialogTitle>
             <DialogDescription>

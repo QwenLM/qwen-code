@@ -76,22 +76,28 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // The schema-version narrowing capture adds a further 8 bytes.
 // Including the merged ChatSurface inputs, local builds and the CI merge tree
 // both measure 2,155,023 injected JS bytes, with 2,428,500 bytes of CSS.
-// Merged main through 68388f5d41 plus the focus-stable touch-control changes
-// measures 2,155,573 renderer JS bytes and 2,428,500 CSS bytes on 2026-11-22,
-// across independent local transcript/export builds. Keep the house margins:
-// warning = measurement + 713, hard ceiling = measurement + 1,713.
 // Main CI then measured 2,156,327 on a0dced748e (run 45741862667), 2,156,357
 // after #18437, 2,156,880 after #18009 and 2,157,683 after #18140 (build job
 // 139890640548 on run 45814470900), which crossed the old 2,157,286 ceiling.
 // #18140 adds nine sidebar and workspace-hooks keys to the EN and ZH-CN
 // catalogs; the export entry inlines the whole table (see above), so none of
 // that PR's component code reaches the document entry and the forbidden-input
-// guard still passes.
-// The Arabic catalog keeps this branch above that shared-tree baseline: the
-// branch measured 2,207,336 against the 2,155,573 baseline (+51,763), and
-// main has since grown +2,110 to 2,157,683, so the merged tree is estimated
-// at 2,209,446. Re-track with the same margins: 2,210,159 / 2,211,159.
-const DOCUMENT_RUNTIME_WARNING_BYTES = 2_210_159;
+// guard still passes. Independent same-toolchain A/B builds measured the
+// scheduled-task branch transcript renderer at 2,160,446 bytes locally;
+// merging the overload-indicator slice (#18054) adds the EN/ZH-CN overload
+// catalog entries (+483 bytes), bringing the merged tree to 2,160,929 bytes
+// (component CSS 1,911,270 bytes). Adding the Web Shell /autofix-pr entry
+// point EN/ZH-CN catalog entries (#18607) brings the merged tree from its
+// 2,159,198-byte base build to 2,165,146 bytes (+5,948 bytes; component CSS
+// unchanged at 1,911,270 bytes). Retain the house warning and hard-ceiling
+// margins of 713 and 1,713 bytes.
+// The Arabic catalog is inlined into this same document entry. A clean
+// Node 22.23.5 build of the merged tree measures 2,218,051 JS bytes
+// (CSS 1,924,721, unbudgeted), so the constant below follows that figure
+// instead of main's pre-Arabic 2,165,146. House margins stay 713 / 1,713
+// (2,218,764 / 2,219,764).
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_218_051;
+const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
 // locales plus their mapping) adds 5,139: 2,041,583 against 2,046,722 on main
@@ -256,28 +262,12 @@ const DOCUMENT_RUNTIME_WARNING_BYTES = 2_210_159;
 // forbidden-input guard passes and the third-party input mix is unchanged.
 // Re-track the lane measurement, preserving the 713- and 1,713-byte margins.
 //
-// Merging main 39f15664e3 (the ChatSurface copy above, the ThinkingBody
-// transcript stub and the continuation-badge sidebar labels) measures
-// 2,203,610 JS bytes on Node 22.23.2 with the workflow's installed
-// dependencies, with 2,440,868 bytes of separate CSS; the forbidden-input
-// guard passes. Applying the ~1,162-byte install spread measured above puts
-// the lane near 2,204,772, 72 above the previous ceiling, so re-track against
-// that expected lane figure: the warning sits 1,028 above it and the ceiling
-// 2,028 above it, leaving 2,190 and 3,190 above this local measurement.
-// Merging main 91a14e3349 (touch-composer follow-ups, compact automatic
-// trigger messages, managed telemetry attribution) measures 2,207,336 JS
-// bytes on Node 22.23.2 with the workflow's installed dependencies, with
-// 2,442,003 bytes of separate CSS; the forbidden-input guard passes and the
-// third-party input mix is unchanged. Re-track with the house margins: the
-// warning sits 713 above that measurement and the coupled ceiling 1,713
-// above it, which still leaves 551 bytes below the ceiling for the
-// ~1,162-byte install spread tracked above if the lane measures higher.
 // A normal build at the measured size below is not warned; only further
 // growth is warned. The identity placeholder can change byte length when it
 // is replaced, so the budget measures the actual injected asset below,
 // including the metadata checks: 2,155,023 bytes with ChatSurface merged.
-// The latest measured shared tree also re-tracks this ceiling to 2,157,286,
-// which is 1,713 bytes above its 2,155,573-byte measurement, and stays coupled
+// The latest measured merged tree re-tracks this ceiling to 2,219,764,
+// which is 1,713 bytes above its 2,218,051-byte measurement, and stays coupled
 // to the warning threshold instead of becoming an independent literal.
 const MAX_DOCUMENT_RUNTIME_BYTES = DOCUMENT_RUNTIME_WARNING_BYTES + 1_000;
 

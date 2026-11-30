@@ -864,7 +864,7 @@ export function ManagedExtensionsManagerPage({
       )}
       {inspection && (
         <Dialog open onOpenChange={(open) => !open && setInspection(undefined)}>
-          <DialogContent className="max-h-[80vh] overflow-y-auto">
+          <DialogContent className="max-h-[calc(80vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{inspection.value.manifest.name}</DialogTitle>
               <DialogDescription>

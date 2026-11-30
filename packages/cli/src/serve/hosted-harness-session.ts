@@ -16,6 +16,7 @@ import {
   createHostedExtensionsManager,
   registerHostedConfigurationRoutes,
 } from './hosted-harness-session/configuration-routes.js';
+import { registerHostedEventPushRoute } from './hosted-harness-session/event-ingest.js';
 import { registerHostedInteractionRoutes } from './hosted-harness-session/interaction-routes.js';
 import {
   registerHostedCloseRoutes,
@@ -64,6 +65,8 @@ export function registerHostedHarnessSessionRoutes(
 ): {
   owns: (id: string) => boolean;
   accepting: () => boolean;
+  freeColdOpenSlots: () => number;
+  stopWriterRenewal: (id: string) => void;
   beginOperation?: () => () => void;
   suspensionStats: () => HostedSuspensionStats;
 } {
@@ -263,7 +266,7 @@ export function registerHostedHarnessSessionRoutes(
     void pass();
   }
 
-  registerHostedSessionOpenRoutes({
+  const { freeColdOpenSlots } = registerHostedSessionOpenRoutes({
     app,
     sessions,
     openings,
@@ -320,6 +323,7 @@ export function registerHostedHarnessSessionRoutes(
     options,
     cleanupOriginalRecovery,
   });
+  registerHostedEventPushRoute(app, sessions, epoch);
   registerHostedCancellationRoutes(app, sessions);
   registerHostedFileAndTitleRoutes({ app, sessions, brokerOptions });
   registerHostedAutomationRoutes(app, sessions);
@@ -334,6 +338,8 @@ export function registerHostedHarnessSessionRoutes(
 
   return {
     accepting: acceptingWork,
+    freeColdOpenSlots: () => (acceptingWork() ? freeColdOpenSlots() : 0),
+    stopWriterRenewal: (id) => sessions.get(id)?.stores?.stopWriterRenewal(),
     beginOperation: instance?.beginOperation,
     owns: (id) =>
       [...sessions.keys(), ...openings.inFlight].some(
