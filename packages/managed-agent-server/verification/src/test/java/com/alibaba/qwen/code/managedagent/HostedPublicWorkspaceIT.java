@@ -698,7 +698,8 @@ class HostedPublicWorkspaceIT {
         await().atMost(Duration.ofSeconds(60)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
                 .untilAsserted(() -> {
                     assertThat(modelFailure.get()).isNull();
-                    assertThat(placements.get(tenant, session).state()).isEqualTo("RELEASED");
+                    assertThat(placements.get(tenant, session)).isNotNull()
+                            .extracting(HarnessPlacementStore.Placement::state).isEqualTo("RELEASED");
                 });
         JsonNode action = latencyAction(writer, route, turn);
         request(writer, "POST", route + "/actions/" + action.path("id").asText() + "/responses", Map.of(
@@ -720,16 +721,22 @@ class HostedPublicWorkspaceIT {
         sample(samples, "claimToAcquire", claimed, acquired);
     }
 
-    private JsonNode latencyAction(int writer, String route, String turn) {
-        return await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(20)).until(() -> {
-            assertThat(modelFailure.get()).isNull();
-            for (JsonNode action : request(writer, "GET", route + "/actions", null, null, "actor", 200).path("data")) {
-                if (turn.equals(action.path("turn_id").asText())) {
-                    return action;
+    private JsonNode latencyAction(int writer, String route, String turn) throws Exception {
+        try {
+            return await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(20)).until(() -> {
+                assertThat(modelFailure.get()).isNull();
+                for (JsonNode action : request(writer, "GET", route + "/actions", null, null, "actor", 200).path("data")) {
+                    if (turn.equals(action.path("turn_id").asText())) {
+                        return action;
+                    }
                 }
-            }
-            return null;
-        }, Objects::nonNull);
+                return null;
+            }, Objects::nonNull);
+        } catch (org.awaitility.core.ConditionTimeoutException timeout) {
+            throw new AssertionError("No Action for " + turn + " (" + jdbc.queryForObject(
+                    "SELECT status FROM ma_turn WHERE turn_id = ?", String.class, turn) + "): "
+                    + request(writer, "GET", route + "/actions", null, null, "actor", 200), timeout);
+        }
     }
 
     /** Turn start and first text; a null sink only waits for the Turn to settle. Returns when it was accepted. */
@@ -857,15 +864,22 @@ class HostedPublicWorkspaceIT {
 
         /** When the first matching event that arrived at or after {@code after} was received. */
         private long arrival(long after, Predicate<JsonNode> match) {
-            return await().atMost(Duration.ofSeconds(120)).pollInterval(Duration.ofMillis(5)).until(() -> {
-                assertThat(modelFailure.get()).isNull();
-                for (var event : received) {
-                    if (event.getKey() >= after && match.test(event.getValue())) {
-                        return event.getKey();
+            try {
+                return await().atMost(Duration.ofSeconds(120)).pollInterval(Duration.ofMillis(5)).until(() -> {
+                    assertThat(modelFailure.get()).isNull();
+                    for (var event : received) {
+                        if (event.getKey() >= after && match.test(event.getValue())) {
+                            return event.getKey();
+                        }
                     }
-                }
-                return null;
-            }, Objects::nonNull);
+                    return null;
+                }, Objects::nonNull);
+            } catch (org.awaitility.core.ConditionTimeoutException timeout) {
+                var recent = received.stream().filter(event -> event.getKey() >= after)
+                        .map(event -> event.getValue().path("type").asText() + "@" + event.getValue().path("turn_id").asText())
+                        .toList();
+                throw new AssertionError("No matching event; received since: " + recent, timeout);
+            }
         }
 
         @Override
