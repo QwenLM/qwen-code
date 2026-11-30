@@ -742,7 +742,7 @@ describe('SDK Java self-hosted workflow guards', () => {
     const names = (text, pattern) =>
       [...text.matchAll(pattern)].map((match) => match[1]).sort();
     expect([...workflow.matchAll(/source "\$\{seed_helper\}"/g)]).toHaveLength(
-      4,
+      6,
     );
     const helper = readFileSync(
       '.github/scripts/maven-cache-seed.sh',
@@ -1485,7 +1485,7 @@ describe('SDK Java self-hosted workflow guards', () => {
     'seeds the in-house coordinates without hardlinked metadata',
     () => {
       // Maven's resolver rewrites its bookkeeping in place, so a hardlinked
-      // seed would mutate the host cache above the lock. Every seed (four in
+      // seed would mutate the host cache above the lock. Every seed (six in
       // `sdk-java.yml` and the release lane's) must drop those names across
       // the job-local copy and leave Maven to create them fresh.
       const reference = parse(
@@ -1958,7 +1958,7 @@ describe('SDK Java self-hosted workflow guards', () => {
     }
     expect(seedStarts.size).toBe(1);
     expect([...workflow.matchAll(/source "\$\{seed_helper\}"/g)]).toHaveLength(
-      4,
+      6,
     );
     // Maven rewrites resolver tracking files and version metadata in place,
     // and a half-written transfer leaves *.tmp fragments, so every seed
@@ -2054,7 +2054,10 @@ describe('SDK Java self-hosted workflow guards', () => {
     const seedRuns = steps.filter((candidate) =>
       candidate.run?.includes('seed_helper'),
     );
-    expect(seedRuns).toHaveLength(4);
+    // Every seed in the file takes the same guarded form, the Hosted lanes'
+    // included: an unguarded source fails on the immutable release refs that
+    // predate the helper.
+    expect(seedRuns).toHaveLength(6);
     for (const { run } of seedRuns) {
       const start = run.indexOf('repo="${RUNNER_TEMP}/m2-repo"');
       expect(start).toBeGreaterThanOrEqual(0);
@@ -2111,7 +2114,7 @@ describe('SDK Java self-hosted workflow guards', () => {
 
   it('pins cleanup to the downloaded helper only', () => {
     const seedSteps = readSeedHelperSteps();
-    expect(seedSteps).toHaveLength(4);
+    expect(seedSteps).toHaveLength(6);
     const traps = seedSteps.map(({ run }) => {
       const codeLines = readBashCodeLines(run);
       const stepTraps = readStepTraps(run);
@@ -6163,9 +6166,7 @@ exec /usr/bin/find "$@"
           '-Dmaven.repo.local=${{ runner.temp }}/m2-repo',
         );
       }
-      expect(block).toContain(
-        'source "${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"',
-      );
+      expect(block).toContain('source "${seed_helper}"');
     } else if (name.startsWith('event-transport-')) {
       expect(exact).toBeNull();
       expect(block).toContain('source "${seed_helper}"');

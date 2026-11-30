@@ -3328,6 +3328,14 @@ try {
     [
       '--no-defaults',
       ...mysqldUserArguments,
+      ...mysqldPoolArguments,
+      // A pool host without /usr/share/mysql resolves the messages, charset
+      // and plugin trees from the staged tree the lane names here; on a host
+      // with a server install the directory is absent and the compiled-in
+      // defaults stay in effect (#14416 bootstrap smoke).
+      ...(process.env['QWEN_E2E_MYSQL_SHARE_DIR']
+        ? [`--lc-messages-dir=${process.env['QWEN_E2E_MYSQL_SHARE_DIR']}`]
+        : []),
       '--initialize-insecure',
       `--datadir=${mysqlData}`,
     ],
@@ -3342,6 +3350,9 @@ try {
       '--no-defaults',
       ...mysqldUserArguments,
       ...mysqldPoolArguments,
+      ...(process.env['QWEN_E2E_MYSQL_SHARE_DIR']
+        ? [`--lc-messages-dir=${process.env['QWEN_E2E_MYSQL_SHARE_DIR']}`]
+        : []),
       `--datadir=${mysqlData}`,
       `--socket=${mysqlSocket}`,
       `--port=${mysqlPort}`,
