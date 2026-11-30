@@ -5,7 +5,9 @@
  */
 
 import {
+  readCronTasks,
   SessionIdCaseConflictError,
+  SessionMoveError,
   SessionService,
   SessionTranscriptChangedError,
   SessionWriterUnavailableError,
@@ -223,7 +225,7 @@ export class SessionArchiveCoordinator {
   }
 }
 
-type DaemonMaintenanceAction = 'delete' | 'archive' | 'unarchive';
+type DaemonMaintenanceAction = 'delete' | 'archive' | 'unarchive' | 'move';
 
 interface LeaseMutationResult<T> {
   value?: T;
@@ -1193,6 +1195,59 @@ export async function archiveDaemonSessions(params: {
     notFound,
     errors,
   };
+}
+
+/**
+ * Moves one idle session from `source`'s workspace storage into `target`'s.
+ * A live session is closed first and only when idle, exactly as archive does.
+ * Scheduled tasks live in the source workspace's store and fire inside the
+ * session, so a session that has any is refused rather than orphaned.
+ */
+export async function moveDaemonSession(params: {
+  sessionId: string;
+  source: SessionService;
+  target: SessionService;
+  bridge: Pick<AcpSessionBridge, 'closeSession'>;
+  assertCanMutate: () => void;
+}): Promise<void> {
+  const { sessionId, source, target, bridge, assertCanMutate } = params;
+  if (
+    (await readCronTasks(source.getProjectRoot())).some(
+      (task) => task.sessionId === sessionId,
+    )
+  ) {
+    throw new SessionMoveError(sessionId, 'scheduled_task');
+  }
+  assertCanMutate();
+  try {
+    await bridge.closeSession(sessionId, undefined, {
+      requireAgentClose: true,
+      requireIdle: true,
+    });
+  } catch (error) {
+    if (
+      !isSessionNotFoundError(error) ||
+      (error as SessionNotFoundError).code === 'session_closing'
+    ) {
+      throw error;
+    }
+  }
+  const mutation = await runWithDaemonWriterLease({
+    action: 'move',
+    sessionId,
+    service: source,
+    mutate: async (assertOwnedAndUnchanged, assertCleanupOwned) => {
+      await source.moveSessionToProject(sessionId, target, {
+        assertStorageUnchanged: assertOwnedAndUnchanged,
+        assertCanMutate,
+        assertCleanupOwned,
+      });
+      return { value: undefined, mutationApplied: true };
+    },
+    mutationAppliedAfterError: async () => false,
+    afterMutationApplied: async () => {},
+  });
+  if (mutation.error !== undefined) throw mutation.error;
 }
 
 export async function unarchiveDaemonSessions(params: {

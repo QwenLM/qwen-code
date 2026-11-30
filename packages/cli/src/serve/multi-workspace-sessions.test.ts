@@ -9562,3 +9562,124 @@ describe('workspace session live-state route', () => {
     expect(primaryBridge.metadataCalls).toHaveLength(1);
   });
 });
+
+describe('session move between workspaces', () => {
+  const sessionId = '550e8400-e29b-41d4-a716-446655440201';
+  const writeSecondarySession = () =>
+    writeStoredSession({
+      sessionId,
+      cwd: SECONDARY_CWD,
+      timestamp: '2026-11-30T00:00:00.000Z',
+      prompt: 'move me',
+      mtime: new Date('2026-11-30T00:00:00.000Z'),
+    });
+  const locations = async () => ({
+    primary: await new SessionService(PRIMARY_CWD).getSessionLocation(
+      sessionId,
+    ),
+    secondary: await new SessionService(SECONDARY_CWD).getSessionLocation(
+      sessionId,
+    ),
+  });
+
+  it('moves a secondary session into the primary workspace', async () => {
+    await withRuntimeDir(async () => {
+      await writeSecondarySession();
+      const { app, primaryBridge, secondaryBridge } = makeHarness({
+        secondarySummaries: [],
+      });
+
+      const response = await request(app)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ cwd: SECONDARY_CWD, targetCwd: PRIMARY_CWD });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ sessionId, workspaceCwd: PRIMARY_CWD });
+      expect(secondaryBridge.closeCalls).toEqual([sessionId]);
+      expect(primaryBridge.closeCalls).toEqual([]);
+      await expect(locations()).resolves.toEqual({
+        primary: 'active',
+        secondary: undefined,
+      });
+    });
+  });
+
+  it('refuses a busy live session and leaves storage untouched', async () => {
+    await withRuntimeDir(async () => {
+      await writeSecondarySession();
+      const { app, secondaryBridge } = makeHarness({
+        secondarySummaries: [makeSummary(sessionId, SECONDARY_CWD)],
+      });
+      vi.spyOn(secondaryBridge, 'closeSession').mockRejectedValue(
+        new SessionBusyError(sessionId),
+      );
+
+      const response = await request(app)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ cwd: SECONDARY_CWD, targetCwd: PRIMARY_CWD });
+
+      expect(response.status).toBe(409);
+      expect(response.body.code).toBe('session_busy');
+      await expect(locations()).resolves.toEqual({
+        primary: undefined,
+        secondary: 'active',
+      });
+    });
+  });
+
+  it.each([
+    ['the source workspace', SECONDARY_CWD, 400, 'invalid_target'],
+    ['an unregistered workspace', UNKNOWN_CWD, 400, 'workspace_mismatch'],
+  ])('rejects %s as the target', async (_label, targetCwd, status, code) => {
+    await withRuntimeDir(async () => {
+      await writeSecondarySession();
+      const { app, primaryBridge, secondaryBridge } = makeHarness({
+        secondarySummaries: [],
+      });
+
+      const response = await request(app)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ cwd: SECONDARY_CWD, targetCwd });
+
+      expect(response.status).toBe(status);
+      expect(response.body.code).toBe(code);
+      expect(secondaryBridge.closeCalls).toEqual([]);
+      expect(primaryBridge.closeCalls).toEqual([]);
+      await expect(locations()).resolves.toEqual({
+        primary: undefined,
+        secondary: 'active',
+      });
+    });
+  });
+
+  it('rejects an untrusted target without touching the source', async () => {
+    await withRuntimeDir(async () => {
+      await writeStoredSession({
+        sessionId,
+        cwd: PRIMARY_CWD,
+        timestamp: '2026-11-30T00:00:00.000Z',
+        prompt: 'stay here',
+        mtime: new Date('2026-11-30T00:00:00.000Z'),
+      });
+      const { app, primaryBridge } = makeHarness({
+        secondaryTrusted: false,
+        primarySummaries: [],
+      });
+
+      const response = await request(app)
+        .post(`/session/${sessionId}/move`)
+        .set('Host', host())
+        .send({ targetCwd: SECONDARY_CWD });
+
+      expect(response.body.code).toBe('untrusted_workspace');
+      expect(primaryBridge.closeCalls).toEqual([]);
+      await expect(locations()).resolves.toEqual({
+        primary: 'active',
+        secondary: undefined,
+      });
+    });
+  });
+});

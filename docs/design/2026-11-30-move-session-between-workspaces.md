@@ -1,0 +1,202 @@
+# Move a Session Between Workspaces
+
+[English](2026-11-30-move-session-between-workspaces.md) | [简体中文](2026-11-30-move-session-between-workspaces.zh-CN.md)
+
+Status: proposed
+
+## Problem
+
+A daemon can serve several workspaces, and every session belongs to exactly
+one of them. A user who started a conversation in the wrong workspace, or
+whose work moved to another repository, has no way to carry the conversation
+over. The only options are to copy context by hand into a new session or to
+keep working from the wrong directory.
+
+## Current state
+
+- Each workspace has its own runtime (bridge and agent child process). A
+  session's transcript and sidecars live under that workspace's project
+  directory, `~/.qwen/projects/<sanitized-cwd>/chats/`.
+- Whether a persisted session belongs to a workspace is decided by the `cwd`
+  of the transcript's **first record** (`sessionBelongsToCurrentProject`),
+  with two fallbacks: a worktree path under the workspace, and an optional
+  runtime status file whose `workDir` hashes to the workspace. A transcript
+  file copied into another project directory is therefore not listed or
+  loadable there.
+- `POST /session/:id/cd` changes a live session's working directory inside
+  its own runtime. For a non-primary workspace it is limited to that
+  workspace's root, and it never changes ownership or storage.
+- `POST /session/:id/worktree-handoff` moves a session between checkouts of
+  the same workspace, inside one runtime.
+- Archive (`POST /sessions/archive`) is the closest precedent for moving a
+  session's files: it closes the live session only when idle
+  (`requireAgentClose`, `requireIdle`), takes the daemon writer lease, and
+  moves the transcript and every sidecar under the archive write lock.
+- The TUI `/cd <dir>` command relocates the current session and moves its
+  transcript and sidecars to the new directory's project directory
+  (`Config.relocateWorkingDirectory`). It does not rewrite the first record;
+  the moved session stays resumable there because the interactive UI enables
+  the runtime status file, whose `workDir` follows the move. Daemon (ACP)
+  sessions never enable that file, so moving only the files would leave the
+  session invisible in the new workspace.
+
+## Goals
+
+- A user can move an idle session from workspace A to workspace B. After the
+  move the session is listed and resumable only in B, its tools run in B's
+  root, and its history, title, goal, PR binding and other sidecars come
+  along.
+- Web Shell offers "Move to workspace…" in the session action menu.
+- The daemon exposes the operation as one route that any client can call.
+- The TUI keeps using `/cd`, which already moves the session; no new TUI
+  command.
+
+## Non-goals
+
+- Moving a session that is busy: an in-flight turn, a pending permission
+  request, running background tasks, side tasks, or attached sub-sessions.
+- Moving worktree-bound sessions, managed-engine sessions, virtual subagent
+  sessions, archived sessions, sessions with scheduled tasks, or sessions of
+  internal or SSH workspaces. Scheduled tasks live in the source workspace's
+  store and fire inside the session, so moving one would orphan them.
+- Rewriting history. File paths that earlier turns mention keep pointing at
+  A. Checkpoint, rewind and file-history state that refers to A's files is
+  not carried over in a usable form.
+- Copy (keep the original in A). That is a cross-workspace fork and a
+  separate feature.
+
+## Design
+
+### Daemon route
+
+`POST /session/:id/move` with body `{ "cwd"?: string, "targetCwd": string }`.
+
+- `cwd` identifies the source workspace for a persisted session, exactly as
+  `POST /session/:id/load` does. For a live session the live owner wins and a
+  conflicting `cwd` is rejected with `workspace_mismatch`.
+- `targetCwd` must resolve to a registered, active, trusted, non-internal,
+  non-SSH workspace that is not the source. Anything else fails closed with
+  the existing error codes (`workspace_not_found`, `workspace_mismatch`,
+  `untrusted_workspace`, `workspace_runtime_unavailable`) and never falls
+  back to the primary workspace.
+- Response `200 { sessionId, workspaceCwd }`, where `workspaceCwd` is the
+  target. The route does not open the session in B; the client loads it with
+  the existing `POST /session/:id/load`.
+
+Ownership class: the route spans two persisted-workspace scopes. It mutates
+the source owner's storage and the target workspace's storage, holds both
+runtimes' generation guards, and asserts both are still open before each
+filesystem step.
+
+### Steps
+
+1. Resolve source runtime S (as `POST /session/:id/load` does) and target
+   runtime T (with `POST /session`'s workspace checks); reject the refusal
+   cases above (`400 unsupported_action` for virtual subagent, internal and
+   SSH cases, `400 invalid_target` for the same workspace, and
+   `409 session_move_unsupported` with a `reason` for the rest).
+2. Take the archive coordinator's exclusive lock on the session id, so no
+   load, archive, delete or handoff can interleave.
+3. If the session is live in S, close it with
+   `{ requireAgentClose: true, requireIdle: true }`. A busy session fails
+   with the existing busy error and nothing changes. Attached clients get the
+   normal session-closed event.
+4. Under the daemon writer lease of S's session service, call the new core
+   operation `SessionService.moveSessionToProject(sessionId, targetService)`:
+   - under the archive write locks of both transcript paths, refuse if the
+     session is archived, has a worktree sidecar, is managed, or already
+     exists in T (`session_move_conflict`);
+   - write T's transcript as a temporary file whose first record has `cwd`
+     set to T's root and whose remaining bytes are copied unchanged, fsync,
+     check the lease and the source identity, then rename into place;
+   - advance S's archive generation and unlink S's transcript; if the unlink
+     fails, T's copy is removed and the move fails with S untouched;
+   - then, best effort with warnings as archive does, move every active
+     sidecar the archive path already knows (PR, goal, prompt ledger, title,
+     branch, artifact summary, prompt-time) and the subagent transcript
+     directory, drop the runtime status file, and drop S's organization
+     entry (groups and pins are per workspace, so the session lands
+     ungrouped in B).
+     File-history backups are keyed by session id under the global directory
+     and need no move. The archive sidecar mover is generalized to take a
+     source and destination service, so archive and move share it.
+5. Invalidate both runtimes' session lists and emit the session-list change
+   events for both workspaces.
+
+The transcript is the identity file: it is written to T before it disappears
+from S, so a crash can at worst leave the session visible in both places,
+never in neither. The next move or a delete resolves that duplicate.
+
+### Why rewrite the first record
+
+The alternative is to write a runtime status file with `workDir` set to B,
+the fallback the TUI relies on. That file also carries a process id, and
+liveness checks would read the daemon's id as a running owner of the
+session. Rewriting the first record's `cwd` uses the primary ownership rule,
+so every reader (session list, load, PR sweep, usage history) agrees without
+a new sidecar.
+
+### Web Shell
+
+- The session action menu (sidebar row menu and touch action sheet) gets
+  "Move to workspace…", shown only when more than one eligible workspace is
+  registered. It opens a picker of the other trusted, active workspaces.
+- On success the session disappears from A's list and appears in B's. If it
+  was the open session, Web Shell switches to B and loads it there through
+  the existing open-session path.
+- Busy and refusal errors appear as a toast that names the reason.
+- All strings go through i18n.
+
+### SDK
+
+`DaemonClient.moveSession(sessionId, { cwd?, targetCwd })` with typed result
+and error codes, mirroring `handoffWorktree`.
+
+## Delivery
+
+1. Core `moveSessionTo`, daemon route, SDK method, protocol reference and
+   this design.
+2. Web Shell menu item and picker.
+
+## Risks
+
+- A partially failed move: the ordering above and cleanup of T's files keep
+  the session recoverable in S. A crash between the final rename and unlink
+  leaves a duplicate, which is visible rather than lost.
+- Large transcripts: the first-record rewrite copies the whole file once. The
+  move is user-initiated and the copy is streamed, not buffered.
+- Prompt context: the session's earlier turns refer to A. Loading in B
+  rebuilds the system instruction for B's root, but restored history may
+  still carry A's directory context. The E2E plan checks what the model sees
+  on the first prompt after the move; if A's context is still presented as
+  current, the first prompt in B gets a working-directory change notice like
+  the one `/cd` adds (`addWorkingDirectoryChangedContext`).
+
+## Validation
+
+- Unit: core move success; refusal for archived, worktree-bound, managed and
+  duplicate-in-target sessions; rollback when a sidecar move fails; first
+  record rewritten and the rest of the transcript byte-identical.
+- Route: parameterized tests over primary and secondary source and target,
+  asserting which runtime bridge is called; every refusal case fails closed;
+  a busy live session returns the busy error with storage untouched.
+- E2E (real daemon, two workspaces): move an idle session, load it in B, run
+  `pwd` through the shell tool and see B's root; A's list no longer shows it;
+  a busy session is refused. Regression check for the existing TUI path:
+  `/cd` to another directory, quit, `qwen --resume` there finds the
+  session.
+
+## Acceptance criteria
+
+- After a move the session is listed and loadable in B only, and a tool call
+  runs in B's root.
+- Title, goal, PR binding and prompt history survive the move.
+- Every refusal case leaves both workspaces' storage unchanged.
+- Web Shell can move a session from the action menu and follows it into B
+  when it was open.
+
+## Open questions
+
+- Should the same-repository case (A and B are checkouts of one repository)
+  keep the PR binding? The proposal keeps it, since the binding names the
+  repository, not the directory.

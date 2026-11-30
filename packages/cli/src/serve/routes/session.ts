@@ -177,6 +177,7 @@ import {
   deleteDaemonSessionIfOrphan,
   deleteDaemonSessions,
   logSessionArchiveWarning,
+  moveDaemonSession,
   resolveSessionIdForRestore,
   DaemonDrainingError,
   type SessionArchiveCoordinator,
@@ -6726,6 +6727,96 @@ export function registerSessionRoutes(
     }
   };
   app.post('/session/:id/worktree-handoff', mutate(), worktreeHandoffHandler);
+
+  // Spans two persisted-workspace scopes: the source owner's storage and the
+  // target workspace's storage. Both generations must stay open throughout.
+  app.post('/session/:id/move', mutate(), async (req, res) => {
+    const route = 'POST /session/:id/move';
+    const sessionId = requireSessionId(req, res);
+    if (!sessionId) return;
+    if (parseVirtualSubagentSessionId(sessionId)) {
+      res.status(400).json({
+        error: 'Virtual subagent sessions cannot be moved',
+        code: 'unsupported_action',
+        sessionId,
+      });
+      return;
+    }
+    const body = safeBody(req);
+    const targetCwd = body['targetCwd'];
+    if (typeof targetCwd !== 'string' || !path.isAbsolute(targetCwd)) {
+      res.status(400).json({
+        error: '`targetCwd` is required and must be an absolute path',
+        code: 'invalid_target',
+      });
+      return;
+    }
+    try {
+      const resolvedSource = await resolveRuntimeForSessionRestore(
+        body,
+        res,
+        route,
+        sessionId,
+      );
+      if (!resolvedSource) return;
+      const resolvedTarget = resolveRuntimeForSessionCreation(
+        { cwd: targetCwd },
+        res,
+      );
+      if (!resolvedTarget) return;
+      const source = resolvedSource.runtime;
+      const target = resolvedTarget.runtime;
+      if (
+        isInternalWorkspaceRuntime(source) ||
+        source.routeFileSystemFactory.sshWorkspace ||
+        target.routeFileSystemFactory.sshWorkspace
+      ) {
+        res.status(400).json({
+          error: 'Sessions of this workspace cannot be moved',
+          code: 'unsupported_action',
+          sessionId,
+        });
+        return;
+      }
+      if (target === source) {
+        res.status(400).json({
+          error: 'The session already belongs to the target workspace',
+          code: 'invalid_target',
+          sessionId,
+        });
+        return;
+      }
+      const assertSourceOpen = captureRuntimeGenerationAssertion(source);
+      const assertTargetOpen = captureRuntimeGenerationAssertion(target);
+      const assertCanMutate = () => {
+        assertSourceOpen?.();
+        assertTargetOpen?.();
+      };
+      await runWithSessionListInvalidation(target, ['active'], () =>
+        runWithSessionListInvalidation(source, ['active'], () =>
+          archiveCoordinator.runExclusiveMany([sessionId], () =>
+            runWithWorkspaceRuntimeStorage(source, () =>
+              moveDaemonSession({
+                sessionId,
+                source: createWorkspaceRuntimeSessionService(source, {
+                  onWarning: logSessionArchiveWarning,
+                }),
+                target: createWorkspaceRuntimeSessionService(target),
+                bridge: source.bridge,
+                assertCanMutate,
+              }),
+            ),
+          ),
+        ),
+      );
+      clearBranchSessionEntry(sessionId);
+      res.status(200).json({ sessionId, workspaceCwd: target.workspaceCwd });
+    } catch (err) {
+      if (!res.headersSent) {
+        sendBridgeError(res, err, { route, sessionId });
+      }
+    }
+  });
 
   app.get('/session/:id/subagents/:subagentRef', async (req, res) => {
     const route = 'GET /session/:id/subagents/:subagentRef';

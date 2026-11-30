@@ -4031,6 +4031,30 @@ The transcript move or conflict repair is not rolled back if a later cleanup own
 
 ACP-over-HTTP uses the same request and response bodies through vendor methods `_qwen/sessions/archive` and `_qwen/sessions/unarchive`. The REST route table maps `POST /sessions/archive` and `POST /sessions/unarchive` to those methods for ACP transports.
 
+### `POST /session/:id/move`
+
+Move an idle session into another registered workspace. After the move the session is listed, loaded and run only in the target workspace; its tools run in the target root. Pre-flight `caps.features.session_move_v1`.
+
+Request:
+
+```json
+{ "cwd": "/path/to/source", "targetCwd": "/path/to/target" }
+```
+
+`cwd` names the source workspace exactly as for `POST /session/:id/load`; omit it for a session of the primary workspace. `targetCwd` must resolve to a registered, active, trusted workspace other than the source, with the same rejections as `POST /session` (`workspace_mismatch`, `untrusted_workspace`, `workspace_runtime_unavailable`); the daemon never falls back to the primary workspace. A target equal to the source returns `400 invalid_target`. Sessions of internal or SSH workspaces and virtual subagent sessions return `400 unsupported_action`.
+
+Response `200`:
+
+```json
+{ "sessionId": "<uuid>", "workspaceCwd": "/path/to/target" }
+```
+
+A live session is first closed with the same strict, idle-only close as `POST /sessions/archive` with `requireIdle: true`; a session with active or unconfirmed work returns `409 session_busy` and nothing changes. The route does not open the session in the target; call `POST /session/:id/load` with the returned `workspaceCwd`.
+
+The transcript is copied into the target workspace with its first record's `cwd` set to the target root (that record decides workspace membership), then removed from the source. Title, goal, PR binding, branch point, prompt ledger, artifact summary and subagent transcripts move with it; the session's sidebar group and pin in the source workspace are dropped. History is not rewritten: earlier turns still mention source paths, and file checkpoints that refer to source files are not usable in the target.
+
+Refusals leave both workspaces unchanged and return `409 session_move_unsupported` with a `reason`: `archived`, `worktree` (worktree-bound session), `managed`, or `scheduled_task` (the session has scheduled tasks in the source workspace). A session id that already exists in the target returns `409 session_move_conflict`; an unknown session returns `404 session_not_found`.
+
 ### Multi-workspace live-session routing
 
 When `multi_workspace_sessions` is advertised, live-session operations identify their workspace from the `sessionId`; clients do not add a workspace selector to the URL. In addition to the existing owner-routed lifecycle operations, this applies to `PATCH /session/:id/metadata`, `POST /session/:id/recap`, `POST /session/:id/mod-row`, `POST /session/:id/generate`, `POST /session/:id/btw`, `POST /session/:id/btw/stream`, `DELETE /session/:id/btw/stream/:requestId`, `POST /session/:id/mid-turn-message`, `GET /session/:id/mid-turn-messages`, `POST /session/:id/mid-turn-messages/send-now`, `DELETE /session/:id/mid-turn-messages/:messageId`, `POST /session/:id/tasks/:taskId/cancel`, `POST /session/:id/goal/clear`, `POST /session/:id/continue`, `POST /session/:id/language`, `POST /session/:id/artifacts`, `DELETE /session/:id/artifacts/:artifactId`, `GET /session/:id/sources`, `POST /session/:id/sources`, `DELETE /session/:id/sources/:sourceId`, `GET /session/:id/generated-ui/state/:cardId`, and `PUT /session/:id/generated-ui/state/:cardId`. The daemon routes each request to the trusted runtime that owns the live session. An untrusted non-primary owner returns `403 untrusted_workspace`, a missing live owner returns `404 session_not_found`, and an ambiguous owner fails closed with `500 ambiguous_session_owner`.
