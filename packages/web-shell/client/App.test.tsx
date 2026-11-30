@@ -18766,10 +18766,13 @@ describe('App conversation indicator keep-alive (#9487)', () => {
     );
     expect(button).not.toBeNull();
     expect(button!.hasAttribute('disabled')).toBe(false);
+    editorFocus.mockClear();
     await act(async () => {
       button!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     expect(mockSessionActions.cancel).toHaveBeenCalled();
+    // The status line unmounts on settle; focus returns to the editor.
+    expect(editorFocus).toHaveBeenCalled();
   });
 });
 

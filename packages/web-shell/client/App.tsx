@@ -29559,7 +29559,13 @@ export function App({
                                 activeTurnStartedAt
                               }
                               hasActivePrompt={sessionHasActivePrompt}
-                              onCancel={handleCancel}
+                              onCancel={() => {
+                                handleCancel();
+                                // The status line unmounts when the turn
+                                // settles; hand focus back to the editor so
+                                // keyboard users do not drop to <body>.
+                                editorRef.current?.focus();
+                              }}
                               cancelArmed={cancelArmed}
                               backgroundLabel={
                                 connection.backgroundTurn?.label ??

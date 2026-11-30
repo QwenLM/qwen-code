@@ -89,6 +89,7 @@ describe('SystemMessage — prompt_cancelled marker', () => {
     ['zh-CN', 3723000, '你在 1小时2分3秒 后取消了请求'],
     ['en', 10999, 'You cancelled this request after 11s'],
     ['en', 999, 'You cancelled this request after 1s'],
+    ['en', 60000, 'You cancelled this request after 1m'],
     ['en', 397000, 'You cancelled this request after 6m 37s'],
     ['en', 3723000, 'You cancelled this request after 1h 2m 3s'],
   ] as const)('renders elapsed duration in %s', (language, elapsedMs, text) => {

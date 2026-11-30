@@ -702,6 +702,15 @@ export function ChatPane({
       SESSION_TRANSCRIPT_PAGINATION_FEATURE,
     ) === true;
   const editorRef = useRef<EditorHandle | null>(null);
+  // A late cancel settlement must not report on an unmounted pane, mirroring
+  // ChatSurface's mountedRef guard (the session owner alone stays current).
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const transcriptViewportRef = useRef<MessageListHandle>(null);
   const {
     followupState,
@@ -1717,7 +1726,11 @@ export function ChatPane({
     void surfaceController
       .cancel()
       .then((result) => {
-        if (!owner.isCurrent() || !stillCurrentTurn(result.target?.turnId)) {
+        if (
+          !mountedRef.current ||
+          !owner.isCurrent() ||
+          !stillCurrentTurn(result.target?.turnId)
+        ) {
           return;
         }
         if (result.admission !== 'accepted') {
@@ -1726,7 +1739,9 @@ export function ChatPane({
         }
       })
       .catch((cause: unknown) => {
-        if (!owner.isCurrent() || !stillCurrentTurn()) return;
+        if (!mountedRef.current || !owner.isCurrent() || !stillCurrentTurn()) {
+          return;
+        }
         const message = t('chat.stopNotConfirmed');
         handleSurfaceError(new Error(message, { cause }), message);
       });
@@ -2388,7 +2403,15 @@ export function ChatPane({
                           startedAt={activeTurnStartedAt}
                           hasActivePrompt={sessionHasActivePrompt}
                           onCancel={
-                            readOnly ? undefined : handleStatusLineCancel
+                            readOnly
+                              ? undefined
+                              : () => {
+                                  handleStatusLineCancel();
+                                  // The status line unmounts when the turn
+                                  // settles; hand focus back to the editor so
+                                  // keyboard users do not drop to <body>.
+                                  editorRef.current?.focus();
+                                }
                           }
                           backgroundLabel={
                             connection.backgroundTurn?.label ??

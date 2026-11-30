@@ -81,6 +81,7 @@ let latestMonitorDetailsOnOpen:
 let sendPromptAdmit: (() => void) | undefined;
 const clearFollowup = vi.fn();
 const insertText = vi.fn();
+const editorFocus = vi.fn();
 const transcriptDispatch = vi.fn();
 const appendLocalUserMessage = vi.fn();
 const sendPrompt = vi.fn(async () => ({}) as any);
@@ -414,6 +415,15 @@ vi.mock('./ChatEditor', () => ({
     latestChatEditorProps = props;
     useImperativeHandle(ref, () => ({
       insertText,
+      focus: () => {
+        editorFocus();
+        // Mirror EditorHandle.focus on the real editor DOM when rendered.
+        (
+          document.querySelector(
+            '[contenteditable="true"]',
+          ) as HTMLElement | null
+        )?.focus();
+      },
     }));
     if (renderRealChatEditor) {
       return <RealChatEditor {...props} visibleToolbarActions={[]} />;
@@ -605,6 +615,7 @@ beforeEach(() => {
   });
   clearFollowup.mockClear();
   insertText.mockClear();
+  editorFocus.mockClear();
   submitPermission.mockClear();
   respondToPermission.mockClear();
   cancel.mockClear();
@@ -5055,6 +5066,53 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(cancelErr, 'Failed to cancel request');
+  });
+
+  it('does not report a late status-line cancel rejection after unmount', async () => {
+    const onError = vi.fn();
+    streamingStateValue = 'responding';
+    let rejectLateCancel!: (reason: unknown) => void;
+    cancel.mockReturnValueOnce(
+      new Promise<void>((_resolve, reject) => {
+        rejectLateCancel = reject;
+      }),
+    );
+    render({ onError });
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+    });
+    act(() => root!.unmount());
+    root = null;
+    await act(async () => {
+      rejectLateCancel(new Error('late status-line boom'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('returns focus to the pane editor when the status-line stop is activated', async () => {
+    renderRealChatEditor = true;
+    streamingStateValue = 'responding';
+    render({ onError: vi.fn() });
+    const editor = document.querySelector('[contenteditable="true"]');
+    expect(editor).not.toBeNull();
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(editorFocus).toHaveBeenCalled();
+    expect(document.activeElement).toBe(editor);
+    // The turn settles: the status line unmounts, focus stays in the editor.
+    streamingStateValue = 'idle';
+    sessionHasActivePromptValue = false;
+    rerender({ onError: vi.fn() });
+    expect(testid('pane-streaming')).toBeNull();
+    expect(document.activeElement).toBe(editor);
   });
 
   it('does not offer the status-line stop in a read-only pane', () => {
