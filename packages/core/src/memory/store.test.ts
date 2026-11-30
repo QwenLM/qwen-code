@@ -304,8 +304,9 @@ describe('auto-memory storage scaffold', () => {
     expect(getAutoMemoryRoot(coaster)).not.toBe(getAutoMemoryRoot(balloon));
   });
 
-  it('reads pre-injective memories for a managed owner as a fallback', async () => {
+  it('reads pre-injective memories with an owner while the legacy root is the only index', async () => {
     const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
     const legacyIndex = path.join(
       legacyRoot(runtimeDir, projectRoot),
       'MEMORY.md',
@@ -313,54 +314,85 @@ describe('auto-memory storage scaffold', () => {
     await fs.mkdir(path.dirname(legacyIndex), { recursive: true });
     await fs.writeFile(legacyIndex, '# Legacy\n\n- keep me\n', 'utf-8');
 
-    await expect(
-      readAutoMemoryIndex(projectRoot, {
-        cwd: projectRoot,
-        memoryBaseDir: runtimeDir,
-      }),
-    ).resolves.toBe('# Legacy\n\n- keep me\n');
-    await expect(fs.stat(getAutoMemoryRoot(projectRoot))).rejects.toMatchObject(
-      { code: 'ENOENT' },
+    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBe(
+      '# Legacy\n\n- keep me\n',
     );
+    await expect(
+      fs.stat(getAutoMemoryRoot(projectRoot, owner)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
 
-    await ensureAutoMemoryScaffold(projectRoot);
+    await ensureAutoMemoryScaffold(projectRoot, new Date(), owner);
 
-    expect(await readIndex()).toBe(createDefaultAutoMemoryIndex());
+    expect(
+      await fs.readFile(getAutoMemoryIndexPath(projectRoot, owner), 'utf-8'),
+    ).toBe(createDefaultAutoMemoryIndex());
     await expect(fs.readFile(legacyIndex, 'utf-8')).resolves.toBe(
       '# Legacy\n\n- keep me\n',
     );
   });
 
-  it('reads the legacy root when the new root only holds an empty scaffold', async () => {
+  it('does not let an empty scaffolded index mask the legacy memories', async () => {
     const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
     const legacyIndex = path.join(
       legacyRoot(runtimeDir, projectRoot),
       'MEMORY.md',
     );
     await fs.mkdir(path.dirname(legacyIndex), { recursive: true });
     await fs.writeFile(legacyIndex, '# Legacy\n', 'utf-8');
-    await ensureAutoMemoryScaffold(projectRoot);
-
+    await ensureAutoMemoryScaffold(projectRoot, new Date(), owner);
     await expect(
-      readAutoMemoryIndex(projectRoot, {
-        cwd: projectRoot,
-        memoryBaseDir: runtimeDir,
-      }),
-    ).resolves.toBe('# Legacy\n');
+      fs.readFile(getAutoMemoryIndexPath(projectRoot, owner), 'utf-8'),
+    ).resolves.toBe(createDefaultAutoMemoryIndex());
+
+    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBe(
+      '# Legacy\n',
+    );
   });
 
-  it('prefers the current root once it has a populated index', async () => {
+  it.runIf(process.platform !== 'win32')(
+    'does not fall back past a dangling current index symlink',
+    async () => {
+      const runtimeDir = useRuntimeDir();
+      const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+      const legacyIndex = path.join(
+        legacyRoot(runtimeDir, projectRoot),
+        'MEMORY.md',
+      );
+      await fs.mkdir(path.dirname(legacyIndex), { recursive: true });
+      await fs.writeFile(legacyIndex, '# Legacy\n', 'utf-8');
+      await fs.mkdir(getAutoMemoryRoot(projectRoot, owner), {
+        recursive: true,
+      });
+      await fs.symlink(
+        path.join(tempDir, 'missing.md'),
+        getAutoMemoryIndexPath(projectRoot, owner),
+      );
+
+      // A fallback into the legacy index would resolve instead of throwing.
+      await expect(readAutoMemoryIndex(projectRoot, owner)).rejects.toThrow();
+    },
+  );
+
+  it('prefers a populated current index over the legacy root', async () => {
     const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
     const legacyIndex = path.join(
       legacyRoot(runtimeDir, projectRoot),
       'MEMORY.md',
     );
     await fs.mkdir(path.dirname(legacyIndex), { recursive: true });
     await fs.writeFile(legacyIndex, '# Legacy\n', 'utf-8');
-    await ensureAutoMemoryScaffold(projectRoot);
-    await writeIndex('# Current\n');
+    await ensureAutoMemoryScaffold(projectRoot, new Date(), owner);
+    await fs.writeFile(
+      getAutoMemoryIndexPath(projectRoot, owner),
+      '# Current\n',
+      'utf-8',
+    );
 
-    await expect(readAutoMemoryIndex(projectRoot)).resolves.toBe('# Current\n');
+    await expect(readAutoMemoryIndex(projectRoot, owner)).resolves.toBe(
+      '# Current\n',
+    );
   });
 
   it('reads the managed auto-memory index after scaffold creation', async () => {

@@ -186,28 +186,31 @@ export async function readAutoMemoryIndexWithStats(
 ): Promise<AutoMemoryIndexRead | null> {
   const root = getAutoMemoryRoot(projectRoot, owner);
   const anchor = getMemoryRootTrustedAnchor(root, owner);
-  await recoverProjectMemoryIndex(root, owner).catch((error: unknown) => {
-    debugLogger.warn('Failed to repair the project memory index:', error);
-  });
   const trustedRoot = await resolveTrustedMemoryRoot(root, anchor);
-  const read = trustedRoot
-    ? await readMemoryIndexWithStats(
-        path.join(trustedRoot, AUTO_MEMORY_INDEX_FILENAME),
-        true,
-      )
-    : null;
-  if (read?.content.trim() || process.env['QWEN_CODE_MEMORY_LOCAL'] === '1') {
-    return read;
-  }
-  // The injective root may already be scaffolded with an empty index, so
-  // existence alone cannot decide this: only a populated index outranks the
-  // memories written under the pre-injective key.
-  return (
-    (await readLegacyProjectMemoryIndex(
+  const readCurrent = async () => {
+    if (!trustedRoot) return null;
+    await recoverProjectMemoryIndex(root, owner).catch((error: unknown) => {
+      debugLogger.warn('Failed to repair the project memory index:', error);
+    });
+    return readMemoryIndexWithStats(
+      path.join(trustedRoot, AUTO_MEMORY_INDEX_FILENAME),
+      true,
+    );
+  };
+  // The scaffold writes an empty index, so an empty one means the project's
+  // memories still live under the pre-injective key. Reading the guarded root
+  // first keeps an unreadable entry failing closed instead of falling back.
+  if (process.env['QWEN_CODE_MEMORY_LOCAL'] !== '1') {
+    const current = await readCurrent();
+    if (current?.content) return current;
+    const legacy = await readLegacyProjectMemoryIndex(
       owner?.cwd ?? projectRoot,
       owner?.memoryBaseDir ?? getMemoryBaseDir(),
-    )) ?? read
-  );
+    );
+    if (legacy?.content) return legacy;
+    return current;
+  }
+  return readCurrent();
 }
 
 /**
