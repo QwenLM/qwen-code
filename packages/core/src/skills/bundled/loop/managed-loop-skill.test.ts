@@ -64,57 +64,37 @@ const FIXED_INTERVAL_PROFILES = MANAGED_LOOP_PROFILES.filter((profile) =>
   asset(profile).body.includes('CronCreate'),
 );
 
-/** Scrape forProfile()'s routing chain and resolve it the way Java does.
- * Each branch contributes its profile constants paired with the key it
- * assigns (a branch may serve several profiles, so the mapping is
- * many-to-one). forProfile is an if / else-if chain: the FIRST matching
- * branch wins and a later branch naming the same profile is dead code, so
- * Object.fromEntries would certify a mapping Java never produces. Kept a
- * top-level pure declaration so a synthetic chain can witness the resolution
- * rather than only a local mutation of the real Java file. */
-function resolveJavaRouting(javaCode: string): Map<string, string> {
+/** Read the routing DECLARATION, not the selector's control flow. Java routes
+ * by looking a profile up in ManagedLoopSkill.PROFILE_KEYS, so there is no
+ * if / else-if chain left to re-derive: a behaviour-preserving rewrite of
+ * forProfile (switch, lookup, early return) cannot redden this suite. The
+ * Java routing test binds the declaration to behaviour over every declared
+ * profile; this reader binds it across languages. Kept a top-level pure
+ * declaration so a synthetic declaration can witness the reader. */
+function declaredRouting(javaCode: string): Map<string, string> {
   const code = javaCode
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\/\/[^\n]*/g, '');
-  const routing = [
-    ...code.matchAll(
-      /((?:WorkspaceToolProfiles\.\w+\.equals\(profile\)[\s|)]*)+)\{\s*key = "(\w+)";/g,
-    ),
-  ].flatMap((match) =>
-    [...match[1]!.matchAll(/WorkspaceToolProfiles\.(\w+)\.equals/g)].map(
-      (profile) => [profile[1]!, match[2]!] as const,
-    ),
-  );
+  const declaration = /PROFILE_KEYS\s*=\s*Map\.of\(([\s\S]*?)\);/.exec(code);
+  if (!declaration) {
+    throw new Error(
+      'ManagedLoopSkill no longer declares PROFILE_KEYS as Map.of(...); the parity reader must be updated with it',
+    );
+  }
   const routed = new Map<string, string>();
-  for (const [profile, key] of routing) {
-    if (!routed.has(profile)) routed.set(profile, key);
+  for (const match of declaration[1]!.matchAll(
+    /WorkspaceToolProfiles\.(\w+)\s*,\s*"(\w+)"/g,
+  )) {
+    const [, profile, key] = match;
+    // Map.of rejects duplicate keys at class initialisation, so a declaration
+    // repeating a profile is one Java would never load. Fail closed rather
+    // than certify a mapping the server cannot produce.
+    if (routed.has(profile!)) {
+      throw new Error(`PROFILE_KEYS declares ${profile} twice`);
+    }
+    routed.set(profile!, key!);
   }
   return routed;
-}
-
-/** The profile constants whose own Javadoc declares a /loop creator. Java
- * carries no machine-readable creator declaration — the fact lives only in
- * the doc comment above each constant — so that prose is the only available
- * oracle, and this is a drift guard rather than a mechanism pin. Both of its
- * failure directions are measured, not assumed: a docs-only reword that
- * drops the keywords reddens this suite although routing is unchanged, and
- * an unrouted loop-bearing constant whose doc lacks them stays green. A
- * creator-less profile stays unconstrained. Comments are deliberately NOT
- * stripped here: they are the signal. The shape-independent routing
- * assertion in #17673 is the durable fix. */
-function loopBearingProfiles(javaCode: string): string[] {
-  return [
-    ...javaCode.matchAll(
-      // The doc body is tempered so it cannot run past its own `*/`: a lazy
-      // `[\s\S]*?` expanded across an intervening comment and attached the
-      // PREVIOUS declaration's loop doc to a creator-less constant. The gap
-      // admits line comments, which Java allows between a doc and its
-      // declaration, but no other comment form.
-      /(?:\/\*\*((?:[^*]|\*(?!\/))*)\*\/(?:\s|\/\/[^\n]*)*)?public static final String (\w+)\s*=/g,
-    ),
-  ]
-    .filter((match) => /loop|cron/i.test(match[1] ?? ''))
-    .map((match) => match[2]!);
 }
 
 /** The loop.md section of a body, up to the next top-level heading. */
@@ -467,15 +447,16 @@ describe('managed loop skill parity', () => {
   });
 
   it('the Java sidecar map and routing serve exactly the declared profile set', () => {
-    // Two hand-kept Java sites decide whether a profile gets a /loop skill,
-    // and neither is bound to the TypeScript tuple: sidecars() only SUPPLIES
-    // bodies, while forProfile()'s routing chain decides which workspace
-    // profile reaches one. Pin the supply key set AND the profile→key mapping
-    // — a target set alone cannot see two profiles swapping bodies, which
-    // would hand a workspace the wrong creators. The provenance-only
-    // "bundled" key is allowed in sidecars() (it backs the bundled-import
-    // comparison, not a tool profile); a creator-less profile routes to null
-    // and never assigns a key, so it is absent from the mapping.
+    // Two Java declarations decide whether a profile gets a /loop skill:
+    // sidecars() SUPPLIES bodies, PROFILE_KEYS decides which workspace profile
+    // reaches one, and forProfile looks the latter up. Pin the supply key set
+    // AND the profile→key mapping — a target set alone cannot see two profiles
+    // swapping bodies, which would hand a workspace the wrong creators. The
+    // Java routing test binds PROFILE_KEYS to behaviour over every declared
+    // constant, so this reader and that test meet at one declaration. The
+    // provenance-only "bundled" key is allowed in sidecars() (it backs the
+    // bundled-import comparison, not a tool profile); a creator-less profile
+    // is absent from PROFILE_KEYS and receives no skill.
     const javaSource = readFileSync(
       join(
         here,
@@ -483,8 +464,8 @@ describe('managed loop skill parity', () => {
       ),
       'utf8',
     );
-    // Scrape code, not prose: a comment that happens to spell an assignment
-    // must not redden this suite. The file carries no string literal
+    // Read code, not prose: a comment that happens to spell a declaration
+    // entry must not redden this suite. The file carries no string literal
     // containing a comment marker, so the two comment forms strip cleanly.
     const javaCode = javaSource
       .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -494,7 +475,7 @@ describe('managed loop skill parity', () => {
       .filter((key) => key !== 'bundled')
       .sort();
     expect(javaKeys).toEqual([...MANAGED_LOOP_PROFILES].sort());
-    const routed = resolveJavaRouting(javaCode);
+    const routed = declaredRouting(javaCode);
     expect(Object.fromEntries(routed)).toEqual({
       SHELL_V4: 'union',
       FILES_V4: 'cron',
@@ -504,90 +485,15 @@ describe('managed loop skill parity', () => {
     expect([...new Set(routed.values())].sort()).toEqual(
       [...MANAGED_LOOP_PROFILES].sort(),
     );
-    // The mapping alone cannot see a loop-bearing profile that the chain never
-    // mentions: it would simply be absent, like a creator-less one. Classify
-    // every declared constant by its own Javadoc and require the loop-bearing
-    // ones to be exactly the routed ones.
-    const profilesSource = readFileSync(
-      join(
-        here,
-        '../../../../../managed-agent-server/contracts/src/main/java/com/alibaba/qwen/code/managedagent/contracts/workspace/WorkspaceToolProfiles.java',
-      ),
-      'utf8',
-    );
-    expect(loopBearingProfiles(profilesSource).sort()).toEqual(
-      [...routed.keys()].sort(),
-    );
   });
 
-  it('the loop-bearing classification reads the doc above each constant, witnessed synthetically', () => {
-    const declarations = [
-      'public static final String FILES = "hosted-workspace-files/1";',
-      '/** Fixed-interval /loop: `files/3` plus the cron trio. */',
-      'public static final String FILES_V4 = "hosted-workspace-files/4";',
-      '/** #15076: `files/3` adds `todo_write`. */',
-      'public static final String FILES_V3 = "hosted-workspace-files/3";',
-      '/** Self-paced /loop revision: plus loop_wakeup. */',
-      'public static final String SHELL_V3 = "hosted-workspace-shell/3";',
-    ].join('\n');
-    expect(loopBearingProfiles(declarations).sort()).toEqual([
-      'FILES_V4',
-      'SHELL_V3',
-    ]);
-    // A constant with no doc at all is creator-less, not loop-bearing.
-    expect(
-      loopBearingProfiles('public static final String MCP = "x/1";'),
-    ).toEqual([]);
-    // The doc capture must not run past its own terminator. Each of these
-    // misclassified before the body was tempered: the first two attached the
-    // PREVIOUS loop doc to a creator-less constant, the third dropped a
-    // loop-bearing constant whose doc is separated by a line comment.
-    expect(
-      loopBearingProfiles(
-        [
-          '/** Self-paced /loop revision. */',
-          '/** #15076: adds `todo_write`, no creator. */',
-          'public static final String B = "b/1";',
-        ].join('\n'),
-      ),
-    ).toEqual([]);
-    expect(
-      loopBearingProfiles(
-        [
-          '/** Fixed-interval /loop: plus cron. */',
-          '/* not a doc */',
-          'public static final String B = "b/1";',
-        ].join('\n'),
-      ),
-    ).toEqual([]);
-    expect(
-      loopBearingProfiles(
-        [
-          '/** Fixed-interval /loop: plus cron. */',
-          '// rollout note',
-          'public static final String A = "a/1";',
-        ].join('\n'),
-      ),
-    ).toEqual(['A']);
-  });
-
-  it('the routing resolution is first-match and comment-blind, witnessed on a synthetic chain', () => {
-    // A committed witness for the resolution itself: the real Java file has no
-    // duplicate branch, so only a synthetic chain can exercise the dead-branch
-    // direction without mutating production source.
-    const chain = [
-      'if (WorkspaceToolProfiles.SHELL_V4.equals(profile)) {',
-      '    key = "union";',
-      '} else if (WorkspaceToolProfiles.FILES_V4.equals(profile)',
-      '        || WorkspaceToolProfiles.INTERNAL_TEAM_LEAD_V2.equals(profile)) {',
-      '    key = "cron";',
-      '} else if (WorkspaceToolProfiles.SHELL_V3.equals(profile)) {',
-      '    key = "wakeup";',
-      '} else if (WorkspaceToolProfiles.SHELL_V4.equals(profile)) {',
-      '    key = "cron";',
-      '} else {',
-      '    return null;',
-      '}',
+  it('the declaration reader is comment-blind and fails closed, witnessed synthetically', () => {
+    const declaration = [
+      'private static final Map<String, String> PROFILE_KEYS = Map.of(',
+      '        WorkspaceToolProfiles.SHELL_V4, "union",',
+      '        WorkspaceToolProfiles.FILES_V4, "cron",',
+      '        WorkspaceToolProfiles.INTERNAL_TEAM_LEAD_V2, "cron",',
+      '        WorkspaceToolProfiles.SHELL_V3, "wakeup");',
     ].join('\n');
     const expected = {
       SHELL_V4: 'union',
@@ -595,28 +501,41 @@ describe('managed loop skill parity', () => {
       INTERNAL_TEAM_LEAD_V2: 'cron',
       SHELL_V3: 'wakeup',
     };
-    // The trailing duplicate names an already-matched profile: first-match
-    // keeps union, where last-wins would hand SHELL_V4 the cron body.
-    expect(Object.fromEntries(resolveJavaRouting(chain))).toEqual(expected);
-    // A comment spelling a WHOLE branch is what witnesses the stripping: a
-    // bare `// key = "cron";` has no profile condition, so the branch regex
-    // never matches it whether or not comments are removed, and such a variant
-    // proves nothing. These prepend a complete branch that would win
-    // first-match if it were scraped, so dropping either comment form reddens.
+    expect(Object.fromEntries(declaredRouting(declaration))).toEqual(expected);
+    // A commented-out entry must not be read. Each of these prepends a whole
+    // entry that would join the mapping if comments were not stripped, so
+    // dropping either comment form reddens.
     expect(
       Object.fromEntries(
-        resolveJavaRouting(
-          `// if (WorkspaceToolProfiles.SHELL_V4.equals(profile)) { key = "cron"; }\n${chain}`,
+        declaredRouting(
+          `// WorkspaceToolProfiles.READ, "cron",\n${declaration}`,
         ),
       ),
     ).toEqual(expected);
     expect(
       Object.fromEntries(
-        resolveJavaRouting(
-          `/* if (WorkspaceToolProfiles.SHELL_V3.equals(profile)) { key = "union"; } */\n${chain}`,
+        declaredRouting(
+          `/* WorkspaceToolProfiles.READ, "cron", */\n${declaration}`,
         ),
       ),
     ).toEqual(expected);
+    // Map.of rejects a duplicate key at class initialisation, so a repeated
+    // profile is a declaration Java would never load: fail closed rather than
+    // pick a winner the server cannot produce.
+    expect(() =>
+      declaredRouting(
+        declaration.replace(
+          'WorkspaceToolProfiles.SHELL_V3, "wakeup");',
+          'WorkspaceToolProfiles.SHELL_V3, "wakeup",\n        WorkspaceToolProfiles.SHELL_V4, "cron");',
+        ),
+      ),
+    ).toThrow(/declares SHELL_V4 twice/);
+    // A selector rewritten without the declaration leaves nothing to read:
+    // the reader names that rather than returning an empty mapping that
+    // would silently satisfy a subset assertion.
+    expect(() =>
+      declaredRouting('String key = switch (profile) { default -> null; };'),
+    ).toThrow(/no longer declares PROFILE_KEYS/);
   });
 
   it('the Nd month-boundary caveat matches the Managed slot compiler', () => {

@@ -7,6 +7,15 @@
 - 关联：[Managed loop skill 资产](2026-11-14-managed-loop-skill-asset.zh-CN.md)（#17272）、[skill E2E CI 接线](2026-11-14-managed-loop-skill-asset.zh-CN.md)（#17433、#17470）、[定时触发 E2E](2026-11-17-managed-loop-fire-e2e.zh-CN.md)（#17506）
 - English version: [2026-11-17-managed-loop-deferred-pins.md](2026-11-17-managed-loop-deferred-pins.md)
 
+## 本记录之后已被取代的部分
+
+下文描述的两个机制已不存在。#17673 第 4、6 项用一份机读声明取代了它们：
+[Managed loop 路由改为机读声明](2026-11-30-managed-loop-routing-declaration.md)。
+现在由 `ManagedLoopSkill.PROFILE_KEYS` 承载 profile→key 映射，`forProfile` 查表，
+Java 测试对每个已声明 profile 把它绑到行为，core parity 读声明而非控制流。
+**`resolveJavaRouting` 与 `loopBearingProfiles` 已删除**，故下文凡点名它们的段落，
+描述的是该轮当时的状态，而不是今天的守卫；它们依赖的 Javadoc 散文 oracle 也随之消失。
+
 ## 问题陈述
 
 已合入的 managed `/loop` 切片带有在收敛姿态下记为延后的评审发现——已确认、但当轮未修。其中六条在当前 main 上复验仍成立，且是小而自包含的加固修复。本 PR 恰好关闭这六条；其余延后 backlog（设计文档陈旧声明、Java 死分支、child-catalog 代码缺口、其它探针）留作单独跟进。

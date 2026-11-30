@@ -7,6 +7,18 @@
 - Related: [Managed loop skill asset](2026-11-14-managed-loop-skill-asset.md) (#17272), [skill E2E CI wiring](2026-11-14-managed-loop-skill-asset.md) (#17433, #17470), [scheduled-fire E2E](2026-11-17-managed-loop-fire-e2e.md) (#17506)
 - 中文版本: [2026-11-17-managed-loop-deferred-pins.zh-CN.md](2026-11-17-managed-loop-deferred-pins.zh-CN.md)
 
+## Superseded since this record
+
+Two mechanisms described below no longer exist. #17673 items 4 and 6 replaced
+them with a single machine-readable declaration:
+[Managed loop routing as a machine-readable declaration](2026-11-30-managed-loop-routing-declaration.md).
+`ManagedLoopSkill.PROFILE_KEYS` now carries the profile→key mapping,
+`forProfile` looks it up, a Java test binds it to behaviour over every declared
+profile, and the core parity reader reads the declaration instead of the
+control flow. **`resolveJavaRouting` and `loopBearingProfiles` are deleted**, so
+every paragraph below naming them describes the state at that round, not
+today's guard. The Javadoc-prose oracle they refer to is gone with them.
+
 ## Problem statement
 
 The merged managed `/loop` slices carry review findings that were recorded as deferred under the convergence posture — acknowledged, not fixed in their rounds. Six of them are confirmed still valid on current main and are small, self-contained hardening fixes. This PR closes exactly those six; the rest of the deferred backlog (design-doc stale claims, dead Java branches, child-catalog code gaps, other probes) is left for separate follow-up.
