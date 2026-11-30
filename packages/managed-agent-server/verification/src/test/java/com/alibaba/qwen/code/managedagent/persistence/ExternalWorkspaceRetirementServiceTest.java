@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
@@ -49,6 +50,9 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 
 class ExternalWorkspaceRetirementServiceTest {
+    private static final String VALID_EVIDENCE = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private static final String VALID_CANCELLATION_AUDIT = "cancel-01234567-89ab-cdef-0123-456789abcdef";
+
     private ManagedSchemaJdbcTemplate jdbc;
     private JdbcRuntimeBindingRepository bindings;
     private JdbcRuntimeSessionRepository sessions;
@@ -123,10 +127,6 @@ class ExternalWorkspaceRetirementServiceTest {
 
     @Test
     void cancellationIsDurableIdempotentAndDoesNotDrainWorkspace() {
-        assertThatThrownBy(() -> service.cancelUnallocated(request, id ->
-                new ExternalWorkspaceRetirementService.UnallocatedProof(id, "NEVER_ALLOCATED_AND_CANCELLED",
-                        Instant.now(), "cancel-" + "-".repeat(36), "b".repeat(64))))
-                .isInstanceOf(RuntimeBrokerException.class);
         var receipt = service.cancelUnallocated(request, this::cancelled);
         assertThat(receipt.state()).isEqualTo("RELEASED");
         assertThat(bindings.findById(original.getBindingId()).getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
@@ -242,14 +242,45 @@ class ExternalWorkspaceRetirementServiceTest {
         assertThat(durableState()).isEqualTo(before);
     }
 
-    @ParameterizedTest
-    @CsvSource({"Terminated,0", "NEVER_ALLOCATED_AND_CANCELLED,-180", "NEVER_ALLOCATED_AND_CANCELLED,120"})
-    void cancellationRefusesAnInvalidObservationWithoutRelease(String state, long offsetSeconds) {
+    @Test
+    void rejectsWorkspaceReaderBeforeCallingEitherHostVerifier() {
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                + " VALUES ('tenant', 'workspace', ?, 'READER')", "reader".getBytes(StandardCharsets.UTF_8));
+        assertThat(new JdbcManagedWorkspaceRegistry(jdbc).accessOf("tenant", "reader", "workspace"))
+                .isEqualTo(WorkspaceAccess.READER);
+        var readerRequest = new ExternalWorkspaceRetirementService.Request(request.tenantId(), "reader",
+                request.workspaceId(), request.workspaceGeneration(), request.bindingId(), request.runtimeGeneration(),
+                request.expectedVersion(), request.retirementId());
         var before = durableState();
-        String audit = "cancel-" + UUID.randomUUID();
+
+        assertThatThrownBy(() -> service.cancelUnallocated(readerRequest, ignored -> {
+            throw new AssertionError("A reader must not trigger host cancellation");
+        })).isInstanceOf(RuntimeBrokerException.class)
+                .hasFieldOrPropertyWithValue("statusCode", 409)
+                .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
+        assertThatThrownBy(() -> service.retire(readerRequest, ignored -> {
+            throw new AssertionError("A reader must not trigger host termination verification");
+        })).isInstanceOf(RuntimeBrokerException.class)
+                .hasFieldOrPropertyWithValue("statusCode", 409)
+                .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
+        assertThat(durableState()).isEqualTo(before);
+        assertThat(service.inspect(request)).isNull();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "Terminated,0," + VALID_CANCELLATION_AUDIT + "," + VALID_EVIDENCE,
+        "NEVER_ALLOCATED_AND_CANCELLED,-180," + VALID_CANCELLATION_AUDIT + "," + VALID_EVIDENCE,
+        "NEVER_ALLOCATED_AND_CANCELLED,120," + VALID_CANCELLATION_AUDIT + "," + VALID_EVIDENCE,
+        "NEVER_ALLOCATED_AND_CANCELLED,0,cancel-------------------------------------," + VALID_EVIDENCE,
+        "NEVER_ALLOCATED_AND_CANCELLED,0," + VALID_CANCELLATION_AUDIT + ",not-a-digest"
+    })
+    void cancellationRefusesAnInvalidObservationWithoutRelease(
+            String state, long offsetSeconds, String auditId, String evidenceSha256) {
+        var before = durableState();
         assertThatThrownBy(() -> service.cancelUnallocated(request, identity ->
                 new ExternalWorkspaceRetirementService.UnallocatedProof(identity, state,
-                        Instant.now().plusSeconds(offsetSeconds), audit, "b".repeat(64))))
+                        Instant.now().plusSeconds(offsetSeconds), auditId, evidenceSha256)))
                 .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
                     assertThat(error.getStatusCode()).isEqualTo(409);
                     assertThat(error.getCode()).isEqualTo("external_workspace_retirement_blocked");
@@ -300,7 +331,8 @@ class ExternalWorkspaceRetirementServiceTest {
         var handle = new RuntimeResourceHandle("external-workspace", 1, Map.of(
                 "providerId", "provider", "provisionRequestId", provisionRequestId, "identity", "a".repeat(64),
                 "provider", Map.of("requestId", provisionRequestId),
-                "managedExtensions", ManagedExtensionExecutionProfile.configuration(digest, "/var/cache/extensions", null)));
+                "managedExtensions", Map.of("enabled", true, "mode", "developer-process-group",
+                        "cacheDirectory", "/var/cache/extensions")));
         original = bindings.compareAndSet(original, original.withResourceHandle(handle, Instant.now())
                 .withState(RuntimeBindingRecord.State.RECOVERY_BLOCKED, null, Instant.now()));
         original = bindings.releaseOperation(original.getBindingId(), "historical", original.getOperationGeneration());
@@ -497,16 +529,24 @@ class ExternalWorkspaceRetirementServiceTest {
         assertThat(service.inspect(request)).isNull();
     }
 
-    @Test
-    void lostWithoutTerminationProofCannotRetire() {
+    @ParameterizedTest
+    @CsvSource({
+        "Running,sandbox-original,audit-original," + VALID_EVIDENCE,
+        "Terminated,sandbox original,audit-original," + VALID_EVIDENCE,
+        "Terminated,sandbox-original,audit original," + VALID_EVIDENCE,
+        "Terminated,sandbox-original,audit-original,not-a-digest"
+    })
+    void lostWithInvalidTerminationProofCannotRetire(String state, String sandboxId, String auditId,
+            String evidenceSha256) {
         makeReady();
         makeLost();
         var before = durableState();
 
         assertThatThrownBy(() -> service.retire(request, identity ->
-                new ExternalWorkspaceRetirementService.TerminationProof(identity, "sandbox-original", "Running",
-                        Instant.now(), "audit-original", "a".repeat(64))))
+                new ExternalWorkspaceRetirementService.TerminationProof(identity, sandboxId, state,
+                        Instant.now(), auditId, evidenceSha256)))
                 .isInstanceOf(RuntimeBrokerException.class)
+                .hasFieldOrPropertyWithValue("statusCode", 409)
                 .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
 
         assertThat(durableState()).isEqualTo(before);

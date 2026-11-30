@@ -598,7 +598,8 @@ class ExternalWorkspaceProvisionerTest {
                 "identity", "a".repeat(64), "provider", Map.of("requestId", seed.getProvisionRequestId())));
         if (ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(digest)) {
             values.put("managedExtensions",
-                    ManagedExtensionExecutionProfile.configuration(digest, "/var/cache/extensions", null));
+                    Map.of("enabled", true, "mode", "developer-process-group",
+                            "cacheDirectory", "/var/cache/extensions"));
         }
         var handle = new RuntimeResourceHandle(ExternalWorkspaceProvisioner.KIND, 1, values);
         var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create(RecordingClient.ENDPOINT),
