@@ -338,6 +338,7 @@ interface SharedToolStep {
     | 'keepCancelledResults'
     | 'deferRecording'
     | 'executor'
+    | 'getPendingToolSettlement'
   >;
   host: Pick<AgentLoopHost, 'endsOnTerminateTurn' | 'onToolResult'>;
   finish(batch: AgentLoopResult): ToolStepResult;
@@ -2042,6 +2043,7 @@ export class AgentCore {
     const callIds = new Set<string>();
     const refusals = new Map<ToolCallRequestInfo, string | undefined>();
     const durations = new Map<string, number>();
+    let pendingToolSettlement: Promise<void> | undefined;
     let replayIndex = 0;
     return {
       request: (fc) => {
@@ -2095,6 +2097,9 @@ export class AgentCore {
         keepCancelledResults: true,
         // Results are left unrecorded: they belong to the agent's chat.
         deferRecording: true,
+        ...(this.runtimeContext.requiresAgentToolSettlement?.() && {
+          getPendingToolSettlement: () => pendingToolSettlement,
+        }),
         executor: {
           run: async (calls, _signal, hooks) => {
             const settled = new Map<string, AgentLoopSettledCall>();
@@ -2139,7 +2144,7 @@ export class AgentCore {
               durations.set(callId, 0);
             }
             if (launched.length > 0) {
-              await this.scheduleToolCalls({
+              pendingToolSettlement = this.scheduleToolCalls({
                 requests: launched,
                 abortController,
                 currentRound: round,
@@ -2150,6 +2155,11 @@ export class AgentCore {
                   durations.set(call.response.callId, call.durationMs);
                 },
               });
+              try {
+                await pendingToolSettlement;
+              } finally {
+                pendingToolSettlement = undefined;
+              }
             }
             return calls.flatMap(({ callId }) => settled.get(callId) ?? []);
           },

@@ -2636,6 +2636,7 @@ export type DerivedConfigOverrides = Partial<
     | 'getCwd'
     | 'getWorkingDir'
     | 'getProjectRoot'
+    | 'requiresAgentToolSettlement'
     | 'getProjectMemoryOwner'
     | 'getPlanFilePath'
     | 'getWorkspaceContext'
@@ -2685,6 +2686,7 @@ export interface DerivedApprovalModeConfigHandle {
 export interface DerivedAgentConfigOptions {
   customIgnoreFiles?: string[];
   getPlanFilePath?: Config['getPlanFilePath'];
+  worktreeScoped?: boolean;
 }
 
 export interface DerivedAgentConfigHandle {
@@ -2824,6 +2826,9 @@ export function deriveAgentConfig(
     getWorkingDir: () => workingDirectory,
     getProjectRoot: () => workingDirectory,
     getPlanFilePath: options.getPlanFilePath,
+    ...(options.worktreeScoped && {
+      requiresAgentToolSettlement: () => true,
+    }),
     getFileService: () => fileService,
     getWorkspaceContext: () => workspaceContext,
   });
@@ -2883,6 +2888,7 @@ export function deriveWorktreeConfig(
     getCwd: () => worktreePath,
     getWorkingDir: () => worktreePath,
     getProjectRoot: () => worktreePath,
+    requiresAgentToolSettlement: () => true,
     getProjectMemoryOwner: () => memoryOwner,
     getFileService: () => fileService,
     getWorkspaceContext: () => workspaceContext,
@@ -11210,6 +11216,11 @@ export class Config {
       surfaceDefault: EVENT_BUS_SURFACE_DEFAULTS[surface],
       variable: 'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
     });
+  }
+
+  /** A worktree owner uses agent completion to decide when it can act on the tree. */
+  requiresAgentToolSettlement(): boolean {
+    return false;
   }
 
   /**

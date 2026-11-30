@@ -6,6 +6,8 @@
 
 import type { FunctionCall, FunctionDeclaration, Part } from '@google/genai';
 import { Type } from '@google/genai';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import path from 'node:path';
 import {
   getHookExecutionOwner,
   runWithHookExecutionOwner,
@@ -3004,6 +3006,84 @@ describe('subagent.ts', () => {
       };
       const writeCall = (id: string, args: Record<string, unknown>) =>
         callsChunk([call(WriteFileTool.Name, args, id)]);
+
+      it.each([false, true])(
+        'waits for a cancelled write past the kernel cap only with a worktree owner (%s)',
+        async (worktreeScoped) => {
+          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
+          vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
+          const { config, toolConfig } = await setupWriteFile();
+          const directory = await mkdtemp(path.resolve('.agent-write-'));
+          const filePath = path.join(directory, 'pending.txt');
+          const runtimeConfig = deriveApprovalModeConfig(
+            worktreeScoped ? deriveWorktreeConfig(config, directory) : config,
+            ApprovalMode.YOLO,
+          );
+          const abort = new AbortController();
+          let startBackup!: () => void;
+          const backupStarted = new Promise<void>((resolve) => {
+            startBackup = resolve;
+          });
+          let releaseBackup!: () => void;
+          const backupDone = new Promise<void>((resolve) => {
+            releaseBackup = resolve;
+          });
+          let finishWrite!: () => void;
+          const writeDone = new Promise<void>((resolve) => {
+            finishWrite = resolve;
+          });
+          vi.spyOn(
+            config.getFileHistoryService(),
+            'trackEdit',
+          ).mockImplementation(async () => {
+            startBackup();
+            await backupDone;
+          });
+          const fileSystem = config.getFileSystemService();
+          const writeTextFile = fileSystem.writeTextFile.bind(fileSystem);
+          vi.spyOn(fileSystem, 'writeTextFile').mockImplementation(
+            async (request) => {
+              const result = await writeTextFile(request);
+              finishWrite();
+              return result;
+            },
+          );
+          mockSendMessageStream.mockResolvedValueOnce(
+            streamOf(
+              writeCall('pending-write', {
+                file_path: filePath,
+                content: 'written',
+              }),
+            ),
+          );
+          const scope = await createAgent(runtimeConfig.config, {
+            tools: toolConfig,
+          });
+          vi.useFakeTimers();
+          const finished = vi.fn();
+          const run = scope
+            .execute(new ContextState(), abort.signal)
+            .then(finished);
+          try {
+            await backupStarted;
+            abort.abort();
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(finished).toHaveBeenCalledTimes(worktreeScoped ? 0 : 1);
+            await expect(readFile(filePath, 'utf8')).rejects.toMatchObject({
+              code: 'ENOENT',
+            });
+          } finally {
+            releaseBackup();
+            await writeDone;
+            await run;
+            vi.useRealTimers();
+            vi.unstubAllEnvs();
+            runtimeConfig.cleanup();
+            await rm(directory, { recursive: true, force: true });
+          }
+          expect(scope.getTerminateMode()).toBe(AgentTerminateMode.CANCELLED);
+        },
+      );
 
       it('should NOT execute tools that are not in the allowed tools list', async () => {
         // Two tools: read_file is allowed, edit_file is not.

@@ -143,9 +143,11 @@ When the signal aborts, the adapter publishes `loop.cancelled` once. Conversatio
 
 Managed ACP waits at the cap only for outstanding Runtime executions to settle. An unsettled call can still be running, so reporting cancellation before its outcome is known could admit a new prompt too early. Once the Runtime outcomes are known, the deadline can end the turn without waiting for host-side hooks or output finalization. ACP preserves the known results; if an outcome cannot be learned, the turn fails and the session stays blocked.
 
+AgentCore runs bound to worktrees wait at the cap for the active tool batch. Their owners use agent completion to decide when to inspect, remove, or hand off the worktree. Nested agents inherit the same requirement from the worktree config. Background task cancellation notifications use the registry's own grace period.
+
 `runAgentLoop` returns a promise. A surface that exposes an event stream can abort its own run when the consumer stops reading. OpenTUI uses a round-local signal for the model stream and keeps the parent turn's signal for tool batches, so their per-turn resource budgets span multiple rounds. The deadline also covers a provider that stalls while closing its stream. A handler failure rejects with the original error if the run has not finished.
 
-After the deadline, the default and surface-owned schedulers stop forwarding tool progress and results, while scheduler cleanup can finish. Batch finalization checks the run before starting persistence and again after each write.
+When the deadline ends a run, the default and surface-owned schedulers stop forwarding tool progress and results, while scheduler cleanup can finish. Batch finalization checks the run before starting persistence and again after each write.
 
 The shared `LlmChat` also stops waiting for provider stream creation, reads, and close when the caller's signal aborts, even if the provider ignores it. Its response processor saves already delivered partial output and unwinds before releasing the chat's send lock, so a subsequent prompt can use the same chat. Late provider results are discarded before reaching history or token accounting, and provider cleanup is attempted without blocking cancellation. This provider boundary applies to both loop paths; the procedural loop still has no settlement cap for other stuck work.
 
