@@ -18,6 +18,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.WorkspacePhysicalTransport;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
@@ -225,9 +226,7 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
         // external Workers keep configuration and process owners per Harness Session;
         // installing the archive does not make the caller the sole Worker owner.
         boolean sharedExternalExecution = binding != null
-                && com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())
-                && com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
-                        .equals(binding.getRequest().getScope().getCapabilityDigest())
+                && WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(binding.getRequest())
                 && com.alibaba.qwen.code.runtimebroker.HarnessOwnership.sharesRuntimeSessions(binding.getRequest());
         if (binding == null || binding.getGeneration() != expected.getGeneration()
                 || !binding.getRequest().equals(expected.getRequest())
@@ -237,9 +236,9 @@ public final class ManagedRuntimeCoordinator implements RuntimeWarmer {
                 || binding.isDrainRequested() || binding.getLease() == null || session.workspace() == null
                 || !tenantId.equals(binding.getRequest().getScope().getTenantId())
                 || !session.workspace().getWorkspaceId().equals(binding.getRequest().getScope().getWorkspaceId())
-                || !sharedExternalExecution
+                || (!sharedExternalExecution
                         && (!"session".equals(binding.getRequest().getScope().getIsolationClass())
-                                || !sessionId.equals(binding.getRequest().getIsolationKey()))) {
+                                || !sessionId.equals(binding.getRequest().getIsolationKey())))) {
             return CompletableFuture.failedFuture(WorkspaceExecutionStore.unavailable());
         }
         return extensionTransport.installExtensionPackage(binding, digest, archive).thenApply(result -> {
