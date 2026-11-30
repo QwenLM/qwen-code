@@ -45,6 +45,10 @@ public final class WorkspaceRuntimeResolver {
     private final boolean webTerminal;
     private final boolean externalExecutionConfigured;
     private final ManagedAgentSettings.ManagedExtensions managedExtensions;
+    // The capability an operator pinned explicitly. An empty or internal pin
+    // selects nothing here, so only a pin that names this platform's mode may
+    // override the configured mode on a Linux deployment.
+    private final String developerDigest;
     // Optional: when wired, the capability hint also requires the Session's
     // recorded binding to already carry the terminal digest, so it never
     // advertises a terminal the relay's admission would refuse.
@@ -71,6 +75,7 @@ public final class WorkspaceRuntimeResolver {
         this.ssh = ssh;
         this.externalRegistrations = externalRegistrations;
         this.managedExtensions = properties.getManagedExtensions();
+        this.developerDigest = properties.getHarness().getCapabilityDigest();
         this.externalExecutionConfigured = properties.isExternalWorkspaceExecutionConfigured();
         this.measuredTools = properties.getRuntimeBroker().isToolMeasurements();
         this.webTerminal = properties.getRuntimeBroker().isWebTerminal();
@@ -282,7 +287,8 @@ public final class WorkspaceRuntimeResolver {
                     : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
         }
         if ("developer-process-group".equals(managedExtensions.getMode())
-                && Set.of("linux", "darwin").contains(platform)) {
+                && Set.of("linux", "darwin").contains(platform)
+                && ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(developerDigest)) {
             return ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST;
         }
         if ("linux".equals(platform) && "linux-cgroup".equals(managedExtensions.getMode())) {

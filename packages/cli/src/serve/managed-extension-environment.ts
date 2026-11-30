@@ -29,7 +29,8 @@ export function managedExtensionEnvironment(
     USERPROFILE: directory,
     ...extension,
     // Package assets are immutable. Python imports must not add __pycache__
-    // entries that invalidate the package before the next tool invocation.
+    // entries that invalidate the package before the next tool invocation, so
+    // this name is reserved and every call site is pinned to `1`.
     PYTHONDONTWRITEBYTECODE: '1',
   };
 }

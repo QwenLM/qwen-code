@@ -557,6 +557,7 @@ export async function compileManagedExtensionPackage(
         [
           'QWEN_EXTENSION_ROOT',
           'CLAUDE_PLUGIN_ROOT',
+          'PYTHONDONTWRITEBYTECODE',
           'extensionPath',
           'workspacePath',
         ].includes(envVar)
