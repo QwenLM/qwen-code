@@ -282,8 +282,8 @@ const durableFailover =
   bigOutput;
 const runtimeTakeover = inflightFailover || continuationFailover;
 const workspaceTurns = runtimeTakeover || bigOutput;
-// Durable registration matters to the long answer only for the adoption it
-// asserts, and off Linux the runner would silently drop it; fail loud instead.
+// The long-answer arm needs durable registration for the replacement to
+// reconcile; off Linux the runner would silently drop it, so fail loud.
 if (bigOutput && process.platform !== 'linux') {
   throw new Error(
     '--big-output requires Linux: durable local-process registration, which the long-answer failover needs, is only enabled there, so the mode cannot run off Linux. Run it in the Hosted failover E2E job or a Linux container.',

@@ -2898,6 +2898,9 @@ describe('managed-agent-server e2e runner', () => {
       source,
       'long-answer failover must not silently skip durable registration off Linux',
     ).toMatch(/if \(\s*bigOutput &&\s*process\.platform !== 'linux'\s*\)/);
+    expect(source, 'off-Linux --big-output must fail loud').toMatch(
+      /if \(\s*bigOutput &&\s*process\.platform !== 'linux'\s*\)\s*\{\s*throw new Error\(\s*'--big-output requires Linux/,
+    );
     expect(
       source.match(
         /QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY:\s*'false'/g,
@@ -2921,7 +2924,9 @@ describe('managed-agent-server e2e runner', () => {
     expect(
       source,
       'durable failover must preserve the Runtime worker during Broker replacement',
-    ).toMatch(/durableLocalProcess\s*\?\s*crashProcess\(\s*spring\.child,/);
+    ).toMatch(
+      /(?<![!\w])durableLocalProcess\s*\?\s*crashProcess\(\s*spring\.child,[\s\S]{0,160}?:\s*crashChild\(\s*spring\.child,/,
+    );
   });
 
   // The frozen control-plane arm proves #12952 Q2's binding half only if the
