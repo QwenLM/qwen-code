@@ -1,5 +1,4 @@
 import type { CSSProperties, ReactNode } from 'react';
-import { GitForkIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
@@ -84,17 +83,13 @@ export function ManagedSessionNavigationRow({
             } as CSSProperties
           }
         >
-          {running ? (
+          {running && (
             <span
               className={styles.sessionLoading}
               role="status"
               aria-label={t('sidebar.running')}
             />
-          ) : session.worktree ? (
-            <span className={styles.sessionGitIcon}>
-              <GitForkIcon aria-label={t('sidebar.newWorktreeTask')} />
-            </span>
-          ) : null}
+          )}
           {actions && (
             <div
               className={styles.sessionActions}

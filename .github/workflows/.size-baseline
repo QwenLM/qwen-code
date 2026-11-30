@@ -49,7 +49,7 @@
 5760 qwen-pr-safety-precheck.yml
 3243 qwen-review-runner-schedule.yml
 27648 qwen-triage-finalize.yml
-462163 qwen-triage.yml
+466243 qwen-triage.yml
 16030 qwen-verify-cancel-on-close.yml
 18383 release-chrome-extension.yml
 28497 release-managed-agent-reference.yml
@@ -63,7 +63,7 @@
 1079 scorecard-monthly.yml
 9751 sdk-java-contract-open-prs.yml
 9555 sdk-java-flyway-open-prs.yml
-195088 sdk-java.yml
+186852 sdk-java.yml
 3886 sdk-python.yml
 5595 security-checks.yml
 6777 serve-ab-publish.yml

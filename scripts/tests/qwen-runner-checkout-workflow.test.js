@@ -95,9 +95,9 @@ const jobs = [
     'test',
     'flyway-migrations',
     'mysql-integration',
+    'daemon-e2e',
     'hosted-harness-mysql',
     'hosted-failover-e2e',
-    'daemon-e2e',
   ].map((name) => ['sdk-java', name]),
   ...['issue-autofix', 'build-cli', 'review-address'].map((name) => [
     'qwen-autofix',

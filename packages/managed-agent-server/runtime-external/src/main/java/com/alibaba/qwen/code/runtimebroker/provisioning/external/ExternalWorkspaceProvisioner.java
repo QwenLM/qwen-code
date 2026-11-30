@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeDrainReceipt;
 import com.alibaba.qwen.code.runtimebroker.RuntimeObservation;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -158,6 +159,11 @@ public final class ExternalWorkspaceProvisioner extends ExternalRuntimeProvision
     @Override
     public boolean supportsDrainedStopKind(String kind) {
         return KIND.equals(kind) && registry != null && client != null && transport != null;
+    }
+
+    @Override
+    public RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+        return isWorkspaceRequest(binding.getRequest()) && !binding(binding.getRequest()).ephemeral() ? this : null;
     }
 
     @Override
