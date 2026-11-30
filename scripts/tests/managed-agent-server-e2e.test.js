@@ -2923,6 +2923,19 @@ describe('managed-agent-server e2e runner', () => {
     expect(
       source.match(/firstRuntimeHeartbeat = runtimeSessionHeartbeat\(/g),
     ).not.toBeNull();
+    // The long-answer capture runs before the shared sessionFilter is declared,
+    // and ma_runtime_session has no session_id column, so it must select its
+    // single active harness row itself (R2-1/R2-2). Text-only: tsx strips types
+    // unchecked and neither defect is a compile error on the lane.
+    expect(
+      source,
+      'the long-answer capture must reach the first row without harness_session_id alone',
+    ).toMatch(
+      /ma_runtime_session WHERE tenant_id=\$\{sqlString\(tenant\)\} AND harness_session_id=\$\{sqlString\(session\.id\)\} AND session_state NOT IN \('RELEASED','FAILED'\) ORDER BY last_active_at DESC LIMIT 1/,
+    );
+    expect(source, 'ma_runtime_session has no session_id column').not.toMatch(
+      /ma_runtime_session WHERE \$\{\w+\}.*session_id=\$\{sqlString\(session\.id\)\}/,
+    );
     expect(source).toContain(
       'Replacement provisioned a new Runtime worker instead of adopting the survivor',
     );

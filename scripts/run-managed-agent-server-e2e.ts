@@ -4513,7 +4513,7 @@ try {
       if (bigOutput) {
         originalRuntimeSessionId = runMysql(
           mysqlPort,
-          `SELECT runtime_session_id FROM qwen_managed_agent.ma_runtime_session WHERE ${sessionFilter} AND harness_session_id=${sqlString(session.id)}`,
+          `SELECT runtime_session_id FROM qwen_managed_agent.ma_runtime_session WHERE tenant_id=${sqlString(tenant)} AND harness_session_id=${sqlString(session.id)} AND session_state NOT IN ('RELEASED','FAILED') ORDER BY last_active_at DESC LIMIT 1`,
         );
         if (!originalRuntimeSessionId) {
           throw new Error('First long-answer Turn left no Runtime binding');
