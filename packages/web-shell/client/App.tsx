@@ -9899,10 +9899,14 @@ export function App({
     bottomStatusItems ?? EMPTY_BOTTOM_STATUS_ITEMS;
   const isTouchComposer = useIsTouchComposer();
   const [mobileComposerCollapsed, setMobileComposerCollapsed] = useState(false);
+  const mobileComposerCollapsedRef = useRef(false);
   const collapseMobileComposer = useCallback(() => {
+    mobileComposerCollapsedRef.current = true;
+    setHasComposerText(composerTextRef.current.trim().length > 0);
     setMobileComposerCollapsed(true);
   }, []);
   const expandMobileComposerIfCollapsed = useCallback(() => {
+    mobileComposerCollapsedRef.current = false;
     setMobileComposerCollapsed(false);
   }, []);
   const showBottomPanels =
@@ -11962,8 +11966,8 @@ export function App({
   ]);
   const handleUseSkill = useCallback(
     (name: string) => {
-      expandMobileComposerIfCollapsed();
       closePanel();
+      expandMobileComposerIfCollapsed();
       window.setTimeout(() => {
         editorRef.current?.setText(`/${name} `);
         editorRef.current?.focus();
@@ -19285,7 +19289,9 @@ export function App({
   const handleComposerTextChange = useCallback(
     (text: string) => {
       composerTextRef.current = text;
-      setHasComposerText(text.trim().length > 0);
+      if (mobileComposerCollapsedRef.current) {
+        setHasComposerText(text.trim().length > 0);
+      }
       updateNewSessionSuggestionInput(text);
       trackSendCompletionTarget(text);
     },
@@ -25493,8 +25499,8 @@ export function App({
     Boolean(hasComposerAttachments) ||
     queuedPrompts.length > 0;
   useEffect(() => {
-    setMobileComposerCollapsed(false);
-  }, [connection.sessionId, isChatEmptyState]);
+    expandMobileComposerIfCollapsed();
+  }, [connection.sessionId, isChatEmptyState, expandMobileComposerIfCollapsed]);
   const composerRecoveryActionable =
     connection.status === 'connected' &&
     !connection.loadingTranscript &&
@@ -25521,9 +25527,9 @@ export function App({
     const wasActive = prevComposerBlockingAlertRef.current;
     prevComposerBlockingAlertRef.current = composerBlockingAlertActive;
     if (!wasActive && composerBlockingAlertActive) {
-      setMobileComposerCollapsed(false);
+      expandMobileComposerIfCollapsed();
     }
-  }, [composerBlockingAlertActive]);
+  }, [composerBlockingAlertActive, expandMobileComposerIfCollapsed]);
   const [bottomPanelInset, setBottomPanelInset] = useState(0);
   const [bottomPanelHeight, setBottomPanelHeight] = useState(0);
   useLayoutEffect(() => {
@@ -25572,10 +25578,12 @@ export function App({
   );
   const handleEditQueuedPrompt = useCallback(
     (id: number) => {
-      expandMobileComposerIfCollapsed();
+      if (queuedPrompts.some((prompt) => prompt.id === id)) {
+        expandMobileComposerIfCollapsed();
+      }
       return editQueuedPrompt(id);
     },
-    [editQueuedPrompt, expandMobileComposerIfCollapsed],
+    [editQueuedPrompt, expandMobileComposerIfCollapsed, queuedPrompts],
   );
   const handleEditLastQueuedPrompt = useCallback(() => {
     const edited = editLastQueuedPrompt();
@@ -28272,9 +28280,9 @@ export function App({
                         onMentionAgent={(name) => {
                           // Agents answer inside the chat: "Mention in chat"
                           // starts the @ there.
-                          expandMobileComposerIfCollapsed();
                           setAgentsCreateScope(null);
                           closePanel();
+                          expandMobileComposerIfCollapsed();
                           window.setTimeout(() => {
                             editorRef.current?.setText(`@${name} `);
                             editorRef.current?.focus();
@@ -29525,7 +29533,7 @@ export function App({
                                 : t('composerMobile.expandComposer')
                             }
                             data-web-shell-collapsed-composer-expand
-                            onClick={() => setMobileComposerCollapsed(false)}
+                            onClick={expandMobileComposerIfCollapsed}
                           >
                             <PanelBottomOpenIcon
                               className={styles.collapsedComposerIcon}

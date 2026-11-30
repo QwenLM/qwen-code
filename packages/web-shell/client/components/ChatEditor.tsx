@@ -5480,6 +5480,7 @@ export const ChatEditor = memo(
                   <div className={styles.mobileEditingTail}>
                     {!mobileFocused && onCollapseComposer ? (
                       <button
+                        key="mobile-collapse-composer"
                         type="button"
                         className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
                         aria-label={t('composerMobile.collapseComposer')}
@@ -5502,6 +5503,7 @@ export const ChatEditor = memo(
                       </button>
                     ) : (
                       <button
+                        key="mobile-hide-keyboard"
                         type="button"
                         className={`${styles.toolBtn} ${styles.mobileEditingActionBtn} ${
                           mobileFocused ? '' : styles.mobileKeyboardPlaceholder

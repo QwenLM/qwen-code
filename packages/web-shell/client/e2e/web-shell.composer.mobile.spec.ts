@@ -20,6 +20,7 @@ import {
   assistantTextEvent,
   createWebShellDaemonScenario,
   installMockDaemon,
+  permissionRequestEvent,
   replayCompleteEvent,
   toolCallEvent,
   turnCompleteEvent,
@@ -2788,17 +2789,24 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
   await expect(stopButton).toBeVisible();
   await expect(expandButton).toBeVisible();
 
-  // Scroll up so the centered Scroll to bottom button appears alongside TodoPanel.
+  // Scroll up with an explicit user-scroll intent event so MessageList leaves
+  // follow-bottom mode even during the post-collapse bottomOverlayInset
+  // scroll cooldown (notably on WebKit).
   const messageList = page.locator('[data-web-shell-message-list]');
-  await messageList.evaluate((el) => {
-    el.scrollTop = 0;
-    el.dispatchEvent(new Event('scroll'));
-  });
   const scrollToBottom = page.getByRole('button', {
     name: 'Scroll to bottom',
     exact: true,
   });
-  await expect(scrollToBottom).toBeVisible();
+  await expect
+    .poll(async () => {
+      await messageList.evaluate((el) => {
+        el.dispatchEvent(new Event('touchstart', { bubbles: true }));
+        el.scrollTop = 0;
+        el.dispatchEvent(new Event('scroll'));
+      });
+      return scrollToBottom.isVisible();
+    })
+    .toBe(true);
 
   const stopBox = (await stopButton.boundingBox())!;
   const expandBox = (await expandButton.boundingBox())!;
@@ -2886,4 +2894,106 @@ test('collapsed mobile composer auto-expands on SPA session switch and omits Hid
       () => (window as unknown as Record<string, unknown>).__spaMarker,
     ),
   ).toBe('same-doc');
+});
+
+test('collapsed mobile composer shows attachment draft dot, suspends during approval cards, and stays absent on desktop @smoke', async ({
+  page,
+  browser,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      userTextEvent('Inspect attachment handling', { id: 1 }),
+      assistantTextEvent('Ready for attachments and approvals.', { id: 2 }),
+      turnCompleteEvent('prompt-attach-1', { id: 3 }),
+    ],
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+
+  // Paste an image attachment with no text -> collapsing shows the draft dot
+  // and unsent-draft label, and expanding preserves the image preview.
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await textarea.tap();
+  await pasteFiles(textarea, ['draft-image.png']);
+  await expect(
+    page.locator('[data-web-shell-composer-images] img'),
+  ).toHaveCount(1);
+  await expect(textarea).toHaveValue('');
+  await textarea.evaluate((el) => el.blur());
+
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+  await expect(expandButton).toBeVisible();
+  await expect(expandButton).toHaveAttribute(
+    'aria-label',
+    'Show input (unsent draft)',
+  );
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-draft-dot]'),
+  ).toBeVisible();
+
+  // Incoming approval card suspends the floating cluster without losing the
+  // collapsed preference; resolving the approval restores collapsed mode.
+  await daemon.sendEvent(
+    permissionRequestEvent('perm-mobile-collapse-1', {
+      id: 20,
+      sessionId: scenario.sessionId,
+    }),
+  );
+  const allowOption = page.getByRole('radio', {
+    name: 'Yes, allow once',
+    exact: true,
+  });
+  await expect(allowOption).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+
+  await allowOption.tap();
+  await daemon.sendEvent({
+    id: 21,
+    v: 1,
+    type: 'permission_resolved',
+    data: {
+      requestId: 'perm-mobile-collapse-1',
+      outcome: { outcome: 'selected', optionId: 'allow_once' },
+    },
+  });
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+
+  // Expanding restores the composer with the pasted image intact.
+  await expandButton.tap();
+  await expect(
+    page.locator('[data-web-shell-composer-images] img'),
+  ).toHaveCount(1);
+
+  // Desktop non-touch context must never show the collapse button or FAB.
+  const desktopContext = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    hasTouch: false,
+    isMobile: false,
+  });
+  try {
+    const desktopPage = await desktopContext.newPage();
+    const desktopDaemon = await installScenario(
+      desktopPage,
+      scenario,
+      testInfo,
+    );
+    await gotoSession(desktopPage, scenario, desktopDaemon);
+    await expect(
+      desktopPage.locator('[data-web-shell-composer]'),
+    ).toBeVisible();
+    await expect(
+      desktopPage.locator('[data-web-shell-mobile-collapse-composer]'),
+    ).toHaveCount(0);
+    await expect(
+      desktopPage.locator('[data-web-shell-collapsed-composer-fab]'),
+    ).toHaveCount(0);
+  } finally {
+    await desktopContext.close();
+  }
 });

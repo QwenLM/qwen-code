@@ -6932,7 +6932,8 @@ describe('ChatEditor mobile composer actions', () => {
         .length,
     ).toBe(7);
 
-    // Focused -> slot 6 switches to Hide keyboard; blurring returns Hide input.
+    // Focused -> slot 6 switches to Hide keyboard; blurring returns Hide input
+    // as a distinct DOM node (separate React keys prevent click-through).
     rerenderChatEditor(container, {
       sessionId: 'a',
       onCollapseComposer,
@@ -6940,14 +6941,14 @@ describe('ChatEditor mobile composer actions', () => {
     });
     act(() => backend.textareaRef.current!.focus());
     expect(collapseButton()).toBeNull();
-    expect(
-      container.querySelector(
-        '[data-web-shell-mobile-editing-actions] [aria-label="Hide keyboard"]',
-      ),
-    ).not.toBeNull();
+    const hideKeyboardButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-mobile-editing-actions] [aria-label="Hide keyboard"]',
+    );
+    expect(hideKeyboardButton).not.toBeNull();
     await clickButton('Hide keyboard');
     expect(document.activeElement).not.toBe(backend.textareaRef.current);
     expect(collapseButton()).not.toBeNull();
+    expect(collapseButton()).not.toBe(hideKeyboardButton);
 
     // Open history search, then collapse: overlays must close without pulling
     // focus back to the textarea.

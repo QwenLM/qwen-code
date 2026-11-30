@@ -966,6 +966,7 @@ const {
       clear: vi.fn(),
       onAcceptFollowup: vi.fn(),
       onDismissFollowup: vi.fn(),
+      latestOnAccept: undefined as ((suggestion: string) => void) | undefined,
     },
     testState: {
       turnChoices:
@@ -1396,12 +1397,17 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
     useActions: () => mockSessionActions,
     useConnection: () => mockConnection,
     useDaemonSessionOwnerGuard: () => ownerGuard,
-    useDaemonFollowupSuggestion: () => ({
-      followupState: null,
-      clear: mockFollowup.clear,
-      onAcceptFollowup: mockFollowup.onAcceptFollowup,
-      onDismissFollowup: mockFollowup.onDismissFollowup,
-    }),
+    useDaemonFollowupSuggestion: (options?: {
+      onAccept?: (suggestion: string) => void;
+    }) => {
+      mockFollowup.latestOnAccept = options?.onAccept;
+      return {
+        followupState: null,
+        clear: mockFollowup.clear,
+        onAcceptFollowup: mockFollowup.onAcceptFollowup,
+        onDismissFollowup: mockFollowup.onDismissFollowup,
+      };
+    },
     useSessionNotices: () => ({
       notices: testState.notices,
       dismissNotice: testState.dismissNotice,
@@ -2757,7 +2763,28 @@ vi.doMock('./components/dialogs/ApprovalModeDialog', async () => {
 mockComponent('./components/dialogs/ResumeDialog', 'ResumeDialog');
 mockComponent('./components/dialogs/ToolsDialog', 'ToolsDialog');
 mockComponent('./components/tools/ToolsManagerPage', 'ToolsManagerPage');
-mockComponent('./components/skills/SkillsManagerPage', 'SkillsManagerPage');
+vi.doMock('./components/skills/SkillsManagerPage', async () => {
+  const React = await import('react');
+  return {
+    SkillsManagerPage: (props: {
+      onClose?: () => void;
+      onUseSkill?: (name: string) => void;
+    }) =>
+      React.createElement(
+        'div',
+        { 'data-testid': 'skills-manager-page' },
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            'data-testid': 'mock-use-skill',
+            onClick: () => props.onUseSkill?.('my-skill'),
+          },
+          'Use skill',
+        ),
+      ),
+  };
+});
 vi.doMock('./components/dialogs/DaemonStatusDialog', async () => {
   const React = await import('react');
   return {
@@ -16195,6 +16222,7 @@ beforeEach(() => {
     requiresRestart: false,
   });
   mockFollowup.clear.mockClear();
+  mockFollowup.latestOnAccept = undefined;
   for (const value of Object.values(mockSessionActions)) {
     if (typeof value === 'function' && 'mockClear' in value) value.mockClear();
   }
@@ -68018,7 +68046,8 @@ describe('App mobile composer collapse', () => {
     ).not.toBeNull();
     expect(composerWrapper(container).className).toContain('composerHidden');
 
-    // Queued prompts show the draft dot and editing a queued prompt auto-expands.
+    // Queued prompts show the draft dot; editing a non-existent id stays
+    // collapsed, while editing an existing queued prompt auto-expands.
     mockConnection.runtimeStopped = false;
     testState.queuedPrompts = [{ id: 1, text: 'queued follow-up' }];
     rerender();
@@ -68030,8 +68059,110 @@ describe('App mobile composer collapse', () => {
       const onEdit = testState.latestQueuedPromptDisplayProps?.onEdit as
         | ((id: number) => Promise<void>)
         | undefined;
+      void onEdit?.(999);
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    act(() => {
+      const onEdit = testState.latestQueuedPromptDisplayProps?.onEdit as
+        | ((id: number) => Promise<void>)
+        | undefined;
       void onEdit?.(1);
     });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+  });
+
+  it('keeps expanded typing zero-rerender, syncs draft dot on collapse, and auto-expands on follow-up accept, skill use, and actionable recovery', async () => {
+    enableTouchComposer();
+    const ComposerFooter = vi.fn(() => <div data-testid="custom-footer" />);
+    const { container, rerender } = renderApp({
+      renderFooter: ComposerFooter,
+    });
+    await flush();
+
+    // Typing while expanded must not rerender App / footer.
+    const rendersBeforeTyping = ComposerFooter.mock.calls.length;
+    act(() => {
+      testState.latestChatEditorProps?.onInputTextChange?.('typed while open');
+    });
+    await flush();
+    expect(ComposerFooter).toHaveBeenCalledTimes(rendersBeforeTyping);
+
+    // Collapsing immediately reads composerTextRef and shows the draft dot.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).not.toBeNull();
+    expect(
+      container
+        .querySelector('[data-web-shell-collapsed-composer-expand]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Show input (unsent draft)');
+
+    // Accepting a follow-up suggestion auto-expands the collapsed composer.
+    expect(mockFollowup.latestOnAccept).toBeDefined();
+    act(() => {
+      mockFollowup.latestOnAccept?.('suggested follow-up');
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // Opening Skills while collapsed and clicking Use skill closes the panel
+    // and auto-expands the composer.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    act(() => {
+      testState.latestChatEditorProps?.onSubmit('/skills');
+    });
+    await flush();
+    const useSkillButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="mock-use-skill"]',
+    );
+    expect(useSkillButton).not.toBeNull();
+    act(() => {
+      useSkillButton!.click();
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // Rising edge of actionable session recovery auto-expands.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    mockConnection.context = {
+      sessionId: 'session-1',
+      state: {},
+      recovery: {
+        kind: 'degraded_history',
+        canContinue: true,
+      },
+    } as typeof mockConnection.context;
+    rerender();
+    await flush();
     expect(
       container.querySelector('[data-web-shell-collapsed-composer-fab]'),
     ).toBeNull();

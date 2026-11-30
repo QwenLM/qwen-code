@@ -2,7 +2,7 @@
 
 [English](web-shell-mobile-composer-collapse.md) | [简体中文](web-shell-mobile-composer-collapse.zh-CN.md)
 
-状态：提案中（2026-11-30）
+状态：已实现（2026-11-30）
 
 ## 问题陈述与现状
 
@@ -55,7 +55,7 @@
 | 失焦（`mobileFocused === false`） | 已传入                        | `PanelBottomCloseIcon`（`composerMobile.collapseComposer`，`data-web-shell-mobile-collapse-composer`） | 关闭已打开的输入框弹层/菜单（`slash`、`@`、不重新聚焦地关闭历史搜索、模式/模型/分支下拉框），并调用 `onCollapseComposer()`。即使输入框 `disabled` 为 true 仍保持可点击。 |
 | 失焦（`mobileFocused === false`） | 未传入                        | 不可见的 `Hide keyboard` 占位符（`.mobileKeyboardPlaceholder`）                                        | 保持空白会话、`ChatPane` 及独立编辑器测试夹具的既有行为不变。                                                                                                            |
 
-这样在同一拇指位置形成自然的两段式节奏：输入时点一次收起软键盘，再点同一位置即可收起输入框进入沉浸阅读。
+这样在同一拇指位置形成自然的两段式节奏：输入时点一次收起软键盘，再点同一位置即可收起输入框进入沉浸阅读。两颗按钮使用不同的 React `key`（`mobile-hide-keyboard` 与 `mobile-collapse-composer`），避免某些触控 WebView 在合成 `click` 前提前触发文本框失焦而导致单次轻点穿透到新切换的收起按钮。
 
 ### 2. `App.tsx` 与 `ChatSurface` 的收起态呈现
 
@@ -111,7 +111,7 @@
 ## 约束与风险
 
 - **本机 WebKit 运行限制**：本机 Linux 宿主缺少系统依赖库（如 `libx264`）无法直接运行 Playwright WebKit。本地 E2E 在 `mobile-chromium`（Pixel 7 与 320px 窄屏）下实测，WebKit 校验依赖 CI smoke 分片。由于第 6 槽复用严格保持 7 键数量且不改动 `.mobileEditingKeys` 的宽度布局，WebKit 溢出风险已降至最低。
-- **草稿状态同步**：`hasComposerText` 依赖 `useComposerCore` 在每次文本变更（输入、会话加载、清空、提交）时回调 `onInputTextChange`，已在 `useComposerCore.ts` 核实全路径通知。
+- **草稿状态同步**：`hasComposerText` 在点击收起时从 `composerTextRef` 同步，且仅在收起期间（`mobileComposerCollapsedRef.current === true`）于 `handleComposerTextChange` 中更新，确保桌面端与移动端展开输入热路径零 `App` 级状态更新与重渲染。已在 `useComposerCore.ts` 核实全路径通知。
 
 ## 验证计划与验收标准
 

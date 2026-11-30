@@ -2,7 +2,7 @@
 
 [English](web-shell-mobile-composer-collapse.md) | [简体中文](web-shell-mobile-composer-collapse.zh-CN.md)
 
-Status: Proposed (2026-11-30)
+Status: Implemented (2026-11-30)
 
 ## Problem Statement and Current State
 
@@ -55,7 +55,7 @@ Slot 6 (the first button in `.mobileEditingTail`) is currently rendered as an in
 | Blurred (`mobileFocused === false`) | Provided                      | `PanelBottomCloseIcon` (`composerMobile.collapseComposer`, `data-web-shell-mobile-collapse-composer`) | Closes open composer popovers/menus (`slash`, `@`, history search without refocus, mode/model/branch dropdowns) and invokes `onCollapseComposer()`. Stays enabled even when composer `disabled` is true. |
 | Blurred (`mobileFocused === false`) | Omitted                       | Invisible `Hide keyboard` placeholder (`.mobileKeyboardPlaceholder`)                                  | Preserves exact existing behavior for empty sessions, `ChatPane`, and standalone editor harnesses.                                                                                                       |
 
-This creates a natural two-tap rhythm in the exact same thumb position: first tap dismisses the keyboard while typing; a second tap collapses the composer for full-height reading.
+This creates a natural two-tap rhythm in the exact same thumb position: first tap dismisses the keyboard while typing; a second tap collapses the composer for full-height reading. Distinct React keys (`mobile-hide-keyboard` vs `mobile-collapse-composer`) prevent a single tap from clicking through onto the swapped collapse button if a touch WebView blurs the textarea before click synthesis.
 
 ### 2. Collapsed State Rendering in `App.tsx` and `ChatSurface`
 
@@ -111,7 +111,7 @@ When `effectiveComposerCollapsed` is true:
 ## Constraints and Risks
 
 - **Local WebKit execution gap**: The local Linux host cannot run Playwright WebKit due to missing system libraries (`libx264` etc.). Local E2E runs against `mobile-chromium` (Pixel 7 and 320px narrow viewports), while WebKit validation relies on CI smoke shards. Because slot 6 keeps the key count strictly at 7 with zero CSS layout changes to `.mobileEditingKeys`, WebKit overflow risk is minimized.
-- **Draft state sync**: `hasComposerText` depends on `useComposerCore` calling `onInputTextChange` on every mutation (edit, session load, clear, submit). Verified in `useComposerCore.ts` (`notifyInputTextChange` + initialization/reset paths).
+- **Draft state sync**: `hasComposerText` is synced from `composerTextRef` at collapse time and updated inside `handleComposerTextChange` only while collapsed (`mobileComposerCollapsedRef.current === true`), avoiding any `App`-level state updates or rerenders on the desktop or expanded mobile typing path. Verified in `useComposerCore.ts` (`notifyInputTextChange` + initialization/reset paths).
 
 ## Validation Plan and Acceptance Criteria
 
