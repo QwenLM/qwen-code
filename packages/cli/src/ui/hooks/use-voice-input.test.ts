@@ -183,6 +183,76 @@ describe('use-voice-input', () => {
     });
   });
 
+  it('tap mode: silence auto-stop tuning flows through to the recorder', async () => {
+    buffer = createBuffer();
+    const recorder = {
+      start: vi.fn().mockResolvedValue(undefined),
+      stop: vi.fn().mockResolvedValue({
+        data: new Uint8Array([1]),
+        mimeType: 'audio/wav',
+      }),
+    };
+
+    const { result } = renderHook(() =>
+      useVoiceInput({
+        enabled: true,
+        mode: 'tap',
+        voiceModel: 'qwen3-asr-flash',
+        silenceStopSeconds: 5,
+        silenceThreshold: 0.01,
+        buffer,
+        createRecorder: () => recorder,
+        transcribe: vi.fn().mockResolvedValue('x'),
+      }),
+    );
+
+    await act(async () => {
+      expect(result.current.handleKeypress(voiceKey)).toBe(true);
+    });
+
+    expect(recorder.start).toHaveBeenCalledWith({
+      silenceDetection: true,
+      silenceStopSeconds: 5,
+      silenceThreshold: 0.01,
+      onAutoStop: expect.any(Function),
+    });
+  });
+
+  it('tap mode: silenceStopSeconds 0 disables silence auto-stop', async () => {
+    buffer = createBuffer();
+    const recorder = {
+      start: vi.fn().mockResolvedValue(undefined),
+      stop: vi.fn().mockResolvedValue({
+        data: new Uint8Array([1]),
+        mimeType: 'audio/wav',
+      }),
+    };
+
+    const { result } = renderHook(() =>
+      useVoiceInput({
+        enabled: true,
+        mode: 'tap',
+        voiceModel: 'qwen3-asr-flash',
+        silenceStopSeconds: 0,
+        buffer,
+        createRecorder: () => recorder,
+        transcribe: vi.fn().mockResolvedValue('x'),
+      }),
+    );
+
+    await act(async () => {
+      expect(result.current.handleKeypress(voiceKey)).toBe(true);
+    });
+
+    expect(recorder.start).toHaveBeenCalledWith({
+      silenceDetection: false,
+      silenceStopSeconds: 0,
+      silenceThreshold: undefined,
+      onAutoStop: expect.any(Function),
+    });
+    expect(result.current.status).toBe('recording');
+  });
+
   it('sanitizes ASR transcripts before inserting and submitting', async () => {
     buffer = createBuffer();
     const recorder = {

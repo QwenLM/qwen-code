@@ -23,6 +23,10 @@ import {
   resolveVoiceStreamConfig,
   transcribeVoiceAudio,
 } from '../voice/voice-transcriber.js';
+import {
+  readVoiceSilenceStopSeconds,
+  readVoiceSilenceThreshold,
+} from '../../services/voice-settings.js';
 import { refineVoiceTranscript } from '../voice/voice-refine.js';
 import { openQwenAsrRealtimeStream } from '../voice/qwen-asr-realtime-session.js';
 import { openVoiceStream } from '../voice/voice-stream-session.js';
@@ -55,6 +59,8 @@ export function usePromptVoiceInput({
   );
   const voiceMode =
     settings?.merged.general?.voice?.mode === 'tap' ? 'tap' : 'hold';
+  const voiceSilenceStopSeconds = readVoiceSilenceStopSeconds(settings ?? {});
+  const voiceSilenceThreshold = readVoiceSilenceThreshold(settings ?? {});
   const transcribeVoice = useCallback<VoiceTranscriber>(
     (audio, { voiceModel }) =>
       transcribeVoiceAudio(audio, {
@@ -167,6 +173,8 @@ export function usePromptVoiceInput({
   return useVoiceInput({
     enabled: voiceEnabled,
     mode: voiceMode,
+    silenceStopSeconds: voiceSilenceStopSeconds,
+    silenceThreshold: voiceSilenceThreshold,
     voiceModel,
     buffer,
     addItem,

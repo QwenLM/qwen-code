@@ -14,9 +14,36 @@ import type {
   VoiceRecorderStartOptions,
 } from '../hooks/use-voice-input.js';
 
-// SoX `silence` effect: stop after 2.0s below 3% amplitude (matches CC).
-const SILENCE_EFFECT_ARGS = ['silence', '1', '0.1', '3%', '1', '2.0', '3%'];
+// SoX `silence` effect defaults: stop after 2.0s below 3% amplitude (matches
+// the native addon). Configurable to match settings; 0 disables (no effect).
+const DEFAULT_SILENCE_STOP_SECONDS = 2.0;
+const DEFAULT_SILENCE_THRESHOLD = 0.03;
 const MAX_STDERR_LENGTH = 4096;
+
+function silenceEffectArgs(options: VoiceRecorderStartOptions): string[] {
+  if (options.silenceDetection !== true) {
+    return [];
+  }
+  if (options.silenceStopSeconds === 0) {
+    return [];
+  }
+  // SoX takes a percent: 0.03 => "3%" (0.03 * 100 rounds to a clean value).
+  const thresholdPct = +(
+    (options.silenceThreshold ?? DEFAULT_SILENCE_THRESHOLD) * 100
+  ).toFixed(4);
+  const duration = String(
+    options.silenceStopSeconds ?? DEFAULT_SILENCE_STOP_SECONDS,
+  );
+  return [
+    'silence',
+    '1',
+    '0.1',
+    `${thresholdPct}%`,
+    '1',
+    duration,
+    `${thresholdPct}%`,
+  ];
+}
 
 function toSoxError(error: Error): Error {
   if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -83,7 +110,7 @@ class SoxRecorder implements VoiceRecorder {
       '-b',
       '16',
       this.filePath,
-      ...(options.silenceDetection ? SILENCE_EFFECT_ARGS : []),
+      ...silenceEffectArgs(options),
     ]);
     const child = this.child;
     child.stderr?.on('data', (chunk: Buffer) => {

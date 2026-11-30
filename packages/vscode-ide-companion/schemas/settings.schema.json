@@ -130,6 +130,20 @@
               ],
               "default": "hold"
             },
+            "silenceStopSeconds": {
+              "description": "Tap mode only: seconds of sustained silence before recording stops and submits automatically. 0 disables the auto-stop entirely (tap twice to finish). Defaults to 2 seconds.",
+              "type": "number",
+              "default": 2,
+              "minimum": 0,
+              "maximum": 60
+            },
+            "silenceThreshold": {
+              "description": "Amplitude level (fraction of full scale, SoX \"silence\" percent convention) below which input counts as silence for the auto-stop. Lower it if your microphone records normally but dictation keeps stopping mid-sentence.",
+              "type": "number",
+              "default": 0.03,
+              "minimum": 0.001,
+              "maximum": 1
+            },
             "language": {
               "description": "Preferred spoken language for voice transcription (e.g. \"english\", \"chinese\"). Leave empty to auto-detect.",
               "type": "string",
