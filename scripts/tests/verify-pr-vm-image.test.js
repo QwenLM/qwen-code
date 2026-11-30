@@ -2211,6 +2211,101 @@ describe('verify-pr-vm-image offline golden ext4 derivation', () => {
       ).toThrow(/symlink ancestor \/home\/node\/\.config/);
       expect(existsSync(symCookieOut)).toBe(false);
 
+      // R3-1: D8 leaf symlink (home/node/.config/chromium -> ../../var/lib/browser-config/chromium) must fail closed before mkfs.ext4
+      const leafSymTree = makeBaseTree('leaf-sym-tree');
+      writeFileSync(
+        join(leafSymTree, 'usr/bin/chromium'),
+        '#!/bin/sh\nexit 0\n',
+        { mode: 0o755 },
+      );
+      mkdirSync(join(leafSymTree, 'var/lib/browser-config/chromium'), {
+        recursive: true,
+      });
+      writeFileSync(
+        join(leafSymTree, 'var/lib/browser-config/chromium/Cookies'),
+        'leaf-cookie-secret',
+      );
+      mkdirSync(join(leafSymTree, 'home/node/.config'), { recursive: true });
+      symlinkSync(
+        '../../../var/lib/browser-config/chromium',
+        join(leafSymTree, 'home/node/.config/chromium'),
+      );
+      const leafSymTar = join(root, 'leaf-sym.tar');
+      expect(
+        spawnSync('tar', ['-cf', leafSymTar, '-C', leafSymTree, '.'], {
+          encoding: 'utf8',
+        }).status,
+      ).toBe(0);
+      const leafSymOut = join(approved, 'leaf-sym-refused.ext4');
+      expect(() =>
+        buildGoldenExt4Image({
+          sourceTarPath: leafSymTar,
+          outputImagePath: leafSymOut,
+          approvedRoots: [approved],
+          profile: 'browser',
+          imageSizeMib: 64,
+          mkfsExt4Bin: fakeMkfs,
+          tempParentDir: root,
+        }),
+      ).toThrow(
+        /D8 sanitization refused symlink \/home\/node\/\.config\/chromium/,
+      );
+      expect(existsSync(leafSymOut)).toBe(false);
+
+      // R3-1: ssh_host_* leaf symlink also fails closed
+      const sshSymTree = makeBaseTree('ssh-sym-tree');
+      mkdirSync(join(sshSymTree, 'etc/ssh'), { recursive: true });
+      mkdirSync(join(sshSymTree, 'var/lib/stash'), { recursive: true });
+      writeFileSync(join(sshSymTree, 'var/lib/stash/host-key'), 'privkey');
+      symlinkSync(
+        '../../var/lib/stash/host-key',
+        join(sshSymTree, 'etc/ssh/ssh_host_ed25519_key'),
+      );
+      expect(() => sanitizeGoldenRootfsTree(sshSymTree)).toThrow(
+        /D8 sanitization refused symlink \/etc\/ssh\/ssh_host_ed25519_key/,
+      );
+
+      // R3-1: hardlink alias of a D8 path (both directions) fails closed during archive validation and post-extraction D8 scrub
+      const hlTree = makeBaseTree('hl-d8-tree');
+      writeFileSync(join(hlTree, 'usr/bin/chromium'), '#!/bin/sh\nexit 0\n', {
+        mode: 0o755,
+      });
+      mkdirSync(join(hlTree, 'home/node/.config/chromium'), {
+        recursive: true,
+      });
+      mkdirSync(join(hlTree, 'var/lib/stash'), { recursive: true });
+      writeFileSync(
+        join(hlTree, 'home/node/.config/chromium/Cookies'),
+        'hardlink-cookie-secret',
+      );
+      linkSync(
+        join(hlTree, 'home/node/.config/chromium/Cookies'),
+        join(hlTree, 'var/lib/stash/cookies-alias'),
+      );
+      const hlTar = join(root, 'hl-d8.tar');
+      expect(
+        spawnSync('tar', ['-cf', hlTar, '-C', hlTree, '.'], {
+          encoding: 'utf8',
+        }).status,
+      ).toBe(0);
+      const hlOut = join(approved, 'hl-d8-refused.ext4');
+      expect(() =>
+        buildGoldenExt4Image({
+          sourceTarPath: hlTar,
+          outputImagePath: hlOut,
+          approvedRoots: [approved],
+          profile: 'browser',
+          imageSizeMib: 64,
+          mkfsExt4Bin: fakeMkfs,
+          tempParentDir: root,
+        }),
+      ).toThrow(/hardlink aliasing D8 scrub path/);
+      expect(existsSync(hlOut)).toBe(false);
+      // Direct sanitizeGoldenRootfsTree also catches hardlink aliases on disk
+      expect(() => sanitizeGoldenRootfsTree(hlTree)).toThrow(
+        /D8 sanitization refused hardlink alias \/home\/node\/\.config\/chromium\/Cookies/,
+      );
+
       // R1-10: prototype-key profile names must fail closed
       expect(() =>
         verifyGoldenRootfsTools(javaTree, { profile: 'toString' }),

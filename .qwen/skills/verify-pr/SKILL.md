@@ -881,23 +881,25 @@ no `executionApproval`, and relies on the host launcher's
    `<trusted-clone>/scripts/verify-pr-vm-rootfs.Dockerfile` (`standard` is the
    default final target under BuildKit, or pass `--target standard`,
    `--target java`, `--target browser`, or `--target full` explicitly —
-   required on the classic Docker builder; pass `QWEN_CLI_SPEC` and optional
-   `APT_MIRROR` / `NPM_REGISTRY` / `JDK_DOWNLOAD_URL` + `JDK_SHA256` /
-   `MAVEN_DOWNLOAD_URL` / `PLAYWRIGHT_VERSION` build args), then convert it offline with `<trusted-clone>/scripts/verify-pr-vm-image.mjs`
-   using the `build-golden` subcommand (`--profile standard|java|browser|full`,
-   `--from-docker-image`, `--out`, `--manifest-out`, and matching
-   `--approved-root`; `build-golden` also accepts `minimal` for custom
-   non-`qwen` test images). Store the golden kernel (`golden-vmlinuz` or
-   `golden-vmlinuz-virt`), golden rootfs (`golden-node22.ext4`,
-   `golden-java21.ext4`, `golden-browser.ext4`, or `golden-full.ext4`), and
-   sibling `.manifest.json` (required with a matching `profile` for `java`,
-   `browser`, and `full`) in `~/.local/share/qwen-verify/vm/` or
-   `/var/lib/qwen-verify/vm/` (or set `QWEN_VERIFY_VM_ASSETS_DIR`,
-   `QWEN_VERIFY_VM_KERNEL`, `QWEN_VERIFY_VM_ROOTFS_<PROFILE>`, or generic
-   `QWEN_VERIFY_VM_ROOTFS`; precedence is `--rootfs`, then
-   `QWEN_VERIFY_VM_ROOTFS_<PROFILE>`, then generic `QWEN_VERIFY_VM_ROOTFS`,
-   then profile filename discovery, so prefer `QWEN_VERIFY_VM_ROOTFS_<PROFILE>`
-   when multiple profiles are staged).
+   required on the classic Docker builder; pin `BASE_IMAGE` to a digest of
+   `node:22-bookworm` matching the Dockerfile header example alongside
+   `QWEN_CLI_SPEC`, plus optional `APT_MIRROR` / `NPM_REGISTRY` /
+   `JDK_DOWNLOAD_URL` + `JDK_SHA256` / `MAVEN_DOWNLOAD_URL` /
+   `PLAYWRIGHT_VERSION` build args), then convert it offline with
+   `<trusted-clone>/scripts/verify-pr-vm-image.mjs` using the `build-golden`
+   subcommand (`--profile standard|java|browser|full`, `--from-docker-image`,
+   `--out`, `--manifest-out`, and matching `--approved-root`; `build-golden`
+   also accepts `minimal` for custom non-`qwen` test images). Store the golden
+   kernel (`golden-vmlinuz` or `golden-vmlinuz-virt`), golden rootfs
+   (`golden-node22.ext4`, `golden-java21.ext4`, `golden-browser.ext4`, or
+   `golden-full.ext4`), and sibling `.manifest.json` (required with a matching
+   `profile` for `java`, `browser`, and `full`) in
+   `~/.local/share/qwen-verify/vm/` or `/var/lib/qwen-verify/vm/` (or set
+   `QWEN_VERIFY_VM_ASSETS_DIR`, `QWEN_VERIFY_VM_KERNEL`,
+   `QWEN_VERIFY_VM_ROOTFS_<PROFILE>`, or generic `QWEN_VERIFY_VM_ROOTFS`;
+   precedence is `--rootfs`, then `QWEN_VERIFY_VM_ROOTFS_<PROFILE>`, then
+   generic `QWEN_VERIFY_VM_ROOTFS`, then profile filename discovery, so prefer
+   `QWEN_VERIFY_VM_ROOTFS_<PROFILE>` when multiple profiles are staged).
 2. **Check host readiness** before touching PR code using
    `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing `--preflight`
    (and optional `--profile standard|java|browser|full`; standalone
@@ -907,18 +909,23 @@ no `executionApproval`, and relies on the host launcher's
    mismatch otherwise; never silently downgrades to container or host). Note
    that under `--profile auto` in step 3, hardware readiness is checked before
    prepare, whereas the selected profile's golden rootfs and manifest can only
-   be verified after merge-base diff classification; to guarantee all assets
-   are staged before touching PR code, preflight each candidate profile or pass
-   the same explicit profile in steps 2 and 3.
+   be verified after merge-base diff classification. Staging `java` and
+   `browser` images does not satisfy `full` (only a manifest declaring `full`
+   does), so to guarantee all assets are staged before touching PR code,
+   preflight `standard`, `java`, `browser`, and `full` (including `full` for
+   cross-stack PRs) or pass the same explicit profile in steps 2 and 3.
 3. **Run the full host-orchestrated microVM round** using
    `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing the PR number
    together with `--repo`, `--pr-clone`, `--model`, and `--upstream-url` (plus
-   optional `--profile auto|standard|java|browser|full` to auto-select from the
-   PR merge-base diff, `--enable-dep-gateway` to enable the default read-only
-   mirrors over vsock port 55, `--dep-npm-mirror` or `--dep-maven-mirror` to
-   select alternative HTTPS repository upstreams, and `--dep-allow-host` solely
-   to extend redirect/CDN host allowance for configured mirrors). It reads the
-   upstream API key from `REVIEW_OPENAI_API_KEY` or mode-600
+   `--profile auto|standard|java|browser|full` — omitting `--profile` defaults
+   to `standard` and skips auto-selection; pass `--profile auto` to classify
+   the PR merge-base diff, or name `java`, `browser`, or `full` directly —
+   together with optional `--enable-dep-gateway` to enable the default
+   read-only mirrors over vsock port 55, `--dep-npm-mirror` or
+   `--dep-maven-mirror` to select alternative HTTPS repository upstreams, and
+   `--dep-allow-host` to add a hostname to the gateway's fetch allowlist for
+   both redirects from configured mirrors and direct absolute-URL fetches). It
+   reads the upstream API key from `REVIEW_OPENAI_API_KEY` or mode-600
    `~/.config/qwen-verify/review-openai-key` (never CLI argv), chains
    `--execution microvm` host prepare, start guard snapshot, NIC-less vsock
    ports 52/53/54 (and optional 55) execution via `runHardwareRound`, teardown

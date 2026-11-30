@@ -1475,6 +1475,88 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       expect(resGraft.stage).toBe('profile-select');
       expect(resGraft.errors.join(' ')).toMatch(/active git grafts/);
 
+      // M23: symlinked .git/info/grafts is refused fail-closed at profile-select (zero runRound calls)
+      rmSync(join(graftRepo, '.git', 'info', 'grafts'), { force: true });
+      const extGraftFile = join(root, 'external-grafts');
+      writeFileSync(extGraftFile, `${graftBase} ${graftHead}\n`);
+      symlinkSync(extGraftFile, join(graftRepo, '.git', 'info', 'grafts'));
+      let symGraftRunRound = 0;
+      const resSymGraft = await runLocalMicrovmRound({
+        pr: 18705,
+        repo: 'QwenLM/qwen-code',
+        prClone: graftRepo,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'http://127.0.0.1:9999/v1',
+        profile: 'auto',
+        outDir: join(root, 'out-sym-graft'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: graftCtxPath,
+        contextSha256: sha256Text(graftCtxText),
+        skipGuard: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'secret',
+          PATH: process.env.PATH ?? '/usr/bin:/bin',
+        },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        firecrackerBin: fcBin,
+        jailerBin,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+        runRound: async () => {
+          symGraftRunRound += 1;
+          return { ok: true };
+        },
+      });
+      expect(resSymGraft.ok).toBe(false);
+      expect(resSymGraft.stage).toBe('profile-select');
+      expect(resSymGraft.errors.join(' ')).toMatch(
+        /non-regular or symlinked git graft file/,
+      );
+      expect(symGraftRunRound).toBe(0);
+
+      // M22: external GIT_GRAFT_FILE env pointing at an active graft file is refused at profile-select (zero runRound calls)
+      rmSync(join(graftRepo, '.git', 'info', 'grafts'), { force: true });
+      let envGraftRunRound = 0;
+      const resEnvGraft = await runLocalMicrovmRound({
+        pr: 18705,
+        repo: 'QwenLM/qwen-code',
+        prClone: graftRepo,
+        model: 'qwen3-coder-plus',
+        upstreamUrl: 'http://127.0.0.1:9999/v1',
+        profile: 'auto',
+        outDir: join(root, 'out-env-graft'),
+        jailBaseDir: jailBase,
+        skipPrepare: true,
+        contextPath: graftCtxPath,
+        contextSha256: sha256Text(graftCtxText),
+        skipGuard: true,
+        env: {
+          REVIEW_OPENAI_API_KEY: 'secret',
+          GIT_GRAFT_FILE: extGraftFile,
+          PATH: process.env.PATH ?? '/usr/bin:/bin',
+        },
+        homeDir: root,
+        platform: 'linux',
+        arch: 'arm64',
+        firecrackerBin: fcBin,
+        jailerBin,
+        standardBinDirs: [binDir],
+        assetSearchDirs: [assetsDir],
+        probeCapabilities: stubProbe,
+        runRound: async () => {
+          envGraftRunRound += 1;
+          return { ok: true };
+        },
+      });
+      expect(resEnvGraft.ok).toBe(false);
+      expect(resEnvGraft.stage).toBe('profile-select');
+      expect(resEnvGraft.errors.join(' ')).toMatch(/active git grafts/);
+      expect(envGraftRunRound).toBe(0);
+
       // R2-3: gitlink-only change under packages/web-shell/ still selects browser despite diff.ignoreSubmodules=all & submodule.<name>.ignore=all
       const subOrigin = join(root, 'sub-origin');
       mkdirSync(subOrigin, { mode: 0o755 });

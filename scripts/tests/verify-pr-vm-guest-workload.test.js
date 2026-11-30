@@ -927,12 +927,16 @@ print(json.dumps({
       const sysBin = join(root, 'sys-bin');
       const prebakedPw = join(root, 'opt-ms-playwright');
       const revADir = join(prebakedPw, 'chromium-1228');
+      const prebakedLinks = join(prebakedPw, '.links');
+      const prebakedDirlock = join(prebakedPw, '__dirlock');
       mkdirSync(agentHome1, { recursive: true });
       mkdirSync(agentHome2, { recursive: true });
       mkdirSync(optJavaBin, { recursive: true });
       mkdirSync(optMvnBin, { recursive: true });
       mkdirSync(sysBin, { recursive: true });
       mkdirSync(revADir, { recursive: true });
+      mkdirSync(prebakedLinks, { recursive: true });
+      mkdirSync(prebakedDirlock, { recursive: true });
 
       writeFileSync(join(optJavaBin, 'java'), '#!/bin/sh\necho OPT_JAVA_OK\n', {
         mode: 0o755,
@@ -946,8 +950,13 @@ print(json.dumps({
       writeFileSync(join(revADir, 'INSTALLATION_COMPLETE'), 'revA\n', {
         mode: 0o444,
       });
-      // Lock pre-baked dir read-only (0555) to verify R2-7 A-plus-B never writes into /opt
+      writeFileSync(join(prebakedLinks, 'prebaked-sha1'), '/opt/pw\n', {
+        mode: 0o444,
+      });
+      // Lock pre-baked dir, .links, and __dirlock read-only (0555) to verify R2-7 & M24 never write into /opt
       chmodSync(revADir, 0o555);
+      chmodSync(prebakedLinks, 0o555);
+      chmodSync(prebakedDirlock, 0o555);
       chmodSync(prebakedPw, 0o555);
 
       try {
@@ -961,7 +970,7 @@ spec = importlib.util.spec_from_file_location("gw", ${JSON.stringify(GUEST_WORKL
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
-# Case 1 (R2-8 + R2-7 + R2-17): /opt-only Java & Maven, no gateway, read-only pre-baked Playwright cache
+# Case 1 (R2-8 + R2-7 + M24 + R2-17): /opt-only Java & Maven, no gateway, read-only pre-baked Playwright cache with .links and __dirlock
 pw_cache = mod.prepare_playwright_cache(${JSON.stringify(agentHome1)}, prebaked_dir=${JSON.stringify(prebakedPw)})
 env1 = {"PATH": "/opt/python/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}
 mod.configure_runtime_toolchain_env(
@@ -974,9 +983,14 @@ mod.configure_runtime_toolchain_env(
 )
 java_out = subprocess.check_output(["java"], env=env1, text=True).strip()
 mvn_out = subprocess.check_output(["mvn"], env=env1, text=True).strip()
-# Simulate Playwright installing revision B + __dirlock into PLAYWRIGHT_BROWSERS_PATH
+# Simulate Playwright registry.install(): create __dirlock, mkdir .links, write .links/<sha1>, and install rev B
 pw_path = Path(env1["PLAYWRIGHT_BROWSERS_PATH"])
+links_is_symlink = (pw_path / ".links").is_symlink()
+dirlock_is_symlink = (pw_path / "__dirlock").is_symlink()
 (pw_path / "__dirlock").mkdir()
+round_links = pw_path / ".links"
+round_links.mkdir(exist_ok=True)
+(round_links / "workspace-pkg-sha1").write_text("/work/repo/node_modules/playwright-core\\n")
 rev_b = pw_path / "chromium-1200"
 rev_b.mkdir()
 (rev_b / "INSTALLATION_COMPLETE").write_text("revB\\n")
@@ -1001,6 +1015,10 @@ print(json.dumps({
     "env1PwPath": env1.get("PLAYWRIGHT_BROWSERS_PATH"),
     "javaOut": java_out,
     "mvnOut": mvn_out,
+    "linksIsSymlink": links_is_symlink,
+    "dirlockIsSymlink": dirlock_is_symlink,
+    "roundLinksWritable": (round_links / "workspace-pkg-sha1").is_file(),
+    "prebakedLinksEntries": sorted(os.listdir(${JSON.stringify(prebakedLinks)})),
     "revAReadable": rev_a_readable,
     "revBInstalledInRoundCache": (rev_b / "INSTALLATION_COMPLETE").is_file(),
     "prebakedEntries": sorted(os.listdir(${JSON.stringify(prebakedPw)})),
@@ -1022,13 +1040,23 @@ print(json.dumps({
         expect(res.env1PwPath).toBe(
           join(agentHome1, '.cache', 'ms-playwright'),
         );
+        expect(res.linksIsSymlink).toBe(false);
+        expect(res.dirlockIsSymlink).toBe(false);
+        expect(res.roundLinksWritable).toBe(true);
+        expect(res.prebakedLinksEntries).toEqual(['prebaked-sha1']);
         expect(res.revAReadable).toBe('revA');
         expect(res.revBInstalledInRoundCache).toBe(true);
-        expect(res.prebakedEntries).toEqual(['chromium-1228']);
+        expect(res.prebakedEntries).toEqual([
+          '.links',
+          '__dirlock',
+          'chromium-1228',
+        ]);
         expect(res.env2MavenHome).toBeNull();
         expect(res.env2MavenOpts).toBe(`-Duser.home=${agentHome2}`);
       } finally {
         chmodSync(prebakedPw, 0o755);
+        chmodSync(prebakedLinks, 0o755);
+        chmodSync(prebakedDirlock, 0o755);
         chmodSync(revADir, 0o755);
       }
     },

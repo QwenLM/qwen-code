@@ -1404,11 +1404,40 @@ function walkNoSymlinkPath(realTree, guestPath) {
   return res.status === 'found' ? res : null;
 }
 
+function assertNoD8LinkAliases(hostPath, guestPath) {
+  const st = lstatSync(hostPath);
+  if (st.isSymbolicLink()) {
+    throw new Error(`D8 sanitization refused symlink ${guestPath}`);
+  }
+  if (st.isFile() && st.nlink > 1) {
+    throw new Error(`D8 sanitization refused hardlink alias ${guestPath}`);
+  }
+  if (!st.isDirectory()) return;
+  for (const entry of readdirSync(hostPath, { withFileTypes: true })) {
+    assertNoD8LinkAliases(
+      join(hostPath, entry.name),
+      `${guestPath}/${entry.name}`,
+    );
+  }
+}
+
+const D8_SCRUB_TAR_PREFIXES = D8_SCRUB_PATHS.map((p) => p.replace(/^\/+/, ''));
+
+function isD8ScrubTarPath(normPath) {
+  if (normPath.startsWith('etc/ssh/ssh_host_')) return true;
+  for (const prefix of D8_SCRUB_TAR_PREFIXES) {
+    if (normPath === prefix || normPath.startsWith(`${prefix}/`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Scrubs persistent identity, container markers, and credential/cache residue
  * from an unpacked rootfs tree per D8 without ever following symlinks outside
  * `extractTree`. Fails closed if any D8 path is obscured behind a symlinked
- * ancestor directory. Ensures standard mountpoints and BusyBox helpers.
+ * ancestor directory, is itself a symlink, or carries a hardlink alias.
  */
 export function sanitizeGoldenRootfsTree(extractTree) {
   const realTree = realpathSync(extractTree);
@@ -1422,7 +1451,8 @@ export function sanitizeGoldenRootfsTree(extractTree) {
       );
     }
     if (res.status !== 'found') continue;
-    if (res.st.isDirectory() && !res.st.isSymbolicLink()) {
+    assertNoD8LinkAliases(res.hostPath, guestPath);
+    if (res.st.isDirectory()) {
       rmSync(res.hostPath, { recursive: true, force: true });
     } else {
       unlinkSync(res.hostPath);
@@ -1443,13 +1473,15 @@ export function sanitizeGoldenRootfsTree(extractTree) {
     for (const entry of readdirSync(etcSsh.hostPath, { withFileTypes: true })) {
       if (!entry.name.startsWith('ssh_host_')) continue;
       const full = join(etcSsh.hostPath, entry.name);
+      const guestEntry = `/etc/ssh/${entry.name}`;
+      assertNoD8LinkAliases(full, guestEntry);
       const st = lstatSync(full);
-      if (st.isDirectory() && !st.isSymbolicLink()) {
+      if (st.isDirectory()) {
         rmSync(full, { recursive: true, force: true });
       } else {
         unlinkSync(full);
       }
-      sanitizedPaths.push(`/etc/ssh/${entry.name}`);
+      sanitizedPaths.push(guestEntry);
     }
   }
 
@@ -1929,6 +1961,12 @@ export function validateRootfsTarArchive(tarPath) {
                 `tar archive hardlink target traverses symlink ancestor ${JSON.stringify(linkPrefix)}: ${linkname}`,
               );
             }
+          }
+          const normLinkTarget = linkParts.join('/');
+          if (isD8ScrubTarPath(normPath) || isD8ScrubTarPath(normLinkTarget)) {
+            throw new Error(
+              `tar archive contains hardlink aliasing D8 scrub path (${normPath} -> ${normLinkTarget})`,
+            );
           }
         } else if (typeflag === '2') {
           if (

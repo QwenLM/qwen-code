@@ -173,6 +173,10 @@ RUN set -eu; \
       PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
         npx --yes "playwright@${PLAYWRIGHT_VERSION}" install chromium; \
       chmod -R a+rX /opt/ms-playwright; \
+      PW_HSHELL="$(find /opt/ms-playwright -path '*/chromium_headless_shell-*/chrome-linux*/headless_shell' -type f | head -n 1)"; \
+      if [ -n "${PW_HSHELL}" ]; then \
+        timeout 20 "${PW_HSHELL}" --no-sandbox --disable-gpu --dump-dom 'data:text/html,<h1>PW_OK</h1>' | grep -q 'PW_OK'; \
+      fi; \
     fi; \
     chromium --version; \
     rm -rf /etc/machine-id /var/lib/dbus/machine-id /root/.npm /root/.cache /root/.config/chromium /root/.config/google-chrome /root/.pki/nssdb /home/node/.npm /home/node/.cache /home/node/.config/chromium /home/node/.config/google-chrome /home/node/.pki/nssdb /tmp/* /var/tmp/*
@@ -199,6 +203,10 @@ RUN set -eu; \
       PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright \
         npx --yes "playwright@${PLAYWRIGHT_VERSION}" install chromium; \
       chmod -R a+rX /opt/ms-playwright; \
+      PW_HSHELL="$(find /opt/ms-playwright -path '*/chromium_headless_shell-*/chrome-linux*/headless_shell' -type f | head -n 1)"; \
+      if [ -n "${PW_HSHELL}" ]; then \
+        timeout 20 "${PW_HSHELL}" --no-sandbox --disable-gpu --dump-dom 'data:text/html,<h1>PW_OK</h1>' | grep -q 'PW_OK'; \
+      fi; \
     fi; \
     java -version; \
     mvn -version; \

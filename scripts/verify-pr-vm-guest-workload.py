@@ -345,7 +345,7 @@ def prepare_playwright_cache(agent_home, *, prebaked_dir="/opt/ms-playwright"):
     cache_dir = Path(agent_home) / ".cache" / "ms-playwright"
     cache_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
     for entry in sorted(src.iterdir(), key=lambda p: p.name):
-        if entry.name == "__dirlock":
+        if entry.name in ("__dirlock", ".links"):
             continue
         link_path = cache_dir / entry.name
         if not link_path.exists() and not link_path.is_symlink():

@@ -1166,17 +1166,23 @@ print(f"stdout trace registry={reg} auth={api_tok}")
     20_000,
   );
 
-  it.skipIf(
-    process.platform === 'win32' ||
+  const nodePasswdUid = (() => {
+    if (
+      process.platform === 'win32' ||
       typeof process.getuid !== 'function' ||
-      process.getuid() !== 0,
-  )(
+      process.getuid() !== 0
+    ) {
+      return null;
+    }
+    const probe = spawnSync('id', ['-u', 'node'], { encoding: 'utf8' });
+    if (probe.status !== 0) return null;
+    const parsed = Number(probe.stdout.trim());
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  })();
+
+  it.skipIf(nodePasswdUid === null)(
     'drops to non-root node (UID 1000) with readable .m2/settings.xml, writable .m2/repository, and effective MAVEN_OPTS (R2-22)',
     () => {
-      // Capability gate: only run when UID 0 host has a `node` passwd entry (standard verify/CI root container)
-      const nodeId = spawnSync('id', ['-u', 'node'], { encoding: 'utf8' });
-      if (nodeId.status !== 0) return;
-
       const root = makeTempDir('dg-nonroot-mvn-');
       chmodSync(root, 0o755);
       const repoDir = join(root, 'repo');
@@ -1273,7 +1279,7 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
       });
       expect(runRes.status, runRes.stderr).toBe(0);
       const obs = JSON.parse(readFileSync(obsPath, 'utf8'));
-      expect(obs.uid).toBe(Number(nodeId.stdout.trim()));
+      expect(obs.uid).toBe(nodePasswdUid);
       expect(obs.settingsReadable).toBe(true);
       expect(obs.repoWritable).toBe(true);
       expect(obs.mavenOpts).toBe(`-Duser.home=${obs.home}`);
