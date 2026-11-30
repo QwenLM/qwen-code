@@ -1966,6 +1966,14 @@ describe('WebShellSidebar collapsed session group persistence', () => {
       click(groupItem!, true);
       await Promise.resolve();
     });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    expect(groupItem!.isConnected).toBe(false);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.activeElement).toBe(moreActions);
 
     expect(
       document.querySelector('[data-web-shell-session-group-menu]'),
