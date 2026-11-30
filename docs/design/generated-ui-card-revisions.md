@@ -78,8 +78,8 @@ A replaced card renders as a static entry instead of the App:
 
 - the card's title and summary, as in the static fallback;
 - the note that a newer version replaced it;
-- a **Go to the newer version** button that scrolls to the newer card, the
-  way conversation search locates a message.
+- a **Go to the newer version** button that reveals the newer card if its
+  tool group is folded and scrolls to it.
 
 The entry carries `data-generated-ui-replaced-by` with the newer card's tool
 call id and contains no frame. If the card was live, its activation parks
@@ -95,11 +95,12 @@ newer card also removes the relationship:
   view ([generated-ui-retention.md](generated-ui-retention.md)).
 - **Reload and reopen** recompute the same relationship from the transcript.
 - **Disabled sessions** show the replaced entry instead of the summary-only
-  fallback. Static transcript export renders through the same message list
-  and should show it too.
+  fallback. The static HTML export carries only tool result previews, so it
+  cannot reconstruct card revisions. The transcript-only bundle excludes
+  revision handling.
 
-Rewind, delete and static export follow from recomputing the relationship
-from the current messages; they are not exercised in a browser.
+Rewind and delete follow from recomputing the relationship from the current
+messages; they are not exercised in a browser.
 
 The newer card itself shows nothing extra. Only cards whose results the list
 has loaded take part, so a revision of a card in history that is not loaded
@@ -113,6 +114,9 @@ a complete document and pass the latest version's `cardId` as `revises`. Keep
 the element IDs and formats the user relies on, start from the current values
 attached to the message, and omit `revises` when the user asks for a separate
 card.
+
+If a revision fails with `VIEW_ERROR`, the corrected submission keeps the
+same `revises` value so it still replaces the original card.
 
 ## Acceptance check
 

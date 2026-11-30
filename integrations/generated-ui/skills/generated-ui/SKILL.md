@@ -34,7 +34,7 @@ After calling `generated_ui_show`, keep your reply short. The card already shows
 
 ## Exact input and supported API
 
-The input object has exactly five fields, all strings: `title` (1–120 characters), `summary` (1–2,000), `html` (1–12,000), `css` (0–6,000), and `javascript` (0–12,000). Titles and summaries must contain text beyond whitespace and zero-width joiners after display normalization. The entire serialized result, including duplicated title/summary, metadata and JSON escaping, must fit 24,000 characters **and** 24,000 UTF-8 bytes. Leave headroom, especially for non-ASCII text. No source is truncated to fit.
+The input object has five required string fields: `title` (1–120 characters), `summary` (1–2,000), `html` (1–12,000), `css` (0–6,000), and `javascript` (0–12,000). It also accepts an optional `revises` string containing the card ID of the version to replace. Titles and summaries must contain text beyond whitespace and zero-width joiners after display normalization. The entire serialized result, including duplicated title/summary, metadata and JSON escaping, must fit 24,000 characters **and** 24,000 UTF-8 bytes. Leave headroom, especially for non-ASCII text. No source is truncated to fit.
 
 `html` is body content, not a full page. Use headings, text, labels, lists, tables, supported inputs, buttons and basic SVG. Maximum 512 elements and 64 controls. IDs must be unique, start with an ASCII letter and contain only letters, digits, underscores or hyphens, up to 64 characters. Supported controls are text/number/range/checkbox/radio inputs, single-value selects and textareas; `multiple` selects are rejected. Put styling in `css` and all computation in `javascript`. Do not include URLs, external images/fonts/scripts, links, forms, iframes, embeds, event-handler attributes, file inputs or navigation. HTML updates are sanitized again. CSS cannot import or load external resources.
 
@@ -87,6 +87,7 @@ When the user asks to change or extend a card you showed earlier, such as "add a
 
 - In Web Shell the earlier card then becomes a static entry that says a newer version replaced it and links to it; only the new version stays interactive.
 - Keep the element IDs, labels and amount formats that the user and earlier answers rely on, and change only what was asked.
+- If a revision returns `VIEW_ERROR`, keep the same `revises` value when retrying the corrected document.
 - Start from the current values attached to the user's message, unless the user asks to reset them. Saved `ui.state` is not carried over: a revised card starts without saved state.
 - Omit `revises` when the user wants a separate card next to the earlier one. With the manually installed extension Web Shell ignores `revises` and keeps every card.
 

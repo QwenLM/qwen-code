@@ -212,10 +212,37 @@ describe('built generated UI MCP artifact', () => {
       content: [
         {
           type: 'text',
-          text: "VIEW_ERROR: Script error: ReferenceError: 'workers' is not defined (line 1, column 28). Nothing was displayed. Correct the document and call generated_ui_show again with all five fields.",
+          text: "VIEW_ERROR: Script error: ReferenceError: 'workers' is not defined (line 1, column 28). Nothing was displayed. Correct the document and call generated_ui_show again with all five required fields.",
         },
       ],
     });
+  });
+
+  it('names the original card when a revision needs to be retried', async () => {
+    const client = await connect(
+      await temporary(),
+      join(packageRoot, 'dist', 'bundled-main.js'),
+    );
+    const { cardId } = parseToolResult(await show(client, input));
+    expect(cardId).toMatch(CARD_ID);
+
+    const rejected = await show(client, {
+      ...input,
+      javascript: 'throw new Error("Invalid revision");',
+      revises: cardId,
+    });
+    expect(rejected).toMatchObject({
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: expect.stringContaining(`Keep revises set to "${cardId}".`),
+        },
+      ],
+    });
+
+    const corrected = await show(client, { ...input, revises: cardId });
+    expect(parseToolResult(corrected)).toMatchObject({ revises: cardId });
   });
 
   it('keeps concurrent cards independent without mutating the resource or workspace', async () => {

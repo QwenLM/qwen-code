@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -41,6 +42,7 @@ import { useWorkflowDetails } from '../../workflowDetailsContext';
 import {
   REVEAL_REMOUNT_GRACE_MS,
   useToolRevealRequest,
+  useToolRevealStore,
 } from '../../toolRevealContext';
 import { findWorkflowTaskForTool } from '../../utils/workflowTasks';
 import { TodoEventSummary, TodoFullList } from './TodoView';
@@ -1329,9 +1331,10 @@ export const ToolLine = memo(function ToolLine({
   const mcpApp = getMcpAppDisplay(tool.rawOutput);
   const mcpAppAllowed = useMcpAppAdmission(mcpApp);
   const revisions = useContext(GeneratedUiRevisionsContext);
-  const mcpAppCardId = isBundledGeneratedUi(mcpApp)
-    ? generatedUiCardId(mcpApp?.toolResult)
-    : undefined;
+  const mcpAppCardId =
+    import.meta.env.MODE !== 'transcript' && isBundledGeneratedUi(mcpApp)
+      ? generatedUiCardId(mcpApp?.toolResult)
+      : undefined;
   const replacedBy = mcpAppCardId
     ? revisions?.replacedBy.get(mcpAppCardId)
     : undefined;
@@ -1785,7 +1788,7 @@ export const ToolLine = memo(function ToolLine({
       )}
       {mcpApp &&
         (!summaryOnly || expanded) &&
-        (replacedBy ? (
+        (import.meta.env.MODE !== 'transcript' && replacedBy ? (
           <GeneratedUiReplaced
             display={mcpApp}
             replacedBy={replacedBy.callId}
@@ -2197,6 +2200,7 @@ export const ToolGroup = memo(function ToolGroup({
   // group's calls: unfold the group and tell that call's row to open.
   const [reveal, setReveal] = useState<{ callId: string; seq: number }>();
   const revealSequence = useRef(0);
+  const revealStore = useToolRevealStore();
   useToolRevealRequest(
     (callId) => tools.some((tool) => toolContainsCallId(tool, callId)),
     (callId) => {
@@ -2204,6 +2208,11 @@ export const ToolGroup = memo(function ToolGroup({
       setReveal({ callId, seq: ++revealSequence.current });
     },
   );
+  useLayoutEffect(() => {
+    if (import.meta.env.MODE !== 'transcript' && reveal && showGroupContent) {
+      revealStore?.notifyRevealed(reveal.callId);
+    }
+  }, [reveal, revealStore, showGroupContent]);
   useEffect(() => {
     if (!reveal) return;
     const timer = setTimeout(

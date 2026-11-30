@@ -98,6 +98,11 @@ import {
   type GeneratedUiRevision,
   type GeneratedUiRevisions,
 } from '../generated-ui/revisions';
+import {
+  createToolRevealStore,
+  ToolRevealProvider,
+  useToolRevealStore,
+} from '../toolRevealContext';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
@@ -3065,21 +3070,45 @@ function LoadingTranscriptSkeleton({ label }: { label: string }) {
   );
 }
 
-function McpAppListContexts({
-  sessionId,
-  revisions,
+function GeneratedUiRevisionsProvider({
+  messages,
+  scrollToMessage,
   children,
 }: {
-  sessionId: string | undefined;
-  revisions: GeneratedUiRevisions;
+  messages: readonly Message[];
+  scrollToMessage: (messageId: string, callId: string) => boolean;
   children: ReactNode;
 }) {
+  const parentRevealStore = useToolRevealStore();
+  const revealStore = useMemo(
+    () => parentRevealStore ?? createToolRevealStore(),
+    [parentRevealStore],
+  );
+  // Keyed by content so streaming updates elsewhere keep the same value.
+  const revisionKey = useMemo(
+    () => JSON.stringify([...collectCardRevisions(messages)]),
+    [messages],
+  );
+  const revisions = useMemo<GeneratedUiRevisions>(
+    () => ({
+      replacedBy: new Map(
+        JSON.parse(revisionKey) as Array<[string, GeneratedUiRevision]>,
+      ),
+      locate: ({ messageId, callId }) => {
+        const scroll = () => scrollToMessage(messageId, callId);
+        revealStore.request(callId, scroll);
+        if (!scroll()) revealStore.cancel(callId);
+      },
+    }),
+    [revisionKey, revealStore, scrollToMessage],
+  );
+
   return (
-    <McpAppSessionContext.Provider value={sessionId}>
+    <ToolRevealProvider store={revealStore}>
       <GeneratedUiRevisionsContext.Provider value={revisions}>
         {children}
       </GeneratedUiRevisionsContext.Provider>
-    </McpAppSessionContext.Provider>
+    </ToolRevealProvider>
   );
 }
 
@@ -5223,25 +5252,6 @@ export const MessageList = memo(
       [scrollToMessage, resumeBottomFollow],
     );
 
-    // Keyed by content so streaming updates elsewhere keep the same value.
-    const generatedUiRevisionKey = useMemo(
-      () => JSON.stringify([...collectCardRevisions(messages)]),
-      [messages],
-    );
-    const generatedUiRevisions = useMemo<GeneratedUiRevisions>(
-      () => ({
-        replacedBy: new Map(
-          JSON.parse(generatedUiRevisionKey) as Array<
-            [string, GeneratedUiRevision]
-          >,
-        ),
-        locate: ({ messageId, callId }) => {
-          scrollToMessage(messageId, callId);
-        },
-      }),
-      [generatedUiRevisionKey, scrollToMessage],
-    );
-
     // Flush a deferred scroll once the expanded turn's rows are visible.
     useEffect(() => {
       const pending = pendingScrollRef.current;
@@ -6402,11 +6412,8 @@ export const MessageList = memo(
       );
     };
 
-    return (
-      <McpAppListContexts
-        sessionId={mcpAppSessionId}
-        revisions={generatedUiRevisions}
-      >
+    const list = (
+      <McpAppSessionContext.Provider value={mcpAppSessionId}>
         <div className={styles.listFrame}>
           <SessionTimeline
             action={timelineAction}
@@ -6521,7 +6528,19 @@ export const MessageList = memo(
             )}
           </div>
         </div>
-      </McpAppListContexts>
+      </McpAppSessionContext.Provider>
+    );
+
+    return import.meta.env.MODE !== 'transcript' &&
+      transcriptRenderMode !== 'document' ? (
+      <GeneratedUiRevisionsProvider
+        messages={messages}
+        scrollToMessage={scrollToMessage}
+      >
+        {list}
+      </GeneratedUiRevisionsProvider>
+    ) : (
+      list
     );
   }),
 );

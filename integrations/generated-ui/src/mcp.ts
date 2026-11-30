@@ -66,12 +66,15 @@ export function createGeneratedUiServer(
       }
       const problem = await checkDocument(input);
       if (problem) {
+        const revisionRetry = input.revises
+          ? ` Keep revises set to "${input.revises}".`
+          : '';
         return {
           isError: true,
           content: [
             {
               type: 'text',
-              text: `VIEW_ERROR: ${problem} Nothing was displayed. Correct the document and call generated_ui_show again with all five fields.`,
+              text: `VIEW_ERROR: ${problem} Nothing was displayed. Correct the document and call generated_ui_show again with all five required fields.${revisionRetry}`,
             },
           ],
         };

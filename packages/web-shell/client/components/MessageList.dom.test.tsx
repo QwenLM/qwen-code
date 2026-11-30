@@ -821,6 +821,75 @@ it('keeps Edit on the latest ordinary prompt when send records follow it', () =>
 });
 
 describe('MessageList — compact mode', () => {
+  it('opens the folded revision target when navigating from a replaced card', async () => {
+    messageItemTestState.renderActualToolGroup = true;
+    const originalCardId = `gc_${'a'.repeat(22)}`;
+    const card = (
+      callId: string,
+      cardId: string,
+      revises?: string,
+    ): ToolGroupMessage => ({
+      id: callId,
+      role: 'tool_group',
+      tools: [
+        {
+          callId,
+          toolName: 'mcp__generated-ui__generated_ui_show',
+          status: 'completed',
+          rawOutput: {
+            type: 'mcp_app',
+            requiredFeature: 'generated-ui',
+            serverName: 'generated-ui',
+            resourceUri: 'ui://qwen-code-generated-ui/view-v1.html',
+            html: '<main>Plans</main>',
+            toolResult: {
+              structuredContent: { title: 'Plans', summary: 'Three plans.' },
+              _meta: { 'qwen/generated-ui': { cardId, revises } },
+            },
+            toolArguments: {},
+            fallbackText: 'Plans',
+          },
+        },
+      ],
+    });
+    const container = mount(
+      [
+        userMsg('first'),
+        card('original', originalCardId),
+        userMsg('follow-up'),
+        card('revision', `gc_${'b'.repeat(22)}`, originalCardId),
+      ],
+      undefined,
+      {
+        compactMode: true,
+        customization: { collapseCompletedTurns: false },
+      },
+    );
+    const replaced = container.querySelector(
+      '[data-generated-ui-replaced-by="revision"]',
+    );
+    expect(replaced?.querySelector('iframe')).toBeNull();
+    const target = container.querySelector(
+      '[data-transcript-tool-call-id="revision"]',
+    )!;
+    const disclosure = target
+      .closest('[data-index]')!
+      .querySelector('button[aria-expanded]')!;
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    click(disclosure);
+    expect(disclosure.getAttribute('aria-expanded')).toBe('false');
+
+    const disclosureStatesAtScroll: Array<string | null> = [];
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {
+      disclosureStatesAtScroll.push(disclosure.getAttribute('aria-expanded'));
+    });
+    click(replaced!.querySelector('button')!);
+    await nextFrame();
+    expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    expect(target.closest(`.${flashStyles.flash}`)).not.toBeNull();
+    expect(disclosureStatesAtScroll).toEqual(['false', 'true']);
+  });
+
   it('keeps MCP Apps standalone', async () => {
     const scrollIntoView = vi
       .spyOn(Element.prototype, 'scrollIntoView')
