@@ -138,10 +138,10 @@ transcript 是身份文件：它在从 S 消失之前先写入 T，因此崩溃�
 - 大 transcript：改写首条记录会把整个文件复制一次。移动由用户发起，复制是流式
   的，不会整体缓冲。
 - 提示上下文：会话早先的 turn 指向 A。在 B 中加载会按 B 的根目录重建 system
-  instruction，但恢复的历史中可能仍带有 A 的目录上下文。E2E 计划检查移动后第一
-  个 prompt 时模型看到的内容；如果 A 的上下文仍被当作当前上下文，则在 B 中的第一个
-  prompt 注入与 `/cd` 相同的工作目录变更提示
-  （`addWorkingDirectoryChangedContext`）。
+  instruction。在 E2E 运行中（会话首个 turn 在 A 中运行 `pwd`，移动到 B 后加载并
+  再次提问），shell 工具在 B 中运行，模型也说出 B 是它的工作目录，因此不额外注入
+  提示。若发现模型仍把 A 的上下文当作当前上下文，可以在 B 中的第一个 prompt 注入与
+  `/cd` 相同的工作目录变更提示（`addWorkingDirectoryChangedContext`）。
 
 ## 验证
 
