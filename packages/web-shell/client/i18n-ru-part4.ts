@@ -57,6 +57,12 @@ export const RU_PART4: Record<
     `Выбрано ${v?.count ?? 0} ${ruPlural(v?.count, 'сессия', 'сессии', 'сессий')}`,
   'sidebar.unpin': 'Открепить',
   'sidebar.sessionGroup': 'Группа',
+  'sidebar.moveToWorkspace': 'Переместить в рабочую область…',
+  'sidebar.moveToWorkspaceHint':
+    'Разговор продолжится в выбранной рабочей области, и инструменты будут работать там. Сессия покинет группы текущей рабочей области.',
+  'sidebar.moveToWorkspaceFailed': 'Не удалось переместить сессию',
+  'sidebar.moveRunningDisabled':
+    'Дождитесь завершения сессии, чтобы переместить её',
   'sidebar.groupFilter': 'Группа сессий',
   'sidebar.groupAll': 'Все',
   'sidebar.groupPinned': 'Закреплённые',

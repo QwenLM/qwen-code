@@ -2785,6 +2785,11 @@ export const ZH: Messages = {
   'sidebar.selectedSessions': (v) => `已选择 ${v?.count ?? 0} 个对话`,
   'sidebar.unpin': '取消置顶',
   'sidebar.sessionGroup': '分组',
+  'sidebar.moveToWorkspace': '移动到 workspace…',
+  'sidebar.moveToWorkspaceHint':
+    '对话会在所选 workspace 中继续，工具也在那里运行；会话会离开当前 workspace 的分组。',
+  'sidebar.moveToWorkspaceFailed': '无法移动会话',
+  'sidebar.moveRunningDisabled': '请等会话运行结束后再移动',
   'sidebar.groupFilter': '会话分组',
   'sidebar.groupAll': '全部',
   'sidebar.groupPinned': '已置顶',
