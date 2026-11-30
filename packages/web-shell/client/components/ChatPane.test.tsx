@@ -99,6 +99,7 @@ const getGoal = vi.fn();
 const controlGoal = vi.fn();
 const readAttachment = vi.fn();
 const getContextUsage = vi.fn();
+const bindSessionPr = vi.fn(async () => ({ sessionId: 'sess-1', prs: [] }));
 const loadSession = vi.fn(async () => {});
 const daemonActions = {
   getContext: vi.fn(),
@@ -120,6 +121,7 @@ const daemonActions = {
   controlGoal,
   readAttachment,
   getContextUsage,
+  bindSessionPr,
 };
 const enqueuePrompt = vi.fn(() => true);
 const removeQueuedPrompt = vi.fn();
@@ -136,7 +138,16 @@ const latestComposerCoreOptions = vi.hoisted(() => ({
 }));
 
 const paneSettings = vi.fn(async () => ({ v: 1, settings: [] }));
-const workspaceByCwd = vi.fn(() => ({ workspaceSettings: paneSettings }));
+const paneResolvePr = vi.fn(async () => ({
+  v: 1,
+  workspaceCwd: '/w',
+  status: 'error',
+  reason: 'failed',
+}));
+const workspaceByCwd = vi.fn(() => ({
+  workspaceSettings: paneSettings,
+  workspaceGitHubResolvePullRequest: paneResolvePr,
+}));
 const paneWorkspaceClient = { workspaceByCwd, sessionStatus: vi.fn() };
 const subscriptionActions = {
   getSubscriptionConfig: vi.fn().mockResolvedValue({ enabled: false }),
@@ -536,6 +547,15 @@ beforeEach(() => {
   subscriptionActions.signOutSubscription.mockResolvedValue(undefined);
   paneSettings.mockReset();
   paneSettings.mockResolvedValue({ v: 1, settings: [] });
+  paneResolvePr.mockReset();
+  paneResolvePr.mockResolvedValue({
+    v: 1,
+    workspaceCwd: '/w',
+    status: 'error',
+    reason: 'failed',
+  });
+  bindSessionPr.mockReset();
+  bindSessionPr.mockResolvedValue({ sessionId: 'sess-1', prs: [] });
   workspaceByCwd.mockClear();
   paneWorkspaceClient.sessionStatus.mockReset().mockResolvedValue({});
   connectionState = {
@@ -5090,5 +5110,122 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
       DaemonTranscriptViewport,
     );
     expect(latestDaemonStatusCards).toBe(DAEMON_STATUS_CARD_RENDERERS);
+  });
+
+  describe('direct /pr execution while streaming', () => {
+    it('executes /pr <number> immediately during streaming without queueing or echoing a user row', async () => {
+      streamingStateValue = 'responding';
+      connectionState.capabilities = {
+        v: 1,
+        version: '0.29.1',
+        protocolVersion: '1',
+        features: ['workspace_github_pr_resolve'],
+      };
+      paneWorkspaceClient.sessionStatus.mockResolvedValue({
+        sessionId: 'sess-1',
+        prs: [],
+        worktree: { path: '/w/.qwen/worktrees/wt-2' },
+      });
+      paneResolvePr.mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/w',
+        status: 'pr',
+        number: 16865,
+        url: 'https://github.com/o/r/pull/16865',
+        state: 'merged',
+      });
+      bindSessionPr.mockResolvedValue({
+        sessionId: 'sess-1',
+        prs: [
+          {
+            number: 16865,
+            url: 'https://github.com/o/r/pull/16865',
+            state: 'merged',
+          },
+        ],
+      });
+
+      render();
+      let accepted: boolean | undefined;
+      await act(async () => {
+        accepted = latestOnSubmit?.('/pr 16865');
+        await vi.waitFor(() => {
+          expect(bindSessionPr).toHaveBeenCalled();
+        });
+      });
+
+      expect(accepted).toBe(true);
+      expect(enqueuePrompt).not.toHaveBeenCalled();
+      expect(sendPrompt).not.toHaveBeenCalled();
+      expect(appendLocalUserMessage).not.toHaveBeenCalled();
+      expect(workspaceByCwd).toHaveBeenCalledWith('/w');
+      expect(paneResolvePr).toHaveBeenCalledWith(
+        '16865',
+        '/w/.qwen/worktrees/wt-2',
+        'sess-1',
+      );
+      expect(bindSessionPr).toHaveBeenCalledWith({
+        number: 16865,
+        url: 'https://github.com/o/r/pull/16865',
+        state: 'merged',
+      });
+      expect(transcriptDispatch).toHaveBeenCalledWith([
+        expect.objectContaining({
+          type: 'status',
+          clearActiveText: false,
+          text: 'Bound PR #16865 to this session: https://github.com/o/r/pull/16865',
+        }),
+      ]);
+      expect(catalogController.invalidateWorkspace).toHaveBeenCalledWith('/w');
+    });
+
+    it('lists bound PRs on bare /pr while streaming without queueing', async () => {
+      streamingStateValue = 'responding';
+      paneWorkspaceClient.sessionStatus.mockResolvedValue({
+        sessionId: 'sess-1',
+        prs: [
+          {
+            number: 7,
+            url: 'https://github.com/o/r/pull/7',
+            state: 'open',
+          },
+        ],
+      });
+
+      render();
+      let accepted: boolean | undefined;
+      await act(async () => {
+        accepted = latestOnSubmit?.('/pr');
+        await vi.waitFor(() => {
+          expect(transcriptDispatch).toHaveBeenCalledWith([
+            expect.objectContaining({
+              type: 'status',
+              clearActiveText: false,
+              text: 'Bound PRs: #7 (open)\nUsage: /pr <number | url>',
+            }),
+          ]);
+        });
+      });
+
+      expect(accepted).toBe(true);
+      expect(enqueuePrompt).not.toHaveBeenCalled();
+      expect(sendPrompt).not.toHaveBeenCalled();
+      expect(appendLocalUserMessage).not.toHaveBeenCalled();
+    });
+
+    it('falls through when a custom command shadows /pr', async () => {
+      streamingStateValue = 'responding';
+      connectionState.commands = [
+        { name: 'pr', description: 'Custom', source: 'project-command' },
+      ];
+
+      render();
+      await act(async () => {
+        latestOnSubmit?.('/pr 42');
+      });
+
+      expect(bindSessionPr).not.toHaveBeenCalled();
+      expect(enqueuePrompt).toHaveBeenCalled();
+    });
   });
 });

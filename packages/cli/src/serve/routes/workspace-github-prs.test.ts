@@ -14,6 +14,7 @@ import {
   getDefaultBranch,
   type FetchGitHubPullRequestFilesResult,
 } from '@qwen-code/qwen-code-core';
+import { fetchPullRequestByReference } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
@@ -32,6 +33,16 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
   getDefaultBranch: vi.fn(),
 }));
 
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-prs.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
+    >()),
+    fetchPullRequestByReference: vi.fn(),
+  }),
+);
+
 const mockDebugLogger = vi.hoisted(() => ({
   debug: vi.fn(),
   warn: vi.fn(),
@@ -44,6 +55,7 @@ const createGitHubPullRequestMock = vi.mocked(createGitHubPullRequest);
 const fetchGitHubPullRequestsMock = vi.mocked(fetchGitHubPullRequests);
 const fetchGitHubPullRequestFilesMock = vi.mocked(fetchGitHubPullRequestFiles);
 const getDefaultBranchMock = vi.mocked(getDefaultBranch);
+const fetchPullRequestByReferenceMock = vi.mocked(fetchPullRequestByReference);
 
 const passthroughMutate = () =>
   ((_req: unknown, _res: unknown, next: () => void) => next()) as never;
@@ -1159,5 +1171,236 @@ describe('workspace GitHub PR routes — caching', () => {
     expect(r1.status).toBe(200);
     expect(r2.status).toBe(200);
     expect(calls).toBe(1);
+  });
+
+  describe('GET /workspaces/:workspace/github/prs/resolve', () => {
+    it('resolves bare numbers (including merged/closed) and #N references', async () => {
+      fetchPullRequestByReferenceMock
+        .mockResolvedValueOnce({
+          status: 'pr',
+          number: 16865,
+          url: 'https://github.com/o/r/pull/16865',
+          state: 'merged',
+        })
+        .mockResolvedValueOnce({
+          status: 'pr',
+          number: 42,
+          url: 'https://github.com/o/r/pull/42',
+          state: 'closed',
+        });
+      const app = mount();
+
+      const bare = await request(app)
+        .get('/workspaces/primary/github/prs/resolve')
+        .query({ ref: '16865' });
+      expect(bare.status).toBe(200);
+      expect(bare.body).toEqual({
+        v: 1,
+        workspaceCwd: '/work/main',
+        status: 'pr',
+        number: 16865,
+        url: 'https://github.com/o/r/pull/16865',
+        state: 'merged',
+      });
+
+      const hash = await request(app)
+        .get('/workspaces/primary/github/prs/resolve')
+        .query({ ref: ' #42 ' });
+      expect(hash.status).toBe(200);
+      expect(hash.body).toEqual({
+        v: 1,
+        workspaceCwd: '/work/main',
+        status: 'pr',
+        number: 42,
+        url: 'https://github.com/o/r/pull/42',
+        state: 'closed',
+      });
+      expect(fetchPullRequestByReferenceMock).toHaveBeenNthCalledWith(
+        1,
+        '/work/main',
+        '16865',
+        undefined,
+      );
+      expect(fetchPullRequestByReferenceMock).toHaveBeenNthCalledWith(
+        2,
+        '/work/main',
+        '42',
+        undefined,
+      );
+    });
+
+    it('canonicalizes full PR URLs before calling gh (stripping subpaths, query, credentials)', async () => {
+      fetchPullRequestByReferenceMock.mockResolvedValueOnce({
+        status: 'pr',
+        number: 77,
+        url: 'https://github.com/o/r/pull/77',
+        state: 'open',
+      });
+      const app = mount();
+
+      const res = await request(app)
+        .get('/workspaces/primary/github/prs/resolve')
+        .query({
+          ref: 'https://user:secret@github.com/o/r/pull/77/files?w=1#diff',
+        });
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('pr');
+      expect(fetchPullRequestByReferenceMock).toHaveBeenCalledWith(
+        '/work/main',
+        'https://github.com/o/r/pull/77',
+        undefined,
+      );
+    });
+
+    it.each([
+      ['missing ref', {}],
+      ['empty ref', { ref: '   ' }],
+      ['flag injection', { ref: '--help' }],
+      ['zero', { ref: '0' }],
+      ['leading zero', { ref: '0123' }],
+      ['hash leading zero', { ref: '#0123' }],
+      ['uppercase PULL path', { ref: 'https://github.com/o/r/PULL/77' }],
+      ['issue URL', { ref: 'https://github.com/o/r/issues/77' }],
+      ['non-http scheme', { ref: 'file:///o/r/pull/77' }],
+      ['arbitrary text', { ref: 'main' }],
+    ])(
+      'rejects invalid ref (%s) with 400 before calling gh',
+      async (_label, query) => {
+        const app = mount();
+        const res = await request(app)
+          .get('/workspaces/primary/github/prs/resolve')
+          .query(query);
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe('invalid_pr_reference');
+        expect(fetchPullRequestByReferenceMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rejects repeated ref query parameters with 400 before calling gh', async () => {
+      const app = mount();
+      const res = await request(app).get(
+        '/workspaces/primary/github/prs/resolve?ref=1&ref=2',
+      );
+      expect(res.status).toBe(400);
+      expect(res.body.code).toBe('invalid_pr_reference');
+      expect(fetchPullRequestByReferenceMock).not.toHaveBeenCalled();
+    });
+
+    it('returns structured gh errors without raw stderr', async () => {
+      fetchPullRequestByReferenceMock
+        .mockResolvedValueOnce({ status: 'error', reason: 'unavailable' })
+        .mockResolvedValueOnce({ status: 'error', reason: 'timeout' })
+        .mockResolvedValueOnce({ status: 'error', reason: 'failed' });
+      const app = mount();
+
+      for (const reason of ['unavailable', 'timeout', 'failed'] as const) {
+        const res = await request(app)
+          .get('/workspaces/primary/github/prs/resolve')
+          .query({ ref: '42' });
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({
+          v: 1,
+          workspaceCwd: '/work/main',
+          status: 'error',
+          reason,
+        });
+      }
+    });
+
+    it('fails closed when gh returns an invalid PR URL', async () => {
+      fetchPullRequestByReferenceMock.mockResolvedValueOnce({
+        status: 'pr',
+        number: 42,
+        url: 'javascript:alert(1)',
+        state: 'open',
+      });
+      const app = mount();
+
+      const res = await request(app)
+        .get('/workspaces/primary/github/prs/resolve')
+        .query({ ref: '42' });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        v: 1,
+        workspaceCwd: '/work/main',
+        status: 'error',
+        reason: 'failed',
+      });
+    });
+
+    it('forwards workspace effectiveEnv and never falls back to primary for unknown/untrusted workspaces', async () => {
+      fetchPullRequestByReferenceMock.mockResolvedValueOnce({
+        status: 'pr',
+        number: 99,
+        url: 'https://github.com/o/r/pull/99',
+        state: 'open',
+      });
+      const env = { GH_TOKEN: 'secondary-token' };
+      const app = express();
+      registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+        workspaceRegistry: registry([
+          runtime('primary', '/work/main', true),
+          runtime('secondary', '/work/second', true, env),
+          runtime('untrusted', '/work/untrusted', false),
+        ]),
+        sendBridgeError,
+        mutate: passthroughMutate,
+      });
+
+      const ok = await request(app)
+        .get('/workspaces/secondary/github/prs/resolve')
+        .query({ ref: '99' });
+      expect(ok.status).toBe(200);
+      expect(ok.body.workspaceCwd).toBe('/work/second');
+      expect(fetchPullRequestByReferenceMock).toHaveBeenCalledWith(
+        '/work/second',
+        '99',
+        env,
+      );
+
+      const untrusted = await request(app)
+        .get('/workspaces/untrusted/github/prs/resolve')
+        .query({ ref: '99' });
+      expect(untrusted.status).toBe(403);
+      expect(untrusted.body.code).toBe('untrusted_workspace');
+
+      const unknown = await request(app)
+        .get('/workspaces/missing/github/prs/resolve')
+        .query({ ref: '99' });
+      expect(unknown.status).toBe(400);
+      expect(unknown.body.code).toBe('workspace_mismatch');
+      expect(fetchPullRequestByReferenceMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects requests when the workspace generation guard is closed', async () => {
+      const generationGuard = createWorkspaceGenerationGuard();
+      generationGuard.close();
+      const closedRuntime = {
+        ...runtime('primary', '/work/main', true),
+        generationGuard,
+      } as WorkspaceRuntime;
+      const app = express();
+      registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+        workspaceRegistry: registry([closedRuntime]),
+        sendBridgeError,
+        mutate: passthroughMutate,
+      });
+
+      const res = await request(app)
+        .get('/workspaces/primary/github/prs/resolve')
+        .query({ ref: '42' });
+      expect(res.status).toBe(503);
+      expect(fetchPullRequestByReferenceMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects an invalid cwd query with 400 before calling gh', async () => {
+      const app = mount();
+      const res = await request(app)
+        .get('/workspaces/primary/github/prs/resolve')
+        .query({ ref: '42', cwd: '/outside/workspace' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('invalid_cwd');
+      expect(fetchPullRequestByReferenceMock).not.toHaveBeenCalled();
+    });
   });
 });

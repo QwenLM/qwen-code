@@ -2960,6 +2960,22 @@ export const ZH_TW: Record<string, MessageValue> = {
   'localCommand.logNoWorkspace': '當前還沒有可用於檢視歷史的工作區。',
   'localCommand.prsNoWorkspace': '當前還沒有可用於檢視拉取請求的工作區。',
   'localCommand.prsUnsupported': '當前 daemon 不支援檢視拉取請求。',
+  'prCommand.usage': '用法：/pr <編號 | url>',
+  'prCommand.noneBound': '本會話尚未綁定 PR。',
+  'prCommand.boundList': (v) => `已綁定 PR：${v?.list ?? ''}`,
+  'prCommand.invalidRef': '無效的 PR 引用。用法：/pr <編號 | url>',
+  'prCommand.resolveFailed': (v) =>
+    `無法透過 gh 解析 PR #${v?.number ?? ''}。請改用完整 PR URL。`,
+  'prCommand.ghUnavailable':
+    'GitHub CLI (gh) 不可用或逾時。請改用完整 PR URL 直接綁定。',
+  'prCommand.bound': (v) =>
+    `已將 PR #${v?.number ?? ''} 綁定到本會話：${v?.url ?? ''}`,
+  'prCommand.alreadyBound': (v) =>
+    `PR #${v?.number ?? ''} 已綁定到本會話：${v?.url ?? ''}`,
+  'prCommand.bindFailed': (v) => `綁定 PR #${v?.number ?? ''} 失敗。`,
+  'prCommand.bindFailedWithMessage': (v) =>
+    `綁定 PR #${v?.number ?? ''} 失敗：${v?.message ?? ''}`,
+  'prCommand.readFailed': '無法讀取本會話的 PR 綁定。',
   'local.agents': '管理智慧體',
   'local.bug': '提交錯誤報告',
   'local.compress': '將上下文壓縮為摘要',

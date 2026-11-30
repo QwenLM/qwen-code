@@ -431,6 +431,7 @@ import {
 import { WorkflowRunsPage } from './components/workflows/WorkflowRunsPage';
 import { parseWebShellGoalCommand } from './utils/goalCondition';
 import { buildGoalControlRequest } from './utils/goalControlRequest';
+import { executeDirectPrCommand, isBuiltinPrCommand } from './utils/pr-command';
 import { ExtensionsManagerPage } from './components/extensions/ExtensionsManagerPage';
 import { PluginManagerPage } from './components/plugins/PluginManagerPage';
 import { ChannelsManagerPage } from './components/channels/ChannelsManagerPage';
@@ -2050,6 +2051,7 @@ const NON_WORKSPACE_BLOCKED_COMMANDS = new Set([
   'logout',
   'memory',
   'mcp',
+  'pr',
   'prs',
   'release',
   'resume',
@@ -22510,7 +22512,11 @@ export function App({
           if (
             !workspaceContextActive &&
             NON_WORKSPACE_BLOCKED_COMMANDS.has(cmd) &&
-            !standaloneResumeSessionId
+            !standaloneResumeSessionId &&
+            !(
+              cmd === 'pr' &&
+              !isBuiltinPrCommand(connectionRef.current.commands)
+            )
           ) {
             pushToast('info', t('session.workspaceActionUnavailable'));
             return true;
@@ -22555,6 +22561,65 @@ export function App({
               gitSessionId: sessionWorktree ? connection.sessionId : undefined,
               view: 'log',
             });
+            return true;
+          }
+          if (
+            cmd === 'pr' &&
+            isBuiltinPrCommand(connectionRef.current.commands)
+          ) {
+            if (!requireActiveSessionForLocalCommand()) return false;
+            const targetSessionId = connectionRef.current.sessionId;
+            const targetWorkspaceCwd =
+              connectionRef.current.workspaceCwd ?? gitDiffWorkspaceCwd;
+            if (!targetSessionId) return false;
+            if (!targetWorkspaceCwd) {
+              pushToast('info', t('localCommand.prsNoWorkspace'));
+              return true;
+            }
+            const rawArgs = text.slice(match[0].length);
+            const owner = sessionOwnerGuard.capture();
+            const localCommandId = `local-command:echo:${randomUUID()}`;
+            beginLocalCommand(store, localCommandId);
+            if (!sessionActive) {
+              store.appendLocalUserMessage(text, undefined, {
+                source: 'local_command',
+                localCommandId,
+              });
+            }
+            void executeDirectPrCommand({
+              rawArgs,
+              sessionId: targetSessionId,
+              clientId: connectionRef.current.clientId,
+              workspaceCwd: targetWorkspaceCwd,
+              worktreePath: sessionWorktree?.path,
+              client: workspace.client,
+              capabilities: workspace.capabilities,
+              bindSessionPr: sessionActions.bindSessionPr,
+              t,
+            })
+              .then((result) => {
+                if (result.boundPrs) {
+                  sessionCatalogController.invalidateWorkspace(
+                    targetWorkspaceCwd,
+                  );
+                }
+                if (!owner.isCurrent()) return;
+                if (result.boundPrs) {
+                  setCurrentSessionSummary((prev) =>
+                    prev && prev.sessionId === targetSessionId
+                      ? { ...prev, prs: result.boundPrs }
+                      : prev,
+                  );
+                }
+                dispatchReadOnlyStatus(
+                  result.message,
+                  undefined,
+                  localCommandId,
+                );
+              })
+              .finally(() => {
+                finishLocalCommand(store, localCommandId);
+              });
             return true;
           }
           if (cmd === 'prs') {
@@ -23776,6 +23841,7 @@ export function App({
       showContextUsage,
       t,
       workspaceActions,
+      workspace.capabilities,
       workspace.client,
       workspaceContextActive,
       composerAttachmentsEnabled,

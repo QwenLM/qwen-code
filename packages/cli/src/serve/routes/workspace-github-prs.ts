@@ -15,6 +15,11 @@ import {
   type FetchGitHubPullRequestFilesResult,
 } from '@qwen-code/qwen-code-core';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { isValidSessionPrUrl } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  fetchPullRequestByReference,
+  pullRequestViewUrl,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { safeBody } from '../server/request-helpers.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
@@ -27,7 +32,28 @@ import {
 import { applyReadHeaders } from './workspace-file-read.js';
 
 const DEFAULT_CACHE_TTL_MS = 60_000;
+const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
+const HASH_PR_NUMBER_PATTERN = /^#([1-9]\d*)$/;
 const debugLogger = createDebugLogger('GITHUB_PRS');
+
+function parseResolvePrReference(rawRef: unknown): string | undefined {
+  if (typeof rawRef !== 'string') return undefined;
+  const trimmed = rawRef.trim();
+  if (!trimmed) return undefined;
+  if (BARE_PR_NUMBER_PATTERN.test(trimmed)) return trimmed;
+  const hashMatch = HASH_PR_NUMBER_PATTERN.exec(trimmed);
+  if (hashMatch?.[1]) {
+    const number = Number(hashMatch[1]);
+    return Number.isSafeInteger(number) && number > 0
+      ? String(number)
+      : undefined;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    const canonical = pullRequestViewUrl(trimmed);
+    return canonical && isValidSessionPrUrl(canonical) ? canonical : undefined;
+  }
+  return undefined;
+}
 
 function sanitizeMessage(message: string, workspaceCwd: string): string {
   return message.split(workspaceCwd).join('<workspace>');
@@ -216,6 +242,79 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           );
       }
     } catch (err) {
+      deps.sendBridgeError(res, err, { route });
+    }
+  });
+
+  app.get('/workspaces/:workspace/github/prs/resolve', async (req, res) => {
+    const route = 'GET /workspaces/:workspace/github/prs/resolve';
+    const runtime = resolveWorkspaceRuntimeFromParam(
+      deps.workspaceRegistry,
+      req,
+      res,
+    );
+    if (!runtime) return;
+    if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
+    try {
+      runtime.generationGuard?.assertOpen();
+    } catch (err) {
+      if (sendGenerationClosedError(res, err)) return;
+      deps.sendBridgeError(res, err, { route });
+      return;
+    }
+
+    const validatedRef = parseResolvePrReference(req.query['ref']);
+    if (!validatedRef) {
+      res.status(400).json({
+        errorKind: 'parse_error',
+        error: 'ref must be a positive PR number or http(s) pull request URL',
+        code: 'invalid_pr_reference',
+        status: 400,
+      });
+      return;
+    }
+
+    const cwd = await resolveSessionManagedGitCwdForRoute(
+      req,
+      res,
+      runtime,
+      route,
+      deps.sendBridgeError,
+    );
+    if (cwd === undefined) return;
+
+    applyReadHeaders(res);
+    try {
+      const resolved = await fetchPullRequestByReference(
+        cwd,
+        validatedRef,
+        runtime.env.effectiveEnv,
+      );
+      runtime.generationGuard?.assertOpen();
+      if (
+        resolved.status === 'pr' &&
+        Number.isSafeInteger(resolved.number) &&
+        resolved.number > 0 &&
+        isValidSessionPrUrl(resolved.url)
+      ) {
+        res.status(200).json({
+          v: 1,
+          workspaceCwd: runtime.workspaceCwd,
+          status: 'pr',
+          number: resolved.number,
+          url: resolved.url,
+          state: resolved.state,
+        });
+        return;
+      }
+      res.status(200).json({
+        v: 1,
+        workspaceCwd: runtime.workspaceCwd,
+        status: 'error',
+        reason: resolved.status === 'error' ? resolved.reason : 'failed',
+      });
+    } catch (err) {
+      if (sendGenerationClosedError(res, err)) return;
       deps.sendBridgeError(res, err, { route });
     }
   });

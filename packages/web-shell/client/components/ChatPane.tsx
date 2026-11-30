@@ -107,6 +107,10 @@ import { invokeSlashCommandHandler } from '../utils/slash-command-action';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import { buildGoalControlRequest } from '../utils/goalControlRequest';
 import {
+  executeDirectPrCommand,
+  isBuiltinPrCommand,
+} from '../utils/pr-command';
+import {
   useContextUsageControls,
   type RegisterContextUsageControls,
 } from '../hooks/useContextUsageControls';
@@ -1181,6 +1185,76 @@ export function ChatPane({
           return true;
         }
       }
+      const prCommandMatch = !planOperation
+        ? trimmed.match(/^\/pr(?:\s+(.*))?$/s)
+        : null;
+      if (
+        prCommandMatch &&
+        isBuiltinPrCommand(connectionRef.current.commands)
+      ) {
+        if (
+          shouldBlockComposerSubmit({
+            connectionStatus: connectionRef.current.status,
+            hasSession: Boolean(connectionRef.current.sessionId),
+          })
+        ) {
+          return false;
+        }
+        const targetSessionId = connectionRef.current.sessionId;
+        if (!targetSessionId) return false;
+        const targetWorkspaceCwd = connectionRef.current.workspaceCwd;
+        if (
+          connectionRef.current.sessionContext?.kind === 'standalone' ||
+          !targetWorkspaceCwd
+        ) {
+          onImageIngestionNotice?.(
+            'warning',
+            t('session.workspaceActionUnavailable'),
+          );
+          return true;
+        }
+        const owner = sessionOwnerGuard.capture();
+        const localCommandId = `local-command:echo:${randomUUID()}`;
+        beginLocalCommand(store, localCommandId);
+        if (
+          streamingStateRef.current === 'idle' &&
+          !sessionHasActivePromptRef.current
+        ) {
+          store.appendLocalUserMessage(text, undefined, {
+            source: 'local_command',
+            localCommandId,
+          });
+        }
+        void executeDirectPrCommand({
+          rawArgs: prCommandMatch[1] ?? '',
+          sessionId: targetSessionId,
+          clientId: connectionRef.current.clientId,
+          workspaceCwd: targetWorkspaceCwd,
+          client: workspace.client,
+          capabilities: workspace.capabilities,
+          bindSessionPr: actions.bindSessionPr,
+          t,
+        })
+          .then((result) => {
+            if (result.boundPrs && catalogOwnerCwd) {
+              sessionCatalogController.invalidateWorkspace(catalogOwnerCwd);
+            }
+            if (!owner.isCurrent()) return;
+            finishLocalCommand(store, localCommandId);
+            store.dispatch([
+              {
+                type: 'status',
+                promptId: localCommandId,
+                text: result.message,
+                clearActiveText: false,
+              },
+            ]);
+          })
+          .finally(() => {
+            finishLocalCommand(store, localCommandId);
+          });
+        return true;
+      }
       if (!planOperation && /^\/goal(?:\s|$)/i.test(trimmed)) {
         // The same guard App.tsx applies before any slash handling: a control
         // that cannot reach the daemon must leave the text in the composer
@@ -1452,6 +1526,8 @@ export function ChatPane({
       store,
       t,
       updateFailedPrompt,
+      workspace.capabilities,
+      workspace.client,
     ],
   );
 
