@@ -104,6 +104,20 @@ export const DASHSCOPE_RESPONSES_DIALECT: ResponsesWireDialect = Object.freeze({
 });
 
 /**
+ * Resolve the effective Responses endpoint baseUrl. An unset/empty `baseUrl`
+ * with `DASHSCOPE_PROXY_BASE_URL` configured routes to that proxy, so the wire
+ * dialect (DashScope shaping) and the request target stay aligned — sending
+ * DashScope-shaped payloads to the default OpenAI endpoint would be rejected.
+ * Without the proxy env, an unset baseUrl keeps the OpenAI default.
+ */
+export function resolveResponsesBaseUrl(baseUrl?: string): string | undefined {
+  if (!baseUrl) {
+    return getDashscopeProxyBaseUrl();
+  }
+  return baseUrl;
+}
+
+/**
  * Resolve the immutable `ResponsesWireDialect` for a target Responses `baseUrl`
  * (honoring `DASHSCOPE_PROXY_BASE_URL` via `isDashScopeProvider()`).
  *
@@ -113,12 +127,13 @@ export const DASHSCOPE_RESPONSES_DIALECT: ResponsesWireDialect = Object.freeze({
 export function resolveResponsesWireDialect(
   baseUrl?: string,
 ): ResponsesWireDialect {
-  if (!baseUrl && !getDashscopeProxyBaseUrl()) {
+  const effectiveBaseUrl = resolveResponsesBaseUrl(baseUrl);
+  if (!effectiveBaseUrl) {
     return OPENAI_RESPONSES_DIALECT;
   }
   return isDashScopeProvider({
     authType: AuthType.USE_OPENAI_RESPONSES,
-    baseUrl,
+    baseUrl: effectiveBaseUrl,
   })
     ? DASHSCOPE_RESPONSES_DIALECT
     : OPENAI_RESPONSES_DIALECT;

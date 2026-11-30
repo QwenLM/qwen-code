@@ -633,6 +633,55 @@ describe('ResponsesPipeline', () => {
     );
   });
 
+  it('routes an unset baseUrl to DASHSCOPE_PROXY_BASE_URL and keeps the DashScope dialect aligned with the endpoint', async () => {
+    vi.stubEnv('DASHSCOPE_PROXY_BASE_URL', 'https://proxy.example/v1');
+    const body = await sendBody(
+      pipe({
+        baseUrl: undefined,
+        model: 'qwen3.8-omni-flash',
+        modalities: { image: true, audio: true, video: true },
+      }),
+      {
+        model: 'qwen3.8-omni-flash',
+        contents: [
+          content('user', {
+            inlineData: { mimeType: 'video/mp4', data: 'YWJj' },
+          }),
+        ],
+      },
+    );
+    // The request target follows the proxy env, not the OpenAI default.
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      'https://proxy.example/v1/responses',
+    );
+    // The payload is shaped with the DashScope dialect (input_video retained),
+    // matching the proxy endpoint rather than the strict OpenAI descriptor.
+    expect(JSON.stringify(body.input)).toContain('input_video');
+  });
+
+  it('keeps the OpenAI default endpoint and dialect when no proxy env is configured', async () => {
+    vi.stubEnv('DASHSCOPE_PROXY_BASE_URL', undefined);
+    const body = await sendBody(
+      pipe({
+        baseUrl: undefined,
+        model: 'qwen3.8-omni-flash',
+        modalities: { image: true, audio: true, video: true },
+      }),
+      {
+        model: 'qwen3.8-omni-flash',
+        contents: [
+          content('user', {
+            inlineData: { mimeType: 'video/mp4', data: 'YWJj' },
+          }),
+        ],
+      },
+    );
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      'https://api.openai.com/v1/responses',
+    );
+    expect(JSON.stringify(body.input)).not.toContain('input_video');
+  });
+
   describe('reasoning request shape', () => {
     it.each([undefined, { effort: 'high' }])(
       'applies default below an existing raw override %j',

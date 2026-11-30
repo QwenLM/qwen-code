@@ -224,10 +224,24 @@ describe('Responses stable prefix caching', () => {
     expect(result.input.map((item) => item.type)).toEqual(
       request.input.map((item) => item.type),
     );
-    expect(result.input.at(-1)).toEqual({
+    // Tool-returned images are promoted to a trailing user message by default
+    // (splitToolMedia), so the promoted media turn follows the memory catalog;
+    // the cache boundary still anchors before both volatile tail items.
+    expect(result.input.at(-2)).toEqual({
       type: 'message',
       role: 'user',
       content: [{ type: 'input_text', text: 'memory catalog' }],
+    });
+    expect(result.input.at(-1)).toEqual({
+      type: 'message',
+      role: 'user',
+      content: [
+        {
+          type: 'input_text',
+          text: '(attached media from previous tool call)',
+        },
+        { type: 'input_image', image_url: 'data:image/png;base64,AA==' },
+      ],
     });
     expect(result.input[1]).toEqual(request.input[1]);
     expect(breakpoints(result).at(-1)?.itemIndex).toBe(3);

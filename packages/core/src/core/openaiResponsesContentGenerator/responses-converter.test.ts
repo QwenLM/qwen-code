@@ -409,7 +409,7 @@ describe('convertResponsesEventToGemini', () => {
     ]);
   });
 
-  it('returns null on output_item.done for summary-only OpenAI reasoning without encrypted_content', () => {
+  it('emits a signature-only part on output_item.done for summary-only OpenAI reasoning without encrypted_content', () => {
     const state = new ResponsesStreamState();
     expect(
       partsOf(

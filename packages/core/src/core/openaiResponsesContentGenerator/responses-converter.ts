@@ -711,8 +711,9 @@ export function convertResponsesEventToGemini(
         // status: 'completed', summary: [], content: [{ type: 'reasoning_text',
         // text }] }`. Capture the server item id whenever plaintext reasoning
         // content was returned or streamed via `response.reasoning_text.delta`
-        // (never for OpenAI `summary_text`-only items without
-        // encrypted_content).
+        // or `response.reasoning_summary_text.delta`. When the visible text
+        // already streamed, the done event emits only a replay signature so the
+        // summary is not duplicated by the full plaintext chain.
         const streamedChannel = state.consumeReasoningChannel(
           data.output_index,
           reasoningItem.id,
