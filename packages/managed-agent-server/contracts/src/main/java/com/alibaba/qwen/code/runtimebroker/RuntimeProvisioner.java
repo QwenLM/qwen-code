@@ -43,6 +43,11 @@ public interface RuntimeProvisioner extends AutoCloseable {
     public default void reserveResource(RuntimeBindingRecord binding) {
     }
 
+    /** Startup path for a claimed, unleased original whose admission is already fenced for drain. */
+    default RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+        return null;
+    }
+
     /**
      * Provisions with credentials the Broker created and persisted, so a
      * later Broker process can prove the same identity. The default ignores
