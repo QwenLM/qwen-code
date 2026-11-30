@@ -35,6 +35,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Delayed;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -47,6 +48,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -417,10 +419,67 @@ class HostedHarnessClientTest {
                         "workspaceId", "workspace", "actorKey", "a".repeat(64))));
     }
 
+    @Test
+    void packageReleaseReportsHttpFailureInBothClients() {
+        String preparation = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        Map<String, Object> scope = Map.of("tenantId", "tenant", "workspaceId", "workspace", "actorKey", "a".repeat(64));
+        server.createContext("/internal/hosted-harness/v1/managed-packages/" + preparation,
+                exchange -> sendControlPlaneSessionJson(exchange, 500, "{}"));
+
+        try (HostedHarnessClient client = newClient()) {
+            var synchronous = assertThrows(DaemonHttpException.class, () -> client.releaseManagedPackage(preparation, scope));
+            assertEquals(500, synchronous.getStatusCode());
+            var asynchronous = assertThrows(ExecutionException.class,
+                    () -> client.releaseManagedPackageAsync(preparation, scope).get(2, TimeUnit.SECONDS));
+            assertEquals(500, ((DaemonHttpException) asynchronous.getCause()).getStatusCode());
+        }
+    }
+
+    @Test
+    void asyncPackageReleaseCancelsAResponseWithAStalledBody() throws Exception {
+        String preparation = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        CountDownLatch startedBody = new CountDownLatch(1);
+        CountDownLatch releaseBody = new CountDownLatch(1);
+        stallResponseBody("/internal/hosted-harness/v1/managed-packages/" + preparation, 500, startedBody, releaseBody);
+        var transport = new RecordingHttpClient(HttpClient.newHttpClient(), new CopyOnWriteArrayList<>());
+        try (HostedHarnessClient client = HostedHarnessClient.builder()
+                .baseUri(baseUri)
+                .bearerToken("harness-token")
+                .capabilityDigest(DIGEST)
+                .heartbeatInterval(Duration.ZERO)
+                .httpClient(transport)
+                .build()) {
+            var release = client.releaseManagedPackageAsync(preparation,
+                    Map.of("tenantId", "tenant", "workspaceId", "workspace", "actorKey", "a".repeat(64)));
+            assertTrue(startedBody.await(2, TimeUnit.SECONDS));
+            // The get timeout allows scheduling overhead. It must be the release future that times out.
+            var failure = assertThrows(ExecutionException.class, () -> release.get(7, TimeUnit.SECONDS));
+            assertTrue(failure.getCause() instanceof TimeoutException);
+            var response = transport.lastAsyncRequest;
+            assertNotNull(response);
+            response.handle((ignored, error) -> null).get(1, TimeUnit.SECONDS);
+            assertTrue(response.isCompletedExceptionally());
+        } finally {
+            releaseBody.countDown();
+        }
+    }
+
     private void assertTimesOutWaitingForResponseBody(String path, int status,
             Consumer<HostedHarnessClient> request) {
         CountDownLatch startedBody = new CountDownLatch(1);
         CountDownLatch releaseBody = new CountDownLatch(1);
+        stallResponseBody(path, status, startedBody, releaseBody);
+        try (HostedHarnessClient client = newClient()) {
+            DaemonTransportException error = assertThrows(DaemonTransportException.class,
+                    () -> request.accept(client));
+            assertTrue(error.getCause() instanceof java.net.http.HttpTimeoutException);
+            assertEquals(0, startedBody.getCount());
+        } finally {
+            releaseBody.countDown();
+        }
+    }
+
+    private void stallResponseBody(String path, int status, CountDownLatch startedBody, CountDownLatch releaseBody) {
         server.createContext(path, exchange -> {
             try {
                 exchange.sendResponseHeaders(status, 0);
@@ -434,14 +493,6 @@ class HostedHarnessClientTest {
                 exchange.close();
             }
         });
-        try (HostedHarnessClient client = newClient()) {
-            DaemonTransportException error = assertThrows(DaemonTransportException.class,
-                    () -> request.accept(client));
-            assertTrue(error.getCause() instanceof java.net.http.HttpTimeoutException);
-            assertEquals(0, startedBody.getCount());
-        } finally {
-            releaseBody.countDown();
-        }
     }
 
     @Test
@@ -8228,6 +8279,7 @@ class HostedHarnessClientTest {
     private static final class RecordingHttpClient extends HttpClient {
         private final HttpClient delegate;
         private final List<String> sent;
+        private CompletableFuture<?> lastAsyncRequest;
 
         RecordingHttpClient(HttpClient delegate, List<String> sent) {
             this.delegate = delegate;
@@ -8280,7 +8332,9 @@ class HostedHarnessClientTest {
         @Override public <T> CompletableFuture<HttpResponse<T>> sendAsync(
                 HttpRequest request, HttpResponse.BodyHandler<T> handler) {
             sent.add(request.method() + " " + request.uri().getPath());
-            return delegate.sendAsync(request, handler);
+            var response = delegate.sendAsync(request, handler);
+            lastAsyncRequest = response;
+            return response;
         }
 
         @Override public <T> CompletableFuture<HttpResponse<T>> sendAsync(
