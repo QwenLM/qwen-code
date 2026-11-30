@@ -20368,12 +20368,12 @@ describe('App read-only local commands mid-turn', () => {
     expect(mockStore.appendLocalUserMessage).not.toHaveBeenCalled();
   });
 
-  it('does not intercept /pr when shadowed by a custom project command', async () => {
+  it('does not intercept /pr when shadowed by a custom skill-dir command', async () => {
     mockConnection.commands = [
       {
         name: 'pr',
         description: 'Custom PR workflow',
-        source: 'project-command',
+        source: 'skill-dir-command',
       },
     ];
     renderApp({});
@@ -20389,6 +20389,39 @@ describe('App read-only local commands mid-turn', () => {
       '/pr 42',
       expect.anything(),
     );
+  });
+
+  it('refuses /pr with attachments so images are not silently discarded', async () => {
+    const updateSessionMetadata = vi.fn();
+    mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
+      getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
+      getSessionTurnIndexPage: mockWorkspace.client.getSessionTurnIndexPage,
+      workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+      workspaceSkills: mockWorkspaceActions.loadSkillsStatus,
+      workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: '/tmp/project',
+        available: true,
+        pullRequests: [],
+      }),
+      workspaceGitHubResolvePullRequest: vi.fn(),
+      updateSessionMetadata,
+    }));
+
+    renderApp({});
+    await flush();
+
+    let accepted: boolean | void;
+    await act(async () => {
+      accepted = testState.latestChatEditorProps?.onSubmit('/pr 16865', [
+        { data: 'abc', mimeType: 'image/png', name: 'shot.png' },
+      ]);
+      await flush();
+    });
+
+    expect(accepted).toBe(false);
+    expect(updateSessionMetadata).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
   });
 
   it('forwards /pr to the daemon prompt path in standalone and Live sessions without blocking or mutating workspace metadata', async () => {

@@ -28596,6 +28596,41 @@ describe('createServeApp', () => {
           source: 'create',
         });
         expect(res.body.prs).toMatchObject([{ number: 7, source: 'create' }]);
+        expect(res.body.prsUnreadable).toBeUndefined();
+      } finally {
+        await fsp.rm(sidecarPath, { force: true });
+      }
+    });
+
+    it('sets prsUnreadable on GET /session/:id/status when the PR sidecar is corrupt and no live bindings exist', async () => {
+      const sessionId = 's-pr-hydrate-corrupt';
+      const service = new SessionService(WS_BOUND);
+      const sidecarPath = service.getPrSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      await fsp.mkdir(path.dirname(sidecarPath), { recursive: true });
+      await fsp.writeFile(sidecarPath, '{not valid json', 'utf8');
+      const liveSummary: BridgeSessionSummary = {
+        sessionId,
+        workspaceCwd: WS_BOUND,
+        createdAt: '2026-05-17T12:00:00.000Z',
+        clientCount: 1,
+        hasActivePrompt: false,
+      };
+      const bridge = fakeBridge({ summaryImpl: () => liveSummary });
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge },
+      );
+      try {
+        const res = await request(app)
+          .get(`/session/${sessionId}/status`)
+          .set('Host', `127.0.0.1:${baseOpts.port}`);
+        expect(res.status).toBe(200);
+        expect(res.body.prsUnreadable).toBe(true);
+        expect(res.body.prs).toBeUndefined();
       } finally {
         await fsp.rm(sidecarPath, { force: true });
       }

@@ -41,13 +41,25 @@ describe('isBuiltinPrCommand & canRunDirectPrCommand', () => {
     ).toBe(true);
   });
 
-  it('returns false when a custom/user/project/extension command shadows /pr', () => {
-    for (const source of [
-      'project-command',
-      'user-command',
-      'extension-command',
-      'skill',
-    ] as const) {
+  it('returns false when a real non-builtin command source shadows /pr', () => {
+    // Mirrors packages/cli/src/ui/commands/types.ts CommandSource union.
+    type RealCommandSource =
+      | 'builtin-command'
+      | 'bundled-skill'
+      | 'skill-dir-command'
+      | 'plugin-command'
+      | 'mcp-prompt'
+      | 'workflow-command';
+    const shadowing: ReadonlyArray<
+      Exclude<RealCommandSource, 'builtin-command'>
+    > = [
+      'skill-dir-command',
+      'plugin-command',
+      'bundled-skill',
+      'mcp-prompt',
+      'workflow-command',
+    ];
+    for (const source of shadowing) {
       expect(isBuiltinPrCommand([{ name: 'pr', source }])).toBe(false);
     }
   });
@@ -87,7 +99,7 @@ describe('isBuiltinPrCommand & canRunDirectPrCommand', () => {
       canRunDirectPrCommand({
         sessionContextKind: 'workspace',
         workspaceCwd: '/work/repo',
-        commands: [{ name: 'pr', source: 'project-command' }],
+        commands: [{ name: 'pr', source: 'skill-dir-command' }],
       }),
     ).toBe(false);
   });
@@ -123,6 +135,11 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
       number: 7,
       url: 'https://ghe.internal:8443/org/repo/pull/7',
     });
+    expect(parsePrCommandInput('https://github.com/o/r/pull/042')).toEqual({
+      kind: 'url',
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+    });
   });
 
   it('canonicalizes session PR URLs case-insensitively across origin and path (matching core)', () => {
@@ -145,10 +162,7 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
     'https://github.com/o/r/PULL/42',
     'https://github.com/o/r/issues/42',
     'https://github.com/o/r/pull/0',
-    'https://github.com/o/r/pull/042',
-    'https://github.com/a/../o/r/pull/42',
     'https://github.com/o%2Fr/x/pull/42',
-    'https://github.com/o/r/pull/42\\evil',
     'file:///o/r/pull/42',
   ])('rejects invalid input: %s', (bad) => {
     expect(parsePrCommandInput(bad)).toEqual({ kind: 'invalid' });
@@ -276,6 +290,23 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(resErr.message).toBe(
+      'Could not read the PR bindings for this session.\nUsage: /pr <number | url>',
+    );
+
+    const corrupt = createHarness();
+    corrupt.sessionStatus.mockResolvedValueOnce({
+      sessionId: 'sess-1',
+      prsUnreadable: true,
+    });
+    const resCorrupt = await executeDirectPrCommand({
+      rawArgs: '',
+      sessionId: 'sess-1',
+      workspaceCwd: '/work/repo',
+      client: corrupt.client,
+      capabilities: corrupt.capabilities,
+      t,
+    });
+    expect(resCorrupt.message).toBe(
       'Could not read the PR bindings for this session.\nUsage: /pr <number | url>',
     );
   });
@@ -476,6 +507,53 @@ describe('executeDirectPrCommand', () => {
       'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.',
     );
     expect(h.updateSessionMetadata).not.toHaveBeenCalled();
+  });
+
+  it('handles thrown DaemonHttpError from resolve differently for URL fallback vs bare number', async () => {
+    const h = createHarness();
+    h.workspaceGitHubResolvePullRequest
+      .mockRejectedValueOnce(
+        new DaemonHttpError(503, { code: 'gh_unavailable' }, 'service down'),
+      )
+      .mockRejectedValueOnce(
+        new DaemonHttpError(503, { code: 'gh_unavailable' }, 'service down'),
+      );
+
+    const urlRes = await executeDirectPrCommand({
+      rawArgs: 'https://github.com/o/r/pull/91.diff',
+      sessionId: 'sess-1',
+      workspaceCwd: '/work/repo',
+      client: h.client,
+      capabilities: h.capabilities,
+      t,
+    });
+    expect(h.updateSessionMetadata).toHaveBeenCalledWith(
+      'sess-1',
+      {
+        pr: {
+          number: 91,
+          url: 'https://github.com/o/r/pull/91',
+        },
+      },
+      undefined,
+    );
+    expect(urlRes.message).toBe(
+      'Bound PR #91 to this session: https://github.com/o/r/pull/91',
+    );
+
+    h.updateSessionMetadata.mockClear();
+    const numRes = await executeDirectPrCommand({
+      rawArgs: '91',
+      sessionId: 'sess-1',
+      workspaceCwd: '/work/repo',
+      client: h.client,
+      capabilities: h.capabilities,
+      t,
+    });
+    expect(h.updateSessionMetadata).not.toHaveBeenCalled();
+    expect(numRes.message).toBe(
+      'Could not resolve PR #91 via gh. Pass the full PR URL instead.',
+    );
   });
 
   it('supports older daemons without workspace_github_pr_resolve (URL bind, open-PR match, and DaemonHttpError gh-unavailable)', async () => {

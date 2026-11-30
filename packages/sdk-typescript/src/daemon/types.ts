@@ -1990,6 +1990,12 @@ export interface DaemonSessionSummary {
   /** Present when GitHub PRs have been bound to the session (last = latest). */
   prs?: DaemonSessionPrInfo[];
   /**
+   * True on `GET /session/:id/status` when the persisted PR sidecar is corrupt
+   * or unreadable and no live in-memory bindings are present, so callers can
+   * distinguish unreadable bindings from an authoritative empty list.
+   */
+  prsUnreadable?: boolean;
+  /**
    * Session artifact count, present when non-zero. Live sessions carry the
    * live public count; there, absent means ZERO — the in-memory store is
    * authoritative, and the list merge drops a stale sidecar-derived count

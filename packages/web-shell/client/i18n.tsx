@@ -3175,6 +3175,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'prCommand.bindFailedWithMessage': (v) =>
     `Failed to bind PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
   'prCommand.readFailed': 'Could not read the PR bindings for this session.',
+  'prCommand.attachmentsUnsupported': 'Remove attachments before /pr.',
   'local.agents': 'Manage subagents',
   'local.bug': 'Submit a bug report',
   'local.compress': 'Compress the context into a summary',

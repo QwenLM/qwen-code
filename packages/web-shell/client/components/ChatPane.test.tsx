@@ -5341,10 +5341,29 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
       expect(appendLocalUserMessage).not.toHaveBeenCalled();
     });
 
+    it('refuses /pr with attachments and preserves the draft without writing metadata', async () => {
+      const onError = vi.fn();
+      render({ onError });
+      let accepted: boolean | undefined;
+      await act(async () => {
+        accepted = latestOnSubmit?.('/pr 16865', [
+          { data: 'abc', mimeType: 'image/png', name: 'shot.png' },
+        ]);
+      });
+
+      expect(accepted).toBe(false);
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Remove attachments before /pr.' }),
+        'Remove attachments before /pr.',
+      );
+      expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
+      expect(enqueuePrompt).not.toHaveBeenCalled();
+    });
+
     it('falls through when a custom command shadows /pr or in standalone/Live sessions', async () => {
       streamingStateValue = 'responding';
       connectionState.commands = [
-        { name: 'pr', description: 'Custom', source: 'project-command' },
+        { name: 'pr', description: 'Custom', source: 'skill-dir-command' },
       ];
 
       render();

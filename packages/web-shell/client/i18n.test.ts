@@ -1314,6 +1314,7 @@ const PR_COMMAND_MESSAGE_KEYS = [
   'prCommand.bindFailed',
   'prCommand.bindFailedWithMessage',
   'prCommand.readFailed',
+  'prCommand.attachmentsUnsupported',
 ] as const;
 
 describe('direct /pr command catalog parity', () => {

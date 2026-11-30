@@ -55,6 +55,7 @@ import {
   clearWorktreeSession,
   writeWorktreeSession,
   readSessionPrs,
+  readSessionPrsDetailed,
   toSessionPrInfo,
   upsertSessionPr,
   isSessionPrRole,
@@ -7950,15 +7951,20 @@ export function registerSessionRoutes(
         // so hydrate the persisted binding history before reading the summary;
         // seedSessionPrs no-ops when bindings already exist, so live state is
         // never clobbered. Best-effort: an unreadable sidecar omits bindings.
+        let prsUnreadable = false;
         try {
-          const hydratedPrs = await readSessionPrs(
+          const sidecar = await readSessionPrsDetailed(
             service.getPrSessionPathForArchiveState(sessionId, 'active'),
           );
-          if (hydratedPrs && hydratedPrs.length > 0) {
-            runtime.bridge.seedSessionPrs?.(sessionId, hydratedPrs);
+          if (sidecar.status === 'ok' && sidecar.prs.length > 0) {
+            runtime.bridge.seedSessionPrs?.(sessionId, sidecar.prs);
+          } else if (sidecar.status === 'invalid') {
+            prsUnreadable = true;
           }
         } catch {
-          // An unreadable sidecar omits the bindings, not the summary.
+          // An unreadable sidecar omits the bindings, not the summary, and
+          // signals callers that bindings could not be read.
+          prsUnreadable = true;
         }
         const summary = { ...runtime.bridge.getSessionSummary(sessionId) };
         try {
@@ -7973,8 +7979,10 @@ export function registerSessionRoutes(
           summary.lastUserPromptAt = undefined;
         }
         runtime.generationGuard?.assertOpen();
+        const hasLivePrs = Boolean(summary.prs && summary.prs.length > 0);
         res.status(200).json({
           ...summary,
+          ...(prsUnreadable && !hasLivePrs ? { prsUnreadable: true } : {}),
           ...(runtime.bridge.retireSessionIfIdle
             ? {
                 sessionId,

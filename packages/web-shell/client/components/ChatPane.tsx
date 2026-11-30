@@ -1204,6 +1204,15 @@ export function ChatPane({
         ) {
           return false;
         }
+        if (
+          (images?.length ?? 0) > 0 ||
+          (files?.length ?? 0) > 0 ||
+          (metadata?.inputAnnotations?.length ?? 0) > 0
+        ) {
+          const message = t('prCommand.attachmentsUnsupported');
+          reportError(new Error(message), message);
+          return false;
+        }
         const targetSessionId = connectionRef.current.sessionId;
         const targetWorkspaceCwd = connectionRef.current.workspaceCwd;
         if (!targetSessionId || !targetWorkspaceCwd) return false;

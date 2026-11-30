@@ -14,7 +14,7 @@ import type { DaemonCommandInfo } from '../daemon/session/types';
 const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
 const HASH_PR_NUMBER_PATTERN = /^#([1-9]\d*)$/;
 const PR_URL_PATH =
-  /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)(?:\/|\.diff$|\.patch$|$)/;
+  /^\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:\/|\.diff$|\.patch$|$)/;
 const SESSION_PR_URL_MAX_LENGTH = 2048;
 
 export type ParsedPrCommandInput =
@@ -96,13 +96,14 @@ function hasControlCharacters(value: string): boolean {
 }
 
 /**
- * Mirrors core `pullRequestViewUrl` + `isValidSessionPrUrl` without importing
- * Node-bound core modules into the browser bundle.
+ * Single browser-safe mirror of core `pullRequestViewUrl` + `isValidSessionPrUrl`
+ * (core's module pulls `node:fs` into the client bundle). Shared by `/pr` and
+ * `BindSessionPrDialog`.
  */
 export function canonicalPrUrl(
   raw: string,
 ): { number: number; url: string } | undefined {
-  if (!raw || raw.includes('\\') || hasControlCharacters(raw)) return undefined;
+  if (!raw || hasControlCharacters(raw)) return undefined;
   let parsed: URL;
   try {
     parsed = new URL(raw);
@@ -115,12 +116,12 @@ export function canonicalPrUrl(
   if (!parsed.host) return undefined;
 
   const match = PR_URL_PATH.exec(parsed.pathname);
-  if (!match) return undefined;
-  const [, owner, repo, numStr] = match;
+  const number = match ? Number(match[3]) : Number.NaN;
+  if (!match || !Number.isSafeInteger(number) || number < 1) return undefined;
+  const [, owner, repo] = match;
   if (
     !owner ||
     !repo ||
-    !numStr ||
     owner === '.' ||
     owner === '..' ||
     repo === '.' ||
@@ -128,32 +129,6 @@ export function canonicalPrUrl(
   ) {
     return undefined;
   }
-
-  // Reject dot-segments, percent-encoded path chars, or case-mismatched /PULL/
-  // that `new URL` would normalize or accept before matching.
-  const schemeEnd = raw.indexOf('://');
-  if (schemeEnd === -1) return undefined;
-  const pathStart = raw.indexOf('/', schemeEnd + 3);
-  if (pathStart === -1) return undefined;
-  const queryOrHash = raw.slice(pathStart).search(/[?#]/);
-  const rawPath =
-    queryOrHash === -1
-      ? raw.slice(pathStart)
-      : raw.slice(pathStart, pathStart + queryOrHash);
-  const expectedPrefix = `/${owner}/${repo}/pull/${numStr}`;
-  if (!rawPath.startsWith(expectedPrefix)) return undefined;
-  const tail = rawPath.slice(expectedPrefix.length);
-  if (
-    tail !== '' &&
-    !tail.startsWith('/') &&
-    tail !== '.diff' &&
-    tail !== '.patch'
-  ) {
-    return undefined;
-  }
-
-  const number = Number(numStr);
-  if (!Number.isSafeInteger(number) || number <= 0) return undefined;
 
   const url = `${parsed.protocol}//${parsed.host}/${owner}/${repo}/pull/${number}`;
   if (url.length > SESSION_PR_URL_MAX_LENGTH) return undefined;
@@ -236,6 +211,11 @@ export async function executeDirectPrCommand(
   if (parsed.kind === 'list') {
     try {
       const status = await client.sessionStatus(sessionId, clientId);
+      if (status.prsUnreadable) {
+        return {
+          message: `${t('prCommand.readFailed')}\n${t('prCommand.usage')}`,
+        };
+      }
       return { message: formatPrListMessage(status.prs ?? [], t) };
     } catch {
       return {

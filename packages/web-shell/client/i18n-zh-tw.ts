@@ -2976,6 +2976,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'prCommand.bindFailedWithMessage': (v) =>
     `綁定 PR #${v?.number ?? ''} 失敗：${v?.message ?? ''}`,
   'prCommand.readFailed': '無法讀取本會話的 PR 綁定。',
+  'prCommand.attachmentsUnsupported': '使用 /pr 前請先移除附件。',
   'local.agents': '管理智慧體',
   'local.bug': '提交錯誤報告',
   'local.compress': '將上下文壓縮為摘要',

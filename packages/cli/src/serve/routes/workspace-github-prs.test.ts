@@ -1433,7 +1433,7 @@ describe('workspace GitHub PR routes — caching', () => {
       try {
         fs.writeFileSync(
           path.join(tmpConfigDir, 'hosts.yml'),
-          'ghe.hosts-file.example:\n    user: alice\n',
+          'ghe.hosts-file.example:\n    user: alice\nghe.hosts-file.example:8443:\n    user: bob\n',
         );
         fetchPullRequestByReferenceMock
           .mockResolvedValueOnce({
@@ -1447,6 +1447,12 @@ describe('workspace GitHub PR routes — caching', () => {
             number: 12,
             url: 'https://ghe.hosts-file.example/o/r/pull/12',
             state: 'merged',
+          })
+          .mockResolvedValueOnce({
+            status: 'pr',
+            number: 14,
+            url: 'https://ghe.hosts-file.example:8443/o/r/pull/14',
+            state: 'open',
           })
           .mockResolvedValueOnce({
             status: 'pr',
@@ -1482,20 +1488,53 @@ describe('workspace GitHub PR routes — caching', () => {
         expect(viaHostsFile.status).toBe(200);
         expect(viaHostsFile.body.number).toBe(12);
 
+        const viaHostsPort = await request(app)
+          .get('/workspaces/primary/github/prs/resolve')
+          .query({ ref: 'https://ghe.hosts-file.example:8443/o/r/pull/14' });
+        expect(viaHostsPort.status).toBe(200);
+        expect(viaHostsPort.body.number).toBe(14);
+
         const viaRemote = await request(app)
           .get('/workspaces/primary/github/prs/resolve')
           .query({ ref: 'https://ghe.remote.example/o/r/pull/13' });
         expect(viaRemote.status).toBe(200);
         expect(viaRemote.body.number).toBe(13);
 
-        const wrongPort = await request(app)
-          .get('/workspaces/primary/github/prs/resolve')
-          .query({ ref: 'https://ghe.env.example:9999/o/r/pull/11' });
-        expect(wrongPort.status).toBe(400);
-        expect(wrongPort.body.code).toBe('invalid_pr_reference');
-        expect(fetchPullRequestByReferenceMock).toHaveBeenCalledTimes(3);
+        for (const badPortUrl of [
+          'https://ghe.env.example:9999/o/r/pull/11',
+          'https://ghe.hosts-file.example:9999/o/r/pull/14',
+        ]) {
+          const wrongPort = await request(app)
+            .get('/workspaces/primary/github/prs/resolve')
+            .query({ ref: badPortUrl });
+          expect(wrongPort.status).toBe(400);
+          expect(wrongPort.body.code).toBe('invalid_pr_reference');
+        }
+        expect(fetchPullRequestByReferenceMock).toHaveBeenCalledTimes(4);
       } finally {
         fs.rmSync(tmpConfigDir, { recursive: true, force: true });
+      }
+    });
+
+    it('inherits process.env GH_HOST when runtime.env.effectiveEnv is undefined', async () => {
+      const prevGhHost = process.env['GH_HOST'];
+      process.env['GH_HOST'] = 'ghe.nohost.example';
+      try {
+        fetchPullRequestByReferenceMock.mockResolvedValueOnce({
+          status: 'pr',
+          number: 21,
+          url: 'https://ghe.nohost.example/o/r/pull/21',
+          state: 'open',
+        });
+        const app = mount();
+        const res = await request(app)
+          .get('/workspaces/primary/github/prs/resolve')
+          .query({ ref: 'https://ghe.nohost.example/o/r/pull/21' });
+        expect(res.status).toBe(200);
+        expect(res.body.number).toBe(21);
+      } finally {
+        if (prevGhHost === undefined) delete process.env['GH_HOST'];
+        else process.env['GH_HOST'] = prevGhHost;
       }
     });
 

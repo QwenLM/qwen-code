@@ -22614,6 +22614,14 @@ export function App({
               commands: connectionRef.current.commands,
             })
           ) {
+            if (
+              (images?.length ?? 0) > 0 ||
+              (files?.length ?? 0) > 0 ||
+              (metadata?.inputAnnotations?.length ?? 0) > 0
+            ) {
+              pushToast('error', t('prCommand.attachmentsUnsupported'));
+              return false;
+            }
             if (!requireActiveSessionForLocalCommand()) return false;
             const targetSessionId = connectionRef.current.sessionId;
             const targetWorkspaceCwd =

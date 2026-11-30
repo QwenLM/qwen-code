@@ -15,6 +15,7 @@ import {
   fetchPullRequestByReference,
   fetchRemoteWebUrl,
   getDefaultBranch,
+  ghEnv,
   pullRequestViewUrl,
   type FetchGitHubPullRequestFilesResult,
   type FetchGitHubPullRequestsResult,
@@ -89,12 +90,15 @@ async function isAllowedResolvePrHost(
   env: Readonly<Record<string, string | undefined>> | undefined,
 ): Promise<boolean> {
   if (host === 'github.com') return true;
+  const source = ghEnv(env);
   const ghHost =
-    typeof env?.['GH_HOST'] === 'string'
-      ? normalizeConfiguredHost(env['GH_HOST'])
+    typeof source['GH_HOST'] === 'string'
+      ? normalizeConfiguredHost(source['GH_HOST'])
       : undefined;
   if (ghHost && ghHost === host) return true;
-  if (env && readGhConfiguredHosts(env).has(host)) return true;
+  if (readGhConfiguredHosts(source, undefined, { keepPort: true }).has(host)) {
+    return true;
+  }
   try {
     const remoteWebUrl = await fetchRemoteWebUrl(cwd, env);
     if (remoteWebUrl) {

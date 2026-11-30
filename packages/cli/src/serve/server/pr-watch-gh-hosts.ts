@@ -48,6 +48,7 @@ export function ghConfigDir(
 export function readGhConfiguredHosts(
   env: Readonly<Record<string, string | undefined>>,
   log: (message: string) => void = () => {},
+  options?: { keepPort?: boolean },
 ): ReadonlySet<string> {
   const dir = ghConfigDir(env);
   if (!dir) return new Set();
@@ -116,8 +117,16 @@ export function readGhConfiguredHosts(
   const hosts = new Set<string>();
   for (const key of Object.keys(parsed)) {
     if (!HOSTNAME_RE.test(key)) continue;
-    const withoutPort = key.replace(/:\d+$/, '');
-    hosts.add(normalizeWatchHost(withoutPort));
+    if (options?.keepPort) {
+      try {
+        hosts.add(normalizeWatchHost(new URL(`https://${key}`).host));
+      } catch {
+        hosts.add(normalizeWatchHost(key));
+      }
+    } else {
+      const withoutPort = key.replace(/:\d+$/, '');
+      hosts.add(normalizeWatchHost(withoutPort));
+    }
   }
   return hosts;
 }

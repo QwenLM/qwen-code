@@ -42,7 +42,7 @@
 - **接口路径：** `GET /workspaces/:workspace/github/prs/resolve?ref=<number | url>[&cwd=<path>][&sessionId=<id>]`
 - **路由归属：** `selected-runtime`（workspace 级只读路由）。
 - **信任与运行时边界：** 通过 `resolveWorkspaceRuntimeFromParam` 与 `requireTrustedWorkspaceRuntime` 解析目标运行时，并在异步执行前后校验 `runtime.generationGuard?.assertOpen()`。对未知、未信任、歧义、启动中、排空中或已移除的 workspace 严格 fail-closed，绝不回落到 primary runtime。
-- **输入校验与主机白名单：** 要求 `ref` 为单个非空字符串，仅接受正整数（`/^[1-9]\d{0,8}$/`）、`#<正安全整数>`（规范化为纯数字字符串），或经 `pullRequestViewUrl(ref)` 规范化且通过 `isValidSessionPrUrl(canonical)` 校验的 `http(s)` PR URL。对于 URL 引用，进一步校验主机名必须为 `github.com`，或已通过 `runtime.env.effectiveEnv` 中的 `GH_HOST`、`gh` 的 `hosts.yml`（`readGhConfiguredHosts`）或当前仓库的 git remote（`fetchRemoteWebUrl`）配置。任何非法语法或未配置主机（包括 `--help` 类参数注入、前导零、云元数据 IP、重复 query 参数）均在拉起 `gh` 之前返回 HTTP `400`（`code: 'invalid_pr_reference'`）。
+- **输入校验与主机白名单：** 要求 `ref` 为单个非空字符串，仅接受正整数（`/^[1-9]\d{0,8}$/`）、`#<正安全整数>`（规范化为纯数字字符串），或经 `pullRequestViewUrl(ref)` 规范化且通过 `isValidSessionPrUrl(canonical)` 校验的 `http(s)` PR URL。对于 URL 引用，进一步校验主机（含显式端口，精确匹配）必须为 `github.com`，或已通过 `ghEnv(runtime.env.effectiveEnv)` 中的 `GH_HOST`、`gh` 的 `hosts.yml`（`readGhConfiguredHosts(..., { keepPort: true })`）或当前仓库的 git remote（`fetchRemoteWebUrl`）配置。任何非法语法或未配置主机/端口（包括 `--help` 类参数注入、前导零、云元数据 IP、`github.com:8443` 类非默认端口、重复 query 参数）均在拉起 `gh` 之前返回 HTTP `400`（`code: 'invalid_pr_reference'`）。
 - **Worktree 目录解析：** 复用 `resolveSessionManagedGitCwdForRoute`（与 `GET /workspaces/:workspace/github/prs/:number/files` 一致），确保运行在托管 git worktree 中的会话按 worktree 仓库解析纯数字 PR。
 - **响应格式（`200 OK`）：**
   - 解析成功：`{ v: 1, workspaceCwd, status: 'pr', number, url, state }`（再次校验 `number` 为正安全整数且 `url` 满足 `isValidSessionPrUrl`）。

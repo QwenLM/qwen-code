@@ -376,6 +376,7 @@ export const RU_PART4: Record<
   'prCommand.bindFailedWithMessage': (v) =>
     `Не удалось привязать PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
   'prCommand.readFailed': 'Не удалось прочитать привязки PR этой сессии.',
+  'prCommand.attachmentsUnsupported': 'Уберите вложения перед /pr.',
   'local.agents': 'Управлять субагентами',
   'local.bug': 'Отправить отчёт об ошибке',
   'local.compress': 'Сжать контекст в сводку',
