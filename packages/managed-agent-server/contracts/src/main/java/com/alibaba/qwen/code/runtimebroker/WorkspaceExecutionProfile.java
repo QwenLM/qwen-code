@@ -95,8 +95,12 @@ public final class WorkspaceExecutionProfile {
                         .equals(request.getProvisionerKind())
                 && request.isManagedContext()
                 && admitsExternalWorkspaceDigest(request.getScope().getCapabilityDigest())
-                && admitsIsolationClass(request.getScope().getIsolationClass())
-                && request.getIsolationKey() != null && !request.getIsolationKey().trim().isEmpty()
+                && (("session".equals(request.getScope().getIsolationClass())
+                        && request.getIsolationKey() != null
+                        && !request.getIsolationKey().trim().isEmpty())
+                        || ("workspace".equals(request.getScope().getIsolationClass())
+                                && request.getIsolationKey() == null
+                                && CAPABILITY_DIGEST.equals(request.getScope().getCapabilityDigest())))
                 && request.getScope().getWorkspaceId().equals(request.getStorageId());
     }
 

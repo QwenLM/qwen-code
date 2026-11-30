@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs from 'node:fs';
 import {
   SessionIdCaseConflictError,
   SessionService,
@@ -33,6 +32,7 @@ import {
 } from '../scheduled-task-session-lifecycle.js';
 import {
   acquireWorktreeCleanupLock,
+  areWorktreeSidecarsAbsent,
   executeWorktreeCleanup,
   logWorktreeCleanupPreserve,
   preclassifyWorktreeCleanup,
@@ -422,6 +422,7 @@ async function reconcileSessionArchiveState(params: {
       sessionId,
       action === 'archive' ? 'archived' : 'active',
       isSessionLive,
+      service.getWorktreeRoot?.(),
     );
   } catch (error) {
     errors.push(error);
@@ -577,26 +578,6 @@ export function sessionLiveOnBridge(
   return false;
 }
 
-async function prepareWorktreeCleanup(
-  service: SessionService,
-  sessionId: string,
-  runtimeWorkspaceCwd?: string,
-) {
-  const activeSidecarPath = service.getWorktreeSessionPath(sessionId);
-  const archivedSidecarPath = service.getWorktreeSessionPathForArchiveState(
-    sessionId,
-    'archived',
-  );
-  if (
-    !fs.existsSync(activeSidecarPath) &&
-    (archivedSidecarPath === activeSidecarPath ||
-      !fs.existsSync(archivedSidecarPath))
-  ) {
-    return undefined;
-  }
-  return preclassifyWorktreeCleanup(service, sessionId, runtimeWorkspaceCwd);
-}
-
 export async function deleteDaemonSessions(params: {
   sessionIds: string[];
   service: SessionService;
@@ -655,22 +636,14 @@ export async function deleteDaemonSessions(params: {
     // an awaited pre-read here reshuffles which sibling reaches
     // `runExclusiveMany` first and made the gate-race test
     // non-deterministic (#11024).
-    const activeSidecarPath = service.getWorktreeSessionPath(sessionId);
-    const archivedSidecarPath = service.getWorktreeSessionPathForArchiveState(
-      sessionId,
-      'archived',
-    );
-    if (
-      !fs.existsSync(activeSidecarPath) &&
-      (archivedSidecarPath === activeSidecarPath ||
-        !fs.existsSync(archivedSidecarPath))
-    ) {
+    if (areWorktreeSidecarsAbsent(service, sessionId)) {
       return coordinator.runExclusiveMany([sessionId], mutateSession);
     }
-    const cleanupPlan = await prepareWorktreeCleanup(
+    const cleanupPlan = await preclassifyWorktreeCleanup(
       service,
       sessionId,
       runtimeWorkspaceCwd,
+      { worktreeRoot: service.getWorktreeRoot?.() },
     );
     if (!cleanupPlan) {
       return coordinator.runExclusiveMany([sessionId], mutateSession);
@@ -879,10 +852,13 @@ export async function assertSessionLoadable(
   workspaceCwd: string,
   sessionId: string,
   runtimeBaseDir?: string,
-  options: { allowActiveConflict?: boolean } = {},
+  options: { allowActiveConflict?: boolean; worktreeRoot?: string } = {},
 ): Promise<SessionLocation> {
   const service = new SessionService(workspaceCwd, {
     runtimeBaseDir,
+    ...(options.worktreeRoot !== undefined
+      ? { worktreeRoot: options.worktreeRoot }
+      : {}),
   });
   const location = await service.getSessionLocation(sessionId);
   if (location === 'archived') {
@@ -928,9 +904,11 @@ export async function assertSessionRestorable(
   sessionId: string,
   requestedSessionId: string,
   runtimeBaseDir?: string,
+  worktreeRoot?: string,
 ): Promise<SessionLocation> {
   const location = await new SessionService(workspaceCwd, {
     runtimeBaseDir,
+    ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
   }).getSessionLocation(sessionId);
   if (location === 'archived') {
     throw new SessionArchivedError(sessionId);
@@ -948,9 +926,11 @@ export async function assertSessionArchived(
   workspaceCwd: string,
   sessionId: string,
   runtimeBaseDir?: string,
+  worktreeRoot?: string,
 ): Promise<void> {
   const location = await new SessionService(workspaceCwd, {
     runtimeBaseDir,
+    ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
   }).getSessionLocation(sessionId);
   if (location === 'active') {
     throw new SessionNotArchivedError(sessionId);
