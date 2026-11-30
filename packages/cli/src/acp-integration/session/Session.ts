@@ -7394,6 +7394,16 @@ export class Session implements SessionContext {
             const delegatedPromptSource = readPromptSource(
               promptMetadata?.[DAEMON_PROMPT_SOURCE_META_KEY],
             );
+            // Whether a person typed these text blocks into this session, so
+            // the request sent from them is marked for compaction (#9455). A
+            // model-only prompt and a runtime Goal continuation are written by
+            // code. A prompt another session delegated was not typed into this
+            // one, and this session cannot tell a person's `/send` from a
+            // model's `create_sub_session` call.
+            const personTypedPrompt =
+              modelPrompt === undefined &&
+              goalTurn?.origin !== 'runtime' &&
+              delegatedPromptSource === undefined;
             const checkDelegatedPrompt =
               delegatedPromptSource !== undefined &&
               this.settings.merged.enableDelegatedPromptHooks === true;
@@ -7636,6 +7646,7 @@ export class Session implements SessionContext {
                   pendingSend.signal,
                   onFullTurnModel,
                   shouldRecordSlashCommand,
+                  { markTyped: personTypedPrompt },
                 );
               } catch (error) {
                 logConversationFinishedEvent(
@@ -7669,15 +7680,7 @@ export class Session implements SessionContext {
                 pendingSend.signal,
                 {
                   promptLast: true,
-                  // A model-only prompt and a runtime Goal continuation are
-                  // written by code, not by the person. A prompt another
-                  // session delegated was not typed into this one, and this
-                  // session cannot tell a person's `/send` from a model's
-                  // `create_sub_session` call (#9455).
-                  markTyped:
-                    modelPrompt === undefined &&
-                    goalTurn?.origin !== 'runtime' &&
-                    delegatedPromptSource === undefined,
+                  markTyped: personTypedPrompt,
                   onFullTurnModel,
                 },
               );
@@ -20616,6 +20619,8 @@ export class Session implements SessionContext {
    *
    * @param result The result from handleSlashCommand
    * @param originalPrompt The original prompt blocks
+   * @param forwarded.markTyped A person typed `originalPrompt`; when no
+   *   command is found it is sent as typed, so it is marked (#9455)
    * @returns Parts to use for the prompt, or null if command was handled without needing model interaction
    */
   async #processSlashCommandResult(
@@ -20624,6 +20629,7 @@ export class Session implements SessionContext {
     abortSignal: AbortSignal,
     onFullTurnModel: (model: string) => boolean,
     shouldRecordResult: boolean,
+    forwarded: { markTyped: boolean },
   ): Promise<Part[] | null> {
     this.refreshContextFilesOnWrite =
       result.type === 'submit_prompt' &&
@@ -20815,8 +20821,11 @@ export class Session implements SessionContext {
         // No command was found or executed, resolve the original prompt
         // through the standard path that handles all block types. promptLast
         // keeps the user's instruction prominent (matches the normal path).
+        // No command expanded the text, so it is marked as the normal path
+        // marks it (#9455).
         return this.#resolvePrompt(originalPrompt, abortSignal, {
           promptLast: true,
+          markTyped: forwarded.markTyped,
           onFullTurnModel,
         });
 

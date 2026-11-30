@@ -27783,6 +27783,67 @@ describe('Session', () => {
         expect(firstSentMessage().length).toBeGreaterThan(0);
         expect(markedTexts()).toEqual([]);
       });
+
+      describe('text that starts with a slash but names no command', () => {
+        const unknownCommand = '/notacommand port the parser';
+
+        beforeEach(() => {
+          vi.mocked(
+            nonInteractiveCliCommands.handleSlashCommand,
+          ).mockResolvedValueOnce({ type: 'no_command' });
+        });
+
+        /** The slash path ran on `text`, so the case below is the one under test. */
+        const expectSlashPathRanOn = (text: string) =>
+          expect(
+            vi.mocked(nonInteractiveCliCommands.handleSlashCommand).mock
+              .calls[0]?.[0],
+          ).toBe(text);
+
+        it('marks it: no command expanded it, so it is what the person typed', async () => {
+          await session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: unknownCommand }],
+          });
+          expectSlashPathRanOn(unknownCommand);
+          expect(markedTexts()).toEqual([unknownCommand]);
+        });
+
+        it('marks nothing for a model-only prompt', async () => {
+          await session.prompt(
+            {
+              sessionId: 'test-session-id',
+              prompt: [{ type: 'text', text: 'original question' }],
+            },
+            {
+              version: 1,
+              sessionId: 'test-session-id',
+              promptId: 'daemon-prompt-id',
+            },
+            undefined,
+            unknownCommand,
+          );
+          expectSlashPathRanOn(unknownCommand);
+          expect(firstSentMessage().length).toBeGreaterThan(0);
+          expect(markedTexts()).toEqual([]);
+        });
+
+        it('marks nothing for a prompt another session delegated', async () => {
+          await session.prompt({
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: unknownCommand }],
+            _meta: {
+              'qwen.daemon.promptSource': {
+                sessionId: 'sender-session',
+                workspaceCwd: '/workspace/a',
+              },
+            },
+          });
+          expectSlashPathRanOn(unknownCommand);
+          expect(firstSentMessage()).toEqual([{ text: unknownCommand }]);
+          expect(markedTexts()).toEqual([]);
+        });
+      });
     });
 
     describe('conversation_finished telemetry (#4602 review)', () => {
