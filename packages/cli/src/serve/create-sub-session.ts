@@ -229,14 +229,21 @@ export interface RemoteAgentRunTask {
    * would hand session links a directory that does not exist.
    */
   workspaceCwd: string;
-  status: SessionAgentRunStatus;
+  /** The run's own start, so the chip counts the whole run, not its target. */
+  startedAt?: number;
 }
 
-/** Follows one remote agent run; every call is idempotent. */
+/** Whether this daemon can open a listed target. */
+export type RemoteTargetKind = 'local' | 'remote';
+
+/**
+ * Follows one remote agent run; every call is idempotent.
+ *
+ * The run's status enters only through `status()`: the first call carries the
+ * native session target, so a handle never lists an entry it cannot open.
+ */
 export interface RemoteAgentRunHandle {
   status(status: SessionAgentRunStatus, nativeSessionId?: string): void;
-  /** The run left the live set; delete an entry that never got a target. */
-  forget(): void;
 }
 
 /** A person's send: the open session is the caller. */
@@ -261,8 +268,12 @@ export interface OutgoingSubSessionTask {
   byPerson: boolean;
   /** The target is waiting on a permission or a question. */
   waitingForInput: boolean;
-  /** Set when the caller's model started an agent run on another runtime. */
-  remote?: { hostId: string; runId: string };
+  /**
+   * Set when the caller's model started an agent run whose target is a session
+   * only that runtime can open. Such an entry is listed and settles by its
+   * outcome, but this browser cannot open it; `target` says so.
+   */
+  remote?: { hostId: string; runId: string; target: RemoteTargetKind };
 }
 
 export type OutgoingSubSessionStatus =
@@ -2446,11 +2457,14 @@ export function createSubSessionLauncher(
       if (nativeSessionId === undefined) return;
       const waiting = status === 'awaiting_approval';
       if (record) {
-        if (record.sessionId !== nativeSessionId) {
+        // A resumed runtime can rename its session; the chip follows it, and
+        // the client learns of it from the change event below.
+        const moved = record.sessionId !== nativeSessionId;
+        if (moved) {
           record.sessionId = nativeSessionId;
           record.id = `${nativeSessionId}:${run.runId}`;
         }
-        if (record.waitingForInput === waiting) return;
+        if (!moved && record.waitingForInput === waiting) return;
         record.waitingForInput = waiting;
         outgoingChanged(run.sessionId);
         return;
@@ -2461,10 +2475,16 @@ export function createSubSessionLauncher(
         workspaceCwd: run.workspaceCwd,
         label: run.agentName,
         status: 'running',
-        startTime: Date.now(),
+        startTime: run.startedAt ?? Date.now(),
         waitingForInput: waiting,
         byPerson: false,
-        remote: { hostId: run.hostId, runId: run.runId },
+        // Listed for its outcome, which this browser can report; opening the
+        // target stays with the runtime that addresses it.
+        remote: {
+          hostId: run.hostId,
+          runId: run.runId,
+          target: run.workspaceCwd === boundWorkspace ? 'local' : 'remote',
+        },
       };
       const list = [...(outgoing.get(key) ?? []), record];
       if (list.length > MAX_OUTGOING_PER_CALLER) {
@@ -2474,24 +2494,7 @@ export function createSubSessionLauncher(
       outgoing.set(key, list);
       outgoingChanged(run.sessionId);
     };
-    return {
-      status: step,
-      // A run that never named its native session leaves no entry behind.
-      // A settled one stays: its status is the result the list reports.
-      forget: () => {
-        if (record) return;
-        const list = outgoing.get(key);
-        if (!list) return;
-        const next = list.filter(
-          (entry) =>
-            entry.remote?.hostId !== run.hostId ||
-            entry.remote.runId !== run.runId,
-        );
-        if (next.length === list.length) return;
-        outgoing.set(key, next);
-        outgoingChanged(run.sessionId);
-      },
-    };
+    return { status: step };
   };
 
   const launchAs = async (

@@ -1993,9 +1993,10 @@ describe('sub-session launcher', () => {
       agentName: 'researcher',
       hostId: 'host-a',
       workspaceCwd: WS,
-      status: 'queued',
+      startedAt: 1000,
     });
-    // Queued, and running before the Host reported a target: nothing to open.
+    // Running before the Host reported a target: nothing to open.
+    run.status('running');
     expect(launcher.listOutgoing('parent-1')).toEqual([]);
 
     run.status('running', 'native-1');
@@ -2006,9 +2007,12 @@ describe('sub-session launcher', () => {
         workspaceCwd: WS,
         label: 'researcher',
         status: 'running',
+        // The run's own start, not the moment its target was named.
+        startTime: 1000,
         waitingForInput: false,
         byPerson: false,
-        remote: { hostId: 'host-a', runId: 'run-1' },
+        // Its workspace is this daemon's, but the target lives on a Host.
+        remote: { hostId: 'host-a', runId: 'run-1', target: 'remote' },
       }),
     ]);
 
@@ -2030,6 +2034,35 @@ describe('sub-session launcher', () => {
     launcher.stop();
   });
 
+  it('publishes a remote run that renames its target', () => {
+    const fake = makeFakeBridge({});
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+    const run = launcher.observeRemoteRun({
+      sessionId: 'parent-1',
+      runId: 'run-1',
+      agentName: 'researcher',
+      hostId: 'host-a',
+      workspaceCwd: WS,
+    });
+    run.status('running', 'native-1');
+    // A repeated frame for the same target is not a change.
+    const settledEvents = fake.workspaceEvents.length;
+    run.status('running', 'native-1');
+    expect(fake.workspaceEvents).toHaveLength(settledEvents);
+
+    // A resumed runtime names a new session: the client must learn of it.
+    run.status('running', 'native-2');
+    expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({
+      id: 'native-2:run-1',
+      sessionId: 'native-2',
+    });
+    expect(fake.workspaceEvents).toHaveLength(settledEvents + 1);
+    launcher.stop();
+  });
+
   it('settles a remote agent run by its outcome', () => {
     const launcher = createSubSessionLauncher({
       getBridge: () => makeFakeBridge({}).bridge,
@@ -2042,7 +2075,6 @@ describe('sub-session launcher', () => {
         agentName: 'researcher',
         hostId: 'host-a',
         workspaceCwd: WS,
-        status: 'running',
       });
       run.status('running', `native-${status}`);
       run.status(status, `native-${status}`);
@@ -2055,7 +2087,7 @@ describe('sub-session launcher', () => {
     launcher.stop();
   });
 
-  it('leaves no chip behind for a remote run that never named a target', () => {
+  it('lists no remote run that never named a target', () => {
     const launcher = createSubSessionLauncher({
       getBridge: () => makeFakeBridge({}).bridge,
       boundWorkspace: WS,
@@ -2066,10 +2098,10 @@ describe('sub-session launcher', () => {
       agentName: 'researcher',
       hostId: 'host-a',
       workspaceCwd: WS,
-      status: 'queued',
     });
+    // Parking and cancelling before the Host names a target stays unlisted.
+    run.status('awaiting_approval');
     run.status('cancelled');
-    run.forget();
     expect(launcher.listOutgoing('parent-1')).toEqual([]);
     launcher.stop();
   });

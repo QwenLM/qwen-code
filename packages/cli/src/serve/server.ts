@@ -4223,13 +4223,11 @@ export function createServeApp(
       subSessionLauncherFor: (runtime) =>
         (
           app.locals as {
-            subSessionLauncherIndex?: {
-              getLauncher(
-                runtime: WorkspaceRuntime,
-              ): SubSessionLauncher | undefined;
-            };
+            subSessionLauncherFor?: (
+              runtime: WorkspaceRuntime,
+            ) => SubSessionLauncher | undefined;
           }
-        ).subSessionLauncherIndex?.getLauncher(runtime),
+        ).subSessionLauncherFor?.(runtime),
       sseAdmissionCaps,
       daemonLog,
     });

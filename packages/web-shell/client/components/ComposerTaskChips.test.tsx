@@ -207,6 +207,26 @@ describe('ComposerTaskChips', () => {
     ).toBeNull();
   });
 
+  it('shows a run listed from another runtime without opening its target', () => {
+    const run = {
+      ...sent('native-1'),
+      // A `managed-host` run: its label is the agent, its target a session
+      // only that Host can address.
+      label: 'researcher',
+      remote: { hostId: 'host-a', runId: 'run-1', target: 'remote' as const },
+    };
+    const { onSelectTask } = render([run]);
+    expect(chips().map((chip) => chip.textContent)).toEqual(['1 session']);
+
+    act(() => chips()[0].click());
+    const list = container.querySelector(
+      '[data-testid="composer-task-list"]',
+    ) as HTMLElement;
+    act(() => list.querySelector('button')!.click());
+
+    expect(onSelectTask).not.toHaveBeenCalled();
+  });
+
   it('lists the tasks of a chip that stands for several, and opens the picked one', () => {
     const first = workflow('wf-1');
     const second = workflow('wf-2', 'paused');

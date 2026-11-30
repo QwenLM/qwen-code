@@ -2616,8 +2616,6 @@ export class SessionAgentOrchestrator {
       this.releaseOutstanding(state, run.id);
       this.settleEngagements(state);
       this.publish(live);
-      // The final frame may have carried no target: leave no chip behind.
-      live.listed?.forget();
       this.hub.forgetRun(state.sessionId, run.id);
       this.republishQueued(run.agentId);
       await this.persist(state).catch(() => {});
@@ -2926,8 +2924,6 @@ export class SessionAgentOrchestrator {
     this.publish(live);
     this.hub.forgetRun(state.sessionId, run.id);
     this.live.delete(run.id);
-    // A run that never named its target leaves no chip; a settled one stays.
-    live.listed?.forget();
     if (retryable) {
       this.addSettled(run.id, {
         sessionId: state.sessionId,
@@ -3640,7 +3636,8 @@ export class SessionAgentOrchestrator {
    * Keeps the source session's outgoing list in step with a remote run: one
    * entry while it is queued or executing, settled with its outcome after.
    * The target is the agent's native session on that Host, which the run
-   * only names once the Host reports it.
+   * only names once the Host reports it; the handle's `status()` is the only
+   * carrier for the run's status.
    */
   private listRemoteRun(live: LiveRun): void {
     const remote = live.remote;
@@ -3654,7 +3651,7 @@ export class SessionAgentOrchestrator {
       agentName: live.author.name,
       hostId: remote.hostId,
       workspaceCwd: this.workspaceCwd,
-      status: run.status,
+      startedAt: run.startedAt,
     });
     live.listed.status(run.status, live.nativeSessionId);
   }

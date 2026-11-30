@@ -264,6 +264,10 @@ export const ComposerTaskChips = forwardRef<
   const selectTask = (task: ComposerChipTask, toggle = false) => {
     chipRefs.current.get(task.kind)?.focus({ preventScroll: true });
     setOpenKind(null);
+    // A run on another runtime is listed for its state only: its target is a
+    // session only that runtime can address, so activating it would mount a
+    // panel this browser cannot fill.
+    if (task.kind === 'session' && task.remote?.target === 'remote') return;
     if (toggle) {
       onSelectTask(task, true);
     } else {

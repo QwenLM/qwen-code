@@ -4239,10 +4239,16 @@ export interface DaemonSessionSubSessionTaskStatus {
   /**
    * Set when this session's model started an agent run on another runtime
    * (Agent Collaboration). `sessionId` is then the agent's native session on
-   * that Host; `workspaceCwd` stays this session's own workspace. Absent from
-   * daemons that predate it.
+   * that Host; `workspaceCwd` stays this session's own workspace. `target`
+   * says whether this daemon can open it: `local` targets open as any send
+   * does, `remote` ones are listed for their outcome and waiting state only.
+   * Absent from daemons that predate it.
    */
-  remote?: { hostId: string; runId: string };
+  remote?: {
+    hostId: string;
+    runId: string;
+    target: 'local' | 'remote';
+  };
 }
 
 /**

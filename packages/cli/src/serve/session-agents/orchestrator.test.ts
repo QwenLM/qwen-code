@@ -670,22 +670,17 @@ describe('SessionAgentOrchestrator', () => {
     const listed: Array<{
       task: RemoteAgentRunTask;
       updates: Array<[string, string | undefined]>;
-      forgotten: number;
     }> = [];
     const launcher = {
       observeRemoteRun(task: RemoteAgentRunTask): RemoteAgentRunHandle {
         const entry = {
           task,
           updates: [] as Array<[string, string | undefined]>,
-          forgotten: 0,
         };
         listed.push(entry);
         return {
           status: (status, nativeSessionId) =>
             entry.updates.push([status, nativeSessionId]),
-          forget: () => {
-            entry.forgotten += 1;
-          },
         };
       },
     };
@@ -716,6 +711,8 @@ describe('SessionAgentOrchestrator', () => {
       // one: the list's shape is a session to open.
       agentName: 'carol',
       workspaceCwd: projectRoot,
+      // The run's own start, so the chip counts the whole run.
+      startedAt: expect.any(Number),
     });
     expect(listed[0]!.updates.at(-1)).toEqual(['running', undefined]);
 
