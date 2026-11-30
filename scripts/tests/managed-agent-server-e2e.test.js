@@ -2920,21 +2920,15 @@ describe('managed-agent-server e2e runner', () => {
       source,
       'durable failover must preserve the Runtime worker during Broker replacement',
     ).toMatch(/durableLocalProcess\s*\?\s*crashProcess\(spring\.child,/);
-    expect(
-      source.match(/firstRuntimeHeartbeat = runtimeSessionHeartbeat\(/g),
-    ).not.toBeNull();
-    expect(source).toContain(
-      'Replacement provisioned a new Runtime worker instead of adopting the survivor',
-    );
     expect(source).toContain('adoptedOriginalWorker: true');
   });
 
-  it('reads the active long-answer Runtime binding before failover', () => {
+  it('reads the long-answer Runtime binding and pins the adopted worker', () => {
     let query = '';
     const queryResult = vi.fn(() => 'original-runtime');
-    const { longAnswerRuntimeSession } = load(
-      ['longAnswerRuntimeSession'],
-      'longAnswerRuntimeSession',
+    const { longAnswerRuntimeSession, assertLongAnswerWorkerAdopted } = load(
+      ['longAnswerRuntimeSession', 'assertLongAnswerWorkerAdopted'],
+      'longAnswerRuntimeSession, assertLongAnswerWorkerAdopted',
       'sqlString',
       'runMysql',
     )(
@@ -2951,12 +2945,25 @@ describe('managed-agent-server e2e runner', () => {
       "harness_session_id='session' AND tenant_id='tenant'",
     );
     expect(query).not.toMatch(/\bsession_id=/);
+    // The replacement's reattach releases the original row, so the lookup
+    // must still see it; only a FAILED id can never be the adopted worker.
     expect(query).toContain(
-      "session_state NOT IN ('RELEASED','FAILED') ORDER BY last_active_at DESC LIMIT 1",
+      "session_state <> 'FAILED' ORDER BY last_active_at DESC LIMIT 1",
     );
     queryResult.mockReturnValueOnce('');
     expect(() => longAnswerRuntimeSession(3306, 'tenant', 'session')).toThrow(
       'First long-answer Turn left no Runtime binding',
+    );
+
+    expect(() =>
+      assertLongAnswerWorkerAdopted('original-runtime', 'original-runtime'),
+    ).not.toThrow();
+    // A fresh worker binds its own Runtime session, whatever the original
+    // row's counters did before it was released.
+    expect(() =>
+      assertLongAnswerWorkerAdopted('fresh-runtime', 'original-runtime'),
+    ).toThrow(
+      'Replacement provisioned a new Runtime worker instead of adopting the survivor',
     );
   });
 

@@ -282,9 +282,11 @@ const durableFailover =
   bigOutput;
 const runtimeTakeover = inflightFailover || continuationFailover;
 const workspaceTurns = runtimeTakeover || bigOutput;
+// Durable registration matters to the long answer only for the adoption it
+// asserts, and off Linux the runner would silently drop it; fail loud instead.
 if (bigOutput && process.platform !== 'linux') {
   throw new Error(
-    '--big-output requires Linux: its durable local-process registration uses the Linux host/boot identity, so off Linux the scenario cannot exercise the adoption path. Run it in the Hosted failover E2E job or a Linux container.',
+    '--big-output requires Linux: the adoption it asserts needs durable local-process registration, which the runner only enables on Linux, so off Linux the scenario cannot exercise the adoption path. Run it in the Hosted failover E2E job or a Linux container.',
   );
 }
 const durableLocalProcess =
@@ -2523,6 +2525,11 @@ function sqlString(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
+// The session's current Runtime binding: the Idle-cache reattach marks the new
+// worker's Runtime READY and releases the whole binding, so the original row
+// can be RELEASED by the time the replacement admits the second Turn. An
+// identity pin therefore excludes only FAILED, whose id a fresh worker never
+// reuses; excluding RELEASED would read an empty result as "not adopted".
 function longAnswerRuntimeSession(
   port: number,
   tenant: string,
@@ -2530,12 +2537,25 @@ function longAnswerRuntimeSession(
 ): string {
   const runtimeSessionId = runMysql(
     port,
-    `SELECT runtime_session_id FROM qwen_managed_agent.ma_runtime_session WHERE harness_session_id=${sqlString(sessionId)} AND tenant_id=${sqlString(tenant)} AND session_state NOT IN ('RELEASED','FAILED') ORDER BY last_active_at DESC LIMIT 1`,
+    `SELECT runtime_session_id FROM qwen_managed_agent.ma_runtime_session WHERE harness_session_id=${sqlString(sessionId)} AND tenant_id=${sqlString(tenant)} AND session_state <> 'FAILED' ORDER BY last_active_at DESC LIMIT 1`,
   );
   if (!runtimeSessionId) {
     throw new Error('First long-answer Turn left no Runtime binding');
   }
   return runtimeSessionId;
+}
+
+// The replacement adopts the surviving worker only if the Runtime binding it
+// serves is the original Runtime session; a fresh worker binds a new one.
+function assertLongAnswerWorkerAdopted(
+  activeRuntimeSessionId: string,
+  originalRuntimeSessionId: string,
+): void {
+  if (activeRuntimeSessionId !== originalRuntimeSessionId) {
+    throw new Error(
+      'Replacement provisioned a new Runtime worker instead of adopting the survivor',
+    );
+  }
 }
 
 // Mirrors ManagedIdentityRef.encode (v1|arity|len:percent-encoded-component)
@@ -7377,18 +7397,10 @@ try {
       }
 
       if (bigOutput) {
-        const recoveredHeartbeat = runtimeSessionHeartbeat(
+        assertLongAnswerWorkerAdopted(
+          longAnswerRuntimeSession(mysqlPort, tenant, session.id),
           originalRuntimeSessionId!,
         );
-        if (
-          firstRuntimeHeartbeat === undefined ||
-          (recoveredHeartbeat[1] <= firstRuntimeHeartbeat[1] &&
-            recoveredHeartbeat[0] <= firstRuntimeHeartbeat[0])
-        ) {
-          throw new Error(
-            'Replacement provisioned a new Runtime worker instead of adopting the survivor',
-          );
-        }
         assertPublicAnswer(secondTurn.events, failoverSecondResponse);
         assertStoredAnswer(
           mysqlPort,
