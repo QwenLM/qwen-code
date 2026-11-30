@@ -224,8 +224,8 @@ bin/qwen-managed-agent-upgrade backup --to /var/backups/qwen-managed-agent/<date
 bin/qwen-managed-agent-upgrade install --backup /var/backups/qwen-managed-agent/<date>
 # The manual steps check printed, such as installing Qwen Code for the Harness.
 bin/qwen-managed-agent-upgrade start
-# With open authentication, add --actor <id> to run the Turn.
-bin/qwen-managed-agent-upgrade verify --tenant <tenant> --turn
+# In open authentication, name the actor: --turn refuses without --actor.
+bin/qwen-managed-agent-upgrade verify --tenant <tenant> --actor <id> --turn
 # Reopen ingress.
 ```
 

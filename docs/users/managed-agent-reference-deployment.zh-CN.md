@@ -218,8 +218,8 @@ bin/qwen-managed-agent-upgrade backup --to /var/backups/qwen-managed-agent/<date
 bin/qwen-managed-agent-upgrade install --backup /var/backups/qwen-managed-agent/<date>
 # 执行 check 打印的人工步骤，例如为 Harness 安装 Qwen Code。
 bin/qwen-managed-agent-upgrade start
-# 开放认证下，添加 --actor <id> 才会执行 Turn。
-bin/qwen-managed-agent-upgrade verify --tenant <tenant> --turn
+# 开放认证下必须指定 actor：缺少 --actor 时 --turn 会被拒绝。
+bin/qwen-managed-agent-upgrade verify --tenant <tenant> --actor <id> --turn
 # 恢复入口流量。
 ```
 
