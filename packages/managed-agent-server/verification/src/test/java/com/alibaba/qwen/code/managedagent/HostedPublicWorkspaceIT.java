@@ -612,7 +612,10 @@ class HostedPublicWorkspaceIT {
                             try (var events = new LatencyEvents(writer == port ? replicaPort : port, session)) {
                                 long accepted = latencyText(writer, events, session, "P3_TEXT_" + name, samples);
                                 if (firstPlacement) {
-                                    assertThat(latencyClaims).containsKey(session);
+                                    assertThat(latencyClaims).as("claim of %s: %s", session, jdbc.queryForMap(
+                                            "SELECT harness_instance_id, harness_placement_epoch, is_harness_pull_held,"
+                                                    + " harness_claim_requested_at FROM ma_session WHERE session_id = ?",
+                                            session)).containsKey(session);
                                     assertThat(latencyAcquires).containsKey(session);
                                     sample(samples, "demandToClaim", accepted, latencyClaims.get(session));
                                     sample(samples, "claimToAcquire", latencyClaims.get(session),
