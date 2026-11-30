@@ -106,7 +106,7 @@ public class PublicAgentController {
             throw new ManagedAgentException(400, "unsupported_feature", "Session worktrees require a bound Workspace.");
         }
         CommandAdmission admission = selection == null
-                ? service.createSession(tenant.tenantId(), tenant.actorId(),
+                ? service.createSession(tenant.tenantId(), tenant.requireActorId(),
                         idempotencyKey, request.agentId(),
                         request.agentRevision(), null, request.metadata(),
                         request.input(), SessionModelConfig.parse(request.modelConfig()),

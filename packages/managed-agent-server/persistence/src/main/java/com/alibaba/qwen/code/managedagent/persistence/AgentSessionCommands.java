@@ -96,6 +96,7 @@ final class AgentSessionCommands {
         Optional<CommandRecord> existing = findCommand(tenantId, operation,
                 idempotencyKey);
         if (existing.isPresent()) {
+            requireReceiptVisibility(session, existing.get(), actorId);
             return replayCommand(tenantId, operation, idempotencyKey,
                     requestDigest);
         }
@@ -303,6 +304,7 @@ final class AgentSessionCommands {
                 idempotencyKey, false);
         if (existing.isPresent()) {
             CommandRecord command = existing.get();
+            requireReceiptVisibility(session, command, actorId);
             requireSameMutation(command, requestDigest, sessionId);
             if ("FAILED".equals(command.status())) {
                 if (session.workspace() != null) {
@@ -342,6 +344,7 @@ final class AgentSessionCommands {
                 throw new ManagedAgentException(409, "idempotency_conflict",
                         "The idempotency key was reused with different content.");
             }
+            requireReceiptVisibility(session, winner, actorId);
             requireSameMutation(winner, requestDigest, sessionId);
             return new SessionMutationCommand(sessionId, winner.status(), true);
         }
@@ -602,10 +605,20 @@ final class AgentSessionCommands {
         }
     }
 
+    private void requireReceiptVisibility(SessionRecord target, CommandRecord receipt, String actorId) {
+        if (!target.sessionId().equals(receipt.sessionId())) {
+            ManagedWorkspaceRegistry.requireSessionVisibility(
+                    storeRows.requireSession(target.tenantId(), receipt.sessionId()), actorId, workspaces);
+        }
+    }
+
     Admission replayCommand(String tenantId, String operation,
             String idempotencyKey, String requestDigest) {
-        ManagedReceipts.Receipt command = ManagedReceipts.command(jdbc,
-                tenantId, operation, idempotencyKey, false);
+        return replayCommand(ManagedReceipts.command(jdbc, tenantId, operation, idempotencyKey, false),
+                requestDigest);
+    }
+
+    Admission replayCommand(ManagedReceipts.Receipt command, String requestDigest) {
         if (command == null) {
             throw new ManagedAgentException(409,
                     "idempotency_conflict",
