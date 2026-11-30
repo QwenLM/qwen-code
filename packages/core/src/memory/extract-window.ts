@@ -22,7 +22,10 @@
 
 import { createHash } from 'node:crypto';
 import type { Content } from '@google/genai';
-import type { AutoMemoryExtractCursor } from './types.js';
+import type {
+  AutoMemoryExtractCursor,
+  AutoMemoryExtractWindowCursor,
+} from './types.js';
 import { EXTRACT_TAIL_ENTRIES } from './extract-cadence.js';
 
 export const EXTRACT_STABLE_WINDOW_ENV =
@@ -111,6 +114,35 @@ export interface ResolveExtractWindowParams {
 }
 
 /**
+ * The pin fields a cursor written before the per-session `windows` map stored
+ * at its top level. Only a complete pin counts: a pre-experiment cursor has no
+ * window, and a partial one cannot describe any window.
+ */
+function legacyWindowFields(
+  cursor: AutoMemoryExtractCursor,
+): AutoMemoryExtractWindowCursor | undefined {
+  const { epoch, windowStartCurated, coveredCurated, windowHeadHash } = cursor;
+  if (
+    epoch === undefined ||
+    windowStartCurated === undefined ||
+    coveredCurated === undefined ||
+    windowHeadHash === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    epoch,
+    windowStartCurated,
+    coveredCurated,
+    windowHeadHash,
+    ...(cursor.windowEpochId !== undefined && {
+      windowEpochId: cursor.windowEpochId,
+    }),
+    updatedAt: cursor.updatedAt,
+  };
+}
+
+/**
  * Decide where this run's extractor input starts.
  *
  * Reuse keeps the previous `windowStartCurated` untouched so the request bytes
@@ -121,6 +153,10 @@ export interface ResolveExtractWindowParams {
  * previously covered curated index, so turns no completed run has extracted
  * are never dropped by the fresh start; `EXTRACT_TAIL_ENTRIES` is the fallback
  * when nothing was covered yet.
+ *
+ * The pin is read for THIS session only: the project cursor is shared by every
+ * live session of the project, so another session's runs (even ones that never
+ * fork) must not rebase this one's window.
  */
 export function resolveExtractWindow(
   params: ResolveExtractWindowParams,
@@ -128,43 +164,55 @@ export function resolveExtractWindow(
   const { curatedHistory, sessionId, previous, epochId } = params;
   const length = curatedHistory.length;
   const tailStart = Math.max(0, length - EXTRACT_TAIL_ENTRIES);
-  const sameSession = previous.sessionId === sessionId;
-  const previousCovered = sameSession ? previous.coveredCurated : undefined;
+  const previousWindow: Partial<AutoMemoryExtractWindowCursor> | undefined =
+    previous.windows?.[sessionId] ??
+    (previous.sessionId === sessionId
+      ? legacyWindowFields(previous)
+      : undefined);
+  const previousEpoch = previousWindow?.epoch;
+  const previousStart = previousWindow?.windowStartCurated;
+  const previousCovered = previousWindow?.coveredCurated;
+  const previousHeadHash = previousWindow?.windowHeadHash;
   const seed =
     previousCovered !== undefined
       ? Math.min(previousCovered, tailStart)
       : tailStart;
 
-  const start = previous.windowStartCurated;
   let rebaseReason: ExtractWindowRebaseReason | undefined;
-  if (!sameSession) {
-    rebaseReason = 'new_session';
+  if (previousWindow === undefined) {
+    rebaseReason =
+      previous.sessionId === sessionId ? 'new_epoch' : 'new_session';
   } else if (
-    start === undefined ||
-    previous.epoch === undefined ||
+    previousStart === undefined ||
+    previousEpoch === undefined ||
     previousCovered === undefined ||
-    previous.windowHeadHash === undefined
+    previousHeadHash === undefined
   ) {
     rebaseReason = 'new_epoch';
-  } else if (epochId !== undefined && previous.windowEpochId !== epochId) {
+  } else if (
+    epochId !== undefined &&
+    previousWindow.windowEpochId !== epochId
+  ) {
     rebaseReason = 'epoch_id_changed';
-  } else if (start < 0 || start >= length) {
+  } else if (previousStart < 0 || previousStart >= length) {
     rebaseReason = 'history_shrank';
   } else if (
-    hashCuratedEntry(curatedHistory[start]) !== previous.windowHeadHash
+    hashCuratedEntry(curatedHistory[previousStart]) !== previousHeadHash
   ) {
     rebaseReason = 'head_changed';
   }
 
-  let epoch = previous.epoch ?? 0;
+  // A rebase continues this session's own epoch, or the shared top-level one
+  // when this session has no pin yet, so the counter stays monotonic.
+  let epoch = previousEpoch ?? previous.epoch ?? 0;
   let windowStartCurated: number;
   let coveredCurated: number;
   if (
     rebaseReason === undefined &&
-    start !== undefined &&
+    previousStart !== undefined &&
     previousCovered !== undefined
   ) {
-    windowStartCurated = start;
+    windowStartCurated = previousStart;
     coveredCurated = previousCovered;
   } else {
     epoch += 1;

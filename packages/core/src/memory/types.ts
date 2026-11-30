@@ -92,6 +92,20 @@ export interface UserAutoMemoryMetadata {
   pendingReason?: 'dirty_mutations' | 'document_limit';
 }
 
+/**
+ * One session's pinned stable extraction window (#15493). The project cursor is
+ * shared by every live session of the same project — a QQ channel runs two at
+ * once — so each pin is stored per session instead of once per project.
+ */
+export interface AutoMemoryExtractWindowCursor {
+  epoch: number;
+  windowStartCurated: number;
+  coveredCurated: number;
+  windowHeadHash: string;
+  windowEpochId?: string;
+  updatedAt: string;
+}
+
 export interface AutoMemoryExtractCursor {
   sessionId?: string;
   /**
@@ -114,4 +128,10 @@ export interface AutoMemoryExtractCursor {
   coveredCurated?: number;
   windowHeadHash?: string;
   windowEpochId?: string;
+  /**
+   * Per-session pins. Two active sessions must not overwrite each other's
+   * window: the top-level fields above only describe the latest writer and are
+   * kept for backward compatibility and migration.
+   */
+  windows?: Record<string, AutoMemoryExtractWindowCursor>;
 }
