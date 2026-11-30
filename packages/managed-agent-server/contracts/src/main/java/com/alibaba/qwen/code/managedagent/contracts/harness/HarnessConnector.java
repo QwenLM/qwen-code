@@ -73,8 +73,9 @@ public interface HarnessConnector extends AutoCloseable {
     /**
      * Records a holder-channel poller and the capabilities document from its poll, which answers the capability
      * negotiation of its channel client, so a claim can be built for it before it holds any Session.
+     * {@code placesNew}: whether this poll advertised first-placement/1 with a free slot.
      */
-    public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
+    public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities, boolean placesNew) {
     }
 
     /** Whether the same poller may retrieve its existing reservations while it is draining or has no free slot. */

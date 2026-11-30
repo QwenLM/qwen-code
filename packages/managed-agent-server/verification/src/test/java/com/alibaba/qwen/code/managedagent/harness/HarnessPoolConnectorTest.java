@@ -32,7 +32,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -974,6 +977,95 @@ class HarnessPoolConnectorTest {
     }
 
     @Test
+    void aNewSessionWaitsForAClaimOnlyWhileAFirstPlacementPollerLastPolledWithASlot() throws Exception {
+        var placements = placementStore();
+        var a = endpoint("a", 4101);
+        var clientA = client("a");
+        String boot = clientA.capabilities().getBootId();
+        when(placements.assign(eq("tenant"), anyString(), eq("a"), eq(boot))).thenAnswer(call ->
+                new Placement("tenant", call.getArgument(1), "workspace", "a", boot, 1, "ACTIVE"));
+        when(placements.recordDemand(eq("tenant"), anyString())).thenReturn(1_000L);
+        byte[] document = "{\"v\":1}".getBytes(StandardCharsets.UTF_8);
+        try (var pool = new HarnessPoolConnector(settings(), placements,
+                () -> new HarnessDiscovery.Snapshot(List.of(a), true), ignored -> leaf(), null, null,
+                ignored -> clientA)) {
+            pool.refresh();
+            pool.enableWorkPull(true);
+            pool.recordHolderPoller("b", "boot-b", document, true);
+            pool.recoverForWake("tenant", "flag-off");
+            pool.enableFirstPlacement();
+            pool.recordHolderPoller("b", "boot-b", document, false);
+            pool.recoverForWake("tenant", "poller-full");
+            verify(placements, never()).recordDemand(anyString(), anyString());
+            verify(placements).assign("tenant", "flag-off", "a", boot);
+            verify(placements).assign("tenant", "poller-full", "a", boot);
+
+            pool.recordHolderPoller("b", "boot-b", document, true);
+            long started = System.nanoTime();
+            assertThatThrownBy(() -> virtually(() -> pool.recoverForWake("tenant", "fresh")))
+                    .isInstanceOf(ManagedAgentException.class).extracting("code")
+                    .isEqualTo("harness_placement_released");
+            assertThat(System.nanoTime() - started).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(1_900));
+            verify(placements).recordDemand("tenant", "fresh");
+            verify(placements, never()).assign(eq("tenant"), eq("fresh"), anyString(), anyString());
+            // A sweep on a platform thread gets the wait code at once.
+            started = System.nanoTime();
+            assertThatThrownBy(() -> pool.recoverForWake("tenant", "swept"))
+                    .isInstanceOf(ManagedAgentException.class).extracting("code")
+                    .isEqualTo("harness_placement_released");
+            assertThat(System.nanoTime() - started).isLessThan(TimeUnit.MILLISECONDS.toNanos(1_000));
+
+            when(placements.recordDemand("tenant", "fresh")).thenReturn(30_000L);
+            pool.recoverForWake("tenant", "fresh");
+            verify(placements).assign("tenant", "fresh", "a", boot);
+        }
+    }
+
+    @Test
+    void aCallerThatSeesTheClaimWithinItsWaitProceedsThroughTheClaimersChannel() throws Throwable {
+        var placements = placementStore();
+        var a = endpoint("a", 4101);
+        var leafA = leaf();
+        var clientA = client("a");
+        var channelLeaf = leaf();
+        var channelClient = client("b");
+        String boot = channelClient.capabilities().getBootId();
+        var claimed = new Placement("tenant", "fresh", "workspace", "b", boot, 1, "ACTIVE");
+        var committed = new AtomicBoolean();
+        doAnswer(call -> committed.get() ? new HarnessPlacementStore.Holder(claimed, true, true)
+                : new HarnessPlacementStore.Holder(null, false, true)).when(placements).holder("tenant", "fresh");
+        // The poller claims as soon as the demand is recorded.
+        when(placements.recordDemand("tenant", "fresh")).thenAnswer(call -> {
+            committed.set(true);
+            return 0L;
+        });
+        // Mockito's static stub is thread-local, so the whole case runs on a virtual thread, where callers wait.
+        virtually(() -> {
+            var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+            when(builder.build()).thenReturn(channelClient);
+            try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                    var pool = new HarnessPoolConnector(settings(), placements,
+                            () -> new HarnessDiscovery.Snapshot(List.of(a), true),
+                            endpoint -> "holder-channel.invalid".equals(endpoint.baseUri().getHost())
+                                    ? channelLeaf : leafA,
+                            null, null, ignored -> clientA)) {
+                sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+                pool.refresh();
+                pool.useHolderChannel(mock(HarnessRequestStore.class));
+                pool.enableWorkPull(true);
+                pool.enableFirstPlacement();
+                pool.recordHolderPoller("b", boot, "{\"v\":1}".getBytes(StandardCharsets.UTF_8), true);
+
+                pool.recoverForWake("tenant", "fresh");
+
+                verify(channelLeaf).recoverForWake("tenant", "fresh");
+                verify(leafA, never()).recoverForWake(anyString(), anyString());
+                verify(placements, never()).assign(anyString(), anyString(), anyString(), anyString());
+            }
+        });
+    }
+
+    @Test
     void aLivePullHolderIsReachedOnlyThroughOneChannelClientPerProcess() {
         var placements = placementStore();
         var b = endpoint("b", 4102);
@@ -1054,7 +1146,7 @@ class HarnessPoolConnectorTest {
                     .isInstanceOf(ManagedAgentException.class).extracting("code")
                     .isEqualTo("harness_pool_unavailable");
 
-            pool.recordHolderPoller("b", boot, "{\"v\":1}".getBytes(StandardCharsets.UTF_8));
+            pool.recordHolderPoller("b", boot, "{\"v\":1}".getBytes(StandardCharsets.UTF_8), false);
             assertThat(pool.acceptsWorkPullClaims("b", boot)).isTrue();
             assertThat(pool.acceptsWorkPullReoffers("b", boot)).isTrue();
             assertThat(pool.claimLoad("tenant", "session", next))
@@ -1069,6 +1161,22 @@ class HarnessPoolConnectorTest {
             // Without ingest the channel is off, so only the member rule applies again.
             pool.enableWorkPull(false);
             assertThat(pool.acceptsWorkPullClaims("b", boot)).isFalse();
+        }
+    }
+
+    private interface Call {
+        void run() throws Exception;
+    }
+
+    /** Runs the call on a virtual thread, as the dispatcher does, rethrowing its failure. */
+    private static void virtually(Call call) throws Throwable {
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            executor.submit(() -> {
+                call.run();
+                return null;
+            }).get();
+        } catch (ExecutionException failure) {
+            throw failure.getCause();
         }
     }
 

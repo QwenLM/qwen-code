@@ -115,8 +115,10 @@ public final class JdbcExternalWorkspaceOwnership {
     private static void requireBoot(RuntimeBindingRecord binding, RegisteredExternalStorage registration) {
         var seed = binding.getProvisionSeed();
         var handle = binding.getResourceHandle();
+        int expectedHandleVersion = WorkspaceExecutionProfile.isExternalShellRequest(binding.getRequest())
+                ? WorkspaceExecutionProfile.EXTERNAL_SHELL_HANDLE_VERSION : 1;
         if (seed == null || binding.getLease() == null || !seed.matches(binding.getLease()) || handle == null
-                || handle.getVersion() != 1 || !RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(handle.getKind())
+                || handle.getVersion() != expectedHandleVersion || !RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(handle.getKind())
                 || binding.getAttestationGeneration() <= 0
                 || !registration.mountRoot().equals(binding.getRequest().getScope().getCanonicalCwd())) {
             throw unavailable();
@@ -197,7 +199,8 @@ public final class JdbcExternalWorkspaceOwnership {
                         || !harness.equals(row.getString("session_id")) || row.getObject("deleted_at") != null
                         || !"qwen-code".equals(row.getString("agent_id")) || row.getObject("agent_definition_digest") != null
                         || row.getObject("parent_session_id") != null
-                        || !"hosted-workspace-external-files/1".equals(row.getString("tool_profile"))
+                        || !com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles
+                                .isExternal(row.getString("tool_profile"))
                         || !WorkspaceExecutionProfile.CONFIG_REF.equals(row.getString("workspace_config_ref"))
                         || !WorkspaceExecutionProfile.POLICY_REF.equals(row.getString("workspace_policy_ref"))
                         || !WorkspaceExecutionProfile.CONTEXT_CONFIG_REF.equals(row.getString("context_config_ref"))
