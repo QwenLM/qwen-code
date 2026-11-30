@@ -5362,14 +5362,6 @@ export class SessionService {
         throwIfNoEntry: false,
       }) !== undefined;
     if (
-      hasSourceSubagents &&
-      fs.lstatSync(path.join(targetSubagents, sessionId), {
-        throwIfNoEntry: false,
-      })
-    ) {
-      throw new SessionMoveError(sessionId, 'subagent_conflict');
-    }
-    if (
       !isSameStorageMount(this.getChatsDir(), target.getChatsDir()) ||
       (hasSourceSubagents &&
         !isSameStorageMount(sourceSubagents, targetSubagents))
@@ -5389,6 +5381,13 @@ export class SessionService {
       if (entries.some((entry) => entry.toLowerCase() === filename)) {
         throw new SessionMoveError(sessionId, 'target_exists');
       }
+    }
+    if (
+      fs.lstatSync(path.join(targetSubagents, sessionId), {
+        throwIfNoEntry: false,
+      })
+    ) {
+      throw new SessionMoveError(sessionId, 'subagent_conflict');
     }
   }
 
@@ -7179,7 +7178,7 @@ async function copyTranscriptWithCwd(
     if (!sourceStats.isFile()) throw new SessionTranscriptChangedError();
     const first = await findFirstMaintainableRecord(source, sourcePath);
     if (!first) throw new SessionTranscriptIdentityUnavailableError();
-    const written = await fs.promises.open(destinationPath, 'wx', 0o600);
+    const written = await fs.promises.open(destinationPath, 'wx+', 0o600);
     try {
       const buffer = Buffer.allocUnsafe(64 * 1024);
       const copyRange = async (from: number, to: number) => {
@@ -7194,6 +7193,16 @@ async function copyTranscriptWithCwd(
       await copyRange(0, first.start);
       await written.writeFile(JSON.stringify({ ...first.record, cwd }));
       await copyRange(first.end, sourceStats.size);
+      const rewritten = await findFirstMaintainableRecord(
+        written,
+        destinationPath,
+      );
+      if (
+        rewritten?.record.sessionId !== first.record.sessionId ||
+        rewritten?.record.cwd !== cwd
+      ) {
+        throw new SessionTranscriptIdentityUnavailableError();
+      }
       // Session lists order by modification time; a move is not activity.
       await written.utimes(sourceStats.atime, sourceStats.mtime);
       await written.sync();

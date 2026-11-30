@@ -117,15 +117,16 @@ filesystem step.
    attachments and call
    `SessionService.moveSessionToProject(sessionId, targetService)`.
    - Under the archive write locks, recheck source eligibility and
-     destination conflicts. If the target already has the transcript or both
-     workspaces have a subagent directory for the session, return
+     destination conflicts. If the target already has the transcript or a
+     subagent directory for the session, return
      `409 session_move_conflict` before publishing. Reserve T's writer slot
      if T uses a separate writer lock directory.
    - Write T's transcript as a temporary file with owner-only permissions.
      Set the first readable record's `cwd` to T's root, copy the remaining bytes, and
-     preserve the source's modification time. Sync the file, check the lease
-     and source identity, and publish the file without replacing an existing
-     target.
+     preserve the source's modification time. Verify that the same identity
+     scanner used for archive and move can read the rewritten record. Sync the
+     file, check the lease and source identity, and publish the file without
+     replacing an existing target.
    - Sync T's directory entries before advancing S's archive generation and
      unlinking S's transcript. If either source operation fails, advance T's
      archive generation under its write lock, remove T's copy, and keep S's

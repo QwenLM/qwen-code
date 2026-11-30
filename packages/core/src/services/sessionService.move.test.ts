@@ -36,6 +36,7 @@ import {
 } from './session-title-sidecar.js';
 import {
   getSessionWriterLockPath,
+  SessionTranscriptIdentityUnavailableError,
   SessionWriterConflictError,
 } from './session-writer-lease.js';
 
@@ -191,6 +192,38 @@ describe('SessionService.moveSessionToProject', () => {
     expect(
       readFileSync(target.getSessionTranscriptPath(SESSION_ID), 'utf8'),
     ).toBe(`${JSON.stringify({ ...first, cwd: targetRoot })}\n`);
+  });
+
+  it('preserves the source if the rewritten first record cannot be scanned', async () => {
+    const sourcePath = writeTranscript();
+    const longerRoot = path.join(root, 'target-with-a-longer-workspace-name');
+    mkdirSync(longerRoot);
+    const longerTarget = new SessionService(longerRoot, { runtimeBaseDir });
+    const targetPath = longerTarget.getSessionTranscriptPath(SESSION_ID);
+    const part = { text: '' };
+    const first = {
+      ...record('user', 'u1', null),
+      message: { role: 'user', parts: [part] },
+    };
+    // Put the newline near the end of the scanner's last accepted read.
+    const boundary = 17 * 64 * 1024;
+    part.text = 'x'.repeat(
+      boundary - 16 - Buffer.byteLength(JSON.stringify(first)),
+    );
+    const original = `${JSON.stringify(first)}\n`;
+    writeFileSync(sourcePath, original);
+
+    await expect(
+      source.getMaintainableSessionLocation(SESSION_ID),
+    ).resolves.toBe('active');
+    await expect(
+      source.moveSessionToProject(SESSION_ID, longerTarget),
+    ).rejects.toBeInstanceOf(SessionTranscriptIdentityUnavailableError);
+    expect(readFileSync(sourcePath, 'utf8')).toBe(original);
+    expect(fs.readdirSync(path.dirname(targetPath))).toEqual([]);
+    await expect(
+      source.getMaintainableSessionLocation(SESSION_ID),
+    ).resolves.toBe('active');
   });
 
   it('rejects a stored channel session', async () => {
@@ -378,6 +411,37 @@ describe('SessionService.moveSessionToProject', () => {
       expect(readFileSync(targetAgent, 'utf8')).toBe('{"uuid":"target"}\n');
     },
   );
+
+  it('refuses to adopt subagents retained from a deleted target session', async () => {
+    const targetPath = target.getSessionTranscriptPath(SESSION_ID);
+    mkdirSync(path.dirname(targetPath), { recursive: true });
+    writeFileSync(
+      targetPath,
+      `${JSON.stringify({ ...record('user', 'old', null), cwd: targetRoot })}\n`,
+    );
+    const targetAgent = path.join(
+      path.dirname(path.dirname(targetPath)),
+      'subagents',
+      SESSION_ID,
+      'agent-old.jsonl',
+    );
+    const agentRecord = '{"uuid":"old"}\n';
+    mkdirSync(path.dirname(targetAgent), { recursive: true });
+    writeFileSync(targetAgent, agentRecord);
+    await expect(target.removeSession(SESSION_ID)).resolves.toBe(true);
+    const sourcePath = writeTranscript();
+    const original = readFileSync(sourcePath, 'utf8');
+
+    expect(() =>
+      source.assertSessionMoveStorageCompatible(SESSION_ID, target),
+    ).toThrow(expect.objectContaining({ reason: 'subagent_conflict' }));
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'subagent_conflict' });
+    expect(readFileSync(sourcePath, 'utf8')).toBe(original);
+    expect(existsSync(targetPath)).toBe(false);
+    expect(readFileSync(targetAgent, 'utf8')).toBe(agentRecord);
+  });
 
   it('refuses when the target already has the session id', async () => {
     const sourcePath = writeTranscript();

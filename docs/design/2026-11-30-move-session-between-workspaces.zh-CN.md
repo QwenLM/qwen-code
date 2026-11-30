@@ -95,13 +95,14 @@ workspace 里开始了对话，或者工作转移到了另一个仓库时，没�
 4. 在 S 的 daemon writer lease 下，取得定时任务存储的写锁后再次检查，
    等待已开始的绑定完成。再次检查附件，然后调用
    `SessionService.moveSessionToProject(sessionId, targetService)`。
-   - 在归档写锁下复查源会话是否可移动及目标端是否冲突。如果目标已有 transcript，
-     或两个 workspace 都已有该会话的 subagent 目录，则在发布前返回
+   - 在归档写锁下复查源会话是否可移动及目标端是否冲突。如果目标已有 transcript
+     或该会话的 subagent 目录，则在发布前返回
      `409 session_move_conflict`。如果 T 使用独立的 writer lock 目录，则先获取
      T 的 writer lease。
    - 以仅所有者可读写的临时文件写入 T 的 transcript。将首条可读记录的 `cwd` 设为
-     T 的根目录，原样复制其余字节，保留源文件的修改时间。同步文件并检查 lease
-     和源文件身份后，发布文件且保留已存在的目标文件。
+     T 的根目录，原样复制其余字节，保留源文件的修改时间。用归档和移动共用的身份
+     扫描器验证改写后的记录可读。同步文件并检查 lease 和源文件身份后，发布文件且
+     保留已存在的目标文件。
    - 同步 T 的目录项后，推进 S 的归档 generation 并 unlink S 的 transcript。
      源端任一步失败时，在 T 的写锁下推进 T 的归档 generation，然后删除 T 的
      副本并保留 S 的 transcript。
