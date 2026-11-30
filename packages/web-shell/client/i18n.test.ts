@@ -694,6 +694,9 @@ describe('web-shell i18n catalog', () => {
     expect(tw('stream.duration', { hours: 1, minutes: 2, seconds: 3 })).toBe(
       '1小時2分3秒',
     );
+    // The zh hint spells out the press verb, progressing into the armed copy.
+    expect(zh('stream.cancel')).toBe('按 Esc 取消');
+    expect(tw('stream.cancel')).toBe('按 Esc 取消');
     // Content assertions: a missing zh entry would silently fall back to EN.
     expect(en('stream.tokensEstimate')).toContain('Estimated output tokens');
     expect(zh('stream.tokensEstimate')).toContain('估算的输出 token');

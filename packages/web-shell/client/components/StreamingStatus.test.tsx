@@ -351,7 +351,7 @@ describe('StreamingStatus token estimate', () => {
     ];
   }
 
-  it('marks the counter approximate and explains the derivation on hover', () => {
+  it('explains the estimate derivation on hover without a visible marker', () => {
     vi.useFakeTimers();
     try {
       stream('x'.repeat(80));
@@ -359,9 +359,10 @@ describe('StreamingStatus token estimate', () => {
       act(() => {
         vi.advanceTimersByTime(5000);
       });
-      expect(container.textContent).toContain('~20 tokens');
+      expect(container.textContent).toContain('↓ 20 tokens');
+      expect(container.textContent).not.toContain('~');
       const tokenSpan = container.querySelector('span[title]');
-      expect(tokenSpan?.textContent).toContain('~20 tokens');
+      expect(tokenSpan?.textContent).toContain('20 tokens');
       expect(tokenSpan?.getAttribute('title')).toBe(
         'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
       );
@@ -438,22 +439,28 @@ describe('StreamingStatus cancel affordance', () => {
     expect(cancelButton(container).textContent).toBe('再按一次 Esc 停止');
   });
 
-  it('offers a tappable stop instead of the Esc hint on touch devices', () => {
+  it('uses the explicit press-verb copy in Chinese', () => {
+    const container = render({}, { onCancel: vi.fn() }, 'zh-CN');
+    expect(cancelButton(container).textContent).toBe('按 Esc 取消');
+  });
+
+  it('keeps the keyboard hint tappable on touch devices', () => {
     installTouchPointer();
     const onCancel = vi.fn();
-    // Armed state is keyboard-only; touch keeps the plain stop copy.
+    // A coarse pointer may still have a hardware Esc (iPad + keyboard): keep
+    // the same copy, including the armed state, and let the button serve touch.
     const container = render({}, { onCancel, cancelArmed: true });
     const button = cancelButton(container);
-    expect(button.textContent).toBe('Stop');
+    expect(button.textContent).toBe('Press Esc again to stop');
     act(() => {
       button.click();
     });
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
-  it('localizes the touch stop copy', () => {
+  it('keeps the unified Chinese copy on touch devices', () => {
     installTouchPointer();
     const container = render({}, { onCancel: vi.fn() }, 'zh-CN');
-    expect(cancelButton(container).textContent).toBe('停止');
+    expect(cancelButton(container).textContent).toBe('按 Esc 取消');
   });
 });

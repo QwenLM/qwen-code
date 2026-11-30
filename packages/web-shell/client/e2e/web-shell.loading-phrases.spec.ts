@@ -58,7 +58,7 @@ for (const theme of ['light', 'dark'] as const) {
     const status = meta.locator('..');
     const expectCleanPresentation = async () => {
       await expect(meta).toHaveText(
-        /^\d+s · [↑↓] ~[\d.]+k? tokens · esc to cancel$/,
+        /^\d+s · [↑↓] [\d.]+k? tokens · esc to cancel$/,
       );
       await expect
         .poll(() =>

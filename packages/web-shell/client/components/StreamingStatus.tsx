@@ -2,7 +2,6 @@ import { useState, useEffect, useRef, type ReactNode } from 'react';
 import { useStreamingState } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../i18n';
 import { useStreamingLoadingMetrics } from '../hooks/useStreamingLoadingMetrics';
-import { isCoarsePointerDevice } from '../hooks/useIsTouchComposer';
 import { formatTokenCount } from '../utils/formatTokenCount';
 import styles from './StreamingStatus.module.css';
 
@@ -90,13 +89,13 @@ export function StreamingStatus({
     minutes: Math.floor((elapsed % 3600) / 60),
     seconds: elapsed % 60,
   });
-  // The counter is a chars/4 estimate, not API usage — mark it as approximate
-  // and explain the derivation on hover.
+  // The counter is a chars/4 estimate, not API usage — explain the derivation
+  // on hover.
   const tokenStr =
     estimatedOutputTokens > 0 ? (
       <span title={t('stream.tokensEstimate')}>
         {' · '}
-        {arrow} ~
+        {arrow}{' '}
         {t('stream.tokens', {
           count: formatTokenCount(estimatedOutputTokens),
         })}
@@ -109,13 +108,11 @@ export function StreamingStatus({
     elapsed > 0
       ? ` · ${formatTokensPerSecond(estimatedOutputTokens / elapsed)}`
       : '';
-  // Touch devices have no Esc key; offer the same tappable stop the mobile
-  // composer uses instead of a keyboard hint.
-  const cancelLabel = isCoarsePointerDevice()
-    ? t('composerMobile.stop')
-    : cancelArmed
-      ? t('stream.cancelArmed')
-      : t('stream.cancel');
+  // Same copy on every pointer: touch devices may still have a hardware Esc
+  // (iPad + keyboard), and the hint is a tappable button for those that don't.
+  const cancelLabel = cancelArmed
+    ? t('stream.cancelArmed')
+    : t('stream.cancel');
 
   return (
     <div className={styles.status}>

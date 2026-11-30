@@ -4099,7 +4099,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.overview.lane.subagents': '子代理請求',
   'status.contextUsed': (v) => `上下文已用 ${v?.pct ?? '0.0'}%`,
   'status.disconnected': '斷開連線',
-  'stream.cancel': 'esc 取消',
+  'stream.cancel': '按 Esc 取消',
   'stream.cancelArmed': '再按一次 Esc 停止',
   'stream.duration': (v) => {
     const hours = Number(v?.hours ?? 0);
