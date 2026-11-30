@@ -17,9 +17,9 @@ import {
  */
 export interface ToolRevealStore {
   /** Ask the row for `callId` to expand. Replaces any earlier request. */
-  request(callId: string, onRevealed?: () => void): void;
-  /** Run the optional callback once the matching group is open in the DOM. */
-  notifyRevealed(callId: string): void;
+  request(callId: string, onRevealed?: (target: HTMLElement) => void): void;
+  /** Pass the matching group's focus target to the optional callback. */
+  notifyRevealed(callId: string, target: HTMLElement): void;
   /** Drop a request that can no longer be served (e.g. the scroll failed). */
   cancel(callId: string): void;
   /**
@@ -53,7 +53,7 @@ export function createToolRevealStore(
   let pending: string | undefined;
   let requestedAt = 0;
   let firstServedAt: number | undefined;
-  let onRevealed: (() => void) | undefined;
+  let onRevealed: ((target: HTMLElement) => void) | undefined;
   let version = 0;
   const listeners = new Set<() => void>();
   const notify = () => {
@@ -68,11 +68,11 @@ export function createToolRevealStore(
       onRevealed = callback;
       notify();
     },
-    notifyRevealed(callId) {
+    notifyRevealed(callId, target) {
       if (pending !== callId) return;
       const callback = onRevealed;
       onRevealed = undefined;
-      callback?.();
+      callback?.(target);
     },
     cancel(callId) {
       if (pending !== callId) return;

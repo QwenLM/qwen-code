@@ -883,9 +883,12 @@ describe('MessageList — compact mode', () => {
     vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {
       disclosureStatesAtScroll.push(disclosure.getAttribute('aria-expanded'));
     });
-    click(replaced!.querySelector('button')!);
+    const jump = replaced!.querySelector('button')!;
+    act(() => jump.focus());
+    click(jump);
     await nextFrame();
     expect(disclosure.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(disclosure);
     expect(target.closest(`.${flashStyles.flash}`)).not.toBeNull();
     expect(disclosureStatesAtScroll).toEqual(['false', 'true']);
   });

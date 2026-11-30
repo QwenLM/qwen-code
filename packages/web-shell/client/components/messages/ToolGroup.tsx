@@ -2201,6 +2201,10 @@ export const ToolGroup = memo(function ToolGroup({
   const [reveal, setReveal] = useState<{ callId: string; seq: number }>();
   const revealSequence = useRef(0);
   const revealStore = useToolRevealStore();
+  const revealTargetRef = useRef<HTMLElement | null>(null);
+  const setRevealTarget = useCallback((element: HTMLElement | null) => {
+    revealTargetRef.current = element;
+  }, []);
   useToolRevealRequest(
     (callId) => tools.some((tool) => toolContainsCallId(tool, callId)),
     (callId) => {
@@ -2209,8 +2213,14 @@ export const ToolGroup = memo(function ToolGroup({
     },
   );
   useLayoutEffect(() => {
-    if (import.meta.env.MODE !== 'transcript' && reveal && showGroupContent) {
-      revealStore?.notifyRevealed(reveal.callId);
+    const target = revealTargetRef.current;
+    if (
+      import.meta.env.MODE !== 'transcript' &&
+      reveal &&
+      showGroupContent &&
+      target
+    ) {
+      revealStore?.notifyRevealed(reveal.callId, target);
     }
   }, [reveal, revealStore, showGroupContent]);
   useEffect(() => {
@@ -2257,6 +2267,7 @@ export const ToolGroup = memo(function ToolGroup({
     return (
       <div className={isLocateFlashing ? flashStyles.flash : undefined}>
         <button
+          ref={setRevealTarget}
           type="button"
           disabled={documentMode}
           aria-disabled={!!unavailableReason || undefined}
@@ -2411,6 +2422,8 @@ export const ToolGroup = memo(function ToolGroup({
 
   return (
     <div
+      ref={setRevealTarget}
+      tabIndex={hasMcpApp ? -1 : undefined}
       className={`${styles.group}${
         isLocateFlashing ? ` ${flashStyles.flash}` : ''
       }`}

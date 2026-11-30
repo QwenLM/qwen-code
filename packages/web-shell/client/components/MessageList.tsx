@@ -3096,7 +3096,10 @@ function GeneratedUiRevisionsProvider({
       ),
       locate: ({ messageId, callId }) => {
         const scroll = () => scrollToMessage(messageId, callId);
-        revealStore.request(callId, scroll);
+        revealStore.request(callId, (target) => {
+          target.focus({ preventScroll: true });
+          scroll();
+        });
         if (!scroll()) revealStore.cancel(callId);
       },
     }),
