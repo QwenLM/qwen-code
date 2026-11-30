@@ -469,14 +469,8 @@ export class DefaultHookOutput implements HookOutput {
   }
 
   protected getRawAdditionalContext(): string | undefined {
-    if (
-      this.hookSpecificOutput &&
-      'additionalContext' in this.hookSpecificOutput
-    ) {
-      const context = this.hookSpecificOutput['additionalContext'];
-      return typeof context === 'string' ? context : undefined;
-    }
-    return undefined;
+    const context = this.hookSpecificOutput?.['additionalContext'];
+    return typeof context === 'string' ? context : undefined;
   }
 
   /**
