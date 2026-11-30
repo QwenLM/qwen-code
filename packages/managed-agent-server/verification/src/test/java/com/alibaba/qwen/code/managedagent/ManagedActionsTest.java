@@ -1475,6 +1475,7 @@ class ManagedActionsTest {
         // answers a foreign or anonymous caller exactly as the by-id read
         // does — 404 — while the row-less arm above keeps the store's own
         // 403 for a genuinely recorded creator.
+        // Action responses inherit the private Session's read boundary.
         mvc.perform(auth(post(path(owned, journal.id) + "/responses"),
                 tenant, "other")
                         .header("Idempotency-Key", "foreign-answer")
@@ -1589,7 +1590,8 @@ class ManagedActionsTest {
                 com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.receiptScopeRef(tenant, "owner"), "owner", key,
                 com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(key), "sha256:test",
                 "owner", session, System.currentTimeMillis(), System.currentTimeMillis());
-        jdbc.update("UPDATE ma_session SET creator_actor_key=? WHERE tenant_id=? AND session_id=?",
+        jdbc.update("UPDATE ma_session SET owner_only=0, creator_actor_key=?, owner_actor_key=NULL"
+                + " WHERE tenant_id=? AND session_id=?",
                 "owner", tenant, session);
         return session;
     }

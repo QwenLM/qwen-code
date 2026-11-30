@@ -323,7 +323,10 @@ public class ManagedAgentService implements UserMessagePolicy {
             String memoryStoreId) {
         validateIdempotencyKey(idempotencyKey);
         validateMemoryBinding(actorId, memoryStoreId);
-        requireCreationReplayVisibility(tenantId, actorId, idempotencyKey);
+        var recorded = store.findCommand(tenantId, CREATE, idempotencyKey).orElse(null);
+        if (recorded != null) {
+            requireReceiptVisibility(recorded, actorId);
+        }
         List<Map<String, Object>> input = inputPolicy.input(blocks, false);
         String effectiveTitle = metadataTitle(title, metadata);
         Map<String, Object> semantic = new LinkedHashMap<>();
@@ -350,6 +353,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (replay != null) {
             ManagedWorkspaceRegistry.requireSessionVisibility(
                     store.requireSession(tenantId, replay.sessionId()), actorId, workspaces);
+        if (recorded != null) {
+            Admission replay = store.replayCommand(tenantId, CREATE, idempotencyKey, requestDigest);
             dispatch(tenantId, replay);
             return response(replay);
         }
@@ -378,6 +383,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                         "idempotency_conflict",
                         "The idempotency key is already in use.");
             }
+            admission = replayVisibleCommand(tenantId, actorId, CREATE, idempotencyKey, requestDigest);
         }
         dispatch(tenantId, admission);
         return response(admission);
@@ -645,10 +651,16 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
     }
 
-    private void requireCreationReplayVisibility(String tenantId, String actorId, String key) {
-        store.findCommand(tenantId, CREATE, key).ifPresent(command ->
-                ManagedWorkspaceRegistry.requireSessionVisibility(
-                        store.requireSession(tenantId, command.sessionId()), actorId, workspaces));
+    private void requireReceiptVisibility(StoreModels.CommandRecord command, String actorId) {
+        ManagedWorkspaceRegistry.requireSessionVisibility(
+                store.requireSession(command.tenantId(), command.sessionId()), actorId, workspaces);
+    }
+
+    private Admission replayVisibleCommand(String tenantId, String actorId, String operation,
+            String idempotencyKey, String requestDigest) {
+        store.findCommand(tenantId, operation, idempotencyKey)
+                .ifPresent(command -> requireReceiptVisibility(command, actorId));
+        return store.replayCommand(tenantId, operation, idempotencyKey, requestDigest);
     }
 
     private void requireModelConfiguration(SessionModelConfig configuration) {
@@ -1223,6 +1235,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 throw new ManagedAgentException(409, "idempotency_conflict",
                         "The idempotency key is already in use.");
             }
+            admission = replayVisibleCommand(tenantId, actorId, SUBMIT, idempotencyKey, requestDigest);
         }
         requireReplayedAdmission(tenantId, SUBMIT, idempotencyKey, admission,
                 session, principal, rawActorId);
@@ -1293,6 +1306,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 throw new ManagedAgentException(409, "idempotency_conflict",
                         "The idempotency key is already in use.");
             }
+            admission = replayVisibleCommand(tenantId, actorId, CANCEL, idempotencyKey, requestDigest);
         }
         requireReplayedAdmission(tenantId, CANCEL, idempotencyKey, admission,
                 session, principal, rawActorId);
@@ -1564,6 +1578,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                 UNARCHIVE, idempotencyKey, requestDigest, sessionId,
                 SessionMutationKind.UNARCHIVE,
                 rawActorId, principal);
+                SessionMutationKind.UNARCHIVE, actorId);
         if (!"COMPLETED".equals(command.status())) {
             SessionRecord session = store.completeSessionMutation(tenantId,
                     UNARCHIVE, idempotencyKey, sessionId,
@@ -2955,6 +2970,12 @@ public class ManagedAgentService implements UserMessagePolicy {
             return null;
         }
         requireReplayGrant(command, session, principal, rawActorId);
+        if (!session.sessionId().equals(command.sessionId())) {
+            requireReceiptVisibility(command, actorId);
+        }
+        if (!recordedByCaller(command, actorId)) {
+            requireReplayCreator(session, actorId);
+        }
         return store.replayCommand(tenantId, operation, idempotencyKey,
                 requestDigest);
     }

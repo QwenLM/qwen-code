@@ -241,6 +241,7 @@ public class SurfaceAdmissionAcceptanceTest {
         // actorless Session that never wrote a row lists tenant-wide. Without
         // them an empty page would satisfy the negative half with the filter
         // removed.
+        // Exercise both an owned Session and a historical shared Session.
         strangerOwned = createSession(tenant, STRANGER, false);
         actorless = createLegacySession(tenant);
         pendingAction = insertAction(tenant, bound);
@@ -707,7 +708,11 @@ public class SurfaceAdmissionAcceptanceTest {
                         .value("workspace_unavailable"));
         jdbc.update("UPDATE ma_workspace SET state = 'ACTIVE'"
                 + " WHERE tenant_id = ? AND workspace_id = 'ws'", tenant);
-        // The legacy arm: no Workspace selection, no actor, admitted.
+        // The legacy creation arm now requires a trusted actor: the
+        // ownership row is mandatory on every fresh Session, so a
+        // tenant-header-only create answers 401 instead of writing a
+        // row-less Session. Pre-existing row-less Sessions keep their
+        // tenant-wide reads (pinned by the actorless fixture).
         mvc.perform(post("/v1/agents/sessions")
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", nextKey())
@@ -910,6 +915,8 @@ public class SurfaceAdmissionAcceptanceTest {
         // only for a genuine no-row Session: the OWNER-created unbound
         // Session carries an ownership row, so an actorless by-id read of it
         // answers 404 exactly as the anonymous list page hides it.
+        // A historical shared Session remains tenant-wide. A new private
+        // Session hides its existence from an anonymous caller.
         mvc.perform(get("/v1/agents/sessions/" + legacy)
                         .header(TenantContextFilter.HEADER, tenant))
                 .andExpect(status().isNotFound())
@@ -927,6 +934,7 @@ public class SurfaceAdmissionAcceptanceTest {
         // created without a principal, so it never wrote an ownership row and
         // mutates tenant-wide — and no in-progress operation or Turn collides
         // with the next probe.
+        // Each mutation uses a separate historical shared Session.
         String renamed = createLegacySession(tenant);
         mvc.perform(patch("/v1/agents/sessions/" + renamed)
                         .header(TenantContextFilter.HEADER, tenant)
@@ -1036,6 +1044,12 @@ public class SurfaceAdmissionAcceptanceTest {
         // and refuses a foreign actor with 403. The carrying Session is fresh:
         // an accepted response parks an ACTION_RESPONSE operation that must not
         // shadow later probes.
+        // The legacy arm of respond: this no-row Session still carries the
+        // raw creator key, so its unbound Action gate is owner-only and a
+        // stranger is refused 403 (pinned by
+        // actionRespondOnLegacyRefusesTheNonOwnerWithTheFamilyCode). The
+        // carrying Session is fresh: an accepted response parks an
+        // ACTION_RESPONSE operation that must not shadow later probes.
         String answered = createLegacySession(tenant);
         String action = insertAction(tenant, answered);
         String body = "{\"sessionId\":\"" + answered + "\",\"actionId\":\""
@@ -2237,6 +2251,54 @@ public class SurfaceAdmissionAcceptanceTest {
         return "0".repeat(64);
     }
 
+    @Test
+    void unboundSessionCreationAndReplayStayWithTheAuthenticatedOwner() throws Exception {
+        String key = nextKey();
+        String create = "{\"agent_id\":\"qwen-code\",\"input\":[]}";
+        String sessionId = JSON.readTree(mvc.perform(post("/v1/agents/sessions")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", key).principal(actor(tenant, OWNER))
+                        .contentType(MediaType.APPLICATION_JSON).content(create))
+                .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString())
+                .path("id").asText();
+        mvc.perform(post("/v1/agents/sessions")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", key).principal(actor(tenant, OWNER))
+                        .contentType(MediaType.APPLICATION_JSON).content(create))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.id").value(sessionId));
+        for (String body : List.of(create, "{\"agent_id\":\"qwen-code\",\"metadata\":{\"title\":\"changed\"}}")) {
+            mvc.perform(post("/v1/agents/sessions")
+                            .header(TenantContextFilter.HEADER, tenant)
+                            .header("Idempotency-Key", key).principal(actor(tenant, STRANGER))
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.error.code").value("session_not_found"));
+        }
+        mvc.perform(post("/api/agent/web-shell/v1/sessions/get")
+                        .header(TenantContextFilter.HEADER, tenant).principal(actor(tenant, OWNER))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsString(Map.of("sessionId", sessionId))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.sessionId").value(sessionId));
+        mvc.perform(post("/api/agent/web-shell/v1/sessions/get")
+                        .header(TenantContextFilter.HEADER, tenant).principal(actor(tenant, STRANGER))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(JSON.writeValueAsString(Map.of("sessionId", sessionId))))
+                .andExpect(status().isNotFound());
+        String renameKey = nextKey();
+        mvc.perform(patch("/v1/agents/sessions/{id}", sessionId)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", renameKey).principal(actor(tenant, OWNER))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"owner title\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(patch("/v1/agents/sessions/{id}", strangerOwned)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", renameKey).principal(actor(tenant, STRANGER))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"other title\"}"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.error.code").value("session_not_found"));
+    }
+
     private String createSession(String tenant, String actor, boolean workspace)
             throws Exception {
         MockHttpServletRequestBuilder create = post("/v1/agents/sessions")
@@ -2269,6 +2331,12 @@ public class SurfaceAdmissionAcceptanceTest {
                 + " WHERE tenant_id = ? AND session_id = ?"
                 + " AND namespace = 'SESSION_COMMAND'"
                 + " AND operation = 'CREATE_SESSION'", tenant, session);
+    private String createLegacySession(String tenant) {
+        String session = store.insertSessionCommand(tenant,
+                "CREATE_SESSION", UUID.randomUUID().toString(), "legacy-fixture",
+                "qwen-code", null, "Legacy", List.of(), null).sessionId();
+        jdbc.update("UPDATE ma_session SET creator_actor_key = ?, owner_actor_key = ?"
+                + " WHERE tenant_id = ? AND session_id = ?", OWNER, OWNER, tenant, session);
         return session;
     }
 

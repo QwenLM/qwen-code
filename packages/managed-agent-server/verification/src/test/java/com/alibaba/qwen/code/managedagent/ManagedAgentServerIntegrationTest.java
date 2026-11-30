@@ -441,7 +441,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void managesThePublicSessionLifecycle() throws Exception {
         String tenant = UUID.randomUUID().toString();
-        MvcResult created = mvc.perform(post("/v1/agents/sessions")
+        MvcResult created = mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "lifecycle-create")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -640,7 +640,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void rejectsCloseUntilTheActiveTurnSettles() throws Exception {
         String tenant = UUID.randomUUID().toString();
-        MvcResult created = mvc.perform(post("/v1/agents/sessions")
+        MvcResult created = mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "close-active-create")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -688,7 +688,7 @@ class ManagedAgentServerIntegrationTest {
     void deletesAClosedSessionWhileTheHarnessIsUnavailable()
             throws Exception {
         String tenant = UUID.randomUUID().toString();
-        MvcResult created = mvc.perform(post("/v1/agents/sessions")
+        MvcResult created = mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "closed-delete-create")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -733,7 +733,7 @@ class ManagedAgentServerIntegrationTest {
     @Test
     void aFailedTitleNotificationStillCompletesTheRenameAndReplays() throws Exception {
         String tenant = UUID.randomUUID().toString();
-        MvcResult created = mvc.perform(post("/v1/agents/sessions")
+        MvcResult created = mvc.perform(post("/v1/agents/sessions").principal(tenantActor(tenant))
                         .header(TenantContextFilter.HEADER, tenant)
                         .header("Idempotency-Key", "rename-retry-create")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -3682,5 +3682,7 @@ class ManagedAgentServerIntegrationTest {
         jdbc.update("DELETE FROM ma_session_principal WHERE tenant_id = ? AND session_id = ?", tenant, sessionId);
         jdbc.update("UPDATE ma_request_receipt SET actor_id = NULL WHERE tenant_id = ? AND session_id = ?"
                 + " AND namespace = 'SESSION_COMMAND' AND operation = 'CREATE_SESSION'", tenant, sessionId);
+        jdbc.update("UPDATE ma_session SET owner_only = 0 WHERE tenant_id = ? AND session_id = ?"
+                + " AND memory_store_id IS NULL", tenant, sessionId);
     }
 }

@@ -116,6 +116,7 @@ public class PublicAgentController {
         SessionPrincipal principal = tenant.subjectPrincipal();
         CommandAdmission admission = selection == null
                 ? service.createSession(tenant.requirePrincipal(),
+                ? service.createSession(tenant.tenantId(), tenant.requireActorId(),
                         idempotencyKey, request.agentId(),
                         request.agentRevision(), null, request.metadata(),
                         request.input(), SessionModelConfig.parse(request.modelConfig()),

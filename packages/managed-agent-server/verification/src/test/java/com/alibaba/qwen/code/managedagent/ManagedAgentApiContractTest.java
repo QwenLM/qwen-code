@@ -848,7 +848,7 @@ class ManagedAgentApiContractTest {
     @Test
     void lifecycleCommandsEchoTraceIdentityAndExposeTheirOperation() throws Exception {
         String tenant = UUID.randomUUID().toString();
-        String id = json(mvc.perform(post(WEB_SHELL + "/sessions/create").header(TENANT, tenant)
+        String id = json(mvc.perform(post(WEB_SHELL + "/sessions/create").principal(actor(tenant)).header(TENANT, tenant)
                 .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(Map.of(
                         "idempotencyKey", UUID.randomUUID().toString(), "agentId", "qwen-code", "input", List.of()))))
                 .andExpect(status().isAccepted()).andReturn().getResponse().getContentAsString()).path("sessionId").asText();
@@ -3220,7 +3220,7 @@ class ManagedAgentApiContractTest {
     @Test
     void bothSurfacesReportTheSameSession() throws Exception {
         String tenant = UUID.randomUUID().toString();
-        String sessionId = json(mvc.perform(post(WEB_SHELL + "/sessions/create")
+        String sessionId = json(mvc.perform(post(WEB_SHELL + "/sessions/create").principal(actor(tenant))
                         .header(TENANT, tenant)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -3376,9 +3376,13 @@ class ManagedAgentApiContractTest {
     @Test
     void thePublishedAggregateBudgetIsTheEnforcedOne() throws Exception {
         String tenant = UUID.randomUUID().toString();
-        String sessionId = json(webShell(tenant, "/sessions/create",
-                "{\"idempotencyKey\":\"budget-create\","
-                        + "\"agentId\":\"qwen-code\",\"input\":[]}"))
+        String sessionId = json(mvc.perform(
+                        post(WEB_SHELL + "/sessions/create").principal(actor(tenant))
+                                .header(TENANT, tenant)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"idempotencyKey\":\"budget-create\","
+                                        + "\"agentId\":\"qwen-code\",\"input\":[]}"))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8))
                 .get("sessionId").asText();
         legacyState(tenant, sessionId);
         // Every published copy of the budget states the same three

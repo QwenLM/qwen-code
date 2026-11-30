@@ -319,6 +319,7 @@ public class WebShellAgentController {
         // discarded. The Session title travels in the title field.
         WebShellAdmission admission = webShell(selection == null
                 ? service.createSession(tenant.requirePrincipal(),
+                ? service.createSession(tenant.tenantId(), tenant.requireActorId(),
                         request.idempotencyKey(), request.agentId(), null,
                         request.title(), null, request.input(),
                         SessionModelConfig.parse(request.modelConfig()), request.memoryStoreId())
