@@ -64,8 +64,18 @@ public interface HarnessConnector extends AutoCloseable {
     /** Whether the Harness can push an admitted Turn's events (event-ingest/1). */
     public default boolean supportsEventIngest() { return false; }
 
-    /** Whether a work-pull poller with this instance and boot may claim; P1.1 admits negotiated pool members only. */
+    /**
+     * Whether a work-pull poller with this instance and boot may claim: a negotiated pool member, or a holder-channel
+     * poller recorded with {@link #recordHolderPoller}.
+     */
     public default boolean acceptsWorkPullClaims(String instanceId, String bootId) { return false; }
+
+    /**
+     * Records a holder-channel poller and the capabilities document from its poll, which answers the capability
+     * negotiation of its channel client, so a claim can be built for it before it holds any Session.
+     */
+    public default void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
+    }
 
     /** Whether the same poller may retrieve its existing reservations while it is draining or has no free slot. */
     public default boolean acceptsWorkPullReoffers(String instanceId, String bootId) { return false; }

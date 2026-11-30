@@ -26,6 +26,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -858,7 +859,7 @@ class HarnessPoolConnectorTest {
                 () -> new HarnessDiscovery.Snapshot(List.of(a), true), ignored -> leafA, null, null,
                 ignored -> clientA)) {
             if (enabled) {
-                pool.enableWorkPull();
+                pool.enableWorkPull(false);
             }
             pool.onClaimDemand(demands::incrementAndGet);
             pool.refresh();
@@ -897,7 +898,7 @@ class HarnessPoolConnectorTest {
         try (var pool = new HarnessPoolConnector(settings(), placements,
                 () -> new HarnessDiscovery.Snapshot(List.of(a), true), ignored -> leaf(), null, null,
                 ignored -> clientA)) {
-            pool.enableWorkPull();
+            pool.enableWorkPull(false);
             pool.refresh();
             assertThat(pool.acceptsWorkPullClaims("a", released.bootId())).isFalse();
             assertThat(pool.acceptsWorkPullReoffers("a", released.bootId())).isTrue();
@@ -927,7 +928,7 @@ class HarnessPoolConnectorTest {
             pool.refresh();
             assertThat(pool.acceptsWorkPullClaims("a", boot)).isFalse();
             assertThat(pool.acceptsWorkPullReoffers("a", boot)).isFalse();
-            pool.enableWorkPull();
+            pool.enableWorkPull(false);
             assertThat(pool.acceptsWorkPullClaims("a", boot)).isTrue();
             assertThat(pool.acceptsWorkPullReoffers("a", boot)).isTrue();
             assertThat(pool.acceptsWorkPullClaims("a", "other-boot")).isFalse();
@@ -959,7 +960,7 @@ class HarnessPoolConnectorTest {
         try (var pool = new HarnessPoolConnector(settings(), placements,
                 () -> new HarnessDiscovery.Snapshot(List.of(a), true), ignored -> leafA, null, null,
                 ignored -> clientA)) {
-            pool.enableWorkPull();
+            pool.enableWorkPull(false);
             pool.refresh();
             // A lapsed holder is no Turn's hand-off target; its Session waits for a claim instead.
             assertThat(pool.pullHolderBoot("tenant", "session")).isNull();
@@ -1021,6 +1022,53 @@ class HarnessPoolConnectorTest {
             // A holder that no longer owns anything gives its channel client back.
             pool.refresh();
             verify(channelLeaf).close();
+        }
+    }
+
+    @Test
+    void aRecordedHolderPollerClaimsOutsideThePoolAndItsOwnChannelBuildsTheLoad() {
+        var placements = placementStore();
+        var a = endpoint("a", 4101);
+        var leafA = leaf();
+        var clientA = client("a");
+        var channelLeaf = leaf();
+        var channelClient = client("b");
+        String boot = channelClient.capabilities().getBootId();
+        var next = new Placement("tenant", "session", "workspace", "b", boot, 4, "ACTIVE");
+        doReturn(Map.of("passiveManagedRuntimeRecovery", true)).when(channelLeaf).passiveWakeLoad("tenant", "session");
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = new HarnessPoolConnector(settings(), placements,
+                        () -> new HarnessDiscovery.Snapshot(List.of(a), true),
+                        endpoint -> "holder-channel.invalid".equals(endpoint.baseUri().getHost())
+                                ? channelLeaf : leafA,
+                        null, null, ignored -> clientA)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            pool.refresh();
+            pool.useHolderChannel(mock(HarnessRequestStore.class));
+            pool.enableWorkPull(true);
+            // The pool advertises no work-pull/1, yet the gate is on: pollers need not be members.
+            assertThat(pool.acceptsWorkPullClaims("b", boot)).isFalse();
+            assertThatThrownBy(() -> pool.claimLoad("tenant", "session", next))
+                    .isInstanceOf(ManagedAgentException.class).extracting("code")
+                    .isEqualTo("harness_pool_unavailable");
+
+            pool.recordHolderPoller("b", boot, "{\"v\":1}".getBytes(StandardCharsets.UTF_8));
+            assertThat(pool.acceptsWorkPullClaims("b", boot)).isTrue();
+            assertThat(pool.acceptsWorkPullReoffers("b", boot)).isTrue();
+            assertThat(pool.claimLoad("tenant", "session", next))
+                    .isEqualTo(Map.of("passiveManagedRuntimeRecovery", true));
+            verify(builder).httpClient(any(HarnessRequestChannel.class));
+            var built = ArgumentCaptor.forClass(QwenHostedHarnessConnector.PoolCall.class);
+            verify(channelLeaf).withPlacement(built.capture(), any());
+            assertThat(built.getValue().placement().getInstanceId()).isEqualTo("b");
+            assertThat(built.getValue().placement().getPlacementEpoch()).isEqualTo(4);
+            verify(leafA, never()).passiveWakeLoad(anyString(), anyString());
+
+            // Without ingest the channel is off, so only the member rule applies again.
+            pool.enableWorkPull(false);
+            assertThat(pool.acceptsWorkPullClaims("b", boot)).isFalse();
         }
     }
 
