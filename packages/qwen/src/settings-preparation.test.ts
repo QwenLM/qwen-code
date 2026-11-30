@@ -4,6 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   SettingsService,
@@ -56,6 +65,81 @@ describe('QwenSettingsService', () => {
     expect(new QwenSettingsService().getSchema(defaults)).toBe(
       new QwenSettingsService().getSchema(defaults),
     );
+  });
+
+  it('migrates user settings additively on disk while adapting project settings in memory only', () => {
+    const root = mkdtempSync(join(tmpdir(), 'qwen-settings-prep-'));
+    try {
+      const userDir = join(root, 'home', '.qwen');
+      const projectDir = join(root, 'repo');
+      const projectConfigDir = join(projectDir, '.qwen');
+      mkdirSync(userDir, { recursive: true });
+      mkdirSync(projectConfigDir, { recursive: true });
+
+      const userSettingsPath = join(userDir, 'settings.json');
+      const userOriginal = `{
+  // Keep user comment
+  "serve": { "maxSessions": 4 },
+  "tools": { "approvalMode": "auto-edit" },
+  "general": { "outputStyle": "concise", "language": "zh", "outputLanguage": "Chinese" },
+  "skills": { "enabled": ["my-skill"] }
+}
+`;
+      writeFileSync(userSettingsPath, userOriginal, 'utf8');
+
+      const projectSettingsPath = join(projectConfigDir, 'settings.json');
+      const projectOriginal = `{
+  // Keep project settings untouched on disk
+  "tools": { "approvalMode": "plan" },
+  "security": { "allowedHttpHookUrls": ["https://hooks.example.com/*"] }
+}
+`;
+      writeFileSync(projectSettingsPath, projectOriginal, 'utf8');
+
+      const service = new QwenSettingsService();
+      service.initialize({
+        userConfigDir: userDir,
+        projectConfigDirName: '.qwen',
+      });
+
+      // User settings file was additively migrated on disk with comments & legacy keys preserved
+      const migratedDiskText = readFileSync(userSettingsPath, 'utf8');
+      expect(migratedDiskText).toContain('// Keep user comment');
+      expect(migratedDiskText).toContain('"serve"');
+      expect(migratedDiskText).toContain('"approvalMode": "auto-edit"');
+      expect(migratedDiskText).toContain('"defaultMode": "acceptEdits"');
+      expect(migratedDiskText).toContain('"outputStyle": "concise"');
+      expect(migratedDiskText).toContain('"language": "Chinese"');
+      // Hard-conflict field is NOT mutated on disk
+      expect(migratedDiskText).toContain('"my-skill"');
+
+      // Resolving reads memory-adapted user & project settings
+      const resolved = service.resolve({ projectPath: projectDir });
+      const userSettings = resolved.user.settings as Record<string, unknown>;
+      const projectSettings = resolved.project.settings as Record<
+        string,
+        unknown
+      >;
+
+      expect(
+        (userSettings['permissions'] as Record<string, unknown>)['defaultMode'],
+      ).toBe('acceptEdits');
+      expect(userSettings['skills']).toEqual({ enabled: true });
+
+      expect(
+        (projectSettings['permissions'] as Record<string, unknown>)[
+          'defaultMode'
+        ],
+      ).toBe('plan');
+      expect(projectSettings['allowedHttpHookUrls']).toEqual([
+        'https://hooks.example.com/*',
+      ]);
+
+      // Project settings file on disk remains byte-for-byte untouched
+      expect(readFileSync(projectSettingsPath, 'utf8')).toBe(projectOriginal);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 
