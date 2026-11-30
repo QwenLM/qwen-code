@@ -155,20 +155,20 @@ Broker. Keep the listener on loopback unless a signed or authenticated ingress i
 
 ### Run a first Session
 
-With the default loopback listener, the API takes the tenant from the `X-Qwen-Tenant-Id` header. Create a Session whose first Turn asks the model a question:
+With the default loopback listener, the API takes the tenant from the `X-Qwen-Tenant-Id` header. An unbound Session, one created without a Workspace, belongs to the actor named in the `X-Qwen-Actor-Id` header that `QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER` selects, and its creation fails with `401 actor_required` when that header is missing; `server.env.example` leaves the setting empty, so set it in `server.env` on the systemd layout. Create a Session whose first Turn asks the model a question:
 
 ```bash
 key="first-session-$(date +%s)"
 curl --fail -X POST http://127.0.0.1:8080/v1/agents/sessions \
-  -H 'X-Qwen-Tenant-Id: default' -H 'Content-Type: application/json' \
+  -H 'X-Qwen-Tenant-Id: default' -H 'X-Qwen-Actor-Id: default' -H 'Content-Type: application/json' \
   -H "Idempotency-Key: $key" \
   -d '{"agent_id":"qwen-code","input":[{"type":"input_text","text":"Say hello."}]}'
 ```
 
-The `Idempotency-Key` header is required. Use a new key for each check, and send the same one again only to retry that request: the same key returns the same Session instead of creating another, so a later check with an old key replays the old Session and its old result. The response carries the Session's `id`. Read its events, starting with `after=0`:
+The `Idempotency-Key` header is required. Use a new key for each check, and send the same one again only to retry that request: the same key returns the same Session instead of creating another, so a later check with an old key replays the old Session and its old result. The Session is readable, listable and replayable only for that actor; another actor gets `404 session_not_found` for the same key. The response carries the Session's `id`. Read its events, starting with `after=0`:
 
 ```bash
-curl --fail -H 'X-Qwen-Tenant-Id: default' \
+curl --fail -H 'X-Qwen-Tenant-Id: default' -H 'X-Qwen-Actor-Id: default' \
   'http://127.0.0.1:8080/v1/agents/sessions/<id>/events?after=<after>&limit=100'
 ```
 

@@ -149,20 +149,20 @@ curl --fail http://127.0.0.1:8080/actuator/health
 
 ### 运行第一个 Session
 
-使用默认的 loopback 监听时，API 从 `X-Qwen-Tenant-Id` 请求头读取租户。创建一个 Session，让它的第一个 Turn 向模型提问：
+使用默认的 loopback 监听时，API 从 `X-Qwen-Tenant-Id` 请求头读取租户。未绑定 Session（创建时不指定 Workspace）属于 `QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER` 所指定请求头中的 actor，缺少 `X-Qwen-Actor-Id` 时创建返回 `401 actor_required`；`server.env.example` 中该设置为空，使用 systemd 布局时请在 `server.env` 中配置。创建一个 Session，让它的第一个 Turn 向模型提问：
 
 ```bash
 key="first-session-$(date +%s)"
 curl --fail -X POST http://127.0.0.1:8080/v1/agents/sessions \
-  -H 'X-Qwen-Tenant-Id: default' -H 'Content-Type: application/json' \
+  -H 'X-Qwen-Tenant-Id: default' -H 'X-Qwen-Actor-Id: default' -H 'Content-Type: application/json' \
   -H "Idempotency-Key: $key" \
   -d '{"agent_id":"qwen-code","input":[{"type":"input_text","text":"Say hello."}]}'
 ```
 
-`Idempotency-Key` 请求头是必需的。每次检查都用一个新 key，只在重试同一个请求时才重复使用它：同一个 key 会返回同一个 Session，而不会再创建一个，因此之后的检查若沿用旧 key，只会重放旧 Session 及其旧结果。响应中包含 Session 的 `id`。从 `after=0` 开始读取它的事件：
+`Idempotency-Key` 请求头是必需的。每次检查都用一个新 key，只在重试同一个请求时才重复使用它：同一个 key 会返回同一个 Session，而不会再创建一个，因此之后的检查若沿用旧 key，只会重放旧 Session 及其旧结果。该 Session 只对创建它的 actor 可读、可列出、可重放；其他 actor 用同一个 key 会得到 `404 session_not_found`。响应中包含 Session 的 `id`。从 `after=0` 开始读取它的事件：
 
 ```bash
-curl --fail -H 'X-Qwen-Tenant-Id: default' \
+curl --fail -H 'X-Qwen-Tenant-Id: default' -H 'X-Qwen-Actor-Id: default' \
   'http://127.0.0.1:8080/v1/agents/sessions/<id>/events?after=<after>&limit=100'
 ```
 

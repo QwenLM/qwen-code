@@ -11339,7 +11339,7 @@
           },
           "owner_only": {
             "type": "boolean",
-            "description": "When true, only the owning actor with existing Workspace grants may access this Session. Private children inherit visibility without inheriting the Store binding."
+            "description": "When true, only the owning actor may read, list, mutate or replay this Session: an unbound Session created by an authenticated actor, which needs no Workspace grant, or a Session whose access requires the owning actor to hold existing Workspace grants. Private children inherit visibility without inheriting the Store binding."
           }
         }
       },
