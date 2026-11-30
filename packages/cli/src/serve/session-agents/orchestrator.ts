@@ -146,6 +146,10 @@ import {
   nextRunnable,
   queuePosition,
 } from './run-queue.js';
+import type {
+  RemoteAgentRunHandle,
+  SubSessionLauncher,
+} from '../create-sub-session.js';
 
 /** Runtime id of this daemon in bindings and author stamps. */
 export const LOCAL_SESSION_AGENT_RUNTIME_ID = 'local';
@@ -340,6 +344,12 @@ export interface SessionAgentOrchestratorOptions {
    */
   sessionSendUrl?: (sessionId: string, agentId: string) => string | undefined;
   /**
+   * The launcher that lists the sends a chat session's composer chip row
+   * shows. Given one, a `managed-host` run is listed there too, beside the
+   * session's sub-session sends. Absent: remote runs are not listed.
+   */
+  subSessionLauncher?: () => SubSessionLauncher | undefined;
+  /**
    * Brings a chat session that is not live back into the bridge, before an
    * external record is written to it again. Default: `bridge.resumeSession`.
    * A standalone (daemon-owned) chat session restores through its own
@@ -401,6 +411,8 @@ interface LiveRun {
     program: SessionAgentProgram;
     decisions: HostPermissionDecision[];
   };
+  /** This run, as the source session's chip row lists it (see publish). */
+  listed?: RemoteAgentRunHandle;
 }
 
 /**
@@ -801,6 +813,7 @@ export class SessionAgentOrchestrator {
     agentId: string,
   ) => string | undefined;
   private readonly recordWatchMs: number;
+  private readonly subSessionLauncher?: () => SubSessionLauncher | undefined;
   private readonly getWorktreeRoot?: () => string | undefined;
   private readonly restoreSession: (sessionId: string) => Promise<void>;
   private readonly loadDefinition: (
@@ -840,6 +853,7 @@ export class SessionAgentOrchestrator {
       options.tokenBudget ?? (() => DEFAULT_AGENT_TOKEN_BUDGET);
     this.readAgents = options.readAgents ?? readWorkspaceAgents;
     this.readSquads = options.readSquads ?? readWorkspaceSquads;
+    this.subSessionLauncher = options.subSessionLauncher;
     this.getWorktreeRoot = options.getWorktreeRoot;
     this.loadRecords =
       options.loadRecords ??
@@ -2359,6 +2373,8 @@ export class SessionAgentOrchestrator {
     switch (event.type) {
       case 'native_session':
         live.nativeSessionId = event.nativeSessionId;
+        // The chip's target, as soon as the runtime names it.
+        live.listed?.status(live.run.status, event.nativeSessionId);
         break;
       case 'text_delta':
         frame.outputText = ((frame.outputText ?? '') + event.text).slice(
@@ -2600,6 +2616,8 @@ export class SessionAgentOrchestrator {
       this.releaseOutstanding(state, run.id);
       this.settleEngagements(state);
       this.publish(live);
+      // The final frame may have carried no target: leave no chip behind.
+      live.listed?.forget();
       this.hub.forgetRun(state.sessionId, run.id);
       this.republishQueued(run.agentId);
       await this.persist(state).catch(() => {});
@@ -2908,6 +2926,8 @@ export class SessionAgentOrchestrator {
     this.publish(live);
     this.hub.forgetRun(state.sessionId, run.id);
     this.live.delete(run.id);
+    // A run that never named its target leaves no chip; a settled one stays.
+    live.listed?.forget();
     if (retryable) {
       this.addSettled(run.id, {
         sessionId: state.sessionId,
@@ -3610,6 +3630,33 @@ export class SessionAgentOrchestrator {
     live.frame.status = live.run.status;
     live.frame.author = live.author;
     this.hub.publish(this.buildFrame(live), options);
+    // A run on another runtime is work the source session's chip row should
+    // count beside its sub-session sends; a local one is already an agent
+    // task there.
+    if (live.remote) this.listRemoteRun(live);
+  }
+
+  /**
+   * Keeps the source session's outgoing list in step with a remote run: one
+   * entry while it is queued or executing, settled with its outcome after.
+   * The target is the agent's native session on that Host, which the run
+   * only names once the Host reports it.
+   */
+  private listRemoteRun(live: LiveRun): void {
+    const remote = live.remote;
+    if (!remote) return;
+    const launcher = this.subSessionLauncher?.();
+    if (!launcher) return;
+    const { run } = live;
+    live.listed ??= launcher.observeRemoteRun({
+      sessionId: live.sessionId,
+      runId: run.id,
+      agentName: live.author.name,
+      hostId: remote.hostId,
+      workspaceCwd: this.workspaceCwd,
+      status: run.status,
+    });
+    live.listed.status(run.status, live.nativeSessionId);
   }
 
   /** Serialized whole-file write of the in-memory state. */

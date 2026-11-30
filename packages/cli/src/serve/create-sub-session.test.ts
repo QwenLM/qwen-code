@@ -1981,6 +1981,99 @@ describe('sub-session launcher', () => {
     launcher.stop();
   });
 
+  it('lists a remote agent run once its Host names the native session', () => {
+    const fake = makeFakeBridge({});
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+    const run = launcher.observeRemoteRun({
+      sessionId: 'parent-1',
+      runId: 'run-1',
+      agentName: 'researcher',
+      hostId: 'host-a',
+      workspaceCwd: WS,
+      status: 'queued',
+    });
+    // Queued, and running before the Host reported a target: nothing to open.
+    expect(launcher.listOutgoing('parent-1')).toEqual([]);
+
+    run.status('running', 'native-1');
+    expect(launcher.listOutgoing('parent-1')).toEqual([
+      expect.objectContaining({
+        id: 'native-1:run-1',
+        sessionId: 'native-1',
+        workspaceCwd: WS,
+        label: 'researcher',
+        status: 'running',
+        waitingForInput: false,
+        byPerson: false,
+        remote: { hostId: 'host-a', runId: 'run-1' },
+      }),
+    ]);
+
+    // A waiting approval is the chip's waiting state; nothing else changes.
+    run.status('awaiting_approval', 'native-1');
+    expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({
+      id: 'native-1:run-1',
+      status: 'running',
+      waitingForInput: true,
+    });
+
+    run.status('completed', 'native-1');
+    expect(launcher.listOutgoing('parent-1')[0]).toMatchObject({
+      status: 'completed',
+      waitingForInput: false,
+      endTime: expect.any(Number),
+    });
+    expect(fake.workspaceEvents.length).toBeGreaterThan(0);
+    launcher.stop();
+  });
+
+  it('settles a remote agent run by its outcome', () => {
+    const launcher = createSubSessionLauncher({
+      getBridge: () => makeFakeBridge({}).bridge,
+      boundWorkspace: WS,
+    });
+    const settle = (status: 'failed' | 'cancelled' | 'offline') => {
+      const run = launcher.observeRemoteRun({
+        sessionId: `parent-${status}`,
+        runId: `run-${status}`,
+        agentName: 'researcher',
+        hostId: 'host-a',
+        workspaceCwd: WS,
+        status: 'running',
+      });
+      run.status('running', `native-${status}`);
+      run.status(status, `native-${status}`);
+      return launcher.listOutgoing(`parent-${status}`)[0]!.status;
+    };
+    // `offline`: its Host went away, so the run did not finish.
+    expect(settle('failed')).toBe('failed');
+    expect(settle('cancelled')).toBe('cancelled');
+    expect(settle('offline')).toBe('failed');
+    launcher.stop();
+  });
+
+  it('leaves no chip behind for a remote run that never named a target', () => {
+    const launcher = createSubSessionLauncher({
+      getBridge: () => makeFakeBridge({}).bridge,
+      boundWorkspace: WS,
+    });
+    const run = launcher.observeRemoteRun({
+      sessionId: 'parent-1',
+      runId: 'run-1',
+      agentName: 'researcher',
+      hostId: 'host-a',
+      workspaceCwd: WS,
+      status: 'queued',
+    });
+    run.status('cancelled');
+    run.forget();
+    expect(launcher.listOutgoing('parent-1')).toEqual([]);
+    launcher.stop();
+  });
+
   it('keeps the newest sends per caller, dropping settled ones first', async () => {
     const fake = makeFakeBridge({
       events: (pid) => [chunk('done'), turnComplete(pid)],

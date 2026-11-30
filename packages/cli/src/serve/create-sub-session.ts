@@ -73,6 +73,8 @@ import {
   isReservedStandaloneSessionSourceType,
   isScheduledTaskRunSource,
 } from '@qwen-code/acp-bridge/sessionSource';
+import { isTerminalSessionAgentRunStatus } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
+import type { SessionAgentRunStatus } from '@qwen-code/qwen-code-core/agents/session-agents/contract.js';
 import { isWithinRoot } from '../config/path-comparison.js';
 import { normalizeSessionIdForLookup } from '../config/session-id.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
@@ -198,8 +200,43 @@ export interface SubSessionLauncher {
    * it, newest last. Kept in memory, a bounded number per caller.
    */
   listOutgoing(callerSessionId: string): OutgoingSubSessionTask[];
+  /**
+   * Follow a run this session's model started on another runtime (an Agent
+   * Collaboration `managed-host` run). Same list as `listOutgoing`, so the
+   * caller's chips count it beside its sub-session sends.
+   */
+  observeRemoteRun(run: RemoteAgentRunTask): RemoteAgentRunHandle;
   /** Stop accepting new sub-sessions (daemon shutdown). Idempotent. */
   stop(reason?: 'workspace_stopped'): void;
+}
+
+/**
+ * One `managed-host` agent run, as the orchestrator hands it to the source
+ * session's launcher. The run's target is the agent's native session on its
+ * Host, which the run only names once the Host reports it.
+ */
+export interface RemoteAgentRunTask {
+  /** The source (chat) session whose model started the run. */
+  sessionId: string;
+  runId: string;
+  /** The agent definition's name; the chip's label until the target is known. */
+  agentName: string;
+  /** The Host executing it. */
+  hostId: string;
+  /**
+   * The source session's workspace. The entry's `workspaceCwd` stays this
+   * workspace: the list's shape is a session to open, and a Host id there
+   * would hand session links a directory that does not exist.
+   */
+  workspaceCwd: string;
+  status: SessionAgentRunStatus;
+}
+
+/** Follows one remote agent run; every call is idempotent. */
+export interface RemoteAgentRunHandle {
+  status(status: SessionAgentRunStatus, nativeSessionId?: string): void;
+  /** The run left the live set; delete an entry that never got a target. */
+  forget(): void;
 }
 
 /** A person's send: the open session is the caller. */
@@ -224,6 +261,8 @@ export interface OutgoingSubSessionTask {
   byPerson: boolean;
   /** The target is waiting on a permission or a question. */
   waitingForInput: boolean;
+  /** Set when the caller's model started an agent run on another runtime. */
+  remote?: { hostId: string; runId: string };
 }
 
 export type OutgoingSubSessionStatus =
@@ -2373,6 +2412,88 @@ export function createSubSessionLauncher(
       (task) => ({ ...task }),
     );
 
+  /** What a settled run status says on the source session's list. */
+  const remoteSettled = (
+    status: SessionAgentRunStatus,
+  ): OutgoingSubSessionStatus => {
+    switch (status) {
+      case 'completed':
+        return 'completed';
+      case 'cancelled':
+        return 'cancelled';
+      default:
+        // `failed`, and `offline`: its Host went away before the run ended.
+        return 'failed';
+    }
+  };
+  const observeRemoteRun = (run: RemoteAgentRunTask): RemoteAgentRunHandle => {
+    const key = normalizeSessionIdForLookup(run.sessionId);
+    let record: OutgoingSubSessionTask | undefined;
+    const step = (
+      status: SessionAgentRunStatus,
+      nativeSessionId?: string,
+    ): void => {
+      if (isTerminalSessionAgentRunStatus(status)) {
+        if (!record || record.status !== 'running') return;
+        record.status = remoteSettled(status);
+        record.endTime = Date.now();
+        record.waitingForInput = false;
+        outgoingChanged(run.sessionId);
+        return;
+      }
+      // Without the agent's native session there is no target to open yet:
+      // the chip would name a session the Host has not reported.
+      if (nativeSessionId === undefined) return;
+      const waiting = status === 'awaiting_approval';
+      if (record) {
+        if (record.sessionId !== nativeSessionId) {
+          record.sessionId = nativeSessionId;
+          record.id = `${nativeSessionId}:${run.runId}`;
+        }
+        if (record.waitingForInput === waiting) return;
+        record.waitingForInput = waiting;
+        outgoingChanged(run.sessionId);
+        return;
+      }
+      record = {
+        id: `${nativeSessionId}:${run.runId}`,
+        sessionId: nativeSessionId,
+        workspaceCwd: run.workspaceCwd,
+        label: run.agentName,
+        status: 'running',
+        startTime: Date.now(),
+        waitingForInput: waiting,
+        byPerson: false,
+        remote: { hostId: run.hostId, runId: run.runId },
+      };
+      const list = [...(outgoing.get(key) ?? []), record];
+      if (list.length > MAX_OUTGOING_PER_CALLER) {
+        const settled = list.findIndex((entry) => entry.status !== 'running');
+        if (settled !== -1) list.splice(settled, 1);
+      }
+      outgoing.set(key, list);
+      outgoingChanged(run.sessionId);
+    };
+    return {
+      status: step,
+      // A run that never named its native session leaves no entry behind.
+      // A settled one stays: its status is the result the list reports.
+      forget: () => {
+        if (record) return;
+        const list = outgoing.get(key);
+        if (!list) return;
+        const next = list.filter(
+          (entry) =>
+            entry.remote?.hostId !== run.hostId ||
+            entry.remote.runId !== run.runId,
+        );
+        if (next.length === list.length) return;
+        outgoing.set(key, next);
+        outgoingChanged(run.sessionId);
+      },
+    };
+  };
+
   const launchAs = async (
     info: CreateSubSessionInfo,
     byPerson: boolean,
@@ -2495,6 +2616,7 @@ export function createSubSessionLauncher(
     launch,
     launchForPerson,
     listOutgoing,
+    observeRemoteRun,
     resolveDestination,
     launchForRemoteCaller: (info, caller) => run(info, caller),
     stop: (reason) => {

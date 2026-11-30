@@ -86,8 +86,11 @@ function taskLabel(task: ComposerChipTask): string {
       return task.command;
     case 'monitor':
       return task.description;
-    case 'agent':
     case 'session':
+      // A remote run's target is a hidden native session id; its label is
+      // the agent's name, which is what the reader recognises.
+      return task.label || task.sessionId.slice(0, 8);
+    case 'agent':
     case 'workflow':
       return task.label;
   }

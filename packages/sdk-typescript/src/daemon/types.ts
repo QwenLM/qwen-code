@@ -4236,6 +4236,13 @@ export interface DaemonSessionSubSessionTaskStatus {
    * that predate it.
    */
   waitingForInput?: boolean;
+  /**
+   * Set when this session's model started an agent run on another runtime
+   * (Agent Collaboration). `sessionId` is then the agent's native session on
+   * that Host; `workspaceCwd` stays this session's own workspace. Absent from
+   * daemons that predate it.
+   */
+  remote?: { hostId: string; runId: string };
 }
 
 /**

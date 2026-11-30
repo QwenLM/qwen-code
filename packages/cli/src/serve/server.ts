@@ -8,6 +8,7 @@ import { mountMemoryImportRoutes } from './memory-import.js';
 
 import express from 'express';
 import { registerWorkspaceRuntimeStopRoutes } from './routes/workspace-runtime-stop.js';
+import type { SubSessionLauncher } from './create-sub-session.js';
 import type { Application } from 'express';
 import * as path from 'node:path';
 import type { IncomingMessage } from 'node:http';
@@ -4219,6 +4220,16 @@ export function createServeApp(
       agentTokenBudgetFor,
       daemonLoopbackBaseUrl,
       standaloneSessionService: () => standaloneSessionService,
+      subSessionLauncherFor: (runtime) =>
+        (
+          app.locals as {
+            subSessionLauncherIndex?: {
+              getLauncher(
+                runtime: WorkspaceRuntime,
+              ): SubSessionLauncher | undefined;
+            };
+          }
+        ).subSessionLauncherIndex?.getLauncher(runtime),
       sseAdmissionCaps,
       daemonLog,
     });

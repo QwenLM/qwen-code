@@ -9607,6 +9607,13 @@ async function runQwenServeImpl(
         subSessionLauncherFor?: typeof subSessionWorkspaces.getLauncher;
       }
     ).subSessionLauncherFor = subSessionWorkspaces.getLauncher;
+    // Session Agent Collaboration lists a remote run in the same outgoing
+    // list, so its chip sits beside the session's sub-session sends.
+    (
+      app.locals as {
+        subSessionLauncherIndex?: typeof subSessionWorkspaces;
+      }
+    ).subSessionLauncherIndex = subSessionWorkspaces;
     subSessionStoppers.push(subSessionLauncher.stop);
     if (workspaceTrustHotReloadAvailable) {
       const [
