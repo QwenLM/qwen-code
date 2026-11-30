@@ -66,10 +66,15 @@ public class HarnessPoolConnector implements HarnessConnector {
     private volatile Contract contract;
     private volatile boolean closed;
     private static final long CLAIM_FALLBACK_MILLIS = 30_000;
+    // A caller waits this long for a claim before it answers the wait code and retries, rechecking at the
+    // channel's reply cadence.
+    private static final long CLAIM_WAIT_MILLIS = 2_000;
+    private static final long CLAIM_RECHECK_MILLIS = 100;
     // A poller polls at least every 20 seconds, so an older document belongs to a process that stopped.
     private static final long HOLDER_POLL_MILLIS = 60_000;
     private volatile boolean workPullEnabled;
     private volatile boolean holderChannelClaims;
+    private volatile boolean firstPlacement;
     private final Map<Owner, PolledCapabilities> holderPollers = new ConcurrentHashMap<>();
     private volatile Runnable demandListener = () -> {};
 
@@ -107,7 +112,8 @@ public class HarnessPoolConnector implements HarnessConnector {
     private record Channel(Member member, HarnessRequestChannel transport) {
     }
 
-    private record PolledCapabilities(byte[] document, long polledAt) {
+    /** {@code placesNew}: whether the poll advertised first-placement/1 with a free slot. */
+    private record PolledCapabilities(byte[] document, long polledAt, boolean placesNew) {
     }
 
     public HarnessPoolConnector(ManagedAgentSettings properties, HarnessPlacementStore placements,
@@ -260,8 +266,7 @@ public class HarnessPoolConnector implements HarnessConnector {
             }
             return false;
         });
-        holderPollers.values().removeIf(polled -> System.nanoTime() - polled.polledAt()
-                > TimeUnit.MILLISECONDS.toNanos(HOLDER_POLL_MILLIS));
+        holderPollers.values().removeIf(polled -> !fresh(polled));
         channels.entrySet().removeIf(entry -> {
             if (placements.hasUnreleasedOwnership(entry.getKey().instanceId(), entry.getKey().bootId())) {
                 return false;
@@ -330,13 +335,19 @@ public class HarnessPoolConnector implements HarnessConnector {
         if (mayAcquire && (placement == null || member == null || !member.reachable
                 || quiescingOwner || !"ACTIVE".equals(placement.state()))) {
             // Before any member is chosen, so demand is recorded even when no push member accepts.
-            if (operation == null && placement != null && (pullHeld || !"ACTIVE".equals(placement.state()))
-                    && workPull()) {
+            if (operation == null && workPull() && (placement == null ? placesNew()
+                    : pullHeld || !"ACTIVE".equals(placement.state()))) {
                 long demandAge = placements.recordDemand(tenant, session);
                 demandListener.run();
                 if (demandAge < CLAIM_FALLBACK_MILLIS) {
+                    // Only a caller on a virtual thread, such as the dispatcher, waits: a sweep on a scheduler
+                    // thread calls for one Session after another, and its next pass retries anyway.
+                    Selected claimed = Thread.currentThread().isVirtual() ? awaitClaim(tenant, session) : null;
+                    if (claimed != null) {
+                        return claimed;
+                    }
                     throw new ManagedAgentException(409, "harness_placement_released",
-                            "The released Session waits for a Harness poller to claim it.");
+                            "The Session waits for a Harness poller to claim it.");
                 }
             }
             List<Member> candidates = accepting.stream()
@@ -378,6 +389,25 @@ public class HarnessPoolConnector implements HarnessConnector {
             return null;
         }
         return new Selected(placement, member, poolCall(tenant, session, placement));
+    }
+
+    /** The claim a poller commits while the caller waits, reached through its channel; null when none came. */
+    private Selected awaitClaim(String tenant, String session) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CLAIM_WAIT_MILLIS);
+        while (!closed && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(CLAIM_RECHECK_MILLIS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+            Holder holder = placements.holder(tenant, session);
+            if (pullHeld(holder) && holder.live()) {
+                Placement placement = holder.placement();
+                return new Selected(placement, channel(placement), poolCall(tenant, session, placement));
+            }
+        }
+        return null;
     }
 
     private static boolean pullHeld(Holder holder) {
@@ -467,15 +497,36 @@ public class HarnessPoolConnector implements HarnessConnector {
         return workPullEnabled && (holderChannelClaims || feature(HarnessFeature.WORK_PULL));
     }
 
+    /**
+     * Places Sessions that have no placement by claim
+     * (qwen.managed-agent.harness-pull.first-placement.enabled); effective only with holder-channel claims.
+     */
+    public void enableFirstPlacement() {
+        firstPlacement = true;
+    }
+
+    /**
+     * Whether a new Session waits for a claim: only while a poller that could take it last polled this instance
+     * with a free slot, since otherwise the wait would only add the fallback window.
+     */
+    private boolean placesNew() {
+        return firstPlacement && holderChannelClaims
+                && holderPollers.values().stream().anyMatch(polled -> polled.placesNew() && fresh(polled));
+    }
+
     @Override
-    public void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
-        holderPollers.put(new Owner(instanceId, bootId), new PolledCapabilities(capabilities, System.nanoTime()));
+    public void recordHolderPoller(String instanceId, String bootId, byte[] capabilities, boolean placesNew) {
+        holderPollers.put(new Owner(instanceId, bootId),
+                new PolledCapabilities(capabilities, System.nanoTime(), placesNew));
     }
 
     private byte[] polledCapabilities(Owner owner) {
         PolledCapabilities polled = holderPollers.get(owner);
-        return polled == null || System.nanoTime() - polled.polledAt()
-                > TimeUnit.MILLISECONDS.toNanos(HOLDER_POLL_MILLIS) ? null : polled.document();
+        return polled == null || !fresh(polled) ? null : polled.document();
+    }
+
+    private static boolean fresh(PolledCapabilities polled) {
+        return System.nanoTime() - polled.polledAt() <= TimeUnit.MILLISECONDS.toNanos(HOLDER_POLL_MILLIS);
     }
 
     /** A holder-channel poller claims without being a member; a quiescing member still claims nothing. */
