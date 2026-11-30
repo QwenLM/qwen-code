@@ -114,7 +114,9 @@ test('validates artifact identity before invoking the trusted CLI', () => {
   const f = fixture();
   try {
     const draft = join(f.dir, 'input', 'qwen-review-pr-17-review.json');
-    const comments = [{ path: 'src.js', line: 1, body: 'Suggestion' }];
+    const single = { path: 'src.js', line: 1, body: 'Suggestion' };
+    const range = { path: 'src.js', line: 4, start_line: 2, body: 'Range' };
+    const comments = [{ ...single, start_line: 1, id: 'R1-1' }, range];
     writeFileSync(
       draft,
       JSON.stringify({
@@ -143,7 +145,7 @@ test('validates artifact identity before invoking the trusted CLI', () => {
     assert.doesNotMatch(log, /gh api .*pulls.*reviews/);
     assert.deepEqual(JSON.parse(readFileSync(draft, 'utf8')), {
       commit_id: head,
-      comments,
+      comments: [single, { ...range, side: 'RIGHT', start_side: 'RIGHT' }],
       state: { modelId: 'review-model' },
     });
   } finally {

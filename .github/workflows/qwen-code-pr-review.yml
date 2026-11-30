@@ -2026,7 +2026,7 @@ jobs:
             PROMPT="${PROMPT} --effort medium"
           elif [ "$REVIEW_MODE" = "comment" ]; then
             if [ "$UNTRUSTED_PR" = "true" ]; then
-              FORK_DRAFT_PROMPT=" After composing a verified review and before cleanup, save a JSON draft at ${TMPDIR:-/tmp}/review.json with exactly three keys: the fetched commit_id, the drafted comments array, and the compose-review input as state. Omit the event and body fields. The trusted publisher owns submission, so do not invoke submit or write to GitHub."
+              FORK_DRAFT_PROMPT=" After composing a verified review and before cleanup, save a JSON draft at ${TMPDIR:-/tmp}/review.json with exactly three keys: the fetched commit_id, the drafted comments array, and the compose-review input as state. Omit the event and body fields. Give each inline comment path, line and body. For a range set start_line smaller than line, and set side and start_side to RIGHT. The trusted publisher owns submission, so do not invoke submit or write to GitHub."
             else
               PROMPT="${PROMPT} --comment"
             fi

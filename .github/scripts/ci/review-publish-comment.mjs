@@ -216,15 +216,34 @@ if (payload?.commit_id !== expectedHead) {
   );
 }
 const { commit_id, comments, state } = payload;
+const inlineComments = Array.isArray(comments)
+  ? comments.map((comment) => {
+      if (!comment || typeof comment !== 'object' || Array.isArray(comment)) {
+        return comment;
+      }
+      const { path, body, line, side, start_line, start_side } = comment;
+      const anchor = { path, body, line, side };
+      if (start_line === undefined || start_line === line) return anchor;
+      // Fork review ranges address the new side of the diff by default.
+      return {
+        ...anchor,
+        side: side ?? 'RIGHT',
+        start_line,
+        start_side: start_side ?? 'RIGHT',
+      };
+    })
+  : comments;
 if (state && typeof state === 'object') {
   delete state.planPath;
   delete state.findingsPath;
   delete state.lintDiffPath;
 }
 // The trusted CLI derives the verdict and body from the draft findings.
-writeFileSync(reviewPath, JSON.stringify({ commit_id, comments, state }), {
-  mode: 0o600,
-});
+writeFileSync(
+  reviewPath,
+  JSON.stringify({ commit_id, comments: inlineComments, state }),
+  { mode: 0o600 },
+);
 function submit() {
   execFileSync(
     'npm',

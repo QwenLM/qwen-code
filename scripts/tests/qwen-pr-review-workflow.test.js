@@ -2349,6 +2349,7 @@ describe('docs-only medium gate', () => {
     // negative half alone left an emptied FORK_DRAFT_PROMPT green while
     // every untrusted review shipped without a draft (R3-21).
     expect(forkDraftPrompt).toContain('Omit the event and body fields.');
+    expect(forkDraftPrompt).toContain('set side and start_side to RIGHT');
     expect(forkDraftPrompt).toContain('/tmp/review-scratch/review.json');
     expect(forkDraftPrompt).toContain('save a JSON draft at');
     // And it must reach the agent: the branch's variable is appended to the
