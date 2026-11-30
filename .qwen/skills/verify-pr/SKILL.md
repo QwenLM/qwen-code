@@ -149,7 +149,7 @@ The workflow (`qwen-triage.yml` `verify` job) guarantees:
   ships no `zstd` binary, which silently changes how `actions/cache`
   identifies an entry. Facts established this way are deterministic, like a
   build result — they need no A/B.
-- **Time budget ≈ 110 minutes** of agent time (hard 120-minute kill; install
+- **Time budget ≈ 250 minutes** of agent time (hard 260-minute kill; install
   and build happen before your clock starts and do not eat it). Pick scope
   first (below); when time runs out, ship the report with what ran.
   This budget is large on purpose. It is enough to bisect a threshold

@@ -13397,10 +13397,10 @@ describe('qwen-triage verify Java toolchain', () => {
     expect(verifySkill).not.toContain('ships no JDK');
   });
 
-  it('keeps ten minutes of headroom above the java- and webkit-inclusive worst case', () => {
+  it('keeps 7 minutes of headroom above the java- and webkit-inclusive worst case', () => {
     const verify = job('verify');
-    expect(verify).toContain('223 leaves 10m of headroom');
-    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('223');
+    expect(verify).toContain('360 leaves 7m of headroom');
+    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('360');
   });
 });
 

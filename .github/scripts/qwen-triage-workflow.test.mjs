@@ -3340,17 +3340,17 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
   });
 
   it('the verify job timeout still covers agent + prepare + gate', () => {
-    // agent 120m + install/build 15m + gate ~40m (the 15m round budget is
+    // agent 260m + install/build 15m + gate ~40m (the 15m round budget is
     // checked BEFORE each reset, so the last invocation drags its reset
     // plus its -k 30 600 cap; add the OID pin and the post-gate reset)
     // + misc ~5m + deepen history ≤ 3m + java toolchain/repo/modules
     // ≤ ~20m (Java diffs only, each download and mvn install capped)
     // + webkit deps/binary ≤ ~10m (packages/web-shell/ diffs only, both
-    // capped at 300s) ≈ 213m — the job limit must stay comfortably above
-    // the sum or the container is killed mid-run and the ship-what-ran
-    // path is bypassed (see the budget comment).
+    // capped at 300s) ≈ 353m — the job limit must stay above the sum or
+    // the container is killed mid-run and the ship-what-ran path is
+    // bypassed (see the budget comment).
     assert.ok(
-      verifyJob['timeout-minutes'] >= 223,
+      verifyJob['timeout-minutes'] >= 353,
       `timeout-minutes must cover the gate budget (got ${verifyJob['timeout-minutes']})`,
     );
   });
