@@ -5,7 +5,7 @@
  */
 
 import { afterAll, describe, expect, it } from 'vitest';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -117,6 +117,40 @@ function neutralizedRealPins() {
 // (R11-7's rationale).
 const realPkillPath = realUtilityPath('pkill');
 const realPgrepPath = realUtilityPath('pgrep');
+
+// `kill(pid, 0)` answers "does this pid still exist", not "is it still running".
+// A task the reap KILLed keeps answering ALIVE for as long as its parent has
+// not reaped it (ps stat 'Z'), and the inner group's parent is itself KILLed a
+// moment later, so on a loaded runner the assert can win that race: the CI log
+// shows `inner_pgids=1303804` collected — the reap DID reach the 4th hop — and
+// `innerAlive` still true. A zombie has terminated (no code, no pipes), so
+// liveness must exclude it; otherwise a correct reap reds the suite on whichever
+// runner loses the race.
+function processStat(pid) {
+  const out = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], {
+    encoding: 'utf8',
+  }).stdout;
+  return (out || '').trim();
+}
+function isRunning(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  const stat = processStat(pid);
+  // Empty: gone between the two calls. 'Z': terminated, not yet reaped.
+  return stat !== '' && !stat.startsWith('Z');
+}
+function describeProcess(pid) {
+  const out = spawnSync(
+    'ps',
+    ['-o', 'pid,ppid,pgid,stat,etime,command', '-p', String(pid)],
+    { encoding: 'utf8' },
+  ).stdout;
+  return (out || '').trim() || `${pid}: gone`;
+}
 
 describe('qwen pr review runner routing', () => {
   it('isolates the long-running review job on the schedule-sized review pool', () => {
@@ -9485,17 +9519,16 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
         const text = readFileSync(pidFile, 'utf8').trim();
         if (!text) return false;
         const pid = Number(text);
+        // Zombies are excluded: the escalation KILLs the group, and the
+        // member's parent dies a moment later, so an unreaped task must not
+        // read as a survivor (see isRunning).
+        if (!isRunning(pid)) return false;
         try {
-          process.kill(pid, 0);
-          try {
-            process.kill(pid, 'SIGKILL');
-          } catch {
-            // Best-effort cleanup of survivor in mutant arm.
-          }
-          return true;
+          process.kill(pid, 'SIGKILL');
         } catch {
-          return false;
+          // Best-effort cleanup of survivor in mutant arm.
         }
+        return true;
       };
 
       const qwenStillAlive = checkAndReapPidFile(qwenPidFile);
@@ -9623,17 +9656,70 @@ child.on("exit", (code, sig) => process.exit(code === null ? (sig ? 137 : 1) : c
     expect(fgMutant.grandchildStillAlive).toBe(true);
   });
 
+  it('counts a member its parent has not reaped yet as stopped, not a survivor (R1-1)', async () => {
+    // The CI signature behind the "reaps a TERM-immune ..." flake: the walk
+    // collected the 4th hop and the group KILL landed, but the member's parent
+    // was KILLed a moment later, so the task sat unreaped and kill(pid, 0) kept
+    // answering ALIVE while `innerAlive` was asserted. That is a terminated
+    // process, and the suite must not read it as the survivor it hunts.
+    const parent = spawn(
+      process.execPath,
+      [
+        '-e',
+        `const cp = require('node:child_process');
+         const c = cp.spawn('bash', ['-c', 'trap "" TERM; exec /bin/sleep 60'], { detached: true, stdio: 'ignore' });
+         c.unref();
+         process.stdout.write(String(c.pid) + '\\n');
+         const until = Date.now() + 4000;
+         while (Date.now() < until) {}`,
+      ],
+      { stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    let memberPid = 0;
+    try {
+      memberPid = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('no pid')), 5_000);
+        parent.stdout.once('data', (data) => {
+          clearTimeout(timer);
+          resolve(Number(String(data).trim()));
+        });
+      });
+      expect(memberPid).toBeGreaterThan(0);
+      // Let the member install its TERM trap, then KILL its group exactly like
+      // the watcher does on a cede.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      process.kill(-memberPid, 'SIGKILL');
+      // The blocked parent cannot reap, so the member stays a zombie...
+      let stat = '';
+      const deadline = Date.now() + 3_000;
+      for (;;) {
+        try {
+          process.kill(memberPid, 0);
+        } catch {
+          break;
+        }
+        stat = processStat(memberPid);
+        if (stat.startsWith('Z') || Date.now() >= deadline) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(stat.startsWith('Z'), describeProcess(memberPid)).toBe(true);
+      // ...which kill(2) reports as present and the suite must not call alive.
+      expect(isRunning(memberPid), describeProcess(memberPid)).toBe(false);
+    } finally {
+      for (const pid of [parent.pid, memberPid]) {
+        if (pid > 0) {
+          try {
+            process.kill(pid, 'SIGKILL');
+          } catch {
+            // Already exited.
+          }
+        }
+      }
+    }
+  });
+
   it('reaps a TERM-immune inner timeout process group up to 4 hops below attempt_pgid on supersede cede without touching concurrent runs (R1-1 / R25-1)', () => {
     if (!realPkillPath || !realPgrepPath) return;
-    const isAlive = (pid) => {
-      if (!pid || pid <= 0) return false;
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
 
     const runCedeCase = ({ truncateTo3HopsMutant = false } = {}) => {
       const dir = realpathSync(
@@ -9806,10 +9892,15 @@ child.on("exit", (c) => process.exit(c ?? 1));
         );
         expect(innerPid).toBeGreaterThan(0);
         expect(grandchildPid).toBeGreaterThan(0);
+        // A survivor is described in the assertion message: if this ever reds
+        // for a reason OTHER than a zombie (a live task, a group the walk never
+        // reached), the message must say which, not just "expected false".
+        const survivors = [innerPid, grandchildPid].filter(isRunning);
         return {
-          innerAlive: isAlive(innerPid),
-          grandchildAlive: isAlive(grandchildPid),
-          decoyAlive: isAlive(decoyPid),
+          innerAlive: isRunning(innerPid),
+          grandchildAlive: isRunning(grandchildPid),
+          decoyAlive: isRunning(decoyPid),
+          survivors: survivors.map(describeProcess).join('\n'),
         };
       } finally {
         for (const pid of [grandchildPid, innerPid, decoyPid]) {
@@ -9826,8 +9917,8 @@ child.on("exit", (c) => process.exit(c ?? 1));
     };
 
     const fixed = runCedeCase();
-    expect(fixed.innerAlive).toBe(false);
-    expect(fixed.grandchildAlive).toBe(false);
+    expect(fixed.innerAlive, fixed.survivors).toBe(false);
+    expect(fixed.grandchildAlive, fixed.survivors).toBe(false);
     expect(fixed.decoyAlive).toBe(true);
 
     // Discriminating mutant: truncating BFS from 4 hops to 3 leaves the hop-4
