@@ -35,6 +35,11 @@ import type {
 } from './workflow-sandbox.js';
 import { WorkflowBudgetExceededError } from './workflow-budget.js';
 import {
+  DEFAULT_WORKTREE_ROOT,
+  isPathInsideWorktreeRoot,
+  parseWorktreeRoot,
+} from '../../utils/worktree-root.js';
+import {
   isWorkflowAgentFailedError,
   isWorkflowRunLevelError,
   WorkflowAgentCapExceededError,
@@ -58,6 +63,7 @@ import {
 } from './workflow-prompts.js';
 import { AgentTerminateMode, type ToolConfig } from './agent-types.js';
 import type { ContextState } from './agent-headless.js';
+import type { SubagentExecutor } from './subagent-executor.js';
 import {
   attachJsonlTranscriptWriter,
   buildAgentTranscriptAttach,
@@ -832,9 +838,8 @@ function attachDispatchTranscript(
 /**
  * The error for a subagent that ended on anything but GOAL.
  *
- * The message is identical for every mode — it is what the operator reads and
- * what the failures list shows. What differs is the CLASS: MAX_TURNS, TIMEOUT
- * and ERROR are the agent's own failure, so they carry
+ * The message is what the operator reads and what the failures list shows.
+ * MAX_TURNS, TIMEOUT and ERROR are the agent's own failure, so they carry
  * `WorkflowAgentFailedError` and the dispatch layer settles the call to
  * `null`. CANCELLED stays a plain `Error`, because at this depth it is
  * ambiguous whether the stall watchdog or the run-wide signal aborted the
@@ -843,6 +848,7 @@ function attachDispatchTranscript(
 function terminalDispatchError(
   workflowAgentId: string,
   mode: AgentTerminateMode,
+  subagent: SubagentExecutor,
 ): Error {
   const message = `Workflow subagent ${workflowAgentId} did not complete (terminate mode: ${mode}).`;
   switch (mode) {
@@ -852,6 +858,10 @@ function terminalDispatchError(
       return new WorkflowAgentFailedError(message, 'timeout', mode);
     case AgentTerminateMode.ERROR:
       return new WorkflowAgentFailedError(message, 'error', mode);
+    case AgentTerminateMode.HOOK_STOPPED:
+      return new Error(
+        `${message} ${sanitizeForErrorMessage(subagent.getFinalText())}`,
+      );
     default:
       return new Error(message);
   }
@@ -970,7 +980,7 @@ async function runSingleDispatch(
     // would happily loop on empty results.
     const mode = subagent.getTerminateMode();
     if (mode !== AgentTerminateMode.GOAL) {
-      throw terminalDispatchError(workflowAgentId, mode);
+      throw terminalDispatchError(workflowAgentId, mode, subagent);
     }
     return toModelVisibleSubagentResult(subagent.getFinalText(), mode);
   }
@@ -1629,7 +1639,7 @@ async function runOverridePath(
           mode !== AgentTerminateMode.GOAL &&
           mode !== AgentTerminateMode.CANCELLED
         ) {
-          throw terminalDispatchError(workflowAgentId, mode);
+          throw terminalDispatchError(workflowAgentId, mode, subagent);
         }
         // The dispatch aborts via schemaState.abortController on the
         // 3rd failed submission AND on success capture. The success path
@@ -1650,7 +1660,7 @@ async function runOverridePath(
       // Non-schema mode.
       const mode = subagent.getTerminateMode();
       if (mode !== AgentTerminateMode.GOAL) {
-        throw terminalDispatchError(workflowAgentId, mode);
+        throw terminalDispatchError(workflowAgentId, mode, subagent);
       }
       let finalText: WorkflowAgentResult = toModelVisibleSubagentResult(
         subagent.getFinalText(),
@@ -1750,6 +1760,7 @@ interface WorkflowWorktreeIsolation {
   path: string;
   branch: string;
   repoRoot: string;
+  worktreeRoot: string;
 }
 
 /**
@@ -1766,14 +1777,15 @@ async function provisionWorkflowWorktree(
   config: Config,
 ): Promise<WorkflowWorktreeIsolation> {
   const cwd = config.getTargetDir();
-  if (/\.qwen[\\/]worktrees[\\/]/.test(cwd)) {
+  const worktreeRoot = parseWorktreeRoot(config.getWorktreeRoot?.()).normalized;
+  if (isPathInsideWorktreeRoot(cwd, DEFAULT_WORKTREE_ROOT)) {
     throw new Error(
       `agent({isolation:'worktree'}): parent is already inside a worktree ` +
         `(${cwd}). Nested isolation worktrees are not supported — the ` +
         `subagent's inherited paths would still reference the outer worktree.`,
     );
   }
-  const probe = new GitWorktreeService(cwd);
+  const probe = new GitWorktreeService(cwd, { worktreeRoot });
   const gitCheck = await probe.checkGitAvailable();
   if (!gitCheck.available) {
     throw new Error(
@@ -1786,8 +1798,20 @@ async function provisionWorkflowWorktree(
     );
   }
   const projectRoot = (await probe.getRepoTopLevel()) ?? cwd;
+  if (
+    (await probe.isLinkedWorktree?.()) ||
+    isPathInsideWorktreeRoot(cwd, worktreeRoot, projectRoot)
+  ) {
+    throw new Error(
+      `agent({isolation:'worktree'}): parent is already inside a worktree ` +
+        `(${cwd}). Nested isolation worktrees are not supported — the ` +
+        `subagent's inherited paths would still reference the outer worktree.`,
+    );
+  }
   const wtService =
-    projectRoot === cwd ? probe : new GitWorktreeService(projectRoot);
+    projectRoot === cwd
+      ? probe
+      : new GitWorktreeService(projectRoot, { worktreeRoot });
 
   let parentDirty = false;
   try {
@@ -1840,6 +1864,7 @@ async function provisionWorkflowWorktree(
     path: created.worktree.path,
     branch: created.worktree.branch,
     repoRoot: projectRoot,
+    worktreeRoot,
   };
 }
 
@@ -1857,7 +1882,9 @@ async function provisionWorkflowWorktree(
 async function cleanupWorkflowWorktree(
   isolation: WorkflowWorktreeIsolation,
 ): Promise<WorktreePreservedInfo | null> {
-  const wtService = new GitWorktreeService(isolation.repoRoot);
+  const wtService = new GitWorktreeService(isolation.repoRoot, {
+    worktreeRoot: isolation.worktreeRoot,
+  });
   const [hasChanges, hasUnmerged] = await Promise.all([
     wtService.hasWorktreeChanges(isolation.path).catch((error) => {
       debugLogger.warn(

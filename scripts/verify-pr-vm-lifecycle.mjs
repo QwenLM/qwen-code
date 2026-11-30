@@ -32,6 +32,8 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   rmdirSync,
@@ -202,10 +204,11 @@ export function inspectPidState(pid) {
   return { alive: true, zombie: false };
 }
 
-/** Returns observed `{ exe, cmdline }` for `pid`, or `null` if absent. */
+/** Returns observed `{ exe, cmdline }` for a live `pid`, or `null` if absent/zombie. */
 export function inspectPidIdentity(pid) {
   if (!Number.isInteger(pid) || pid <= 1) return null;
   if (process.platform === 'linux') {
+    if (!inspectPidState(pid).alive) return null;
     if (!existsSync(`/proc/${pid}`)) return null;
     let exe = '';
     let cmdline = '';
@@ -221,13 +224,22 @@ export function inspectPidIdentity(pid) {
     } catch {
       // Ignore unreadable cmdline.
     }
+    if (exe === '' && cmdline === '' && !inspectPidState(pid).alive) {
+      return null;
+    }
     return { exe, cmdline };
   }
-  const ps = spawnSync('ps', ['-p', String(pid), '-o', 'comm=,args='], {
+  const ps = spawnSync('ps', ['-p', String(pid), '-o', 'state=,comm=,args='], {
     encoding: 'utf8',
   });
   if (ps.status !== 0 || ps.stdout.trim() === '') return null;
-  const line = ps.stdout.trim();
+  const raw = ps.stdout.trim();
+  const firstSpace = raw.search(/\s/);
+  if (firstSpace === -1) return null;
+  const state = raw.slice(0, firstSpace);
+  if (state.startsWith('Z')) return null;
+  const line = raw.slice(firstSpace + 1).trim();
+  if (!line) return null;
   const space = line.indexOf(' ');
   const exe = space === -1 ? line : line.slice(0, space);
   const cmdline = space === -1 ? line : line.slice(space + 1).trim();
@@ -254,9 +266,130 @@ export function writeOwnershipRecord(ownershipPath, record) {
   writeAtomicPrivate(ownershipPath, `${JSON.stringify(payload, null, 2)}\n`);
 }
 
-function stopVerifiedPid(entry, label, report, { graceMs, killWaitMs }) {
+function readProcessGroupId(pid) {
+  const result = spawnSync('ps', ['-p', String(pid), '-o', 'pgid='], {
+    encoding: 'utf8',
+  });
+  if (result.status !== 0) return null;
+  const groupId = Number(result.stdout.trim());
+  return Number.isInteger(groupId) && groupId > 0 ? groupId : null;
+}
+
+function hasLiveProcessGroupMember(groupId) {
+  const members = spawnSync('ps', ['-eo', 'pgid=,stat='], {
+    encoding: 'utf8',
+    maxBuffer: 1024 * 1024,
+  });
+  if (members.status !== 0) return null;
+  return members.stdout.split('\n').some((line) => {
+    const match = line.match(/^\s*(\d+)\s+(\S+)/);
+    return match && Number(match[1]) === groupId && !/^[ZX]/.test(match[2]);
+  });
+}
+
+function signalProcessGroup(groupId, signal, label, report) {
+  try {
+    process.kill(-groupId, signal);
+    return 'sent';
+  } catch (error) {
+    if (
+      error.code === 'ESRCH' ||
+      (error.code === 'EPERM' && hasLiveProcessGroupMember(groupId) === false)
+    ) {
+      return 'absent';
+    }
+    report.errors.push(
+      `process-group-${signal.toLowerCase()}-failed:${label}:${groupId}:${error.code}`,
+    );
+    return 'error';
+  }
+}
+
+function stopOwnedProcessGroup(groupId, label, graceMs, report) {
+  if (!Number.isInteger(groupId) || groupId <= 1) {
+    report.errors.push(`invalid-process-group:${label}:${groupId}`);
+    return;
+  }
+  const ownGroup = readProcessGroupId(process.pid);
+  if (ownGroup === null) {
+    report.errors.push(`process-group-self-probe-failed:${label}`);
+    return;
+  }
+  if (groupId === process.pid || groupId === ownGroup) {
+    report.errors.push(`refusing-own-process-group:${label}:${groupId}`);
+    return;
+  }
+  const observedGroup = readProcessGroupId(groupId);
+  if (observedGroup !== null && observedGroup !== groupId) {
+    report.errors.push(`process-group-mismatch:${label}:${groupId}`);
+    return;
+  }
+  // The supervisor may already have exited while its group still contains
+  // workers. Only the trusted launcher writes this run-owned group id.
+  if (signalProcessGroup(groupId, 'SIGTERM', label, report) !== 'sent') {
+    return;
+  }
+  const deadline = Date.now() + graceMs;
+  let present = true;
+  while (Date.now() < deadline && present) {
+    try {
+      process.kill(-groupId, 0);
+      sleepMs(25);
+    } catch (error) {
+      if (error.code === 'ESRCH') present = false;
+      else if (
+        error.code === 'EPERM' &&
+        hasLiveProcessGroupMember(groupId) === false
+      ) {
+        // macOS may use EPERM for a zombie-only group.
+        present = false;
+      } else {
+        report.errors.push(
+          `process-group-probe-failed:${label}:${groupId}:${error.code}`,
+        );
+        return;
+      }
+    }
+  }
+  if (!present) return;
+  if (signalProcessGroup(groupId, 'SIGKILL', label, report) === 'sent') {
+    report.processes.push({ label, pid: groupId, action: 'group-killed' });
+  }
+}
+
+function stopVerifiedPid(
+  entry,
+  label,
+  report,
+  { graceMs, killWaitMs, probes = null },
+) {
+  // `probes` is a test seam for the live-then-dead window; production callers
+  // omit it and keep the real process probes.
+  const inspectState = probes?.state ?? inspectPidState;
+  const inspectIdentity = probes?.identity ?? inspectPidIdentity;
   const pid = entry?.pid;
   const expectedTokens = entry?.expectedExeTokens ?? [];
+  if (
+    entry?.processGroupId !== undefined &&
+    Number.isInteger(pid) &&
+    pid > 1 &&
+    inspectState(pid).alive
+  ) {
+    const observed = inspectIdentity(pid);
+    if (observed && !identityMatches(observed, expectedTokens)) {
+      if (!inspectState(pid).alive) {
+        report.processes.push({ label, pid, action: 'already-absent' });
+        return;
+      }
+      report.errors.push(
+        `pid-identity-mismatch:${label}:${pid}:observed=${observed.exe}`,
+      );
+      return;
+    }
+    if (observed) {
+      stopOwnedProcessGroup(entry.processGroupId, label, graceMs, report);
+    }
+  }
   if (!Number.isInteger(pid) || pid <= 1) {
     report.errors.push(`invalid-pid:${label}:${pid}`);
     return;
@@ -265,16 +398,20 @@ function stopVerifiedPid(entry, label, report, { graceMs, killWaitMs }) {
     report.errors.push(`refusing-self-pid:${label}:${pid}`);
     return;
   }
-  if (!inspectPidState(pid).alive) {
+  if (!inspectState(pid).alive) {
     report.processes.push({ label, pid, action: 'already-absent' });
     return;
   }
-  const observed = inspectPidIdentity(pid);
+  const observed = inspectIdentity(pid);
   if (!observed) {
     report.processes.push({ label, pid, action: 'already-absent' });
     return;
   }
   if (!identityMatches(observed, expectedTokens)) {
+    if (!inspectState(pid).alive) {
+      report.processes.push({ label, pid, action: 'already-absent' });
+      return;
+    }
     report.errors.push(
       `pid-identity-mismatch:${label}:${pid}:observed=${observed.exe}`,
     );
@@ -300,7 +437,7 @@ function stopVerifiedPid(entry, label, report, { graceMs, killWaitMs }) {
 
   const termDeadline = Date.now() + graceMs;
   while (Date.now() < termDeadline) {
-    if (!inspectPidState(pid).alive) {
+    if (!inspectState(pid).alive) {
       report.processes.push({ label, pid, action: 'terminated' });
       return;
     }
@@ -320,7 +457,7 @@ function stopVerifiedPid(entry, label, report, { graceMs, killWaitMs }) {
 
   const killDeadline = Date.now() + killWaitMs;
   while (Date.now() < killDeadline) {
-    if (!inspectPidState(pid).alive) {
+    if (!inspectState(pid).alive) {
       report.processes.push({ label, pid, action: 'killed' });
       return;
     }
@@ -399,6 +536,72 @@ function revokeApprovedToken(tokenPath, approvedRoots, report) {
   report.token = { path: tokenPath, action: 'revoked' };
 }
 
+export function resolveFirecrackerWorkerPid(
+  record,
+  { procRoot = '/proc', platform = process.platform } = {},
+) {
+  const token =
+    record.expectedExeTokens?.[0] ?? record.worker?.expectedExeTokens?.[0];
+  if (
+    platform !== 'linux' ||
+    record.backend !== 'firecracker' ||
+    typeof token !== 'string' ||
+    token === '' ||
+    token.includes('/') ||
+    !Number.isInteger(record.vmmUid) ||
+    record.vmmUid <= 0 ||
+    typeof record.runId !== 'string' ||
+    record.runId === ''
+  ) {
+    return { pid: null, error: null };
+  }
+  const candidates = [];
+  let entries;
+  try {
+    entries = readdirSync(procRoot);
+  } catch (error) {
+    return { pid: null, error: `firecracker-proc-enumeration:${error.code}` };
+  }
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    const pid = Number(entry);
+    if (pid <= 1 || pid === process.pid) continue;
+    try {
+      const exe = readlinkSync(join(procRoot, entry, 'exe'));
+      if (exe !== token && !exe.endsWith(`/${token}`)) continue;
+      const status = readFileSync(join(procRoot, entry, 'status'), 'utf8');
+      const stateLine = status
+        .split('\n')
+        .find((line) => line.startsWith('State:'));
+      if (stateLine && /^State:\s+[ZX]/.test(stateLine)) continue;
+      const uidLine = status
+        .split('\n')
+        .find((line) => line.startsWith('Uid:'));
+      if (Number(uidLine?.split(/\s+/)[1]) !== record.vmmUid) continue;
+      const argv = readFileSync(join(procRoot, entry, 'cmdline'), 'utf8').split(
+        '\0',
+      );
+      if (
+        !argv.some(
+          (arg, index) => arg === '--id' && argv[index + 1] === record.runId,
+        )
+      ) {
+        continue;
+      }
+      candidates.push(pid);
+    } catch {
+      // A process can exit between /proc enumeration and identity reads.
+    }
+  }
+  if (candidates.length > 1) {
+    return {
+      pid: null,
+      error: `firecracker-worker-recovery-ambiguous:${record.runId}`,
+    };
+  }
+  return { pid: candidates[0] ?? null, error: null };
+}
+
 /**
  * Idempotently reaps only the resources named in `ownershipPath`.
  * Refuses to kill PIDs whose executable identity does not match or to touch
@@ -406,7 +609,7 @@ function revokeApprovedToken(tokenPath, approvedRoots, report) {
  */
 export function reapOwnership(
   ownershipPath,
-  { approvedRoots = [], graceMs = 500, killWaitMs = 5000 } = {},
+  { approvedRoots = [], graceMs = 500, killWaitMs = 5000, probes = null } = {},
 ) {
   const validRoots = approvedRoots.filter((r) => {
     if (typeof r !== 'string' || r.trim() === '') return false;
@@ -468,22 +671,51 @@ export function reapOwnership(
     };
   }
 
+  const recovery = resolveFirecrackerWorkerPid(record);
+  if (recovery.pid && recovery.pid !== record.worker?.pid) {
+    if (
+      Number.isInteger(record.worker?.pid) &&
+      record.worker.pid > 1 &&
+      inspectPidState(record.worker.pid).alive
+    ) {
+      record.helpers = Array.isArray(record.helpers)
+        ? [...record.helpers, record.worker]
+        : [record.worker];
+    }
+    record.worker = {
+      ...record.worker,
+      pid: recovery.pid,
+      expectedExeTokens:
+        record.worker?.expectedExeTokens ?? record.expectedExeTokens ?? [],
+      processGroupId: undefined,
+    };
+  }
+
   const report = {
     status: 'reaped',
     runId: record.runId ?? null,
     backend: record.backend ?? null,
+    resolvedWorkerPid: recovery.pid,
     processes: [],
     paths: [],
     token: null,
-    errors: [],
+    errors: recovery.error ? [recovery.error] : [],
   };
 
   if (record.worker && typeof record.worker === 'object') {
-    stopVerifiedPid(record.worker, 'worker', report, { graceMs, killWaitMs });
+    stopVerifiedPid(record.worker, 'worker', report, {
+      graceMs,
+      killWaitMs,
+      probes,
+    });
   }
   if (Array.isArray(record.helpers)) {
     record.helpers.forEach((helper, idx) => {
-      stopVerifiedPid(helper, `helper-${idx}`, report, { graceMs, killWaitMs });
+      stopVerifiedPid(helper, `helper-${idx}`, report, {
+        graceMs,
+        killWaitMs,
+        probes,
+      });
     });
   }
   if (record.workDiskPath) {
