@@ -1254,6 +1254,17 @@ button.livePendingSession:hover {
   stroke-width: 1.6;
 }
 
+/* The running/background status reuses the row's pulsing dot; the slot keeps
+   the 14px icon column so the text aligns with the other detail rows. */
+.sessionDetailsStatusDot {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .sessionDetailsRow span {
   min-width: 0;
   overflow: hidden;
