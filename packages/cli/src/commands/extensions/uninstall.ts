@@ -44,45 +44,25 @@ export async function handleUninstall(args: UninstallArgs) {
     });
     await extensionManager.refreshCache();
     let result;
-    if (args.slot) {
-      const allLoaded =
-        typeof extensionManager.getAllLoadedExtensions === 'function'
-          ? extensionManager.getAllLoadedExtensions()
-          : extensionManager.getLoadedExtensions();
-      const lowerName = args.name.toLowerCase();
+    if (args.slot !== undefined) {
+      const identifier = args.name.toLowerCase();
       const selector = args.slot.toLowerCase();
-      const candidates = allLoaded.filter(
-        (ext) =>
-          ext.name.toLowerCase() === lowerName ||
-          ext.installMetadata?.source.toLowerCase() === lowerName,
-      );
-      let matches = candidates.filter(
-        (ext) => ext.version.toLowerCase() === selector,
-      );
-      if (!matches.length) {
-        matches = candidates.filter(
-          (ext) => ext.versionSlot?.toLowerCase() === selector,
+      const matches = extensionManager
+        .getAllLoadedExtensions()
+        .filter(
+          (ext) =>
+            ext.versionSlot?.toLowerCase() === selector &&
+            (ext.name.toLowerCase() === identifier ||
+              ext.installMetadata?.source.toLowerCase() === identifier),
         );
-      }
-      if (!matches.length && /^[a-f0-9]{8,64}$/.test(selector)) {
-        matches = candidates.filter((ext) =>
-          ext.id.toLowerCase().startsWith(selector),
-        );
-      }
       if (matches.length === 0) {
         throw new Error(
           `Extension "${args.name}" matching slot "${args.slot}" not found.`,
         );
       }
       if (matches.length > 1) {
-        const candidates = matches
-          .map(
-            (ext) =>
-              `${ext.versionSlot ?? ext.version} (${ext.id.slice(0, 12)}…)`,
-          )
-          .join(', ');
         throw new Error(
-          `Multiple versions of "${args.name}" match "${args.slot}": ${candidates}. Use an exact version, slot, or a longer id prefix.`,
+          `Multiple extensions match "${args.name}" and slot "${args.slot}". Use the extension name.`,
         );
       }
       result = await extensionManager.uninstallExtensionById(
@@ -114,9 +94,7 @@ export const uninstallCommand: CommandModule = {
         type: 'string',
       })
       .option('slot', {
-        describe: t(
-          'Exact version, version slot, or extension ID prefix (at least 8 characters) to uninstall.',
-        ),
+        describe: t('Version slot shown by extensions list --all.'),
         type: 'string',
         requiresArg: true,
       })

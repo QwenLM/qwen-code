@@ -33,10 +33,7 @@ import type {
   MCPServerConfig,
   ExtensionInstallMetadata,
 } from '../index.js';
-import {
-  canonicalizeWorkspacePath,
-  ExtensionStore,
-} from './extension-store.js';
+import { ExtensionStore } from './extension-store.js';
 import { ExtensionPreferencesStore } from './extensionPreferences.js';
 import {
   AGENT_PLUGIN_MCP_SCHEMA,
@@ -3459,54 +3456,6 @@ describe('extension tests', () => {
       await expect(
         manager.disableExtension('my-extension', SettingScope.System),
       ).rejects.toThrow('System and SystemDefaults scopes are not supported.');
-    });
-
-    it('enables a disabled primary at user scope without dropping workspace selections', async () => {
-      const extensionStore = storeAt(userExtensionsDir);
-      writeTree(path.join(userExtensionsDir, 'frame-kit'), {
-        'qwen-extension.json': JSON.stringify({
-          name: 'frame-kit',
-          version: '1.0.0',
-        }),
-      });
-      const { manager } = await ready({ extensionStore });
-      const primary = (await extensionStore.readSnapshot()).extensions;
-      const primaryId = Object.keys(primary)[0]!;
-      expect(primary[primaryId]?.name).toBe('frame-kit');
-      const sibling = {
-        id: 'cd'.repeat(32),
-        name: 'frame-kit',
-        versionSlot: '2.0.0',
-      };
-      await extensionStore.ensureInitialized([
-        { id: primaryId, name: 'frame-kit' },
-        sibling,
-      ]);
-      await extensionStore.setDefaultActivation(
-        { id: primaryId, name: 'frame-kit' },
-        'disabled',
-      );
-      await extensionStore.setWorkspaceActivation(
-        sibling,
-        tempWorkspaceDir,
-        'enabled',
-      );
-
-      const snapshot = await manager.enableExtension(
-        'frame-kit',
-        SettingScope.User,
-      );
-
-      expect(snapshot.extensions[primaryId]).toMatchObject({
-        defaultActivation: 'enabled',
-      });
-      expect(snapshot.extensions[primaryId]?.legacyPathRules).toBeUndefined();
-      expect(manager.isEnabled('frame-kit', tempHomeDir)).toBe(true);
-      // A workspace that explicitly picked 2.0.0 keeps that selection rather
-      // than losing both copies to the user-scope enable.
-      expect(snapshot.extensions[sibling.id]?.workspaceOverrides).toEqual({
-        [canonicalizeWorkspacePath(tempWorkspaceDir)]: 'enabled',
-      });
     });
 
     it.each([

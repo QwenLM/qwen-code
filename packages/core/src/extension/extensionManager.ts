@@ -816,24 +816,12 @@ export class ExtensionManager {
           'enabled',
         );
       } else {
-        const storeSnapshot = await this.extensionStore.readSnapshot();
-        const hasVersionedSibling = Object.values(
-          storeSnapshot.extensions,
-        ).some(
-          (candidate) =>
-            candidate.versionSlot !== undefined &&
-            candidate.name.toLowerCase() === extension.name.toLowerCase(),
+        const scopePath = os.homedir();
+        snapshot = await this.extensionStore.setLegacyPathActivation(
+          { id: extension.id, name: extension.name },
+          scopePath,
+          'enabled',
         );
-        snapshot = hasVersionedSibling
-          ? await this.extensionStore.setActivationScope(
-              { id: extension.id, name: extension.name },
-              { scope: 'user' },
-            )
-          : await this.extensionStore.setLegacyPathActivation(
-              { id: extension.id, name: extension.name },
-              os.homedir(),
-              'enabled',
-            );
       }
       onCommitted?.(snapshot.generation);
       const config = this.getTelemetryConfig(currentDir);

@@ -488,7 +488,7 @@ describe('single-store multi-version extensions', () => {
     );
   });
 
-  it('auto-prunes unreferenced versions on switch and reclaims stale workspace refs via prune', async () => {
+  it('auto-prunes switched versions and preserves missing workspace references', async () => {
     const { versionsDir, sourcesDir, wsA, wsB, makeManager } =
       await setupHarness();
 
@@ -543,20 +543,11 @@ describe('single-store multi-version extensions', () => {
     await fs.rm(wsA, { recursive: true, force: true });
     await fs.rm(wsB, { recursive: true, force: true });
 
-    const dryRun = await mgrB.pruneUnusedVersions({
-      removeMissingWorkspaces: true,
-      dryRun: true,
-    });
-    expect(dryRun.removedWorkspaceRefs).toBe(2);
-    expect(dryRun.pruned.map((p) => p.id)).toEqual([v3.id]);
+    const beforePrune = await mgrB.getExtensionStoreSnapshot();
+    const result = await mgrB.pruneUnusedVersions();
+    expect(result.pruned).toEqual([]);
+    expect(result.snapshot).toEqual(beforePrune);
     expect(fsSync.existsSync(v3.path)).toBe(true);
-
-    const pruned = await mgrB.pruneUnusedVersions({
-      removeMissingWorkspaces: true,
-    });
-    expect(pruned.pruned.map((p) => p.id)).toEqual([v3.id]);
-    expect(fsSync.existsSync(v3.path)).toBe(false);
-    expect(fsSync.existsSync(path.join(versionsDir, 'foo'))).toBe(false);
   });
 
   it('supports concurrent workspace link branches and per-workspace .env isolation for shared versions', async () => {

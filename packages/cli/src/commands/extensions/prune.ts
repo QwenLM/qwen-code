@@ -12,16 +12,13 @@ import { t } from '../../i18n/index.js';
 
 interface PruneArgs {
   dryRun?: boolean;
-  keepMissingWorkspaces?: boolean;
 }
 
 export async function handlePrune(args: PruneArgs = {}) {
   try {
-    const keepMissingWorkspaces = args.keepMissingWorkspaces ?? true;
     const extensionManager = await getExtensionManager();
     const result = await extensionManager.pruneUnusedVersions({
       dryRun: args.dryRun === true,
-      removeMissingWorkspaces: !keepMissingWorkspaces,
     });
     for (const warning of result.warnings ?? []) {
       writeStderrLine(`${warning.code}: ${warning.error}`);
@@ -51,27 +48,16 @@ export const pruneCommand: CommandModule = {
   command: 'prune',
   describe: t('Removes unreferenced versioned extensions.'),
   builder: (yargs) =>
-    yargs
-      .option('dry-run', {
-        describe: t(
-          'Show what would be pruned without modifying disk or store state.',
-        ),
-        type: 'boolean',
-        default: false,
-      })
-      .option('keep-missing-workspaces', {
-        describe: t(
-          'Keep references to missing workspaces. Pass --keep-missing-workspaces=false to remove them.',
-        ),
-        type: 'boolean',
-        default: true,
-      }),
+    yargs.option('dry-run', {
+      describe: t(
+        'Show what would be pruned without modifying disk or store state.',
+      ),
+      type: 'boolean',
+      default: false,
+    }),
   handler: async (argv) => {
     await handlePrune({
       dryRun: argv['dryRun'] as boolean | undefined,
-      keepMissingWorkspaces: argv['keepMissingWorkspaces'] as
-        | boolean
-        | undefined,
     });
   },
 };

@@ -33,6 +33,14 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
           id: extensionId,
           name: 'demo',
           version: '2.0.0',
+          versionSlot: '2.0.0',
+          installMetadata: { source: 'https://example.com/demo.zip' },
+        },
+        {
+          id: 'a'.repeat(64),
+          name: 'demo',
+          version: '2.0.0',
+          versionSlot: '2.0.0-aaaaaaaa',
           installMetadata: { source: 'https://example.com/demo.zip' },
         },
       ],
@@ -72,7 +80,7 @@ describe('extensions uninstall command', () => {
     );
   });
 
-  it('parses a --slot selector cleanly without colliding with CLI --version', async () => {
+  it('selects an exact slot when multiple slots share the same version', async () => {
     const parser = yargs([])
       .strict()
       .command(uninstallCommand)
@@ -90,15 +98,15 @@ describe('extensions uninstall command', () => {
     expect(mockUninstallExtensionById).toHaveBeenCalledWith(extensionId, false);
   });
 
-  it('does not turn a short slot selector into an ID match', async () => {
+  it('does not treat an extension ID prefix as a slot', async () => {
     const exit = vi
       .spyOn(process, 'exit')
       .mockImplementation(() => undefined as never);
     try {
-      await handleUninstall({ name: 'demo', slot: '2' });
+      await handleUninstall({ name: 'demo', slot: '23456789' });
       expect(mockUninstallExtensionById).not.toHaveBeenCalled();
       expect(mockWriteStderrLine).toHaveBeenCalledWith(
-        'Extension "demo" matching slot "2" not found.',
+        'Extension "demo" matching slot "23456789" not found.',
       );
       expect(exit).toHaveBeenCalledWith(1);
     } finally {

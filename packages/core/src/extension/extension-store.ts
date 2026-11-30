@@ -131,7 +131,6 @@ export interface PrunedExtensionVersion {
 }
 
 export interface PruneUnusedVersionsOptions {
-  removeMissingWorkspaces?: boolean;
   dryRun?: boolean;
   workspaceExists?: (workspacePath: string) => boolean;
   uninstall?: { identity: ExtensionIdentity; workspacePath: string };
@@ -2006,10 +2005,6 @@ export class ExtensionStore {
         if (this.hasVersionedSibling(snapshot, policy)) {
           policy.defaultActivation = 'enabled';
           delete policy.legacyPathRules;
-          this.expandUserActivationToVersionedSiblings(snapshot, {
-            id: identity.id,
-            policy,
-          });
           return;
         }
       }
@@ -2062,8 +2057,7 @@ export class ExtensionStore {
   }
 
   /**
-   * Reclaims unreferenced versioned slots under `versionsDir` (and optionally
-   * strips `workspaceOverrides` pointing at deleted workspace directories).
+   * Reclaims unreferenced versioned slots under `versionsDir`.
    * Never removes primary non-versioned extensions under `extensionsDir`.
    */
   async pruneUnusedVersions(
@@ -2115,27 +2109,6 @@ export class ExtensionStore {
             removedWorkspaceRefs = 1;
             detachedWorkspaceEnv = this.workspaceEnvFilePath(id, workspace);
             releaseWorkspaceReplacements(targetSnapshot, id, workspace, false);
-          }
-        }
-      }
-      if (!uninstall && options.removeMissingWorkspaces) {
-        for (const policy of Object.values(targetSnapshot.extensions)) {
-          for (const wsPath of Object.keys(policy.workspaceOverrides)) {
-            if (!workspaceExists(wsPath)) {
-              setWorkspaceOverride(policy, wsPath);
-              removedWorkspaceRefs += 1;
-            }
-          }
-          if (policy.skillWorkspaceOverrides) {
-            for (const wsPath of Object.keys(policy.skillWorkspaceOverrides)) {
-              if (!workspaceExists(wsPath)) {
-                delete policy.skillWorkspaceOverrides[wsPath];
-                removedWorkspaceRefs += 1;
-              }
-            }
-            if (Object.keys(policy.skillWorkspaceOverrides).length === 0) {
-              delete policy.skillWorkspaceOverrides;
-            }
           }
         }
       }
@@ -2413,53 +2386,7 @@ export class ExtensionStore {
         activation,
         this.hasVersionedSibling(snapshot, policy),
       );
-      // A user-scope enable reaches every workspace that has no version
-      // selection of its own. Under the scope's root the primary's path rule
-      // already covers them; outside it the matching sibling records would
-      // otherwise keep both copies inactive.
-      if (
-        activation === 'enabled' &&
-        this.hasVersionedSibling(snapshot, policy)
-      ) {
-        this.expandUserActivationToVersionedSiblings(
-          snapshot,
-          { id: identity.id, policy },
-          canonicalizeWorkspacePath(scopePath),
-        );
-      }
     });
-  }
-
-  private expandUserActivationToVersionedSiblings(
-    snapshot: ExtensionStoreSnapshot,
-    primary: { id: string; policy: ExtensionPolicy },
-    scopePath?: string,
-  ): void {
-    // Without a root the enable covers the whole user scope, so every recorded
-    // workspace the primary now wins is in range.
-    const scope = scopePath ? Override.fromInput(scopePath, true) : undefined;
-    for (const policy of Object.values(snapshot.extensions)) {
-      if (
-        policy.declarationOnly ||
-        !policy.versionSlot ||
-        policy.name.toLowerCase() !== primary.policy.name.toLowerCase()
-      ) {
-        continue;
-      }
-      for (const workspace of Object.keys(policy.workspaceOverrides)) {
-        if (
-          (scope === undefined ||
-            scope.matchesPath(normalizeRulePath(workspace))) &&
-          this.getWorkspaceExtensionId(
-            snapshot,
-            primary.policy.name,
-            workspace,
-          ) === primary.id
-        ) {
-          delete policy.workspaceOverrides[workspace];
-        }
-      }
-    }
   }
 
   private async mutate(

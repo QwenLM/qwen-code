@@ -5,7 +5,6 @@
  */
 
 import type { CommandModule } from 'yargs';
-import * as fs from 'node:fs';
 import { getErrorMessage } from '../../utils/errors.js';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
 import { extensionToOutputString, getExtensionManager } from './utils.js';
@@ -23,10 +22,7 @@ export async function handleList(args: ListArgs = {}) {
       resolveLanguageSetting(settings.merged.general?.language as string),
     );
     const extensionManager = await getExtensionManager();
-    const allExtensions =
-      typeof extensionManager.getAllLoadedExtensions === 'function'
-        ? extensionManager.getAllLoadedExtensions()
-        : extensionManager.getLoadedExtensions();
+    const allExtensions = extensionManager.getAllLoadedExtensions();
 
     if (!allExtensions || allExtensions.length === 0) {
       writeStdoutLine(t('No extensions installed.'));
@@ -49,35 +45,11 @@ export async function handleList(args: ListArgs = {}) {
       return;
     }
 
-    let snapshot:
-      | Awaited<ReturnType<typeof extensionManager.getExtensionStoreSnapshot>>
-      | undefined;
-    if (
-      args.all &&
-      typeof extensionManager.getExtensionStoreSnapshot === 'function'
-    ) {
-      snapshot = await extensionManager.getExtensionStoreSnapshot();
-    }
-
     writeStdoutLine(
       extensions
-        .map((extension): string => {
-          let line = extensionToOutputString(extension, extensionManager, cwd);
-          if (args.all && snapshot) {
-            const policy = snapshot.extensions[extension.id];
-            const enabledWorkspaces = Object.entries(
-              policy?.workspaceOverrides ?? {},
-            )
-              .filter(([, state]) => state === 'enabled')
-              .map(([wsPath]) =>
-                fs.existsSync(wsPath) ? wsPath : `${wsPath} (missing)`,
-              );
-            if (enabledWorkspaces.length > 0) {
-              line += `\n Workspaces: ${enabledWorkspaces.join(', ')}`;
-            }
-          }
-          return line;
-        })
+        .map((extension) =>
+          extensionToOutputString(extension, extensionManager, cwd),
+        )
         .join('\n\n'),
     );
   } catch (error) {

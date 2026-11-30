@@ -36,16 +36,15 @@ describe('extensions prune command', () => {
     vi.clearAllMocks();
   });
 
-  it('parses prune flags cleanly', async () => {
+  it('parses the dry-run flag', async () => {
     mockPruneUnusedVersions.mockResolvedValue({
       pruned: [],
       removedWorkspaceRefs: 0,
     });
     const parser = yargs([]).command(pruneCommand).fail(false).locale('en');
-    await parser.parseAsync('prune --dry-run --keep-missing-workspaces=false');
+    await parser.parseAsync('prune --dry-run');
     expect(mockPruneUnusedVersions).toHaveBeenCalledWith({
       dryRun: true,
-      removeMissingWorkspaces: true,
     });
   });
 
@@ -66,7 +65,6 @@ describe('extensions prune command', () => {
 
     expect(mockPruneUnusedVersions).toHaveBeenCalledWith({
       dryRun: true,
-      removeMissingWorkspaces: false,
     });
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
       'Would prune 1 stale workspace reference(s).',
@@ -74,20 +72,6 @@ describe('extensions prune command', () => {
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
       'Would prune foo (2.0.0) at /tmp/.qwen/extension-versions/foo/2.0.0',
     );
-  });
-
-  it('removes missing workspaces only when cleanup is explicitly enabled', async () => {
-    mockPruneUnusedVersions.mockResolvedValue({
-      pruned: [],
-      removedWorkspaceRefs: 0,
-    });
-
-    await handlePrune({ keepMissingWorkspaces: false });
-
-    expect(mockPruneUnusedVersions).toHaveBeenCalledWith({
-      dryRun: false,
-      removeMissingWorkspaces: true,
-    });
   });
 
   it('reports when nothing needs pruning', async () => {
