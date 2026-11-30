@@ -100,6 +100,8 @@ export interface AutoMemoryExtractCursor {
    * curated index spaces are not interchangeable.
    */
   processedOffset?: number;
+  projectIndexRebuildPending?: true;
+  sessions?: Record<string, { processedOffset?: number; updatedAt: string }>;
   updatedAt: string;
   /**
    * Opt-in stable extraction window state (#15493,
