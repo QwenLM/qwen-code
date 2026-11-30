@@ -2,7 +2,7 @@
 
 [English](2026-11-07-ephemeral-container-runners.md) | [简体中文](2026-11-07-ephemeral-container-runners.zh-CN.md)
 
-日期：2026-11-07。状态：runner 生命周期已实现，hz4 已部署三十个固定槽位。
+日期：2026-11-07。状态：runner 生命周期已实现。撰写时 hz4 部署三十个固定槽位；2026-11-15 起 hz4 与 hz5 各二十个，见下文容量更新。
 外部 PR 直接路由仍需部署默认分支，并完成真实 CI 验收。
 
 杭州共享测试机上已验证 10 个槽位同时注册，并执行同一个私有测试仓库的 10 个无密钥
@@ -47,7 +47,7 @@
 ```
 
 管理程序按配置维护固定数量的槽位，每个槽位最多一个容器；杭州十槽位试验同时使用
-十个槽位，hz4 部署目前维持三十个槽位。不接 webhook、不自行调度 PR、不引入 Kubernetes 或数据库。
+十个槽位，撰写时 hz4 部署维持三十个槽位（当前容量见下文更新）。不接 webhook、不自行调度 PR、不引入 Kubernetes 或数据库。
 GitHub 根据 runner 标签分配任务。每台 ECS 各运行一个管理程序，只连接本机
 Docker socket，使用独立的 `poolId` 和按主机配置的 `slots`。各主机共用调度
 标签，无需中央管理器。显示名称使用 `ecs-qwen-<poolId>-<slot>-<suffix>`，槽位
@@ -155,7 +155,7 @@ HTTP 403/429 时 30 秒到 300 秒），重试次数不再对应固定时长。�
 
 真实外部 PR run 42382582937 的第二次尝试中，仓库设置有值，运行收到的仓库
 变量却为空。直接路由移除这个依赖，不需要配置中继或手动 smoke workflow。
-三十个已注册 runner 使用正式标签验收真实 CI。管理程序接受单宿主机最多 64 个槽位；
+每个宿主机二十个槽位（撰写时 hz4 为三十个）使用正式标签验收真实 CI。管理程序接受单宿主机最多 64 个槽位；
 在成功率、耗时和资源占用稳定前保持保守容量，增加容量通过手动配置完成，不按队列自动扩缩容。
 
 现有全局覆盖开关在能够读取其值的上下文中仍优先。fork 触发的运行不能依赖
@@ -252,11 +252,111 @@ after 渲染、merge-base 渲染与合成都成功。余量很薄——较快那
 `MAINTAINER_ECS_RUNNER_DISABLED=true` 让同仓泳道回到托管、把池让给 fork；
 容量通过手动配置调整。排队深度观测和任何优先级方案仍归 #16514。
 
+2026-11-15 更新：上文记录的不对称现在用容量路由解决，而不是引入优先级方案。
+两条泳道不再把「是 PR」等同于「该进一次性池」：Managed loop 泳道和无凭据的
+Managed Host Build 泳道，按 Linux CI 泳道已在用的同一套信任规则拆分 PR 事件。
+head 位于本仓库、或作者关联为 OWNER/MEMBER/COLLABORATOR 的 PR，进入它其余 CI
+本来就在跑的常驻 x64 机群；其余 PR 继续使用 `ecs-qwen-ephemeral`，它仍是不可信
+fork 唯一能到达的自托管落点。push 与手动运行不变，仓库级开关仍能把所有受影响
+的 PR 任务退回 GitHub-hosted。
+
+这是容量拆分，不是新的信任边界。两条分支本来就无凭据、只有只读 token，把受信
+PR 移到常驻机群不会扩大 PR 代码能触及的范围，同时消除了「一批维护者 PR 挤占
+无处可去的 fork PR」这种排队。Managed Host 的上限随之只描述它对应的那条分支：
+90 分钟买的是一次冷容器安装，只适用于一次性池分支；常驻机群有热 store，沿用与
+push、手动运行相同的 20 分钟上限。该表达式逐字重复 selector 自己的信任条件，
+因为求值上限时拿不到 runner 自身的环境；路由测试用同一组替换同时建模这两个
+表达式，一旦二者写法漂移，先失败的是测试而不是线上任务。
+
+加入常驻机群也意味着继承它的工作区复用。一次性池每个任务都从全新容器开始；
+常驻机群的工作区在任务之间保留，前一条泳道可能留下 root 属主的文件让
+`git clean` 失败，或留下稀疏索引让 checkout 的 `sparse-checkout disable`
+中止、`.github/actions/` 不在盘上。因此两条改道泳道都采用机群标准的
+checkout 前两步——先恢复工作区属主，再删除 `.git` 让 checkout 全新克隆——
+并登记进 `scripts/tests/qwen-runner-checkout-workflow.test.js` 的 checkout
+矩阵。首次实跑证明了必要性：loop 的 kernel 分支在脏工作区上死于 checkout
+的重建路径；同一天两个 pull request 的 tui-parity checkout 又因残留稀疏索引
+丢失。该泳道本就在机群上，有属主修复但缺元数据重置，因此本次一并补上重置。
+
+Web-shell Visuals capture 刻意保留所有 PR（含同仓 PR）都进池。它的 capture 任务
+被自身测试和上文决策钉在这个行为上，而且它正是出网暴露面已被接受的那条泳道，
+因此不纳入本次改动。（已于 2026-11-29 推翻，见下文更新。）
+
+池自身容量同时从十五槽位提到每台二十槽位（hz4、hz5），这属于宿主机配置而非
+workflow 改动。扩缩容要付一个排空窗口：第一次尝试同时排空两台，池空了约二十五
+分钟；随后第二台单独排空、第一台保持满编，这才是应保留的操作顺序。扩容期间对
+Linux 单测泳道的宿主机 load 门禁做了采样，没有一次触发，因此更高的槽位数不需要
+回调。槽位数只在 manager 启动时读取一次，因此后续任何扩缩容仍要付一个排空
+窗口；在同一宿主机上以独立池标识和状态目录再起一个 manager 实例是零空窗路径，
+仍是 #16514 下未实现的工作。
+
 池标签为 `ecs-qwen-ephemeral`，首期部署注册了十个 ARM64 runner，
 2026-11-08 实时查询显示 hz4 上有 22 个在线槽位注册。只注册
 `self-hosted` 和这个专用标签，不注册通用 Linux、ARM64 标签，避免其他宽泛
 ARM64 选择器将无关任务送入本池。完整 PR CI 在新镜像上仍需验证。
 已记录的宿主机、网络和 runner 授权限制仍待解决，更换标签不会消除它们。
+
+2026-11-29 更新：上文对 Visuals 的排除被推翻——capture 现在采用与 managed 泳道
+相同的受信 PR 拆分。触发原因是池已死，而不是新的容量偏好。
+`MAINTAINER_ECS_RUNNER_DISABLED` 于 2026-11-24T07:26:20Z 被设为 `false`，而
+`ecs-qwen-ephemeral` 当前注册 runner 数为零（实时查询全仓 196 个在线 runner，
+无一携带该标签）。从该次翻转到本次改动之间的每一次 capture 都永久排队：354 次
+运行、零次成功，其中 282 次是被下一次 push 的 `cancel-in-progress` 取消的。最后一次
+绿色 capture（run 45346315830，创建于 07:13:23Z，早于翻转十三分钟）跑在
+`ubuntu-latest` 上——这条泳道一直靠托管回退活着，所以关掉开关就把它送到了一个
+没有任何 runner 声明的标签上。
+
+受信 PR——head 位于本仓库，或作者关联为 OWNER/MEMBER/COLLABORATOR——现在进入
+常驻 `ecs-qwen` 机群；不可信 fork PR 仍走 `ecs-qwen-ephemeral`，不变。两条分支
+保持同一条无凭据边界（`contents: read`，除事件 token 外无任何 secret），因此这
+是容量拆分，不是放大的信任边界。它**不**修复 fork 分支：池为空时 fork capture
+仍然排队，`ci.yml` 的 `pr_test_runner`、managed-host 与 managed-loop 的 fork
+分支同样如此。恢复池仍是 #16514 下的独立工作。机群级 kill-switch 在这里也不是
+可用手段——它会把其余所有 ECS 泳道一并赶回托管。
+
+加入常驻机群带来三件事：
+
+- 上限**不**按信任拆分，这点与 managed-host 不同。只有池镜像烘焙了 Chromium 并
+  设置 `PLAYWRIGHT_BROWSERS_PATH`，因此机群渲染可能要在同样的两遍渲染之外，额外
+  付池所跳过的浏览器下载。两条自托管分支都保持 90、托管保持 45；首轮机群运行
+  印证了这个定价（实测见下）。
+- capture 继承机群的工作区复用，因此采用标准的 checkout 前两步并登记进
+  checkout 矩阵。新增该行暴露了共享守卫的一个缺口：它只钉住 heal 步骤的
+  **名字**、没钉它的 `if`，因此一个门控在 `github-hosted` 上的 heal——在它为之
+  存在的机群上永不执行——能让每一行都保持绿色。守卫现在也钉住门控，这同时覆盖
+  managed 与 tui-parity 各行。
+- `RUNNER_TEMP` 同样跨 job 存活，而两遍渲染都写在它下面的**固定**路径
+  （`web-shell-visuals/`、`web-shell-before/`）。修复 `$GITHUB_WORKSPACE` 覆盖不到
+  它们。若不清理，落到上一轮 capture 用过的 runner 上的这次 capture，会把本 head
+  与那一轮的基线做 diff，并把那一轮的截图、GIF 与录屏当作本 PR 的预览上传：after
+  步是 `continue-on-error`，before 步在 merge-base 解析或 base checkout/install
+  失败时被跳过，而 compose 步没有 `if:`，因此下游没有任何一环会拒绝继承来的产物
+  集。这条泳道现在在两遍渲染之前无条件清理这两个目录——`serve-ab.yml` 早已因同样
+  理由采用同一形状。改动前它跑的两条分支都没有这种暴露面（全新容器、全新虚拟机），
+  这正是此前不存在清理步的原因。路由套件从 capture 自己的
+  `WEB_SHELL_VISUALS_OUTPUT_DIR` 推导目录集合，而不是写死一对名字，因此改名或新增
+  产物目录都逃不过这条清理。
+
+字体度量仍未验收，与此前完全一致——本次路由既没有修好它，也没有让它更糟。池自身
+的宿主机同样是 ARM64，所以 aarch64 渲染对这条泳道并不新鲜；常驻机群的 runner
+也同时声明 `X64` 与 `ARM64`（杭州 ecs.g8y 宿主机是 aarch64），因此按 `x64` 标签
+调度在那里同样会落到 aarch64。机群并非没有字体——
+`install-qwen-font-baseline.sh` 会预置 DejaVu，ci.yml 也在运行时校验它——但无论
+是它还是这条泳道尽力而为的 apt 步骤，都不构成与托管渲染的逐像素一致，而 apt
+步骤仍可能退化成回退字体、任务保持绿色。
+
+首轮机群实测——run 46266832914、job 141358577155，落在 `ecs-qwen-hz9-17`，正是
+本次改动在自己身上触发的那一轮：从 run 创建到拿到 runner 用 4 秒，而 11-24 以来
+每一轮都是无界排队。`Install Playwright Chromium` 只花 9 秒，因为该 runner 的
+`~/.cache/ms-playwright` 已经是热的：机群没有烘焙 Chromium，其 provisioning 也
+没有任何地方设置 `PLAYWRIGHT_BROWSERS_PATH`，因此该步走 `else` 分支，
+`playwright install --with-deps chromium` 发现所需文件均已在位。所以那次下载只在
+所需 revision 缺失时才付——从未渲染过的 runner，或 Playwright 版本升级后的任何
+runner——而不是每次机群 capture 都要付。head 安装 17m34s、after
+渲染 13m34s、base 安装 15m20s、base 渲染 12m28s：整个任务以 `success` 结束，耗时
+61m31s（13:19:26Z–14:20:57Z），是这条泳道自 2026-11-24 以来第一次完整 capture。
+这远超托管的 45 分钟上限，因此按信任拆分上限会把这一轮本身取消掉；90 在两条分支
+上都保留，按实测形态还有 28m29s 余量。
 
 ## 依据
 

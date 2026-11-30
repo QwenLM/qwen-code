@@ -119,6 +119,8 @@ interface ChannelsManagerPageProps {
    * different workspace is a hard `400 invalid_client_id`.
    */
   sessionWorkspaceCwd?: string;
+  initialWorkspaceCwd?: string;
+  navigationRequest?: number;
 }
 
 type ChannelAction = 'start' | 'stop' | 'restart' | 'startup';
@@ -159,6 +161,8 @@ export function ChannelsManagerPage({
   initialFocusRef,
   clientId,
   sessionWorkspaceCwd,
+  initialWorkspaceCwd,
+  navigationRequest,
 }: ChannelsManagerPageProps) {
   const { t } = useI18n();
   const workspace = useWorkspace();
@@ -211,7 +215,7 @@ export function ChannelsManagerPage({
     registeredWorkspaces[0];
   const [managementWorkspaceCwd, setManagementWorkspaceCwd] = useState<
     string | undefined
-  >();
+  >(() => initialWorkspaceCwd);
   const selectedManagementWorkspace =
     registeredWorkspaces.find(
       (entry) => entry.cwd === managementWorkspaceCwd,
@@ -306,6 +310,16 @@ export function ChannelsManagerPage({
   }, [activeWorkspaceCwd]);
 
   useEffect(() => {
+    if (navigationRequest === undefined) return;
+    if (initialWorkspaceCwd !== undefined) {
+      setManagementWorkspaceCwd(initialWorkspaceCwd);
+    }
+    setEditor(undefined);
+    setDeleteTarget(undefined);
+    setDeleteError(undefined);
+  }, [initialWorkspaceCwd, navigationRequest]);
+
+  useEffect(() => {
     if (
       managementWorkspaceCwd &&
       !registeredWorkspaces.some(
@@ -361,9 +375,12 @@ export function ChannelsManagerPage({
   const channelTypeLabel = useCallback(
     (channel: DaemonChannelInstanceSnapshot) => {
       const type = String(channel.config.type);
+      if (type === 'generic-webhook') {
+        return t('channels.platform.name.generic-webhook');
+      }
       return catalog.find((item) => item.type === type)?.displayName ?? type;
     },
-    [catalog],
+    [catalog, t],
   );
 
   const descriptorFor = useCallback(
@@ -944,14 +961,18 @@ export function ChannelsManagerPage({
                   {t(
                     descriptor.outboundOnly
                       ? 'channels.method.webhook'
-                      : 'channels.method.applicationBot',
+                      : descriptor.type === 'wecom'
+                        ? 'channels.method.intelligentBot'
+                        : 'channels.method.applicationBot',
                   )}
                 </span>
                 <span className="text-xs font-normal text-muted-foreground">
                   {t(
                     descriptor.outboundOnly
                       ? 'channels.method.webhook.description'
-                      : 'channels.method.applicationBot.description',
+                      : descriptor.type === 'wecom'
+                        ? 'channels.method.intelligentBot.description'
+                        : 'channels.method.applicationBot.description',
                   )}
                 </span>
               </Button>
