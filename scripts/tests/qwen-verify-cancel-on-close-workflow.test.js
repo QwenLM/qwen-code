@@ -202,6 +202,7 @@ if (all.includes('/comments') && all.includes('PATCH')) {
 }
 if (all.includes('/comments/') && !all.includes('PATCH')) {
   // Single-comment re-read: the publisher may have finalized it already.
+  if (process.env.STUB_REREAD_FAIL) process.exit(1);
   if (process.env.STUB_LIVE_FINALIZED) {
     console.log('<!-- qwen-triage:verify -->\\n\\n## real report');
     process.exit(0);
@@ -261,7 +262,10 @@ process.exit(0);
       };
 
       const ok = run(['3001', '3002']);
-      expect(ok.patches.map((p) => p.id)).toEqual(['7', '5']);
+      // R3-7: BOTH bot-owned running receipts for run 3001 are finalized —
+      // the producer's adoption race can leave an older duplicate, and it
+      // must not keep advertising a running round on a closed PR.
+      expect(ok.patches.map((p) => p.id)).toEqual(['1', '7', '5']);
       // R1-5: the replacement keeps the run link and the Chinese block, and
       // R1-4: it must DROP the running marker and KEEP the run marker.
       const body = ok.patches[0].body;
@@ -271,12 +275,12 @@ process.exit(0);
         '[workflow run](https://github.com/QwenLM/qwen-code/actions/runs/3001)',
       );
       expect(body).toContain('<summary>中文');
-      expect(body).toContain('PR 关闭时本轮仍在进行');
+      expect(body).toContain('PR 已关闭，本轮已不再运行');
       // R1-5: the family's attribution footer.
       expect(
         body.trimEnd().endsWith('— _Qwen Code · sandboxed verification_'),
       ).toBe(true);
-      expect(ok.summary).toContain('Finalized 2 running receipt(s)');
+      expect(ok.summary).toContain('Finalized 3 running receipt(s)');
 
       // No recorded runs, no bot login, or an unreadable listing: no writes.
       expect(run([]).patches).toEqual([]);
@@ -313,9 +317,26 @@ process.exit(0);
       // one-shot closed event.
       writeFileSync(patchBlip, '');
       const patchBlipArm = run(['3001'], { STUB_PATCH_BLIP: '1' });
-      expect(patchBlipArm.patches.map((p) => p.id)).toEqual(['7', '7']);
-      expect(patchBlipArm.summary).toContain('Finalized 1 running receipt(s)');
+      expect(patchBlipArm.patches.map((p) => p.id)).toEqual(['1', '1', '7']);
+      expect(patchBlipArm.summary).toContain('Finalized 2 running receipt(s)');
       expect(patchBlipArm.stdout).not.toContain('Could not finalize');
+
+      // R3-9: a recorded run with NO matching receipt must say so, not exit
+      // silently green — a drifted REVIEW_BOT_LOGIN would otherwise look clean.
+      const noMatch = run(['9999']);
+      expect(noMatch.patches).toEqual([]);
+      expect(noMatch.stdout).toContain(
+        '::warning::No bot-owned running receipt found for run 9999',
+      );
+      expect(noMatch.summary).toContain('nothing finalized');
+
+      // R3-8: a FAILED re-read is not an already-finalized receipt.
+      const reReadFail = run(['3001'], { STUB_REREAD_FAIL: '1' });
+      expect(reReadFail.patches).toEqual([]);
+      expect(reReadFail.stdout).toContain(
+        '::warning::Could not re-read receipt 1 for run 3001',
+      );
+      expect(reReadFail.summary).toContain('not finalized');
 
       // Race guard: the publisher finalized the receipt after the listing
       // was taken. The re-read must show that and leave the report alone.
@@ -325,10 +346,10 @@ process.exit(0);
       // A refused PATCH is surfaced, never swallowed.
       const patchFail = run(['3001'], { STUB_PATCH_FAIL: '1' });
       expect(patchFail.stdout).toContain(
-        '::warning::Could not finalize running receipt 7 for run 3001.',
+        '::warning::Could not finalize running receipt 1 for run 3001.',
       );
       expect(patchFail.summary).toContain(
-        'Could not finalize running receipt 7',
+        'Could not finalize running receipt 1',
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -389,6 +410,10 @@ if [[ "$all" == *"actions/runs/"*"/cancel"* ]]; then
     echo "gh: Internal Server Error (HTTP 500)" >&2
     exit 1
   fi
+  if [ "$rid" = "46409969008" ]; then
+    echo "gh: Post \\"https://api.github.com/repos/QwenLM/qwen-code/actions/runs/46409969008/cancel\\": dial tcp: i/o timeout" >&2
+    exit 1
+  fi
   if [ "$rid" = "1019" ]; then
     printf 'x\\n' >> "$CANCEL_1019"
     if [ "$(wc -l < "$CANCEL_1019" | tr -d ' ')" = "1" ]; then
@@ -445,7 +470,9 @@ JSON
   {"id":1016,"event":"pull_request_target","display_title":"fix: mention PR/Issue #42 in docs","created_at":"${T_BEFORE}","head_branch":"feat/other","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[]},
   {"id":1017,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42 run-name: pin the number","created_at":"${T_BEFORE}","head_branch":"feat/other","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":100}]},
   {"id":1018,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #100 run-name: pin","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
-  {"id":1019,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]}
+  {"id":1019,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
+  {"id":1020,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]},
+  {"id":46409969008,"event":"pull_request_target","display_title":"Qwen Triage — PR/Issue #42","created_at":"${T_BEFORE}","head_branch":"feat/my-pr","head_repository":{"full_name":"QwenLM/qwen-code"},"pull_requests":[{"number":42}]}
 ]}
 JSON
       ;;
@@ -536,6 +563,10 @@ fi
 if [[ "$all" == *"actions/runs/"* ]]; then
   rid="$(printf '%s' "$all" | sed -E 's#.*actions/runs/([0-9]+).*#\\1#')"
   if [ "$rid" = "1013" ]; then exit 1; fi
+  if [ "$rid" = "1020" ]; then
+    echo '{"id":1020,"event":"pull_request_target","created_at":"2026-11-29T10:53:05Z","path":".github/workflows/qwen-triage.yml","status":"completed"}'
+    exit 0
+  fi
   # The read-back asks for .status only; honour that shape separately
   # from the full-object inspect the candidate filter uses.
   if [[ "$all" == *"--jq .status"* ]]; then
@@ -545,6 +576,12 @@ if [[ "$all" == *"actions/runs/"* ]]; then
       needs_force) [ "$forced" = 1 ] && echo completed || echo in_progress ;;
       never) echo in_progress ;;
       unreadable) exit 1 ;;
+      late_land)
+        printf 'x\\n' >> "$STATUS_READS"
+        if [ "$(wc -l < "$STATUS_READS" | tr -d ' ')" -ge 5 ]; then echo completed; else echo in_progress; fi ;;
+      readable_then_fail)
+        printf 'x\\n' >> "$STATUS_READS"
+        if [ "$(wc -l < "$STATUS_READS" | tr -d ' ')" -le 3 ]; then echo in_progress; else exit 1; fi ;;
       force409)
         printf 'x\\n' >> "$STATUS_READS"
         if [ "$(wc -l < "$STATUS_READS" | tr -d ' ')" -le 1 ]; then echo in_progress; else echo completed; fi ;;
@@ -672,10 +709,13 @@ exit 0
         '1018',
         '1019',
         '1019',
+        '46409969008',
+        '46409969008',
+        '46409969008',
         '2001',
       ]);
       expect(sameRepo.summary).toContain(
-        'cancelled 7 active verify run(s) (checked 14, skipped 5, failed 1)',
+        'cancelled 7 active verify run(s) (checked 16, skipped 6, failed 2)',
       );
       // R3-5: the cancel itself retries — 1019 fails once with 500 then lands.
       expect(readFileSync(cancel1019, 'utf8').trim().split('\n').length).toBe(
@@ -810,8 +850,9 @@ exit 0
         '::warning::Run 1001 accepted cancel and force-cancel but is still not completed after the poll deadline',
       );
       // R1-4: the stuck arm must actually count the failure, not just warn.
-      // Seven stuck + the always-500 candidate = eight counted failures.
-      expect(never.summary).toContain('failed 8');
+      // Seven stuck + the always-500 candidate + the transport-error one
+      // = nine counted failures.
+      expect(never.summary).toContain('failed 9');
       // R2-1: one transient 502 on the escalation must not abandon it.
       const forceBlipArm = invoke({
         STUB_RUN_STATUS_MODE: 'needs_force',
@@ -845,7 +886,34 @@ exit 0
       expect(unreadableAll.summary).not.toContain(
         'did not terminate after force-cancel',
       );
-      expect(unreadableAll.finalizeIds).toEqual(['1006']);
+      expect(unreadableAll.finalizeIds).toEqual(['1006', '1020']);
+
+      // R3-4: a refused escalation must NOT abandon the poll — the accepted
+      // plain cancel can still land, and only the read-back is evidence.
+      const refusedButLands = invoke({
+        STUB_RUN_STATUS_MODE: 'late_land',
+        STUB_FORCE_REFUSE: '1',
+      });
+      expect(refusedButLands.summary).toContain(
+        'cancelled 7 active verify run(s)',
+      );
+      expect(refusedButLands.finalizeIds).toContain('1001');
+
+      // R3-2: a landing after more than two probes must still count; a 10 s
+      // deadline would mis-grade a 25 s landing as stuck.
+      const lateLand = invoke({ STUB_RUN_STATUS_MODE: 'late_land' });
+      expect(lateLand.summary).toContain('cancelled 7 active verify run(s)');
+      expect(lateLand.summary).not.toContain('did not terminate');
+
+      // R3-3: readable early then unreadable to the deadline is UNCONFIRMED,
+      // not a definite "did not terminate" verdict.
+      const lateUnreadable = invoke({
+        STUB_RUN_STATUS_MODE: 'readable_then_fail',
+      });
+      expect(lateUnreadable.summary).toContain('termination unconfirmed');
+      expect(lateUnreadable.summary).not.toContain(
+        'did not terminate after force-cancel',
+      );
 
       // R1-1: a REFUSED force-cancel is reported as refused, with its
       // stderr, and must not claim the POST was accepted.
@@ -874,8 +942,19 @@ exit 0
         '1010',
         '1018',
         '1019',
+        '1020',
         '2001',
       ]);
+      // R3-5: a transport error whose URL embeds a run id CONTAINING "409"
+      // is not an HTTP 409. That run is still live: never graded gone, never
+      // handed to the finalize step.
+      expect(sameRepo.finalizeIds).not.toContain('46409969008');
+      expect(sameRepo.stdout).not.toContain(
+        'Run 46409969008 already finished or cancelled (HTTP 409).',
+      );
+      // R3-2: 1020 is `completed` at inspect, so it reaches FINALIZE_IDS
+      // through the hand-off, not through a cancel. Deleting that append reds.
+      expect(sameRepo.finalizeIds).toContain('1020');
       // R1-8 regression: a PR reopened mid-sweep breaks the loop. Nothing
       // may be recorded — those rounds are alive and their receipts are the
       // only way a later close can find them.
@@ -883,9 +962,12 @@ exit 0
       // Rounds the sweep could not terminate are never handed over. The
       // 409 candidate is the exception: 409 means it already finished, so
       // finalizing its receipt is exactly the case R1-8 asked to cover.
-      expect(never.finalizeIds).toEqual(['1006']);
-      expect(refused.finalizeIds).toEqual(['1006']);
-      expect(midUnreadable.finalizeIds).toEqual([]);
+      expect(never.finalizeIds).toEqual(['1006', '1020']);
+      expect(refused.finalizeIds).toEqual(['1006', '1020']);
+      // 1020 was already completed at inspect, so its receipt is handed off
+      // before the per-candidate state read — a terminated round is finalizable
+      // regardless of whether the PR state could be confirmed.
+      expect(midUnreadable.finalizeIds).toEqual(['1020']);
       // The sweep itself never PATCHes: it runs on github.token, which
       // cannot edit the review bot's comment.
       expect(sameRepo.patchedIds).toEqual([]);

@@ -298,7 +298,7 @@ jobs:
                 cancel_outcome='cancelled'
                 break
               fi
-              if grep -q '409' "$err_file"; then
+              if grep -qE 'HTTP 409' "$err_file"; then
                 cancel_outcome='gone'
                 break
               fi
@@ -323,6 +323,7 @@ jobs:
               for probe in $(seq 1 12); do
                 sleep 5
                 st="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" --jq '.status' 2>/dev/null || true)"
+                saw_readable=false
                 [ -n "$st" ] && saw_readable=true
                 [ "$st" = 'completed' ] && break
                 if [ "$probe" = 1 ]; then
@@ -337,10 +338,10 @@ jobs:
                     fi
                     # 409 means the run already finished — not a refusal.
                     # Keep polling so the read-back can confirm it.
-                    if grep -q '409' "$err_file"; then
+                    if grep -qE 'HTTP 409' "$err_file"; then
                       break
                     fi
-                    if grep -q '403' "$err_file"; then
+                    if grep -qE 'HTTP 403' "$err_file"; then
                       force_ok=false
                       echo "::warning::force-cancel was REFUSED for run ${rid}: $(head -n 1 "$err_file")"
                       echo "force-cancel refused for run ${rid}: $(head -n 1 "$err_file")" >> "$GITHUB_STEP_SUMMARY"
@@ -353,13 +354,16 @@ jobs:
                     fi
                     [ "$fattempt" -lt 3 ] && sleep 2
                   done
-                  [ "$force_ok" = true ] || break
+
                 fi
               done
-              if [ "$force_ok" != true ]; then
-                cancel_outcome='refused'
-              elif [ "$st" = 'completed' ]; then
+              # The read-back outranks the escalation's outcome: a confirmed
+              # `completed` means the round ended, whether or not force-cancel
+              # was accepted.
+              if [ "$st" = 'completed' ]; then
                 :
+              elif [ "$force_ok" != true ]; then
+                cancel_outcome='refused'
               elif [ "$saw_readable" != true ]; then
                 # Never got a readable status: say that, do not assert a verdict.
                 cancel_outcome='unreadable'
@@ -432,20 +436,30 @@ jobs:
             [[ "$rid" =~ ^[0-9]+$ ]] || continue
             # Same header grammar as the producer and Source 2: markers only
             # count before the first blank line, and only on a bot-owned body.
-            cid="$(
+            cids="$(
               jq -rs --arg bot "$VERIFY_BOT_LOGIN" \
                 --arg m '<!-- qwen-triage:verify -->' \
                 --arg s '<!-- qwen-triage:verify-state=running -->' \
                 --arg run "<!-- qwen-triage:verify-run=${rid} -->" \
                 '[.[][] | select(((.body // "") | startswith($m)) and .user.login == $bot)
                   | select((.body // "") | split("\n\n")[0] | split("\n") | any(.[]; . == $s) and any(.[]; . == $run))
-                  | .id] | last // ""' <<< "$comments_json"
+                  | .id] | .[]' <<< "$comments_json"
             )"
-            [ -n "$cid" ] || continue
+            if [ -z "$cids" ]; then
+              echo "::warning::No bot-owned running receipt found for run ${rid}; nothing finalized."
+              echo "Run ${rid}: no bot-owned running receipt matched; nothing finalized." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            while IFS= read -r cid; do
+            [[ "$cid" =~ ^[0-9]+$ ]] || continue
             # The listing is a snapshot. If the publisher turned this receipt
             # into a real report in between, re-reading it here shows the
             # running marker gone and we leave the report alone.
-            live="$(gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${cid}" --jq '.body' 2>/dev/null || true)"
+            if ! live="$(gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${cid}" --jq '.body' 2>/dev/null)"; then
+              echo "::warning::Could not re-read receipt ${cid} for run ${rid}; leaving it untouched."
+              echo "Could not re-read receipt ${cid} (run ${rid}); not finalized." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
             case "$(printf '%s' "$live" | sed -n '1,/^$/p')" in
               *'<!-- qwen-triage:verify-state=running -->'*) ;;
               *) continue ;;
@@ -455,10 +469,10 @@ jobs:
               printf '%s\n' '<!-- qwen-triage:verify -->'
               printf '%s\n' "<!-- qwen-triage:verify-run=${rid} -->"
               printf '\n'
-              printf '**Sandboxed verification: ⚠️ incomplete — cancelled when the PR closed** - [workflow run](%s/%s)\n\n' "$RUN_URL_BASE" "$rid"
-              printf 'The PR closed while this round was still in flight, so the round was cancelled and will not produce a report.\n\n'
-              printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · PR 关闭时已取消</summary>\n\n'
-              printf 'PR 关闭时本轮仍在进行，因此该轮已被取消，不会再产出报告。\n\n'
+              printf '**Sandboxed verification: ⚠️ incomplete — round ended before the PR closed out** - [workflow run](%s/%s)\n\n' "$RUN_URL_BASE" "$rid"
+              printf 'The PR is closed and this round is no longer running, so it will not produce a report.\n\n'
+              printf '<details>\n<summary>中文 — 判定：⚠️ 未完成 · 本轮已结束</summary>\n\n'
+              printf 'PR 已关闭，本轮已不再运行，因此不会再产出报告。\n\n'
               printf '</details>\n\n'
               printf '%s\n' '— _Qwen Code · sandboxed verification_'
             } > "$body_file"
@@ -479,6 +493,7 @@ jobs:
               echo "Could not finalize running receipt ${cid} (run ${rid})." >> "$GITHUB_STEP_SUMMARY"
             fi
             rm -f "$body_file"
+            done <<< "$cids"
           done < "$FINALIZE_IDS"
           if [ "$finalized" -gt 0 ]; then
             echo "Finalized ${finalized} running receipt(s) for closed PR #${PR_NUMBER}." >> "$GITHUB_STEP_SUMMARY"
