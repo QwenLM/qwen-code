@@ -10,6 +10,8 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -80,6 +82,8 @@ describe('SessionService.moveSessionToProject', () => {
   it('moves the transcript and sidecars so only the target lists it', async () => {
     const sourcePath = writeTranscript();
     const original = readFileSync(sourcePath, 'utf8');
+    const lastActivity = new Date('2026-01-02T03:04:05.000Z');
+    utimesSync(sourcePath, lastActivity, lastActivity);
     writeSessionTitleSidecar(
       sessionTitleSidecarPath(path.dirname(sourcePath), SESSION_ID),
       'Moved title',
@@ -107,6 +111,9 @@ describe('SessionService.moveSessionToProject', () => {
     const [head, ...rest] = moved.split('\n');
     expect(JSON.parse(head!).cwd).toBe(targetRoot);
     expect(rest.join('\n')).toBe(original.split('\n').slice(1).join('\n'));
+    expect(
+      statSync(target.getSessionTranscriptPath(SESSION_ID)).mtime.getTime(),
+    ).toBe(lastActivity.getTime());
     const [listed] = (await target.listSessions()).items;
     expect(listed?.customTitle).toBe('Moved title');
     expect(

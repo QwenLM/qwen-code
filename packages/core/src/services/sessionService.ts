@@ -6953,6 +6953,7 @@ async function copyTranscriptWithCwd(
   cwd: string,
 ): Promise<void> {
   const source = await fs.promises.open(sourcePath, 'r');
+  const sourceStats = await source.stat();
   let headEnd = -1;
   const chunks: Buffer[] = [];
   try {
@@ -6983,6 +6984,12 @@ async function copyTranscriptWithCwd(
       fs.createWriteStream(destinationPath, { flags: 'a' }),
     );
   }
+  // Session lists order by modification time; a move is not activity.
+  await fs.promises.utimes(
+    destinationPath,
+    sourceStats.atime,
+    sourceStats.mtime,
+  );
   const written = await fs.promises.open(destinationPath, 'r+');
   try {
     await written.sync();

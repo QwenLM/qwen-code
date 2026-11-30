@@ -71,14 +71,16 @@ keep working from the wrong directory.
 
 `POST /session/:id/move` with body `{ "cwd"?: string, "targetCwd": string }`.
 
-- `cwd` identifies the source workspace for a persisted session, exactly as
-  `POST /session/:id/load` does. For a live session the live owner wins and a
-  conflicting `cwd` is rejected with `workspace_mismatch`.
+- `cwd` names the session's workspace, exactly as for
+  `POST /session/:id/load`, live or not; omitted, it means the primary
+  workspace. A session that is not in that workspace returns `404`.
 - `targetCwd` must resolve to a registered, active, trusted, non-internal,
   non-SSH workspace that is not the source. Anything else fails closed with
-  the existing error codes (`workspace_not_found`, `workspace_mismatch`,
-  `untrusted_workspace`, `workspace_runtime_unavailable`) and never falls
-  back to the primary workspace.
+  the existing error codes (`workspace_mismatch`, `untrusted_workspace`,
+  `workspace_runtime_unavailable`) and never falls back to the primary
+  workspace.
+- An active Live Voice session is refused with `409 live_session_active`,
+  as delete and archive refuse it.
 - Response `200 { sessionId, workspaceCwd }`, where `workspaceCwd` is the
   target. The route does not open the session in B; the client loads it with
   the existing `POST /session/:id/load`.
@@ -107,8 +109,10 @@ filesystem step.
      session is archived, has a worktree sidecar, is managed, or already
      exists in T (`session_move_conflict`);
    - write T's transcript as a temporary file whose first record has `cwd`
-     set to T's root and whose remaining bytes are copied unchanged, fsync,
-     check the lease and the source identity, then rename into place;
+     set to T's root and whose remaining bytes are copied unchanged, keep the
+     source's modification time (lists order by it, and a move is not
+     activity), fsync, check the lease and the source identity, then rename
+     into place;
    - advance S's archive generation and unlink S's transcript; if the unlink
      fails, T's copy is removed and the move fails with S untouched;
    - then, best effort with warnings as archive does, move every active
@@ -118,14 +122,23 @@ filesystem step.
      entry (groups and pins are per workspace, so the session lands
      ungrouped in B).
      File-history backups are keyed by session id under the global directory
-     and need no move. The archive sidecar mover is generalized to take a
+     and attachments live under the daemon's bound workspace for every
+     runtime, so neither moves. Left in the source: background shell outputs,
+     truncated tool outputs and checkpoints in the project temp directory,
+     and workflow runs. The archive sidecar mover is generalized to take a
      source and destination service, so archive and move share it.
 5. Invalidate both runtimes' session lists and emit the session-list change
    events for both workspaces.
 
 The transcript is the identity file: it is written to T before it disappears
 from S, so a crash can at worst leave the session visible in both places,
-never in neither. The next move or a delete resolves that duplicate.
+never in neither. A later move refuses that duplicate (`target_exists`);
+deleting the source copy through the workspace-qualified delete resolves it.
+
+As with archive, a failure after the transcript has moved (a sidecar or
+organization cleanup that loses the writer lease) returns an error for a
+move that already happened. The client refreshes both lists either way, so
+the session shows where it actually is.
 
 ### Why rewrite the first record
 
@@ -144,13 +157,16 @@ a new sidecar.
 - On success the session disappears from A's list and appears in B's. If it
   was the open session, Web Shell switches to B and loads it there through
   the existing open-session path.
-- Busy and refusal errors appear as a toast that names the reason.
+- Errors appear inline in the picker; a busy session gets a localized
+  "wait until it finishes" message, other refusals show the daemon's reason.
+  The action is disabled while the row shows running work.
 - All strings go through i18n.
 
 ### SDK
 
-`DaemonClient.moveSession(sessionId, { cwd?, targetCwd })` with typed result
-and error codes, mirroring `handoffWorktree`.
+`DaemonClient.moveSession(sessionId, { targetCwd, workspaceCwd? })`, where
+`workspaceCwd` is sent as `cwd`, returning `{ sessionId, workspaceCwd }`,
+mirroring `handoffWorktreeSession`.
 
 ## Delivery
 
@@ -175,17 +191,22 @@ and error codes, mirroring `handoffWorktree`.
 
 ## Validation
 
-- Unit: core move success; refusal for archived, worktree-bound, managed and
-  duplicate-in-target sessions; rollback when a sidecar move fails; first
-  record rewritten and the rest of the transcript byte-identical.
-- Route: parameterized tests over primary and secondary source and target,
-  asserting which runtime bridge is called; every refusal case fails closed;
-  a busy live session returns the busy error with storage untouched.
-- E2E (real daemon, two workspaces): move an idle session, load it in B, run
-  `pwd` through the shell tool and see B's root; A's list no longer shows it;
-  a busy session is refused. Regression check for the existing TUI path:
-  `/cd` to another directory, quit, `qwen --resume` there finds the
-  session.
+- Unit (core): move success with the first record rewritten, the rest of the
+  transcript byte-identical, modification time kept, title sidecar and
+  subagent transcripts moved; refusal for archived, worktree-bound,
+  duplicate-in-target and unknown sessions with storage unchanged. A negative
+  control without the rewrite leaves the target list empty.
+- Route (daemon, two workspaces): a secondary session moves into the primary
+  and only the source bridge is asked to close it; a busy live session
+  returns `session_busy` with storage untouched; the source itself, an
+  unregistered directory and an untrusted target are rejected without
+  touching either workspace.
+- Web Shell: the menu action calls the route with source and target, both
+  lists refresh, an open session is reopened in the target, errors show in
+  the picker, and the action is hidden without `session_move_v1`.
+- E2E (real daemon, two workspaces): busy refusal, idle move, load in B and
+  `pwd` through the shell tool printing B's root, move back, archived
+  refusal.
 
 ## Acceptance criteria
 

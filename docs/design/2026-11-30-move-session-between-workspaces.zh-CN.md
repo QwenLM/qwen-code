@@ -59,13 +59,15 @@ workspace 里开始了对话，或者工作转移到了另一个仓库时，没�
 
 `POST /session/:id/move`，请求体 `{ "cwd"?: string, "targetCwd": string }`。
 
-- 对持久化会话，`cwd` 标识源 workspace，用法与 `POST /session/:id/load` 完全
-  相同。对 live 会话以 live 归属为准，冲突的 `cwd` 以 `workspace_mismatch`
-  拒绝。
+- `cwd` 指明会话所在的 workspace，用法与 `POST /session/:id/load` 完全相同，
+  无论会话是否 live；省略时表示主 workspace。会话不在该 workspace 中时返回
+  `404`。
 - `targetCwd` 必须解析为已注册、活跃、受信任、非内部、非 SSH、且不是源的
-  workspace。其他情况一律使用现有错误码（`workspace_not_found`、
-  `workspace_mismatch`、`untrusted_workspace`、
-  `workspace_runtime_unavailable`）关闭式失败，绝不回落到主 workspace。
+  workspace。其他情况一律使用现有错误码（`workspace_mismatch`、
+  `untrusted_workspace`、`workspace_runtime_unavailable`）关闭式失败，绝不回落
+  到主 workspace。
+- 活跃的 Live Voice 会话以 `409 live_session_active` 拒绝，与删除和归档的拒绝
+  方式一致。
 - 响应 `200 { sessionId, workspaceCwd }`，其中 `workspaceCwd` 是目标。路由不在
   B 中打开会话；客户端用现有的 `POST /session/:id/load` 加载。
 
@@ -89,7 +91,8 @@ workspace 里开始了对话，或者工作转移到了另一个仓库时，没�
    - 在两个 transcript 路径的归档写锁下，会话已归档、有 worktree sidecar、是
      managed 会话，或已存在于 T 中时拒绝（`session_move_conflict`）；
    - 以临时文件写入 T 的 transcript，其首条记录的 `cwd` 设为 T 的根目录，其余
-     字节原样复制，fsync，检查 lease 和源文件身份后 rename 到位；
+     字节原样复制，并保留源文件的修改时间（列表按它排序，而移动不算活动），
+     fsync，检查 lease 和源文件身份后 rename 到位；
    - 推进 S 的归档 generation 并 unlink S 的 transcript；若 unlink 失败，则删除
      T 中的副本，移动失败且 S 保持不变；
    - 之后与归档一样以尽力而为、失败告警的方式，移动归档路径已知的所有 active
@@ -97,12 +100,19 @@ workspace 里开始了对话，或者工作转移到了另一个仓库时，没�
      prompt-time）以及 subagent transcript 目录，丢弃 runtime status 文件，并
      删除 S 中的分组条目（分组和置顶按 workspace 存储，因此会话在 B 中处于未分组
      状态）。
-     file-history 备份按会话 id 存放在全局目录下，无需移动。归档的 sidecar 搬迁
-     函数被泛化为接收源和目标 service，归档与移动共用它。
+     file-history 备份按会话 id 存放在全局目录下，附件对所有 runtime 都存放在
+     daemon 绑定的 workspace 下，因此都无需移动。留在源中的有：project 临时目录
+     中的后台 shell 输出、截断的工具输出和 checkpoint，以及 workflow 运行记录。
+     归档的 sidecar 搬迁函数被泛化为接收源和目标 service，归档与移动共用它。
 5. 使两个 runtime 的会话列表失效，并为两个 workspace 发出会话列表变更事件。
 
 transcript 是身份文件：它在从 S 消失之前先写入 T，因此崩溃最坏只会让会话在两处
-都可见，绝不会两处都消失。下一次移动或删除会解决这个重复。
+都可见，绝不会两处都消失。之后的移动会拒绝这种重复（`target_exists`）；通过
+workspace 限定的删除删掉源中的副本即可解决。
+
+与归档一样，transcript 已经移动之后的失败（sidecar 或分组清理时失去 writer
+lease）会对一次已经发生的移动返回错误。客户端无论成败都会刷新两个列表，因此会话
+显示在它实际所在的位置。
 
 ### 为什么改写首条记录
 
@@ -118,13 +128,15 @@ transcript 是身份文件：它在从 S 消失之前先写入 T，因此崩溃�
   的选择器。
 - 成功后会话从 A 的列表消失并出现在 B 中。如果它是当前打开的会话，Web Shell
   切换到 B 并通过现有的打开会话路径在那里加载它。
-- busy 和拒绝错误以 toast 显示原因。
+- 错误在选择器内显示；忙碌会话显示本地化的「请等它结束」提示，其他拒绝显示
+  daemon 给出的原因。行上显示有运行中工作时，该操作处于禁用状态。
 - 所有文案走 i18n。
 
 ### SDK
 
-`DaemonClient.moveSession(sessionId, { cwd?, targetCwd })`，带类型化的结果和
-错误码，与 `handoffWorktree` 对应。
+`DaemonClient.moveSession(sessionId, { targetCwd, workspaceCwd? })`，其中
+`workspaceCwd` 以 `cwd` 发送，返回 `{ sessionId, workspaceCwd }`，与
+`handoffWorktreeSession` 对应。
 
 ## 交付
 
@@ -145,14 +157,17 @@ transcript 是身份文件：它在从 S 消失之前先写入 T，因此崩溃�
 
 ## 验证
 
-- 单元测试：core 移动成功；对已归档、绑定 worktree、managed 以及目标中已存在的
-  会话拒绝；sidecar 移动失败时回滚；首条记录被改写且 transcript 其余部分逐字节
-  一致。
-- 路由测试：对主 / 非主的源和目标做参数化测试，断言调用了哪个 runtime 的
-  bridge；所有拒绝情况都关闭式失败；忙碌的 live 会话返回 busy 错误且存储不变。
-- E2E（真实 daemon，两个 workspace）：移动一个空闲会话，在 B 中加载，通过 shell
-  工具运行 `pwd` 得到 B 的根目录；A 的列表不再显示它；忙碌会话被拒绝。现有 TUI 路径
-  的回归检查：`/cd` 到另一个目录，退出，在那里 `qwen --resume` 能找到该会话。
+- 单元测试（core）：移动成功，首条记录被改写、transcript 其余部分逐字节一致、
+  修改时间保留、title sidecar 和 subagent transcript 被迁移；对已归档、绑定
+  worktree、目标中已存在以及未知的会话拒绝，且存储不变。不改写首条记录的负向
+  对照会让目标列表为空。
+- 路由测试（daemon，两个 workspace）：非主 workspace 的会话移动到主 workspace，
+  且只请求源 bridge 关闭它；忙碌的 live 会话返回 `session_busy` 且存储不变；源
+  自身、未注册目录和不受信任的目标都被拒绝，且不触碰任何 workspace。
+- Web Shell：菜单操作以源和目标调用路由，两个列表刷新，打开的会话在目标中重新
+  打开，错误在选择器中显示，没有 `session_move_v1` 时隐藏该操作。
+- E2E（真实 daemon，两个 workspace）：忙碌拒绝、空闲移动、在 B 中加载并通过
+  shell 工具运行 `pwd` 输出 B 的根目录、移回、已归档拒绝。
 
 ## 验收标准
 
