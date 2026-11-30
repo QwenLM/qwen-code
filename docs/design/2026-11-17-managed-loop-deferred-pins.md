@@ -15,9 +15,15 @@ them with a single machine-readable declaration:
 `ManagedLoopSkill.PROFILE_KEYS` now carries the profile→key mapping,
 `forProfile` looks it up, a Java test binds it to behaviour over every declared
 profile, and the core parity reader reads the declaration instead of the
-control flow. **`resolveJavaRouting` and `loopBearingProfiles` are deleted**, so
-every paragraph below naming them describes the state at that round, not
-today's guard. The Javadoc-prose oracle they refer to is gone with them.
+control flow. **`resolveJavaRouting` and `loopBearingProfiles` are deleted**, and
+`forProfile()` no longer has an `if / else-if` chain at all. So the scope is
+wider than the two helper names: **every paragraph below that describes the
+routing chain, its `key = "…";` targets, or a witness that deletes one of its
+branches describes the state at that round**, whether or not it names a helper.
+The Javadoc-prose oracle is gone with them.
+
+**#17673 item 4 is closed by that change**, so the deferred list below no longer
+describes it as open; item 5 (the copied Parsing grammar) is still open.
 
 ## Problem statement
 
@@ -132,7 +138,7 @@ Round 7 posted no inline findings and three deferred items. Each was measured be
 
 - **Alias write** — `const propsAlias = blockProperties; propsAlias['shouldBlock'] = …` — **survived** (88/88 green). Closed in the next section's commit by growing the tracked binding set as aliases are declared.
 - **A two-argument `fakeToolCall('respond_in_schema', blockAnswer)`** and **a hand-built tool call spelling the tool name** — both **already reddened** (the per-callback tool-name count moves). Recorded as measured-closed so a later round does not re-report them. The two-argument case with a _computed_ name was a different matter and is closed under Round-8 below.
-- **The Java scrape is shape-dependent** (a behaviour-preserving switch rewrite of `forProfile()` would redden `packages/core`) and **the Parsing rule grammar is copied three times** (bundled-inventory test, per-shell inventory test, production drift guard). Both are real and remain open in #17673: they are refactors of how the pin reads Java and of where the grammar lives, not corrections to what this PR ships.
+- **The Java scrape is shape-dependent** (a behaviour-preserving switch rewrite of `forProfile()` would redden `packages/core`) and **the Parsing rule grammar is copied three times** (bundled-inventory test, per-shell inventory test, production drift guard). Both were real at this round. **The Java scrape has since been closed** by the routing declaration (#17673 item 4); the copied Parsing grammar (item 5) is still open. Neither was a correction to what this PR shipped.
 
 ## Third verification round: the remaining write and tool-call siblings
 

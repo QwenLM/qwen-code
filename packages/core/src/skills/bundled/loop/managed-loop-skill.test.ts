@@ -104,6 +104,17 @@ function declaredRouting(javaCode: string): Map<string, string> {
       `PROFILE_KEYS names ${named} profiles but only ${routed.size} entries parsed`,
     );
   }
+  // Every entry also spells exactly one key literal. An entry keyed by a
+  // profile STRING rather than a constant names no WorkspaceToolProfiles
+  // symbol, so the count above cannot see it and the Java reflection test
+  // cannot either — no constant carries that value. Counting the literals is
+  // what makes such an entry fail closed instead of routing silently.
+  const literals = [...declaration[1]!.matchAll(/"[^"]*"/g)].length;
+  if (literals !== routed.size) {
+    throw new Error(
+      `PROFILE_KEYS spells ${literals} key literals but only ${routed.size} entries parsed`,
+    );
+  }
   return routed;
 }
 
@@ -551,6 +562,17 @@ describe('managed loop skill parity', () => {
     expect(() =>
       declaredRouting(declaration.replace('"union"', '"un(ion)"')),
     ).toThrow(/names 4 profiles but only 3 entries parsed/);
+    // An entry keyed by a profile STRING names no constant, so neither the
+    // mention count nor the Java reflection enumeration can see it. Only the
+    // literal count makes it fail closed.
+    expect(() =>
+      declaredRouting(
+        declaration.replace(
+          'WorkspaceToolProfiles.SHELL_V3, "wakeup");',
+          'WorkspaceToolProfiles.SHELL_V3, "wakeup",\n        "hosted-workspace-team-lead/3", "union");',
+        ),
+      ),
+    ).toThrow(/spells 6 key literals but only 4 entries parsed/);
     // A selector rewritten without the declaration leaves nothing to read:
     // the reader names that rather than returning an empty mapping that
     // would silently satisfy a subset assertion.

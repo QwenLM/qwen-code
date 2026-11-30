@@ -10,11 +10,16 @@
 ## 本记录之后已被取代的部分
 
 下文描述的两个机制已不存在。#17673 第 4、6 项用一份机读声明取代了它们：
-[Managed loop 路由改为机读声明](2026-11-30-managed-loop-routing-declaration.md)。
+[Managed loop 路由改为机读声明](2026-11-30-managed-loop-routing-declaration.zh-CN.md)。
 现在由 `ManagedLoopSkill.PROFILE_KEYS` 承载 profile→key 映射，`forProfile` 查表，
 Java 测试对每个已声明 profile 把它绑到行为，core parity 读声明而非控制流。
-**`resolveJavaRouting` 与 `loopBearingProfiles` 已删除**，故下文凡点名它们的段落，
-描述的是该轮当时的状态，而不是今天的守卫；它们依赖的 Javadoc 散文 oracle 也随之消失。
+**`resolveJavaRouting` 与 `loopBearingProfiles` 已删除**，且 `forProfile()` 已完全没有
+`if / else-if` 链。故取代范围比两个 helper 名字更宽：**下文凡描述路由链、其
+`key = "…";` 目标、或「删掉某个分支」见证的段落，描述的都是该轮当时的状态**，
+无论是否点名 helper；Javadoc 散文 oracle 也随之消失。
+
+**#17673 第 4 项已由该改动关闭**，故下方延后清单不再把它列为开放；第 5 项
+（Parsing 语法被抄三份）仍开放。
 
 ## 问题陈述
 
@@ -129,7 +134,7 @@ Java 测试对每个已声明 profile 把它绑到行为，core parity 读声明
 
 - **别名写入**——`const propsAlias = blockProperties; propsAlias['shouldBlock'] = …`——**存活**（88/88 绿）。在下一节的提交中通过「被跟踪绑定集随别名声明增长」关闭。
 - **两参 `fakeToolCall('respond_in_schema', blockAnswer)`** 与**拼写工具名的手搭 tool call**——两者**本已红**（按回调域的工具名计数移动）。记为实测已闭，避免后续轮次重复上报。但两参且名字为*计算值*是另一回事，见下文 Round-8。
-- **Java 刮取依赖形态**（对 `forProfile()` 做保持行为的 switch 重写会红到 `packages/core`）与 **Parsing 规则语法被抄三份**（bundled 库存测试、各 shell 库存测试、生产 drift guard）。两者属实且仍在 #17673 开放：它们是「钉子如何读 Java」与「语法住在哪」的重构，不是对本 PR 所交付内容的更正。
+- **Java 刮取依赖形态**（对 `forProfile()` 做保持行为的 switch 重写会红到 `packages/core`）与 **Parsing 规则语法被抄三份**（bundled 库存测试、各 shell 库存测试、生产 drift guard）。两者在该轮均属实。**Java 刮取此后已由路由声明关闭**（#17673 第 4 项）；Parsing 语法被抄三份（第 5 项）仍开放。两者都不是对本 PR 所交付内容的更正。
 
 ## 第三轮验证：剩余的写入与 tool-call 兄弟形状
 

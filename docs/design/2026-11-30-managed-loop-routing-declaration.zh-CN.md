@@ -2,8 +2,8 @@
 
 - 状态：提案
 - 关联：[#17673](https://github.com/QwenLM/qwen-code/issues/17673) 第 4、6 项，
-  [Managed loop skill 资产](2026-11-14-managed-loop-skill-asset.md)（#17272）、
-  [Managed loop 定时触发 E2E](2026-11-17-managed-loop-fire-e2e.md)（#17506）
+  [Managed loop skill 资产](2026-11-14-managed-loop-skill-asset.zh-CN.md)（#17272）、
+  [Managed loop 定时触发 E2E](2026-11-17-managed-loop-fire-e2e.zh-CN.md)（#17506）
 - English version: [2026-11-30-managed-loop-routing-declaration.md](2026-11-30-managed-loop-routing-declaration.md)
 
 ## 问题
@@ -47,7 +47,7 @@ private static final Map<String, String> PROFILE_KEYS = Map.of(
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `forProfile()`（生产）                      | 按声明路由                                                                                                                            |
 | `ManagedLoopSkillTest`（Java）              | 对**每一个** `WorkspaceToolProfiles` 常量（反射发现），`forProfile` 返回 skill 当且仅当声明列了它，且 body 就是声明选中的那份 sidecar |
-| `managed-loop-skill.test.ts`（core parity） | 声明的 profile→key 映射等于期望映射，其 key 集合等于 `MANAGED_LOOP_PROFILES`                                                          |
+| `managed-loop-skill.test.ts`（core parity） | 声明的 profile→key 映射等于期望映射，其 **value** 集合等于 `MANAGED_LOOP_PROFILES`（key 是四个 profile，共用三份 sidecar）            |
 
 Java 测试把声明绑到行为；TypeScript 测试把它跨语言绑住。两者都无法单独漂移。
 
@@ -56,9 +56,14 @@ Java 测试把声明绑到行为；TypeScript 测试把它跨语言绑住。两�
 
 ## 不覆盖什么
 
-- **哪些 profile 应当是 creator 仍是人的决定。** 新增一个 loop-bearing profile 而无人声明，
-  它路由到 `null` 且保持全绿——与此前完全一样。散文 oracle 也抓不到（这正是它被实测出的
-  假绿），故这是披露的限度而非回归。Java 测试的穷举会在更新期望映射时把遗漏显示在失败输出里。
+- **让渡的覆盖：有文档但未声明的 creator。** 被删的散文 oracle **确实**能抓住最现实的
+  形状——新增一个按仓库风格写 Javadoc 的常量却忘了路由——因为它把该常量判为 loop-bearing
+  并要求它被路由。当前四个 creator 全都这样写文档。改用声明后，这样的常量不在
+  `PROFILE_KEYS` 里，Java 测试的期望映射也没有它，两套都保持全绿。这是**本改动接受的
+  回归**，不是散文 oracle 同样存在的限度：它被实测出的假绿是更窄的「文档缺关键词」那种。
+  剩下的是 Java 穷举加期望映射，能抓错条目与少条目，抓不到「整条忘了声明」。任何机读的
+  creator 集合都有同样的「忘了声明」缺口；散文 oracle 的覆盖面来自文档被自然地写出来，
+  代价则是每次改写文档都误红。
 - **TypeScript 侧仍在读 Java 文本。** 它读的是数据声明而非控制流，这正是被点名的缺陷：
   重写 `forProfile` 不再能打红 `packages/core`。把**声明本身**改写成另一种构造
   （`Map.ofEntries(entry(...))`、静态块）仍会打断读者。该面是一个文件里的一处声明，

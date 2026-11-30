@@ -57,7 +57,7 @@ Three consumers, one declaration:
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `forProfile()` (production)                | routes by the declaration                                                                                                                                                                |
 | `ManagedLoopSkillTest` (Java)              | for **every** `WorkspaceToolProfiles` constant, discovered by reflection, `forProfile` returns a skill iff the declaration names it, and the body is the sidecar the declaration selects |
-| `managed-loop-skill.test.ts` (core parity) | the declaration's profile→key mapping equals the expected mapping, and its key set equals `MANAGED_LOOP_PROFILES`                                                                        |
+| `managed-loop-skill.test.ts` (core parity) | the declaration's profile→key mapping equals the expected mapping, and its **value** set equals `MANAGED_LOOP_PROFILES` (the keys are four profiles sharing three sidecars)              |
 
 The Java test is what binds the declaration to behaviour; the TypeScript test is
 what binds it across languages. Neither can drift alone.
@@ -68,12 +68,19 @@ would be a second, weaker oracle for a fact that is already machine-readable.
 
 ## What this does not cover
 
-- **Which profiles ought to be creators remains a human decision.** A new
-  loop-bearing profile that nobody declares routes to `null` and stays green —
-  exactly as before. The prose oracle did not catch this either (its measured
-  false green), so this is a disclosed limit, not a regression. The Java test's
-  exhaustive enumeration makes the omission visible in its failure output when
-  the expected mapping is updated.
+- **Coverage given up: a documented-but-undeclared creator.** The deleted prose
+  oracle DID catch the realistic shape — add a constant whose Javadoc follows the
+  house style and forget the routing — because it classified the constant as
+  loop-bearing and required it to be routed. All four current creators document
+  themselves that way. With the declaration, such a constant is absent from
+  `PROFILE_KEYS`, the Java test's expected map has no entry for it, and both
+  suites stay green. That is a **regression this change accepts**, not a limit
+  the prose oracle shared: its measured false green was the narrower case of a
+  constant whose doc LACKS the keywords. What remains is the exhaustive Java
+  enumeration plus the expected mapping, which catch a wrong or dropped entry
+  but not an omitted declaration. Any machine-readable creator set has the same
+  "forgot to declare" gap; the prose oracle's reach came from the doc being
+  written naturally, and it paid for that with a false red on every reword.
 - **The TypeScript reader still reads Java text.** It reads a data declaration
   rather than control flow, which is the named defect: rewriting `forProfile`
   can no longer redden `packages/core`. Rewriting the _declaration itself_ into
