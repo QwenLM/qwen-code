@@ -61,10 +61,24 @@ function fixture({ fallbackMarker = '<!-- qwen-review-fallback -->' } = {}) {
       '      rm -f "$GH_REVIEWS_FAIL"',
       '      exit 1',
       '    fi',
-      '    cat "$GH_REVIEWS"',
+      '    empty=0',
+      // A lagging listing: the first N reads answer "nothing there yet", which
+      // is what read-after-write lag looks like from the caller's side.
+      '    if [ -f "$GH_REVIEWS_LAG" ]; then',
+      '      n=$(cat "$GH_REVIEWS_LAG")',
+      '      if [ "$n" -gt 0 ]; then',
+      '        n=$((n-1))',
+      '        printf "%s" "$n" > "$GH_REVIEWS_LAG"',
+      '        if [ "$n" -eq 0 ]; then rm -f "$GH_REVIEWS_LAG"; fi',
+      '        empty=1',
+      '      fi',
+      '    fi',
       // A real submit is what creates this run's review, so the fixture lets a
-      // test swap in the post-submit listing once the first read has happened.
+      // test swap in the post-submit listing once this read has answered.
+      '    listing=$(cat "$GH_REVIEWS")',
       '    if [ -f "$GH_REVIEWS_AFTER" ]; then cat "$GH_REVIEWS_AFTER" > "$GH_REVIEWS"; fi',
+      '    if [ "$empty" -eq 1 ]; then exit 0; fi',
+      '    printf "%s\\n" "$listing"',
       '    ;;',
       'esac',
     ].join('\n') + '\n',
@@ -120,6 +134,7 @@ function fixture({ fallbackMarker = '<!-- qwen-review-fallback -->' } = {}) {
     GH_REVIEWS_AFTER: join(dir, 'reviews-after.json'),
     GH_REVIEWS_FAIL: join(dir, 'reviews-fail'),
     GH_REVIEWS_FAIL_ALWAYS: join(dir, 'reviews-fail-always'),
+    GH_REVIEWS_LAG: join(dir, 'reviews-lag'),
     GH_USER_FAIL: join(dir, 'user-fail'),
     GH_VIEW_FAIL: join(dir, 'view-fail'),
     CI_CURRENT_HEAD: head,
@@ -531,6 +546,89 @@ test('a dedup lookup that keeps failing publishes nothing', () => {
     const log = f.logText();
     assert.doesNotMatch(log, /npm run dev/);
     assert.match(log, /sleep 20/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('a re-run that lost the salvage notice still posts the notice', () => {
+  // The review landed on an earlier attempt and the job died before the
+  // notice: the head gate must skip the submit, not the notice — otherwise the
+  // reviewed stale head is never explained (R5-1).
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.stateFile,
+      `${JSON.stringify({ state: 'OPEN', headRefOid: 'b'.repeat(40) })}\n`,
+    );
+    writeFileSync(
+      f.env.GH_REVIEWS,
+      `${JSON.stringify({ id: 21, user: { login: 'bot' }, commit_id: head })}\n`,
+    );
+    f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' });
+    const log = f.logText();
+    assert.doesNotMatch(log, /npm run dev/);
+    assert.match(log, /gh pr comment 17[^\n]*qwen-review-salvaged a{40}/);
+    // And once the notice is on the PR the re-run posts nothing at all.
+    writeFileSync(
+      f.env.GH_COMMENTS,
+      `${JSON.stringify({
+        author: 'bot',
+        body: `<!-- qwen-review-salvaged ${head} -->\n\n⏳ note. See [workflow logs](${runUrl}).`,
+      })}\n`,
+    );
+    const before = f.logText().match(/gh pr comment/g)?.length ?? 0;
+    f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' });
+    const after = f.logText().match(/gh pr comment/g)?.length ?? 0;
+    assert.equal(after, before);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('a review that lands one listing late still publishes the salvage notice', () => {
+  // Read-after-write lag on the follow-up listing must not fail a publication
+  // whose submit already succeeded.
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.stateFile,
+      `${JSON.stringify({ state: 'OPEN', headRefOid: 'b'.repeat(40) })}\n`,
+    );
+    writeFileSync(
+      f.env.GH_REVIEWS_AFTER,
+      `${JSON.stringify({ id: 22, user: { login: 'bot' }, commit_id: head })}\n`,
+    );
+    // The head gate's read and the first follow-up read both come back empty.
+    writeFileSync(f.env.GH_REVIEWS_LAG, '2');
+    f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' });
+    const log = f.logText();
+    assert.match(log, /npm run dev/);
+    assert.match(log, /sleep 2\n/);
+    assert.match(log, /gh pr comment 17[^\n]*qwen-review-salvaged a{40}/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('a submit whose review never appears fails the publication', () => {
+  // The settle window only forgives lag; a review that never shows up is still
+  // a failed anchor and must stop the notice (R5-1).
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.stateFile,
+      `${JSON.stringify({ state: 'OPEN', headRefOid: 'b'.repeat(40) })}\n`,
+    );
+    assert.throws(
+      () => f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' }),
+      /not visible on the trusted head/,
+    );
+    const log = f.logText();
+    assert.match(log, /npm run dev/);
+    assert.doesNotMatch(log, /gh pr comment/);
+    // Three empty answers before giving up: two settle sleeps, no more.
+    assert.equal(log.match(/sleep 2\n/g)?.length, 2);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }

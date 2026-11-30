@@ -126,6 +126,17 @@ function reviewsOnTrustedHead() {
         review.user?.login === bot && review.commit_id === expectedHead,
     );
 }
+// A review created seconds ago can still be missing from the very next
+// listing (read-after-write lag), and the submit it belongs to has already
+// succeeded by then. Give an empty answer a few short attempts so listing
+// lag is not reported as a lost submission.
+function reviewsOnTrustedHeadSettled() {
+  for (let attempt = 1; ; attempt++) {
+    const found = reviewsOnTrustedHead();
+    if (found.length > 0 || attempt >= 3) return found;
+    execFileSync('sleep', ['2']);
+  }
+}
 function comment(body, marker) {
   if (alreadyPosted(marker)) {
     console.log('This run already posted its notice; skip the duplicate.');
@@ -312,7 +323,10 @@ function liveState() {
 // the trusted head means a previous attempt (or a re-run) got through, and the
 // submit is what must not repeat. A failed lookup exits instead of publishing —
 // same norm as the notice dedup, because guessing "nothing posted" duplicates.
-if (reviewsOnTrustedHead().length > 0) {
+// The salvage leg is the exception: it does not end at the review, so it falls
+// through with the submit skipped and still gets to its notice below.
+const publishedForHead = reviewsOnTrustedHead();
+if (publishedForHead.length > 0 && process.env.ALLOW_STALE !== 'true') {
   console.log(
     `Review for ${expectedHead} is already published by this account; skipping the duplicate.`,
   );
@@ -320,17 +334,23 @@ if (reviewsOnTrustedHead().length > 0) {
 }
 
 if (process.env.ALLOW_STALE === 'true') {
-  submit();
+  if (publishedForHead.length === 0) submit();
   const live = liveState();
   if (!live) process.exit(0);
-  // The gate above proved no review of ours was anchored to this head, so the
-  // submit that just exited must be the one that does. A missing anchor means
-  // it landed somewhere other than the trusted head (R5-1).
-  if (reviewsOnTrustedHead().length === 0) {
-    throw new Error(
-      'review publisher: the submitted review is not anchored to the trusted head',
-    );
+  if (publishedForHead.length === 0) {
+    // The gate proved no review of ours was anchored here, so the submit that
+    // just exited must be the one that landed (R5-1).
+    if (reviewsOnTrustedHeadSettled().length === 0) {
+      throw new Error(
+        'review publisher: the submitted review is not visible on the trusted head (listing lag, not necessarily a lost submission)',
+      );
+    }
   }
+  // Falling through from the gate means the review landed on an earlier
+  // attempt but the notice may never have: a crash between the submit and this
+  // line would otherwise leave a reviewed head with no explanation, and the
+  // notice dedups on marker + RUN_URL, so re-running the same workflow run
+  // posts it at most once.
   const movedTo = /^[a-f0-9]{40}$/.test(process.env.MOVED_TO || '')
     ? process.env.MOVED_TO
     : live.headRefOid;
