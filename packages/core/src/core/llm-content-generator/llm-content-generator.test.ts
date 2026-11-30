@@ -841,6 +841,7 @@ describe('LlmContentGenerator', () => {
         parts: [{ inlineData: { mimeType: 'video/mp4', data: 'videodata' } }],
       },
     } satisfies Part;
+    const original = structuredClone(part);
     const { gen, models } = build({}, {
       model: 'gemini-2.5-flash',
     } as ContentGeneratorConfig);
@@ -886,9 +887,30 @@ describe('LlmContentGenerator', () => {
     );
     // The file-level mock shares one generateContent fn across SDK instances,
     // so this is the second recorded call (after the Gemini 2.5 one above).
+    // The expectation is a fresh literal, not the caller's `part` object, so
+    // this cannot pass by aliasing the input.
     expect(
       gemini3Models.generateContent.mock.calls.at(-1)![0].contents,
-    ).toEqual([{ role: 'user', parts: [part] }]);
+    ).toEqual([
+      {
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'Read',
+              response: { output: 'content' },
+              parts: [
+                { inlineData: { mimeType: 'video/mp4', data: 'videodata' } },
+              ],
+            },
+          },
+        ],
+      },
+    ]);
+    // Promotion must stay wire-only: writing the note (or the mutation) onto
+    // the caller's shared history object would corrupt it silently.
+    expect(part).toEqual(original);
   });
 
   it('keeps trailing bare parts after a promoted functionResponse media turn', async () => {
@@ -947,6 +969,58 @@ describe('LlmContentGenerator', () => {
       ? { mimeType, data, displayName }
       : { mimeType, data },
   });
+  it('keeps a function-free bare Part array as the single turn the SDK sends', async () => {
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    await gen.generateContent(
+      {
+        model: 'gemini-2.5-flash',
+        contents: [
+          { text: 'describe this clip' },
+          inline('image/png', 'imgdata'),
+        ],
+      },
+      'prompt-id',
+    );
+    // `tContents` coalesces a function-free Part[] into one user turn; wrapping
+    // each element separately would detach the instruction from its media.
+    expect(models.generateContent.mock.calls[0][0].contents).toEqual([
+      {
+        role: 'user',
+        parts: [
+          { text: 'describe this clip' },
+          { inlineData: { mimeType: 'image/png', data: 'imgdata' } },
+        ],
+      },
+    ]);
+  });
+
+  it('keeps plain strings inside a bare Part array in the same turn', async () => {
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    const body: Part = { text: 'body' };
+    await gen.generateContent(
+      {
+        model: 'gemini-2.5-flash',
+        contents: ['Summarize this', body],
+      },
+      'prompt-id',
+    );
+    // A string emitted beside a Content makes `tContents` reject the whole
+    // request with "Mixing Content and Parts is not supported".
+    expect(models.generateContent.mock.calls[0][0].contents).toEqual([
+      {
+        role: 'user',
+        parts: [{ text: 'Summarize this' }],
+      },
+      { role: 'user', parts: [{ text: 'body' }] },
+    ]);
+  });
+
   const filePart = (
     mimeType: string,
     fileUri: string,

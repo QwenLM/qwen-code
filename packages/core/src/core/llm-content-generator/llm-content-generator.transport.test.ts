@@ -247,6 +247,35 @@ it('sends a bare functionResponse Part array as Content turns the real SDK accep
   ]);
 });
 
+it('sends a function-free bare Part array as the single turn the real SDK sends', async () => {
+  // `tContents` folds a function-free Part[] into one turn; per-element
+  // wrapping would reach the wire as two user turns and detach an instruction
+  // from the media it refers to.
+  const generator = makeGen();
+  await generator.generateContent(
+    {
+      model: 'gemini-2.5-flash',
+      contents: [
+        { text: 'describe this clip' },
+        { inlineData: { mimeType: 'image/png', data: 'imgdata' } },
+      ],
+    },
+    'prompt-id',
+  );
+
+  expect(runtimeFetch).toHaveBeenCalledTimes(1);
+  const body = JSON.parse(String(runtimeFetch.mock.calls[0]?.[1]?.body));
+  expect(body.contents).toEqual([
+    {
+      role: 'user',
+      parts: [
+        { text: 'describe this clip' },
+        { inlineData: { mimeType: 'image/png', data: 'imgdata' } },
+      ],
+    },
+  ]);
+});
+
 it('does not leak abort listeners on completed turns/streams and propagates in-flight unary and stream aborts', async () => {
   const shared = new AbortController();
   const generator = makeGen({ timeout: 5_000 });

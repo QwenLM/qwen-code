@@ -1060,9 +1060,22 @@ export class LlmContentGenerator implements ContentGenerator {
       supportsGeminiFunctionResponseAudioVideo(model);
 
     if (Array.isArray(contents)) {
-      return contents.flatMap((content) =>
+      const normalized = contents.flatMap((content) =>
         this.stripContentFieldsList(content, allowNestedAudioVideo),
-      ) as GenerateContentParameters['contents'];
+      );
+      // `@google/genai` rejects a mixed list, so lift plain strings into a
+      // turn only when bare Parts are present beside them.
+      if (
+        normalized.some((entry) => typeof entry !== 'string') &&
+        normalized.some((entry) => typeof entry === 'string')
+      ) {
+        return normalized.map((entry) =>
+          typeof entry === 'string'
+            ? ({ role: 'user', parts: [{ text: entry }] } as Content)
+            : entry,
+        ) as GenerateContentParameters['contents'];
+      }
+      return normalized as GenerateContentParameters['contents'];
     }
 
     const normalized = this.stripContentFieldsList(
@@ -1077,20 +1090,30 @@ export class LlmContentGenerator implements ContentGenerator {
   private stripContentFieldsList(
     content: Content | Part | string,
     allowNestedAudioVideo: boolean,
-  ): Array<Content | string> {
+  ): Array<Content | Part | string> {
     if (typeof content === 'string') {
       return [content];
     }
 
-    // A bare Part cannot reach the wire on its own: `@google/genai` rejects a
-    // top-level functionResponse Part and refuses to mix Parts with Contents.
-    // `Part[]` is only the history-side shape, so wrap it the way a tool turn
-    // is sent and let the Content branch above apply the shared promotion.
     if (!('role' in content) && !('parts' in content)) {
-      return this.stripContentFieldsList(
-        { role: 'user', parts: [content as Part] },
-        allowNestedAudioVideo,
-      );
+      const part = content as Part;
+      // Only function-bearing parts are unrepresentable to `@google/genai`:
+      // it rejects a top-level functionResponse/functionCall Part and refuses
+      // to mix Parts with Contents. Re-wrap just those, and keep
+      // functionResponse a user turn (it is the tool-answer shape) while a
+      // functionCall stays a model turn.
+      if (part.functionResponse || part.functionCall) {
+        return this.stripContentFieldsList(
+          {
+            role: part.functionCall ? 'model' : 'user',
+            parts: [part],
+          },
+          allowNestedAudioVideo,
+        );
+      }
+      // A function-free bare Part is legal on the wire; the SDK folds such a
+      // run into one turn of the surrounding role.
+      return [this.stripPartFields(part, allowNestedAudioVideo)];
     }
 
     // Handle Content object
