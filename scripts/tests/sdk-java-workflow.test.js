@@ -736,13 +736,13 @@ describe('SDK Java self-hosted workflow guards', () => {
   });
 
   it('keeps every seed de-alias and write-back exclusion list in step', () => {
-    // Four SDK callers share this seed implementation. Validate its list
+    // Six SDK callers share this seed implementation. Validate its list
     // directly, while still checking that each write-back excludes the same
     // mutable resolver and transfer state.
     const names = (text, pattern) =>
       [...text.matchAll(pattern)].map((match) => match[1]).sort();
     expect([...workflow.matchAll(/source "\$\{seed_helper\}"/g)]).toHaveLength(
-      4,
+      6,
     );
     const helper = readFileSync(
       '.github/scripts/maven-cache-seed.sh',
@@ -1485,7 +1485,7 @@ describe('SDK Java self-hosted workflow guards', () => {
     'seeds the in-house coordinates without hardlinked metadata',
     () => {
       // Maven's resolver rewrites its bookkeeping in place, so a hardlinked
-      // seed would mutate the host cache above the lock. Every seed (four in
+      // seed would mutate the host cache above the lock. Every seed (six in
       // `sdk-java.yml` and the release lane's) must drop those names across
       // the job-local copy and leave Maven to create them fresh.
       const reference = parse(
@@ -1500,7 +1500,7 @@ describe('SDK Java self-hosted workflow guards', () => {
       const referenceSeeds = Object.values(reference.jobs)
         .flatMap((entry) => entry.steps ?? [])
         .filter((candidate) => candidate.run?.includes('maven-cache-seed.sh'));
-      expect(sdkJavaSeeds).toHaveLength(4);
+      expect(sdkJavaSeeds).toHaveLength(6);
       expect(referenceSeeds).toHaveLength(1);
       // The release lane has no write-back and takes no lock; its isolation
       // is the any-depth removal of every in-house tree, so pin it explicitly.
@@ -1958,7 +1958,7 @@ describe('SDK Java self-hosted workflow guards', () => {
     }
     expect(seedStarts.size).toBe(1);
     expect([...workflow.matchAll(/source "\$\{seed_helper\}"/g)]).toHaveLength(
-      4,
+      6,
     );
     // Maven rewrites resolver tracking files and version metadata in place,
     // and a half-written transfer leaves *.tmp fragments, so every seed
@@ -2054,7 +2054,7 @@ describe('SDK Java self-hosted workflow guards', () => {
     const seedRuns = steps.filter((candidate) =>
       candidate.run?.includes('seed_helper'),
     );
-    expect(seedRuns).toHaveLength(4);
+    expect(seedRuns).toHaveLength(6);
     for (const { run } of seedRuns) {
       const start = run.indexOf('repo="${RUNNER_TEMP}/m2-repo"');
       expect(start).toBeGreaterThanOrEqual(0);
@@ -2111,7 +2111,7 @@ describe('SDK Java self-hosted workflow guards', () => {
 
   it('pins cleanup to the downloaded helper only', () => {
     const seedSteps = readSeedHelperSteps();
-    expect(seedSteps).toHaveLength(4);
+    expect(seedSteps).toHaveLength(6);
     const traps = seedSteps.map(({ run }) => {
       const codeLines = readBashCodeLines(run);
       const stepTraps = readStepTraps(run);
@@ -6163,7 +6163,12 @@ exec /usr/bin/find "$@"
           '-Dmaven.repo.local=${{ runner.temp }}/m2-repo',
         );
       }
-      expect(block).toContain(
+      // Both Hosted seed steps recover a helper the checkout may predate (a
+      // release call can pass an immutable older ref), so they probe and
+      // refetch the workflow revision instead of sourcing the workspace copy.
+      expect(block).toContain('if [ ! -f "${seed_helper}" ]; then');
+      expect(block).toContain('source "${seed_helper}"');
+      expect(block).not.toContain(
         'source "${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"',
       );
     } else if (name.startsWith('event-transport-')) {

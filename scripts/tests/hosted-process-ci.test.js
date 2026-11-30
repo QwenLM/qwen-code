@@ -412,6 +412,21 @@ describe('Hosted real-process gates', () => {
       'echo "MYSQL_PORT=${MYSQL_PORT}" >> "${GITHUB_ENV}"',
     );
     expect(mysql.run).toContain('probe_out=');
+    // The container side was pinned by the deleted services.mysql checks, so
+    // bind what the gates read: a dropped --publish leaves the port export
+    // empty, and a changed password fails them 10-20 minutes into the run.
+    expect(mysql.run).toContain("--publish '127.0.0.1::3306'");
+    const password = /--env MYSQL_ROOT_PASSWORD='([^']+)'/.exec(mysql.run)[1];
+    // The verify's own database is created inside this container, so only
+    // the password has to agree.
+    expect(
+      job.steps
+        .find(
+          (step) => step.name === 'Verify Hosted Java, Spring and MySQL processes',
+        )
+        .run,
+    ).toContain(`-Dmysql.password=${password}`);
+    expect(mysql.run).toContain("--env MYSQL_DATABASE='hosted_harness_test'");
     expect(job.steps.at(-1).name).toBe('Remove the MySQL container');
     // Hosted*IT executes only in the separate Hosted lane.
     const nonHostedLane = java.jobs['mysql-integration'];
@@ -1122,23 +1137,27 @@ describe('Hosted real-process gates', () => {
     // abbreviates an array whose string runs long to `[ Array(1) ]`, and
     // the install step's own name is long enough to trip that.
     const setup = steps.slice(0, steps.indexOf(install) + 1);
+    // The runner-environment exemptions cover the `if:` half only: reconciling
+    // the legs needs them, but a step whose failure is absorbed is skipped by
+    // neither.
+    const legs = [
+      "${{ runner.environment == 'self-hosted' }}",
+      "${{ runner.environment == 'self-hosted' && endsWith(runner.tool_cache, '/_tool') }}",
+      "${{ runner.environment == 'github-hosted' }}",
+    ];
+    const label = (step) => step.name ?? step.id ?? step.uses;
     const conditioned = setup
-      .filter(
-        (step) => step.if !== "${{ runner.environment == 'self-hosted' }}",
-      )
-      .filter(
-        (step) =>
-          step.if !==
-          "${{ runner.environment == 'self-hosted' && endsWith(runner.tool_cache, '/_tool') }}",
-      )
-      .filter(
-        (step) => step.if !== "${{ runner.environment == 'github-hosted' }}",
-      )
-      .filter((step) => 'if' in step || 'continue-on-error' in step)
-      .map((step) => step.name ?? step.id ?? step.uses);
+      .filter((step) => !legs.includes(step.if))
+      .filter((step) => 'if' in step)
+      .map(label);
     expect(
       conditioned,
-      `setup steps with if: or continue-on-error: ${conditioned.join(', ')}`,
+      `setup steps with if: ${conditioned.join(', ')}`,
+    ).toEqual([]);
+    const absorbing = setup.filter((step) => 'continue-on-error' in step).map(label);
+    expect(
+      absorbing,
+      `setup steps with continue-on-error: ${absorbing.join(', ')}`,
     ).toEqual([]);
     const bundle = steps.findIndex(
       (step) => step.name === 'Install, build and bundle CLI',
@@ -1296,7 +1315,12 @@ describe('Hosted real-process gates', () => {
       ].join('\n'),
     );
     expect(admission.shell, admission.name).toBe('bash');
-    expect(admission.env.MAVEN_ARGS).toContain('-Dmaven.repo.local=');
+    // Pinned whole: a flag appended to MAVEN_ARGS (`-fn` makes a failing
+    // gate exit 0) must not pass. The step declares only this key.
+    expect(admission.env).toEqual({
+      MAVEN_ARGS:
+        '--settings ${{ runner.temp }}/setup-java-m2/settings.xml --toolchains ${{ runner.temp }}/setup-java-m2/toolchains.xml -Dmaven.repo.local=${{ runner.temp }}/m2-repo',
+    });
   });
 
   it('keeps failover MySQL private and disables native AIO on the pool', () => {
@@ -1312,11 +1336,39 @@ describe('Hosted real-process gates', () => {
     expect(step.run).not.toContain('apt-get');
     expect(step.run).not.toContain('ldd');
     expect(step.run).toContain('docker rm --force "${container}"');
+    // The image is Oracle Linux 9: staging its /usr/lib64 or /usr/share/mysql
+    // would either shadow the host's glibc for every later step or copy a
+    // path the image does not have. Pin every staged source, so a missing one
+    // fails here instead of failing the step on every run.
+    const staged = [
+      ...step.run.matchAll(/docker cp -a "\$\{container\}:([^"]+)"/g),
+    ].map((match) => match[1]);
+    expect(staged).toEqual([
+      '/usr/bin/mysql',
+      '/usr/bin/mysqladmin',
+      '/usr/sbin/mysqld',
+      '/usr/lib64/libaio.so.1',
+    ]);
+    const exported = /^echo "(LD_LIBRARY_PATH=[^"]*)" >> "\$\{GITHUB_ENV\}"$/m.exec(
+      step.run,
+    );
+    expect(exported).not.toBeNull();
+    expect(exported[1]).toBe('LD_LIBRARY_PATH=${root}/lib');
     const runner = read('scripts/run-managed-agent-server-e2e.ts');
     expect(runner).toContain(
       "process.env['RUNNER_ENVIRONMENT'] === 'self-hosted'",
     );
     expect(runner).toContain("['--innodb-use-native-aio=0']");
+    // Both mysqld launches (initialize and serve) must carry the pool flag:
+    // initialization is where InnoDB first reserves the AIO contexts.
+    const argv = [
+      ...runner.matchAll(/mysqld,\s*\[([\s\S]*?)\n\s*\]/g),
+    ].map((match) => match[1]);
+    expect(argv).toHaveLength(2);
+    for (const args of argv) {
+      expect(args).toContain('...mysqldPoolArguments,');
+    }
+    expect(argv[0]).toContain("'--initialize-insecure'");
   });
 
   it.each(['hosted-harness-mysql', 'hosted-failover-e2e'])(

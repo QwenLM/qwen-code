@@ -349,6 +349,10 @@ const java = command('java');
 const mysqld = command('mysqld');
 const mysql = command('mysql');
 const mysqladmin = command('mysqladmin');
+// The Hosted lane stages mysqld from the mysql:8.4.6 image (the pool image
+// ships none) with only its own directory tree, so the datadir it creates
+// cannot be chowned into the image's mysql user.
+const stagedMysqld = path.dirname(mysqld) === '/usr/sbin';
 const mysqldPoolArguments =
   process.env['RUNNER_ENVIRONMENT'] === 'self-hosted'
     ? ['--innodb-use-native-aio=0']
@@ -3327,7 +3331,11 @@ try {
     mysqld,
     [
       '--no-defaults',
+      // Initialization is where InnoDB first reserves the host-wide AIO
+      // contexts, so the pool's flag has to cover this launch too.
+      ...mysqldPoolArguments,
       ...mysqldUserArguments,
+      ...(stagedMysqld ? ['--user=root'] : []),
       '--initialize-insecure',
       `--datadir=${mysqlData}`,
     ],

@@ -1541,7 +1541,23 @@ jobs:
         run: |-
           set -o pipefail
           repo="${RUNNER_TEMP}/m2-repo"
-          source "${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"
+          seed_helper="${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"
+          if [ ! -f "${seed_helper}" ]; then
+            # The helper must follow this workflow revision. Older immutable
+            # release checkouts may predate it; acquire that same revision
+            # rather than falling back to the unsafe host repository.
+            seed_helper="$(mktemp "${RUNNER_TEMP}/maven-cache-seed.XXXXXX")" || exit 1
+            # Remove only the downloaded copy. Isolate warning output so a
+            # closed log pipe cannot replace the saved step status.
+            trap 'seed_helper_status=$?; rm -f -- "${seed_helper}" || (echo "::warning::Maven cache seed helper cleanup failed; leaving ${seed_helper} in place") || true; exit "${seed_helper_status}"' EXIT
+            curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 \
+              "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/scripts/maven-cache-seed.sh" \
+              -o "${seed_helper}" || {
+              echo "::error::Maven cache seed helper is unavailable at workflow revision ${GITHUB_SHA}"
+              exit 1
+            }
+          fi
+          source "${seed_helper}"
 
       # A shared pool host has one fs.aio-nr budget; disable native AIO and
       # keep the disposable database, host port and datadir private to this job.
@@ -1994,7 +2010,23 @@ jobs:
         run: |-
           set -o pipefail
           repo="${RUNNER_TEMP}/m2-repo"
-          source "${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"
+          seed_helper="${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"
+          if [ ! -f "${seed_helper}" ]; then
+            # The helper must follow this workflow revision. Older immutable
+            # release checkouts may predate it; acquire that same revision
+            # rather than falling back to the unsafe host repository.
+            seed_helper="$(mktemp "${RUNNER_TEMP}/maven-cache-seed.XXXXXX")" || exit 1
+            # Remove only the downloaded copy. Isolate warning output so a
+            # closed log pipe cannot replace the saved step status.
+            trap 'seed_helper_status=$?; rm -f -- "${seed_helper}" || (echo "::warning::Maven cache seed helper cleanup failed; leaving ${seed_helper} in place") || true; exit "${seed_helper_status}"' EXIT
+            curl --fail --silent --show-error --location --connect-timeout 10 --max-time 60 \
+              "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/scripts/maven-cache-seed.sh" \
+              -o "${seed_helper}" || {
+              echo "::error::Maven cache seed helper is unavailable at workflow revision ${GITHUB_SHA}"
+              exit 1
+            }
+          fi
+          source "${seed_helper}"
       - name: 'Enable Corepack'
         run: |-
           if [ "${RUNNER_ENVIRONMENT}" = 'self-hosted' ]; then
@@ -2040,19 +2072,23 @@ jobs:
             docker rm --force "${container}" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
+          # Stage only the server and client binaries. The image's own
+          # /usr/lib64 is Oracle Linux 9 glibc, so copying it whole and
+          # exporting it on LD_LIBRARY_PATH would shadow the host's libc for
+          # every later step; libaio is the one library the pool image lacks.
           docker create --name "${container}" mysql:8.4.6 >/dev/null
-          mkdir -p "${root}/usr/bin" "${root}/usr/sbin" "${root}/usr/share/mysql"
+          mkdir -p "${root}/usr/bin" "${root}/usr/sbin" "${root}/lib"
           docker cp -a "${container}:/usr/bin/mysql" "${root}/usr/bin/mysql"
           docker cp -a "${container}:/usr/bin/mysqladmin" "${root}/usr/bin/mysqladmin"
           docker cp -a "${container}:/usr/sbin/mysqld" "${root}/usr/sbin/mysqld"
-          docker cp -a "${container}:/usr/share/mysql/." "${root}/usr/share/mysql/"
-          for directory in /lib /usr/lib /usr/lib64 /lib64; do
-            mkdir -p "${root}${directory}"
-            docker cp -a "${container}:${directory}/." "${root}${directory}/"
-          done
+          docker cp -a "${container}:/usr/lib64/libaio.so.1" "${root}/lib/libaio.so.1"
+          libaio="$(readlink -f "${root}/lib/libaio.so.1")"
+          if [ "${libaio}" != "${root}/lib/libaio.so.1" ]; then
+            cp -a -- "${libaio}" "${root}/lib/$(basename -- "${libaio}")"
+          fi
           echo "${root}/usr/bin" >> "${GITHUB_PATH}"
           echo "${root}/usr/sbin" >> "${GITHUB_PATH}"
-          echo "LD_LIBRARY_PATH=${root}/usr/lib64:${root}/usr/lib/x86_64-linux-gnu:${root}/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" >> "${GITHUB_ENV}"
+          echo "LD_LIBRARY_PATH=${root}/lib" >> "${GITHUB_ENV}"
       - name: 'Run managed PR-watch bound-session E2E'
         if: "${{ !cancelled() && steps.failover_prerequisites.outcome == 'success' }}"
         timeout-minutes: 10
