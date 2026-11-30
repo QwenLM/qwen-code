@@ -115,12 +115,33 @@ workspace 里开始了对话，或者工作转移到了另一个仓库时，没�
 5. 使两个 runtime 的会话列表失效，并为两个 workspace 发出会话列表变更事件。
 
 transcript 是身份文件：它在从 S 消失之前先写入 T，因此崩溃最坏只会让会话在两处
-都可见，绝不会两处都消失。之后的移动会拒绝这种重复（`target_exists`）；通过
-workspace 限定的删除删掉源中的副本即可解决。
+都可见，绝不会两处都消失。之后的移动会拒绝这种重复（`target_exists`）。
 
 与归档一样，transcript 已经移动之后的失败（sidecar 或分组清理时失去 writer
 lease）会对一次已经发生的移动返回错误。客户端无论成败都会刷新两个列表，因此会话
 显示在它实际所在的位置。
+
+### 恢复中断的移动
+
+停止 daemon 和所有可能写入这两个 workspace 的 CLI 进程。在各 workspace 的
+`<runtime storage>/projects/<project-id>/chats/` 目录中找到 active
+`<session-id>.jsonl`。确认移动确实中断、之后两份副本都未被使用，并且两份
+transcript 只有首条可读记录的 `cwd` 不同。如果有任何一项无法确认，保留两份
+副本以便排查。
+
+仅将目标 transcript 移到会话存储目录之外的私有备份位置。源 transcript 还在，
+所以 workspace sidecar 仍归源端，因为移动流程会在 unlink 源 transcript 之后
+才迁移这些文件。删除会话可能回收两份副本共享的已保存网页、附件和文件历史。
+
+如果 daemon 崩溃，等待 transcript 的归档写锁过期（从最后一次刷新算起 60 秒）。
+移动操作会拒绝接管崩溃 daemon 留下的会话写入锁。保持所有写入进程停止，检查两个
+存储根目录中的 `<runtime storage>/tmp/session-writer-locks/<session-id>.lock`。
+会话 ID 的大小写以 transcript 文件名为准。
+只有确认锁中的会话 ID、主机和进程身份对应执行这次移动且已退出的 daemon，才将该
+锁文件移入私有备份。归属无法确认时，保留锁和副本以便排查。
+
+重启 daemon，重试原来的移动。确认目标端可以加载会话并读取已保存的网页后，再移除
+备份。
 
 ### 为什么改写首条记录
 
@@ -168,7 +189,9 @@ lease）会对一次已经发生的移动返回错误。客户端无论成败都
 - 单元测试（core）：移动成功，首条记录被改写、transcript 其余部分逐字节一致、
   修改时间保留、title sidecar 和 subagent transcript 被迁移；对已归档、绑定
   worktree、目标中已存在以及未知的会话拒绝，且存储不变。不改写首条记录的负向
-  对照会让目标列表为空。
+  对照会让目标列表为空。隔离中断移动留下的目标 transcript，再重试移动，
+  可以保留已保存的网页。移动成功或回滚后，延迟启动的 TUI 恢复过程无法重建
+  已被移除的 transcript。
 - 路由测试（daemon，两个 workspace）：非主 workspace 的会话移动到主 workspace，
   且只请求源 bridge 关闭它；忙碌的 live 会话返回 `session_busy` 且存储不变；源
   自身、未注册目录和不受信任的目标都被拒绝，且不触碰任何 workspace。

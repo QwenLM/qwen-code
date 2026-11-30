@@ -143,13 +143,39 @@ filesystem step.
 
 The transcript is the identity file: it is written to T before it disappears
 from S, so a crash can at worst leave the session visible in both places,
-never in neither. A later move refuses that duplicate (`target_exists`);
-deleting the source copy through the workspace-qualified delete resolves it.
+never in neither. A later move refuses that duplicate (`target_exists`).
 
 As with archive, a failure after the transcript has moved (a sidecar or
 organization cleanup that loses the writer lease) returns an error for a
 move that already happened. The client refreshes both lists either way, so
 the session shows where it actually is.
+
+### Recovering from an interrupted move
+
+Stop the daemon and every CLI process that can write to either workspace.
+Locate the active `<session-id>.jsonl` in each workspace's
+`<runtime storage>/projects/<project-id>/chats/` directory. Verify that the
+move was interrupted, that neither copy has been used since, and that both
+transcripts match apart from the first readable record's `cwd`. Keep both
+copies for investigation if any of those checks is inconclusive.
+
+Move only the target transcript to a private backup outside the session
+storage directories. The source transcript still owns the workspace sidecars
+because the move transfers those only after unlinking the source transcript.
+Session deletion can reclaim saved webpages, attachments, and file history
+shared by both copies.
+
+After a daemon crash, let the transcript archive locks expire (60 seconds
+after their last refresh). The move refuses to reclaim a session writer lock
+left by a crashed daemon. With all writers still stopped, check
+`<runtime storage>/tmp/session-writer-locks/<session-id>.lock` in both storage
+roots, using the session ID spelling from the transcript filename. Move a
+lock to the private backup only after verifying that the session ID, host,
+and process identity match the terminated daemon that performed the move.
+Leave any ambiguous lock in place and keep the copies for investigation.
+
+Restart the daemon and retry the original move. Verify that the target can
+load the session and read any saved webpages before discarding the backup.
 
 ### Why rewrite the first record
 
@@ -207,7 +233,10 @@ session transport is ACP.
   transcript byte-identical, modification time kept, title sidecar and
   subagent transcripts moved; refusal for archived, worktree-bound,
   duplicate-in-target and unknown sessions with storage unchanged. A negative
-  control without the rewrite leaves the target list empty.
+  control without the rewrite leaves the target list empty. Quarantining an
+  interrupted move's target transcript and retrying preserves saved webpages.
+  A delayed TUI resume cannot recreate a transcript removed after a
+  successful move or a rollback.
 - Route (daemon, two workspaces): a secondary session moves into the primary
   and only the source bridge is asked to close it; a busy live session
   returns `session_busy` with storage untouched; the source itself, an

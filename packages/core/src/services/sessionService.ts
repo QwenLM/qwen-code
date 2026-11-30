@@ -101,6 +101,9 @@ import { SessionOrganizationService } from './session-organization-service.js';
 import {
   acquireSessionArchiveWriteLock,
   advanceSessionArchiveGeneration,
+  assertSessionArchiveReadIdentity,
+  readSessionArchiveReadIdentity,
+  type SessionArchiveReadIdentity,
 } from './session-archive-write-fence.js';
 import {
   moveSessionPrSidecar,
@@ -571,6 +574,8 @@ export interface ConversationRecord {
 export interface ResumedSessionData extends SessionSourcesRestoreState {
   conversation: ConversationRecord;
   filePath: string;
+  /** The archive fence observed by the active transcript read. */
+  archiveReadIdentity?: SessionArchiveReadIdentity;
   /** UUID of the last completed message - new messages should use this as parentUuid */
   lastCompletedUuid: string | null;
   /** Deserialized file history snapshots for resume (enables /rewind across sessions) */
@@ -4592,6 +4597,9 @@ export class SessionService {
     stats?: fs.Stats,
   ): Promise<ResumedSessionData | undefined> {
     const filePath = this.getSessionFilePath(sessionId, state);
+    const archiveReadIdentity =
+      state === 'active' ? readSessionArchiveReadIdentity(filePath) : undefined;
+    if (state === 'active' && !archiveReadIdentity) return undefined;
 
     let sourceReadComplete = true;
     const records = await this.readAllRecords(filePath, () => {
@@ -4609,6 +4617,9 @@ export class SessionService {
       ))
     ) {
       return;
+    }
+    if (archiveReadIdentity) {
+      assertSessionArchiveReadIdentity(filePath, archiveReadIdentity);
     }
 
     // Reconstruct linear history
@@ -4709,6 +4720,7 @@ export class SessionService {
     return {
       conversation,
       filePath,
+      ...(archiveReadIdentity ? { archiveReadIdentity } : {}),
       lastCompletedUuid: lastMessage.uuid,
       fileHistorySnapshots,
       ...(sourceReadComplete

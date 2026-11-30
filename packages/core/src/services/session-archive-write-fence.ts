@@ -101,6 +101,36 @@ export function readSessionArchiveGeneration(
   }
 }
 
+export interface SessionArchiveReadIdentity {
+  readonly generation: string | undefined;
+  readonly dev: number;
+  readonly ino: number;
+}
+
+export function readSessionArchiveReadIdentity(
+  activeTranscript: string,
+): SessionArchiveReadIdentity | undefined {
+  const generation = readSessionArchiveGeneration(activeTranscript);
+  const stats = fs.statSync(activeTranscript, { throwIfNoEntry: false });
+  return stats?.isFile()
+    ? { generation, dev: stats.dev, ino: stats.ino }
+    : undefined;
+}
+
+export function assertSessionArchiveReadIdentity(
+  activeTranscript: string,
+  expected: SessionArchiveReadIdentity,
+): void {
+  const current = readSessionArchiveReadIdentity(activeTranscript);
+  if (
+    current?.generation !== expected.generation ||
+    current?.dev !== expected.dev ||
+    current?.ino !== expected.ino
+  ) {
+    throw new SessionTranscriptChangedError();
+  }
+}
+
 /**
  * Publish a new epoch before moving/removing either copy. An old recorder
  * must remain fenced after unarchive brings the same inode back, or after
@@ -119,8 +149,11 @@ export function advanceSessionArchiveGeneration(
 export function assertSessionArchiveGeneration(
   activeTranscript: string,
   generation: string | undefined,
+  readIdentity?: SessionArchiveReadIdentity,
 ): void {
-  if (readSessionArchiveGeneration(activeTranscript) !== generation) {
+  if (readIdentity) {
+    assertSessionArchiveReadIdentity(activeTranscript, readIdentity);
+  } else if (readSessionArchiveGeneration(activeTranscript) !== generation) {
     throw new SessionTranscriptChangedError();
   }
   // Also fence snapshots archived before generations were introduced.

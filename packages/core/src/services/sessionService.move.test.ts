@@ -10,6 +10,7 @@ import fs, {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -210,7 +211,7 @@ describe('SessionService.moveSessionToProject', () => {
     expect(existsSync(sourcePath)).toBe(true);
   });
 
-  it('rejects a saved webpage only when the target snapshot namespace differs', async () => {
+  it('preserves a saved webpage when retrying an interrupted move in the same snapshot namespace', async () => {
     const sourcePath = writeTranscript();
     const snapshot = await saveArtifactSnapshot(
       '<p>saved</p>',
@@ -255,7 +256,24 @@ describe('SessionService.moveSessionToProject', () => {
       source.moveSessionToProject(SESSION_ID, separateTarget),
     ).rejects.toMatchObject({ reason: 'artifact_snapshot' });
     expect(existsSync(sourcePath)).toBe(true);
+
+    const targetPath = target.getSessionTranscriptPath(SESSION_ID);
+    const [, ...rest] = readFileSync(sourcePath, 'utf8').split('\n');
+    const first = { ...record('user', 'u1', null), cwd: targetRoot };
+    const provisional = [JSON.stringify(first), ...rest].join('\n');
+    mkdirSync(path.dirname(targetPath), { recursive: true });
+    writeFileSync(targetPath, provisional, { mode: 0o600 });
+    await expect(
+      source.moveSessionToProject(SESSION_ID, target),
+    ).rejects.toMatchObject({ reason: 'target_exists' });
+
+    const backupPath = path.join(root, 'interrupted-move.jsonl');
+    renameSync(targetPath, backupPath);
     await source.moveSessionToProject(SESSION_ID, target);
+
+    expect(readFileSync(backupPath, 'utf8')).toBe(provisional);
+    expect(readFileSync(targetPath, 'utf8')).toBe(provisional);
+    expect(existsSync(sourcePath)).toBe(false);
     const saved = await target.readSessionArtifactSnapshot(SESSION_ID);
     expect(saved?.artifacts).toHaveLength(1);
     await expect(
@@ -467,6 +485,81 @@ describe('SessionService.moveSessionToProject', () => {
       await nextWriter.release();
     },
   );
+
+  it.each(['commit', 'rollback'] as const)(
+    'fences a delayed legacy resume after the move ends in %s',
+    async (outcome) => {
+      const { ChatRecordingService } = await import(
+        './chatRecordingService.js'
+      );
+      const sourcePath = writeTranscript();
+      const targetPath = target.getSessionTranscriptPath(SESSION_ID);
+      const staleService = outcome === 'rollback' ? target : source;
+      const stalePath = staleService.getSessionTranscriptPath(SESSION_ID);
+      let loaded: Awaited<ReturnType<SessionService['loadSession']>>;
+      const cancelMove = new Error('cancel before source unlink');
+      const move = source.moveSessionToProject(SESSION_ID, target, {
+        assertStorageUnchanged: async () => {
+          if (!existsSync(targetPath)) return;
+          loaded = await staleService.loadSession(SESSION_ID);
+          if (outcome === 'rollback') throw cancelMove;
+        },
+      });
+      if (outcome === 'rollback')
+        await expect(move).rejects.toThrow(cancelMove.message);
+      else await move;
+
+      expect(loaded?.archiveReadIdentity).toBeDefined();
+      expect(existsSync(stalePath)).toBe(false);
+      const recorder = new ChatRecordingService(
+        {
+          getResumedSessionData: () => loaded,
+          getSessionService: () => staleService,
+          getSessionId: () => SESSION_ID,
+          getProjectRoot: () => staleService.getProjectRoot(),
+          getCliVersion: () => '1.0.0',
+          getModel: () => 'test',
+          getAuthType: () => 'test',
+          getApprovalMode: () => 'default',
+          storage: {
+            getProjectDir: () => path.dirname(path.dirname(stalePath)),
+          },
+        } as unknown as ConstructorParameters<typeof ChatRecordingService>[0],
+        undefined,
+        false,
+      );
+      recorder.recordUserMessage('prompt from delayed legacy resume');
+
+      await expect(recorder.flush()).rejects.toMatchObject({
+        name: 'SessionTranscriptChangedError',
+      });
+      expect(existsSync(stalePath)).toBe(false);
+      expect(existsSync(outcome === 'rollback' ? sourcePath : targetPath)).toBe(
+        true,
+      );
+    },
+  );
+
+  it('rejects a missing resumed transcript even when its generation is unchanged', async () => {
+    const { advanceSessionArchiveGeneration } = await import(
+      './session-archive-write-fence.js'
+    );
+    const sourcePath = writeTranscript();
+    advanceSessionArchiveGeneration(sourcePath);
+    const loaded = await source.loadSession(SESSION_ID);
+    const identity = loaded?.archiveReadIdentity;
+    expect(identity?.generation).toBeDefined();
+    rmSync(sourcePath);
+
+    expect(readSessionArchiveGeneration(sourcePath)).toBe(identity?.generation);
+    expect(() =>
+      assertSessionArchiveGeneration(
+        sourcePath,
+        identity?.generation,
+        identity,
+      ),
+    ).toThrow();
+  });
 
   it('reuses the source writer fence when runtime directories alias', async () => {
     writeTranscript();
