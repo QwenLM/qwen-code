@@ -1578,7 +1578,14 @@ jobs:
           MYSQL_PORT="$(docker inspect --format '{{(index (index .NetworkSettings.Ports "3306/tcp") 0).HostPort}}' "${MYSQL_CONTAINER}")"
           echo "MYSQL_PORT=${MYSQL_PORT}" >> "${GITHUB_ENV}"
       - name: 'Enable Corepack'
-        run: 'corepack enable'
+        run: |-
+          if [ "${RUNNER_ENVIRONMENT}" = 'self-hosted' ]; then
+            mkdir -p "${RUNNER_TEMP}/corepack-bin"
+            corepack enable --install-directory "${RUNNER_TEMP}/corepack-bin"
+            echo "${RUNNER_TEMP}/corepack-bin" >> "${GITHUB_PATH}"
+          else
+            corepack enable
+          fi
       - name: 'Install, build and bundle CLI'
         run: |-
           for attempt in 1 2 3; do
@@ -1989,7 +1996,14 @@ jobs:
           repo="${RUNNER_TEMP}/m2-repo"
           source "${GITHUB_WORKSPACE}/.github/scripts/maven-cache-seed.sh"
       - name: 'Enable Corepack'
-        run: 'corepack enable'
+        run: |-
+          if [ "${RUNNER_ENVIRONMENT}" = 'self-hosted' ]; then
+            mkdir -p "${RUNNER_TEMP}/corepack-bin"
+            corepack enable --install-directory "${RUNNER_TEMP}/corepack-bin"
+            echo "${RUNNER_TEMP}/corepack-bin" >> "${GITHUB_PATH}"
+          else
+            corepack enable
+          fi
       - name: 'Install, build and bundle CLI'
         run: |-
           for attempt in 1 2 3; do

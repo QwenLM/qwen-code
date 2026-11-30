@@ -1319,6 +1319,24 @@ describe('Hosted real-process gates', () => {
     expect(runner).toContain("['--innodb-use-native-aio=0']");
   });
 
+  it.each(['hosted-harness-mysql', 'hosted-failover-e2e'])(
+    'keeps Corepack shims private to the %s ECS job',
+    (jobName) => {
+      const step = java.jobs[jobName].steps.find(
+        (candidate) => candidate.name === 'Enable Corepack',
+      );
+      expect(step).toBeDefined();
+      expect(step.run).toContain('if [ "${RUNNER_ENVIRONMENT}" =');
+      expect(step.run).toContain(
+        'corepack enable --install-directory "${RUNNER_TEMP}/corepack-bin"',
+      );
+      expect(step.run).toContain(
+        'echo "${RUNNER_TEMP}/corepack-bin" >> "${GITHUB_PATH}"',
+      );
+      expect(step.run).toContain('else\n  corepack enable\nfi');
+    },
+  );
+
   // The Hosted*IT classes share one failsafe fork, so a case stalled to its
   // @Timeout must still leave the fork its healthy runtime: on main the
   // classes measured 437–546s with HostedTeamLeadMySqlIT adding ~65s, the
