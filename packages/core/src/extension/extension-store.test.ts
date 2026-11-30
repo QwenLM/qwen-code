@@ -1088,7 +1088,7 @@ describe('ExtensionStore', () => {
     });
   });
 
-  it('disables workspace sibling activations when enabling the primary by default', async () => {
+  it('preserves explicit workspace versions when enabling the primary for the user', async () => {
     const primary = { id: 'a'.repeat(64), name: 'DotNet' };
     const sibling = {
       id: 'b'.repeat(64),
@@ -1098,41 +1098,36 @@ describe('ExtensionStore', () => {
     const store = makeStore();
     await store.ensureInitialized([primary, sibling]);
     await store.setDefaultActivation(primary, 'disabled');
-    await store.setWorkspaceActivation(sibling, workspacePath('a'), 'enabled');
-    await store.setWorkspaceActivation(
+    const home = workspacePath('home');
+    const selected = [
+      workspacePath('home', 'selected'),
+      workspacePath('outside'),
+    ];
+    for (const workspace of selected) {
+      await store.setWorkspaceActivation(sibling, workspace, 'enabled');
+    }
+
+    const snapshot = await store.setLegacyPathActivation(
       primary,
-      workspacePath('explicit'),
-      'disabled',
+      home,
+      'enabled',
     );
-
-    const snapshot = await store.setDefaultActivation(primary, 'enabled');
-
-    expect(snapshot.extensions[sibling.id]).toMatchObject({
-      defaultActivation: 'disabled',
-      workspaceOverrides: { [workspacePath('a')]: 'disabled' },
-    });
+    for (const workspace of selected) {
+      expect(
+        store.getWorkspaceExtensionId(snapshot, primary.name, workspace),
+      ).toBe(sibling.id);
+      expect(
+        store.getActivation(snapshot, primary.id, primary.name, workspace)
+          .effective,
+      ).toBe('disabled');
+    }
     expect(
-      store.getActivation(
+      store.getWorkspaceExtensionId(
         snapshot,
-        primary.id,
         primary.name,
-        workspacePath('a'),
-      ).effective,
-    ).toBe('enabled');
-    expect(
-      store.getWorkspaceExtensionId(snapshot, primary.name, workspacePath('a')),
+        workspacePath('home', 'unselected'),
+      ),
     ).toBe(primary.id);
-    expect(
-      snapshot.extensions[primary.id]?.workspaceReplacements,
-    ).toBeUndefined();
-    expect(
-      store.getActivation(
-        snapshot,
-        primary.id,
-        primary.name,
-        workspacePath('explicit'),
-      ).effective,
-    ).toBe('disabled');
   });
 
   it('keeps primary path rules when rejecting a user-scope toggle of a workspace slot', async () => {

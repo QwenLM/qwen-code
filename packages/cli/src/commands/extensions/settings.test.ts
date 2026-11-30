@@ -23,6 +23,10 @@ vi.mock('../../utils/stdioHelpers.js', () => ({
 vi.mock('./utils.js', () => ({
   getExtensionManager: vi.fn().mockResolvedValue({
     getLoadedExtensions: mockGetLoadedExtensions,
+    getExtensionSettingsPathOptions: (extension: { path: string }) => ({
+      workspaceDir: process.cwd(),
+      extensionDir: extension.path,
+    }),
   }),
 }));
 

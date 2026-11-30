@@ -93,9 +93,9 @@ User-scoped settings for versioned installs are shared across versions of the sa
 
 In a trusted workspace, the runtime applies the declared settings of the selected version to its MCP servers. Values stay in those server configurations and out of the process-wide environment and the extension catalog.
 
-Use `qwen extensions settings` to manage settings for a versioned slot. ACP settings editing for these slots is a follow-up.
+The CLI and ACP settings editor use the same storage for a versioned slot. ACP exposes these settings in trusted workspaces.
 
-User-scope activation applies to primary installs and keeps the existing home-rooted path-rule semantics. To enable or disable a versioned slot, use workspace scope. Update commands prefer the primary install for each name even when the workspace runs a versioned override.
+User-scope activation applies to primary installs and keeps the existing home-rooted path-rule semantics. Explicit workspace version selections take precedence. To enable or disable a versioned slot, use workspace scope. Update commands prefer the primary install for each name even when the workspace runs a versioned override.
 
 ### Version Pruning and Garbage Collection
 

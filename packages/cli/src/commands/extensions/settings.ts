@@ -54,30 +54,13 @@ const setCommand: CommandModule<object, SetArgs> = {
       writeStdoutLine(t('Extension "{{name}}" not found.', { name }));
       return;
     }
-    const workspaceDir = process.cwd();
-    const settingsPathOptions = {
-      workspaceDir,
-      extensionDir: extension.installDir ?? extension.path,
-      ...(extension.versionSlot &&
-      typeof extensionManager.getWorkspaceEnvFilePath === 'function'
-        ? {
-            workspaceEnvFilePath: extensionManager.getWorkspaceEnvFilePath(
-              extension.id,
-              workspaceDir,
-            ),
-            userSettingsDir: extensionManager.getUserSettingsDirectory(
-              extension.name,
-            ),
-          }
-        : {}),
-    };
     await updateSetting(
       extension.config,
       extension.id,
       setting,
       promptForSetting,
       scope as ExtensionSettingScope,
-      settingsPathOptions,
+      extensionManager.getExtensionSettingsPathOptions(extension),
     );
   },
 };
@@ -114,23 +97,8 @@ const listCommand: CommandModule<object, ListArgs> = {
       return;
     }
 
-    const workspaceDir = process.cwd();
-    const settingsPathOptions = {
-      workspaceDir,
-      extensionDir: extension.installDir ?? extension.path,
-      ...(extension.versionSlot &&
-      typeof extensionManager.getWorkspaceEnvFilePath === 'function'
-        ? {
-            workspaceEnvFilePath: extensionManager.getWorkspaceEnvFilePath(
-              extension.id,
-              workspaceDir,
-            ),
-            userSettingsDir: extensionManager.getUserSettingsDirectory(
-              extension.name,
-            ),
-          }
-        : {}),
-    };
+    const settingsPathOptions =
+      extensionManager.getExtensionSettingsPathOptions(extension);
     const userSettings = await getScopedEnvContents(
       extension.config,
       extension.id,

@@ -239,11 +239,15 @@ describe('single-store multi-version extensions', () => {
   it('does not pin the invoking workspace during a user-scope activation', async () => {
     const { sourcesDir, wsA, wsB, store, makeManager } = await setupHarness();
     const source = await createLocalExtensionSource(sourcesDir, 'foo', '1.0.0');
-    const slot = await createLocalExtensionSource(sourcesDir, 'foo', '2.0.0');
+    const slotSource = await createLocalExtensionSource(
+      sourcesDir,
+      'foo',
+      '2.0.0',
+    );
     const a = await makeManager(wsA);
     const installed = await a.installExtension({ type: 'local', source });
-    await a.installExtension(
-      { type: 'local', source: slot },
+    const slot = await a.installExtension(
+      { type: 'local', source: slotSource },
       undefined,
       undefined,
       wsA,
@@ -263,10 +267,9 @@ describe('single-store multi-version extensions', () => {
     expect(
       snapshot.extensions[installed.id]?.workspaceOverrides[canonicalB],
     ).toBeUndefined();
-    expect(
-      store.getActivation(snapshot, installed.id, installed.name, wsA)
-        .effective,
-    ).toBe('enabled');
+    expect(store.getWorkspaceExtensionId(snapshot, installed.name, wsA)).toBe(
+      slot.id,
+    );
   });
 
   it('updates the primary while the runtime continues to select a workspace version', async () => {

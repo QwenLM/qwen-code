@@ -538,12 +538,15 @@ function setLegacyPathActivation(
   policy: ExtensionPolicy,
   scopePath: string,
   activation: ExtensionActivation,
+  preserveWorkspaceOverrides: boolean,
 ): void {
   const canonicalScope = canonicalizeWorkspacePath(scopePath);
-  const scope = Override.fromInput(canonicalScope, true);
-  for (const workspacePath of Object.keys(policy.workspaceOverrides)) {
-    if (scope.matchesPath(normalizeRulePath(workspacePath))) {
-      setWorkspaceOverride(policy, workspacePath);
+  if (!preserveWorkspaceOverrides) {
+    const scope = Override.fromInput(canonicalScope, true);
+    for (const workspacePath of Object.keys(policy.workspaceOverrides)) {
+      if (scope.matchesPath(normalizeRulePath(workspacePath))) {
+        setWorkspaceOverride(policy, workspacePath);
+      }
     }
   }
   const nextRule = Override.fromInput(
@@ -1497,16 +1500,11 @@ export class ExtensionStore {
             targetSnapshot,
             input.identity.id,
             input.identity.name,
-            { scope: 'workspace', workspacePath: canonicalWs },
+            canonicalWs,
           );
         } else {
+          assertPrimaryActivation(policy);
           policy.defaultActivation = 'enabled';
-          this.enforceSameNameExclusivity(
-            targetSnapshot,
-            input.identity.id,
-            input.identity.name,
-            { scope: 'user' },
-          );
         }
         targetSnapshot.generation = snapshot.generation + 1;
         await this.writeSnapshotUnlocked(targetSnapshot);
@@ -1632,10 +1630,7 @@ export class ExtensionStore {
               targetSnapshot,
               input.identity.id,
               input.identity.name,
-              {
-                scope: 'workspace',
-                workspacePath: canonicalizeWorkspacePath(initial.workspacePath),
-              },
+              canonicalizeWorkspacePath(initial.workspacePath),
             );
           } else {
             assertPrimaryActivation(
@@ -1909,29 +1904,10 @@ export class ExtensionStore {
     snapshot: ExtensionStoreSnapshot,
     activeExtensionId: string,
     extensionName: string,
-    target: { scope: 'user' } | { scope: 'workspace'; workspacePath: string },
+    canonicalWs: string,
   ): void {
     const normalizedName = extensionName.toLowerCase();
-    const canonicalWs =
-      target.scope === 'workspace'
-        ? canonicalizeWorkspacePath(target.workspacePath)
-        : undefined;
     const activePolicy = snapshot.extensions[activeExtensionId];
-    if (canonicalWs === undefined && activePolicy) {
-      assertPrimaryActivation(activePolicy);
-      for (const [workspace, replacement] of Object.entries(
-        activePolicy.workspaceReplacements ?? {},
-      )) {
-        const override = activePolicy.workspaceOverrides[workspace];
-        setWorkspaceOverride(
-          activePolicy,
-          workspace,
-          override === 'disabled'
-            ? (replacement.previous ?? undefined)
-            : override,
-        );
-      }
-    }
     for (const [otherId, otherPolicy] of Object.entries(snapshot.extensions)) {
       if (
         otherId === activeExtensionId ||
@@ -1940,37 +1916,28 @@ export class ExtensionStore {
       ) {
         continue;
       }
-      if (canonicalWs !== undefined) {
-        if (
-          activePolicy?.versionSlot &&
-          activePolicy.workspaceOverrides[canonicalWs] === 'enabled' &&
-          !otherPolicy.versionSlot
-        ) {
-          displacePrimary(otherPolicy, canonicalWs, activeExtensionId);
-        } else {
-          setWorkspaceOverride(otherPolicy, canonicalWs, 'disabled');
-        }
+      if (
+        activePolicy?.versionSlot &&
+        activePolicy.workspaceOverrides[canonicalWs] === 'enabled' &&
+        !otherPolicy.versionSlot
+      ) {
+        displacePrimary(otherPolicy, canonicalWs, activeExtensionId);
       } else {
-        otherPolicy.defaultActivation = 'disabled';
-        delete otherPolicy.workspaceReplacements;
-        for (const [wsPath, override] of Object.entries(
-          otherPolicy.workspaceOverrides,
-        )) {
-          if (override === 'enabled') {
-            otherPolicy.workspaceOverrides[wsPath] = 'disabled';
-          }
-        }
-        // Include rules would re-enable the displaced version over its default.
-        const exclusions = otherPolicy.legacyPathRules?.filter(
-          (rule) => Override.fromFileRule(rule).isDisable,
-        );
-        if (exclusions?.length) {
-          otherPolicy.legacyPathRules = exclusions;
-        } else {
-          delete otherPolicy.legacyPathRules;
-        }
+        setWorkspaceOverride(otherPolicy, canonicalWs, 'disabled');
       }
     }
+  }
+
+  private hasVersionedSibling(
+    snapshot: ExtensionStoreSnapshot,
+    policy: ExtensionPolicy,
+  ): boolean {
+    return Object.values(snapshot.extensions).some(
+      (other) =>
+        !other.declarationOnly &&
+        other.versionSlot &&
+        other.name === policy.name,
+    );
   }
 
   private preserveWorkspaceVersionSelections(
@@ -2006,13 +1973,9 @@ export class ExtensionStore {
     identity: ExtensionIdentity,
     activation: ExtensionActivation,
   ): Promise<ExtensionStoreSnapshot> {
-    return await this.mutate(identity, (policy, snapshot) => {
+    return await this.mutate(identity, (policy) => {
+      if (activation === 'enabled') assertPrimaryActivation(policy);
       policy.defaultActivation = activation;
-      if (activation === 'enabled') {
-        this.enforceSameNameExclusivity(snapshot, identity.id, identity.name, {
-          scope: 'user',
-        });
-      }
     });
   }
 
@@ -2020,17 +1983,12 @@ export class ExtensionStore {
     identities: readonly ExtensionIdentity[],
     activation: ExtensionActivation,
   ): Promise<ExtensionStoreSnapshot> {
-    const outcome = await this.mutateMany(
-      identities,
-      (policy, snapshot, id) => {
-        policy.defaultActivation = activation;
-        if (activation === 'enabled' && !policy.declarationOnly) {
-          this.enforceSameNameExclusivity(snapshot, id, policy.name, {
-            scope: 'user',
-          });
-        }
-      },
-    );
+    const outcome = await this.mutateMany(identities, (policy) => {
+      if (activation === 'enabled' && !policy.declarationOnly) {
+        assertPrimaryActivation(policy);
+      }
+      policy.defaultActivation = activation;
+    });
     return outcome.snapshot;
   }
 
@@ -2043,6 +2001,14 @@ export class ExtensionStore {
         activation.scope === 'workspace'
           ? canonicalizeWorkspacePath(activation.workspacePath)
           : undefined;
+      if (workspace === undefined) {
+        assertPrimaryActivation(policy);
+        if (this.hasVersionedSibling(snapshot, policy)) {
+          policy.defaultActivation = 'enabled';
+          delete policy.legacyPathRules;
+          return;
+        }
+      }
       if (policy.versionSlot && workspace !== undefined) {
         for (const previous of Object.keys(policy.workspaceOverrides)) {
           if (previous !== workspace) {
@@ -2061,15 +2027,13 @@ export class ExtensionStore {
         workspace !== undefined ? { [workspace]: 'enabled' } : {};
       delete policy.workspaceReplacements;
       delete policy.legacyPathRules;
-      if (activation.scope === 'workspace') {
-        this.enforceSameNameExclusivity(snapshot, identity.id, identity.name, {
-          scope: 'workspace',
-          workspacePath: activation.workspacePath,
-        });
-      } else {
-        this.enforceSameNameExclusivity(snapshot, identity.id, identity.name, {
-          scope: 'user',
-        });
+      if (workspace !== undefined) {
+        this.enforceSameNameExclusivity(
+          snapshot,
+          identity.id,
+          identity.name,
+          workspace,
+        );
       }
     });
   }
@@ -2080,16 +2044,15 @@ export class ExtensionStore {
     activation: ExtensionActivation,
   ): Promise<ExtensionStoreSnapshot> {
     return await this.mutate(identity, (policy, snapshot) => {
-      setWorkspaceOverride(
-        policy,
-        canonicalizeWorkspacePath(workspacePath),
-        activation,
-      );
+      const workspace = canonicalizeWorkspacePath(workspacePath);
+      setWorkspaceOverride(policy, workspace, activation);
       if (activation === 'enabled') {
-        this.enforceSameNameExclusivity(snapshot, identity.id, identity.name, {
-          scope: 'workspace',
-          workspacePath,
-        });
+        this.enforceSameNameExclusivity(
+          snapshot,
+          identity.id,
+          identity.name,
+          workspace,
+        );
       }
     });
   }
@@ -2362,10 +2325,12 @@ export class ExtensionStore {
       (policy, snapshot, id) => {
         setWorkspaceOverride(policy, canonicalWorkspace, activation);
         if (activation === 'enabled' && !policy.declarationOnly) {
-          this.enforceSameNameExclusivity(snapshot, id, policy.name, {
-            scope: 'workspace',
-            workspacePath: canonicalWorkspace,
-          });
+          this.enforceSameNameExclusivity(
+            snapshot,
+            id,
+            policy.name,
+            canonicalWorkspace,
+          );
         }
       },
     );
@@ -2438,14 +2403,12 @@ export class ExtensionStore {
   ): Promise<ExtensionStoreSnapshot> {
     return await this.mutate(identity, (policy, snapshot) => {
       assertPrimaryActivation(policy);
-      setLegacyPathActivation(policy, scopePath, activation);
-      // A user-scope enable is a standing "this version is the one that runs",
-      // so the sibling loses its rules here as well as on the default path.
-      if (activation === 'enabled') {
-        this.enforceSameNameExclusivity(snapshot, identity.id, identity.name, {
-          scope: 'user',
-        });
-      }
+      setLegacyPathActivation(
+        policy,
+        scopePath,
+        activation,
+        this.hasVersionedSibling(snapshot, policy),
+      );
     });
   }
 

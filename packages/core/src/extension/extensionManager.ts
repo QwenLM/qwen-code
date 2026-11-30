@@ -90,6 +90,7 @@ import {
 } from './extensionSettings.js';
 import type {
   ExtensionSetting,
+  ExtensionSettingsPathOptions,
   ResolvedExtensionSetting,
 } from './extensionSettings.js';
 import type {
@@ -936,6 +937,28 @@ export class ExtensionManager {
 
   getUserSettingsDirectory(extensionName: string): string {
     return this.extensionStore.userSettingsDirectory(extensionName);
+  }
+
+  getExtensionSettingsPathOptions(
+    extension: Pick<
+      Extension,
+      'id' | 'name' | 'path' | 'installDir' | 'versionSlot'
+    >,
+    workspaceDir = this.workspaceDir,
+  ): ExtensionSettingsPathOptions {
+    const options = {
+      workspaceDir,
+      extensionDir: extension.installDir ?? extension.path,
+    };
+    if (!extension.versionSlot) return options;
+    return {
+      ...options,
+      workspaceEnvFilePath: this.getWorkspaceEnvFilePath(
+        extension.id,
+        workspaceDir,
+      ),
+      userSettingsDir: this.getUserSettingsDirectory(extension.name),
+    };
   }
 
   async pruneUnusedVersions(
@@ -2153,16 +2176,14 @@ export class ExtensionManager {
     const batchSize = 4;
     for (let offset = 0; offset < slots.length; offset += batchSize) {
       const results = await Promise.allSettled(
-        slots.slice(offset, offset + batchSize).map(async (slot) => {
-          const loaded = await this.loadExtension(
-            { extensionDir: slot.dir, workspaceDir },
-            { ...options, versionSlot: slot.name },
-          );
-          if (!loaded) return null;
-          loaded.versionSlot = slot.name;
-          loaded.installDir = slot.dir;
-          return loaded;
-        }),
+        slots
+          .slice(offset, offset + batchSize)
+          .map((slot) =>
+            this.loadExtension(
+              { extensionDir: slot.dir, workspaceDir },
+              { ...options, versionSlot: slot.name },
+            ),
+          ),
       );
       for (const result of results) {
         if (result.status === 'rejected') throw result.reason;
@@ -2405,6 +2426,7 @@ export class ExtensionManager {
         names: options.names,
       });
       extension = head.extension;
+      if (options.versionSlot) extension.versionSlot = options.versionSlot;
       if (options.names && !options.names.has(extension.name.toLowerCase())) {
         return null;
       }
@@ -2431,16 +2453,15 @@ export class ExtensionManager {
         loadedManifest.config.mcpServers &&
         config.settings?.length
       ) {
-        const workspaceDir = context.workspaceDir ?? this.workspaceDir;
         try {
-          const stored = await getEnvContents(config, extension.id, {
-            workspaceDir,
-            workspaceEnvFilePath: this.getWorkspaceEnvFilePath(
-              extension.id,
-              workspaceDir,
+          const stored = await getEnvContents(
+            config,
+            extension.id,
+            this.getExtensionSettingsPathOptions(
+              extension,
+              context.workspaceDir,
             ),
-            userSettingsDir: this.getUserSettingsDirectory(extension.name),
-          });
+          );
           const values = Object.fromEntries(
             config.settings
               .map((setting) => setting.envVar)
@@ -3540,14 +3561,11 @@ export class ExtensionManager {
           extension = await this.loadExtension(
             {
               extensionDir: destinationPath,
+              workspaceDir: currentDir,
             },
-            { throwOnError: true },
+            { throwOnError: true, versionSlot },
           );
           if (!extension) throw new Error('Extension not found after commit.');
-          if (versionSlot) {
-            extension.versionSlot = versionSlot;
-            extension.installDir = destinationPath;
-          }
         } catch (reloadError) {
           this.dropCachedExtension(extensionId);
           this.applyStoreActivation(snapshot);
@@ -3854,10 +3872,6 @@ export class ExtensionManager {
             { throwOnError: true, versionSlot: prepared.versionSlot },
           )) ?? undefined;
         if (!extension) throw new Error('Extension not found after commit.');
-        if (prepared.versionSlot) {
-          extension.versionSlot = prepared.versionSlot;
-          extension.installDir = prepared.destinationDirectory;
-        }
         this.extensionCache?.set(extensionCacheKey(extension), extension);
         this.applyStoreActivation(latestSnapshot);
       } catch (error) {
