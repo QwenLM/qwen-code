@@ -8009,6 +8009,28 @@ describe('createDaemonSessionActions', () => {
     },
   );
 
+  it('accepts a live effort while keeping an existing default in the preview', async () => {
+    const session = createMockSession('session-a');
+    session.setConfigOption.mockResolvedValueOnce({
+      configOptions: reasoningConfigOptions('medium'),
+      persisted: false,
+    });
+    const { actions, getConnection } = createActionsHarness({
+      connection: {
+        status: 'connected',
+        sessionId: 'session-a',
+        currentModel: 'qwen3.8-max',
+        providers: workspaceProvidersStatus('low'),
+      },
+      session,
+    });
+
+    await actions.setReasoningEffort('medium', { persistIfUnset: true });
+    expect(getConnection().reasoning?.effort).toBe('medium');
+    await actions.clearSession();
+    expect(getConnection().models?.[0]?.reasoningPreview?.effort).toBe('low');
+  });
+
   it.each([
     ['ready', false],
     ['ready', true],

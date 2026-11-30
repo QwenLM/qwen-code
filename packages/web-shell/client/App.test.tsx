@@ -39688,7 +39688,7 @@ describe('App session callbacks', () => {
     });
     expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
       'default',
-      { persist: true },
+      { persistIfUnset: true },
     );
   });
 
@@ -39713,7 +39713,7 @@ describe('App session callbacks', () => {
       });
       expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
         'medium',
-        { persist: !standalone },
+        { persistIfUnset: !standalone },
       );
     },
   );
@@ -39836,7 +39836,7 @@ describe('App session callbacks', () => {
       expect(mockSessionActions.setModel).toHaveBeenCalledWith(targetModel);
       expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
         selection,
-        { persist: true },
+        { persistIfUnset: true },
       );
       expect(
         mockSessionActions.setReasoningEffort.mock.invocationCallOrder[0],
@@ -39956,7 +39956,7 @@ describe('App session callbacks', () => {
       } else {
         expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
           'xhigh',
-          { persist: true },
+          { persistIfUnset: true },
         );
       }
     },

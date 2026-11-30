@@ -117,6 +117,7 @@ export type ReasoningSelection =
 
 export const PERSIST_REASONING_SELECTION_META_KEY =
   'qwenCode/persistReasoningSelection';
+export const SEED_REASONING_DEFAULT_META_KEY = 'qwenCode/seedReasoningDefault';
 export const REASONING_SELECTION_PERSISTED_META_KEY =
   'qwenCode/reasoningSelectionPersisted';
 

@@ -1019,6 +1019,102 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
     expect(missing.status).toBe(404);
   });
 
+  it.each([
+    { saved: 'none', first: 'picker' },
+    { saved: undefined, first: 'picker' },
+    { saved: undefined, first: 'command' },
+  ] as const)(
+    'keeps reasoning effort scoped with default $saved and $first first',
+    async ({ saved, first }) => {
+      const settingsPath = path.join(homeDir, '.qwen', 'settings.json');
+      const original = readFileSync(settingsPath, 'utf-8');
+      writeFileSync(
+        settingsPath,
+        JSON.stringify({
+          ...JSON.parse(original),
+          model: { reasoningEffort: saved },
+        }),
+      );
+      const sessions: string[] = [];
+      const create = async () => {
+        const session = await client.createOrAttachSession({
+          workspaceCwd: REPO_ROOT,
+          sessionScope: 'thread',
+          startupConfig: { modelServiceId: 'qwen-startup-test(openai)' },
+        });
+        sessions.push(session.sessionId);
+        return session;
+      };
+      const readOptions = async (session: Awaited<ReturnType<typeof create>>) =>
+        (await client.sessionContext(session.sessionId, session.clientId)).state
+          .configOptions;
+      const option = (value: string) =>
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: 'reasoning_effort',
+            currentValue: value,
+          }),
+        ]);
+      const choose = async (
+        session: Awaited<ReturnType<typeof create>>,
+        entry: 'picker' | 'command',
+        value: 'high' | 'low',
+      ) => {
+        if (entry === 'picker') {
+          const result = await client.setSessionConfigOption(
+            session.sessionId,
+            'reasoning_effort',
+            value,
+            { clientId: session.clientId, persistIfUnset: true },
+          );
+          expect(result).toMatchObject({
+            configOptions: option(value),
+            persisted: saved === undefined && value === 'high',
+          });
+        } else {
+          await expect(
+            client.prompt(
+              session.sessionId,
+              { prompt: [{ type: 'text', text: `/effort ${value}` }] },
+              AbortSignal.timeout(15_000),
+              session.clientId,
+            ),
+          ).resolves.toMatchObject({ stopReason: 'end_turn' });
+        }
+      };
+
+      try {
+        const firstTask = await create();
+        const secondTask = await create();
+        const beforeFirst = readFileSync(settingsPath, 'utf-8');
+        await choose(firstTask, first, 'high');
+        const afterFirst = readFileSync(settingsPath, 'utf-8');
+        if (saved === undefined) {
+          expect(JSON.parse(afterFirst).model.reasoningEffort).toBe('high');
+        } else {
+          expect(afterFirst).toBe(beforeFirst);
+        }
+
+        await choose(
+          secondTask,
+          first === 'picker' ? 'command' : 'picker',
+          'low',
+        );
+        await expect(readOptions(firstTask)).resolves.toEqual(option('high'));
+        await expect(readOptions(secondTask)).resolves.toEqual(option('low'));
+        expect(readFileSync(settingsPath, 'utf-8')).toBe(afterFirst);
+        await expect(readOptions(await create())).resolves.toEqual(
+          option(saved ?? 'high'),
+        );
+      } finally {
+        writeFileSync(settingsPath, original);
+        for (const sessionId of sessions) {
+          await client.closeSession(sessionId);
+        }
+      }
+    },
+  );
+
   it('rolls back rejected standalone startup so its caller id can be reused', async () => {
     const sessionId = randomUUID();
     const modelServiceId = 'qwen-startup-test(openai)';
