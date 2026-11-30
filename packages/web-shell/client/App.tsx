@@ -542,7 +542,9 @@ import { useSubSessionTasks } from './hooks/useSubSessionTasks';
 import { extractErrorDetail } from './utils/errorDetail';
 import {
   createScheduledTaskCancellation,
+  createScheduledTaskDrop,
   isScheduledTaskCancellation,
+  isScheduledTaskDrop,
 } from './utils/scheduledTaskManualRun';
 import {
   getSendWorkspace,
@@ -20761,11 +20763,9 @@ export function App({
         }
         if (prev.timer !== undefined) clearTimeout(prev.timer);
         pendingBoundRunRef.current = null;
-        // Tagged so callers treat the deliberate drop as a cancellation rather
-        // than reporting it as a failed start.
-        prev.reject(
-          createScheduledTaskCancellation('superseded by another run'),
-        );
+        // Narrow drop tag: this is the older attempt being discarded, not a
+        // refusal of the run just requested.
+        prev.reject(createScheduledTaskDrop('superseded by another run'));
       }
       autofixNewSessionAttemptRef.current += 1;
       const prevNew = pendingNewSessionRunRef.current;
@@ -21042,6 +21042,32 @@ export function App({
       Boolean(resolveAutofixWorkspaceCwd(workspaceCwd)),
     [resolveAutofixWorkspaceCwd],
   );
+  const autofixCloneRootForCwd = useCallback(
+    (workspaceCwd?: string): string | undefined => {
+      const targetCwd = resolveAutofixWorkspaceCwd(workspaceCwd);
+      if (!targetCwd) return undefined;
+      const idx = autofixPrOperableWorkspaces.findIndex(
+        (ws) => ws.cwd === targetCwd,
+      );
+      const id =
+        idx >= 0
+          ? autofixPrWatchWorkspaceIds[idx]
+          : targetCwd === workspace.capabilities?.workspaceCwd
+            ? undefined
+            : null;
+      if (id === null) return undefined;
+      const key = autofixPrWatchesKey(id);
+      const list = sharedAutofixPrWatches.lists.get(key);
+      return list ? (list.root ?? key) : undefined;
+    },
+    [
+      autofixPrOperableWorkspaces,
+      autofixPrWatchWorkspaceIds,
+      resolveAutofixWorkspaceCwd,
+      sharedAutofixPrWatches.lists,
+      workspace.capabilities?.workspaceCwd,
+    ],
+  );
   const isAutofixWatchStateReadyForWorkspace = useCallback(
     (workspaceCwd?: string): boolean => {
       if (!sharedAutofixPrWatches.loaded) return false;
@@ -21104,7 +21130,9 @@ export function App({
         }
         if (prevBound.timer !== undefined) clearTimeout(prevBound.timer);
         pendingBoundRunRef.current = null;
-        prevBound.reject(new Error('superseded by another run'));
+        // Same narrow drop tag as runTaskManually: a new-session start can
+        // supersede a waiting in-session start, which must stay quiet too.
+        prevBound.reject(createScheduledTaskDrop('superseded by another run'));
       }
       const startAttempt = ++autofixNewSessionAttemptRef.current;
       const prevNew = pendingNewSessionRunRef.current;
@@ -21192,7 +21220,10 @@ export function App({
           request.workspaceCwd,
         );
       } catch (error) {
-        if (isScheduledTaskCancellation(error)) return;
+        // Only a deliberate drop of this attempt is silent. A refusal of the
+        // click just made — notably "already dispatching" — starts nothing and
+        // must still be reported.
+        if (isScheduledTaskDrop(error)) return;
         reportError(error, t('autofixPrWatches.startFailed'));
       }
     },
@@ -21268,12 +21299,14 @@ export function App({
             reload: sharedAutofixPrWatches.reload,
             isWatchStateReady: isAutofixWatchStateReadyForWorkspace,
             canStartInWorkspace: canStartAutofixInWorkspace,
+            cloneRootForCwd: autofixCloneRootForCwd,
             startInNewSession: startAutofixPrFromAction,
             startInSession: startAutofixPrInSession,
             openWatch: openAutofixPrWatch,
           }
         : null,
     [
+      autofixCloneRootForCwd,
       autofixPrEnabled,
       autofixPrWatchIndex,
       canStartAutofixInWorkspace,

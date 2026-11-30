@@ -9,7 +9,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonChannelDelivery } from '@qwen-code/sdk/daemon';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { createScheduledTaskCancellation } from '../../utils/scheduledTaskManualRun';
+import {
+  createScheduledTaskCancellation,
+  createScheduledTaskDrop,
+} from '../../utils/scheduledTaskManualRun';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -3300,6 +3303,13 @@ describe('ScheduledTasksDialog autofix-pr watches', () => {
       expectError: false,
     },
     {
+      // A dropped stop never delivered `/autofix-pr stop`, so the watch keeps
+      // firing. Silence here would leave the user believing it stopped.
+      label: 'deliberate drop of the waiting stop',
+      error: createScheduledTaskDrop('superseded by another run'),
+      expectError: true,
+    },
+    {
       label: 'transport error',
       error: new Error('network down'),
       expectError: true,
@@ -4516,6 +4526,7 @@ describe('ScheduledTasksDialog Channel delivery', () => {
                 loaded: true,
                 reload,
                 canStartInWorkspace: () => true,
+                cloneRootForCwd: (cwd?: string) => cwd,
                 startInNewSession: vi.fn().mockResolvedValue(undefined),
                 startInSession: vi.fn().mockResolvedValue(undefined),
                 openWatch: vi.fn().mockResolvedValue(undefined),

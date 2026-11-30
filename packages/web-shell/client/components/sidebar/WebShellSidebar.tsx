@@ -6150,12 +6150,24 @@ export function WebShellSidebar({
           if (entry && (entry.phase === 'merged' || entry.phase === 'closed')) {
             return [];
           }
-          // Watch state is clone-scoped, so only a session in the watch's own
-          // clone can resume or restart it. Those items would silently no-op
-          // here; the PR watches page owns watches from other workspaces.
-          const watchCwd = entry ? nonEmptyCwd(entry.workspaceCwd) : undefined;
-          if (watchCwd !== undefined && watchCwd !== sessionTargetCwd) {
-            return [];
+          // Watch state is reachable from every linked checkout of a clone, so
+          // the scope test compares clone identities — `entry.workspaceCwd` is
+          // only the first-seen representative of its clone. A watch in another
+          // clone would silently no-op here; the PR watches page owns those.
+          if (entry) {
+            const watchCwd = nonEmptyCwd(entry.workspaceCwd);
+            const sameCheckout =
+              watchCwd !== undefined && watchCwd === sessionTargetCwd;
+            if (!sameCheckout) {
+              const sessionCloneRoot =
+                autofixPrCtx.cloneRootForCwd(sessionTargetCwd);
+              if (
+                sessionCloneRoot === undefined ||
+                sessionCloneRoot !== entry.cloneRoot
+              ) {
+                return [];
+              }
+            }
           }
           if (
             !entry &&

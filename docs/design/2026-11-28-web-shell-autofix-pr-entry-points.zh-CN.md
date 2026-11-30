@@ -28,7 +28,8 @@ Web Shell 已经具备 `/autofix-pr` 的监视状态展示能力（`GET /autofix
 - `canStartInWorkspace(workspaceCwd)`：校验工作区信任状态与 `lockedWorkspaceCwd` 范围。
 - `isWatchStateReady(workspaceCwd)`：仅在监视状态无错误加载完成（且目标工作区列表已落盘）后，才对未监视 PR 露出「自动修复」启动按钮。
 - `startInNewSession({ prompt, workspaceCwd, sessionTitle })`：在目标工作区创建独立会话，待空草稿状态提交渲染后自动提交 `/autofix-pr` 指令，按写入时的对象身份而非显示名字符串在超时、被取代、中止或卸载路径上清除 `pendingManualTitleRef`，主动取代/卸载使用 `AbortError`（UI 边界静默不弹报错），超时文案走本地化翻译。
-- `startInSession({ prompt, sessionId, workspaceCwd })`：加载一个既有会话，并经共享的手动运行闩锁把 `/autofix-pr` 指令投递进去，使修复发生在该对话已经所在的检出里。有意丢弃（新的绑定运行取代仍在等待的旧运行、目标被替换）统一使用带标记的 scheduled-task 取消并静默返回；真正的失败才上报。
+- `startInSession({ prompt, sessionId, workspaceCwd })`：加载一个既有会话，并经共享的手动运行闩锁把 `/autofix-pr` 指令投递进去，使修复发生在该对话已经所在的检出里。只有「本次尝试被有意丢弃」——等待期间被更新的绑定运行取代——才带窄口径的丢弃标记并静默返回。其余一律上报，包括「已有运行正在投递」这条拒绝：它什么都没启动，不能看起来像成功。停止与重启调用方则相反：被丢弃的停止从未送达 daemon，因此它们上报该丢弃而不是吞掉。
+- `cloneRootForCwd(workspaceCwd)`：该工作区所属的克隆身份，与 `IndexedAutofixPrWatch.cloneRoot` 同口径。范围判定比较克隆而非 cwd——索引每个克隆只保留首个出现的 cwd，而监视状态从该克隆的任一关联检出都可达。
 - `openWatch(entry)`：在各可操作工作区的定时任务中定位该监视的宿主会话并直接跳转；若该监视由外部 CLI 终端持有，则回退打开「PR 监视」页面。
 
 `indexAutofixPrWatches` 对共享同一克隆 `root` 的多个关联 worktree 去重，将 PR 级终态（`merged` / `closed`）排在所有单克隆活动态之上（任一克隆观测到终态即归零活跃与 `needsHuman` 计数），并在仍活跃时跨独立克隆累计 `needsHumanCount` 与 `activeCloneCount`。`AutofixPrWatchesDialog` 与 `ScheduledTasksDialog` 处于 `AutofixPrContext` 内时均复用共享监视状态（消除重复 15 秒轮询），在独立渲染或单元测试场景下保留本地 `useAutofixPrWatches` 回退。

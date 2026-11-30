@@ -13,6 +13,7 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { isScheduledTaskDrop } from '../../utils/scheduledTaskManualRun';
 import {
   autofixPrWatchesKey,
   useAutofixPrWatches,
@@ -246,7 +247,15 @@ export function AutofixPrWatchesDialog({
       try {
         await work();
       } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
+        // A dropped row action never reached the daemon; report it so the user
+        // is not left believing the stop or restart took effect.
+        if (
+          !isScheduledTaskDrop(err) &&
+          err instanceof DOMException &&
+          err.name === 'AbortError'
+        ) {
+          return;
+        }
         onError(err, fallbackError);
       } finally {
         if (mountedRef.current) setBusyRow(null);

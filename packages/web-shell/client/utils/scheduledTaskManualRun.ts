@@ -19,6 +19,7 @@ export type ScheduledTaskRunPrompt = (
 ) => void | Promise<void>;
 
 const cancellationReason = 'scheduled_task_target_replacement';
+const dropReason = 'scheduled_task_run_dropped';
 
 export function createScheduledTaskCancellation(message: string): DOMException {
   return Object.assign(new DOMException(message, 'AbortError'), {
@@ -26,11 +27,30 @@ export function createScheduledTaskCancellation(message: string): DOMException {
   });
 }
 
+/**
+ * A deliberate drop of an older waiting run, as opposed to a refusal of the
+ * run just requested. Callers that only want to stay quiet about their own
+ * superseded attempt match this narrower tag; a refusal must still be reported.
+ */
+export function createScheduledTaskDrop(message: string): DOMException {
+  return Object.assign(new DOMException(message, 'AbortError'), {
+    reason: dropReason,
+  });
+}
+
 export function isScheduledTaskCancellation(error: unknown): boolean {
   return (
     error instanceof DOMException &&
     'reason' in error &&
-    error.reason === cancellationReason
+    (error.reason === cancellationReason || error.reason === dropReason)
+  );
+}
+
+export function isScheduledTaskDrop(error: unknown): boolean {
+  return (
+    error instanceof DOMException &&
+    'reason' in error &&
+    error.reason === dropReason
   );
 }
 

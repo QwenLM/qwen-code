@@ -2,8 +2,35 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DaemonScheduledTask } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   createScheduledTaskCancellation,
+  createScheduledTaskDrop,
+  isScheduledTaskCancellation,
+  isScheduledTaskDrop,
   runScheduledTaskManually,
 } from './scheduledTaskManualRun';
+
+describe('deliberate drop vs refusal taxonomy', () => {
+  it('keeps a drop inside the cancellation family but distinguishable from a refusal', () => {
+    const drop = createScheduledTaskDrop('superseded by another run');
+    const refusal = createScheduledTaskCancellation(
+      'Another scheduled run is already dispatching',
+    );
+
+    // Existing consumers silence the whole family, so a drop must stay in it.
+    expect(isScheduledTaskCancellation(drop)).toBe(true);
+    expect(isScheduledTaskCancellation(refusal)).toBe(true);
+
+    // The in-session start silences only its own drop: a refusal of the click
+    // just made starts nothing and must still be reported.
+    expect(isScheduledTaskDrop(drop)).toBe(true);
+    expect(isScheduledTaskDrop(refusal)).toBe(false);
+    expect(isScheduledTaskDrop(new Error('superseded by another run'))).toBe(
+      false,
+    );
+    expect(isScheduledTaskDrop(new DOMException('cleared', 'AbortError'))).toBe(
+      false,
+    );
+  });
+});
 
 function makeTask(
   overrides: Partial<DaemonScheduledTask> = {},

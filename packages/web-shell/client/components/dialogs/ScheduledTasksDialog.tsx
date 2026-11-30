@@ -42,6 +42,7 @@ import type {
 import { sanitizeDisplayText } from '../../hooks/useAtMentionMenu';
 import {
   isScheduledTaskCancellation,
+  isScheduledTaskDrop,
   runScheduledTaskManually,
 } from '../../utils/scheduledTaskManualRun';
 import { useI18n } from '../../i18n';
@@ -1555,10 +1556,13 @@ export function ScheduledTasksDialog({
       try {
         await onRunPrompt(stopCommand(watch), sessionId, ...inWorkspace(task));
       } catch (err) {
+        // A dropped stop never delivered `/autofix-pr stop`, so the watch keeps
+        // firing: report it rather than swallowing the drop like a start does.
         if (
-          isScheduledTaskCancellation(err) ||
-          (err instanceof DOMException && err.name === 'AbortError') ||
-          (err instanceof Error && err.name === 'AbortError')
+          !isScheduledTaskDrop(err) &&
+          (isScheduledTaskCancellation(err) ||
+            (err instanceof DOMException && err.name === 'AbortError') ||
+            (err instanceof Error && err.name === 'AbortError'))
         ) {
           return;
         }

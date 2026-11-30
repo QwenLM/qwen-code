@@ -658,6 +658,7 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
+      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession,
       startInSession,
       openWatch,
@@ -774,6 +775,7 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
+      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
       startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),
@@ -942,6 +944,7 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: (cwd) => cwd === '/tmp/project',
+      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession,
       startInSession,
       openWatch: vi.fn().mockResolvedValue(undefined),
@@ -991,6 +994,7 @@ describe('WebShellSidebar bind PR', () => {
         watchIndex: new Map(),
         loaded: false,
         canStartInWorkspace: () => true,
+        cloneRootForCwd: (cwd?: string) => cwd,
       },
     });
     await flushSidebar();
@@ -1049,6 +1053,7 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
+      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession,
       startInSession,
       openWatch: vi.fn().mockResolvedValue(undefined),
@@ -1133,6 +1138,7 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
+      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession,
       startInSession,
       openWatch: vi.fn().mockResolvedValue(undefined),
@@ -1164,6 +1170,83 @@ describe('WebShellSidebar bind PR', () => {
     expect(startInNewSession).not.toHaveBeenCalled();
   });
 
+  it('keeps the items for a session in a sibling checkout of the watch clone, since watch state is clone-wide', async () => {
+    const startInSession = vi.fn().mockResolvedValue(undefined);
+    // One clone, two registered workspaces. The index dedupes on `root` and
+    // keeps only the first-seen cwd, so the session sits in the non-representative
+    // checkout while the watch is still reachable from it.
+    const watch = {
+      pr: 208,
+      repo: 'o/r',
+      host: 'github.com',
+      url: 'https://github.com/o/r/pull/208',
+      headRefName: 'feat/sibling',
+      headSha: 'c'.repeat(40),
+      pushes: 1,
+      maxPushes: 10,
+      session: 'sibling-owner',
+      preparedAt: null,
+      lastCheck: null,
+      checkedRecently: false,
+      lastRound: null,
+      stopped: null,
+      inPlace: true,
+      watch: null,
+      ended: { at: '2026-01-01T00:00:00.000Z', reason: 'stopped' },
+      needsHuman: [],
+      worktreeExists: false,
+      fix: null,
+    };
+    const lists = new Map([
+      ['main', { available: true, root: '/repo', watches: [watch] }],
+      ['feature', { available: true, root: '/repo', watches: [watch] }],
+    ]);
+    const cwdByKey = new Map([
+      ['main', '/repo'],
+      ['feature', '/repo-feature'],
+    ]);
+    const ctx: AutofixPrContextValue = {
+      watchIndex: indexAutofixPrWatches(lists, cwdByKey),
+      lists,
+      error: null,
+      loaded: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+      canStartInWorkspace: () => true,
+      cloneRootForCwd: (cwd?: string) =>
+        cwd === '/repo' || cwd === '/repo-feature' ? '/repo' : undefined,
+      startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession,
+      openWatch: vi.fn().mockResolvedValue(undefined),
+    };
+
+    active.sessions = [
+      makeSession('s-sibling', {
+        workspaceCwd: '/repo-feature',
+        prs: [
+          {
+            number: 208,
+            url: 'https://github.com/o/r/pull/208',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar({ autofixCtx: ctx });
+    await flushSidebar();
+
+    const menu = await openSessionMenu();
+    const item = menuItem(menu, 'Autofix PR #208 in this session');
+    expect(item).not.toBeUndefined();
+    act(() => click(item!));
+    await flushSidebar();
+    expect(startInSession).toHaveBeenCalledWith({
+      prompt: '/autofix-pr https://github.com/o/r/pull/208 --in-place --watch',
+      sessionId: 's-sibling',
+      workspaceCwd: '/repo-feature',
+    });
+  });
+
   it('offers no autofix item on an archived session row, whose load the daemon refuses', async () => {
     const startInSession = vi.fn().mockResolvedValue(undefined);
     const lists = new Map([['', { available: true, watches: [] }]]);
@@ -1174,6 +1257,7 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
+      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
       startInSession,
       openWatch: vi.fn().mockResolvedValue(undefined),
@@ -1213,6 +1297,7 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => false,
+      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
       startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),
@@ -1348,6 +1433,7 @@ describe('WebShellSidebar bind PR', () => {
       loaded: true,
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
+      cloneRootForCwd: (cwd?: string) => cwd,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
       startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),
