@@ -2948,6 +2948,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'language.invalid': '語言無效。可用值：en, zh-CN, zh-TW, ru',
   'language.options': '可用選項：',
   'language.set': '設定 UI 語言',
+  'language.outputBusy': '工作階段忙碌時無法修改輸出語言，請在閒置後重試。',
+  'language.outputGoalBlocked':
+    'Goal 正在佔用會話或狀態仍在載入，暫時無法修改輸出語言。',
   'language.refreshFailed': 'UI 語言已儲存，但未能完全生效。',
   'language.usage':
     '用法：/language ui [en|zh-CN|zh-TW|ru] [--project|--global] | output <language>',
@@ -6079,9 +6082,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.description.ui.showStatusInTitle':
     '在終端視窗標題中顯示 Qwen Code 會話名稱和狀態。',
   'settings.label.ui.showResponseTokensPerSecond': '顯示回覆 Tokens/秒',
-  'settings.label.ui.accessibility.enableLoadingPhrases': '啟用載入文案',
-  'settings.description.ui.accessibility.enableLoadingPhrases':
-    '顯示輪換載入文案。關閉後隱藏內建及宿主提供的文案。',
   'settings.description.ui.showResponseTokensPerSecond':
     '模型流式輸出時，在回覆 token 計數旁顯示實時的 tokens/秒估值。下個會話生效。',
   'settings.label.ui.showToolCallDetails': '顯示工具呼叫詳情',

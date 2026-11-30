@@ -2790,6 +2790,8 @@ export function createServeApp(
         token: opts.token!,
         contract: { ...hostedHarness, instanceId },
         freeSlots: ordinary.freeColdOpenSlots,
+        owns: ordinary.owns,
+        stopWriterRenewal: ordinary.stopWriterRenewal,
       });
       stopHostedWorkPoll = stop;
       // A runtime app disposed without its app drain stops here.

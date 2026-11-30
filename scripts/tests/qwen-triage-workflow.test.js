@@ -2375,14 +2375,21 @@ describe('qwen-triage verify workflow', () => {
         )?.[1]
         ?.replace(/^ {10}/gm, '');
       expect(snippet).toBeTruthy();
-      // Only a run pays for it: after every exit that skips.
+      // Only a run pays for it: after every pre-registration exit that skips
+      // (the status-comment registration and the post-registration Dekker
+      // re-check below both run AFTER the cutoff, so their skips do not count).
+      const beforeDekker = resolveStep.slice(
+        0,
+        resolveStep.indexOf('# Status comment with the live run link'),
+      );
+      expect(beforeDekker.length).toBeGreaterThan(0);
       const at = resolveStep.indexOf(snippet.split('\n')[0]);
       expect(at).toBeLessThan(
         resolveStep.lastIndexOf('echo "decision=run" >> "$GITHUB_OUTPUT"'),
       );
       for (const exit of ['echo "decision=skip"', 'echo "decision=na"']) {
-        expect(resolveStep.lastIndexOf(exit)).toBeGreaterThan(0);
-        expect(at).toBeGreaterThan(resolveStep.lastIndexOf(exit));
+        expect(beforeDekker.lastIndexOf(exit)).toBeGreaterThan(0);
+        expect(at).toBeGreaterThan(beforeDekker.lastIndexOf(exit));
       }
       const { commentsFile, ...harness } = makeGhHarness('history-since');
       try {
@@ -4198,6 +4205,7 @@ describe('qwen-triage verify hardening', () => {
         '  *"--json state,isDraft,mergeable"*)',
 
         '    echo \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE"}\' ;;',
+        '  *"--json state --jq .state") echo OPEN ;;',
         '  *pulls/*/files*) echo packages/core/src/x.ts ;;',
         '  *"pr diff"*) cat "$GH_STUB_DIFF" ;;',
         '  *"--json number,title"*)',
@@ -5288,7 +5296,9 @@ describe('qwen-triage verify hardening round 2', () => {
     // The list arrives through a FILE, not argv: Linux caps a single
     // argument at 128 KB (MAX_ARG_STRLEN), so the 60k-entry case below
     // spawns fine on macOS and fails with E2BIG on CI.
-    const classifier = `set -uo pipefail\nfiles="$(cat "$1")"\n${full
+    // `docs_paths` is the docs-only view (new + previous names); `files` stays
+    // the new-tree view the java gate reads. A plain fixture list feeds both.
+    const classifier = `set -uo pipefail\nfiles="$(cat "$1")"\ndocs_paths="$files"\n${full
       .slice(start, end)
       .replace(/echo "::notice::[^\n]*\n/g, '')
       .replace(/echo "verdict=n\/a" >> "\$GITHUB_OUTPUT"/, 'echo NA')
@@ -10373,6 +10383,7 @@ describe('qwen-triage verify publish fidelity', () => {
           '  *"--method PATCH"*) echo "PATCH $*" >> "$CALLS" ;;',
           '  *"--jq .body") echo "SNAP $*" >> "$CALLS"; echo previous ;;',
           '  *"/issues/7999/comments -f body="*) echo "POST $*" >> "$CALLS" ;;',
+          '  *"--json state --jq .state") echo OPEN ;;',
           '  *) echo "UNEXPECTED $*" >> "$CALLS"; exit 1 ;;',
           'esac',
         ].join('\n'),
@@ -11374,19 +11385,19 @@ describe('qwen-triage verify round-3 hardening', () => {
   // `runuser` is stubbed to drop its own arguments and exec the rest (which
   // keeps the genuine `env -u ...` stripping in the path under test),
   // `chown` and `curl` are no-ops, and `npm` fails a set number of times.
-  const runPrepare = (jobName, { failures, resultsDir }) => {
+  // Shared scaffold for executing the real `Install and build PR app` step:
+  // writes the `runuser`/`chown`/`curl` stubs and runs `bash -c` against an
+  // isolated temp dir with `QWEN_SKIP_PREPARE` stripped from the inherited
+  // env so callers supply only their own `corepack`/`npm` stubs and fixtures.
+  const runPrepareScaffold = (jobName, resultsDir, setup) => {
     const script = stepIn(jobName, 'Install and build PR app')
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
-    expect(script).toBeTruthy();
-    const dir = mkdtempSync(join(tmpdir(), 'prepare-retry-'));
+    expect(script, jobName).toBeTruthy();
+    const dir = mkdtempSync(join(tmpdir(), 'prepare-step-'));
     try {
       const work = join(dir, 'work');
-      // Stands in for what a failed attempt leaves behind: the retry must
-      // clear it, since pnpm install (unlike npm ci) keeps node_modules.
-      mkdirSync(join(work, 'node_modules', 'stale'), { recursive: true });
-      const calls = join(dir, 'install-calls');
-      writeFileSync(calls, '');
+      mkdirSync(work, { recursive: true });
       writeFileSync(
         join(dir, 'runuser'),
         [
@@ -11397,6 +11408,48 @@ describe('qwen-triage verify round-3 hardening', () => {
         ].join('\n'),
         { mode: 0o755 },
       );
+      for (const noop of ['chown', 'curl']) {
+        writeFileSync(join(dir, noop), '#!/usr/bin/env bash\nexit 0\n', {
+          mode: 0o755,
+        });
+      }
+      const { extraEnv = {}, readExtra } = setup({ dir, work });
+      const out = join(dir, 'step-output');
+      writeFileSync(out, '');
+      const baseEnv = { ...process.env };
+      delete baseEnv.QWEN_SKIP_PREPARE;
+      const res = spawnSync('bash', ['-c', script], {
+        cwd: work,
+        encoding: 'utf8',
+        env: {
+          ...baseEnv,
+          PATH: `${dir}:${process.env.PATH}`,
+          RUNNER_TEMP: dir,
+          GITHUB_WORKSPACE: work,
+          GITHUB_OUTPUT: out,
+          GITHUB_STEP_SUMMARY: '/dev/null',
+          ...extraEnv,
+        },
+      });
+      return {
+        status: res.status,
+        stderr: res.stderr,
+        output: readFileSync(out, 'utf8'),
+        log: readFileSync(join(dir, resultsDir, 'prepare.log'), 'utf8'),
+        ...(readExtra ? readExtra() : {}),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const runPrepare = (jobName, { failures, resultsDir }) =>
+    runPrepareScaffold(jobName, resultsDir, ({ dir, work }) => {
+      // Stands in for what a failed attempt leaves behind: the retry must
+      // clear it, since pnpm install (unlike npm ci) keeps node_modules.
+      mkdirSync(join(work, 'node_modules', 'stale'), { recursive: true });
+      const calls = join(dir, 'install-calls');
+      writeFileSync(calls, '');
       writeFileSync(
         join(dir, 'corepack'),
         [
@@ -11418,41 +11471,19 @@ describe('qwen-triage verify round-3 hardening', () => {
       writeFileSync(join(dir, 'npm'), '#!/usr/bin/env bash\nexit 0\n', {
         mode: 0o755,
       });
-      for (const noop of ['chown', 'curl']) {
-        writeFileSync(join(dir, noop), '#!/usr/bin/env bash\nexit 0\n', {
-          mode: 0o755,
-        });
-      }
-      const out = join(dir, 'step-output');
-      writeFileSync(out, '');
-      const res = spawnSync('bash', ['-c', script], {
-        cwd: work,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          PATH: `${dir}:${process.env.PATH}`,
+      return {
+        extraEnv: {
           INSTALL_CALLS: calls,
           INSTALL_FAILURES: String(failures),
-          RUNNER_TEMP: dir,
-          GITHUB_WORKSPACE: work,
-          GITHUB_OUTPUT: out,
-          GITHUB_STEP_SUMMARY: '/dev/null',
         },
-      });
-      return {
-        status: res.status,
-        stderr: res.stderr,
-        output: readFileSync(out, 'utf8'),
-        attempts: readFileSync(calls, 'utf8').trim()
-          ? readFileSync(calls, 'utf8').trim().split('\n').length
-          : 0,
-        log: readFileSync(join(dir, resultsDir, 'prepare.log'), 'utf8'),
-        staleLeft: existsSync(join(work, 'node_modules', 'stale')),
+        readExtra: () => ({
+          attempts: readFileSync(calls, 'utf8').trim()
+            ? readFileSync(calls, 'utf8').trim().split('\n').length
+            : 0,
+          staleLeft: existsSync(join(work, 'node_modules', 'stale')),
+        }),
       };
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  };
+    });
 
   for (const [jobName, resultsDir] of [
     ['verify', 'verify-results'],
@@ -11499,6 +11530,123 @@ describe('qwen-triage verify round-3 hardening', () => {
       expect(build).not.toContain('while :;');
       expect(build).not.toContain('build_attempt');
     }
+  });
+
+  // Skipping scripts/prepare.js during `pnpm install` is load-bearing in BOTH
+  // lanes: without QWEN_SKIP_PREPARE=1, `pnpm install` invokes prepare.js
+  // which runs a full `npm run build` + `npm run bundle`, and then the step
+  // runs a SECOND full `npm run build` (~22-25m observed on hz14-hz16). Worse,
+  // a deterministic compile error fails inside `pnpm install`, triggering the
+  // ETXTBSY retry loop (wiping node_modules and compiling twice) and reporting
+  // `failure_phase=install` instead of `build`.
+  //
+  // The stub mirrors scripts/prepare.js: when `corepack pnpm install` runs
+  // without QWEN_SKIP_PREPARE=1/true, it invokes `npm run build` itself. The
+  // test deliberately does NOT inject QWEN_SKIP_PREPARE into the outer shell,
+  // so both the step `env:` declaration AND the explicit inline assignment on
+  // `pnpm install` are witnessed independently.
+  it('skips prepare build during pnpm install so build runs once and misattribution cannot happen', () => {
+    const parsed = parse(workflow);
+    for (const [jobName, resultsDir] of [
+      ['verify', 'verify-results'],
+      ['tmux-testing', 'tmux-results'],
+    ]) {
+      const prepareStep = parsed.jobs[jobName].steps.find(
+        (s) => s.name === 'Install and build PR app',
+      );
+      expect(prepareStep.env?.QWEN_SKIP_PREPARE, jobName).toBe('1');
+
+      const runWithPrepareModel = ({ buildFail }) => {
+        const res = runPrepareScaffold(jobName, resultsDir, ({ dir }) => {
+          const installLog = join(dir, 'install-calls');
+          const buildLog = join(dir, 'build-calls');
+          writeFileSync(installLog, '');
+          writeFileSync(buildLog, '');
+          writeFileSync(
+            join(dir, 'npm'),
+            [
+              '#!/usr/bin/env bash',
+              'if [ "$1 $2" = "run build" ]; then',
+              '  printf "build\\n" >> "$BUILD_CALLS"',
+              '  if [ "${STUB_BUILD_FAIL:-0}" = "1" ]; then exit 1; fi',
+              'fi',
+              'exit 0',
+            ].join('\n'),
+            { mode: 0o755 },
+          );
+          // Mirrors scripts/prepare.js: runs `npm run build` during install
+          // whenever QWEN_SKIP_PREPARE is not '1' or 'true'.
+          writeFileSync(
+            join(dir, 'corepack'),
+            [
+              '#!/usr/bin/env bash',
+              'if [ "$1 $2" = "pnpm install" ]; then',
+              '  printf "install\\n" >> "$INSTALL_CALLS"',
+              "  skip=\"$(printf '%s' \"${QWEN_SKIP_PREPARE:-}\" | tr '[:upper:]' '[:lower:]')\"",
+              '  if [ "$skip" != "1" ] && [ "$skip" != "true" ]; then',
+              '    npm run build || exit $?',
+              '  fi',
+              'fi',
+              'exit 0',
+            ].join('\n'),
+            { mode: 0o755 },
+          );
+          const count = (p) => {
+            const t = readFileSync(p, 'utf8').trim();
+            return t ? t.split('\n').length : 0;
+          };
+          return {
+            extraEnv: {
+              INSTALL_CALLS: installLog,
+              BUILD_CALLS: buildLog,
+              STUB_BUILD_FAIL: buildFail ? '1' : '0',
+            },
+            readExtra: () => ({
+              installs: count(installLog),
+              builds: count(buildLog),
+            }),
+          };
+        });
+        expect(res.status, `${jobName}: ${res.stderr}`).toBe(0);
+        return res;
+      };
+
+      // Healthy PR: install runs once, build runs ONCE (not twice).
+      const ok = runWithPrepareModel({ buildFail: false });
+      expect(ok.installs, `${jobName} healthy installs`).toBe(1);
+      expect(ok.builds, `${jobName} healthy builds`).toBe(1);
+      expect(ok.output, `${jobName} healthy verdict`).not.toContain('verdict=');
+
+      // Deterministic compile error: must NOT trigger the install retry loop,
+      // must compile only once, and must attribute failure_phase=build.
+      const brokenBuild = runWithPrepareModel({ buildFail: true });
+      expect(brokenBuild.installs, `${jobName} compile-err installs`).toBe(1);
+      expect(brokenBuild.builds, `${jobName} compile-err builds`).toBe(1);
+      expect(brokenBuild.output, `${jobName} compile-err verdict`).toContain(
+        'verdict=fail',
+      );
+      expect(brokenBuild.output, `${jobName} compile-err phase`).toContain(
+        'failure_phase=build',
+      );
+      expect(brokenBuild.output, `${jobName} compile-err phase`).not.toContain(
+        'failure_phase=install',
+      );
+      expect(brokenBuild.log, `${jobName} compile-err log`).not.toContain(
+        'retrying once',
+      );
+    }
+
+    // Skipping prepare also skips `npm run bundle`, so a fresh runner does not
+    // have `dist/cli.js`. The tmux skill must tell agents to run `npm run
+    // bundle` before launching `node dist/cli.js`.
+    const tmuxSkill = readFileSync(
+      '.qwen/skills/tmux-real-user-testing/SKILL.md',
+      'utf8',
+    );
+    const bundleIdx = tmuxSkill.indexOf('npm run bundle');
+    const cliBundleIdx = tmuxSkill.indexOf('node dist/cli.js');
+    expect(bundleIdx).toBeGreaterThan(-1);
+    expect(cliBundleIdx).toBeGreaterThan(bundleIdx);
   });
 
   // The verify comment's retry clause is rendered for real by the publish
@@ -12316,6 +12464,43 @@ describe('qwen-triage pnpm store producer', () => {
     for (const jobName of ['verify', 'tmux-testing']) {
       expect(stepIn(jobName, 'Restore pnpm store')).toContain(
         `actions/cache/restore@${sha}`,
+      );
+    }
+  });
+
+  it('re-seeds on a schedule and skips install/save when the cache entry is still present', () => {
+    const parsed = parse(cacheProducerWorkflow);
+    expect(parsed.on.schedule).toEqual([{ cron: '17 */6 * * *' }]);
+    expect(parsed.concurrency?.group).toBe('pnpm-store-producer');
+    expect(parsed.concurrency?.['cancel-in-progress']).toBe(false);
+
+    const steps = parsed.jobs.save.steps;
+    const lookupIdx = steps.findIndex((s) => s.id === 'lookup');
+    const populateIdx = steps.findIndex(
+      (s) => s.name === 'Populate pnpm store',
+    );
+    const saveIdx = steps.findIndex((s) =>
+      s.uses?.startsWith('actions/cache/save@'),
+    );
+    expect(lookupIdx).toBeGreaterThan(-1);
+    expect(lookupIdx).toBeLessThan(populateIdx);
+    const lookup = steps[lookupIdx];
+    const save = steps[saveIdx];
+    expect(lookup.uses).toBe(
+      'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
+    );
+    expect(lookup['continue-on-error']).toBe(true);
+    expect(lookup.with['lookup-only']).toBe(true);
+    expect(lookup.with.path).toBe(save.with.path);
+    expect(lookup.with.key).toBe(save.with.key);
+    for (const name of [
+      'Isolate the corepack cache',
+      'Populate pnpm store',
+      'Save pnpm store',
+    ]) {
+      const stepDef = steps.find((s) => s.name === name);
+      expect(stepDef?.if, name).toBe(
+        "steps.lookup.outputs.cache-hit != 'true'",
       );
     }
   });
@@ -13358,6 +13543,7 @@ describe('qwen-triage automatic verify on push', () => {
           'case "$*" in',
           '  *"--json state,isDraft,mergeable"*)',
           '    printf \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s"}\\n\' "$STUB_HEAD" ;;',
+          '  *"--json state --jq .state") echo OPEN ;;',
           '  *pulls/*/files*) echo packages/core/src/x.ts ;;',
           '  *"--json number,title"*)',
           '    printf \'{"headRefOid":"%s","author":{"login":"maintainer"}}\' "$STUB_HEAD" ;;',
@@ -14039,6 +14225,7 @@ describe('qwen-triage automatic verify on push', () => {
           '    printf \'%s\\n\' "${STUB_PERM:-write}"; exit 0 ;;',
           '  *"--json state,isDraft,mergeable"*)',
           '    printf \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s"}\\n\' "$STUB_HEAD"; exit 0 ;;',
+          '  *"--json state --jq .state") echo OPEN; exit 0 ;;',
           '  *pulls/*/files*) echo packages/core/src/x.ts; exit 0 ;;',
           '  *"--json number,title"*)',
           '    printf \'{"headRefOid":"%s","author":{"login":"maintainer"}}\' "$STUB_HEAD"; exit 0 ;;',
@@ -14200,4 +14387,383 @@ describe('qwen-triage automatic verify on push', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // Pre-screening docs/assets-only PRs inside `authorize` avoids spawning a
+  // verify container + ubuntu-latest publish-verify job just to exit silently.
+  // Its regexes must stay byte-identical to verify's Resolve PR step, and any
+  // API error or 3,000-file truncation must fail open to the verify lane.
+  it('pre-screens docs-only PRs in authorize with rules identical to Resolve PR', () => {
+    const authScript = step('Check principal write permission')
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    expect(authScript && resolveScript).toBeTruthy();
+
+    // Pin rule parity between authorize and verify/Resolve PR.
+    const extractRules = (src) => ({
+      behavioral: src.match(/grep -qE '([^']+)'/)?.[1],
+      inert: src.match(/grep -qvE '([^']+)'/)?.[1],
+    });
+    const authRules = extractRules(authScript);
+    const resolveRules = extractRules(resolveScript);
+    expect(authRules.behavioral).toBeTruthy();
+    expect(authRules.inert).toBeTruthy();
+    expect(authRules).toEqual(resolveRules);
+    // Bound the optional pre-screen well below authorize's 5-minute job timeout.
+    expect(authScript).toContain(
+      'timeout --kill-after=5s "${DOCS_PRESCREEN_TIMEOUT:-30s}" gh api',
+    );
+    // The listing must stay complete: a capped list must never decide.
+    expect(authScript).toContain('/files" --paginate');
+
+    const dir = mkdtempSync(join(tmpdir(), 'verify-auth-docs-'));
+    try {
+      // Fallback `timeout` shim appended to the END of PATH so Linux CI uses
+      // real GNU timeout while macOS dev runs still exercise timeout kill -> 124.
+      const shimDir = join(dir, 'shim');
+      mkdirSync(shimDir, { recursive: true });
+      writeFileSync(
+        join(shimDir, 'timeout'),
+        [
+          `#!${process.execPath}`,
+          "const { spawn } = require('node:child_process');",
+          'const args = process.argv.slice(2);',
+          'let i = 0;',
+          "while (i < args.length && args[i].startsWith('-')) {",
+          "  if (args[i] === '-k' || args[i] === '--kill-after') i += 2;",
+          '  else i += 1;',
+          '}',
+          'const raw = args[i++] || "30s";',
+          'const m = /^(\\d+(?:\\.\\d+)?)(s|m)?$/.exec(raw);',
+          'const ms = m ? Number(m[1]) * (m[2] === "m" ? 60000 : 1000) : 30000;',
+          'const child = spawn(args[i], args.slice(i + 1), { stdio: "inherit", detached: true });',
+          'let timedOut = false;',
+          'const timer = setTimeout(() => {',
+          '  timedOut = true;',
+          '  try { process.kill(-child.pid, "SIGKILL"); } catch {}',
+          '}, ms);',
+          'child.on("exit", (code) => {',
+          '  clearTimeout(timer);',
+          '  process.exit(timedOut ? 124 : (code ?? 1));',
+          '});',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+
+      const filesOut = join(dir, 'files.txt');
+      writeFileSync(
+        join(dir, 'gh'),
+        [
+          '#!/usr/bin/env bash',
+          'case "$*" in',
+          '  *collaborators/*) echo write; exit 0 ;;',
+          '  *pulls/*/files*)',
+          '    if [ -n "${STUB_FILES_SLEEP:-}" ]; then sleep "$STUB_FILES_SLEEP"; fi',
+          '    if [ -n "${STUB_FILES_FAIL:-}" ]; then exit 1; fi',
+          // Page-aware: without --paginate GitHub serves 30 entries per page,
+          // so a docs-heavy PR whose code file sorts later reads page 1 only.
+          '    case "$*" in',
+          '      *--paginate*) cat "$FILES_OUT" ;;',
+          '      *) jq -c ".[0:30]" "$FILES_OUT" ;;',
+          '    esac',
+          '    exit 0 ;;',
+          'esac',
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      let n = 0;
+      const toEntries = (files) =>
+        files.map((f) => (typeof f === 'string' ? { filename: f } : f));
+      const run = (files, env = {}) => {
+        const temp = join(dir, `t${n}`);
+        const out = join(dir, `out-${n}`);
+        mkdirSync(temp, { recursive: true });
+        n += 1;
+        writeFileSync(out, '');
+        writeFileSync(filesOut, JSON.stringify(toEntries(files)));
+        const started = Date.now();
+        const res = spawnSync('bash', ['-c', authScript], {
+          cwd: temp,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${dir}:${process.env.PATH}:${shimDir}`,
+            FILES_OUT: filesOut,
+            GH_TOKEN: 'x',
+            GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+            GITHUB_OUTPUT: out,
+            GITHUB_STEP_SUMMARY: '/dev/null',
+            RUNNER_TEMP: temp,
+            EVENT_NAME: 'pull_request_target',
+            PR_ACTION: 'synchronize',
+            PR_NUMBER: '7',
+            PR_AUTHOR: 'maintainer',
+            PR_DRAFT: 'false',
+            PR_HEAD_REPO: 'QwenLM/qwen-code',
+            IS_PR: 'false',
+            ISSUE_NUMBER: '',
+            ISSUE_AUTHOR: '',
+            COMMENT_USER: '',
+            COMMENT_BODY: '',
+            TMUX_PR: '',
+            VERIFY_ON_PUSH_DISABLED: '',
+            ...env,
+          },
+        });
+        expect(res.status, res.stderr).toBe(0);
+        const lines = readFileSync(out, 'utf8').trim().split('\n');
+        const val = (k) =>
+          lines
+            .filter((l) => l.startsWith(`${k}=`))
+            .pop()
+            ?.slice(k.length + 1) ?? '';
+        return {
+          shouldRun: val('should_run'),
+          lane: val('verify_lane'),
+          trust: val('verify_trust'),
+          elapsedMs: Date.now() - started,
+        };
+      };
+
+      // Pure docs/assets: skipped on synchronize and opened, without touching
+      // triage's should_run=true on opened.
+      const docsSync = run(['docs/guide.md', 'README.txt', 'assets/fig.png']);
+      expect(docsSync.lane).toBe('');
+      expect(docsSync.trust).toBe('');
+      expect(docsSync.shouldRun).toBe('false');
+
+      const docsOpened = run(['docs/guide.md'], { PR_ACTION: 'opened' });
+      expect(docsOpened.lane).toBe('');
+      expect(docsOpened.shouldRun).toBe('true');
+
+      // Behavioral markdown/YAML paths, code files, and renames AWAY from
+      // code/workflow paths into `.md` MUST NOT be skipped.
+      for (const list of [
+        ['.qwen/skills/verify-pr/SKILL.md'],
+        ['.github/workflows/ci.yml'],
+        ['scripts/notes.md'],
+        ['docs/a.md', 'packages/core/src/x.ts'],
+        [
+          {
+            filename: 'docs/archived.md',
+            previous_filename: 'packages/core/src/removed.ts',
+          },
+        ],
+        [
+          {
+            filename: 'docs/ci-notes.md',
+            previous_filename: '.github/workflows/old.yml',
+          },
+        ],
+      ]) {
+        const r = run(list);
+        expect(r.lane, JSON.stringify(list)).toBe('true');
+        expect(r.trust, JSON.stringify(list)).toBe('trusted');
+      }
+
+      // API failure, hanging pagination (independent timeout), and GitHub's
+      // 3,000-file truncation all fail open so a code PR is never dropped.
+      expect(run([], { STUB_FILES_FAIL: '1' }).lane).toBe('true');
+      const slow = run(['docs/guide.md'], {
+        DOCS_PRESCREEN_TIMEOUT: '1s',
+        STUB_FILES_SLEEP: '6',
+      });
+      expect(slow.lane).toBe('true');
+      expect(slow.trust).toBe('trusted');
+      expect(slow.elapsedMs).toBeLessThan(4500);
+      const capped = Array.from({ length: 3000 }, (_, i) => `docs/f${i}.md`);
+      expect(run(capped).lane).toBe('true');
+
+      // Page-1-only truncation: 31 docs entries sort before the single code
+      // file, so a listing that drops --paginate reads only docs and would
+      // silently skip verification of a code PR.
+      const docsHeavy = [
+        ...Array.from({ length: 31 }, (_, i) => `docs/d${i}.md`),
+        'packages/core/src/x.ts',
+      ];
+      const heavy = run(docsHeavy);
+      expect(heavy.lane).toBe('true');
+      expect(heavy.trust).toBe('trusted');
+
+      // Manual `@qwen-code /verify` on a docs-only PR is unaffected: an
+      // explicit requester still gets the `not run — n/a` notice.
+      const manualDocs = run(['docs/guide.md'], {
+        EVENT_NAME: 'issue_comment',
+        PR_ACTION: '',
+        PR_AUTHOR: '',
+        PR_HEAD_REPO: '',
+        PR_DRAFT: '',
+        IS_PR: 'true',
+        ISSUE_NUMBER: '7',
+        ISSUE_AUTHOR: 'maintainer',
+        COMMENT_USER: 'maintainer',
+        COMMENT_BODY: '@qwen-code /verify',
+      });
+      expect(manualDocs.shouldRun).toBe('true');
+      expect(manualDocs.lane).toBe('true');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // R1-1: authorizing the rename case in `authorize` is only half the fix —
+  // `Resolve PR` re-decides docs-only, and reading `filename` alone would send
+  // the rename back to n/a AFTER the container and publisher were paid for.
+  // Drives the real resolve script; the stub applies `--jq` for real so the
+  // docs-only branch is genuinely reachable (a stub that ignored --jq would
+  // make every fixture "not docs-only" and the assertion vacuous).
+  it.skipIf(spawnSync('jq', ['--version']).status !== 0)(
+    'keeps a code-to-docs rename out of the n/a branch in Resolve PR',
+    () => {
+      const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+        .match(/run: \|-\n([\s\S]*)$/)?.[1]
+        .replace(/^ {10}/gm, '');
+      expect(resolveScript).toBeTruthy();
+
+      const dir = mkdtempSync(join(tmpdir(), 'verify-resolve-rename-'));
+      try {
+        const filesOut = join(dir, 'files.json');
+        writeFileSync(
+          join(dir, 'gh'),
+          `#!${process.execPath}
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const all = args.join(' ');
+const emit = (payload) => {
+  const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const i = args.indexOf('--jq');
+  if (i >= 0 && args[i + 1]) {
+    const r = spawnSync('jq', ['-r', args[i + 1]], { input: text, encoding: 'utf8' });
+    if (r.status !== 0) process.exit(1);
+    process.stdout.write(r.stdout);
+    process.exit(0);
+  }
+  console.log(text);
+  process.exit(0);
+};
+if (all.includes('api user')) emit({ login: 'qwen-code-review-bot' });
+if (all.includes('/collaborators/')) emit({ permission: 'write' });
+// Post-registration Dekker re-check: registration is mandatory, so the stub
+// must answer this or every fixture exits on the infrastructure branch.
+if (all.includes('--json state --jq .state')) { console.log('OPEN'); process.exit(0); }
+if (all.includes('/pulls/') && all.includes('/files')) {
+  // Page-aware like the real API: without --paginate only 30 entries arrive,
+  // so a docs-heavy PR whose code file sorts later must still open the lane.
+  const entries = JSON.parse(fs.readFileSync(process.env.FILES_OUT, 'utf8'));
+  emit(args.includes('--paginate') ? entries : entries.slice(0, 30));
+}
+if (all.includes('graphql')) process.exit(1);
+if (all.includes('/comments') && all.includes('--method GET')) emit([]);
+if (all.includes('/issues/7/comments')) process.exit(0);
+if (all.includes('--json state,isDraft,mergeable')) {
+  emit({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE' });
+}
+if (all.includes('--json number,title')) {
+  emit({ number: 7, title: 't', headRefOid: 'c'.repeat(40), author: { login: 'maintainer' } });
+}
+process.exit(0);
+`,
+          { mode: 0o755 },
+        );
+
+        let n = 0;
+        const runResolve = (files) => {
+          const temp = join(dir, `t${n}`);
+          const out = join(dir, `out-${n}`);
+          mkdirSync(join(temp, 'verify-context'), { recursive: true });
+          n += 1;
+          writeFileSync(out, '');
+          writeFileSync(
+            filesOut,
+            JSON.stringify(
+              files.map((f) => (typeof f === 'string' ? { filename: f } : f)),
+            ),
+          );
+          const res = spawnSync('bash', ['-c', resolveScript], {
+            cwd: temp,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              PATH: `${dir}:${process.env.PATH}`,
+              FILES_OUT: filesOut,
+              GH_TOKEN: 'x',
+              GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+              GITHUB_RUN_ID: '1',
+              GITHUB_RUN_ATTEMPT: '1',
+              GITHUB_OUTPUT: out,
+              GITHUB_STEP_SUMMARY: '/dev/null',
+              RUNNER_TEMP: temp,
+              PR_NUMBER: '7',
+              RUN_URL: 'u',
+              VERIFY_TRUST: 'trusted',
+              SPONSORED_OID: '',
+            },
+          });
+          expect(res.status, res.stderr).toBe(0);
+          const outputs = {};
+          for (const l of readFileSync(out, 'utf8').split('\n')) {
+            const i = l.indexOf('=');
+            if (i > 0) outputs[l.slice(0, i)] = l.slice(i + 1);
+          }
+          return outputs;
+        };
+
+        // Positive control: the n/a branch IS reachable for a pure docs PR,
+        // so the rename assertion below cannot pass by never reaching it.
+        const pureDocs = runResolve(['docs/guide.md', 'README.txt']);
+        expect(pureDocs.verdict).toBe('n/a');
+        expect(pureDocs.decision).toBe('na');
+
+        // The rename authorize authorized must NOT come back as n/a.
+        for (const rename of [
+          {
+            filename: 'docs/archived.md',
+            previous_filename: 'packages/core/src/removed.ts',
+          },
+          {
+            filename: 'docs/ci-notes.md',
+            previous_filename: '.github/workflows/old.yml',
+          },
+        ]) {
+          const r = runResolve([rename]);
+          expect(r.verdict, JSON.stringify(rename)).not.toBe('n/a');
+          expect(r.decision, JSON.stringify(rename)).toBe('run');
+        }
+
+        // The java gate stays keyed on the NEW tree: a rename OUT of the
+        // Maven trees must not buy a JDK, a rename INTO them must.
+        const outOfJava = runResolve([
+          {
+            filename: 'docs/a.md',
+            previous_filename: 'packages/sdk-java/src/Main.java',
+          },
+        ]);
+        expect(outOfJava.decision).toBe('run');
+        expect(outOfJava.java).toBeUndefined();
+        const intoJava = runResolve([
+          {
+            filename: 'packages/sdk-java/src/Main.java',
+            previous_filename: 'docs/a.md',
+          },
+        ]);
+        expect(intoJava.java).toBe('true');
+
+        // A capped resolve listing must not decide either: 31 docs entries
+        // sort before the code file, so dropping --paginate here would read
+        // page 1 only and report n/a for a PR that changes production code.
+        const heavy = runResolve([
+          ...Array.from({ length: 31 }, (_, i) => `docs/d${i}.md`),
+          'packages/core/src/x.ts',
+        ]);
+        expect(heavy.decision).toBe('run');
+        expect(heavy.verdict).toBeUndefined();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

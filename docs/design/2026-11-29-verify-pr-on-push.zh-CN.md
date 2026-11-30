@@ -35,7 +35,10 @@ workflow 里写明了它为什么不自动，理由是 **agent 预算，不是�
 2. `vars.QWEN_VERIFY_ON_PUSH_DISABLED != 'true'`；
 3. PR 不是 draft；
 4. head 仓库是 `QwenLM/qwen-code`；
-5. 作者的 collaborator 权限是 `admin`、`maintain` 或 `write`。
+5. 作者的 collaborator 权限是 `admin`、`maintain` 或 `write`；
+6. PR 不是「仅文档/静态资源」。`.qwen/`、`.github/workflows/`、`scripts/` 仍然豁免，因为它们是可执行指令；并且计入 `previous_filename`，所以把代码或 workflow 文件重命名成 `.md` 仍会开启车道。
+
+第 6 条按同一套路径与扩展名规则判定两次：一次在 `authorize`，赶在 verify 容器与 `ubuntu-latest` 发布 job 被拉起之前；另一次在 `verify` 的 `Resolve PR` step，对这类 PR 上的手动 `/verify` 报 `n/a`。两处都用 `--paginate` 读 `pulls/{N}/files`。`authorize` 那次读取由自己的 30s 超时（`DOCS_PRESCREEN_TIMEOUT`）兜住，远低于该 job 的 5 分钟上限；任何 API 错误、超时、空列表或 GitHub 的 3,000 文件上限都**失败放行**为 `verify_lane=true`，因此不完整的列表绝不做判定。
 
 任何一条不成立都只关闭**车道**，绝不关闭 triage：读不到权限或解析不出作者，不该把静态分析一起带下去，也绝不允许代码在未分类状态下执行。拒绝时不输出任何信任级别。
 
@@ -113,12 +116,15 @@ getCacheVersion(paths, compressionMethod, enableCrossOsArchive)
 
 ### 已核查的跨 workflow 面
 
-每次 push 都产生一个 `Qwen Triage` run，会触及本 workflow 的 run 与评论的四个消费方。四个都读过，均不受影响：
+每次 push 都产生一个 `Qwen Triage` run，会触及本 workflow 的 run 与评论的五个消费方。五个都读过；前四个不受影响，第五个是随本车道一同加入的关闭时取消 workflow：
 
 - `qwen-autofix.yml` 的 `LOOP_OWNED_LANES` 含 `Qwen Triage`，且用作**排除**（`IN($looplanes[]) | not`），所以新 run 被循环的红/绿 accounting 忽略——既不会把它挂在 pending，也不会唤醒它。
 - 循环的可信反馈扫描按 bot 登录名排除评论。verify 报告由 `qwen-code-review-bot` 发出（在该账号于 PR #18614 上的报告评论上实测），正是它过滤的 `REVIEW_BOT`。注意 `<!-- qwen-triage:verify -->` 这个 marker **不**匹配它的 `qwen-triage `（以空格结尾）模式——起作用的是登录名过滤器，所以一旦发布身份变更，每份报告都会变成「可信人类反馈」。
 - `ci-flaky-rerun.mjs` 只针对 `Qwen Code CI`。
 - `qwen-triage-finalize.yml` 的 `workflow_run` 触发清单不含 `Qwen Triage`。
+- **`qwen-verify-cancel-on-close.yml`**（`pull_request_target: closed`，持 `actions: write`）读取本 workflow 产出的两样东西。Source 1 用 run 的 `display_title` 去匹配完整的 `run-name` 形状 `Qwen Triage — PR/Issue #N`，所以改动该模板——哪怕只是在 `#` 后多插一个空格——都会让排队中的轮次对清扫不可见。Source 2 读 bot 自有评论头部的 `verify-state=running` / `verify-run=` 行，用的是与发布器相同的「标记只算第一个空行之前的行」文法，所以重排该头部会让 comment run 的取消失效。它的测试把 `Resolve PR` 真实发出的正文喂进消费方自己的过滤器，并钉住 `run-name` 的组合方式，因此这两处绑定都会显式报错而不是静默失效。
+
+因此那条状态评论的注册是**强制**的，不再是 best-effort：`Resolve PR` 对 POST/PATCH 重试三次并要求成功，随后要求注册后的状态复查**确认 `OPEN`**（与清扫之间的 Dekker 互锁）。「已落库但客户端报错」的 POST 会被认领而非重发，因为发布器只终结同一 run id 中最新的那条 `running` 评论。三次 API 失败、或状态读不到，都**不写 verdict** 并以非零退出，让 `publish-verify` 发出基础设施通知；只有**确认**的非 `OPEN` 才算 `verdict=skipped` 的判定。解析不到 bot 登录名时无从认领，因此根本不重试 POST。
 
 ### 已知边界
 
