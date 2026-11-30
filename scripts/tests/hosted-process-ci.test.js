@@ -408,8 +408,17 @@ describe('Hosted real-process gates', () => {
     );
     expect(mysql.run).toContain('type=tmpfs,destination=/var/lib/mysql');
     expect(mysql.run).toContain("--publish '127.0.0.1::3306'");
+    // The container fixture and the gates must agree: a renamed database or
+    // a changed root password otherwise stays green here and fails on the
+    // pool twenty minutes into the Verify step.
     expect(mysql.run).toContain("--env MYSQL_ROOT_PASSWORD='hosted-fixture'");
     expect(mysql.run).toContain("--env MYSQL_DATABASE='hosted_harness_test'");
+    const verify = job.steps.find(
+      (step) => step.name === 'Verify Hosted Java, Spring and MySQL processes',
+    );
+    expect(verify.run).toContain('/hosted_harness_test?');
+    expect(verify.run).toContain('-Dmysql.password=hosted-fixture');
+    expect(verify.run).toContain('127.0.0.1:${MYSQL_PORT}');
     expect(mysql.run).toContain(
       'echo "MYSQL_PORT=${MYSQL_PORT}" >> "${GITHUB_ENV}"',
     );
@@ -1371,6 +1380,28 @@ describe('Hosted real-process gates', () => {
       expect(step.run).toContain('else\n  corepack enable\nfi');
     },
   );
+
+  // A per-run root on a persistent host must not outlive the job: every
+  // job that delegates one reaps it under always(), deepest-first.
+  it.each([
+    [
+      'hosted-harness-mysql',
+      'QWEN_MANAGED_HOOK_CGROUP_ROOT',
+      'Clean up Hosted process resources',
+    ],
+    [
+      'hosted-failover-e2e',
+      'QWEN_E2E_EXTENSION_CGROUP_ROOT',
+      'Clean up Hosted failover resources',
+    ],
+  ])('reaps the %s cgroup root under always()', (name, root, cleanupName) => {
+    const job = java.jobs[name];
+    expect(job.env[root]).toContain('${{ github.run_id }}');
+    const cleanup = job.steps.find((step) => step.name === cleanupName);
+    expect(cleanup.if).toBe('${{ always() }}');
+    expect(cleanup.run).toContain('cgroup.kill');
+    expect(cleanup.run).toContain('-depth -type d -exec rmdir -- {} +');
+  });
 
   // InnoDB reserves its native AIO contexts at initialization, before the
   // server the flag guards starts, so both mysqld launches must carry it.
