@@ -188,8 +188,8 @@ for (const { width, language, theme } of [
       // Include measured external agent and exec time; identify partial coverage.
       await expect(hero).toHaveText(
         zh
-          ? '19.99M总 Token132.1 tok/s输出速度 · 首 token 平均 1.2s1h 17m 32s已归类耗时'
-          : '19.99MTotal tokens132.1 tok/sOutput speed · First token avg 1.2s1h 17m 32sAttributed time',
+          ? '总 Token19.99M缓存命中88.4%已归类耗时1h 17m 32s输出速度132.1 tok/s首 token1.2s'
+          : 'Total tokens19.99MCache hit88.4%Attributed time1h 17m 32sOutput speed132.1 tok/sFirst token1.2s',
       );
       await expect(hero.locator('[data-level]')).toHaveCount(0);
       const checkContrast = async (
@@ -235,7 +235,7 @@ for (const { width, language, theme } of [
         }, property);
         expect(contrast).toBeGreaterThanOrEqual(minimum);
       };
-      for (const text of await hero.locator('strong, span').all()) {
+      for (const text of await hero.locator('dt, dd').all()) {
         await checkContrast(text, 'color', 4.5);
       }
       const overviewPath = testInfo.outputPath(
@@ -275,6 +275,27 @@ for (const { width, language, theme } of [
           ),
         );
 
+      // Every board starts collapsed and still summarizes itself.
+      const boards = panel.locator('details[data-testid^="token-usage-"]', {
+        has: page.locator(':scope > summary > h3'),
+      });
+      await expect(boards).toHaveCount(5);
+      expect(
+        await boards.evaluateAll((nodes) =>
+          nodes.map((node) => (node as HTMLDetailsElement).open),
+        ),
+      ).toEqual([false, false, false, false, false]);
+      await expect(
+        panel
+          .getByTestId('token-usage-performance')
+          .locator(':scope > summary'),
+      ).toContainText(zh ? '5 个 · 518/525' : '5 models · 518/525');
+      for (const id of ['tokens', 'time', 'performance', 'tools']) {
+        await panel
+          .getByTestId(`token-usage-${id}`)
+          .locator(':scope > summary')
+          .click();
+      }
       const tokens = panel.getByTestId('token-usage-tokens');
       await expect(
         tokens.getByText(zh ? '输入：18.7M' : 'Input: 18.7M', { exact: true }),
@@ -343,7 +364,7 @@ for (const { width, language, theme } of [
       }
 
       const time = panel.getByTestId('token-usage-time');
-      await expect(time.locator(':scope > ul > li')).toHaveText(
+      await expect(time.locator(':scope > div > ul > li')).toHaveText(
         zh
           ? ['API 54m 34s · 70.4%', '工具 22m 58s · 29.6%']
           : ['API 54m 34s · 70.4%', 'Tools 22m 58s · 29.6%'],
@@ -405,7 +426,7 @@ for (const { width, language, theme } of [
           ? 'web_fetch · 平均 18.0s · 成功 1/2'
           : 'web_fetch · avg 18.0s · 1/2 succeeded',
       );
-      const approvalNote = time.locator(':scope > p');
+      const approvalNote = time.locator(':scope > div > p');
       await expect(approvalNote).toHaveText(
         zh
           ? '工具耗时包含等待审批的时间。'
@@ -509,11 +530,11 @@ for (const { width, language, theme } of [
         );
       expect(cardColors).toEqual(modelColors);
 
-      const speedDetails = performance.getByRole('button', {
-        name: zh ? '速度分布与趋势' : 'Speed spread and trend',
-        exact: true,
-      });
-      await expect(speedDetails).toHaveAttribute('aria-expanded', 'false');
+      const speedBoard = panel.getByTestId('token-usage-speed');
+      const speedDetails = speedBoard.locator(':scope > summary');
+      await expect(speedDetails).toContainText(
+        zh ? '40 次计时请求' : '40 timed requests',
+      );
       await expect(panel.getByTestId('token-usage-trend')).toHaveCount(0);
       await expect(panel.getByTestId('token-usage-speed-spread')).toHaveCount(
         0,
@@ -534,7 +555,11 @@ for (const { width, language, theme } of [
         modelColors['qwen3.8-max-0902'],
         modelColors['gpt-6.1-sol'],
       ]);
-      const spread = maxCard.getByTestId('token-usage-speed-spread');
+      const spread = speedBoard
+        .locator('[data-share-color]', {
+          has: page.locator('[title="qwen3.8-max-0902"]'),
+        })
+        .getByTestId('token-usage-speed-spread');
       await expect(spread).toContainText('tok/s');
       expect(
         await spread.evaluate(
@@ -598,11 +623,11 @@ for (const { width, language, theme } of [
         contentType: 'image/png',
       });
 
-      const headings = panel.locator('section > div > h3');
+      const headings = panel.locator('details > summary > h3');
       await expect(headings).toHaveText(
         zh
-          ? ['Token', '模型表现', '耗时']
-          : ['Tokens', 'Model performance', 'Time'],
+          ? ['Token', '耗时', '模型', '工具', '速度趋势']
+          : ['Tokens', 'Time', 'Models', 'Tools', 'Speed trend'],
       );
       for (const heading of await headings.all()) {
         await checkContrast(heading, 'color', 4.5);

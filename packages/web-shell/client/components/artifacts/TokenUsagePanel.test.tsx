@@ -152,7 +152,7 @@ async function renderLoaded(
 
 function section(
   container: HTMLElement,
-  name: 'hero' | 'tokens' | 'time' | 'performance',
+  name: 'hero' | 'tokens' | 'time' | 'performance' | 'tools' | 'speed',
 ): HTMLElement {
   return container.querySelector<HTMLElement>(
     `[data-testid="token-usage-${name}"]`,
@@ -187,7 +187,7 @@ function rowDetails(row: Element): Array<[string, string]> {
 }
 
 function legend(scope: Element): string[] {
-  return Array.from(scope.querySelectorAll(':scope > ul > li')).map(
+  return Array.from(scope.querySelectorAll(':scope > div > ul > li')).map(
     (item) => item.textContent ?? '',
   );
 }
@@ -202,10 +202,17 @@ async function showAgents(container: HTMLElement): Promise<Element[]> {
 }
 
 async function openSpeedDetails(container: HTMLElement): Promise<void> {
-  const button = Array.from(
-    section(container, 'performance').querySelectorAll('button'),
-  ).find((node) => node.getAttribute('aria-expanded') !== null)!;
-  await act(async () => button.click());
+  const board = section(container, 'speed') as HTMLDetailsElement;
+  await act(async () => {
+    board.open = true;
+    board.dispatchEvent(new Event('toggle'));
+  });
+}
+
+function speedSpread(container: HTMLElement, color: string) {
+  return section(container, 'speed').querySelector(
+    `[data-share-color="${color}"] [data-testid="token-usage-speed-spread"]`,
+  )?.textContent;
 }
 
 function modelStats(card: Element): Array<[string, string]> {
@@ -230,8 +237,8 @@ describe('TokenUsagePanel', () => {
       // requests there is no speed to show.
       expect(section(container, 'hero').textContent).toBe(
         language === 'zh-CN'
-          ? '1.35M总 Token8.1s累计耗时'
-          : '1.35MTotal tokens8.1sTotal time',
+          ? '总 Token1.35M缓存命中30.0%累计耗时8.1s'
+          : 'Total tokens1.35MCache hit30.0%Total time8.1s',
       );
     },
   );
@@ -259,22 +266,68 @@ describe('TokenUsagePanel', () => {
     const hero = section(await renderLoaded(stats, 'zh-CN'), 'hero');
     // 600 tokens over 4 s of TTFT plus 4 s of generation; TTFT averaged
     // over 4 requests.
-    expect(hero.children[1]?.textContent).toBe(
-      '75.0 tok/s输出速度 · 首 token 平均 1.0s',
-    );
+    expect(
+      Array.from(hero.children)
+        .slice(3)
+        .map((figure) => figure.textContent),
+    ).toEqual(['输出速度75.0 tok/s', '首 token1.0s']);
     expect(hero.querySelector('[data-level]')).toBeNull();
   });
 
-  it('puts model performance between tokens and time', async () => {
-    const container = await renderLoaded(statsFixture());
-    expect(
-      Array.from(container.querySelectorAll('section')).map((node) =>
-        node.getAttribute('data-testid'),
-      ),
-    ).toEqual([
+  it('lists the boards collapsed, in a fixed order', async () => {
+    const container = await renderLoaded(timedStats());
+    const boards = Array.from(
+      container.querySelectorAll<HTMLDetailsElement>('details[data-testid]'),
+    ).filter((node) => node.parentElement?.closest('details') == null);
+    expect(boards.map((node) => node.getAttribute('data-testid'))).toEqual([
       'token-usage-tokens',
-      'token-usage-performance',
       'token-usage-time',
+      'token-usage-performance',
+      'token-usage-tools',
+      'token-usage-speed',
+    ]);
+    expect(boards.every((board) => !board.open)).toBe(true);
+    // A closed board still says what is inside.
+    expect(
+      boards.map((board) => {
+        const summary = board.querySelector(':scope > summary')!;
+        return (
+          summary.querySelector('[role="img"]')?.getAttribute('aria-label') ??
+          summary.children[1]?.textContent
+        );
+      }),
+    ).toEqual([
+      'Input 1M (cache rate: 30.0%) · Output 350K',
+      'API 54.3% · Tools 45.7%',
+      '2 models · 4/5',
+      '10 calls · 1 failed',
+      '6 timed requests',
+    ]);
+  });
+
+  it('remembers which boards are open', async () => {
+    window.localStorage.clear();
+    const first = await renderLoaded(statsFixture());
+    const time = section(first, 'time') as HTMLDetailsElement;
+    await act(async () => {
+      time.open = true;
+      time.dispatchEvent(new Event('toggle'));
+    });
+    const second = await renderLoaded(statsFixture());
+    expect((section(second, 'time') as HTMLDetailsElement).open).toBe(true);
+    expect((section(second, 'tokens') as HTMLDetailsElement).open).toBe(false);
+    window.localStorage.clear();
+  });
+
+  it('lists tools by how often they ran', async () => {
+    const tools = section(await renderLoaded(statsFixture()), 'tools');
+    expect(rows(tools).map((row) => row.getAttribute('title'))).toEqual([
+      'edit',
+      'read',
+    ]);
+    expect(rows(tools).map((row) => rowCells(row).slice(1))).toEqual([
+      ['avg 400ms', '7 calls', '70.0%'],
+      ['avg 300ms · 1 failed', '3 calls', '30.0%'],
     ]);
   });
 
@@ -289,9 +342,9 @@ describe('TokenUsagePanel', () => {
       expect(tokens.querySelector('h3')?.textContent).toBe(
         'Token' + (zh ? '' : 's'),
       );
-      expect(tokens.querySelector('h3')?.nextElementSibling?.textContent).toBe(
-        zh ? '输入：1M' : 'Input: 1M',
-      );
+      expect(
+        tokens.querySelector(':scope > div > div > span')?.textContent,
+      ).toBe(zh ? '输入：1M' : 'Input: 1M');
       expect(legend(tokens)).toEqual(
         zh
           ? [
@@ -860,8 +913,8 @@ describe('TokenUsagePanel', () => {
         },
       };
       const container = await renderLoaded(stats);
-      expect(section(container, 'hero').textContent?.startsWith(expected)).toBe(
-        true,
+      expect(section(container, 'hero').querySelector('dd')?.textContent).toBe(
+        expected,
       );
       expect(rowDetails(rows(section(container, 'tokens'))[0]!)[2]).toEqual([
         'Total output',
@@ -885,8 +938,8 @@ describe('TokenUsagePanel', () => {
       },
     };
     const container = await renderLoaded(stats);
-    expect(section(container, 'hero').textContent?.startsWith('110')).toBe(
-      true,
+    expect(section(container, 'hero').querySelector('dd')?.textContent).toBe(
+      '110',
     );
     expect(rowDetails(rows(section(container, 'tokens'))[0]!)[2]).toEqual([
       'Total output',
@@ -923,7 +976,7 @@ describe('TokenUsagePanel', () => {
       );
       const zh = language === 'zh-CN';
       expect(time.querySelector('h3')?.textContent).toBe(zh ? '耗时' : 'Time');
-      expect(time.querySelector('h3')?.nextElementSibling?.textContent).toBe(
+      expect(time.querySelector(':scope > div > div > span')?.textContent).toBe(
         zh ? '累计 8.1s' : '8.1s total',
       );
       expect(legend(time)).toEqual(
@@ -1010,9 +1063,9 @@ describe('TokenUsagePanel', () => {
     const time = section(container, 'time');
     expect(legend(time)).toEqual(['API 4.4s · 54.3%', 'Tools 3.7s · 45.7%']);
     expect(section(container, 'hero').textContent).toContain(
-      '8.1sAttributed time',
+      'Attributed time8.1s',
     );
-    expect(time.querySelector('h3')?.nextElementSibling?.textContent).toBe(
+    expect(time.querySelector(':scope > div > div > span')?.textContent).toBe(
       '8.1s attributed',
     );
     expect(rows(time).map((row) => row.getAttribute('title'))).toEqual([
@@ -1116,7 +1169,7 @@ describe('TokenUsagePanel', () => {
       'qwen-plus::hybrid',
       'qwen-max::auto',
     ]);
-    expect(time.querySelector('h3')?.nextElementSibling?.textContent).toBe(
+    expect(time.querySelector(':scope > div > div > span')?.textContent).toBe(
       '4.4s attributed',
     );
     const excluded = time.querySelector(
@@ -1138,7 +1191,7 @@ describe('TokenUsagePanel', () => {
     const time = section(container, 'time');
     expect(legend(time)).toEqual(['API 0s · 0.0%', 'Tools 0s · 0.0%']);
     expect(time.querySelector('[role="img"]')?.children).toHaveLength(0);
-    expect(section(container, 'hero').textContent).toContain('0sTotal time');
+    expect(section(container, 'hero').textContent).toContain('Total time0s');
     expect(container.innerHTML).not.toMatch(/NaN|Infinity/);
   });
 
@@ -1289,7 +1342,7 @@ describe('TokenUsagePanel', () => {
 
     expect(
       section(container, 'performance').querySelector('h3')?.textContent,
-    ).toBe('模型表现');
+    ).toBe('模型');
     expect(modelStats(container.querySelector('[data-color]')!)).toEqual([
       ['输出速度', '60.0 tok/s'],
       ['首 token', '500ms'],
@@ -1760,26 +1813,23 @@ describe('TokenUsagePanel', () => {
     );
   }
 
-  it('keeps speed spread and trend closed until asked', async () => {
+  it('keeps the speed board unrendered until it is opened', async () => {
     const container = await renderLoaded(timedStats());
-    const toggle = Array.from(
-      section(container, 'performance').querySelectorAll('button'),
-    ).find((node) => node.getAttribute('aria-expanded') !== null)!;
-    expect(toggle.textContent).toBe('Speed spread and trend');
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    const board = section(container, 'speed') as HTMLDetailsElement;
+    expect(board.querySelector('h3')?.textContent).toBe('Speed trend');
+    expect(board.open).toBe(false);
     expect(
       container.querySelector('[data-testid="token-usage-trend"]'),
     ).toBeNull();
     expect(
       container.querySelector('[data-testid="token-usage-speed-spread"]'),
     ).toBeNull();
-    // Failures are not hidden behind the disclosure.
+    // Failures are not hidden behind the board.
     expect(container.querySelector('[data-color]')?.textContent).toContain(
       'Failed: 429 ×2 · timeout ×1',
     );
 
     await openSpeedDetails(container);
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(
       container.querySelector('[data-testid="token-usage-trend"]'),
     ).not.toBeNull();
@@ -1881,15 +1931,9 @@ describe('TokenUsagePanel', () => {
     const [plus, max] = Array.from(container.querySelectorAll('[data-color]'));
 
     // Speeds over TTFT plus generation: 33.3, 36.4, 10.5 and 21.8 tok/s.
-    expect(
-      plus?.querySelector('[data-testid="token-usage-speed-spread"]')
-        ?.textContent,
-    ).toBe('p50 28 · p10–p90 14–35 tok/s');
+    expect(speedSpread(container, '0')).toBe('p50 28 · p10–p90 14–35 tok/s');
     expect(plus?.textContent).toContain('失败：429 ×2 · timeout ×1');
-    expect(
-      max?.querySelector('[data-testid="token-usage-speed-spread"]')
-        ?.textContent,
-    ).toBe('p50 97 · p10–p90 89–105 tok/s');
+    expect(speedSpread(container, '1')).toBe('p50 97 · p10–p90 89–105 tok/s');
     expect(max?.textContent).not.toContain('失败：');
     expect(
       container.querySelector('[data-testid="token-usage-trend"] h3')
@@ -1907,19 +1951,13 @@ describe('TokenUsagePanel', () => {
     };
     const container = await renderLoaded(stats);
     await openSpeedDetails(container);
-    const [plus, max] = Array.from(container.querySelectorAll('[data-color]'));
+    const [plus] = Array.from(container.querySelectorAll('[data-color]'));
 
     // The card and its samples share the older daemon's rule: tokens over the
     // generation window, without the 50 ms one: 50, 80 and 30 tok/s.
     expect(modelStats(plus!)).toContainEqual(['Output speed', '42.9 tok/s']);
-    expect(
-      plus?.querySelector('[data-testid="token-usage-speed-spread"]')
-        ?.textContent,
-    ).toBe('p50 50 · p10–p90 34–74 tok/s');
-    expect(
-      max?.querySelector('[data-testid="token-usage-speed-spread"]')
-        ?.textContent,
-    ).toBe('p50 140 · p10–p90 132–148 tok/s');
+    expect(speedSpread(container, '0')).toBe('p50 50 · p10–p90 34–74 tok/s');
+    expect(speedSpread(container, '1')).toBe('p50 140 · p10–p90 132–148 tok/s');
     expect(seriesDots(container)).toEqual(['0', '0', '0', '1', '1']);
   });
 

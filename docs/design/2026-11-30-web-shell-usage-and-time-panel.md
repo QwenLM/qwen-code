@@ -32,17 +32,19 @@ The panel itself had also grown by accretion:
 
 ## Design
 
-The panel is renamed "Usage & Time" (zh-CN "用量与耗时") and has a hero row and three sections ordered Tokens, Model performance, and Time. Tokens and Time each show a composition bar with a legend and ranked rows. Each ranked row shows a name, a gray caption, a value, a percentage and a thin share bar.
+The panel is renamed "Usage & Time" (zh-CN "用量与耗时") and has two parts: headline figures on top, and five collapsible boards below, ordered Tokens, Time, Models, Tools and Speed trend. The figures answer the common questions without a click; the boards hold the detail.
+
+Every board is a `<details>` element and starts collapsed. Its summary line stays informative while closed: Tokens and Time show their composition bar, Models shows the model count and the request outcome, Tools shows calls and failures, and Speed trend shows the number of timed requests. Several boards can be open at once, and the open set is remembered in `localStorage`. Tokens and Time each show a legend and ranked rows when open. Each ranked row shows a name, a gray caption, a value, a percentage and a thin share bar.
 
 ### Hero
 
-The hero shows total tokens, output speed with average first-token time, and API plus attributed tool time. The panel labels the time figure "Attributed time" when part of the tool time cannot be assigned. Output speed uses the session-wide rate across timed requests and is omitted when no request was timed. The refresh button and the "Updated" time sit above them.
+The hero is a grid of figure tiles: total tokens (full width), cache hit rate, API plus attributed tool time, output speed, and average first-token time. The panel labels the time figure "Attributed time" when part of the tool time cannot be assigned. Output speed uses the session-wide rate across timed requests; it and the first-token figure are omitted when no request was timed. The refresh button and the "Updated" time sit above them.
 
-The session success rate is not shown. Failures matter per model, so each model's row in Model performance carries its own success count and level icon.
+The session success rate is not a headline figure. The Models board summary states the request outcome, and each model's row carries its own success count and level icon.
 
 ### Tokens
 
-- The heading shows the session's total input. The bar splits the session's tokens into cache hits, uncached input and output. The legend gives each count, the cache rate and reasoning.
+- The board summary is the token bar; the open board starts with the session's total input. The bar splits the session's tokens into cache hits, uncached input and output. The legend gives each count, the cache rate and reasoning.
 - A "By model / By agent" toggle switches the rows. It is shown only when the snapshot carries per-agent sources. It is a two-button `aria-pressed` group, like the speed/first-token toggle in the trend.
 - Model rows show the model's cache rate as the caption. Agent rows show the agent type when it differs from the name. Main Agent comes first and is derived as before: session totals minus every source, normalized and floored at zero.
 - Opening a row shows its input (with cache rate), cached count, output and reasoning. Rows are `<details>` elements, so they work with the keyboard and need no tooltip.
@@ -52,18 +54,28 @@ The session success rate is not shown. Failures matter per model, so each model'
 - The bar splits attributed time into API and tools.
   - API time is the sum of every model's `api.totalLatencyMs`.
   - Ordinary tools contribute their recorded call duration, which includes any wait for approval. Calls that wrap nested runs contribute the non-overlapping part of their measured execution.
-- The section header shows the total.
+- The board summary is the time bar; the open board starts with the total.
 - The rows rank model requests and tools together by duration, so the single largest cost is always first. Model rows keep their model color and a round swatch. Tool rows use a neutral color and a square swatch.
 - Tool rows show their call count, plus a warning-colored failure count when there are failures. Opening a tool row shows the wire name, average recorded call duration and successes.
 - The five longest rows show first. A "Show N more · duration" button reveals the rest.
 - "Excluded tool time" shows known overlap and unallocated time separately. Expanding it shows each affected tool's call count, failures, and average recorded call duration. A note explains that tool durations include time spent waiting for approval.
 
-### Model performance
+### Models
 
 - One row per model, with the success count (`38/38`) and a level icon in the header.
 - The timing grid shows output speed, first token, generation and average latency, under the same rules as before. It shows only what the daemon reports.
 - Failure kinds stay visible whenever there are failures.
-- A "Speed spread and trend" disclosure, closed by default, shows each model's speed spread and the existing trend chart.
+
+### Tools
+
+- One row per tool, ranked by call count: average recorded duration, failures, calls and share of all calls. The Time board ranks the same tools by duration instead.
+- Shown only when the daemon reports per-tool details.
+
+### Speed trend
+
+- The existing speed-over-time chart, followed by each model's speed spread.
+- The body is rendered only while the board is open, because the chart measures its own width.
+- Shown only when the daemon reports timing samples or recent failures.
 
 ### How nested tool time is attributed
 
@@ -77,7 +89,7 @@ The optional `tools.byName[*].timing` fields describe the part of the wrapper ca
 
 The percentages use API time plus attributed tool time as 100%. The two displayed shares are rounded together to one decimal place and sum to 100% when the denominator is positive. Parallel tools and subagents can push the sum above the elapsed time, which also includes periods spent waiting for the user.
 
-The header shows "11m 30s total" when all measured time is assigned, or "11m 30s attributed" when it is accompanied by unallocated tool time.
+The open Time board shows "11m 30s total" when all measured time is assigned, or "11m 30s attributed" when it is accompanied by unallocated tool time.
 
 ## Legacy daemons
 
@@ -91,21 +103,21 @@ The header shows "11m 30s total" when all measured time is assigned, or "11m 30s
 
 | Before                                           | After                                              |
 | ------------------------------------------------ | -------------------------------------------------- |
-| Overview input with cache, output with reasoning | Tokens heading, bar and legend                     |
-| Overview success rate                            | Removed; per-model successes in Model performance  |
-| Overview session output speed and first token    | Hero; per-model values in Model performance        |
-| Speed trend section                              | Inside "Speed spread and trend", closed by default |
+| Overview input with cache, output with reasoning | Cache hit figure; Tokens board bar and legend      |
+| Overview success rate                            | Models board summary; per-model successes inside   |
+| Overview session output speed and first token    | Hero figures; per-model values in the Models board |
+| Speed trend section                              | Speed trend board                                  |
 | Model share bar and legend                       | Token rows (By model)                              |
 | Model card timing grid                           | Model performance rows                             |
-| Model card speed spread                          | Inside "Speed spread and trend"                    |
+| Model card speed spread                          | Speed trend board                                  |
 | Model card failure kinds                         | Model performance rows, only when present          |
 | Model card input/output, reasoning tooltip       | Token row details                                  |
 | By agent section                                 | Token rows (By agent)                              |
-| Tools section (calls, success rate, average)     | Time rows and excluded tool details                |
+| Tools section (calls, success rate, average)     | Tools board; Time rows and excluded tool details   |
 | "No tool calls yet" message                      | Removed; the tool share reads 0                    |
 | —                                                | API vs tool time bar (new)                         |
 
-The session-wide success rate was dropped on purpose: a failure is worth acting on only when you know which model failed, and the per-model counts show that.
+The session-wide success rate percentage was dropped on purpose: a failure is worth acting on only when you know which model failed. The Models board summary still says how many requests failed.
 
 ## Constraints and risks
 
@@ -115,17 +127,17 @@ The session-wide success rate was dropped on purpose: a failure is worth acting 
 ## Validation
 
 - Unit tests (`TokenUsagePanel.test.tsx`) cover:
-  - the hero, the token split, model and agent rows, and the legacy normalization cases;
+  - the hero figures, the board order, summaries and remembered open state, the token split, model and agent rows, and the legacy normalization cases;
   - the time ranking, measured and unallocated wrapper time, missing per-tool details, zero time, complementary legend shares and the "show more" button;
-  - the timing grid, success levels, colors and the speed disclosure;
+  - the timing grid, success levels, colors, the Tools board and the lazily rendered Speed trend board;
   - the unchanged polling, error and session-mismatch behavior.
 - The Playwright smoke spec (`web-shell.token-usage.spec.ts`) checks the visible input total, attributed tool time, excluded tool details, and the approval note. It also checks color consistency between sections, contrast, focus rings and horizontal overflow at 1200 px, 390 px and the minimum panel width, in English and Chinese and in light and dark themes.
 
 ## Acceptance criteria
 
-- Opening the panel shows total tokens, total input, output speed, time, and the API vs tool time split, with nothing expanded.
+- Opening the panel shows total tokens, cache hit rate, time, output speed and first-token time as figures, and the token and API vs tool time splits as bars on the collapsed boards, with nothing expanded.
 - The tool share includes measured external executor time and measured `exec` execution time after subtracting child overlap. The panel labels partial totals and shows overlap and unallocated time for each affected tool on demand. When the attributed total is positive, the displayed API and tool percentages add up to 100%.
-- Each figure appears once. Every figure from the old panel is reachable, except the session-wide success rate.
+- Every figure from the old panel is reachable, except the session-wide success rate percentage.
 - The panel fits the minimum panel width without horizontal overflow.
 
 ## Follow-up

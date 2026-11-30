@@ -43,7 +43,7 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.tokens': 'Tokens',
   'tokenUsage.inputTotal': (v) => `Input: ${v?.count ?? 0}`,
   'tokenUsage.time': 'Time',
-  'tokenUsage.performance': 'Model performance',
+  'tokenUsage.performance': 'Models',
   'tokenUsage.timeTotal': (v) => `${v?.duration ?? ''} total`,
   'tokenUsage.attributedTimeTotal': (v) => `${v?.duration ?? ''} attributed`,
   'tokenUsage.tokenComposition': (v) =>
@@ -80,8 +80,13 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.unallocatedTimeNote':
     'Unallocated time may include work already counted elsewhere or work missing from the total.',
   'tokenUsage.cached': 'Cache',
-  'tokenUsage.speedDetails': 'Speed spread and trend',
-  'tokenUsage.firstTokenDetail': (v) => `First token avg ${v?.duration ?? ''}`,
+  'tokenUsage.speedDetails': 'Speed trend',
+  'tokenUsage.cacheHit': 'Cache hit',
+  'tokenUsage.modelCount': (v) =>
+    `${v?.count ?? 0} ${String(v?.count) === '1' ? 'model' : 'models'}`,
+  'tokenUsage.tools': 'Tools',
+  'tokenUsage.toolAverage': (v) => `avg ${v?.duration ?? ''}`,
+  'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} timed requests`,
   'tokenUsage.trendTitle': 'Speed over time',
   'tokenUsage.trendSeconds': 'seconds',
   'tokenUsage.trendFailed': 'Failed',
@@ -140,7 +145,7 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.tokens': 'Token',
   'tokenUsage.inputTotal': (v) => `输入：${v?.count ?? 0}`,
   'tokenUsage.time': '耗时',
-  'tokenUsage.performance': '模型表现',
+  'tokenUsage.performance': '模型',
   'tokenUsage.timeTotal': (v) => `累计 ${v?.duration ?? ''}`,
   'tokenUsage.attributedTimeTotal': (v) => `已归类 ${v?.duration ?? ''}`,
   'tokenUsage.tokenComposition': (v) =>
@@ -174,8 +179,12 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.unallocatedTimeNote':
     '未归类耗时可能包含已计入其他项目的工作，也可能包含累计耗时中没有记录的工作。',
   'tokenUsage.cached': '缓存',
-  'tokenUsage.speedDetails': '速度分布与趋势',
-  'tokenUsage.firstTokenDetail': (v) => `首 token 平均 ${v?.duration ?? ''}`,
+  'tokenUsage.speedDetails': '速度趋势',
+  'tokenUsage.cacheHit': '缓存命中',
+  'tokenUsage.modelCount': (v) => `${v?.count ?? 0} 个`,
+  'tokenUsage.tools': '工具',
+  'tokenUsage.toolAverage': (v) => `平均 ${v?.duration ?? ''}`,
+  'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} 次计时请求`,
   'tokenUsage.trendTitle': '速度趋势',
   'tokenUsage.trendSeconds': '秒',
   'tokenUsage.trendFailed': '失败',
@@ -233,7 +242,7 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.tokens': 'Токены',
   'tokenUsage.inputTotal': (v) => `Ввод: ${v?.count ?? 0}`,
   'tokenUsage.time': 'Время',
-  'tokenUsage.performance': 'Работа моделей',
+  'tokenUsage.performance': 'Модели',
   'tokenUsage.timeTotal': (v) => `всего ${v?.duration ?? ''}`,
   'tokenUsage.attributedTimeTotal': (v) => `учтено ${v?.duration ?? ''}`,
   'tokenUsage.tokenComposition': (v) =>
@@ -270,9 +279,13 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.unallocatedTimeNote':
     'Нераспределённое время может включать операции, уже учтённые в других строках, или операции, отсутствующие в итоге.',
   'tokenUsage.cached': 'Кэш',
-  'tokenUsage.speedDetails': 'Разброс и динамика скорости',
-  'tokenUsage.firstTokenDetail': (v) =>
-    `Среднее до первого токена ${v?.duration ?? ''}`,
+  'tokenUsage.speedDetails': 'Динамика скорости',
+  'tokenUsage.cacheHit': 'Попадания в кэш',
+  'tokenUsage.modelCount': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'модель', 'модели', 'моделей')}`,
+  'tokenUsage.tools': 'Инструменты',
+  'tokenUsage.toolAverage': (v) => `в среднем ${v?.duration ?? ''}`,
+  'tokenUsage.timedRequests': (v) => `запросов с замером: ${v?.count ?? 0}`,
   'tokenUsage.trendTitle': 'Скорость во времени',
   'tokenUsage.trendSeconds': 'секунды',
   'tokenUsage.trendFailed': 'Ошибка',

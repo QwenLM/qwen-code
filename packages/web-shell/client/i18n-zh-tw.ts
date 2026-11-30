@@ -3907,7 +3907,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.tokens': 'Token',
   'tokenUsage.inputTotal': (v) => `輸入：${v?.count ?? 0}`,
   'tokenUsage.time': '耗時',
-  'tokenUsage.performance': '模型表現',
+  'tokenUsage.performance': '模型',
   'tokenUsage.timeTotal': (v) => `累計 ${v?.duration ?? ''}`,
   'tokenUsage.attributedTimeTotal': (v) => `已歸類 ${v?.duration ?? ''}`,
   'tokenUsage.tokenComposition': (v) =>
@@ -3941,8 +3941,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.unallocatedTimeNote':
     '未歸類耗時可能包含已計入其他項目的工作，也可能包含累計耗時中沒有記錄的工作。',
   'tokenUsage.cached': '快取',
-  'tokenUsage.speedDetails': '速度分布與趨勢',
-  'tokenUsage.firstTokenDetail': (v) => `首 token 平均 ${v?.duration ?? ''}`,
+  'tokenUsage.speedDetails': '速度趨勢',
+  'tokenUsage.cacheHit': '快取命中',
+  'tokenUsage.modelCount': (v) => `${v?.count ?? 0} 個`,
+  'tokenUsage.tools': '工具',
+  'tokenUsage.toolAverage': (v) => `平均 ${v?.duration ?? ''}`,
+  'tokenUsage.timedRequests': (v) => `${v?.count ?? 0} 次計時請求`,
   'tokenUsage.trendTitle': '速度趨勢',
   'tokenUsage.trendSeconds': '秒',
   'tokenUsage.trendFailed': '失敗',
