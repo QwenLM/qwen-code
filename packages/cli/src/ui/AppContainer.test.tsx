@@ -5351,7 +5351,11 @@ describe('AppContainer State Management', () => {
         clearQueue: vi.fn(),
         getQueuedMessagesText: vi.fn().mockReturnValue('queued follow-up'),
         popAllMessages: mockPopAllMessages,
-        drainQueue: vi.fn().mockReturnValue(['queued follow-up']),
+        drainQueue: vi
+          .fn()
+          .mockReturnValue([
+            { text: 'queued follow-up', key: 'queued', deferUntilIdle: false },
+          ]),
         popNextTurn: vi.fn().mockReturnValue({ modelText: 'queued follow-up' }),
         removeGoalTurns: vi.fn().mockReturnValue([]),
       });
@@ -5471,7 +5475,11 @@ describe('AppContainer State Management', () => {
         clearQueue: mockClearQueue,
         getQueuedMessagesText: vi.fn().mockReturnValue('queued follow-up'),
         popAllMessages: mockPopAllMessages,
-        drainQueue: vi.fn().mockReturnValue(['queued follow-up']),
+        drainQueue: vi
+          .fn()
+          .mockReturnValue([
+            { text: 'queued follow-up', key: 'queued', deferUntilIdle: false },
+          ]),
         popNextTurn: vi.fn().mockReturnValue({ modelText: 'queued follow-up' }),
       });
 
@@ -6936,7 +6944,11 @@ describe('AppContainer State Management', () => {
         popAllMessages: vi
           .fn()
           .mockReturnValue({ modelText: 'queued follow-up' }),
-        drainQueue: vi.fn().mockReturnValue(['queued follow-up']),
+        drainQueue: vi
+          .fn()
+          .mockReturnValue([
+            { text: 'queued follow-up', key: 'queued', deferUntilIdle: false },
+          ]),
         popNextTurn: vi.fn().mockReturnValue({ modelText: 'queued follow-up' }),
       });
 
@@ -10943,7 +10955,7 @@ describe('AppContainer State Management', () => {
               ...mockSettings.merged.agents,
               crossSessionHeldExpiry: '1m',
             },
-            ui: { ...mockSettings.merged.ui, customWittyPhrases: [version] },
+            ui: { ...mockSettings.merged.ui, theme: version },
           },
         }) as unknown as LoadedSettings;
 

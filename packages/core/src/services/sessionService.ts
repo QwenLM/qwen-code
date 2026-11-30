@@ -20,6 +20,10 @@ import {
   type PreparedUsageBeforeTranscriptDeletion,
 } from './usageHistoryService.js';
 import { getProjectHash } from '../utils/paths.js';
+import {
+  extractWorktreeFromPath,
+  validateWorktreeRoot,
+} from '../utils/worktree-root.js';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -91,6 +95,10 @@ import {
 } from './session-artifact-persistence.js';
 import { SessionOrganizationService } from './session-organization-service.js';
 import {
+  acquireSessionArchiveWriteLock,
+  advanceSessionArchiveGeneration,
+} from './session-archive-write-fence.js';
+import {
   moveSessionPrSidecar,
   readSessionPrsDetailed,
 } from './session-pr-service.js';
@@ -119,6 +127,11 @@ import {
   sessionArtifactSummarySidecarPath,
   writeSessionArtifactSummarySidecar,
 } from './session-artifact-summary-sidecar.js';
+import {
+  moveSessionPromptTimeSidecar,
+  removeSessionPromptTimeSidecar,
+  sessionPromptTimeSidecarPath,
+} from './session-prompt-time-sidecar.js';
 import {
   deleteArtifactSnapshot,
   retainArtifactSnapshot,
@@ -509,6 +522,7 @@ export interface UnarchiveSessionsOptions {
 export interface SessionServiceOptions {
   onWarning?: (message: string) => void;
   runtimeBaseDir?: string;
+  worktreeRoot?: string;
 }
 
 /**
@@ -965,6 +979,7 @@ export class SessionService {
   private readonly storage: Storage;
   private readonly projectHash: string;
   private readonly projectRoot: string;
+  private readonly worktreeRoot: string | undefined;
   private readonly onWarning: ((message: string) => void) | undefined;
   private readonly transcriptReader: SessionTranscriptReader;
   private sessionPrBoundCallback?: (
@@ -977,6 +992,7 @@ export class SessionService {
     this.storage = new Storage(cwd, options.runtimeBaseDir);
     this.projectRoot = cwd;
     this.projectHash = getProjectHash(cwd);
+    this.worktreeRoot = options.worktreeRoot;
     this.onWarning = options.onWarning;
     this.transcriptReader = new SessionTranscriptReader(
       cwd,
@@ -991,6 +1007,10 @@ export class SessionService {
    * scheduled-tasks file without re-plumbing the workspace path. */
   getProjectRoot(): string {
     return this.projectRoot;
+  }
+
+  getWorktreeRoot(): string | undefined {
+    return this.worktreeRoot;
   }
 
   async acquireSessionWriterLease(
@@ -1100,6 +1120,16 @@ export class SessionService {
     );
   }
 
+  private getPromptTimeSidecarPathForState(
+    sessionId: string,
+    state: SessionArchiveState,
+  ): string {
+    return sessionPromptTimeSidecarPath(
+      this.getChatsDirForState(state),
+      sessionId,
+    );
+  }
+
   /**
    * Returns the absolute path to the sidecar JSON file that caches the
    * session's restorable artifact count for the session list. The file may
@@ -1191,6 +1221,23 @@ export class SessionService {
     // Use lastIndexOf to handle nested worktrees: for
     // /repo/.qwen/worktrees/parent/.qwen/worktrees/child, the innermost
     // marker gives repoRoot = /repo/.qwen/worktrees/parent (the workspace).
+    if (
+      this.worktreeRoot !== undefined &&
+      validateWorktreeRoot(this.worktreeRoot) === undefined
+    ) {
+      const extracted = extractWorktreeFromPath(
+        recordCwd,
+        this.worktreeRoot,
+        this.projectRoot,
+      );
+      if (
+        extracted &&
+        getProjectHash(extracted.repoRoot) === this.projectHash
+      ) {
+        return true;
+      }
+    }
+
     const worktreesMarker = `${path.sep}.qwen${path.sep}worktrees${path.sep}`;
     const markerIdx = recordCwd.lastIndexOf(worktreesMarker);
     if (markerIdx > 0) {
@@ -1978,8 +2025,23 @@ export class SessionService {
   private removeWorktreeSidecars(sessionId: string): void {
     for (const state of ['active', 'archived'] as const) {
       const sidecar = this.getWorktreeSessionPathForState(sessionId, state);
-      if (fs.existsSync(sidecar)) {
-        this.removeFileIfExists(sidecar);
+      let present = false;
+      try {
+        present =
+          fs.lstatSync(sidecar, { throwIfNoEntry: false }) !== undefined;
+      } catch {
+        present = false;
+      }
+      if (present) {
+        try {
+          this.removeFileIfExists(sidecar);
+        } catch (error) {
+          this.warn(
+            `worktree sidecar not removed: ${sidecar}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
       }
     }
   }
@@ -2022,6 +2084,14 @@ export class SessionService {
     for (const state of ['active', 'archived'] as const) {
       removeSessionArtifactSummarySidecar(
         this.getArtifactSummaryPathForState(sessionId, state),
+      );
+    }
+  }
+
+  private removePromptTimeSidecars(sessionId: string): void {
+    for (const state of ['active', 'archived'] as const) {
+      removeSessionPromptTimeSidecar(
+        this.getPromptTimeSidecarPathForState(sessionId, state),
       );
     }
   }
@@ -2174,6 +2244,9 @@ export class SessionService {
     removeSessionArtifactSummarySidecar(
       this.getArtifactSummaryPathForState(sessionId, droppedState),
     );
+    removeSessionPromptTimeSidecar(
+      this.getPromptTimeSidecarPathForState(sessionId, droppedState),
+    );
   }
 
   // The kept transcript's Goal is authoritative. Unlike a title label, an
@@ -2323,6 +2396,18 @@ export class SessionService {
       assertCleanupOwned?.();
       this.warn(
         `${action}Sessions: failed to move artifact summary sidecar for ${sessionId}: ${error}`,
+      );
+    }
+    try {
+      assertCleanupOwned?.();
+      moveSessionPromptTimeSidecar(
+        this.getPromptTimeSidecarPathForState(sessionId, sourceState),
+        this.getPromptTimeSidecarPathForState(sessionId, destinationState),
+      );
+    } catch (error) {
+      assertCleanupOwned?.();
+      this.warn(
+        `${action}Sessions: failed to move prompt-time sidecar for ${sessionId}: ${error}`,
       );
     }
   }
@@ -3451,7 +3536,11 @@ export class SessionService {
   async getLastUserPromptAt(
     sessionId: string,
     archiveState: SessionArchiveState = 'active',
-    options: { preferCache?: boolean } = {},
+    options: {
+      preferCache?: boolean;
+      signal?: AbortSignal;
+      allowSidecarWrite?: boolean;
+    } = {},
   ): Promise<string | undefined> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
     try {
@@ -3468,6 +3557,7 @@ export class SessionService {
         },
       );
     } catch (error) {
+      if (options.signal?.aborted) throw error;
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
       throw error;
     }
@@ -4978,6 +5068,8 @@ export class SessionService {
     assertCleanupOwned?.();
     this.removeArtifactSummarySidecars(sessionId);
     assertCleanupOwned?.();
+    this.removePromptTimeSidecars(sessionId);
+    assertCleanupOwned?.();
     this.removePromptLedgers(sessionId);
     assertCleanupOwned?.();
     this.removeFileHistoryBackups(sessionId);
@@ -4994,6 +5086,17 @@ export class SessionService {
     return removed;
   }
 
+  private async acquireArchiveWriteLock(activePath: string) {
+    try {
+      return await acquireSessionArchiveWriteLock(activePath);
+    } catch (error) {
+      // The lock is a sibling of the transcript: if its directory has not
+      // been created, there is no active or archived session to mutate.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw error;
+    }
+  }
+
   async archiveSessions(
     sessionIds: string[],
     options: ArchiveSessionsOptions = {},
@@ -5005,8 +5108,17 @@ export class SessionService {
     const errors: Array<{ sessionId: string; error: Error }> = [];
 
     for (const sessionId of [...new Set(sessionIds)]) {
+      let lock:
+        | Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
+        | undefined;
       try {
         if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+          notFound.push(sessionId);
+          continue;
+        }
+        const activePath = this.getSessionFilePath(sessionId, 'active');
+        lock = await this.acquireArchiveWriteLock(activePath);
+        if (!lock) {
           notFound.push(sessionId);
           continue;
         }
@@ -5037,6 +5149,8 @@ export class SessionService {
           await options.assertStorageUnchanged?.();
           options.assertCanMutate?.();
           this.assertMaintainableSessionUnchanged(sessionId, snapshot);
+          lock.assertHeld();
+          advanceSessionArchiveGeneration(activePath);
           this.removeFileIfExists(active.filePath);
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
           try {
@@ -5105,6 +5219,8 @@ export class SessionService {
         await options.assertStorageUnchanged?.();
         options.assertCanMutate?.();
         this.assertMaintainableSessionUnchanged(sessionId, snapshot);
+        lock.assertHeld();
+        advanceSessionArchiveGeneration(activePath);
         try {
           fs.renameSync(sourcePath, targetPath);
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
@@ -5129,6 +5245,8 @@ export class SessionService {
           sessionId,
           error: error instanceof Error ? error : new Error(String(error)),
         });
+      } finally {
+        await lock?.release();
       }
     }
 
@@ -5152,6 +5270,7 @@ export class SessionService {
   private async retitleIfCollidesWithActive(
     sessionId: string,
     archivedFilePath: string,
+    assertArchiveLockHeld: () => void,
   ): Promise<void> {
     // The archived row can be named only by its sidecar after a transcript
     // rebuild; the collision check must see that name too, or unarchiving
@@ -5175,7 +5294,14 @@ export class SessionService {
     if (!activeTitles.has(normalizedTitle)) return;
     const baseName = normalizeDerivedBranchTitle(currentTitle) ?? currentTitle;
     const uniqueTitle = await computeUniqueBranchTitle(baseName, this);
-    await this.renameSession(sessionId, uniqueTitle, 'auto', 'archived');
+    await this.renameSessionInternal(
+      sessionId,
+      uniqueTitle,
+      'auto',
+      'archived',
+      undefined,
+      assertArchiveLockHeld,
+    );
   }
 
   async unarchiveSessions(
@@ -5189,7 +5315,20 @@ export class SessionService {
     const errors: Array<{ sessionId: string; error: Error }> = [];
 
     for (const sessionId of [...new Set(sessionIds)]) {
+      let lock:
+        | Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
+        | undefined;
       try {
+        if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+          notFound.push(sessionId);
+          continue;
+        }
+        const activePath = this.getSessionFilePath(sessionId, 'active');
+        lock = await this.acquireArchiveWriteLock(activePath);
+        if (!lock) {
+          notFound.push(sessionId);
+          continue;
+        }
         const snapshot =
           await this.resolveMaintainableSessionSnapshot(sessionId);
         const location = snapshot.location;
@@ -5217,6 +5356,8 @@ export class SessionService {
           await options.assertStorageUnchanged?.();
           options.assertCanMutate?.();
           this.assertMaintainableSessionUnchanged(sessionId, snapshot);
+          lock.assertHeld();
+          advanceSessionArchiveGeneration(activePath);
           this.removeFileIfExists(archived.filePath);
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
           try {
@@ -5285,7 +5426,13 @@ export class SessionService {
         await options.assertStorageUnchanged?.();
         options.assertCanMutate?.();
         this.assertMaintainableSessionUnchanged(sessionId, snapshot);
-        await this.retitleIfCollidesWithActive(sessionId, sourcePath);
+        await this.retitleIfCollidesWithActive(
+          sessionId,
+          sourcePath,
+          lock.assertHeld,
+        );
+        lock.assertHeld();
+        advanceSessionArchiveGeneration(activePath);
         try {
           fs.renameSync(sourcePath, targetPath);
           this.transcriptReader.invalidateLastUserPromptAt(sessionId);
@@ -5310,6 +5457,8 @@ export class SessionService {
           sessionId,
           error: error instanceof Error ? error : new Error(String(error)),
         });
+      } finally {
+        await lock?.release();
       }
     }
 
@@ -5383,7 +5532,7 @@ export class SessionService {
     titleSource: TitleSource = 'manual',
     archiveState: SessionArchiveState = 'active',
   ): Promise<boolean> {
-    return this.renameSessionInternal(
+    return this.renameSessionWithArchiveLock(
       sessionId,
       title,
       titleSource,
@@ -5401,13 +5550,41 @@ export class SessionService {
       assertCanMutate?: () => void;
     } = {},
   ): Promise<boolean> {
-    return this.renameSessionInternal(
+    return this.renameSessionWithArchiveLock(
       sessionId,
       title,
       titleSource,
       expectedLocation,
       options,
     );
+  }
+
+  private async renameSessionWithArchiveLock(
+    sessionId: string,
+    title: string,
+    titleSource: TitleSource,
+    archiveState: SessionArchiveState,
+    lifecycleOptions?: {
+      assertStorageUnchanged?: () => void | Promise<void>;
+      assertCanMutate?: () => void;
+    },
+  ): Promise<boolean> {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return false;
+    const activePath = this.getSessionFilePath(sessionId, 'active');
+    const lock = await this.acquireArchiveWriteLock(activePath);
+    if (!lock) return false;
+    try {
+      return await this.renameSessionInternal(
+        sessionId,
+        title,
+        titleSource,
+        archiveState,
+        lifecycleOptions,
+        lock.assertHeld,
+      );
+    } finally {
+      await lock.release();
+    }
   }
 
   private async renameSessionInternal(
@@ -5419,6 +5596,7 @@ export class SessionService {
       assertStorageUnchanged?: () => void | Promise<void>;
       assertCanMutate?: () => void;
     },
+    assertArchiveLockHeld?: () => void,
   ): Promise<boolean> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return false;
@@ -5487,6 +5665,7 @@ export class SessionService {
       };
       await lifecycleOptions?.assertStorageUnchanged?.();
       lifecycleOptions?.assertCanMutate?.();
+      assertArchiveLockHeld?.();
       if (physicalSnapshot) {
         this.assertMaintainableSessionUnchanged(sessionId, physicalSnapshot);
       }
@@ -6566,7 +6745,7 @@ export function replayUiTelemetryFromConversation(
       | undefined;
     const uiEvent = payload?.uiEvent;
     if (uiEvent && !isLifecycleUiTelemetryEvent(uiEvent)) {
-      uiTelemetryService.addEvent(uiEvent as UiEvent, sessionId);
+      uiTelemetryService.addReplayedEvent(uiEvent as UiEvent, sessionId);
     }
   }
 

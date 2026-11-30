@@ -1750,6 +1750,13 @@ class ManagedAgentApiContractTest {
         exchange(drift, "queryWebShellSessionSkills", 401,
                 post(WEB_SHELL + "/session-skills/query").header(TENANT, workspaceTenant),
                 "{\"sessionId\":\"" + webBoundId + "\"}");
+        String sessionSkillsPath = "/v1/agents/sessions/{id}/skills";
+        exchange(drift, "getSessionSkills", 200,
+                get(sessionSkillsPath, publicBoundId).header(TENANT, workspaceTenant).principal(actor), null);
+        exchange(drift, "getSessionSkills", 401,
+                get(sessionSkillsPath, publicBoundId).header(TENANT, workspaceTenant), null);
+        exchange(drift, "getSessionSkills", 404,
+                get(sessionSkillsPath, publicBoundId).header(TENANT, tenant).principal(actor(tenant)), null);
         exchange(drift, "queryWebShellSessionModels", 401,
                 post(WEB_SHELL + "/session-models/query").header(TENANT, workspaceTenant),
                 "{\"sessionId\":\"" + webBoundId + "\"}");
@@ -4277,7 +4284,7 @@ class ManagedAgentApiContractTest {
                     new WorkspaceTerminalRelayService(sessions,
                             mock(com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations.class),
                             settings),
-                    new TerminalTicketStore(java.time.Clock.systemUTC()));
+                    mock(TerminalTicketStore.class));
         }
     }
 }

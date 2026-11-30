@@ -268,7 +268,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.discarded': '已丟棄本次請求。草稿已放回輸入框。',
   'managed.newRequired': '請新建任務後傳送訊息。',
   'managed.truncated': '[詳情已截斷]',
-  'managed.question.title': '請回答以下問題',
   'managed.actions.title': '待處理請求',
   'managed.actions.root': '當前會話',
   'managed.actions.child': (v) => `子會話 · ${v?.session}`,
@@ -2092,6 +2091,63 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPrWatches.stopFailed': '停止監視失敗',
   'autofixPrWatches.noOwner': (v) =>
     `本 Web Shell 中沒有會話在執行它。在該工作區的會話裡，/autofix-pr stop ${v?.pr ?? ''} 可清理它，/autofix-pr resume ${v?.pr ?? ''} 可重新開始。`,
+  'autofixPrWatches.addWatch': '新增 PR 監視',
+  'autofixPrWatches.resume': '恢復監視',
+  'autofixPrWatches.resumeHint': (v) =>
+    `執行 /autofix-pr resume ${v?.pr ?? ''} 以恢復此監視`,
+  'autofixPrWatches.restart': '重新開始',
+  'autofixPrWatches.restartHint': (v) =>
+    `在新會話中執行 /autofix-pr ${v?.pr ?? ''} 以重新開始監視`,
+  'autofixPrWatches.cleanUp': '清理監視',
+  'autofixPrWatches.cleanUpHint': (v) =>
+    `在該監視所屬的會話中執行 /autofix-pr stop ${v?.pr ?? ''} 以清理此監視`,
+  'autofixPrWatches.cleanUpNewSessionHint': (v) =>
+    `在新會話中執行 /autofix-pr stop ${v?.pr ?? ''} 以清理此監視`,
+  'autofixPrWatches.stopNewSessionHint': (v) =>
+    `在新會話中執行 /autofix-pr stop ${v?.pr ?? ''} 以停止此監視`,
+  'autofixPrWatches.resumeFailed': '恢復監視失敗',
+  'autofixPrWatches.startFailed': '啟動 /autofix-pr 失敗',
+  'autofixPr.action.start': '自動修復',
+  'autofixPr.action.startHint': (v) =>
+    `在新會話中對 PR #${v?.number ?? ''} 啟動 /autofix-pr`,
+  'autofixPr.action.resume': '恢復監視',
+  'autofixPr.action.resumeHint': (v) =>
+    `恢復對 PR #${v?.number ?? ''} 的 /autofix-pr 監視`,
+  'autofixPr.action.watching': '監視中',
+  'autofixPr.action.fixing': '修復中',
+  'autofixPr.action.retrying': '將重試',
+  'autofixPr.action.needsHuman': (v) => `待決定 (${v?.count ?? 0})`,
+  'autofixPr.action.openWatchHint': (v) =>
+    `開啟 PR #${v?.number ?? ''} 的 /autofix-pr 監視`,
+  'autofixPr.sessionTitle': (v) => `自動修復 PR #${v?.number ?? ''}`,
+  'autofixPr.dialog.title': '新增 PR 監視',
+  'autofixPr.dialog.workspace': '工作區',
+  'autofixPr.dialog.prLabel': '拉取請求',
+  'autofixPr.dialog.prPlaceholder': '輸入 PR 連結或 #編號',
+  'autofixPr.dialog.prInvalid': '請輸入有效的 GitHub PR 連結或正整數 PR 編號。',
+  'autofixPr.dialog.openPrs': '開放的拉取請求',
+  'autofixPr.dialog.loadingPrs': '正在載入開放的拉取請求…',
+  'autofixPr.dialog.watchedBadge': '監視中',
+  'autofixPr.dialog.mode': '執行模式',
+  'autofixPr.dialog.modeWatch': '持續監視',
+  'autofixPr.dialog.modeOnce': '僅修一輪（--once）',
+  'autofixPr.dialog.every': '檢查間隔（分鐘）',
+  'autofixPr.dialog.everyInvalid':
+    '請選擇以下分鐘數之一：1、2、5、10、15、30、60。',
+  'autofixPr.dialog.reply': '在 PR 上發表回覆評論',
+  'autofixPr.dialog.instructions': '附加指令（可選）',
+  'autofixPr.dialog.instructionsPlaceholder': '例如：不要修改公共 API',
+  'autofixPr.dialog.cancel': '取消',
+  'autofixPr.dialog.submit': '啟動自動修復',
+  'autofixPr.dialog.openWatch': '檢視監視',
+  'autofixPr.dialog.alreadyWatched': '該拉取請求已有正在執行的監視。',
+  'autofixPr.error.workspaceUnavailable': '所選工作區不可用或未受信任。',
+  'autofixPr.menu.start': (v) => `自動修復 PR #${v?.number ?? ''}`,
+  'autofixPr.menu.resume': (v) => `恢復監視 PR #${v?.number ?? ''}`,
+  'autofixPr.menu.openWatch': (v) =>
+    `檢視 PR #${v?.number ?? ''} 監視（${v?.status ?? ''}）`,
+  'sidebar.prWatchesActive': (v) => `PR 監視 · ${v?.count ?? 0} 個活躍`,
+  'sidebar.prWatchesNeedsHuman': (v) => `PR 監視 · ${v?.count ?? 0} 項待決定`,
   'scheduledTasks.gate.notRunYet': '閘門尚未執行',
   'scheduledTasks.gate.neverDelivered': '從未',
   'scheduledTasks.gate.lastFailed': '上次執行失敗',
@@ -2336,6 +2392,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.toggleMenu': '切換選單',
   'sidebar.newChat': '新對話',
   'sidebar.newTask': '新建會話',
+  'sidebar.overloadPaused': '系統過載 · 暫停新建',
+  'sidebar.overloadDetail': (v) =>
+    `主機負荷比 ${v?.['ratio'] ?? '?'}，事件迴圈 p99 ${v?.['lag'] ?? '?'} ms（${v?.['reason'] ?? 'unknown'}）。負荷回落後恢復新建。`,
   'sidebar.newWorktreeTask': '新建 Worktree 會話',
   'sidebar.moveWorkspaceUp': '上移',
   'sidebar.moveWorkspaceDown': '下移',
@@ -2344,6 +2403,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.channelEvents': '頻道事件',
   'sidebar.sessionSource': '會話來源',
   'sidebar.archiveSessionSource': '歸檔會話來源',
+  'sidebar.archiveFilterAndSort': '篩選與排序已歸檔對話',
+  'sidebar.archiveType': '類型',
+  'sidebar.archiveTypeAll': '全部對話',
+  'sidebar.archiveTypeLocal': '本機',
+  'sidebar.archiveTypeCloud': '雲端',
+  'sidebar.archivedSearchPlaceholder': '搜尋已歸檔對話',
+  'sidebar.clearSearch': '清除搜尋',
   'sidebar.sessionSource.tasks': '任務',
   'sidebar.sessionSource.channels': '頻道',
   'sidebar.channelType.other': '其他頻道',
@@ -2355,8 +2421,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionDisplay': '顯示選項',
   'sidebar.sortBy': '排序方式',
   'sidebar.sortActivity': '最近活動',
+  'sidebar.sortUpdated': '更新時間',
   'sidebar.sortQuestion': '最後提問時間',
+  'sidebar.sortCreated': '建立時間',
+  'sidebar.sortAlphabetical': '按名稱排序',
   'sidebar.workspaceFilter': '工作區',
+  'sidebar.allWorkspaces': '全部工作區',
   'sidebar.filterAll': '全部',
   'sidebar.restoreDefaults': '恢復預設',
   'sidebar.recentSessions': '最近',
@@ -2481,6 +2551,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.openWorkspaceTerminalFailed': '開啟終端失敗',
   'sidebar.openWorkspaceTerminalOpened': '已在工作區開啟終端',
   'sidebar.manageWorkspace': '管理',
+  'sidebar.trustWorkspace': '信任工作區',
+  'sidebar.trustingWorkspace': '正在信任…',
   'sidebar.reloadWorkspace': '重新載入執行時',
   'sidebar.reloadWorkspaceFailed': '重新載入工作區執行時失敗',
   'sidebar.workspaceCount': (v) => `${v?.count ?? 0} 個工作區`,
@@ -2513,6 +2585,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.overview.hooksDisabled': (v) => `${v?.count ?? 0} 個 hook（已禁用）`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} 個 hook，${v?.untrusted ?? 0} 個未載入（目錄未受信任）。請啟用 security.folderTrust.enabled 並信任該目錄，或在互動式終端中執行 qwen 審查。`,
+  'sidebar.overview.openFacet': (v) =>
+    `管理 ${v?.workspace ?? ''} 的${v?.facet ?? ''}：${v?.detail ?? ''}`,
+  'workspaceHooks.title': 'Hooks',
+  'workspaceHooks.loading': '正在載入 hooks…',
+  'workspaceHooks.empty': '此工作區尚未配置任何 hook。',
+  'workspaceHooks.enabled': '已啟用',
+  'workspaceHooks.disabled': '已禁用',
   'sidebar.forceRemoveWorkspace': '強制移除',
   'sidebar.removeWorkspaceTitle': '移除工作區',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -2590,6 +2669,15 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.standaloneCleanupPending':
     '會話已刪除，私有檔案清理將在後臺自動完成。',
   'sidebar.archivedEmpty': '沒有已歸檔的會話。',
+  'sidebar.archivedCount': (v) => `${v?.['count'] ?? 0} 個對話`,
+  'sidebar.archivedCountMore': (v) => `${v?.['count'] ?? 0}+ 個對話`,
+  'sidebar.archivedLoadMore': '載入更多',
+  'sidebar.archivedFilteredEmpty': '找不到符合條件的已歸檔對話。',
+  'sidebar.archivedWorkspaceEmpty': '此工作區沒有已歸檔對話。',
+  'sidebar.clearFilters': '清除篩選',
+  'sidebar.showAllWorkspaces': '顯示全部工作區',
+  'sidebar.archivedPaginationHint':
+    '排序僅套用於各工作區目前已載入的對話，點選「載入更多」以包含更早的項目。',
   'sidebar.archiveFailed': '歸檔會話失敗',
   'sidebar.unarchiveFailed': '恢復會話失敗',
   'sidebar.loadFailed': '會話載入失敗，點選重試。',
@@ -2794,18 +2882,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     '模型在呼叫工具時反覆嘗試或達到了安全上限，因此系統停止了本輪操作。會話並未結束，你可以換一個更明確的指令繼續。',
   'error.loopDetected.explicitCap': (vars) =>
     `本輪工具呼叫達到了 model.maxToolCallsPerTurn 設定的上限（${vars?.limit} 次），因此系統停止了本輪操作。會話並未結束，你可以在設定中調高上限，或傳送新的指令繼續。`,
-  'error.loopDetected.backstop': (vars) =>
-    `本輪工具呼叫達到了 ${vars?.limit} 次的安全上限，因此系統停止了本輪操作。會話並未結束，你可以傳送新的指令繼續，也可以透過 model.maxToolCallsPerTurn 設定其他上限。`,
-  'error.loopDetected.stuckRepetition': (vars) =>
-    `工具呼叫超過 ${vars?.limit} 次後，模型仍在重複同一個呼叫，因此系統停止了本輪操作。會話並未結束，你可以換一種方式或給出更明確的指令。`,
-  'error.loopDetected.repeatedCall':
-    '模型在本輪中反覆發起同一個工具呼叫，因此系統停止了本輪操作。會話並未結束，你可以換一種方式或給出更明確的指令。',
   'error.loopDetected.providerDuplicateId':
     '模型服務發來了一個已經執行過的工具呼叫，為避免重複執行，系統停止了本輪操作。會話並未結束，你可以傳送新訊息繼續。',
-  'error.loopDetected.invalidToolParams':
-    '模型反覆向同一個工具傳入無效參數，因此系統停止了本輪操作。會話並未結束，你可以換一個更明確的指令繼續。',
-  'error.loopDetected.repeatedToolFailure':
-    '同一個工具在收到提醒後仍因相同原因失敗，因此系統停止了本輪操作。會話並未結束，你可以檢視上面的錯誤，或換一種方式。',
   'shell.command': 'Shell 命令',
   'shell.result.timedOut': '執行超時',
   'shell.result.notices': '提示',
@@ -2870,6 +2948,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'language.invalid': '語言無效。可用值：en, zh-CN, zh-TW, ru',
   'language.options': '可用選項：',
   'language.set': '設定 UI 語言',
+  'language.outputBusy': '工作階段忙碌時無法修改輸出語言，請在閒置後重試。',
+  'language.outputGoalBlocked':
+    'Goal 正在佔用會話或狀態仍在載入，暫時無法修改輸出語言。',
   'language.refreshFailed': 'UI 語言已儲存，但未能完全生效。',
   'language.usage':
     '用法：/language ui [en|zh-CN|zh-TW|ru] [--project|--global] | output <language>',
@@ -4157,6 +4238,28 @@ export const ZH_TW: Record<string, MessageValue> = {
   'chat.scrollToBottom': '回到底部',
   'chatHeader.toggleEnvironment': '切換環境資訊',
   'chatHeader.toggleRightPanel': '切換右側擴充區',
+  'chatHeader.openScheduledTasks': (v) => `定時任務（${v?.count ?? 0}）`,
+  'chatHeader.scheduledTasksPaused': (v) =>
+    `定時任務（${v?.count ?? 0}，已暫停）`,
+  'environment.scheduledTasks': '定時任務',
+  'environment.scheduledTasks.scopeDurable': '持久化',
+  'environment.scheduledTasks.scopeSession': '僅目前對話',
+  'environment.scheduledTasks.scopeWakeup': '循環喚醒',
+  'environment.scheduledTasks.statusActive': '執行中',
+  'environment.scheduledTasks.statusPaused': '已暫停',
+  'environment.scheduledTasks.nextRun': (v) => `${v?.when ?? ''}後`,
+  'environment.scheduledTasks.stop': '停止',
+  'environment.scheduledTasks.viewAll': '管理全部',
+  'scheduledTasks.durableHistoricalSnapshot':
+    '這是持久排程任務；即時狀態無法取得，顯示其建立時的快照。',
+  'scheduledTasks.sessionScopedActive':
+    '目前對話執行中，停止後會立即取消後續觸發。',
+  'scheduledTasks.sessionScopedPaused':
+    '目前對話的定時任務已暫停。停止後會移除剩餘排程。',
+  'scheduledTasks.sessionScopedCancelled': '該對話級定時任務已停止或已過期。',
+  'scheduledTasks.stopSessionTask': '停止任務',
+  'scheduledTasks.error.cancelFailed': '停止定時任務失敗',
+  'tasks.pill.scheduled': (v) => `${v?.count ?? 0} 個定時任務`,
   'environment.title': '環境資訊',
   'environment.changes': '變更',
   'environment.changeCount': (v) => `${v?.count ?? 0} 項變更`,
@@ -4466,6 +4569,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sessionsOverview.popupBlocked':
     '彈出視窗被攔截。請允許本站彈窗，以便在新標籤頁中開啟會話。',
   'sessionsOverview.refresh': '重新整理',
+  'sessionsOverview.restoreWorktree': '復原快照',
+  'sessionsOverview.restoreWorktreeUnavailable':
+    '此工作區沒有可用的 Worktree 快照',
+  'sessionsOverview.restoringWorktree': '復原中…',
+  'sessionsOverview.restoreWorktreeFailed': '復原快照失敗',
   'sessionsOverview.selectAll': '全選',
   'sessionsOverview.titleColumn': '標題',
   'sessionsOverview.actions': '操作',
@@ -5799,6 +5907,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.scope.workspace': '工作區',
   'settings.value.on': '開',
   'settings.value.off': '關',
+  'settings.value.unset': '未設定',
   'settings.action.edit': '編輯',
   'settings.action.select': '選擇',
   'settings.action.save': '儲存',
@@ -5856,6 +5965,11 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.ui.chatWidth': '屏寬',
   'settings.description.ui.chatWidth':
     '純前端的聊天內容寬度設定，儲存在當前瀏覽器中。',
+  'settings.arrowKeyHistory.label': '用上下鍵取回歷史訊息',
+  'settings.arrowKeyHistory.description':
+    '在訊息輸入框中按 ↑ 或 ↓ 可取回歷史訊息。此設定儲存在目前的瀏覽器中。',
+  'settings.arrowKeyHistory.disabledByHost':
+    '宿主應用程式已關閉方向鍵歷史尋回。',
   'settings.option.ui.chatWidth.1000': '常規',
   'settings.option.ui.chatWidth.wide': '超寬',
   'settings.category.General': '通用',
@@ -5968,9 +6082,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.description.ui.showStatusInTitle':
     '在終端視窗標題中顯示 Qwen Code 會話名稱和狀態。',
   'settings.label.ui.showResponseTokensPerSecond': '顯示回覆 Tokens/秒',
-  'settings.label.ui.accessibility.enableLoadingPhrases': '啟用載入文案',
-  'settings.description.ui.accessibility.enableLoadingPhrases':
-    '顯示輪換載入文案。關閉後隱藏內建及宿主提供的文案。',
   'settings.description.ui.showResponseTokensPerSecond':
     '模型流式輸出時，在回覆 token 計數旁顯示實時的 tokens/秒估值。下個會話生效。',
   'settings.label.ui.showToolCallDetails': '顯示工具呼叫詳情',
@@ -6114,6 +6225,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.omni.enabled': '啟用 Omni 媒體投遞',
   'settings.description.omni.enabled':
     '啟用 omni 媒體管線。用 @ 引用的媒體檔案（影片、圖片、音訊）以及 @https:// URL 提供的媒體會被識別（ffprobe）、以內容定址儲存在 .qwen/omni/objects/ 下，經 DashScope 臨時上傳通道上傳，並以 oss:// URL 投遞，而不是內聯 base64。僅對 DashScope 相容端點生效。也可透過 QWEN_CODE_ENABLE_OMNI=1 啟用。',
+  'settings.label.worktree.root': 'Worktree 根目錄',
+  'settings.description.worktree.root':
+    '建立通用 CLI worktree 與 Web Shell 會話 worktree 的倉庫內相對目錄（預設 .qwen/worktrees）。必須位於倉庫內部，拒絕絕對路徑、.. 穿越、.git 以及直接設為 .qwen。不影響 Arena worktree（agents.arena.worktreeBaseDir）。',
+  'settings.label.worktree.maxRetained': '保留的會話 Worktree 上限',
+  'settings.description.worktree.maxRetained':
+    '每個歸屬唯一的管理根保留最近相應數量的合規會話 worktree，預設 15。活躍及置頂會話不佔刪除候選配額。設為 0 只關閉自動清掃，不禁止明確復原快照。歸屬不明、根重疊或設定不可讀時保留；不順帶刪除孤立快照。不影響工具/agent worktree。',
   'settings.label.agents.arena.preserveArtifacts': '保留 Arena 產物',
   'settings.description.agents.arena.preserveArtifacts':
     '啟用後，Arena worktree 和會話狀態檔案會在會話結束或主智慧體退出後保留。',
@@ -6149,6 +6266,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'workspaceArtifactLibrary.activeBadge': '活躍',
   'workspaceArtifactLibrary.openSession': '開啟會話',
   'workspaceArtifactLibrary.jumpToPreview': '開啟會話以預覽',
+  'workspaceArtifactLibrary.selectPrompt': '選擇一個產物在此預覽。',
   'workspaceArtifactLibrary.loadMore': '顯示更多',
   'workspaceArtifactLibrary.refresh': '重新整理',
   'workspaceArtifactLibrary.retry': '重試',
