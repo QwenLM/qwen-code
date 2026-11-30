@@ -14796,15 +14796,13 @@ describe('qwen-triage workflow-command containment', () => {
   // A comment mentioning the flag is not a streaming step. yargs accepts both
   // `--output-format stream-json` and `--output-format=stream-json`, so a
   // space-only literal would leave an `=`-spelled lane invisible here.
-  // An ARGUMENT, not prose: the flag must sit on its own continuation line or
-  // inside a qwen invocation. An `echo "pass --output-format stream-json"` hint
-  // is not a streaming step and must not be enumerated as one.
+  // An ARGUMENT, not prose: the line leads with a long option (the flag may
+  // follow other options on the same line) or carries a qwen invocation. An
+  // `echo "pass --output-format stream-json"` hint leads with `echo`, so it is
+  // not a streaming step and must not be enumerated as one.
   const isArgumentLine = (l) => {
     const t = l.trimStart();
-    return (
-      !t.startsWith('#') &&
-      (t.startsWith('--output-format') || /\bqwen\b/.test(l))
-    );
+    return !t.startsWith('#') && (t.startsWith('--') || /\bqwen\b/.test(l));
   };
   const isStreamingLine = (l) =>
     isArgumentLine(l) && /--output-format[= ]stream-json/.test(l);
