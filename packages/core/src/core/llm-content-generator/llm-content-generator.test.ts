@@ -832,6 +832,54 @@ describe('LlmContentGenerator', () => {
     });
   });
 
+  it('promotes media from a bare functionResponse Part array on Gemini 2.5 and preserves Gemini 3 nesting', async () => {
+    const part = {
+      functionResponse: {
+        id: 'call-1',
+        name: 'Read',
+        response: { output: 'content' },
+        parts: [{ inlineData: { mimeType: 'video/mp4', data: 'videodata' } }],
+      },
+    } satisfies Part;
+    const { gen, models } = build({}, {
+      model: 'gemini-2.5-flash',
+    } as ContentGeneratorConfig);
+    models.generateContent.mockResolvedValue({});
+    await gen.generateContent(
+      { model: 'gemini-2.5-flash', contents: [part] },
+      'prompt-id',
+    );
+    expect(models.generateContent.mock.calls[0][0].contents).toEqual([
+      {
+        functionResponse: {
+          id: 'call-1',
+          name: 'Read',
+          response: {
+            output: 'content\nAttached video/mp4 in following user message.',
+          },
+        },
+      },
+      {
+        role: 'user',
+        parts: [{ inlineData: { mimeType: 'video/mp4', data: 'videodata' } }],
+      },
+    ]);
+
+    const { gen: gemini3Gen, models: gemini3Models } = build({}, {
+      model: 'gemini-3-flash',
+    } as ContentGeneratorConfig);
+    gemini3Models.generateContent.mockResolvedValue({});
+    await gemini3Gen.generateContent(
+      { model: 'gemini-3-flash', contents: [part] },
+      'prompt-id',
+    );
+    // The file-level mock shares one generateContent fn across SDK instances,
+    // so this is the second recorded call (after the Gemini 2.5 one above).
+    expect(
+      gemini3Models.generateContent.mock.calls.at(-1)![0].contents,
+    ).toEqual([part]);
+  });
+
   const inline = (
     mimeType: string,
     data: string,

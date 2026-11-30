@@ -134,19 +134,12 @@ it('does not send a Google SDK request whose signal was already aborted', async 
 });
 
 const HELLO_REQ = { model: 'gemini-test', contents: 'hello' };
-const SINGLE_ATTEMPT = {
-  attempt: 1,
-  retryTotalDelayMs: 0,
-  requestSetupMs: 0,
-  singleAttempt: true,
-};
 
 function makeGen(
   cg: Record<string, unknown> = {},
   opts: {
     vertexai?: boolean;
     baseUrl?: string;
-    retryOptions?: { attempts?: number };
   } = {},
   cliConfig?: Config,
 ) {
@@ -156,7 +149,6 @@ function makeGen(
       vertexai: opts.vertexai ?? false,
       httpOptions: {
         baseUrl: opts.baseUrl ?? 'https://generativelanguage.googleapis.com',
-        ...(opts.retryOptions ? { retryOptions: opts.retryOptions } : {}),
       },
     },
     { model: 'gemini-test', ...cg },
@@ -203,103 +195,17 @@ it.each([
   },
 );
 
-it('preserves opt-in SDK httpOptions.retryOptions semantics (omitted=1, {}=5, explicit, singleAttempt)', async () => {
-  vi.useFakeTimers();
-  const busy503 = () =>
+it('leaves failed HTTP attempts to the outer retry policy', async () => {
+  runtimeFetch.mockResolvedValueOnce(
     new Response(JSON.stringify({ error: { message: 'busy' } }), {
       status: 503,
       headers: { 'Content-Type': 'application/json' },
-    });
-
-  // Omitting retryOptions performs a single fetch (matching @google/genai).
-  runtimeFetch.mockResolvedValueOnce(busy503());
+    }),
+  );
   await expect(
     makeGen({ timeout: 0 }).generateContent(HELLO_REQ, 'prompt-id'),
   ).rejects.toThrow();
   expect(runtimeFetch).toHaveBeenCalledTimes(1);
-
-  // Explicit empty retryOptions defaults attempts to 5 (matching @google/genai).
-  runtimeFetch.mockReset().mockImplementation(async () => busy503());
-  await Promise.all([
-    expect(
-      makeGen({ timeout: 0 }, { retryOptions: {} }).generateContent(
-        HELLO_REQ,
-        'prompt-id',
-      ),
-    ).rejects.toThrow(),
-    vi.advanceTimersByTimeAsync(30_000),
-  ]);
-  expect(runtimeFetch).toHaveBeenCalledTimes(5);
-
-  // Explicit attempts retries with jitter outside singleAttempt and skips inside singleAttempt.
-  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0); // -30% jitter -> 700ms
-  try {
-    const generator = makeGen(
-      { timeout: 0 },
-      { retryOptions: { attempts: 3 } },
-    );
-    runtimeFetch
-      .mockReset()
-      .mockResolvedValueOnce(
-        new Response('service unavailable', { status: 503 }),
-      )
-      .mockResolvedValueOnce(okResponse());
-    const pending = generator.generateContent(HELLO_REQ, 'prompt-id');
-    await vi.advanceTimersByTimeAsync(650);
-    expect(runtimeFetch).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(100);
-    expect((await pending).text).toBe('answer');
-    expect(runtimeFetch).toHaveBeenCalledTimes(2);
-
-    runtimeFetch.mockReset().mockResolvedValueOnce(busy503());
-    await expect(
-      retryContext.run(SINGLE_ATTEMPT, () =>
-        generator.generateContent(HELLO_REQ, 'prompt-id'),
-      ),
-    ).rejects.toThrow();
-    expect(runtimeFetch).toHaveBeenCalledTimes(1);
-  } finally {
-    randomSpy.mockRestore();
-  }
-});
-
-it('honors Retry-After delta-seconds and clamped HTTP-date headers on 429/503 retries', async () => {
-  vi.useFakeTimers();
-  const generator = makeGen({ timeout: 0 }, { retryOptions: { attempts: 2 } });
-
-  // Delta-seconds Retry-After on 429.
-  runtimeFetch
-    .mockResolvedValueOnce(
-      new Response('rate limited', {
-        status: 429,
-        headers: { 'Retry-After': '5' },
-      }),
-    )
-    .mockResolvedValueOnce(okResponse());
-  const deltaPending = generator.generateContent(HELLO_REQ, 'prompt-id');
-  await vi.advanceTimersByTimeAsync(4_900);
-  expect(runtimeFetch).toHaveBeenCalledTimes(1);
-  await vi.advanceTimersByTimeAsync(200);
-  expect((await deltaPending).text).toBe('answer');
-  expect(runtimeFetch).toHaveBeenCalledTimes(2);
-
-  // HTTP-date Retry-After on 503 clamped to DEFAULT_SDK_RETRY_MAX_DELAY_MS (60s).
-  const farFuture = new Date(Date.now() + 300_000).toUTCString();
-  runtimeFetch
-    .mockReset()
-    .mockResolvedValueOnce(
-      new Response('unavailable', {
-        status: 503,
-        headers: { 'Retry-After': farFuture },
-      }),
-    )
-    .mockResolvedValueOnce(okResponse());
-  const datePending = generator.generateContent(HELLO_REQ, 'prompt-id');
-  await vi.advanceTimersByTimeAsync(59_000);
-  expect(runtimeFetch).toHaveBeenCalledTimes(1);
-  await vi.advanceTimersByTimeAsync(1_500);
-  expect((await datePending).text).toBe('answer');
-  expect(runtimeFetch).toHaveBeenCalledTimes(2);
 });
 
 it('does not leak abort listeners on completed turns/streams and propagates in-flight unary and stream aborts', async () => {
