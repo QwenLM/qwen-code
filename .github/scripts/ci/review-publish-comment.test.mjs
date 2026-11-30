@@ -48,9 +48,24 @@ function fixture({ fallbackMarker = '<!-- qwen-review-fallback -->' } = {}) {
       '    fi',
       '    printf "%s\\n" "$answer"',
       '    ;;',
-      "  'api user'*) printf '%s\\n' bot ;;",
+      "  'api user'*)",
+      '    if [ -f "$GH_USER_FAIL" ]; then',
+      '      rm -f "$GH_USER_FAIL"',
+      '      exit 1',
+      '    fi',
+      "    printf '%s\\n' bot ;;",
       "  'api --paginate'*'issues/17/comments'*) cat \"$GH_COMMENTS\" ;;",
-      '  \'api --paginate\'*) printf \'%s\\n\' "{\\"user\\":{\\"login\\":\\"bot\\"},\\"commit_id\\":\\"$EXPECTED_HEAD_SHA\\"}" ;;',
+      "  'api --paginate'*'pulls/17/reviews'*)",
+      '    if [ -f "$GH_REVIEWS_FAIL_ALWAYS" ]; then exit 1; fi',
+      '    if [ -f "$GH_REVIEWS_FAIL" ]; then',
+      '      rm -f "$GH_REVIEWS_FAIL"',
+      '      exit 1',
+      '    fi',
+      '    cat "$GH_REVIEWS"',
+      // A real submit is what creates this run's review, so the fixture lets a
+      // test swap in the post-submit listing once the first read has happened.
+      '    if [ -f "$GH_REVIEWS_AFTER" ]; then cat "$GH_REVIEWS_AFTER" > "$GH_REVIEWS"; fi',
+      '    ;;',
       'esac',
     ].join('\n') + '\n',
   );
@@ -64,6 +79,10 @@ function fixture({ fallbackMarker = '<!-- qwen-review-fallback -->' } = {}) {
   chmodSync(join(bin, 'sleep'), 0o755);
   const commentsFile = join(dir, 'comments.json');
   writeFileSync(commentsFile, '');
+  // The publisher's review-list snapshot: empty means "this head has no review
+  // of ours yet", which is the normal first-run state (R5-1).
+  const reviewsFile = join(dir, 'reviews.json');
+  writeFileSync(reviewsFile, '');
   writeFileSync(
     join(bin, 'npm'),
     '#!/bin/bash\nprintf "npm %s\\n" "$*" >> "$LOG"\nexit "${NPM_STATUS:-0}"\n',
@@ -97,6 +116,11 @@ function fixture({ fallbackMarker = '<!-- qwen-review-fallback -->' } = {}) {
     LOG: log,
     GH_STATE: stateFile,
     GH_COMMENTS: commentsFile,
+    GH_REVIEWS: reviewsFile,
+    GH_REVIEWS_AFTER: join(dir, 'reviews-after.json'),
+    GH_REVIEWS_FAIL: join(dir, 'reviews-fail'),
+    GH_REVIEWS_FAIL_ALWAYS: join(dir, 'reviews-fail-always'),
+    GH_USER_FAIL: join(dir, 'user-fail'),
     GH_VIEW_FAIL: join(dir, 'view-fail'),
     CI_CURRENT_HEAD: head,
     GITHUB_REPOSITORY: 'org/repo',
@@ -152,7 +176,9 @@ test('validates artifact identity before invoking the trusted CLI', () => {
       log,
       /npm run dev -- review submit --pr 17 --repo org\/repo .*--user-authorized --comment-only/,
     );
-    assert.doesNotMatch(log, /gh api .*pulls.*reviews/);
+    // The dedup snapshot is read exactly once, before the submit; the anchor
+    // re-check is the salvage leg's business, not the main path's (R5-1).
+    assert.equal(log.match(/pulls\/17\/reviews/g)?.length, 1);
     // The supersede call must PATCH the badge, never POST one on a PR that
     // never had it (R4-7).
     assert.match(
@@ -175,6 +201,12 @@ test('keeps a salvaged review pinned to the old head', () => {
     writeFileSync(
       f.stateFile,
       `${JSON.stringify({ state: 'OPEN', headRefOid: 'b'.repeat(40) })}\n`,
+    );
+    // What the CLI's submit leaves behind: a review of ours anchored to the
+    // trusted head (here it is the stale head being salvaged).
+    writeFileSync(
+      f.env.GH_REVIEWS_AFTER,
+      `${JSON.stringify({ id: 11, user: { login: 'bot' }, commit_id: head })}\n`,
     );
     f.run({
       REVIEW_COMPLETED: 'true',
@@ -234,6 +266,12 @@ test('skips a superseded head without submitting, and resumes once stale is allo
     assert.doesNotMatch(f.logText(), /npm run dev/);
     assert.doesNotMatch(f.logText(), /gh pr comment/);
     // The same head under ALLOW_STALE is the salvage leg, which does submit.
+    // It also re-reads the review list afterwards, so the review that submit
+    // creates has to exist by the time the anchor check runs.
+    writeFileSync(
+      f.env.GH_REVIEWS_AFTER,
+      `${JSON.stringify({ id: 12, user: { login: 'bot' }, commit_id: head })}\n`,
+    );
     f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' });
     assert.match(f.logText(), /npm run dev/);
   } finally {
@@ -279,8 +317,12 @@ test('a review that closed during the long submit posts nothing more', () => {
     f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' });
     const log = f.logText();
     assert.match(log, /npm run dev/);
-    assert.doesNotMatch(log, /gh pr comment/);
-    assert.doesNotMatch(log, /gh api --paginate/);
+    // Every read after the submit is skipped: the target is closed, so neither
+    // the anchor re-check nor the salvage notice may run. The dedup snapshot
+    // taken before the submit is not one of those reads.
+    const afterSubmit = log.slice(log.indexOf('npm run dev'));
+    assert.doesNotMatch(afterSubmit, /gh api --paginate/);
+    assert.doesNotMatch(afterSubmit, /gh pr comment/);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }
@@ -394,12 +436,21 @@ test('the salvage notice carries the run URL and is deduplicated', () => {
       f.stateFile,
       `${JSON.stringify({ state: 'OPEN', headRefOid: 'b'.repeat(40) })}\n`,
     );
+    const landed = () =>
+      writeFileSync(
+        f.env.GH_REVIEWS_AFTER,
+        `${JSON.stringify({ id: 13, user: { login: 'bot' }, commit_id: head })}\n`,
+      );
+    landed();
     f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' });
     assert.match(
       f.logText(),
       /gh pr comment 17[^\n]*\n\n⏳ \*\*Historical-head review\*\*[\s\S]*See \[workflow logs\]/,
     );
-    // Second entry into the lane: the note is already on the PR.
+    // Second entry into the lane: the note is already on the PR. The review
+    // snapshot is rewound because a second REAL attempt would find the first
+    // review missing only if it never landed — this leg must reach the notice
+    // dedup again, not stop at the head gate (R5-1).
     writeFileSync(
       f.env.GH_COMMENTS,
       `${JSON.stringify({
@@ -407,10 +458,79 @@ test('the salvage notice carries the run URL and is deduplicated', () => {
         body: `<!-- qwen-review-salvaged ${head} -->\n\n⏳ note. See [workflow logs](${runUrl}).`,
       })}\n`,
     );
+    writeFileSync(f.env.GH_REVIEWS, '');
+    landed();
     const before = f.logText().match(/gh pr comment/g)?.length ?? 0;
     f.run({ REVIEW_COMPLETED: 'true', ALLOW_STALE: 'true' });
     const after = f.logText().match(/gh pr comment/g)?.length ?? 0;
     assert.equal(after, before);
+    assert.equal(f.logText().match(/npm run dev/g)?.length, 2);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('a re-run never posts a second review for a head this account reviewed', () => {
+  // The CLI's receipt lives inside the workspace and a publisher job always
+  // checks out a fresh tree, so a re-run used to submit a second review on the
+  // same head. The PR's review list is the only durable anchor (R5-1).
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.env.GH_REVIEWS,
+      `${JSON.stringify({ id: 7, user: { login: 'bot' }, commit_id: head })}\n`,
+    );
+    // A skip is exit 0, so execFileSync not throwing is part of the assertion.
+    const out = f.run({ REVIEW_COMPLETED: 'true' });
+    const log = f.logText();
+    assert.doesNotMatch(log, /npm run dev/);
+    assert.doesNotMatch(log, /gh pr comment/);
+    assert.match(out, /already published by this account/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('a review by another account never suppresses this head', () => {
+  const f = fixture();
+  try {
+    writeFileSync(
+      f.env.GH_REVIEWS,
+      `${JSON.stringify({ id: 8, user: { login: 'someone-else' }, commit_id: head })}\n`,
+    );
+    f.run({ REVIEW_COMPLETED: 'true' });
+    assert.match(f.logText(), /npm run dev/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('absorbs a transient failure on each dedup read and still publishes', () => {
+  const f = fixture();
+  try {
+    // Both privileged reads the gate makes fail once; the three-attempt norm
+    // has to carry them, or a 5xx turns a finished review into a red job.
+    writeFileSync(f.env.GH_USER_FAIL, '');
+    writeFileSync(f.env.GH_REVIEWS_FAIL, '');
+    f.run({ REVIEW_COMPLETED: 'true' });
+    const log = f.logText();
+    assert.match(log, /npm run dev/);
+    assert.match(log, /sleep 10/);
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
+test('a dedup lookup that keeps failing publishes nothing', () => {
+  // Fail closed: an unreadable review list must never be read as "not posted",
+  // which is exactly how a duplicate review gets minted (R5-1).
+  const f = fixture();
+  try {
+    writeFileSync(f.env.GH_REVIEWS_FAIL_ALWAYS, '');
+    assert.throws(() => f.run({ REVIEW_COMPLETED: 'true' }));
+    const log = f.logText();
+    assert.doesNotMatch(log, /npm run dev/);
+    assert.match(log, /sleep 20/);
   } finally {
     rmSync(f.dir, { recursive: true, force: true });
   }

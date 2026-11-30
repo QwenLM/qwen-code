@@ -23,24 +23,28 @@ const gh = (args) =>
 // A finished fork review is staged BEFORE this script runs, so a transient
 // 5xx or secondary rate limit on any privileged read must not discard it —
 // the same three-attempt norm every in-workflow dedup lookup uses.
-function readPrState() {
-  const args = [
-    'pr',
-    'view',
-    String(pr),
-    '--repo',
-    repository,
-    '--json',
-    'state,headRefOid',
-  ];
+function ghWithRetry(args) {
   for (let attempt = 1; ; attempt++) {
     try {
-      return JSON.parse(gh(args));
+      return gh(args);
     } catch (error) {
       if (attempt >= 3) throw error;
       execFileSync('sleep', [String(10 * attempt)]);
     }
   }
+}
+function readPrState() {
+  return JSON.parse(
+    ghWithRetry([
+      'pr',
+      'view',
+      String(pr),
+      '--repo',
+      repository,
+      '--json',
+      'state,headRefOid',
+    ]),
+  );
 }
 const current = readPrState();
 if (current.state !== 'OPEN') {
@@ -96,6 +100,30 @@ function alreadyPosted(marker = fallbackMarker) {
         comment.author === bot &&
         comment.body.includes(marker) &&
         comment.body.includes(runUrl),
+    );
+}
+// A re-run of the same head must not mint a second review. The CLI's own
+// receipt lives under `.qwen/tmp` INSIDE the workspace, and this publisher
+// job checks out a fresh tree on every run, so the receipt never survives the
+// re-run that needs it — the PR's own review list is the only durable anchor.
+// Paginated, scoped to the account this token posts as, and retried like
+// every other privileged read here: a transient 5xx read as "nothing posted"
+// is exactly how the duplicate is minted.
+function reviewsOnTrustedHead() {
+  const bot = ghWithRetry(['api', 'user', '--jq', '.login']);
+  return ghWithRetry([
+    'api',
+    '--paginate',
+    `repos/${repository}/pulls/${pr}/reviews?per_page=100`,
+    '--jq',
+    '.[]',
+  ])
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter(
+      (review) =>
+        review.user?.login === bot && review.commit_id === expectedHead,
     );
 }
 function comment(body, marker) {
@@ -280,30 +308,27 @@ function liveState() {
   return null;
 }
 
+// Both publication legs share this gate: a review of ours already anchored to
+// the trusted head means a previous attempt (or a re-run) got through, and the
+// submit is what must not repeat. A failed lookup exits instead of publishing —
+// same norm as the notice dedup, because guessing "nothing posted" duplicates.
+if (reviewsOnTrustedHead().length > 0) {
+  console.log(
+    `Review for ${expectedHead} is already published by this account; skipping the duplicate.`,
+  );
+  process.exit(0);
+}
+
 if (process.env.ALLOW_STALE === 'true') {
   submit();
   const live = liveState();
   if (!live) process.exit(0);
-  const bot = gh(['api', 'user', '--jq', '.login']);
-  const reviews = execFileSync(
-    'gh',
-    [
-      'api',
-      '--paginate',
-      `repos/${repository}/pulls/${pr}/reviews?per_page=100`,
-      '--jq',
-      '.[]',
-    ],
-    { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 },
-  )
-    .trim()
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
-  const posted = reviews.filter((review) => review.user?.login === bot).at(-1);
-  if (posted?.commit_id !== expectedHead) {
+  // The gate above proved no review of ours was anchored to this head, so the
+  // submit that just exited must be the one that does. A missing anchor means
+  // it landed somewhere other than the trusted head (R5-1).
+  if (reviewsOnTrustedHead().length === 0) {
     throw new Error(
-      'review publisher: queried historical anchor does not match the trusted head',
+      'review publisher: the submitted review is not anchored to the trusted head',
     );
   }
   const movedTo = /^[a-f0-9]{40}$/.test(process.env.MOVED_TO || '')
