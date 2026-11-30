@@ -3608,6 +3608,102 @@ describe('applyBackgroundRoundCollapse', () => {
     ]);
   });
 
+  it('keeps the newest background round visible when a trailing turn_outputs and recap end the turn', () => {
+    const recapMsg: Message = {
+      id: 'local-recap-1',
+      role: 'system',
+      variant: 'info',
+      source: 'recap',
+      content: 'Session recap',
+    };
+    const changes: TurnOutputFileChange[] = [
+      {
+        path: 'src/app.ts',
+        status: 'modified',
+        toolCallId: 'call_1_0',
+        isArtifact: false,
+        diffs: [{ oldText: 'one\n', newText: 'two\n' }],
+      },
+    ];
+    // Build [turn_outputs, recap] via attachTurnOutputs (production order:
+    // turn_outputs sits ABOVE a trailing recap row).
+    const fiveRounds: Message[] = [makeUserMessage('u1')];
+    for (let i = 1; i <= 5; i++) fiveRounds.push(...shellRound(i));
+    fiveRounds.push(recapMsg);
+    const withOutputsAndRecap = attachTurnOutputs(
+      groupParallelAgents(fiveRounds),
+      false,
+      new Map([['u1', changes]]),
+    );
+    expect(withOutputsAndRecap.slice(-2).map((i) => i.type)).toEqual([
+      'turn_outputs',
+      'message',
+    ]);
+    const collapsedFive = applyBackgroundRoundCollapse(withOutputsAndRecap);
+    const foldFive = collapsedFive.find(
+      (item) => item.type === 'background_round_collapse',
+    );
+    expect(foldFive?.backgroundRoundCollapse).toMatchObject({
+      groupId: 'bg-marker-1',
+      roundCount: 4,
+      collapsed: true,
+    });
+    const visibleFiveIds = collapsedFive
+      .filter((item) => item.type === 'message')
+      .map((item) => item.message.id);
+    expect(visibleFiveIds).toEqual([
+      'u1',
+      'bg-marker-5',
+      'think-5',
+      'tool-5',
+      'asst-5',
+      'local-recap-1',
+    ]);
+    expect(collapsedFive.some((item) => item.type === 'turn_outputs')).toBe(
+      true,
+    );
+
+    // 3-round boundary with [turn_outputs, recap] AND standalone [recap].
+    const threeRounds: Message[] = [
+      makeUserMessage('u1'),
+      ...shellRound(1),
+      ...shellRound(2),
+      ...shellRound(3),
+      recapMsg,
+    ];
+    const threeWithBoth = attachTurnOutputs(
+      groupParallelAgents(threeRounds),
+      false,
+      new Map([['u1', changes]]),
+    );
+    expect(threeWithBoth.slice(-2).map((i) => i.type)).toEqual([
+      'turn_outputs',
+      'message',
+    ]);
+    for (const candidate of [threeWithBoth, groupParallelAgents(threeRounds)]) {
+      const collapsedThree = applyBackgroundRoundCollapse(candidate);
+      const foldThree = collapsedThree.find(
+        (item) => item.type === 'background_round_collapse',
+      );
+      expect(foldThree?.backgroundRoundCollapse).toMatchObject({
+        groupId: 'bg-marker-1',
+        roundCount: 2,
+        collapsed: true,
+      });
+      const visibleThreeIds = collapsedThree
+        .filter((item) => item.type === 'message')
+        .map((item) => item.message.id);
+      expect(visibleThreeIds).toEqual([
+        'u1',
+        'bg-marker-3',
+        'think-3',
+        'tool-3',
+        'asst-3',
+        'local-recap-1',
+      ]);
+    }
+  });
+
   it('folds replayed background shell rounds whose replayed tool kind is other', () => {
     const messages: Message[] = [makeUserMessage('u1')];
     for (let i = 1; i <= 4; i++) {

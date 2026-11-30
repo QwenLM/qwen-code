@@ -8705,6 +8705,37 @@ describe('MessageList — turn collapse (DOM)', () => {
       configurable: true,
       value: 600,
     });
+    const rect = (
+      width: number,
+      height: number,
+      top: number,
+      left = 0,
+    ): DOMRect => ({
+      width,
+      height,
+      top,
+      right: left + width,
+      bottom: top + height,
+      left,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
+    });
+    // Give the viewport and msg:u-drop-bg-3 real geometry so capture picks up
+    // rowKey='msg:u-drop-bg-3' (bottom 170 > viewportTop 100) and vanish
+    // recovery genuinely exercises the `!== false` explicit-collapse guard.
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const rowKey = this.getAttribute('data-message-row-key');
+        if (rowKey === 'msg:u-drop-bg-3') {
+          return rect(800, 50, 120);
+        }
+        if (this.hasAttribute('data-web-shell-message-list')) {
+          return rect(800, 600, 100);
+        }
+        return rect(800, 50, 0);
+      });
 
     let resolveLoad!: () => void;
     const onLoadOlderHistory = vi.fn(
@@ -8731,64 +8762,68 @@ describe('MessageList — turn collapse (DOM)', () => {
       },
     });
 
-    // 1. Expand the background-round group so msg:u-drop-bg-3 becomes the
-    // topmost msg: anchor row.
-    const foldRow = c.querySelector<HTMLElement>(
-      '[data-background-round-collapse="u-drop-bg-3"]',
-    );
-    expect(foldRow).not.toBeNull();
-    act(() => foldRow!.click());
-    expect(foldRow?.getAttribute('aria-expanded')).toBe('true');
-    expect(c.querySelector('[data-testid="msg-u-drop-bg-3"]')).not.toBeNull();
-
-    // 2. Start older-history load, capturing msg:u-drop-bg-3 as the anchor.
-    scrollTop = 40;
-    await act(async () => {
-      list.dispatchEvent(new Event('scroll'));
-      await Promise.resolve();
-    });
-    expect(onLoadOlderHistory).toHaveBeenCalledTimes(1);
-
-    // 3. While the load is in flight, the user explicitly collapses the group.
-    act(() => {
-      c.querySelector<HTMLElement>(
+    try {
+      // 1. Expand the background-round group so msg:u-drop-bg-3 becomes the
+      // topmost msg: anchor row.
+      const foldRow = c.querySelector<HTMLElement>(
         '[data-background-round-collapse="u-drop-bg-3"]',
-      )?.click();
-    });
-    expect(
-      c
-        .querySelector('[data-background-round-collapse="u-drop-bg-3"]')
-        ?.getAttribute('aria-expanded'),
-    ).toBe('false');
+      );
+      expect(foldRow).not.toBeNull();
+      act(() => foldRow!.click());
+      expect(foldRow?.getAttribute('aria-expanded')).toBe('true');
+      expect(c.querySelector('[data-testid="msg-u-drop-bg-3"]')).not.toBeNull();
 
-    // 4. Commit an older page that keeps the same groupId (u-drop-bg-3) and
-    // resolve the load. Vanish recovery must respect the explicit user collapse
-    // and drop the anchor instead of re-expanding or stalling pagination.
-    rerenderMessages(c, [userMsg('u-drop-prompt'), ...initial], {
-      hasOlderHistory: true,
-      onLoadOlderHistory,
-    });
-    await act(async () => {
-      resolveLoad();
-      await Promise.resolve();
-    });
-    await nextFrame();
-    await nextFrame();
+      // 2. Start older-history load, capturing msg:u-drop-bg-3 as the anchor.
+      scrollTop = 40;
+      await act(async () => {
+        list.dispatchEvent(new Event('scroll'));
+        await Promise.resolve();
+      });
+      expect(onLoadOlderHistory).toHaveBeenCalledTimes(1);
 
-    expect(
-      c
-        .querySelector('[data-background-round-collapse="u-drop-bg-3"]')
-        ?.getAttribute('aria-expanded'),
-    ).toBe('false');
-    expect(c.querySelector('[data-testid="msg-u-drop-bg-3"]')).toBeNull();
+      // 3. While the load is in flight, the user explicitly collapses the group.
+      act(() => {
+        c.querySelector<HTMLElement>(
+          '[data-background-round-collapse="u-drop-bg-3"]',
+        )?.click();
+      });
+      expect(
+        c
+          .querySelector('[data-background-round-collapse="u-drop-bg-3"]')
+          ?.getAttribute('aria-expanded'),
+      ).toBe('false');
 
-    // 5. Confirm pagination is not stuck: scrolling back to top triggers a
-    // second older-history load.
-    scrollTop = 0;
-    await act(async () => {
-      list.dispatchEvent(new Event('scroll'));
-      await Promise.resolve();
-    });
-    expect(onLoadOlderHistory).toHaveBeenCalledTimes(2);
+      // 4. Commit an older page that keeps the same groupId (u-drop-bg-3) and
+      // resolve the load. Vanish recovery must respect the explicit user
+      // collapse and drop the anchor instead of re-expanding or stalling.
+      rerenderMessages(c, [userMsg('u-drop-prompt'), ...initial], {
+        hasOlderHistory: true,
+        onLoadOlderHistory,
+      });
+      await act(async () => {
+        resolveLoad();
+        await Promise.resolve();
+      });
+      await nextFrame();
+      await nextFrame();
+
+      expect(
+        c
+          .querySelector('[data-background-round-collapse="u-drop-bg-3"]')
+          ?.getAttribute('aria-expanded'),
+      ).toBe('false');
+      expect(c.querySelector('[data-testid="msg-u-drop-bg-3"]')).toBeNull();
+
+      // 5. Confirm pagination is not stuck: scrolling back to top triggers a
+      // second older-history load.
+      scrollTop = 0;
+      await act(async () => {
+        list.dispatchEvent(new Event('scroll'));
+        await Promise.resolve();
+      });
+      expect(onLoadOlderHistory).toHaveBeenCalledTimes(2);
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 });

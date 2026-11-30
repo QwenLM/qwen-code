@@ -2658,6 +2658,11 @@ export function applyBackgroundRoundCollapse(
     const sliceEnd =
       s + 1 < sliceStarts.length ? sliceStarts[s + 1]!.start : items.length;
 
+    const isRecapRow = (item: DisplayItem): boolean =>
+      item.type === 'message' &&
+      item.message.role === 'system' &&
+      item.message.source === 'recap';
+
     interface BackgroundSegment {
       start: number;
       end: number;
@@ -2670,6 +2675,7 @@ export function applyBackgroundRoundCollapse(
       while (
         segEnd < sliceEnd &&
         !isAnyBackgroundRoundMarker(items[segEnd]!) &&
+        !isRecapRow(items[segEnd]!) &&
         items[segEnd]!.type !== 'turn_outputs' &&
         items[segEnd]!.type !== 'turn_collapse'
       ) {
@@ -2719,7 +2725,8 @@ export function applyBackgroundRoundCollapse(
         const lastEnd = run[run.length - 1]!.end;
         let trailingOnlyOutputs = true;
         for (let k = lastEnd; k < sliceEnd; k++) {
-          if (items[k]!.type !== 'turn_outputs') {
+          const tail = items[k]!;
+          if (tail.type !== 'turn_outputs' && !isRecapRow(tail)) {
             trailingOnlyOutputs = false;
             break;
           }
