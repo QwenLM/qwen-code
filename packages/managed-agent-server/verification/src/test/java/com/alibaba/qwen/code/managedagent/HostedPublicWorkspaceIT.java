@@ -27,6 +27,7 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.CleanupMode;
@@ -69,9 +70,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Predicate;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.attachment;
@@ -122,6 +125,15 @@ class HostedPublicWorkspaceIT {
     private boolean pullOutOfPool;
     // New Sessions are placed by claim; B polls each Java replica in turn, so either can dispatch the first Turn.
     private boolean firstPlacement;
+    // P3.0 latency baseline: push with streams, push with ingest, or pull, on the same fixture and load.
+    private boolean latency;
+    private boolean latencyIngest;
+    // Keyed by prompt marker: a held model reply, and the model call that each marker's Turn made.
+    private final Map<String, CountDownLatch> latencyHolds = new ConcurrentHashMap<>();
+    private final Map<String, CountDownLatch> latencyCalls = new ConcurrentHashMap<>();
+    // Keyed by Session: when B's poll received its claim, and when B's writer acquisition succeeded.
+    private final Map<String, Long> latencyClaims = new ConcurrentHashMap<>();
+    private final Map<String, Long> latencyAcquires = new ConcurrentHashMap<>();
     private final AtomicInteger successorPolls = new AtomicInteger();
     private final Set<Integer> successorPollTargets = ConcurrentHashMap.newKeySet();
     private final AtomicReference<JsonNode> firstPullClaim = new AtomicReference<>();
@@ -499,6 +511,316 @@ class HostedPublicWorkspaceIT {
                 assertThat(request("POST", "/api/agent/web-shell/v1/transcript/query", Map.of("sessionId", session),
                         null, "actor", 200).toString()).contains("G0_DONE"));
         assertThat(modelFailure.get()).isNull();
+    }
+
+    /**
+     * P3.0 baseline: the same load on push with streams, push with ingest, and pull on Sessions an out-of-pool poller
+     * holds. Prints one P3_LATENCY line per mode; opt in with -Dqwen.p3.measure=true.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"stream", "ingest", "pull"})
+    @EnabledIfSystemProperty(named = "qwen.p3.measure", matches = "true")
+    @Timeout(900)
+    void measuresTurnAndSignalLatencyUnderTheSameLoadOnMySql(String mode) throws Exception {
+        poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        poolSuccessorPort = reservePort();
+        latency = true;
+        approvals = true;
+        latencyIngest = "ingest".equals(mode);
+        pullQuestion = "pull".equals(mode);
+        pullOutOfPool = pullQuestion;
+        boot();
+        register("workspace-0", "storage-0");
+        int replicaPort = pullReplica.getWebServer().getPort();
+        int concurrency = 4;
+        int rounds = 10;
+        var samples = new ConcurrentHashMap<String, List<Long>>();
+        var sessions = new ArrayList<String>();
+        for (int index = 0; index < concurrency; index++) {
+            sessions.add(latencySession(index % 2 == 0 ? port : replicaPort, "s" + index));
+        }
+        var streams = new ArrayList<LatencyEvents>();
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int index = 0; index < concurrency; index++) {
+                int writer = index % 2 == 0 ? port : replicaPort;
+                streams.add(new LatencyEvents(writer == port ? replicaPort : port, sessions.get(index)));
+            }
+            var setup = new ArrayList<Future<?>>();
+            for (int index = 0; index < concurrency; index++) {
+                int writer = index % 2 == 0 ? port : replicaPort;
+                String session = sessions.get(index);
+                LatencyEvents events = streams.get(index);
+                setup.add(workers.submit(() -> {
+                    if (pullQuestion) {
+                        holdByClaim(writer, session, samples);
+                    } else {
+                        latencyText(writer, events, session, "P3_TEXT_" + session.substring(0, 8), null);
+                    }
+                    return null;
+                }));
+            }
+            for (Future<?> step : setup) {
+                step.get(180, TimeUnit.SECONDS);
+            }
+            if (pullQuestion) {
+                for (String session : sessions) {
+                    assertThat(spring.getBean(HarnessPlacementStore.class).get(tenant, session).instanceId())
+                            .isEqualTo("pool-b");
+                }
+            }
+            long questions = mysqlCounter("Questions");
+            long lockWaits = mysqlCounter("Innodb_row_lock_waits");
+            long lockMillis = mysqlCounter("Innodb_row_lock_time");
+            long started = System.nanoTime();
+            var load = new ArrayList<Future<?>>();
+            for (int index = 0; index < concurrency; index++) {
+                int writer = index % 2 == 0 ? port : replicaPort;
+                String session = sessions.get(index);
+                LatencyEvents events = streams.get(index);
+                String name = "s" + index;
+                load.add(workers.submit(() -> {
+                    for (int round = 0; round < rounds; round++) {
+                        latencyRound(writer, events, session, "_" + name + "r" + round, samples);
+                    }
+                    return null;
+                }));
+            }
+            for (Future<?> session : load) {
+                session.get(600, TimeUnit.SECONDS);
+            }
+            double seconds = (System.nanoTime() - started) / 1_000_000_000.0;
+            long queries = mysqlCounter("Questions") - questions;
+            long waits = mysqlCounter("Innodb_row_lock_waits") - lockWaits;
+            long waitMillis = mysqlCounter("Innodb_row_lock_time") - lockMillis;
+            if (!pullQuestion) {
+                // A first Turn of a new Session; under pull it needs first placement, so P3.2 measures it.
+                for (int wave = 0; wave < rounds; wave++) {
+                    var created = new ArrayList<Future<?>>();
+                    for (int index = 0; index < concurrency; index++) {
+                        int writer = index % 2 == 0 ? port : replicaPort;
+                        String name = "n" + wave + "x" + index;
+                        created.add(workers.submit(() -> {
+                            String session = latencySession(writer, name);
+                            try (var events = new LatencyEvents(writer == port ? replicaPort : port, session)) {
+                                latencyText(writer, events, session, "P3_TEXT_" + name, samples);
+                            }
+                            return null;
+                        }));
+                    }
+                    for (Future<?> session : created) {
+                        session.get(120, TimeUnit.SECONDS);
+                    }
+                }
+            }
+            assertThat(modelFailure.get()).isNull();
+            if (pullQuestion) {
+                assertThat(directPullSessionCalls).isEmpty();
+                assertThat(pullSuccessorRelay.eventStreams()).isZero();
+            }
+            var metrics = new LinkedHashMap<String, Object>();
+            metrics.put("mode", mode);
+            metrics.put("concurrency", concurrency);
+            metrics.put("measuredSeconds", seconds);
+            metrics.put("mysqlQueriesPerSecond", queries / seconds);
+            metrics.put("rowLockWaits", waits);
+            metrics.put("rowLockWaitMillis", waitMillis);
+            for (var signal : new java.util.TreeMap<>(samples).entrySet()) {
+                var sorted = signal.getValue().stream().sorted().toList();
+                metrics.put(signal.getKey(), Map.of("samples", sorted.size(),
+                        "p50Millis", sorted.get((int) Math.ceil(sorted.size() * .50) - 1),
+                        "p95Millis", sorted.get((int) Math.ceil(sorted.size() * .95) - 1),
+                        "samplesMillis", sorted));
+            }
+            System.out.println("P3_LATENCY " + json.writeValueAsString(metrics));
+            for (String signal : List.of("turnStart", "firstTextHeld", "cancel", "approval", "message")) {
+                assertThat(samples.get(signal)).as(signal).hasSizeGreaterThanOrEqualTo(concurrency * rounds);
+            }
+        } finally {
+            for (LatencyEvents events : streams) {
+                events.close();
+            }
+        }
+    }
+
+    private String latencySession(int writer, String key) throws Exception {
+        return request(writer, "POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+                "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
+                "p3-session-" + key, "actor", 202).path("id").asText();
+    }
+
+    private String latencyTurn(int writer, String session, String marker) throws Exception {
+        return request(writer, "POST", "/v1/agents/sessions/" + session + "/events",
+                Map.of("type", "agent.session.input.message", "input", List.of(Map.of("type", "input_text", "text", marker))),
+                marker, "actor", 202).path("turn_id").asText();
+    }
+
+    /** A question parks on A and is answered, so B claims the released Session and holds it from then on. */
+    private void holdByClaim(int writer, String session, Map<String, List<Long>> samples) throws Exception {
+        String route = "/v1/agents/sessions/" + session;
+        String turn = latencyTurn(writer, session, "P3_PARK_" + session.substring(0, 8));
+        var placements = spring.getBean(HarnessPlacementStore.class);
+        await().atMost(Duration.ofSeconds(60)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
+                .untilAsserted(() -> {
+                    assertThat(modelFailure.get()).isNull();
+                    assertThat(placements.get(tenant, session).state()).isEqualTo("RELEASED");
+                });
+        JsonNode action = latencyAction(writer, route, turn);
+        request(writer, "POST", route + "/actions/" + action.path("id").asText() + "/responses", Map.of(
+                "kind", "question", "input_revision", action.path("input_revision").asLong(),
+                "policy_revision", action.path("policy_revision").asText(),
+                "answers", List.of(Map.of("question_id", "q1", "option_ids", List.of("q1o1")))),
+                "p3-park-answer-" + session, "actor", 202);
+        long answered = System.nanoTime();
+        await().atMost(Duration.ofSeconds(90)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
+                .untilAsserted(() -> {
+                    assertThat(modelFailure.get()).isNull();
+                    assertThat(turnStatus(session, turn)).isEqualTo("COMPLETED");
+                });
+        assertThat(latencyClaims).containsKey(session);
+        assertThat(latencyAcquires).containsKey(session);
+        long claimed = latencyClaims.get(session);
+        long acquired = latencyAcquires.get(session);
+        sample(samples, "demandToClaim", answered, claimed);
+        sample(samples, "claimToAcquire", claimed, acquired);
+    }
+
+    private JsonNode latencyAction(int writer, String route, String turn) {
+        return await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(20)).until(() -> {
+            assertThat(modelFailure.get()).isNull();
+            for (JsonNode action : request(writer, "GET", route + "/actions", null, null, "actor", 200).path("data")) {
+                if (turn.equals(action.path("turn_id").asText())) {
+                    return action;
+                }
+            }
+            return null;
+        }, Objects::nonNull);
+    }
+
+    /** Turn start and first text; a null sink only waits for the Turn to settle. */
+    private void latencyText(int writer, LatencyEvents events, String session, String marker,
+            Map<String, List<Long>> samples) throws Exception {
+        long sent = System.nanoTime();
+        String turn = latencyTurn(writer, session, marker);
+        long accepted = System.nanoTime();
+        long start = events.arrival(sent, event -> isEvent(event, turn, "turn.started"));
+        long text = events.arrival(sent, event -> isEvent(event, turn, "item.output_text.delta"));
+        events.arrival(sent, event -> turn.equals(event.path("turn_id").asText()) && event.path("terminal").asBoolean());
+        if (samples != null) {
+            boolean fresh = marker.startsWith("P3_TEXT_n");
+            sample(samples, fresh ? "turnStartNew" : "turnStart", accepted, start);
+            sample(samples, fresh ? "firstTextNew" : "firstTextHeld", accepted, text);
+        }
+    }
+
+    private void latencyRound(int writer, LatencyEvents events, String session, String suffix,
+            Map<String, List<Long>> samples) throws Exception {
+        String route = "/v1/agents/sessions/" + session;
+        latencyText(writer, events, session, "P3_TEXT" + suffix, samples);
+
+        String cancel = "P3_CANCEL" + suffix;
+        String cancelled = latencyTurn(writer, session, cancel);
+        assertThat(latencyCalls.computeIfAbsent(cancel, key -> new CountDownLatch(1)).await(60, TimeUnit.SECONDS)).isTrue();
+        long sent = System.nanoTime();
+        request(writer, "POST", route + "/events", Map.of("type", "agent.session.cancel", "turn_id", cancelled),
+                cancel + "-cancel", "actor", 202);
+        long accepted = System.nanoTime();
+        sample(samples, "cancel", accepted, events.arrival(sent, event -> isEvent(event, cancelled, "turn.cancelled")));
+        latencyHolds.computeIfAbsent(cancel, key -> new CountDownLatch(1)).countDown();
+
+        String approve = "P3_APPROVE" + suffix;
+        String approved = latencyTurn(writer, session, approve);
+        JsonNode action = latencyAction(writer, route, approved);
+        sent = System.nanoTime();
+        request(writer, "POST", route + "/actions/" + action.path("id").asText() + "/responses", Map.of(
+                "kind", "permission", "option_id", "allow", "input_revision", action.path("input_revision").asLong(),
+                "policy_revision", action.path("policy_revision").asText()), approve + "-decision", "actor", 202);
+        accepted = System.nanoTime();
+        sample(samples, "approval", accepted, events.arrival(sent, event -> isEvent(event, approved, "item.tool_call.updated")));
+        events.arrival(sent, event -> isEvent(event, approved, "turn.completed"));
+
+        // The Harness reads a queued message between two model calls of the running Turn.
+        String message = "P3_MESSAGE" + suffix;
+        String messaged = latencyTurn(writer, session, message);
+        assertThat(latencyCalls.computeIfAbsent(message, key -> new CountDownLatch(1)).await(60, TimeUnit.SECONDS)).isTrue();
+        String text = "P3_MSG" + suffix;
+        sent = System.nanoTime();
+        request(writer, "POST", route + "/user-messages", Map.of("action", "submit",
+                "input", List.of(Map.of("type", "input_text", "text", text))), text, "actor", 200);
+        accepted = System.nanoTime();
+        latencyHolds.computeIfAbsent(message, key -> new CountDownLatch(1)).countDown();
+        sample(samples, "message", accepted, events.arrival(sent, event -> "item.input.added".equals(event.path("type").asText())
+                && event.toString().contains(text)));
+        events.arrival(sent, event -> isEvent(event, messaged, "turn.completed"));
+    }
+
+    private static boolean isEvent(JsonNode event, String turn, String type) {
+        return turn.equals(event.path("turn_id").asText()) && type.equals(event.path("type").asText());
+    }
+
+    private static void sample(Map<String, List<Long>> samples, String signal, long from, long to) {
+        samples.computeIfAbsent(signal, key -> new CopyOnWriteArrayList<>()).add(Math.max(0, to - from) / 1_000_000);
+    }
+
+    private long mysqlCounter(String name) {
+        return jdbc.queryForObject("SHOW GLOBAL STATUS LIKE '" + name + "'", (row, index) -> row.getLong(2));
+    }
+
+    /** One Session's public events, each stamped when this test received it. */
+    private final class LatencyEvents implements AutoCloseable {
+        private final List<Map.Entry<Long, JsonNode>> received = new CopyOnWriteArrayList<>();
+        private final Thread reader;
+        private volatile java.util.stream.Stream<String> lines;
+        private volatile boolean closed;
+
+        private LatencyEvents(int replica, String session) {
+            URI route = URI.create("http://127.0.0.1:" + replica + "/v1/agents/sessions/" + session + "/events");
+            reader = Thread.ofVirtual().start(() -> {
+                long cursor = 0;
+                while (!closed) {
+                    try {
+                        var response = http.send(HttpRequest.newBuilder(route).header("Accept", "text/event-stream")
+                                .header("X-Qwen-Tenant-Id", tenant).header("X-G0-Fixture-Actor", "actor")
+                                .header("Last-Event-ID", Long.toString(cursor)).build(), HttpResponse.BodyHandlers.ofLines());
+                        lines = response.body();
+                        for (String line : (Iterable<String>) lines::iterator) {
+                            if (line.startsWith("data:")) {
+                                JsonNode event = json.readTree(line.substring(5));
+                                received.add(Map.entry(System.nanoTime(), event));
+                                cursor = event.path("sequence").asLong();
+                            }
+                        }
+                    } catch (Exception failure) {
+                        if (!closed) {
+                            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(50));
+                        }
+                    }
+                }
+            });
+        }
+
+        /** When the first matching event that arrived at or after {@code after} was received. */
+        private long arrival(long after, Predicate<JsonNode> match) {
+            return await().atMost(Duration.ofSeconds(60)).pollInterval(Duration.ofMillis(5)).until(() -> {
+                assertThat(modelFailure.get()).isNull();
+                for (var event : received) {
+                    if (event.getKey() >= after && match.test(event.getValue())) {
+                        return event.getKey();
+                    }
+                }
+                return null;
+            }, Objects::nonNull);
+        }
+
+        @Override
+        public void close() throws InterruptedException {
+            closed = true;
+            var open = lines;
+            if (open != null) {
+                open.close();
+            }
+            reader.interrupt();
+            reader.join(Duration.ofSeconds(5));
+        }
     }
 
     private List<JsonNode> publicEvents(int replica, String route, long cursor, Predicate<JsonNode> stop)
@@ -2439,7 +2761,7 @@ class HostedPublicWorkspaceIT {
         }
         int pushPort = pullPredecessorRelay == null ? harnessPort : pullPredecessorRelay.port();
         startSpring(cli, roots, pushPort);
-        if (pullQuestion) {
+        if (pullQuestion || latency) {
             // Both embedded Brokers run on this host and recover the same local Worker.
             pullReplica = startControlPlane(cli, roots, pushPort, 0, temporary.resolve("broker"), null);
         }
@@ -2448,7 +2770,7 @@ class HostedPublicWorkspaceIT {
             startHarness(cli, poolSuccessorPort, brokerPort, "pool-b");
             assertPoolMembersAccepting(harnessPort);
             ReflectionTestUtils.invokeMethod(connectorOwning(spring.getBean(HarnessConnector.class)), "refresh");
-            if (pullQuestion) {
+            if (pullQuestion || latency) {
                 ReflectionTestUtils.invokeMethod(connectorOwning(pullReplica.getBean(HarnessConnector.class)), "refresh");
             }
         }
@@ -2911,6 +3233,10 @@ class HostedPublicWorkspaceIT {
                     "--server.shutdown=immediate",
                     "--qwen.managed-agent.event-transport.enabled=false"));
         }
+        if (latency && !pullQuestion) {
+            arguments.addAll(List.of("--qwen.managed-agent.event-ingest.enabled=" + latencyIngest,
+                    "--qwen.managed-agent.event-transport.enabled=false"));
+        }
         if (detachedParking) {
             arguments.add("--qwen.managed-agent.runtime-observation.enabled=true");
         }
@@ -3113,6 +3439,10 @@ class HostedPublicWorkspaceIT {
     private void modelReply(HttpExchange exchange) throws IOException {
         try {
             JsonNode body = json.readTree(exchange.getRequestBody());
+            if (latency) {
+                latencyModelReply(exchange, body);
+                return;
+            }
             modelRequests.add(body);
             if (parkingSlice != null) {
                 parkingModelReply(exchange, body);
@@ -3279,6 +3609,68 @@ class HostedPublicWorkspaceIT {
         } finally {
             exchange.close();
         }
+    }
+
+    /**
+     * P3.0 model: P3_CANCEL and P3_MESSAGE hold their first call for the test, P3_APPROVE writes a file that needs a
+     * decision, P3_MESSAGE then globs so a queued message lands before the next call, and P3_PARK asks a question.
+     */
+    private void latencyModelReply(HttpExchange exchange, JsonNode body) throws Exception {
+        String prompt = "";
+        boolean toolResult = false;
+        for (JsonNode message : body.path("messages")) {
+            String content = message.path("content").toString();
+            if ("user".equals(message.path("role").asText()) && content.contains("P3_")) {
+                prompt = content.substring(content.lastIndexOf("P3_")).split("[^A-Za-z0-9_]", 2)[0];
+                toolResult = false;
+            } else if ("tool".equals(message.path("role").asText())) {
+                toolResult = true;
+            }
+        }
+        if (!toolResult) {
+            latencyCalls.computeIfAbsent(prompt, key -> new CountDownLatch(1)).countDown();
+            if (prompt.startsWith("P3_CANCEL") || prompt.startsWith("P3_MESSAGE")) {
+                assertThat(latencyHolds.computeIfAbsent(prompt, key -> new CountDownLatch(1)).await(60, TimeUnit.SECONDS))
+                        .as("held model call %s", prompt).isTrue();
+            }
+            if (prompt.startsWith("P3_CANCEL")) {
+                // The Harness aborted this call when the Turn was cancelled.
+                return;
+            }
+        }
+        String tool = null;
+        Map<String, Object> arguments = Map.of();
+        if (!toolResult && prompt.startsWith("P3_APPROVE")) {
+            tool = "write_file";
+            arguments = Map.of("file_path", prompt + ".txt", "content", "approved");
+        } else if (!toolResult && prompt.startsWith("P3_MESSAGE")) {
+            tool = "glob";
+            arguments = Map.of("pattern", "*.txt");
+        } else if (!toolResult && prompt.startsWith("P3_PARK")) {
+            tool = "ask_user_question";
+            arguments = Map.of("questions", List.of(Map.of("question", "Which target?", "header", "Target",
+                    "multiSelect", false, "options", List.of(Map.of("label", "A", "description", "First"),
+                            Map.of("label", "B", "description", "Second")))));
+        }
+        var chunk = json.createObjectNode().put("id", "p3").put("object", "chat.completion.chunk")
+                .put("created", 0).put("model", "g0-fixture");
+        var choice = chunk.putArray("choices").addObject().put("index", 0);
+        var delta = choice.putObject("delta").put("role", "assistant");
+        if (tool == null) {
+            delta.put("content", "P3_DONE");
+        } else {
+            delta.putArray("tool_calls").addObject().put("index", 0).put("id", "p3-" + prompt).put("type", "function")
+                    .putObject("function").put("name", tool).put("arguments", json.writeValueAsString(arguments));
+        }
+        choice.putNull("finish_reason");
+        String first = "data: " + json.writeValueAsString(chunk) + "\n\n";
+        choice.putObject("delta");
+        choice.put("finish_reason", tool == null ? "stop" : "tool_calls");
+        byte[] response = (first + "data: " + json.writeValueAsString(chunk) + "\n\ndata: [DONE]\n\n")
+                .getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+        exchange.sendResponseHeaders(200, response.length);
+        exchange.getResponseBody().write(response);
     }
 
     private void parkingModelReply(HttpExchange exchange, JsonNode request) throws IOException {
@@ -3493,7 +3885,9 @@ class HostedPublicWorkspaceIT {
             assertThat(reply.statusCode()).isEqualTo(200);
             JsonNode payload = json.readTree(reply.body());
             var claims = payload.path("claims");
-            if (successor && !claims.isEmpty()) {
+            if (successor && latency) {
+                claims.forEach(claim -> latencyClaims.putIfAbsent(claim.path("sessionId").asText(), System.nanoTime()));
+            } else if (successor && !claims.isEmpty()) {
                 assertThat(claims.size()).isEqualTo(1);
                 JsonNode claim = claims.get(0);
                 if (firstPullClaim.compareAndSet(null, claim)) {
@@ -3510,7 +3904,7 @@ class HostedPublicWorkspaceIT {
                     reofferedPullClaim.compareAndSet(null, claim);
                 }
             }
-            if (pullOutOfPool && successor && lostCancelPoll.get() == null) {
+            if (pullOutOfPool && successor && lostCancelPoll.get() == null && !latency) {
                 for (JsonNode item : payload.path("requests")) {
                     if (item.path("path").asText().endsWith("/cancel")) {
                         String id = item.path("requestId").asText();
@@ -3613,6 +4007,15 @@ class HostedPublicWorkspaceIT {
             if (pullQuestion && response.statusCode() == 200
                     && exchange.getRequestURI().getPath().contains("/transactions:commit")) {
                 predecessorCommit.compareAndSet(null, request);
+            }
+            String storePath = exchange.getRequestURI().getPath();
+            if (latency && response.statusCode() == 200 && storePath.endsWith("/writers:acquire")) {
+                String acquired = storePath.substring(storePath.indexOf("/sessions/") + "/sessions/".length(),
+                        storePath.length() - "/writers:acquire".length());
+                // Only B's acquisition follows a claim; A's create acquired before any.
+                if (latencyClaims.containsKey(acquired)) {
+                    latencyAcquires.putIfAbsent(acquired, System.nanoTime());
+                }
             }
             if (receipt) {
                 assertThat(response.statusCode()).isEqualTo("receipt-failure".equals(shellFault) ? 500 : 200);
