@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { lstatSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import * as path from 'node:path';
 import type { Config } from '../config/config.js';
 import { tokenLimit } from '../core/tokenLimits.js';
@@ -24,7 +24,8 @@ import { runSideQuery } from '../utils/sideQuery.js';
 import {
   AUTO_MEMORY_INDEX_FILENAME,
   AUTO_MEMORY_PINNED_DIRNAME,
-  getReadableProjectMemoryRoots,
+  getLegacyWorkspaceProjectMemoryRoot,
+  getWorkspaceProjectMemoryRoot,
 } from './paths.js';
 import { commitProjectMemoryWrites } from './project-write.js';
 import {
@@ -181,9 +182,13 @@ export async function prepareWorktreeMemoryMigration(
         'Provide a non-symlink old checkout or project memory directory.',
       );
     }
-    // A checkout named by path predates the injective key; pick whichever root
-    // holds an index so pre-injective memories are the ones migrated.
-    [source] = getReadableProjectMemoryRoots(provided, base);
+    // A checkout named by path usually predates the injective key, so migrate
+    // from the legacy root whenever it still holds an index.
+    const legacy = getLegacyWorkspaceProjectMemoryRoot(provided, base);
+    source =
+      legacy && existsSync(path.join(legacy, AUTO_MEMORY_INDEX_FILENAME))
+        ? legacy
+        : getWorkspaceProjectMemoryRoot(provided, base);
   }
   const realSource = resolveLibraryPath(base, realBase, source);
   const realTarget = resolveLibraryPath(base, realBase, target);

@@ -124,24 +124,6 @@ export function getLegacyWorkspaceProjectMemoryRoot(
     : legacy;
 }
 
-/**
- * Where reads should look for a project's memory: the current injective root
- * first, then the legacy sanitized root when it still holds an index file.
- */
-export function getReadableProjectMemoryRoots(
-  projectRoot: string,
-  memoryBaseDir: string,
-): string[] {
-  const current = getWorkspaceProjectMemoryRoot(projectRoot, memoryBaseDir);
-  const legacy = getLegacyWorkspaceProjectMemoryRoot(
-    projectRoot,
-    memoryBaseDir,
-  );
-  return legacy && fs.existsSync(path.join(legacy, AUTO_MEMORY_INDEX_FILENAME))
-    ? [current, legacy]
-    : [current];
-}
-
 export function getAutoMemoryRoot(
   projectRoot: string,
   owner?: ProjectMemoryOwner,

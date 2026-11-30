@@ -28,6 +28,8 @@ import {
   tildeifyPath,
   expandHomeDir,
   getProjectHash,
+  getProjectKey,
+  sanitizeCwd,
   realpathNearestExisting,
   realpathNearestExistingAsync,
   _resetValidatePathCacheForTest,
@@ -906,6 +908,32 @@ describe('getProjectHash', () => {
         expect(getProjectHash(path1)).toBe(getProjectHash(path2));
       }
     });
+  });
+});
+
+describe('getProjectKey', () => {
+  it('keeps a readable prefix followed by a 16-hex path hash', () => {
+    expect(getProjectKey('/work/apps/api')).toMatch(
+      /^-work-apps-api-[0-9a-f]{16}$/,
+    );
+  });
+
+  it('caps the prefix so the directory name fits the filename limit', () => {
+    const deep = `/work/${'nested/'.repeat(40)}api`;
+    const key = getProjectKey(deep);
+    expect(key).toHaveLength(120 + 1 + 16);
+    expect(key.slice(0, 120)).toBe(
+      sanitizeCwd(path.resolve(deep)).slice(0, 120),
+    );
+  });
+
+  it('separates sibling paths that sanitizeCwd collapses', () => {
+    expect(sanitizeCwd('/work/src/过山车')).toBe(
+      sanitizeCwd('/work/src/热气球'),
+    );
+    expect(getProjectKey('/work/src/过山车')).not.toBe(
+      getProjectKey('/work/src/热气球'),
+    );
   });
 });
 

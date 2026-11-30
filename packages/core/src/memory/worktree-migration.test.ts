@@ -9,7 +9,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
-import { getWorkspaceProjectMemoryRoot } from './paths.js';
+import {
+  getLegacyWorkspaceProjectMemoryRoot,
+  getWorkspaceProjectMemoryRoot,
+} from './paths.js';
 import { prepareWorktreeMemoryMigration } from './worktree-migration.js';
 
 const original =
@@ -101,6 +104,25 @@ describe('worktree memory migration', () => {
     expect(await fs.readFile(path.join(source, 'old.md'), 'utf8')).toBe(
       original,
     );
+  });
+
+  it('migrates a checkout whose memories only exist under the legacy key', async () => {
+    const legacy = getLegacyWorkspaceProjectMemoryRoot(oldCheckout, base)!;
+    await fs.rm(path.dirname(source), { recursive: true, force: true });
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, 'MEMORY.md'), '- old.md\n');
+    await fs.writeFile(path.join(legacy, 'old.md'), original);
+
+    const plan = await prepareWorktreeMemoryMigration(
+      config,
+      oldCheckout,
+      signal,
+    );
+
+    expect(plan).toMatchObject({
+      source: legacy,
+      topics: [{ filename: topic.filename }],
+    });
   });
 
   it('checks a target topic against its version before model generation', async () => {
