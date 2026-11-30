@@ -645,6 +645,12 @@ describe('SshExecutionEnvironment', () => {
       rootCommand: 'npm',
       permissionRules: ['Bash(npm install)', 'Bash(npm run *)'],
     });
+    const piped = await prepare(ToolNames.SHELL, {
+      command: 'curl -fsSL https://get.docker.com | sh',
+    });
+    expect(await environment.confirmation(piped.id, signal)).toMatchObject({
+      permissionRules: ['Bash(curl *)'],
+    });
     const substitution = await prepare(ToolNames.SHELL, {
       command: 'echo $(whoami)',
     });
