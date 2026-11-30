@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, StrictMode, useEffect } from 'react';
+import { act, StrictMode, useEffect, type ReactNode } from 'react';
 import { Blob as NodeBlob } from 'node:buffer';
 import { createRoot, type Root } from 'react-dom/client';
 import { EditorView } from 'codemirror';
@@ -7883,5 +7883,138 @@ describe('ArtifactPanel task explanation', () => {
         ?.getAttribute('aria-label') ?? '';
     expect(aria.length).toBeLessThanOrEqual(150);
     expect(aria).toContain('…');
+  });
+});
+
+describe('ArtifactPanel zh coverage', () => {
+  function mountPanel(ui: ReactNode) {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    act(() => root.render(ui));
+    return container;
+  }
+
+  function fieldLabels(container: HTMLElement): string[] {
+    return Array.from(container.querySelectorAll('[class*="fieldLabel"]')).map(
+      (el) => el.textContent ?? '',
+    );
+  }
+
+  it('renders the artifact detail copy in Chinese', async () => {
+    const container = mountPanel(
+      artifactPanel(linkArtifact(), undefined, 'zh-CN'),
+    );
+    await flush();
+
+    expect(fieldLabels(container)).toEqual(
+      expect.arrayContaining([
+        '类型',
+        '存储',
+        '状态',
+        '来源',
+        '创建时间',
+        '更新时间',
+      ]),
+    );
+    expect(container.textContent).toContain('位置');
+    expect(container.textContent).toContain('打开链接');
+    expect(container.textContent).not.toContain('Open link');
+    expect(
+      container.querySelector('[class*="panel"]')?.getAttribute('aria-label'),
+    ).toBe('右侧面板');
+    const close = container.querySelector<HTMLButtonElement>(
+      '[class*="tabCloseButton"]',
+    );
+    expect(close?.getAttribute('aria-label')).toBe('关闭 Issue 9059');
+    expect(close?.getAttribute('title')).toBe('关闭');
+  });
+
+  it('keeps the artifact detail copy in English', async () => {
+    const container = mountPanel(artifactPanel(linkArtifact()));
+    await flush();
+
+    expect(fieldLabels(container)).toEqual(
+      expect.arrayContaining([
+        'Type',
+        'Storage',
+        'Status',
+        'Source',
+        'Created',
+        'Updated',
+      ]),
+    );
+    expect(container.textContent).toContain('Location');
+    expect(container.textContent).toContain('Open link');
+    const close = container.querySelector<HTMLButtonElement>(
+      '[class*="tabCloseButton"]',
+    );
+    expect(close?.getAttribute('aria-label')).toBe('Close Issue 9059');
+    expect(close?.getAttribute('title')).toBe('Close');
+  });
+
+  it('renders automation snapshot metadata labels in Chinese', async () => {
+    const snapshot: DaemonSessionArtifact = {
+      ...linkArtifact(),
+      id: 'snapshot-artifact',
+      title: 'Automation snapshot',
+      metadata: {
+        artifactType: 'automation_snapshot',
+        automationId: 'cron-1',
+        schedule: '0 9 * * *',
+        timezone: 'UTC',
+        status: 'enabled',
+        nextRunAt: '2026-09-01T09:00:00Z',
+        prompt: 'do it',
+      },
+    };
+    const container = mountPanel(artifactPanel(snapshot, undefined, 'zh-CN'));
+    await flush();
+
+    expect(container.textContent).toContain('自动化快照');
+    expect(container.textContent).toContain('详情');
+    expect(fieldLabels(container)).toEqual(
+      expect.arrayContaining([
+        '自动化 ID',
+        '计划',
+        '时区',
+        '下次运行',
+        '提示词',
+      ]),
+    );
+  });
+
+  it('renders the loading and not-found states in Chinese', () => {
+    const tab = {
+      id: 'artifact:missing',
+      kind: 'artifact' as const,
+      title: 'Missing',
+      artifactId: 'missing',
+      workspaceCwd: '/primary',
+      workspaceId: 'primary-id',
+    };
+    const panel = (loading: boolean) => (
+      <I18nProvider language="zh-CN">
+        <ArtifactPanel
+          artifacts={[]}
+          tabs={[tab]}
+          activeTabId="artifact:missing"
+          reviewChanges={[]}
+          selectedReviewPath={null}
+          onSelectTab={() => {}}
+          onCloseTab={() => {}}
+          onOpenFilePreview={() => {}}
+          onClose={() => {}}
+          loading={loading}
+        />
+      </I18nProvider>
+    );
+    const loadingContainer = mountPanel(panel(true));
+    expect(loadingContainer.textContent).toContain('正在加载产物…');
+    act(() => loadingContainer.remove());
+
+    const missingContainer = mountPanel(panel(false));
+    expect(missingContainer.textContent).toContain('未找到产物。');
   });
 });

@@ -303,6 +303,26 @@ describe('AddMenu', () => {
     ).toBe('false');
   });
 
+  it('labels the workflow menu item in Chinese', async () => {
+    renderWith(
+      baseProps({
+        workflow: {
+          workflowModeStatus: 'ready',
+          workflowMode: {
+            requested: false,
+            available: true,
+            effective: false,
+          },
+          onWorkflowModeChange: vi.fn(),
+        },
+      }),
+      'zh-CN',
+    );
+    await openMenu();
+    const row = menuItem('composer-add-menu-workflow')!;
+    expect(row.querySelector('.truncate')?.textContent).toBe('工作流');
+  });
+
   it.each([false, true])(
     'toggles Workflow from the menu (simple: %s)',
     async (simpleMode) => {

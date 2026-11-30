@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 import { Button } from './button';
 import { XIcon } from 'lucide-react';
 import { useWebShellPortalRoot } from '../../portalRoot';
+import { useI18n } from '../../i18n';
 
 function Dialog({
   ...props
@@ -77,12 +78,13 @@ const DialogContent = React.forwardRef<
     className,
     children,
     showCloseButton = true,
-    closeLabel = 'Close',
+    closeLabel,
     overlayProps,
     ...props
   },
   ref,
 ) {
+  const { t } = useI18n();
   return (
     <DialogPortal>
       <DialogOverlay {...overlayProps} />
@@ -104,7 +106,7 @@ const DialogContent = React.forwardRef<
               size="icon-sm"
             >
               <XIcon />
-              <span className="sr-only">{closeLabel}</span>
+              <span className="sr-only">{closeLabel ?? t('dialog.close')}</span>
             </Button>
           </DialogPrimitive.Close>
         )}
@@ -131,6 +133,7 @@ function DialogFooter({
 }: React.ComponentProps<'div'> & {
   showCloseButton?: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <div
       data-slot="dialog-footer"
@@ -143,7 +146,7 @@ function DialogFooter({
       {children}
       {showCloseButton && (
         <DialogPrimitive.Close asChild>
-          <Button variant="outline">Close</Button>
+          <Button variant="outline">{t('dialog.close')}</Button>
         </DialogPrimitive.Close>
       )}
     </div>

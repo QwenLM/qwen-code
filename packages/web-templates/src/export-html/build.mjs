@@ -91,7 +91,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,159,198-byte base build to 2,165,146 bytes (+5,948 bytes; component CSS
 // unchanged at 1,911,270 bytes). Retain the house warning and hard-ceiling
 // margins of 713 and 1,713 bytes (2,165,859 / 2,166,859).
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_165_146;
+// The Web Shell zh coverage sweep (docs/design/web-shell-zh-coverage.md) adds
+// forty-three keys across EN, ZH-CN, and ZH-TW plus the untranslated Chinese
+// value fixes in zh-CN and zh-TW and their t() wiring; none of its component
+// code reaches the document entry beyond the inlined catalog. This tree
+// measures 2,169,180 injected JS bytes (+4,034 over the 2,165,146 baseline),
+// so the measured constant moves and the derived warning/ceiling become
+// 2,169,893 / 2,170,893.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_169_180;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
