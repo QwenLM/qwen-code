@@ -154,6 +154,16 @@ zh-TW（`i18n-zh-tw.ts`）——补 1 个缺失条目，修 6 处值，沿用该
 `MEASURED_DOCUMENT_RUNTIME_BYTES` 移至 2,169,180 并注释原因；派生的
 警告/上限变为 2,169,893 / 2,170,893。
 
+### B3. 产物时间戳按本地时间显示
+
+详情面板此前把 daemon 的原始 ISO 8601 UTC 串逐字渲染
+（`2026-08-13T06:13:59.048Z`）——是应用中唯一不做时间格式化的界面。
+创建/更新时间与自动化快照的 `nextRunAt` 现在经既有 `formatTimestamp`
+helper 按查看者本地时间渲染（与消息时间戳同一固定格式），原始 ISO 串保留
+为值的悬停 `title` 供精确核对。无法解析的值回退为原始串。`Field` 原语新增
+可选 `title` prop；`metadataField` 新增仅 `nextRunAt` 使用的 `timestamp`
+标志。
+
 ### C. 受影响文件
 
 - `packages/web-shell/client/i18n.tsx`（EN 键）

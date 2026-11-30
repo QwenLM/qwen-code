@@ -174,6 +174,18 @@ this tree measures **2,169,180 injected JS bytes** (+4,034 over the recorded
 `MEASURED_DOCUMENT_RUNTIME_BYTES` moves to 2,169,180 with the cause
 commented; the derived warning/ceiling become 2,169,893 / 2,170,893.
 
+### B3. Local-time display for artifact timestamps
+
+The detail panel previously rendered the daemon's raw ISO 8601 UTC strings
+verbatim (`2026-08-13T06:13:59.048Z`) — the only surface in the app that did
+not format timestamps. Created/Updated and the automation snapshot's
+`nextRunAt` now render in the viewer's local time through the existing
+`formatTimestamp` helper (same house format as message timestamps), while
+the raw ISO string stays available as the value's hover `title` for precise
+cross-checking. An unparseable value falls back to the raw string. The
+`Field` primitive gains an optional `title` prop; `metadataField` gains a
+`timestamp` flag used only by `nextRunAt`.
+
 ### C. Files affected
 
 - `packages/web-shell/client/i18n.tsx` (EN keys)

@@ -7983,6 +7983,46 @@ describe('ArtifactPanel zh coverage', () => {
         '提示词',
       ]),
     );
+    const nextRun = Array.from(
+      container.querySelectorAll('[class*="fieldValue"]'),
+    ).find((el) => el.getAttribute('title') === '2026-09-01T09:00:00Z');
+    expect(nextRun?.textContent).toMatch(
+      /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
+    );
+  });
+
+  it('shows created/updated times in local time with the raw ISO on hover', async () => {
+    const container = mountPanel(
+      artifactPanel(linkArtifact(), undefined, 'zh-CN'),
+    );
+    await flush();
+
+    const raw = '2026-08-13T06:13:59.048Z';
+    const stamped = Array.from(
+      container.querySelectorAll('[class*="fieldValue"]'),
+    ).filter((el) => el.getAttribute('title') === raw);
+    expect(stamped).toHaveLength(2);
+    const d = new Date(raw);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const local = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(
+      d.getDate(),
+    )} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    for (const el of stamped) {
+      expect(el.textContent).toBe(local);
+      expect(el.textContent).not.toBe(raw);
+    }
+  });
+
+  it('keeps an unparseable timestamp verbatim', async () => {
+    const container = mountPanel(
+      artifactPanel(
+        { ...linkArtifact(), createdAt: 'not-a-date' },
+        undefined,
+        'zh-CN',
+      ),
+    );
+    await flush();
+    expect(container.textContent).toContain('not-a-date');
   });
 
   it('renders the loading and not-found states in Chinese', () => {

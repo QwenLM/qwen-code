@@ -76,6 +76,7 @@ import { DiffView } from '../messages/tools/DiffView';
 import { TurnCallsPanel } from './TurnCallsPanel';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
+import { formatTimestamp } from '../MessageTimestamp';
 import { normalizeTextMediaType } from '../../utils/imageIngestion';
 import { DialogShell } from '../dialogs/DialogShell';
 import { FileTypeIcon } from '../FileTypeIcon';
@@ -4214,11 +4215,13 @@ export function ArtifactDetail({
           />
           <Field
             label={t('artifact.field.created')}
-            value={artifact.createdAt}
+            value={artifactTime(artifact.createdAt)}
+            title={artifact.createdAt}
           />
           <Field
             label={t('artifact.field.updated')}
-            value={artifact.updatedAt}
+            value={artifactTime(artifact.updatedAt)}
+            title={artifact.updatedAt}
           />
           {artifact.toolName && (
             <Field label={t('artifact.field.tool')} value={artifact.toolName} />
@@ -4271,6 +4274,7 @@ export function ArtifactDetail({
               artifact.metadata,
               'nextRunAt',
               t('artifact.nextRun'),
+              true,
             )}
             {metadataField(
               artifact.metadata,
@@ -5595,22 +5599,49 @@ function MarkdownArtifactPreview({
   );
 }
 
-function Field({ label, value }: { label: string; value?: string }) {
+function Field({
+  label,
+  value,
+  title,
+}: {
+  label: string;
+  value?: string;
+  title?: string;
+}) {
   if (!value) return null;
   return (
     <>
       <span className={styles.fieldLabel}>{label}</span>
-      <span className={styles.fieldValue}>{value}</span>
+      <span className={styles.fieldValue} title={title}>
+        {value}
+      </span>
     </>
   );
+}
+
+// Daemon timestamps are ISO 8601 UTC; show them in the viewer's local time
+// like the rest of the app, keeping the raw string for the hover title.
+function artifactTime(iso?: string): string | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? iso : formatTimestamp(ms);
 }
 
 function metadataField(
   metadata: NonNullable<DaemonSessionArtifact['metadata']>,
   key: string,
   label: string,
+  timestamp = false,
 ) {
   const value = metadata[key];
   if (value === undefined || value === null || value === '') return null;
-  return <Field key={key} label={label} value={String(value)} />;
+  const text = String(value);
+  return (
+    <Field
+      key={key}
+      label={label}
+      value={timestamp ? artifactTime(text) : text}
+      title={timestamp ? text : undefined}
+    />
+  );
 }
