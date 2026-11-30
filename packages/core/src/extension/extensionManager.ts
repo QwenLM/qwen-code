@@ -342,7 +342,7 @@ export interface ExtensionManagerOptions {
 
 export interface PrepareExtensionInstallOptions {
   installMetadata: ExtensionInstallMetadata;
-  initialActivation: InitialExtensionActivation;
+  initialActivation: InitialExtensionActivation & { versioned?: true };
   gitCredential?: ExtensionGitCredential;
   localSourcePath?: string;
   requestConsent?: (options?: ExtensionRequestOptions) => Promise<void>;
@@ -2072,25 +2072,11 @@ export class ExtensionManager {
     snapshot: ExtensionStoreSnapshot | undefined,
   ): Extension[] {
     const byName = new Map<string, Extension>();
-    const isActive = (extension: Extension) =>
-      snapshot
-        ? this.extensionStore.getActivation(
-            snapshot,
-            extension.id,
-            extension.name,
-            this.workspaceDir,
-          ).effective === 'enabled'
-        : extension.isActive;
     for (const extension of extensions) {
       const key = extension.name.toLowerCase();
       const existing = byName.get(key);
       if (!existing) {
         byName.set(key, extension);
-        continue;
-      }
-      const candidateActive = isActive(extension);
-      if (candidateActive !== isActive(existing)) {
-        if (candidateActive) byName.set(key, extension);
         continue;
       }
       if (snapshot) {
@@ -2103,6 +2089,9 @@ export class ExtensionManager {
           if (selectedId === extension.id) byName.set(key, extension);
           continue;
         }
+      } else if (extension.isActive !== existing.isActive) {
+        if (extension.isActive) byName.set(key, extension);
+        continue;
       }
       if (!extension.versionSlot && existing.versionSlot) {
         byName.set(key, extension);
@@ -2724,7 +2713,9 @@ export class ExtensionManager {
     requestSetting?: (setting: ExtensionSetting) => Promise<string>,
     cwd?: string,
     previousExtensionConfig?: ExtensionConfig,
-    initialActivation: InitialExtensionActivation = { scope: 'user' },
+    initialActivation: PrepareExtensionInstallOptions['initialActivation'] = {
+      scope: 'user',
+    },
     signal?: AbortSignal,
   ): Promise<Extension> {
     if (!previousExtensionConfig) {
@@ -2892,7 +2883,7 @@ export class ExtensionManager {
       | undefined,
     cwd: string | undefined,
     previousExtensionConfig: ExtensionConfig | undefined,
-    initialActivation: InitialExtensionActivation,
+    initialActivation: PrepareExtensionInstallOptions['initialActivation'],
     signal: AbortSignal | undefined,
     prepareOnly: boolean,
     emitMutation: boolean,
@@ -3130,7 +3121,9 @@ export class ExtensionManager {
         }
         const skipSymlinks = isAgentPlugin && !archiveSymlinksValidated;
         const useVersionedSlot =
-          !isUpdate && initialActivation.scope === 'workspace';
+          !isUpdate &&
+          initialActivation.scope === 'workspace' &&
+          initialActivation.versioned === true;
         if (useVersionedSlot) {
           const contentHash =
             installMetadata.type === 'local' ||

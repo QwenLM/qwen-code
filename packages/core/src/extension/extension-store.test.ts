@@ -1146,6 +1146,7 @@ describe('ExtensionStore', () => {
     await store.ensureInitialized([primary, sibling]);
     await store.setDefaultActivation(primary, 'disabled');
     const home = workspacePath('home');
+    const unselected = workspacePath('home', 'unselected');
     const selected = [
       workspacePath('home', 'selected'),
       workspacePath('outside'),
@@ -1161,6 +1162,10 @@ describe('ExtensionStore', () => {
     );
     for (const workspace of selected) {
       expect(
+        store.getActivation(snapshot, sibling.id, sibling.name, workspace)
+          .effective,
+      ).toBe('enabled');
+      expect(
         store.getWorkspaceExtensionId(snapshot, primary.name, workspace),
       ).toBe(sibling.id);
       expect(
@@ -1169,12 +1174,18 @@ describe('ExtensionStore', () => {
       ).toBe('disabled');
     }
     expect(
-      store.getWorkspaceExtensionId(
-        snapshot,
-        primary.name,
-        workspacePath('home', 'unselected'),
-      ),
+      store.getWorkspaceExtensionId(snapshot, primary.name, unselected),
     ).toBe(primary.id);
+    await store.setWorkspaceActivation(primary, unselected, 'enabled');
+    const disabled = await store.setLegacyPathActivation(
+      primary,
+      home,
+      'disabled',
+    );
+    expect(
+      store.getActivation(disabled, primary.id, primary.name, unselected)
+        .effective,
+    ).toBe('disabled');
   });
 
   it('keeps primary path rules when rejecting a user-scope toggle of a workspace slot', async () => {
@@ -1210,40 +1221,27 @@ describe('ExtensionStore', () => {
     ).toBe('enabled');
   });
 
-  it('selects the version a workspace runs, not a sibling it disabled', async () => {
-    const running = {
-      id: 'a'.repeat(64),
-      name: 'DotNet',
-      versionSlot: '2.0.0',
-    };
-    const left = { id: 'b'.repeat(64), name: 'DotNet', versionSlot: '3.0.0' };
+  it('keeps only the selected slot when switching versions', async () => {
+    const first = { id: 'a'.repeat(64), name: 'demo', versionSlot: '1.0.0' };
+    const second = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
     const store = makeStore();
-    await store.ensureInitialized([running, left]);
-    await store.setWorkspaceActivation(running, workspacePath('a'), 'enabled');
-    // Written last, and disabled: exclusivity leaves this shape behind whenever
-    // a workspace switches back to an older version.
-    await store.setWorkspaceActivation(left, workspacePath('a'), 'disabled');
-
-    const snapshot = await store.readSnapshot();
-    expect(
-      store.getWorkspaceExtensionId(snapshot, 'DotNet', workspacePath('a')),
-    ).toBe(running.id);
-
-    const primary = { id: 'c'.repeat(64), name: 'DotNet' };
-    await store.ensureInitialized([running, left, primary]);
-    const disabled = await store.setWorkspaceActivation(
-      running,
-      workspacePath('a'),
+    const workspace = workspacePath('a');
+    await store.ensureInitialized([first, second]);
+    await store.setWorkspaceActivation(first, workspace, 'enabled');
+    await store.setWorkspaceActivation(second, workspace, 'enabled');
+    const snapshot = await store.setWorkspaceActivation(
+      first,
+      workspace,
       'disabled',
     );
-    expect(
-      store.getActivation(
-        disabled,
-        primary.id,
-        primary.name,
-        workspacePath('a'),
-      ).effective,
-    ).toBe('disabled');
+
+    expect(snapshot.extensions[first.id]?.workspaceOverrides).toEqual({});
+    expect(snapshot.extensions[second.id]?.workspaceOverrides).toEqual({
+      [workspace]: 'enabled',
+    });
+    expect(store.getWorkspaceExtensionId(snapshot, 'demo', workspace)).toBe(
+      second.id,
+    );
   });
 
   it('rejects a workspace slot default enable and keeps batch workspace enables exclusive', async () => {
@@ -1270,9 +1268,7 @@ describe('ExtensionStore', () => {
       ws,
       'enabled',
     );
-    expect(workspace.extensions[versioned.id]?.workspaceOverrides[ws]).toBe(
-      'disabled',
-    );
+    expect(workspace.extensions[versioned.id]?.workspaceOverrides).toEqual({});
     expect(store.getWorkspaceExtensionId(workspace, 'Demo', ws)).toBe(
       primary.id,
     );
@@ -1329,21 +1325,16 @@ describe('ExtensionStore', () => {
     ).toBe(destinationDirectory);
   });
 
-  it('restores the displaced primary when moving or clearing a workspace slot', async () => {
+  it('derives primary shadowing when moving or clearing a slot', async () => {
     const store = makeStore();
     const primary = { id: 'a'.repeat(64), name: 'demo' };
     const slot = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
     const a = workspacePath('a');
     const b = workspacePath('b');
-    await store.ensureInitialized([primary]);
-    await install(store, slot, {
-      versionSlot: slot.versionSlot,
-      destinationDirectory: store.resolveVersionedDirectory(
-        slot.name,
-        slot.versionSlot,
-      ),
-      initialActivation: { scope: 'workspace', workspacePath: a },
-    });
+    await store.ensureInitialized([primary, slot]);
+    await store.setLegacyPathActivation(primary, '/', 'enabled');
+    await store.setWorkspaceActivation(slot, a, 'enabled');
+
     const moved = await store.setActivationScope(slot, {
       scope: 'workspace',
       workspacePath: b,
@@ -1351,60 +1342,62 @@ describe('ExtensionStore', () => {
     expect(
       store.getActivation(moved, primary.id, primary.name, a).effective,
     ).toBe('enabled');
+
+    const clearedPrimary = await store.clearWorkspaceActivation(primary, b);
+    expect(clearedPrimary.extensions[primary.id]?.workspaceOverrides[b]).toBe(
+      'inherit',
+    );
     expect(
-      store.getActivation(moved, primary.id, primary.name, b).effective,
-    ).toBe('disabled');
-    const primaryCleared = await store.clearWorkspaceActivation(primary, b);
-    expect(
-      store.getActivation(primaryCleared, primary.id, primary.name, b)
+      store.getActivation(clearedPrimary, primary.id, primary.name, b)
         .effective,
     ).toBe('disabled');
+    expect(store.getWorkspaceExtensionId(clearedPrimary, primary.name, b)).toBe(
+      slot.id,
+    );
+
+    const { snapshot } = await store.clearWorkspaceActivations([slot], b);
     expect(
-      store.getActivation(primaryCleared, slot.id, slot.name, b).effective,
-    ).toBe('enabled');
-    const cleared = await store.clearWorkspaceActivations([slot], b);
-    expect(
-      store.getActivation(cleared.snapshot, primary.id, primary.name, b)
-        .effective,
+      store.getActivation(snapshot, primary.id, primary.name, b).effective,
     ).toBe('enabled');
   });
 
-  it('keeps the slot selected when clearing a primary a legacy rule matched', async () => {
+  it('restores the primary policy from a preview snapshot with a disabled slot selection', async () => {
     const store = makeStore();
-    const slot = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
     const primary = { id: 'a'.repeat(64), name: 'demo' };
-    const a = workspacePath('a');
-    await store.ensureInitialized([primary]);
-    await install(store, slot, {
-      versionSlot: slot.versionSlot,
-      destinationDirectory: store.resolveVersionedDirectory(
-        slot.name,
-        slot.versionSlot,
-      ),
-      initialActivation: { scope: 'workspace', workspacePath: a },
+    const selected = { id: 'b'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
+    const stale = { id: 'c'.repeat(64), name: 'demo', versionSlot: '3.0.0' };
+    const workspace = workspacePath('a');
+    const preview = await store.ensureInitialized([primary, selected, stale]);
+    delete preview.slotSelectionVersion;
+    Object.assign(preview.extensions[primary.id]!, {
+      workspaceOverrides: { [workspace]: 'disabled' },
+      workspaceReplacements: {
+        [workspace]: { versionId: selected.id, previous: 'enabled' },
+      },
     });
-    // The ordinary shape after a user-scope enable: a home-rooted rule on the
-    // primary that matches this workspace.
-    const enabled = await store.setLegacyPathActivation(
-      primary,
-      '/',
+    for (const slot of [selected, stale]) {
+      preview.extensions[slot.id]!.workspaceOverrides[workspace] = 'disabled';
+    }
+    await fsp.writeFile(statePath, JSON.stringify(preview));
+
+    const snapshot = await store.readSnapshot();
+    expect(snapshot.extensions[primary.id]?.workspaceOverrides[workspace]).toBe(
       'enabled',
     );
+    expect(snapshot.extensions[stale.id]?.workspaceOverrides).toEqual({});
     expect(
-      store.getActivation(enabled, primary.id, primary.name, a).effective,
+      store.getWorkspaceExtensionId(snapshot, primary.name, workspace),
+    ).toBe(selected.id);
+    expect(
+      store.getActivation(snapshot, primary.id, primary.name, workspace)
+        .effective,
     ).toBe('disabled');
 
-    const cleared = await store.clearWorkspaceActivation(primary, a);
-
-    expect(cleared.extensions[primary.id]?.workspaceOverrides[a]).toBe(
-      'disabled',
-    );
-    expect(store.getActivation(cleared, slot.id, slot.name, a).effective).toBe(
-      'enabled',
-    );
-    expect(store.getWorkspaceExtensionId(cleared, primary.name, a)).toBe(
-      slot.id,
-    );
+    const cleared = await store.clearWorkspaceActivation(selected, workspace);
+    expect(
+      store.getActivation(cleared, primary.id, primary.name, workspace)
+        .effective,
+    ).toBe('enabled');
   });
 
   it('deletes a stored Git credential only after reclaiming its slot', async () => {
@@ -1466,45 +1459,6 @@ describe('ExtensionStore', () => {
         destinationDirectory: path.join(extensionsDir, 'demo-b'),
       }),
     ).rejects.toThrow('conflicts with an installed extension');
-  });
-
-  it('keeps a live disabled override through a prune that writes', async () => {
-    const versionsDir = path.join(root, 'extension-versions');
-    const liveWorkspace = workspacePath('a');
-    const staleWorkspace = workspacePath('stale');
-    const live = { id: 'a'.repeat(64), name: 'demo', versionSlot: '2.0.0' };
-    const stale = { id: 'b'.repeat(64), name: 'stale', versionSlot: '3.0.0' };
-    const store = makeStore();
-    await store.ensureInitialized([live, stale]);
-    await install(store, live, {
-      version: '2.0.0',
-      versionSlot: '2.0.0',
-      destinationDirectory: path.join(versionsDir, 'demo', '2.0.0'),
-      initialActivation: { scope: 'workspace', workspacePath: liveWorkspace },
-    });
-    await install(store, stale, {
-      version: '3.0.0',
-      versionSlot: '3.0.0',
-      destinationDirectory: path.join(versionsDir, 'stale', '3.0.0'),
-      initialActivation: { scope: 'workspace', workspacePath: staleWorkspace },
-    });
-    await store.clearWorkspaceActivation(stale, staleWorkspace);
-    await store.setWorkspaceActivation(live, liveWorkspace, 'disabled');
-
-    // The stale slot gives the prune something to reclaim, so it writes the
-    // snapshot and the override deletions would land.
-    const result = await store.pruneUnusedVersions({
-      workspaceExists: () => true,
-    });
-
-    expect(result.pruned.map((item) => item.id)).toEqual([stale.id]);
-    expect(result.snapshot.extensions[live.id]?.workspaceOverrides).toEqual({
-      [liveWorkspace]: 'disabled',
-    });
-    expect(
-      store.getActivation(result.snapshot, live.id, 'demo', liveWorkspace)
-        .effective,
-    ).toBe('disabled');
   });
 
   it('re-keys across a case mismatch and normalizes the stored name', async () => {

@@ -9,6 +9,7 @@ import * as fsSync from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ExtensionInstallMetadata } from '../config/config.js';
 import {
   ExtensionManager,
   ExtensionUpdateState,
@@ -21,6 +22,7 @@ import {
 } from './extension-store.js';
 import {
   ExtensionSettingScope,
+  type ExtensionSetting,
   getScopedEnvContents,
   updateSetting,
 } from './extensionSettings.js';
@@ -69,6 +71,22 @@ afterEach(async () => {
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+function installWorkspaceVersion(
+  manager: ExtensionManager,
+  workspacePath: string,
+  source: ExtensionInstallMetadata,
+  requestSetting?: (setting: ExtensionSetting) => Promise<string>,
+) {
+  return manager.installExtension(
+    source,
+    undefined,
+    requestSetting,
+    workspacePath,
+    undefined,
+    { scope: 'workspace', workspacePath, versioned: true },
+  );
+}
 
 describe('single-store multi-version extensions', () => {
   async function setupHarness() {
@@ -140,14 +158,10 @@ describe('single-store multi-version extensions', () => {
     expect(v1.versionSlot).toBeUndefined();
 
     const mgrB = await makeManager(wsB);
-    const v2 = await mgrB.installExtension(
-      { type: 'local', source: srcV2 },
-      async () => undefined,
-      undefined,
-      wsB,
-      undefined,
-      { scope: 'workspace', workspacePath: wsB },
-    );
+    const v2 = await installWorkspaceVersion(mgrB, wsB, {
+      type: 'local',
+      source: srcV2,
+    });
     expect(v2.versionSlot).toBeDefined();
     expect(v2.path.startsWith(path.join(versionsDir, 'foo'))).toBe(true);
     expect(v2.id).not.toBe(v1.id);
@@ -193,46 +207,14 @@ describe('single-store multi-version extensions', () => {
       0,
     );
 
-    await mgrB.uninstallExtension('foo', false);
-    expect(fsSync.existsSync(v2.path)).toBe(false);
-    expect(fsSync.existsSync(v1.path)).toBe(true);
-    const v3 = await createLocalExtensionSource(sourcesDir, 'foo', '3.0.0');
-    await mgrB.installExtension(
-      { type: 'local', source: v3 },
-      async () => undefined,
-      undefined,
-      wsB,
-      undefined,
-      { scope: 'workspace', workspacePath: wsB },
-    );
-    await mgrB.disableExtension('foo', SettingScope.Workspace, wsB);
-    await Promise.all([mgrA.refreshCache(), mgrB.refreshCache()]);
-    expect(mgrA.getLoadedExtensions().filter((e) => e.isActive)).toHaveLength(
-      1,
-    );
-    expect(mgrB.getLoadedExtensions().filter((e) => e.isActive)).toHaveLength(
-      0,
-    );
-
-    await mgrB.enableExtension('foo', SettingScope.Workspace, wsB);
-    const reenabled = mgrB.getAllLoadedExtensions().filter((e) => e.isActive);
-    expect(reenabled.map((e) => e.version)).toEqual(['3.0.0']);
-    await mgrB.disableExtension('foo', SettingScope.Workspace, wsB);
-    await mgrB.enableExtension('foo', SettingScope.Workspace, wsB);
-    expect(
-      mgrB
-        .getAllLoadedExtensions()
-        .filter((e) => e.isActive)
-        .map((e) => e.version),
-    ).toEqual(['3.0.0']);
-    await mgrA.uninstallExtensionById(v1.id, false);
-    await mgrB.disableExtension('foo', SettingScope.Workspace, wsB);
-    expect(
-      mgrB.getAllLoadedExtensions().filter((e) => e.isActive),
-    ).toHaveLength(0);
     await mgrB.enableExtension('foo', SettingScope.Workspace, wsB);
     expect(mgrB.getLoadedExtensions()).toMatchObject([
-      { version: '3.0.0', isActive: true },
+      { version: '2.0.0', isActive: true },
+    ]);
+    await mgrB.uninstallExtension('foo', false);
+    expect(fsSync.existsSync(v2.path)).toBe(false);
+    expect(mgrB.getLoadedExtensions()).toMatchObject([
+      { version: '1.0.0', isActive: true },
     ]);
   });
 
@@ -246,14 +228,10 @@ describe('single-store multi-version extensions', () => {
     );
     const a = await makeManager(wsA);
     const installed = await a.installExtension({ type: 'local', source });
-    const slot = await a.installExtension(
-      { type: 'local', source: slotSource },
-      undefined,
-      undefined,
-      wsA,
-      undefined,
-      { scope: 'workspace', workspacePath: wsA },
-    );
+    const slot = await installWorkspaceVersion(a, wsA, {
+      type: 'local',
+      source: slotSource,
+    });
     const global = await a.setExtensionDefaultActivations(['foo'], 'enabled');
     expect(global.extensions[installed.id]?.defaultActivation).toBe('enabled');
     await a.enableExtension('foo', SettingScope.User, wsB);
@@ -282,14 +260,10 @@ describe('single-store multi-version extensions', () => {
     );
     const manager = await makeManager(wsA);
     const primary = await manager.installExtension({ type: 'local', source });
-    const slot = await manager.installExtension(
-      { type: 'local', source: slotSource },
-      undefined,
-      undefined,
-      wsA,
-      undefined,
-      { scope: 'workspace', workspacePath: wsA },
-    );
+    const slot = await installWorkspaceVersion(manager, wsA, {
+      type: 'local',
+      source: slotSource,
+    });
     await fs.writeFile(
       path.join(source, 'qwen-extension.json'),
       JSON.stringify({ name: 'foo', version: '1.1.0' }),
@@ -344,14 +318,10 @@ describe('single-store multi-version extensions', () => {
       { settings },
     );
     const manager = await makeManager(wsA);
-    const first = await manager.installExtension(
-      { type: 'local', source: firstSource },
-      undefined,
-      undefined,
-      wsA,
-      undefined,
-      { scope: 'workspace', workspacePath: wsA },
-    );
+    const first = await installWorkspaceVersion(manager, wsA, {
+      type: 'local',
+      source: firstSource,
+    });
     const options = {
       userSettingsDir: manager.getUserSettingsDirectory('foo'),
     };
@@ -364,13 +334,11 @@ describe('single-store multi-version extensions', () => {
       options,
     );
     const prompt = vi.fn(async () => 'unexpected-workspace-override');
-    const next = await manager.installExtension(
-      { type: 'local', source: nextSource },
-      undefined,
-      prompt,
+    const next = await installWorkspaceVersion(
+      manager,
       wsA,
-      undefined,
-      { scope: 'workspace', workspacePath: wsA },
+      { type: 'local', source: nextSource },
+      prompt,
     );
     expect(prompt).not.toHaveBeenCalled();
     expect(fsSync.existsSync(first.installDir ?? first.path)).toBe(false);
@@ -399,22 +367,14 @@ describe('single-store multi-version extensions', () => {
     const second = await createLocalExtensionSource(sourcesDir, 'foo', '2.0.0');
     const a = await makeManager(wsA);
     const b = await makeManager(wsB);
-    const v1 = await a.installExtension(
-      { type: 'local', source: first },
-      undefined,
-      undefined,
-      wsA,
-      undefined,
-      { scope: 'workspace', workspacePath: wsA },
-    );
-    const v2 = await b.installExtension(
-      { type: 'local', source: second },
-      undefined,
-      undefined,
-      wsB,
-      undefined,
-      { scope: 'workspace', workspacePath: wsB },
-    );
+    const v1 = await installWorkspaceVersion(a, wsA, {
+      type: 'local',
+      source: first,
+    });
+    const v2 = await installWorkspaceVersion(b, wsB, {
+      type: 'local',
+      source: second,
+    });
     const c = await makeManager(wsC);
 
     await expect(c.uninstallExtension('foo', false)).rejects.toThrow(
@@ -432,37 +392,25 @@ describe('single-store multi-version extensions', () => {
     await fs.writeFile(path.join(srcV2, '.env'), 'SOURCE_ONLY=local\n');
 
     const mgrA = await makeManager(wsA);
-    const first = await mgrA.installExtension(
-      { type: 'local', source: srcV2 },
-      async () => undefined,
-      undefined,
-      wsA,
-      undefined,
-      { scope: 'workspace', workspacePath: wsA },
-    );
+    const first = await installWorkspaceVersion(mgrA, wsA, {
+      type: 'local',
+      source: srcV2,
+    });
     expect(fsSync.existsSync(path.join(first.path, '.env'))).toBe(false);
 
     // Re-installing the exact same version in wsA is idempotent.
-    const repeat = await mgrA.installExtension(
-      { type: 'local', source: srcV2 },
-      async () => undefined,
-      undefined,
-      wsA,
-      undefined,
-      { scope: 'workspace', workspacePath: wsA },
-    );
+    const repeat = await installWorkspaceVersion(mgrA, wsA, {
+      type: 'local',
+      source: srcV2,
+    });
     expect(repeat.id).toBe(first.id);
 
     // Installing the exact same version in wsB reuses the exact same disk directory.
     const mgrB = await makeManager(wsB);
-    const second = await mgrB.installExtension(
-      { type: 'local', source: srcV2 },
-      async () => undefined,
-      undefined,
-      wsB,
-      undefined,
-      { scope: 'workspace', workspacePath: wsB },
-    );
+    const second = await installWorkspaceVersion(mgrB, wsB, {
+      type: 'local',
+      source: srcV2,
+    });
     expect(second.id).toBe(first.id);
     expect(second.path).toBe(first.path);
 
@@ -472,14 +420,10 @@ describe('single-store multi-version extensions', () => {
     expect(fooSlots).toHaveLength(1);
 
     const mgrC = await makeManager(wsC);
-    const third = await mgrC.installExtension(
-      { type: 'local', source: copiedSrc },
-      async () => undefined,
-      undefined,
-      wsC,
-      undefined,
-      { scope: 'workspace', workspacePath: wsC },
-    );
+    const third = await installWorkspaceVersion(mgrC, wsC, {
+      type: 'local',
+      source: copiedSrc,
+    });
     expect(third.id).toBe(first.id);
     expect(third.path).toBe(first.path);
     expect(await fs.readdir(path.join(versionsDir, 'foo'))).toHaveLength(1);
@@ -496,14 +440,10 @@ describe('single-store multi-version extensions', () => {
     const srcV3 = await createLocalExtensionSource(sourcesDir, 'foo', '3.0.0');
 
     const mgrA = await makeManager(wsA);
-    const v2 = await mgrA.installExtension(
-      { type: 'local', source: srcV2 },
-      async () => undefined,
-      undefined,
-      wsA,
-      undefined,
-      { scope: 'workspace', workspacePath: wsA },
-    );
+    const v2 = await installWorkspaceVersion(mgrA, wsA, {
+      type: 'local',
+      source: srcV2,
+    });
     expect(fsSync.existsSync(v2.path)).toBe(true);
     await mgrA.disableExtension('foo', SettingScope.Workspace, wsA);
     expect((await mgrA.pruneUnusedVersions()).pruned).toEqual([]);
@@ -514,7 +454,11 @@ describe('single-store multi-version extensions', () => {
     const prepared = await mgrA.prepareExtensionInstall({
       installMetadata: { type: 'local', source: srcV3 },
       cwd: wsA,
-      initialActivation: { scope: 'workspace', workspacePath: wsA },
+      initialActivation: {
+        scope: 'workspace',
+        workspacePath: wsA,
+        versioned: true,
+      },
     });
     const onCommitted = vi.fn();
     const committed = await mgrA.commitPreparedExtension(prepared, onCommitted);
@@ -532,14 +476,7 @@ describe('single-store multi-version extensions', () => {
 
     // Bind v3 to wsB too, then delete wsA and wsB on disk and prune.
     const mgrB = await makeManager(wsB);
-    await mgrB.installExtension(
-      { type: 'local', source: srcV3 },
-      async () => undefined,
-      undefined,
-      wsB,
-      undefined,
-      { scope: 'workspace', workspacePath: wsB },
-    );
+    await installWorkspaceVersion(mgrB, wsB, { type: 'local', source: srcV3 });
     await fs.rm(wsA, { recursive: true, force: true });
     await fs.rm(wsB, { recursive: true, force: true });
 
@@ -575,24 +512,16 @@ describe('single-store multi-version extensions', () => {
     );
 
     const mgrA = await makeManager(wsA);
-    const linkA = await mgrA.installExtension(
-      { type: 'link', source: branchA },
-      async () => undefined,
-      undefined,
-      wsA,
-      undefined,
-      { scope: 'workspace', workspacePath: wsA },
-    );
+    const linkA = await installWorkspaceVersion(mgrA, wsA, {
+      type: 'link',
+      source: branchA,
+    });
 
     const mgrB = await makeManager(wsB);
-    const linkB = await mgrB.installExtension(
-      { type: 'link', source: branchB },
-      async () => undefined,
-      undefined,
-      wsB,
-      undefined,
-      { scope: 'workspace', workspacePath: wsB },
-    );
+    const linkB = await installWorkspaceVersion(mgrB, wsB, {
+      type: 'link',
+      source: branchB,
+    });
 
     expect(linkA.id).not.toBe(linkB.id);
     await mgrA.refreshCache();
@@ -614,21 +543,17 @@ describe('single-store multi-version extensions', () => {
         mcpServers: { demo: { command: 'node', env: { MODE: '${APP_MODE}' } } },
       },
     );
-    const sharedA = await mgrA.installExtension(
-      { type: 'local', source: sharedSrc },
-      async () => undefined,
-      async () => 'alpha',
+    const sharedA = await installWorkspaceVersion(
+      mgrA,
       wsA,
-      undefined,
-      { scope: 'workspace', workspacePath: wsA },
-    );
-    await mgrB.installExtension(
       { type: 'local', source: sharedSrc },
-      async () => undefined,
-      async () => 'beta',
+      async () => 'alpha',
+    );
+    await installWorkspaceVersion(
+      mgrB,
       wsB,
-      undefined,
-      { scope: 'workspace', workspacePath: wsB },
+      { type: 'local', source: sharedSrc },
+      async () => 'beta',
     );
 
     const envA = await getScopedEnvContents(
@@ -689,7 +614,7 @@ describe('single-store multi-version extensions', () => {
     expect(fsSync.existsSync(sharedA.path)).toBe(false);
   });
 
-  it('restores only automatically displaced primary activations on uninstall', async () => {
+  it('keeps primary activation intact when detaching workspace versions', async () => {
     const { sourcesDir, wsA, wsB, wsC, store, makeManager } =
       await setupHarness();
 
@@ -707,31 +632,13 @@ describe('single-store multi-version extensions', () => {
     );
 
     const mgrB = await makeManager(wsB);
-    const v2A = await mgrA.installExtension(
-      { type: 'local', source: srcV2 },
-      async () => undefined,
-      undefined,
-      wsA,
-      undefined,
-      { scope: 'workspace', workspacePath: wsA },
-    );
-    await mgrB.installExtension(
-      { type: 'local', source: srcV2 },
-      async () => undefined,
-      undefined,
-      wsB,
-      undefined,
-      { scope: 'workspace', workspacePath: wsB },
-    );
+    const v2A = await installWorkspaceVersion(mgrA, wsA, {
+      type: 'local',
+      source: srcV2,
+    });
+    await installWorkspaceVersion(mgrB, wsB, { type: 'local', source: srcV2 });
     const mgrC = await makeManager(wsC);
-    await mgrC.installExtension(
-      { type: 'local', source: srcV2 },
-      async () => undefined,
-      undefined,
-      wsC,
-      undefined,
-      { scope: 'workspace', workspacePath: wsC },
-    );
+    await installWorkspaceVersion(mgrC, wsC, { type: 'local', source: srcV2 });
     await store.setWorkspaceActivation(v1, wsC, 'disabled');
 
     // Detaching wsA from the shared v2 slot restores global v1 in wsA only.

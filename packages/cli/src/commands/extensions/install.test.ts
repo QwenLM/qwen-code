@@ -416,6 +416,7 @@ describe('handleInstall', () => {
       {
         scope: 'workspace',
         workspacePath: expect.any(String),
+        versioned: true,
       },
     );
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(

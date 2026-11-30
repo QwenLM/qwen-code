@@ -80,8 +80,8 @@ To upgrade a workspace, install the new version with `--scope workspace`. In-pla
 
 ### Single-Store Mutual Exclusion and Views
 
-- **Mutual exclusion**: Within a single store lock transaction (`commitArtifact`, `setWorkspaceActivation`, `setDefaultActivation`, `setActivationScope`), enabling an extension instance for a workspace automatically sets `workspaceOverrides[canonicalWs] = 'disabled'` on all other installed instances with the same case-insensitive name. Disabling an instance never re-enables a sibling (no-fallback).
-- **Effective vs. management views**: `ExtensionManager.extensionCache` is keyed by `(name, extension.id)` so versioned siblings and aliased sources coexist without overwriting each other. `getLoadedExtensions()` returns at most one entry per name for `this.workspaceDir` (active version first, then primary non-versioned copy), protecting all downstream runtime registries (`MCP`, `Skills`, `Hooks`, `Commands`, `Agents`, `Workflows`, `LSP`) from same-name collisions. `getAllLoadedExtensions()` exposes all installed versions for management commands (`list --all`, `uninstall --slot`, `prune`).
+- **Workspace selection**: The selected slot holds the only version binding for that name and workspace. Disabling it preserves the binding and keeps the primary hidden. Removing it exposes the primary's existing activation policy.
+- **Effective and management views**: `getLoadedExtensions()` returns at most one entry per name for the current workspace and prefers its selected slot. `getAllLoadedExtensions()` exposes all installed versions to the CLI management commands.
 
 ### Per-Workspace Settings Isolation
 
@@ -107,12 +107,13 @@ User-scope activation applies to primary installs and keeps the existing home-ro
 - `qwen extensions install <source> --scope workspace`: Installs into a versioned slot (or idempotently reuses an existing identical slot) and activates it exclusively for the current workspace.
 - `qwen extensions link <path> --scope workspace`: Links a local branch into a versioned slot scoped to the current workspace.
 - `qwen extensions list [--all]`: Defaults to primary extensions plus versions active in the current workspace. `--all` shows all installed versions and their slot names.
-- `qwen extensions uninstall <name> [--slot <slot>]`: Removes the current workspace's binding to a versioned install. Pass the exact slot name shown by `list --all` to choose a copy explicitly. The artifact remains available to other workspaces and is reclaimed when the last reference goes away. Uninstall restores the primary extension's recorded activation for that workspace if this version automatically displaced it. Existing disable records without replacement metadata and explicit user choices are preserved.
+- `qwen extensions uninstall <name> [--slot <slot>]`: Removes the current workspace's version binding. Pass the exact slot name shown by `list --all` to choose a copy explicitly. The artifact remains available to other workspaces and is reclaimed when the last reference goes away.
 - `qwen extensions prune [--dry-run]`: Reclaims unreferenced versioned slots.
 
 ## Constraints and Risks
 
 - **Legacy binary compatibility**: Older binaries ignore `<QWEN_HOME>/extension-versions/` and continue reading `<QWEN_HOME>/extensions/` and `extension-enablement.json` (which projects the primary/default entry per name).
+- **Daemon compatibility**: Existing Daemon requests that specify workspace activation install the primary artifact and restrict its activation to that workspace. The CLI's workspace install and link commands explicitly request a version slot.
 - **Workspace rename / ephemeral worktrees**: A renamed workspace has a new path key, matching existing Folder Trust and V2 activation semantics. References to its old path are retained.
 - **Team sharing**: Sharing extension recommendations via Git is intentionally decoupled from binary artifact storage and left for a declarative project manifest follow-up.
 

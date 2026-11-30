@@ -53,7 +53,7 @@ export async function handleLink(args: InstallArgs) {
       workspaceDir,
       undefined,
       isWorkspaceScope
-        ? { scope: 'workspace', workspacePath: workspaceDir }
+        ? { scope: 'workspace', workspacePath: workspaceDir, versioned: true }
         : { scope: 'user' },
     );
     if (!extension) {

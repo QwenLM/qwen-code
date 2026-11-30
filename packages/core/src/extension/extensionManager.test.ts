@@ -1335,26 +1335,33 @@ describe('extension tests', () => {
       expect(fs.existsSync(installed.path)).toBe(false);
     });
 
-    it('commits workspace initial activation with the installed artifact', async () => {
+    it('installs a primary artifact when only workspace activation is requested', async () => {
       const archivePath = archive('workspace-ext.zip', 'workspace-ext');
       const { manager } = await ready();
 
-      const extension = await manager.installExtension(
-        { type: 'local', source: archivePath },
-        () => Promise.resolve(),
-        undefined,
-        tempWorkspaceDir,
-        undefined,
-        { scope: 'workspace', workspacePath: tempWorkspaceDir },
-      );
+      const prepared = await prepare(manager, archivePath, {
+        cwd: tempWorkspaceDir,
+        initialActivation: {
+          scope: 'workspace',
+          workspacePath: tempWorkspaceDir,
+        },
+      });
+      const { extension } = await manager.commitPreparedExtension(prepared);
 
+      expect(extension?.installDir).toBe(
+        path.join(userExtensionsDir, 'workspace-ext'),
+      );
+      expect(extension?.versionSlot).toBeUndefined();
       await expect(
-        manager.getExtensionActivation(extension.id, tempWorkspaceDir),
+        manager.getExtensionActivation(prepared.identity.id, tempWorkspaceDir),
       ).resolves.toMatchObject({
         default: 'disabled',
         workspace: 'enabled',
         effective: 'enabled',
       });
+      await expect(
+        manager.getExtensionActivation(prepared.identity.id, tempHomeDir),
+      ).resolves.toMatchObject({ effective: 'disabled' });
     });
 
     it('prepares without mutating the store and commits exactly once', async () => {

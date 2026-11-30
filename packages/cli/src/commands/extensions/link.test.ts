@@ -106,7 +106,7 @@ describe('handleLink', () => {
       undefined,
       process.cwd(),
       undefined,
-      { scope: 'workspace', workspacePath: process.cwd() },
+      { scope: 'workspace', workspacePath: process.cwd(), versioned: true },
     );
     expect(mockSetExtensionScope).not.toHaveBeenCalled();
 

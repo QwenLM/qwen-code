@@ -113,7 +113,7 @@ export async function handleInstall(args: InstallArgs) {
       workspaceDir,
       undefined,
       scope === 'project'
-        ? { scope: 'workspace', workspacePath: workspaceDir }
+        ? { scope: 'workspace', workspacePath: workspaceDir, versioned: true }
         : { scope: 'user' },
     );
     if (args.scope && scope === 'user') {

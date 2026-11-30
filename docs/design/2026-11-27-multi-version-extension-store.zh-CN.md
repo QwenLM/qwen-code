@@ -80,8 +80,8 @@ npm 和内容键中的清单名称，以及 Git 和 GitHub Release 键中的来�
 
 ### 单 Store 互斥与双视图
 
-- **同名互斥**：在单次 Store 锁事务（`commitArtifact`、`setWorkspaceActivation`、`setDefaultActivation`、`setActivationScope`）中，为某工作区启用某版本时，自动将该工作区下其他同名版本的 `workspaceOverrides[canonicalWs]` 置为 `'disabled'`。禁用某版本时不会重新启用其他版本（严格不回退）。
-- **生效视图 vs 管理视图**：`ExtensionManager.extensionCache` 改为按 `(name, extension.id)` 复合键索引，使同名版本副本与同源别名扩展可并存而不互相覆盖。`getLoadedExtensions()` 对 `this.workspaceDir` 每个扩展名至多返回一条（优先当前激活版本，其次非版本化主副本），保证所有下游运行时注册表（MCP、Skills、Hooks、Commands、Agents、Workflows、LSP）零同名冲突；`getAllLoadedExtensions()` 暴露全部已安装版本供管理命令（`list --all`、`uninstall --slot`、`prune`）使用。
+- **工作区选版**：选中的槽位保存该扩展在当前工作区唯一的版本绑定。停用会保留绑定，主安装继续被遮盖。移除绑定后，主安装按自己的启停规则生效。
+- **生效视图与管理视图**：`getLoadedExtensions()` 在当前工作区为每个扩展名最多返回一条，优先返回选中的槽位。`getAllLoadedExtensions()` 向 CLI 管理命令提供所有已安装版本。
 
 ### 按 Workspace 隔离配置
 
@@ -107,12 +107,13 @@ CLI 和 ACP 设置编辑器共享版本槽位的配置存储。ACP 在受信任�
 - `qwen extensions install <source> --scope workspace`：安装到版本槽位（若完全同版已存在则幂等复用），并仅为当前工作区互斥激活。
 - `qwen extensions link <path> --scope workspace`：将本地源码分支链接到当前工作区专属的版本槽位。
 - `qwen extensions list [--all]`：默认显示全局主安装与当前工作区激活的版本。`--all` 显示所有已安装的版本及其槽位名。
-- `qwen extensions uninstall <name> [--slot <slot>]`：移除当前工作区对版本化安装的绑定。可用 `list --all` 显示的精确槽位名指定目标。其他工作区仍可使用同一产物，最后一个引用移除后才回收。如果该版本曾自动替换主安装，卸载会恢复该工作区记录的原启用状态。缺少替换标记的历史禁用记录和用户主动设置的状态会保留。
+- `qwen extensions uninstall <name> [--slot <slot>]`：移除当前工作区的版本绑定。可用 `list --all` 显示的精确槽位名指定目标。其他工作区仍可使用同一产物，最后一个引用移除后才回收。
 - `qwen extensions prune [--dry-run]`：回收无引用的版本槽位。
 
 ## 约束与风险
 
 - **旧版二进制兼容**：旧版二进制忽略 `<QWEN_HOME>/extension-versions/`，继续读写 `<QWEN_HOME>/extensions/` 与 `extension-enablement.json`（同名多版本时按主/默认条目确定性投影）。
+- **Daemon 兼容**：现有 Daemon 请求指定工作区激活时，仍安装主副本，并只在该工作区启用。CLI 的工作区安装和链接命令会明确请求版本槽位。
 - **目录重命名与临时 Worktree**：重命名后的工作区使用新的路径键，与现有 Folder Trust 和 V2 激活语义一致。旧路径的引用会保留。
 - **团队共享**：通过 Git 共享项目推荐扩展有意与二进制产物存储解耦，留待后续声明式项目清单方案实现。
 
