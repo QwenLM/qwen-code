@@ -2103,6 +2103,34 @@ describe('trusted-PR lanes moved off the hosted queue (#13245)', () => {
       'pull_request_review',
       ['push', 'merge_group', 'workflow_dispatch'],
     ],
+    // The Hosted lanes reach the pool only with the same guard, so the
+    // kill-switch can fall them back and a fork approval cannot pin them
+    // there when the full tier selects them (approving one must not put it
+    // on the pool).
+    [
+      'sdk-java.yml',
+      'hosted-harness-mysql',
+      'pull_request',
+      ['schedule', 'workflow_dispatch'],
+    ],
+    [
+      'sdk-java.yml',
+      'hosted-harness-mysql',
+      'pull_request_review',
+      ['schedule', 'workflow_dispatch'],
+    ],
+    [
+      'sdk-java.yml',
+      'hosted-failover-e2e',
+      'pull_request',
+      ['schedule', 'workflow_dispatch'],
+    ],
+    [
+      'sdk-java.yml',
+      'hosted-failover-e2e',
+      'pull_request_review',
+      ['schedule', 'workflow_dispatch'],
+    ],
     // The gate's own jobs report the would-be required check, so a starved
     // hosted queue must not hold them; fork PRs and fork approvals stay hosted.
     [

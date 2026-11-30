@@ -414,12 +414,11 @@ describe('SDK Java self-hosted workflow guards', () => {
 
   it('gates every pool-capable Java job and calibrates its floor', () => {
     const jobs = parse(workflow).jobs;
-    // Fail closed: only these two jobs are hosted by construction, so every
-    // other job — including one routed through a runs-on expression or a job
-    // output — must carry the gate. The allowlist is the thing a reviewer
-    // sees; rewording an expression can no longer walk a lane out of the
-    // corpus while the suite stays green.
-    const hostedOnly = new Set(['hosted-harness-mysql', 'hosted-failover-e2e']);
+    // Fail closed: every job — including one routed through a runs-on
+    // expression or a job output — must carry the gate. The allowlist is
+    // empty by construction: no Java lane is hosted-only any more, so a lane
+    // that drops its gate fails here instead of walking out of the corpus.
+    const hostedOnly = new Set();
     const gated = new Set();
 
     for (const [name, definition] of Object.entries(jobs)) {
@@ -457,6 +456,8 @@ describe('SDK Java self-hosted workflow guards', () => {
     const heavyFloors = {
       test: 8388608,
       'mysql-integration': 8388608,
+      'hosted-harness-mysql': 8388608,
+      'hosted-failover-e2e': 8388608,
       'event-transport-broker': 8388608,
       'event-transport-multi-node': 8388608,
       'daemon-e2e': 8388608,
