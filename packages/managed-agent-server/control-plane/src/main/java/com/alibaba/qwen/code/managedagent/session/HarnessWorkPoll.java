@@ -1,10 +1,14 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredentials;
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Claim;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import jakarta.annotation.PreDestroy;
@@ -27,7 +31,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Work pull (P1.1): hands released Sessions to the Harness poller that claims them. */
+/** Work pull: hands released Sessions to the Harness poller that claims them, and its held Sessions' requests. */
 @Service
 @ConditionalOnProperty(prefix = "qwen.managed-agent.harness-pull", name = "enabled", havingValue = "true")
 public class HarnessWorkPoll {
@@ -35,6 +39,9 @@ public class HarnessWorkPoll {
     private static final long RECHECK_MILLIS = 500;
     private static final int MAX_SLOTS = 100;
     private static final int ATTEMPT_THREADS = 4;
+    private static final int MAX_REQUESTS = 32;
+    private static final long MAX_REQUEST_BYTES = 16L << 20;
+    private static final String HOLDER_CHANNEL = "holder-channel/1";
     private static final List<String> REQUIRED_FEATURES =
             List.of("work-pull/1", "harness-pool-owner/1", "harness-instance-lifecycle/1");
     private static final Set<String> SKIPPED_CLAIMS = Set.of("harness_owner_still_live",
@@ -42,8 +49,10 @@ public class HarnessWorkPoll {
     private static final Logger LOG = LoggerFactory.getLogger(HarnessWorkPoll.class);
 
     private final HarnessPlacementStore placements;
+    private final HarnessRequestStore requests;
     private final HarnessConnector harness;
     private final ManagedAgentSettings settings;
+    private final WriterCredentialPolicy credentials;
     private final ConcurrentMap<ProcessKey, Waiter> waiters = new ConcurrentHashMap<>();
     private final ConcurrentMap<ProcessKey, Waiter> inFlight = new ConcurrentHashMap<>();
     private final AtomicBoolean wakePending = new AtomicBoolean();
@@ -61,7 +70,16 @@ public class HarnessWorkPoll {
             Map<String, Object> load) {
     }
 
-    public record Reply(List<ClaimOffer> claims) {
+    public record RequestItem(String requestId, String tenantId, String sessionId, long placementEpoch,
+            String method, String path, Map<String, String> headers, byte[] body, long deadline) {
+    }
+
+    public record Reply(List<ClaimOffer> claims, List<RequestItem> requests) {
+        public static final Reply EMPTY = new Reply(List.of(), List.of());
+    }
+
+    public record RequestReply(String tenantId, String instanceId, String bootId, int status,
+            Map<String, String> headers, byte[] body) {
     }
 
     private record ProcessKey(String instanceId, String bootId) {
@@ -70,10 +88,13 @@ public class HarnessWorkPoll {
     private record Waiter(ProcessKey key, Poll poll, long deadline, CompletableFuture<Reply> reply) {
     }
 
-    public HarnessWorkPoll(HarnessPlacementStore placements, HarnessConnector harness, ManagedAgentSettings settings) {
+    public HarnessWorkPoll(HarnessPlacementStore placements, HarnessRequestStore requests, HarnessConnector harness,
+            ManagedAgentSettings settings) {
         this.placements = placements;
+        this.requests = requests;
         this.harness = harness;
         this.settings = settings;
+        this.credentials = new WriterCredentialPolicy(settings);
         harness.onClaimDemand(this::wake);
     }
 
@@ -91,30 +112,49 @@ public class HarnessWorkPoll {
         // Positive deadlines do not depend on saturated workers; zero-wait polls still get one offer attempt.
         // A reservation committed after the timeout remains re-offerable on the next poll.
         if (wait > 0) {
-            reply.completeOnTimeout(new Reply(List.of()), wait, TimeUnit.MILLISECONDS);
+            reply.completeOnTimeout(Reply.EMPTY, wait, TimeUnit.MILLISECONDS);
         }
         var waiter = new Waiter(key, poll, System.currentTimeMillis() + wait, reply);
         // One open poll per process: a newer poll supersedes an older one, whose caller has given up,
         // so the same reserved claim is never offered twice and free slots are never counted twice.
         Waiter older = waiters.put(key, waiter);
         if (older != null) {
-            older.reply().complete(new Reply(List.of()));
+            older.reply().complete(Reply.EMPTY);
         }
         poller.execute(() -> attempt(waiter));
         return waiter.reply();
     }
 
+    /** Records the holder's reply to a request it received in a poll; a request no longer open refuses it. */
+    public void reply(String token, String requestId, RequestReply reply) {
+        authenticate(token, reply.instanceId(), reply.bootId(), true);
+        if (reply.status() < 100 || reply.status() > 599) {
+            throw new ManagedAgentException(400, "harness_request_reply_invalid", "The Harness request reply is invalid.");
+        }
+        var answer = new HarnessRequestStore.Reply(reply.status(),
+                reply.headers() == null ? Map.of() : reply.headers(), reply.body());
+        if (!requests.reply(reply.tenantId(), requestId, reply.bootId(), answer)) {
+            throw new ManagedAgentException(409, "harness_request_not_open",
+                    "The Harness request no longer accepts this reply.");
+        }
+    }
+
     private void authenticate(String token, Poll poll) {
         var expected = settings.getHarness();
-        boolean valid = token != null && !expected.getToken().isBlank()
+        authenticate(token, poll.instanceId(), poll.bootId(),
+                expected.getCapabilityDigest().equals(poll.capabilityDigest())
+                        && poll.features() != null && poll.features().containsAll(REQUIRED_FEATURES)
+                        && poll.freeSlots() >= 0 && poll.freeSlots() <= MAX_SLOTS);
+    }
+
+    private void authenticate(String token, String instanceId, String bootId, boolean valid) {
+        var expected = settings.getHarness();
+        valid = valid && token != null && !expected.getToken().isBlank()
                 && MessageDigest.isEqual(token.getBytes(StandardCharsets.UTF_8),
-                        expected.getToken().getBytes(StandardCharsets.UTF_8))
-                && expected.getCapabilityDigest().equals(poll.capabilityDigest())
-                && poll.features() != null && poll.features().containsAll(REQUIRED_FEATURES)
-                && poll.freeSlots() >= 0 && poll.freeSlots() <= MAX_SLOTS;
+                        expected.getToken().getBytes(StandardCharsets.UTF_8));
         try {
-            BrokerValues.requireInstanceId(poll.instanceId(), "instanceId");
-            BrokerValues.requireShortId(poll.bootId(), "bootId");
+            BrokerValues.requireInstanceId(instanceId, "instanceId");
+            BrokerValues.requireShortId(bootId, "bootId");
         } catch (IllegalArgumentException invalid) {
             valid = false;
         }
@@ -163,9 +203,23 @@ public class HarnessWorkPoll {
                         failure.getMessage(), failure);
                 offers = List.of();
             }
-            if (!offers.isEmpty() || System.currentTimeMillis() >= waiter.deadline()) {
+            List<Request> delivered = List.of();
+            List<RequestItem> items = List.of();
+            try {
+                delivered = deliver(waiter.poll());
+                items = items(waiter.poll(), delivered);
+            } catch (RuntimeException failure) {
+                LOG.warn("work poll could not deliver requests instance={} failure={}", waiter.poll().instanceId(),
+                        failure.getMessage(), failure);
+                undeliver(waiter.poll(), delivered);
+                delivered = List.of();
+                items = List.of();
+            }
+            if (!offers.isEmpty() || !items.isEmpty() || System.currentTimeMillis() >= waiter.deadline()) {
                 waiters.remove(waiter.key(), waiter);
-                waiter.reply().complete(new Reply(offers));
+                if (!waiter.reply().complete(new Reply(offers, items)) && !delivered.isEmpty()) {
+                    undeliver(waiter.poll(), delivered);
+                }
                 return true;
             }
             return false;
@@ -222,6 +276,41 @@ public class HarnessWorkPoll {
             }
         }
         return offers;
+    }
+
+    private List<Request> deliver(Poll poll) {
+        return poll.features().contains(HOLDER_CHANNEL)
+                ? requests.deliver(poll.bootId(), MAX_REQUESTS, MAX_REQUEST_BYTES) : List.of();
+    }
+
+    /** A poll that ended while this attempt ran never carried its requests, so the next poll gets them. */
+    private void undeliver(Poll poll, List<Request> delivered) {
+        try {
+            requests.undeliver(poll.bootId(), delivered);
+        } catch (RuntimeException failure) {
+            LOG.warn("work poll could not return undelivered requests instance={} failure={}", poll.instanceId(),
+                    failure.getMessage(), failure);
+        }
+    }
+
+    /** The channel stored each body without its writer token; it is issued again for the delivering placement. */
+    private List<RequestItem> items(Poll poll, List<Request> delivered) {
+        List<RequestItem> items = new ArrayList<>();
+        for (Request request : delivered) {
+            byte[] body = HolderRequestCredentials.restore(request.exchange().body(), () -> credentials.issue(
+                    request.tenantId(), workspace(request), request.sessionId(), poll.instanceId(), poll.bootId(),
+                    request.placementEpoch()));
+            items.add(new RequestItem(request.requestId(), request.tenantId(), request.sessionId(),
+                    request.placementEpoch(), request.exchange().method(), request.exchange().path(),
+                    request.exchange().headers(), body, request.deadline()));
+        }
+        return items;
+    }
+
+    private String workspace(Request request) {
+        Placement placement = placements.get(request.tenantId(), request.sessionId());
+        return placement == null || placement.workspaceId() == null
+                ? settings.getSessionStore().getWorkspaceId() : placement.workspaceId();
     }
 
     private Map<String, Object> load(Placement placement) {

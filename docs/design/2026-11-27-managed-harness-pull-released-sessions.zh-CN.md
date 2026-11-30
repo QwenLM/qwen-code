@@ -80,7 +80,7 @@
 ### 处理
 
 1. **认证。** 以常数时间比较 bearer token 与 `qwen.managed-agent.harness.token`。要求 `capabilityDigest` 等于 `qwen.managed-agent.harness.capability-digest`，`features` 包含 `work-pull/1` 以及本 Java 实例对任何 Harness 都要求的特性。用现有的标识符规则校验 `instanceId` 和 `bootId`。否则回答 403 `harness_work_poller_refused`。不查成员表；唯一的例外是过渡规则：停留在 P1.1 的 poller 只能以已配置成员的身份认领（§9）。
-2. **请求。** 下发本实例和 boot 在当前 epoch 所持有 Session 的待处理请求项（§7）。它们不计入 `freeSlots`。一次 poll 回复最多携带 32 个请求项、16 MiB 请求体，请求体以 base64 编码传输；其余请求项保持 `PENDING`，留给紧接着的下一次 poll。
+2. **请求。** 向声明了 `holder-channel/1` 的 poller 下发本实例和 boot 在当前 epoch 所持有 Session 的待处理请求项（§7）。它们不计入 `freeSlots`。一次 poll 回复最多携带 32 个请求项、16 MiB 请求体，请求体以 base64 编码传输；其余请求项保持 `PENDING`，留给紧接着的下一次 poll。如果某次 poll 在一次尝试正在下发时结束（被同一进程更新的 poll 取代，或等待时间已到），该次尝试取出的请求项回到 `PENDING`，因为没有任何回复带走它们。
 3. **重新提供。** 返回所有 placement 为 `ACTIVE`、属于本实例和 boot、且预留未被消费也未过期的 Session。epoch、token 和截止时间保持不变。它们计入 `freeSlots`。
 4. **认领。** 按需求从早到晚读取候选：`harness_claim_requested_at IS NOT NULL` 且没有有效预留。对每个候选执行认领事务（§5）。是否可接管完全由 takeover CAS 按现有规则判断：带回执的已释放 placement，或 writer 租约已过期且 activation 已知。遇到拒绝（`harness_owner_still_live`、`harness_placement_changed`、`harness_placement_not_admitted`）则跳过该候选。
 5. **构造内容。** 对每个认领，构造成员连接器为 `recoverForWake` 会发送的被动 load 请求，所用 pool call 携带新的 placement 及其 writer token；构造后返回而不发送。
@@ -107,6 +107,7 @@
   "requests": [
     {
       "requestId": "…",
+      "tenantId": "…",
       "sessionId": "…",
       "placementEpoch": 8,
       "method": "POST",
@@ -128,7 +129,7 @@
 - load 中的 writer 获取会消费预留。load 失败时，Harness 记录日志，让预留自然过期。
 - 带有认领的应答会列出本进程的全部有效预留，所以只有上一次这样的应答没有带上的认领才是新的。空应答不改变任何记录，因为 poll 的截止时间可能在某个认领提交的过程中到达，下一次 poll 会重提供它。对加载中或已失败的认领的重提供不会再次加载。应答只带这类重提供时，Harness 先暂停一秒再 poll，而不是立即 poll，因为 writer 获取之前 Java 会立即应答。
 - Harness 只在有空闲冷启动槽位时 poll，排空中的 Harness 没有空闲槽位：没有槽位，收到的重提供本来也加载不了。上报的槽位已扣除在途冷启动（包括认领的 load），所以认领的 load 占到槽位之后、writer 获取之前，这个认领被计了两次，这段时间 Harness 少认领一个；这是安全的方向。
-- 每个请求在进程内交给 Harness 自己的 HTTP 处理逻辑执行。Harness 用请求项的方法、路径、请求头和请求体构造请求，加上用自己的 `QWEN_SERVER_TOKEN`（即现在 Java 发给成员的 token）生成的 `Authorization: Bearer`，并重新计算分帧头。它把状态码、固定白名单内（SDK 客户端会读取的）响应头（其中包括 `X-Qwen-Harness-Boot-Id`）、响应体以及自己的 `instanceId` 和 `bootId` 提交到 `POST /internal/managed-harness-work/v1/requests/{requestId}:reply`。应答路由像 poll 一样校验 bearer token（第 1 步）。
+- 每个请求在进程内交给 Harness 自己的 HTTP 处理逻辑执行。Harness 用请求项的方法、路径、请求头和请求体构造请求，加上用自己的 `QWEN_SERVER_TOKEN`（即现在 Java 发给成员的 token）生成的 `Authorization: Bearer`，并重新计算分帧头。它把状态码、固定白名单内（SDK 客户端会读取的）响应头（其中包括 `X-Qwen-Harness-Boot-Id`）、响应体、请求项的 `tenantId` 以及自己的 `instanceId` 和 `bootId` 提交到 `POST /internal/managed-harness-work/v1/requests/{requestId}:reply`。应答路由像 poll 一样校验 bearer token（第 1 步）。应答落地时返回 204；请求项因迟到、重复或已过期而不再接受应答时返回 409 `harness_request_not_open`，Harness 丢弃这类应答。
 - 传输失败和其他失败的 poll（例如控制面开关关闭时的 404）从一秒开始退避，每次翻倍，最多五秒，远小于兜底窗口。收到 403 时退避一分钟并记录日志，因为这说明 Harness 与 Java 对契约的认识不一致。失败在首次出现或变化时记录一次，恢复时记录一次。
 
 ## 5. 认领预留
@@ -168,17 +169,19 @@
 
 **路由。** 当 `select` 返回一个 pull-held 的 placement 时，`call` 用同一套 `QwenHostedHarnessConnector` 逻辑，作用在一个 SDK 客户端上，该客户端的 HTTP 交换走通道而不是 socket。SDK 客户端接受注入的 `HttpClient`，由通道来实现它：一次交换变成一个请求项，请求项的应答变成响应。通道客户端像任何客户端一样协商能力，也是通过一个请求项，因此从未见过该持有者 poll 的 Java 实例也能得知它的契约。路由覆盖每一个通过 `select` 解析 owner 的连接器方法，而不只是 `call`：`observe` 系列（`inspectRecovery`、`cachedRecoveryAttachment`、`discardManagedRecovery`）、`inspectUnattachedRecovery`、`clientFilesOperation`、运行时技能 owner 调用、`releaseOwnership`，以及 `prepareContextCompression` 和它返回的 submission。现在其中 `select(..., false)` 的调用方对池外的持有者找不到成员，会各自走“没有 owner”的分支；`prepareContextCompression` 则不经过 `call`，直接调用选中的成员。`observeStream` 是流，通道拒绝它（见“限制”）。
 
+**通道客户端。** Java 为每个 pull 持有者进程（实例加 boot）保留一个基于通道的 SDK 客户端，由第一次需要它的调用创建。客户端通过排在该调用所属 Session 上的请求项协商能力；其余每次交换都排在其路径所指的 Session 上，SDK 在自身线程上发送的心跳也因此被覆盖。已放置的 Session id 唯一，因此持有者对该 Session 的 placement 即可给出租户和 epoch。不指明 Session 的交换被拒绝。pull-held Session 从不按持有者的地址调用，事件流也不例外：attachment 属于建立它的那个客户端，同一 Session 的调用不能分散到两个客户端上。持有者不再持有任何 Session 后，其通道客户端随之关闭。
+
 **持有者存活。** Java 没有成员条目可以把 pull 持有者标为不可达，因此从 Store 读取存活状态。`select` 在读 placement 的同时读取 head 的 writer 租约。当持有者已获取 writer 且 writer 租约已过期，或预留在任何获取之前就已过期时，pull-held placement 视同不可达的 owner。此时 `select` 按 §6 记录需求，而不是排入请求，由某个 poller 经"租约已过期"分支认领该 Session。仍处于预留期内的 placement 路由到通道，认领者一旦 poll 就会看到该请求。
 
 进程还活着但已不再 poll 的持有者会保住 writer 租约，因为续租由 Store 客户端负责，与 poll 循环无关；发给它的请求只能等到每个调用方超时。因此 Harness 把租约与 poll 循环绑定：45 秒（超过长轮询等待的两倍）内没有完成任何一次 poll 时，它停止所持有的每个 pull-held Session 的 writer 续租（`stopWriterRenewal`）。租约随之过期，适用上面的规则。因此 poll 循环停滞后的恢复时间是 45 秒窗口加上 writer 租约的剩余时长，后者至多为 Store 描述符中的租约时长（`MAX_LEASE_MILLIS` 把它限制在 300 秒）。403 退避也计入这个窗口：poll 被 Java 拒绝的 Harness 同样收不到请求，因此它的 Session 应当转移。
 
-**请求项。** 新表 `ma_harness_request` 保存 `request_id`、`tenant_id`、`session_id`、`placement_epoch`、`holder_boot_id`、`method`、`path`、固定白名单内（Harness 路由会读取的）请求头（绝不含 `authorization`）、`body`（`MEDIUMBLOB`，能容纳 8 MiB 的附件输入）、`deadline`、`state`（`PENDING`、`DELIVERED`、`ANSWERED`、`EXPIRED`）、`reply_status`、`reply_headers`、`reply_body` 以及时间戳。请求项按租户隔离，以 `request_id` 为键。`deadline` 是调用方调用超时的截止时刻：poll 不下发超过它的请求项，超过它的应答被拒绝。`(holder_boot_id, state, placement_epoch)`、`(tenant_id, session_id, placement_epoch)` 和 `(state, deadline)` 三个索引分别服务于下发、takeover 过期与退役清理，以及清扫。通道不复用 `ma_client_files_request`：那个队列以 client-files 绑定代次为围栏、由绑定的浏览器取走，而这里的请求项以 placement epoch 和持有者 boot 为围栏，承载的是一次 HTTP 交换。通道不保存任何凭据。实现时列出通道转发的每种请求体中的凭据字段；通道在插入前移除它们，poll 处理程序在下发请求项时恢复它们。`managedSessionStore.writerToken` 为该请求项的 placement 重新签发。client-files 注册的 `token`（Java 只保存它的哈希）重新生成，poll 处理程序在下发 CAS 的同一事务中替换该绑定代次的 token 哈希。凭据无法恢复的调用不走通道，返回带码的等待。
+**请求项。** 新表 `ma_harness_request` 保存 `request_id`、`tenant_id`、`session_id`、`placement_epoch`、`holder_boot_id`、`method`、`path`、固定白名单内（Harness 路由会读取的）请求头（绝不含 `authorization`）、`body`（`MEDIUMBLOB`，能容纳 8 MiB 的附件输入）、`deadline`、`state`（`PENDING`、`DELIVERED`、`ANSWERED`、`EXPIRED`）、`reply_status`、`reply_headers`、`reply_body` 以及时间戳，其中 `delivered_at` 记录 poll 收到该请求项的时刻。请求项按租户隔离，以 `request_id` 为键。`deadline` 是调用方调用超时的截止时刻：poll 不下发超过它的请求项，超过它的应答被拒绝。`(holder_boot_id, state)`、`(tenant_id, session_id, placement_epoch)` 和 `(deadline)` 三个索引分别服务于下发、takeover 过期与退役清理，以及清扫。通道不复用 `ma_client_files_request`：那个队列以 client-files 绑定代次为围栏、由绑定的浏览器取走，而这里的请求项以 placement epoch 和持有者 boot 为围栏，承载的是一次 HTTP 交换。通道不保存任何凭据。实现时列出通道转发的每种请求体中的凭据字段；通道在插入前移除它们，poll 处理程序在下发请求项时恢复它们。`managedSessionStore.writerToken` 是 placement 的 HMAC，因此 poll 处理程序为该请求项的 placement 重新签发它。client-files 注册的 `token`（Java 只保存它的哈希）无法这样恢复，因此 pull-held Session 上的 client-files 调用不走通道，返回 `503 client_files_relay_unavailable`；在下发时重新生成它留待以后。
 
-**下发。** 一次 poll 选出持有者当前 epoch 中仍在截止时间内的 `PENDING` 请求项，最旧优先，数量受 §4 第 2 步的上限约束。它用一个 CAS 只把选出的这些改为 `DELIVERED` 并返回；其余保持 `PENDING`。应答是一个从 `DELIVERED` 到 `ANSWERED` 的 CAS，只有当应答的 `bootId` 等于请求项的 `holder_boot_id` 时才接受。epoch 不需要单独的输入，因为 takeover 已经让更早 epoch 的所有请求项过期。通道把应答中的响应头交给 SDK 客户端，因此客户端的 boot 校验看到的是实际执行该请求的 boot。takeover 在其事务中让旧 epoch 的所有请求项过期。尚未下发的请求项，其调用方看到 `harness_placement_changed`，重新选择。已下发的请求项，其调用方与超时时一样得到结果未知，因为旧持有者可能已经执行了它；旧 boot 的迟到应答会发现请求项已是 `EXPIRED`，被拒绝。
+**下发。** 请求项在 placement 行锁下排入，且只排给调用方选定的 placement：placement 已变化时返回 `harness_placement_changed`，已释放时返回 `harness_placement_released`，因此不会有请求项落在 takeover 之后。一次 poll 选出持有者当前 epoch 中仍在截止时间内的 `PENDING` 请求项，最旧优先，数量受 §4 第 2 步的上限约束。它在一个事务中逐项 CAS，只把选出的这些改为 `DELIVERED` 并返回；其余保持 `PENDING`。应答是一个从 `DELIVERED` 到 `ANSWERED` 的 CAS，只有当应答的 `bootId` 等于请求项的 `holder_boot_id` 时才接受。epoch 不需要单独的输入，因为 takeover 已经让更早 epoch 的所有请求项过期。通道把应答中的响应头交给 SDK 客户端，因此客户端的 boot 校验看到的是实际执行该请求的 boot。takeover 在其事务中让旧 epoch 的所有请求项过期。尚未下发的请求项，其调用方看到 `harness_placement_changed`，重新选择。已下发的请求项，其调用方与超时时一样得到结果未知，因为旧持有者可能已经执行了它；旧 boot 的迟到应答会发现请求项已是 `EXPIRED`，被拒绝。
 
-**等待。** 调用方最多等待其现有的调用超时时间。应答落在调用方所在的 Java 实例上时立即唤醒它；否则每 100 毫秒重查一次 SQL。超时时，调用方得到的异常与"请求可能已送达后发生传输失败"时相同。调用方现在已把这种情况视为结果未知，并以自己的操作 ID 或命令 ID 重试，而 Harness 路由今天就会对其去重。
+**等待。** 调用方最多等待其现有的调用超时时间。调用方每 100 毫秒重查一次 SQL；应答落在调用方所在实例上时是否应立即唤醒它，与通道延迟一起在 P3 测量。超时时，调用方关闭自己的请求项，之后不会再有 poll 下发它；调用方得到的异常与"请求可能已送达后发生传输失败"时相同。调用方现在已把这种情况视为结果未知，并以自己的操作 ID 或命令 ID 重试，而 Harness 路由今天就会对其去重。
 
-**限制。** 一个请求就是一次交换。通道拒绝流式交换，Harness 事件流就是其中之一；§8 让 pull-held Session 不再需要事件流，实现时再列出 pull-held Session 可能用到的其他流式路由。每个 Java 实例上都有一个定时清扫（与 client-files 中继的清扫类似），分批让超过截止时间的请求项过期，并在截止时间 10 分钟后删除请求项。Session 退役时，其请求项与它的其他队列一起删除。
+**限制。** 一个请求就是一次交换。通道拒绝流式交换，Harness 事件流就是其中之一；§8 让 pull-held Session 不再需要事件流，实现时再列出 pull-held Session 可能用到的其他流式路由。每个 Java 实例上都有一个定时清扫（与 client-files 中继的清扫类似），在截止时间 10 分钟后分批删除请求项；超过截止时间的请求项本就不会再被下发或应答。Session 退役时，其请求项与它的其他队列一起删除。
 
 ## 8. pull-held Session 上的 Turn
 
@@ -201,7 +204,7 @@ pull-held Session 永不打开 Harness 事件流。
 P1 分两个切片落地，都在同一个开关之后。
 
 1. **P1.1 —— 认领、预留与 wake。** 即 §4 到 §6 的全部内容。已释放 Session 的 wake 工作不再有 Java 到 Harness 的调用。在 P1.2 之前，其他调用经推送送达认领者，因此有一条过渡规则：只向实例和 boot 与已配置、已协商的池成员一致的 poller 发放认领。这是 P1 唯一查阅成员表的地方。P1.2 对声明了 `holder-channel/1`（即能处理请求项和 `events/push` 的特性）的 poller 解除这条规则；不含该特性的 poller 仍受此规则约束，并经推送调用。不依赖上报。
-2. **P1.2 —— 持有者通道与无事件流的 Turn。** 即 §7、§8 以及 pull-held 标记。任何声明了 `holder-channel/1` 的兼容 poller 都可以认领，Java 不再向 pull-held Session 发出任何 HTTP 调用。在 #18557 之上新增事件流位置的交接并收窄其收回条件（§8），并依赖 `qwen.managed-agent.event-ingest.enabled`；上报关闭时，部署停留在 P1.1。
+2. **P1.2 —— 持有者通道与无事件流的 Turn。** 即 §7、§8 以及 pull-held 标记。任何声明了 `holder-channel/1` 的兼容 poller 都可以认领，Java 不再向 pull-held Session 发出任何 HTTP 调用。在 #18557 之上新增事件流位置的交接并收窄其收回条件（§8），并依赖 `qwen.managed-agent.event-ingest.enabled`；上报关闭时，部署停留在 P1.1。它分两步落地。第一步加入请求存储及其 poll 传输、Harness 侧和通道路由，并存储 pull-held 标记，但还没有任何认领设置它：在 §8 落地之前，pull-held 的 Turn 仍需要事件流。第二步让 Turn 不再需要事件流，由开启上报时声明 `holder-channel/1` 的 poller 的认领设置该标记，并取消过渡规则。
 
 提案中 P1 的退出条件是"这些路径不再调用 Harness"：wake 在 P1.1 满足，pull-held Session 上的其余一切在 P1.2 满足。取消和决定的原生信号不属于 P1。P3 会在通道未达到延迟预算（与现在的直接调用对比测量）的地方加上它们，并把认领扩展到没有 placement 的 Session。
 

@@ -144,15 +144,19 @@ public final class HostedHarnessClient implements AutoCloseable {
                 daemonThreadFactory(
                         "qwencode-hosted-harness-" + number + "-timer-"));
         this.scheduler.setRemoveOnCancelPolicy(true);
-        HttpClient.Builder transport = HttpClient.newBuilder()
-                .connectTimeout(builder.connectTimeout)
-                .executor(httpExecutor)
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .version(HttpClient.Version.HTTP_1_1);
-        if (builder.sslContext != null) {
-            transport.sslContext(builder.sslContext);
+        if (builder.httpClient != null) {
+            this.httpClient = builder.httpClient;
+        } else {
+            HttpClient.Builder transport = HttpClient.newBuilder()
+                    .connectTimeout(builder.connectTimeout)
+                    .executor(httpExecutor)
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .version(HttpClient.Version.HTTP_1_1);
+            if (builder.sslContext != null) {
+                transport.sslContext(builder.sslContext);
+            }
+            this.httpClient = transport.build();
         }
-        this.httpClient = transport.build();
         try {
             this.capabilities = negotiateCapabilities(expectedDigest);
         } catch (RuntimeException e) {
@@ -3155,6 +3159,7 @@ public final class HostedHarnessClient implements AutoCloseable {
         private int maximumSseFrameBytes = 16 * 1024 * 1024;
         private ExecutorService httpExecutorOverride;
         private SSLContext sslContext;
+        private HttpClient httpClient;
 
         private Builder() {
         }
@@ -3169,6 +3174,20 @@ public final class HostedHarnessClient implements AutoCloseable {
         /** Uses explicit client identity and trust while retaining HTTPS hostname verification. */
         public Builder sslContext(SSLContext value) {
             this.sslContext = value;
+            return this;
+        }
+
+        /**
+         * Sends every exchange, capability negotiation included, through
+         * this client instead of one the builder creates, so {@link
+         * #connectTimeout} and {@link #sslContext} do not apply. The caller
+         * keeps ownership of it: closing this client leaves it open.
+         */
+        public Builder httpClient(HttpClient value) {
+            if (value == null) {
+                throw new IllegalArgumentException("httpClient must not be null");
+            }
+            this.httpClient = value;
             return this;
         }
 
