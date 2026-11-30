@@ -19,7 +19,7 @@ import java.util.Objects;
 
 /**
  * Statements that scan a Session's items (takeover expiry, sweep, retirement) first lock its ma_session
- * row, as enqueue does, so they never overlap. Statements that move one item (deliver, reply, close) lock
+ * row, as enqueue does, so they never overlap. Statements that move one item (delivery, reply, close) lock
  * only that item, in ascending id order, and leave its tenant, Session and epoch unchanged; a scan locks a
  * Session's items in the same order, so the two never wait on each other in a cycle.
  */
@@ -64,31 +64,46 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)",
                 expected.tenantId(), expected.sessionId(), requestId, expected.epoch(), expected.bootId(),
                 exchange.method(), exchange.path(), json(exchange.headers()), exchange.body(), deadline, now, now);
-        return new Request(expected.tenantId(), expected.sessionId(), requestId, deadline, exchange);
+        return new Request(expected.tenantId(), expected.sessionId(), requestId, expected.epoch(), deadline, exchange);
     }
 
     @Override
-    public List<Request> deliver(String bootId, int limit) {
+    public List<Request> deliver(String bootId, int limit, long maxBodyBytes) {
         BrokerValues.requireShortId(bootId, "harnessOwnerBootId");
         requireLimit(limit);
         // The read takes no lock; each item is then claimed by its own compare-and-set, so a concurrent
-        // poll of the same boot gets only what this one did not.
-        var due = jdbc.query("SELECT id, tenant_id, session_id, request_id, deadline, method, path, headers_json, body"
-                + " FROM ma_harness_request WHERE holder_boot_id = ? AND state = 'PENDING' AND deadline > " + NOW
-                + " ORDER BY id LIMIT ?",
-                (row, index) -> Map.entry(row.getLong(1), new Request(row.getString(2), row.getString(3),
-                        row.getString(4), row.getLong(5), new Exchange(row.getString(6), row.getString(7),
-                                headers(row.getString(8)), row.getBytes(9)))),
-                bootId, limit);
+        // poll of the same boot gets only what this one did not. Bodies are read only once claimed.
+        var due = jdbc.query("SELECT id, COALESCE(OCTET_LENGTH(body), 0) FROM ma_harness_request"
+                + " WHERE holder_boot_id = ? AND state = 'PENDING' AND deadline > " + NOW + " ORDER BY id LIMIT ?",
+                (row, index) -> new long[] {row.getLong(1), row.getLong(2)}, bootId, limit);
         List<Request> delivered = new ArrayList<>();
-        for (var item : due) {
+        long bytes = 0;
+        for (long[] item : due) {
+            if (!delivered.isEmpty() && bytes + item[1] > maxBodyBytes) {
+                break;
+            }
             if (jdbc.update("UPDATE ma_harness_request SET state = 'DELIVERED', delivered_at = " + NOW
                     + ", gmt_modified = " + NOW + " WHERE id = ? AND state = 'PENDING' AND deadline > " + NOW,
-                    item.getKey()) == 1) {
-                delivered.add(item.getValue());
+                    item[0]) == 1) {
+                delivered.add(jdbc.queryForObject("SELECT tenant_id, session_id, request_id, placement_epoch,"
+                        + " deadline, method, path, headers_json, body FROM ma_harness_request WHERE id = ?",
+                        (row, index) -> new Request(row.getString(1), row.getString(2), row.getString(3),
+                                row.getLong(4), row.getLong(5), new Exchange(row.getString(6), row.getString(7),
+                                        headers(row.getString(8)), row.getBytes(9))),
+                        item[0]));
+                bytes += item[1];
             }
         }
         return List.copyOf(delivered);
+    }
+
+    @Override
+    public void undeliver(String bootId, List<Request> requests) {
+        for (Request request : requests) {
+            jdbc.update("UPDATE ma_harness_request SET state = 'PENDING', delivered_at = NULL, gmt_modified = " + NOW
+                    + " WHERE tenant_id = ? AND request_id = ? AND holder_boot_id = ? AND state = 'DELIVERED'",
+                    request.tenantId(), request.requestId(), bootId);
+        }
     }
 
     @Override
