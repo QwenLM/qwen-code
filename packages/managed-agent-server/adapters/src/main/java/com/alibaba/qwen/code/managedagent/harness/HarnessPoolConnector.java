@@ -14,7 +14,9 @@ import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessAttachmentLos
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Holder;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -22,6 +24,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import javax.net.ssl.SSLContext;
 
 import java.io.InputStream;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -46,6 +49,10 @@ public class HarnessPoolConnector implements HarnessConnector {
     private final ManagedSessionSkills skills;
     private final SSLContext tls;
     private final Map<Owner, Member> members = new ConcurrentHashMap<>();
+    // A pull holder is reached through its work poll, never at an address.
+    private static final URI CHANNEL_URI = URI.create("http://holder-channel.invalid");
+    private final Map<Owner, Channel> channels = new ConcurrentHashMap<>();
+    private volatile HarnessRequestStore requests;
     private final AtomicInteger next = new AtomicInteger();
     private static final int REAPER_BATCH_SIZE = 32;
     private static final Set<String> REAPER_DEFER_CODES = Set.of("harness_owner_still_live",
@@ -59,7 +66,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     private volatile Contract contract;
     private volatile boolean closed;
     private static final long CLAIM_FALLBACK_MILLIS = 30_000;
+    // A poller polls at least every 20 seconds, so an older document belongs to a process that stopped.
+    private static final long HOLDER_POLL_MILLIS = 60_000;
     private volatile boolean workPullEnabled;
+    private volatile boolean holderChannelClaims;
+    private final Map<Owner, PolledCapabilities> holderPollers = new ConcurrentHashMap<>();
     private volatile Runnable demandListener = () -> {};
 
     private record Owner(String instanceId, String bootId) {
@@ -91,6 +102,12 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     private record Selected(Placement placement, Member member, QwenHostedHarnessConnector.PoolCall call) {
+    }
+
+    private record Channel(Member member, HarnessRequestChannel transport) {
+    }
+
+    private record PolledCapabilities(byte[] document, long polledAt) {
     }
 
     public HarnessPoolConnector(ManagedAgentSettings properties, HarnessPlacementStore placements,
@@ -243,6 +260,16 @@ public class HarnessPoolConnector implements HarnessConnector {
             }
             return false;
         });
+        holderPollers.values().removeIf(polled -> System.nanoTime() - polled.polledAt()
+                > TimeUnit.MILLISECONDS.toNanos(HOLDER_POLL_MILLIS));
+        channels.entrySet().removeIf(entry -> {
+            if (placements.hasUnreleasedOwnership(entry.getKey().instanceId(), entry.getKey().bootId())) {
+                return false;
+            }
+            entry.getValue().member().connector.close();
+            entry.getValue().transport().close();
+            return true;
+        });
     }
 
     private void reapDepartedPlacements(HarnessDiscovery.Snapshot snapshot) {
@@ -290,13 +317,21 @@ public class HarnessPoolConnector implements HarnessConnector {
         if (closed) {
             throw unavailable();
         }
-        Placement placement = placements.get(tenant, session);
-        Member member = placement == null ? null : members.get(new Owner(placement.instanceId(), placement.bootId()));
+        Holder holder = placements.holder(tenant, session);
+        Placement placement = holder.placement();
+        boolean pullHeld = pullHeld(holder);
+        if (pullHeld && holder.live()) {
+            return new Selected(placement, channel(placement), poolCall(tenant, session, placement));
+        }
+        // A pull holder whose reservation or writer lease lapsed is unreachable, like a departed member.
+        Member member = placement == null || pullHeld ? null
+                : members.get(new Owner(placement.instanceId(), placement.bootId()));
         boolean quiescingOwner = member != null && member.reachable && member.quiescing && "ACTIVE".equals(placement.state());
         if (mayAcquire && (placement == null || member == null || !member.reachable
                 || quiescingOwner || !"ACTIVE".equals(placement.state()))) {
             // Before any member is chosen, so demand is recorded even when no push member accepts.
-            if (operation == null && placement != null && !"ACTIVE".equals(placement.state()) && workPull()) {
+            if (operation == null && placement != null && (pullHeld || !"ACTIVE".equals(placement.state()))
+                    && workPull()) {
                 long demandAge = placements.recordDemand(tenant, session);
                 demandListener.run();
                 if (demandAge < CLAIM_FALLBACK_MILLIS) {
@@ -345,6 +380,16 @@ public class HarnessPoolConnector implements HarnessConnector {
         return new Selected(placement, member, poolCall(tenant, session, placement));
     }
 
+    private static boolean pullHeld(Holder holder) {
+        return holder.pullHeld() && holder.placement() != null && !"RELEASED".equals(holder.placement().state());
+    }
+
+    @Override
+    public String pullHolderBoot(String tenant, String session) {
+        Holder holder = placements.holder(tenant, session);
+        return pullHeld(holder) && holder.live() ? holder.placement().bootId() : null;
+    }
+
     private QwenHostedHarnessConnector.PoolCall poolCall(String tenant, String session, Placement placement) {
         String workspace = placement.workspaceId() == null
                 ? properties.getSessionStore().getWorkspaceId() : placement.workspaceId();
@@ -353,34 +398,119 @@ public class HarnessPoolConnector implements HarnessConnector {
         return new QwenHostedHarnessConnector.PoolCall(tenant, session, descriptor, token);
     }
 
-    /** Turns on the push-side claim gate (qwen.managed-agent.harness-pull.enabled). */
-    public void enableWorkPull() {
+    /** Lets a pull-held placement reach its holder through the request channel of the work poll. */
+    public void useHolderChannel(HarnessRequestStore store) {
+        requests = store;
+    }
+
+    /** One SDK client per pull holder process; its capabilities are negotiated through the channel too. */
+    private Member channel(Placement placement) {
+        HarnessRequestStore store = requests;
+        if (closed || store == null) {
+            throw unavailable();
+        }
+        Owner owner = new Owner(placement.instanceId(), placement.bootId());
+        Channel existing = channels.get(owner);
+        if (existing != null) {
+            return existing.member();
+        }
+        synchronized (channels) {
+            existing = channels.get(owner);
+            if (existing != null) {
+                return existing.member();
+            }
+            var transport = new HarnessRequestChannel(owner.instanceId(), owner.bootId(), placements, store,
+                    () -> demandListener.run(), () -> polledCapabilities(owner));
+            try {
+                var settings = properties.getHarness();
+                HostedHarnessClient client = transport.forSession(placement.sessionId(), () -> HostedHarnessClient
+                        .builder().baseUri(CHANNEL_URI).httpClient(transport).bearerToken(settings.getToken())
+                        .capabilityDigest(settings.getCapabilityDigest()).requestTimeout(settings.getRequestTimeout())
+                        .loadTimeout(settings.getLoadTimeout()).heartbeatInterval(settings.getHeartbeatInterval())
+                        .build());
+                var capabilities = client.capabilities();
+                if (!owner.instanceId().equals(capabilities.getInstanceId())
+                        || !owner.bootId().equals(capabilities.getBootId())
+                        || contract != null && !contract.equals(Contract.of(capabilities))) {
+                    client.close();
+                    throw unavailable();
+                }
+                var endpoint = new HarnessDiscovery.Endpoint(owner.instanceId(), CHANNEL_URI, true);
+                var leaf = connectors.apply(endpoint);
+                leaf.configurePool(endpoint, client, tls, skills);
+                var member = new Member(endpoint, client, leaf);
+                member.reachable = true;
+                channels.put(owner, new Channel(member, transport));
+                return member;
+            } catch (RuntimeException failure) {
+                transport.close();
+                throw failure;
+            }
+        }
+    }
+
+    private static boolean isChannel(Member member) {
+        return CHANNEL_URI.equals(member.endpoint.baseUri());
+    }
+
+    /**
+     * Turns on the push-side claim gate (qwen.managed-agent.harness-pull.enabled). With holder-channel claims
+     * (event ingest enabled), pollers need not be members, so the gate no longer waits for the pool to advertise
+     * work-pull/1.
+     */
+    public void enableWorkPull(boolean holderChannel) {
+        holderChannelClaims = holderChannel;
         workPullEnabled = true;
     }
 
     private boolean workPull() {
-        return workPullEnabled && feature(HarnessFeature.WORK_PULL);
+        return workPullEnabled && (holderChannelClaims || feature(HarnessFeature.WORK_PULL));
+    }
+
+    @Override
+    public void recordHolderPoller(String instanceId, String bootId, byte[] capabilities) {
+        holderPollers.put(new Owner(instanceId, bootId), new PolledCapabilities(capabilities, System.nanoTime()));
+    }
+
+    private byte[] polledCapabilities(Owner owner) {
+        PolledCapabilities polled = holderPollers.get(owner);
+        return polled == null || System.nanoTime() - polled.polledAt()
+                > TimeUnit.MILLISECONDS.toNanos(HOLDER_POLL_MILLIS) ? null : polled.document();
+    }
+
+    /** A holder-channel poller claims without being a member; a quiescing member still claims nothing. */
+    private boolean holderPoller(Owner owner) {
+        Member member = members.get(owner);
+        return holderChannelClaims && polledCapabilities(owner) != null && (member == null || !member.quiescing);
     }
 
     @Override
     public boolean acceptsWorkPullClaims(String instanceId, String bootId) {
-        Member member = members.get(new Owner(instanceId, bootId));
-        return workPull() && member != null && member.reachable && !member.quiescing;
+        Owner owner = new Owner(instanceId, bootId);
+        Member member = members.get(owner);
+        return workPull() && (holderPoller(owner) || member != null && member.reachable && !member.quiescing);
     }
 
     @Override
     public boolean acceptsWorkPullReoffers(String instanceId, String bootId) {
-        return workPull() && members.containsKey(new Owner(instanceId, bootId));
+        Owner owner = new Owner(instanceId, bootId);
+        return workPull() && (members.containsKey(owner) || holderPoller(owner));
     }
 
     @Override
     public Map<String, Object> claimLoad(String tenant, String session, Placement placement) {
-        Member member = members.get(new Owner(placement.instanceId(), placement.bootId()));
+        Owner owner = new Owner(placement.instanceId(), placement.bootId());
+        Member member = members.get(owner);
+        if (member == null && !closed && holderPoller(owner)) {
+            // Its own channel client builds the load; the poll's capabilities answer its negotiation.
+            member = channel(placement);
+        }
         if (closed || member == null) {
             throw unavailable();
         }
-        return member.connector.withPlacement(poolCall(tenant, session, placement),
-                () -> member.connector.passiveWakeLoad(tenant, session));
+        Member loader = member;
+        return loader.connector.withPlacement(poolCall(tenant, session, placement),
+                () -> loader.connector.passiveWakeLoad(tenant, session));
     }
 
     @Override
@@ -416,6 +546,13 @@ public class HarnessPoolConnector implements HarnessConnector {
         try {
             return selected.member().connector.withPlacement(selected.call(), () -> action.apply(selected.member().connector));
         } catch (DaemonTransportException | HostedHarnessGenerationException | MutationOutcomeUnknownException error) {
+            // The SDK reports a channel refusal, such as a placement that moved before delivery, as a transport
+            // failure; the caller selects again on the refusal itself.
+            for (Throwable cause = error.getCause(); cause != null; cause = cause.getCause()) {
+                if (cause instanceof ManagedAgentException refused) {
+                    throw refused;
+                }
+            }
             selected.member().reachable = false;
             throw error;
         }
@@ -594,7 +731,8 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public Map<String, Object> clientFilesOperation(String tenantId, String sessionId, Map<String, Object> body) {
         Selected selected = select(tenantId, sessionId, false);
-        if (selected == null) {
+        // A registration's token cannot be restored at delivery, so it stays off the holder channel.
+        if (selected == null || isChannel(selected.member())) {
             throw new ManagedAgentException(503, "client_files_relay_unavailable",
                     "No Hosted Harness accepts the Session.");
         }
@@ -720,6 +858,11 @@ public class HarnessPoolConnector implements HarnessConnector {
         discovery.close();
         members.values().forEach(member -> member.connector.close());
         members.clear();
+        channels.values().forEach(channel -> {
+            channel.member().connector.close();
+            channel.transport().close();
+        });
+        channels.clear();
         accepting = List.of();
     }
 
@@ -795,6 +938,14 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public SourceStream stream(String tenant, String session, long last, String epoch) {
         return call(tenant, session, leaf -> leaf.stream(tenant, session, last, epoch));
+    }
+
+    @Override
+    public void pushEvents(String tenant, String session, String turn, String prompt, String epoch, long after) {
+        call(tenant, session, leaf -> {
+            leaf.pushEvents(tenant, session, turn, prompt, epoch, after);
+            return null;
+        });
     }
 
     @Override

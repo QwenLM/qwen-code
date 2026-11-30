@@ -23,7 +23,7 @@ import {
 } from './chatCompressionService.js';
 import type { CompressOptions } from './chatCompressionService.js';
 import type { Content, Part } from '@google/genai';
-import { CompressionStatus } from '../core/turn.js';
+import { CompressionStatus, isCompressionFailureStatus } from '../core/turn.js';
 import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import { tokenLimit } from '../core/tokenLimits.js';
 import { LlmChat } from '../core/llm-chat.js';
@@ -35,7 +35,11 @@ import type {
   GenerateTextOptions,
 } from '../core/baseLlmClient.js';
 import { AuthType } from '../core/contentGenerator.js';
-import { PreCompactTrigger, PostCompactTrigger } from '../hooks/types.js';
+import {
+  DefaultHookOutput,
+  PreCompactTrigger,
+  PostCompactTrigger,
+} from '../hooks/types.js';
 import * as sideQueryModule from '../utils/sideQuery.js';
 import * as postCompactModule from './postCompactAttachments.js';
 import { buildCompactionTranscriptHint } from './compaction-transcript-hint.js';
@@ -1181,6 +1185,36 @@ describe('ChatCompressionService', () => {
       // Should still complete compression despite hook error
       expectCompressed(await run());
       expect(mockFirePreCompactEvent).toHaveBeenCalled();
+    });
+
+    it('fails a manual compaction that a PreCompact hook blocks', async () => {
+      const generateText = arrangeForced();
+      mockFirePreCompactEvent.mockResolvedValue(
+        new DefaultHookOutput({
+          decision: 'block',
+          reason: 'deploy in progress',
+        }),
+      );
+      await expect(run({ force: true })).rejects.toThrow(
+        'Compaction was blocked by a PreCompact hook: deploy in progress',
+      );
+      expect(generateText).not.toHaveBeenCalled();
+      expect(mockFirePostCompactEvent).not.toHaveBeenCalled();
+    });
+
+    it('skips an automatic compaction that a PreCompact hook blocks', async () => {
+      const generateText = arrangeAuto();
+      mockFirePreCompactEvent.mockResolvedValue(
+        new DefaultHookOutput({ decision: 'deny' }),
+      );
+      const result = await run();
+      expect(result.newHistory).toBeNull();
+      expect(result.info.compressionStatus).toBe(CompressionStatus.NOOP);
+      expect(isCompressionFailureStatus(result.info.compressionStatus)).toBe(
+        false,
+      );
+      expect(generateText).not.toHaveBeenCalled();
+      expect(mockFirePostCompactEvent).not.toHaveBeenCalled();
     });
 
     it.each(['PreCompact', 'PostCompact'])(
@@ -3323,9 +3357,10 @@ describe('ChatCompressionService.compress — customInstructions plumbing', () =
   // that hookEventHandler returns.
   const hookContext = (additionalContext: string) =>
     hookSystemWith(
-      vi
-        .fn()
-        .mockResolvedValue({ getAdditionalContext: () => additionalContext }),
+      vi.fn().mockResolvedValue({
+        isBlockingDecision: () => false,
+        getAdditionalContext: () => additionalContext,
+      }),
     );
 
   /**

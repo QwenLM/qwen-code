@@ -16,7 +16,6 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
-  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,6 +23,7 @@ import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { bracketOf } from './workflow-helpers.js';
 
 const workflow = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
 const cacheProducerWorkflow = readFileSync(
@@ -2375,14 +2375,21 @@ describe('qwen-triage verify workflow', () => {
         )?.[1]
         ?.replace(/^ {10}/gm, '');
       expect(snippet).toBeTruthy();
-      // Only a run pays for it: after every exit that skips.
+      // Only a run pays for it: after every pre-registration exit that skips
+      // (the status-comment registration and the post-registration Dekker
+      // re-check below both run AFTER the cutoff, so their skips do not count).
+      const beforeDekker = resolveStep.slice(
+        0,
+        resolveStep.indexOf('# Status comment with the live run link'),
+      );
+      expect(beforeDekker.length).toBeGreaterThan(0);
       const at = resolveStep.indexOf(snippet.split('\n')[0]);
       expect(at).toBeLessThan(
         resolveStep.lastIndexOf('echo "decision=run" >> "$GITHUB_OUTPUT"'),
       );
       for (const exit of ['echo "decision=skip"', 'echo "decision=na"']) {
-        expect(resolveStep.lastIndexOf(exit)).toBeGreaterThan(0);
-        expect(at).toBeGreaterThan(resolveStep.lastIndexOf(exit));
+        expect(beforeDekker.lastIndexOf(exit)).toBeGreaterThan(0);
+        expect(at).toBeGreaterThan(beforeDekker.lastIndexOf(exit));
       }
       const { commentsFile, ...harness } = makeGhHarness('history-since');
       try {
@@ -4198,6 +4205,7 @@ describe('qwen-triage verify hardening', () => {
         '  *"--json state,isDraft,mergeable"*)',
 
         '    echo \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE"}\' ;;',
+        '  *"--json state --jq .state") echo OPEN ;;',
         '  *pulls/*/files*) echo packages/core/src/x.ts ;;',
         '  *"pr diff"*) cat "$GH_STUB_DIFF" ;;',
         '  *"--json number,title"*)',
@@ -4559,14 +4567,15 @@ describe('qwen-triage verify hardening', () => {
   // identically named step, so verify-side regressions would pass silently.
   it('strips GitHub command files from every node-run verify command', () => {
     // Bound to the commands that run as node before the agent: npm ci and
-    // npm run build in the prepare step, the evidence browser download,
+    // npm run build in the prepare step, the evidence browser downloads
+    // (Chromium + path-gated WebKit CLI resolve and binary download),
     // the flake gate's four pre-sample git invocations — the .git
     // sanitize, git reset --hard, git clean -ffd, and the PINNED_OID
     // rev-parse (git filters run from PR-owned .git metadata) — and the
     // Java sibling install. The slice stops at the agent step, whose own
     // `runuser` launches qwen under `env -i` and needs no per-variable
     // stripping; the gate's per-sample invocation is a line-continuation
-    // shape this single-line match does not fold. Covering all eight by
+    // shape this single-line match does not fold. Covering all ten by
     // construction (not enumeration) is what catches a future node-run
     // command added without the strip.
     const prepare = verifyJob.slice(
@@ -4574,7 +4583,7 @@ describe('qwen-triage verify hardening', () => {
       verifyJob.indexOf('Run verification agent'),
     );
     const commands = prepare.match(/runuser -u node -- env[\s\S]*?\n/g) ?? [];
-    expect(commands.length).toBe(8);
+    expect(commands.length).toBe(10);
     expect(step('Run verification agent')).toContain(
       'runuser -u node -- env -i',
     );
@@ -5288,7 +5297,9 @@ describe('qwen-triage verify hardening round 2', () => {
     // The list arrives through a FILE, not argv: Linux caps a single
     // argument at 128 KB (MAX_ARG_STRLEN), so the 60k-entry case below
     // spawns fine on macOS and fails with E2BIG on CI.
-    const classifier = `set -uo pipefail\nfiles="$(cat "$1")"\n${full
+    // `docs_paths` is the docs-only view (new + previous names); `files` stays
+    // the new-tree view the java gate reads. A plain fixture list feeds both.
+    const classifier = `set -uo pipefail\nfiles="$(cat "$1")"\ndocs_paths="$files"\n${full
       .slice(start, end)
       .replace(/echo "::notice::[^\n]*\n/g, '')
       .replace(/echo "verdict=n\/a" >> "\$GITHUB_OUTPUT"/, 'echo NA')
@@ -5943,9 +5954,28 @@ describe('qwen-triage verify hardening round 2', () => {
       const bodyOut = join(dir, 'body.md');
       const M = '<!-- qwen-triage:verify -->';
       const RUNNING = '<!-- qwen-triage:verify-state=running -->';
+      let roundReportRemoved = false;
       const run = (comments, env = {}) => {
         writeFileSync(listing, JSON.stringify(comments));
         writeFileSync(calls, '');
+        // This fixture also ships a report; the "before the report"
+        // headlines are only truthful when there is none.
+        const roundReport = join(
+          dir,
+          'work',
+          'verify-results',
+          'prA-verify-1',
+          'report.md',
+        );
+        if (env.NO_REPORT) {
+          if (existsSync(roundReport)) {
+            rmSync(roundReport, { force: true });
+            roundReportRemoved = true;
+          }
+        } else if (roundReportRemoved) {
+          writeFileSync(roundReport, '## real report\n');
+          roundReportRemoved = false;
+        }
         const res = spawnSync('bash', ['-c', script], {
           cwd: join(dir, 'work'),
           encoding: 'utf8',
@@ -6075,14 +6105,41 @@ describe('qwen-triage verify hardening round 2', () => {
         body: `${M}\n<!-- qwen-triage:verify-run=1 -->\n<!-- qwen-triage:verify-substantive -->\n\nreport`,
       };
       for (const env of [
-        { DOWNLOAD_OUTCOME: 'failure' },
-        { VERIFY_RESULT: 'cancelled' },
-        { VERDICT: 'infra-error', PREPARE_FAILURE_PHASE: 'install' },
+        { DOWNLOAD_OUTCOME: 'failure', NO_REPORT: '1' },
+        { VERIFY_RESULT: 'cancelled', NO_REPORT: '1' },
+        {
+          VERDICT: 'infra-error',
+          PREPARE_FAILURE_PHASE: 'install',
+          NO_REPORT: '1',
+        },
       ]) {
         const calls = run([ownReport], env);
         expect(calls).toContain('POST');
         expect(calls).not.toContain('/issues/comments/555');
       }
+      // R1-1 end to end: attempt 1 published a RECOVERED report (job failed,
+      // artifact present). Attempt 2 cannot download attempt 1's artifact —
+      // the name carries run_attempt — so it renders a reportless notice.
+      // That notice must go beside the recovered body, never PATCH over it.
+      writeFileSync(bodyOut, '');
+      run([], { VERIFY_RESULT: 'failure', VERDICT: '' });
+      const recoveredBody = readFileSync(bodyOut, 'utf8');
+      expect(recoveredBody.split('\n\n')[0]).toContain(
+        '<!-- qwen-triage:verify-substantive -->',
+      );
+      expect(recoveredBody).toContain('## real report');
+      const ownRecovered = {
+        id: 555,
+        user: { login: 'qwen-code-ci-bot' },
+        body: recoveredBody,
+      };
+      const attempt2 = run([ownRecovered], {
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        NO_REPORT: '1',
+      });
+      expect(attempt2).toContain('POST');
+      expect(attempt2).not.toContain('/issues/comments/555');
       const buildFail = run([ownReport], {
         VERDICT: 'fail',
         PREPARE_FAILURE_PHASE: 'build',
@@ -6124,10 +6181,14 @@ describe('qwen-triage verify hardening round 2', () => {
       const summary = join(dir, 'summary.md');
       const closed = { STUB_PR_STATE: 'closed', GITHUB_STEP_SUMMARY: summary };
       for (const env of [
-        { DOWNLOAD_OUTCOME: 'failure' },
-        { VERIFY_RESULT: 'cancelled' },
-        { VERIFY_RESULT: 'failure' },
-        { VERDICT: 'infra-error', PREPARE_FAILURE_PHASE: 'install' },
+        { DOWNLOAD_OUTCOME: 'failure', NO_REPORT: '1' },
+        { VERIFY_RESULT: 'cancelled', NO_REPORT: '1' },
+        { VERIFY_RESULT: 'failure', NO_REPORT: '1' },
+        {
+          VERDICT: 'infra-error',
+          PREPARE_FAILURE_PHASE: 'install',
+          NO_REPORT: '1',
+        },
       ]) {
         writeFileSync(summary, '');
         expect(run([], { ...closed, ...env })).toBe('');
@@ -6160,9 +6221,18 @@ describe('qwen-triage verify hardening round 2', () => {
         body: `${M}\n<!-- qwen-triage:verify-run=1 -->\n<!-- qwen-triage:verify-flaky -->\n<!-- qwen-triage:verify-substantive -->\n\nreport`,
       };
       for (const [env, headline] of [
-        [{ DOWNLOAD_OUTCOME: 'failure' }, 'result artifact unavailable'],
-        [{ VERIFY_RESULT: 'cancelled' }, 'job cancelled before the report'],
-        [{ VERIFY_RESULT: 'failure' }, 'the job then failed before the report'],
+        [
+          { DOWNLOAD_OUTCOME: 'failure', NO_REPORT: '1' },
+          'result artifact unavailable',
+        ],
+        [
+          { VERIFY_RESULT: 'cancelled', NO_REPORT: '1' },
+          'job cancelled before the report',
+        ],
+        [
+          { VERIFY_RESULT: 'failure', NO_REPORT: '1' },
+          'the job then failed before the report',
+        ],
       ]) {
         writeFileSync(bodyOut, '');
         expect(run([], { ...flaky, ...env })).toContain('POST');
@@ -6573,6 +6643,20 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(flat).toContain(
       'read the body back and compare it with `comment.md` byte for byte',
     );
+
+    // A merge-ready comment must be judgeable at a glance: the CI headline
+    // already leads with ✅, and the local verdict line carries the same
+    // mark inside the bold. The other words stay bare — their reading
+    // follows the counts — and verdict.txt itself stays one word. The
+    // marked form is shown without the bold asterisks inside the code
+    // span: the recipe's closed grammar rejects a span opening with a
+    // glob character, so the bold placement is stated in prose instead.
+    expect(flat).toContain(
+      'A `merge-ready` verdict carries ✅ inside the bold',
+    );
+    expect(flat).toContain('Verdict: ✅ merge-ready');
+    expect(flat).toContain('The other three words stay bare');
+    expect(flat).toContain('`verdict.txt` stays exactly one word');
 
     // #13163 R7: a merge carried two review fixes in 507 hand-written lines
     // that only `git show --remerge-diff` shows. #12627: a fix commit
@@ -6998,6 +7082,182 @@ describe('qwen-triage verify hardening round 2', () => {
       );
       expect(output).toBe('8\n9\n-1\n');
     }
+  });
+
+  it('documents the Web Shell path-gated WebKit container and iOS Safari / WebKit boundary', async () => {
+    const flat = verifySkill.replace(/\s+/g, ' ');
+
+    const envStart = flat.indexOf(
+      '- **Browser binaries: Chromium when `QWEN_VERIFY_CHROMIUM=1`, and WebKit only when `QWEN_VERIFY_WEBKIT=1`.**',
+    );
+    const envEnd = flat.indexOf('- **PR metadata**', envStart);
+    expect(envStart).toBeGreaterThan(
+      flat.indexOf('## Environment contract (CI verify job)'),
+    );
+    expect(envEnd).toBeGreaterThan(envStart);
+    const browserEnvItem = flat.slice(envStart, envEnd);
+
+    expect(browserEnvItem).toContain('QWEN_VERIFY_CHROMIUM=1');
+    expect(browserEnvItem).toContain('QWEN_VERIFY_WEBKIT=1');
+    expect(browserEnvItem).toContain('PLAYWRIGHT_BROWSERS_PATH');
+    expect(browserEnvItem).toContain('scripts/verify-capture.mjs');
+    expect(browserEnvItem).toContain('never depend on this browser');
+    expect(browserEnvItem).toContain('packages/web-shell/');
+    expect(browserEnvItem).toContain('no iOS Simulator or Safari');
+    expect(browserEnvItem).toContain(
+      'do not install WebKit inside the lane container yourself',
+    );
+
+    const methodsStart = flat.indexOf(
+      '### Match the method to the artifact type',
+    );
+    const wsStart = flat.indexOf(
+      '- **Web Shell (`packages/web-shell/`)**:',
+      methodsStart,
+    );
+    const wsEnd = flat.indexOf(
+      '- **Native Android (`packages/mobile-shell/`)**',
+      wsStart,
+    );
+    expect(methodsStart).toBeGreaterThan(-1);
+    expect(wsStart).toBeGreaterThan(methodsStart);
+    expect(wsEnd).toBeGreaterThan(wsStart);
+    const webShellItem = flat.slice(wsStart, wsEnd);
+
+    expect(webShellItem).toContain('references/web-shell.md');
+    expect(webShellItem).toContain('Safari / iOS 16.4+');
+    expect(webShellItem).toContain('QWEN_VERIFY_WEBKIT=1');
+    expect(webShellItem).toContain(
+      'diffs touching only `packages/cli/src/serve/` are intentionally outside the `packages/web-shell/` WebKit path gate',
+    );
+    expect(webShellItem).toContain(
+      "Never credit jsdom unit tests, Desktop Chromium, or Linux Playwright WebKit (`devices['iPhone 13']`) as real iOS Safari verification.",
+    );
+    expect(webShellItem).toContain('navigator.maxTouchPoints === 0');
+    expect(webShellItem).toContain('visualViewport');
+    expect(webShellItem).toContain('interactive-widget=resizes-content');
+    expect(webShellItem).toContain('@supports (-webkit-touch-callout: none)');
+    expect(webShellItem).toContain('env(safe-area-inset-*)');
+    expect(webShellItem).toContain('100dvh');
+    expect(webShellItem).toContain('rubber-band overscroll');
+    expect(webShellItem).toContain('iOS PWA standalone mode');
+    expect(webShellItem).toContain('Safari 16.4 floor compatibility');
+    expect(webShellItem).toContain(
+      "when the PR's central claim itself depends on real iOS Safari behaviour",
+    );
+    expect(webShellItem).toContain(
+      'the verdict is `inconclusive`, never `merge-ready`',
+    );
+    expect(webShellItem).toContain('`web-shell E2E Smoke`');
+    expect(webShellItem).toContain("`ci_profile == 'full'`");
+    expect(webShellItem).toContain('`mobile-webkit`');
+    expect(webShellItem).toContain("`testMatch: '**/*.mobile.spec.ts'`");
+    expect(webShellItem).toContain('`grep: /@smoke/`');
+    expect(webShellItem).toContain('`web-shell-visuals`');
+    expect(webShellItem).toContain('Desktop Chrome only');
+    expect(webShellItem).toContain('`web-shell-browser-regression`');
+    expect(webShellItem).toContain('`schedule` / `workflow_dispatch`');
+    expect(webShellItem).toContain('When running locally');
+    expect(webShellItem).toContain('references/ios-browser.md');
+
+    const iosRecipe = readFileSync(
+      '.qwen/skills/verify-pr/references/ios-browser.md',
+      'utf8',
+    ).replace(/\s+/g, ' ');
+    for (const phrase of [
+      'Layer A — Engine-level WebKit',
+      'Layer B — iOS Simulator Mobile Safari',
+      'Layer C — Real iOS device',
+      'QWEN_VERIFY_WEBKIT=1',
+      '-p 127.0.0.1:<port>:<port>',
+      '--hostname 0.0.0.0',
+      'QWEN_SERVER_TOKEN',
+      '--no-open',
+      '/#token=<disposable-token>',
+      'qwen-daemon-token',
+      'docker exec --user 0',
+      'cd /tmp && npx --yes playwright install-deps webkit',
+      'packages/web-shell/client/styles/globals.css',
+      'xcrun simctl create',
+      'xcrun simctl bootstatus',
+      'xcrun simctl openurl',
+      'xcrun simctl io "$UDID" screenshot',
+      'xcrun simctl delete',
+      'qwen-code-shell-v1-*',
+      'import.meta.env.PROD',
+      'Connect Hardware Keyboard',
+      '--tls-cert',
+      '--tls-key',
+    ]) {
+      expect(iosRecipe).toContain(phrase);
+    }
+    // R1-1: local non-root container must not tell the round uid to run `--with-deps`.
+    expect(iosRecipe).not.toContain('cli.js install --with-deps webkit');
+    // R1-2: auto-zoom floor lives in globals.css, not styles/standalone.css.
+    expect(iosRecipe).not.toContain('styles/standalone.css');
+
+    // Cross-check Playwright configs, serve flags, auto-zoom stylesheet, and
+    // PWA contract so a future change prompts updating the skill and recipe.
+    const globalsCss = readFileSync(
+      'packages/web-shell/client/styles/globals.css',
+      'utf8',
+    );
+    expect(globalsCss).toContain('@supports (-webkit-touch-callout: none)');
+    expect(globalsCss).toContain('font-size: 16px;');
+
+    const serveCommand = readFileSync(
+      'packages/cli/src/commands/serve.ts',
+      'utf8',
+    );
+    for (const flag of [
+      "'hostname'",
+      "'port'",
+      "'token'",
+      "'open'",
+      "'workspace'",
+      "'conversations-dir'",
+      "'tls-cert'",
+      "'tls-key'",
+    ]) {
+      expect(serveCommand).toContain(`.option(${flag}`);
+    }
+    const pwaReg = readFileSync(
+      'packages/web-shell/client/pwa-registration.ts',
+      'utf8',
+    );
+    expect(pwaReg).toContain('!production');
+    const swSource = readFileSync('packages/web-shell/client/sw.js', 'utf8');
+    expect(swSource).toContain("var SHELL_CACHE = 'qwen-code-shell-v1-'");
+
+    // R1-9: read the authoritative Playwright config object directly so
+    // nested options under `use` cannot break a brace-depth regex.
+    const { default: webShellPwConfig } = await import(
+      '../../packages/web-shell/playwright.config.ts'
+    );
+    const mobileWebkit = webShellPwConfig.projects?.find(
+      (p) => p.name === 'mobile-webkit',
+    );
+    expect(mobileWebkit).toBeDefined();
+    expect(mobileWebkit.testMatch).toBe('**/*.mobile.spec.ts');
+    expect(String(mobileWebkit.grep)).toContain('@smoke');
+    expect(mobileWebkit.use?.defaultBrowserType).toBe('webkit');
+    expect(mobileWebkit.use?.userAgent).toContain('iPhone');
+
+    const visualsConfig = readFileSync(
+      'packages/web-shell/playwright.visuals.config.ts',
+      'utf8',
+    );
+    expect(visualsConfig).toContain("devices['Desktop Chrome']");
+    expect(visualsConfig).not.toMatch(/webkit/i);
+    const e2eWorkflow = parse(
+      readFileSync('.github/workflows/e2e.yml', 'utf8'),
+    );
+    const regressionIf = String(
+      e2eWorkflow.jobs['web-shell-browser-regression']?.if ?? '',
+    );
+    expect(regressionIf).toContain('schedule');
+    expect(regressionIf).toContain('workflow_dispatch');
+    expect(regressionIf).not.toContain('pull_request');
   });
 
   // The maintainer's publish round used to be a paragraph retyped every time
@@ -8815,6 +9075,9 @@ describe('qwen-triage verify publish fidelity', () => {
   // artifact checker, and return the comment body it would post plus the
   // step log. The publisher reads the agent's word only from verdict.txt
   // beside the report, so AGENT_VERDICT names what the fixture writes there.
+  // Set only by the NO_REPORT branch below, so a later arm gets the fixture
+  // default back without clobbering arms that manage report.md themselves.
+  let reportRemovedByHelper = false;
   const publish = (dir, env) => {
     const out = join(dir, `body-${env.NAME}.md`);
     const work = join(dir, 'work');
@@ -8827,6 +9090,22 @@ describe('qwen-triage verify publish fidelity', () => {
     rmSync(verdictFile, { force: true });
     if (env.AGENT_VERDICT) {
       writeFileSync(verdictFile, `${env.AGENT_VERDICT}\n`);
+    }
+    // The fixture ships a report, so the "no report" terminal shapes must
+    // say so explicitly — otherwise they would be asserting the very claim
+    // the publisher is no longer allowed to make without checking.
+    const reportFile = join(
+      work,
+      'verify-results',
+      'prA-verify-1',
+      'report.md',
+    );
+    if (env.NO_REPORT) {
+      rmSync(reportFile, { force: true });
+      reportRemovedByHelper = true;
+    } else if (reportRemovedByHelper) {
+      writeFileSync(reportFile, '## real report\n');
+      reportRemovedByHelper = false;
     }
     const res = spawnSync('bash', ['-c', publishScript()], {
       cwd: work,
@@ -8854,7 +9133,13 @@ describe('qwen-triage verify publish fidelity', () => {
       },
     });
     expect(res.status).toBe(0);
-    return { body: readFileSync(out, 'utf8'), log: res.stdout };
+    // The shared checker returns its state on stdout, so its diagnostics
+    // go to stderr; both streams land in the job log.
+    return {
+      body: readFileSync(out, 'utf8'),
+      log: res.stdout,
+      err: res.stderr,
+    };
   };
   const render = (dir, env) => publish(dir, env).body;
 
@@ -8894,6 +9179,7 @@ describe('qwen-triage verify publish fidelity', () => {
         NAME: 'dl',
         DOWNLOAD_OUTCOME: 'failure',
         AGENT_VERDICT: 'merge-ready',
+        NO_REPORT: '1',
       });
       expect(body).toContain('results unavailable');
       expect(body).not.toContain('A/B against the base build');
@@ -8947,28 +9233,28 @@ describe('qwen-triage verify publish fidelity', () => {
       // The clear must precede the write, and the write the checker: a
       // plain redirect into the PR-writable artifact tree would follow a
       // planted symlink instead of replacing it.
-      expect(
-        script.indexOf('rm -rf -- "$(dirname "$REPORT")/boundary.json"'),
-      ).toBeGreaterThan(-1);
-      expect(
-        script.indexOf('rm -rf -- "$(dirname "$REPORT")/boundary.json"'),
-      ).toBeLessThan(script.indexOf('CI verify lane'));
+      expect(script.indexOf('rm -rf -- "$dir/boundary.json"')).toBeGreaterThan(
+        -1,
+      );
+      expect(script.indexOf('rm -rf -- "$dir/boundary.json"')).toBeLessThan(
+        script.indexOf('CI verify lane'),
+      );
       expect(script.indexOf('CI verify lane')).toBeLessThan(
         script.indexOf('VERIFY_PR_CHECK'),
       );
       // The gate record is cleared and written before the checker too.
       expect(
-        script.indexOf('rm -rf -- "$(dirname "$REPORT")/boundary-gate.json"'),
+        script.indexOf('rm -rf -- "$dir/boundary-gate.json"'),
       ).toBeGreaterThan(-1);
       expect(
-        script.indexOf('rm -rf -- "$(dirname "$REPORT")/boundary-gate.json"'),
+        script.indexOf('rm -rf -- "$dir/boundary-gate.json"'),
       ).toBeLessThan(script.indexOf('"gate":"ci-lane"'));
       expect(script.indexOf('"gate":"ci-lane"')).toBeLessThan(
         script.indexOf('VERIFY_PR_CHECK'),
       );
       // The publish job passes its own --publish-lane signal: only under
       // it does the checker honor the ci-lane record.
-      expect(script).toContain('--publish-lane "$(dirname "$REPORT")"');
+      expect(script).toContain('--publish-lane "$dir"');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -9056,6 +9342,7 @@ describe('qwen-triage verify publish fidelity', () => {
       const cancelled = render(dir, {
         NAME: 'wk-cancelled',
         VERIFY_RESULT: 'cancelled',
+        NO_REPORT: '1',
       });
       expect(cancelled).toContain('\u26a0\ufe0f incomplete \u2014 cancelled');
       expect(cancelled).toContain('<details>');
@@ -9067,6 +9354,7 @@ describe('qwen-triage verify publish fidelity', () => {
         NAME: 'wk-infra',
         VERIFY_RESULT: 'failure',
         VERDICT: '',
+        NO_REPORT: '1',
       });
       expect(infra).toContain(
         '\u26a0\ufe0f incomplete \u2014 infrastructure failure',
@@ -9102,6 +9390,7 @@ describe('qwen-triage verify publish fidelity', () => {
       const dl = render(dir, {
         NAME: 'wk-dl',
         DOWNLOAD_OUTCOME: 'failure',
+        NO_REPORT: '1',
       });
       expect(dl).toContain(
         '\u26a0\ufe0f incomplete \u2014 results unavailable',
@@ -9113,6 +9402,244 @@ describe('qwen-triage verify publish fidelity', () => {
       const dlDetails = dl.indexOf('<details>');
       const dlZh = dl.indexOf('\u9a8c\u8bc1\u5df2\u6267\u884c');
       expect(dlZh).toBeGreaterThan(dlDetails);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // A job-level conclusion and the round's output are independent facts: the
+  // runner fails a step on a workflow-command parse error in the agent's
+  // transcript even when the agent exited 0 with a full report, and the
+  // upload step is `if: always()`. Measured on run 46283853224 (PR #18686):
+  // verdict merge-ready, 54/54 assertions, 572 KB artifact — and the PR was
+  // told "did not complete … produced no report".
+  it('never claims a missing report while the artifact carries one', () => {
+    const dir = fixture();
+    try {
+      const infra = render(dir, {
+        NAME: 'rec-infra',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        AGENT_VERDICT: 'merge-ready',
+      });
+      expect(infra).not.toContain('produced no report');
+      expect(infra).not.toContain('未生成报告');
+      // Still fail-closed: a produced report is evidence, not a promotion.
+      expect(infra).toContain('incomplete — infrastructure failure');
+      expect(infra).toContain('agent verdict: `merge-ready`');
+      expect(infra).toContain('## real report');
+
+      const cancelled = render(dir, {
+        NAME: 'rec-cancelled',
+        VERIFY_RESULT: 'cancelled',
+        AGENT_VERDICT: 'findings',
+      });
+      expect(cancelled).not.toContain('before producing a report');
+      expect(cancelled).not.toContain('在生成报告前被取消');
+      expect(cancelled).toContain('incomplete — cancelled');
+      expect(cancelled).toContain('agent verdict: `findings`');
+      expect(cancelled).toContain('## real report');
+
+      const flakyCancelled = render(dir, {
+        NAME: 'rec-flaky-cancelled',
+        VERIFY_RESULT: 'cancelled',
+        FLAKE_VERDICT: 'flaky',
+      });
+      expect(flakyCancelled).not.toContain('before the report');
+      expect(flakyCancelled).toContain('## real report');
+
+      // R1-2: flaky-demoted FAILURE with the artifact still present.
+      const flakyFailed = render(dir, {
+        NAME: 'rec-flaky-failed',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        FLAKE_VERDICT: 'flaky',
+      });
+      expect(flakyFailed).not.toContain('then failed before the report');
+      expect(flakyFailed).toContain('flakiness gate); the job then failed**');
+      expect(flakyFailed).toContain('## real report');
+
+      // R2-1: the FLAKY arm of the same branch must not deny it either.
+      const flakyPartial = render(dir, {
+        NAME: 'rec-flaky-partial-dl',
+        DOWNLOAD_OUTCOME: 'failure',
+        FLAKE_VERDICT: 'flaky',
+      });
+      expect(flakyPartial).not.toContain(
+        'could not be retrieved for publishing',
+      );
+      expect(flakyPartial).not.toContain('未能取回用于发布');
+      expect(flakyPartial).toContain('## real report');
+      expect(flakyPartial.split('\n\n')[0].split('\n')).toContain(
+        '<!-- qwen-triage:verify-substantive -->',
+      );
+
+      // R2-5: this paragraph also renders on cancelled and download-failure
+      // arms, where no job-level failure happened.
+      expect(cancelled).not.toContain('job-level failure');
+      expect(cancelled).not.toContain('作业层面的失败');
+
+      // R1-4: a partial extraction can leave a report on disk while the
+      // download step still fails — that branch must not deny it either.
+      const partial = render(dir, {
+        NAME: 'rec-partial-dl',
+        DOWNLOAD_OUTCOME: 'failure',
+      });
+      expect(partial).not.toContain('nothing to report here');
+      expect(partial).not.toContain('没有可报告的内容');
+      expect(partial).toContain('## real report');
+      expect(partial).not.toContain('job-level failure');
+      expect(partial.split('\n\n')[0].split('\n')).toContain(
+        '<!-- qwen-triage:verify-substantive -->',
+      );
+      const partialBare = render(dir, {
+        NAME: 'rec-partial-dl-bare',
+        DOWNLOAD_OUTCOME: 'failure',
+        NO_REPORT: '1',
+      });
+      expect(partialBare).toContain('nothing to report here');
+
+      // R1-1: a recovered body is SUBSTANTIVE and the marker must sit in the
+      // HEADER — otherwise a later reportless attempt PATCHes the evidence
+      // away and the next round never sees it as prior findings.
+      expect(infra.split('\n\n')[0].split('\n')).toContain(
+        '<!-- qwen-triage:verify-substantive -->',
+      );
+
+      // R1-3: `merge-ready` is a claim the success path only repeats when
+      // assertions.json agrees; the recovered path applies the same rule.
+      const assertFile = join(
+        dir,
+        'work',
+        'verify-results',
+        'prA-verify-1',
+        'assertions.json',
+      );
+      writeFileSync(assertFile, '{"pass":9,"fail":1,"total":10}');
+      const contradicted = render(dir, {
+        NAME: 'rec-contradicted',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        AGENT_VERDICT: 'merge-ready',
+      });
+      expect(contradicted).not.toContain('agent verdict: `merge-ready`');
+      expect(contradicted).toContain(
+        'recorded 1 failures, so that claim was not trusted',
+      );
+      expect(contradicted).toContain('## real report');
+      // An internally inconsistent object is not evidence either way.
+      writeFileSync(assertFile, '{"pass":1,"fail":0,"total":0}');
+      const invalidAssert = render(dir, {
+        NAME: 'rec-invalid-assert',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        AGENT_VERDICT: 'merge-ready',
+      });
+      expect(invalidAssert).not.toContain('agent verdict: `merge-ready`');
+      expect(invalidAssert).toContain(
+        'recorded no usable tally, so that claim was not trusted',
+      );
+      writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
+      const agreed = render(dir, {
+        NAME: 'rec-agreed',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        AGENT_VERDICT: 'merge-ready',
+      });
+      expect(agreed).toContain('agent verdict: `merge-ready`');
+
+      // The verdict word is untrusted PR output: off-list words are dropped,
+      // never quoted into a bot comment.
+      const forged = render(dir, {
+        NAME: 'rec-forged',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        AGENT_VERDICT: '::error::pwned',
+      });
+      expect(forged).not.toContain('pwned');
+      expect(forged).not.toContain('agent verdict:');
+      expect(forged).toContain('## real report');
+
+      // R2-6: an ABSENT assertions.json is not an unusable tally.
+      rmSync(assertFile, { force: true });
+      const absent = render(dir, {
+        NAME: 'rec-absent-assert',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        AGENT_VERDICT: 'merge-ready',
+      });
+      expect(absent).not.toContain('agent verdict: `merge-ready`');
+      expect(absent).toContain('uploaded no `assertions.json`');
+      expect(absent).not.toContain('recorded no usable tally');
+      writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
+
+      // R2-2: the recovered path runs the SAME consistency checker; a round
+      // whose artifacts it refuses must not have its word quoted.
+      writeFileSync(
+        assertFile,
+        '{"pass":8,"fail":2,"total":10,"failures":[{"id":"a","attribution":"environment"},{"id":"b","attribution":"environment"}]}',
+      );
+      const refused = render(dir, {
+        NAME: 'rec-check-refused',
+        DOWNLOAD_OUTCOME: 'failure',
+        AGENT_VERDICT: 'findings',
+      });
+      expect(refused).not.toContain('agent verdict: `findings`');
+      expect(refused).toContain(
+        'its artifacts fail the consistency check (`verify-pr-check.mjs`)',
+      );
+      writeFileSync(assertFile, '{"pass":10,"fail":0,"total":10}');
+
+      // R3-3: the checker CANNOT RUN state is its own cause, and the
+      // recovered path must render it (the success-path arms run with
+      // VERDICT=pass, where the probe gate is false).
+      const cannotRun = render(dir, {
+        NAME: 'rec-check-error',
+        DOWNLOAD_OUTCOME: 'failure',
+        AGENT_VERDICT: 'findings',
+        VERIFY_PR_CHECK: join(dir, 'absent-checker.mjs'),
+      });
+      expect(cannotRun).not.toContain('agent verdict: `findings`');
+      expect(cannotRun).toContain(
+        'could not run on its artifacts, so that verdict was not trusted — the workflow run log shows why',
+      );
+      expect(cannotRun).toContain(
+        '一致性检查（`verify-pr-check.mjs`）无法在其产物上运行',
+      );
+      expect(cannotRun).toContain('## real report');
+
+      // R3-1: the recovered notes carry the same run-log pointer as the
+      // success path, in both languages.
+      expect(refused).toContain(
+        'so that verdict was not trusted — the workflow run log lists the errors',
+      );
+      expect(refused).toContain('检查的错误见工作流运行日志');
+
+      // R3-3: the Chinese fold is asserted POSITIVELY, so deleting or
+      // mistranslating it cannot pass while the English still carries the
+      // caveat.
+      expect(infra).toContain('本轮在作业结束前已生成报告');
+      expect(infra).toContain('（agent 判定：`merge-ready`）');
+      expect(infra).toContain('报告内嵌于下方，并保存在运行产物中');
+      expect(infra).toContain('作业层面的结果与验证结果是两件独立的事实');
+      expect(contradicted).toContain(
+        '但 `assertions.json` 记录了 1 项失败，因此该主张未被采信',
+      );
+      expect(absent).toContain(
+        '但本轮未上传 `assertions.json`，因此该主张未被采信',
+      );
+      expect(invalidAssert).toContain('但 `assertions.json` 未记录可用的计数');
+
+      // Positive control: with no artifact the original wording is still
+      // reachable, so the assertions above are not vacuous.
+      const bare = render(dir, {
+        NAME: 'rec-bare',
+        VERIFY_RESULT: 'failure',
+        VERDICT: '',
+        NO_REPORT: '1',
+      });
+      expect(bare).toContain('produced no report');
+      expect(bare).not.toContain('## real report');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -9342,13 +9869,14 @@ describe('qwen-triage verify publish fidelity', () => {
       expect(envOnly.body).toContain(
         'agent 报告了 `findings`，但其产物未通过一致性检查（`verify-pr-check.mjs`），因此该判定未被采信——检查的错误见工作流运行日志。',
       );
-      expect(envOnly.log).toContain(
+      expect(envOnly.err).toContain(
         '  error findings with 2 failed assertions and none attributed to the PR',
       );
       expect(envOnly.log).toContain('(artifact check: refused)');
       // This round's checker also warned (no PNG, verdict word not in the
       // report); warnings can name agent-chosen files and stay unprinted.
       expect(envOnly.log).not.toContain(' warn ');
+      expect(envOnly.err).not.toContain(' warn ');
 
       writeFileSync(
         assertionsFile,
@@ -9372,8 +9900,8 @@ describe('qwen-triage verify publish fidelity', () => {
         'agent 报告了 `findings`，但一致性检查（`verify-pr-check.mjs`）无法在其产物上运行，因此该判定未被采信——原因见工作流运行日志。',
       );
       expect(missing.body).not.toContain('lists the errors');
-      expect(missing.log).toContain('The artifact check could not run');
-      expect(missing.log).toContain('Cannot find module');
+      expect(missing.err).toContain('The artifact check could not run');
+      expect(missing.err).toContain('Cannot find module');
 
       // merge-ready over failures keeps its own explanation, not both.
       writeFileSync(
@@ -9514,19 +10042,35 @@ describe('qwen-triage verify publish fidelity', () => {
       ];
       const variants = [
         ['real report', strong, { AGENT_VERDICT: 'merge-ready' }],
-        ['incomplete — cancelled', weak, { VERIFY_RESULT: 'cancelled' }],
+        [
+          'incomplete — cancelled',
+          weak,
+          { VERIFY_RESULT: 'cancelled', NO_REPORT: '1' },
+        ],
         [
           'incomplete — infrastructure failure',
           weak,
-          { VERIFY_RESULT: 'failure', VERDICT: '' },
+          { VERIFY_RESULT: 'failure', VERDICT: '', NO_REPORT: '1' },
         ],
         [
           'not run — skipped',
           weak,
-          { VERDICT: 'skipped', SKIP_REASON: 'closed' },
+          { VERDICT: 'skipped', SKIP_REASON: 'closed', NO_REPORT: '1' },
         ],
-        ['not run — n/a', weak, { VERDICT: 'n/a' }],
-        ['results unavailable', weak, { DOWNLOAD_OUTCOME: 'failure' }],
+        ['not run — n/a', weak, { VERDICT: 'n/a', NO_REPORT: '1' }],
+        [
+          'results unavailable',
+          weak,
+          { DOWNLOAD_OUTCOME: 'failure', NO_REPORT: '1' },
+        ],
+        // The same arm WITH the report present: four-line header, and the
+        // report embedded. This row is what the derived-input helper hid.
+        ['results unavailable', strong, { DOWNLOAD_OUTCOME: 'failure' }],
+        [
+          'result artifact unavailable',
+          flakyStrong,
+          { DOWNLOAD_OUTCOME: 'failure', FLAKE_VERDICT: 'flaky' },
+        ],
         [
           'the PR could not be built',
           strong,
@@ -9535,7 +10079,11 @@ describe('qwen-triage verify publish fidelity', () => {
         [
           'was unreachable from the runner',
           weak,
-          { VERDICT: 'infra-error', PREPARE_FAILURE_PHASE: 'install' },
+          {
+            VERDICT: 'infra-error',
+            PREPARE_FAILURE_PHASE: 'install',
+            NO_REPORT: '1',
+          },
         ],
         [
           'non-deterministic tests (flakiness gate)**',
@@ -9545,17 +10093,30 @@ describe('qwen-triage verify publish fidelity', () => {
         [
           'job cancelled before the report',
           flakyWeak,
-          { VERIFY_RESULT: 'cancelled', FLAKE_VERDICT: 'flaky' },
+          {
+            VERIFY_RESULT: 'cancelled',
+            FLAKE_VERDICT: 'flaky',
+            NO_REPORT: '1',
+          },
         ],
         [
           'the job then failed before the report',
           flakyWeak,
-          { VERIFY_RESULT: 'failure', VERDICT: '', FLAKE_VERDICT: 'flaky' },
+          {
+            VERIFY_RESULT: 'failure',
+            VERDICT: '',
+            FLAKE_VERDICT: 'flaky',
+            NO_REPORT: '1',
+          },
         ],
         [
           'result artifact unavailable',
           flakyWeak,
-          { DOWNLOAD_OUTCOME: 'failure', FLAKE_VERDICT: 'flaky' },
+          {
+            DOWNLOAD_OUTCOME: 'failure',
+            FLAKE_VERDICT: 'flaky',
+            NO_REPORT: '1',
+          },
         ],
         [
           'real report',
@@ -9564,6 +10125,9 @@ describe('qwen-triage verify publish fidelity', () => {
         ],
       ];
       variants.forEach(([shown, header, env], i) => {
+        // NO_REPORT is declared per row, never derived from the expected
+        // header: deriving the input from the expectation lets a wrong
+        // expectation delete the report and pass instead of going red.
         const body = render(dir, {
           NAME: `hdr-${i}`,
           GITHUB_RUN_ID: '41',
@@ -10335,16 +10899,22 @@ describe('qwen-triage verify publish fidelity', () => {
           NAME: 's3',
           VERDICT: 'infra-error',
           PREPARE_FAILURE_PHASE: 'install',
+          NO_REPORT: '1',
         }),
       ).not.toContain(M);
       expect(
-        render(dir, { NAME: 's4', DOWNLOAD_OUTCOME: 'failure' }),
+        render(dir, {
+          NAME: 's4',
+          DOWNLOAD_OUTCOME: 'failure',
+          NO_REPORT: '1',
+        }),
       ).not.toContain(M);
       expect(
         render(dir, {
           NAME: 's5',
           VERDICT: 'skipped',
           SKIP_REASON: 'the PR is not open',
+          NO_REPORT: '1',
         }),
       ).not.toContain(M);
     } finally {
@@ -10373,6 +10943,7 @@ describe('qwen-triage verify publish fidelity', () => {
           '  *"--method PATCH"*) echo "PATCH $*" >> "$CALLS" ;;',
           '  *"--jq .body") echo "SNAP $*" >> "$CALLS"; echo previous ;;',
           '  *"/issues/7999/comments -f body="*) echo "POST $*" >> "$CALLS" ;;',
+          '  *"--json state --jq .state") echo OPEN ;;',
           '  *) echo "UNEXPECTED $*" >> "$CALLS"; exit 1 ;;',
           'esac',
         ].join('\n'),
@@ -10529,18 +11100,34 @@ describe('qwen-triage verify publish fidelity', () => {
       const weak = render(dir, {
         NAME: 'ft-weak',
         VERIFY_RESULT: 'cancelled',
+        // The fixture ships a report, so without this the arm would render
+        // a RECOVERED body while its comment names a weak notice.
+        NO_REPORT: '1',
         ...attribution,
       });
       expect(weak.trimEnd().endsWith(generic)).toBe(true);
       expect(weak).not.toContain('via Qwen Code /verify-pr');
+      // The arm names a WEAK notice, so it must actually render one: with
+      // the fixture's report present this would be a recovered body whose
+      // generic footer passes the assertions above either way.
+      expect(weak).not.toContain('## real report');
+      expect(weak.split('\n\n')[0]).not.toContain(
+        '<!-- qwen-triage:verify-substantive -->',
+      );
 
       // A downloaded artifact with no report.md is a weak notice too: the
       // body says "No report.md was found", so it must not simultaneously
       // carry a round attribution (review of 3108f8f24d, P3).
-      unlinkSync(
-        join(dir, 'work', 'verify-results', 'prA-verify-1', 'report.md'),
-      );
-      const noReport = render(dir, { NAME: 'ft-noreport', ...attribution });
+      // Idempotent: the preceding arm may already have removed it via
+      // NO_REPORT. The intent here is "ensure there is no report".
+      rmSync(join(dir, 'work', 'verify-results', 'prA-verify-1', 'report.md'), {
+        force: true,
+      });
+      const noReport = render(dir, {
+        NAME: 'ft-noreport',
+        NO_REPORT: '1',
+        ...attribution,
+      });
       expect(noReport).toContain('No report.md was found');
       expect(noReport.trimEnd().endsWith(generic)).toBe(true);
       expect(noReport).not.toContain('via Qwen Code /verify-pr');
@@ -11374,19 +11961,19 @@ describe('qwen-triage verify round-3 hardening', () => {
   // `runuser` is stubbed to drop its own arguments and exec the rest (which
   // keeps the genuine `env -u ...` stripping in the path under test),
   // `chown` and `curl` are no-ops, and `npm` fails a set number of times.
-  const runPrepare = (jobName, { failures, resultsDir }) => {
+  // Shared scaffold for executing the real `Install and build PR app` step:
+  // writes the `runuser`/`chown`/`curl` stubs and runs `bash -c` against an
+  // isolated temp dir with `QWEN_SKIP_PREPARE` stripped from the inherited
+  // env so callers supply only their own `corepack`/`npm` stubs and fixtures.
+  const runPrepareScaffold = (jobName, resultsDir, setup) => {
     const script = stepIn(jobName, 'Install and build PR app')
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
-    expect(script).toBeTruthy();
-    const dir = mkdtempSync(join(tmpdir(), 'prepare-retry-'));
+    expect(script, jobName).toBeTruthy();
+    const dir = mkdtempSync(join(tmpdir(), 'prepare-step-'));
     try {
       const work = join(dir, 'work');
-      // Stands in for what a failed attempt leaves behind: the retry must
-      // clear it, since pnpm install (unlike npm ci) keeps node_modules.
-      mkdirSync(join(work, 'node_modules', 'stale'), { recursive: true });
-      const calls = join(dir, 'install-calls');
-      writeFileSync(calls, '');
+      mkdirSync(work, { recursive: true });
       writeFileSync(
         join(dir, 'runuser'),
         [
@@ -11397,6 +11984,48 @@ describe('qwen-triage verify round-3 hardening', () => {
         ].join('\n'),
         { mode: 0o755 },
       );
+      for (const noop of ['chown', 'curl']) {
+        writeFileSync(join(dir, noop), '#!/usr/bin/env bash\nexit 0\n', {
+          mode: 0o755,
+        });
+      }
+      const { extraEnv = {}, readExtra } = setup({ dir, work });
+      const out = join(dir, 'step-output');
+      writeFileSync(out, '');
+      const baseEnv = { ...process.env };
+      delete baseEnv.QWEN_SKIP_PREPARE;
+      const res = spawnSync('bash', ['-c', script], {
+        cwd: work,
+        encoding: 'utf8',
+        env: {
+          ...baseEnv,
+          PATH: `${dir}:${process.env.PATH}`,
+          RUNNER_TEMP: dir,
+          GITHUB_WORKSPACE: work,
+          GITHUB_OUTPUT: out,
+          GITHUB_STEP_SUMMARY: '/dev/null',
+          ...extraEnv,
+        },
+      });
+      return {
+        status: res.status,
+        stderr: res.stderr,
+        output: readFileSync(out, 'utf8'),
+        log: readFileSync(join(dir, resultsDir, 'prepare.log'), 'utf8'),
+        ...(readExtra ? readExtra() : {}),
+      };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  const runPrepare = (jobName, { failures, resultsDir }) =>
+    runPrepareScaffold(jobName, resultsDir, ({ dir, work }) => {
+      // Stands in for what a failed attempt leaves behind: the retry must
+      // clear it, since pnpm install (unlike npm ci) keeps node_modules.
+      mkdirSync(join(work, 'node_modules', 'stale'), { recursive: true });
+      const calls = join(dir, 'install-calls');
+      writeFileSync(calls, '');
       writeFileSync(
         join(dir, 'corepack'),
         [
@@ -11418,41 +12047,19 @@ describe('qwen-triage verify round-3 hardening', () => {
       writeFileSync(join(dir, 'npm'), '#!/usr/bin/env bash\nexit 0\n', {
         mode: 0o755,
       });
-      for (const noop of ['chown', 'curl']) {
-        writeFileSync(join(dir, noop), '#!/usr/bin/env bash\nexit 0\n', {
-          mode: 0o755,
-        });
-      }
-      const out = join(dir, 'step-output');
-      writeFileSync(out, '');
-      const res = spawnSync('bash', ['-c', script], {
-        cwd: work,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          PATH: `${dir}:${process.env.PATH}`,
+      return {
+        extraEnv: {
           INSTALL_CALLS: calls,
           INSTALL_FAILURES: String(failures),
-          RUNNER_TEMP: dir,
-          GITHUB_WORKSPACE: work,
-          GITHUB_OUTPUT: out,
-          GITHUB_STEP_SUMMARY: '/dev/null',
         },
-      });
-      return {
-        status: res.status,
-        stderr: res.stderr,
-        output: readFileSync(out, 'utf8'),
-        attempts: readFileSync(calls, 'utf8').trim()
-          ? readFileSync(calls, 'utf8').trim().split('\n').length
-          : 0,
-        log: readFileSync(join(dir, resultsDir, 'prepare.log'), 'utf8'),
-        staleLeft: existsSync(join(work, 'node_modules', 'stale')),
+        readExtra: () => ({
+          attempts: readFileSync(calls, 'utf8').trim()
+            ? readFileSync(calls, 'utf8').trim().split('\n').length
+            : 0,
+          staleLeft: existsSync(join(work, 'node_modules', 'stale')),
+        }),
       };
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  };
+    });
 
   for (const [jobName, resultsDir] of [
     ['verify', 'verify-results'],
@@ -11501,6 +12108,123 @@ describe('qwen-triage verify round-3 hardening', () => {
     }
   });
 
+  // Skipping scripts/prepare.js during `pnpm install` is load-bearing in BOTH
+  // lanes: without QWEN_SKIP_PREPARE=1, `pnpm install` invokes prepare.js
+  // which runs a full `npm run build` + `npm run bundle`, and then the step
+  // runs a SECOND full `npm run build` (~22-25m observed on hz14-hz16). Worse,
+  // a deterministic compile error fails inside `pnpm install`, triggering the
+  // ETXTBSY retry loop (wiping node_modules and compiling twice) and reporting
+  // `failure_phase=install` instead of `build`.
+  //
+  // The stub mirrors scripts/prepare.js: when `corepack pnpm install` runs
+  // without QWEN_SKIP_PREPARE=1/true, it invokes `npm run build` itself. The
+  // test deliberately does NOT inject QWEN_SKIP_PREPARE into the outer shell,
+  // so both the step `env:` declaration AND the explicit inline assignment on
+  // `pnpm install` are witnessed independently.
+  it('skips prepare build during pnpm install so build runs once and misattribution cannot happen', () => {
+    const parsed = parse(workflow);
+    for (const [jobName, resultsDir] of [
+      ['verify', 'verify-results'],
+      ['tmux-testing', 'tmux-results'],
+    ]) {
+      const prepareStep = parsed.jobs[jobName].steps.find(
+        (s) => s.name === 'Install and build PR app',
+      );
+      expect(prepareStep.env?.QWEN_SKIP_PREPARE, jobName).toBe('1');
+
+      const runWithPrepareModel = ({ buildFail }) => {
+        const res = runPrepareScaffold(jobName, resultsDir, ({ dir }) => {
+          const installLog = join(dir, 'install-calls');
+          const buildLog = join(dir, 'build-calls');
+          writeFileSync(installLog, '');
+          writeFileSync(buildLog, '');
+          writeFileSync(
+            join(dir, 'npm'),
+            [
+              '#!/usr/bin/env bash',
+              'if [ "$1 $2" = "run build" ]; then',
+              '  printf "build\\n" >> "$BUILD_CALLS"',
+              '  if [ "${STUB_BUILD_FAIL:-0}" = "1" ]; then exit 1; fi',
+              'fi',
+              'exit 0',
+            ].join('\n'),
+            { mode: 0o755 },
+          );
+          // Mirrors scripts/prepare.js: runs `npm run build` during install
+          // whenever QWEN_SKIP_PREPARE is not '1' or 'true'.
+          writeFileSync(
+            join(dir, 'corepack'),
+            [
+              '#!/usr/bin/env bash',
+              'if [ "$1 $2" = "pnpm install" ]; then',
+              '  printf "install\\n" >> "$INSTALL_CALLS"',
+              "  skip=\"$(printf '%s' \"${QWEN_SKIP_PREPARE:-}\" | tr '[:upper:]' '[:lower:]')\"",
+              '  if [ "$skip" != "1" ] && [ "$skip" != "true" ]; then',
+              '    npm run build || exit $?',
+              '  fi',
+              'fi',
+              'exit 0',
+            ].join('\n'),
+            { mode: 0o755 },
+          );
+          const count = (p) => {
+            const t = readFileSync(p, 'utf8').trim();
+            return t ? t.split('\n').length : 0;
+          };
+          return {
+            extraEnv: {
+              INSTALL_CALLS: installLog,
+              BUILD_CALLS: buildLog,
+              STUB_BUILD_FAIL: buildFail ? '1' : '0',
+            },
+            readExtra: () => ({
+              installs: count(installLog),
+              builds: count(buildLog),
+            }),
+          };
+        });
+        expect(res.status, `${jobName}: ${res.stderr}`).toBe(0);
+        return res;
+      };
+
+      // Healthy PR: install runs once, build runs ONCE (not twice).
+      const ok = runWithPrepareModel({ buildFail: false });
+      expect(ok.installs, `${jobName} healthy installs`).toBe(1);
+      expect(ok.builds, `${jobName} healthy builds`).toBe(1);
+      expect(ok.output, `${jobName} healthy verdict`).not.toContain('verdict=');
+
+      // Deterministic compile error: must NOT trigger the install retry loop,
+      // must compile only once, and must attribute failure_phase=build.
+      const brokenBuild = runWithPrepareModel({ buildFail: true });
+      expect(brokenBuild.installs, `${jobName} compile-err installs`).toBe(1);
+      expect(brokenBuild.builds, `${jobName} compile-err builds`).toBe(1);
+      expect(brokenBuild.output, `${jobName} compile-err verdict`).toContain(
+        'verdict=fail',
+      );
+      expect(brokenBuild.output, `${jobName} compile-err phase`).toContain(
+        'failure_phase=build',
+      );
+      expect(brokenBuild.output, `${jobName} compile-err phase`).not.toContain(
+        'failure_phase=install',
+      );
+      expect(brokenBuild.log, `${jobName} compile-err log`).not.toContain(
+        'retrying once',
+      );
+    }
+
+    // Skipping prepare also skips `npm run bundle`, so a fresh runner does not
+    // have `dist/cli.js`. The tmux skill must tell agents to run `npm run
+    // bundle` before launching `node dist/cli.js`.
+    const tmuxSkill = readFileSync(
+      '.qwen/skills/tmux-real-user-testing/SKILL.md',
+      'utf8',
+    );
+    const bundleIdx = tmuxSkill.indexOf('npm run bundle');
+    const cliBundleIdx = tmuxSkill.indexOf('node dist/cli.js');
+    expect(bundleIdx).toBeGreaterThan(-1);
+    expect(cliBundleIdx).toBeGreaterThan(bundleIdx);
+  });
+
   // The verify comment's retry clause is rendered for real by the publish
   // fidelity suite. There is no equivalent render harness for the tmux
   // comment, so its copy of the same wiring is pinned structurally: the
@@ -11537,8 +12261,10 @@ describe('qwen-triage verify round-3 hardening', () => {
       'Post verification report comment',
     );
     const skipped = publish.indexOf('"${VERDICT:-}" = "skipped"');
+    // The branch itself, not the probe's checker gate, which reads the
+    // same condition earlier in the step.
     const download = publish.indexOf(
-      '"${DOWNLOAD_OUTCOME:-success}" != "success"',
+      'elif [ "${DOWNLOAD_OUTCOME:-success}" != "success" ]; then',
     );
     expect(skipped).toBeGreaterThan(-1);
     expect(download).toBeGreaterThan(skipped);
@@ -11546,14 +12272,88 @@ describe('qwen-triage verify round-3 hardening', () => {
 
   // A crashed run with no report has nothing to preserve, so it must not
   // claim the substantive marker and displace the previous round's report
-  // as the next round's snapshot.
+  // as the next round's snapshot. The marker is stamped ONCE, in the header,
+  // off the artifact probe — so it also covers a recovered report rendered
+  // by a weak terminal branch, which the old success-only stamp missed.
   it('marks a body substantive only when a report exists', () => {
     const publish = stepIn(
       'publish-verify',
       'Post verification report comment',
     );
     expect(publish).toMatch(
-      /if \[ -n "\$REPORT" \]; then\s+printf '%s\\n' '<!-- qwen-triage:verify-substantive -->'/,
+      /if \[ -n "\$ROUND_REPORT" \]; then\s+printf '%s\\n' "\$SUBSTANTIVE_MARKER" >> "\$BODY_FILE"/,
+    );
+    // The build-failure branch keeps a stamp of its own (an install log is
+    // finding-bearing with no report), but it must be mutually exclusive
+    // with the header probe or the header carries the marker twice.
+    expect(publish).toMatch(
+      /if \[ -z "\$ROUND_REPORT" \]; then\s+printf '%s\\n' '<!-- qwen-triage:verify-substantive -->'\s+fi\s+printf '\\n'/,
+    );
+    // R2-4: one round selection, one verdict reader, one tally rule, one
+    // artifact check. These are duplications, not behaviour differences, so
+    // only a structural pin can hold them: re-running the find yields the
+    // same value and no rendered body would change.
+    expect(publish).toContain('REPORT="$ROUND_REPORT"');
+    expect(
+      publish.split(
+        "find verify-results -mindepth 2 -maxdepth 2 -type f -path '*-verify-*/report.md'",
+      ).length - 1,
+    ).toBe(1);
+    // Exactly one READ of verdict.txt (prose mentions are not reads).
+    expect(publish.split('head -c 4096 "$1/verdict.txt"').length - 1).toBe(1);
+    expect(publish.split('/verdict.txt"').length - 1).toBe(1);
+    expect(publish.split('$ROUND_TALLY_VALID').length - 1).toBe(2); // two uses
+    expect(publish.split('run_artifact_check()').length - 1).toBe(1);
+  });
+
+  // The rationale moved out of the workflow into a sibling design doc to
+  // reclaim size-gate headroom. A pointer that no longer resolves would send
+  // a reader nowhere, so pin every pointer to a real file AND a real section.
+  it('keeps every rationale pointer in the workflow resolvable', () => {
+    const publish = stepIn(
+      'publish-verify',
+      'Post verification report comment',
+    );
+    const refs = [
+      ...publish.matchAll(/(docs\/design\/[0-9a-z-]+\.md) \u00a7(\d+)\./g),
+    ];
+    expect(refs.length).toBeGreaterThan(5);
+    const doc = readFileSync(
+      'docs/design/2026-11-30-verify-publish-report-recovery.md',
+      'utf8',
+    );
+    const zh = readFileSync(
+      'docs/design/2026-11-30-verify-publish-report-recovery.zh-CN.md',
+      'utf8',
+    );
+    for (const [, file, section] of refs) {
+      expect(existsSync(file), file).toBe(true);
+      expect(doc).toContain(`## ${section}.`);
+      expect(zh).toContain(`## ${section}.`);
+    }
+  });
+
+  // R2-3: the header matrix must declare NO_REPORT per row. Deriving the
+  // input from the expected header lets a wrong expectation delete the
+  // report and pass instead of going red.
+  it('never derives a fixture input from its own expectation', () => {
+    const src = readFileSync(
+      'scripts/tests/qwen-triage-workflow.test.js',
+      'utf8',
+    );
+    // Whole file, not a slice: a derivation could equally live in the
+    // publish()/run() fixture helpers, which sit outside the matrix. The
+    // joined literal appears nowhere in this source, so it cannot self-match.
+    expect(src).not.toContain(['wants', 'Substantive'].join(''));
+    expect(src).not.toMatch(/NO_REPORT:\s*header\b/);
+    const matrix = src.slice(
+      src.indexOf("it('opens every terminal body with its header'"),
+      src.indexOf("it('marks a body substantive only when a report exists'"),
+    );
+    // The report-present flaky download row is the one the derived helper hid.
+    expect(matrix).toContain("'result artifact unavailable',");
+    expect(matrix).toMatch(
+      /flakyStrong,\s*\{ DOWNLOAD_OUTCOME: 'failure', FLAKE_VERDICT: 'flaky' \}/,
     );
   });
 });
@@ -12319,6 +13119,43 @@ describe('qwen-triage pnpm store producer', () => {
       );
     }
   });
+
+  it('re-seeds on a schedule and skips install/save when the cache entry is still present', () => {
+    const parsed = parse(cacheProducerWorkflow);
+    expect(parsed.on.schedule).toEqual([{ cron: '17 */6 * * *' }]);
+    expect(parsed.concurrency?.group).toBe('pnpm-store-producer');
+    expect(parsed.concurrency?.['cancel-in-progress']).toBe(false);
+
+    const steps = parsed.jobs.save.steps;
+    const lookupIdx = steps.findIndex((s) => s.id === 'lookup');
+    const populateIdx = steps.findIndex(
+      (s) => s.name === 'Populate pnpm store',
+    );
+    const saveIdx = steps.findIndex((s) =>
+      s.uses?.startsWith('actions/cache/save@'),
+    );
+    expect(lookupIdx).toBeGreaterThan(-1);
+    expect(lookupIdx).toBeLessThan(populateIdx);
+    const lookup = steps[lookupIdx];
+    const save = steps[saveIdx];
+    expect(lookup.uses).toBe(
+      'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
+    );
+    expect(lookup['continue-on-error']).toBe(true);
+    expect(lookup.with['lookup-only']).toBe(true);
+    expect(lookup.with.path).toBe(save.with.path);
+    expect(lookup.with.key).toBe(save.with.key);
+    for (const name of [
+      'Isolate the corepack cache',
+      'Populate pnpm store',
+      'Save pnpm store',
+    ]) {
+      const stepDef = steps.find((s) => s.name === name);
+      expect(stepDef?.if, name).toBe(
+        "steps.lookup.outputs.cache-hit != 'true'",
+      );
+    }
+  });
 });
 
 describe('qwen-triage verify Java toolchain', () => {
@@ -12574,11 +13411,214 @@ describe('qwen-triage verify Java toolchain', () => {
     expect(verifySkill).not.toContain('ships no JDK');
   });
 
-  it('keeps ten minutes of headroom above the java-inclusive worst case', () => {
+  it('keeps ten minutes of headroom above the java- and webkit-inclusive worst case', () => {
     const verify = job('verify');
-    expect(verify).toContain('213 leaves 10m of headroom');
-    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('213');
+    expect(verify).toContain('223 leaves 10m of headroom');
+    expect(verify.match(/^ {4}timeout-minutes: (\d+)/m)?.[1]).toBe('223');
   });
+});
+
+describe('verify lane path-gated WebKit', () => {
+  it('classifies packages/web-shell/ paths in Resolve PR and snapshot metadata', () => {
+    const resolve = stepIn('verify', 'Resolve PR and snapshot metadata');
+    expect(resolve).toContain(
+      'if grep -qE \'^packages/web-shell/\' <<< "$files"; then',
+    );
+    expect(resolve).toContain('echo "web_shell=true" >> "$GITHUB_OUTPUT"');
+
+    // Run the exact path regex against touching and non-touching paths.
+    const matches = (files) => {
+      const out = execFileSync(
+        'bash',
+        [
+          '-c',
+          'if grep -qE \'^packages/web-shell/\' <<< "$FILES"; then echo yes; else echo no; fi',
+        ],
+        {
+          env: { PATH: process.env.PATH, FILES: files.join('\n') },
+          encoding: 'utf8',
+        },
+      );
+      return out.trim() === 'yes';
+    };
+    expect(matches(['packages/web-shell/client/App.tsx'])).toBe(true);
+    expect(
+      matches(['packages/cli/src/index.ts', 'packages/web-shell/package.json']),
+    ).toBe(true);
+    expect(matches(['packages/cli/src/index.ts'])).toBe(false);
+    expect(matches(['docs/packages/web-shell/guide.md'])).toBe(false);
+  });
+
+  it('installs WebKit system deps separately from Chromium and clears stale pool markers', () => {
+    const doc = parse(workflow);
+    const toolsStep = doc.jobs.verify.steps.find(
+      (s) => s.name === 'Install verify runner tools',
+    );
+    expect(toolsStep?.env?.WEB_SHELL).toBe('${{ steps.pr.outputs.web_shell }}');
+
+    const tools = toolsStep.run;
+    // Chromium install stays separate so a WebKit apt failure cannot degrade Chromium.
+    expect(tools).toMatch(/playwright install-deps chromium\b(?!.*webkit)/);
+    expect(tools).not.toContain('install --with-deps');
+    expect(tools).not.toMatch(/playwright@[\d.]/);
+
+    // Stale root-only /opt marker dir must be cleared and recreated 0700
+    // BEFORE the WEB_SHELL guard so node (uid 1000) cannot plant/symlink-swap
+    // markers in $RUNNER_TEMP and warm containers cannot inherit stale state.
+    const clearIdx = tools.indexOf('rm -rf /opt/verify-webkit');
+    const mkdirIdx = tools.indexOf(
+      'install -d -m 0700 -o root -g root /opt/verify-webkit',
+    );
+    const guardIdx = tools.indexOf('if [ "${WEB_SHELL:-}" = \'true\' ]; then');
+    expect(clearIdx).toBeGreaterThan(-1);
+    expect(mkdirIdx).toBeGreaterThan(clearIdx);
+    expect(guardIdx).toBeGreaterThan(mkdirIdx);
+
+    const webkitBlock = tools.slice(guardIdx);
+    expect(webkitBlock).toContain(
+      'timeout -k 30 300 npx --yes playwright install-deps webkit',
+    );
+    expect(webkitBlock).toContain("printf 'ok' > /opt/verify-webkit/deps-ok");
+    expect(webkitBlock).toContain(
+      '::warning::WebKit system deps install failed',
+    );
+    expect(webkitBlock).not.toContain('exit 1');
+  });
+
+  it('clears stale WebKit path marker, downloads WebKit unprivileged, and hands QWEN_VERIFY_WEBKIT to the agent', () => {
+    const prepare = stepIn('verify', 'Install and build PR app');
+    expect(prepare).toContain('rm -f /opt/verify-webkit/browser-path');
+
+    const doc = parse(workflow);
+    const browserStep = doc.jobs.verify.steps.find(
+      (s) => s.name === 'Install evidence browser',
+    );
+    expect(browserStep?.env?.WEB_SHELL).toBe(
+      '${{ steps.pr.outputs.web_shell }}',
+    );
+    expect(browserStep?.env?.GITHUB_TOKEN).toBe('');
+    expect(browserStep?.env?.GH_TOKEN).toBe('');
+
+    const browser = browserStep.run;
+    // R1-6: WebKit must sit at top level (0-space indent in parsed run block,
+    // 10-space indent in raw YAML) AFTER the Chromium if/fi closes, never
+    // nested inside Chromium's success branch.
+    const chromiumFiIdx = browser.indexOf('\nfi\n');
+    const guardMatch = /^if \[ "\$\{WEB_SHELL:-\}" = 'true' \]; then$/m.exec(
+      browser,
+    );
+    expect(chromiumFiIdx).toBeGreaterThan(-1);
+    expect(guardMatch).not.toBeNull();
+    expect(guardMatch.index).toBeGreaterThan(chromiumFiIdx);
+    const rawBrowserStep = stepIn('verify', 'Install evidence browser');
+    expect(rawBrowserStep).toMatch(
+      /\n {10}if \[ "\$\{WEB_SHELL:-\}" = 'true' \]; then/,
+    );
+
+    const chromiumBlock = browser.slice(0, guardMatch.index);
+    const webkitBlock = browser.slice(guardMatch.index);
+
+    // R1-5: Both Chromium and WebKit downloads must independently pass
+    // PLAYWRIGHT_BROWSERS_PATH="$PW_PATH" so deleting either copy fails.
+    expect(chromiumBlock).toContain('PLAYWRIGHT_BROWSERS_PATH="$PW_PATH" \\');
+    expect(webkitBlock).toContain('PLAYWRIGHT_BROWSERS_PATH="$PW_PATH" \\');
+    expect(browser.match(/PLAYWRIGHT_BROWSERS_PATH="\$PW_PATH"/g)).toHaveLength(
+      2,
+    );
+
+    // Resolves playwright through packages/web-shell's @playwright/test pin,
+    // keeps resolver stderr visible (R1-7), verifies the resolved path is a
+    // real file, runs unprivileged as node with GitHub/Actions credentials
+    // stripped, stores control markers under root-only /opt/verify-webkit,
+    // splits diagnostics for deps / resolution / download failures, and
+    // never fails the job.
+    expect(webkitBlock).toContain(
+      "require.resolve('@playwright/test/package.json', { paths: ['./packages/web-shell'] })",
+    );
+    expect(webkitBlock).toContain("require.resolve('playwright/package.json'");
+    expect(webkitBlock).not.toContain('2>/dev/null');
+    expect(webkitBlock).toContain(
+      'if [ -z "$PW_WEBKIT_CLI" ] || [ ! -f "$PW_WEBKIT_CLI" ]; then',
+    );
+    expect(webkitBlock).toContain('runuser -u node -- env');
+    for (const stripped of [
+      '-u GITHUB_OUTPUT',
+      '-u GITHUB_STATE',
+      '-u GITHUB_ENV',
+      '-u GITHUB_PATH',
+      '-u GITHUB_STEP_SUMMARY',
+      '-u ACTIONS_RUNTIME_TOKEN',
+      '-u ACTIONS_RUNTIME_URL',
+      '-u ACTIONS_CACHE_URL',
+      '-u GITHUB_TOKEN',
+      '-u GH_TOKEN',
+    ]) {
+      expect(webkitBlock).toContain(stripped);
+    }
+    expect(webkitBlock).toContain('timeout -k 30 300 runuser -u node');
+    expect(webkitBlock).toContain('node "$PW_WEBKIT_CLI" install webkit');
+    const depsGate = webkitBlock.indexOf(
+      'if [ ! -f /opt/verify-webkit/deps-ok ]; then',
+    );
+    const depsWarn = webkitBlock.indexOf(
+      '::warning::WebKit unavailable (system deps install did not succeed)',
+    );
+    const resolveWarn = webkitBlock.indexOf(
+      "::warning::WebKit unavailable (could not resolve playwright through packages/web-shell's @playwright/test)",
+    );
+    const markerWrite = webkitBlock.indexOf(
+      'printf \'%s\' "$PW_PATH" > /opt/verify-webkit/browser-path',
+    );
+    const downloadWarn = webkitBlock.indexOf(
+      '::warning::WebKit unavailable (browser download failed)',
+    );
+    expect(depsGate).toBeGreaterThan(-1);
+    expect(depsWarn).toBeGreaterThan(depsGate);
+    expect(resolveWarn).toBeGreaterThan(depsWarn);
+    expect(markerWrite).toBeGreaterThan(resolveWarn);
+    expect(downloadWarn).toBeGreaterThan(markerWrite);
+    expect(webkitBlock).not.toContain('exit 1');
+
+    // Run verification agent passes PLAYWRIGHT_BROWSERS_PATH + QWEN_VERIFY_WEBKIT=1
+    // in its own guard from root-only /opt/verify-webkit/browser-path
+    // (independent of Chromium success), and tmux-testing does not.
+    const runStep = stepIn('verify', 'Run verification agent');
+    const chromiumIf = runStep.indexOf('verify-chromium-path');
+    const webkitIf = runStep.indexOf('/opt/verify-webkit/browser-path');
+    expect(webkitIf).toBeGreaterThan(chromiumIf);
+    const webkitEnvBlock = runStep.slice(
+      webkitIf,
+      runStep.indexOf('fi', webkitIf) + 2,
+    );
+    expect(webkitEnvBlock).toContain('PLAYWRIGHT_BROWSERS_PATH=$WEBKIT_PATH');
+    expect(webkitEnvBlock).toContain('QWEN_VERIFY_WEBKIT=1');
+    expect(stepIn('tmux-testing', 'Run tmux real-user testing')).not.toContain(
+      'QWEN_VERIFY_WEBKIT',
+    );
+  });
+
+  // R1-7: Executable counterpart to the Chromium CLI resolution test — runs
+  // the workflow's exact nested @playwright/test -> playwright resolution
+  // against the installed tree so a dependency or layout change fails loudly.
+  const resolveWebShellCli =
+    "require('path').join(require('path').dirname(" +
+    "require.resolve('playwright/package.json', { paths: [" +
+    "require('path').dirname(require.resolve('@playwright/test/package.json', { paths: ['./packages/web-shell'] }))" +
+    "] })), 'cli.js')";
+  it.skipIf(spawnSync('node', ['-p', resolveWebShellCli]).status !== 0)(
+    'resolves the web-shell Playwright cli.js to a real file',
+    () => {
+      const browser = stepIn('verify', 'Install evidence browser');
+      expect(browser).toContain(resolveWebShellCli);
+      const cli = spawnSync('node', ['-p', resolveWebShellCli], {
+        encoding: 'utf8',
+      });
+      expect(cli.status).toBe(0);
+      const resolvedPath = cli.stdout.trim();
+      expect(resolvedPath).toMatch(/cli\.js$/);
+      expect(existsSync(resolvedPath)).toBe(true);
+    },
+  );
 });
 
 describe('qwen-triage build-process guard', () => {
@@ -13358,6 +14398,7 @@ describe('qwen-triage automatic verify on push', () => {
           'case "$*" in',
           '  *"--json state,isDraft,mergeable"*)',
           '    printf \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s"}\\n\' "$STUB_HEAD" ;;',
+          '  *"--json state --jq .state") echo OPEN ;;',
           '  *pulls/*/files*) echo packages/core/src/x.ts ;;',
           '  *"--json number,title"*)',
           '    printf \'{"headRefOid":"%s","author":{"login":"maintainer"}}\' "$STUB_HEAD" ;;',
@@ -14039,6 +15080,7 @@ describe('qwen-triage automatic verify on push', () => {
           '    printf \'%s\\n\' "${STUB_PERM:-write}"; exit 0 ;;',
           '  *"--json state,isDraft,mergeable"*)',
           '    printf \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s"}\\n\' "$STUB_HEAD"; exit 0 ;;',
+          '  *"--json state --jq .state") echo OPEN; exit 0 ;;',
           '  *pulls/*/files*) echo packages/core/src/x.ts; exit 0 ;;',
           '  *"--json number,title"*)',
           '    printf \'{"headRefOid":"%s","author":{"login":"maintainer"}}\' "$STUB_HEAD"; exit 0 ;;',
@@ -14199,5 +15241,723 @@ describe('qwen-triage automatic verify on push', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // Pre-screening docs/assets-only PRs inside `authorize` avoids spawning a
+  // verify container + ubuntu-latest publish-verify job just to exit silently.
+  // Its regexes must stay byte-identical to verify's Resolve PR step, and any
+  // API error or 3,000-file truncation must fail open to the verify lane.
+  it('pre-screens docs-only PRs in authorize with rules identical to Resolve PR', () => {
+    const authScript = step('Check principal write permission')
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+      .match(/run: \|-\n([\s\S]*)$/)?.[1]
+      .replace(/^ {10}/gm, '');
+    expect(authScript && resolveScript).toBeTruthy();
+
+    // Pin rule parity between authorize and verify/Resolve PR.
+    const extractRules = (src) => ({
+      behavioral: src.match(/grep -qE '([^']+)'/)?.[1],
+      inert: src.match(/grep -qvE '([^']+)'/)?.[1],
+    });
+    const authRules = extractRules(authScript);
+    const resolveRules = extractRules(resolveScript);
+    expect(authRules.behavioral).toBeTruthy();
+    expect(authRules.inert).toBeTruthy();
+    expect(authRules).toEqual(resolveRules);
+    // Bound the optional pre-screen well below authorize's 5-minute job timeout.
+    expect(authScript).toContain(
+      'timeout --kill-after=5s "${DOCS_PRESCREEN_TIMEOUT:-30s}" gh api',
+    );
+    // The listing must stay complete: a capped list must never decide.
+    expect(authScript).toContain('/files" --paginate');
+
+    const dir = mkdtempSync(join(tmpdir(), 'verify-auth-docs-'));
+    try {
+      // Fallback `timeout` shim appended to the END of PATH so Linux CI uses
+      // real GNU timeout while macOS dev runs still exercise timeout kill -> 124.
+      const shimDir = join(dir, 'shim');
+      mkdirSync(shimDir, { recursive: true });
+      writeFileSync(
+        join(shimDir, 'timeout'),
+        [
+          `#!${process.execPath}`,
+          "const { spawn } = require('node:child_process');",
+          'const args = process.argv.slice(2);',
+          'let i = 0;',
+          "while (i < args.length && args[i].startsWith('-')) {",
+          "  if (args[i] === '-k' || args[i] === '--kill-after') i += 2;",
+          '  else i += 1;',
+          '}',
+          'const raw = args[i++] || "30s";',
+          'const m = /^(\\d+(?:\\.\\d+)?)(s|m)?$/.exec(raw);',
+          'const ms = m ? Number(m[1]) * (m[2] === "m" ? 60000 : 1000) : 30000;',
+          'const child = spawn(args[i], args.slice(i + 1), { stdio: "inherit", detached: true });',
+          'let timedOut = false;',
+          'const timer = setTimeout(() => {',
+          '  timedOut = true;',
+          '  try { process.kill(-child.pid, "SIGKILL"); } catch {}',
+          '}, ms);',
+          'child.on("exit", (code) => {',
+          '  clearTimeout(timer);',
+          '  process.exit(timedOut ? 124 : (code ?? 1));',
+          '});',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+
+      const filesOut = join(dir, 'files.txt');
+      writeFileSync(
+        join(dir, 'gh'),
+        [
+          '#!/usr/bin/env bash',
+          'case "$*" in',
+          '  *collaborators/*) echo write; exit 0 ;;',
+          '  *pulls/*/files*)',
+          '    if [ -n "${STUB_FILES_SLEEP:-}" ]; then sleep "$STUB_FILES_SLEEP"; fi',
+          '    if [ -n "${STUB_FILES_FAIL:-}" ]; then exit 1; fi',
+          // Page-aware: without --paginate GitHub serves 30 entries per page,
+          // so a docs-heavy PR whose code file sorts later reads page 1 only.
+          '    case "$*" in',
+          '      *--paginate*) cat "$FILES_OUT" ;;',
+          '      *) jq -c ".[0:30]" "$FILES_OUT" ;;',
+          '    esac',
+          '    exit 0 ;;',
+          'esac',
+          'exit 0',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      let n = 0;
+      const toEntries = (files) =>
+        files.map((f) => (typeof f === 'string' ? { filename: f } : f));
+      const run = (files, env = {}) => {
+        const temp = join(dir, `t${n}`);
+        const out = join(dir, `out-${n}`);
+        mkdirSync(temp, { recursive: true });
+        n += 1;
+        writeFileSync(out, '');
+        writeFileSync(filesOut, JSON.stringify(toEntries(files)));
+        const started = Date.now();
+        const res = spawnSync('bash', ['-c', authScript], {
+          cwd: temp,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${dir}:${process.env.PATH}:${shimDir}`,
+            FILES_OUT: filesOut,
+            GH_TOKEN: 'x',
+            GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+            GITHUB_OUTPUT: out,
+            GITHUB_STEP_SUMMARY: '/dev/null',
+            RUNNER_TEMP: temp,
+            EVENT_NAME: 'pull_request_target',
+            PR_ACTION: 'synchronize',
+            PR_NUMBER: '7',
+            PR_AUTHOR: 'maintainer',
+            PR_DRAFT: 'false',
+            PR_HEAD_REPO: 'QwenLM/qwen-code',
+            IS_PR: 'false',
+            ISSUE_NUMBER: '',
+            ISSUE_AUTHOR: '',
+            COMMENT_USER: '',
+            COMMENT_BODY: '',
+            TMUX_PR: '',
+            VERIFY_ON_PUSH_DISABLED: '',
+            ...env,
+          },
+        });
+        expect(res.status, res.stderr).toBe(0);
+        const lines = readFileSync(out, 'utf8').trim().split('\n');
+        const val = (k) =>
+          lines
+            .filter((l) => l.startsWith(`${k}=`))
+            .pop()
+            ?.slice(k.length + 1) ?? '';
+        return {
+          shouldRun: val('should_run'),
+          lane: val('verify_lane'),
+          trust: val('verify_trust'),
+          elapsedMs: Date.now() - started,
+        };
+      };
+
+      // Pure docs/assets: skipped on synchronize and opened, without touching
+      // triage's should_run=true on opened.
+      const docsSync = run(['docs/guide.md', 'README.txt', 'assets/fig.png']);
+      expect(docsSync.lane).toBe('');
+      expect(docsSync.trust).toBe('');
+      expect(docsSync.shouldRun).toBe('false');
+
+      const docsOpened = run(['docs/guide.md'], { PR_ACTION: 'opened' });
+      expect(docsOpened.lane).toBe('');
+      expect(docsOpened.shouldRun).toBe('true');
+
+      // Behavioral markdown/YAML paths, code files, and renames AWAY from
+      // code/workflow paths into `.md` MUST NOT be skipped.
+      for (const list of [
+        ['.qwen/skills/verify-pr/SKILL.md'],
+        ['.github/workflows/ci.yml'],
+        ['scripts/notes.md'],
+        ['docs/a.md', 'packages/core/src/x.ts'],
+        [
+          {
+            filename: 'docs/archived.md',
+            previous_filename: 'packages/core/src/removed.ts',
+          },
+        ],
+        [
+          {
+            filename: 'docs/ci-notes.md',
+            previous_filename: '.github/workflows/old.yml',
+          },
+        ],
+      ]) {
+        const r = run(list);
+        expect(r.lane, JSON.stringify(list)).toBe('true');
+        expect(r.trust, JSON.stringify(list)).toBe('trusted');
+      }
+
+      // API failure, hanging pagination (independent timeout), and GitHub's
+      // 3,000-file truncation all fail open so a code PR is never dropped.
+      expect(run([], { STUB_FILES_FAIL: '1' }).lane).toBe('true');
+      const slow = run(['docs/guide.md'], {
+        DOCS_PRESCREEN_TIMEOUT: '1s',
+        STUB_FILES_SLEEP: '6',
+      });
+      expect(slow.lane).toBe('true');
+      expect(slow.trust).toBe('trusted');
+      expect(slow.elapsedMs).toBeLessThan(4500);
+      const capped = Array.from({ length: 3000 }, (_, i) => `docs/f${i}.md`);
+      expect(run(capped).lane).toBe('true');
+
+      // Page-1-only truncation: 31 docs entries sort before the single code
+      // file, so a listing that drops --paginate reads only docs and would
+      // silently skip verification of a code PR.
+      const docsHeavy = [
+        ...Array.from({ length: 31 }, (_, i) => `docs/d${i}.md`),
+        'packages/core/src/x.ts',
+      ];
+      const heavy = run(docsHeavy);
+      expect(heavy.lane).toBe('true');
+      expect(heavy.trust).toBe('trusted');
+
+      // Manual `@qwen-code /verify` on a docs-only PR is unaffected: an
+      // explicit requester still gets the `not run — n/a` notice.
+      const manualDocs = run(['docs/guide.md'], {
+        EVENT_NAME: 'issue_comment',
+        PR_ACTION: '',
+        PR_AUTHOR: '',
+        PR_HEAD_REPO: '',
+        PR_DRAFT: '',
+        IS_PR: 'true',
+        ISSUE_NUMBER: '7',
+        ISSUE_AUTHOR: 'maintainer',
+        COMMENT_USER: 'maintainer',
+        COMMENT_BODY: '@qwen-code /verify',
+      });
+      expect(manualDocs.shouldRun).toBe('true');
+      expect(manualDocs.lane).toBe('true');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // R1-1: authorizing the rename case in `authorize` is only half the fix —
+  // `Resolve PR` re-decides docs-only, and reading `filename` alone would send
+  // the rename back to n/a AFTER the container and publisher were paid for.
+  // Drives the real resolve script; the stub applies `--jq` for real so the
+  // docs-only branch is genuinely reachable (a stub that ignored --jq would
+  // make every fixture "not docs-only" and the assertion vacuous).
+  it.skipIf(spawnSync('jq', ['--version']).status !== 0)(
+    'keeps a code-to-docs rename out of the n/a branch in Resolve PR',
+    () => {
+      const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+        .match(/run: \|-\n([\s\S]*)$/)?.[1]
+        .replace(/^ {10}/gm, '');
+      expect(resolveScript).toBeTruthy();
+
+      const dir = mkdtempSync(join(tmpdir(), 'verify-resolve-rename-'));
+      try {
+        const filesOut = join(dir, 'files.json');
+        writeFileSync(
+          join(dir, 'gh'),
+          `#!${process.execPath}
+const fs = require('node:fs');
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const all = args.join(' ');
+const emit = (payload) => {
+  const text = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  const i = args.indexOf('--jq');
+  if (i >= 0 && args[i + 1]) {
+    const r = spawnSync('jq', ['-r', args[i + 1]], { input: text, encoding: 'utf8' });
+    if (r.status !== 0) process.exit(1);
+    process.stdout.write(r.stdout);
+    process.exit(0);
+  }
+  console.log(text);
+  process.exit(0);
+};
+if (all.includes('api user')) emit({ login: 'qwen-code-review-bot' });
+if (all.includes('/collaborators/')) emit({ permission: 'write' });
+// Post-registration Dekker re-check: registration is mandatory, so the stub
+// must answer this or every fixture exits on the infrastructure branch.
+if (all.includes('--json state --jq .state')) { console.log('OPEN'); process.exit(0); }
+if (all.includes('/pulls/') && all.includes('/files')) {
+  // Page-aware like the real API: without --paginate only 30 entries arrive,
+  // so a docs-heavy PR whose code file sorts later must still open the lane.
+  const entries = JSON.parse(fs.readFileSync(process.env.FILES_OUT, 'utf8'));
+  emit(args.includes('--paginate') ? entries : entries.slice(0, 30));
+}
+if (all.includes('graphql')) process.exit(1);
+if (all.includes('/comments') && all.includes('--method GET')) emit([]);
+if (all.includes('/issues/7/comments')) process.exit(0);
+if (all.includes('--json state,isDraft,mergeable')) {
+  emit({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE' });
+}
+if (all.includes('--json number,title')) {
+  emit({ number: 7, title: 't', headRefOid: 'c'.repeat(40), author: { login: 'maintainer' } });
+}
+process.exit(0);
+`,
+          { mode: 0o755 },
+        );
+
+        let n = 0;
+        const runResolve = (files) => {
+          const temp = join(dir, `t${n}`);
+          const out = join(dir, `out-${n}`);
+          mkdirSync(join(temp, 'verify-context'), { recursive: true });
+          n += 1;
+          writeFileSync(out, '');
+          writeFileSync(
+            filesOut,
+            JSON.stringify(
+              files.map((f) => (typeof f === 'string' ? { filename: f } : f)),
+            ),
+          );
+          const res = spawnSync('bash', ['-c', resolveScript], {
+            cwd: temp,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              PATH: `${dir}:${process.env.PATH}`,
+              FILES_OUT: filesOut,
+              GH_TOKEN: 'x',
+              GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+              GITHUB_RUN_ID: '1',
+              GITHUB_RUN_ATTEMPT: '1',
+              GITHUB_OUTPUT: out,
+              GITHUB_STEP_SUMMARY: '/dev/null',
+              RUNNER_TEMP: temp,
+              PR_NUMBER: '7',
+              RUN_URL: 'u',
+              VERIFY_TRUST: 'trusted',
+              SPONSORED_OID: '',
+            },
+          });
+          expect(res.status, res.stderr).toBe(0);
+          const outputs = {};
+          for (const l of readFileSync(out, 'utf8').split('\n')) {
+            const i = l.indexOf('=');
+            if (i > 0) outputs[l.slice(0, i)] = l.slice(i + 1);
+          }
+          return outputs;
+        };
+
+        // Positive control: the n/a branch IS reachable for a pure docs PR,
+        // so the rename assertion below cannot pass by never reaching it.
+        const pureDocs = runResolve(['docs/guide.md', 'README.txt']);
+        expect(pureDocs.verdict).toBe('n/a');
+        expect(pureDocs.decision).toBe('na');
+
+        // The rename authorize authorized must NOT come back as n/a.
+        for (const rename of [
+          {
+            filename: 'docs/archived.md',
+            previous_filename: 'packages/core/src/removed.ts',
+          },
+          {
+            filename: 'docs/ci-notes.md',
+            previous_filename: '.github/workflows/old.yml',
+          },
+        ]) {
+          const r = runResolve([rename]);
+          expect(r.verdict, JSON.stringify(rename)).not.toBe('n/a');
+          expect(r.decision, JSON.stringify(rename)).toBe('run');
+        }
+
+        // The java gate stays keyed on the NEW tree: a rename OUT of the
+        // Maven trees must not buy a JDK, a rename INTO them must.
+        const outOfJava = runResolve([
+          {
+            filename: 'docs/a.md',
+            previous_filename: 'packages/sdk-java/src/Main.java',
+          },
+        ]);
+        expect(outOfJava.decision).toBe('run');
+        expect(outOfJava.java).toBeUndefined();
+        const intoJava = runResolve([
+          {
+            filename: 'packages/sdk-java/src/Main.java',
+            previous_filename: 'docs/a.md',
+          },
+        ]);
+        expect(intoJava.java).toBe('true');
+
+        // A capped resolve listing must not decide either: 31 docs entries
+        // sort before the code file, so dropping --paginate here would read
+        // page 1 only and report n/a for a PR that changes production code.
+        const heavy = runResolve([
+          ...Array.from({ length: 31 }, (_, i) => `docs/d${i}.md`),
+          'packages/core/src/x.ts',
+        ]);
+        expect(heavy.decision).toBe('run');
+        expect(heavy.verdict).toBeUndefined();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe('qwen-triage workflow-command containment', () => {
+  // Every agent in this workflow streams its whole transcript to stdout and
+  // the runner scans each line for workflow commands. The legacy `##[cmd]`
+  // form is matched with IndexOf, i.e. ANYWHERE in the line, so a tool result
+  // that merely quotes a file containing one is EXECUTED. Run 46283853224
+  // (PR #18686): the verify agent read qwen-code-pr-review.yml, whose comment
+  // carries a literal `## [add-matcher]${...}`; the runner took the rest of the
+  // JSON line as a matcher path, and `Unable to process command` sets
+  // CommandResult=Failed — the step red despite a 59-minute round that exited
+  // 0 with a merge-ready report, and publish-verify announced "produced no
+  // report". All three lanes read PR-authored files, so all three need the
+  // bracket, not just the one that happened to trip it.
+  //
+  // The marker is ASSEMBLED below rather than written whole, and the prose
+  // above keeps a space after `##`. Both are load-bearing: a round that quotes
+  // this file streams its bytes back into the same scanner, so an unbroken
+  // marker here would make the fix's own test file the next trigger. Run
+  // 46318837199 (PR #18700) red exactly that way on the first revision.
+  const MARKER = '##[' + 'add-matcher]';
+  // Derived from the workflow, not hand-listed: a streaming step added later
+  // must be bracketed too, and a literal list would leave it untested while
+  // this suite still reported green. The slug comes from the mint line, so a
+  // step that streams without minting a token yields a slug that cannot be
+  // found below and reds its own case.
+  // A comment mentioning the flag is not a streaming step. yargs accepts both
+  // `--output-format stream-json` and `--output-format=stream-json`, so a
+  // space-only literal would leave an `=`-spelled lane invisible here.
+  // An ARGUMENT, not prose: the line leads with a long option (the flag may
+  // follow other options on the same line) or carries a qwen invocation. An
+  // `echo "pass --output-format stream-json"` hint leads with `echo`, so it is
+  // not a streaming step and must not be enumerated as one.
+  const isArgumentLine = (l) => {
+    const t = l.trimStart();
+    return !t.startsWith('#') && (t.startsWith('--') || /\bqwen\b/.test(l));
+  };
+  const isStreamingLine = (l) =>
+    isArgumentLine(l) && /--output-format[= ]stream-json/.test(l);
+  const streamsJson = (text) => text.split('\n').some(isStreamingLine);
+  // Independent floor: broader in SPELLING (any argument line carrying the
+  // payload format, however punctuated), not broader in what counts as an
+  // argument — so prose stays excluded on both sides. Counting STEPS with it
+  // keeps a second invocation inside one step from inflating the count, while
+  // a spelling the narrow predicate misses still shows up as a mismatch.
+  const mentionsStreamJson = (text) =>
+    text
+      .split('\n')
+      .some((l) => isArgumentLine(l) && l.includes('stream-json'));
+  const RUN_STEPS = Object.entries(parse(workflow).jobs).flatMap(
+    ([jobName, job]) =>
+      (job.steps ?? [])
+        .filter((s) => typeof s.run === 'string')
+        .map((s) => [jobName, s.name, s.run]),
+  );
+  // One entry per BRACKET, not per step: a step with two invocations must have
+  // both asserted, or a reused token / dropped resume in the second one passes.
+  const LANES = RUN_STEPS.filter(([, , run]) => streamsJson(run)).flatMap(
+    ([jobName, stepName, run]) => {
+      const mint = run.match(/stop_token="qwen-([a-z-]+)-stop-/);
+      const slug = mint ? mint[1] : `unbracketed-${stepName}`;
+      const count = mint
+        ? run.split(`stop_token="qwen-${slug}-stop-`).length - 1
+        : 0;
+      // Zero mints still yields one entry, so the missing anchor reds below.
+      return Array.from({ length: Math.max(count, 1) }, (_, i) => [
+        jobName,
+        stepName,
+        slug,
+        i,
+      ]);
+    },
+  );
+
+  const RESUME = String.raw`          printf '\n::%s::\n' "$stop_token"`;
+  const SET_E = '\n          set -e\n';
+
+  // Verbatim slice of the production bracket: token mint, stop echo, the real
+  // pipeline, the status capture and the resume. Extracted rather than
+  // reimplemented so a reworded or relocated line cannot pass by construction.
+  function bracketSlice(jobName, stepName, lane, index = 0) {
+    const body = stepIn(jobName, stepName);
+    const mint = `          stop_token="qwen-${lane}-stop-`;
+    let start = -1;
+    for (let k = 0; k <= index; k++) {
+      start = body.indexOf(mint, start + 1);
+      if (start < 0) break;
+    }
+    expect(start, `${lane}[${index}]: token mint`).toBeGreaterThan(-1);
+    const resume = body.indexOf(RESUME, start);
+    expect(resume, `${lane}[${index}]: resume`).toBeGreaterThan(start);
+    const end = body.indexOf(SET_E, resume);
+    expect(end, `${lane}[${index}]: set -e after resume`).toBeGreaterThan(
+      resume,
+    );
+    return body.slice(start, end + SET_E.length).replace(/^ {10}/gm, '');
+  }
+
+  // bracketOf is shared with the review suite via workflow-helpers.js, so the
+  // whole-line resume rule is asserted from one copy.
+
+  function runBracket(jobName, stepName, lane, index = 0, opts = {}) {
+    const slice = bracketSlice(jobName, stepName, lane, index);
+    const dir = mkdtempSync(join(tmpdir(), `triage-stopcmd-${lane}-`));
+    try {
+      const bin = join(dir, 'bin');
+      const temp = join(dir, 'temp');
+      mkdirSync(bin);
+      mkdirSync(temp);
+      const writeExe = (name, lines) => {
+        const p = join(bin, name);
+        writeFileSync(p, lines.join('\n') + '\n');
+        chmodSync(p, 0o755);
+      };
+      // GNU timeout's two leading operands, then the command; runuser's
+      // `-u node --`. Everything after them (env -i, the agent, tee) is real.
+      writeExe('timeout', ['#!/bin/bash', 'shift 2', 'exec "$@"']);
+      writeExe('runuser', ['#!/bin/bash', 'shift 3', 'exec "$@"']);
+      writeExe('qwen', [
+        '#!/bin/bash',
+        // A tool result quoting a file that contains a workflow command.
+        `printf '%s\\n' '{"type":"user","content":"core.info(\`${MARKER}\${x}\`)"}'`,
+        'if [ "${QWEN_STUB_PARTIAL:-0}" = 1 ]; then',
+        // SIGKILL mid-write: no trailing newline on the last line.
+        '  printf \'%s\' \'{"type":"result","partial":"91- trunc\'',
+        'else',
+        '  printf \'%s\\n\' \'{"type":"result","subtype":"success"}\'',
+        'fi',
+        'exit "${QWEN_STUB_RC:-0}"',
+      ]);
+      const stubPath = `${bin}:/usr/bin:/bin`;
+      const driver = [
+        // Same flags the three production steps open with.
+        'set -euo pipefail',
+        `export PATH="${stubPath}"`,
+        'RUNNER_TEMP="$1"',
+        'AGENT_BUDGET_M=120',
+        'NUMBER=1',
+        'PR_NUMBER=1',
+        'REPOSITORY=o/r',
+        // The verify lane's --append-system-prompt expands it; under `set -u`
+        // an unset one aborts the pipeline before the agent ever runs.
+        'VERIFY_SCRATCH="$RUNNER_TEMP/qwen-verify-scratch.TEST1234"',
+        'mkdir -p "$RUNNER_TEMP/triage-results" "$RUNNER_TEMP/tmux-results" "$RUNNER_TEMP/verify-results"',
+        `QWEN_ENV=("PATH=${stubPath}" "QWEN_STUB_RC=${opts.rc ?? 0}" "QWEN_STUB_PARTIAL=${opts.partial ? 1 : 0}")`,
+        'QWEN_CMD=(qwen)',
+        slice,
+        'echo "captured=$EXIT_CODE"',
+      ].join('\n');
+      const r = spawnSync('bash', ['-c', driver, '_', temp], {
+        encoding: 'utf8',
+        timeout: 60000,
+      });
+      return { raw: r.stdout ?? '' };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it.each(LANES)(
+    '%s brackets a quoted workflow command so it stays inert',
+    (jobName, stepName, lane, index) => {
+      const r = runBracket(jobName, stepName, lane, index);
+      expect(r.raw).toContain('captured=0');
+
+      const { token, stopAt, resumeAt } = bracketOf(r.raw);
+      expect(token, lane).toBeTruthy();
+      // A fixed token could be resumed by anything the agent chose to print.
+      expect(token).not.toBe('stop-commands');
+      expect(token.length).toBeGreaterThan(16);
+
+      // The dangerous line must land strictly INSIDE the bracket.
+      const injected = r.raw.indexOf(MARKER);
+      expect(injected).toBeGreaterThan(stopAt);
+      expect(resumeAt).toBeGreaterThan(injected);
+    },
+  );
+
+  it.each(LANES)(
+    '%s resumes on its own line when the agent is killed mid-write',
+    (jobName, stepName, lane, index) => {
+      // `--kill-after` SIGKILLs the agent, so its last stream-json line can
+      // reach stdout without a trailing newline. An `echo`d resume would be
+      // appended to that fragment, where the runner never sees it at a line
+      // start: parsing stays off for the rest of the job, losing every later
+      // ::error:: and ::warning:: on the exact path the guard exists for.
+      const r = runBracket(jobName, stepName, lane, index, {
+        rc: 137,
+        partial: true,
+      });
+      const { token, lines } = bracketOf(r.raw);
+      expect(token, lane).toBeTruthy();
+      // The agent's truncated line really is truncated, or this proves nothing.
+      expect(lines.some((l) => l.endsWith('"91- trunc'))).toBe(true);
+      expect(lines).toContain(`::${token}::`);
+    },
+  );
+
+  it.each(LANES)(
+    '%s resumes and still reports the agent status on a non-zero exit',
+    (jobName, stepName, lane, index) => {
+      // printf clobbers PIPESTATUS. A resume moved ahead of the capture would
+      // read its own status and report every timeout or crash as a clean run,
+      // so the failure paths are asserted on the CAPTURED code, not just on
+      // the presence of a resume line.
+      for (const rc of [42, 124]) {
+        const r = runBracket(jobName, stepName, lane, index, { rc });
+        expect(r.raw, `${lane} rc=${rc}`).toContain(`captured=${rc}`);
+        const { token, resumeAt } = bracketOf(r.raw);
+        expect(token, `${lane} rc=${rc}`).toBeTruthy();
+        expect(resumeAt, `${lane} rc=${rc}`).toBeGreaterThan(-1);
+      }
+    },
+  );
+
+  it.each(LANES)(
+    '%s mints a different token on every invocation',
+    (jobName, stepName, lane, index) => {
+      // A constant token is one the transcript has already had the chance to
+      // print, which would let the agent resume parsing mid-round. Two runs
+      // of the same lane are compared because a single run cannot tell a
+      // minted token from a hardcoded one that merely looks random.
+      const a = bracketOf(runBracket(jobName, stepName, lane, index).raw).token;
+      const b = bracketOf(runBracket(jobName, stepName, lane, index).raw).token;
+      expect(a, lane).toBeTruthy();
+      expect(b, lane).toBeTruthy();
+      expect(a).not.toBe(b);
+    },
+  );
+
+  it.each(LANES)(
+    '%s mints the token before the agent and resumes after the capture',
+    (jobName, stepName, lane, index) => {
+      // Pinned on the source as well: the ordering symptom is a silent
+      // misclassification, and indexOf returns -1 for a deleted or reworded
+      // anchor, which satisfies every ordering comparison below.
+      const body = stepIn(jobName, stepName);
+      const mint = `stop_token="qwen-${lane}-stop-`;
+      let stop = -1;
+      for (let k = 0; k <= index; k++) {
+        stop = body.indexOf(mint, stop + 1);
+        if (stop < 0) break;
+      }
+      // Each anchor is sought AFTER the previous one, so a second bracket in
+      // the same step is ordered on its own lines rather than the first one's.
+      const after = (needle, from) =>
+        from < 0 ? -1 : body.indexOf(needle, from);
+      const echo = after('echo "::stop-commands::${stop_token}"', stop);
+      const agent = after('--output-format', echo);
+      const capture =
+        lane === 'verify'
+          ? after('PIPE_STATUS=("${PIPESTATUS[@]}")', agent)
+          : after('EXIT_CODE=${PIPESTATUS[0]}', agent);
+      const resume = after(RESUME, capture);
+      for (const [name, at] of Object.entries({
+        stop,
+        echo,
+        agent,
+        capture,
+        resume,
+      })) {
+        expect(at, `${lane}: ${name}`).toBeGreaterThan(-1);
+      }
+      expect(stop).toBeLessThan(echo);
+      expect(echo).toBeLessThan(agent);
+      expect(resume).toBeGreaterThan(capture);
+    },
+  );
+
+  it('enumerates every streaming step and covers each of its brackets', () => {
+    // The floor must NOT reuse the walk's predicate, or both sides miss the
+    // same spelling and the check is vacuous. This net is deliberately broader
+    // (any non-comment `stream-json` mention) and counted in STEPS, not lines:
+    // per-step counting keeps a second invocation inside one step from
+    // inflating it, while a spelling the narrow walk misses still reds here.
+    const broad = RUN_STEPS.filter(([, , run]) => mentionsStreamJson(run));
+    const narrow = RUN_STEPS.filter(([, , run]) => streamsJson(run));
+    expect(broad.length, 'a streaming spelling the walk misses').toBe(
+      narrow.length,
+    );
+    expect(narrow.length).toBeGreaterThanOrEqual(3);
+    // `run` is the parsed block scalar, so its common indentation is stripped;
+    // match the resume without the raw-text leading spaces.
+    const resumeAnchor = RESUME.trimStart();
+    for (const [jobName, stepName, run] of narrow) {
+      const label = `${jobName} / ${stepName}`;
+      const mint = run.match(/stop_token="qwen-([a-z-]+)-stop-/);
+      expect(mint, `${label} mints no token`).not.toBe(null);
+      const slug = mint[1];
+      const mints = run.split(`stop_token="qwen-${slug}-stop-`).length - 1;
+      const resumes = run.split(resumeAnchor).length - 1;
+      expect(mints, `${label} mints`).toBeGreaterThan(0);
+      expect(resumes, `${label} resumes per mint`).toBe(mints);
+      // Every bracket must get its own it.each entry, not just the first.
+      const covered = LANES.filter(
+        ([j, s]) => j === jobName && s === stepName,
+      ).length;
+      expect(covered, `${label} brackets covered`).toBe(mints);
+    }
+  });
+
+  it('keeps the unbroken legacy marker out of the workflow and this file', () => {
+    // Without this, restoring the marker to a single literal would keep every
+    // other test green while turning these two files back into the trigger:
+    // a round that quotes them streams their bytes into the same scanner, and
+    // the legacy form matches mid-line. Run 46318837199 red that way. Prose
+    // spells the marker with a space; runtime uses assemble it (see MARKER).
+    // The `::cmd::` form is exempt because it needs a line start, which is why
+    // `echo "::error::…"` in the step bodies is harmless when quoted.
+    const registered = [
+      'add-mask',
+      'add-matcher',
+      'add-path',
+      'debug',
+      'echo',
+      'endgroup',
+      'error',
+      'group',
+      'notice',
+      'remove-matcher',
+      'save-state',
+      'set-env',
+      'set-output',
+      'stop-commands',
+      'warning',
+    ];
+    const legacy = new RegExp('##\\[(' + registered.join('|') + ')\\]');
+    for (const path of [
+      '.github/workflows/qwen-triage.yml',
+      'scripts/tests/qwen-triage-workflow.test.js',
+    ]) {
+      const text = readFileSync(path, 'utf8');
+      const hit = text.match(legacy);
+      expect(hit, `${path} carries an executable marker`).toBe(null);
+    }
+    // The assembled form still has to produce the real marker, or the guard
+    // tests above would be asserting against a string nothing ever emits.
+    expect(MARKER).toBe('##[' + 'add-matcher]');
   });
 });
