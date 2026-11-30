@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 /**
  * External-Workspace admission eligibility, split out of the session policy
@@ -19,38 +20,38 @@ final class ExternalWorkspaceSessionPolicies {
     }
 
     /**
-     * Admission-side eligibility read, per profile. Shell answers on its own
-     * flag and its own negotiation, so an operator that qualified files never
-     * gains Shell through this path. The registry predicate throws so execution
-     * paths fail closed; on admission an unreadable or drifted registration is a
-     * permanent record defect, so the caller answers its own 409 instead of the
+     * Admission-side eligibility read through a registry predicate that throws
+     * for an unreadable or drifted registration. On admission that record
+     * defect is permanent, so the caller answers its own 409 instead of the
      * registry's retryable 503.
      */
-    static boolean externalProfileAllowedOrRefuse(JdbcManagedWorkspaceRegistry workspaces,
-            ContextBinding binding, String profile) {
+    private static boolean allowedOrRefuse(BooleanSupplier registryRead) {
         try {
-            return WorkspaceToolProfiles.isExternalShell(profile)
-                    ? workspaces.externalShellAllowed(binding)
-                    : workspaces.externalFilesAllowed(binding);
+            return registryRead.getAsBoolean();
         } catch (RuntimeBrokerException unreadable) {
             return false;
         }
     }
 
     /**
+     * Admission-side eligibility read, per profile. Shell answers on its own
+     * flag and its own negotiation, so an operator that qualified files never
+     * gains Shell through this path.
+     */
+    static boolean externalProfileAllowedOrRefuse(JdbcManagedWorkspaceRegistry workspaces,
+            ContextBinding binding, String profile) {
+        return allowedOrRefuse(WorkspaceToolProfiles.isExternalShell(profile)
+                ? () -> workspaces.externalShellAllowed(binding)
+                : () -> workspaces.externalFilesAllowed(binding));
+    }
+
+    /**
      * Workspace resolution precedes the profile choice, so it admits either
-     * negotiated external profile. The registry predicate throws so execution
-     * paths fail closed; on admission an unreadable or drifted registration is
-     * a permanent record defect, so the caller answers its own 409 instead of
-     * the registry's retryable 503.
+     * negotiated external profile.
      */
     static boolean externalExecutionAllowedOrRefuse(JdbcManagedWorkspaceRegistry workspaces,
             ContextBinding binding) {
-        try {
-            return workspaces.externalExecutionAllowed(binding);
-        } catch (RuntimeBrokerException unreadable) {
-            return false;
-        }
+        return allowedOrRefuse(() -> workspaces.externalExecutionAllowed(binding));
     }
 
     /**
@@ -65,7 +66,7 @@ final class ExternalWorkspaceSessionPolicies {
         AgentSessionPolicies.AgentPin effective = resolvedPin;
         if (external && (WorkspaceToolProfiles.SHELL.equals(command.requestedToolProfile())
                 || command.requestedToolProfile() == null && workspaces.externalExtensionsAvailable())) {
-            if (!workspaces.externalExtensionsAllowed(binding) || !"qwen-code".equals(command.agentId())
+            if (!allowedOrRefuse(() -> workspaces.externalExtensionsAllowed(binding)) || !"qwen-code".equals(command.agentId())
                     || resolvedPin.digest() != null || !WorkspaceToolProfiles.isPublicShell(resolvedPin.toolProfile())) {
                 throw AgentSessionPolicies.workspaceExecutionUnavailable();
             }
@@ -125,7 +126,7 @@ final class ExternalWorkspaceSessionPolicies {
     static boolean admitsExtensionTurn(JdbcManagedWorkspaceRegistry workspaces, AgentSessionQueries sessions,
             String actorId, SessionRecord session) {
         return WorkspaceToolProfiles.isPublicShell(session.toolProfile())
-                && workspaces.externalExtensionsAllowed(session.workspace())
+                && allowedOrRefuse(() -> workspaces.externalExtensionsAllowed(session.workspace()))
                 && "qwen-code".equals(session.agentId()) && session.agentDefinitionDigest() == null
                 && sessions.findChildLineage(session.tenantId(), session.sessionId()) == null
                 && workspaces.accessOf(session.tenantId(), actorId, session.workspace().getWorkspaceId()).canCreate();
@@ -140,7 +141,7 @@ final class ExternalWorkspaceSessionPolicies {
     static boolean refusesApprovalSelection(SessionRecord session,
             JdbcManagedWorkspaceRegistry workspaces, AgentSessionQueries sessionQueries) {
         if (workspaces.isExternal(session.workspace()) && WorkspaceToolProfiles.isPublicShell(session.toolProfile())) {
-            return !workspaces.externalExtensionsAllowed(session.workspace());
+            return !allowedOrRefuse(() -> workspaces.externalExtensionsAllowed(session.workspace()));
         }
         return WorkspaceToolProfiles.isExternal(session.toolProfile())
                 && (!externalProfileAllowedOrRefuse(workspaces, session.workspace(), session.toolProfile())
