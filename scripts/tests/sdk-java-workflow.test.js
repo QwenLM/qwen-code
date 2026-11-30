@@ -1488,7 +1488,7 @@ describe('SDK Java self-hosted workflow guards', () => {
       const referenceSeeds = Object.values(reference.jobs)
         .flatMap((entry) => entry.steps ?? [])
         .filter((candidate) => candidate.run?.includes('maven-cache-seed.sh'));
-      expect(sdkJavaSeeds).toHaveLength(4);
+      expect(sdkJavaSeeds).toHaveLength(6);
       expect(referenceSeeds).toHaveLength(1);
       // The release lane has no write-back and takes no lock; its isolation
       // is the any-depth removal of every in-house tree, so pin it explicitly.
@@ -1541,8 +1541,13 @@ describe('SDK Java self-hosted workflow guards', () => {
         const mvn = lines.findIndex(
           (line, index) => index > mvnAfter && /^\s*mvn /.test(line),
         );
-        expect(mvn, candidate.name).toBeGreaterThan(mvnAfter);
-        const seedLines = lines.slice(seedAt, mvn);
+        // The standalone Hosted seeds stage the job-local repository for a
+        // later step, so they have no Maven run of their own to precede.
+        const seedOnly = mvn === -1;
+        if (!seedOnly) {
+          expect(mvn, candidate.name).toBeGreaterThan(mvnAfter);
+        }
+        const seedLines = lines.slice(seedAt, seedOnly ? undefined : mvn);
         // The release lane's seed sits inside an `if` whose closing `fi`
         // precedes its first Maven run; the slice runs the body alone.
         if (seedLines.at(-1)?.trim() === 'fi') seedLines.pop();
