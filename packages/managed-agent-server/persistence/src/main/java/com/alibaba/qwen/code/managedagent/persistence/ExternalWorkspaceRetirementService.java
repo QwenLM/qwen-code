@@ -237,7 +237,8 @@ public final class ExternalWorkspaceRetirementService {
         for (var member : members) {
             require("PUBLIC".equals(member.get("session_kind"))
                     && List.of("ACTIVE", "CLOSED", "ARCHIVED", "DELETED").contains(member.get("status"))
-                    && List.of("none", WorkspaceToolProfiles.FILES, WorkspaceToolProfiles.EXTERNAL_FILES).contains(member.get("tool_profile"))
+                    && List.of("none", WorkspaceToolProfiles.FILES, WorkspaceToolProfiles.EXTERNAL_FILES,
+                            WorkspaceToolProfiles.EXTERNAL_SHELL).contains(member.get("tool_profile"))
                     && member.get("workspace_generation") instanceof Number generation
                     && generation.longValue() == request.workspaceGeneration()
                     && request.workspaceId().equals(member.get("workspace_storage_id")));
@@ -286,11 +287,13 @@ public final class ExternalWorkspaceRetirementService {
             // JdbcChildResultRelayStore.classify — are exempted only for its own
             // kinds; its live states (creating, binding, watching, delivering,
             // close_debt) keep fencing.
+            // CHANNEL_INGRESS also uses its own terminal outcome, admitted.
             empty("SELECT operation_id FROM ma_operation WHERE tenant_id = ? AND session_id = ?"
                     + " AND state NOT IN ('COMPLETED','FAILED','CANCELLED','SUPERSEDED',"
                     + "'READY','SUCCEEDED','RETURNED','SUPPRESSED','REMOVED')"
                     + " AND NOT (operation_kind IN ('CHILD_SESSION_START','CHILD_SESSION_CLOSE')"
-                    + " AND state IN ('done','orphaned','unknown')) LIMIT 1 FOR UPDATE",
+                    + " AND state IN ('done','orphaned','unknown'))"
+                    + " AND NOT (operation_kind = 'CHANNEL_INGRESS' AND state = 'admitted') LIMIT 1 FOR UPDATE",
                     request.tenantId(), session);
         }
         // 孤立 head 不能当作没有成员；常规 Hosted 写入在同一 placement guard 后串行提交。
@@ -324,7 +327,6 @@ public final class ExternalWorkspaceRetirementService {
                 + " AND binding_state <> 'RELEASED' FOR UPDATE", String.class, request.tenantId(), request.workspaceId());
         require(active.stream().allMatch(id -> id.equals(allowed)));
     }
-
     // The full JDBC row mapping is unnecessary here; the operation columns are
     // exactly what the fenced binding row carries.
     private Instant databaseNow() {

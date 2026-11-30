@@ -82,7 +82,6 @@ import {
   FolderClosedIcon,
   FolderInputIcon,
   GitBranchIcon,
-  GitForkIcon,
   PencilIcon,
   PinIcon,
   Trash2Icon,
@@ -6256,9 +6255,7 @@ export function WebShellSidebar({
         !recent &&
         !renameFormDisabled &&
         editingSessionIdentity === sessionIdentity;
-      const gitIcon = session.worktree ? (
-        <GitForkIcon aria-label={t('sidebar.newWorktreeTask')} />
-      ) : session.branch ? (
+      const gitIcon = session.branch ? (
         <GitBranchIcon aria-label={session.branch.name} />
       ) : null;
       const scheduledTaskMarker = isScheduledTaskSession(session) ? (
