@@ -206,6 +206,7 @@ describe('qwen daemon command', () => {
         '4170',
         '--hostname',
         '127.0.0.1',
+        '--wait',
         '--workspace',
         '/tmp/project-4170',
         '--workspace',
@@ -269,6 +270,7 @@ describe('qwen daemon command', () => {
         '4170',
         '--hostname',
         '127.0.0.1',
+        '--wait',
         '--workspace',
         '/tmp/project-4170',
       ]);
@@ -891,24 +893,6 @@ describe('qwen daemon command', () => {
     ).resolves.toBe('starting');
   });
 
-  it('fails a live child whose /daemon/status never answered', async () => {
-    // The process is up but published a listener that never served: there is
-    // nothing for `start` to report, so it must fail rather than print success.
-    const probe = vi.fn(async () => undefined);
-    const alive = vi.fn(() => true);
-    await expect(
-      awaitDaemonStartupSettled(
-        entry(4170).record,
-        { exitCode: null, signalCode: null },
-        0,
-        1,
-        probe,
-        alive,
-      ),
-    ).resolves.toBe('exited');
-    expect(alive).toHaveBeenCalled();
-  });
-
   it('reports a runtime failure that happens inside the window', async () => {
     const probe = vi
       .fn()
@@ -942,7 +926,6 @@ describe('qwen daemon command', () => {
       'starting',
     );
     expect(classifyDaemonStartupSettlement('unavailable', true)).toBe('exited');
-    expect(classifyDaemonStartupSettlement(undefined, false)).toBe('exited');
     expect(
       classifyDaemonStartupSettlement(
         { status: 'error', issues: ['boom'] },

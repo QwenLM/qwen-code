@@ -45,10 +45,12 @@ const START_POLL_MS = 100;
 const START_READY_TIMEOUT_MS = 30_000;
 const START_READY_POLL_MS = 250;
 // How long a published record must stay live and keep answering
-// /daemon/status before `daemon start` reports success. The deferred bootstrap
-// listens before it builds the runtime, so a runtime startup failure surfaces
-// within milliseconds of the record; the window only has to cover that gap,
-// not the whole runtime boot that `--wait` already owns.
+// /daemon/status before `daemon start` reports success. The record is written
+// from the listener callback, before the deferred runtime graph is built, so a
+// startup failure can arrive shortly after it. The window covers that gap, not
+// the whole runtime boot that `--wait` owns: a healthy start waits it out
+// while the runtime is still booting, and a failure that surfaces after it is
+// not observed without `--wait`.
 const START_SETTLE_TIMEOUT_MS = 3_000;
 const START_SETTLE_POLL_MS = 100;
 
@@ -512,8 +514,7 @@ export async function waitForDaemonReady(
 
 /**
  * Whether a published record belongs to a daemon that is still coming up:
- * - `exited`: the child is gone, its runtime reported an error, or it never
- *   answered /daemon/status within the grace window;
+ * - `exited`: the child is gone, or its runtime reported an error;
  * - `starting`: the daemon answers that its runtime is still coming up, so
  *   `start` keeps its published-record contract and reports success;
  * - `serving`: the runtime is mounted.
@@ -521,13 +522,10 @@ export async function waitForDaemonReady(
 export type DaemonStartupSettlement = 'serving' | 'starting' | 'exited';
 
 export function classifyDaemonStartupSettlement(
-  detail: DaemonDetailSummary | string | undefined,
+  detail: DaemonDetailSummary | string,
   exited: boolean,
 ): DaemonStartupSettlement {
   if (exited) return 'exited';
-  // No summary means the probe itself failed: the listener is up (the record
-  // was published) but nothing answered, so the start cannot be confirmed.
-  if (detail === undefined) return 'exited';
   // A status summary means the listener answered. An `error` summary is the
   // runtime reporting that it failed, which is the failure `start` must not
   // hide; any other summary keeps the published-record contract unless the
@@ -538,10 +536,11 @@ export function classifyDaemonStartupSettlement(
 
 /**
  * Watch a published record for the short grace window: the process must stay
- * up and keep answering /daemon/status. A dead pid fails immediately; a
- * runtime that is still booting when the window closes is reported as
- * `starting` rather than as a failure, and a listener that never answers at all
- * is reported as `exited` because the start cannot be confirmed.
+ * up and keep answering /daemon/status. A dead pid or a runtime error summary
+ * fails immediately; a runtime that is still booting when the window closes is
+ * reported as `starting` rather than as a failure. A probe that cannot read the
+ * summary (including a bearer record without a verified token) also counts as
+ * still starting, so only process liveness applies there.
  */
 export async function awaitDaemonStartupSettled(
   record: DaemonDiscoveryRecord,
@@ -550,7 +549,7 @@ export async function awaitDaemonStartupSettled(
   pollMs: number = START_SETTLE_POLL_MS,
   probe: (
     record: DaemonDiscoveryRecord,
-  ) => Promise<DaemonDetailSummary | string | undefined> = (candidate) =>
+  ) => Promise<DaemonDetailSummary | string> = (candidate) =>
     fetchDaemonDetail(candidate, false),
   alive: (pid: number) => boolean = isProcessAlive,
 ): Promise<DaemonStartupSettlement> {
@@ -1011,6 +1010,21 @@ async function handleStart(argv: StartArgs): Promise<void> {
         : await awaitDaemonStartupSettled(record, child);
     const startupFailed = readyFailed || settled === 'exited';
 
+    if (argv.json === true) {
+      writeStdoutLine(
+        JSON.stringify({
+          pid: record.pid,
+          port: record.port,
+          url: record.url,
+          workspaces: record.workspaces,
+          primaryWorkspace: record.primaryWorkspace,
+          logPath: logPathFor(record),
+        }),
+      );
+    } else if (!startupFailed) {
+      writeStdoutLine(formatDaemonStartSummary(record));
+    }
+
     if (startupFailed) {
       const gone =
         child.exitCode !== null ||
@@ -1031,26 +1045,14 @@ async function handleStart(argv: StartArgs): Promise<void> {
         }
       } else {
         writeStderrLine(
-          `qwen daemon: daemon pid ${record.pid} stopped answering while its runtime failed to start; the daemon did not serve.`,
+          `qwen daemon: daemon pid ${record.pid} reported a runtime startup error; the daemon did not serve.`,
         );
       }
-    } else if (argv.json === true) {
-      writeStdoutLine(
-        JSON.stringify({
-          pid: record.pid,
-          port: record.port,
-          url: record.url,
-          workspaces: record.workspaces,
-          primaryWorkspace: record.primaryWorkspace,
-          logPath: logPathFor(record),
-        }),
-      );
-    } else {
-      writeStdoutLine(formatDaemonStartSummary(record));
     }
 
     if (startupFailed) {
       writeStderrLine(`qwen daemon: startup log: ${startLog}`);
+      await printStartLogTail(startLog);
       process.exitCode = 1;
       return;
     }
@@ -1594,8 +1596,6 @@ export function buildDaemonRestartPlan(
   const stopArgs = [...prefix, 'daemon', 'stop', '--port', String(record.port)];
   if (options.force) stopArgs.push('--force');
 
-  // No --wait: the default start already fails loud on a daemon that dies
-  // during runtime startup, and restart must not block on a full runtime boot.
   const startArgs = [
     ...prefix,
     'daemon',
@@ -1604,6 +1604,7 @@ export function buildDaemonRestartPlan(
     String(record.port),
     '--hostname',
     record.hostname,
+    '--wait',
   ];
   if (record.conversationsDir !== undefined) {
     startArgs.push('--conversations-dir', record.conversationsDir);

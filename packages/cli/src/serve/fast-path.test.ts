@@ -1326,7 +1326,6 @@ describe('serve fast path environment bootstrap', () => {
   it('closes the listener and exits when runtime startup fails after listen', async () => {
     const stderrWrites: string[] = [];
     const close = vi.fn().mockResolvedValue(undefined);
-    const removeDiscoveryRecord = vi.fn();
     vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
       stderrWrites.push(String(chunk));
       return true;
@@ -1341,14 +1340,10 @@ describe('serve fast path environment bootstrap', () => {
       waitForServeRuntimeOrExit({
         runtimeReady: Promise.reject(new Error('runtime boom')),
         close,
-        removeDiscoveryRecord,
       }),
     ).rejects.toThrow('process.exit(1)');
 
     expect(close).toHaveBeenCalledTimes(1);
-    // The listener was already published when the runtime failed, so the
-    // record must not outlive the process and point `daemon stop` at it.
-    expect(removeDiscoveryRecord).toHaveBeenCalledTimes(1);
     expect(stderrWrites.join('')).toContain(
       'qwen serve: runtime startup failed after listener was ready: runtime boom',
     );
@@ -1374,7 +1369,6 @@ describe('serve fast path environment bootstrap', () => {
           new Error(RUNTIME_STARTUP_CANCELLED_MESSAGE),
         ),
         close,
-        removeDiscoveryRecord: vi.fn(),
       }),
     ).resolves.toBeUndefined();
 
@@ -1476,11 +1470,9 @@ describe('serve fast path environment bootstrap', () => {
     const runtimeReady = Promise.reject(new Error('runtime boom'));
     void runtimeReady.catch(() => undefined);
     const close = vi.fn().mockResolvedValue(undefined);
-    const removeDiscoveryRecord = vi.fn();
     vi.spyOn(runQwenServeModule, 'runQwenServe').mockResolvedValue({
       runtimeReady,
       close,
-      removeDiscoveryRecord,
     } as unknown as Awaited<
       ReturnType<typeof runQwenServeModule.runQwenServe>
     >);

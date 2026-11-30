@@ -1998,13 +1998,6 @@ export interface RunHandle {
   getLocalControl(): LocalControlService | undefined;
   /** Resolves when the listener has fully closed and the bridge is drained. */
   close(): Promise<void>;
-  /**
-   * Withdraw this process's daemon discovery record (and its persisted token)
-   * without closing the listener. A launcher that resolves on listen uses it
-   * when the runtime startup it waits on has already failed, so it never
-   * leaves a record pointing at a daemon that will not serve.
-   */
-  removeDiscoveryRecord(): void;
 }
 
 const retryableChannelWorkerShutdownErrors = new WeakSet<Error>();
@@ -2256,10 +2249,10 @@ export interface RunQwenServeDeps {
    * when no health probe arrives. Only applies with resolveOnListen.
    *
    * This also moves the failure surface: the discovery record exists before
-   * the runtime is built, so a runtime startup failure after this point
-   * withdraws the record and exits non-zero instead of leaving a listener that
-   * never serves. A launcher that waits on the child (`qwen daemon start`)
-   * relies on that to fail loud rather than reporting a daemon that is gone.
+   * the runtime is built, so a runtime startup failure after this point exits
+   * non-zero instead of leaving a listener that never serves. A launcher that
+   * waits on the child (`qwen daemon start`) relies on that to fail loud
+   * rather than reporting a daemon that is gone.
    */
   deferRuntimeUntilFirstHealth?: boolean;
   /**
@@ -11225,7 +11218,6 @@ async function runQwenServeImpl(
           (runtimeApp ?? runtimeAppForCleanup)?.locals?.[
             'localControlService'
           ] as LocalControlService | undefined,
-        removeDiscoveryRecord,
         close: () => {
           // Idempotent: cache the in-flight (or settled) close promise so
           // overlapping calls (e.g. test harness + signal handler firing

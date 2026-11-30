@@ -267,7 +267,7 @@ function blockForever(): Promise<never> {
 }
 
 export async function waitForServeRuntimeOrExit(
-  handle: Pick<RunHandle, 'runtimeReady' | 'close' | 'removeDiscoveryRecord'>,
+  handle: Pick<RunHandle, 'runtimeReady' | 'close'>,
 ): Promise<void> {
   try {
     await handle.runtimeReady;
@@ -284,11 +284,6 @@ export async function waitForServeRuntimeOrExit(
       }`,
     );
     await handle.close().catch(() => undefined);
-    // The deferred bootstrap deliberately publishes the listener before the
-    // runtime graph, so the discovery record exists while runtime startup can
-    // still fail. Leaving it behind after the process is gone would tell
-    // `qwen daemon stop --port <port>` about a daemon that never served.
-    handle.removeDiscoveryRecord();
     process.exit(1);
   }
 }

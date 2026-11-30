@@ -39,7 +39,7 @@ qwen daemon restart [--port <port>] [--token <token>]
   - restart 进程是目标 daemon 的后代时拒绝，例如在它托管的 Web Shell 终端中运行。停止 daemon 会在 start 之前销毁该 shell，连同本命令。
   - 用 `daemon start` 相同的检查校验启动 workspaces，避免 daemon 运行期间消失的 workspace 导致健康的 daemon 被停止。
 - 通过现有 `daemon stop` 路径停止，保留 PID/启动时间/命令行校验。只有操作者传 `restart --force` 时才转发 `--force`：它确认 Windows 硬杀，并在 POSIX 上 SIGTERM 超时后允许 SIGKILL；restart 不代替操作者添加它。
-- 通过普通 `daemon start` 路径启动，使用记录的 port、hostname、启动 workspaces、Web Shell 模式与 `--require-auth`。默认 start 现在会在 daemon 于 runtime 启动期间死亡时明确失败（发布记录后的短宽限期），因此 restart 不再传 `--wait`，也不会阻塞在完整的 runtime 启动上。
+- 通过现有 `daemon start --wait` 路径启动，使用记录的 port、hostname、启动 workspaces、Web Shell 模式与 `--require-auth`；新进程报告 runtime serving 后才返回。
 - 两步分别以 `qwen daemon stop` 与 `qwen daemon start` 子进程运行。每一步都是带自身检查与输出的公开命令，restart 进程可以为子进程设置环境（添加或移除 token），而不改变自身环境。
 - 对 JavaScript/TypeScript 入口保留 `process.execArgv`，使 `npm run dev -- daemon restart` 保留 loader。
 - `auth: none` 且未传 `--require-auth` 或 `--token` 时，从子进程环境移除 `QWEN_SERVER_TOKEN`，避免继承的 token 静默加上 bearer 认证。显式 `--token` 会配置 bearer 认证，与 `daemon start` 一致。
