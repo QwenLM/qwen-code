@@ -21,6 +21,7 @@ import com.alibaba.qwen.code.managedagent.workspace.WorkspaceDiscoveryService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -318,7 +319,7 @@ class ExternalWorkspaceMaterializationTest {
             assertThat(registry.listReadable("tenant", "owner", null, 10)).singleElement()
                     .satisfies(row -> assertThat(row.canCreateSession()).isFalse());
             assertThat(registry.findReadable("tenant", "owner", List.of("workspace")).get("workspace").canCreateSession()).isFalse();
-            var binding = new com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding(
+            var binding = new ContextBinding(
                     "tenant", "workspace", 1, "workspace", ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
             assertThatThrownBy(() -> registry.externalFilesAllowed(binding))
                     .isInstanceOfSatisfying(RuntimeBrokerException.class,
@@ -606,8 +607,11 @@ class ExternalWorkspaceMaterializationTest {
     }
 
     @Test
-    void ephemeralWorkspaceUsesTheSameRegistrationEligibilityAsExternal() {
+    void ephemeralWorkspaceAdmitsFilesAndRefusesForegroundShell() {
         properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getHarness().setExternalWorkspaceShellEnabled(true);
+        properties.getHarness().setApprovalMode("default");
+        properties.getToolPublication().setEnabled(true);
         properties.getHarness().setEnabled(true);
         properties.getSessionStore().setEnabled(true);
         properties.getRuntimeBroker().setEnabled(true);
@@ -620,8 +624,10 @@ class ExternalWorkspaceMaterializationTest {
         properties.getRuntimeBroker().setWorkspaceId("workspace");
         var harness = mock(HarnessConnector.class);
         when(harness.supportsLifecycle("hosted-workspace-external-files/1")).thenReturn(true);
+        when(harness.supportsLifecycle("hosted-workspace-external-shell/1")).thenReturn(true);
         var warmer = mock(com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer.class);
         when(warmer.supportsWorkspaceClose("hosted-workspace-external-files/1")).thenReturn(true);
+        when(warmer.supportsWorkspaceClose("hosted-workspace-external-shell/1")).thenReturn(true);
         try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
             context.registerBean(ManagedAgentProperties.class, () -> properties);
             context.registerBean(ExternalStorageRegistrationStore.class, () -> registrations);
@@ -640,6 +646,14 @@ class ExternalWorkspaceMaterializationTest {
                     .isTrue();
             assertThat(registry.findReadable("tenant", "owner", List.of("ephemeral-workspace"))
                     .get("ephemeral-workspace").canCreateSession()).isTrue();
+            var ephemeral = new ContextBinding("tenant", "ephemeral-workspace", 1, "ephemeral-workspace",
+                    ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
+            assertThat(registry.externalFilesAllowed(ephemeral)).isTrue();
+            assertThat(registry.externalShellAllowed(ephemeral)).isFalse();
+            store.materialize("tenant", "workspace", "Name", "owner", "key");
+            var durable = new ContextBinding("tenant", "workspace", 1, "workspace",
+                    ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
+            assertThat(registry.externalShellAllowed(durable)).isTrue();
 
             jdbc.update("UPDATE ma_storage SET registration_json = 'not-json' WHERE storage_id = ?",
                     "ephemeral-workspace".getBytes(java.nio.charset.StandardCharsets.UTF_8));

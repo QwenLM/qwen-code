@@ -954,25 +954,11 @@ final class RuntimeBindingProvisioning {
                         "Recovery snapshot was fenced"));
             }
             if (expectedVersion != null) {
-                // 与工具 admission 共用 binding 行 CAS。先关闭新写，
-                // 再检查抢先进入的未决工具；失败时保持 BLOCKED。
-                RuntimeBindingRecord fenced =
-                        bindingRepository.compareAndSet(
-                                claimed,
-                                claimed.withState(
-                                        RuntimeBindingRecord.State.RECOVERY_BLOCKED,
-                                        claimed.getLease(),
-                                        clock.instant()));
-                if (fenced == null
-                        || executionRepository.hasActiveByBinding(
-                                fenced.getBindingId(),
-                                fenced.getGeneration())) {
-                    return failed(conflict("runtime_broker_recovery_blocked",
-                            "Recovery admission is unsettled"));
-                }
+                lostRecovery.requireRecoveryAdmission(claimed);
             }
-            if (!lookupOnly && claimed.getState() != RuntimeBindingRecord.State.LOST && retirementOwns(bindingRepository, claimed)) {
-                return CompletableFuture.completedFuture(claimed);
+            if (!lookupOnly && claimed.getState() != RuntimeBindingRecord.State.LOST
+                    && retirementOwns(bindingRepository, claimed)) {
+                return CompletableFuture.completedFuture(lostRecovery.restoreFence(claimed));
             }
             if (claimed.getState() == RuntimeBindingRecord.State.LOST) {
                 if (lookupOnly) {
@@ -985,12 +971,24 @@ final class RuntimeBindingProvisioning {
             }
             return renewingStep(claimed, () -> provisioner.reconcile(claimed.getRequest(), claimed.getProvisionSeed(),
                     claimed.getResourceHandle(), claimed.getLease()))
+                    .handle((observed, error) -> {
+                        if (error != null) {
+                            // 一次失败的重新取证不构成身份结论：它是"没有证据",
+                            // 因此本次围栏不能留下来把健康的 binding 卡住。
+                            lostRecovery.restoreFence(claimed);
+                            throw error instanceof CompletionException
+                                    ? (CompletionException) error
+                                    : new CompletionException(unwrap(error));
+                        }
+                        return observed;
+                    })
                     .thenCompose(observed -> {
                         RuntimeBindingRecord current = lostRecovery.renewRecoveryClaim(claimed);
                         if (observed == null) {
-                            return CompletableFuture.completedFuture(current);
+                            return CompletableFuture.completedFuture(lostRecovery.restoreFence(claimed));
                         }
                         if (lookupOnly && observed.getOutcome() != RuntimeObservation.Outcome.READY) {
+                            lostRecovery.restoreFence(claimed);
                             return failed(conflict("workspace_close_identity_unverified", "Original Hook Runtime is unverified"));
                         }
                         if (observed.getOutcome() == RuntimeObservation.Outcome.NOT_FOUND
@@ -1013,8 +1011,10 @@ final class RuntimeBindingProvisioning {
                         }
                         if (observed.getOutcome() == RuntimeObservation.Outcome.CONFLICT) {
                             blockRecovery(current);
+                            return CompletableFuture.completedFuture(bindingRepository.findById(bindingId));
                         }
-                        return CompletableFuture.completedFuture(bindingRepository.findById(bindingId));
+                        // 取证没有结论时恢复本次加围栏前的 READY。
+                        return CompletableFuture.completedFuture(lostRecovery.restoreFence(claimed));
                     });
         });
         // The inner steps are each bounded and the claim is renewed between
