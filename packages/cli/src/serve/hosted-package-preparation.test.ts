@@ -349,6 +349,48 @@ describe('Hosted process-global package preparation', () => {
     }
   });
 
+  it('reclaims a released preparation when a reader stalls past expiry', async () => {
+    const result = await prepare().expect(201);
+    const url = `${base}/${result.body.preparationId}`;
+    const reader = new PassThrough();
+    let archivePath: string | undefined;
+    vi.spyOn(nodeFs, 'createReadStream').mockImplementation((file) => {
+      archivePath = String(file);
+      return reader as unknown as nodeFs.ReadStream;
+    });
+    syncBuiltinESMExports();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const scoped = (request: supertest.Test) =>
+      headers(request.query({ scope: JSON.stringify(scope) }));
+    const download = scoped(supertest(app).get(`${url}/archive`));
+    const failure = download.then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    try {
+      await vi.waitFor(() => expect(archivePath).toBeDefined());
+      if (!archivePath) throw new Error('Archive was not opened');
+      const openedArchive = archivePath;
+      await scoped(supertest(app).delete(url)).expect(204);
+      await expect(fs.stat(openedArchive)).resolves.toBeDefined();
+
+      await vi.advanceTimersByTimeAsync(15 * 60_000);
+
+      expect(reader.destroyed).toBe(true);
+      expect(await failure).toMatchObject({ code: 'ECONNRESET' });
+      await vi.waitFor(async () => {
+        await expect(fs.stat(openedArchive)).rejects.toMatchObject({
+          code: 'ENOENT',
+        });
+      });
+    } finally {
+      vi.useRealTimers();
+      reader.destroy();
+      download.abort();
+    }
+  });
+
   it('rejects unauthorized, malformed and mismatching inputs', async () => {
     await supertest(app).post(`${base}/prepare`).expect(401);
     await headers(supertest(app).post(`${base}/prepare`)).expect(400);

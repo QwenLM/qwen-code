@@ -157,6 +157,7 @@ export function registerHostedPackagePreparation(
   let preparing = 0;
   let retained = 0;
   const release = (id: string, entry: Artifact): Promise<void> => {
+    if (artifacts.get(id) !== entry) return Promise.resolve();
     entry.released = true;
     // Keep the reservation until every reader has closed and deletion succeeds.
     if (entry.readers > 0) return Promise.resolve();
@@ -343,7 +344,13 @@ export function registerHostedPackagePreparation(
       const stream = createReadStream(
         path.join(entry.directory, 'package.tar.gz'),
       );
+      const expiry = setTimeout(() => {
+        stream.destroy();
+        res.destroy();
+      }, entry.expiresAt - Date.now());
+      expiry.unref();
       stream.once('close', () => {
+        clearTimeout(expiry);
         entry.readers--;
         if (entry.released || entry.expiresAt <= Date.now() || closed) {
           void release(id, entry).catch(reportCleanupFailure);
@@ -372,6 +379,7 @@ export function registerHostedPackagePreparation(
         return;
       }
       try {
+        // Acknowledge release immediately if an active reader still owns the file.
         if (entry) await release(id, entry);
         res.status(204).end();
       } catch (error) {
