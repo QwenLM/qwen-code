@@ -62,7 +62,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -118,6 +120,10 @@ class HostedPublicWorkspaceIT {
     private boolean dropPullClaim;
     // B polls without being in Java's pool configuration, so only its poll reaches it.
     private boolean pullOutOfPool;
+    // New Sessions are placed by claim; B polls each Java replica in turn, so either can dispatch the first Turn.
+    private boolean firstPlacement;
+    private final AtomicInteger successorPolls = new AtomicInteger();
+    private final Set<Integer> successorPollTargets = ConcurrentHashMap.newKeySet();
     private final AtomicReference<JsonNode> firstPullClaim = new AtomicReference<>();
     private final AtomicReference<JsonNode> reofferedPullClaim = new AtomicReference<>();
     private final List<String> directPullSessionCalls = new CopyOnWriteArrayList<>();
@@ -442,6 +448,56 @@ class HostedPublicWorkspaceIT {
         assertThat(pullSuccessorRelay.eventStreams()).isZero();
         assertThat(pullPredecessorRelay.faults()).isEmpty();
         assertThat(pullSuccessorRelay.faults()).isEmpty();
+        assertThat(modelFailure.get()).isNull();
+    }
+
+    @Test
+    @Timeout(180)
+    void anOutOfPoolPollerPlacesANewSessionByClaimOnMySql() throws Exception {
+        poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
+        poolSuccessorPort = reservePort();
+        pullQuestion = true;
+        pullOutOfPool = true;
+        firstPlacement = true;
+        boot();
+        register("workspace-0", "storage-0");
+        int replicaPort = pullReplica.getWebServer().getPort();
+        // A Java replica places a new Session by claim only once B, the one poller with a free slot, has polled it.
+        await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            assertThat(modelFailure.get()).isNull();
+            assertThat(successorPollTargets).containsExactlyInAnyOrder(port, replicaPort);
+        });
+        String session = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code", "input", List.of(),
+                "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
+                "first-placement-session", "actor", 202).path("id").asText();
+        String route = "/v1/agents/sessions/" + session;
+        String turn = request("POST", route + "/events", Map.of("type", "agent.session.input.message",
+                "input", List.of(Map.of("type", "input_text", "text", "G0_FIRST_PLACEMENT"))),
+                "first-placement-turn", "actor", 202).path("turn_id").asText();
+        await().atMost(Duration.ofSeconds(90)).failFast(() -> "FAILED".equals(turnStatus(session, turn)))
+                .untilAsserted(() -> {
+                    assertThat(modelFailure.get()).isNull();
+                    assertThat(turnStatus(session, turn)).isEqualTo("COMPLETED");
+                });
+
+        var placement = spring.getBean(HarnessPlacementStore.class).get(tenant, session);
+        assertThat(placement.instanceId()).isEqualTo("pool-b");
+        assertThat(placement.epoch()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT is_harness_pull_held FROM ma_session WHERE tenant_id = ?"
+                + " AND session_id = ?", Integer.class, tenant, session)).isEqualTo(1);
+        JsonNode claim = firstPullClaim.get();
+        assertThat(claim).as("a placement-only claim for the poller Java was never configured with").isNotNull();
+        assertThat(claim.path("sessionId").asText()).isEqualTo(session);
+        assertThat(claim.path("placementEpoch").asLong()).isEqualTo(1);
+        assertThat(claim.path("load").isNull()).isTrue();
+        // The create reached B only through its poll, and the Turn's events came back through ingest.
+        assertThat(jdbc.queryForList("SELECT path FROM ma_harness_request WHERE tenant_id = ? AND session_id = ?"
+                + " AND state = 'ANSWERED'", String.class, tenant, session)).contains("/session");
+        assertThat(directPullSessionCalls).isEmpty();
+        assertThat(pullSuccessorRelay.eventStreams()).isZero();
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() ->
+                assertThat(request("POST", "/api/agent/web-shell/v1/transcript/query", Map.of("sessionId", session),
+                        null, "actor", 200).toString()).contains("G0_DONE"));
         assertThat(modelFailure.get()).isNull();
     }
 
@@ -2850,6 +2906,7 @@ class HostedPublicWorkspaceIT {
         }
         if (pullQuestion) {
             arguments.addAll(List.of("--qwen.managed-agent.harness-pull.enabled=true",
+                    "--qwen.managed-agent.harness-pull.first-placement.enabled=" + firstPlacement,
                     "--qwen.managed-agent.event-ingest.enabled=" + pullOutOfPool,
                     "--server.shutdown=immediate",
                     "--qwen.managed-agent.event-transport.enabled=false"));
@@ -3420,7 +3477,13 @@ class HostedPublicWorkspaceIT {
             }
             // After dropping B's reply, send its retry to the other Java replica.
             boolean retryLostClaim = dropPullClaim && firstPullClaim.get() != null;
-            int targetPort = successor && !retryLostClaim ? pullReplica.getWebServer().getPort() : port;
+            int replicaPort = pullReplica.getWebServer().getPort();
+            int targetPort = !successor ? port : firstPlacement
+                    ? successorPolls.getAndIncrement() % 2 == 0 ? replicaPort : port
+                    : retryLostClaim ? port : replicaPort;
+            if (successor) {
+                successorPollTargets.add(targetPort);
+            }
             var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + targetPort + WORK_POLL))
                     .timeout(Duration.ofSeconds(25))
                     .header("Authorization", exchange.getRequestHeaders().getFirst("Authorization"))
