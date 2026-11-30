@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, type ReactNode } from 'react';
+import { useState, useEffect, useId, useRef, type ReactNode } from 'react';
 import { useStreamingState } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../i18n';
 import { useStreamingLoadingMetrics } from '../hooks/useStreamingLoadingMetrics';
@@ -45,6 +45,7 @@ export function StreamingStatus({
   const { estimatedOutputTokens, isReceivingContent } =
     useStreamingLoadingMetrics();
   const { t } = useI18n();
+  const estimateDescriptionId = useId();
   const [elapsed, setElapsed] = useState(0);
   const startTime = useRef(Date.now());
   const [dotFrame, setDotFrame] = useState(0);
@@ -90,10 +91,13 @@ export function StreamingStatus({
     seconds: elapsed % 60,
   });
   // The counter is a chars/4 estimate, not API usage — explain the derivation
-  // on hover.
+  // on hover, and via a screen-reader description for non-hover users.
   const tokenStr =
     estimatedOutputTokens > 0 ? (
-      <span title={t('stream.tokensEstimate')}>
+      <span
+        title={t('stream.tokensEstimate')}
+        aria-describedby={estimateDescriptionId}
+      >
         {' · '}
         {arrow}{' '}
         {t('stream.tokens', {
@@ -115,30 +119,39 @@ export function StreamingStatus({
     : t('stream.cancel');
 
   return (
-    <div className={styles.status}>
-      <span className={styles.spinner}>{spinnerChar}</span>
-      {backgroundLabel && (
-        <span className={styles.label}>
-          {t('background.processing', { label: backgroundLabel })}
+    <>
+      <div className={styles.status}>
+        <span className={styles.spinner}>{spinnerChar}</span>
+        {backgroundLabel && (
+          <span className={styles.label}>
+            {t('background.processing', { label: backgroundLabel })}
+          </span>
+        )}
+        <span className={`${styles.meta} ${styles.streamingMeta}`}>
+          {timeStr}
+          {tokenStr}
+          {tokenRateStr}
+          {' · '}
+          <button
+            type="button"
+            className={styles.cancelHint}
+            data-web-shell-streaming-cancel
+            onClick={onCancel}
+            disabled={!onCancel}
+          >
+            {cancelLabel}
+          </button>
+        </span>
+        {trailing}
+      </div>
+      {/* Outside the status div so the visible line's text stays exact for
+          assistive tech and text assertions alike. */}
+      {estimatedOutputTokens > 0 && (
+        <span id={estimateDescriptionId} className={styles.srOnly}>
+          {t('stream.tokensEstimate')}
         </span>
       )}
-      <span className={`${styles.meta} ${styles.streamingMeta}`}>
-        {timeStr}
-        {tokenStr}
-        {tokenRateStr}
-        {' · '}
-        <button
-          type="button"
-          className={styles.cancelHint}
-          data-web-shell-streaming-cancel
-          onClick={onCancel}
-          disabled={!onCancel}
-        >
-          {cancelLabel}
-        </button>
-      </span>
-      {trailing}
-    </div>
+    </>
   );
 }
 

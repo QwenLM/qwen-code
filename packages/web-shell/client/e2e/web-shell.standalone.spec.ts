@@ -271,6 +271,9 @@ for (const entry of ['composer', 'sidebar'] as const) {
       page.locator('[data-web-shell-composer-submit]'),
     ).toBeVisible();
     await expect(
+      page.locator('[data-web-shell-composer-submit]'),
+    ).toHaveAccessibleName('esc to cancel');
+    await expect(
       group.locator('[data-web-shell-session-title]', {
         hasText: 'Standalone 2',
       }),
@@ -372,6 +375,9 @@ test('the sidebar New session keeps the primary workspace route on a capable dae
     (request) => request.path === `/session/${sessionId}/prompt`,
   );
   await expect(page.locator('[data-web-shell-composer-submit]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-composer-submit]'),
+  ).toHaveAccessibleName('esc to cancel');
   expect(
     daemon.requests.filter(
       (request) =>

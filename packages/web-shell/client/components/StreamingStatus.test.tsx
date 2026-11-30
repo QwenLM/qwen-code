@@ -386,6 +386,31 @@ describe('StreamingStatus token estimate', () => {
       vi.useRealTimers();
     }
   });
+
+  it('exposes the estimate explanation to assistive tech outside the visible line', () => {
+    vi.useFakeTimers();
+    try {
+      stream('x'.repeat(80));
+      const container = render();
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      const tokenSpan = container.querySelector('span[title]');
+      const describedBy = tokenSpan?.getAttribute('aria-describedby');
+      expect(describedBy).toBeTruthy();
+      const description = document.getElementById(describedBy!);
+      expect(description?.textContent).toBe(
+        'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
+      );
+      // The description must not inflate the visible status line's text.
+      expect(container.firstElementChild?.contains(description)).toBe(false);
+      expect(container.firstElementChild?.textContent).not.toContain(
+        'Estimated output tokens',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('StreamingStatus cancel affordance', () => {

@@ -2697,6 +2697,11 @@ vi.doMock('./components/StreamingStatus', async () => {
           'data-has-cancel': String(typeof onCancel === 'function'),
           'data-cancel-armed': String(cancelArmed === true),
         },
+        React.createElement('button', {
+          'data-testid': 'streaming-cancel-click',
+          onClick: onCancel,
+          disabled: !onCancel,
+        }),
         testState.renderStreamingTrailing ? trailing : null,
       ),
   };
@@ -18748,6 +18753,22 @@ describe('App conversation indicator keep-alive (#9487)', () => {
     pressEscape(); // arm the two-press cancel
     expect(status()?.getAttribute('data-cancel-armed')).toBe('true');
     pressEscape(); // confirm it
+    expect(mockSessionActions.cancel).toHaveBeenCalled();
+  });
+
+  it('cancels the turn when the status-line stop is clicked', async () => {
+    testState.streamingState = 'responding';
+    renderApp();
+    await flush();
+
+    const button = document.querySelector(
+      '[data-testid="streaming-cancel-click"]',
+    );
+    expect(button).not.toBeNull();
+    expect(button!.hasAttribute('disabled')).toBe(false);
+    await act(async () => {
+      button!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
     expect(mockSessionActions.cancel).toHaveBeenCalled();
   });
 });

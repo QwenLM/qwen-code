@@ -2472,9 +2472,12 @@ type Translate = (
   vars?: Record<string, string | number>,
 ) => string;
 
-function durationMetricText(elapsedMs: number | undefined): string {
+function durationMetricText(
+  elapsedMs: number | undefined,
+  t: Translate,
+): string {
   return elapsedMs !== undefined && elapsedMs >= 0
-    ? formatTurnDuration(elapsedMs)
+    ? formatTurnDuration(elapsedMs, t)
     : '';
 }
 
@@ -2562,7 +2565,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
     displayElapsedMs = undefined;
   }
 
-  const visibleMetrics = durationMetricText(displayElapsedMs);
+  const visibleMetrics = durationMetricText(displayElapsedMs, t);
   const hiddenMetrics = turnMetricsText(turnCollapse, t);
   const summaryMetrics = turnMetricsText(turnCollapse, t);
   const statusLabel =

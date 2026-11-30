@@ -335,7 +335,7 @@ export const SystemMessage = memo(function SystemMessage({
           Number.isFinite(elapsedMs) &&
           elapsedMs >= 0
             ? t('turn.stoppedAfter', {
-                duration: formatTurnDuration(elapsedMs),
+                duration: formatTurnDuration(elapsedMs, t),
               })
             : t('turn.stopped')}
         </span>

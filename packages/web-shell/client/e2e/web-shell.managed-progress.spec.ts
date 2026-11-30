@@ -304,6 +304,11 @@ test('Managed progress stays visible through a long transcript and live thought/
       .getByRole('region', { name: 'Managed conversation' })
       .locator('[data-web-shell-composer-submit]'),
   ).toBeEnabled();
+  await expect(
+    page
+      .getByRole('region', { name: 'Managed conversation' })
+      .locator('[data-web-shell-composer-submit]'),
+  ).toHaveAccessibleName('esc to cancel');
   await expect(page.locator('[data-managed-progress]')).toContainText(
     /[1-9]\d*s elapsed/,
   );

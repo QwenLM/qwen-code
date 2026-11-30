@@ -41,6 +41,9 @@ for (const busy of [false, true]) {
       await expect(
         page.locator('[data-web-shell-composer-submit]'),
       ).toBeVisible();
+      await expect(
+        page.locator('[data-web-shell-composer-submit]'),
+      ).toHaveAccessibleName('esc to cancel');
     }
     const question = 'What does this term mean?';
     await editor.fill(busy ? `/BTW ${question}` : question);
@@ -86,6 +89,9 @@ for (const busy of [false, true]) {
       await expect(
         page.locator('[data-web-shell-composer-submit]'),
       ).toBeVisible();
+      await expect(
+        page.locator('[data-web-shell-composer-submit]'),
+      ).toHaveAccessibleName('esc to cancel');
     }
     await page.screenshot({
       animations: 'disabled',
@@ -426,6 +432,7 @@ test('cancels the pending BTW stream with Escape without cancelling the main tas
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
   const mainCancel = page.locator('[data-web-shell-composer-submit]');
   await expect(mainCancel).toBeVisible();
+  await expect(mainCancel).toHaveAccessibleName('esc to cancel');
   let requestId: string | undefined;
   await page.route('**/btw/stream', async (route) => {
     const body = route.request().postDataJSON() as { requestId: string };

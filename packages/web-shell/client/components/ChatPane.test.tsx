@@ -347,7 +347,14 @@ vi.mock('./StreamingStatus', () => ({
       }
       data-has-active-prompt={String(props.hasActivePrompt === true)}
       data-has-cancel={String(typeof props.onCancel === 'function')}
-    />
+    >
+      <button
+        type="button"
+        data-testid="pane-streaming-cancel"
+        onClick={props.onCancel}
+        disabled={!props.onCancel}
+      />
+    </div>
   ),
 }));
 vi.mock('../hooks/useComposerCore', async (importOriginal) => {
@@ -5028,6 +5035,40 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
 
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('routes the status-line stop through the controller and preserves the cancel cause', async () => {
+    const onError = vi.fn();
+    streamingStateValue = 'responding';
+    const cancelErr = new Error('status-line cancel boom');
+    cancel.mockRejectedValueOnce(cancelErr);
+    render({ onError });
+
+    await act(async () => {
+      testid('pane-streaming-cancel')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(cancelErr, 'Failed to cancel request');
+  });
+
+  it('does not offer the status-line stop in a read-only pane', () => {
+    streamingStateValue = 'idle';
+    sessionHasActivePromptValue = true;
+    render({ onError: vi.fn(), readOnly: true });
+
+    const status = testid('pane-streaming');
+    expect(status).not.toBeNull();
+    expect(status!.getAttribute('data-has-active-prompt')).toBe('true');
+    expect(status!.getAttribute('data-has-cancel')).toBe('false');
+    expect(testid('pane-streaming-cancel')!.hasAttribute('disabled')).toBe(
+      true,
+    );
   });
 
   it('preserves FIFO error causes when two concurrent Stop attempts reject in the same tick', async () => {

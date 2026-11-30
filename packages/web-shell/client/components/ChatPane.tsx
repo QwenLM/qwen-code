@@ -1700,6 +1700,27 @@ export function ChatPane({
     submitPermission: submitPanePermission,
   });
 
+  // The status-line stop must settle like the composer stop: through the
+  // controller (so the turn enters its cancelling phase) and through the
+  // same failure sink, keeping the pending cancel queue paired 1:1.
+  const handleStatusLineCancel = useCallback(() => {
+    const owner = sessionOwnerGuard.capture();
+    void surfaceController
+      .cancel()
+      .then((result) => {
+        if (!owner.isCurrent()) return;
+        if (result.admission !== 'accepted') {
+          const message = t('chat.stopNotConfirmed');
+          handleSurfaceError(new Error(message), message);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!owner.isCurrent()) return;
+        const message = t('chat.stopNotConfirmed');
+        handleSurfaceError(new Error(message, { cause }), message);
+      });
+  }, [surfaceController, sessionOwnerGuard, handleSurfaceError, t]);
+
   const reviewSourceRef = useRef({ messages, artifactsByTurn });
   reviewSourceRef.current = { messages, artifactsByTurn };
   const handleRightPanelOpen = useCallback(
@@ -2355,7 +2376,9 @@ export function ChatPane({
                           }
                           startedAt={activeTurnStartedAt}
                           hasActivePrompt={sessionHasActivePrompt}
-                          onCancel={() => void cancelPanePrompt()}
+                          onCancel={
+                            readOnly ? undefined : handleStatusLineCancel
+                          }
                           backgroundLabel={
                             connection.backgroundTurn?.label ??
                             connection.backgroundTurn?.kind

@@ -51,10 +51,11 @@ for (const theme of ['light', 'dark'] as const) {
       .locator('span')
       .filter({ hasText: /^\d+s.*esc to cancel$/ });
     await expect(meta).toBeVisible();
-    // The cancel hint is a real stop button, not just a keyboard caption.
+    // The cancel hint is a real, enabled stop button, not just a keyboard
+    // caption (a disabled hint would still be visible).
     await expect(
       meta.getByRole('button', { name: 'esc to cancel' }),
-    ).toBeVisible();
+    ).toBeEnabled();
     const status = meta.locator('..');
     const expectCleanPresentation = async () => {
       await expect(meta).toHaveText(
