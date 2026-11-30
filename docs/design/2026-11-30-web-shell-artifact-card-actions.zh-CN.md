@@ -85,8 +85,9 @@ export interface WebShellArtifactCustomization {
 
 - **外部链接处理**：`defaultOpenAction` 对 `externalUrl` 产物继续渲染原生 `<a target="_blank" rel="noopener noreferrer">` 并走 `useExternalLinkOpener`。若宿主使用自定义按钮调用 `info.open?.()`，`handleOpen` 在桌面壳环境调用 `openExternalUrl(externalUrl)`（失败时弹出 toast），在普通浏览器中调用 `window.open(externalUrl, '_blank', 'noopener,noreferrer')`。
 - **不可用产物**：当工作区产物不可用（`!canOpenWorkspaceArtifact(artifact)`）时，`canOpen` 为 `false`、`open` 为 `undefined`，且 `openBlockedReason` 提供本地化不可用提示。
-- **多按钮换行与窄屏适配**：`.actions` 增加 `flex-wrap: wrap; justify-content: flex-end;`，确保多个自定义按钮不会溢出卡片或挤压标题区，同时保留 `@container (max-width: 420px)` 下的折行右对齐效果。
+- **多按钮换行与窄屏适配**：操作列最多占摘要区可用宽度的 55%，按钮在列内换行，标题保留独立空间。卡片宽度为 420px 或更窄时，操作区移到标题下方。
 - **与既有 API 的协作**：`filterArtifact` 先于 `ArtifactCard` 渲染执行，被过滤的产物不会调用 `renderActions`。`onRightPanelOpen` 与 `hostOwnsArtifactPreview` 继续同时作用于 `isPreview`、`defaultOpenAction` 与 `info.open()`。
+- **只读对话记录**：`WebShellTranscript` 接收 `turnArtifacts`，键为开始每轮对话的 transcript block ID。只读模式可以打开外部链接。工作区和托管产物在该组件中没有内置面板，宿主可以提供自定义操作。文档模式忽略传入的产物映射。
 
 ## 设计决策与依据
 
@@ -97,7 +98,7 @@ export interface WebShellArtifactCustomization {
 ## 性能设计
 
 - **`artifact` prop 浅记忆化**：`App` 与 `WebShellTranscriptContent` 在写入 `WebShellCustomizationProvider` 前使用 `useShallowMemo` 处理 `artifact`。只要 `renderImage` 与 `renderActions` 引用稳定，宿主传入内联字面量 `artifact={{ renderImage, renderActions }}` 也不会在父组件每次重渲染时触发 Context 失效和全量卡片重渲染。
-- **`ArtifactCard` 记忆化与回调稳定化**：`ArtifactCard` 使用 `React.memo` 包裹；`TurnOutputsComponent` 通过 ref 代理的 `useCallback`（`openArtifactRef`）向子卡片传递稳定的 `onOpenArtifact`，并直接传递 `workspaceActions` 而非在 `map` 中逐项生成临时闭包。切换文件变更卡片展开态或点击某张卡片下载时，不会连带触发同轮其他 `ArtifactCard` 重渲染或重调 `renderActions`。
+- **`ArtifactCard` 记忆化与回调稳定化**：`ArtifactCard` 使用 `React.memo` 包裹。`TurnOutputsComponent` 共享一个绑定到已提交轮次和工作区的记忆化打开回调，并直接传递 `workspaceActions`。切换文件变更卡片展开态或点击某张卡片下载时，不会连带触发同轮其他 `ArtifactCard` 重渲染或重调 `renderActions`。
 - **产物过滤结果记忆化**：`TurnOutputsComponent` 使用 `useMemo([allArtifacts, filterArtifact, turnId, sourceSessionId])` 缓存 `filterArtifact` 结果。
 - **未配置时的零额外开销路径**：未传入 `renderActions` 时，直接跳过 `ArtifactActionsRenderInfo` 与 `defaultActions` 组合对象的构造。
 - **并发下载防重入**：`ArtifactCard` 在 `downloading` 状态之外增加同步的 `downloadingRef` 守卫，防止宿主按钮在 React 尚未提交状态前被连续点击而触发重复下载。
@@ -120,6 +121,7 @@ export interface WebShellArtifactCustomization {
   - `download()` 的执行、状态切换、防连点重入与 `onError` 错误传递。
   - 与 `filterArtifact` 联动：被过滤产物不调用 `renderActions`。
   - 性能回归测试：同轮切换文件列表展开态、兄弟卡片触发下载、以及传入新包装对象 `artifact={{ renderActions }}` 时均不会误触发无关卡片重调 `renderActions`。
+- 渲染含产物的只读对话记录，在工作区切换挂起时打开可见卡片，在桌面打开外链失败前移动焦点，并验证 420px 断点附近多按钮布局的标题宽度。
 - 执行包级及全仓类型检查、ESLint、Prettier、`npm run build` 与 `build:managed-host` 零 daemon 校验。
 
 ### 验收标准

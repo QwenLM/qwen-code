@@ -4,11 +4,12 @@ import {
   type ArtifactActionsRenderInfo,
 } from '../../customization';
 import { TOAST_REQUEST_EVENT } from '../ToastHost';
-import { act, StrictMode } from 'react';
+import { act, startTransition, StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
 
 const {
   readFileBytes,
@@ -1614,6 +1615,54 @@ describe('custom artifact card actions', () => {
     workspacePath: '/primary/missing.txt',
   } as DaemonSessionArtifact;
 
+  it('opens the visible workspace while a workspace update is suspended', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const onOpenRequest = vi.fn();
+    const pending = new Promise<never>(() => {});
+    const didSuspend = vi.fn();
+    const noop = () => {};
+    function SuspendedUpdate(): never {
+      didSuspend();
+      throw pending;
+    }
+    const view = (workspaceCwd: string, suspend = false) => (
+      <I18nProvider language="en">
+        <Suspense fallback="Loading workspace">
+          <TurnOutputs
+            turnId="turn"
+            workspaceCwd={workspaceCwd}
+            changes={[]}
+            artifacts={[workspaceHtmlArtifact]}
+            scheduledTasks={[]}
+            onOpenRequest={onOpenRequest}
+            onReviewChanges={noop}
+            onOpenScheduledTask={noop}
+          />
+          {suspend && <SuspendedUpdate />}
+        </Suspense>
+      </I18nProvider>
+    );
+
+    try {
+      act(() => root.render(view('/visible')));
+      await act(async () => {
+        startTransition(() => root.render(view('/pending', true)));
+      });
+      expect(didSuspend).toHaveBeenCalled();
+      expect(container.textContent).not.toContain('Loading workspace');
+      act(() => container.querySelector('button')!.click());
+      expect(onOpenRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          artifactId: workspaceHtmlArtifact.id,
+          workspaceCwd: '/visible',
+        }),
+      );
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it('keeps default actions when renderActions is omitted or returns undefined', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -1935,36 +1984,38 @@ describe('custom artifact card actions', () => {
       act(() => {
         root.render(
           <I18nProvider language="en">
-            <WebShellCustomizationProvider
-              value={{
-                artifact: {
-                  renderActions: (info) => {
-                    captured.set(info.artifact.id, info);
-                    return (
-                      <button
-                        type="button"
-                        data-open-id={info.artifact.id}
-                        onClick={info.open}
-                      >
-                        Go
-                      </button>
-                    );
+            <WebShellPortalRootContext.Provider value={container}>
+              <WebShellCustomizationProvider
+                value={{
+                  artifact: {
+                    renderActions: (info) => {
+                      captured.set(info.artifact.id, info);
+                      return (
+                        <button
+                          type="button"
+                          data-open-id={info.artifact.id}
+                          onClick={info.open}
+                        >
+                          Go
+                        </button>
+                      );
+                    },
                   },
-                },
-              }}
-            >
-              <TurnOutputs
-                turnId="turn-link-open"
-                workspaceCwd="/primary"
-                changes={[]}
-                artifacts={[linkArtifact]}
-                scheduledTasks={[]}
-                onOpenRequest={onOpenRequest}
-                onReviewChanges={() => {}}
-                onOpenArtifact={() => {}}
-                onOpenScheduledTask={() => {}}
-              />
-            </WebShellCustomizationProvider>
+                }}
+              >
+                <TurnOutputs
+                  turnId="turn-link-open"
+                  workspaceCwd="/primary"
+                  changes={[]}
+                  artifacts={[linkArtifact]}
+                  scheduledTasks={[]}
+                  onOpenRequest={onOpenRequest}
+                  onReviewChanges={() => {}}
+                  onOpenArtifact={() => {}}
+                  onOpenScheduledTask={() => {}}
+                />
+              </WebShellCustomizationProvider>
+            </WebShellPortalRootContext.Provider>
           </I18nProvider>,
         );
       });
@@ -1993,12 +2044,20 @@ describe('custom artifact card actions', () => {
           (event as CustomEvent<{ tone: string; message: string }>).detail,
         );
       };
-      window.addEventListener(TOAST_REQUEST_EVENT, onToast);
+      const otherShell = document.createElement('div');
+      otherShell.dataset.webShellRoot = '';
+      otherShell.tabIndex = 0;
+      document.body.appendChild(otherShell);
+      const otherToast = vi.fn();
+      otherShell.addEventListener(TOAST_REQUEST_EVENT, otherToast);
+      container.addEventListener(TOAST_REQUEST_EVENT, onToast);
       try {
         await act(async () => {
           container
             .querySelector<HTMLButtonElement>('button[data-open-id="art-link"]')
             ?.click();
+          otherShell.focus();
+          expect(document.activeElement).toBe(otherShell);
           await Promise.resolve();
         });
         expect(invoke).toHaveBeenCalledWith('plugin:opener|open_url', {
@@ -2010,8 +2069,10 @@ describe('custom artifact card actions', () => {
             message: expect.stringContaining('opener failed'),
           }),
         ]);
+        expect(otherToast).not.toHaveBeenCalled();
       } finally {
-        window.removeEventListener(TOAST_REQUEST_EVENT, onToast);
+        container.removeEventListener(TOAST_REQUEST_EVENT, onToast);
+        otherShell.remove();
         delete (window as { __TAURI__?: unknown }).__TAURI__;
       }
     } finally {

@@ -85,8 +85,9 @@ export interface WebShellArtifactCustomization {
 
 - **External URLs**: `defaultOpenAction` keeps rendering a native `<a target="_blank" rel="noopener noreferrer">` with `useExternalLinkOpener`. When a host builds its own button and calls `info.open?.()` on an `externalUrl` artifact, `handleOpen` uses `openExternalUrl(externalUrl)` inside the packaged desktop shell (surfacing failures via toast) or `window.open(externalUrl, '_blank', 'noopener,noreferrer')` in a plain browser.
 - **Unavailable artifacts**: When a workspace artifact is unavailable (`!canOpenWorkspaceArtifact(artifact)`), `canOpen` is `false`, `open` is `undefined`, and `openBlockedReason` carries the localized reason string.
-- **Wrapping & responsive behavior**: `.actions` uses `flex-wrap: wrap; justify-content: flex-end;` so multiple host buttons wrap gracefully instead of overflowing the card or collapsing the title column, while preserving `@container (max-width: 420px)` behavior.
+- **Wrapping & responsive behavior**: The action column takes up to 55% of the summary's available width. Buttons can wrap inside it while the title keeps its own space. At 420px and below, actions move below the title.
 - **Collaboration with existing APIs**: `filterArtifact` runs before `ArtifactCard` renders; filtered-out artifacts never invoke `renderActions`. `onRightPanelOpen` and `hostOwnsArtifactPreview` continue to drive `isPreview`, `defaultOpenAction`, and `info.open()`.
+- **Read-only transcripts**: `WebShellTranscript` accepts `turnArtifacts`, a map keyed by the ID of the transcript block that starts each turn. Its read-only mode can open external links. Hosts can provide custom actions for workspace or managed artifacts, which have no built-in panel in this viewer. Document mode ignores the supplied artifact map.
 
 ## Design Decisions and Rationale
 
@@ -97,7 +98,7 @@ export interface WebShellArtifactCustomization {
 ## Performance Design
 
 - **Shallow-memoized `artifact` prop**: `App` and `WebShellTranscriptContent` wrap `artifact` with `useShallowMemo` before putting it into `WebShellCustomizationProvider`, so hosts passing inline `artifact={{ renderImage, renderActions }}` with stable callback references do not invalidate the context or re-render every `TurnOutputs` / `ArtifactCard` on unrelated parent renders.
-- **Memoized `ArtifactCard` and stable callbacks**: `ArtifactCard` is wrapped in `React.memo`. `TurnOutputsComponent` passes a stable `useCallback` backed by a ref (`openArtifactRef`) instead of per-card inline arrow functions, and passes `workspaceActions` directly rather than creating per-card `onDownload` closures. Toggling sibling state (such as `showAllChanges` on the file-changes card) or downloading one artifact does not re-render or re-invoke `renderActions` on sibling `ArtifactCard` instances.
+- **Memoized `ArtifactCard` and stable callbacks**: `ArtifactCard` is wrapped in `React.memo`. `TurnOutputsComponent` shares a memoized open callback bound to the committed turn and workspace, and passes `workspaceActions` directly. Toggling sibling state (such as `showAllChanges` on the file-changes card) or downloading one artifact does not re-render or re-invoke `renderActions` on sibling `ArtifactCard` instances.
 - **Memoized artifact filtering**: `TurnOutputsComponent` memoizes `filterArtifact` output with `useMemo([allArtifacts, filterArtifact, turnId, sourceSessionId])`.
 - **Fast path when `renderActions` is omitted**: When `renderActions` is `undefined`, `ArtifactCard` skips constructing the `ArtifactActionsRenderInfo` object and callbacks for that render path.
 - **Concurrent download guard**: `ArtifactCard` pairs `downloading` state with a synchronous `downloadingRef` guard so rapid double clicks via custom buttons cannot trigger duplicate downloads before React re-renders.
@@ -120,6 +121,7 @@ export interface WebShellArtifactCustomization {
   - `download()` behavior (`isDownloading` transitions, duplicate-click guard, `onError` propagation).
   - `filterArtifact` runs before `renderActions`.
   - Performance assertions: toggling `showAllChanges`, downloading a sibling artifact, and passing a fresh `artifact` wrapper object with a stable `renderActions` function do not trigger unnecessary `renderActions` invocations on unaffected cards.
+- Render a read-only transcript with recorded artifacts, suspend a workspace transition before opening the visible card, move focus during a failed desktop open, and check the title width with multiple actions around the 420px breakpoint.
 - Package typecheck, ESLint, Prettier, `npm run build`, and `build:managed-host` zero-daemon verification.
 
 ### Acceptance Criteria

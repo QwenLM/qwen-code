@@ -10,6 +10,7 @@ import {
   type ReactElement,
 } from 'react';
 import type {
+  DaemonSessionArtifact,
   DaemonTranscriptBlock,
   SessionSource,
   DaemonSessionAttachmentReference,
@@ -100,6 +101,8 @@ export interface WebShellTranscriptProps {
   composerTagIcons?: WebShellComposerTagIconMap;
   renderToolHeaderExtra?: ToolHeaderExtraRenderer;
   artifact?: WebShellArtifactCustomization;
+  /** Artifacts keyed by the ID of the transcript block that starts each turn. */
+  turnArtifacts?: ReadonlyMap<string, readonly DaemonSessionArtifact[]>;
   parseUserMessageContent?: UserMessageContentParser;
   renderUserMessageContent?: UserMessageContentRenderer;
   renderComposerTag?: ComposerTagRenderer;
@@ -164,6 +167,7 @@ function WebShellTranscriptContent({
   onSourceOpen,
   composerTagIcons,
   artifact: artifactProp,
+  turnArtifacts,
   renderToolHeaderExtra,
   parseUserMessageContent,
   renderUserMessageContent,
@@ -338,6 +342,9 @@ function WebShellTranscriptContent({
                             <MessageList
                               messages={messages}
                               sourceSessionId={sourceSessionId}
+                              turnArtifacts={
+                                documentMode ? undefined : turnArtifacts
+                              }
                               sourceEntries={
                                 documentMode ? undefined : sourceEntries
                               }

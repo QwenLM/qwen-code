@@ -17,12 +17,7 @@ import {
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { useI18n } from '../../i18n';
 import { extractErrorDetail } from '../../utils/errorDetail';
-import {
-  isDesktopShell,
-  isExternalOpenUrl,
-  openExternalUrl,
-} from '../../utils/externalOpen';
-import { requestToast } from '../ToastHost';
+import { isExternalOpenUrl } from '../../utils/externalOpen';
 import { describeCron } from '../dialogs/scheduledTasksSchedule';
 import {
   artifactDisplayName,
@@ -193,7 +188,7 @@ interface TurnOutputsProps {
     changes: readonly TurnOutputFileChange[],
     selectedPath?: string,
   ) => void;
-  onOpenArtifact: (artifactId: string, previewContent?: string) => void;
+  onOpenArtifact?: (artifactId: string, previewContent?: string) => void;
   onOpenScheduledTask: (task: TurnOutputScheduledTask) => void;
   onError?: (error: unknown, fallback: string) => void;
 }
@@ -229,40 +224,34 @@ function TurnOutputsComponent({
     workspaceCwd,
   );
   const workspaceActions = workspaceTarget?.actions;
+  const workspaceId = workspaceTarget?.workspaceId;
   const [showAllChanges, setShowAllChanges] = useState(false);
   const [showAllArtifacts, setShowAllArtifacts] = useState(false);
-  const openArtifact = (artifact: DaemonSessionArtifact) => {
-    const previewContent = getArtifactPreviewContent(
-      artifact,
-      changes,
-      workspaceCwd,
-    );
-    if (onOpenRequest) {
-      onOpenRequest({
-        id: `artifact:${artifact.id}`,
-        kind: 'artifact',
-        title: artifactDisplayName(artifact),
-        turnId,
-        artifactId: artifact.id,
-        ...(artifact.managedId ? { managedId: artifact.managedId } : {}),
-        artifact,
-        ...(workspaceCwd ? { workspaceCwd } : {}),
-        ...(workspaceTarget?.workspaceId
-          ? { workspaceId: workspaceTarget.workspaceId }
-          : {}),
-        ...(previewContent !== undefined ? { previewContent } : {}),
-      });
-      return;
-    }
-    onOpenArtifact(artifact.id, previewContent);
-  };
-  const openArtifactRef = useRef(openArtifact);
-  openArtifactRef.current = openArtifact;
-  const handleOpenArtifactCard = useCallback(
+  const openArtifact = useCallback(
     (artifact: DaemonSessionArtifact) => {
-      openArtifactRef.current(artifact);
+      const previewContent = getArtifactPreviewContent(
+        artifact,
+        changes,
+        workspaceCwd,
+      );
+      if (onOpenRequest) {
+        onOpenRequest({
+          id: `artifact:${artifact.id}`,
+          kind: 'artifact',
+          title: artifactDisplayName(artifact),
+          turnId,
+          artifactId: artifact.id,
+          ...(artifact.managedId ? { managedId: artifact.managedId } : {}),
+          artifact,
+          ...(workspaceCwd ? { workspaceCwd } : {}),
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(previewContent !== undefined ? { previewContent } : {}),
+        });
+        return;
+      }
+      onOpenArtifact?.(artifact.id, previewContent);
     },
-    [],
+    [changes, onOpenArtifact, onOpenRequest, turnId, workspaceCwd, workspaceId],
   );
   if (
     changes.length === 0 &&
@@ -440,7 +429,9 @@ function TurnOutputsComponent({
             workspaceCwd={workspaceCwd}
             externalUrl={externalUrl}
             workspaceActions={workspaceActions}
-            onOpenArtifact={handleOpenArtifactCard}
+            onOpenArtifact={
+              onOpenRequest || onOpenArtifact ? openArtifact : undefined
+            }
             onError={onError}
           />
         );
@@ -481,7 +472,7 @@ interface ArtifactCardProps {
   workspaceCwd?: string;
   externalUrl?: string;
   workspaceActions?: ArtifactWorkspaceActions;
-  onOpenArtifact: (artifact: DaemonSessionArtifact) => void;
+  onOpenArtifact?: (artifact: DaemonSessionArtifact) => void;
   onError?: (error: unknown, fallback: string) => void;
 }
 
@@ -503,10 +494,6 @@ const ArtifactCard = memo(function ArtifactCard({
   const [downloading, setDownloading] = useState(false);
   const downloadingRef = useRef(false);
   const mountedRef = useRef(true);
-  const onErrorRef = useRef(onError);
-  onErrorRef.current = onError;
-  const tRef = useRef(t);
-  tRef.current = t;
   useEffect(() => {
     // StrictMode replays setup -> cleanup -> setup without re-running useRef's
     // initializer, so restore the flag or every download looks cancelled.
@@ -520,7 +507,10 @@ const ArtifactCard = memo(function ArtifactCard({
   const displayName = artifactDisplayName(artifact);
   const downloadable =
     canDownloadArtifact(artifact) && Boolean(workspaceActions);
-  const canOpenInternal = !externalUrl && canOpenWorkspaceArtifact(artifact);
+  const canOpenInternal =
+    !externalUrl &&
+    Boolean(onOpenArtifact) &&
+    canOpenWorkspaceArtifact(artifact);
   const canOpen = Boolean(externalUrl) || canOpenInternal;
   const handleDownload = useCallback(async () => {
     if (
@@ -541,11 +531,11 @@ const ArtifactCard = memo(function ArtifactCard({
       );
     } catch (error) {
       if (!mountedRef.current) return;
-      const message = tRef.current('common.downloadFailed', {
+      const message = t('common.downloadFailed', {
         message: extractErrorDetail(error),
       });
-      if (onErrorRef.current) {
-        onErrorRef.current(new Error(message, { cause: error }), message);
+      if (onError) {
+        onError(new Error(message, { cause: error }), message);
       } else {
         console.error(message, error);
       }
@@ -555,30 +545,27 @@ const ArtifactCard = memo(function ArtifactCard({
         setDownloading(false);
       }
     }
-  }, [artifact, workspaceActions]);
-  const handleOpenInternal = useCallback(() => {
-    onOpenArtifact(artifact);
-  }, [artifact, onOpenArtifact]);
+  }, [artifact, onError, t, workspaceActions]);
   const handleOpen = useCallback(() => {
     if (externalUrl) {
-      if (isDesktopShell()) {
-        openExternalUrl(externalUrl).catch((error: unknown) => {
-          requestToast(
-            'error',
-            tRef.current('common.openFailed', {
-              message: extractErrorDetail(error),
-            }),
-          );
-        });
-      } else if (typeof window !== 'undefined') {
+      if (
+        !openExternalLink(undefined, externalUrl) &&
+        typeof window !== 'undefined'
+      ) {
         window.open(externalUrl, '_blank', 'noopener,noreferrer');
       }
       return;
     }
-    if (canOpenWorkspaceArtifact(artifact)) {
-      onOpenArtifact(artifact);
+    if (canOpenInternal) {
+      onOpenArtifact?.(artifact);
     }
-  }, [artifact, externalUrl, onOpenArtifact]);
+  }, [
+    artifact,
+    canOpenInternal,
+    externalUrl,
+    onOpenArtifact,
+    openExternalLink,
+  ]);
   const openIcon = (
     <SquareArrowOutUpRightIcon size={16} strokeWidth={1.8} aria-hidden="true" />
   );
@@ -630,7 +617,7 @@ const ArtifactCard = memo(function ArtifactCard({
         <button
           type="button"
           className={styles.reviewButton}
-          onClick={canOpenInternal ? handleOpenInternal : undefined}
+          onClick={canOpenInternal ? handleOpen : undefined}
           disabled={!canOpenInternal}
         >
           {rendered ? (
