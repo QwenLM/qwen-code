@@ -612,6 +612,9 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
   expect(ci.jobs.web_shell_e2e_smoke.needs).toEqual([
     'classify_pr',
     'test_build',
+    'lint_and_static',
+    'test_ubuntu',
+    'integration_no_ak_result',
   ]);
   expect(condOf('web_shell_e2e_smoke')).toContain(
     "needs.test_build.result == 'success'",
@@ -623,9 +626,6 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
   expect(smokeSteps).not.toContain('Build');
   expect(smokeSteps).toContain('Unpack the built tree');
   expect(result['runs-on']).toBe(ci.jobs.web_shell_e2e_smoke['runs-on']);
-  expect(condOf('web_shell_e2e_smoke_result')).toBe(
-    condOf('web_shell_e2e_smoke'),
-  );
   expect(result.steps[0].run).toBe('test "$SMOKE_RESULT" = success');
   expect(smoke.env.TMPDIR).toBe('${{ runner.temp }}');
   const transcript = ci.jobs.web_shell_e2e_smoke.steps.find(
@@ -650,7 +650,7 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
   expect(hostedInstall['timeout-minutes']).toBe(30);
 });
 
-// One helper for both "an <event> run reaches exactly these jobs" invariants.
+// Evaluate the job conditions for each event and upstream result.
 //
 // It decides by EVALUATING each gate for the event, not by looking for tokens
 // in it — the same substitute-then-evaluate technique
@@ -664,7 +664,7 @@ it('routes the browser smoke to ARM64 independently of the shared Linux test lan
 // Any context term the substitutions do not model throws rather than reading
 // as false, so a gate that grows a new input is re-read here instead of
 // silently degrading this guard.
-const gateRunsOn = (cond, event) => {
+const gateRunsOn = (cond, event, results = {}) => {
   if (String(cond ?? '').trim() === '') return true;
   let e = String(cond)
     .replace(/\$\{\{/g, ' ')
@@ -684,6 +684,10 @@ const gateRunsOn = (cond, event) => {
     [/needs\.classify_pr\.outputs\.ci_profile/g, '"full"'],
     // A normal run: the build passed and the pull request is not a draft.
     [/needs\.test_build\.result/g, '"success"'],
+    [
+      /needs\.(classify_pr|lint_and_static|test_ubuntu|integration_no_ak_result|web_shell_e2e_smoke)\.result/g,
+      (_, job) => JSON.stringify(results[job] ?? 'success'),
+    ],
     [/github\.event\.pull_request\.draft/g, 'false'],
     [
       /github\.event\.pull_request\.head\.repo\.full_name/g,
@@ -704,6 +708,32 @@ const gateRunsOn = (cond, event) => {
   }
   return Boolean(new Function(`return (${e});`)());
 };
+
+it('defers PR browser smoke until every required check passes', () => {
+  const smoke = condOf('web_shell_e2e_smoke');
+  expect(gateRunsOn(smoke, 'pull_request')).toBe(true);
+  for (const job of [
+    'classify_pr',
+    'lint_and_static',
+    'test_ubuntu',
+    'integration_no_ak_result',
+  ]) {
+    expect(gateRunsOn(smoke, 'pull_request', { [job]: 'failure' })).toBe(false);
+  }
+  const noIntegration = { integration_no_ak_result: 'skipped' };
+  expect(gateRunsOn(smoke, 'pull_request', noIntegration)).toBe(false);
+  expect(gateRunsOn(smoke, 'workflow_dispatch', noIntegration)).toBe(true);
+});
+
+it('reports the browser smoke result only when the shards ran', () => {
+  const summary = condOf('web_shell_e2e_smoke_result');
+  expect(
+    gateRunsOn(summary, 'pull_request', { web_shell_e2e_smoke: 'skipped' }),
+  ).toBe(false);
+  expect(
+    gateRunsOn(summary, 'pull_request', { web_shell_e2e_smoke: 'failure' }),
+  ).toBe(true);
+});
 
 // Asserts both directions: the jobs that must run on `event` do, and every
 // other job does not. The positive half matters as much — a gate that stops
