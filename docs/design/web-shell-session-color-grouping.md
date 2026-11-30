@@ -29,7 +29,7 @@ Read the dropdown item rectangle and capture the current More trigger before awa
 
 Track the catalog request as an opening state for the collapsed-sidebar close guard. Clear this state on success, failure, and every early return. The existing permission recheck, error handling, focus behavior, and outside dismissal remain unchanged.
 
-Each open increments a request generation. Only the latest generation can replace the catalog or picker, and stale responses or errors are discarded. The opening flag is cleared only for that same generation, so an older completion cannot unprotect a newer pending request. An independent A-slow/B-fast review demonstrated that this generation is required in addition to the stable anchor, rather than a broader cancellation system.
+A desktop picker open, an ActionSheet open or close, and a touch catalog load all advance the same request generation. Only the latest generation can replace the shared catalog, open a picker, report an error, or clear pending state; older completions are discarded. This covers both touch A-slow/B-fast requests and a delayed desktop response that resolves after a hybrid long-press opens another session's ActionSheet. The opening flag is cleared only for that same generation, so an older completion cannot unprotect a newer pending request. A broader cancellation system is not required.
 
 ## Decisions and rationale
 
@@ -42,11 +42,12 @@ Each open increments a request generation. Only the latest generation can replac
 ## Validation and acceptance
 
 - Unit tests cover palette order, color precedence, disabled organization, invalid colors, and stable remaining-session order.
-- Component tests cover secondary color sections, named and scheduled groups, pinned and searched members, and Ungrouped exclusion.
-- A deferred catalog test detaches the original dropdown item before resolution and verifies that the picker still opens at the saved position. A removed More trigger still suppresses a stale picker. An A-slow/B-fast test proves that an older response cannot replace the latest catalog, picker, or subsequent operation.
+- Component tests cover secondary color sections, named groups, pinned and searched member preservation, and Ungrouped exclusion. Existing scheduled-task, readOnly, and channel projections remain unchanged by the partitioning code, but their new color combinations are not claimed as directly covered.
+- A deferred catalog test detaches the original dropdown item before resolution and verifies that the picker still opens at the saved position. A removed More trigger still suppresses a stale picker. Desktop A-slow/B-fast coverage, touch resolve/reject races, and a hybrid desktop-to-ActionSheet race prove that older catalogs and errors cannot replace the current shared state and that the final mutation still targets the newer session.
+- Rejection tests distinguish older and latest failures, and a collapsed-sidebar test keeps the switcher open while the catalog is pending.
 - Focused tests, Web Shell package tests, type checking, and production build must pass.
 - Browser acceptance assigns a color in a non-primary workspace and confirms its section before and after reload. It also delays the group-catalog request and confirms that the picker appears and remains usable.
 
 ## Risks and open questions
 
-The extra color partition must not reorder non-color sessions or drop pinned members from section counts. The More-trigger check must continue to suppress a picker whose session row disappeared. No open protocol or product questions remain.
+The extra color partition must not reorder non-color sessions or drop pinned members from section counts. The More-trigger check must continue to suppress a picker whose session row disappeared, and ActionSheet intents must invalidate pending work from the other input mode so a late response cannot open or populate a stale picker. No open protocol or product questions remain.

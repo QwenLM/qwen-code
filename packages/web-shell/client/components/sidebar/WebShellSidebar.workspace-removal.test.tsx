@@ -1147,6 +1147,54 @@ describe('WebShellSidebar delayed session group menu', () => {
     return { resolveGroups, trigger: trigger! };
   }
 
+  async function prepareTwoDelayedGroupMenus() {
+    const organizationCapabilities = {
+      ...capabilities,
+      features: [...capabilities.features, 'session_organization'],
+    };
+    connection.capabilities = organizationCapabilities;
+    workspace.capabilities = organizationCapabilities;
+    active.sessions.push(
+      {
+        sessionId: 'delayed-a',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Delayed A',
+      },
+      {
+        sessionId: 'delayed-b',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Delayed B',
+      },
+    );
+    const onError = vi.fn();
+    workspaceActions.listSessionGroups.mockResolvedValue({
+      groups: [],
+      colorOptions: [],
+    });
+    renderSidebar({ onError, sessionActions: { items: ['group'] } });
+    await ensureWorkspaceExpanded('project');
+    await settleGroupsCatalog();
+    onError.mockClear();
+
+    const requests: Array<{
+      resolve: (catalog: DaemonSessionGroupCatalog) => void;
+      reject: (reason: Error) => void;
+    }> = [];
+    workspaceActions.listSessionGroups.mockReset();
+    workspaceActions.listSessionGroups.mockImplementation(
+      () =>
+        new Promise<DaemonSessionGroupCatalog>((resolve, reject) => {
+          requests.push({ resolve, reject });
+        }),
+    );
+    const open = async (label: string) => {
+      await selectSessionMenuItem(label, 'Group');
+      expect(requests).toHaveLength(1);
+      return requests.shift()!;
+    };
+    return { onError, open };
+  }
+
   it('opens at the saved anchor after the parent item unmounts', async () => {
     const { resolveGroups } = await prepareDelayedGroupMenu();
 
@@ -1239,6 +1287,78 @@ describe('WebShellSidebar delayed session group menu', () => {
       'delayed-b',
       { groupId: 'b-group', color: null },
     );
+  });
+
+  it('suppresses an older desktop rejection while the newer picker is pending', async () => {
+    const { onError, open } = await prepareTwoDelayedGroupMenus();
+    const requestA = await open('Delayed A');
+    const requestB = await open('Delayed B');
+
+    await act(async () => {
+      requestA.reject(new Error('older desktop failure'));
+      await Promise.resolve();
+    });
+    expect(onError).not.toHaveBeenCalled();
+    expect(
+      document.querySelector('[data-web-shell-session-group-menu]'),
+    ).toBeNull();
+
+    await act(async () => {
+      requestB.resolve({
+        groups: [{ id: 'b-group', name: 'B group', color: 'blue' }],
+        colorOptions: ['blue'],
+      });
+      await Promise.resolve();
+    });
+    const menu = document.querySelector<HTMLElement>(
+      '[data-web-shell-session-group-menu]',
+    );
+    expect(menu?.textContent).toContain('B group');
+    expect(menu?.textContent ?? '').not.toContain('A group');
+
+    const bGroup = Array.from(
+      menu?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [],
+    ).find((button) => button.textContent?.includes('B group'));
+    updateSessionOrganization.mockClear();
+    await act(async () => {
+      click(bGroup!);
+      await updateSessionOrganization.mock.results.at(-1)?.value;
+    });
+    expect(updateSessionOrganization).toHaveBeenCalledExactlyOnceWith(
+      'delayed-b',
+      { groupId: 'b-group', color: null },
+    );
+  });
+
+  it('does not resurrect an older picker after the newest request rejects', async () => {
+    const { onError, open } = await prepareTwoDelayedGroupMenus();
+    const requestA = await open('Delayed A');
+    const requestB = await open('Delayed B');
+    const latestFailure = new Error('latest desktop failure');
+
+    await act(async () => {
+      requestB.reject(latestFailure);
+      await Promise.resolve();
+    });
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      latestFailure,
+      'Failed to load session groups',
+    );
+    expect(
+      document.querySelector('[data-web-shell-session-group-menu]'),
+    ).toBeNull();
+
+    await act(async () => {
+      requestA.resolve({
+        groups: [{ id: 'a-group', name: 'A group', color: 'red' }],
+        colorOptions: ['red'],
+      });
+      await Promise.resolve();
+    });
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(
+      document.querySelector('[data-web-shell-session-group-menu]'),
+    ).toBeNull();
   });
 
   it('does not open a stale picker after the session row disappears', async () => {

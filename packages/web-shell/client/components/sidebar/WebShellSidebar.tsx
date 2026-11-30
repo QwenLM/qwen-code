@@ -5506,23 +5506,47 @@ export function WebShellSidebar({
     ],
   );
 
+  const invalidateGroupCatalogRequests = useCallback((): number => {
+    const requestId = groupMenuRequestRef.current + 1;
+    groupMenuRequestRef.current = requestId;
+    groupMenuOpeningRef.current = false;
+    setGroupMenu(null);
+    setActionSheetGroupsLoading(false);
+    return requestId;
+  }, []);
+
   const loadGroupCatalogForSession = useCallback(
     async (session: DaemonSessionSummary): Promise<number | null> => {
       if (!canOrganizeSession(session, 'group')) return null;
+      const requestId = invalidateGroupCatalogRequests();
+      setActionSheetGroupsLoading(true);
       try {
         const sessionActions = getSessionWorkspaceActions(session);
         if (!sessionActions) return null;
         const catalog = await sessionActions.listSessionGroups();
+        if (requestId !== groupMenuRequestRef.current) return null;
         if (!canOrganizeSession(session, 'group')) return null;
         setMenuGroups(catalog.groups);
         setColorOptions(catalog.colorOptions);
         return catalog.groups.length;
       } catch (err) {
-        onError(err, t('sidebar.groupsLoadFailed'));
+        if (requestId === groupMenuRequestRef.current) {
+          onError(err, t('sidebar.groupsLoadFailed'));
+        }
         return null;
+      } finally {
+        if (requestId === groupMenuRequestRef.current) {
+          setActionSheetGroupsLoading(false);
+        }
       }
     },
-    [canOrganizeSession, getSessionWorkspaceActions, onError, t],
+    [
+      canOrganizeSession,
+      getSessionWorkspaceActions,
+      invalidateGroupCatalogRequests,
+      onError,
+      t,
+    ],
   );
 
   const openGroupMenuFromAnchor = useCallback(
@@ -5532,7 +5556,7 @@ export function WebShellSidebar({
       const parentMenu = anchorEl.closest<HTMLElement>('[role="menu"]');
       // Selection unmounts this dropdown item; preserve its geometry up front.
       const rect = anchorEl.getBoundingClientRect();
-      const requestId = ++groupMenuRequestRef.current;
+      const requestId = invalidateGroupCatalogRequests();
       groupMenuOpeningRef.current = true;
       let groupCount = 0;
       try {
@@ -5589,7 +5613,13 @@ export function WebShellSidebar({
         returnFocus: returnFocus ?? undefined,
       });
     },
-    [canOrganizeSession, getSessionWorkspaceActions, onError, t],
+    [
+      canOrganizeSession,
+      getSessionWorkspaceActions,
+      invalidateGroupCatalogRequests,
+      onError,
+      t,
+    ],
   );
 
   const assignSessionGroup = useCallback(
@@ -6703,6 +6733,7 @@ export function WebShellSidebar({
       const touchActionSheetAvailable =
         touchRecentHasActions || touchDefaultHasActions;
       const openRowActionSheet = (triggerEl?: HTMLElement | null) => {
+        invalidateGroupCatalogRequests();
         setActionSheetTarget({
           session,
           identity: sessionIdentity,
@@ -7304,6 +7335,7 @@ export function WebShellSidebar({
       connection.error,
       onSelectCurrentSession,
       openGroupMenuFromAnchor,
+      invalidateGroupCatalogRequests,
       currentSessionActive,
       onAddSessionToSplitView,
       resolveSessionWorkspaceScope,
@@ -8988,15 +9020,8 @@ export function WebShellSidebar({
             colorOptions: menuColorOptions,
             selectedGroupId,
             selectedColor,
-            onLoad: async () => {
-              setActionSheetGroupsLoading(true);
-              try {
-                const count = await loadGroupCatalogForSession(session);
-                return count !== null;
-              } finally {
-                setActionSheetGroupsLoading(false);
-              }
-            },
+            onLoad: async () =>
+              (await loadGroupCatalogForSession(session)) !== null,
             onAssignGroup: (groupId: string | null) =>
               assignSessionGroup(session, groupId),
             onAssignColor: (color: DaemonSessionGroupPresetColor) =>
@@ -9177,7 +9202,10 @@ export function WebShellSidebar({
         <SessionActionSheet
           open={actionSheetModel !== null}
           onOpenChange={(nextOpen) => {
-            if (!nextOpen) setActionSheetTarget(null);
+            if (!nextOpen) {
+              invalidateGroupCatalogRequests();
+              setActionSheetTarget(null);
+            }
           }}
           session={actionSheetModel?.session ?? null}
           label={actionSheetModel?.label ?? ''}

@@ -1920,6 +1920,76 @@ describe('WebShellSidebar collapsed session group persistence', () => {
     expect(after === null || after.dataset.state === 'closed').toBe(true);
   });
 
+  it('keeps the switcher open while the group catalog is pending', async () => {
+    renderSidebar(true);
+    await flushSidebar();
+
+    const trigger = container.querySelector<HTMLElement>(
+      '[data-web-shell-collapsed-session-trigger]',
+    );
+    act(() => {
+      trigger!.dispatchEvent(
+        new PointerEvent('pointerover', { bubbles: true }),
+      );
+    });
+    await flushSidebar();
+
+    const switcher = document.querySelector<HTMLElement>(
+      '[data-web-shell-collapsed-session-switcher]',
+    );
+    const moreActions = switcher?.querySelector<HTMLButtonElement>(
+      'button[aria-label="More actions"]',
+    );
+    expect(moreActions).not.toBeNull();
+    act(() => {
+      moreActions!.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    await flushSidebar();
+
+    let resolveGroups!: (catalog: {
+      groups: never[];
+      colorOptions: string[];
+    }) => void;
+    workspaceActions.listSessionGroups.mockImplementationOnce(
+      () =>
+        new Promise<{ groups: never[]; colorOptions: string[] }>((resolve) => {
+          resolveGroups = resolve;
+        }),
+    );
+    const groupItem = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.includes('Group'));
+    expect(groupItem).not.toBeNull();
+    await act(async () => {
+      click(groupItem!, true);
+      await Promise.resolve();
+    });
+
+    expect(
+      document.querySelector('[data-web-shell-session-group-menu]'),
+    ).toBeNull();
+    act(() => {
+      switcher!.dispatchEvent(
+        new PointerEvent('pointerout', { bubbles: true }),
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    expect(switcher?.dataset.state).toBe('open');
+
+    await act(async () => {
+      resolveGroups({ groups: [], colorOptions: ['red'] });
+      await Promise.resolve();
+    });
+    expect(
+      document.querySelector('[data-web-shell-session-group-menu]'),
+    ).not.toBeNull();
+    expect(switcher?.dataset.state).toBe('open');
+  });
+
   it('keeps the switcher open while the group picker is open', async () => {
     renderSidebar(true);
     await flushSidebar();
