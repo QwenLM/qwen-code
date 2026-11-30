@@ -4,7 +4,6 @@ import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
-import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
@@ -38,9 +37,7 @@ import com.alibaba.qwen.code.runtimebroker.transport.ManagedHoldFamily;
 import com.alibaba.qwen.code.runtimebroker.transport.ManagedHookProtocol;
 import com.alibaba.qwen.code.runtimebroker.transport.ManagedMcpProtocol;
 import com.alibaba.qwen.code.runtimebroker.transport.ManagedMonitorProtocol;
-import org.apache.commons.codec.digest.DigestUtils;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
@@ -118,6 +115,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     private final RuntimeBindingProvisioning bindingProvisioning;
     private final TerminalHolds terminalHolds;
     private final BackgroundProcessAdmission backgroundProcessAdmission;
+    private final RuntimeDispatchPayloadAdmission payloadAdmission;
     private final RuntimeExecutionState executionState;
     private final RuntimeExecutionDispatcher executionDispatcher;
     private final RuntimeExecutionReconciler executionReconciler;
@@ -279,6 +277,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 sessionRepository, executionRepository, clock, closed);
         this.backgroundProcessAdmission = new BackgroundProcessAdmission(bindingRepository,
                 sessionRepository, executionRepository);
+        this.payloadAdmission = new RuntimeDispatchPayloadAdmission(publicationVerifier,
+                executionRepository, clock);
         this.executionState = new RuntimeExecutionState(bindingRepository, sessionRepository, executionRepository,
                 this.brokerOwnerId, this.dispatchLeaseDuration, clock);
         this.executionDispatcher = new RuntimeExecutionDispatcher(bindingRegistry, executionState,
@@ -291,7 +291,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         this.executionRecovery = new RuntimeExecutionRecovery(bindingRegistry, executionState, executionRepository,
                 sessionRepository, transport, executionReconciler, closed);
         this.executionCancellation = new RuntimeExecutionCancellation(bindingRegistry, executionState, executionRepository,
-                transport, executionDispatcher, scheduler, this.operationLeaseDuration, closed);
+                transport, publicationVerifier, executionDispatcher, scheduler, this.operationLeaseDuration, closed);
         this.sessionRelease = new RuntimeSessionRelease(bindingRepository, sessionRepository, executionRepository,
                 provisioner, transport, bindingRegistry, executionRecovery);
         this.drainCoordinator = new RuntimeDrainCoordinator(bindingRegistry, bindingRepository, sessionRepository,
@@ -1031,39 +1031,11 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         if (!v3 && (publicationId != null || publicationToken != null)) {
                             throw invalid("runtime_reference_invalid", "Tool v2 has no publication grant");
                         }
-                        // The UTF-8 encoder would turn an unpaired surrogate into '?'.
-                        if (payloadJson == null || !BrokerValues.isWellFormedJson(payloadJson)) {
-                            throw invalid("runtime_payload_invalid", "Tool payload is invalid");
-                        }
-                        byte[] bytes = payloadJson.getBytes(StandardCharsets.UTF_8);
-                        if (bytes.length > 256 * 1024) {
-                            throw invalid("runtime_payload_invalid", "Tool payload exceeds 256 KiB");
-                        }
-                        String digest = "sha256:" + DigestUtils.sha256Hex(bytes);
-                        if (!digest.equals(record.getRequestDigest())) {
-                            throw conflict("runtime_idempotency_conflict", "Tool payload differs from its reserved digest");
-                        }
-                        Map<String, Object> payload = JsonCodec.parseObject(bytes, "tool payload");
-                        // An escaped unpaired surrogate passes the text check above but
-                        // would still reach the Worker, and run, as '?'.
-                        if (!payload.keySet().equals(Set.of("toolName", "input"))
-                                || !(payload.get("toolName") instanceof String toolName) || toolName.isEmpty()
-                                || !(payload.get("input") instanceof Map)
-                                || !BrokerValues.isWellFormedJson(payload)
-                                || isProtocolV3(record.getReference())
-                                    && !"run_shell_command".equals(toolName) && !"monitor".equals(toolName)) {
-                            throw invalid("runtime_payload_invalid", "Tool payload is invalid");
-                        }
-                        if (WorkspaceExecutionProfile.isExternalWorkspaceRequest(context.binding().getRequest())
-                                && !WorkspaceExecutionProfile.isExternalShellRequest(context.binding().getRequest())
-                                && (v3 || record.getReference().containsKey("runtimeProtocol")
-                                        || !Set.of("read_file", "write_file", "edit", "glob").contains(toolName))) {
-                            executionRepository.settlePrepared(record, Map.of(
-                                    "executionStatus", "not_started", "responseParts", List.of(),
-                                    "error", Map.of("type", "workspace_tool_unsupported",
-                                            "message", "External Workspace requires a file Tool v2 payload")), clock.instant());
-                            throw invalid("runtime_payload_invalid", "External Workspace requires a file Tool v2 payload");
-                        }
+                        RuntimeDispatchPayloadAdmission.Admitted admitted =
+                                payloadAdmission.admit(context, record, v3, payloadJson);
+                        Map<String, Object> payload = admitted.payload();
+                        String toolName = (String) payload.get("toolName");
+                        var verifiedPayload = admitted.verified();
                         if (v3) {
                             if (!"run_shell_command".equals(payload.get("toolName"))
                                     && !"monitor".equals(payload.get("toolName"))) {
@@ -1075,10 +1047,20 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                 return CompletableFuture.completedFuture(record);
                             }
                             bindingRegistry.requireUsableLease(context);
-                            return mapFailure(safeStage(() -> transport.installPublication(
-                                    context.lease(), context.session(), grant)),
+                            var externalShell = WorkspaceExecutionProfile.isExternalShellRequest(
+                                    context.binding().getRequest())
+                                            ? publicationVerifier.externalShell() : null;
+                            // The external worker holds no control-plane credential:
+                            // the Broker opens its own capture channel and becomes
+                            // the producer, so no grant is installed there.
+                            CompletionStage<?> installed = externalShell == null
+                                    ? safeStage(() -> transport.installPublication(
+                                            context.lease(), context.session(), grant))
+                                    : safeStage(() -> externalShell.begin(context.lease(),
+                                            context.binding(), record, grant));
+                            return mapFailure(installed,
                                     "runtime_publication_install_failed", "Publication installation failed")
-                                    .thenApply(ignored -> {
+                                    .thenApply(channel -> {
                                         context.lock();
                                         try {
                                             ToolExecutionRecord current = executionRepository
@@ -1106,7 +1088,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                                 admitBackgroundProcess(context, current, family);
                                             }
                                             executionDispatcher.beginDispatch(context, current, payload,
-                                                    grant, digest, toolName);
+                                                    grant, verifiedPayload,
+                                                    channel instanceof String id ? id : null);
                                             ToolExecutionRecord latest = executionRepository
                                                     .findByExecutionCallId(executionId);
                                             return latest == null ? current : latest;
@@ -1117,7 +1100,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                         }
                         if (shouldDriveDispatch(record)) {
                             executionDispatcher.beginDispatch(context, record, payload,
-                                    null, digest, toolName);
+                                    null, verifiedPayload);
                         }
                         ToolExecutionRecord latest = executionRepository.findByExecutionCallId(executionId);
                         return CompletableFuture.completedFuture(latest == null ? record : latest);
@@ -1366,6 +1349,18 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                             throw conflict("runtime_execution_conflict", "Session receipt conflicts with publication");
                         }
                         bindingRegistry.requireUsableLease(context);
+                        if (WorkspaceExecutionProfile.isExternalShellRequest(
+                                context.binding().getRequest())) {
+                            // The worker holds no control-plane credential and
+                            // never saw this publication: its settled envelope
+                            // names its own local manifest, so asking it to
+                            // acknowledge the control plane's could only ever
+                            // conflict. The saved receipt above is the whole
+                            // proof on this lane, and the worker's own sequences
+                            // were acknowledged before the execution settled.
+                            return CompletableFuture.completedFuture(
+                                    Map.<String, Object>of("state", "settled"));
+                        }
                         return RuntimeToolMeasurements.selected(original.getReference())
                                 ? executionReconciler.acknowledgeMeasured(context, original, saved)
                                 : transport.acknowledgeV3(context.lease(), context.session(),
