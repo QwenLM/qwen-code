@@ -310,7 +310,7 @@ public class HarnessPoolConnector implements HarnessConnector {
         }
         Holder holder = placements.holder(tenant, session);
         Placement placement = holder.placement();
-        boolean pullHeld = holder.pullHeld() && placement != null && !"RELEASED".equals(placement.state());
+        boolean pullHeld = pullHeld(holder);
         if (pullHeld && holder.live()) {
             return new Selected(placement, channel(placement), poolCall(tenant, session, placement));
         }
@@ -369,6 +369,16 @@ public class HarnessPoolConnector implements HarnessConnector {
             return null;
         }
         return new Selected(placement, member, poolCall(tenant, session, placement));
+    }
+
+    private static boolean pullHeld(Holder holder) {
+        return holder.pullHeld() && holder.placement() != null && !"RELEASED".equals(holder.placement().state());
+    }
+
+    @Override
+    public String pullHolderBoot(String tenant, String session) {
+        Holder holder = placements.holder(tenant, session);
+        return pullHeld(holder) && holder.live() ? holder.placement().bootId() : null;
     }
 
     private QwenHostedHarnessConnector.PoolCall poolCall(String tenant, String session, Placement placement) {
@@ -889,6 +899,14 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public SourceStream stream(String tenant, String session, long last, String epoch) {
         return call(tenant, session, leaf -> leaf.stream(tenant, session, last, epoch));
+    }
+
+    @Override
+    public void pushEvents(String tenant, String session, String turn, String prompt, String epoch, long after) {
+        call(tenant, session, leaf -> {
+            leaf.pushEvents(tenant, session, turn, prompt, epoch, after);
+            return null;
+        });
     }
 
     @Override

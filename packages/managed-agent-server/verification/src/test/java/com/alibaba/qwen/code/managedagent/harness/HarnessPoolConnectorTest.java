@@ -40,6 +40,7 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
@@ -960,6 +961,8 @@ class HarnessPoolConnectorTest {
                 ignored -> clientA)) {
             pool.enableWorkPull();
             pool.refresh();
+            // A lapsed holder is no Turn's hand-off target; its Session waits for a claim instead.
+            assertThat(pool.pullHolderBoot("tenant", "session")).isNull();
             assertThatThrownBy(() -> pool.recoverForWake("tenant", "session"))
                     .isInstanceOf(ManagedAgentException.class).extracting("code")
                     .isEqualTo("harness_placement_released");
@@ -1008,6 +1011,12 @@ class HarnessPoolConnectorTest {
             assertThatThrownBy(() -> pool.clientFilesOperation("tenant", "session", Map.of()))
                     .isInstanceOf(ManagedAgentException.class).extracting("code")
                     .isEqualTo("client_files_relay_unavailable");
+            // Its Turns push their events through the same channel instead of streaming.
+            assertThat(pool.pullHolderBoot("tenant", "session")).isEqualTo(boot);
+            pool.pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
+            verify(channelLeaf).pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
+            verify(leafB, never()).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
+                    anyLong());
 
             // A holder that no longer owns anything gives its channel client back.
             pool.refresh();

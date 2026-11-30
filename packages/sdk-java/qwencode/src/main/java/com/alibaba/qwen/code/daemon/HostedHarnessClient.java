@@ -1653,6 +1653,27 @@ public final class HostedHarnessClient implements AutoCloseable {
         }
     }
 
+    /**
+     * Asks the Harness to push a Turn's committed events after {@code afterSequence} to the Session Store,
+     * in place of an event stream; the caller has already handed the Turn's dispatch lease to it.
+     */
+    public void pushEvents(HarnessSessionRef session, String turnId, String promptId, String eventEpoch,
+            long afterSequence) {
+        HarnessSessionRef ref = requireSessionRef(session);
+        if (turnId == null || turnId.isEmpty() || turnId.length() > 64 || afterSequence < 0) {
+            throw new IllegalArgumentException("Invalid Hosted event push");
+        }
+        Map<String, Object> body = Map.of("turnId", turnId, "promptId", requireUuid(promptId, "promptId"),
+                "eventEpoch", requireNonBlank(eventEpoch, "eventEpoch"), "afterSequence", afterSequence);
+        if (!capabilities().getFeatures().contains("holder-channel/1")) {
+            throw new DaemonException("Hosted event push is unavailable");
+        }
+        String operation = "POST /session/:id/events/push";
+        HttpSupport.Response response = sendMutation(sessionPath(ref.getHarnessSessionId()) + "/events/push",
+                body, ref.getHarnessSessionId(), ref.getHarnessClientId(), operation);
+        requireMutationStatus(response, 202, operation);
+    }
+
     public HarnessTranscriptPage getTranscript(GetHarnessTranscript request) {
         if (request == null) {
             throw new IllegalArgumentException("request must not be null");
