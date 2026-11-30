@@ -12,6 +12,7 @@ import type { Config } from '../config/config.js';
 import type { Content } from '@google/genai';
 import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 import {
+  AUTO_MEMORY_EXTRACT_CURSOR_FILENAME,
   getAutoMemoryExtractCursorPath,
   getAutoMemoryIndexPath,
   getAutoMemoryRoot,
@@ -1555,6 +1556,119 @@ describe('auto-memory extraction', () => {
         'updatedAt',
       ]);
       expect(cursor['processedOffset']).toBe(4);
+    });
+
+    it('pins the window on the shared project cursor before the fork', async () => {
+      // Regression: the pre-fork write used the project root instead of the
+      // memory root, so an aborted run pinned nothing on the real cursor and
+      // dropped an orphan cursor one directory above the project.
+      const history = curated(60);
+      vi.mocked(runAutoMemoryExtractionByAgent).mockRejectedValueOnce(
+        new Error('aborted before the model answered'),
+      );
+
+      await expect(
+        runAutoMemoryExtract({
+          projectRoot,
+          sessionId: 'session-1',
+          config: mockConfig,
+          history: rawHistory(2),
+          getCuratedHistory: () => history,
+          extractWindowEpochId: 'token:0',
+        }),
+      ).rejects.toThrow('aborted before the model answered');
+
+      const sessionPin = {
+        epoch: 1,
+        windowStartCurated: 20,
+        coveredCurated: 20,
+        windowHeadHash: hashCuratedEntry(history[20]),
+        windowEpochId: 'token:0',
+      };
+      expect(await readCursor()).toMatchObject({
+        ...sessionPin,
+        windows: { 'session-1': sessionPin },
+      });
+      await expect(
+        fs.access(
+          path.join(
+            path.dirname(projectRoot),
+            AUTO_MEMORY_EXTRACT_CURSOR_FILENAME,
+          ),
+        ),
+      ).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('keeps a separate window pin for each of two live sessions', async () => {
+      const sessionOne = curated(60, 'one');
+      const sessionTwo = curated(60, 'two');
+      await runAutoMemoryExtract({
+        projectRoot,
+        sessionId: 'session-1',
+        config: mockConfig,
+        history: rawHistory(2),
+        getCuratedHistory: () => sessionOne,
+        extractWindowEpochId: 'token:0',
+      });
+
+      const secondConfig = {
+        getSessionId: vi.fn().mockReturnValue('session-2'),
+        getModel: vi.fn().mockReturnValue('qwen3-coder-plus'),
+      } as unknown as Config;
+      vi.mocked(getCacheSafeParamsSessionId).mockReturnValue('session-2');
+      await runAutoMemoryExtract({
+        projectRoot,
+        sessionId: 'session-2',
+        config: secondConfig,
+        history: rawHistory(2),
+        getCuratedHistory: () => sessionTwo,
+        extractWindowEpochId: 'token:0',
+      });
+
+      // Both pins coexist: session 2's run left session 1's entry alone.
+      expect((await readCursor())['windows']).toMatchObject({
+        'session-1': {
+          epoch: 1,
+          windowStartCurated: 20,
+          coveredCurated: sessionOne.length,
+        },
+        'session-2': {
+          epoch: 2,
+          windowStartCurated: 20,
+          coveredCurated: sessionTwo.length,
+        },
+      });
+
+      // Session 1 runs again from its own pin instead of rebasing onto the
+      // tail session 2's write left at the top level.
+      vi.mocked(getCacheSafeParamsSessionId).mockReturnValue('session-1');
+      const grown = [...sessionOne, ...curated(2, 'grown')];
+      await runAutoMemoryExtract({
+        projectRoot,
+        sessionId: 'session-1',
+        config: mockConfig,
+        history: rawHistory(4),
+        getCuratedHistory: () => grown,
+        extractWindowEpochId: 'token:0',
+      });
+
+      const calls = vi.mocked(runAutoMemoryExtractionByAgent).mock.calls;
+      expect(calls[2]?.[5]).toMatchObject({ windowStart: 20 });
+      const cursor = await readCursor();
+      expect(cursor['windows']).toMatchObject({
+        'session-1': {
+          epoch: 1,
+          windowStartCurated: 20,
+          coveredCurated: grown.length,
+        },
+        'session-2': {
+          epoch: 2,
+          windowStartCurated: 20,
+          coveredCurated: sessionTwo.length,
+        },
+      });
+      expect(cursor['sessionId']).toBe('session-1');
+      expect(cursor['windowStartCurated']).toBe(20);
     });
   });
 });

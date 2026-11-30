@@ -12,7 +12,10 @@ import {
   isStableExtractionWindowEnabled,
   resolveExtractWindow,
 } from './extract-window.js';
-import type { AutoMemoryExtractCursor } from './types.js';
+import type {
+  AutoMemoryExtractCursor,
+  AutoMemoryExtractWindowCursor,
+} from './types.js';
 
 function turn(role: 'user' | 'model', text: string): Content {
   return { role, parts: [{ text }] };
@@ -28,6 +31,23 @@ function conversation(count: number, prefix = 'turn'): Content[] {
     history.push(turn('model', `${prefix}-ack`));
   }
   return history;
+}
+
+/** One session's pin, as a run persists it under the cursor's `windows`. */
+function windowPin(
+  history: Content[],
+  start: number,
+  overrides: Partial<AutoMemoryExtractWindowCursor> = {},
+): AutoMemoryExtractWindowCursor {
+  return {
+    epoch: 1,
+    windowStartCurated: start,
+    coveredCurated: history.length,
+    windowHeadHash: hashCuratedEntry(history[start]),
+    windowEpochId: 'token:0',
+    updatedAt: new Date(0).toISOString(),
+    ...overrides,
+  };
 }
 
 /** The cursor a previous stable-window run leaves behind for `history`. */
@@ -278,5 +298,168 @@ describe('resolveExtractWindow', () => {
     expect(resolved.rebaseReason).toBe('new_epoch');
     expect(resolved.epoch).toBe(1);
     expect(resolved.windowStartCurated).toBe(0);
+  });
+
+  it("reuses one session's pin after another session wrote the same cursor", () => {
+    const historyA = conversation(60);
+    const historyB = conversation(60, 'b');
+    const established: AutoMemoryExtractCursor = {
+      sessionId: 'session-1',
+      updatedAt: new Date(0).toISOString(),
+      windows: { 'session-1': windowPin(historyA, 2) },
+    };
+
+    // Session B has no pin yet, so its run rebases to its own tail and
+    // overwrites the shared top-level fields with its values.
+    const bResolved = resolveExtractWindow({
+      curatedHistory: historyB,
+      sessionId: 'session-2',
+      previous: established,
+      epochId: 'token:0',
+    });
+    expect(bResolved.rebaseReason).toBe('new_session');
+    const afterB: AutoMemoryExtractCursor = {
+      sessionId: 'session-2',
+      epoch: bResolved.epoch,
+      windowStartCurated: bResolved.windowStartCurated,
+      coveredCurated: bResolved.coveredCurated,
+      windowHeadHash: bResolved.windowHeadHash,
+      updatedAt: new Date(0).toISOString(),
+      windows: {
+        ...established.windows,
+        'session-2': {
+          epoch: bResolved.epoch,
+          windowStartCurated: bResolved.windowStartCurated,
+          coveredCurated: bResolved.coveredCurated,
+          windowHeadHash: bResolved.windowHeadHash,
+          windowEpochId: 'token:0',
+          updatedAt: new Date(0).toISOString(),
+        },
+      },
+    };
+
+    // B's run must not rebase A: A's pin is still the one A wrote.
+    const aResolved = resolveExtractWindow({
+      curatedHistory: historyA,
+      sessionId: 'session-1',
+      previous: afterB,
+      epochId: 'token:0',
+    });
+    expect(aResolved.rebaseReason).toBeUndefined();
+    expect(aResolved.windowStartCurated).toBe(2);
+    expect(aResolved.epoch).toBe(1);
+    expect(aResolved.coveredCurated).toBe(historyA.length);
+  });
+
+  it('migrates a legacy top-level pin into the session map', () => {
+    const history = conversation(80);
+    const legacy: AutoMemoryExtractCursor = {
+      sessionId: 'session-1',
+      epoch: 3,
+      windowStartCurated: 10,
+      coveredCurated: 40,
+      windowHeadHash: hashCuratedEntry(history[10]),
+      windowEpochId: 'token:0',
+      updatedAt: new Date(0).toISOString(),
+    };
+
+    // The top-level pin belongs to the last writer, so another session starts
+    // a fresh epoch instead of inheriting it.
+    expect(
+      resolveExtractWindow({
+        curatedHistory: history,
+        sessionId: 'session-2',
+        previous: legacy,
+        epochId: 'token:0',
+      }).rebaseReason,
+    ).toBe('new_session');
+
+    // The pin's own session keeps using it until a write migrates it.
+    const reused = resolveExtractWindow({
+      curatedHistory: history,
+      sessionId: 'session-1',
+      previous: legacy,
+      epochId: 'token:0',
+    });
+    expect(reused.rebaseReason).toBeUndefined();
+    expect(reused.epoch).toBe(3);
+    expect(reused.windowStartCurated).toBe(10);
+    expect(reused.coveredCurated).toBe(40);
+  });
+
+  it('starts a fresh epoch for a pre-experiment cursor, then reuses the written pin', () => {
+    const history = conversation(80);
+    const first = resolveExtractWindow({
+      curatedHistory: history,
+      sessionId: 'session-1',
+      previous: {
+        sessionId: 'session-1',
+        processedOffset: 2,
+        updatedAt: new Date(0).toISOString(),
+      },
+      epochId: 'token:0',
+    });
+    expect(first.rebaseReason).toBe('new_epoch');
+    // `conversation(80)` ends on a model turn, so the tail starts at 40.
+    expect(first.windowStartCurated).toBe(40);
+
+    // What the run's write leaves behind: this session's pin in `windows`, with
+    // the top-level fields kept for backward compatibility.
+    const pin: AutoMemoryExtractWindowCursor = {
+      epoch: first.epoch,
+      windowStartCurated: first.windowStartCurated,
+      coveredCurated: first.coveredCurated,
+      windowHeadHash: first.windowHeadHash,
+      windowEpochId: 'token:0',
+      updatedAt: new Date(0).toISOString(),
+    };
+    const second = resolveExtractWindow({
+      curatedHistory: [
+        ...history,
+        turn('user', 'another'),
+        turn('model', 'ok'),
+      ],
+      sessionId: 'session-1',
+      previous: {
+        sessionId: 'session-1',
+        epoch: pin.epoch,
+        windowStartCurated: pin.windowStartCurated,
+        coveredCurated: pin.coveredCurated,
+        windowHeadHash: pin.windowHeadHash,
+        windowEpochId: pin.windowEpochId,
+        updatedAt: pin.updatedAt,
+        windows: { 'session-1': pin },
+      },
+      epochId: 'token:0',
+    });
+    expect(second.rebaseReason).toBeUndefined();
+    expect(second.epoch).toBe(pin.epoch);
+    expect(second.windowStartCurated).toBe(pin.windowStartCurated);
+    expect(second.coveredCurated).toBe(pin.coveredCurated);
+  });
+
+  it('never mutates the persisted pins it reads', () => {
+    const history = conversation(80);
+    const previous: AutoMemoryExtractCursor = {
+      sessionId: 'session-2',
+      updatedAt: new Date(0).toISOString(),
+      windows: {
+        'session-1': windowPin(history, 3),
+        'session-2': windowPin(history, 10, { epoch: 2 }),
+      },
+    };
+    const snapshot = structuredClone(previous);
+
+    for (const sessionId of ['session-1', 'session-2', 'session-3']) {
+      resolveExtractWindow({
+        curatedHistory: history,
+        sessionId,
+        previous,
+        epochId: 'token:0',
+      });
+    }
+
+    expect(previous).toEqual(snapshot);
+    expect(previous.windows?.['session-1']).toEqual(windowPin(history, 3));
   });
 });

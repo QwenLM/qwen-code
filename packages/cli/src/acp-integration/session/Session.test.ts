@@ -8381,6 +8381,7 @@ describe('Session', () => {
         sessionId: 'test-session-id',
         history: finalHistory,
         config: mockConfig,
+        getCuratedHistory: expect.any(Function),
       });
       expect(mockMemoryManager.scheduleExtract).toHaveBeenCalledOnce();
       expect(mockMemoryManager.scheduleDream).toHaveBeenCalledWith({
