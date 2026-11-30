@@ -346,6 +346,7 @@ vi.mock('./StreamingStatus', () => ({
         props.startedAt === undefined ? 'none' : String(props.startedAt)
       }
       data-has-active-prompt={String(props.hasActivePrompt === true)}
+      data-has-cancel={String(typeof props.onCancel === 'function')}
     />
   ),
 }));
@@ -4278,6 +4279,7 @@ describe('ChatPane daemon keep-alive (#9487)', () => {
     // The stop/cancel affordance stays available during the silent gap:
     // the daemon still has an active prompt, so cancel genuinely works.
     expect(testid('pane-running')!.textContent).toBe('true');
+    expect(status!.getAttribute('data-has-cancel')).toBe('true');
   });
 
   it('keeps the pane idle without a daemon active prompt', () => {

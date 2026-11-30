@@ -3,7 +3,8 @@ import { act, type ReactNode } from 'react';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
+import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
 import {
   WebShellCustomizationProvider,
   type WebShellCustomization,
@@ -43,14 +44,17 @@ function render(
     startedAt?: number;
     backgroundLabel?: string;
     trailing?: ReactNode;
+    onCancel?: () => void;
+    cancelArmed?: boolean;
   } = {},
+  language: WebShellLanguage = 'en',
 ): HTMLElement {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
   act(() => {
     root.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <WebShellCustomizationProvider value={customization}>
           <StreamingStatus {...props} />
         </WebShellCustomizationProvider>
@@ -63,9 +67,19 @@ function render(
 
 function labelText(container: HTMLElement): string | undefined {
   const status = container.firstElementChild;
-  // spinner span, optional background label span, meta span — the label is the middle one.
-  const spans = status?.querySelectorAll('span') ?? [];
+  // Direct children only: spinner span, optional background label span, meta
+  // span — the label is the middle one. The token-estimate span nests inside
+  // meta.
+  const spans = status?.querySelectorAll(':scope > span') ?? [];
   return spans.length === 3 ? (spans[1]?.textContent ?? '') : undefined;
+}
+
+function cancelButton(container: HTMLElement): HTMLButtonElement {
+  const button = container.querySelector<HTMLButtonElement>(
+    'button[data-web-shell-streaming-cancel]',
+  );
+  if (!button) throw new Error('cancel hint button not rendered');
+  return button;
 }
 
 describe('StreamingStatus status line', () => {
@@ -75,7 +89,8 @@ describe('StreamingStatus status line', () => {
     try {
       const container = render({});
       expect(labelText(container)).toBeUndefined();
-      const spans = container.firstElementChild?.querySelectorAll('span') ?? [];
+      const spans =
+        container.firstElementChild?.querySelectorAll(':scope > span') ?? [];
       expect(spans.length).toBe(2);
       expect(spans[0]?.textContent).not.toBe('');
       expect(container.textContent).toContain('esc to cancel');
@@ -100,9 +115,9 @@ describe('StreamingStatus status line', () => {
     expect(resolver).not.toHaveBeenCalled();
     expect(labelText(container)).toBeUndefined();
     expect(container.textContent).not.toContain('should not appear');
-    expect(container.firstElementChild?.querySelectorAll('span').length).toBe(
-      2,
-    );
+    expect(
+      container.firstElementChild?.querySelectorAll(':scope > span').length,
+    ).toBe(2);
   });
 
   it('stays visible when hasActivePrompt is true even if streamingState is idle (#9487)', () => {
@@ -281,5 +296,164 @@ describe('StreamingStatus trailing slot', () => {
     );
     const status = container.firstElementChild;
     expect(status?.lastElementChild?.textContent).toBe('game');
+  });
+});
+
+describe('StreamingStatus elapsed time localization', () => {
+  it.each([
+    ['en', 0, '0s'],
+    ['en', 52, '52s'],
+    ['en', 65, '1m 5s'],
+    ['en', 3723, '1h 2m 3s'],
+    ['zh-CN', 0, '0秒'],
+    ['zh-CN', 52, '52秒'],
+    ['zh-CN', 65, '1分5秒'],
+    ['zh-CN', 3723, '1小时2分3秒'],
+    ['zh-TW', 65, '1分5秒'],
+    ['zh-TW', 3723, '1小時2分3秒'],
+    ['ru', 65, '1 мин 5 с'],
+    ['ru', 3723, '1 ч 2 мин 3 с'],
+  ] as Array<[WebShellLanguage, number, string]>)(
+    'renders %s elapsed %is as %s',
+    (language, seconds, expected) => {
+      const now = Date.now();
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const container = render(
+        {},
+        { startedAt: now - seconds * 1000 },
+        language,
+      );
+      expect(container.textContent).toContain(expected);
+    },
+  );
+
+  it('keeps the zh duration free of English unit suffixes', () => {
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now);
+    const container = render({}, { startedAt: now - 65_000 }, 'zh-CN');
+    expect(container.textContent).toContain('1分5秒');
+    expect(container.textContent).not.toContain('1m');
+  });
+});
+
+describe('StreamingStatus token estimate', () => {
+  function stream(text: string): void {
+    mocks.blocks = [
+      {
+        id: 'reply',
+        kind: 'assistant',
+        text,
+        streaming: true,
+        createdAt: 1,
+        updatedAt: 1,
+        clientReceivedAt: 1,
+      },
+    ];
+  }
+
+  it('marks the counter approximate and explains the derivation on hover', () => {
+    vi.useFakeTimers();
+    try {
+      stream('x'.repeat(80));
+      const container = render();
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(container.textContent).toContain('~20 tokens');
+      const tokenSpan = container.querySelector('span[title]');
+      expect(tokenSpan?.textContent).toContain('~20 tokens');
+      expect(tokenSpan?.getAttribute('title')).toBe(
+        'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('localizes the estimate tooltip', () => {
+    vi.useFakeTimers();
+    try {
+      stream('x'.repeat(80));
+      const container = render({}, {}, 'zh-CN');
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(
+        container.querySelector('span[title]')?.getAttribute('title'),
+      ).toBe('估算的输出 token，按流式字符折算，含工具参数与子代理用量。');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('StreamingStatus cancel affordance', () => {
+  const originalMatchMedia = window.matchMedia;
+
+  afterEach(() => {
+    window.matchMedia = originalMatchMedia;
+  });
+
+  function installTouchPointer(): void {
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === TOUCH_COMPOSER_QUERY,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    })) as unknown as typeof window.matchMedia;
+  }
+
+  it('renders the hint as a stop button that cancels on click', () => {
+    const onCancel = vi.fn();
+    const container = render({}, { onCancel });
+    const button = cancelButton(container);
+    expect(button.textContent).toBe('esc to cancel');
+    expect(button.disabled).toBe(false);
+    act(() => {
+      button.click();
+    });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables the hint when no cancel callback is wired', () => {
+    const container = render();
+    expect(cancelButton(container).disabled).toBe(true);
+  });
+
+  it('switches to the confirm copy while the two-press cancel is armed', () => {
+    const container = render({}, { onCancel: vi.fn(), cancelArmed: true });
+    expect(cancelButton(container).textContent).toBe('Press Esc again to stop');
+  });
+
+  it('localizes the armed confirm copy', () => {
+    const container = render(
+      {},
+      { onCancel: vi.fn(), cancelArmed: true },
+      'zh-CN',
+    );
+    expect(cancelButton(container).textContent).toBe('再按一次 Esc 停止');
+  });
+
+  it('offers a tappable stop instead of the Esc hint on touch devices', () => {
+    installTouchPointer();
+    const onCancel = vi.fn();
+    // Armed state is keyboard-only; touch keeps the plain stop copy.
+    const container = render({}, { onCancel, cancelArmed: true });
+    const button = cancelButton(container);
+    expect(button.textContent).toBe('Stop');
+    act(() => {
+      button.click();
+    });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('localizes the touch stop copy', () => {
+    installTouchPointer();
+    const container = render({}, { onCancel: vi.fn() }, 'zh-CN');
+    expect(cancelButton(container).textContent).toBe('停止');
   });
 });

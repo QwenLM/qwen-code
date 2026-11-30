@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, type ReactNode } from 'react';
 import { useStreamingState } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../i18n';
 import { useStreamingLoadingMetrics } from '../hooks/useStreamingLoadingMetrics';
+import { isCoarsePointerDevice } from '../hooks/useIsTouchComposer';
 import { formatTokenCount } from '../utils/formatTokenCount';
 import styles from './StreamingStatus.module.css';
 
@@ -16,6 +17,16 @@ interface StreamingStatusProps {
    */
   hasActivePrompt?: boolean;
   showResponseTokensPerSecond?: boolean;
+  /**
+   * Cancels the in-flight turn. When provided, the cancel hint renders as a
+   * stop button instead of plain text; without it the button stays disabled.
+   */
+  onCancel?: () => void;
+  /**
+   * The two-press Esc cancel is armed. The hint switches to the confirm copy
+   * so the status line reflects what the next Esc will do.
+   */
+  cancelArmed?: boolean;
   /** Optional control rendered after the status metadata, e.g. the minigame. */
   trailing?: ReactNode;
 }
@@ -27,6 +38,8 @@ export function StreamingStatus({
   backgroundLabel,
   hasActivePrompt,
   showResponseTokensPerSecond = false,
+  onCancel,
+  cancelArmed = false,
   trailing,
 }: StreamingStatusProps) {
   const streamingState = useStreamingState();
@@ -72,11 +85,23 @@ export function StreamingStatus({
 
   const spinnerChar = SPINNER_FRAMES[dotFrame % SPINNER_FRAMES.length];
   const arrow = isReceivingContent ? '↓' : '↑';
-  const timeStr = elapsed < 60 ? `${elapsed}s` : formatDuration(elapsed * 1000);
+  const timeStr = t('stream.duration', {
+    hours: Math.floor(elapsed / 3600),
+    minutes: Math.floor((elapsed % 3600) / 60),
+    seconds: elapsed % 60,
+  });
+  // The counter is a chars/4 estimate, not API usage — mark it as approximate
+  // and explain the derivation on hover.
   const tokenStr =
-    estimatedOutputTokens > 0
-      ? ` · ${arrow} ${t('stream.tokens', { count: formatTokenCount(estimatedOutputTokens) })}`
-      : '';
+    estimatedOutputTokens > 0 ? (
+      <span title={t('stream.tokensEstimate')}>
+        {' · '}
+        {arrow} ~
+        {t('stream.tokens', {
+          count: formatTokenCount(estimatedOutputTokens),
+        })}
+      </span>
+    ) : null;
   const tokenRateStr =
     showResponseTokensPerSecond &&
     streamingState === 'responding' &&
@@ -84,6 +109,13 @@ export function StreamingStatus({
     elapsed > 0
       ? ` · ${formatTokensPerSecond(estimatedOutputTokens / elapsed)}`
       : '';
+  // Touch devices have no Esc key; offer the same tappable stop the mobile
+  // composer uses instead of a keyboard hint.
+  const cancelLabel = isCoarsePointerDevice()
+    ? t('composerMobile.stop')
+    : cancelArmed
+      ? t('stream.cancelArmed')
+      : t('stream.cancel');
 
   return (
     <div className={styles.status}>
@@ -96,7 +128,17 @@ export function StreamingStatus({
       <span className={`${styles.meta} ${styles.streamingMeta}`}>
         {timeStr}
         {tokenStr}
-        {tokenRateStr} · {t('stream.cancel')}
+        {tokenRateStr}
+        {' · '}
+        <button
+          type="button"
+          className={styles.cancelHint}
+          data-web-shell-streaming-cancel
+          onClick={onCancel}
+          disabled={!onCancel}
+        >
+          {cancelLabel}
+        </button>
       </span>
       {trailing}
     </div>
@@ -106,24 +148,6 @@ export function StreamingStatus({
 function formatTokensPerSecond(rate: number): string {
   if (!Number.isFinite(rate) || rate <= 0) return '0 t/s';
   return `${rate >= 10 ? Math.round(rate) : rate.toFixed(1)} t/s`;
-}
-
-function formatDuration(milliseconds: number): string {
-  if (milliseconds <= 0) return '0s';
-
-  const totalSeconds = Math.floor(milliseconds / 1000);
-  if (totalSeconds < 60) return `${totalSeconds}s`;
-
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  const parts: string[] = [];
-
-  if (hours > 0) parts.push(`${hours}h`);
-  if (minutes > 0) parts.push(`${minutes}m`);
-  if (seconds > 0) parts.push(`${seconds}s`);
-
-  return parts.length > 0 ? parts.join(' ') : '0s';
 }
 
 function elapsedSeconds(startedAt: number): number {

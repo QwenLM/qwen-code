@@ -657,6 +657,61 @@ describe('web-shell i18n catalog', () => {
     expect(zh('managed.tasks.seconds', { seconds: 12 })).toBe('12 秒');
   });
 
+  it('localizes the streaming elapsed time and explains the token estimate', () => {
+    const en = getTranslator('en');
+    const zh = getTranslator('zh-CN');
+    expect(en('stream.duration', { hours: 0, minutes: 0, seconds: 52 })).toBe(
+      '52s',
+    );
+    expect(en('stream.duration', { hours: 0, minutes: 1, seconds: 5 })).toBe(
+      '1m 5s',
+    );
+    expect(en('stream.duration', { hours: 1, minutes: 2, seconds: 3 })).toBe(
+      '1h 2m 3s',
+    );
+    expect(en('stream.duration', { hours: 0, minutes: 0, seconds: 0 })).toBe(
+      '0s',
+    );
+    expect(zh('stream.duration', { hours: 0, minutes: 0, seconds: 52 })).toBe(
+      '52秒',
+    );
+    expect(zh('stream.duration', { hours: 0, minutes: 1, seconds: 5 })).toBe(
+      '1分5秒',
+    );
+    expect(zh('stream.duration', { hours: 1, minutes: 2, seconds: 3 })).toBe(
+      '1小时2分3秒',
+    );
+    expect(zh('stream.duration', { hours: 0, minutes: 0, seconds: 0 })).toBe(
+      '0秒',
+    );
+    const tw = getTranslator('zh-TW');
+    expect(tw('stream.duration', { hours: 0, minutes: 0, seconds: 52 })).toBe(
+      '52秒',
+    );
+    expect(tw('stream.duration', { hours: 0, minutes: 1, seconds: 5 })).toBe(
+      '1分5秒',
+    );
+    expect(tw('stream.duration', { hours: 1, minutes: 2, seconds: 3 })).toBe(
+      '1小時2分3秒',
+    );
+    // Content assertions: a missing zh entry would silently fall back to EN.
+    expect(en('stream.tokensEstimate')).toContain('Estimated output tokens');
+    expect(zh('stream.tokensEstimate')).toContain('估算的输出 token');
+    expect(zh('stream.tokensEstimate')).not.toBe(en('stream.tokensEstimate'));
+    expect(tw('stream.tokensEstimate')).toContain('估算的輸出 token');
+    const ru = getTranslator('ru');
+    expect(ru('stream.duration', { hours: 0, minutes: 1, seconds: 5 })).toBe(
+      '1 мин 5 с',
+    );
+    expect(ru('stream.duration', { hours: 1, minutes: 2, seconds: 3 })).toBe(
+      '1 ч 2 мин 3 с',
+    );
+    expect(ru('stream.duration', { hours: 0, minutes: 0, seconds: 0 })).toBe(
+      '0 с',
+    );
+    expect(ru('stream.tokensEstimate')).toContain('оценка выходных токенов');
+  });
+
   it('keeps filter translations available and pluralizes record counts', () => {
     const en = getTranslator('en');
     expect(en('trajectory.filter.search')).toBe('Search loaded records…');

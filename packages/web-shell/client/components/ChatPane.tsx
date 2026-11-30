@@ -2355,6 +2355,7 @@ export function ChatPane({
                           }
                           startedAt={activeTurnStartedAt}
                           hasActivePrompt={sessionHasActivePrompt}
+                          onCancel={() => void cancelPanePrompt()}
                           backgroundLabel={
                             connection.backgroundTurn?.label ??
                             connection.backgroundTurn?.kind

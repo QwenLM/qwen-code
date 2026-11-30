@@ -39,7 +39,7 @@ for (const busy of [false, true]) {
       await editor.press('Enter');
       await expect.poll(() => daemon.promptRequests().length).toBe(1);
       await expect(
-        page.getByRole('button', { name: 'esc to cancel', exact: true }),
+        page.locator('[data-web-shell-composer-submit]'),
       ).toBeVisible();
     }
     const question = 'What does this term mean?';
@@ -84,7 +84,7 @@ for (const busy of [false, true]) {
     ).not.toContainText(ANSWER);
     if (busy) {
       await expect(
-        page.getByRole('button', { name: 'esc to cancel', exact: true }),
+        page.locator('[data-web-shell-composer-submit]'),
       ).toBeVisible();
     }
     await page.screenshot({
@@ -424,10 +424,7 @@ test('cancels the pending BTW stream with Escape without cancelling the main tas
   await page.locator(EDITOR).fill('Continue the main task');
   await page.locator(EDITOR).press('Enter');
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
-  const mainCancel = page.getByRole('button', {
-    name: 'esc to cancel',
-    exact: true,
-  });
+  const mainCancel = page.locator('[data-web-shell-composer-submit]');
   await expect(mainCancel).toBeVisible();
   let requestId: string | undefined;
   await page.route('**/btw/stream', async (route) => {

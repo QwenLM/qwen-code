@@ -4101,6 +4101,18 @@ export const ZH_TW: Record<string, MessageValue> = {
   'status.disconnected': '斷開連線',
   'stream.cancel': 'esc 取消',
   'stream.cancelArmed': '再按一次 Esc 停止',
+  'stream.duration': (v) => {
+    const hours = Number(v?.hours ?? 0);
+    const minutes = Number(v?.minutes ?? 0);
+    const seconds = Number(v?.seconds ?? 0);
+    let text = '';
+    if (hours > 0) text += `${hours}小時`;
+    if (minutes > 0) text += `${minutes}分`;
+    if (seconds > 0 || text === '') text += `${seconds}秒`;
+    return text;
+  },
+  'stream.tokensEstimate':
+    '估算的輸出 token，按流式字元折算，含工具參數與子代理用量。',
   'waitingGame.title': 'Juust Relax',
   'waitingGame.activityTitle': '問答熱度',
   'waitingGame.usageTitle': 'Token 消耗',
