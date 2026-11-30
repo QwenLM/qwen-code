@@ -21,6 +21,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.MAX_CAS_ATTEMPTS;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
@@ -67,7 +68,8 @@ final class RuntimeExecutionCancellation {
 
     CompletionStage<ToolExecutionRecord> cancelExecution(
             String harnessSessionId, String runtimeSessionId,
-            String executionCallId) {
+            String executionCallId,
+            BiFunction<String, String, CompletionStage<SessionContext>> sessionLookup) {
         requireOpen(closed);
         String executionId = BrokerValues.requireId(executionCallId,
                 "executionCallId");
@@ -103,7 +105,7 @@ final class RuntimeExecutionCancellation {
                 }
             }
             return executionState.unknownWhenAdmissionClosed(
-                    bindingRegistry.requireReadySession(harnessSessionId, runtimeSessionId)
+                    sessionLookup.apply(harnessSessionId, runtimeSessionId)
                     .thenCompose(context -> {
                         ToolExecutionRecord requested;
                         boolean publicationV3;

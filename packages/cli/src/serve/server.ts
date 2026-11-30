@@ -238,7 +238,10 @@ import {
   HOSTED_HARNESS_WORK_URL_ENV,
   installHostedHarnessContractMiddleware,
 } from './hosted-harness-contract.js';
-import { validateHostedHarnessProfile } from './hosted-harness-profile.js';
+import {
+  hostedHarnessMaxSessions,
+  validateHostedHarnessProfile,
+} from './hosted-harness-profile.js';
 import { registerHostedHarnessSessionRoutes } from './hosted-harness-session.js';
 import {
   resolveHostedHarnessWorkUrl,
@@ -2778,7 +2781,7 @@ export function createServeApp(
       hostedHarness,
       primaryBoundWorkspace,
       broker,
-      { sseAdmissionCaps, daemonLog },
+      { sseAdmissionCaps, daemonLog, maxSessions: hostedHarnessMaxSessions() },
     );
     stopHostedPackagePreparation = registerHostedPackagePreparation(
       app,
@@ -2795,7 +2798,7 @@ export function createServeApp(
         selfUrl: () => `http://${host}:${getPort()}`,
         token: opts.token!,
         contract: { ...hostedHarness, instanceId },
-        freeSlots: ordinary.freeColdOpenSlots,
+        freeSlots: ordinary.freeClaimSlots,
         owns: ordinary.owns,
         stopWriterRenewal: ordinary.stopWriterRenewal,
       });
