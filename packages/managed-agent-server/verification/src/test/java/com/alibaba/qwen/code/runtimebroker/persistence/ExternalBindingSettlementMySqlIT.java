@@ -16,6 +16,7 @@ import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
@@ -33,6 +34,7 @@ import javax.sql.DataSource;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CyclicBarrier;
@@ -41,6 +43,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -130,6 +133,7 @@ class ExternalBindingSettlementMySqlIT {
     void terminalRetirementRefusesADurableLostOriginalOnMySql() throws Exception {
         withFixture(false, fixture -> {
             RuntimeBindingRecord original = fixture.originalIn(RuntimeBindingRecord.State.LOST);
+            fixture.provider.validateTerminalOriginal(original);
 
             RuntimeBrokerException refusal = assertThrows(RuntimeBrokerException.class,
                     () -> fixture.service.retire(fixture.request(original), identity -> {
@@ -159,15 +163,17 @@ class ExternalBindingSettlementMySqlIT {
 
     @Test
     void fourKeyHistoricalHandleStillRetiresOnMySql() throws Exception {
-        withFixture(false, fixture -> {
-            RuntimeBindingRecord placed = fixture.originalIn(RuntimeBindingRecord.State.PROVISIONING);
-            fixture.jdbc.update("UPDATE ma_runtime_slot SET last_generation = ? WHERE active_binding_id = ?",
-                    placed.getGeneration() + 1, placed.getBindingId());
-            // A binding saved under a scope digest that is no longer admitted keeps
-            // exactly the four canonical handle keys; it must still be settleable.
-            RuntimeBindingRecord original = fixture.saveUnder(new RuntimeProvisionRequest(new RuntimeScope(
-                    "tenant", "workspace", "1", MOUNT_ROOT, "f".repeat(64), "workspace"),
-                    null, "external-workspace", "workspace"));
+        withFixture(true, fixture -> {
+            var historical = new RuntimeProvisionRequest(new RuntimeScope("tenant", "workspace", "1", MOUNT_ROOT,
+                    "sha256:" + "f".repeat(64), "workspace"), null, "external-workspace", "workspace");
+            assertFalse(ExternalWorkspaceProvisioner.isWorkspaceRequest(historical));
+            RuntimeBindingRecord claimed = fixture.claimOriginal(historical);
+            String provisionRequestId = claimed.getProvisionSeed().getProvisionRequestId();
+            var handle = new RuntimeResourceHandle("external-workspace", 1, Map.of(
+                    "providerId", "provider", "provisionRequestId", provisionRequestId, "identity", "a".repeat(64),
+                    "provider", Map.of("requestId", provisionRequestId)));
+            RuntimeBindingRecord original = fixture.saveOriginal(claimed, handle, RuntimeBindingRecord.State.RECOVERY_BLOCKED);
+            assertEquals(4, original.getResourceHandle().getValue().size());
 
             var receipt = fixture.service.retire(fixture.request(original), identity -> new TerminationProof(identity,
                     "sandbox-original", "Terminated", Instant.now(), "audit-original", "a".repeat(64)));
@@ -196,14 +202,13 @@ class ExternalBindingSettlementMySqlIT {
         private final JdbcRuntimeBindingRepository bindings;
         private final ExternalWorkspaceProvisioner provider;
         private final ExternalWorkspaceRetirementService service;
-        private final ExternalStorageRegistrationStore registration;
-        private RuntimeProvisionRequest placement;
+        private final RuntimeProvisionRequest placement;
 
         Fixture(DataSource source, boolean ephemeral) throws Exception {
             ManagedSchema.initialize(source);
             jdbc = new ManagedSchemaJdbcTemplate(source);
             var manager = new DataSourceTransactionManager(source);
-            registration = new ExternalStorageRegistrationStore(jdbc, manager);
+            var registration = new ExternalStorageRegistrationStore(jdbc, manager);
             var workspaces = new ExternalWorkspaceRegistrationService(registration,
                     new ExternalWorkspaceMaterializationStore(jdbc, manager));
             if (ephemeral) {
@@ -216,6 +221,9 @@ class ExternalBindingSettlementMySqlIT {
                         "Personal");
             }
             bindings = new JdbcRuntimeBindingRepository(source, new AesGcmSecretProtector("test", new byte[32]));
+            placement = new RuntimeProvisionRequest(new RuntimeScope("tenant", "workspace", "1",
+                    MOUNT_ROOT, WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace"),
+                    null, "external-workspace", "workspace");
             provider = new ExternalWorkspaceProvisioner(mock(ExternalRuntimeClient.class), registration, "provider",
                     Duration.ofSeconds(1));
             var recovery = mock(ExternalWorkspaceRecoveryGateway.class);
@@ -228,22 +236,17 @@ class ExternalBindingSettlementMySqlIT {
         }
 
         RuntimeBindingRecord originalIn(RuntimeBindingRecord.State state) throws Exception {
-            placement = new RuntimeProvisionRequest(new RuntimeScope("tenant", "workspace", "1",
-                    "/var/lib/managed-workspace", WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace"),
-                    null, "external-workspace", "workspace");
-            return saveIn(state);
-        }
-
-        /** Re-saves the same binding under a scope whose digest is no longer admitted. */
-        private RuntimeBindingRecord saveUnder(RuntimeProvisionRequest historical) throws Exception {
-            placement = historical;
-            return saveIn(RuntimeBindingRecord.State.PROVISIONING);
-        }
-
-        private RuntimeBindingRecord saveIn(RuntimeBindingRecord.State state) throws Exception {
-            RuntimeBindingRecord record = bindings.claimOperation(bindings.findOrCreate(placement).getBindingId(),
-                    "initial", Duration.ofMinutes(1));
+            RuntimeBindingRecord record = claimOriginal(placement);
             var handle = provider.ensureResource(placement, record.getProvisionSeed(), null).toCompletableFuture().get();
+            return saveOriginal(record, handle, state);
+        }
+
+        private RuntimeBindingRecord claimOriginal(RuntimeProvisionRequest request) {
+            return bindings.claimOperation(bindings.findOrCreate(request).getBindingId(), "initial", Duration.ofMinutes(1));
+        }
+
+        private RuntimeBindingRecord saveOriginal(RuntimeBindingRecord record, RuntimeResourceHandle handle,
+                RuntimeBindingRecord.State state) {
             Instant now = Instant.now();
             RuntimeBindingRecord live = bindings.compareAndSet(record,
                     record.withResourceHandle(handle, now).withState(state, null, now));
