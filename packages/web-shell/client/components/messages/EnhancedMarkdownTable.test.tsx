@@ -4447,13 +4447,10 @@ describe('EnhancedMarkdownTable', () => {
         container.querySelector('[data-overflow-tooltip-content]'),
       ).not.toBeNull();
 
-      // Dragging selection outside the tooltip keeps it open while selection holds.
+      // Releasing the mouse inside and then moving away preserves the selection.
       act(() => {
         tooltipWrapper.dispatchEvent(
           new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
-        );
-        tooltipWrapper.dispatchEvent(
-          new MouseEvent('pointerout', { bubbles: true }),
         );
       });
       const textNode = body.firstChild!;
@@ -4464,22 +4461,20 @@ describe('EnhancedMarkdownTable', () => {
       document.getSelection()?.addRange(range);
 
       act(() => {
-        window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+        body.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+        tooltipWrapper.dispatchEvent(
+          new MouseEvent('pointerout', { bubbles: true }),
+        );
         vi.advanceTimersByTime(300);
       });
       expect(
         container.querySelector('[data-overflow-tooltip-content]'),
       ).not.toBeNull();
 
-      // Clearing selection, re-entering and leaving closes after the grace delay.
-      document.getSelection()?.removeAllRanges();
+      // Clearing selection closes without the pointer re-entering the tooltip.
       act(() => {
-        tooltipWrapper.dispatchEvent(
-          new MouseEvent('pointerover', { bubbles: true }),
-        );
-        tooltipWrapper.dispatchEvent(
-          new MouseEvent('pointerout', { bubbles: true }),
-        );
+        document.getSelection()?.removeAllRanges();
+        document.dispatchEvent(new Event('selectionchange'));
         vi.advanceTimersByTime(160);
       });
       expect(

@@ -491,6 +491,7 @@ const documentBuildResult = await build({
   loader: { '.css': 'css' },
   define: {
     'process.env.NODE_ENV': '"production"',
+    __QWEN_HTML_EXPORT__: 'true',
     __EXPORT_TRANSCRIPT_RENDERER_VERSION__: JSON.stringify(
       rendererVersionPlaceholder,
     ),

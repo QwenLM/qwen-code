@@ -1540,7 +1540,8 @@ function resolveOverflowTooltipData(
   return null;
 }
 
-const TableOverflowTooltip = memo(
+const TableOverflowTooltip = /* @__PURE__ */ memo(
+  /* @__PURE__ */
   forwardRef<TableOverflowTooltipHandle, TableOverflowTooltipProps>(
     function TableOverflowTooltip(
       { shellRef, scrollerRef, dataRef, disabled, resetKey },
@@ -1591,7 +1592,8 @@ const TableOverflowTooltip = memo(
           closeTimerRef.current = null;
           if (
             !pointerInTooltipRef.current &&
-            !pointerDownInTooltipRef.current
+            !pointerDownInTooltipRef.current &&
+            !hasSelectionInside(tooltipContentRef.current)
           ) {
             closeImmediately();
           }
@@ -1674,6 +1676,12 @@ const TableOverflowTooltip = memo(
             }
 
             if (activeRef.current !== null) {
+              if (
+                pointerDownInTooltipRef.current ||
+                hasSelectionInside(tooltipContentRef.current)
+              ) {
+                return;
+              }
               clearOpenTimer();
               openForTarget(targetElement);
               return;
@@ -1741,6 +1749,15 @@ const TableOverflowTooltip = memo(
         const scroller = scrollerRef.current;
         const handleScroll = () => closeImmediately();
         const handleResize = () => closeImmediately();
+        const handleSelectionChange = () => {
+          if (
+            !pointerInTooltipRef.current &&
+            !pointerDownInTooltipRef.current &&
+            !hasSelectionInside(tooltipContentRef.current)
+          ) {
+            scheduleClose();
+          }
+        };
         const handleWindowPointerUp = (event: PointerEvent) => {
           if (!pointerDownInTooltipRef.current) return;
           pointerDownInTooltipRef.current = false;
@@ -1749,15 +1766,18 @@ const TableOverflowTooltip = memo(
             return;
           }
           pointerInTooltipRef.current = false;
-          if (!hasSelectionInside(content)) {
-            scheduleClose();
-          }
+          scheduleClose();
         };
         scroller?.addEventListener('scroll', handleScroll, { passive: true });
+        document.addEventListener('selectionchange', handleSelectionChange);
         window.addEventListener('resize', handleResize);
         window.addEventListener('pointerup', handleWindowPointerUp);
         return () => {
           scroller?.removeEventListener('scroll', handleScroll);
+          document.removeEventListener(
+            'selectionchange',
+            handleSelectionChange,
+          );
           window.removeEventListener('resize', handleResize);
           window.removeEventListener('pointerup', handleWindowPointerUp);
         };
@@ -1853,7 +1873,6 @@ function CustomColumnsPopover({
 }) {
   const { t } = useI18n();
   const id = useId();
-  const [open, setOpen] = useState(false);
   const visibleColumnCount = headers.length - hiddenColumns.size;
   const allTableColumnsVisible = visibleColumnCount === headers.length;
   const allDetailColumnsVisible = detailColumns.size === headers.length;
@@ -1871,7 +1890,7 @@ function CustomColumnsPopover({
         : 'indeterminate';
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover>
       <PopoverTrigger asChild>
         <Button
           variant="ghost"
@@ -1886,107 +1905,105 @@ function CustomColumnsPopover({
           </span>
         </Button>
       </PopoverTrigger>
-      {open && (
-        <PopoverContent
-          align="end"
-          onKeyDown={handleShadowDialogTab}
-          className={`${styles.columnsPopover} max-h-[min(520px,calc(100vh-16px))] w-80 max-w-[85vw] gap-0 overflow-auto p-0`}
-        >
-          <div className="flex items-center gap-3 border-b px-3 py-3">
-            <Checkbox
-              checked={tableColumnsChecked}
-              onCheckedChange={(checked) =>
-                onToggleAllTableColumns(checked === true)
-              }
-              aria-label={t('markdownTable.customColumns.toggleAllTable')}
-            />
-            <span className="flex-1 text-xs text-muted-foreground">
-              {t('markdownTable.customColumns.tableSection')}
-            </span>
-            <Button variant="ghost" size="sm" type="button" onClick={onReset}>
-              {t('markdownTable.customColumns.reset')}
-            </Button>
-          </div>
-          <div className="p-2">
-            {columnOrder.map((columnIndex) => {
-              const header = headers[columnIndex];
-              if (!header) return null;
-              const columnName =
-                header.text ||
-                t('markdownTable.column', { index: columnIndex + 1 });
-              return (
-                <div
-                  key={header.key}
-                  className="flex min-h-9 items-center gap-2 rounded-md px-1.5 hover:bg-muted"
-                  onDragOver={onDragOver}
-                  onDrop={(event) => onDrop(event, columnIndex)}
+      <PopoverContent
+        align="end"
+        onKeyDown={handleShadowDialogTab}
+        className={`${styles.columnsPopover} max-h-[min(520px,calc(100vh-16px))] w-80 max-w-[85vw] gap-0 overflow-auto p-0`}
+      >
+        <div className="flex items-center gap-3 border-b px-3 py-3">
+          <Checkbox
+            checked={tableColumnsChecked}
+            onCheckedChange={(checked) =>
+              onToggleAllTableColumns(checked === true)
+            }
+            aria-label={t('markdownTable.customColumns.toggleAllTable')}
+          />
+          <span className="flex-1 text-xs text-muted-foreground">
+            {t('markdownTable.customColumns.tableSection')}
+          </span>
+          <Button variant="ghost" size="sm" type="button" onClick={onReset}>
+            {t('markdownTable.customColumns.reset')}
+          </Button>
+        </div>
+        <div className="p-2">
+          {columnOrder.map((columnIndex) => {
+            const header = headers[columnIndex];
+            if (!header) return null;
+            const columnName =
+              header.text ||
+              t('markdownTable.column', { index: columnIndex + 1 });
+            return (
+              <div
+                key={header.key}
+                className="flex min-h-9 items-center gap-2 rounded-md px-1.5 hover:bg-muted"
+                onDragOver={onDragOver}
+                onDrop={(event) => onDrop(event, columnIndex)}
+              >
+                <button
+                  className="flex size-7 shrink-0 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 active:cursor-grabbing"
+                  type="button"
+                  draggable
+                  onDragStart={(event) => onDragStart(event, columnIndex)}
+                  onDragEnd={onDragEnd}
+                  aria-label={t('markdownTable.moveColumn', {
+                    column: columnName,
+                  })}
                 >
-                  <button
-                    className="flex size-7 shrink-0 cursor-grab items-center justify-center rounded-md text-muted-foreground hover:bg-muted-foreground/10 active:cursor-grabbing"
-                    type="button"
-                    draggable
-                    onDragStart={(event) => onDragStart(event, columnIndex)}
-                    onDragEnd={onDragEnd}
-                    aria-label={t('markdownTable.moveColumn', {
-                      column: columnName,
-                    })}
-                  >
-                    <GripVerticalIcon className="size-3.5" />
-                  </button>
-                  <Checkbox
-                    id={`${id}-table-${columnIndex}`}
-                    checked={!hiddenColumns.has(columnIndex)}
-                    onCheckedChange={() => onToggleTableColumn(columnIndex)}
-                  />
-                  <Label
-                    htmlFor={`${id}-table-${columnIndex}`}
-                    className="min-w-0 flex-1 cursor-pointer truncate font-normal"
-                  >
-                    {columnName}
-                  </Label>
-                </div>
-              );
-            })}
-          </div>
-          <div className="flex items-center gap-3 border-y px-3 py-3">
-            <Checkbox
-              checked={detailColumnsChecked}
-              onCheckedChange={(checked) =>
-                onToggleAllDetailColumns(checked === true)
-              }
-              aria-label={t('markdownTable.customColumns.toggleAllDetails')}
-            />
-            <span className="text-xs text-muted-foreground">
-              {t('markdownTable.customColumns.detailSection')}
-            </span>
-          </div>
-          <div className="p-2">
-            {headers.map((header, columnIndex) => {
-              const columnName =
-                header.text ||
-                t('markdownTable.column', { index: columnIndex + 1 });
-              return (
-                <div
-                  key={`${header.key}-detail`}
-                  className="flex min-h-9 items-center gap-2 rounded-md px-1.5 hover:bg-muted"
+                  <GripVerticalIcon className="size-3.5" />
+                </button>
+                <Checkbox
+                  id={`${id}-table-${columnIndex}`}
+                  checked={!hiddenColumns.has(columnIndex)}
+                  onCheckedChange={() => onToggleTableColumn(columnIndex)}
+                />
+                <Label
+                  htmlFor={`${id}-table-${columnIndex}`}
+                  className="min-w-0 flex-1 cursor-pointer truncate font-normal"
                 >
-                  <Checkbox
-                    id={`${id}-detail-${columnIndex}`}
-                    checked={detailColumns.has(columnIndex)}
-                    onCheckedChange={() => onToggleDetailColumn(columnIndex)}
-                  />
-                  <Label
-                    htmlFor={`${id}-detail-${columnIndex}`}
-                    className="min-w-0 flex-1 cursor-pointer truncate font-normal"
-                  >
-                    {columnName}
-                  </Label>
-                </div>
-              );
-            })}
-          </div>
-        </PopoverContent>
-      )}
+                  {columnName}
+                </Label>
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex items-center gap-3 border-y px-3 py-3">
+          <Checkbox
+            checked={detailColumnsChecked}
+            onCheckedChange={(checked) =>
+              onToggleAllDetailColumns(checked === true)
+            }
+            aria-label={t('markdownTable.customColumns.toggleAllDetails')}
+          />
+          <span className="text-xs text-muted-foreground">
+            {t('markdownTable.customColumns.detailSection')}
+          </span>
+        </div>
+        <div className="p-2">
+          {headers.map((header, columnIndex) => {
+            const columnName =
+              header.text ||
+              t('markdownTable.column', { index: columnIndex + 1 });
+            return (
+              <div
+                key={`${header.key}-detail`}
+                className="flex min-h-9 items-center gap-2 rounded-md px-1.5 hover:bg-muted"
+              >
+                <Checkbox
+                  id={`${id}-detail-${columnIndex}`}
+                  checked={detailColumns.has(columnIndex)}
+                  onCheckedChange={() => onToggleDetailColumn(columnIndex)}
+                />
+                <Label
+                  htmlFor={`${id}-detail-${columnIndex}`}
+                  className="min-w-0 flex-1 cursor-pointer truncate font-normal"
+                >
+                  {columnName}
+                </Label>
+              </div>
+            );
+          })}
+        </div>
+      </PopoverContent>
     </Popover>
   );
 }
@@ -2549,12 +2566,12 @@ export function EnhancedTable({
       t('markdownTable.blank'),
     );
   }, [filters, openFilterMenu, t, table.rows]);
-  const isOpenFilterColumnNumeric = useMemo(
+  const numericColumns = useMemo(
     () =>
-      openFilterMenu
-        ? isMostlyNumericColumn(table.rows, openFilterMenu.columnIndex)
-        : false,
-    [openFilterMenu, table.rows],
+      table.headers.map((_, columnIndex) =>
+        isMostlyNumericColumn(table.rows, columnIndex),
+      ),
+    [table.headers, table.rows],
   );
   const orderedVisibleColumnIndexes = useMemo(
     () =>
@@ -3717,7 +3734,7 @@ export function EnhancedTable({
                             columnName={columnName}
                             columnIndex={columnIndex}
                             filter={filters[columnIndex]}
-                            isNumeric={isOpenFilterColumnNumeric}
+                            isNumeric={numericColumns[columnIndex] ?? false}
                             options={openFilterOptions}
                             onApply={setColumnFilter}
                             onClose={closeFilterMenu}
