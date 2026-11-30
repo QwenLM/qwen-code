@@ -282,7 +282,10 @@ public class ManagedAgentService implements UserMessagePolicy {
             SessionModelConfig modelConfig, String memoryStoreId) {
         validateIdempotencyKey(idempotencyKey);
         validateMemoryBinding(actorId, memoryStoreId);
-        requireCreationReplayVisibility(tenantId, actorId, idempotencyKey);
+        var recorded = store.findCommand(tenantId, CREATE, idempotencyKey).orElse(null);
+        if (recorded != null) {
+            requireReceiptVisibility(recorded, actorId);
+        }
         List<Map<String, Object>> input = inputPolicy.input(blocks, false);
         String effectiveTitle = metadataTitle(title, metadata);
         Map<String, Object> semantic = new LinkedHashMap<>();
@@ -302,11 +305,8 @@ public class ManagedAgentService implements UserMessagePolicy {
         // Replay before the harness gate: re-serving an already-recorded
         // command admits nothing new and must not 503 during a harness
         // outage.
-        Admission replay = replay(tenantId, CREATE, idempotencyKey,
-                requestDigest);
-        if (replay != null) {
-            ManagedWorkspaceRegistry.requireSessionVisibility(
-                    store.requireSession(tenantId, replay.sessionId()), actorId, workspaces);
+        if (recorded != null) {
+            Admission replay = store.replayCommand(tenantId, CREATE, idempotencyKey, requestDigest);
             dispatch(tenantId, replay);
             return response(replay);
         }
@@ -328,9 +328,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     idempotencyKey, requestDigest, agentId, agentRevision,
                     effectiveTitle, input, payloadDigest, modelConfig);
         } catch (DuplicateKeyException error) {
-            requireCreationReplayVisibility(tenantId, actorId, idempotencyKey);
-            admission = store.replayCommand(tenantId, CREATE,
-                    idempotencyKey, requestDigest);
+            admission = replayVisibleCommand(tenantId, actorId, CREATE, idempotencyKey, requestDigest);
         }
         dispatch(tenantId, admission);
         return response(admission);
@@ -467,10 +465,16 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
     }
 
-    private void requireCreationReplayVisibility(String tenantId, String actorId, String key) {
-        store.findCommand(tenantId, CREATE, key).ifPresent(command ->
-                ManagedWorkspaceRegistry.requireSessionVisibility(
-                        store.requireSession(tenantId, command.sessionId()), actorId, workspaces));
+    private void requireReceiptVisibility(StoreModels.CommandRecord command, String actorId) {
+        ManagedWorkspaceRegistry.requireSessionVisibility(
+                store.requireSession(command.tenantId(), command.sessionId()), actorId, workspaces);
+    }
+
+    private Admission replayVisibleCommand(String tenantId, String actorId, String operation,
+            String idempotencyKey, String requestDigest) {
+        store.findCommand(tenantId, operation, idempotencyKey)
+                .ifPresent(command -> requireReceiptVisibility(command, actorId));
+        return store.replayCommand(tenantId, operation, idempotencyKey, requestDigest);
     }
 
     private void requireModelConfiguration(SessionModelConfig configuration) {
@@ -939,8 +943,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     idempotencyKey, requestDigest, sessionId, input,
                     payloadDigest, actorId);
         } catch (DuplicateKeyException error) {
-            admission = store.replayCommand(tenantId, SUBMIT,
-                    idempotencyKey, requestDigest);
+            admission = replayVisibleCommand(tenantId, actorId, SUBMIT, idempotencyKey, requestDigest);
         }
         requireReplayedAdmission(tenantId, SUBMIT, idempotencyKey, admission,
                 session, actorId);
@@ -979,8 +982,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     idempotencyKey, requestDigest, sessionId, turnId,
                     actorId);
         } catch (DuplicateKeyException error) {
-            admission = store.replayCommand(tenantId, CANCEL,
-                    idempotencyKey, requestDigest);
+            admission = replayVisibleCommand(tenantId, actorId, CANCEL, idempotencyKey, requestDigest);
         }
         requireReplayedAdmission(tenantId, CANCEL, idempotencyKey, admission,
                 session, actorId);
@@ -1159,7 +1161,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         String requestDigest = lifecycleDigest(sessionId, UNARCHIVE);
         SessionMutationCommand command = store.beginSessionMutation(tenantId,
                 UNARCHIVE, idempotencyKey, requestDigest, sessionId,
-                SessionMutationKind.UNARCHIVE);
+                SessionMutationKind.UNARCHIVE, actorId);
         if (!"COMPLETED".equals(command.status())) {
             SessionRecord session = store.completeSessionMutation(tenantId,
                     UNARCHIVE, idempotencyKey, sessionId,
@@ -2111,6 +2113,9 @@ public class ManagedAgentService implements UserMessagePolicy {
                 operation, idempotencyKey).orElse(null);
         if (command == null) {
             return null;
+        }
+        if (!session.sessionId().equals(command.sessionId())) {
+            requireReceiptVisibility(command, actorId);
         }
         if (!recordedByCaller(command, actorId)) {
             requireReplayCreator(session, actorId);

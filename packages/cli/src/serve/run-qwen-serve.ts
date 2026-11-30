@@ -2247,6 +2247,12 @@ export interface RunQwenServeDeps {
    * Internal serve fast-path mode: keep bootstrap /health responsive before
    * starting the heavier runtime graph. A fallback timer still starts runtime
    * when no health probe arrives. Only applies with resolveOnListen.
+   *
+   * This also moves the failure surface: the discovery record exists before
+   * the runtime is built, so a runtime startup failure after this point exits
+   * non-zero instead of leaving a listener that never serves. A launcher that
+   * waits on the child (`qwen daemon start`) relies on that to fail loud
+   * rather than reporting a daemon that is gone.
    */
   deferRuntimeUntilFirstHealth?: boolean;
   /**
@@ -11813,6 +11819,15 @@ async function runQwenServeImpl(
       // Keep the lifecycle listener and add persistent runtime diagnostics.
       server.on('error', (err) => {
         daemonLog.error('server error', err instanceof Error ? err : null);
+      });
+      // A failed runtime start is terminal either way. A launcher waiting for
+      // the child (the deferred fast path, `qwen daemon start`) learns it from
+      // this marker; without one it would only see the published listener and
+      // report a daemon that is already past the point of serving.
+      process.on('exit', () => {
+        if (runtimeStartupError !== undefined && !process.exitCode) {
+          process.exitCode = 1;
+        }
       });
       const preparedRuntimeApp = runtimeApp ?? runtimeAppForCleanup;
       if (preparedRuntimeApp && bridgeRef && deps.bridge) {

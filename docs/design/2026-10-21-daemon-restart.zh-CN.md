@@ -51,7 +51,7 @@ qwen daemon restart [--port <port>] [--token <token>]
 - start 失败有三种结果，均来自 `daemon start`：
   - `daemon start` 在 spawn 之前拒绝（workspace 无效、缺少 token、重复 daemon、spawn 失败）：daemon 处于停止状态，可安全重试。
   - 30 秒内没有 discovery record：分离的子进程仍可能启动。重试前先查看 `qwen daemon status`。
-  - record 已发布但 runtime 在 30 秒内未报告就绪：daemon 通常仍在运行但未就绪，也可能已在启动期间退出。查看 `qwen daemon status`，再次启动前先执行 `qwen daemon stop --port <port>`；它运行期间直接执行 `qwen daemon start` 会被拒绝。
+  - record 已发布，但 daemon 在 runtime 启动期间退出，或使用 `--wait` 时 runtime 在 30 秒内未报告就绪：`daemon start` 以非零状态退出并打印启动日志尾部。查看 `qwen daemon status`，再次启动前先执行 `qwen daemon stop --port <port>`；它运行期间直接执行 `qwen daemon start` 会被拒绝。
 - 记录的端口被占用时，`serve` 会改用下一个空闲端口。此时 restart 返回非零，因为 daemon 没有回到记录的端口；start 摘要会打印实际 URL。
 - restart 不持久化、不打印 bearer token。
 
