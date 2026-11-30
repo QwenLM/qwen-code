@@ -43,7 +43,7 @@ class ExternalBindingSettlementMySqlIT {
     void terminalRetirementOnMySql() throws Exception {
         JdbcRuntimeRetentionMySqlIT.withFreshDatabase(source -> {
             Fixture fixture = new Fixture(source);
-            RuntimeBindingRecord original = fixture.recoveryBlocked(fixture.findOrCreate());
+            RuntimeBindingRecord original = fixture.originalIn(RuntimeBindingRecord.State.RECOVERY_BLOCKED);
             Request request = fixture.request(original);
 
             var receipt = fixture.service.retire(request, identity -> new TerminationProof(identity,
@@ -60,7 +60,7 @@ class ExternalBindingSettlementMySqlIT {
     void neverAllocatedCancellationOnMySql() throws Exception {
         JdbcRuntimeRetentionMySqlIT.withFreshDatabase(source -> {
             Fixture fixture = new Fixture(source);
-            RuntimeBindingRecord original = fixture.findOrCreate();
+            RuntimeBindingRecord original = fixture.originalIn(RuntimeBindingRecord.State.PROVISIONING);
             Request request = fixture.request(original);
 
             CancellationReceipt receipt = fixture.service.cancelUnallocated(request, identity -> new UnallocatedProof(
@@ -72,22 +72,24 @@ class ExternalBindingSettlementMySqlIT {
                     fixture.bindings.findById(original.getBindingId()).getState());
             assertEquals("ACTIVE", fixture.jdbc.queryForObject("SELECT state FROM ma_workspace", String.class));
             // The released original must not fence a successor generation on the same request.
-            assertEquals(original.getGeneration() + 1, fixture.findOrCreate().getGeneration());
+            assertEquals(original.getGeneration() + 1, fixture.bindings.findOrCreate(fixture.placement).getGeneration());
         });
     }
 
     @Test
-    void cancellationRefusesADurableLostOriginalOnMySql() throws Exception {
+    void terminalRetirementRefusesADurableLostOriginalOnMySql() throws Exception {
         JdbcRuntimeRetentionMySqlIT.withFreshDatabase(source -> {
             Fixture fixture = new Fixture(source);
-            RuntimeBindingRecord original = fixture.recoveryBlocked(fixture.findOrCreate());
+            RuntimeBindingRecord original = fixture.originalIn(RuntimeBindingRecord.State.LOST);
             fixture.jdbc.update("UPDATE ma_storage SET storage_kind = 'DURABLE' WHERE storage_id = 'workspace'");
-            fixture.jdbc.update("UPDATE ma_runtime_binding SET binding_state = 'LOST' WHERE binding_id = ?",
-                    original.getBindingId());
 
-            assertThrows(RuntimeBrokerException.class,
-                    () -> fixture.service.retire(fixture.request(original), identity -> new TerminationProof(identity,
-                            "sandbox-original", "Terminated", Instant.now(), "audit-original", "a".repeat(64))));
+            RuntimeBrokerException refusal = assertThrows(RuntimeBrokerException.class,
+                    () -> fixture.service.retire(fixture.request(original), identity -> {
+                        throw new AssertionError("Durable storage must be refused before checking termination");
+                    }));
+            assertEquals(409, refusal.getStatusCode());
+            assertEquals("external_storage_registration_not_found", refusal.getCode());
+            assertEquals(RuntimeBindingRecord.State.LOST, fixture.bindings.findById(original.getBindingId()).getState());
         });
     }
 
@@ -122,18 +124,14 @@ class ExternalBindingSettlementMySqlIT {
                     new JdbcManagedWorkspaceRegistry(jdbc), recovery, new ObjectMapper().findAndRegisterModules());
         }
 
-        RuntimeBindingRecord findOrCreate() throws Exception {
+        RuntimeBindingRecord originalIn(RuntimeBindingRecord.State state) throws Exception {
             RuntimeBindingRecord record = bindings.claimOperation(bindings.findOrCreate(placement).getBindingId(),
                     "initial", Duration.ofMinutes(1));
-            RuntimeBindingRecord live = record.withResourceHandle(
-                    provider.ensureResource(placement, record.getProvisionSeed(), null).toCompletableFuture().get(),
-                    Instant.now());
+            var handle = provider.ensureResource(placement, record.getProvisionSeed(), null).toCompletableFuture().get();
+            Instant now = Instant.now();
+            RuntimeBindingRecord live = bindings.compareAndSet(record,
+                    record.withResourceHandle(handle, now).withState(state, null, now));
             return bindings.releaseOperation(live.getBindingId(), "initial", live.getOperationGeneration());
-        }
-
-        RuntimeBindingRecord recoveryBlocked(RuntimeBindingRecord original) {
-            return bindings.compareAndSet(original,
-                    original.withState(RuntimeBindingRecord.State.RECOVERY_BLOCKED, null, Instant.now()));
         }
 
         Request request(RuntimeBindingRecord original) {

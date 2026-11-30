@@ -142,9 +142,11 @@ public final class ExternalWorkspaceRetirementService {
     private CancellationReceipt cancellationReceipt(Request request, Map<String, Object> saved) {
         Plan plan = decode((String) saved.get("request_json"), Plan.class);
         UnallocatedProof proof = decode((String) saved.get("proof_json"), UnallocatedProof.class);
-        require(plan.version() == 2 && request.equals(plan.request()) && "RELEASED".equals(saved.get("state"))
+        require(plan != null && plan.identity() != null && proof != null
+                && plan.version() == 2 && request.equals(plan.request()) && "RELEASED".equals(saved.get("state"))
                 && plan.identity().equals(proof.identity()) && "NEVER_ALLOCATED_AND_CANCELLED".equals(proof.state())
-                && proof.auditId() != null && proof.observedAt() != null && proof.evidenceSha256() != null);
+                && proof.auditId() != null && proof.observedAt() != null && proof.evidenceSha256() != null
+                && cancellationDigest(request, proof).equals(saved.get("proof_digest")));
         return new CancellationReceipt(request.retirementId(), plan.identity(), "RELEASED",
                 ((Number) saved.get("fenced_version")).longValue(), (String) saved.get("proof_digest"), proof.auditId());
     }

@@ -138,6 +138,21 @@ class ExternalWorkspaceRetirementServiceTest {
     }
 
     @Test
+    void cancellationReplayRefusesInconsistentStoredProof() {
+        service.cancelUnallocated(request, this::cancelled);
+        var operations = new WorkspaceOperations(jdbc, request.tenantId());
+        operations.update(WorkspaceOperations.Kind.WORKSPACE_RETIREMENT, request.retirementId(),
+                Map.of("proof_digest", "c".repeat(64)));
+
+        assertThatThrownBy(() -> service.cancelUnallocated(request, ignored -> {
+            throw new AssertionError("Replay must not call the host");
+        })).isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+            assertThat(error.getStatusCode()).isEqualTo(409);
+            assertThat(error.getCode()).isEqualTo("external_workspace_retirement_blocked");
+        });
+    }
+
+    @Test
     void cancellationPreservesSuccessorSlotAndStorageHolder() throws Exception {
         // Reproduce persisted legacy overlap; normal placement correctly forbids creating this overlap today.
         jdbc.update("UPDATE ma_runtime_binding SET binding_state = 'RELEASED' WHERE binding_id = ?", original.getBindingId());
