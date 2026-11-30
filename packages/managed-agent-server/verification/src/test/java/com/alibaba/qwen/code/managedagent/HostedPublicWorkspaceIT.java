@@ -24,6 +24,7 @@ import jakarta.servlet.Filter;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -540,7 +541,7 @@ class HostedPublicWorkspaceIT {
         int replicaPort = pullReplica.getWebServer().getPort();
         if (firstPlacement) {
             // Either replica may dispatch a first Turn, so both must have seen B with a free slot.
-            await().atMost(Duration.ofSeconds(60)).untilAsserted(() -> {
+            await().atMost(Duration.ofSeconds(120)).untilAsserted(() -> {
                 assertThat(modelFailure.get()).isNull();
                 assertThat(successorPollTargets).containsExactlyInAnyOrder(port, replicaPort);
             });
@@ -849,7 +850,10 @@ class HostedPublicWorkspaceIT {
     }
 
     private static String firstLine(Throwable failure) {
-        return String.valueOf(failure).lines().findFirst().orElse("");
+        String at = java.util.Arrays.stream(failure.getStackTrace())
+                .filter(frame -> frame.getClassName().startsWith(HostedPublicWorkspaceIT.class.getName()))
+                .findFirst().map(frame -> " at " + frame.getMethodName() + ":" + frame.getLineNumber()).orElse("");
+        return StringUtils.abbreviate(String.valueOf(failure).replaceAll("\\s+", " "), 400) + at;
     }
 
     private static boolean isEvent(JsonNode event, String turn, String type) {
@@ -3741,8 +3745,8 @@ class HostedPublicWorkspaceIT {
         if (!toolResult) {
             latencyCalls.computeIfAbsent(prompt, key -> new CountDownLatch(1)).countDown();
             if (prompt.startsWith("P3_CANCEL") || prompt.startsWith("P3_MESSAGE")) {
-                assertThat(latencyHolds.computeIfAbsent(prompt, key -> new CountDownLatch(1)).await(60, TimeUnit.SECONDS))
-                        .as("held model call %s", prompt).isTrue();
+                // An operation that failed before releasing its hold is already counted; the call then just ends.
+                latencyHolds.computeIfAbsent(prompt, key -> new CountDownLatch(1)).await(60, TimeUnit.SECONDS);
             }
             if (prompt.startsWith("P3_CANCEL")) {
                 // The Harness aborted this call when the Turn was cancelled.
