@@ -224,6 +224,25 @@ describe('WebShellSidebar move session', () => {
     ).toBe('Session s1 has active or unconfirmed work');
   });
 
+  it('explains a busy refusal in the UI language', async () => {
+    workspace.client.moveSession.mockRejectedValue(
+      Object.assign(new Error('Session s1 has active or unconfirmed work'), {
+        body: { code: 'session_busy' },
+      }),
+    );
+    renderSidebar();
+    await flushSidebar();
+    const menu = await openSessionMenu();
+    act(() => click(menuItem(menu, 'Move to workspace…')!));
+    await flushSidebar();
+    await act(async () => click(targetButton(OTHER_CWD)!));
+    await flushSidebar();
+
+    expect(
+      document.querySelector('[role="dialog"] [role="alert"]')?.textContent,
+    ).toBe('Wait for the session to finish before moving it');
+  });
+
   it('hides the action when the daemon cannot move sessions', async () => {
     connection.capabilities = capabilities([]);
     workspace.capabilities = connection.capabilities;

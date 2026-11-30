@@ -3492,10 +3492,13 @@ export function WebShellSidebar({
           );
         }
       } catch (err) {
+        const body = (err as { body?: { code?: unknown } } | null)?.body;
         setMoveError(
-          err instanceof Error && err.message
-            ? err.message
-            : t('sidebar.moveToWorkspaceFailed'),
+          body?.code === 'session_busy'
+            ? t('sidebar.moveRunningDisabled')
+            : err instanceof Error && err.message
+              ? err.message
+              : t('sidebar.moveToWorkspaceFailed'),
         );
       } finally {
         setMoveSubmitting(false);
