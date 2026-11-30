@@ -40,6 +40,7 @@ import {
   DaemonHttpError,
   type DaemonSessionSummary,
 } from '@qwen-code/sdk';
+import { isNonBlockingAccepted } from '@qwen-code/sdk/daemon';
 import { AcpWsTransport } from '@qwen-code/sdk/daemon/transports';
 import {
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
@@ -1133,6 +1134,7 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
         entry: 'picker' | 'command',
         value: 'high' | 'low',
       ) => {
+        const shouldPersist = saved === undefined && value === 'high';
         if (entry === 'picker') {
           const result = await client.setSessionConfigOption(
             session.sessionId,
@@ -1142,17 +1144,52 @@ describe('qwen serve — POST /session validation + concurrent coalescing', () =
           );
           expect(result).toMatchObject({
             configOptions: option(value),
-            persisted: saved === undefined && value === 'high',
+            persisted: shouldPersist,
           });
         } else {
-          await expect(
-            client.prompt(
-              session.sessionId,
-              { prompt: [{ type: 'text', text: `/effort ${value}` }] },
-              AbortSignal.timeout(15_000),
-              session.clientId,
-            ),
-          ).resolves.toMatchObject({ stopReason: 'end_turn' });
+          const signal = AbortSignal.timeout(15_000);
+          const accepted = await client.promptNonBlocking(
+            session.sessionId,
+            { prompt: [{ type: 'text', text: `/effort ${value}` }] },
+            signal,
+            session.clientId,
+          );
+          if (!isNonBlockingAccepted(accepted)) {
+            throw new Error('Expected a non-blocking prompt receipt');
+          }
+          const updates: unknown[] = [];
+          let completion;
+          for await (const event of client.subscribeEvents(session.sessionId, {
+            signal,
+            clientId: session.clientId,
+            lastEventId: accepted.lastEventId,
+            epoch: accepted.eventEpoch,
+          })) {
+            if (event.type === 'session_update') updates.push(event.data);
+            if (event.type === 'turn_complete' || event.type === 'turn_error') {
+              completion = event;
+              break;
+            }
+          }
+          expect(completion).toMatchObject({
+            type: 'turn_complete',
+            data: { promptId: accepted.promptId, stopReason: 'end_turn' },
+          });
+          expect(updates).toContainEqual(
+            expect.objectContaining({
+              update: expect.objectContaining({
+                sessionUpdate: 'config_option_update',
+                configOptions: option(value),
+                ...(shouldPersist
+                  ? {
+                      _meta: expect.objectContaining({
+                        'qwenCode/reasoningSelectionPersisted': true,
+                      }),
+                    }
+                  : {}),
+              }),
+            }),
+          );
         }
       };
 
