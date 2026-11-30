@@ -14755,15 +14755,59 @@ process.exit(0);
 });
 
 describe('verify-pr database recipe', () => {
+  const skillPath = '.qwen/skills/verify-pr/SKILL.md';
   const databasePath = '.qwen/skills/verify-pr/references/database.md';
+
+  // In the verify lane, qwen-triage.yml overwrites the working tree's .qwen
+  // with `git archive HEAD^1 -- .qwen` on a PR merge commit so untrusted PR
+  // prompt changes never load into the verify agent. Only when that exact
+  // per-file base-pinning state is present (HEAD^2 exists, HEAD:<rel> matches
+  // HEAD^2:<rel> and differs from HEAD^1:<rel>, and disk matches HEAD^1:<rel>)
+  // do we read from HEAD^2; normal checkouts, developer merges of main,
+  // uncommitted edits and working-tree mutations always read directly from disk.
+  const gitShow = (rev, rel) => {
+    try {
+      return execFileSync('git', ['show', `${rev}:${rel}`], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      return null;
+    }
+  };
+  const readPrDoc = (rel) => {
+    const onDisk = existsSync(rel) ? readFileSync(rel, 'utf8') : null;
+    const prBlob = gitShow('HEAD^2', rel);
+    if (prBlob !== null) {
+      const mergeBlob = gitShow('HEAD', rel);
+      const baseBlob = gitShow('HEAD^1', rel);
+      if (mergeBlob === prBlob && baseBlob !== prBlob && onDisk === baseBlob) {
+        return prBlob;
+      }
+    }
+    expect(onDisk, `expected ${rel} to exist`).not.toBeNull();
+    return onDisk;
+  };
   const readDatabaseRecipe = () => {
-    expect(existsSync(databasePath)).toBe(true);
-    const raw = readFileSync(databasePath, 'utf8');
+    const raw = readPrDoc(databasePath);
     return { raw, flat: raw.replace(/\s+/g, ' ') };
+  };
+  const extractLogicalDockerRuns = (bashBlocks) => {
+    const runs = [];
+    for (const block of bashBlocks) {
+      const joined = block.replace(/\\\n\s*/g, ' ');
+      for (const line of joined.split('\n')) {
+        const idx = line.indexOf('docker run ');
+        if (idx !== -1) {
+          runs.push(line.slice(idx).trim());
+        }
+      }
+    }
+    return runs;
   };
 
   it('wires SKILL.md to the database recipe and retires MariaDB wording', () => {
-    const skillFlat = verifySkill.replace(/\s+/g, ' ');
+    const skillFlat = readPrDoc(skillPath).replace(/\s+/g, ' ');
     expect(skillFlat).toContain('**Database-backed PRs**');
     expect(skillFlat).toContain(
       'read [the database verification recipe](references/database.md) before scoping',
@@ -14788,7 +14832,8 @@ describe('verify-pr database recipe', () => {
     expect(genericFlat).toContain('never edit `boundary.json`');
     expect(genericFlat).not.toMatch(/record it in `boundary\.json`/i);
 
-    // Host-side operator boundary + CI container tool absence + H2 exclusion.
+    // Host-side operator boundary + CI container tool absence + H2 exclusion +
+    // seed-container boundary (R1-2, R2-1, F2 x1/x2).
     expect(genericFlat).toContain('on the host outside the boundary container');
     expect(genericFlat).toContain(
       'never establishes claims that depend on the real engine',
@@ -14796,8 +14841,13 @@ describe('verify-pr database recipe', () => {
     expect(genericFlat).toContain('emit `inconclusive` — never `merge-ready`');
     expect(genericFlat).toContain('Never use `--network host`');
     expect(genericFlat).toContain(
-      'two live arms (such as `base` and `head`) must never share an internal network',
+      'two live arms (such as `base` and `head`) must never share an internal network or a password',
     );
+    expect(genericFlat).toContain('inside a credential-free seed container');
+    expect(genericFlat).toContain(
+      'never running PR build tools or lifecycle scripts directly on the host',
+    );
+    expect(genericFlat).toContain('npm ci --ignore-scripts');
     expect(genericFlat).toContain(
       "blocks off-subnet `FORWARD` traffic, not packets aimed at the host's own bridge gateway",
     );
@@ -14819,9 +14869,16 @@ describe('verify-pr database recipe', () => {
       'assert that seeded schema and rows survive the restart before trusting the recovery result',
     );
 
-    // Generic parity, A/B hygiene and direct-process teardown safety (R1-3, F4).
+    // Generic parity, skip-name-resolve guidance (x3), A/B hygiene and
+    // direct-process teardown safety with fail-closed polarity (R1-3, F4, x5).
     expect(genericFlat).toContain('SELECT VERSION()');
     expect(genericFlat).toContain('skip-name-resolve');
+    expect(genericFlat).toContain(
+      "`'user'@'localhost'` never matches TCP clients over a container network",
+    );
+    expect(genericFlat).toContain(
+      "grant for the container-visible client host or `'%'`",
+    );
     expect(genericFlat).toContain(
       'Fresh database and isolated network per arm',
     );
@@ -14831,6 +14888,7 @@ describe('verify-pr database recipe', () => {
     expect(genericFlat).toContain('512-byte blocks');
     expect(genericFlat).toContain("trap 'exit 130' INT");
     expect(genericFlat).toContain('Fail closed before deleting the datadir');
+    expect(genericFlat).toContain('refuse to remove the datadir');
     expect(genericFlat).not.toContain('MY-012894');
     expect(genericFlat).not.toContain('/var/lib/mysql');
 
@@ -14843,9 +14901,9 @@ describe('verify-pr database recipe', () => {
     expect(managedFlat).toContain('MY-012894');
   });
 
-  it('pins Managed Agent MySQL 8.4 sidecar, offline Maven, gates and live workflow facts', () => {
+  it('pins Managed Agent MySQL 8.4 seed, sidecar, teardown, gates and live workflow facts', () => {
     const { raw: databaseRaw, flat: databaseFlat } = readDatabaseRecipe();
-    const skillFlat = verifySkill.replace(/\s+/g, ' ');
+    const skillFlat = readPrDoc(skillPath).replace(/\s+/g, ' ');
 
     const ciMysqlImages = [
       ...new Set(
@@ -14893,16 +14951,71 @@ describe('verify-pr database recipe', () => {
     ];
     expect(docRmqVersions).toEqual([rmqVersion]);
 
-    // No --rm on any docker run command in any flag order (R1-19).
-    expect(databaseFlat).not.toMatch(/docker run[^`]*--rm/);
-
-    // Sidecar bash block defines required inputs before use, loops CONTAINERS
-    // for readiness/packet-budget/teardown, and never silences docker network rm
-    // (R1-5, R1-6, R1-10, R1-16).
+    // Parse bash blocks and logical (backslash-joined) docker run commands
+    // (R1-19, R2-1, R2-6, x6).
     const bashBlocks = [...databaseRaw.matchAll(/```bash\n([\s\S]*?)```/g)].map(
       (m) => m[1],
     );
-    expect(bashBlocks.length).toBeGreaterThanOrEqual(3);
+    expect(bashBlocks.length).toBeGreaterThanOrEqual(4);
+    if (process.platform !== 'win32') {
+      for (const block of bashBlocks) {
+        const syntax = spawnSync('bash', ['-n'], {
+          input: block,
+          encoding: 'utf8',
+        });
+        expect(syntax.status, syntax.stderr).toBe(0);
+        expect(syntax.stderr).toBe('');
+      }
+    }
+
+    const dockerRuns = extractLogicalDockerRuns(bashBlocks);
+    expect(dockerRuns.length).toBeGreaterThanOrEqual(3);
+    for (const cmd of dockerRuns) {
+      expect(cmd).not.toMatch(/--network(?:=|\s+)host\b/);
+      expect(cmd).not.toContain('/var/run/docker.sock');
+      expect(cmd).not.toMatch(
+        /(?:-v|--volume)(?:=|\s+)[^ ]+:\/var\/lib\/mysql\b/,
+      );
+      expect(cmd).not.toMatch(/type=bind[^ ]*\/var\/lib\/mysql/);
+      if (/(?:^|\s)(?:--detach|-d)(?:\s|$)/.test(cmd)) {
+        expect(cmd).not.toMatch(/(?:^|\s)--rm(?:\s|$)/);
+        expect(cmd).toContain('--network "$NET"');
+        expect(cmd).toContain('--max-allowed-packet=134217728');
+      }
+    }
+
+    // No host-side mvn command anywhere outside a containerized docker run
+    // heredoc (R2-1), and npm host pre-warm carries --ignore-scripts.
+    for (const block of bashBlocks) {
+      const hostOnly = block.replace(
+        /docker run[\s\S]*?<<'(\w+)'\n[\s\S]*?\n\1(?:\n|$)/g,
+        '',
+      );
+      expect(hostOnly).not.toMatch(/(?:^|\s)mvn(?:\s|$)/m);
+    }
+    expect(databaseFlat).toContain(
+      "no host step runs a Maven goal against the PR's POMs",
+    );
+    expect(databaseFlat).toContain(
+      'never running PR `prepare`/`postinstall` scripts on the host',
+    );
+    expect(databaseFlat).toContain('npm ci --ignore-scripts');
+    expect(databaseFlat).not.toContain('host-side reactor warm-up');
+    const seedBlock = bashBlocks.find((b) =>
+      b.includes('packages/sdk-java/qwencode/pom.xml'),
+    );
+    expect(seedBlock).toBeDefined();
+    expect(seedBlock).toContain('docker run ');
+    expect(seedBlock).toContain('--network "$SEED_NET"');
+    expect(seedBlock).toContain('--user "$(id -u):$(id -g)"');
+    expect(seedBlock).toContain('-v "${ARM_M2}:/m2"');
+    expect(seedBlock).toContain('-Dmaven.repo.local=/m2');
+
+    // Sidecar setup block: validates FORKS before docker network create (R2-9),
+    // requires PR/ROUND_ID/ARM/ARM_M2 and assigns DB_HOST + unconditional fresh
+    // passwords to a 0600 state file (R2-3), does NOT tear down on successful
+    // setup (R2-2), creates CI catalogs + non-root users (R2-4), supports
+    // disposable named volumes (R2-5), and loops every fork (R1-10, R2-6).
     const sidecarBlock = bashBlocks.find((b) =>
       b.includes('docker network create --internal'),
     );
@@ -14910,60 +15023,121 @@ describe('verify-pr database recipe', () => {
     expect(sidecarBlock).toMatch(/PR="\$\{PR:\?/);
     expect(sidecarBlock).toMatch(/ROUND_ID="\$\{ROUND_ID:\?/);
     expect(sidecarBlock).toMatch(/ARM="\$\{ARM:\?/);
+    expect(sidecarBlock).toMatch(/ARM_M2="\$\{ARM_M2:\?/);
+    expect(sidecarBlock).toContain('FORKS="${FORKS:-1}"');
+    const forksGuardIdx = sidecarBlock.indexOf(
+      'FORKS must be a positive integer',
+    );
+    const netCreateIdx = sidecarBlock.indexOf(
+      'docker network create --internal "$NET"',
+    );
+    expect(forksGuardIdx).toBeGreaterThan(0);
+    expect(forksGuardIdx).toBeLessThan(netCreateIdx);
+    expect(sidecarBlock).toContain('DB_PASSWORD="$(openssl rand -hex 16)"');
+    expect(sidecarBlock).not.toMatch(/DB_PASSWORD="\$\{DB_PASSWORD:-/);
     expect(sidecarBlock).toContain(
       'NET="qwen-verify-db-${PR}-${ROUND_ID}-${ARM}"',
     );
-    expect(sidecarBlock).toContain('CONTAINERS=()');
-    const cleanupBody = sidecarBlock.match(/cleanup\(\) \{([\s\S]*?)\n\}/)?.[1];
-    expect(cleanupBody).toBeDefined();
-    expect(cleanupBody).toContain('for c in "${CONTAINERS[@]}"; do');
-    expect(cleanupBody).toContain('docker rm -f "$c"');
-    expect(cleanupBody).not.toMatch(/docker network rm[^\n]*\|\|\s*true/);
-    expect(cleanupBody).toContain('docker network inspect');
-    const postStartLoops = sidecarBlock.slice(
-      sidecarBlock.indexOf('docker network create --internal'),
+    expect(sidecarBlock).toContain(
+      'DB_HOST="qwen-verify-mysql-${PR}-${ROUND_ID}-${ARM}-f1"',
     );
-    const warmLoop = postStartLoops.match(
-      /for c in "\$\{CONTAINERS\[@\]\}"; do([\s\S]*?)\ndone\s*$/,
-    )?.[1];
-    expect(warmLoop).toBeDefined();
-    expect(warmLoop).toContain('mysqladmin ping');
-    expect(warmLoop).toContain('SET GLOBAL max_allowed_packet=134217728');
-    expect(sidecarBlock).not.toContain('CONTAINERS[0]');
-    expect(sidecarBlock).not.toContain('docker exec "$DB"');
+    expect(sidecarBlock).toContain('SETUP_OK=0');
+    expect(sidecarBlock).toContain('if [ "$SETUP_OK" -eq 1 ]; then');
+    expect(sidecarBlock).toContain('SETUP_OK=1');
+    expect(sidecarBlock).toContain('Refusing symlink STATE_FILE');
+    expect(sidecarBlock).toContain('umask 077');
+    expect(sidecarBlock).toContain('set -C');
+    expect(sidecarBlock).toContain('for fork in $(seq 1 "$FORKS"); do');
+    expect(sidecarBlock).toContain(
+      'qwen-verify-mysql-${PR}-${ROUND_ID}-${ARM}-f${fork}',
+    );
+    expect(sidecarBlock).toContain('docker volume create "$v"');
     expect(sidecarBlock).toContain('--innodb-use-native-aio=0 --skip-log-bin');
+    expect(sidecarBlock).toContain('--max-allowed-packet=134217728');
+    expect(databaseFlat).toContain(
+      'keep `--max-allowed-packet=134217728` on the server command line so the packet budget survives restart',
+    );
     expect(sidecarBlock).toContain("trap 'exit 130' INT");
     expect(sidecarBlock).toContain("trap 'exit 143' TERM");
+    expect(sidecarBlock).not.toContain('CONTAINERS[0]');
+    expect(sidecarBlock).not.toContain('docker exec "$DB"');
 
-    // Every mvn invocation in database.md pins -Dmaven.repo.local="$ARM_M2" and -f
-    // (R1-4, R1-8), and the focused offline command uses -o and skips surefire (R1-14).
-    const mvnBlocks = bashBlocks.filter((b) => /\bmvn\b/.test(b));
-    expect(mvnBlocks.length).toBeGreaterThanOrEqual(2);
-    for (const b of mvnBlocks) {
-      for (const cmd of b.split(/\n\s*\n/).filter((c) => /\bmvn\b/.test(c))) {
-        expect(cmd).toContain('-Dmaven.repo.local="$ARM_M2"');
-        expect(cmd).toContain('-f ');
-      }
+    // Every CI-required catalog and non-root grant is created in setup (R2-4).
+    const postStartSection = sidecarBlock.slice(netCreateIdx);
+    expect(postStartSection).toContain('for c in "${CONTAINERS[@]}"; do');
+    expect(postStartSection).toContain('mysqladmin ping');
+    expect(postStartSection).toContain('SELECT @@GLOBAL.max_allowed_packet;');
+    for (const catalog of [
+      'managed_agent_test',
+      'hosted_harness_test',
+      'event_transport_test',
+      'qwen_admission_ci',
+      'qwen_o4_gate',
+    ]) {
+      expect(postStartSection).toContain(
+        `CREATE DATABASE IF NOT EXISTS ${catalog};`,
+      );
     }
+    expect(sdkJavaWorkflow).toContain("MYSQL_DATABASE: 'hosted_harness_test'");
+    expect(sdkJavaWorkflow).toContain(
+      "--env MYSQL_DATABASE='event_transport_test'",
+    );
+    expect(postStartSection).toContain("CREATE USER IF NOT EXISTS 'qwen'@'%'");
+    expect(postStartSection).toContain(
+      "GRANT SELECT ON performance_schema.user_variables_by_thread TO 'qwen'@'%'",
+    );
+    expect(postStartSection).toContain(
+      "CREATE USER IF NOT EXISTS 'o4_user'@'%'",
+    );
+    expect(postStartSection).toContain(
+      "GRANT SELECT ON performance_schema.data_lock_waits TO 'o4_user'@'%'",
+    );
+
+    // Separate teardown block removes containers, named volumes and network
+    // fail-loud (R1-5, R2-2, R2-5, R2-6).
+    const teardownBlock = bashBlocks.find(
+      (b) =>
+        b.includes('source "$STATE_FILE"') &&
+        b.includes('docker network rm "$NET"'),
+    );
+    expect(teardownBlock).toBeDefined();
+    expect(teardownBlock).toContain('for c in "${CONTAINERS[@]}"; do');
+    expect(teardownBlock).toContain('docker rm -f "$c"');
+    expect(teardownBlock).toContain('for v in "${VOLUMES[@]}"; do');
+    expect(teardownBlock).toContain('docker volume rm "$v"');
+    expect(teardownBlock).not.toMatch(/docker volume rm[^\n]*\|\|\s*true/);
+    expect(teardownBlock).toContain('docker network rm "$NET"');
+    expect(teardownBlock).not.toMatch(/docker network rm[^\n]*\|\|\s*true/);
+    expect(teardownBlock).toContain('docker network inspect');
+
+    // Offline workload block sources $STATE_FILE, mounts $ARM_M2, runs offline
+    // (-o) as non-root user qwen, and skips surefire (R1-8, R1-14, R2-3, R2-4).
+    const offlineItBlock = bashBlocks.find((b) =>
+      b.includes('failsafe:integration-test'),
+    );
+    expect(offlineItBlock).toBeDefined();
+    expect(offlineItBlock).toContain('source "$STATE_FILE"');
+    expect(offlineItBlock).toContain('--network "$NET"');
+    expect(offlineItBlock).toContain('-v "${ARM_M2}:/m2"');
+    expect(offlineItBlock).toContain('mvn -o ');
+    expect(offlineItBlock).toContain('-Dmaven.repo.local=/m2');
+    expect(offlineItBlock).toContain('-pl verification');
+    expect(offlineItBlock).toContain('-Dmysql.user=qwen');
+    expect(offlineItBlock).toContain(
+      'test-compile failsafe:integration-test failsafe:verify checkstyle:check',
+    );
+
+    // Every concrete inline mvn command uses arm-private repo and explicit -f (R1-4).
     const inlineMvn = [...databaseFlat.matchAll(/`mvn [^`]+`/g)]
       .map((m) => m[0])
       .filter((cmd) => !cmd.includes('...'));
     expect(inlineMvn.length).toBeGreaterThanOrEqual(1);
     for (const cmd of inlineMvn) {
-      expect(cmd).toContain('-Dmaven.repo.local="$ARM_M2"');
+      expect(cmd).toContain('-Dmaven.repo.local=/m2');
       expect(cmd).toContain('-f packages/managed-agent-server/pom.xml');
     }
-    const offlineItBlock = bashBlocks.find((b) =>
-      b.includes('failsafe:integration-test'),
-    );
-    expect(offlineItBlock).toBeDefined();
-    expect(offlineItBlock).toContain('mvn -o ');
-    expect(offlineItBlock).toContain('-pl verification');
-    expect(offlineItBlock).toContain(
-      'test-compile failsafe:integration-test failsafe:verify checkstyle:check',
-    );
 
-    // Managed Agent engine & gate contracts (R1-7, R1-11, R1-12, R1-13, R1-15, F3).
+    // Managed Agent engine, O4 allowlist (x4) & gate contracts (R1-7, R1-11..15, F3).
     expect(databaseFlat).not.toContain('-Phosted-failover-e2e');
     expect(databaseFlat).not.toContain('test:e2e:managed-*');
     expect(databaseFlat).toContain('STRICT_TRANS_TABLES');
@@ -14975,6 +15149,17 @@ describe('verify-pr database recipe', () => {
     expect(databaseFlat).toContain('threads');
     expect(databaseFlat).toContain('CREATE`/`DROP DATABASE');
     expect(databaseFlat).toContain('qwen.o4.required=true');
+    for (const opt of [
+      'allowPublicKeyRetrieval',
+      'useSSL',
+      'sslMode',
+      'characterEncoding',
+      'connectTimeout',
+      'socketTimeout',
+    ]) {
+      expect(databaseFlat).toContain(`\`${opt}\``);
+    }
+    expect(databaseFlat).toContain('rejecting `createDatabaseIfNotExist`');
     expect(databaseFlat).toContain(
       'check-failsafe-reports.js o4-mysql packages/managed-agent-server',
     );
@@ -14988,12 +15173,19 @@ describe('verify-pr database recipe', () => {
     expect(databaseFlat).toContain('gc.mq.endpoints');
     expect(databaseFlat).toContain('QWEN_MANAGED_HOOK_CGROUP_ROOT');
 
+    // Design docs are deliberately docs_only so keep toContain without existsSync (R2-7).
+    for (const designDoc of [
+      'docs/design/2026-11-14-verify-pr-java-container-recipe.md',
+      'docs/design/managed-tool-output-retention-operations.md',
+    ]) {
+      expect(databaseFlat).toContain(designDoc);
+    }
+
     for (const referencedFile of [
       'packages/sdk-java/qwencode/pom.xml',
       'packages/managed-agent-server/AGENTS.md',
       'packages/managed-agent-server/README.md',
       'packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql',
-      'docs/design/managed-tool-output-retention-operations.md',
       'scripts/rocketmq-lite-broker.sh',
       'integration-tests/helpers/provider-media-mysql.mjs',
     ]) {
