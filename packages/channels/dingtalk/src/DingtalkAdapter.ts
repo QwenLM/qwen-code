@@ -3024,7 +3024,7 @@ export class DingtalkChannel extends ChannelBase {
         : delivery.status === 'failed'
           ? '❌'
           : '⏹️';
-    if (delivery.kind === 'agent') {
+    if (delivery.kind === 'agent' || delivery.kind === 'teammate') {
       if (delivery.text) return delivery.partial ? partialLabel : '';
       const status =
         delivery.status === 'completed'

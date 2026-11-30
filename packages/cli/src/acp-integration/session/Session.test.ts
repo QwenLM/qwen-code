@@ -1516,6 +1516,33 @@ describe('Session', () => {
       internals.notificationProcessing = false;
     });
 
+    it('keeps a queued teammate report when background results overflow', async () => {
+      const internals = session as unknown as {
+        notificationProcessing: boolean;
+        notificationQueue: Array<{ taskId: string; kind: string }>;
+      };
+      internals.notificationProcessing = true;
+      await report('Preserve this queued report.');
+      expect(internals.notificationQueue[0]?.kind).toBe('teammate');
+
+      const shellCallback =
+        mockBackgroundShellRegistry.setNotificationCallback.mock.calls[0][0];
+      for (let i = 0; i <= MAX_BACKGROUND_NOTIFICATION_QUEUE; i++) {
+        shellCallback('shell completed', 'shell result', {
+          shellId: `shell-${i}`,
+          status: 'completed',
+        });
+      }
+
+      expect(internals.notificationQueue[0]?.kind).toBe('teammate');
+      const shells = internals.notificationQueue.filter(
+        (item) => item.kind === 'shell',
+      );
+      expect(shells).toHaveLength(MAX_BACKGROUND_NOTIFICATION_QUEUE);
+      expect(shells[0]?.taskId).toBe('shell-1');
+      internals.notificationProcessing = false;
+    });
+
     it('uses Teammate on the unified loop and Notification for other results', async () => {
       mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
       const send = vi.fn(() => createEmptyStream());

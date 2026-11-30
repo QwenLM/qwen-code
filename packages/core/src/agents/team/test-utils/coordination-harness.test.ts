@@ -1669,6 +1669,28 @@ describe('TeamCoordinationHarness', () => {
       expect(await h.teamManager.getLeaderMessages()).toEqual([]);
     });
 
+    it('leaves a report unread if polling pauses during the snapshot read', async () => {
+      const h = await createHarness();
+      await h.spawnTeammate('worker');
+      await h.teamManager.sendMessage('leader', 'hold this report', 'worker');
+      const callback = vi.fn();
+      const canPoll = vi
+        .fn()
+        .mockReturnValueOnce(true)
+        .mockReturnValueOnce(true)
+        .mockReturnValue(false);
+      h.teamManager.setLeaderMessageCallback(callback, canPoll);
+
+      await h.teamManager.drainLeaderInbox();
+      expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(false);
+      expect(callback).not.toHaveBeenCalled();
+
+      canPoll.mockReturnValue(true);
+      await h.teamManager.drainLeaderInbox();
+      expect(callback).toHaveBeenCalledOnce();
+      expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(true);
+    });
+
     // 'worker' reports `text` (+ optional summary) to the leader; returns
     // what the leader-message callback saw after one drain.
     async function drainReport(text: string, summary?: string) {

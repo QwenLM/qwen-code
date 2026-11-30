@@ -10496,6 +10496,38 @@ describe('DingtalkChannel outbound file delivery', () => {
     expect(pushProactive).toHaveBeenCalledOnce();
   });
 
+  it('delivers a teammate turn without putting its report summary in the chat header', async () => {
+    const channel = createChannel({
+      outputMode: 'per_turn',
+      interactiveCards: undefined,
+    });
+    const target: SessionTarget = {
+      channelName: 'test-dingtalk',
+      senderId: 'user-1',
+      chatId: 'cidGroup==',
+      isGroup: true,
+    };
+    seedSessionTarget(channel, 'session-1', target);
+    const pushProactive = vi
+      .spyOn(
+        channel as unknown as {
+          pushProactive(target: SessionTarget, text: string): Promise<void>;
+        },
+        'pushProactive',
+      )
+      .mockResolvedValue(undefined);
+
+    await channel.dispatchBackgroundResponse('session-1', 'Leader reply.', {
+      taskId: 'team-report',
+      kind: 'teammate',
+      status: 'completed',
+      label: 'Summary sent to the leader',
+      turnComplete: true,
+    });
+
+    expect(pushProactive.mock.calls).toEqual([[target, 'Leader reply.']]);
+  });
+
   it('keeps interleaved agents in separate ordinary Markdown messages', async () => {
     const channel = createChannel({
       outputMode: 'per_turn',
