@@ -12,7 +12,6 @@ import {
   getEffectiveReasoning,
   resolveReasoningForModel,
 } from '../reasoning-overrides.js';
-import { clampReasoningEffort } from '../reasoning-effort.js';
 import type {
   ResponsesApiInputItem,
   ResponsesApiRequest,
@@ -681,12 +680,7 @@ export class ResponsesPipeline {
 
     const reasoning: ResponsesApiReasoning = {};
     if (r?.effort) {
-      reasoning.effort =
-        resolvedReasoning?.profile &&
-        !resolvedReasoning.toggleOnly &&
-        resolvedReasoning.efforts.length > 0
-          ? clampReasoningEffort(r.effort, resolvedReasoning.efforts)
-          : r.effort;
+      reasoning.effort = r.effort;
     } else if (legacyEnableThinking === true) {
       reasoning.effort = 'medium';
     }
