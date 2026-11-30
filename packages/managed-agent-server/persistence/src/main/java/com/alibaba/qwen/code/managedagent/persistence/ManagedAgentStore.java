@@ -374,8 +374,9 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     @Override
     @Transactional
     public String creationToolProfile(String tenantId, String actorId,
-            String agentId, String requestedRevision, String workspaceId) {
-        return sessionAdmissions.creationToolProfile(tenantId, actorId, agentId, requestedRevision, workspaceId);
+            String agentId, String requestedRevision, String workspaceId, String requestedProfile) {
+        return sessionAdmissions.creationToolProfile(tenantId, actorId, agentId, requestedRevision, workspaceId,
+                requestedProfile);
     }
 
     @Override

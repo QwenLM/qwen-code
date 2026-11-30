@@ -14,8 +14,8 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
-import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
+import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -53,6 +53,8 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -617,7 +619,7 @@ class ExternalWorkspaceMaterializationTest {
             assertThat(registry.externalExtensionsAvailable()).isTrue();
             var transaction = new TransactionTemplate(manager);
             String defaultProfile = transaction.execute(status ->
-                    sessions.creationToolProfile("tenant", "owner", "qwen-code", null, "workspace"));
+                    sessions.creationToolProfile("tenant", "owner", "qwen-code", null, "workspace", null));
             assertThat(defaultProfile).isEqualTo(WorkspaceToolProfiles.SHELL);
             var service = context.getBean(ManagedAgentService.class);
             var created = transaction.execute(status -> service.createWorkspaceSession(
@@ -629,6 +631,44 @@ class ExternalWorkspaceMaterializationTest {
                     .isEqualTo(WorkspaceToolProfiles.EXTERNAL_FILES);
             verify(packages, never()).defaultSkillPins("tenant", "owner", "workspace", "create-files");
         }
+    }
+
+    @Test
+    void externalFilesCapabilityReadSeesTheRequestedProfileOfAFullExecutionDeployment() {
+        store.materialize("tenant", "workspace", "Name", "owner", "materialize");
+        properties.getHarness().setEnabled(true);
+        properties.getHarness().setApprovalMode("default");
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        properties.getHarness().setWorkspaceShellEnabled(true);
+        properties.getSessionStore().setEnabled(true);
+        properties.getRuntimeBroker().setEnabled(true);
+        properties.getRuntimeBroker().setProvisioner("external-workspace");
+        properties.getRuntimeBroker().setTrustedLocalRebootRecovery(false);
+        properties.getRuntimeBroker().setExternalProviderUrl("http://provider.invalid");
+        properties.getRuntimeBroker().setExternalProviderToken("provider-token-for-tests");
+        properties.getRuntimeBroker().setExternalProviderId("provider");
+        properties.getRuntimeBroker().setWorkspaceCwd("/worker/workspace");
+        properties.getRuntimeBroker().setWorkspaceId("workspace");
+        properties.getExtensions().setEnabled(true);
+        properties.getToolPublication().setEnabled(true);
+        properties.getManagedExtensions().setEnabled(true);
+        properties.getManagedExtensions().setMode("developer-process-group");
+        properties.getManagedExtensions().setCacheDirectory("/worker/extension-cache");
+
+        var external = mock(JdbcManagedWorkspaceRegistry.class);
+        var binding = new ContextBinding("tenant", "workspace", 1, "workspace", ".",
+                WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
+        when(external.resolveForCreation(eq("tenant"), eq("owner"), any()))
+                .thenReturn(new ManagedWorkspaceRegistry.ResolvedBinding(binding, null, null));
+        when(external.isExternal(binding)).thenReturn(true);
+        when(external.externalExtensionsAllowed(binding)).thenReturn(true);
+        var sessions = new ManagedAgentStore(jdbc, json, Clock.systemUTC(), ignored -> {}, external, properties,
+                new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+
+        var transaction = new TransactionTemplate(manager);
+        String filesProfile = transaction.execute(status -> sessions.creationToolProfile(
+                "tenant", "owner", "qwen-code", null, "workspace", WorkspaceToolProfiles.EXTERNAL_FILES));
+        assertThat(filesProfile).isNull();
     }
 
     @Test

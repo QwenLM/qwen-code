@@ -130,14 +130,19 @@ final class AgentSessionAdmissions {
     }
 
     // Pre-admission capability read for default Skill discovery: resolves the
-    // same pin admission will use, without locking the Workspace. External
-    // storage needs the full extension-execution configuration.
+    // same pin admission will use, without locking the Workspace. An explicit
+    // external profile creation never imports defaults, and extension defaults
+    // need the Shell profile, so the caller names that profile instead of
+    // letting a create that requested external files look like a Shell create.
     String creationToolProfile(String tenantId, String actorId,
-            String agentId, String requestedRevision, String workspaceId) {
+            String agentId, String requestedRevision, String workspaceId, String requestedProfile) {
         AgentSessionPolicies.AgentPin pin = sessionPolicies.resolveAgentPin(tenantId, agentId, requestedRevision, true);
         if (!WorkspaceToolProfiles.isPublicShell(pin.toolProfile())
                 && !WorkspaceToolProfiles.MCP.equals(pin.toolProfile())) {
             return pin.toolProfile();
+        }
+        if (WorkspaceToolProfiles.isExternal(requestedProfile)) {
+            return null;
         }
         ResolvedBinding workspace = workspaces.resolveForCreation(
                 tenantId, actorId, new WorkspaceSelection(workspaceId, "."));
