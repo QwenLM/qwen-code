@@ -409,7 +409,7 @@ describe('convertResponsesEventToGemini', () => {
     ]);
   });
 
-  it('returns null on output_item.done for summary-only OpenAI reasoning without encrypted_content', () => {
+  it('emits a signature-only part on output_item.done for summary-only OpenAI reasoning without encrypted_content', () => {
     const state = new ResponsesStreamState();
     expect(
       partsOf(
@@ -2115,14 +2115,14 @@ describe('cleanOrphanedFunctionCalls', () => {
     const followUp = (text: string) =>
       msgItem('user', [
         inText('(attached media from previous tool call)'),
-        inImage(text),
+        inImage(`data:image/png;base64,${text}`),
       ]);
-    const strip = followUp('data:image/png;base64,ORPHAN');
-    const paired = followUp('data:image/png;base64,KEPT');
+    const stripped = followUp('ORPHAN');
+    const paired = followUp('KEPT');
     const items = cleanOrphanedFunctionCalls([
       msgItem('user', 'hi'),
       outItem('a', 'orphaned'),
-      strip,
+      stripped,
       ...pairB(),
       paired,
     ]);

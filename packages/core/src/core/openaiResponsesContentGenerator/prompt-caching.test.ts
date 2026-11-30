@@ -9,7 +9,6 @@ import type { Content } from '@google/genai';
 import type { ContentGeneratorConfig } from '../contentGenerator.js';
 import type { ResponsesApiRequest, ResponsesApiInputItem } from './types.js';
 import { applyResponsesPromptCaching } from './prompt-caching.js';
-import type { ResponsesCacheBoundary } from './prompt-caching.js';
 import { convertGeminiContentsToResponsesInput } from './responses-converter.js';
 import { appendAutoMemoryContext } from '../../memory/request-context.js';
 import { REATTACH_BOUNDARY_METADATA } from '../../services/image-payload-references.js';
@@ -27,7 +26,6 @@ function prepare(
   contents: Content[],
   overrides: Partial<ContentGeneratorConfig> = {},
   options?: ResponsesApiRequest['prompt_cache_options'],
-  cacheBoundary?: ResponsesCacheBoundary,
 ) {
   const original = structuredClone(contents);
   const converted = convertGeminiContentsToResponsesInput({
@@ -45,7 +43,7 @@ function prepare(
   const result = applyResponsesPromptCaching(
     request,
     { ...config, ...overrides },
-    cacheBoundary ?? converted.cacheBoundary,
+    converted.cacheBoundary,
   );
   expect(contents).toEqual(original);
   expect(request).toEqual(before);
@@ -227,7 +225,11 @@ describe('Responses stable prefix caching', () => {
       model: config.model,
       contents: appendAutoMemoryContext(turn, 'memory catalog'),
     });
-    const { result } = prepare(turn, {}, undefined, converted.cacheBoundary);
+    const result = applyResponsesPromptCaching(
+      { model: config.model, input: converted.input },
+      config,
+      converted.cacheBoundary,
+    );
     // Promotion is the default, so the tool output carries only the pointer
     // and the image arrives in its own trailing user message.
     expect(result.input.at(-1)).toEqual({

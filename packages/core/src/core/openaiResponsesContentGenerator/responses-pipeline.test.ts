@@ -419,34 +419,54 @@ describe('ResponsesPipeline', () => {
     const original = process.env['DASHSCOPE_PROXY_BASE_URL'];
     process.env['DASHSCOPE_PROXY_BASE_URL'] = proxy;
     try {
-      // An unset/empty baseUrl is dialled onto api.openai.com, so it must get
-      // the strict dialect: plaintext reasoning degrades instead of replaying.
-      const body = await sendBody(pipe({ baseUrl: undefined }), {
-        model: 'gpt-5',
-        contents: [
-          content(
-            'model',
-            {
-              thought: true,
-              text: 'summary of the thought',
-              thoughtSignature: '{"id":"rs_1","plaintext":true}',
-            },
-            fnCall('Read', { path: 'a' }, 'c1'),
-          ),
-          content('user', fnResponse('Read', { output: 'ok' }, 'c1')),
-        ],
-      } as GenerateContentParameters);
+      // A plaintext reasoning thought: only the DashScope dialect replays it
+      // as a `reasoning` item, so a body without one proves the strict shape.
+      const plaintextReasoningRequest = () =>
+        ({
+          model: 'gpt-5',
+          contents: [
+            content(
+              'model',
+              {
+                thought: true,
+                text: 'summary of the thought',
+                thoughtSignature: '{"id":"rs_1","plaintext":true}',
+              },
+              fnCall('Read', { path: 'a' }, 'c1'),
+            ),
+            content('user', fnResponse('Read', { output: 'ok' }, 'c1')),
+          ],
+        }) as GenerateContentParameters;
+
+      // An unset baseUrl is dialled onto api.openai.com, so it must get the
+      // strict dialect: plaintext reasoning degrades instead of replaying.
+      const body = await sendBody(
+        pipe({ baseUrl: undefined }),
+        plaintextReasoningRequest(),
+      );
       expect(fetchMock.mock.calls[0]![0]).toBe(
         'https://api.openai.com/v1/responses',
       );
-      // A DashScope dialect would replay the thought as a plaintext reasoning
-      // item; OpenAI rejects that, so it degrades to an assistant message.
+      // OpenAI rejects plaintext reasoning, so it degrades to an assistant
+      // message instead.
       expect(body.input.some((item) => item.type === 'reasoning')).toBe(false);
       expect(body.input).toContainEqual({
         type: 'message',
         role: 'assistant',
         content: 'summary of the thought',
       });
+
+      // An explicit DashScope proxy baseUrl is what announces proxy routing:
+      // the POST goes to it and the body gets the DashScope shape.
+      fetchMock.mockClear();
+      const proxyBody = await sendBody(
+        pipe({ baseUrl: proxy }),
+        plaintextReasoningRequest(),
+      );
+      expect(fetchMock.mock.calls[0]![0]).toBe(`${proxy}/responses`);
+      expect(proxyBody.input).toContainEqual(
+        expect.objectContaining({ type: 'reasoning' }),
+      );
     } finally {
       if (original === undefined)
         delete process.env['DASHSCOPE_PROXY_BASE_URL'];
@@ -671,6 +691,32 @@ describe('ResponsesPipeline', () => {
     expect(fetchMock.mock.calls[0]![0]).toBe(
       'https://api.openai.com/v1/responses',
     );
+  });
+
+  it('keeps an unset baseUrl on the OpenAI endpoint and strict dialect under a DashScope proxy env', async () => {
+    vi.stubEnv('DASHSCOPE_PROXY_BASE_URL', 'https://proxy.example/v1');
+    const body = await sendBody(
+      pipe({
+        baseUrl: undefined,
+        model: 'qwen3.8-omni-flash',
+        modalities: { image: true, audio: true, video: true },
+      }),
+      {
+        model: 'qwen3.8-omni-flash',
+        contents: [
+          content('user', {
+            inlineData: { mimeType: 'video/mp4', data: 'YWJj' },
+          }),
+        ],
+      },
+    );
+    // The proxy env alone does not move the request off the OpenAI default;
+    // proxy-routed traffic announces itself through an explicit baseUrl, and
+    // the payload shape follows whatever endpoint is actually dialled.
+    expect(fetchMock.mock.calls[0]![0]).toBe(
+      'https://api.openai.com/v1/responses',
+    );
+    expect(JSON.stringify(body.input)).not.toContain('input_video');
   });
 
   describe('reasoning request shape', () => {

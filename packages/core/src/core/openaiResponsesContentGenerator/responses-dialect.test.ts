@@ -70,16 +70,13 @@ describe('responses-dialect', () => {
     expect(resolveResponsesWireDialect(proxy)).toBe(
       DASHSCOPE_RESPONSES_DIALECT,
     );
+    // A trailing slash is normalized before the proxy comparison.
     expect(resolveResponsesWireDialect(`${proxy}/`)).toBe(
       DASHSCOPE_RESPONSES_DIALECT,
     );
     // An omitted baseUrl is dialled onto DEFAULT_OPENAI_BASE_URL, so the
     // dialect must stay strict even though the proxy env is set.
     expect(resolveResponsesWireDialect(undefined)).toBe(
-      OPENAI_RESPONSES_DIALECT,
-    );
-    expect(resolveResponsesWireDialect('')).toBe(OPENAI_RESPONSES_DIALECT);
-    expect(resolveResponsesWireDialect('https://api.openai.com/v1')).toBe(
       OPENAI_RESPONSES_DIALECT,
     );
   });

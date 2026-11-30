@@ -719,6 +719,8 @@ export class ResponsesPipeline {
     apiRequest: ResponsesApiRequest,
     signal?: AbortSignal,
   ): Promise<ReadableStreamDefaultReader<Uint8Array>> {
+    // The dialect is resolved from this same baseUrl, so the wire shaping and
+    // the request target cannot diverge (issue #18731).
     const baseUrl = normalizeOpenAiWireBaseUrl(this.config.baseUrl);
     const url = `${baseUrl}/v1/responses`;
 
