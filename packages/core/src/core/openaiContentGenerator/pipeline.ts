@@ -1946,6 +1946,17 @@ export class ContentGenerationPipeline {
       }
       delete typed['max_output_tokens'];
     }
+    // An empty generated object can mark thinking as enabled internally. Any
+    // provider-specific enable flag has been encoded by this point.
+    const wireReasoning = asObject(typed['reasoning']);
+    if (
+      wireReasoning &&
+      Object.keys(wireReasoning).length === 0 &&
+      this.contentGeneratorConfig.samplingParams?.['reasoning'] === undefined &&
+      this.contentGeneratorConfig.extra_body?.['reasoning'] === undefined
+    ) {
+      delete typed['reasoning'];
+    }
     return providerRequest;
   }
 

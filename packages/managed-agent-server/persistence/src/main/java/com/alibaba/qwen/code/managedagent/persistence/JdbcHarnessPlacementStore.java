@@ -313,7 +313,7 @@ public class JdbcHarnessPlacementStore
         }
         long epoch = current.epoch() + 1;
         long until = reserve ? now + CLAIM_RESERVATION_MILLIS : 0;
-        JdbcHarnessRequestStore.expireOlderEpochs(jdbc, tenant, session, epoch);
+        JdbcHarnessRequestStore.expireThroughEpoch(jdbc, tenant, session, epoch - 1);
         // A claim keeps the demand until its writer acquires; a push takeover answers it.
         // Every takeover writes the marker, so a push takeover or a claim without the channel clears it.
         jdbc.update("UPDATE ma_session SET harness_instance_id = ?, harness_owner_boot_id = ?,"

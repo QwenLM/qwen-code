@@ -63,6 +63,7 @@ import { getBuiltinDeepSeekReasoning } from '../deepseek-reasoning.js';
 import { fnCall } from '../../test-utils/model-fixtures.js';
 import { getErrorStatus } from '../../utils/errors.js';
 import { retryContext } from '../../utils/retryContext.js';
+import { resolveModelPreferenceReasoning } from '../../models/model-preferences.js';
 
 const mockReportOpenAiRequest = vi.hoisted(() => vi.fn());
 const mockReportOpenAiResponse = vi.hoisted(() => vi.fn());
@@ -3109,6 +3110,38 @@ describe('ContentGenerationPipeline', () => {
         expect(apiCall['reasoning_effort']).toBeUndefined();
       },
     );
+
+    it('omits empty generated reasoning when model settings turn thinking on', async () => {
+      const reasoning = resolveModelPreferenceReasoning(
+        undefined,
+        { enabled: true },
+        undefined,
+        true,
+      );
+      const apiCall = await executeWithCapability(
+        { thinking: true, toggleOnly: true, disableField: 'enable_thinking' },
+        { reasoning, samplingParams: undefined },
+      );
+      expect(apiCall).not.toHaveProperty('reasoning');
+    });
+
+    it('keeps an explicit thinking preference on for a default-off profile', async () => {
+      const reasoning = resolveModelPreferenceReasoning(
+        false,
+        { enabled: true },
+        undefined,
+        true,
+      );
+      const apiCall = await executeWithCapability(
+        { profile: 'qwen-chat-template' },
+        { reasoning, samplingParams: undefined },
+        'gpt-5.1',
+      );
+      expect(apiCall['chat_template_kwargs']).toEqual({
+        enable_thinking: true,
+      });
+      expect(apiCall).not.toHaveProperty('reasoning');
+    });
 
     it('emits no disable shape for a capability that forbids disabling', async () => {
       const apiCall = await executeWithCapability(

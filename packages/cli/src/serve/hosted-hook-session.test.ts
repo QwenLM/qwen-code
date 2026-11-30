@@ -2946,35 +2946,70 @@ it('preserves the original Session message snapshot when a function occurrence i
   ).toHaveLength(1);
 });
 
-it.each(['decision', 'continue'] as const)(
-  'restores a Stop %s outcome only for the originating prompt after Session reopen',
-  async (kind) => {
-    catalog = {
-      ...catalog,
-      hooks: [{ ...catalog.hooks[0], eventName: HookEventName.Stop }],
-    };
-    expect(await hooks.wasStopBlocked('prompt-1')).toBe(false);
+it('counts saved Stop continuations for their originating prompt after Session reopen', async () => {
+  catalog = {
+    ...catalog,
+    hooks: [{ ...catalog.hooks[0], eventName: HookEventName.Stop }],
+  };
+  expect(await hooks.getStopContinuationOccurrences('prompt-1')).toEqual(
+    new Set(),
+  );
+  const feedback = {
+    hookSpecificOutput: {
+      hookEventName: HookEventName.Stop,
+      additionalContext: 'Run the tests.',
+    },
+  };
+  const outcomes: Array<[string, ManagedHookResult['output']]> = [
+    ['prompt-1', { decision: 'block', reason: 'Continue work.' }],
+    ['prompt-1', feedback],
+    ['prompt-2', { ...feedback, continue: false }],
+  ];
+  const guidanceId = randomUUID();
+  for (const [index, [promptId, output]] of outcomes.entries()) {
+    if (index === 1) {
+      await session.sink.write({
+        uuid: guidanceId,
+        parentUuid: null,
+        sessionId: session.authority.sessionHeader.sessionKey.sessionId,
+        timestamp: new Date().toISOString(),
+        type: 'user',
+        subtype: 'mid_turn_user_message',
+        daemonPromptId: promptId,
+        cwd: root,
+        version: 'test',
+        message: { role: 'user', parts: [{ text: 'Follow-up guidance.' }] },
+      });
+    }
     execute = async () => ({
       success: true,
       outcome: 'success',
       duration: 0,
-      output:
-        kind === 'decision'
-          ? { decision: 'block', reason: 'continue work' }
-          : { continue: false, stopReason: 'continue work' },
+      output,
     });
     await hooks.fire(
       HookEventName.Stop,
-      'stop-1',
-      { prompt_id: 'prompt-1' },
+      `stop-${index + 1}`,
+      { prompt_id: promptId, stop_hook_active: false },
       signal(),
     );
-    await reopenSession();
-    const restored = new HostedHookSession(options, session, pin);
-    expect(await restored.wasStopBlocked('prompt-1')).toBe(kind === 'decision');
-    expect(await restored.wasStopBlocked('prompt-2')).toBe(false);
-  },
-);
+  }
+
+  await reopenSession();
+  const restored = new HostedHookSession(options, session, pin);
+  expect(await restored.getStopContinuationOccurrences('prompt-1')).toEqual(
+    new Set([
+      hostedHookOccurrenceId(HookEventName.Stop, 'stop-1'),
+      hostedHookOccurrenceId(HookEventName.Stop, 'stop-2'),
+    ]),
+  );
+  expect(await restored.getStopContinuationOccurrences('prompt-2')).toEqual(
+    new Set(),
+  );
+  expect(
+    await restored.getStopContinuationOccurrences('prompt-1', guidanceId),
+  ).toEqual(new Set([hostedHookOccurrenceId(HookEventName.Stop, 'stop-2')]));
+});
 
 it('restores a legacy command exit 2 from a saved Stop result without dispatching it again', async () => {
   catalog = {
@@ -3016,9 +3051,14 @@ it('restores a legacy command exit 2 from a saved Stop result without dispatchin
 
   await reopenSession();
   const restored = new HostedHookSession(options, session, pin);
-  const active = await restored.wasStopBlocked('prompt-1');
-  expect(active).toBe(true);
-  expect(await restored.wasStopBlocked('prompt-2')).toBe(false);
+  const continuations =
+    await restored.getStopContinuationOccurrences('prompt-1');
+  expect(continuations).toEqual(
+    new Set([hostedHookOccurrenceId(HookEventName.Stop, 'stop-1')]),
+  );
+  expect(await restored.getStopContinuationOccurrences('prompt-2')).toEqual(
+    new Set(),
+  );
   await expect(
     restored.fire(HookEventName.Stop, 'stop-1', fields, signal()),
   ).resolves.toMatchObject({ ...output, decision: 'deny' });
@@ -3026,7 +3066,7 @@ it('restores a legacy command exit 2 from a saved Stop result without dispatchin
     restored.fire(
       HookEventName.Stop,
       'stop-2',
-      { ...fields, stop_hook_active: active },
+      { ...fields, stop_hook_active: continuations.size > 0 },
       signal(),
     ),
   ).resolves.toBeUndefined();
@@ -3064,7 +3104,9 @@ it.each(['status', 'fire'] as const)(
     await expect(
       restored.fire(HookEventName.Stop, 'stop-1', fields, signal()),
     ).resolves.toMatchObject({ ...output, decision: 'deny' });
-    expect(await restored.wasStopBlocked('prompt-1')).toBe(true);
+    expect(await restored.getStopContinuationOccurrences('prompt-1')).toEqual(
+      new Set([hostedHookOccurrenceId(HookEventName.Stop, 'stop-1')]),
+    );
     expect(
       requests.filter((request) => request.kind === 'hook-execute'),
     ).toHaveLength(1);
@@ -3127,7 +3169,9 @@ it.each(['status', 'fire'] as const)(
     await expect(
       restored.fire(HookEventName.Stop, 'stop-1', fields, signal()),
     ).resolves.toBeUndefined();
-    expect(await restored.wasStopBlocked('prompt-1')).toBe(false);
+    expect(await restored.getStopContinuationOccurrences('prompt-1')).toEqual(
+      new Set(),
+    );
     expect(parseHookExecution(childRecord()!.record).resultRef).toEqual(
       resultRef,
     );
@@ -3156,12 +3200,16 @@ it('reads each saved Stop plan once however many turns check it', async () => {
   const plans = () =>
     read.mock.calls.filter(([ref]) => ref.kind === 'managed-hook-plan').length;
   for (let turn = 12; turn < 20; turn++)
-    expect(await hooks.wasStopBlocked(`prompt-${turn}`)).toBe(false);
+    expect(
+      await hooks.getStopContinuationOccurrences(`prompt-${turn}`),
+    ).toEqual(new Set());
   expect(plans()).toBe(12);
   // A replacement Harness reads them once again, then not per turn.
   const restored = new HostedHookSession(options, session, pin);
   for (let turn = 0; turn < 3; turn++)
-    expect(await restored.wasStopBlocked('prompt-new')).toBe(false);
+    expect(await restored.getStopContinuationOccurrences('prompt-new')).toEqual(
+      new Set(),
+    );
   expect(plans()).toBe(24);
 });
 
@@ -3444,7 +3492,9 @@ it('keeps a fail-closed async Stop quota refusal when rebuilding the result', as
     decision: 'block',
     reason: 'Hook evaluation failed.',
   });
-  expect(await restored.wasStopBlocked('prompt-1')).toBe(true);
+  expect(await restored.getStopContinuationOccurrences('prompt-1')).toEqual(
+    new Set([hostedHookOccurrenceId(HookEventName.Stop, 'stop-1')]),
+  );
   expect(
     requests.filter((request) => request.kind === 'hook-execute'),
   ).toHaveLength(1);
