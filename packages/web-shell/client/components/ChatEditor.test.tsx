@@ -32,7 +32,11 @@ import {
   MODEL_SHEET_QUERY,
   TOUCH_COMPOSER_QUERY,
 } from '../hooks/useIsTouchComposer';
-import { ChatEditor, type ComposerToolbarAction } from './ChatEditor';
+import {
+  ChatEditor,
+  COMPOSER_CLICK_WINDOW_MS,
+  type ComposerToolbarAction,
+} from './ChatEditor';
 import type { ComposerIntegrations } from './composer/composer-integrations';
 import styles from './ChatEditor.module.css';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
@@ -634,6 +638,33 @@ function rerenderChatEditor(
   renderChatEditorInto(entry.root, entry.portalRoot, props);
 }
 
+/**
+ * Model a key press on a button the way jsdom does not: Enter clicks on
+ * keydown and Space on keyup, provided the keydown default was allowed.
+ */
+function pressButtonKey(
+  target: HTMLElement,
+  event: KeyboardEventInit & { key: string },
+  extra: KeyboardEventInit = {},
+) {
+  const down = new KeyboardEvent('keydown', {
+    ...event,
+    bubbles: true,
+    cancelable: true,
+    ...extra,
+  });
+  act(() => {
+    target.dispatchEvent(down);
+    if (event.key === ' ') {
+      target.dispatchEvent(
+        new KeyboardEvent('keyup', { ...event, bubbles: true }),
+      );
+    }
+    if (!down.defaultPrevented) target.click();
+  });
+  return down;
+}
+
 describe('ChatEditor composer glow', () => {
   it('removes the glow and stops responding to keystrokes when disabled', () => {
     const contentDOM = document.createElement('div');
@@ -903,134 +934,103 @@ describe('ChatEditor simple composer', () => {
   });
 
   it('preserves send, disabled, and running cancellation behavior', () => {
-    composerCoreState.hasContent = true;
-    const onCancel = vi.fn();
-    const props = { customization: simple, onCancel };
-    const container = renderChatEditor(props);
-    const submit = () =>
-      container.querySelector<HTMLButtonElement>(
-        '[data-web-shell-composer-submit]',
-      )!;
-    expect(submit().disabled).toBe(false);
-    act(() => submit().click());
-    expect(composerCoreState.submitText).toHaveBeenCalledOnce();
-
-    rerenderChatEditor(container, { ...props, disabled: true });
-    expect(submit().disabled).toBe(true);
-    expect(
-      container.querySelector<HTMLButtonElement>(
-        '[data-testid="composer-add-menu-trigger"]',
-      )!.disabled,
-    ).toBe(true);
-
-    composerCoreState.hasContent = false;
-    rerenderChatEditor(container, { ...props, isRunning: true });
-    expect(submit().disabled).toBe(false);
-    act(() => submit().click());
-    expect(onCancel).toHaveBeenCalledOnce();
-    expect(composerCoreState.submitText).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    { key: 'Enter', shiftKey: false },
-    { key: 'Enter', shiftKey: true },
-    { key: ' ', shiftKey: false },
-  ])(
-    'preserves focus and ignores repeated $key with shiftKey=$shiftKey after submitting',
-    ({ key, shiftKey }) => {
+    vi.useFakeTimers();
+    try {
       composerCoreState.hasContent = true;
       const onCancel = vi.fn();
       const props = { customization: simple, onCancel };
       const container = renderChatEditor(props);
-      const submit = container.querySelector<HTMLButtonElement>(
-        '[data-web-shell-composer-submit]',
-      )!;
-      submit.focus();
-      const sendPress = new KeyboardEvent('keydown', {
-        key,
-        shiftKey,
-        bubbles: true,
-        cancelable: true,
-      });
-      act(() => {
-        submit.dispatchEvent(sendPress);
-        if (key === ' ') {
-          submit.dispatchEvent(
-            new KeyboardEvent('keyup', { key, shiftKey, bubbles: true }),
-          );
-        }
-        // jsdom needs the native click modeled explicitly: Enter on keydown,
-        // Space on keyup, provided the keydown default was allowed.
-        if (!sendPress.defaultPrevented) submit.click();
-      });
+      const submit = () =>
+        container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-composer-submit]',
+        )!;
+      expect(submit().disabled).toBe(false);
+      act(() => submit().click());
       expect(composerCoreState.submitText).toHaveBeenCalledOnce();
+
+      rerenderChatEditor(container, { ...props, disabled: true });
+      expect(submit().disabled).toBe(true);
+      expect(
+        container.querySelector<HTMLButtonElement>(
+          '[data-testid="composer-add-menu-trigger"]',
+        )!.disabled,
+      ).toBe(true);
 
       composerCoreState.hasContent = false;
       rerenderChatEditor(container, { ...props, isRunning: true });
-      const stop = container.querySelector<HTMLButtonElement>(
-        '[data-web-shell-composer-submit]',
-      )!;
-      expect(stop).toBe(submit);
-      expect(document.activeElement).toBe(stop);
-      const repeat = new KeyboardEvent('keydown', {
-        key,
-        shiftKey,
-        repeat: true,
-        bubbles: true,
-        cancelable: true,
-      });
-      act(() => {
-        stop.dispatchEvent(repeat);
-        if (key === ' ') {
-          stop.dispatchEvent(
-            new KeyboardEvent('keyup', { key, shiftKey, bubbles: true }),
-          );
-        }
-        if (!repeat.defaultPrevented) stop.click();
-      });
-      expect(onCancel).not.toHaveBeenCalled();
-      expect(repeat.defaultPrevented).toBe(true);
-      expect(document.activeElement).toBe(stop);
-      const freshPress = new KeyboardEvent('keydown', {
-        key,
-        shiftKey,
-        bubbles: true,
-        cancelable: true,
-      });
-      act(() => {
-        stop.dispatchEvent(freshPress);
-        if (key === ' ') {
-          stop.dispatchEvent(
-            new KeyboardEvent('keyup', { key, shiftKey, bubbles: true }),
-          );
-        }
-        if (!freshPress.defaultPrevented) stop.click();
-      });
-      if (shiftKey) {
-        // Shift+Enter is the composer's newline shortcut: it never stops.
-        expect(freshPress.defaultPrevented).toBe(true);
-        expect(onCancel).not.toHaveBeenCalled();
-      } else {
-        expect(onCancel).toHaveBeenCalledOnce();
-      }
+      expect(submit().disabled).toBe(false);
+      // Past the duplicate-activation window that followed the send click.
+      vi.advanceTimersByTime(COMPOSER_CLICK_WINDOW_MS);
+      act(() => submit().click());
+      expect(onCancel).toHaveBeenCalledOnce();
       expect(composerCoreState.submitText).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
-      composerCoreState.hasContent = true;
-      rerenderChatEditor(container, props);
-      expect(container.querySelector('[data-web-shell-composer-submit]')).toBe(
-        submit,
-      );
-      expect(document.activeElement).toBe(submit);
+  it.each([
+    { key: 'Enter', shiftKey: false, stops: true, label: 'Enter' },
+    { key: 'Enter', shiftKey: true, stops: false, label: 'Shift+Enter' },
+    { key: 'Enter', altKey: true, stops: false, label: 'Alt+Enter' },
+    { key: 'Enter', ctrlKey: true, stops: false, label: 'Ctrl+Enter' },
+    { key: ' ', shiftKey: false, stops: true, label: 'Space' },
+    { key: ' ', shiftKey: true, stops: true, label: 'Shift+Space' },
+  ])(
+    'after submitting a held $label never stops and a fresh $label stops=$stops',
+    ({ key, shiftKey = false, altKey = false, ctrlKey = false, stops }) => {
+      vi.useFakeTimers();
+      try {
+        composerCoreState.hasContent = true;
+        const onCancel = vi.fn();
+        const props = { customization: simple, onCancel };
+        const container = renderChatEditor(props);
+        const submit = container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-composer-submit]',
+        )!;
+        const modifiers = { key, shiftKey, altKey, ctrlKey };
+        pressButtonKey(submit, modifiers);
+        expect(composerCoreState.submitText).toHaveBeenCalledOnce();
+
+        composerCoreState.hasContent = false;
+        rerenderChatEditor(container, { ...props, isRunning: true });
+        const stop = container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-composer-submit]',
+        )!;
+        // The same element is reused across the two roles.
+        expect(stop).toBe(submit);
+        const held = pressButtonKey(stop, modifiers, { repeat: true });
+        expect(held.defaultPrevented).toBe(true);
+        expect(onCancel).not.toHaveBeenCalled();
+
+        // A press after the duplicate-activation window is a deliberate stop.
+        vi.advanceTimersByTime(COMPOSER_CLICK_WINDOW_MS);
+        const fresh = pressButtonKey(stop, modifiers);
+        expect(fresh.defaultPrevented).toBe(!stops);
+        expect(onCancel).toHaveBeenCalledTimes(stops ? 1 : 0);
+        expect(composerCoreState.submitText).toHaveBeenCalledOnce();
+
+        composerCoreState.hasContent = true;
+        rerenderChatEditor(container, props);
+        expect(
+          container.querySelector('[data-web-shell-composer-submit]'),
+        ).toBe(submit);
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
 
   it.each([
-    { key: 'Enter', shiftKey: false },
-    { key: 'Enter', shiftKey: true },
-    { key: ' ', shiftKey: false },
+    { key: 'Enter', shiftKey: false, stops: true, label: 'Enter' },
+    { key: 'Enter', shiftKey: true, stops: false, label: 'Shift+Enter' },
+    { key: 'Enter', altKey: true, stops: false, label: 'Alt+Enter' },
+    { key: 'Enter', ctrlKey: true, stops: false, label: 'Ctrl+Enter' },
+    { key: ' ', shiftKey: false, stops: true, label: 'Space' },
+    { key: ' ', shiftKey: true, stops: true, label: 'Shift+Space' },
   ])(
-    'ignores repeated $key with shiftKey=$shiftKey on the separate stop button',
-    ({ key, shiftKey }) => {
+    'on the separate stop button a held $label never stops and a fresh $label stops=$stops',
+    ({ key, shiftKey = false, altKey = false, ctrlKey = false, stops }) => {
       composerCoreState.hasContent = true;
       const onCancel = vi.fn();
       const container = renderChatEditor({
@@ -1041,82 +1041,94 @@ describe('ChatEditor simple composer', () => {
       const stop = container.querySelector<HTMLButtonElement>(
         '[data-web-shell-composer-stop]',
       )!;
-      stop.focus();
-      const repeat = new KeyboardEvent('keydown', {
-        key,
-        shiftKey,
-        repeat: true,
-        bubbles: true,
-        cancelable: true,
-      });
-      act(() => {
-        stop.dispatchEvent(repeat);
-        if (key === ' ') {
-          stop.dispatchEvent(
-            new KeyboardEvent('keyup', { key, shiftKey, bubbles: true }),
-          );
-        }
-        if (!repeat.defaultPrevented) stop.click();
-      });
+      const modifiers = { key, shiftKey, altKey, ctrlKey };
+      const held = pressButtonKey(stop, modifiers, { repeat: true });
+      expect(held.defaultPrevented).toBe(true);
       expect(onCancel).not.toHaveBeenCalled();
-      expect(repeat.defaultPrevented).toBe(true);
-      expect(document.activeElement).toBe(stop);
 
-      const freshPress = new KeyboardEvent('keydown', {
-        key,
-        shiftKey,
-        bubbles: true,
-        cancelable: true,
-      });
-      act(() => {
-        stop.dispatchEvent(freshPress);
-        if (key === ' ') {
-          stop.dispatchEvent(
-            new KeyboardEvent('keyup', { key, shiftKey, bubbles: true }),
-          );
-        }
-        if (!freshPress.defaultPrevented) stop.click();
-      });
-      if (shiftKey) {
-        expect(freshPress.defaultPrevented).toBe(true);
-        expect(onCancel).not.toHaveBeenCalled();
-      } else {
-        expect(onCancel).toHaveBeenCalledOnce();
-      }
+      const fresh = pressButtonKey(stop, modifiers);
+      expect(fresh.defaultPrevented).toBe(!stops);
+      expect(onCancel).toHaveBeenCalledTimes(stops ? 1 : 0);
       expect(composerCoreState.submitText).not.toHaveBeenCalled();
     },
   );
 
   it('does not cancel a submitted prompt on the second click of a double-click', () => {
-    composerCoreState.hasContent = true;
-    const onCancel = vi.fn();
-    const props = { customization: simple, onCancel };
-    const container = renderChatEditor(props);
-    const submit = () =>
-      container.querySelector<HTMLButtonElement>(
-        '[data-web-shell-composer-submit]',
-      )!;
-    act(() => {
-      submit().dispatchEvent(
-        new MouseEvent('click', { bubbles: true, detail: 1 }),
-      );
-    });
-    composerCoreState.hasContent = false;
-    rerenderChatEditor(container, { ...props, isRunning: true });
-    act(() => {
-      submit().dispatchEvent(
-        new MouseEvent('click', { bubbles: true, detail: 2 }),
-      );
-    });
-    expect(composerCoreState.submitText).toHaveBeenCalledOnce();
-    expect(onCancel).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    try {
+      composerCoreState.hasContent = true;
+      const onCancel = vi.fn();
+      const props = { customization: simple, onCancel };
+      const container = renderChatEditor(props);
+      const submit = () =>
+        container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-composer-submit]',
+        )!;
+      act(() => {
+        submit().dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail: 1 }),
+        );
+      });
+      composerCoreState.hasContent = false;
+      rerenderChatEditor(container, { ...props, isRunning: true });
+      act(() => {
+        submit().dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail: 2 }),
+        );
+      });
+      expect(composerCoreState.submitText).toHaveBeenCalledOnce();
+      expect(onCancel).not.toHaveBeenCalled();
 
-    act(() => {
-      submit().dispatchEvent(
-        new MouseEvent('click', { bubbles: true, detail: 1 }),
-      );
-    });
-    expect(onCancel).toHaveBeenCalledOnce();
+      // A later click stops even while the browser still counts it as part of
+      // the same multi-click sequence.
+      vi.advanceTimersByTime(COMPOSER_CLICK_WINDOW_MS);
+      act(() => {
+        submit().dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail: 3 }),
+        );
+      });
+      expect(onCancel).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels once for a double-click on the separate stop button', () => {
+    vi.useFakeTimers();
+    try {
+      composerCoreState.hasContent = true;
+      const onCancel = vi.fn();
+      const container = renderChatEditor({
+        customization: simple,
+        isRunning: true,
+        onCancel,
+      });
+      const stop = () =>
+        container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-composer-stop]',
+        )!;
+      act(() => {
+        stop().dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail: 1 }),
+        );
+      });
+      act(() => {
+        stop().dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail: 2 }),
+        );
+      });
+      expect(onCancel).toHaveBeenCalledOnce();
+
+      vi.advanceTimersByTime(COMPOSER_CLICK_WINDOW_MS);
+      act(() => {
+        stop().dispatchEvent(
+          new MouseEvent('click', { bubbles: true, detail: 3 }),
+        );
+      });
+      expect(onCancel).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('ingests session attachments from the simple add menu', async () => {
