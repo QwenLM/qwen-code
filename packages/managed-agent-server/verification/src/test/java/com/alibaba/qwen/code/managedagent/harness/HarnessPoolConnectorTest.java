@@ -13,7 +13,9 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcHarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -38,11 +40,17 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -53,7 +61,7 @@ class HarnessPoolConnectorTest {
 
     @Test
     void vanishedAdmissionReselectsPlacementAndPassesAFreshRecoveryCall() {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var a = endpoint("a", 4101);
         var b = endpoint("b", 4102);
         var leafA = leaf();
@@ -100,7 +108,7 @@ class HarnessPoolConnectorTest {
         when(clientA.capabilities().getFeatures()).thenReturn(features);
         when(clientA.capabilities().getLifecycleV2Profiles())
                 .thenReturn(List.of("hosted-workspace-shell/1"));
-        try (var pool = new HarnessPoolConnector(settings(), mock(JdbcHarnessPlacementStore.class),
+        try (var pool = new HarnessPoolConnector(settings(), placementStore(),
                 () -> new HarnessDiscovery.Snapshot(List.of(a), true), ignored -> leaf(), null, null,
                 ignored -> clientA)) {
             assertThat(pool.supportsPublicChildAgents()).isFalse();
@@ -117,7 +125,7 @@ class HarnessPoolConnectorTest {
                 List.of("harness-pool-owner/1", "harness-instance-lifecycle/1", "public-child-agents/1"));
         when(clientA.capabilities().getLifecycleV2Profiles())
                 .thenReturn(List.of("hosted-workspace-shell/1"));
-        try (var pool = new HarnessPoolConnector(settings(), mock(JdbcHarnessPlacementStore.class),
+        try (var pool = new HarnessPoolConnector(settings(), placementStore(),
                 () -> new HarnessDiscovery.Snapshot(List.of(a), true), ignored -> leaf(), null, null,
                 ignored -> clientA)) {
             pool.refresh();
@@ -128,7 +136,7 @@ class HarnessPoolConnectorTest {
                 List.of("harness-pool-owner/1", "harness-instance-lifecycle/1",
                         "public-child-agents/1", "approval-selection/1"));
         when(clientA.capabilities().getLifecycleV2Profiles()).thenReturn(List.of());
-        try (var pool = new HarnessPoolConnector(settings(), mock(JdbcHarnessPlacementStore.class),
+        try (var pool = new HarnessPoolConnector(settings(), placementStore(),
                 () -> new HarnessDiscovery.Snapshot(List.of(a), true), ignored -> leaf(), null, null,
                 ignored -> clientA)) {
             pool.refresh();
@@ -150,7 +158,7 @@ class HarnessPoolConnectorTest {
         when(clientA.capabilities().getLifecycleV2Profiles()).thenReturn(profiles);
         var settings = settings();
         settings.getHarness().setWorkspaceFilesEnabled(filesEnabled);
-        try (var pool = new HarnessPoolConnector(settings, mock(JdbcHarnessPlacementStore.class),
+        try (var pool = new HarnessPoolConnector(settings, placementStore(),
                 () -> new HarnessDiscovery.Snapshot(List.of(a), true), ignored -> leaf(), null, null,
                 ignored -> clientA)) {
             assertThat(pool.supportsLifecycle(WorkspaceToolProfiles.FILES)).isFalse();
@@ -180,7 +188,7 @@ class HarnessPoolConnectorTest {
         var clientB = client("b");
         when(clientA.capabilities().getFeatures()).thenReturn(features);
         when(clientB.capabilities().getFeatures()).thenReturn(features);
-        try (var pool = new HarnessPoolConnector(settings(), mock(JdbcHarnessPlacementStore.class),
+        try (var pool = new HarnessPoolConnector(settings(), placementStore(),
                 () -> new HarnessDiscovery.Snapshot(List.of(a, b), true), ignored -> leaf(), null, null,
                 endpoint -> endpoint.instanceId().equals("a") ? clientA : clientB)) {
             assertThat(pool.supportsPersonalMemory()).isFalse();
@@ -198,7 +206,7 @@ class HarnessPoolConnectorTest {
         var leafA = leaf();
         var session = new SessionRecord("tenant", "session", "qwen-code", "title", "ACTIVE",
                 null, null, 0, 0, 1, 1, null, 1);
-        try (var pool = new HarnessPoolConnector(settings(), mock(JdbcHarnessPlacementStore.class),
+        try (var pool = new HarnessPoolConnector(settings(), placementStore(),
                 () -> new HarnessDiscovery.Snapshot(List.of(a), true), ignored -> leafA, null, null,
                 ignored -> clientA)) {
             // No negotiated contract yet: the feature gate refuses before any
@@ -218,7 +226,7 @@ class HarnessPoolConnectorTest {
 
     @Test
     void extensionCommandsKeepTheSavedOwnerAndNegotiatedCapability() {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var a = endpoint("a", 4101);
         var b = endpoint("b", 4102);
         var leafA = leaf();
@@ -254,7 +262,7 @@ class HarnessPoolConnectorTest {
     @Test
     void everyVerbKeepsItsPlacementAndObservationNeverCreatesOne() {
         var settings = settings();
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var saved = new AtomicReference<Placement>();
         when(placements.get("tenant", "session")).thenAnswer(call -> saved.get());
         when(placements.assign(eq("tenant"), eq("session"), anyString(), anyString())).thenAnswer(call -> {
@@ -299,7 +307,7 @@ class HarnessPoolConnectorTest {
 
     @Test
     void unattachedRecoveryReadsOnlyTheActiveOwnerAndRejectsAChangedPlacement() {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var a = endpoint("a", 4101);
         var b = endpoint("b", 4102);
         var leafA = leaf();
@@ -337,7 +345,7 @@ class HarnessPoolConnectorTest {
 
     @Test
     void discoveryUncertaintyPausesPlacementWhileOriginalCachedOwnerRemainsUsable() {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var endpoint = endpoint("a", 4101);
         var leaf = leaf();
         var client = client("a");
@@ -359,7 +367,7 @@ class HarnessPoolConnectorTest {
 
     @Test
     void refreshReapsDepartedPlacementWithoutOpeningAnAttachment() {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var b = endpoint("b", 4102);
         var leafB = leaf();
         var clientB = client("b");
@@ -382,7 +390,7 @@ class HarnessPoolConnectorTest {
 
     @Test
     void knownUnreachableOwnerIsOfferedOnlyWithTheStoreProof() {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var a = endpoint("a", 4101);
         var b = endpoint("b", 4102);
         var leafA = leaf();
@@ -406,7 +414,7 @@ class HarnessPoolConnectorTest {
 
     @Test
     void healthyConfiguredOwnerStaysExcludedFromTheReaper() {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var a = endpoint("a", 4101);
         var b = endpoint("b", 4102);
         var leafA = leaf();
@@ -425,7 +433,7 @@ class HarnessPoolConnectorTest {
 
     @Test
     void uncertainDiscoveryDoesNotInvokeTheReaper() {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var a = endpoint("a", 4101);
         try (var pool = new HarnessPoolConnector(settings(), placements,
                 () -> new HarnessDiscovery.Snapshot(List.of(a), false), ignored -> leaf(), null, null,
@@ -437,7 +445,7 @@ class HarnessPoolConnectorTest {
 
     @Test
     void noAcceptingSuccessorSkipsTheReaper() {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var a = endpoint("a", 4101);
         var clientA = client("a");
         when(clientA.readInstance()).thenReturn(Map.of("state", "QUIESCING"));
@@ -454,7 +462,7 @@ class HarnessPoolConnectorTest {
     @ValueSource(strings = {"QUIESCING", "DRAINED"})
     void observedDrainMovesANeverAcquiredPlacementThroughTheStore(String state) {
         var settings = settings();
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var a = endpoint("a", 4101);
         var b = endpoint("b", 4102);
         var leafA = leaf();
@@ -504,7 +512,7 @@ class HarnessPoolConnectorTest {
 
     @Test
     void explicitDrainChangesPlacementEligibilityBeforeTheNextRefresh() {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var a = endpoint("a", 4101);
         var b = endpoint("b", 4102);
         var leafA = leaf();
@@ -535,7 +543,7 @@ class HarnessPoolConnectorTest {
             "QUIESCING,true,harness_owner_still_live,false", "ACTIVE,false,harness_owner_still_live,false"})
     void onlyAReachableActiveLiveOwnerKeepsItsCompletionCallsDuringDrain(
             String state, boolean reachable, String code, boolean keepsOwner) {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var a = endpoint("a", 4101);
         var b = endpoint("b", 4102);
         var leafA = leaf();
@@ -587,7 +595,7 @@ class HarnessPoolConnectorTest {
     @ParameterizedTest
     @CsvSource({"RELEASED,false", "QUIESCING,true", "ACTIVE,true"})
     void aDrainingOwnerWithNoSuccessorServesOnlyThePlacementsItStillHolds(String state, boolean keepsOwner) {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var a = endpoint("a", 4101);
         var b = endpoint("b", 4102);
         var leafA = leaf();
@@ -642,7 +650,7 @@ class HarnessPoolConnectorTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void aKnownUnreachableOwnerWaitsForCapacityWithoutFurtherRpcs(boolean refreshFailure) {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var a = endpoint("a", 4101);
         var b = endpoint("b", 4102);
         var leafA = leaf();
@@ -694,7 +702,7 @@ class HarnessPoolConnectorTest {
 
     @Test
     void ownershipReleaseNeverReassignsOrTargetsASuccessorEpoch() {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var endpoint = endpoint("a", 4101);
         var leaf = leaf();
         var client = client("a");
@@ -722,7 +730,7 @@ class HarnessPoolConnectorTest {
 
     @Test
     void releasedPlacementRequiresStoreCasBeforeSameBootReuse() {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var endpoint = endpoint("a", 4101);
         var leaf = leaf();
         var client = client("a");
@@ -744,7 +752,7 @@ class HarnessPoolConnectorTest {
 
     @Test
     void lifecycleHandoffUsesCanonicalOperationInsteadOfOrdinaryPlacementAdmission() {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var endpoint = endpoint("a", 4101);
         var leaf = leaf();
         var client = client("a");
@@ -769,7 +777,7 @@ class HarnessPoolConnectorTest {
 
     @Test
     void shutdownClosesAClientRegisteredAfterItsInitialClosedCheck() throws Exception {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var endpoint = endpoint("a", 4101);
         var leaf = leaf();
         var entered = new CountDownLatch(1);
@@ -809,12 +817,12 @@ class HarnessPoolConnectorTest {
     void rejectsUnboundPoolAndRemotePlaintextEvenWhenLegacyOverrideIsAllowed() {
         var settings = settings();
         settings.getSessionStore().setBindingKey("");
-        assertThatThrownBy(() -> new HarnessPoolConnector(settings, mock(JdbcHarnessPlacementStore.class),
+        assertThatThrownBy(() -> new HarnessPoolConnector(settings, placementStore(),
                 () -> new HarnessDiscovery.Snapshot(List.of(), true), ignored -> leaf(), null, null, ignored -> client("a")))
                 .hasMessageContaining("binding key");
         settings.getSessionStore().setBindingKey("binding-key-".repeat(4));
         settings.getSessionStore().setEnabled(false);
-        assertThatThrownBy(() -> new HarnessPoolConnector(settings, mock(JdbcHarnessPlacementStore.class),
+        assertThatThrownBy(() -> new HarnessPoolConnector(settings, placementStore(),
                 () -> new HarnessDiscovery.Snapshot(List.of(), true), ignored -> leaf(), null, null, ignored -> client("a")))
                 .hasMessageContaining("enabled Session Store");
         assertThatThrownBy(() -> HarnessPoolConnector.validateEndpoint(
@@ -829,7 +837,7 @@ class HarnessPoolConnectorTest {
     @CsvSource({"true,true,true", "false,true,false", "true,false,false"})
     void releasedPlacementWaitsForAClaimOnlyWithPullOnAndAWorkPullPool(boolean enabled, boolean advertised,
             boolean gated) {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var a = endpoint("a", 4101);
         var leafA = leaf();
         var clientA = client("a");
@@ -875,7 +883,7 @@ class HarnessPoolConnectorTest {
 
     @Test
     void claimDemandIsRecordedEvenWithoutAnAcceptingPushMember() {
-        var placements = mock(JdbcHarnessPlacementStore.class);
+        var placements = placementStore();
         var a = endpoint("a", 4101);
         var clientA = client("a");
         when(clientA.capabilities().getFeatures())
@@ -913,7 +921,7 @@ class HarnessPoolConnectorTest {
                 .thenReturn(List.of("harness-pool-owner/1", "harness-instance-lifecycle/1", "work-pull/1"));
         String boot = clientA.capabilities().getBootId();
         when(leafA.passiveWakeLoad("tenant", "session")).thenReturn(Map.of("sessionId", "session"));
-        try (var pool = new HarnessPoolConnector(settings(), mock(JdbcHarnessPlacementStore.class),
+        try (var pool = new HarnessPoolConnector(settings(), placementStore(),
                 () -> new HarnessDiscovery.Snapshot(List.of(a), true), ignored -> leafA, null, null,
                 ignored -> clientA)) {
             pool.refresh();
@@ -933,6 +941,86 @@ class HarnessPoolConnectorTest {
             assertThat(routed.getValue().placement().getPlacementEpoch()).isEqualTo(3);
             assertThat(routed.getValue().placement().getInstanceId()).isEqualTo("a");
             assertThat(routed.getValue().writerToken()).isNotBlank();
+        }
+    }
+
+    @Test
+    void aLapsedPullHolderIsUnreachableAndItsSessionWaitsForAClaim() {
+        var placements = placementStore();
+        var a = endpoint("a", 4101);
+        var leafA = leaf();
+        var clientA = client("a");
+        when(clientA.capabilities().getFeatures())
+                .thenReturn(List.of("harness-pool-owner/1", "harness-instance-lifecycle/1", "work-pull/1"));
+        var held = new Placement("tenant", "session", "workspace", "a", clientA.capabilities().getBootId(), 3,
+                "ACTIVE");
+        doReturn(new HarnessPlacementStore.Holder(held, true, false)).when(placements).holder("tenant", "session");
+        when(placements.recordDemand("tenant", "session")).thenReturn(1_000L);
+        try (var pool = new HarnessPoolConnector(settings(), placements,
+                () -> new HarnessDiscovery.Snapshot(List.of(a), true), ignored -> leafA, null, null,
+                ignored -> clientA)) {
+            pool.enableWorkPull();
+            pool.refresh();
+            // A lapsed holder is no Turn's hand-off target; its Session waits for a claim instead.
+            assertThat(pool.pullHolderBoot("tenant", "session")).isNull();
+            assertThatThrownBy(() -> pool.recoverForWake("tenant", "session"))
+                    .isInstanceOf(ManagedAgentException.class).extracting("code")
+                    .isEqualTo("harness_placement_released");
+            verify(placements).recordDemand("tenant", "session");
+            verify(leafA, never()).recoverForWake(anyString(), anyString());
+            verify(placements, never()).takeover(any(), any(), any(), any(), any());
+        }
+    }
+
+    @Test
+    void aLivePullHolderIsReachedOnlyThroughOneChannelClientPerProcess() {
+        var placements = placementStore();
+        var b = endpoint("b", 4102);
+        var leafB = leaf();
+        var clientB = client("b");
+        var channelLeaf = leaf();
+        var channelClient = client("b");
+        String boot = clientB.capabilities().getBootId();
+        when(channelClient.capabilities().getBootId()).thenReturn(boot);
+        var held = new Placement("tenant", "session", "workspace", "b", boot, 3, "ACTIVE");
+        doReturn(new HarnessPlacementStore.Holder(held, true, true)).when(placements).holder("tenant", "session");
+        var builder = mock(HostedHarnessClient.Builder.class, RETURNS_SELF);
+        when(builder.build()).thenReturn(channelClient);
+        try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
+                var pool = new HarnessPoolConnector(settings(), placements,
+                        () -> new HarnessDiscovery.Snapshot(List.of(b), true),
+                        endpoint -> "holder-channel.invalid".equals(endpoint.baseUri().getHost())
+                                ? channelLeaf : leafB,
+                        null, null, ignored -> clientB)) {
+            sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            pool.refresh();
+            assertThatThrownBy(() -> pool.recoverForWake("tenant", "session"))
+                    .isInstanceOf(ManagedAgentException.class).extracting("code")
+                    .isEqualTo("harness_pool_unavailable");
+
+            pool.useHolderChannel(mock(HarnessRequestStore.class));
+            pool.recoverForWake("tenant", "session");
+            pool.recoverForWake("tenant", "session");
+            verify(channelLeaf, times(2)).recoverForWake("tenant", "session");
+            verify(leafB, never()).recoverForWake(anyString(), anyString());
+            verify(builder).httpClient(any(HarnessRequestChannel.class));
+            verify(builder, times(1)).build();
+            var routed = ArgumentCaptor.forClass(QwenHostedHarnessConnector.PoolCall.class);
+            verify(channelLeaf, atLeastOnce()).withPlacement(routed.capture(), any());
+            assertThat(routed.getValue().sessionId()).isEqualTo("session");
+            assertThatThrownBy(() -> pool.clientFilesOperation("tenant", "session", Map.of()))
+                    .isInstanceOf(ManagedAgentException.class).extracting("code")
+                    .isEqualTo("client_files_relay_unavailable");
+            // Its Turns push their events through the same channel instead of streaming.
+            assertThat(pool.pullHolderBoot("tenant", "session")).isEqualTo(boot);
+            pool.pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
+            verify(channelLeaf).pushEvents("tenant", "session", "turn", "prompt", "epoch", 4);
+            verify(leafB, never()).pushEvents(anyString(), anyString(), anyString(), anyString(), anyString(),
+                    anyLong());
+
+            // A holder that no longer owns anything gives its channel client back.
+            pool.refresh();
+            verify(channelLeaf).close();
         }
     }
 
@@ -963,7 +1051,7 @@ class HarnessPoolConnectorTest {
     void refusesNonStaticPoolDiscovery() {
         var properties = settings();
         properties.getHarness().getPool().setDiscovery("kubernetes");
-        assertThatThrownBy(() -> new HarnessPoolConnector(properties, mock(JdbcHarnessPlacementStore.class),
+        assertThatThrownBy(() -> new HarnessPoolConnector(properties, placementStore(),
                 () -> new HarnessDiscovery.Snapshot(List.of(), true), ignored -> leaf(), null))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Harness pool discovery must be static");
@@ -977,5 +1065,13 @@ class HarnessPoolConnectorTest {
         properties.getSessionStore().setEnabled(true);
         properties.getSessionStore().setWorkspaceId("workspace");
         return properties;
+    }
+
+    /** A placement store whose holder read follows its stubbed get and is never pull-held. */
+    private static JdbcHarnessPlacementStore placementStore() {
+        var placements = mock(JdbcHarnessPlacementStore.class);
+        when(placements.holder(anyString(), anyString())).thenAnswer(call -> new HarnessPlacementStore.Holder(
+                placements.get(call.getArgument(0), call.getArgument(1)), false, true));
+        return placements;
     }
 }

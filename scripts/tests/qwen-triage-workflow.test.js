@@ -24,6 +24,7 @@ import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { bracketOf } from './workflow-helpers.js';
 
 const workflow = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
 const cacheProducerWorkflow = readFileSync(
@@ -2375,14 +2376,21 @@ describe('qwen-triage verify workflow', () => {
         )?.[1]
         ?.replace(/^ {10}/gm, '');
       expect(snippet).toBeTruthy();
-      // Only a run pays for it: after every exit that skips.
+      // Only a run pays for it: after every pre-registration exit that skips
+      // (the status-comment registration and the post-registration Dekker
+      // re-check below both run AFTER the cutoff, so their skips do not count).
+      const beforeDekker = resolveStep.slice(
+        0,
+        resolveStep.indexOf('# Status comment with the live run link'),
+      );
+      expect(beforeDekker.length).toBeGreaterThan(0);
       const at = resolveStep.indexOf(snippet.split('\n')[0]);
       expect(at).toBeLessThan(
         resolveStep.lastIndexOf('echo "decision=run" >> "$GITHUB_OUTPUT"'),
       );
       for (const exit of ['echo "decision=skip"', 'echo "decision=na"']) {
-        expect(resolveStep.lastIndexOf(exit)).toBeGreaterThan(0);
-        expect(at).toBeGreaterThan(resolveStep.lastIndexOf(exit));
+        expect(beforeDekker.lastIndexOf(exit)).toBeGreaterThan(0);
+        expect(at).toBeGreaterThan(beforeDekker.lastIndexOf(exit));
       }
       const { commentsFile, ...harness } = makeGhHarness('history-since');
       try {
@@ -4198,6 +4206,7 @@ describe('qwen-triage verify hardening', () => {
         '  *"--json state,isDraft,mergeable"*)',
 
         '    echo \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE"}\' ;;',
+        '  *"--json state --jq .state") echo OPEN ;;',
         '  *pulls/*/files*) echo packages/core/src/x.ts ;;',
         '  *"pr diff"*) cat "$GH_STUB_DIFF" ;;',
         '  *"--json number,title"*)',
@@ -10375,6 +10384,7 @@ describe('qwen-triage verify publish fidelity', () => {
           '  *"--method PATCH"*) echo "PATCH $*" >> "$CALLS" ;;',
           '  *"--jq .body") echo "SNAP $*" >> "$CALLS"; echo previous ;;',
           '  *"/issues/7999/comments -f body="*) echo "POST $*" >> "$CALLS" ;;',
+          '  *"--json state --jq .state") echo OPEN ;;',
           '  *) echo "UNEXPECTED $*" >> "$CALLS"; exit 1 ;;',
           'esac',
         ].join('\n'),
@@ -13534,6 +13544,7 @@ describe('qwen-triage automatic verify on push', () => {
           'case "$*" in',
           '  *"--json state,isDraft,mergeable"*)',
           '    printf \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s"}\\n\' "$STUB_HEAD" ;;',
+          '  *"--json state --jq .state") echo OPEN ;;',
           '  *pulls/*/files*) echo packages/core/src/x.ts ;;',
           '  *"--json number,title"*)',
           '    printf \'{"headRefOid":"%s","author":{"login":"maintainer"}}\' "$STUB_HEAD" ;;',
@@ -14215,6 +14226,7 @@ describe('qwen-triage automatic verify on push', () => {
           '    printf \'%s\\n\' "${STUB_PERM:-write}"; exit 0 ;;',
           '  *"--json state,isDraft,mergeable"*)',
           '    printf \'{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","headRefOid":"%s"}\\n\' "$STUB_HEAD"; exit 0 ;;',
+          '  *"--json state --jq .state") echo OPEN; exit 0 ;;',
           '  *pulls/*/files*) echo packages/core/src/x.ts; exit 0 ;;',
           '  *"--json number,title"*)',
           '    printf \'{"headRefOid":"%s","author":{"login":"maintainer"}}\' "$STUB_HEAD"; exit 0 ;;',
@@ -14636,6 +14648,9 @@ const emit = (payload) => {
 };
 if (all.includes('api user')) emit({ login: 'qwen-code-review-bot' });
 if (all.includes('/collaborators/')) emit({ permission: 'write' });
+// Post-registration Dekker re-check: registration is mandatory, so the stub
+// must answer this or every fixture exits on the infrastructure branch.
+if (all.includes('--json state --jq .state')) { console.log('OPEN'); process.exit(0); }
 if (all.includes('/pulls/') && all.includes('/files')) {
   // Page-aware like the real API: without --paginate only 30 entries arrive,
   // so a docs-heavy PR whose code file sorts later must still open the lane.
@@ -14754,17 +14769,357 @@ process.exit(0);
   );
 });
 
+describe('qwen-triage workflow-command containment', () => {
+  // Every agent in this workflow streams its whole transcript to stdout and
+  // the runner scans each line for workflow commands. The legacy `##[cmd]`
+  // form is matched with IndexOf, i.e. ANYWHERE in the line, so a tool result
+  // that merely quotes a file containing one is EXECUTED. Run 46283853224
+  // (PR #18686): the verify agent read qwen-code-pr-review.yml, whose comment
+  // carries a literal `## [add-matcher]${...}`; the runner took the rest of the
+  // JSON line as a matcher path, and `Unable to process command` sets
+  // CommandResult=Failed — the step red despite a 59-minute round that exited
+  // 0 with a merge-ready report, and publish-verify announced "produced no
+  // report". All three lanes read PR-authored files, so all three need the
+  // bracket, not just the one that happened to trip it.
+  //
+  // The marker is ASSEMBLED below rather than written whole, and the prose
+  // above keeps a space after `##`. Both are load-bearing: a round that quotes
+  // this file streams its bytes back into the same scanner, so an unbroken
+  // marker here would make the fix's own test file the next trigger. Run
+  // 46318837199 (PR #18700) red exactly that way on the first revision.
+  const MARKER = '##[' + 'add-matcher]';
+  // Derived from the workflow, not hand-listed: a streaming step added later
+  // must be bracketed too, and a literal list would leave it untested while
+  // this suite still reported green. The slug comes from the mint line, so a
+  // step that streams without minting a token yields a slug that cannot be
+  // found below and reds its own case.
+  // A comment mentioning the flag is not a streaming step. yargs accepts both
+  // `--output-format stream-json` and `--output-format=stream-json`, so a
+  // space-only literal would leave an `=`-spelled lane invisible here.
+  // An ARGUMENT, not prose: the line leads with a long option (the flag may
+  // follow other options on the same line) or carries a qwen invocation. An
+  // `echo "pass --output-format stream-json"` hint leads with `echo`, so it is
+  // not a streaming step and must not be enumerated as one.
+  const isArgumentLine = (l) => {
+    const t = l.trimStart();
+    return !t.startsWith('#') && (t.startsWith('--') || /\bqwen\b/.test(l));
+  };
+  const isStreamingLine = (l) =>
+    isArgumentLine(l) && /--output-format[= ]stream-json/.test(l);
+  const streamsJson = (text) => text.split('\n').some(isStreamingLine);
+  // Independent floor: broader in SPELLING (any argument line carrying the
+  // payload format, however punctuated), not broader in what counts as an
+  // argument — so prose stays excluded on both sides. Counting STEPS with it
+  // keeps a second invocation inside one step from inflating the count, while
+  // a spelling the narrow predicate misses still shows up as a mismatch.
+  const mentionsStreamJson = (text) =>
+    text
+      .split('\n')
+      .some((l) => isArgumentLine(l) && l.includes('stream-json'));
+  const RUN_STEPS = Object.entries(parse(workflow).jobs).flatMap(
+    ([jobName, job]) =>
+      (job.steps ?? [])
+        .filter((s) => typeof s.run === 'string')
+        .map((s) => [jobName, s.name, s.run]),
+  );
+  // One entry per BRACKET, not per step: a step with two invocations must have
+  // both asserted, or a reused token / dropped resume in the second one passes.
+  const LANES = RUN_STEPS.filter(([, , run]) => streamsJson(run)).flatMap(
+    ([jobName, stepName, run]) => {
+      const mint = run.match(/stop_token="qwen-([a-z-]+)-stop-/);
+      const slug = mint ? mint[1] : `unbracketed-${stepName}`;
+      const count = mint
+        ? run.split(`stop_token="qwen-${slug}-stop-`).length - 1
+        : 0;
+      // Zero mints still yields one entry, so the missing anchor reds below.
+      return Array.from({ length: Math.max(count, 1) }, (_, i) => [
+        jobName,
+        stepName,
+        slug,
+        i,
+      ]);
+    },
+  );
+
+  const RESUME = String.raw`          printf '\n::%s::\n' "$stop_token"`;
+  const SET_E = '\n          set -e\n';
+
+  // Verbatim slice of the production bracket: token mint, stop echo, the real
+  // pipeline, the status capture and the resume. Extracted rather than
+  // reimplemented so a reworded or relocated line cannot pass by construction.
+  function bracketSlice(jobName, stepName, lane, index = 0) {
+    const body = stepIn(jobName, stepName);
+    const mint = `          stop_token="qwen-${lane}-stop-`;
+    let start = -1;
+    for (let k = 0; k <= index; k++) {
+      start = body.indexOf(mint, start + 1);
+      if (start < 0) break;
+    }
+    expect(start, `${lane}[${index}]: token mint`).toBeGreaterThan(-1);
+    const resume = body.indexOf(RESUME, start);
+    expect(resume, `${lane}[${index}]: resume`).toBeGreaterThan(start);
+    const end = body.indexOf(SET_E, resume);
+    expect(end, `${lane}[${index}]: set -e after resume`).toBeGreaterThan(
+      resume,
+    );
+    return body.slice(start, end + SET_E.length).replace(/^ {10}/gm, '');
+  }
+
+  // bracketOf is shared with the review suite via workflow-helpers.js, so the
+  // whole-line resume rule is asserted from one copy.
+
+  function runBracket(jobName, stepName, lane, index = 0, opts = {}) {
+    const slice = bracketSlice(jobName, stepName, lane, index);
+    const dir = mkdtempSync(join(tmpdir(), `triage-stopcmd-${lane}-`));
+    try {
+      const bin = join(dir, 'bin');
+      const temp = join(dir, 'temp');
+      mkdirSync(bin);
+      mkdirSync(temp);
+      const writeExe = (name, lines) => {
+        const p = join(bin, name);
+        writeFileSync(p, lines.join('\n') + '\n');
+        chmodSync(p, 0o755);
+      };
+      // GNU timeout's two leading operands, then the command; runuser's
+      // `-u node --`. Everything after them (env -i, the agent, tee) is real.
+      writeExe('timeout', ['#!/bin/bash', 'shift 2', 'exec "$@"']);
+      writeExe('runuser', ['#!/bin/bash', 'shift 3', 'exec "$@"']);
+      writeExe('qwen', [
+        '#!/bin/bash',
+        // A tool result quoting a file that contains a workflow command.
+        `printf '%s\\n' '{"type":"user","content":"core.info(\`${MARKER}\${x}\`)"}'`,
+        'if [ "${QWEN_STUB_PARTIAL:-0}" = 1 ]; then',
+        // SIGKILL mid-write: no trailing newline on the last line.
+        '  printf \'%s\' \'{"type":"result","partial":"91- trunc\'',
+        'else',
+        '  printf \'%s\\n\' \'{"type":"result","subtype":"success"}\'',
+        'fi',
+        'exit "${QWEN_STUB_RC:-0}"',
+      ]);
+      const stubPath = `${bin}:/usr/bin:/bin`;
+      const driver = [
+        // Same flags the three production steps open with.
+        'set -euo pipefail',
+        `export PATH="${stubPath}"`,
+        'RUNNER_TEMP="$1"',
+        'AGENT_BUDGET_M=120',
+        'NUMBER=1',
+        'PR_NUMBER=1',
+        'REPOSITORY=o/r',
+        // The verify lane's --append-system-prompt expands it; under `set -u`
+        // an unset one aborts the pipeline before the agent ever runs.
+        'VERIFY_SCRATCH="$RUNNER_TEMP/qwen-verify-scratch.TEST1234"',
+        'mkdir -p "$RUNNER_TEMP/triage-results" "$RUNNER_TEMP/tmux-results" "$RUNNER_TEMP/verify-results"',
+        `QWEN_ENV=("PATH=${stubPath}" "QWEN_STUB_RC=${opts.rc ?? 0}" "QWEN_STUB_PARTIAL=${opts.partial ? 1 : 0}")`,
+        'QWEN_CMD=(qwen)',
+        slice,
+        'echo "captured=$EXIT_CODE"',
+      ].join('\n');
+      const r = spawnSync('bash', ['-c', driver, '_', temp], {
+        encoding: 'utf8',
+        timeout: 60000,
+      });
+      return { raw: r.stdout ?? '' };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it.each(LANES)(
+    '%s brackets a quoted workflow command so it stays inert',
+    (jobName, stepName, lane, index) => {
+      const r = runBracket(jobName, stepName, lane, index);
+      expect(r.raw).toContain('captured=0');
+
+      const { token, stopAt, resumeAt } = bracketOf(r.raw);
+      expect(token, lane).toBeTruthy();
+      // A fixed token could be resumed by anything the agent chose to print.
+      expect(token).not.toBe('stop-commands');
+      expect(token.length).toBeGreaterThan(16);
+
+      // The dangerous line must land strictly INSIDE the bracket.
+      const injected = r.raw.indexOf(MARKER);
+      expect(injected).toBeGreaterThan(stopAt);
+      expect(resumeAt).toBeGreaterThan(injected);
+    },
+  );
+
+  it.each(LANES)(
+    '%s resumes on its own line when the agent is killed mid-write',
+    (jobName, stepName, lane, index) => {
+      // `--kill-after` SIGKILLs the agent, so its last stream-json line can
+      // reach stdout without a trailing newline. An `echo`d resume would be
+      // appended to that fragment, where the runner never sees it at a line
+      // start: parsing stays off for the rest of the job, losing every later
+      // ::error:: and ::warning:: on the exact path the guard exists for.
+      const r = runBracket(jobName, stepName, lane, index, {
+        rc: 137,
+        partial: true,
+      });
+      const { token, lines } = bracketOf(r.raw);
+      expect(token, lane).toBeTruthy();
+      // The agent's truncated line really is truncated, or this proves nothing.
+      expect(lines.some((l) => l.endsWith('"91- trunc'))).toBe(true);
+      expect(lines).toContain(`::${token}::`);
+    },
+  );
+
+  it.each(LANES)(
+    '%s resumes and still reports the agent status on a non-zero exit',
+    (jobName, stepName, lane, index) => {
+      // printf clobbers PIPESTATUS. A resume moved ahead of the capture would
+      // read its own status and report every timeout or crash as a clean run,
+      // so the failure paths are asserted on the CAPTURED code, not just on
+      // the presence of a resume line.
+      for (const rc of [42, 124]) {
+        const r = runBracket(jobName, stepName, lane, index, { rc });
+        expect(r.raw, `${lane} rc=${rc}`).toContain(`captured=${rc}`);
+        const { token, resumeAt } = bracketOf(r.raw);
+        expect(token, `${lane} rc=${rc}`).toBeTruthy();
+        expect(resumeAt, `${lane} rc=${rc}`).toBeGreaterThan(-1);
+      }
+    },
+  );
+
+  it.each(LANES)(
+    '%s mints a different token on every invocation',
+    (jobName, stepName, lane, index) => {
+      // A constant token is one the transcript has already had the chance to
+      // print, which would let the agent resume parsing mid-round. Two runs
+      // of the same lane are compared because a single run cannot tell a
+      // minted token from a hardcoded one that merely looks random.
+      const a = bracketOf(runBracket(jobName, stepName, lane, index).raw).token;
+      const b = bracketOf(runBracket(jobName, stepName, lane, index).raw).token;
+      expect(a, lane).toBeTruthy();
+      expect(b, lane).toBeTruthy();
+      expect(a).not.toBe(b);
+    },
+  );
+
+  it.each(LANES)(
+    '%s mints the token before the agent and resumes after the capture',
+    (jobName, stepName, lane, index) => {
+      // Pinned on the source as well: the ordering symptom is a silent
+      // misclassification, and indexOf returns -1 for a deleted or reworded
+      // anchor, which satisfies every ordering comparison below.
+      const body = stepIn(jobName, stepName);
+      const mint = `stop_token="qwen-${lane}-stop-`;
+      let stop = -1;
+      for (let k = 0; k <= index; k++) {
+        stop = body.indexOf(mint, stop + 1);
+        if (stop < 0) break;
+      }
+      // Each anchor is sought AFTER the previous one, so a second bracket in
+      // the same step is ordered on its own lines rather than the first one's.
+      const after = (needle, from) =>
+        from < 0 ? -1 : body.indexOf(needle, from);
+      const echo = after('echo "::stop-commands::${stop_token}"', stop);
+      const agent = after('--output-format', echo);
+      const capture =
+        lane === 'verify'
+          ? after('PIPE_STATUS=("${PIPESTATUS[@]}")', agent)
+          : after('EXIT_CODE=${PIPESTATUS[0]}', agent);
+      const resume = after(RESUME, capture);
+      for (const [name, at] of Object.entries({
+        stop,
+        echo,
+        agent,
+        capture,
+        resume,
+      })) {
+        expect(at, `${lane}: ${name}`).toBeGreaterThan(-1);
+      }
+      expect(stop).toBeLessThan(echo);
+      expect(echo).toBeLessThan(agent);
+      expect(resume).toBeGreaterThan(capture);
+    },
+  );
+
+  it('enumerates every streaming step and covers each of its brackets', () => {
+    // The floor must NOT reuse the walk's predicate, or both sides miss the
+    // same spelling and the check is vacuous. This net is deliberately broader
+    // (any non-comment `stream-json` mention) and counted in STEPS, not lines:
+    // per-step counting keeps a second invocation inside one step from
+    // inflating it, while a spelling the narrow walk misses still reds here.
+    const broad = RUN_STEPS.filter(([, , run]) => mentionsStreamJson(run));
+    const narrow = RUN_STEPS.filter(([, , run]) => streamsJson(run));
+    expect(broad.length, 'a streaming spelling the walk misses').toBe(
+      narrow.length,
+    );
+    expect(narrow.length).toBeGreaterThanOrEqual(3);
+    // `run` is the parsed block scalar, so its common indentation is stripped;
+    // match the resume without the raw-text leading spaces.
+    const resumeAnchor = RESUME.trimStart();
+    for (const [jobName, stepName, run] of narrow) {
+      const label = `${jobName} / ${stepName}`;
+      const mint = run.match(/stop_token="qwen-([a-z-]+)-stop-/);
+      expect(mint, `${label} mints no token`).not.toBe(null);
+      const slug = mint[1];
+      const mints = run.split(`stop_token="qwen-${slug}-stop-`).length - 1;
+      const resumes = run.split(resumeAnchor).length - 1;
+      expect(mints, `${label} mints`).toBeGreaterThan(0);
+      expect(resumes, `${label} resumes per mint`).toBe(mints);
+      // Every bracket must get its own it.each entry, not just the first.
+      const covered = LANES.filter(
+        ([j, s]) => j === jobName && s === stepName,
+      ).length;
+      expect(covered, `${label} brackets covered`).toBe(mints);
+    }
+  });
+
+  it('keeps the unbroken legacy marker out of the workflow and this file', () => {
+    // Without this, restoring the marker to a single literal would keep every
+    // other test green while turning these two files back into the trigger:
+    // a round that quotes them streams their bytes into the same scanner, and
+    // the legacy form matches mid-line. Run 46318837199 red that way. Prose
+    // spells the marker with a space; runtime uses assemble it (see MARKER).
+    // The `::cmd::` form is exempt because it needs a line start, which is why
+    // `echo "::error::…"` in the step bodies is harmless when quoted.
+    const registered = [
+      'add-mask',
+      'add-matcher',
+      'add-path',
+      'debug',
+      'echo',
+      'endgroup',
+      'error',
+      'group',
+      'notice',
+      'remove-matcher',
+      'save-state',
+      'set-env',
+      'set-output',
+      'stop-commands',
+      'warning',
+    ];
+    const legacy = new RegExp('##\\[(' + registered.join('|') + ')\\]');
+    for (const path of [
+      '.github/workflows/qwen-triage.yml',
+      'scripts/tests/qwen-triage-workflow.test.js',
+    ]) {
+      const text = readFileSync(path, 'utf8');
+      const hit = text.match(legacy);
+      expect(hit, `${path} carries an executable marker`).toBe(null);
+    }
+    // The assembled form still has to produce the real marker, or the guard
+    // tests above would be asserting against a string nothing ever emits.
+    expect(MARKER).toBe('##[' + 'add-matcher]');
+  });
+});
+
 describe('verify-pr database recipe', () => {
   const skillPath = '.qwen/skills/verify-pr/SKILL.md';
   const databasePath = '.qwen/skills/verify-pr/references/database.md';
 
-  // In the verify lane, qwen-triage.yml overwrites the working tree's .qwen
-  // with `git archive HEAD^1 -- .qwen` on a PR merge commit so untrusted PR
-  // prompt changes never load into the verify agent. Only when that exact
-  // per-file base-pinning state is present (HEAD^2 exists, HEAD:<rel> matches
-  // HEAD^2:<rel> and differs from HEAD^1:<rel>, and disk matches HEAD^1:<rel>)
-  // do we read from HEAD^2; normal checkouts, developer merges of main,
-  // uncommitted edits and working-tree mutations always read directly from disk.
+  // In the verify lane, qwen-triage.yml checks out refs/pull/<n>/merge and
+  // replaces .qwen with `git archive HEAD^1 -- .qwen`. When HEAD^2 exists,
+  // HEAD^2:<rel> differs from HEAD^1:<rel>, and disk matches HEAD^1:<rel>
+  // (the exact base-pinned verify state, even when main also edited <rel> so
+  // HEAD:<rel> differs from HEAD^2:<rel>), return the merged HEAD:<rel> blob
+  // (falling back to HEAD^2:<rel>). Normal checkouts, developer merges of main
+  // (where HEAD:<rel> equals the feature branch), uncommitted edits and
+  // working-tree mutations always read the checked-out or merged tree accurately.
   const gitShow = (rev, rel) => {
     try {
       return execFileSync('git', ['show', `${rev}:${rel}`], {
@@ -14779,10 +15134,9 @@ describe('verify-pr database recipe', () => {
     const onDisk = existsSync(rel) ? readFileSync(rel, 'utf8') : null;
     const prBlob = gitShow('HEAD^2', rel);
     if (prBlob !== null) {
-      const mergeBlob = gitShow('HEAD', rel);
       const baseBlob = gitShow('HEAD^1', rel);
-      if (mergeBlob === prBlob && baseBlob !== prBlob && onDisk === baseBlob) {
-        return prBlob;
+      if (baseBlob !== prBlob && onDisk === baseBlob) {
+        return gitShow('HEAD', rel) ?? prBlob;
       }
     }
     expect(onDisk, `expected ${rel} to exist`).not.toBeNull();
@@ -14792,10 +15146,15 @@ describe('verify-pr database recipe', () => {
     const raw = readPrDoc(databasePath);
     return { raw, flat: raw.replace(/\s+/g, ' ') };
   };
-  const extractLogicalDockerRuns = (bashBlocks) => {
+  const extractFencedBlocks = (md) =>
+    [...md.matchAll(/^```([a-zA-Z0-9_-]*)\n([\s\S]*?)^```/gm)].map((m) => ({
+      lang: m[1].toLowerCase(),
+      body: m[2],
+    }));
+  const extractLogicalDockerRuns = (blocks) => {
     const runs = [];
-    for (const block of bashBlocks) {
-      const joined = block.replace(/\\\n\s*/g, ' ');
+    for (const { body } of blocks) {
+      const joined = body.replace(/\\\n\s*/g, ' ');
       for (const line of joined.split('\n')) {
         const idx = line.indexOf('docker run ');
         if (idx !== -1) {
@@ -14804,6 +15163,50 @@ describe('verify-pr database recipe', () => {
       }
     }
     return runs;
+  };
+  const stripDockerRunHeredocs = (block) => {
+    const lines = block.split('\n');
+    const hostLines = [];
+    let i = 0;
+    while (i < lines.length) {
+      let logical = lines[i];
+      let endIdx = i;
+      while (logical.endsWith('\\') && endIdx + 1 < lines.length) {
+        endIdx += 1;
+        logical = logical.slice(0, -1) + ' ' + lines[endIdx].trim();
+      }
+      const heredocMatch = /\bdocker\s+run\b/.test(logical)
+        ? logical.match(/<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?/)
+        : null;
+      if (heredocMatch) {
+        const delim = heredocMatch[1];
+        i = endIdx + 1;
+        while (i < lines.length && lines[i].trim() !== delim) {
+          i += 1;
+        }
+        i += 1;
+        continue;
+      }
+      for (let k = i; k <= endIdx; k += 1) {
+        hostLines.push(lines[k]);
+      }
+      i = endIdx + 1;
+    }
+    return hostLines.join('\n');
+  };
+  const isDetachedDockerRun = (cmd) => {
+    const tokens = cmd.split(/\s+/);
+    for (let i = 2; i < tokens.length; i += 1) {
+      const t = tokens[i];
+      if (!t.startsWith('-')) break;
+      if (t === '--detach' || t === '--detach=true' || t === '--detach=1') {
+        return true;
+      }
+      if (/^-[a-zA-Z]*d[a-zA-Z]*$/.test(t)) {
+        return true;
+      }
+    }
+    return false;
   };
 
   it('wires SKILL.md to the database recipe and retires MariaDB wording', () => {
@@ -14819,8 +15222,6 @@ describe('verify-pr database recipe', () => {
   it('pins engine-agnostic isolation, boundary, runtime and teardown invariants', () => {
     const { raw: databaseRaw } = readDatabaseRecipe();
 
-    // Split generic sections (1-4) from the Managed Agent MySQL instantiation
-    // so MySQL-only mechanics do not leak back into the engine-agnostic half.
     const managedHeading =
       '## Managed Agent Server (`packages/managed-agent-server/`) on MySQL';
     const splitIdx = databaseRaw.indexOf(managedHeading);
@@ -14833,7 +15234,7 @@ describe('verify-pr database recipe', () => {
     expect(genericFlat).not.toMatch(/record it in `boundary\.json`/i);
 
     // Host-side operator boundary + CI container tool absence + H2 exclusion +
-    // seed-container boundary (R1-2, R2-1, F2 x1/x2).
+    // seed-container boundary (R1-2, R2-1, R3-11, F2 x1/x2).
     expect(genericFlat).toContain('on the host outside the boundary container');
     expect(genericFlat).toContain(
       'never establishes claims that depend on the real engine',
@@ -14847,13 +15248,16 @@ describe('verify-pr database recipe', () => {
     expect(genericFlat).toContain(
       'never running PR build tools or lifecycle scripts directly on the host',
     );
-    expect(genericFlat).toContain('npm ci --ignore-scripts');
+    expect(genericFlat).toContain(
+      'corepack pnpm install --frozen-lockfile --ignore-scripts',
+    );
+    expect(genericFlat).not.toContain('npm ci');
+    expect(genericFlat).toContain('mount the seeded repository **read-only**');
     expect(genericFlat).toContain(
       "blocks off-subnet `FORWARD` traffic, not packets aimed at the host's own bridge gateway",
     );
 
-    // Every `docker network create` across prose and code blocks carries --internal
-    // on its own line/span (match raw text so newlines bound each command).
+    // Every `docker network create` across prose and code blocks carries --internal.
     const netCreateCalls = [
       ...databaseRaw.matchAll(/docker network create[^\n`)]+/g),
     ].map((m) => m[0]);
@@ -14915,6 +15319,22 @@ describe('verify-pr database recipe', () => {
     const ciMysqlMinor = ciMysqlImage.match(/^mysql:(\d+\.\d+)\./)?.[1];
     expect(ciMysqlMinor).toBeDefined();
 
+    // Pin Maven image version against sdk-java.yml MAVEN_VERSION (R3-5).
+    const ciMavenVersion = sdkJavaWorkflow.match(
+      /MAVEN_VERSION:\s*'([0-9]+\.[0-9]+\.[0-9]+)'/,
+    )?.[1];
+    expect(ciMavenVersion).toBeDefined();
+    const docMavenImages = [
+      ...new Set(
+        [...databaseFlat.matchAll(/maven:[0-9.]+-eclipse-temurin-21/g)].map(
+          (m) => m[0],
+        ),
+      ),
+    ];
+    expect(docMavenImages).toEqual([
+      `maven:${ciMavenVersion}-eclipse-temurin-21`,
+    ]);
+
     // Every MySQL X.Y family mention in SKILL.md and database.md matches CI,
     // and every mysql:X.Y.Z image tag in database.md matches CI (F2 m4).
     const docMysqlTags = [
@@ -14951,14 +15371,15 @@ describe('verify-pr database recipe', () => {
     ];
     expect(docRmqVersions).toEqual([rmqVersion]);
 
-    // Parse bash blocks and logical (backslash-joined) docker run commands
-    // (R1-19, R2-1, R2-6, x6).
-    const bashBlocks = [...databaseRaw.matchAll(/```bash\n([\s\S]*?)```/g)].map(
-      (m) => m[1],
-    );
-    expect(bashBlocks.length).toBeGreaterThanOrEqual(4);
+    // Parse all fenced blocks for docker run guards (R3-9), while running
+    // warning-free bash -n on shell fences.
+    const allFences = extractFencedBlocks(databaseRaw);
+    const shellBlocks = allFences
+      .filter((f) => f.lang === 'bash' || f.lang === 'sh')
+      .map((f) => f.body);
+    expect(shellBlocks.length).toBeGreaterThanOrEqual(4);
     if (process.platform !== 'win32') {
-      for (const block of bashBlocks) {
+      for (const block of shellBlocks) {
         const syntax = spawnSync('bash', ['-n'], {
           input: block,
           encoding: 'utf8',
@@ -14968,29 +15389,27 @@ describe('verify-pr database recipe', () => {
       }
     }
 
-    const dockerRuns = extractLogicalDockerRuns(bashBlocks);
+    const dockerRuns = extractLogicalDockerRuns(allFences);
     expect(dockerRuns.length).toBeGreaterThanOrEqual(3);
     for (const cmd of dockerRuns) {
-      expect(cmd).not.toMatch(/--network(?:=|\s+)host\b/);
+      expect(cmd).not.toMatch(/--(?:network|net)(?:=|\s+)host\b/);
       expect(cmd).not.toContain('/var/run/docker.sock');
       expect(cmd).not.toMatch(
         /(?:-v|--volume)(?:=|\s+)[^ ]+:\/var\/lib\/mysql\b/,
       );
       expect(cmd).not.toMatch(/type=bind[^ ]*\/var\/lib\/mysql/);
-      if (/(?:^|\s)(?:--detach|-d)(?:\s|$)/.test(cmd)) {
-        expect(cmd).not.toMatch(/(?:^|\s)--rm(?:\s|$)/);
+      if (isDetachedDockerRun(cmd)) {
+        expect(cmd).not.toMatch(/(?:^|\s)--rm(?:=(?:true|1))?(?:\s|$)/);
         expect(cmd).toContain('--network "$NET"');
         expect(cmd).toContain('--max-allowed-packet=134217728');
       }
     }
 
     // No host-side mvn command anywhere outside a containerized docker run
-    // heredoc (R2-1), and npm host pre-warm carries --ignore-scripts.
-    for (const block of bashBlocks) {
-      const hostOnly = block.replace(
-        /docker run[\s\S]*?<<'(\w+)'\n[\s\S]*?\n\1(?:\n|$)/g,
-        '',
-      );
+    // heredoc, stripped line-by-line (R2-1, R3-15), and pnpm --ignore-scripts
+    // replaces npm ci (R3-11).
+    for (const block of shellBlocks) {
+      const hostOnly = stripDockerRunHeredocs(block);
       expect(hostOnly).not.toMatch(/(?:^|\s)mvn(?:\s|$)/m);
     }
     expect(databaseFlat).toContain(
@@ -14999,9 +15418,15 @@ describe('verify-pr database recipe', () => {
     expect(databaseFlat).toContain(
       'never running PR `prepare`/`postinstall` scripts on the host',
     );
-    expect(databaseFlat).toContain('npm ci --ignore-scripts');
+    expect(databaseFlat).toContain(
+      'corepack pnpm install --frozen-lockfile --ignore-scripts',
+    );
+    expect(databaseFlat).not.toContain('npm ci');
     expect(databaseFlat).not.toContain('host-side reactor warm-up');
-    const seedBlock = bashBlocks.find((b) =>
+
+    // Seed block: mirror settings.xml, empty ARM_M2 guard, _remote.repositories
+    // cleanup, seed.json provenance marker (R3-2, R3-3, R3-5).
+    const seedBlock = shellBlocks.find((b) =>
       b.includes('packages/sdk-java/qwencode/pom.xml'),
     );
     expect(seedBlock).toBeDefined();
@@ -15009,14 +15434,26 @@ describe('verify-pr database recipe', () => {
     expect(seedBlock).toContain('--network "$SEED_NET"');
     expect(seedBlock).toContain('--user "$(id -u):$(id -g)"');
     expect(seedBlock).toContain('-v "${ARM_M2}:/m2"');
+    expect(seedBlock).toContain('-v "${SEED_SETTINGS}:/seed-settings.xml:ro"');
+    expect(seedBlock).toContain('-s /seed-settings.xml');
     expect(seedBlock).toContain('-Dmaven.repo.local=/m2');
+    expect(seedBlock).toContain(
+      'org.apache.maven.surefire:surefire-junit-platform:',
+    );
+    expect(seedBlock).toContain('dependency:get');
+    expect(seedBlock).toContain('Refusing non-empty ARM_M2');
+    expect(seedBlock).toContain(
+      "find /m2 -name '_remote.repositories' -delete",
+    );
+    expect(seedBlock).toContain('${ARM_M2}/seed.json');
+    expect(seedBlock).toContain(`maven:${ciMavenVersion}-eclipse-temurin-21`);
 
-    // Sidecar setup block: validates FORKS before docker network create (R2-9),
-    // requires PR/ROUND_ID/ARM/ARM_M2 and assigns DB_HOST + unconditional fresh
-    // passwords to a 0600 state file (R2-3), does NOT tear down on successful
-    // setup (R2-2), creates CI catalogs + non-root users (R2-4), supports
-    // disposable named volumes (R2-5), and loops every fork (R1-10, R2-6).
-    const sidecarBlock = bashBlocks.find((b) =>
+    // Sidecar setup block: validates FORKS/ARM/STATE_FILE/NET/volumes before
+    // creating resources (R2-9, R3-8, R3-18), tracks ownership flags (R3-8),
+    // persists DB_HOSTS + DB_HOST_1..N + QWEN_O4_MYSQL_PASSWORD (R3-7, R3-14),
+    // runs ALTER USER after CREATE USER IF NOT EXISTS (R3-10), keeps sidecars
+    // alive after SETUP_OK=1 (R2-2), and creates all CI catalogs + grants (R2-4, D3-1).
+    const sidecarBlock = shellBlocks.find((b) =>
       b.includes('docker network create --internal'),
     );
     expect(sidecarBlock).toBeDefined();
@@ -15024,6 +15461,8 @@ describe('verify-pr database recipe', () => {
     expect(sidecarBlock).toMatch(/ROUND_ID="\$\{ROUND_ID:\?/);
     expect(sidecarBlock).toMatch(/ARM="\$\{ARM:\?/);
     expect(sidecarBlock).toMatch(/ARM_M2="\$\{ARM_M2:\?/);
+    expect(sidecarBlock).toMatch(/STATE_FILE="\$\{STATE_FILE:\?/);
+    expect(sidecarBlock).not.toContain('STATE_FILE="${STATE_FILE:-/tmp/');
     expect(sidecarBlock).toContain('FORKS="${FORKS:-1}"');
     const forksGuardIdx = sidecarBlock.indexOf(
       'FORKS must be a positive integer',
@@ -15033,6 +15472,15 @@ describe('verify-pr database recipe', () => {
     );
     expect(forksGuardIdx).toBeGreaterThan(0);
     expect(forksGuardIdx).toBeLessThan(netCreateIdx);
+    expect(sidecarBlock).toContain('Refusing pre-existing network');
+    expect(sidecarBlock).toContain('Refusing pre-existing volume');
+    expect(sidecarBlock).toContain(
+      'Refusing pre-existing or symlink STATE_FILE',
+    );
+    expect(sidecarBlock).toContain('NET_CREATED=0');
+    expect(sidecarBlock).toContain('NET_CREATED=1');
+    expect(sidecarBlock).toContain('STATE_WRITTEN=0');
+    expect(sidecarBlock).toContain('STATE_WRITTEN=1');
     expect(sidecarBlock).toContain('DB_PASSWORD="$(openssl rand -hex 16)"');
     expect(sidecarBlock).not.toMatch(/DB_PASSWORD="\$\{DB_PASSWORD:-/);
     expect(sidecarBlock).toContain(
@@ -15041,10 +15489,12 @@ describe('verify-pr database recipe', () => {
     expect(sidecarBlock).toContain(
       'DB_HOST="qwen-verify-mysql-${PR}-${ROUND_ID}-${ARM}-f1"',
     );
+    expect(sidecarBlock).toContain("printf 'DB_HOST_%d=%q\\n'");
+    expect(sidecarBlock).toContain("printf 'DB_HOSTS=('");
+    expect(sidecarBlock).toContain("printf 'QWEN_O4_MYSQL_PASSWORD=%q\\n'");
     expect(sidecarBlock).toContain('SETUP_OK=0');
     expect(sidecarBlock).toContain('if [ "$SETUP_OK" -eq 1 ]; then');
     expect(sidecarBlock).toContain('SETUP_OK=1');
-    expect(sidecarBlock).toContain('Refusing symlink STATE_FILE');
     expect(sidecarBlock).toContain('umask 077');
     expect(sidecarBlock).toContain('set -C');
     expect(sidecarBlock).toContain('for fork in $(seq 1 "$FORKS"); do');
@@ -15062,7 +15512,8 @@ describe('verify-pr database recipe', () => {
     expect(sidecarBlock).not.toContain('CONTAINERS[0]');
     expect(sidecarBlock).not.toContain('docker exec "$DB"');
 
-    // Every CI-required catalog and non-root grant is created in setup (R2-4).
+    // Every CI-required catalog and non-root grant (including ALTER USER and
+    // executable O4 data_locks/threads GRANT lines: R2-4, R3-10, D3-1).
     const postStartSection = sidecarBlock.slice(netCreateIdx);
     expect(postStartSection).toContain('for c in "${CONTAINERS[@]}"; do');
     expect(postStartSection).toContain('mysqladmin ping');
@@ -15084,18 +15535,30 @@ describe('verify-pr database recipe', () => {
     );
     expect(postStartSection).toContain("CREATE USER IF NOT EXISTS 'qwen'@'%'");
     expect(postStartSection).toContain(
-      "GRANT SELECT ON performance_schema.user_variables_by_thread TO 'qwen'@'%'",
+      "ALTER USER 'qwen'@'%' IDENTIFIED BY '${QWEN_DB_PASSWORD}';",
+    );
+    expect(postStartSection).toContain(
+      "GRANT SELECT ON performance_schema.user_variables_by_thread TO 'qwen'@'%';",
     );
     expect(postStartSection).toContain(
       "CREATE USER IF NOT EXISTS 'o4_user'@'%'",
     );
     expect(postStartSection).toContain(
-      "GRANT SELECT ON performance_schema.data_lock_waits TO 'o4_user'@'%'",
+      "ALTER USER 'o4_user'@'%' IDENTIFIED BY '${QWEN_O4_MYSQL_PASSWORD}';",
+    );
+    expect(postStartSection).toContain(
+      "GRANT SELECT ON performance_schema.data_lock_waits TO 'o4_user'@'%';",
+    );
+    expect(postStartSection).toContain(
+      "GRANT SELECT ON performance_schema.data_locks TO 'o4_user'@'%';",
+    );
+    expect(postStartSection).toContain(
+      "GRANT SELECT ON performance_schema.threads TO 'o4_user'@'%';",
     );
 
     // Separate teardown block removes containers, named volumes and network
-    // fail-loud (R1-5, R2-2, R2-5, R2-6).
-    const teardownBlock = bashBlocks.find(
+    // fail-loud, and prose preserves caller failing exit code in EXIT trap (R3-6).
+    const teardownBlock = shellBlocks.find(
       (b) =>
         b.includes('source "$STATE_FILE"') &&
         b.includes('docker network rm "$NET"'),
@@ -15109,16 +15572,30 @@ describe('verify-pr database recipe', () => {
     expect(teardownBlock).toContain('docker network rm "$NET"');
     expect(teardownBlock).not.toMatch(/docker network rm[^\n]*\|\|\s*true/);
     expect(teardownBlock).toContain('docker network inspect');
+    expect(databaseFlat).toContain(
+      'wrc=$?; STATE_FILE="$STATE_FILE" bash teardown-db.sh || [ "$wrc" -ne 0 ] || wrc=$?; exit "$wrc"',
+    );
 
-    // Offline workload block sources $STATE_FILE, mounts $ARM_M2, runs offline
-    // (-o) as non-root user qwen, and skips surefire (R1-8, R1-14, R2-3, R2-4).
-    const offlineItBlock = bashBlocks.find((b) =>
-      b.includes('failsafe:integration-test'),
+    // Offline workload block verifies seed.json (R3-3), mounts /m2:ro (R3-19),
+    // forwards all three passwords + DB_HOST_1 (R3-4, R3-7, R3-14), runs
+    // pinned Maven 3.9.11 offline (-o) skipping surefire (R1-8, R1-14, R3-5).
+    const offlineItBlock = shellBlocks.find(
+      (b) => b.includes('mvn -o ') && b.includes('failsafe:integration-test'),
     );
     expect(offlineItBlock).toBeDefined();
     expect(offlineItBlock).toContain('source "$STATE_FILE"');
+    expect(offlineItBlock).toContain('Refusing unseeded ARM_M2');
     expect(offlineItBlock).toContain('--network "$NET"');
-    expect(offlineItBlock).toContain('-v "${ARM_M2}:/m2"');
+    expect(offlineItBlock).toContain('-v "${ARM_M2}:/m2:ro"');
+    expect(offlineItBlock).toContain('-e DB_HOST_1="$DB_HOST_1"');
+    expect(offlineItBlock).toContain('-e DB_PASSWORD="$DB_PASSWORD"');
+    expect(offlineItBlock).toContain('-e QWEN_DB_PASSWORD="$QWEN_DB_PASSWORD"');
+    expect(offlineItBlock).toContain(
+      '-e QWEN_O4_MYSQL_PASSWORD="$QWEN_O4_MYSQL_PASSWORD"',
+    );
+    expect(offlineItBlock).toContain(
+      `maven:${ciMavenVersion}-eclipse-temurin-21`,
+    );
     expect(offlineItBlock).toContain('mvn -o ');
     expect(offlineItBlock).toContain('-Dmaven.repo.local=/m2');
     expect(offlineItBlock).toContain('-pl verification');
@@ -15137,16 +15614,21 @@ describe('verify-pr database recipe', () => {
       expect(cmd).toContain('-f packages/managed-agent-server/pom.xml');
     }
 
-    // Managed Agent engine, O4 allowlist (x4) & gate contracts (R1-7, R1-11..15, F3).
+    // Managed Agent engine, preflight attribution (R3-12), O4 allowlist (x4),
+    // Hosted/event-transport DB properties (R3-13, R3-16), Node 22 container
+    // note (R3-17), and hosted-failover-e2e job pin (D3-2).
     expect(databaseFlat).not.toContain('-Phosted-failover-e2e');
     expect(databaseFlat).not.toContain('test:e2e:managed-*');
+    expect(databaseFlat).not.toContain("Flyway's boot probe");
+    expect(databaseFlat).toContain('ManagedAgentPreflight');
+    expect(databaseFlat).toContain(
+      'database: performance_schema grant missing (1142)',
+    );
     expect(databaseFlat).toContain('STRICT_TRANS_TABLES');
     expect(databaseFlat).toContain(
       'performance_schema.user_variables_by_thread',
     );
     expect(databaseFlat).toContain('performance_schema.data_lock_waits');
-    expect(databaseFlat).toContain('data_locks');
-    expect(databaseFlat).toContain('threads');
     expect(databaseFlat).toContain('CREATE`/`DROP DATABASE');
     expect(databaseFlat).toContain('qwen.o4.required=true');
     for (const opt of [
@@ -15161,6 +15643,15 @@ describe('verify-pr database recipe', () => {
     }
     expect(databaseFlat).toContain('rejecting `createDatabaseIfNotExist`');
     expect(databaseFlat).toContain(
+      'qwen_admission_ci?allowPublicKeyRetrieval=true&useSSL=false',
+    );
+    expect(databaseFlat).toContain(
+      'event_transport_test?allowPublicKeyRetrieval=true&useSSL=false',
+    );
+    expect(databaseFlat).toContain('HostedRecoveryWedgeGate');
+    expect(databaseFlat).toContain('EventTransportMultiNodeGate');
+    expect(databaseFlat).toContain('ships no Node runtime');
+    expect(databaseFlat).toContain(
       'check-failsafe-reports.js o4-mysql packages/managed-agent-server',
     );
     expect(databaseFlat).toContain(
@@ -15172,6 +15663,7 @@ describe('verify-pr database recipe', () => {
     expect(databaseFlat).toContain('qwen.gate.rocketmq.endpoints');
     expect(databaseFlat).toContain('gc.mq.endpoints');
     expect(databaseFlat).toContain('QWEN_MANAGED_HOOK_CGROUP_ROOT');
+    expect(sdkJavaWorkflow).toMatch(/^ {2}hosted-failover-e2e:/m);
 
     // Design docs are deliberately docs_only so keep toContain without existsSync (R2-7).
     for (const designDoc of [
