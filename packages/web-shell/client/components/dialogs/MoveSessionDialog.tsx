@@ -6,6 +6,7 @@
 
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { workspaceLabel } from '../../utils/workspace';
 import { Button } from '../ui/button';
 import { DialogShell } from './DialogShell';
 
@@ -44,14 +45,10 @@ export function MoveSessionDialog({
             onClick={() => onSubmit(target.cwd)}
           >
             <span className="flex min-w-0 flex-col">
-              <span className="truncate">
-                {target.displayName || target.cwd}
+              <span className="truncate">{workspaceLabel(target)}</span>
+              <span className="truncate text-xs text-muted-foreground">
+                {target.cwd}
               </span>
-              {target.displayName && (
-                <span className="truncate text-xs text-muted-foreground">
-                  {target.cwd}
-                </span>
-              )}
             </span>
           </Button>
         ))}
