@@ -5477,18 +5477,25 @@ export function useComposerCore(
       files: pastedFilesRef.current,
     };
 
+    const endBrowseAndSearch = () => {
+      restoredInputAnnotationsRef.current = [];
+      historyActionsRef.current.reset();
+      shellHistoryActionsRef.current.reset();
+      historyBrowseActiveRef.current = false;
+      historyDraftComposerTagsRef.current = { prompt: null, shell: null };
+      searchDraftRef.current = '';
+      setSearchMode(false);
+      setSearchQuery('');
+      setSearchMatches([]);
+      setSearchActiveIndex(0);
+    };
+
     const assignment = draftSessionAssignmentRef.current;
     if (
       assignment &&
       previousDraftIdentity.sessionId === undefined &&
       sessionId !== undefined &&
       sessionId === assignment.assignedSessionId &&
-      // During history browse/search the document is the recalled entry, not
-      // the draft; the ordinary path below deliberately declines to persist
-      // in that state, so this branch must not persist it as the session's
-      // draft either.
-      !wasBrowsingHistory &&
-      !wasSearchingHistory &&
       // A fresh composer has no workspace scope until its first session
       // exists; that allocation establishes one without changing workspaces.
       (!workspaceChanged || previousDraftIdentity.workspaceCwd === undefined) &&
@@ -5499,6 +5506,14 @@ export function useComposerCore(
         workspaceCwd: storageScopeKey,
         storageKey: composerDraftStorageKey,
       };
+      // During history browse/search the document is the recalled entry, not
+      // the draft. The identity above moves with the session; the recalled
+      // document must not be persisted as its draft, so leave browse/search
+      // and keep the editor text until the user edits or submits it.
+      if (wasBrowsingHistory || wasSearchingHistory) {
+        endBrowseAndSearch();
+        return;
+      }
       saveComposerDraft(
         composerDraftStorageKey,
         view ? view.state.doc.toString() : mobileTextRef.current,
@@ -5523,16 +5538,7 @@ export function useComposerCore(
     }
 
     if (draftStorageChanged) resetImageIngestion();
-    restoredInputAnnotationsRef.current = [];
-    historyActionsRef.current.reset();
-    shellHistoryActionsRef.current.reset();
-    historyBrowseActiveRef.current = false;
-    historyDraftComposerTagsRef.current = { prompt: null, shell: null };
-    searchDraftRef.current = '';
-    setSearchMode(false);
-    setSearchQuery('');
-    setSearchMatches([]);
-    setSearchActiveIndex(0);
+    endBrowseAndSearch();
 
     const currentText = view
       ? view.state.doc.toString()

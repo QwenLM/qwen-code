@@ -4252,6 +4252,9 @@ it('does not store a recalled history entry as the prepared session draft', asyn
       await act(async () => {});
     },
   );
+  // The allocation must not wipe the editor: the recalled entry stays until
+  // the user edits or submits it.
+  expect(latest!.getText()).toBe('recalled prompt');
   expect(localStorage.getItem(getSessionDraftKey('created-session'))).not.toBe(
     'recalled prompt',
   );

@@ -582,6 +582,7 @@ import {
   isAcpChildCapacityError,
   isSystemOverloadedError,
 } from './daemon/session/httpErrors.js';
+import { mapSupportedCommands } from './daemon/session/mappers';
 import {
   copyFromLastAssistantMessage,
   COPY_MESSAGES,
@@ -5520,12 +5521,13 @@ export function App({
     composerDraftMenuEpochRef.current += 1;
   }
   composerPreviousSessionForMenuRef.current = connection.sessionId;
+  const composerDraftMenuScopeKey = JSON.stringify([
+    null,
+    composerWorkspaceCwd ?? null,
+    composerDraftMenuEpochRef.current,
+  ]);
   if (connection.sessionId === undefined) {
-    composerDraftMenuScopeKeyRef.current = JSON.stringify([
-      null,
-      composerWorkspaceCwd ?? null,
-      composerDraftMenuEpochRef.current,
-    ]);
+    composerDraftMenuScopeKeyRef.current = composerDraftMenuScopeKey;
     composerMaterializedSessionRef.current = undefined;
   } else if (connection.sessionId !== composerMaterializedSessionRef.current) {
     composerMaterializedSessionRef.current = undefined;
@@ -5535,11 +5537,7 @@ export function App({
     connection.sessionId === composerMaterializedSessionRef.current
       ? (composerDraftMenuScopeKeyRef.current ?? 'draft')
       : connection.sessionId === undefined
-        ? JSON.stringify([
-            null,
-            composerWorkspaceCwd ?? null,
-            composerDraftMenuEpochRef.current,
-          ])
+        ? composerDraftMenuScopeKey
         : JSON.stringify([connection.sessionId, composerWorkspaceCwd ?? null]);
   const modelPickerScope = useMemo(
     () => ({
@@ -11135,11 +11133,7 @@ export function App({
               throw new Error('Skills belong to another session');
             const sessionSkills = availableSessionSkillInfos(
               status.availableSkills,
-              status.availableCommands.map((command) => ({
-                name: command.name,
-                description: command.description ?? '',
-                argumentHint: command.input?.hint,
-              })),
+              mapSupportedCommands(status).commands,
             );
             setLoadedSkills(sessionSkills);
             setLoadedSkillsFallback({ sessionId, workspaceCwd });
@@ -11228,6 +11222,7 @@ export function App({
           }
           return status;
         } catch (error) {
+          if (isAbortError(error)) return false as const;
           if (request === loadedSkillsRequestRef.current)
             setSkillsLoadError(true);
           if (recovering) throw error;
