@@ -26,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, sep } from 'node:path';
 import { parse } from 'yaml';
 import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { bracketOf } from './workflow-helpers.js';
 
 const workflow = readFileSync(
   '.github/workflows/qwen-code-pr-review.yml',
@@ -755,24 +756,9 @@ describe('qwen pr review workflow-command containment', () => {
   // actions/setup-node's main.ts, whose `core.info(\`##[add-matcher]...\`)`
   // made the runner take the rest of the JSON line as a matcher path — three
   // `Unable to process command` errors and 1h37m of review work discarded.
-  // The runner matches `::cmd::` at the start of a line only, so both ends of
-  // the bracket are located as WHOLE lines — a resume glued onto a partial
-  // transcript line is inert text, and finding it by substring would report a
-  // bracket the runner never closed.
-  const bracketOf = (raw) => {
-    const lines = raw.split('\n');
-    const stopIdx = lines.findIndex((l) => l.startsWith('::stop-commands::'));
-    const token =
-      stopIdx === -1
-        ? undefined
-        : lines[stopIdx].slice('::stop-commands::'.length);
-    return {
-      token,
-      lines,
-      stopAt: stopIdx === -1 ? -1 : raw.indexOf(lines[stopIdx]),
-      resumeAt: token ? raw.indexOf(`\n::${token}::\n`) : -1,
-    };
-  };
+  // bracketOf lives in workflow-helpers.js: the whole-line rules it encodes
+  // are shared with the triage suite, so a correction to either rule reaches
+  // both instead of whichever copy the next author happens to open.
 
   it('brackets the agent transcript so a quoted command is inert', () => {
     const r = runScenario('workflow_command');
