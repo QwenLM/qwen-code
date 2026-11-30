@@ -379,7 +379,7 @@ export function registerHostedPackagePreparation(
         return;
       }
       try {
-        // Acknowledge release immediately if an active reader still owns the file.
+        // An active reader defers deletion. The sweep retries a failed cleanup.
         if (entry) await release(id, entry);
         res.status(204).end();
       } catch (error) {

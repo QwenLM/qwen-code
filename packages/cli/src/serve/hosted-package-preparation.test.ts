@@ -304,50 +304,72 @@ describe('Hosted process-global package preparation', () => {
     ).expect(200);
   });
 
-  it('retains a released preparation until its last reader closes', async () => {
-    const result = await prepare().expect(201);
-    const url = `${base}/${result.body.preparationId}`;
-    const reader = new PassThrough();
-    let archivePath: string | undefined;
-    vi.spyOn(nodeFs, 'createReadStream').mockImplementation((file) => {
-      archivePath = String(file);
-      return reader as unknown as nodeFs.ReadStream;
-    });
-    syncBuiltinESMExports();
-    const completion = headers(
-      supertest(app)
-        .get(`${url}/archive`)
-        .query({ scope: JSON.stringify(scope) }),
-    )
-      .expect(200)
-      .then((response) => response);
-
-    try {
-      await vi.waitFor(() => expect(archivePath).toBeDefined());
-      if (!archivePath) throw new Error('Archive was not opened');
-      const openedArchive = archivePath;
-      await headers(
-        supertest(app)
-          .delete(url)
-          .query({ scope: JSON.stringify(scope) }),
-      ).expect(204);
-      await expect(fs.stat(openedArchive)).resolves.toBeDefined();
-
-      reader.end(await fs.readFile(openedArchive));
-      const archive = await completion;
-      expect(createHash('sha256').update(archive.body).digest('hex')).toBe(
-        result.body.packageDigest,
-      );
-      await vi.waitFor(async () => {
-        await expect(fs.stat(openedArchive)).rejects.toMatchObject({
-          code: 'ENOENT',
-        });
+  it.each([
+    { retryCleanup: false, outcome: 'removes the archive after close' },
+    { retryCleanup: true, outcome: 'retries a failed removal after close' },
+  ])(
+    'retains a released archive until the last reader closes and $outcome',
+    async ({ retryCleanup }) => {
+      const result = await prepare().expect(201);
+      const url = `${base}/${result.body.preparationId}`;
+      const reader = new PassThrough();
+      let archivePath: string | undefined;
+      vi.spyOn(nodeFs, 'createReadStream').mockImplementationOnce((file) => {
+        archivePath = String(file);
+        return reader as unknown as nodeFs.ReadStream;
       });
-    } finally {
-      reader.destroy();
-      await completion.catch(() => undefined);
-    }
-  });
+      syncBuiltinESMExports();
+      const completion = headers(
+        supertest(app)
+          .get(`${url}/archive`)
+          .query({ scope: JSON.stringify(scope) }),
+      )
+        .expect(200)
+        .then((response) => response);
+
+      try {
+        await vi.waitFor(() => expect(archivePath).toBeDefined());
+        if (!archivePath) throw new Error('Archive was not opened');
+        const openedArchive = archivePath;
+        await headers(
+          supertest(app)
+            .delete(url)
+            .query({ scope: JSON.stringify(scope) }),
+        ).expect(204);
+        await expect(fs.stat(openedArchive)).resolves.toBeDefined();
+
+        const removal = vi.spyOn(fs, 'rm');
+        if (retryCleanup) {
+          removal.mockRejectedValueOnce(new Error('Temporary cleanup failure'));
+        }
+        syncBuiltinESMExports();
+        reader.end(await fs.readFile(openedArchive));
+        const archive = await completion;
+        expect(createHash('sha256').update(archive.body).digest('hex')).toBe(
+          result.body.packageDigest,
+        );
+        if (retryCleanup) {
+          await vi.waitFor(() => {
+            expect(removal).toHaveBeenCalledWith(path.dirname(openedArchive), {
+              recursive: true,
+              force: true,
+            });
+          });
+          await expect(fs.stat(openedArchive)).resolves.toBeDefined();
+          // A new preparation runs the same cleanup pass as the periodic sweep.
+          await prepare().expect(201);
+        }
+        await vi.waitFor(async () => {
+          await expect(fs.stat(openedArchive)).rejects.toMatchObject({
+            code: 'ENOENT',
+          });
+        });
+      } finally {
+        reader.destroy();
+        await completion.catch(() => undefined);
+      }
+    },
+  );
 
   it('reclaims a released preparation when a reader stalls past expiry', async () => {
     const result = await prepare().expect(201);
