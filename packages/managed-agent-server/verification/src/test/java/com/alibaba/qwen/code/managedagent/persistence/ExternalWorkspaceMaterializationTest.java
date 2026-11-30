@@ -11,8 +11,10 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageR
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
@@ -555,6 +557,27 @@ class ExternalWorkspaceMaterializationTest {
                                 assertThat(error.getCode()).isEqualTo("unsupported_feature");
                             });
         }
+    }
+
+    @Test
+    void unreadableExternalExtensionRegistrationRefusesTurnAndApprovalAdmission() {
+        var workspaces = mock(JdbcManagedWorkspaceRegistry.class);
+        var queries = mock(AgentSessionQueries.class);
+        var session = mock(SessionRecord.class);
+        var binding = new ContextBinding("tenant", "workspace", 1, "workspace", ".",
+                WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
+        when(session.toolProfile()).thenReturn(WorkspaceToolProfiles.SHELL);
+        when(session.agentId()).thenReturn("qwen-code");
+        when(session.workspace()).thenReturn(binding);
+        when(workspaces.isExternal(binding)).thenReturn(true);
+        when(workspaces.externalExtensionsAllowed(binding)).thenThrow(
+                new RuntimeBrokerException(503, "runtime_external_unavailable", "Unreadable registration", true));
+
+        assertThat(ExternalWorkspaceSessionPolicies.admitsExtensionTurn(workspaces, queries, "owner", session))
+                .isFalse();
+        assertThat(ExternalWorkspaceSessionPolicies.refusesApprovalSelection(session, workspaces, queries))
+                .isTrue();
+        verifyNoInteractions(queries);
     }
 
     @Test

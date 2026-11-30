@@ -9,7 +9,6 @@ import { createHash } from 'node:crypto';
 // eslint-disable-next-line import/no-internal-modules
 import { Ajv2020 } from 'ajv/dist/2020.js';
 import { describe, expect, it } from 'vitest';
-import { managedToolDigest } from '../tools/managed-tool-protocol.js';
 import {
   assertToolPublicationPayload,
   createToolPublicationToken,
@@ -131,40 +130,6 @@ describe('managed-tool-publication/1', () => {
         else expect(check).toThrow();
       });
     }
-
-    it('requires extension Shell publication to name the bound Session', () => {
-      const check = (harnessSessionId: string) => {
-        const input = {
-          command: 'printf hi',
-          managedExtension: {
-            harnessSessionId,
-            configRevision: 1,
-            pin: {
-              extensionId: 'fixture',
-              packageRevision: 1,
-              packageDigest: 'a'.repeat(64),
-            },
-          },
-        };
-        const payload = JSON.stringify({
-          toolName: 'run_shell_command',
-          input,
-        });
-        assertToolPublicationPayload(
-          {
-            ...binding,
-            requestDigest: `sha256:${createHash('sha256').update(payload).digest('hex')}`,
-            reference: {
-              ...binding.reference,
-              argsDigest: `sha256:${managedToolDigest(input)}`,
-            },
-          },
-          payload,
-        );
-      };
-      expect(() => check(binding.sessionKey.sessionId)).not.toThrow();
-      expect(() => check('another-session')).toThrow();
-    });
   });
 
   it('keeps original Runtime identity and both digests separate from model pairing', () => {

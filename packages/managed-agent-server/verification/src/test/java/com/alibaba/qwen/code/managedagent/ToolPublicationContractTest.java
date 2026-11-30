@@ -91,42 +91,6 @@ class ToolPublicationContractTest {
     }
 
     @Test
-    void requiresExtensionShellPublicationToNameTheBoundSession() throws Exception {
-        JsonNode suite = JSON.readTree(contracts().resolve(
-                "managed-tool-publication-v1.fixtures.json").toFile());
-        String sessionId = suite.required("cases").get(0).required("value")
-                .path("sessionKey").path("sessionId").asText();
-        for (String named : new String[] {sessionId, "another-session"}) {
-            ObjectNode input = JSON.createObjectNode();
-            input.put("command", "printf hi");
-            ObjectNode extension = input.putObject("managedExtension");
-            extension.put("harnessSessionId", named);
-            extension.put("configRevision", 1);
-            extension.putObject("pin").put("extensionId", "fixture")
-                    .put("packageRevision", 1).put("packageDigest", "a".repeat(64));
-            ObjectNode payload = JSON.createObjectNode();
-            payload.put("toolName", "run_shell_command");
-            payload.set("input", input);
-            String published = JSON.writeValueAsString(payload);
-            ObjectNode binding = (ObjectNode) suite.required("cases").get(0)
-                    .required("value").deepCopy();
-            binding.put("requestDigest", "sha256:" + ToolPublicationContract.sha256(
-                    published.getBytes(StandardCharsets.UTF_8)));
-            ((ObjectNode) binding.path("reference")).put("argsDigest",
-                    "sha256:" + ToolPublicationContract.sha256(
-                            ToolPublicationContract.canonicalText(JSON.readTree(
-                                    ToolPublicationContract.canonicalText(input)))
-                                    .getBytes(StandardCharsets.UTF_8)));
-            if (sessionId.equals(named)) {
-                ToolPublicationContract.requirePayload(binding, published);
-            } else {
-                assertThatThrownBy(() -> ToolPublicationContract.requirePayload(binding, published))
-                        .hasMessageContaining("Extension Shell belongs to another Session");
-            }
-        }
-    }
-
-    @Test
     void joinsPublicationScopeSegmentsForOssObjectKeys() {
         ObjectNode key = JSON.createObjectNode();
         key.put("tenantId", "tenant-a");

@@ -89,8 +89,8 @@ public class JdbcWorkspaceExecutionStore
     }
 
     boolean externalSession(SessionRecord session) {
-        return isExternal(session.workspace()) && (WorkspaceToolProfiles.isExternal(session.toolProfile())
-                || WorkspaceToolProfiles.isPublicShell(session.toolProfile()));
+        return (WorkspaceToolProfiles.isExternal(session.toolProfile())
+                || WorkspaceToolProfiles.isPublicShell(session.toolProfile())) && isExternal(session.workspace());
     }
 
     public void authorize(SessionRecord session) {

@@ -131,7 +131,7 @@ final class AgentSessionAdmissions {
 
     // Pre-admission capability read for default Skill discovery: resolves the
     // same pin admission will use, without locking the Workspace. External
-    // storage never admits extension pins, so it answers null.
+    // storage needs the full extension-execution configuration.
     String creationToolProfile(String tenantId, String actorId,
             String agentId, String requestedRevision, String workspaceId) {
         AgentSessionPolicies.AgentPin pin = sessionPolicies.resolveAgentPin(tenantId, agentId, requestedRevision, true);
@@ -141,7 +141,9 @@ final class AgentSessionAdmissions {
         }
         ResolvedBinding workspace = workspaces.resolveForCreation(
                 tenantId, actorId, new WorkspaceSelection(workspaceId, "."));
-        return workspaces.isExternal(workspace.binding()) && !workspaces.externalExtensionsAllowed(workspace.binding())
+        return workspaces.isExternal(workspace.binding())
+                && !ExternalWorkspaceSessionPolicies.externalProfileAllowedOrRefuse(
+                        workspaces, workspace.binding(), WorkspaceToolProfiles.SHELL)
                 ? null : pin.toolProfile();
     }
 

@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.ExternalStorageIdentity;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.StorageAlias;
 import com.alibaba.qwen.code.managedagent.persistence.EphemeralWorkspaceRegistration;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
@@ -142,42 +144,30 @@ class JdbcPlacementGuardTest {
         verifyEphemeralPlacement(Fixture.h2());
     }
 
-    @Test
-    void aDurableExternalRegistrationStillFencesTheSharedWorkerPath() throws Exception {
-        Fixture fixture = new Fixture(Fixture.h2());
-        var registrations = new ExternalStorageRegistrationStore(new JdbcTemplate(fixture.source),
-                new DataSourceTransactionManager(fixture.source));
-        registrations.registerExternalStorage("tenant", "durable",
-                new ExternalStorageRegistration(
-                        new ExternalStorageRegistration.ExternalStorageIdentity("provider", "durable-physical", 1),
-                        new ExternalStorageRegistration.StorageAlias("durable", "/worker/durable", "/worker")));
-        fixture.history(externalExtensionRequest("durable", "/worker", "session"),
-                RuntimeBindingRecord.State.LOST, true, false, 0);
-        fixture.assertBlocked(externalExtensionRequest("durable", "/worker"));
-    }
-
     static void verifyEphemeralPlacement(DataSource source) throws Exception {
         Fixture fixture = new Fixture(source);
         var registrations = new ExternalStorageRegistrationStore(new JdbcTemplate(source),
                 new DataSourceTransactionManager(source));
-        for (String workspace : List.of("original", "independent")) {
+        for (String workspace : List.of("original", "independent", "retiring")) {
             registrations.registerEphemeralWorkspace("tenant", workspace,
                     new EphemeralWorkspaceRegistration("provider", workspace, "/worker", 1));
         }
+        registrations.registerExternalStorage("tenant", "register-durable", new ExternalStorageRegistration(
+                new ExternalStorageIdentity("provider", "durable-volume", 1),
+                new StorageAlias("durable", "/alias/durable", "/worker")));
+        fixture.execute("UPDATE ma_storage SET registration_state = 'RETIRING' WHERE storage_id = ?", "retiring");
         var original = externalExtensionRequest("original", "/worker");
         fixture.history(original, RuntimeBindingRecord.State.LOST, true, false, 0);
         fixture.assertBlocked(original);
         fixture.assertBlocked(externalExtensionRequest("unregistered", "/worker"));
+        fixture.assertBlocked(externalExtensionRequest("durable", "/worker"));
+        fixture.assertBlocked(externalExtensionRequest("retiring", "/worker"));
         assertNotNull(fixture.bindings.findOrCreate(externalExtensionRequest("independent", "/worker")));
     }
 
     private static RuntimeProvisionRequest externalExtensionRequest(String workspace, String cwd) {
-        return externalExtensionRequest(workspace, cwd, "workspace");
-    }
-
-    private static RuntimeProvisionRequest externalExtensionRequest(String workspace, String cwd, String isolation) {
         var scope = new RuntimeScope("tenant", workspace, "1", cwd,
-                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, isolation);
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
         return new RuntimeProvisionRequest(scope, null, "external-workspace", workspace);
     }
 

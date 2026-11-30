@@ -38,6 +38,8 @@ vi.mock('@qwen-code/qwen-code-core/hooks/hook-command-cgroup.js', () => {
   return { HookCommandCgroup: { create: () => unit, attach: () => unit } };
 });
 
+const developerProcessGroupsUnsupported =
+  process.platform !== 'darwin' && process.platform !== 'linux';
 const directories: string[] = [];
 afterEach(async () => {
   await Promise.all(
@@ -78,7 +80,7 @@ describe('ManagedExtensionProcessOwners', () => {
     ).toThrow('unavailable');
   });
 
-  it.skipIf(process.platform !== 'darwin')(
+  it.skipIf(developerProcessGroupsUnsupported)(
     'stops changed Session owners while preserving retained MCP owners and sibling Sessions',
     async () => {
       const directory = await fs.mkdtemp(
@@ -138,7 +140,7 @@ describe('ManagedExtensionProcessOwners', () => {
     },
   );
 
-  it.skipIf(process.platform !== 'darwin')(
+  it.skipIf(developerProcessGroupsUnsupported)(
     'persists zero-owner coverage and rejects a missing indexed owner after restart',
     async () => {
       const directory = await fs.mkdtemp(
@@ -185,7 +187,7 @@ describe('ManagedExtensionProcessOwners', () => {
     },
   );
 
-  it.skipIf(process.platform !== 'darwin')(
+  it.skipIf(developerProcessGroupsUnsupported)(
     'records the process group before target code and reports only group scope',
     async () => {
       const directory = await fs.mkdtemp(
@@ -239,7 +241,7 @@ describe('ManagedExtensionProcessOwners', () => {
     },
   );
 
-  it.skipIf(process.platform !== 'darwin')(
+  it.skipIf(developerProcessGroupsUnsupported)(
     'releases preread listeners and buffers when startup fails after spawn',
     async () => {
       const directory = await fs.mkdtemp(

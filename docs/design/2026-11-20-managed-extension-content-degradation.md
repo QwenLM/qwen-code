@@ -87,9 +87,9 @@ Out of scope:
 ### TS runtime and contract
 
 - `ManagedExtensionPreparedPackage` and `ManagedExtensionPackageView` gain an
-  optional `degradedComponents?: readonly ('agents' | 'mcp' | 'hooks')[]`.
-  The field is omitted when empty; when present it is in canonical order
-  `['agents', 'mcp', 'hooks']` filtered by presence, with no duplicates.
+  optional `degradedComponents?: readonly ('agents' | 'mcp' | 'hooks')[]`. The
+  field is omitted when empty. Nonempty lists contain unique entries in
+  canonical order `['agents', 'mcp', 'hooks']`.
 - `prepare()` drops the whole-package throw. `preparedView()` derives the field
   per package: without `stage`, a package with non-empty
   `contributions.mcpServers` degrades `mcp`, and non-empty `contributions.hooks`
@@ -97,7 +97,10 @@ Out of scope:
   contributions unchanged, so the exact re-prepare comparison
   (`Prepared extension package drifted.`) and catalog comparison stay green;
   the derivation is a pure function of `stage` presence plus contributions, so
-  restart and re-prepare reproduce the identical view.
+  restart and re-prepare reproduce the identical view. An [external Workspace
+  extension Worker](2026-11-22-external-workspace-extension-execution.md)
+  also reports `agents` when the package declares agents and the Worker has
+  agent execution disabled.
 - The bundle parser accepts `degradedComponents` as an optional package-view
   key, validates values (unique members of `{agents, mcp, hooks}`), and normalizes to
   canonical order.
@@ -122,9 +125,9 @@ Out of scope:
   `extensions` and `requestedExtensions` keep their bare-pin shapes; no
   existing consumer breaks.
 - The new read site validates defensively in house style and mirrors the TS
-  parser: the field must be an array of unique strings within `{mcp, hooks}`
+  parser: the field must be an array of unique strings within `{agents, mcp, hooks}`
   (an explicit `null` is corrupt, matching the parser), and the reported list
-  is normalized to canonical `['mcp', 'hooks']` order so the API boundary is
+  is normalized to canonical `['agents', 'mcp', 'hooks']` order so the API boundary is
   deterministic regardless of committed order; a malformed committed bundle
   is `corrupt()`.
 - The published OpenAPI contract declares the field:
