@@ -196,6 +196,8 @@ class ExternalWorkspaceRetirementServiceTest {
 
         var receipt = service.cancelUnallocated(request, this::cancelled);
 
+        // The original was already inactive, so this is the clearSlot = false
+        // arm: only the persisted release proves the original was not left allocatable.
         assertThat(receipt.state()).isEqualTo("RELEASED");
         assertThat(bindings.findById(original.getBindingId()).getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
         assertThat(WorkspaceOperations.rows(jdbc, "SELECT * FROM ma_storage_owner")).isEqualTo(ownerBefore);
@@ -205,13 +207,23 @@ class ExternalWorkspaceRetirementServiceTest {
     }
 
     @Test
-    void cancellationRefusesAttestedBindingBeforeCallingHost() {
-        makeReady();
+    void cancellationPreservesAnExactSelfHolderWithoutReleasing() {
+        // A holder naming the original itself is a binding this record never
+        // released: the settlement refuses it instead of cancelling over it.
+        jdbc.update("UPDATE ma_storage_owner SET holder_id = ?, binding_id = ?, runtime_generation = ?",
+                "holder", original.getBindingId(), original.getGeneration());
         var before = durableState();
-        assertThatThrownBy(() -> service.cancelUnallocated(request, ignored -> {
-            throw new AssertionError("Must refuse before host cancellation");
-        })).isInstanceOf(RuntimeBrokerException.class);
+        var observations = new java.util.concurrent.atomic.AtomicInteger();
+
+        assertThatThrownBy(() -> service.cancelUnallocated(requestKnownToBeUnallocated(), identity -> {
+            observations.incrementAndGet();
+            return cancelled(identity);
+        })).isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+            assertThat(error.getStatusCode()).isEqualTo(409);
+            assertThat(error.getCode()).isEqualTo("external_workspace_retirement_blocked");
+        });
         assertThat(durableState()).isEqualTo(before);
+        assertThat(observations).hasValue(1);
     }
 
     @Test
@@ -219,6 +231,31 @@ class ExternalWorkspaceRetirementServiceTest {
         runtimeSession(RuntimeSessionRecord.State.RELEASED);
         var before = durableState();
         assertThatThrownBy(() -> service.cancelUnallocated(request, this::cancelled)).isInstanceOf(RuntimeBrokerException.class);
+        assertThat(durableState()).isEqualTo(before);
+    }
+
+    @Test
+    void cancellationRefusesAShippedDigestWithLiveExecutionWithoutRelease() {
+        runtimeSession(RuntimeSessionRecord.State.RELEASED);
+        // Executable admission is what refuses a shipped digest; the settlement's
+        // own unallocated gate cannot see it.
+        var shipped = new RuntimeProvisionRequest(new RuntimeScope("tenant", "workspace", "1", "/var/lib/managed-workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace"), null, "external-workspace", "workspace");
+        jdbc.update("UPDATE ma_runtime_binding SET capability_digest = ? WHERE binding_id = ?",
+                shipped.getScope().getCapabilityDigest().getBytes(StandardCharsets.UTF_8), original.getBindingId());
+        var before = durableState();
+
+        assertThatThrownBy(() -> service.cancelUnallocated(request, this::cancelled)).isInstanceOf(RuntimeBrokerException.class);
+        assertThat(durableState()).isEqualTo(before);
+    }
+
+    @Test
+    void cancellationRefusesAttestedBindingBeforeCallingHost() {
+        makeReady();
+        var before = durableState();
+        assertThatThrownBy(() -> service.cancelUnallocated(request, ignored -> {
+            throw new AssertionError("Must refuse before host cancellation");
+        })).isInstanceOf(RuntimeBrokerException.class);
         assertThat(durableState()).isEqualTo(before);
     }
 
@@ -263,6 +300,47 @@ class ExternalWorkspaceRetirementServiceTest {
         assertThatThrownBy(() -> service.retire(request, this::terminated))
                 .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> assertThat(error.getStatusCode()).isEqualTo(409));
         assertThat(durableState()).isEqualTo(before);
+    }
+
+    @Test
+    void cancellationReplayRefusesAStoredProofForAnotherIdentity() throws Exception {
+        var receipt = service.cancelUnallocated(request, this::cancelled);
+        var stored = new WorkspaceOperations(jdbc, request.tenantId())
+                .find(WorkspaceOperations.Kind.WORKSPACE_RETIREMENT, request.retirementId(), false);
+        var record = new ObjectMapper().findAndRegisterModules();
+        var proof = new ExternalWorkspaceRetirementService.UnallocatedProof(
+                new ExternalWorkspaceRetirementService.Identity("tenant", "workspace", 1, request.bindingId(),
+                        request.runtimeGeneration(), "provider",
+                        original.getProvisionSeed().getProvisionRequestId(), "b".repeat(64)),
+                "NEVER_ALLOCATED_AND_CANCELLED", Instant.now(), receipt.auditId(), "b".repeat(64));
+        // The operation envelope still decodes; only the plan and proof disagree.
+        var plan = record.createObjectNode();
+        plan.put("version", 2);
+        plan.set("request", record.valueToTree(request));
+        plan.set("identity", record.valueToTree(stored.get("identity")));
+        plan.put("proof", record.writeValueAsString(proof));
+        plan.put("proofDigest", WorkspaceOperations.hash("external-unallocated-cancellation/1",
+                request.retirementId(), request.ownerUserId(), proof.identity().tenantId(),
+                proof.identity().workspaceId(), Long.toString(proof.identity().workspaceGeneration()),
+                proof.identity().bindingId(), Long.toString(proof.identity().runtimeGeneration()),
+                proof.identity().providerId(), proof.identity().provisionRequestId(),
+                proof.identity().handleIdentity(), proof.state(), proof.observedAt().toString(),
+                proof.auditId(), proof.evidenceSha256()));
+        var envelope = record.createObjectNode();
+        envelope.put("schemaVersion", 1);
+        envelope.set("data", plan);
+        jdbc.update("UPDATE ma_operation SET result_json = ?, state = 'DRAINING', phase = 'DRAINING'"
+                + " WHERE operation_ref = ? AND operation_kind = 'WORKSPACE_RETIREMENT'",
+                record.writeValueAsString(envelope),
+                WorkspaceOperations.key(WorkspaceOperations.Kind.WORKSPACE_RETIREMENT, request.tenantId(),
+                        request.retirementId()));
+
+        assertThatThrownBy(() -> service.cancelUnallocated(request, ignored -> {
+            throw new AssertionError("Replay must not call the host");
+        })).isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+            assertThat(error.getStatusCode()).isEqualTo(409);
+            assertThat(error.getCode()).isEqualTo("external_workspace_retirement_blocked");
+        });
     }
 
     @Test
@@ -574,6 +652,12 @@ class ExternalWorkspaceRetirementServiceTest {
                 original.getGeneration(), original.getVersion(), request.retirementId());
     }
 
+    private ExternalWorkspaceRetirementService.Request requestKnownToBeUnallocated() {
+        return new ExternalWorkspaceRetirementService.Request(request.tenantId(), request.ownerUserId(),
+                request.workspaceId(), request.workspaceGeneration(), request.bindingId(), request.runtimeGeneration(),
+                request.expectedVersion(), request.retirementId());
+    }
+
     private Map<String, List<Map<String, Object>>> durableState() {
         var result = new LinkedHashMap<String, List<Map<String, Object>>>();
         for (String table : List.of("ma_workspace", "ma_runtime_binding", "ma_runtime_slot",
@@ -671,6 +755,21 @@ class ExternalWorkspaceRetirementServiceTest {
                 .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
         assertThat(service.inspect(request)).isNull();
         assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace", String.class)).isEqualTo("ACTIVE");
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {-3 * 60, 120})
+    void staleOrFutureCancellationObservationCannotRelease(long offsetSeconds) {
+        // A host replaying an hours-old tombstone, or one whose clock runs ahead
+        // of MAS, has not proved the request was cancelled as of now.
+        var before = durableState();
+        assertThatThrownBy(() -> service.cancelUnallocated(request, identity ->
+                new ExternalWorkspaceRetirementService.UnallocatedProof(identity, "NEVER_ALLOCATED_AND_CANCELLED",
+                        Instant.now().plusSeconds(offsetSeconds), "cancel-" + UUID.randomUUID(), "b".repeat(64))))
+                .isInstanceOf(RuntimeBrokerException.class)
+                .hasFieldOrPropertyWithValue("statusCode", 409)
+                .hasFieldOrPropertyWithValue("code", "external_workspace_retirement_blocked");
+        assertThat(durableState()).isEqualTo(before);
     }
 
     // R18-83: a session that ever projected a tool result or reclaimed a
