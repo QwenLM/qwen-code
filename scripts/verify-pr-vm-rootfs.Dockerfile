@@ -81,14 +81,20 @@ RUN mkdir -p /opt/qwen /opt/poc /work \
     /root/.npmrc \
     /root/.gitconfig \
     /root/.m2 \
+    /root/.mavenrc \
     /root/.java \
+    /root/.keystore \
+    /root/.pki/nssdb \
     /home/node/.npm \
     /home/node/.qwen \
     /home/node/.ssh \
     /home/node/.npmrc \
     /home/node/.gitconfig \
     /home/node/.m2 \
+    /home/node/.mavenrc \
     /home/node/.java \
+    /home/node/.keystore \
+    /home/node/.pki/nssdb \
     /tmp/* \
     /var/tmp/*
 
@@ -143,7 +149,7 @@ RUN set -eu; \
     java -version; \
     javac -version; \
     mvn -version; \
-    rm -rf /root/.m2 /home/node/.m2 /root/.java /home/node/.java /tmp/* /var/tmp/*
+    rm -rf /opt/maven/conf/settings.xml /usr/share/maven/conf/settings.xml /root/.m2 /root/.mavenrc /root/.java /root/.keystore /root/.pki/nssdb /home/node/.m2 /home/node/.mavenrc /home/node/.java /home/node/.keystore /home/node/.pki/nssdb /tmp/* /var/tmp/*
 
 # ---------------------------------------------------------------------------
 # Browser profile: Debian Bookworm Chromium + fonts (+ optional Playwright)
@@ -169,7 +175,7 @@ RUN set -eu; \
       chmod -R a+rX /opt/ms-playwright; \
     fi; \
     chromium --version; \
-    rm -rf /etc/machine-id /var/lib/dbus/machine-id /root/.npm /root/.cache /root/.config/chromium /home/node/.npm /home/node/.cache /home/node/.config/chromium /tmp/* /var/tmp/*
+    rm -rf /etc/machine-id /var/lib/dbus/machine-id /root/.npm /root/.cache /root/.config/chromium /root/.config/google-chrome /root/.pki/nssdb /home/node/.npm /home/node/.cache /home/node/.config/chromium /home/node/.config/google-chrome /home/node/.pki/nssdb /tmp/* /var/tmp/*
 
 # ---------------------------------------------------------------------------
 # Full profile: Java + Browser combined for cross-stack PRs
@@ -197,7 +203,7 @@ RUN set -eu; \
     java -version; \
     mvn -version; \
     chromium --version; \
-    rm -rf /etc/machine-id /var/lib/dbus/machine-id /root/.npm /root/.cache /root/.config/chromium /root/.m2 /root/.java /home/node/.npm /home/node/.cache /home/node/.config/chromium /home/node/.m2 /home/node/.java /tmp/* /var/tmp/*
+    rm -rf /etc/machine-id /var/lib/dbus/machine-id /opt/maven/conf/settings.xml /usr/share/maven/conf/settings.xml /root/.npm /root/.cache /root/.config/chromium /root/.config/google-chrome /root/.m2 /root/.mavenrc /root/.java /root/.keystore /root/.pki/nssdb /home/node/.npm /home/node/.cache /home/node/.config/chromium /home/node/.config/google-chrome /home/node/.m2 /home/node/.mavenrc /home/node/.java /home/node/.keystore /home/node/.pki/nssdb /tmp/* /var/tmp/*
 
 # Keep `standard` as the final default stage so `docker build` without
 # `--target` builds only the minimal Node 22 + qwen CLI rootfs.

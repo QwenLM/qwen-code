@@ -135,20 +135,34 @@ const D8_SCRUB_PATHS = [
   '/var/lib/urandom/random-seed',
   '/.dockerenv',
   '/run/.containerenv',
+  '/opt/maven/conf/settings.xml',
+  '/usr/share/maven/conf/settings.xml',
   '/root/.qwen',
   '/root/.ssh',
   '/root/.npmrc',
   '/root/.gitconfig',
   '/root/.m2',
+  '/root/.mavenrc',
   '/root/.java',
+  '/root/.keystore',
+  '/root/.pki/nssdb',
   '/root/.config/chromium',
+  '/root/.config/google-chrome',
+  '/root/.cache/chromium',
+  '/root/.cache/google-chrome',
   '/home/node/.qwen',
   '/home/node/.ssh',
   '/home/node/.npmrc',
   '/home/node/.gitconfig',
   '/home/node/.m2',
+  '/home/node/.mavenrc',
   '/home/node/.java',
+  '/home/node/.keystore',
+  '/home/node/.pki/nssdb',
   '/home/node/.config/chromium',
+  '/home/node/.config/google-chrome',
+  '/home/node/.cache/chromium',
+  '/home/node/.cache/google-chrome',
 ];
 
 const DEFAULT_GUEST_VSOCK_SRC = fileURLToPath(
@@ -1350,54 +1364,82 @@ function resolveInsideRootfs(extractTree, guestPath, maxDepth = 16) {
   }
 }
 
-function walkNoSymlinkPath(realTree, guestPath) {
+function inspectNoSymlinkPath(realTree, guestPath) {
   const segments = guestPath.split('/').filter(Boolean);
-  if (segments.length === 0) return null;
+  if (segments.length === 0) return { status: 'missing' };
   let cursor = realTree;
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i];
-    if (seg === '.' || seg === '..') return null;
+    if (seg === '.' || seg === '..') return { status: 'missing' };
     cursor = join(cursor, seg);
     let st;
     try {
       st = lstatSync(cursor);
     } catch (error) {
-      if (error.code === 'ENOENT') return null;
+      if (error.code === 'ENOENT') return { status: 'missing' };
       throw error;
     }
     if (i < segments.length - 1) {
-      if (st.isSymbolicLink() || !st.isDirectory()) {
-        return null;
+      if (st.isSymbolicLink()) {
+        return {
+          status: 'blocked-symlink',
+          blockedAt: `/${segments.slice(0, i + 1).join('/')}`,
+        };
+      }
+      if (!st.isDirectory()) {
+        return {
+          status: 'blocked-non-dir',
+          blockedAt: `/${segments.slice(0, i + 1).join('/')}`,
+        };
       }
     } else {
-      return { hostPath: cursor, st };
+      return { status: 'found', hostPath: cursor, st };
     }
   }
-  return null;
+  return { status: 'missing' };
+}
+
+function walkNoSymlinkPath(realTree, guestPath) {
+  const res = inspectNoSymlinkPath(realTree, guestPath);
+  return res.status === 'found' ? res : null;
 }
 
 /**
  * Scrubs persistent identity, container markers, and credential/cache residue
  * from an unpacked rootfs tree per D8 without ever following symlinks outside
- * `extractTree`. Ensures standard mountpoints and BusyBox poweroff/reboot links.
+ * `extractTree`. Fails closed if any D8 path is obscured behind a symlinked
+ * ancestor directory. Ensures standard mountpoints and BusyBox helpers.
  */
 export function sanitizeGoldenRootfsTree(extractTree) {
   const realTree = realpathSync(extractTree);
   const sanitizedPaths = [];
 
   for (const guestPath of D8_SCRUB_PATHS) {
-    const found = walkNoSymlinkPath(realTree, guestPath);
-    if (!found) continue;
-    if (found.st.isDirectory() && !found.st.isSymbolicLink()) {
-      rmSync(found.hostPath, { recursive: true, force: true });
+    const res = inspectNoSymlinkPath(realTree, guestPath);
+    if (res.status === 'blocked-symlink') {
+      throw new Error(
+        `D8 sanitization refused symlink ancestor ${res.blockedAt} while scrubbing ${guestPath}`,
+      );
+    }
+    if (res.status !== 'found') continue;
+    if (res.st.isDirectory() && !res.st.isSymbolicLink()) {
+      rmSync(res.hostPath, { recursive: true, force: true });
     } else {
-      unlinkSync(found.hostPath);
+      unlinkSync(res.hostPath);
     }
     sanitizedPaths.push(guestPath);
   }
 
-  const etcSsh = walkNoSymlinkPath(realTree, '/etc/ssh');
-  if (etcSsh && etcSsh.st.isDirectory() && !etcSsh.st.isSymbolicLink()) {
+  const etcSsh = inspectNoSymlinkPath(realTree, '/etc/ssh');
+  if (etcSsh.status === 'blocked-symlink') {
+    throw new Error(
+      `D8 sanitization refused symlink ancestor ${etcSsh.blockedAt} while scrubbing /etc/ssh`,
+    );
+  }
+  if (etcSsh.status === 'found' && etcSsh.st.isSymbolicLink()) {
+    throw new Error('D8 sanitization refused symlink directory /etc/ssh');
+  }
+  if (etcSsh.status === 'found' && etcSsh.st.isDirectory()) {
     for (const entry of readdirSync(etcSsh.hostPath, { withFileTypes: true })) {
       if (!entry.name.startsWith('ssh_host_')) continue;
       const full = join(etcSsh.hostPath, entry.name);
@@ -1412,16 +1454,24 @@ export function sanitizeGoldenRootfsTree(extractTree) {
   }
 
   for (const tmpGuest of ['/tmp', '/var/tmp']) {
-    const found = walkNoSymlinkPath(realTree, tmpGuest);
-    if (!found || found.st.isSymbolicLink() || !found.st.isDirectory()) {
+    const res = inspectNoSymlinkPath(realTree, tmpGuest);
+    if (res.status === 'blocked-symlink') {
+      throw new Error(
+        `D8 sanitization refused symlink ancestor ${res.blockedAt} while scrubbing ${tmpGuest}`,
+      );
+    }
+    if (res.status === 'found' && res.st.isSymbolicLink()) {
+      throw new Error(`D8 sanitization refused symlink directory ${tmpGuest}`);
+    }
+    if (res.status !== 'found' || !res.st.isDirectory()) {
       continue;
     }
     let cleared = false;
-    for (const entry of readdirSync(found.hostPath)) {
-      rmSync(join(found.hostPath, entry), { recursive: true, force: true });
+    for (const entry of readdirSync(res.hostPath)) {
+      rmSync(join(res.hostPath, entry), { recursive: true, force: true });
       cleared = true;
     }
-    chmodSync(found.hostPath, 0o1777);
+    chmodSync(res.hostPath, 0o1777);
     if (cleared) sanitizedPaths.push(`${tmpGuest}/*`);
   }
 

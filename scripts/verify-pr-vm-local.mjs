@@ -43,7 +43,11 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isEntryPoint } from './lib/entry-point.js';
-import { GIT_HARDENING, GIT_SAFE_ENV_OVERRIDES } from './verify-pr-prepare.mjs';
+import {
+  GIT_HARDENING,
+  GIT_SAFE_ENV_OVERRIDES,
+  promisorLazyFetchHardeningError,
+} from './verify-pr-prepare.mjs';
 import {
   DEFAULT_ALLOWED_MIRRORS,
   DEFAULT_DEP_VSOCK_PORT,
@@ -89,10 +93,12 @@ export const PROFILE_DEFAULT_DEP_BUDGETS = Object.freeze({
   browser: Object.freeze({
     maxRequests: 1500,
     maxTotalBytes: 1024 * 1024 * 1024,
+    maxResponseBytes: 256 * 1024 * 1024,
   }),
   full: Object.freeze({
     maxRequests: 4000,
     maxTotalBytes: 1536 * 1024 * 1024,
+    maxResponseBytes: 256 * 1024 * 1024,
   }),
 });
 const VALID_PREFLIGHT_PROFILES = Object.freeze([
@@ -102,8 +108,8 @@ const VALID_PREFLIGHT_PROFILES = Object.freeze([
   'full',
 ]);
 const VALID_PROFILES = Object.freeze(['auto', ...VALID_PREFLIGHT_PROFILES]);
-const JAVA_PR_PATH_RE = /^packages\/(managed-agent-server|sdk-java)\//;
-const BROWSER_PR_PATH_RE = /^packages\/(web-shell|browser-use)\//;
+const JAVA_PR_PATH_RE = /^packages\/(managed-agent-server|sdk-java)\//i;
+const BROWSER_PR_PATH_RE = /^packages\/(web-shell|browser-use)\//i;
 const DEFAULT_WORKLOAD_TIMEOUT_SEC = 1800;
 const DEFAULT_MAX_REQUESTS = 400;
 const MIN_FSIZE_BYTES = 4 * 1024 * 1024 * 1024;
@@ -1312,6 +1318,14 @@ export async function runLocalMicrovmRound({
       elapsedMs: Date.now() - startedAt,
     };
   }
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+    return {
+      ok: false,
+      stage: 'prepare',
+      errors: ['context snapshot must be a JSON object'],
+      elapsedMs: Date.now() - startedAt,
+    };
+  }
   if (
     typeof snapshot.baseRefOid !== 'string' ||
     typeof snapshot.headRefOid !== 'string' ||
@@ -1347,6 +1361,109 @@ export async function runLocalMicrovmRound({
       ...GIT_HARDENING,
     ];
     const safeGitEnv = { ...hostToolEnv, ...GIT_SAFE_ENV_OVERRIDES };
+    const envGraftFile =
+      typeof safeGitEnv.GIT_GRAFT_FILE === 'string' &&
+      safeGitEnv.GIT_GRAFT_FILE.trim() !== ''
+        ? resolve(realClone, safeGitEnv.GIT_GRAFT_FILE.trim())
+        : null;
+    delete safeGitEnv.GIT_GRAFT_FILE;
+
+    const promisorErr = promisorLazyFetchHardeningError(realClone, {
+      env: safeGitEnv,
+    });
+    if (promisorErr) {
+      return {
+        ok: false,
+        stage: 'profile-select',
+        errors: [promisorErr],
+        elapsedMs: Date.now() - startedAt,
+      };
+    }
+
+    const gitDirRes = runCommand(
+      'git',
+      [...safeGitArgs, 'rev-parse', '--git-dir', '--git-common-dir'],
+      { cwd: realClone, env: safeGitEnv, timeout: 30_000 },
+    );
+    if (gitDirRes.error || gitDirRes.status !== 0) {
+      return {
+        ok: false,
+        stage: 'profile-select',
+        errors: [
+          `failed to resolve git metadata dir for --profile auto (exit ${gitDirRes.status ?? 'error'}): ${(gitDirRes.stderr || gitDirRes.error?.message || '').trim()}`,
+        ],
+        elapsedMs: Date.now() - startedAt,
+      };
+    }
+    const graftCandidates = new Set();
+    if (envGraftFile) graftCandidates.add(envGraftFile);
+    for (const rawDir of String(gitDirRes.stdout ?? '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)) {
+      graftCandidates.add(join(resolve(realClone, rawDir), 'info', 'grafts'));
+    }
+    for (const graftPath of graftCandidates) {
+      let graftSt;
+      try {
+        graftSt = lstatSync(graftPath);
+      } catch (error) {
+        if (error.code === 'ENOENT') continue;
+        return {
+          ok: false,
+          stage: 'profile-select',
+          errors: [
+            `failed to inspect git graft file ${graftPath}: ${error.message}`,
+          ],
+          elapsedMs: Date.now() - startedAt,
+        };
+      }
+      if (graftSt.isSymbolicLink() || !graftSt.isFile()) {
+        return {
+          ok: false,
+          stage: 'profile-select',
+          errors: [
+            `refusing non-regular or symlinked git graft file at ${graftPath}`,
+          ],
+          elapsedMs: Date.now() - startedAt,
+        };
+      }
+      if (graftSt.size > 4 * 1024 * 1024) {
+        return {
+          ok: false,
+          stage: 'profile-select',
+          errors: [`refusing oversized git graft file at ${graftPath}`],
+          elapsedMs: Date.now() - startedAt,
+        };
+      }
+      let graftText;
+      try {
+        graftText = readFileSync(graftPath, 'utf8');
+      } catch (error) {
+        return {
+          ok: false,
+          stage: 'profile-select',
+          errors: [
+            `failed to read git graft file ${graftPath}: ${error.message}`,
+          ],
+          elapsedMs: Date.now() - startedAt,
+        };
+      }
+      const hasActiveGraft = graftText
+        .split(/\r?\n/)
+        .some((line) => line.trim() !== '' && !line.trim().startsWith('#'));
+      if (hasActiveGraft) {
+        return {
+          ok: false,
+          stage: 'profile-select',
+          errors: [
+            `refusing repository with active git grafts at ${graftPath}: grafts can forge merge-base for --profile auto`,
+          ],
+          elapsedMs: Date.now() - startedAt,
+        };
+      }
+    }
+
     const mbRes = runCommand(
       'git',
       [...safeGitArgs, 'merge-base', snapshot.baseRefOid, snapshot.headRefOid],
@@ -1370,6 +1487,7 @@ export async function runLocalMicrovmRound({
         'diff',
         '--no-ext-diff',
         '--no-textconv',
+        '--ignore-submodules=none',
         '--name-only',
         '-z',
         '--no-renames',
@@ -1540,10 +1658,10 @@ export async function runLocalMicrovmRound({
       try {
         parsed = new URL(rawUrl);
       } catch {
-        return `invalid ${flag} URL: ${rawUrl}`;
+        return `invalid ${flag} URL`;
       }
       if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
-        return `${flag} must be an https:// URL without embedded credentials (got ${rawUrl})`;
+        return `${flag} must be an https:// URL without embedded credentials`;
       }
       mirrors[key] = {
         baseUrl: rawUrl,

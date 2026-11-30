@@ -883,18 +883,25 @@ no `executionApproval`, and relies on the host launcher's
    when multiple profiles are staged).
 2. **Check host readiness** before touching PR code using
    `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing `--preflight`
-   (and optional `--profile standard|java|browser|full`; exits 0 when
-   KVM/vfkit and matching golden assets with a satisfying profile manifest are
-   ready, 1 with missing items or manifest profile mismatch otherwise; never
-   silently downgrades to container or host).
+   (and optional `--profile standard|java|browser|full`; standalone
+   `--preflight --profile auto` is unsupported because preflight has no PR
+   diff; exits 0 when KVM/vfkit and matching golden assets with a satisfying
+   profile manifest are ready, 1 with missing items or manifest profile
+   mismatch otherwise; never silently downgrades to container or host). Note
+   that under `--profile auto` in step 3, hardware readiness is checked before
+   prepare, whereas the selected profile's golden rootfs and manifest can only
+   be verified after merge-base diff classification; to guarantee all assets
+   are staged before touching PR code, preflight each candidate profile or pass
+   the same explicit profile in steps 2 and 3.
 3. **Run the full host-orchestrated microVM round** using
    `<trusted-clone>/scripts/verify-pr-vm-local.mjs`, passing the PR number
    together with `--repo`, `--pr-clone`, `--model`, and `--upstream-url` (plus
    optional `--profile auto|standard|java|browser|full` to auto-select from the
-   PR merge-base diff and `--enable-dep-gateway` / `--dep-npm-mirror` /
-   `--dep-maven-mirror` / `--dep-allow-host` for opt-in read-only allowlist
-   package downloads over vsock port 55). It reads the upstream API key from
-   `REVIEW_OPENAI_API_KEY` or mode-600
+   PR merge-base diff, `--enable-dep-gateway` to enable the default read-only
+   mirrors over vsock port 55, `--dep-npm-mirror` or `--dep-maven-mirror` to
+   select alternative HTTPS repository upstreams, and `--dep-allow-host` solely
+   to extend redirect/CDN host allowance for configured mirrors). It reads the
+   upstream API key from `REVIEW_OPENAI_API_KEY` or mode-600
    `~/.config/qwen-verify/review-openai-key` (never CLI argv), chains
    `--execution microvm` host prepare, start guard snapshot, NIC-less vsock
    ports 52/53/54 (and optional 55) execution via `runHardwareRound`, teardown
@@ -904,7 +911,7 @@ no `executionApproval`, and relies on the host launcher's
    `--context`, and `--context-sha256`. Without `--enable-dep-gateway` (or a
    mirror/allow-host flag that implies it), guest rounds are NIC-less (offline)
    and PRs needing uncached package downloads stay under _Not covered_; with
-   the gateway enabled, unapproved hosts (extendable with `--dep-allow-host`)
+   the gateway enabled, unconfigured private repositories, unapproved hosts,
    and MySQL/Hosted integration layers stay under _Not covered_.
 
 ## Watch mode (local only)

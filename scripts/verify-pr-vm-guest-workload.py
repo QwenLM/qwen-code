@@ -337,6 +337,67 @@ def write_maven_settings(agent_home, *, maven_mirror_url):
     return settings_path
 
 
+def prepare_playwright_cache(agent_home, *, prebaked_dir="/opt/ms-playwright"):
+    """Creates a per-round writable Playwright cache linking read-only pre-baked entries."""
+    src = Path(prebaked_dir)
+    if not src.is_dir():
+        return None
+    cache_dir = Path(agent_home) / ".cache" / "ms-playwright"
+    cache_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+    for entry in sorted(src.iterdir(), key=lambda p: p.name):
+        if entry.name == "__dirlock":
+            continue
+        link_path = cache_dir / entry.name
+        if not link_path.exists() and not link_path.is_symlink():
+            os.symlink(str(entry), str(link_path))
+    return cache_dir
+
+
+def configure_runtime_toolchain_env(
+    agent_env,
+    agent_home,
+    *,
+    maven_mirror_configured=False,
+    playwright_cache_dir=None,
+    java_home_dir="/opt/java/openjdk",
+    maven_home_dir="/opt/maven",
+):
+    """Configures PATH, JAVA_HOME, MAVEN_HOME, MAVEN_OPTS, and PLAYWRIGHT_BROWSERS_PATH."""
+    path_entries = [
+        p for p in (agent_env.get("PATH") or "").split(os.pathsep) if p
+    ]
+    prepend_dirs = []
+    java_bin = os.path.join(java_home_dir, "bin", "java")
+    if os.path.isfile(java_bin) and os.access(java_bin, os.X_OK):
+        agent_env["JAVA_HOME"] = java_home_dir
+        java_bin_dir = os.path.join(java_home_dir, "bin")
+        if java_bin_dir not in path_entries:
+            prepend_dirs.append(java_bin_dir)
+    mvn_bin = os.path.join(maven_home_dir, "bin", "mvn")
+    if os.path.isfile(mvn_bin) and os.access(mvn_bin, os.X_OK):
+        agent_env["MAVEN_HOME"] = maven_home_dir
+        mvn_bin_dir = os.path.join(maven_home_dir, "bin")
+        if mvn_bin_dir not in path_entries:
+            prepend_dirs.append(mvn_bin_dir)
+    if prepend_dirs:
+        agent_env["PATH"] = os.pathsep.join(prepend_dirs + path_entries)
+
+    maven_on_path = shutil.which("mvn", path=agent_env.get("PATH") or "")
+    if (
+        "MAVEN_HOME" in agent_env
+        or maven_on_path is not None
+        or maven_mirror_configured
+    ) and " " not in str(agent_home):
+        # JVM reads user.home from /etc/passwd rather than $HOME; point Maven
+        # at the writable per-round agent_home so it loads .m2/settings.xml
+        # and creates .m2/repository there when running as non-root `node`.
+        agent_env["MAVEN_OPTS"] = f"-Duser.home={agent_home}"
+
+    if playwright_cache_dir is not None:
+        agent_env["PLAYWRIGHT_BROWSERS_PATH"] = str(playwright_cache_dir)
+    return agent_env
+
+
 def _chown_tree(root_path, uid, gid, *, skip_paths=()):
     skip_real = {os.path.realpath(str(p)) for p in skip_paths}
     root_str = str(root_path)
@@ -1313,6 +1374,7 @@ def run_workload():
             maven_mirror_url=f"{dep_gw_url.rstrip('/')}/maven",
         )
         summary["mavenMirrorConfigured"] = True
+    playwright_cache_dir = prepare_playwright_cache(agent_home)
     drop_user = resolve_drop_user()
     popen_user_kwargs = {}
     agent_user_name = os.environ.get("USER", "root")
@@ -1363,23 +1425,12 @@ def run_workload():
     }
     if manifest.get("prNumber") is not None:
         agent_env["QWEN_VERIFY_PR_NUMBER"] = str(manifest["prNumber"])
-    if os.path.isfile("/opt/java/openjdk/bin/java") and os.access(
-        "/opt/java/openjdk/bin/java", os.X_OK
-    ):
-        agent_env["JAVA_HOME"] = "/opt/java/openjdk"
-    if os.path.isfile("/opt/maven/bin/mvn") and os.access(
-        "/opt/maven/bin/mvn", os.X_OK
-    ):
-        agent_env["MAVEN_HOME"] = "/opt/maven"
-    if (
-        "MAVEN_HOME" in agent_env or summary["mavenMirrorConfigured"]
-    ) and " " not in str(agent_home):
-        # JVM reads user.home from /etc/passwd rather than $HOME; point Maven
-        # at the writable per-round agent_home so it loads .m2/settings.xml
-        # and creates .m2/repository there when running as non-root `node`.
-        agent_env["MAVEN_OPTS"] = f"-Duser.home={agent_home}"
-    if os.path.isdir("/opt/ms-playwright"):
-        agent_env["PLAYWRIGHT_BROWSERS_PATH"] = "/opt/ms-playwright"
+    configure_runtime_toolchain_env(
+        agent_env,
+        agent_home,
+        maven_mirror_configured=summary["mavenMirrorConfigured"],
+        playwright_cache_dir=playwright_cache_dir,
+    )
     if dep_gw_active:
         base_dep = dep_gw_url.rstrip("/")
         agent_env["QWEN_VERIFY_DEP_GATEWAY_URL"] = base_dep
