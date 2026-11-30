@@ -270,6 +270,9 @@ export interface BackgroundRoundGroupSummary {
   markerIds: readonly string[];
   hiddenMessageIds: readonly string[];
   hiddenToolCallIds: readonly string[];
+  /** O(1) lookup sets mirroring hiddenMessageIds / hiddenToolCallIds. */
+  hiddenMessageIdSet: ReadonlySet<string>;
+  hiddenToolCallIdSet: ReadonlySet<string>;
 }
 
 export type DisplayItem =
@@ -2813,6 +2816,8 @@ export function applyBackgroundRoundCollapse(
         markerIds,
         hiddenMessageIds,
         hiddenToolCallIds,
+        hiddenMessageIdSet: new Set(hiddenMessageIds),
+        hiddenToolCallIdSet: new Set(hiddenToolCallIds),
       };
       result.push({
         type: 'background_round_collapse',
@@ -2847,10 +2852,10 @@ function findCollapsedBackgroundRoundGroupId(
     ) {
       continue;
     }
-    const { groupId, hiddenMessageIds, hiddenToolCallIds } =
+    const { groupId, hiddenMessageIdSet, hiddenToolCallIdSet } =
       item.backgroundRoundCollapse;
-    if (callId && hiddenToolCallIds.includes(callId)) return groupId;
-    if (messageId && hiddenMessageIds.includes(messageId)) return groupId;
+    if (callId && hiddenToolCallIdSet.has(callId)) return groupId;
+    if (messageId && hiddenMessageIdSet.has(messageId)) return groupId;
   }
   return null;
 }
@@ -2933,7 +2938,7 @@ function displayItemSourceBlockIds(
       );
     }
     if (item.type === 'background_round_collapse') {
-      return item.backgroundRoundCollapse.hiddenMessageIds.includes(message.id);
+      return item.backgroundRoundCollapse.hiddenMessageIdSet.has(message.id);
     }
     return (
       message.id ===

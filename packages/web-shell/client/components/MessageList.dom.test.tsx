@@ -8576,4 +8576,147 @@ describe('MessageList — turn collapse (DOM)', () => {
       rectSpy.mockRestore();
     }
   });
+
+  it('drops the pagination anchor instead of re-expanding when the user explicitly collapsed the anchored background-round group mid-load', async () => {
+    function makeRound(n: number): Message[] {
+      const startedAt =
+        new Date(2026, 10, 29, 13, 0, 0).getTime() + n * 600_000;
+      const label = `Explicit collapse watch (stage ${n})`;
+      return [
+        {
+          id: `u-drop-bg-${n}`,
+          role: 'system',
+          variant: 'info',
+          source: 'background_notification_turn_started',
+          content: label,
+          timestamp: startedAt,
+          backgroundTurn: {
+            turnId: `u-drop-turn-${n}`,
+            taskId: `bg_udrop_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+          },
+          data: {
+            turnId: `u-drop-turn-${n}`,
+            taskId: `bg_udrop_${n}`,
+            kind: 'shell',
+            label,
+            startedAt,
+            backgroundTask: { status: 'completed' },
+          },
+        },
+        {
+          id: `u-drop-tool-${n}`,
+          role: 'tool_group',
+          tools: [
+            {
+              callId: `u_drop_call_${n}`,
+              toolName: 'run_shell_command',
+              kind: 'execute',
+              status: 'completed',
+              title: label,
+              rawOutput: `Background shell bg_udrop_${n + 1} started (pid 830${n}).`,
+            },
+          ],
+        },
+        asstMsg(`u-drop-asst-${n}`, `Stage ${n}`),
+      ];
+    }
+
+    let scrollTop = 40;
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      value: 1400,
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      value: 600,
+    });
+
+    let resolveLoad!: () => void;
+    const onLoadOlderHistory = vi.fn(
+      () => new Promise<void>((resolve) => (resolveLoad = resolve)),
+    );
+    const initial: Message[] = [
+      ...makeRound(3),
+      ...makeRound(4),
+      ...makeRound(5),
+      ...makeRound(6),
+    ];
+    const c = mount(initial, undefined, {
+      hasOlderHistory: true,
+      onLoadOlderHistory,
+    });
+    const list = c.querySelector(
+      '[data-web-shell-message-list]',
+    ) as HTMLElement;
+    Object.defineProperty(list, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+
+    // 1. Expand the background-round group so msg:u-drop-bg-3 becomes the
+    // topmost msg: anchor row.
+    const foldRow = c.querySelector<HTMLElement>(
+      '[data-background-round-collapse="u-drop-bg-3"]',
+    );
+    expect(foldRow).not.toBeNull();
+    act(() => foldRow!.click());
+    expect(foldRow?.getAttribute('aria-expanded')).toBe('true');
+    expect(c.querySelector('[data-testid="msg-u-drop-bg-3"]')).not.toBeNull();
+
+    // 2. Start older-history load, capturing msg:u-drop-bg-3 as the anchor.
+    scrollTop = 40;
+    await act(async () => {
+      list.dispatchEvent(new Event('scroll'));
+      await Promise.resolve();
+    });
+    expect(onLoadOlderHistory).toHaveBeenCalledTimes(1);
+
+    // 3. While the load is in flight, the user explicitly collapses the group.
+    act(() => {
+      c.querySelector<HTMLElement>(
+        '[data-background-round-collapse="u-drop-bg-3"]',
+      )?.click();
+    });
+    expect(
+      c
+        .querySelector('[data-background-round-collapse="u-drop-bg-3"]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('false');
+
+    // 4. Commit an older page that keeps the same groupId (u-drop-bg-3) and
+    // resolve the load. Vanish recovery must respect the explicit user collapse
+    // and drop the anchor instead of re-expanding or stalling pagination.
+    rerenderMessages(c, [userMsg('u-drop-prompt'), ...initial], {
+      hasOlderHistory: true,
+      onLoadOlderHistory,
+    });
+    await act(async () => {
+      resolveLoad();
+      await Promise.resolve();
+    });
+    await nextFrame();
+    await nextFrame();
+
+    expect(
+      c
+        .querySelector('[data-background-round-collapse="u-drop-bg-3"]')
+        ?.getAttribute('aria-expanded'),
+    ).toBe('false');
+    expect(c.querySelector('[data-testid="msg-u-drop-bg-3"]')).toBeNull();
+
+    // 5. Confirm pagination is not stuck: scrolling back to top triggers a
+    // second older-history load.
+    scrollTop = 0;
+    await act(async () => {
+      list.dispatchEvent(new Event('scroll'));
+      await Promise.resolve();
+    });
+    expect(onLoadOlderHistory).toHaveBeenCalledTimes(2);
+  });
 });
