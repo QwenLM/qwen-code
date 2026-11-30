@@ -1176,6 +1176,11 @@ describe('workspace GitHub PR routes — caching', () => {
   });
 
   describe('GET /workspaces/:workspace/github/prs/resolve', () => {
+    beforeEach(() => {
+      fetchPullRequestByReferenceMock.mockReset();
+      fetchRemoteWebUrlMock.mockReset();
+    });
+
     it('resolves bare numbers (including merged/closed) and #N references', async () => {
       fetchPullRequestByReferenceMock
         .mockResolvedValueOnce({
@@ -1405,14 +1410,19 @@ describe('workspace GitHub PR routes — caching', () => {
       expect(fetchPullRequestByReferenceMock).not.toHaveBeenCalled();
     });
 
-    it('rejects PR URLs on unconfigured hosts (e.g. cloud metadata IP) before spawning gh', async () => {
-      fetchRemoteWebUrlMock.mockResolvedValueOnce(undefined);
+    it('rejects PR URLs on unconfigured hosts or non-default ports before spawning gh', async () => {
+      fetchRemoteWebUrlMock.mockResolvedValue(undefined);
       const app = mount();
-      const res = await request(app)
-        .get('/workspaces/primary/github/prs/resolve')
-        .query({ ref: 'http://169.254.169.254/latest/meta-data/pull/1' });
-      expect(res.status).toBe(400);
-      expect(res.body.code).toBe('invalid_pr_reference');
+      for (const badUrl of [
+        'http://169.254.169.254/latest/meta-data/pull/1',
+        'https://github.com:8443/o/r/pull/42',
+      ]) {
+        const res = await request(app)
+          .get('/workspaces/primary/github/prs/resolve')
+          .query({ ref: badUrl });
+        expect(res.status).toBe(400);
+        expect(res.body.code).toBe('invalid_pr_reference');
+      }
       expect(fetchPullRequestByReferenceMock).not.toHaveBeenCalled();
     });
 
@@ -1423,13 +1433,13 @@ describe('workspace GitHub PR routes — caching', () => {
       try {
         fs.writeFileSync(
           path.join(tmpConfigDir, 'hosts.yml'),
-          'ghe.hosts-file.example:\n    user: alice\nghe.port.example:8443:\n    user: bob\n',
+          'ghe.hosts-file.example:\n    user: alice\n',
         );
         fetchPullRequestByReferenceMock
           .mockResolvedValueOnce({
             status: 'pr',
             number: 11,
-            url: 'https://ghe.env.example/o/r/pull/11',
+            url: 'https://ghe.env.example:8443/o/r/pull/11',
             state: 'open',
           })
           .mockResolvedValueOnce({
@@ -1440,17 +1450,11 @@ describe('workspace GitHub PR routes — caching', () => {
           })
           .mockResolvedValueOnce({
             status: 'pr',
-            number: 14,
-            url: 'https://ghe.port.example:8443/o/r/pull/14',
-            state: 'open',
-          })
-          .mockResolvedValueOnce({
-            status: 'pr',
             number: 13,
             url: 'https://ghe.remote.example/o/r/pull/13',
             state: 'closed',
           });
-        fetchRemoteWebUrlMock.mockResolvedValueOnce(
+        fetchRemoteWebUrlMock.mockResolvedValue(
           'https://ghe.remote.example/o/r',
         );
 
@@ -1458,7 +1462,7 @@ describe('workspace GitHub PR routes — caching', () => {
         registerWorkspaceQualifiedGitHubPrsRoutes(app, {
           workspaceRegistry: registry([
             runtime('primary', '/work/main', true, {
-              GH_HOST: 'ghe.env.example',
+              GH_HOST: 'ghe.env.example:8443',
               GH_CONFIG_DIR: tmpConfigDir,
             }),
           ]),
@@ -1468,7 +1472,7 @@ describe('workspace GitHub PR routes — caching', () => {
 
         const viaEnv = await request(app)
           .get('/workspaces/primary/github/prs/resolve')
-          .query({ ref: 'https://ghe.env.example/o/r/pull/11' });
+          .query({ ref: 'https://ghe.env.example:8443/o/r/pull/11' });
         expect(viaEnv.status).toBe(200);
         expect(viaEnv.body.number).toBe(11);
 
@@ -1478,18 +1482,18 @@ describe('workspace GitHub PR routes — caching', () => {
         expect(viaHostsFile.status).toBe(200);
         expect(viaHostsFile.body.number).toBe(12);
 
-        const viaHostsPort = await request(app)
-          .get('/workspaces/primary/github/prs/resolve')
-          .query({ ref: 'https://ghe.port.example:8443/o/r/pull/14' });
-        expect(viaHostsPort.status).toBe(200);
-        expect(viaHostsPort.body.number).toBe(14);
-
         const viaRemote = await request(app)
           .get('/workspaces/primary/github/prs/resolve')
           .query({ ref: 'https://ghe.remote.example/o/r/pull/13' });
         expect(viaRemote.status).toBe(200);
         expect(viaRemote.body.number).toBe(13);
-        expect(fetchPullRequestByReferenceMock).toHaveBeenCalledTimes(4);
+
+        const wrongPort = await request(app)
+          .get('/workspaces/primary/github/prs/resolve')
+          .query({ ref: 'https://ghe.env.example:9999/o/r/pull/11' });
+        expect(wrongPort.status).toBe(400);
+        expect(wrongPort.body.code).toBe('invalid_pr_reference');
+        expect(fetchPullRequestByReferenceMock).toHaveBeenCalledTimes(3);
       } finally {
         fs.rmSync(tmpConfigDir, { recursive: true, force: true });
       }

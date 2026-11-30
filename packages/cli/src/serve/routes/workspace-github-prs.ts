@@ -39,7 +39,7 @@ const debugLogger = createDebugLogger('GITHUB_PRS');
 
 type ParsedResolvePrReference =
   | { kind: 'number'; value: string }
-  | { kind: 'url'; value: string; hostname: string; host: string };
+  | { kind: 'url'; value: string; host: string };
 
 function parseResolvePrReference(
   rawRef: unknown,
@@ -61,12 +61,8 @@ function parseResolvePrReference(
     const canonical = pullRequestViewUrl(trimmed);
     if (!canonical || !isValidSessionPrUrl(canonical)) return undefined;
     try {
-      const parsed = new URL(canonical);
-      const hostname = normalizeWatchHost(parsed.hostname);
-      const host = normalizeWatchHost(parsed.host);
-      return hostname
-        ? { kind: 'url', value: canonical, hostname, host }
-        : undefined;
+      const host = normalizeWatchHost(new URL(canonical).host);
+      return host ? { kind: 'url', value: canonical, host } : undefined;
     } catch {
       return undefined;
     }
@@ -81,33 +77,29 @@ function normalizeConfiguredHost(raw: string): string | undefined {
     const withScheme = /^https?:\/\//i.test(trimmed)
       ? trimmed
       : `https://${trimmed}`;
-    return normalizeWatchHost(new URL(withScheme).hostname);
+    return normalizeWatchHost(new URL(withScheme).host);
   } catch {
     return undefined;
   }
 }
 
 async function isAllowedResolvePrHost(
-  hostname: string,
   host: string,
   cwd: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
 ): Promise<boolean> {
-  if (hostname === 'github.com') return true;
+  if (host === 'github.com') return true;
   const ghHost =
     typeof env?.['GH_HOST'] === 'string'
       ? normalizeConfiguredHost(env['GH_HOST'])
       : undefined;
-  if (ghHost && ghHost === hostname) return true;
-  if (env) {
-    const configured = readGhConfiguredHosts(env);
-    if (configured.has(hostname) || configured.has(host)) return true;
-  }
+  if (ghHost && ghHost === host) return true;
+  if (env && readGhConfiguredHosts(env).has(host)) return true;
   try {
     const remoteWebUrl = await fetchRemoteWebUrl(cwd, env);
     if (remoteWebUrl) {
-      const remoteHost = normalizeWatchHost(new URL(remoteWebUrl).hostname);
-      if (remoteHost === hostname) return true;
+      const remoteHost = normalizeWatchHost(new URL(remoteWebUrl).host);
+      if (remoteHost === host) return true;
     }
   } catch {
     // Unparseable or missing remote falls through to fail-closed refusal.
@@ -345,7 +337,6 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
 
     if (validatedRef.kind === 'url') {
       const hostAllowed = await isAllowedResolvePrHost(
-        validatedRef.hostname,
         validatedRef.host,
         cwd,
         runtime.env.effectiveEnv,
