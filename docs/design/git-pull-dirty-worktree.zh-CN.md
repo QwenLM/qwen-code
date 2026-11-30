@@ -64,14 +64,20 @@ stash 条目按归属与 SHA 识别，绝不按位置：push 前后各取一次�
 对比，选中的是 subject 以 auto-stash 标签加每请求 nonce 结尾的新条目
 ——因此即使本请求自己的 push 是空操作，也绝不会认领并发请求的条目；
 多候选时 fail closed（期间落地的终端 push 排在它上面、原样不动；若
-那次重新列表失败，拒绝消息按带标签的 subject 点名条目）；恢复是
-`git stash apply <sha>`；drop 点名紧挨着它之前解析出的槽位，然后核对
+那次重新列表失败，拒绝消息按带标签的 subject 点名条目）。恢复成功后，drop 点名紧挨着它之前解析出的槽位，然后核对
 git 报告为已 drop 的 SHA——git 没有按身份寻址的 drop——若槽位在其间
 移动了，另一个条目会被 `git stash store` 回去，我们的条目报告为保留；
 万一连那次 store 也失败，被挤位条目的 SHA 与把它找回的命令都在 output
 里。每条关于保留条目的提示都携带其 SHA。store 回去的条目落在栈顶而不是
 旧槽位——位置不是这里任何身份的一部分，output 会说明发生了什么——
 因此依赖 `git stash pop` 顺序的终端应先读 `git stash list`。
+
+恢复命令 `git -c apply.whitespace=nowarn stash apply --index <sha>` 分别还原暂存区与工作树。
+空白设置仅对这次命令生效，即使仓库设置了 `apply.whitespace=fix`，也会保留原始暂存字节。
+上游即使只改了暂存补丁上下文中的相邻行，Git 也可能在写入冲突标记之前拒绝恢复暂存区。
+若 pull 已成功，响应会包含 `stashRestoreConflict: true` 和 `stashSha`，并保留 stash 条目供手动恢复。
+省略 `--index` 重试会丢失已暂存与未暂存修改的区别，因此不会自动重试。
+可用 `git show '<sha>^2:<path>'` 读取文件原先暂存的内容。
 
 裸 pull——不带选项——执行与以往完全相同的 git 调用；它的 `output`
 现在与其他响应一样做路径脱敏。共享的路由分类器还匹配
@@ -88,7 +94,7 @@ git 报告为已 drop 的 SHA——git 没有按身份寻址的 drop——若槽
 
 这些是功能的边界；每一条都是决定，不是遗漏：
 
-- **尊重环境 git 配置，不覆盖。** pull 就是终端执行的那条 `git pull`，
+- **拉取操作遵循环境 git 配置。** pull 就是终端执行的那条 `git pull`，
   因此 `pull.rebase`、`pull.ff`、`merge.ff`、autostash 与签名设置完全
   按终端里的方式生效。策略让分叉的裸 pull 致命的主机，在这里得到同样
   的致命结果（已恢复，作为 `pull_failed`），附 git 自己的提示。
