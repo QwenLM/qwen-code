@@ -21,6 +21,7 @@ export const DASHSCOPE_REGIONAL_HOSTS: readonly string[] = [
   'dashscope.aliyuncs.com',
   'dashscope-intl.aliyuncs.com',
   'dashscope-us.aliyuncs.com',
+  'cn-hongkong.dashscope.aliyuncs.com',
 ];
 
 /**

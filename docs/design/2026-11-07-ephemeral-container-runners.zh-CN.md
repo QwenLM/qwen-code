@@ -280,7 +280,7 @@ checkout 前两步——先恢复工作区属主，再删除 `.git` 让 checkout
 
 Web-shell Visuals capture 刻意保留所有 PR（含同仓 PR）都进池。它的 capture 任务
 被自身测试和上文决策钉在这个行为上，而且它正是出网暴露面已被接受的那条泳道，
-因此不纳入本次改动。
+因此不纳入本次改动。（已于 2026-11-29 推翻，见下文更新。）
 
 池自身容量同时从十五槽位提到每台二十槽位（hz4、hz5），这属于宿主机配置而非
 workflow 改动。扩缩容要付一个排空窗口：第一次尝试同时排空两台，池空了约二十五
@@ -295,6 +295,68 @@ Linux 单测泳道的宿主机 load 门禁做了采样，没有一次触发，�
 `self-hosted` 和这个专用标签，不注册通用 Linux、ARM64 标签，避免其他宽泛
 ARM64 选择器将无关任务送入本池。完整 PR CI 在新镜像上仍需验证。
 已记录的宿主机、网络和 runner 授权限制仍待解决，更换标签不会消除它们。
+
+2026-11-29 更新：上文对 Visuals 的排除被推翻——capture 现在采用与 managed 泳道
+相同的受信 PR 拆分。触发原因是池已死，而不是新的容量偏好。
+`MAINTAINER_ECS_RUNNER_DISABLED` 于 2026-11-24T07:26:20Z 被设为 `false`，而
+`ecs-qwen-ephemeral` 当前注册 runner 数为零（实时查询全仓 196 个在线 runner，
+无一携带该标签）。从该次翻转到本次改动之间的每一次 capture 都永久排队：354 次
+运行、零次成功，其中 282 次是被下一次 push 的 `cancel-in-progress` 取消的。最后一次
+绿色 capture（run 45346315830，创建于 07:13:23Z，早于翻转十三分钟）跑在
+`ubuntu-latest` 上——这条泳道一直靠托管回退活着，所以关掉开关就把它送到了一个
+没有任何 runner 声明的标签上。
+
+受信 PR——head 位于本仓库，或作者关联为 OWNER/MEMBER/COLLABORATOR——现在进入
+常驻 `ecs-qwen` 机群；不可信 fork PR 仍走 `ecs-qwen-ephemeral`，不变。两条分支
+保持同一条无凭据边界（`contents: read`，除事件 token 外无任何 secret），因此这
+是容量拆分，不是放大的信任边界。它**不**修复 fork 分支：池为空时 fork capture
+仍然排队，`ci.yml` 的 `pr_test_runner`、managed-host 与 managed-loop 的 fork
+分支同样如此。恢复池仍是 #16514 下的独立工作。机群级 kill-switch 在这里也不是
+可用手段——它会把其余所有 ECS 泳道一并赶回托管。
+
+加入常驻机群带来三件事：
+
+- 上限**不**按信任拆分，这点与 managed-host 不同。只有池镜像烘焙了 Chromium 并
+  设置 `PLAYWRIGHT_BROWSERS_PATH`，因此机群渲染可能要在同样的两遍渲染之外，额外
+  付池所跳过的浏览器下载。两条自托管分支都保持 90、托管保持 45；首轮机群运行
+  印证了这个定价（实测见下）。
+- capture 继承机群的工作区复用，因此采用标准的 checkout 前两步并登记进
+  checkout 矩阵。新增该行暴露了共享守卫的一个缺口：它只钉住 heal 步骤的
+  **名字**、没钉它的 `if`，因此一个门控在 `github-hosted` 上的 heal——在它为之
+  存在的机群上永不执行——能让每一行都保持绿色。守卫现在也钉住门控，这同时覆盖
+  managed 与 tui-parity 各行。
+- `RUNNER_TEMP` 同样跨 job 存活，而两遍渲染都写在它下面的**固定**路径
+  （`web-shell-visuals/`、`web-shell-before/`）。修复 `$GITHUB_WORKSPACE` 覆盖不到
+  它们。若不清理，落到上一轮 capture 用过的 runner 上的这次 capture，会把本 head
+  与那一轮的基线做 diff，并把那一轮的截图、GIF 与录屏当作本 PR 的预览上传：after
+  步是 `continue-on-error`，before 步在 merge-base 解析或 base checkout/install
+  失败时被跳过，而 compose 步没有 `if:`，因此下游没有任何一环会拒绝继承来的产物
+  集。这条泳道现在在两遍渲染之前无条件清理这两个目录——`serve-ab.yml` 早已因同样
+  理由采用同一形状。改动前它跑的两条分支都没有这种暴露面（全新容器、全新虚拟机），
+  这正是此前不存在清理步的原因。路由套件从 capture 自己的
+  `WEB_SHELL_VISUALS_OUTPUT_DIR` 推导目录集合，而不是写死一对名字，因此改名或新增
+  产物目录都逃不过这条清理。
+
+字体度量仍未验收，与此前完全一致——本次路由既没有修好它，也没有让它更糟。池自身
+的宿主机同样是 ARM64，所以 aarch64 渲染对这条泳道并不新鲜；常驻机群的 runner
+也同时声明 `X64` 与 `ARM64`（杭州 ecs.g8y 宿主机是 aarch64），因此按 `x64` 标签
+调度在那里同样会落到 aarch64。机群并非没有字体——
+`install-qwen-font-baseline.sh` 会预置 DejaVu，ci.yml 也在运行时校验它——但无论
+是它还是这条泳道尽力而为的 apt 步骤，都不构成与托管渲染的逐像素一致，而 apt
+步骤仍可能退化成回退字体、任务保持绿色。
+
+首轮机群实测——run 46266832914、job 141358577155，落在 `ecs-qwen-hz9-17`，正是
+本次改动在自己身上触发的那一轮：从 run 创建到拿到 runner 用 4 秒，而 11-24 以来
+每一轮都是无界排队。`Install Playwright Chromium` 只花 9 秒，因为该 runner 的
+`~/.cache/ms-playwright` 已经是热的：机群没有烘焙 Chromium，其 provisioning 也
+没有任何地方设置 `PLAYWRIGHT_BROWSERS_PATH`，因此该步走 `else` 分支，
+`playwright install --with-deps chromium` 发现所需文件均已在位。所以那次下载只在
+所需 revision 缺失时才付——从未渲染过的 runner，或 Playwright 版本升级后的任何
+runner——而不是每次机群 capture 都要付。head 安装 17m34s、after
+渲染 13m34s、base 安装 15m20s、base 渲染 12m28s：整个任务以 `success` 结束，耗时
+61m31s（13:19:26Z–14:20:57Z），是这条泳道自 2026-11-24 以来第一次完整 capture。
+这远超托管的 45 分钟上限，因此按信任拆分上限会把这一轮本身取消掉；90 在两条分支
+上都保留，按实测形态还有 28m29s 余量。
 
 ## 依据
 
