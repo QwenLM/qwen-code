@@ -2881,11 +2881,14 @@ or contract version too.
   Playwright Chromium (when `QWEN_VERIFY_CHROMIUM=1`) and, when the PR diff
   touches `packages/web-shell/`, path-gated Linux Playwright WebKit when
   `QWEN_VERIFY_WEBKIT=1` is exported (sharing `PLAYWRIGHT_BROWSERS_PATH`).
-  If `QWEN_VERIFY_WEBKIT` is unset on a Web Shell PR, do not install WebKit
-  in the lane container yourself and record WebKit under _Not covered_.
-  Neither the CI container nor the standard local Docker recipe carries an
-  iOS Simulator or Safari. Never credit jsdom unit tests, Desktop Chromium,
-  or Linux Playwright WebKit (`devices['iPhone 13']`) as real iOS Safari verification. Even when Linux
+  If `QWEN_VERIFY_WEBKIT` is unset on a PR whose diff touches
+  `packages/web-shell/`, do not install WebKit in the lane container
+  yourself and record WebKit under _Not covered_ (diffs touching only
+  `packages/cli/src/serve/` are intentionally outside the
+  `packages/web-shell/` WebKit path gate). Neither the CI container nor the
+  standard local Docker recipe carries an iOS Simulator or Safari. Never
+  credit jsdom unit tests, Desktop Chromium, or Linux Playwright WebKit
+  (`devices['iPhone 13']`) as real iOS Safari verification. Even when Linux
   Playwright WebKit runs locally or in PR CI, it exercises a current Linux
   WebKit port (useful for engine-level CSS, DOM, JS, and event differences
   such as IME `compositionend`/Enter ordering, button focus, or script-error
@@ -2913,11 +2916,12 @@ or contract version too.
   Chrome only; and full `web-shell-browser-regression`
   (`.github/workflows/e2e.yml`) runs only on `schedule` /
   `workflow_dispatch`, never on PRs. Report _lane never ran_ or the exact
-  `*.mobile.spec.ts` + `@smoke` gap when untriggered or uncovered. For local
-  Playwright WebKit and macOS Xcode iOS Simulator (`xcrun simctl`) setup,
-  container-to-loopback isolation, and cross-arm Service Worker / storage
-  hygiene, read `references/ios-browser.md` (alongside this `SKILL.md`)
-  before running.
+  `*.mobile.spec.ts` + `@smoke` gap when untriggered or uncovered. When
+  running locally with Playwright WebKit or macOS Xcode iOS Simulator
+  (`xcrun simctl`), read `references/ios-browser.md` (alongside this
+  `SKILL.md`) for container-to-loopback isolation and cross-arm Service
+  Worker / storage hygiene (skip it in the Linux CI container, which has no
+  Xcode Simulator).
 - **Native Android (`packages/mobile-shell/`)** and changes to the
   daemon-served Web Shell it renders (`packages/web-shell/` and the serve
   routes it calls): read

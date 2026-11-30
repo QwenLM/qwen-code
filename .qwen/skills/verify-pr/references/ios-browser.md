@@ -45,7 +45,9 @@ _Not covered_ and set the verdict to `inconclusive`, never `merge-ready`.
   `QWEN_SERVER_TOKEN` (or `--token`) and `--no-open`:
 
   ```bash
-  # Inside the credential-free container (build both web-shell and cli first):
+  # Inside the credential-free container (build workspace packages first):
+  mkdir -p /tmp/verify-home /tmp/verify-workspace /tmp/verify-conversations
+  HOME=/tmp/verify-home \
   QWEN_HOME=/tmp/verify-home \
   QWEN_SERVER_TOKEN="<disposable-token>" \
     node packages/cli/dist/index.js serve \
@@ -79,19 +81,32 @@ engine-level WebKit checks directly:
 npm run test:e2e --workspace=packages/web-shell -- --project=mobile-webkit
 ```
 
-If `QWEN_VERIFY_WEBKIT` is unset in the CI `verify` container on a Web Shell
-PR, the lane's best-effort WebKit install failed — do not install WebKit
-inside the CI lane container yourself, and put WebKit under _Not covered_.
-In a **local** Docker container (or local dev checkout under the isolation
-rules above), install WebKit and its Linux dependencies first:
+If `QWEN_VERIFY_WEBKIT` is unset in the CI `verify` container on a PR
+touching `packages/web-shell/`, the lane's best-effort WebKit install failed
+— do not install WebKit inside the CI lane container yourself, and put
+WebKit under _Not covered_. (Diffs touching only `packages/cli/src/serve/`
+are intentionally outside the `packages/web-shell/` WebKit path gate.)
+
+In a **local** Docker container (`SKILL.md` starts the container with
+`--user "$(id -u):$(id -g)"` on `node:22-bookworm`, which has no `sudo` and
+no root password), `playwright install --with-deps webkit` fails when run as
+the round uid because apt requires root. Split system library installation
+from the unprivileged browser download — and run the root `npx` step from
+`/tmp`, never `/work`, so a PR-controlled `.npmrc` cannot redirect root
+`npx`:
 
 ```bash
-node node_modules/playwright/cli.js install --with-deps webkit
-# If pnpm resolved a nested playwright under @playwright/test, install its browser too:
-nested_cli='node_modules/@playwright/test/node_modules/playwright/cli.js'
-[ -f "$nested_cli" ] && node "$nested_cli" install webkit
+# Host side (root inside the running container; cd /tmp avoids PR .npmrc):
+docker exec --user 0 "<container>" bash -lc 'cd /tmp && npx --yes playwright install-deps webkit'
+# Inside the container as the unprivileged round uid (no --with-deps):
+PW_WEBKIT_CLI="$(node -p "require('path').join(require('path').dirname(require.resolve('playwright/package.json', { paths: [require('path').dirname(require.resolve('@playwright/test/package.json', { paths: ['./packages/web-shell'] }))] })), 'cli.js')")"
+node "$PW_WEBKIT_CLI" install webkit
 npm run test:e2e --workspace=packages/web-shell -- --project=mobile-webkit
 ```
+
+If you cannot run `docker exec --user 0` from the host side and the local
+container image does not bake WebKit's system libraries, Path 1 is
+unavailable — record WebKit under _Not covered_.
 
 Watch out for two real config traps before crediting a green run:
 
@@ -104,12 +119,15 @@ Watch out for two real config traps before crediting a green run:
    outside that intersection, run a focused Playwright script using
    `webkit.launch()` + `devices['iPhone 13']` directly against both arms.
 2. **`navigator.maxTouchPoints === 0` on stock Playwright WebKit iPhone
-   profiles.** `packages/web-shell/client/hooks/useIsTouchComposer.ts` notes
-   that Playwright's stock WebKit iPhone profile matches
-   `(pointer: coarse)` / `(hover: none)` while reporting zero touch points.
-   Verify your probe actually exercises the intended touch/composer branch
-   rather than assuming `devices['iPhone 13']` matches real iOS feature
-   detection in every hook.
+   profiles.** `packages/web-shell/client/hooks/useIsTouchComposer.ts`
+   deliberately omits a `navigator.maxTouchPoints` check (relying on
+   `(hover: none) and (pointer: coarse)` alone) specifically because
+   Playwright's stock WebKit iPhone profiles match the media query while
+   reporting zero touch points. The touch composer itself therefore still
+   activates under `devices['iPhone 13']`, but any other hook or PR code
+   reading `navigator.maxTouchPoints` will see `0` instead of real iOS
+   feature detection — verify your probe actually exercises the intended
+   branch.
 
 ## Path 2 — macOS Xcode iOS Simulator + Mobile Safari (`xcrun simctl`)
 
@@ -200,10 +218,15 @@ Match probes to the areas the PR actually modifies:
   keyboard. Verify session switches, modal closes, and explicit taps behave
   as intended.
 - **`< 16px` input focus auto-zoom**:
-  `packages/web-shell/client/styles/standalone.css`
-  (`@supports (-webkit-touch-callout: none)`) and `ChatEditor.module.css`
-  enforce `16px` on editable controls to prevent iOS Safari page zoom.
-  Verify `window.visualViewport.scale` remains `1` after tapping inputs.
+  `packages/web-shell/client/styles/globals.css` (the unlayered
+  `@supports (-webkit-touch-callout: none)` +
+  `@media (hover: none) and (pointer: coarse)` block applying
+  `font-size: 16px` under `[data-web-shell-root]` /
+  `[data-web-shell-portal-root]`, since dialogs can portal outside the app
+  root and embedded shells do not load `standalone.css`) and
+  `ChatEditor.module.css` (`.mobileTextarea`) enforce `16px` on editable
+  controls to prevent iOS Safari page zoom. Verify
+  `window.visualViewport.scale` remains `1` after tapping inputs.
 - **Safe areas & `100dvh`**: check notched / Dynamic Island devices
   (`env(safe-area-inset-top/bottom/left/right)` with `viewport-fit=cover`)
   in both portrait and landscape, and verify `100dvh` layouts while
