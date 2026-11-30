@@ -2686,7 +2686,6 @@ export interface DerivedApprovalModeConfigHandle {
 export interface DerivedAgentConfigOptions {
   customIgnoreFiles?: string[];
   getPlanFilePath?: Config['getPlanFilePath'];
-  worktreeScoped?: boolean;
 }
 
 export interface DerivedAgentConfigHandle {
@@ -2826,9 +2825,8 @@ export function deriveAgentConfig(
     getWorkingDir: () => workingDirectory,
     getProjectRoot: () => workingDirectory,
     getPlanFilePath: options.getPlanFilePath,
-    ...(options.worktreeScoped && {
-      requiresAgentToolSettlement: () => true,
-    }),
+    // The in-process agent can dequeue another message as soon as a round ends.
+    requiresAgentToolSettlement: () => true,
     getFileService: () => fileService,
     getWorkspaceContext: () => workspaceContext,
   });
@@ -11218,7 +11216,7 @@ export class Config {
     });
   }
 
-  /** A worktree owner uses agent completion to decide when it can act on the tree. */
+  /** Whether the caller needs tool settlement before it reuses the agent or workspace. */
   requiresAgentToolSettlement(): boolean {
     return false;
   }

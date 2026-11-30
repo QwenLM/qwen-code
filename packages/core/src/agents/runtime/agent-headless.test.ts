@@ -25,6 +25,7 @@ import {
 import {
   ApprovalMode,
   Config,
+  deriveAgentConfig,
   deriveApprovalModeConfig,
   deriveConfig,
   deriveWorktreeConfig,
@@ -66,6 +67,7 @@ import type {
 } from './agent-types.js';
 import { AgentTerminateMode } from './agent-types.js';
 import { AgentCore } from './agent-core.js';
+import { AgentInteractive } from './agent-interactive.js';
 import { runAgentLoop } from '../../core/agent-loop.js';
 import { beginRetryWait } from '../../utils/retry-wait.js';
 import {
@@ -509,6 +511,7 @@ describe('subagent.ts', () => {
         () =>
           ({
             sendMessageStream: mockSendMessageStream,
+            enableManualPlanExitNotices: vi.fn(),
             setLastPromptTokenCount: vi.fn(),
             getHistoryToolCallFingerprints: mockGetHistoryToolCallFingerprints,
           }) as unknown as LlmChat,
@@ -3006,6 +3009,96 @@ describe('subagent.ts', () => {
       };
       const writeCall = (id: string, args: Record<string, unknown>) =>
         callsChunk([call(WriteFileTool.Name, args, id)]);
+
+      it('keeps an interactive follow-up queued until a cancelled write finishes', async () => {
+        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
+        vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
+        const { config, toolConfig } = await setupWriteFile();
+        const directory = await mkdtemp(path.resolve('.agent-write-'));
+        const filePath = path.join(directory, 'pending.txt');
+        const runtime = deriveApprovalModeConfig(config, ApprovalMode.YOLO);
+        const agentConfig = deriveAgentConfig(
+          runtime.config,
+          path.resolve(config.getTargetDir()),
+        ).config;
+        const scope = await createAgent(agentConfig, { tools: toolConfig });
+        const agent = new AgentInteractive(
+          {
+            agentId: 'writer',
+            agentName: 'writer',
+            initialTask: 'write the file',
+          },
+          scope.getCore(),
+        );
+        let startWrite!: () => void;
+        const writeStarted = new Promise<void>((resolve) => {
+          startWrite = resolve;
+        });
+        let releaseWrite!: () => void;
+        const writePending = new Promise<void>((resolve) => {
+          releaseWrite = resolve;
+        });
+        let finishWrite!: () => void;
+        const writeDone = new Promise<void>((resolve) => {
+          finishWrite = resolve;
+        });
+        const fileSystem = config.getFileSystemService();
+        const writeTextFile = fileSystem.writeTextFile.bind(fileSystem);
+        vi.spyOn(fileSystem, 'writeTextFile').mockImplementation(
+          async (request) => {
+            startWrite();
+            await writePending;
+            try {
+              return await writeTextFile(request);
+            } finally {
+              finishWrite();
+            }
+          },
+        );
+        let contentsAtFollowUp: string | undefined;
+        mockSendMessageStream
+          .mockResolvedValueOnce(
+            streamOf(
+              writeCall('pending-write', {
+                file_path: filePath,
+                content: 'written',
+              }),
+            ),
+          )
+          .mockImplementationOnce(async () => {
+            contentsAtFollowUp = await readFile(filePath, 'utf8').catch(
+              () => undefined,
+            );
+            return streamOf(partsChunk([{ text: 'done' }], 'STOP'));
+          });
+        try {
+          await agent.start(new ContextState());
+          await Promise.race([writeStarted, agent.waitForCompletion()]);
+          expect(agent.getLastRoundError()).toBeUndefined();
+          expect(fileSystem.writeTextFile).toHaveBeenCalledOnce();
+          vi.useFakeTimers();
+          agent.enqueueMessage('inspect the file');
+          agent.cancelCurrentRound();
+          expect(agent.getMessages()).toContainEqual(
+            expect.objectContaining({ content: 'Agent round cancelled.' }),
+          );
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(mockSendMessageStream).toHaveBeenCalledTimes(1);
+          releaseWrite();
+          await agent.waitForCompletion();
+          expect(contentsAtFollowUp).toBe('written');
+        } finally {
+          releaseWrite();
+          vi.useRealTimers();
+          if (vi.mocked(fileSystem.writeTextFile).mock.calls.length > 0) {
+            await writeDone;
+          }
+          await agent.waitForCompletion();
+          vi.unstubAllEnvs();
+          runtime.cleanup();
+          await rm(directory, { recursive: true, force: true });
+        }
+      });
 
       it.each([false, true])(
         'waits for a cancelled write past the kernel cap only with a worktree owner (%s)',

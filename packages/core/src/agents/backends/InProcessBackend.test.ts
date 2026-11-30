@@ -12,7 +12,6 @@ import { AgentCore } from '../runtime/agent-core.js';
 import { getTeammateContext } from '../team/identity.js';
 import { createContentGenerator } from '../../core/contentGenerator.js';
 import { ApprovalMode, Config } from '../../config/config.js';
-import { GitWorktreeService } from '../../services/gitWorktreeService.js';
 import { hasRebuiltToolRegistry } from '../../tools/agent/agent.js';
 import { join } from 'node:path';
 import { modelText, userText } from '../../test-utils/model-fixtures.js';
@@ -578,6 +577,7 @@ describe('InProcessBackend', () => {
     const agentContext = lastCoreCall(true).runtimeContext as unknown as Config;
     expect(agentContext.getWorkingDir()).toBe(agentCwd);
     expect(agentContext.getTargetDir()).toBe(agentCwd);
+    expect(agentContext.requiresAgentToolSettlement()).toBe(true);
     expect(agentContext.getToolRegistry()).toBeDefined();
 
     // This config is LONG-LIVED (the agent keeps it), so it must NOT carry the
@@ -589,24 +589,6 @@ describe('InProcessBackend', () => {
     // Pinned HERE, at the call site: the helper's own tests pass explicit
     // options, and dropping `{ markRebuilt: false }` left every suite green.
     expect(hasRebuiltToolRegistry(agentContext)).toBe(false);
-  });
-
-  it('requires tool settlement for an agent in a linked worktree', async () => {
-    const linkedWorktree = vi
-      .spyOn(GitWorktreeService.prototype, 'isLinkedWorktree')
-      .mockResolvedValueOnce(true);
-    try {
-      await backendOn(createMockConfig(), {
-        ...createSpawnConfig('agent-1'),
-        cwd: '/worktree/agent-1',
-      });
-      const { runtimeContext } = lastCoreCall(true);
-      expect(
-        (runtimeContext as unknown as Config).requiresAgentToolSettlement(),
-      ).toBe(true);
-    } finally {
-      linkedWorktree.mockRestore();
-    }
   });
 
   it('uses a per-agent approval mode without mutating the parent config', async () => {

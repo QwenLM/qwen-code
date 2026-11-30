@@ -22,7 +22,6 @@ import {
   type DerivedApprovalModeConfigHooks,
 } from '../../config/config.js';
 import { Storage } from '../../config/storage.js';
-import { GitWorktreeService } from '../../services/gitWorktreeService.js';
 import { type ContentGenerator } from '../../core/contentGenerator.js';
 import type { RuntimeContentGeneratorView } from '../runtime/agent-context.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
@@ -597,7 +596,6 @@ async function createPerAgentConfig(
   );
   const handle = deriveAgentConfig(approvalHandle.config, cwd, {
     customIgnoreFiles: base.getFileFilteringOptions().customIgnoreFiles,
-    worktreeScoped: await new GitWorktreeService(cwd).isLinkedWorktree(),
     getPlanFilePath: () => {
       const sessionId = Storage.sanitizePlanSessionId(base.getSessionId());
       const scopedAgentId = Storage.sanitizePlanSessionId(agentId);
