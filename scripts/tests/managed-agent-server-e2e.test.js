@@ -2893,6 +2893,10 @@ describe('managed-agent-server e2e runner', () => {
       'only orphaned Runtime takeover modes must require Linux',
     ).not.toBeNull();
     expect(
+      source,
+      'long-answer failover must not silently skip durable registration off Linux',
+    ).toMatch(/if \(bigOutput && process\.platform !== 'linux'\)/);
+    expect(
       source.match(
         /QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY:\s*'false'/g,
       ),
@@ -2916,6 +2920,13 @@ describe('managed-agent-server e2e runner', () => {
       source,
       'durable failover must preserve the Runtime worker during Broker replacement',
     ).toMatch(/durableLocalProcess\s*\?\s*crashProcess\(spring\.child,/);
+    expect(
+      source.match(/firstRuntimeHeartbeat = runtimeSessionHeartbeat\(/g),
+    ).not.toBeNull();
+    expect(source).toContain(
+      'Replacement provisioned a new Runtime worker instead of adopting the survivor',
+    );
+    expect(source).toContain('adoptedOriginalWorker: true');
   });
 
   // The frozen control-plane arm proves #12952 Q2's binding half only if the

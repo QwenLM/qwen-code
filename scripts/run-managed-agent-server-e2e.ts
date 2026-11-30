@@ -282,9 +282,11 @@ const durableFailover =
   bigOutput;
 const runtimeTakeover = inflightFailover || continuationFailover;
 const workspaceTurns = runtimeTakeover || bigOutput;
-// Long-answer failover replaces the Broker with the Workspace binding still
-// persisted. Its local-process provisioner registers the worker through the
-// Linux host/boot identity, so the mode cannot start off Linux.
+if (bigOutput && process.platform !== 'linux') {
+  throw new Error(
+    '--big-output requires Linux: its durable local-process registration uses the Linux host/boot identity, so off Linux the scenario cannot exercise the adoption path. Run it in the Hosted failover E2E job or a Linux container.',
+  );
+}
 const durableLocalProcess =
   (bigOutput || runtimeTakeover) && process.platform === 'linux';
 const registerStorage = process.env['QWEN_E2E_REGISTER_STORAGE'] === '1';
@@ -4509,6 +4511,16 @@ try {
         );
       }
       if (bigOutput) {
+        originalRuntimeSessionId = runMysql(
+          mysqlPort,
+          `SELECT runtime_session_id FROM qwen_managed_agent.ma_runtime_session WHERE ${sessionFilter} AND harness_session_id=${sqlString(session.id)}`,
+        );
+        if (!originalRuntimeSessionId) {
+          throw new Error('First long-answer Turn left no Runtime binding');
+        }
+        firstRuntimeHeartbeat = runtimeSessionHeartbeat(
+          originalRuntimeSessionId,
+        );
         const modelRequests = fake?.requests.filter(
           ({ body }) => body['stream'] === true,
         );
@@ -7352,6 +7364,18 @@ try {
       }
 
       if (bigOutput) {
+        const recoveredHeartbeat = runtimeSessionHeartbeat(
+          originalRuntimeSessionId!,
+        );
+        if (
+          firstRuntimeHeartbeat === undefined ||
+          (recoveredHeartbeat[1] <= firstRuntimeHeartbeat[1] &&
+            recoveredHeartbeat[0] <= firstRuntimeHeartbeat[0])
+        ) {
+          throw new Error(
+            'Replacement provisioned a new Runtime worker instead of adopting the survivor',
+          );
+        }
         assertPublicAnswer(secondTurn.events, failoverSecondResponse);
         assertStoredAnswer(
           mysqlPort,
@@ -7430,6 +7454,7 @@ try {
                 expectedUtf8Bytes: Buffer.byteLength(failoverFirstResponse),
                 shortControlCharacters: failoverSecondResponse.length,
                 fullTextPreserved: true,
+                adoptedOriginalWorker: true,
               }
             : {}),
           restoredFirstTurnContext: true,
