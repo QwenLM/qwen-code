@@ -22607,6 +22607,7 @@ export function App({
           }
           if (
             cmd === 'pr' &&
+            Boolean(connectionRef.current.sessionId) &&
             canRunDirectPrCommand({
               sessionContextKind: effectiveSessionContext?.kind,
               workspaceCwd:
@@ -22622,7 +22623,6 @@ export function App({
               pushToast('error', t('prCommand.attachmentsUnsupported'));
               return false;
             }
-            if (!requireActiveSessionForLocalCommand()) return false;
             const targetSessionId = connectionRef.current.sessionId;
             const targetWorkspaceCwd =
               connectionRef.current.workspaceCwd ?? gitDiffWorkspaceCwd;
@@ -22660,13 +22660,6 @@ export function App({
                   );
                 }
                 if (!owner.isCurrent()) return;
-                if (result.boundPrs) {
-                  setCurrentSessionSummary((prev) =>
-                    prev && prev.sessionId === targetSessionId
-                      ? { ...prev, prs: result.boundPrs }
-                      : prev,
-                  );
-                }
                 settled = true;
                 dispatchReadOnlyStatus(
                   result.message,

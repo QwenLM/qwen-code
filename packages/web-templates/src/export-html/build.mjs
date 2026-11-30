@@ -90,11 +90,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // point EN/ZH-CN catalog entries (#18607) brings the merged tree from its
 // 2,159,198-byte base build to 2,165,146 bytes (+5,948 bytes; component CSS
 // unchanged at 1,911,270 bytes). Adding the direct Web Shell /pr command
-// EN/ZH-CN catalog entries brings the merged tree (on main ce306fc3c7f) to
-// 2,167,291 bytes; none of the new command module reaches the document entry
-// and the forbidden-input guard passes. Retain the house warning and
-// hard-ceiling margins of 713 and 1,713 bytes (2,168,004 / 2,169,004).
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_167_291;
+// EN/ZH-CN catalog entries merged with current origin/main brings the merged
+// tree to 2,168,331 bytes; none of the new command module reaches the document
+// entry and the forbidden-input guard passes. Retain the house warning and
+// hard-ceiling margins of 713 and 1,713 bytes (2,169,044 / 2,170,044).
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_168_331;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
@@ -228,8 +228,8 @@ const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // growth is warned. The identity placeholder can change byte length when it
 // is replaced, so the budget measures the actual injected asset below,
 // including the metadata checks: 2,155,023 bytes with ChatSurface merged.
-// The latest measured merged tree re-tracks this ceiling to 2,169,004,
-// which is 1,713 bytes above its 2,167,291-byte measurement, and stays coupled
+// The latest measured merged tree re-tracks this ceiling to 2,170,044,
+// which is 1,713 bytes above its 2,168,331-byte measurement, and stays coupled
 // to the warning threshold instead of becoming an independent literal.
 const MAX_DOCUMENT_RUNTIME_BYTES = DOCUMENT_RUNTIME_WARNING_BYTES + 1_000;
 

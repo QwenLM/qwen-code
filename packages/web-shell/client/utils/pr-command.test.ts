@@ -33,9 +33,12 @@ function makeCapabilities(features: string[]): DaemonCapabilities {
 }
 
 describe('isBuiltinPrCommand & canRunDirectPrCommand', () => {
-  it('returns true when commands are absent or pr is a builtin-command', () => {
-    expect(isBuiltinPrCommand(undefined)).toBe(true);
-    expect(isBuiltinPrCommand([])).toBe(true);
+  it('requires positive evidence that /pr is active as builtin-command (rejects absent/disabled)', () => {
+    expect(isBuiltinPrCommand(undefined)).toBe(false);
+    expect(isBuiltinPrCommand([])).toBe(false);
+    expect(
+      isBuiltinPrCommand([{ name: 'help', source: 'builtin-command' }]),
+    ).toBe(false);
     expect(
       isBuiltinPrCommand([{ name: 'pr', source: 'builtin-command' }]),
     ).toBe(true);
@@ -64,35 +67,48 @@ describe('isBuiltinPrCommand & canRunDirectPrCommand', () => {
     }
   });
 
-  it('gates direct execution to workspace sessions with a workspaceCwd and unshadowed /pr', () => {
+  it('gates direct execution to workspace sessions with a workspaceCwd and active builtin /pr', () => {
+    const builtinPr = [{ name: 'pr', source: 'builtin-command' as const }];
     expect(
       canRunDirectPrCommand({
         sessionContextKind: 'workspace',
         workspaceCwd: '/work/repo',
+        commands: builtinPr,
       }),
     ).toBe(true);
     expect(
       canRunDirectPrCommand({
         sessionContextKind: undefined,
         workspaceCwd: '/work/repo',
+        commands: builtinPr,
       }),
     ).toBe(true);
     expect(
       canRunDirectPrCommand({
+        sessionContextKind: 'workspace',
+        workspaceCwd: '/work/repo',
+        commands: [{ name: 'help', source: 'builtin-command' }],
+      }),
+    ).toBe(false);
+    expect(
+      canRunDirectPrCommand({
         sessionContextKind: 'standalone',
         workspaceCwd: '/work/repo',
+        commands: builtinPr,
       }),
     ).toBe(false);
     expect(
       canRunDirectPrCommand({
         sessionContextKind: 'live',
         workspaceCwd: '/work/repo',
+        commands: builtinPr,
       }),
     ).toBe(false);
     expect(
       canRunDirectPrCommand({
         sessionContextKind: 'workspace',
         workspaceCwd: undefined,
+        commands: builtinPr,
       }),
     ).toBe(false);
     expect(
@@ -156,6 +172,7 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
     '0123',
     '#0',
     '#0123',
+    '#9007199254740993',
     '-1',
     '--help',
     'main',
@@ -163,6 +180,8 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
     'https://github.com/o/r/issues/42',
     'https://github.com/o/r/pull/0',
     'https://github.com/o%2Fr/x/pull/42',
+    'https://github.com/o/r/pull/42\x00',
+    `https://github.com/o/${'r'.repeat(2040)}/pull/42`,
     'file:///o/r/pull/42',
   ])('rejects invalid input: %s', (bad) => {
     expect(parsePrCommandInput(bad)).toEqual({ kind: 'invalid' });
@@ -247,6 +266,10 @@ describe('executeDirectPrCommand', () => {
           url: 'https://github.com/o/r/pull/20',
           state: 'merged',
         },
+        {
+          number: 30,
+          url: 'https://github.com/o/r/pull/30',
+        },
       ],
     });
     const res = await executeDirectPrCommand({
@@ -259,7 +282,7 @@ describe('executeDirectPrCommand', () => {
       t,
     });
     expect(res.message).toBe(
-      'Bound PRs: #10 (open), #20 (merged)\nUsage: /pr <number | url>',
+      'Bound PRs: #10 (open), #20 (merged), #30\nUsage: /pr <number | url>',
     );
     expect(h.sessionStatus).toHaveBeenCalledWith('sess-1', 'cli-1');
     expect(h.workspaceByCwd).not.toHaveBeenCalled();
@@ -308,6 +331,59 @@ describe('executeDirectPrCommand', () => {
     });
     expect(resCorrupt.message).toBe(
       'Could not read the PR bindings for this session.\nUsage: /pr <number | url>',
+    );
+
+    // Binding when status reports prsUnreadable must refuse instead of
+    // overwriting a corrupt sidecar with a single new binding.
+    corrupt.sessionStatus.mockResolvedValueOnce({
+      sessionId: 'sess-1',
+      prsUnreadable: true,
+    });
+    const bindOnCorrupt = await executeDirectPrCommand({
+      rawArgs: '42',
+      sessionId: 'sess-1',
+      workspaceCwd: '/work/repo',
+      client: corrupt.client,
+      capabilities: corrupt.capabilities,
+      t,
+    });
+    expect(bindOnCorrupt.message).toBe(
+      'Could not read the PR bindings for this session.\nUsage: /pr <number | url>',
+    );
+    expect(corrupt.workspaceGitHubResolvePullRequest).not.toHaveBeenCalled();
+    expect(corrupt.updateSessionMetadata).not.toHaveBeenCalled();
+
+    // Transient sessionStatus failure during bind must not abort binding.
+    const transient = createHarness({ statusError: new Error('status 503') });
+    transient.workspaceGitHubResolvePullRequest.mockResolvedValueOnce({
+      v: 1,
+      workspaceCwd: '/work/repo',
+      status: 'pr',
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open',
+    });
+    const bindAfterStatusErr = await executeDirectPrCommand({
+      rawArgs: '42',
+      sessionId: 'sess-1',
+      workspaceCwd: '/work/repo',
+      client: transient.client,
+      capabilities: transient.capabilities,
+      t,
+    });
+    expect(transient.updateSessionMetadata).toHaveBeenCalledWith(
+      'sess-1',
+      {
+        pr: {
+          number: 42,
+          url: 'https://github.com/o/r/pull/42',
+          state: 'open',
+        },
+      },
+      undefined,
+    );
+    expect(bindAfterStatusErr.message).toBe(
+      'Bound PR #42 to this session: https://github.com/o/r/pull/42',
     );
   });
 

@@ -58,14 +58,14 @@
 
 新增共享模块 `packages/web-shell/client/utils/pr-command.ts`，同时供 `App.tsx` 与 `ChatPane.tsx` 调用：
 
-- **共享准入门禁（`canRunDirectPrCommand`）：** 仅当处于具备 `workspaceCwd` 的 workspace 会话且内置 `/pr` 未被覆盖（`connection.commands` 中不存在 `source !== 'builtin-command'` 的 `pr`）时才进入直通快路径；standalone 会话、Live 会话及自定义 `/pr` 命令均不拦截，按原样继续走既有 daemon prompt 路径。
-- **裸 `/pr`：** 直接调用 `client.sessionStatus(sessionId, clientId)`（非阻塞的 `GET /session/:id/status`，会从 sidecar 回填持久化 PR 绑定）并渲染已绑定 PR 列表与用法提示。
+- **共享准入门禁（`canRunDirectPrCommand` + 活跃会话）：** 仅当已存在活跃 workspace 会话（已建立 `connection.sessionId` 与 `workspaceCwd`）且有正面证据表明 `/pr` 为当前启用的内置命令（`connection.commands` 包含 `source === 'builtin-command'` 的 `pr`）时才进入直通快路径；尚未建会话的新建草稿、standalone 会话、Live 会话、被 `slashCommands.disabled` 禁用的 `/pr` 以及自定义 `/pr` 命令均不拦截，继续走既有 daemon prompt 路径。携带图片、文件或输入标注的提交返回 `false` 并提示 `prCommand.attachmentsUnsupported`，避免静默丢弃附件。
+- **裸 `/pr`：** 直接调用 `client.sessionStatus(sessionId, clientId)`（非阻塞 `GET /session/:id/status`，经 `readSessionPrsDetailed` 回填持久化 PR 绑定，并在 sidecar 损坏/不可读且无内存绑定时返回 `prsUnreadable: true`）；若 `prsUnreadable` 为真则显示 `prCommand.readFailed`，否则渲染已绑定 PR 列表与用法提示。
 - **`/pr <number | url>`：**
-  - 本地按与 `pr-command.ts` 相同的规则校验并规范化输入。
-  - 尽力读取当前会话状态（在未单独维护 worktree 状态的 `ChatPane.tsx` 中同时取回 `summary.worktree?.path`），用于判断目标 PR 是否已绑定（与 core `canonicalSessionPrUrl` 一致，对 `origin + pathname` 整体小写并去尾部斜杠比对）及传递 worktree `cwd`/`sessionId`。
+  - 本地按与 `pr-command.ts` 相同的规则校验并规范化输入（与 `BindSessionPrDialog` 共享同一实现）。
+  - 尽力读取当前会话状态（在未单独维护 worktree 状态的 `ChatPane.tsx` 中同时取回 `summary.worktree?.path`）：若 `status?.prsUnreadable` 为真则直接返回读取失败并拒绝写入（防止覆盖损坏 sidecar 导致既有 PR 绑定丢失）；否则用于判断目标 PR 是否已绑定（与 core `canonicalSessionPrUrl` 一致，对 `origin + pathname` 整体小写并去尾部斜杠比对）及传递 worktree `cwd`/`sessionId`。
   - 当 daemon 声明 `workspace_github_pr_resolve` 时调用 `workspaceGitHubResolvePullRequest`；若返回 `status: 'error'` 或非 2xx 失败，完整规范化 URL 仍不带 `state` 直接绑定，纯数字则区分 `failed` 与 `unavailable`/`timeout` 报错。
   - 面对未声明 `workspace_github_pr_resolve` 的旧版 daemon：完整 URL 仍直接绑定；纯数字在具备 `workspace_github_prs` 时尝试匹配 open PR 列表（从 `DaemonHttpError.body.code` 识别 `github_cli_unavailable`），否则提示粘贴完整 URL。
-  - 按显式捕获的 `sessionId` 调用 `client.workspaceByCwd(workspaceCwd).updateSessionMetadata(sessionId, { pr }, clientId)`（非阻塞 `PATCH /workspaces/:workspace/session/:id/metadata`）写入绑定，即使在 `gh` 执行期间切换会话也不会错写到其他会话；仍在原会话时更新 `currentSessionSummary`，并刷新工作区会话目录。
+  - 按显式捕获的 `sessionId` 调用 `client.workspaceByCwd(workspaceCwd).updateSessionMetadata(sessionId, { pr }, clientId)`（非阻塞 `PATCH /workspaces/:workspace/session/:id/metadata`）写入绑定，即使在 `gh` 执行期间切换会话也不会错写到其他会话，并刷新工作区会话目录。
 - **流式安全渲染：** 只要会话存在活跃回合（`streamingState !== 'idle'` 或 `sessionHasActivePrompt`，包括静默工具调用空档）即跳过本地 user 消息回显（避免 `applyTurnCollapse` 切分活跃回合），并以 `clearActiveText: false` 派发状态块（避免提前截断流式 assistant 文本块），同时用 `sessionOwnerGuard` 屏蔽切换会话后的过期异步回调。
 
 ## 风险与缓解措施

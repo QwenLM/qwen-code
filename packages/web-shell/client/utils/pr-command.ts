@@ -45,14 +45,15 @@ export interface DirectPrCommandResult {
 }
 
 /**
- * Returns false only when the live command list shows a custom/project/user
- * command shadowing the built-in `/pr` command.
+ * Returns true only on positive evidence that `/pr` is active as the built-in
+ * command (so both custom command shadowing and `slashCommands.disabled: ["pr"]`
+ * bypass the direct fast path).
  */
 export function isBuiltinPrCommand(
   commands?: ReadonlyArray<Pick<DaemonCommandInfo, 'name' | 'source'>>,
 ): boolean {
   const match = commands?.find((command) => command.name === 'pr');
-  return match === undefined || match.source === 'builtin-command';
+  return match?.source === 'builtin-command';
 }
 
 /**
@@ -119,16 +120,7 @@ export function canonicalPrUrl(
   const number = match ? Number(match[3]) : Number.NaN;
   if (!match || !Number.isSafeInteger(number) || number < 1) return undefined;
   const [, owner, repo] = match;
-  if (
-    !owner ||
-    !repo ||
-    owner === '.' ||
-    owner === '..' ||
-    repo === '.' ||
-    repo === '..'
-  ) {
-    return undefined;
-  }
+  if (!owner || !repo) return undefined;
 
   const url = `${parsed.protocol}//${parsed.host}/${owner}/${repo}/pull/${number}`;
   if (url.length > SESSION_PR_URL_MAX_LENGTH) return undefined;
@@ -231,6 +223,11 @@ export async function executeDirectPrCommand(
   const status = await client
     .sessionStatus(sessionId, clientId)
     .catch(() => undefined);
+  if (status?.prsUnreadable) {
+    return {
+      message: `${t('prCommand.readFailed')}\n${t('prCommand.usage')}`,
+    };
+  }
   const beforePrs = status?.prs;
   const effectiveWorktreePath = worktreePath ?? status?.worktree?.path;
 

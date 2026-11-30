@@ -5123,6 +5123,16 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
   });
 
   describe('direct /pr execution while streaming', () => {
+    beforeEach(() => {
+      connectionState.commands = [
+        {
+          name: 'pr',
+          description: 'Show or bind PRs',
+          source: 'builtin-command',
+        },
+      ];
+    });
+
     it('executes /pr <number> immediately during streaming without queueing or echoing a user row', async () => {
       streamingStateValue = 'responding';
       connectionState.capabilities = {
@@ -5191,6 +5201,7 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
       expect(transcriptDispatch).toHaveBeenCalledWith([
         expect.objectContaining({
           type: 'status',
+          promptId: expect.stringMatching(/^local-command:echo:/),
           clearActiveText: false,
           text: 'Bound PR #16865 to this session: https://github.com/o/r/pull/16865',
         }),
@@ -5341,41 +5352,90 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
       expect(appendLocalUserMessage).not.toHaveBeenCalled();
     });
 
-    it('refuses /pr with attachments and preserves the draft without writing metadata', async () => {
+    it('refuses /pr with images, files, or inputAnnotations and preserves the draft without writing metadata', async () => {
       const onError = vi.fn();
       render({ onError });
-      let accepted: boolean | undefined;
-      await act(async () => {
-        accepted = latestOnSubmit?.('/pr 16865', [
-          { data: 'abc', mimeType: 'image/png', name: 'shot.png' },
-        ]);
-      });
-
-      expect(accepted).toBe(false);
-      expect(onError).toHaveBeenCalledWith(
-        expect.objectContaining({ message: 'Remove attachments before /pr.' }),
-        'Remove attachments before /pr.',
-      );
-      expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
-      expect(enqueuePrompt).not.toHaveBeenCalled();
+      const cases: Array<Parameters<NonNullable<typeof latestOnSubmit>>> = [
+        [
+          '/pr 16865',
+          [{ data: 'abc', mimeType: 'image/png', name: 'shot.png' }],
+        ],
+        [
+          '/pr 16865',
+          undefined,
+          [{ data: 'abc', mimeType: 'text/plain', name: 'note.txt' }],
+        ],
+        [
+          '/pr 16865',
+          undefined,
+          undefined,
+          undefined,
+          {
+            inputAnnotations: [
+              {
+                start: 0,
+                end: 6,
+                text: '@a.ts',
+                type: 'file',
+                data: { path: 'a.ts' },
+              },
+            ],
+          },
+        ],
+      ];
+      for (const args of cases) {
+        onError.mockClear();
+        let accepted: boolean | undefined;
+        await act(async () => {
+          accepted = latestOnSubmit?.(...args);
+        });
+        expect(accepted).toBe(false);
+        expect(onError).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: 'Remove attachments before /pr.',
+          }),
+          'Remove attachments before /pr.',
+        );
+        expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
+        expect(enqueuePrompt).not.toHaveBeenCalled();
+      }
     });
 
-    it('falls through when a custom command shadows /pr or in standalone/Live sessions', async () => {
+    it('falls through when a custom command shadows /pr, when /pr is disabled, or in standalone/Live sessions', async () => {
       streamingStateValue = 'responding';
+      for (const commands of [
+        [
+          {
+            name: 'pr',
+            description: 'Custom',
+            source: 'skill-dir-command' as const,
+          },
+        ],
+        [
+          {
+            name: 'help',
+            description: 'Help',
+            source: 'builtin-command' as const,
+          },
+        ],
+      ]) {
+        enqueuePrompt.mockClear();
+        connectionState.commands = commands;
+        render();
+        await act(async () => {
+          latestOnSubmit?.('/pr 42');
+        });
+        expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
+        expect(enqueuePrompt).toHaveBeenCalled();
+      }
+
       connectionState.commands = [
-        { name: 'pr', description: 'Custom', source: 'skill-dir-command' },
+        {
+          name: 'pr',
+          description: 'Show or bind PRs',
+          source: 'builtin-command',
+        },
       ];
-
-      render();
-      await act(async () => {
-        latestOnSubmit?.('/pr 42');
-      });
-
-      expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
-      expect(enqueuePrompt).toHaveBeenCalled();
-
-      enqueuePrompt.mockClear();
-      connectionState.commands = [];
       for (const kind of ['standalone', 'live'] as const) {
         enqueuePrompt.mockClear();
         connectionState.sessionContext = { kind };

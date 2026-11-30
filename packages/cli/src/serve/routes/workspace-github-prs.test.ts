@@ -1266,6 +1266,7 @@ describe('workspace GitHub PR routes — caching', () => {
       ['zero', { ref: '0' }],
       ['leading zero', { ref: '0123' }],
       ['hash leading zero', { ref: '#0123' }],
+      ['hash beyond safe integer', { ref: '#9007199254740993' }],
       ['uppercase PULL path', { ref: 'https://github.com/o/r/PULL/77' }],
       ['issue URL', { ref: 'https://github.com/o/r/issues/77' }],
       ['non-http scheme', { ref: 'file:///o/r/pull/77' }],
@@ -1616,6 +1617,38 @@ describe('workspace GitHub PR routes — caching', () => {
         status: 'error',
         reason: 'failed',
       });
+    });
+
+    it('returns 503 if the generation guard closes during host lookup and delegates unexpected gh throws to sendBridgeError', async () => {
+      const generationGuard = createWorkspaceGenerationGuard();
+      const guardedRuntime = {
+        ...runtime('primary', '/work/main', true),
+        generationGuard,
+      } as WorkspaceRuntime;
+      fetchRemoteWebUrlMock.mockImplementationOnce(async () => {
+        generationGuard.close();
+        return 'https://ghe.remote.example/o/r';
+      });
+      const guardedApp = express();
+      registerWorkspaceQualifiedGitHubPrsRoutes(guardedApp, {
+        workspaceRegistry: registry([guardedRuntime]),
+        sendBridgeError,
+        mutate: passthroughMutate,
+      });
+
+      const closed = await request(guardedApp)
+        .get('/workspaces/primary/github/prs/resolve')
+        .query({ ref: 'https://ghe.remote.example/o/r/pull/13' });
+      expect(closed.status).toBe(503);
+      expect(fetchPullRequestByReferenceMock).not.toHaveBeenCalled();
+
+      fetchPullRequestByReferenceMock.mockRejectedValueOnce(new Error('boom'));
+      const openApp = mount();
+      const errored = await request(openApp)
+        .get('/workspaces/primary/github/prs/resolve')
+        .query({ ref: '42' });
+      expect(errored.status).toBe(500);
+      expect(errored.body.error).toBe('boom');
     });
   });
 });

@@ -20114,6 +20114,13 @@ describe('App read-only local commands mid-turn', () => {
   });
 
   it('runs /pr <number> immediately while streaming without queueing or splitting the active turn', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
     const resolvePr = vi.fn().mockResolvedValue({
       v: 1,
       workspaceCwd: '/tmp/project',
@@ -20155,6 +20162,7 @@ describe('App read-only local commands mid-turn', () => {
       updateSessionMetadata,
     }));
     mockWorkspace.client.sessionStatus.mockResolvedValue({
+      sessionId: 'session-1',
       workspaceCwd: '/tmp/project',
       prs: [],
     });
@@ -20173,6 +20181,7 @@ describe('App read-only local commands mid-turn', () => {
       await vi.waitFor(() => {
         expect(updateSessionMetadata).toHaveBeenCalled();
       });
+      await flush();
     });
 
     expect(accepted).toBe(true);
@@ -20194,13 +20203,64 @@ describe('App read-only local commands mid-turn', () => {
     expect(mockStore.dispatch).toHaveBeenCalledWith([
       expect.objectContaining({
         type: 'status',
+        promptId: expect.stringMatching(/^local-command:echo:/),
         clearActiveText: false,
         text: 'Bound PR #16865 to this session: https://github.com/o/r/pull/16865',
       }),
     ]);
+    expect(sessionCatalogController.invalidateWorkspace).toHaveBeenCalledWith(
+      '/tmp/project',
+    );
+  });
+
+  it('echoes the local user message when /pr runs while idle', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      prs: [],
+    });
+    renderApp({});
+    await flush();
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('/pr');
+      await vi.waitFor(() => {
+        expect(mockStore.dispatch).toHaveBeenCalledWith([
+          expect.objectContaining({
+            type: 'status',
+            promptId: expect.stringMatching(/^local-command:echo:/),
+            clearActiveText: false,
+            text: 'No PRs bound to this session.\nUsage: /pr <number | url>',
+          }),
+        ]);
+      });
+    });
+
+    expect(mockStore.appendLocalUserMessage).toHaveBeenCalledWith(
+      '/pr',
+      undefined,
+      expect.objectContaining({
+        source: 'local_command',
+        localCommandId: expect.stringMatching(/^local-command:echo:/),
+      }),
+    );
   });
 
   it('binds to the original captured sessionId and suppresses UI dispatch if the user switches sessions mid-resolve', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
     let resolvePending!: (value: unknown) => void;
     const resolvePr = vi.fn(
       () =>
@@ -20298,6 +20358,13 @@ describe('App read-only local commands mid-turn', () => {
   });
 
   it('lists bound PRs on bare /pr while streaming without queueing', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
     mockWorkspace.client.sessionStatus.mockResolvedValue({
       workspaceCwd: '/tmp/project',
       prs: [
@@ -20323,6 +20390,7 @@ describe('App read-only local commands mid-turn', () => {
         expect(mockStore.dispatch).toHaveBeenCalledWith([
           expect.objectContaining({
             type: 'status',
+            promptId: expect.stringMatching(/^local-command:echo:/),
             clearActiveText: false,
             text: 'Bound PRs: #42 (open)\nUsage: /pr <number | url>',
           }),
@@ -20337,6 +20405,13 @@ describe('App read-only local commands mid-turn', () => {
   });
 
   it('skips the local user echo for /pr during a silent active-prompt gap', async () => {
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
     mockWorkspace.client.sessionStatus.mockResolvedValue({
       workspaceCwd: '/tmp/project',
       prs: [],
@@ -20356,6 +20431,7 @@ describe('App read-only local commands mid-turn', () => {
         expect(mockStore.dispatch).toHaveBeenCalledWith([
           expect.objectContaining({
             type: 'status',
+            promptId: expect.stringMatching(/^local-command:echo:/),
             clearActiveText: false,
             text: 'No PRs bound to this session.\nUsage: /pr <number | url>',
           }),
@@ -20368,15 +20444,56 @@ describe('App read-only local commands mid-turn', () => {
     expect(mockStore.appendLocalUserMessage).not.toHaveBeenCalled();
   });
 
-  it('does not intercept /pr when shadowed by a custom skill-dir command', async () => {
+  it('does not intercept /pr when shadowed by a custom command or disabled via slashCommands.disabled', async () => {
+    for (const commands of [
+      [
+        {
+          name: 'pr',
+          description: 'Custom PR workflow',
+          source: 'skill-dir-command' as const,
+        },
+      ],
+      [
+        {
+          name: 'help',
+          description: 'Help',
+          source: 'builtin-command' as const,
+        },
+      ],
+    ]) {
+      mockSessionActions.sendPrompt.mockClear();
+      mockConnection.commands = commands;
+      renderApp({});
+      await flush();
+
+      await act(async () => {
+        testState.latestChatEditorProps?.onSubmit('/pr 42');
+        await flush();
+      });
+
+      expect(mockSessionActions.bindSessionPr).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
+        '/pr 42',
+        expect.anything(),
+      );
+    }
+  });
+
+  it('falls through to prompt creation on a session-less New chat draft instead of blocking with noSession toast', async () => {
+    const onToast = vi.fn();
+    mockConnection.sessionId = null;
     mockConnection.commands = [
       {
         name: 'pr',
-        description: 'Custom PR workflow',
-        source: 'skill-dir-command',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
       },
     ];
-    renderApp({});
+    mockSessionActions.createNewSession.mockResolvedValue({
+      sessionId: 'session-created',
+    });
+
+    renderApp({ onToast });
     await flush();
 
     await act(async () => {
@@ -20384,14 +20501,22 @@ describe('App read-only local commands mid-turn', () => {
       await flush();
     });
 
-    expect(mockSessionActions.bindSessionPr).not.toHaveBeenCalled();
+    expect(onToast).not.toHaveBeenCalled();
     expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
       '/pr 42',
       expect.anything(),
     );
   });
 
-  it('refuses /pr with attachments so images are not silently discarded', async () => {
+  it('refuses /pr with images, files, or inputAnnotations with an error toast and preserves the draft', async () => {
+    const onToast = vi.fn();
+    mockConnection.commands = [
+      {
+        name: 'pr',
+        description: 'Show or bind PRs',
+        source: 'builtin-command',
+      },
+    ];
     const updateSessionMetadata = vi.fn();
     mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
       getSessionToolCalls: mockWorkspace.client.getSessionToolCalls,
@@ -20408,20 +20533,69 @@ describe('App read-only local commands mid-turn', () => {
       updateSessionMetadata,
     }));
 
-    renderApp({});
+    renderApp({ onToast });
     await flush();
 
-    let accepted: boolean | void;
-    await act(async () => {
-      accepted = testState.latestChatEditorProps?.onSubmit('/pr 16865', [
-        { data: 'abc', mimeType: 'image/png', name: 'shot.png' },
-      ]);
-      await flush();
-    });
+    const cases: Array<
+      [
+        string,
+        Parameters<
+          NonNullable<typeof testState.latestChatEditorProps>['onSubmit']
+        >,
+      ]
+    > = [
+      [
+        'image',
+        [
+          '/pr 16865',
+          [{ data: 'abc', mimeType: 'image/png', name: 'shot.png' }],
+        ],
+      ],
+      [
+        'file',
+        [
+          '/pr 16865',
+          undefined,
+          [{ data: 'abc', mimeType: 'text/plain', name: 'note.txt' }],
+        ],
+      ],
+      [
+        'inputAnnotation',
+        [
+          '/pr 16865',
+          undefined,
+          undefined,
+          undefined,
+          {
+            inputAnnotations: [
+              {
+                start: 0,
+                end: 6,
+                text: '@a.ts',
+                type: 'file',
+                data: { path: 'a.ts' },
+              },
+            ],
+          },
+        ],
+      ],
+    ];
 
-    expect(accepted).toBe(false);
-    expect(updateSessionMetadata).not.toHaveBeenCalled();
-    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    for (const [_label, args] of cases) {
+      onToast.mockClear();
+      let accepted: boolean | void;
+      await act(async () => {
+        accepted = testState.latestChatEditorProps?.onSubmit(...args);
+        await flush();
+      });
+      expect(accepted).toBe(false);
+      expect(onToast).toHaveBeenCalledWith(
+        'error',
+        'Remove attachments before /pr.',
+      );
+      expect(updateSessionMetadata).not.toHaveBeenCalled();
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    }
   });
 
   it('forwards /pr to the daemon prompt path in standalone and Live sessions without blocking or mutating workspace metadata', async () => {
