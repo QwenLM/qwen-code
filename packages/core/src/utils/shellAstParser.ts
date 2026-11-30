@@ -1249,6 +1249,23 @@ async function isShellCommandReadOnlyInternal(
 // Public API: extractCommandRules
 // ---------------------------------------------------------------------------
 
+// A rule without `*` also matches the same command with any arguments, so a
+// bare `sh` saved from `curl … | sh` would also allow `sh other-script.sh`.
+const INTERPRETERS = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ksh',
+  'fish',
+  'python',
+  'python3',
+  'node',
+  'perl',
+  'ruby',
+  'php',
+]);
+
 /**
  * Extract a simple command's root + subcommand from a `command` AST node.
  *
@@ -1256,6 +1273,7 @@ async function isShellCommandReadOnlyInternal(
  *   - root + known subcommand + `*` if there are remaining args
  *   - root + `*` if no known subcommand but has args
  *   - root only if the command has no args at all
+ *   - nothing for an interpreter with no args (it runs whatever stdin holds)
  */
 function extractRuleFromCommand(commandNode: SyntaxNode): string | null {
   const rootName = getCommandName(commandNode);
@@ -1263,6 +1281,8 @@ function extractRuleFromCommand(commandNode: SyntaxNode): string | null {
 
   const argNodes = getArgumentNodes(commandNode);
   const argTexts = argNodes.map((n) => n.text);
+
+  if (argTexts.length === 0 && INTERPRETERS.has(rootName)) return null;
 
   // Skip leading flags to find potential subcommand
   let idx = 0;
