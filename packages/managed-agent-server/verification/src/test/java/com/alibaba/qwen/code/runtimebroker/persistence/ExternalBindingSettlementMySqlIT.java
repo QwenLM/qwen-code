@@ -130,18 +130,21 @@ class ExternalBindingSettlementMySqlIT {
     }
 
     @Test
-    void terminalRetirementRefusesADurableLostOriginalOnMySql() throws Exception {
+    void terminalRetirementRefusesADurableOriginalOnMySql() throws Exception {
         withFixture(false, fixture -> {
-            RuntimeBindingRecord original = fixture.originalIn(RuntimeBindingRecord.State.LOST);
+            RuntimeBindingRecord original = fixture.originalIn(RuntimeBindingRecord.State.RECOVERY_BLOCKED);
             fixture.provider.validateTerminalOriginal(original);
 
+            // The registration lookup admits this durable EXTERNAL row, so the refusal
+            // has to come from the service's own ephemeral-only fence.
             RuntimeBrokerException refusal = assertThrows(RuntimeBrokerException.class,
                     () -> fixture.service.retire(fixture.request(original), identity -> {
                         throw new AssertionError("Durable storage must be refused before checking termination");
                     }));
             assertEquals(409, refusal.getStatusCode());
             assertEquals("external_workspace_retirement_blocked", refusal.getCode());
-            assertEquals(RuntimeBindingRecord.State.LOST, fixture.bindings.findById(original.getBindingId()).getState());
+            assertEquals(RuntimeBindingRecord.State.RECOVERY_BLOCKED,
+                    fixture.bindings.findById(original.getBindingId()).getState());
         });
     }
 
