@@ -278,7 +278,13 @@ export async function startManagedRuntimeAttestationWorker(
     (containerMode &&
       csiBoot === undefined &&
       ((boot.version !== 1 && !externalBoot) ||
-        boot.isolationClass !== 'session'))
+        // A shared resident external Workspace boots workspace-isolated; admit
+        // that on the external boot path only. Plain v1 boots keep the session
+        // requirement.
+        (externalBoot
+          ? boot.isolationClass !== 'session' &&
+            boot.isolationClass !== 'workspace'
+          : boot.isolationClass !== 'session')))
   ) {
     throw new Error(INVALID_BOOT_MESSAGE);
   }
@@ -655,7 +661,13 @@ export async function runManagedRuntimeAttestationWorker(
       !('storage' in contextBoot) &&
       (isWorkspaceToolCapability(contextBoot.capabilityDigest) ||
         contextBoot.managedExtensions !== undefined)
-      ? new ManagedShellPublisherRegistry()
+      ? new ManagedShellPublisherRegistry({
+          // Phase 3b: the worker-owned background capture is gated by the
+          // worker capability, off by default until the registration chain
+          // and characterization prove resident equivalence.
+          enabled: process.env['QWEN_MANAGED_RUNTIME_OBSERVATION'] === '1',
+          workspaceId: (contextBoot as { workspaceId?: string }).workspaceId,
+        })
       : undefined,
     containerBootPath !== undefined,
   ).catch((error: unknown) => {

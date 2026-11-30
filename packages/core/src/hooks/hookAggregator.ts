@@ -76,6 +76,11 @@ export class HookAggregator {
     const allOutputs: HookOutput[] = [];
     const errors: Error[] = [];
     let totalDuration = 0;
+    const isToolEvent =
+      eventName === HookEventName.PreToolUse ||
+      eventName === HookEventName.PostToolUse ||
+      eventName === HookEventName.PostToolUseFailure ||
+      eventName === HookEventName.PostToolBatch;
 
     for (const result of results) {
       totalDuration += result.duration;
@@ -86,6 +91,29 @@ export class HookAggregator {
 
       if (result.output) {
         if (
+          (isToolEvent || eventName === HookEventName.PreCompact) &&
+          result.exitCode !== undefined &&
+          result.exitCode !== 0 &&
+          result.exitCode !== 2
+        ) {
+          // Keep diagnostics and context without applying a failed command's
+          // control decisions.
+          const output = { ...result.output };
+          delete output.continue;
+          delete output.stopReason;
+          delete output.decision;
+          delete output.reason;
+          if (
+            eventName === HookEventName.PreToolUse &&
+            output.hookSpecificOutput
+          ) {
+            output.hookSpecificOutput = { ...output.hookSpecificOutput };
+            delete output.hookSpecificOutput['permissionDecision'];
+            delete output.hookSpecificOutput['permissionDecisionReason'];
+            delete output.hookSpecificOutput['updatedInput'];
+          }
+          allOutputs.push(output);
+        } else if (
           !result.success &&
           (eventName === HookEventName.SessionStart ||
             eventName === HookEventName.FileChanged) &&
@@ -102,6 +130,18 @@ export class HookAggregator {
 
     const success = errors.length === 0;
     const finalOutput = this.mergeOutputs(allOutputs, eventName);
+
+    // Tool triggers see the merged output without the command exit status.
+    // Preserve exit code 2 when it would otherwise become a turn stop.
+    if (
+      finalOutput?.continue === false &&
+      finalOutput.decision !== 'block' &&
+      finalOutput.decision !== 'deny' &&
+      isToolEvent &&
+      results.some((result) => result.exitCode === 2)
+    ) {
+      finalOutput.decision = 'deny';
+    }
 
     return {
       success,
@@ -140,6 +180,7 @@ export class HookAggregator {
       case HookEventName.SubagentStop:
       case HookEventName.TodoCreated:
       case HookEventName.TodoCompleted:
+      case HookEventName.PreCompact:
         merged = this.mergeWithOrLogic(outputs, eventName);
         break;
       case HookEventName.PermissionRequest:
@@ -168,6 +209,7 @@ export class HookAggregator {
   ): HookOutput {
     const merged: HookOutput = {};
     const reasons: string[] = [];
+    const preCompactVetoReasons: string[] = [];
     const additionalContexts: string[] = [];
     const artifacts: unknown[] = [];
     let hasBlock = false;
@@ -175,6 +217,7 @@ export class HookAggregator {
     let stopReason: string | undefined;
     const otherHookSpecificFields: Record<string, unknown> = {};
     const isPreToolUse = eventName === HookEventName.PreToolUse;
+    const isPreCompact = eventName === HookEventName.PreCompact;
     let winningPermissionDecision: 'allow' | 'ask' | 'deny' | undefined;
     let winningPermissionRank = 0;
     const winningPermissionReasons: string[] = [];
@@ -184,17 +227,23 @@ export class HookAggregator {
       // Check for blocking decisions
       if (output.decision === 'block' || output.decision === 'deny') {
         hasBlock = true;
+        if (isPreCompact) {
+          const reason = [output.stopReason, output.reason].find(
+            (value) => typeof value === 'string' && value.trim(),
+          );
+          if (reason) preCompactVetoReasons.push(reason);
+        }
       }
 
       // Collect reasons
-      if (output.reason) {
+      if (typeof output.reason === 'string' && output.reason.trim()) {
         reasons.push(output.reason);
       }
 
       // Check continue flag
       if (output.continue === false) {
         hasContinueFalse = true;
-        if (output.stopReason) {
+        if (typeof output.stopReason === 'string' && output.stopReason.trim()) {
           stopReason = output.stopReason;
         }
       }
@@ -279,14 +328,16 @@ export class HookAggregator {
     }
 
     // Set merged reason
-    if (reasons.length > 0) {
-      merged.reason = reasons.join('\n');
+    const useVetoReasons = isPreCompact && hasBlock;
+    const mergedReasons = useVetoReasons ? preCompactVetoReasons : reasons;
+    if (mergedReasons.length > 0) {
+      merged.reason = mergedReasons.join('\n');
     }
 
     // Set continue flag
     if (hasContinueFalse) {
       merged.continue = false;
-      if (stopReason) {
+      if (stopReason && !useVetoReasons) {
         merged.stopReason = stopReason;
       }
     }

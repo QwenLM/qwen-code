@@ -19,6 +19,7 @@ import {
   isAdoptableContentFingerprintKey,
   isReservedWorkspaceMetadataKey,
   getWebPreviewSnapshotId,
+  isNonSnapshotPublishedFileUrl,
   MAX_DIRECTORY_ARTIFACT_DEPTH,
   MAX_DIRECTORY_ARTIFACT_FILES,
   PUBLISHED_CONTENT_SHA256_METADATA_KEY,
@@ -250,6 +251,14 @@ interface SessionArtifactStoreOptions {
   runtimeBaseDir?: string;
   maxArtifacts?: number;
   persistence?: SessionArtifactPersistence;
+  /**
+   * Configured `worktree.root` (or lazy resolver) for the owning workspace so
+   * dot-prefixed custom roots (such as `.worktrees/<slug>/...`) do not trip
+   * the skipped-directory gate during directory artifact expansion.
+   */
+  worktreeRoot?:
+    | string
+    | (() => string | undefined | Promise<string | undefined>);
 }
 
 interface NormalizedArtifact extends DaemonSessionArtifact {
@@ -283,6 +292,9 @@ export class SessionArtifactStore {
   private readonly runtimeBaseDir: string;
   private readonly maxArtifacts: number;
   private readonly persistence?: SessionArtifactPersistence;
+  private readonly worktreeRootOption?:
+    | string
+    | (() => string | undefined | Promise<string | undefined>);
   private readonly artifacts = new Map<string, StoredArtifact>();
   private receivedSeq = 0;
   private insertSeq = 0;
@@ -310,6 +322,20 @@ export class SessionArtifactStore {
     this.runtimeBaseDir = options.runtimeBaseDir ?? Storage.getRuntimeBaseDir();
     this.maxArtifacts = options.maxArtifacts ?? 200;
     this.persistence = options.persistence;
+    this.worktreeRootOption = options.worktreeRoot;
+  }
+
+  private async resolveConfiguredWorktreeRoot(): Promise<string | undefined> {
+    if (this.worktreeRootOption === undefined) return undefined;
+    try {
+      const value =
+        typeof this.worktreeRootOption === 'function'
+          ? await this.worktreeRootOption()
+          : this.worktreeRootOption;
+      return typeof value === 'string' && value.length > 0 ? value : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   inputBatchLimit(): number {
@@ -355,6 +381,13 @@ export class SessionArtifactStore {
   // client's normal gated list() refreshes status shortly after.
   async listRestored(): Promise<DaemonSessionArtifact[]> {
     return this.enqueue(async () => this.snapshotPublicArtifacts());
+  }
+
+  // Synchronous live public artifact count for session summaries. Reads the
+  // committed map size without enqueueing or refreshing workspace status, so
+  // the synchronous summary projection can call it on the list path.
+  count(): number {
+    return this.artifacts.size;
   }
 
   async get(artifactId: string): Promise<DaemonSessionArtifact | undefined> {
@@ -1375,6 +1408,10 @@ export class SessionArtifactStore {
     }
 
     const sequence = this.persistenceSeq + 1;
+    let restorableCount = 0;
+    for (const artifact of this.artifacts.values()) {
+      if (isRestorableArtifact(artifact)) restorableCount++;
+    }
     const payload: SessionArtifactEventRecordPayload = {
       v: SESSION_ARTIFACT_PERSISTENCE_VERSION,
       sessionId: this.sessionId,
@@ -1383,6 +1420,7 @@ export class SessionArtifactStore {
       changes: durableChanges.map((change) =>
         toPersistedChange(change, recordedAt),
       ),
+      artifactCount: restorableCount,
     };
 
     try {
@@ -1458,11 +1496,7 @@ export class SessionArtifactStore {
     sequence: number,
   ): SessionArtifactSnapshotRecordPayload {
     const artifacts = Array.from(this.artifacts.values())
-      .filter(
-        (artifact) =>
-          artifact.retention !== 'ephemeral' &&
-          !isNonSnapshotPublishedFileUrl(artifact),
-      )
+      .filter(isRestorableArtifact)
       .sort((a, b) => a.insertSeq - b.insertSeq)
       .map((artifact) => toPersistedArtifact(artifact, recordedAt));
     const stickyEphemeralIds = Array.from(this.stickyEphemeralIds).filter(
@@ -1729,11 +1763,14 @@ export class SessionArtifactStore {
         'workspacePath',
       );
     }
+    const configuredWorktreeRoot = await this.resolveConfiguredWorktreeRoot();
     if (
       pathHasSkippedDirectoryComponent(
         resolvedRelative.split(path.sep).join('/'),
+        configuredWorktreeRoot,
       ) ||
-      (walkRelative && pathHasSkippedDirectoryComponent(walkRelative))
+      (walkRelative &&
+        pathHasSkippedDirectoryComponent(walkRelative, configuredWorktreeRoot))
     ) {
       throw new SessionArtifactValidationError(
         'workspacePath is a skipped directory and cannot be recorded',
@@ -3057,10 +3094,22 @@ function isNonSnapshotFileLocator(
   return isFileArtifactUrl(artifact.url) && !getWebPreviewSnapshotId(artifact);
 }
 
-function isNonSnapshotPublishedFileUrl(
-  artifact: Partial<PersistedSessionArtifact>,
-): boolean {
-  return artifact.storage === 'published' && isNonSnapshotFileLocator(artifact);
+// The restorable set: what a cold open rebuilds from the journal on the
+// happy path. Shared by the snapshot payload and the event payload's
+// summary count; the exclusion itself is the core predicate the load-time
+// sidecar seed also calls, so the two counts cannot drift. The count can
+// lag the journal on the designed persistence-failure path: a live-only
+// downgrade keeps a previously journaled artifact restorable in the
+// journal while the live map holds it ephemeral, so a later event stamps
+// the live restorable set (without it) until the next snapshot converges
+// the journal or the load-time seed heals the sidecar from the rebuilt
+// snapshot. Best-effort metadata: the lag costs a list count, never
+// correctness.
+function isRestorableArtifact(artifact: StoredArtifact): boolean {
+  return (
+    artifact.retention !== 'ephemeral' &&
+    !isNonSnapshotPublishedFileUrl(artifact)
+  );
 }
 
 function artifactIdMatchesIdentity(
