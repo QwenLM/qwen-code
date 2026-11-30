@@ -253,6 +253,13 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       /@media\s+\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.sessionRow\[data-pressing='true'\]\s*\{[^}]*transform:\s*none;[^}]*transition:\s*none;/,
     );
   });
+
+  it('stops the popover status dot pulse under prefers-reduced-motion', () => {
+    const reduceMedia = mediaText(/prefers-reduced-motion: reduce/);
+    expect(reduceMedia).toMatch(
+      /\.sessionDetailsStatusDot\s+\.sessionStatusDot\s*\{[^}]*animation:\s*none;/,
+    );
+  });
 });
 
 describe('WebShellSidebar more-menu stylesheet', () => {

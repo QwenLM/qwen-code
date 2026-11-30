@@ -273,6 +273,13 @@ describe('SessionDetailsTooltip', () => {
         if (dotClass) {
           expect(dot).not.toBeNull();
           expect(dot?.querySelector(`[class*="${dotClass}"]`)).not.toBeNull();
+          // The two dot colors are mutually exclusive: a mutant emitting both
+          // classes must fail here, not only in the browser capture.
+          const otherClass =
+            dotClass === 'sessionStatusDotRunning'
+              ? 'sessionBackgroundRunning'
+              : 'sessionStatusDotRunning';
+          expect(dot?.querySelector(`[class*="${otherClass}"]`)).toBeNull();
           expect(details?.querySelector('svg.lucide-radio-tower')).toBeNull();
         } else {
           expect(dot).toBeNull();

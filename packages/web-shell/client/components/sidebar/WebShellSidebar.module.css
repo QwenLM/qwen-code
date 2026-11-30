@@ -575,6 +575,11 @@ button.livePendingSession:hover {
   .liveSessionSpinner {
     animation: none;
   }
+  /* The popover dot is a surface this status line adds; the row's own pulse
+     predates the guard and stays untouched here. */
+  .sessionDetailsStatusDot .sessionStatusDot {
+    animation: none;
+  }
 }
 
 .projectsHeader {
