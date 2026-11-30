@@ -289,8 +289,7 @@ if (bigOutput && process.platform !== 'linux') {
     '--big-output requires Linux: durable local-process registration, which the long-answer failover needs, is only enabled there, so the mode cannot run off Linux. Run it in the Hosted failover E2E job or a Linux container.',
   );
 }
-const durableLocalProcess =
-  (bigOutput || runtimeTakeover) && process.platform === 'linux';
+const durableLocalProcess = workspaceTurns && process.platform === 'linux';
 const registerStorage = process.env['QWEN_E2E_REGISTER_STORAGE'] === '1';
 if (registerStorage && process.platform !== 'linux') {
   throw new Error(

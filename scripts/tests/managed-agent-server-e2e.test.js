@@ -2907,12 +2907,9 @@ describe('managed-agent-server e2e runner', () => {
       ),
       'both Spring launch sites must pin trusted reboot recovery off',
     ).toHaveLength(2);
-    // Long-answer and Runtime takeover are the only durable modes, and both
-    // stay Linux-gated.
+    // Every Workspace-turn mode is durable, and all of them stay Linux-gated.
     expect(
-      source.match(
-        /=\s*\(\s*bigOutput \|\|\s*runtimeTakeover\s*\) &&\s*process\.platform === 'linux';/,
-      ),
+      source.match(/=\s*workspaceTurns &&\s*process\.platform === 'linux';/),
       'long-answer failover must durably register its Workspace Runtime',
     ).not.toBeNull();
     expect(
@@ -3621,6 +3618,67 @@ describe('managed-agent-server e2e runner', () => {
     await expect(crashProcess(child, 'probe')).resolves.toBeUndefined();
     expect(Date.now() - started).toBeLessThan(2_000);
   });
+
+  // The failover crash must leave the Runtime worker alive: the Broker spawned
+  // it as a separate process and the replacement adopts it. A group kill would
+  // take the worker down with the JVM while the call-site pin stayed green, so
+  // pin the kill's scope on a real process group.
+  it.skipIf(process.platform === 'win32')(
+    'crashProcess kills only its target, not the target group',
+    async () => {
+      const { crashProcess, childExited } = load(
+        ['crashProcess', 'childExited'],
+        'crashProcess, childExited',
+        'process',
+      )(process);
+      // Detach the target so it leads its own process group; the worker
+      // inherits that group, exactly like the Runtime worker under the Broker.
+      const target = spawn(
+        process.execPath,
+        [
+          '-e',
+          'const { spawn } = require("node:child_process");' +
+            'const worker = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });' +
+            'console.log(worker.pid);' +
+            'setInterval(() => {}, 1000);',
+        ],
+        { detached: true, stdio: ['ignore', 'pipe', 'ignore'] },
+      );
+      let workerPid;
+      try {
+        workerPid = await new Promise((resolve, reject) => {
+          const timer = setTimeout(
+            () => reject(new Error('the probe never reported its worker')),
+            10_000,
+          );
+          let buffered = '';
+          target.stdout.on('data', (chunk) => {
+            buffered += chunk;
+            const [line] = buffered.split('\n');
+            if (!line) return;
+            clearTimeout(timer);
+            resolve(Number(line));
+          });
+          target.once('error', (error) => {
+            clearTimeout(timer);
+            reject(error);
+          });
+        });
+        await expect(crashProcess(target, 'probe')).resolves.toBeUndefined();
+        expect(childExited(target)).toBe(true);
+        expect(() => process.kill(workerPid, 0)).not.toThrow();
+      } finally {
+        if (!childExited(target)) target.kill('SIGKILL');
+        if (workerPid !== undefined) {
+          try {
+            process.kill(workerPid, 'SIGKILL');
+          } catch {
+            // A group-scoped kill already took the worker down.
+          }
+        }
+      }
+    },
+  );
 
   // The success document must not reach stdout for a run the operator
   // stopped: every payload is assembled inside the try and printed only
