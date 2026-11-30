@@ -414,6 +414,7 @@ type ChatEditorTestProps = {
   }) => void;
   onInputTextChange?: (text: string) => void;
   onAttachmentsChange?: (hasAttachments: boolean) => void;
+  onCollapseComposer?: () => void;
   onStartNewSessionSuggestion?: () => void;
   newSessionSuggestion?: { isVisible: boolean; classifiedInput: string } | null;
   skills?: Array<{ name: string; description: string }>;
@@ -67793,5 +67794,249 @@ describe('App main chat ChatSurface convergence (slice 2f.3)', () => {
     await act(async () => {
       modeDeferred.resolve({ mode: 'plan', planExecutionMode: 'yolo' });
     });
+  });
+});
+
+describe('App mobile composer collapse', () => {
+  function enableTouchComposer() {
+    const matchMedia = window.matchMedia;
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === TOUCH_COMPOSER_QUERY || matchMedia(query).matches,
+    }));
+  }
+
+  function composerWrapper(container: HTMLElement): HTMLElement {
+    const composer = container.querySelector('[data-web-shell-composer]');
+    expect(composer).not.toBeNull();
+    return composer!.parentElement!;
+  }
+
+  it('omits onCollapseComposer on desktop, empty mobile sessions, and simple composerVariant', async () => {
+    // Desktop (non-touch) populated session -> no collapse callback or FAB.
+    const desktop = renderApp();
+    await flush();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+    expect(
+      desktop.container.querySelector(
+        '[data-web-shell-collapsed-composer-fab]',
+      ),
+    ).toBeNull();
+    desktop.unmount();
+
+    // Touch empty session -> no collapse callback.
+    enableTouchComposer();
+    mockConnection.sessionId = undefined;
+    const emptyMobile = renderApp();
+    await flush();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+    emptyMobile.unmount();
+
+    // Touch populated session with composerVariant="simple" -> no collapse callback.
+    mockConnection.sessionId = 'session-1';
+    const simpleMobile = renderApp({ composerVariant: 'simple' });
+    await flush();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+    simpleMobile.unmount();
+  });
+
+  it('collapses composer without unmounting, updates draft dot and bottom inset, and expands without focusing', async () => {
+    enableTouchComposer();
+    const { container, rerender } = renderApp();
+    await flush();
+
+    const firstCollapseCallback =
+      testState.latestChatEditorProps?.onCollapseComposer;
+    expect(firstCollapseCallback).toBeDefined();
+    rerender();
+    await flush();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBe(
+      firstCollapseCallback,
+    );
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+
+    // Collapse idle composer.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    const expandButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-composer-expand]',
+    );
+    expect(expandButton).not.toBeNull();
+    expect(expandButton!.getAttribute('aria-label')).toBe('Show input');
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).toBeNull();
+    const footer = expandButton!.closest('div[style]') as HTMLElement | null;
+    expect(footer).not.toBeNull();
+    expect(
+      footer!.style.getPropertyValue('--web-shell-collapsed-composer-inset'),
+    ).toBe('56px');
+    expect(
+      footer!.style.getPropertyValue('--web-shell-bottom-panel-inset'),
+    ).toBe('56px');
+
+    // Unsent draft text toggles the draft indicator dot and accessible label.
+    act(() => {
+      testState.latestChatEditorProps?.onInputTextChange?.('unsent prompt');
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).not.toBeNull();
+    expect(expandButton!.getAttribute('aria-label')).toBe(
+      'Show input (unsent draft)',
+    );
+
+    // Clearing whitespace-only text clears the dot; attachments re-enable it.
+    act(() => {
+      testState.latestChatEditorProps?.onInputTextChange?.('   ');
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).toBeNull();
+    act(() => {
+      testState.latestChatEditorProps?.onAttachmentsChange?.(true);
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).not.toBeNull();
+
+    // Expanding restores the composer without pulling focus (no soft keyboard).
+    editorFocus.mockClear();
+    act(() => {
+      expandButton!.click();
+    });
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(editorFocus).not.toHaveBeenCalled();
+  });
+
+  it('shows a direct Stop button while running and hides the floating cluster during approvals', async () => {
+    enableTouchComposer();
+    testState.streamingState = 'streaming';
+    const { container, rerender } = renderApp();
+    await flush();
+
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    const stopButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-composer-stop]',
+    );
+    expect(stopButton).not.toBeNull();
+    expect(stopButton!.getAttribute('aria-label')).toBe('Stop');
+    act(() => {
+      stopButton!.click();
+    });
+    expect(mockSessionActions.cancel).toHaveBeenCalledOnce();
+
+    // Pending approval temporarily hides the floating cluster without erasing
+    // the collapsed preference; once the approval clears, collapsed mode resumes.
+    testState.blocks = [
+      {
+        id: 'perm-1',
+        kind: 'permission',
+        requestId: 'req-collapse-1',
+        status: 'pending',
+        title: 'Run shell command',
+        toolName: 'run_shell_command',
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+    ];
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+
+    testState.blocks = [];
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    expect(composerWrapper(container).className).toContain('composerHidden');
+  });
+
+  it('auto-expands on session switch and on rising-edge blocking alerts while still allowing re-collapse', async () => {
+    enableTouchComposer();
+    const { container, rerender } = renderApp();
+    await flush();
+
+    // Collapse, then switch session -> auto-expands.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+
+    mockConnection.sessionId = 'session-2';
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // Collapse again, then trigger runtimeStopped rising edge -> auto-expands.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+
+    mockConnection.runtimeStopped = true;
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    // User can still collapse again to read history while runtimeStopped stays true.
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).not.toBeNull();
+    expect(composerWrapper(container).className).toContain('composerHidden');
+
+    // Queued prompts show the draft dot and editing a queued prompt auto-expands.
+    mockConnection.runtimeStopped = false;
+    testState.queuedPrompts = [{ id: 1, text: 'queued follow-up' }];
+    rerender();
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-draft-dot]'),
+    ).not.toBeNull();
+    act(() => {
+      const onEdit = testState.latestQueuedPromptDisplayProps?.onEdit as
+        | ((id: number) => Promise<void>)
+        | undefined;
+      void onEdit?.(1);
+    });
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
   });
 });

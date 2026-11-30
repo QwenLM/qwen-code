@@ -21,7 +21,9 @@ import {
   createWebShellDaemonScenario,
   installMockDaemon,
   replayCompleteEvent,
+  toolCallEvent,
   turnCompleteEvent,
+  userTextEvent,
   type DaemonRequestRecord,
   type MockDaemonController,
   type WebShellDaemonScenario,
@@ -2596,3 +2598,292 @@ for (const width of [240, 360]) {
     });
   });
 }
+
+function boxesOverlap(
+  a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number },
+): boolean {
+  return (
+    a.x < b.x + b.width - 1 &&
+    a.x + a.width > b.x + 1 &&
+    a.y < b.y + b.height - 1 &&
+    a.y + a.height > b.y + 1
+  );
+}
+
+test('mobile composer collapses to reclaim reading height, preserves draft, and expands without opening the keyboard @smoke', async ({
+  page,
+}, testInfo) => {
+  const historyEvents = Array.from({ length: 12 }, (_, index) => [
+    userTextEvent(`User question ${index + 1}`, {
+      id: index * 3 + 1,
+    }),
+    assistantTextEvent(
+      `Detailed answer ${index + 1} with enough vertical prose to fill the mobile reading viewport cleanly.`,
+      { id: index * 3 + 2 },
+    ),
+    turnCompleteEvent(`prompt-history-${index + 1}`, { id: index * 3 + 3 }),
+  ]).flat();
+  const scenario = createWebShellDaemonScenario({ events: historyEvents });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+
+  const messageList = page.locator('[data-web-shell-message-list]');
+  const composer = page.locator('[data-web-shell-composer]');
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await expect(messageList).toContainText('Detailed answer 12');
+
+  const expandedListHeight = (await messageList.boundingBox())!.height;
+
+  // Focus textarea -> slot 6 shows Hide keyboard.
+  await textarea.fill('unsent reading draft');
+  const hideKeyboard = page.getByRole('button', {
+    name: 'Hide keyboard',
+    exact: true,
+  });
+  await expect(hideKeyboard).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-mobile-collapse-composer]'),
+  ).toHaveCount(0);
+  const slot6FocusedBox = (await hideKeyboard.boundingBox())!;
+
+  // First tap dismisses the keyboard; slot 6 switches in place to Hide input.
+  await hideKeyboard.tap();
+  await expect(textarea).not.toBeFocused();
+  const collapseButton = page.locator(
+    '[data-web-shell-mobile-collapse-composer]',
+  );
+  await expect(collapseButton).toBeVisible();
+  await expect(collapseButton).toHaveAttribute('aria-label', 'Hide input');
+  const slot6BlurredBox = (await collapseButton.boundingBox())!;
+  expect(Math.abs(slot6BlurredBox.x - slot6FocusedBox.x)).toBeLessThanOrEqual(
+    1.5,
+  );
+  expect(Math.abs(slot6BlurredBox.y - slot6FocusedBox.y)).toBeLessThanOrEqual(
+    1.5,
+  );
+
+  await page.screenshot({
+    path: testInfo.outputPath('mobile-composer-before-collapse.png'),
+  });
+
+  // Second tap collapses the composer to reclaim reading height.
+  await collapseButton.tap();
+  await expect(composer).toBeHidden();
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+  await expect(expandButton).toBeVisible();
+  await expect(expandButton).toHaveAttribute(
+    'aria-label',
+    'Show input (unsent draft)',
+  );
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-draft-dot]'),
+  ).toBeVisible();
+
+  await expect
+    .poll(async () => (await messageList.boundingBox())!.height)
+    .toBeGreaterThanOrEqual(expandedListHeight + 140);
+
+  // Scroll to bottom: the last assistant message clears above the floating button.
+  await messageList.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  const lastAnswer = messageList.getByText('Detailed answer 12').last();
+  await expect(lastAnswer).toBeVisible();
+  const lastAnswerBox = (await lastAnswer.boundingBox())!;
+  const expandBox = (await expandButton.boundingBox())!;
+  expect(expandBox.width).toBeGreaterThanOrEqual(44);
+  expect(expandBox.height).toBeGreaterThanOrEqual(44);
+  expect(lastAnswerBox.y + lastAnswerBox.height).toBeLessThanOrEqual(
+    expandBox.y + 1,
+  );
+
+  await page.screenshot({
+    path: testInfo.outputPath('mobile-composer-collapsed.png'),
+  });
+
+  // Expanding brings back the composer without auto-focusing the textarea and
+  // keeps the unsent draft intact for submission.
+  await expandButton.tap();
+  await expect(composer).toBeVisible();
+  await expect(expandButton).toHaveCount(0);
+  await expect(textarea).not.toBeFocused();
+  await expect(textarea).toHaveValue('unsent reading draft');
+
+  await page.locator('[data-web-shell-composer-submit]').tap();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expectPromptBodyToContainText(
+    firstRequestBody(daemon.promptRequests()),
+    'unsent reading draft',
+  );
+});
+
+test('collapsed mobile composer exposes a direct Stop button while running and clears cleanly on 320px viewports @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  const historyEvents = Array.from({ length: 14 }, (_, index) => [
+    userTextEvent(`Prompt ${index + 1}`, { id: index * 3 + 1 }),
+    assistantTextEvent(
+      `Response ${index + 1} with multiline content to ensure scrolling is active on 320px.`,
+      { id: index * 3 + 2 },
+    ),
+    turnCompleteEvent(`prompt-320-${index + 1}`, { id: index * 3 + 3 }),
+  ]).flat();
+  const scenario = createWebShellDaemonScenario({ events: historyEvents });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+
+  // Start a streaming turn and emit an active todo_write so both the running
+  // Stop button and floating TodoPanel are active on the 320px viewport.
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await textarea.fill('run long analysis');
+  await page.locator('[data-web-shell-composer-submit]').tap();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  await daemon.sendEvent(
+    toolCallEvent(
+      'todo-call-mobile-collapse',
+      'todo_write',
+      {
+        todos: [
+          {
+            id: 't1',
+            content: 'Inspect long diff output',
+            status: 'in_progress',
+          },
+          { id: 't2', content: 'Verify narrow layout', status: 'pending' },
+        ],
+      },
+      {
+        id: 100,
+        rawOutput: {
+          todos: [
+            {
+              id: 't1',
+              content: 'Inspect long diff output',
+              status: 'in_progress',
+            },
+            { id: 't2', content: 'Verify narrow layout', status: 'pending' },
+          ],
+        },
+      },
+    ),
+  );
+  await textarea.evaluate((el) => el.blur());
+
+  // 7-key editing row still stays within bounds at 320px.
+  const actions = page.locator('[data-web-shell-mobile-editing-actions]');
+  await expect(actions.getByRole('button')).toHaveCount(7);
+  expect(
+    await actions.evaluate((el) => el.scrollWidth - el.clientWidth <= 1),
+  ).toBe(true);
+
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  const stopButton = page.locator('[data-web-shell-collapsed-composer-stop]');
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+  await expect(stopButton).toBeVisible();
+  await expect(expandButton).toBeVisible();
+
+  // Scroll up so the centered Scroll to bottom button appears alongside TodoPanel.
+  const messageList = page.locator('[data-web-shell-message-list]');
+  await messageList.evaluate((el) => {
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event('scroll'));
+  });
+  const scrollToBottom = page.getByRole('button', {
+    name: 'Scroll to bottom',
+    exact: true,
+  });
+  await expect(scrollToBottom).toBeVisible();
+
+  const stopBox = (await stopButton.boundingBox())!;
+  const expandBox = (await expandButton.boundingBox())!;
+  const scrollBox = (await scrollToBottom.boundingBox())!;
+  expect(stopBox.width).toBeGreaterThanOrEqual(44);
+  expect(stopBox.height).toBeGreaterThanOrEqual(44);
+  expect(expandBox.width).toBeGreaterThanOrEqual(44);
+  expect(expandBox.height).toBeGreaterThanOrEqual(44);
+  expect(expandBox.x - (stopBox.x + stopBox.width)).toBeGreaterThanOrEqual(6);
+  expect(boxesOverlap(stopBox, expandBox)).toBe(false);
+  expect(boxesOverlap(stopBox, scrollBox)).toBe(false);
+  expect(boxesOverlap(expandBox, scrollBox)).toBe(false);
+
+  const todoPanel = page.getByRole('region', {
+    name: 'Current tasks',
+    exact: true,
+  });
+  await expect(todoPanel).toBeVisible();
+  const todoBox = (await todoPanel.boundingBox())!;
+  expect(boxesOverlap(stopBox, todoBox)).toBe(false);
+  expect(boxesOverlap(expandBox, todoBox)).toBe(false);
+  expect(boxesOverlap(scrollBox, todoBox)).toBe(false);
+  expect(todoBox.y + todoBox.height).toBeLessThanOrEqual(
+    Math.min(stopBox.y, expandBox.y) + 1,
+  );
+  expect(scrollBox.y + scrollBox.height).toBeLessThanOrEqual(todoBox.y + 1);
+
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    320,
+  );
+
+  await page.screenshot({
+    path: testInfo.outputPath('mobile-composer-collapsed-320-running.png'),
+  });
+
+  // Tapping Stop cancels the turn directly while still collapsed.
+  await stopButton.tap();
+  await expect
+    .poll(() =>
+      daemon.requests.some((request) => request.path.endsWith('/cancel')),
+    )
+    .toBe(true);
+});
+
+test('collapsed mobile composer auto-expands on SPA session switch and omits Hide input when empty @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      userTextEvent('Earlier message', { id: 1 }),
+      assistantTextEvent('Earlier reply', { id: 2 }),
+      turnCompleteEvent('prompt-1', { id: 3 }),
+    ],
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__spaMarker = 'same-doc';
+  });
+
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-expand]'),
+  ).toBeVisible();
+
+  // Switch to a fresh empty session in-app (without a full page reload):
+  // composer must auto-expand and Hide input must stay omitted while empty.
+  await page.getByRole('button', { name: 'Toggle menu' }).tap();
+  const sidebar = page.getByRole('complementary', {
+    name: 'Workspace sidebar',
+  });
+  await expect(sidebar).toBeVisible();
+  await sidebar.getByRole('button', { name: 'New session' }).first().tap();
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+  await page.locator(COMPOSER_TEXTAREA).evaluate((el) => el.blur());
+  await expect(
+    page.locator('[data-web-shell-mobile-collapse-composer]'),
+  ).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as Record<string, unknown>).__spaMarker,
+    ),
+  ).toBe('same-doc');
+});

@@ -43,7 +43,10 @@ import {
 } from './hooks/useMessageNavigation';
 import { ConversationSearch } from './components/ConversationSearch';
 import { useWebShellNavigation } from './navigation';
-import { isCoarsePointerDevice } from './hooks/useIsTouchComposer';
+import {
+  isCoarsePointerDevice,
+  useIsTouchComposer,
+} from './hooks/useIsTouchComposer';
 import { isWebShellPage, type WebShellPage } from './utils/navigationUrl';
 import { getSourceEntries } from './components/sources/sourceEntries';
 import { openSourceEntry } from './components/panels/SourcesSection';
@@ -354,7 +357,12 @@ import {
 } from './config/daemon-target';
 import { useFanoutOrigins, useHostFanout } from './config/host-fanout';
 import { SplitView } from './components/SplitView';
-import { ChevronLeftIcon, GaugeIcon, LayersIcon } from 'lucide-react';
+import {
+  ChevronLeftIcon,
+  GaugeIcon,
+  LayersIcon,
+  PanelBottomOpenIcon,
+} from 'lucide-react';
 import type { PaneHeaderActionsRenderer } from './components/ChatPane';
 import {
   ArtifactPanel,
@@ -2120,6 +2128,7 @@ const SESSION_AGENT_TRACE_FEATURE = 'session_agent_trace';
 const SESSION_ATTACHMENT_LIST_FEATURE = 'session_attachment_list';
 const BOTTOM_PANEL_GAP_PX = 6;
 const BOTTOM_PANEL_FALLBACK_INSET_PX = 40;
+const COLLAPSED_COMPOSER_INSET_PX = 56;
 
 // One preview tab per image, keyed by its content, so opening several images
 // keeps a tab each while re-clicking the same image just focuses its tab.
@@ -9888,6 +9897,14 @@ export function App({
   const showFloatingTodos = nextTodoPanelMode !== 'hidden';
   const floatingBottomStatusItems =
     bottomStatusItems ?? EMPTY_BOTTOM_STATUS_ITEMS;
+  const isTouchComposer = useIsTouchComposer();
+  const [mobileComposerCollapsed, setMobileComposerCollapsed] = useState(false);
+  const collapseMobileComposer = useCallback(() => {
+    setMobileComposerCollapsed(true);
+  }, []);
+  const expandMobileComposerIfCollapsed = useCallback(() => {
+    setMobileComposerCollapsed(false);
+  }, []);
   const showBottomPanels =
     showFloatingTodos || floatingBottomStatusItems.length > 0;
   const footerRef = useRef<HTMLDivElement>(null);
@@ -9895,49 +9912,6 @@ export function App({
   const [portalRoot, setPortalRoot] = useState<HTMLElement | null>(null);
   const portalRootVariableNamesRef = useRef<Set<string>>(new Set());
   const bottomPanelsRef = useRef<HTMLDivElement>(null);
-  const [bottomPanelInset, setBottomPanelInset] = useState(0);
-  const [bottomPanelHeight, setBottomPanelHeight] = useState(0);
-  useLayoutEffect(() => {
-    if (!showBottomPanels) {
-      setBottomPanelInset(0);
-      setBottomPanelHeight(0);
-      return;
-    }
-    const node = bottomPanelsRef.current;
-    if (!node) {
-      setBottomPanelInset(BOTTOM_PANEL_FALLBACK_INSET_PX);
-      setBottomPanelHeight(0);
-      return;
-    }
-    const updateInset = () => {
-      const footer = footerRef.current;
-      const panelRect = node.getBoundingClientRect();
-      const footerRect = footer?.getBoundingClientRect();
-      const panelHeight = Math.ceil(panelRect.height);
-      const overlapAboveFooter = footerRect
-        ? Math.max(0, footerRect.top - panelRect.top)
-        : panelHeight + BOTTOM_PANEL_GAP_PX;
-      setBottomPanelHeight(panelHeight);
-      setBottomPanelInset(
-        Math.max(BOTTOM_PANEL_FALLBACK_INSET_PX, Math.ceil(overlapAboveFooter)),
-      );
-    };
-    updateInset();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(updateInset);
-    observer.observe(node);
-    if (footerRef.current) observer.observe(footerRef.current);
-    return () => observer.disconnect();
-  }, [showBottomPanels]);
-  const contentStyle = useMemo(
-    () =>
-      ({
-        '--web-shell-bottom-panel-inset': `${bottomPanelInset}px`,
-        '--web-shell-bottom-panel-height': `${bottomPanelHeight}px`,
-        '--web-shell-bottom-panel-gap': `${BOTTOM_PANEL_GAP_PX}px`,
-      }) as CSSProperties,
-    [bottomPanelHeight, bottomPanelInset],
-  );
   const taskActivityKey = useMemo(
     () => getTaskActivityKey(messages),
     [messages],
@@ -10542,10 +10516,12 @@ export function App({
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
     onAccept: (suggestion) => {
+      expandMobileComposerIfCollapsed();
       editorRef.current?.insertText(suggestion);
     },
   });
   const composerTextRef = useRef('');
+  const [hasComposerText, setHasComposerText] = useState(false);
   const [hasComposerAttachments, setHasComposerAttachments] = useState<
     boolean | null
   >(null);
@@ -11986,13 +11962,14 @@ export function App({
   ]);
   const handleUseSkill = useCallback(
     (name: string) => {
+      expandMobileComposerIfCollapsed();
       closePanel();
       window.setTimeout(() => {
         editorRef.current?.setText(`/${name} `);
         editorRef.current?.focus();
       }, 0);
     },
-    [closePanel],
+    [closePanel, expandMobileComposerIfCollapsed],
   );
   // The Settings/Status panel (activePanel) and the Scheduled Tasks page
   // (mainView) are mutually-exclusive full-pane views — the latter is a
@@ -19308,6 +19285,7 @@ export function App({
   const handleComposerTextChange = useCallback(
     (text: string) => {
       composerTextRef.current = text;
+      setHasComposerText(text.trim().length > 0);
       updateNewSessionSuggestionInput(text);
       trackSendCompletionTarget(text);
     },
@@ -19950,6 +19928,7 @@ export function App({
     // 'create': preselect the picked workspace on this host and put any
     // carried draft text back into the composer.
     if (taken.draftText) {
+      expandMobileComposerIfCollapsed();
       handleComposerTextChange(taken.draftText);
       editorRef.current?.insertText(taken.draftText);
     }
@@ -19962,6 +19941,7 @@ export function App({
     workspace.status,
     showChat,
     loadSidebarSession,
+    expandMobileComposerIfCollapsed,
     handleComposerTextChange,
     handleSelectComposerWorkspace,
   ]);
@@ -24107,13 +24087,17 @@ export function App({
     return composerTaskChipsRef.current?.focus() ?? false;
   }, [interactionBlocked]);
 
-  const handleReturnToEditor = useCallback((text?: string) => {
-    if (text) {
-      editorRef.current?.insertText(text);
-      return;
-    }
-    editorRef.current?.focus();
-  }, []);
+  const handleReturnToEditor = useCallback(
+    (text?: string) => {
+      expandMobileComposerIfCollapsed();
+      if (text) {
+        editorRef.current?.insertText(text);
+        return;
+      }
+      editorRef.current?.focus();
+    },
+    [expandMobileComposerIfCollapsed],
+  );
   const handleCanScrollToBottomChange = useCallback(
     (canScrollToBottom: boolean) => {
       setCanScrollMessageListToBottom(canScrollToBottom);
@@ -25491,6 +25475,115 @@ export function App({
     !showFloatingTodos &&
     !pendingApproval &&
     !btwMessage;
+  const canCollapseMobileComposer =
+    isTouchComposer &&
+    mainView === 'chat' &&
+    !isChatEmptyState &&
+    composerVariant !== 'simple';
+  const effectiveComposerCollapsed =
+    canCollapseMobileComposer &&
+    mobileComposerCollapsed &&
+    !approvalOverlayActive &&
+    !projectHooksApprovalActive;
+  const collapsedComposerInset = effectiveComposerCollapsed
+    ? COLLAPSED_COMPOSER_INSET_PX
+    : 0;
+  const hasComposerDraft =
+    hasComposerText ||
+    Boolean(hasComposerAttachments) ||
+    queuedPrompts.length > 0;
+  useEffect(() => {
+    setMobileComposerCollapsed(false);
+  }, [connection.sessionId, isChatEmptyState]);
+  const composerRecoveryActionable =
+    connection.status === 'connected' &&
+    !connection.loadingTranscript &&
+    !connection.catchingUp &&
+    Boolean(connection.sessionId) &&
+    connection.context?.sessionId === connection.sessionId &&
+    streamingState === 'idle' &&
+    Boolean(
+      connection.context?.recovery &&
+        connection.context.recovery.kind !== 'clean' &&
+        (connection.context.recovery.canContinue ||
+          connection.context.recovery.kind === 'degraded_history'),
+    );
+  const composerBlockingAlertActive =
+    Boolean(connection.runtimeStopped) ||
+    standaloneWriterBlocked ||
+    Boolean(standaloneCreationRecovery) ||
+    standaloneDirectoryErrorCode === 'working_directory_missing' ||
+    standaloneDirectoryErrorCode === 'working_directory_compromised' ||
+    (sessionLimitReached && workspaceContextActive) ||
+    composerRecoveryActionable;
+  const prevComposerBlockingAlertRef = useRef(composerBlockingAlertActive);
+  useEffect(() => {
+    const wasActive = prevComposerBlockingAlertRef.current;
+    prevComposerBlockingAlertRef.current = composerBlockingAlertActive;
+    if (!wasActive && composerBlockingAlertActive) {
+      setMobileComposerCollapsed(false);
+    }
+  }, [composerBlockingAlertActive]);
+  const [bottomPanelInset, setBottomPanelInset] = useState(0);
+  const [bottomPanelHeight, setBottomPanelHeight] = useState(0);
+  useLayoutEffect(() => {
+    if (!showBottomPanels) {
+      setBottomPanelInset(collapsedComposerInset);
+      setBottomPanelHeight(0);
+      return;
+    }
+    const node = bottomPanelsRef.current;
+    const fallbackInset =
+      BOTTOM_PANEL_FALLBACK_INSET_PX + collapsedComposerInset;
+    if (!node) {
+      setBottomPanelInset(fallbackInset);
+      setBottomPanelHeight(0);
+      return;
+    }
+    const updateInset = () => {
+      const footer = footerRef.current;
+      const panelRect = node.getBoundingClientRect();
+      const footerRect = footer?.getBoundingClientRect();
+      const panelHeight = Math.ceil(panelRect.height);
+      const overlapAboveFooter = footerRect
+        ? Math.max(0, footerRect.top - panelRect.top)
+        : panelHeight + BOTTOM_PANEL_GAP_PX + collapsedComposerInset;
+      setBottomPanelHeight(panelHeight);
+      setBottomPanelInset(
+        Math.max(fallbackInset, Math.ceil(overlapAboveFooter)),
+      );
+    };
+    updateInset();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(updateInset);
+    observer.observe(node);
+    if (footerRef.current) observer.observe(footerRef.current);
+    return () => observer.disconnect();
+  }, [showBottomPanels, collapsedComposerInset]);
+  const contentStyle = useMemo(
+    () =>
+      ({
+        '--web-shell-bottom-panel-inset': `${bottomPanelInset}px`,
+        '--web-shell-bottom-panel-height': `${bottomPanelHeight}px`,
+        '--web-shell-bottom-panel-gap': `${BOTTOM_PANEL_GAP_PX}px`,
+        '--web-shell-collapsed-composer-inset': `${collapsedComposerInset}px`,
+      }) as CSSProperties,
+    [bottomPanelHeight, bottomPanelInset, collapsedComposerInset],
+  );
+  const handleEditQueuedPrompt = useCallback(
+    (id: number) => {
+      expandMobileComposerIfCollapsed();
+      return editQueuedPrompt(id);
+    },
+    [editQueuedPrompt, expandMobileComposerIfCollapsed],
+  );
+  const handleEditLastQueuedPrompt = useCallback(() => {
+    const edited = editLastQueuedPrompt();
+    if (edited) {
+      expandMobileComposerIfCollapsed();
+    }
+    return edited;
+  }, [editLastQueuedPrompt, expandMobileComposerIfCollapsed]);
   // Custom header renderers require a session. The built-in empty-state
   // header exposes only configured workspace actions with a resolved owner.
   const emptyStateChatHeader =
@@ -26396,6 +26489,7 @@ export function App({
             } else {
               setArtifactPanelFullscreen(false);
             }
+            expandMobileComposerIfCollapsed();
             editorRef.current?.addTags([tag], {
               placement: 'inline',
               position: 'end',
@@ -28178,6 +28272,7 @@ export function App({
                         onMentionAgent={(name) => {
                           // Agents answer inside the chat: "Mention in chat"
                           // starts the @ there.
+                          expandMobileComposerIfCollapsed();
                           setAgentsCreateScope(null);
                           closePanel();
                           window.setTimeout(() => {
@@ -29364,7 +29459,9 @@ export function App({
                           className={
                             showBottomPanels
                               ? `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerWithTodos}`
-                              : styles.scrollToBottomLayer
+                              : effectiveComposerCollapsed
+                                ? `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerCollapsed}`
+                                : styles.scrollToBottomLayer
                           }
                         >
                           <button
@@ -29386,6 +29483,61 @@ export function App({
                                 strokeLinejoin="round"
                               />
                             </svg>
+                          </button>
+                        </div>
+                      )}
+                      {effectiveComposerCollapsed && (
+                        <div
+                          className={styles.collapsedComposerBar}
+                          data-web-shell-collapsed-composer-fab
+                        >
+                          {(streamingState !== 'idle' ||
+                            sessionHasActivePrompt) && (
+                            <button
+                              type="button"
+                              className={`${styles.collapsedComposerButton} ${styles.collapsedComposerStopButton}`}
+                              disabled={
+                                isPreparingPrompt ||
+                                isStartingNewSessionSuggestion
+                              }
+                              aria-label={t('composerMobile.stop')}
+                              title={t('composerMobile.stop')}
+                              data-web-shell-collapsed-composer-stop
+                              onClick={handleCancel}
+                            >
+                              <span
+                                className={styles.collapsedComposerStopIcon}
+                                aria-hidden="true"
+                              />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className={styles.collapsedComposerButton}
+                            aria-label={
+                              hasComposerDraft
+                                ? t('composerMobile.expandComposerWithDraft')
+                                : t('composerMobile.expandComposer')
+                            }
+                            title={
+                              hasComposerDraft
+                                ? t('composerMobile.expandComposerWithDraft')
+                                : t('composerMobile.expandComposer')
+                            }
+                            data-web-shell-collapsed-composer-expand
+                            onClick={() => setMobileComposerCollapsed(false)}
+                          >
+                            <PanelBottomOpenIcon
+                              className={styles.collapsedComposerIcon}
+                              aria-hidden="true"
+                            />
+                            {hasComposerDraft && (
+                              <span
+                                className={styles.collapsedComposerDraftDot}
+                                data-web-shell-collapsed-composer-draft-dot
+                                aria-hidden="true"
+                              />
+                            )}
                           </button>
                         </div>
                       )}
@@ -29430,7 +29582,9 @@ export function App({
                           ) : undefined
                         }
                         composerClassName={
-                          projectHooksApprovalActive && mainView === 'chat'
+                          (projectHooksApprovalActive &&
+                            mainView === 'chat') ||
+                          effectiveComposerCollapsed
                             ? `${styles.composer} ${styles.composerHidden}`
                             : styles.composer
                         }
@@ -29705,7 +29859,7 @@ export function App({
                               canSendMidTurnNow,
                               onInsert: insertQueuedPrompt,
                               onSendNow: sendQueuedPromptNow,
-                              onEdit: editQueuedPrompt,
+                              onEdit: handleEditQueuedPrompt,
                               onImagePreview: openImagePanel,
                               onAttachmentPreview: openAttachmentPanel,
                             }}
@@ -29846,8 +30000,11 @@ export function App({
                           composerIntegrations: DAEMON_COMPOSER_INTEGRATIONS,
                           queuedMessages: queuedTexts,
                           onFocusFooter: handleFocusTaskChips,
-                          onPopQueuedMessages: editLastQueuedPrompt,
+                          onPopQueuedMessages: handleEditLastQueuedPrompt,
                           onClearQueuedMessages: clearQueuedPrompts,
+                          onCollapseComposer: canCollapseMobileComposer
+                            ? collapseMobileComposer
+                            : undefined,
                           currentMode: executionMode,
                           availableModes: availableApprovalModes,
                           modeControlsDisabled: modeControlsBusy,
@@ -30108,6 +30265,7 @@ export function App({
                         )
                       ) : null}
                       {!CustomFooter &&
+                        !effectiveComposerCollapsed &&
                         tokenUsageHeaderItemVisible &&
                         !isChatEmptyState &&
                         connection.status === 'connected' &&
