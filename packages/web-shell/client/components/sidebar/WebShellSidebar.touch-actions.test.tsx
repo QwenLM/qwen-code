@@ -201,6 +201,20 @@ async function settleInitialGroupCatalog(
   }
 }
 
+function prepareDeferredGroupCatalogRequests(): DeferredGroupCatalog[] {
+  active.sessions = [sessionAlpha, sessionBeta];
+  active.data = active.sessions;
+  const requests: DeferredGroupCatalog[] = [];
+  workspaceActions.listSessionGroups.mockReset();
+  workspaceActions.listSessionGroups.mockImplementation(
+    () =>
+      new Promise<DaemonSessionGroupCatalog>((resolve, reject) => {
+        requests.push({ resolve, reject });
+      }),
+  );
+  return requests;
+}
+
 function sessionRow(label: string): HTMLElement {
   return Array.from(
     container.querySelectorAll<HTMLElement>('[class*="sessionRow"]'),
@@ -262,6 +276,17 @@ async function openTouchGroupCatalog(label: string): Promise<void> {
     click(groupAction(actionSheet()));
     await Promise.resolve();
   });
+}
+
+async function reopenTouchGroupCatalog(label: string): Promise<void> {
+  const close = actionSheet().querySelector<HTMLButtonElement>(
+    'button[aria-label="close"]',
+  )!;
+  await act(async () => {
+    click(close);
+    await Promise.resolve();
+  });
+  await openTouchGroupCatalog(label);
 }
 
 async function assignActionSheetGroup(name: string): Promise<void> {
@@ -476,30 +501,14 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
 
   it('ignores an older touch catalog after a newer session wins', async () => {
     setTouchMedia(true);
-    active.sessions = [sessionAlpha, sessionBeta];
-    active.data = active.sessions;
-    const requests: DeferredGroupCatalog[] = [];
-    workspaceActions.listSessionGroups.mockReset();
-    workspaceActions.listSessionGroups.mockImplementation(
-      () =>
-        new Promise<DaemonSessionGroupCatalog>((resolve, reject) => {
-          requests.push({ resolve, reject });
-        }),
-    );
+    const requests = prepareDeferredGroupCatalogRequests();
     renderSidebar();
     await flushSidebar();
     await settleInitialGroupCatalog(requests);
 
     await openTouchGroupCatalog('Alpha touch session');
     expect(requests).toHaveLength(1);
-    const close = actionSheet().querySelector<HTMLButtonElement>(
-      'button[aria-label="close"]',
-    )!;
-    await act(async () => {
-      click(close);
-      await Promise.resolve();
-    });
-    await openTouchGroupCatalog('Beta touch session');
+    await reopenTouchGroupCatalog('Beta touch session');
     expect(requests).toHaveLength(2);
 
     await act(async () => {
@@ -531,30 +540,14 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
 
   it('suppresses an older touch rejection after a newer picker starts', async () => {
     setTouchMedia(true);
-    active.sessions = [sessionAlpha, sessionBeta];
-    active.data = active.sessions;
-    const requests: DeferredGroupCatalog[] = [];
-    workspaceActions.listSessionGroups.mockReset();
-    workspaceActions.listSessionGroups.mockImplementation(
-      () =>
-        new Promise<DaemonSessionGroupCatalog>((resolve, reject) => {
-          requests.push({ resolve, reject });
-        }),
-    );
+    const requests = prepareDeferredGroupCatalogRequests();
     const onError = vi.fn();
     renderSidebar({ onError });
     await flushSidebar();
     await settleInitialGroupCatalog(requests);
 
     await openTouchGroupCatalog('Alpha touch session');
-    const close = actionSheet().querySelector<HTMLButtonElement>(
-      'button[aria-label="close"]',
-    )!;
-    await act(async () => {
-      click(close);
-      await Promise.resolve();
-    });
-    await openTouchGroupCatalog('Beta touch session');
+    await reopenTouchGroupCatalog('Beta touch session');
     expect(requests).toHaveLength(2);
 
     await act(async () => {
@@ -578,16 +571,7 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
 
   it('suppresses a delayed desktop picker after hybrid long-press opens a sheet', async () => {
     setTouchMedia(false);
-    active.sessions = [sessionAlpha, sessionBeta];
-    active.data = active.sessions;
-    const requests: DeferredGroupCatalog[] = [];
-    workspaceActions.listSessionGroups.mockReset();
-    workspaceActions.listSessionGroups.mockImplementation(
-      () =>
-        new Promise<DaemonSessionGroupCatalog>((resolve, reject) => {
-          requests.push({ resolve, reject });
-        }),
-    );
+    const requests = prepareDeferredGroupCatalogRequests();
     renderSidebar();
     await flushSidebar();
     await settleInitialGroupCatalog(requests);

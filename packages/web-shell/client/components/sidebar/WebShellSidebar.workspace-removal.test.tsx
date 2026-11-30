@@ -1212,45 +1212,12 @@ describe('WebShellSidebar delayed session group menu', () => {
   });
 
   it('ignores an older catalog response after a newer picker opens', async () => {
-    const organizationCapabilities = {
-      ...capabilities,
-      features: [...capabilities.features, 'session_organization'],
-    };
-    connection.capabilities = organizationCapabilities;
-    workspace.capabilities = organizationCapabilities;
-    active.sessions.push(
-      {
-        sessionId: 'delayed-a',
-        workspaceCwd: '/tmp/project',
-        displayName: 'Delayed A',
-      },
-      {
-        sessionId: 'delayed-b',
-        workspaceCwd: '/tmp/project',
-        displayName: 'Delayed B',
-      },
-    );
-    renderSidebar({ sessionActions: { items: ['group'] } });
-    await ensureWorkspaceExpanded('project');
-
-    const resolvers: Array<(catalog: DaemonSessionGroupCatalog) => void> = [];
-    workspaceActions.listSessionGroups.mockReset();
-    workspaceActions.listSessionGroups.mockImplementation(
-      () =>
-        new Promise<DaemonSessionGroupCatalog>((resolve) => {
-          resolvers.push(resolve);
-        }),
-    );
-    const openDelayedPicker = async (label: string) => {
-      await selectSessionMenuItem(label, 'Group');
-      expect(resolvers).toHaveLength(1);
-      return resolvers.shift()!;
-    };
-    const resolveA = await openDelayedPicker('Delayed A');
-    const resolveB = await openDelayedPicker('Delayed B');
+    const { open } = await prepareTwoDelayedGroupMenus();
+    const requestA = await open('Delayed A');
+    const requestB = await open('Delayed B');
 
     await act(async () => {
-      resolveB({
+      requestB.resolve({
         groups: [{ id: 'b-group', name: 'B group', color: 'blue' }],
         colorOptions: ['blue'],
       });
@@ -1262,7 +1229,7 @@ describe('WebShellSidebar delayed session group menu', () => {
     expect(menu?.textContent).toContain('B group');
 
     await act(async () => {
-      resolveA({
+      requestA.resolve({
         groups: [{ id: 'a-group', name: 'A group', color: 'red' }],
         colorOptions: ['red'],
       });
