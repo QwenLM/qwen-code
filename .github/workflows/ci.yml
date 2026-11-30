@@ -3434,6 +3434,7 @@ jobs:
           ANTHROPIC_AUTH_TOKEN: ''
           ANTHROPIC_BASE_URL: ''
           ANTHROPIC_MODEL: ''
+          AMD_TOKENLAB_API_KEY: ''
           BAILIAN_CODING_PLAN_API_KEY: ''
           BAILIAN_TOKEN_PLAN_API_KEY: ''
           DEEPSEEK_API_KEY: ''

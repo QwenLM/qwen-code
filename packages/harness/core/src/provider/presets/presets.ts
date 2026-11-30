@@ -272,6 +272,29 @@ const MODELSCOPE_MODELS: readonly PresetModel[] = [
   { id: 'ZhipuAI/GLM-5.1', contextWindow: 1_000_000 },
 ];
 
+const AMD_TOKENLAB_MODELS: readonly PresetModel[] = [
+  {
+    id: 'DeepSeek-V4.1-Flash',
+    contextWindow: 1_048_576,
+    vision: true,
+    thinking: { efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  },
+  {
+    id: 'DeepSeek-V4-Flash',
+    contextWindow: 1_048_576,
+    thinking: { efforts: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  },
+  {
+    id: 'Qwen3.8-27B',
+    contextWindow: 262_144,
+    vision: true,
+    thinking: { efforts: ['low', 'medium', 'xhigh'], defaultEffort: 'xhigh' },
+  },
+  { id: 'Gemma-4-31B-IT', contextWindow: 262_144, vision: true },
+  { id: 'MiniCPM-V-4.7-35B-A3B', contextWindow: 262_144, vision: true },
+  { id: 'MiniCPM5-2B', contextWindow: 131_072 },
+];
+
 const OPENROUTER_MODELS: readonly PresetModel[] = [
   { id: 'z-ai/glm-4.5-air:free', contextWindow: 128_000 },
   { id: 'openai/gpt-oss-120b:free', contextWindow: 131_072 },
@@ -649,6 +672,29 @@ export const modelscopePreset: ProviderPreset = {
   endpointStepTitle: 'Endpoint',
 };
 
+export const amdTokenLabPreset: ProviderPreset = {
+  id: 'amd-tokenlab',
+  label: 'AMD Token Lab API Key',
+  description:
+    'Free beta for AMD AI Developer Program members, served on AMD Instinct GPUs (DeepSeek-V4.1-Flash, Qwen3.8-27B)',
+  protocol: 'openai',
+  envKey: 'AMD_TOKENLAB_API_KEY',
+  endpoints: [
+    {
+      id: 'default',
+      label: 'AMD Token Lab',
+      url: 'https://api.tokenlab.amd.com/v1',
+      documentationUrl: 'https://notebooks.amd.com/tokenlab',
+    },
+  ],
+  models: AMD_TOKENLAB_MODELS,
+  supportsModelDiscovery: false,
+  modelNamePrefix: 'AMD Token Lab',
+  group: 'third-party',
+  flowTitle: 'Other Providers',
+  endpointStepTitle: 'Endpoint',
+};
+
 export const openrouterPreset: ProviderPreset = {
   id: 'openrouter',
   label: 'OpenRouter',
@@ -730,6 +776,7 @@ export const THIRD_PARTY_PRESETS: readonly ProviderPreset[] = [
   moonshotPreset,
   idealabPreset,
   modelscopePreset,
+  amdTokenLabPreset,
   openrouterPreset,
   requestyPreset,
 ];

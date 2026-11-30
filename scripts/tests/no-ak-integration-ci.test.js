@@ -729,6 +729,7 @@ describe('no-AK integration CI wiring', () => {
       'ANTHROPIC_AUTH_TOKEN',
       'ANTHROPIC_BASE_URL',
       'ANTHROPIC_MODEL',
+      'AMD_TOKENLAB_API_KEY',
       'BAILIAN_CODING_PLAN_API_KEY',
       'BAILIAN_TOKEN_PLAN_API_KEY',
       'DASHSCOPE_API_KEY',
