@@ -193,9 +193,9 @@ A pull-held Session never opens a Harness event stream.
   2. calls a new Harness route, `POST /session/:id/events/push` with `turnId`, `promptId`, `eventEpoch` and `afterSequence` set to the Turn's consumed cursor, through the channel; the Harness starts a pusher, replacing any pusher for that prompt;
   3. returns without streaming.
 
-  This stream-site hand-off is new in P1.2. #18557's admission hand-off (`AgentTurnHandOff.recordAdmissionHandOff`) serves fresh submissions and accepts only a `RUNNING` Turn, leaving a cancelling one with the dispatcher. The hand-off comes first: a pusher that starts before it would get `managed_event_ingest_not_owner` and stop. If the call fails, the lease lapses within 60 s and the Turn recovers through today's path. In `observeBlockedHarness`, the recovery-blocked probe reads the Harness status through the channel instead of the stream.
+  This stream-site hand-off is new in P1.2. #18557's admission hand-off (`AgentTurnHandOff.recordAdmissionHandOff`) serves fresh submissions and accepts only a `RUNNING` Turn, leaving a cancelling one with the dispatcher. The hand-off comes first: a pusher that starts before it would get `managed_event_ingest_not_owner` and stop. If the call fails, the lease lapses within 60 s and the Turn recovers through today's path. Like an observed stream, the call follows the attachment that admitted the Turn and never loads one. In `observeBlockedHarness` the hand-off also takes the place of the recovery-blocked probe. The pusher evaluates the same condition, where its evidence lives: no prompt active, the Session blocked, and nothing committed past the cursor. When the block persists, it posts its `recovery_blocked` end marker, which parks the Turn on the same code and 15 s recheck as the probe.
 
-- **Cancellation.** P1.2 narrows the take-back predicate that #18557 added to `findDispatchable` and `claimTurn` (`AgentTurnHandOff.HARNESS_HELD_CANCEL`) so that it excludes pull-held Sessions. For a Harness-held Turn on a pull-held Session, `HarnessCoordinator.cancel` and a once-per-second sweep deliver `cancelOriginalTurn` through the channel without taking the Turn. The sweep paces each Turn through `retry_after`, which the Harness's lease renewals do not touch. The Harness aborts the Turn, and its pusher ingests the terminal. A cancel the dispatcher itself delivers inside `runClaimed` hands the Turn back as above, which is why the stream-site hand-off accepts `CANCELLING`. With only #18557's `RUNNING` predicate, such a Turn would wait out the 60 s lease lapse.
+- **Cancellation.** P1.2 narrows the take-back predicate that #18557 added to `findDispatchable` and `claimTurn` (`AgentTurnHandOff.HARNESS_HELD_CANCEL`) so that it excludes pull-held Sessions. For a Harness-held Turn on a pull-held Session, `HarnessCoordinator.cancel` and a once-per-second sweep deliver `cancelOriginalTurn` through the channel without taking the Turn. The sweep paces each Turn through `retry_after`, which the Harness's lease renewals do not touch. The delivered cancel always targets the Turn's prompt, so an item that waits in the queue cannot stop a later Turn. A CAS on `retry_after` paces delivery to one every 5 s across Java instances. The cancel goes only to a live holder whose boot holds the Turn; once the Turn's lease lapses, the dispatch sweep recovers it as today. The Harness aborts the Turn, and its pusher ingests the terminal. A Turn the Harness cannot abort because its execution is parked, not running, answers 409 `hosted_turn_recovery_required`. The coordinator then pays it with today's paced cancellation takeover through the channel, and the pusher ingests the settle. A cancel the dispatcher itself delivers inside `runClaimed` hands the Turn back as above, which is why the stream-site hand-off accepts `CANCELLING`. With only #18557's `RUNNING` predicate, such a Turn would wait out the 60 s lease lapse.
 
 The recovery logic itself does not move. Java still runs attach, takeover, recovery admission, continuation and every check in `runClaimed`; only the transport and the event delivery change.
 
@@ -204,7 +204,7 @@ The recovery logic itself does not move. Java still runs attach, takeover, recov
 P1 lands in two slices, each behind the same flag.
 
 1. **P1.1 — claims, reservation and wake.** Everything in §4 to §6. Wake work for released Sessions makes no Java-to-Harness call. Until P1.2, other calls reach the claimer by push, so a transitional rule issues claims only to pollers whose instance and boot match a configured, negotiated pool member. That rule is the only place P1 consults the member list. P1.2 lifts it for a poller that advertises `holder-channel/1`, the feature for serving request items and `events/push`; a poller without it stays under the rule and is called by push. Independent of ingest.
-2. **P1.2 — holder channel and stream-free Turns.** §7 and §8, and the pull-held marker. Any compatible poller with `holder-channel/1` can claim, and Java makes no HTTP call to a pull-held Session. Builds on #18557, adding the stream-site hand-off and narrowing its take-back predicate (§8), and requires `qwen.managed-agent.event-ingest.enabled`; with ingest disabled, the deployment stays at P1.1. It lands in two steps. The first adds the request store and its poll transport, the Harness side and the channel routing, and stores the pull-held marker, but no claim sets it yet: until §8 lands, a pull-held Turn would still need a stream. The second makes Turns stream-free, has a claim by a `holder-channel/1` poller with ingest enabled set the marker, and lifts the transitional rule.
+2. **P1.2 — holder channel and stream-free Turns.** §7 and §8, and the pull-held marker. Any compatible poller with `holder-channel/1` can claim, and Java makes no HTTP call to a pull-held Session. Builds on #18557, adding the stream-site hand-off and narrowing its take-back predicate (§8), and requires `qwen.managed-agent.event-ingest.enabled`; with ingest disabled, the deployment stays at P1.1. It lands in two steps. The first adds the request store and its poll transport, the Harness side and the channel routing, and stores the pull-held marker, but no claim sets it yet: until §8 lands, a pull-held Turn would still need a stream. The second lands in two pull requests. The first makes Turns on a pull-held Session stream-free while the marker stays unset. The second has a claim by a `holder-channel/1` poller with ingest enabled set the marker, lifts the transitional rule, and adds the end-to-end gate.
 
 The proposal's P1 exit criterion, that these paths never call a Harness, is met for wake at P1.1 and for everything else on a pull-held Session at P1.2. Native signals for cancellation and decisions are not part of P1. P3 adds them where the channel misses the latency budget measured against today's direct calls, and P3 extends claims to Sessions without a placement.
 
@@ -251,8 +251,7 @@ The proposal's P1 exit criterion, that these paths never call a Harness, is met 
 - `persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql`: the three `ma_session` columns and their index, and `ma_harness_request`.
 - `persistence/.../JdbcHarnessPlacementStore.java`: the claim transaction, the reservation refusal and pull-held clearing in `takeover`, demand marking, candidate and re-offer queries.
 - `persistence/.../JournalWriterLifecycle.java`: consumption in `acquireWriter`.
-- `persistence/.../AgentTurnHandOff.java`: the stream-site hand-off, which also accepts a `CANCELLING` Turn, and the pull-held exclusion in `HARNESS_HELD_CANCEL`.
-- `persistence/.../AgentTurnExecution.java`: the cancel-delivery sweep.
+- `persistence/.../AgentTurnHandOff.java`: the stream-site hand-off, which also accepts a `CANCELLING` Turn, the pull-held exclusion in `HARNESS_HELD_CANCEL`, and the paced cancel-delivery sweep.
 - `persistence/` (new store): request items.
 - `persistence/.../ManagedSessionRetirementStore.java`: delete a retired Session's request items.
 - `persistence/.../ClientFilesRelayStore.java`: replace a binding generation's token hash when its registration is delivered.
@@ -264,7 +263,8 @@ The proposal's P1 exit criterion, that these paths never call a Harness, is met 
 - `control-plane/.../session/HarnessCoordinator.java`: the stream sites and pull-held cancellation.
 - `server/.../api/` (new controller): the poll and reply routes.
 - `verification/.../api/SurfaceRegistry.java`, `capability-parity/managed-surface.txt` and `packages/cli/src/serve/capability-parity.ts`: register and re-capture those routes, and classify them as internal.
-- `packages/sdk-java/qwencode/.../daemon/HostedHarnessClient.java`: accept an injected `HttpClient`.
+- `packages/sdk-java/qwencode/.../daemon/HostedHarnessClient.java`: accept an injected `HttpClient`, and `pushEvents`.
+- `contracts/.../harness/HarnessConnector.java`: `pullHolderBoot` and `pushEvents`.
 - `application.yml` and `configuration-descriptions.json`: `qwen.managed-agent.harness-pull.enabled`.
 
 ### Harness
@@ -272,7 +272,7 @@ The proposal's P1 exit criterion, that these paths never call a Harness, is met 
 - `packages/cli/src/serve/hosted-harness-contract.ts`: `work-pull/1` and `holder-channel/1`.
 - `packages/cli/src/serve/hosted-harness-work-poll.ts` (new): the poll loop, capacity, claim and request execution, replies, backoff, and stopping writer renewal when polls stall.
 - `packages/cli/src/serve/hosted-harness-session/session-open.ts`: run a claim's load body through the load handler.
-- `packages/cli/src/serve/hosted-harness-session/observation-routes.ts`: the `events/push` route.
+- `packages/cli/src/serve/hosted-harness-session/event-ingest.ts`: the `events/push` route, beside the pusher it starts.
 - `deploy/kubernetes/chart`: pass the internal origin to each Harness as `QWEN_MANAGED_HARNESS_WORK_URL`.
 
 ### Tests

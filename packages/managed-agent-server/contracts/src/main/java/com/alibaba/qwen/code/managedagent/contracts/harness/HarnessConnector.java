@@ -79,6 +79,21 @@ public interface HarnessConnector extends AutoCloseable {
     public default void onClaimDemand(Runnable listener) {
     }
 
+    /**
+     * The boot of the live work poller that holds the Session, which is reached only through that poller's own
+     * poll, or null when none does. A Turn on such a Session never opens a Harness event stream; a lapsed holder
+     * is unreachable either way, and its Session waits for a claim.
+     */
+    public default String pullHolderBoot(String tenantId, String sessionId) {
+        return null;
+    }
+
+    /** Asks the Session's Harness to push a Turn whose dispatch lease it already holds, from the given cursor. */
+    public default void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
+            String eventEpoch, long afterSequence) {
+        throw new UnsupportedOperationException("Hosted event push is unavailable");
+    }
+
     /** Selects an instance without acquiring or changing Session placement. */
     public default SideQueryTarget prepareSideQuery() {
         throw new UnsupportedOperationException("Side queries are unavailable");

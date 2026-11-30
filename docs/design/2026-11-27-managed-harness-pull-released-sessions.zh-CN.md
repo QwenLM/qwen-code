@@ -193,9 +193,9 @@ pull-held Session 永不打开 Harness 事件流。
   2. 经通道调用一条新的 Harness 路由 `POST /session/:id/events/push`，带上 `turnId`、`promptId`、`eventEpoch`，以及设为 Turn 已消费游标的 `afterSequence`；Harness 启动一个上报器，替换该 prompt 已有的上报器；
   3. 不打开事件流，直接返回。
 
-  这种事件流位置的交接是 P1.2 新增的。#18557 的准入交接（`AgentTurnHandOff.recordAdmissionHandOff`）只服务全新提交，且只接受 `RUNNING` 的 Turn，取消中的 Turn 留在派发器。交接必须在前：先启动的上报器会得到 `managed_event_ingest_not_owner` 并停止。如果调用失败，租约在 60 秒内过期，Turn 按现有路径恢复。在 `observeBlockedHarness` 中，recovery-blocked 探测改为经通道读取 Harness 状态，而不是读事件流。
+  这种事件流位置的交接是 P1.2 新增的。#18557 的准入交接（`AgentTurnHandOff.recordAdmissionHandOff`）只服务全新提交，且只接受 `RUNNING` 的 Turn，取消中的 Turn 留在派发器。交接必须在前：先启动的上报器会得到 `managed_event_ingest_not_owner` 并停止。如果调用失败，租约在 60 秒内过期，Turn 按现有路径恢复。与观察事件流一样，这次调用沿用受理该 Turn 的 attachment，从不加载新的 attachment。在 `observeBlockedHarness` 中，交接也取代了 recovery-blocked 探测：上报器在证据所在之处判断同样的条件，即没有活动 prompt、Session 处于阻塞状态、游标之后没有新提交。阻塞仍在时，它发出 `recovery_blocked` 结束标记，以与探测相同的错误码和 15 秒复查停放该 Turn。
 
-- **取消。** P1.2 收窄 #18557 在 `findDispatchable` 和 `claimTurn` 中加入的收回条件（`AgentTurnHandOff.HARNESS_HELD_CANCEL`），使其排除 pull-held Session。对于 pull-held Session 上由 Harness 持有的 Turn，`HarnessCoordinator.cancel` 和一个每秒一次的扫描经通道投递 `cancelOriginalTurn`，但不收回 Turn。扫描通过 `retry_after` 为每个 Turn 控制节奏，Harness 的租约续期不会改动它。Harness 中止该 Turn，其上报器写入终态。派发器自己在 `runClaimed` 中投递的取消，按上面的方式把 Turn 交还，所以事件流位置的交接允许 `CANCELLING`。如果只有 #18557 的 `RUNNING` 条件，这样的 Turn 会一直等到 60 秒租约过期。
+- **取消。** P1.2 收窄 #18557 在 `findDispatchable` 和 `claimTurn` 中加入的收回条件（`AgentTurnHandOff.HARNESS_HELD_CANCEL`），使其排除 pull-held Session。对于 pull-held Session 上由 Harness 持有的 Turn，`HarnessCoordinator.cancel` 和一个每秒一次的扫描经通道投递 `cancelOriginalTurn`，但不收回 Turn。扫描通过 `retry_after` 为每个 Turn 控制节奏，Harness 的租约续期不会改动它。投递的取消总是指向该 Turn 的 prompt，因此在队列中等待的请求项不会停掉后来的 Turn。`retry_after` 上的 CAS 让各 Java 实例合计每 5 秒最多投递一次。取消只投递给存活且其 boot 持有该 Turn 的持有者；Turn 的租约过期后，派发扫描按现有方式恢复它。Harness 中止该 Turn，其上报器写入终态。如果 Harness 因为 Turn 的执行处于停放而非运行状态而无法中止，会返回 409 `hosted_turn_recovery_required`；协调器随后经通道用现有的、有节奏的取消接管加载来完成它，由上报器写入结果。派发器自己在 `runClaimed` 中投递的取消，按上面的方式把 Turn 交还，所以事件流位置的交接允许 `CANCELLING`。如果只有 #18557 的 `RUNNING` 条件，这样的 Turn 会一直等到 60 秒租约过期。
 
 恢复逻辑本身不迁移。Java 仍然执行挂接、接管、恢复受理、续跑以及 `runClaimed` 中的每一项检查；改变的只是传输和事件投递。
 
@@ -204,7 +204,7 @@ pull-held Session 永不打开 Harness 事件流。
 P1 分两个切片落地，都在同一个开关之后。
 
 1. **P1.1 —— 认领、预留与 wake。** 即 §4 到 §6 的全部内容。已释放 Session 的 wake 工作不再有 Java 到 Harness 的调用。在 P1.2 之前，其他调用经推送送达认领者，因此有一条过渡规则：只向实例和 boot 与已配置、已协商的池成员一致的 poller 发放认领。这是 P1 唯一查阅成员表的地方。P1.2 对声明了 `holder-channel/1`（即能处理请求项和 `events/push` 的特性）的 poller 解除这条规则；不含该特性的 poller 仍受此规则约束，并经推送调用。不依赖上报。
-2. **P1.2 —— 持有者通道与无事件流的 Turn。** 即 §7、§8 以及 pull-held 标记。任何声明了 `holder-channel/1` 的兼容 poller 都可以认领，Java 不再向 pull-held Session 发出任何 HTTP 调用。在 #18557 之上新增事件流位置的交接并收窄其收回条件（§8），并依赖 `qwen.managed-agent.event-ingest.enabled`；上报关闭时，部署停留在 P1.1。它分两步落地。第一步加入请求存储及其 poll 传输、Harness 侧和通道路由，并存储 pull-held 标记，但还没有任何认领设置它：在 §8 落地之前，pull-held 的 Turn 仍需要事件流。第二步让 Turn 不再需要事件流，由开启上报时声明 `holder-channel/1` 的 poller 的认领设置该标记，并取消过渡规则。
+2. **P1.2 —— 持有者通道与无事件流的 Turn。** 即 §7、§8 以及 pull-held 标记。任何声明了 `holder-channel/1` 的兼容 poller 都可以认领，Java 不再向 pull-held Session 发出任何 HTTP 调用。在 #18557 之上新增事件流位置的交接并收窄其收回条件（§8），并依赖 `qwen.managed-agent.event-ingest.enabled`；上报关闭时，部署停留在 P1.1。它分两步落地。第一步加入请求存储及其 poll 传输、Harness 侧和通道路由，并存储 pull-held 标记，但还没有任何认领设置它：在 §8 落地之前，pull-held 的 Turn 仍需要事件流。第二步分两个 PR 落地。第一个让 pull-held Session 上的 Turn 不再需要事件流，标记仍不设置。第二个由开启上报时声明 `holder-channel/1` 的 poller 的认领设置该标记，取消过渡规则，并加入端到端验收。
 
 提案中 P1 的退出条件是"这些路径不再调用 Harness"：wake 在 P1.1 满足，pull-held Session 上的其余一切在 P1.2 满足。取消和决定的原生信号不属于 P1。P3 会在通道未达到延迟预算（与现在的直接调用对比测量）的地方加上它们，并把认领扩展到没有 placement 的 Session。
 
@@ -251,8 +251,7 @@ P1 分两个切片落地，都在同一个开关之后。
 - `persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql`：`ma_session` 的三列及其索引，以及 `ma_harness_request`。
 - `persistence/.../JdbcHarnessPlacementStore.java`：认领事务、`takeover` 中的预留拒绝与 pull-held 清除、需求标记、候选查询和重新提供查询。
 - `persistence/.../JournalWriterLifecycle.java`：在 `acquireWriter` 中消费预留。
-- `persistence/.../AgentTurnHandOff.java`：事件流位置的交接（也接受 `CANCELLING` 的 Turn），以及 `HARNESS_HELD_CANCEL` 中对 pull-held 的排除。
-- `persistence/.../AgentTurnExecution.java`：取消投递扫描。
+- `persistence/.../AgentTurnHandOff.java`：事件流位置的交接（也接受 `CANCELLING` 的 Turn）、`HARNESS_HELD_CANCEL` 中对 pull-held 的排除，以及有节奏的取消投递扫描。
 - `persistence/`（新增 store）：请求项。
 - `persistence/.../ManagedSessionRetirementStore.java`：删除已退役 Session 的请求项。
 - `persistence/.../ClientFilesRelayStore.java`：在注册请求被下发时替换该绑定代次的 token 哈希。
@@ -264,7 +263,8 @@ P1 分两个切片落地，都在同一个开关之后。
 - `control-plane/.../session/HarnessCoordinator.java`：事件流位置与 pull-held 的取消。
 - `server/.../api/`（新增 controller）：poll 和应答路由。
 - `verification/.../api/SurfaceRegistry.java`、`capability-parity/managed-surface.txt` 与 `packages/cli/src/serve/capability-parity.ts`：登记并重新捕获这些路由，并把它们归类为内部路由。
-- `packages/sdk-java/qwencode/.../daemon/HostedHarnessClient.java`：接受注入的 `HttpClient`。
+- `packages/sdk-java/qwencode/.../daemon/HostedHarnessClient.java`：接受注入的 `HttpClient`，以及 `pushEvents`。
+- `contracts/.../harness/HarnessConnector.java`：`pullHolderBoot` 与 `pushEvents`。
 - `application.yml` 与 `configuration-descriptions.json`：`qwen.managed-agent.harness-pull.enabled`。
 
 ### Harness
@@ -272,7 +272,7 @@ P1 分两个切片落地，都在同一个开关之后。
 - `packages/cli/src/serve/hosted-harness-contract.ts`：`work-pull/1` 和 `holder-channel/1`。
 - `packages/cli/src/serve/hosted-harness-work-poll.ts`（新增）：poll 循环、容量、认领与请求的执行、应答、退避，以及 poll 停滞时停止 writer 续租。
 - `packages/cli/src/serve/hosted-harness-session/session-open.ts`：用 load 处理逻辑执行认领中的 load 请求体。
-- `packages/cli/src/serve/hosted-harness-session/observation-routes.ts`：`events/push` 路由。
+- `packages/cli/src/serve/hosted-harness-session/event-ingest.ts`：`events/push` 路由，与它启动的上报器放在一起。
 - `deploy/kubernetes/chart`：把内部 origin 作为 `QWEN_MANAGED_HARNESS_WORK_URL` 传给每个 Harness。
 
 ### 测试
