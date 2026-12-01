@@ -420,9 +420,13 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     }
   });
 
-  it('strips scripts from root and workspace package.json during online npm Phase 1 and restores them byte-for-byte before offline Phase 2 (R1-3)', () => {
+  it('strips scripts from root, workspace, workspace file: dep, and lockfile-listed local package.json during online npm Phase 1 and restores them byte-for-byte before offline Phase 2 (R1-3)', () => {
     const wsDir = join(root, 'packages', 'app');
+    const localHelperDir = join(root, 'vendor', 'local-helper');
+    const lockListedDir = join(root, 'extra', 'lock-pkg');
     mkdirSync(wsDir, { recursive: true });
+    mkdirSync(localHelperDir, { recursive: true });
+    mkdirSync(lockListedDir, { recursive: true });
     const rootManifest = JSON.stringify(
       {
         name: 'ws-root',
@@ -438,6 +442,7 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
       {
         name: '@ws/app',
         version: '1.0.0',
+        dependencies: { 'local-helper': 'file:../../vendor/local-helper' },
         scripts: {
           prepare: 'echo ws-prepare',
           build: 'echo app-build',
@@ -447,14 +452,47 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
       null,
       2,
     );
+    const helperManifest = JSON.stringify(
+      {
+        name: 'local-helper',
+        version: '1.0.0',
+        scripts: { prepare: 'echo helper-prepare' },
+      },
+      null,
+      2,
+    );
+    const lockPkgManifest = JSON.stringify(
+      {
+        name: 'lock-pkg',
+        version: '1.0.0',
+        scripts: { prepare: 'echo lock-pkg-prepare' },
+      },
+      null,
+      2,
+    );
     writeFileSync(join(root, 'package.json'), rootManifest);
     writeFileSync(join(wsDir, 'package.json'), wsManifest);
-    writeFileSync(join(root, 'package-lock.json'), '{}');
+    writeFileSync(join(localHelperDir, 'package.json'), helperManifest);
+    writeFileSync(join(lockListedDir, 'package.json'), lockPkgManifest);
+    writeFileSync(
+      join(root, 'package-lock.json'),
+      JSON.stringify({
+        name: 'ws-root',
+        lockfileVersion: 3,
+        packages: {
+          '': { name: 'ws-root' },
+          'packages/app': { name: '@ws/app' },
+          'extra/lock-pkg': { name: 'lock-pkg' },
+        },
+      }),
+    );
 
     const observedScripts: Array<{
       kind: string | undefined;
       rootHasScripts: boolean;
       wsHasScripts: boolean;
+      helperHasScripts: boolean;
+      lockPkgHasScripts: boolean;
     }> = [];
 
     const report = npmToolchainAdapter.run({
@@ -464,16 +502,15 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
       install: true,
       isolateInstallScriptsOffline: true,
       exec: (cmd, _cwd, _timeoutMs, kind) => {
-        const rootJson = JSON.parse(
-          readFileSync(join(root, 'package.json'), 'utf8'),
-        ) as Record<string, unknown>;
-        const wsJson = JSON.parse(
-          readFileSync(join(wsDir, 'package.json'), 'utf8'),
-        ) as Record<string, unknown>;
+        const hasScripts = (p: string): boolean =>
+          'scripts' in
+          (JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>);
         observedScripts.push({
           kind,
-          rootHasScripts: 'scripts' in rootJson,
-          wsHasScripts: 'scripts' in wsJson,
+          rootHasScripts: hasScripts(join(root, 'package.json')),
+          wsHasScripts: hasScripts(join(wsDir, 'package.json')),
+          helperHasScripts: hasScripts(join(localHelperDir, 'package.json')),
+          lockPkgHasScripts: hasScripts(join(lockListedDir, 'package.json')),
         });
         if (cmd.includes('--ignore-scripts')) {
           mkdirSync(join(root, 'node_modules'), { recursive: true });
@@ -490,20 +527,30 @@ describe('two-phase offline lifecycle-script install (isolateInstallScriptsOffli
     });
 
     expect(report.ok).toBe(true);
-    // During online Phase 1 (`kind === 'install'`), NO package.json has `scripts`.
+    // During online Phase 1 (`kind === 'install'`), NO local package.json has `scripts`.
     expect(observedScripts[0]).toEqual({
       kind: 'install',
       rootHasScripts: false,
       wsHasScripts: false,
+      helperHasScripts: false,
+      lockPkgHasScripts: false,
     });
-    // Before offline Phase 2 (`kind === 'build'`), BOTH are restored intact.
+    // Before offline Phase 2 (`kind === 'build'`), ALL are restored intact.
     expect(observedScripts[1]).toEqual({
       kind: 'build',
       rootHasScripts: true,
       wsHasScripts: true,
+      helperHasScripts: true,
+      lockPkgHasScripts: true,
     });
     expect(readFileSync(join(root, 'package.json'), 'utf8')).toBe(rootManifest);
     expect(readFileSync(join(wsDir, 'package.json'), 'utf8')).toBe(wsManifest);
+    expect(readFileSync(join(localHelperDir, 'package.json'), 'utf8')).toBe(
+      helperManifest,
+    );
+    expect(readFileSync(join(lockListedDir, 'package.json'), 'utf8')).toBe(
+      lockPkgManifest,
+    );
   });
 
   it('re-runs two-phase install when Phase 1 marker exists without Phase 2 offline stamp, and preserves signal on abnormal Phase 2 exit (R1-5)', () => {

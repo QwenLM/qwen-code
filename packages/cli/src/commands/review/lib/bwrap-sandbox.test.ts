@@ -465,24 +465,39 @@ describe('bwrap-sandbox unit contracts', () => {
         return { status: 0, error: undefined };
       }) as unknown as typeof spawnSync;
       expect(
-        probeBwrapRuntime(process.env, () => false, flakySpawn, 'linux'),
+        probeBwrapRuntime(process.env, undefined, flakySpawn, 'linux'),
       ).toBeUndefined();
       expect(
-        probeBwrapRuntime(process.env, () => false, flakySpawn, 'linux'),
+        probeBwrapRuntime(process.env, undefined, flakySpawn, 'linux'),
       ).toBe(fakeBwrap);
       expect(call).toBe(2);
 
-      // Conversely, a clean non-zero exit (deterministic policy denial) IS cached.
+      // A custom `fileSourced` denying PATH must NOT hit or poison the cached
+      // default probe result.
+      expect(
+        probeBwrapRuntime(
+          process.env,
+          (k) => k === 'PATH',
+          flakySpawn,
+          'linux',
+        ),
+      ).toBeUndefined();
+      expect(
+        probeBwrapRuntime(process.env, undefined, flakySpawn, 'linux'),
+      ).toBe(fakeBwrap);
+
+      // Conversely, a clean non-zero exit (deterministic policy denial) IS cached
+      // per resolved binary path.
       resetBwrapProbeCacheForTesting();
       const deniedSpawn = vi.fn(() => ({
         status: 1,
         error: undefined,
       })) as unknown as typeof spawnSync;
       expect(
-        probeBwrapRuntime(process.env, () => false, deniedSpawn, 'linux'),
+        probeBwrapRuntime(process.env, undefined, deniedSpawn, 'linux'),
       ).toBeUndefined();
       expect(
-        probeBwrapRuntime(process.env, () => false, deniedSpawn, 'linux'),
+        probeBwrapRuntime(process.env, undefined, deniedSpawn, 'linux'),
       ).toBeUndefined();
       expect(deniedSpawn).toHaveBeenCalledTimes(1);
     }

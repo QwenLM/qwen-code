@@ -12,7 +12,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { BuildTestReport, CommandResult } from '../build-test.js';
 import {
   BUILD_MIN_FREE_BYTES,
@@ -329,26 +329,56 @@ function withStrippedManifestScripts<T>(
   for (const dir of workspaceDirs) {
     if (dir && dir !== '.') candidates.add(join(root, dir, 'package.json'));
   }
-  // Include local `file:` dependencies declared in root package.json.
+
+  // Collect local `file:` dependencies from root AND every workspace manifest,
+  // plus every non-node_modules local package key recorded in package-lock.json
+  // (covers unmodeled workspace globs and nested local dependencies alike).
+  const collectFileDepsFromManifest = (manifestPath: string): void => {
+    try {
+      const parsed = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<
+        string,
+        unknown
+      >;
+      if (!parsed || typeof parsed !== 'object') return;
+      const manifestDir = dirname(manifestPath);
+      for (const field of [
+        'dependencies',
+        'devDependencies',
+        'optionalDependencies',
+      ] as const) {
+        const deps = parsed[field];
+        if (!deps || typeof deps !== 'object') continue;
+        for (const spec of Object.values(deps as Record<string, unknown>)) {
+          if (typeof spec !== 'string' || !spec.startsWith('file:')) continue;
+          const targetDir = resolve(manifestDir, spec.slice('file:'.length));
+          candidates.add(join(targetDir, 'package.json'));
+        }
+      }
+    } catch {
+      // Missing or unparseable manifest: skip extra file: candidates.
+    }
+  };
+  for (const manifestPath of [...candidates]) {
+    collectFileDepsFromManifest(manifestPath);
+  }
   try {
-    const rawRoot = JSON.parse(
-      readFileSync(join(root, 'package.json'), 'utf8'),
-    ) as Record<string, unknown>;
-    for (const field of [
-      'dependencies',
-      'devDependencies',
-      'optionalDependencies',
-    ] as const) {
-      const deps = rawRoot[field];
-      if (!deps || typeof deps !== 'object') continue;
-      for (const spec of Object.values(deps as Record<string, unknown>)) {
-        if (typeof spec !== 'string' || !spec.startsWith('file:')) continue;
-        const targetDir = resolve(root, spec.slice('file:'.length));
-        candidates.add(join(targetDir, 'package.json'));
+    const lock = JSON.parse(
+      readFileSync(join(root, 'package-lock.json'), 'utf8'),
+    ) as { packages?: Record<string, unknown> };
+    if (lock && typeof lock.packages === 'object' && lock.packages !== null) {
+      for (const pkgKey of Object.keys(lock.packages)) {
+        if (
+          !pkgKey ||
+          pkgKey.startsWith('node_modules/') ||
+          pkgKey.includes('/node_modules/')
+        ) {
+          continue;
+        }
+        candidates.add(join(root, pkgKey, 'package.json'));
       }
     }
   } catch {
-    // Unparseable root package.json: proceed without extra file: candidates.
+    // Missing or unparseable lockfile: fall back to manifest candidates.
   }
 
   const backups: Array<{ path: string; raw: Buffer }> = [];
@@ -357,7 +387,8 @@ function withStrippedManifestScripts<T>(
       const st = lstatSync(file);
       if (st.isSymbolicLink() || !st.isFile()) continue;
       const real = realpathSync(file);
-      if (real !== canonicalRoot && !real.startsWith(`${canonicalRoot}/`)) {
+      const rel = relative(canonicalRoot, real);
+      if (rel.startsWith('..') || isAbsolute(rel)) {
         continue;
       }
       const raw = readFileSync(file);

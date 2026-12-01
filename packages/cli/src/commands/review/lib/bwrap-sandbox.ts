@@ -222,16 +222,16 @@ export function appendMinimalRootfsArgs(args: string[]): void {
   args.push('--proc', '/proc', '--dev', '/dev');
 }
 
-let cachedBwrapPath: string | null | undefined;
+let cachedBwrapProbe: { binary: string; available: boolean } | undefined;
 
 export function resetBwrapProbeCacheForTesting(): void {
-  cachedBwrapPath = undefined;
+  cachedBwrapProbe = undefined;
 }
 
 /**
  * Real-behavior probe verifying that Linux `bwrap` can establish a user, PID,
- * and network namespace on this host. Cached once per process when called with
- * default arguments.
+ * and network namespace on this host. Cached per resolved binary path when
+ * called with default `process.env`, `isFileSourcedEnvKey`, and host platform.
  */
 export function probeBwrapRuntime(
   env: NodeJS.ProcessEnv = process.env,
@@ -239,20 +239,21 @@ export function probeBwrapRuntime(
   spawn: typeof spawnSync = spawnSync,
   platform: NodeJS.Platform = process.platform,
 ): string | undefined {
-  const useCache = env === process.env && platform === process.platform;
-  if (useCache && cachedBwrapPath !== undefined) {
-    return cachedBwrapPath ?? undefined;
-  }
-
   if (platform !== 'linux') {
-    if (useCache) cachedBwrapPath = null;
     return undefined;
   }
 
   const binary = findBwrapBinary(env, fileSourced);
   if (!binary) {
-    if (useCache) cachedBwrapPath = null;
     return undefined;
+  }
+
+  const useCache =
+    env === process.env &&
+    fileSourced === isFileSourcedEnvKey &&
+    platform === process.platform;
+  if (useCache && cachedBwrapProbe?.binary === binary) {
+    return cachedBwrapProbe.available ? binary : undefined;
   }
 
   const args: string[] = [];
@@ -306,9 +307,9 @@ export function probeBwrapRuntime(
   const resolved = ok ? binary : undefined;
   if (useCache) {
     if (resolved) {
-      cachedBwrapPath = resolved;
+      cachedBwrapProbe = { binary, available: true };
     } else if (cacheNegative) {
-      cachedBwrapPath = null;
+      cachedBwrapProbe = { binary, available: false };
     }
   }
   return resolved;
