@@ -1379,12 +1379,20 @@ describe('credential-free jobs on the disposable pool', () => {
     );
     assert.ok(staging?.run, 'the base-scenario staging step must remain');
     assert.equal(staging['continue-on-error'], true);
-    assert.ok(
-      staging.run.includes(
-        '"$GITHUB_WORKSPACE/.github/scripts/stage-web-shell-visuals.sh"',
-      ),
+    assert.match(
+      staging.run,
+      /["']\$\{?GITHUB_WORKSPACE\}?\/\.github\/scripts\/stage-web-shell-visuals\.sh["']/,
       'staging must execute the head helper, not a file in the older base',
     );
+    for (const relative of [
+      '.github/scripts/stage-web-shell-visuals.sh',
+      '.github/scripts/ci-runner-routing.test.mjs',
+    ]) {
+      assert.ok(
+        doc.on.pull_request.paths.includes(relative),
+        `${relative} must trigger the visual workflow`,
+      );
+    }
     const capture = steps.find(
       (step) => step.name === 'Capture before (base) screenshots',
     );
