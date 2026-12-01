@@ -410,6 +410,14 @@ backport copies only the corrected spec when that is the sole e2e change;
 coupled helper changes preserve the base files, and a head deletion preserves
 the historical fixture.
 
+The staging step publishes layout and touch-menu signatures separately. A base
+with the current layout but without the action sheet keeps its legacy menu and
+current width. A base lacking the current layout, including one predating the
+scenario, keeps its legacy width and inline-Pin expectations. Present touch
+integration retains the current 85% and action-sheet assertions. Fetch, comparison and copy failures
+emit warnings, and staging continues best-effort rather than discarding the
+available after-preview.
+
 Repository variables are unavailable in fork-triggered CI. Existing global
 overrides still work in contexts where their values are available, but cannot
 be relied on to roll back these fork jobs. To roll back, change the fork branch

@@ -508,8 +508,8 @@ kill-switch alone routes to hosted 45.
 One existing session-list capture scenario also carries a stale historical contract:
 its base already renders the current touch action sheet and non-inline Pin
 layout, not the older inline/menu expectations. The staging step backports
-that corrected fixture only when the base already has the touch action-sheet
-component and hook integration and the PR has no Web Shell production-source
+that corrected fixture only when the base already has the matching layout
+contract and the PR has no Web Shell production-source
 delta outside this capture recipe, its meta-test and the accompanying
 runner-design notes and README. Runtime aliases can cross package boundaries,
 so every other repository input must match the installed base. Otherwise,
@@ -517,10 +517,19 @@ the original before-side fixture stays untouched, and injection of missing
 scenarios is unchanged. The target spec must be the only e2e change; staging
 copies only that spec, so coupled helper revisions stay out of the base. A
 deleted head scenario leaves the historical base fixture intact. This is a narrow
-compatibility backport verified
-with 14 real cases using independently shallow-cloned bases, not a blanket
-overwrite of historical scenarios or removal of layout and interaction
-assertions.
+compatibility backport verified with 17 real cases using independently
+shallow-cloned bases, not a blanket overwrite of historical scenarios or
+removal of layout and interaction assertions.
+
+The before arm separately receives the base's layout and touch-menu
+signatures from staging. A base with the current layout but without the action
+sheet retains its legacy menu, with Pin moved there rather than rendered inline.
+A base that lacks the current layout, including
+when it lacks this scenario, retains the legacy width and inline-Pin checks.
+The current action-sheet integration uses the 85% and action-sheet checks. These
+contracts keep their screenshots, and Pin writes remain after-only. Fetch,
+comparison and copy failures emit warnings, and staging continues best-effort
+rather than discarding the available after-preview.
 
 The base is an independent shallow checkout rather than a linked worktree that
 shares the head object store. Before the comparison, the staging step imports

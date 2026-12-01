@@ -27,6 +27,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -1377,6 +1378,7 @@ describe('credential-free jobs on the disposable pool', () => {
       (step) => step.name === 'Stage new before-render visual scenarios',
     );
     assert.ok(staging?.run, 'the base-scenario staging step must remain');
+    assert.equal(staging['continue-on-error'], true);
     const fixture =
       'packages/web-shell/client/e2e/visuals/mobile-session-list.spec.ts';
     const runStaging = ({
@@ -1386,6 +1388,10 @@ describe('credential-free jobs on the disposable pool', () => {
       e2eSupportChange = false,
       headDeletesFixture = false,
       runtimeDeltaPath,
+      hasBaseFixture = true,
+      usesRealFixture = false,
+      fetchFails = false,
+      legacyLayout = false,
       label,
     }) => {
       const root = mkdtempSync(join(tmpdir(), 'visual-staging-'));
@@ -1393,10 +1399,12 @@ describe('credential-free jobs on the disposable pool', () => {
       const base = join(head, 'base');
       try {
         mkdirSync(head, { recursive: true });
+        const outputPath = join(root, 'staging-output');
         const env = {
           ...process.env,
           GIT_CONFIG_GLOBAL: '/dev/null',
           GIT_CONFIG_NOSYSTEM: '1',
+          GITHUB_OUTPUT: outputPath,
         };
         delete env.GIT_CONFIG_PARAMETERS;
         delete env.GIT_DIR;
@@ -1439,7 +1447,23 @@ describe('credential-free jobs on the disposable pool', () => {
           );
         };
         run('git', ['init', '--quiet'], head);
-        write(fixture, 'historical fixture');
+        if (hasBaseFixture) {
+          write(fixture, 'historical fixture');
+        }
+        if (usesRealFixture && hasBaseFixture) {
+          write(
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+            readFileSync(
+              join(
+                workflowsDir,
+                '..',
+                '..',
+                'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+              ),
+              'utf8',
+            ),
+          );
+        }
         if (e2eSupportChange) {
           write(
             'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
@@ -1447,8 +1471,15 @@ describe('credential-free jobs on the disposable pool', () => {
           );
         }
         write(
+          'packages/web-shell/client/components/sidebar/WebShellSidebar.module.css',
+          legacyLayout
+            ? 'width: 70%;'
+            : 'width: calc(var(--web-shell-sidebar-container-width, 100vw) * 0.85);',
+        );
+        const inlineActions = legacyLayout ? " ['pin'];" : ' [];';
+        write(
           'packages/web-shell/client/components/sidebar/WebShellSidebar.tsx',
-          hasTouchHook ? 'useTouchSidebarActions(' : 'legacy actions',
+          `DEFAULT_INLINE_ACTION_ITEMS: readonly WebShellSidebarSessionInlineActionItem[] =\n${inlineActions}\n${hasTouchHook ? 'useTouchSidebarActions(' : 'legacy actions'}`,
         );
         if (hasActionSheet) {
           write(
@@ -1462,15 +1493,17 @@ describe('credential-free jobs on the disposable pool', () => {
         }
         commit('base');
         const baseCommit = run('git', ['rev-parse', 'HEAD'], head);
-        const scenarioContents = e2eSupportChange
-          ? [
-              "import { density } from '../utils/sessionListDensityFixture.ts';",
-              "import { dependency } from './sessionListDependency.mjs';",
-              "if (density !== 'updated density helper') throw new Error('stale helper');",
-              "if (dependency !== 'staged') throw new Error('stale dependency');",
-              '',
-            ].join('\n')
-          : 'corrected fixture';
+        const scenarioContents = usesRealFixture
+          ? readFileSync(join(workflowsDir, '..', '..', fixture), 'utf8')
+          : e2eSupportChange
+            ? [
+                "import { density } from '../utils/sessionListDensityFixture.ts';",
+                "import { dependency } from './sessionListDependency.mjs';",
+                "if (density !== 'updated density helper') throw new Error('stale helper');",
+                "if (dependency !== 'staged') throw new Error('stale dependency');",
+                '',
+              ].join('\n')
+            : 'corrected fixture';
         if (headDeletesFixture) {
           run('git', ['rm', '--quiet', fixture], head);
         } else {
@@ -1484,6 +1517,20 @@ describe('credential-free jobs on the disposable pool', () => {
           write(
             'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
             "export const density = 'updated density helper';\n",
+          );
+        }
+        if (usesRealFixture) {
+          write(
+            'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+            readFileSync(
+              join(
+                workflowsDir,
+                '..',
+                '..',
+                'packages/web-shell/client/e2e/utils/sessionListDensityFixture.ts',
+              ),
+              'utf8',
+            ),
           );
         }
         if (hasProductionDelta) {
@@ -1521,24 +1568,102 @@ describe('credential-free jobs on the disposable pool', () => {
           false,
           `${label}: the independent shallow base must not already contain the PR head object`,
         );
-        run('bash', ['-euc', staging.run], base);
+        if (fetchFails) {
+          renameSync(
+            join(head, '.git', 'objects'),
+            join(head, '.git', 'objects.offline'),
+          );
+        }
+        const stagingResult = spawnSync('bash', ['-euc', staging.run], {
+          cwd: base,
+          env,
+          encoding: 'utf8',
+          timeout: 10_000,
+        });
+        const stagingOutput = `${stagingResult.stdout}\n${stagingResult.stderr}`;
+        assert.equal(
+          stagingResult.status,
+          0,
+          `${label}: ${stagingResult.error ?? stagingOutput}`,
+        );
         assert.equal(
           hasHeadObject(),
-          hasActionSheet && hasTouchHook,
+          !legacyLayout && !fetchFails,
           `${label}: the compatible base obtains the PR head object before comparing`,
         );
         const shouldBackport =
           !headDeletesFixture &&
           !e2eSupportChange &&
-          hasActionSheet &&
-          hasTouchHook &&
+          !legacyLayout &&
           !hasProductionDelta &&
-          !runtimeDeltaPath;
+          !runtimeDeltaPath &&
+          !fetchFails;
         assert.equal(
-          readFileSync(join(base, fixture), 'utf8'),
-          shouldBackport ? scenarioContents : 'historical fixture',
+          readFileSync(outputPath, 'utf8').trim(),
+          [
+            `baseTouchActions=${hasActionSheet && hasTouchHook ? 1 : 0}`,
+            `baseCurrentLayout=${legacyLayout ? 0 : 1}`,
+          ].join('\n'),
           label,
         );
+        const stagedContents = readFileSync(join(base, fixture), 'utf8');
+        if (hasBaseFixture) {
+          assert.equal(
+            stagedContents,
+            shouldBackport ? scenarioContents : 'historical fixture',
+            label,
+          );
+        } else {
+          assert.equal(stagedContents, scenarioContents, label);
+          assert.match(
+            stagedContents,
+            /const LEGACY_BASE_LAYOUT =\s*IS_BASE_CAPTURE &&\s*process\.env\.WEB_SHELL_VISUALS_BASE_CURRENT_LAYOUT !== '1';/,
+            `${label}: injected legacy scenario must branch on observed base capability`,
+          );
+          assert.match(
+            stagedContents,
+            /LEGACY_BASE_LAYOUT\s*\?\s*Math\.min\(Math\.max\(390 \* 0\.7, 276\), 420\)/,
+            `${label}: injected legacy scenario must retain its original sidebar assertion`,
+          );
+          assert.equal(
+            [
+              ...stagedContents.matchAll(
+                /if \(LEGACY_BASE_LAYOUT\) \{[\s\S]*?\.toBeVisible\(\);/g,
+              ),
+            ].length,
+            2,
+            `${label}: both mobile and desktop must preserve inline Pin on legacy bases`,
+          );
+        }
+        if (
+          usesRealFixture &&
+          !legacyLayout &&
+          !hasActionSheet &&
+          !hasTouchHook &&
+          shouldBackport
+        ) {
+          assert.match(
+            stagedContents,
+            /if \(LEGACY_BASE_MENU\) \{\s*const menu = page\.getByRole\('menu'\);/,
+            `${label}: modern layout must retain legacy menu expectations when action-sheet integration is absent`,
+          );
+          assert.equal(
+            [
+              ...stagedContents.matchAll(
+                /if \(LEGACY_BASE_LAYOUT\) await expect\(pin\)\.toHaveCount\(0\);\s+else\s+await expect\(pin\)\.toBeVisible\(\);/g,
+              ),
+            ].length,
+            2,
+            `${label}: moving Pin out of the inline row must not remove it from the ordinary menu`,
+          );
+        }
+        if (fetchFails) {
+          assert.match(
+            stagingOutput,
+            /could not import the PR head locally/,
+            `${label}: fetch failures must be explained without sinking the preview`,
+          );
+        }
         if (e2eSupportChange) {
           assert.equal(
             readFileSync(
@@ -1566,13 +1691,17 @@ describe('credential-free jobs on the disposable pool', () => {
       hasActionSheet: false,
       hasTouchHook: true,
       hasProductionDelta: false,
-      label: 'missing action-sheet component preserves the legacy fixture',
+      legacyLayout: true,
+      label:
+        'legacy layout without the action-sheet component preserves the base fixture',
     });
     runStaging({
       hasActionSheet: true,
       hasTouchHook: false,
       hasProductionDelta: false,
-      label: 'missing touch-selection hook preserves the legacy fixture',
+      legacyLayout: true,
+      label:
+        'legacy layout without the touch-selection hook preserves the base fixture',
     });
     runStaging({
       hasActionSheet: true,
@@ -1612,6 +1741,30 @@ describe('credential-free jobs on the disposable pool', () => {
         label: `${runtimeDeltaPath} changes preserve the historical base runtime`,
       });
     }
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      hasBaseFixture: false,
+      usesRealFixture: true,
+      legacyLayout: true,
+      label: 'legacy base injection preserves its historical UI contract',
+    });
+    runStaging({
+      hasActionSheet: false,
+      hasTouchHook: false,
+      hasProductionDelta: false,
+      hasBaseFixture: true,
+      usesRealFixture: true,
+      label: 'modern layout with legacy menu gets the single-file correction',
+    });
+    runStaging({
+      hasActionSheet: true,
+      hasTouchHook: true,
+      hasProductionDelta: false,
+      fetchFails: true,
+      label: 'local head fetch failure preserves the base and preview',
+    });
     // Both passes write to FIXED paths under runner.temp, which on the
     // persistent fleet outlives the job. Derive the dir set from the captures'
     // own env rather than hardcoding a pair, so a renamed or newly added output
