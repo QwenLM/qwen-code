@@ -4,10 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { createMinimalSettings } from '../../../config/settings.js';
 import type { StreamJsonOutputAdapter } from '../../io/StreamJsonOutputAdapter.js';
+import type { CLIControlRequest, ControlResponse } from '../../types.js';
 import type { IControlContext } from '../ControlContext.js';
 import type { IPendingRequestRegistry } from './baseController.js';
 import { SdkMcpController } from './sdkMcpController.js';
@@ -22,6 +24,62 @@ function createRegistry(): IPendingRequestRegistry {
 }
 
 describe('SdkMcpController', () => {
+  it('uses the shared CLI/Python SDK MCP wire envelope', async () => {
+    // The Python subprocess integration test uses these same complete frames.
+    const contract = JSON.parse(
+      readFileSync(
+        new URL(
+          '../../../../../sdk-python/tests/integration/sdk_mcp_envelope.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ) as {
+      request: CLIControlRequest;
+      reply: { response: ControlResponse };
+    };
+    if (contract.request.request.subtype !== 'mcp_message') {
+      throw new Error('Expected an MCP message fixture');
+    }
+    const send = vi.fn();
+    const registry = createRegistry();
+    const controller = new SdkMcpController(
+      {
+        streamJson: { send } as unknown as StreamJsonOutputAdapter,
+        abortSignal: new AbortController().signal,
+        inputClosed: false,
+      } as IControlContext,
+      registry,
+      'SdkMcpController',
+    );
+    let timer: NodeJS.Timeout | undefined;
+    vi.mocked(registry.registerOutgoingRequest).mockImplementation(
+      (id, _controller, resolve, _reject, timeout) => {
+        timer = timeout;
+        resolve({ ...contract.reply.response, request_id: id });
+      },
+    );
+
+    try {
+      const { server_name, message } = contract.request.request;
+      const reply = await controller.createSendSdkMcpMessage()(
+        server_name,
+        message as JSONRPCMessage,
+      );
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith({
+        ...contract.request,
+        request_id: expect.any(String),
+      });
+      expect(reply).toEqual(
+        (contract.reply.response.response as { mcp_response: JSONRPCMessage })
+          .mcp_response,
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   it('binds an SDK MCP request to the turn that created it', async () => {
     const session = new AbortController();
     const firstTurn = new AbortController();

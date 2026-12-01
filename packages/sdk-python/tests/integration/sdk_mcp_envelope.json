@@ -1,0 +1,45 @@
+{
+  "request": {
+    "type": "control_request",
+    "request_id": "list",
+    "request": {
+      "subtype": "mcp_message",
+      "server_name": "orders",
+      "message": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/list"
+      }
+    }
+  },
+  "reply": {
+    "type": "control_response",
+    "response": {
+      "subtype": "success",
+      "request_id": "list",
+      "response": {
+        "mcp_response": {
+          "jsonrpc": "2.0",
+          "id": 2,
+          "result": {
+            "tools": [
+              {
+                "name": "lookup",
+                "description": "Look up a fixture order",
+                "inputSchema": {
+                  "type": "object",
+                  "properties": {
+                    "number": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["number"]
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

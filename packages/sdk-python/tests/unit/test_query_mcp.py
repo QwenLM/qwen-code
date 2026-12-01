@@ -396,3 +396,59 @@ async def test_bridge_does_not_cancel_initialize(
         initialize.cancel()
         await asyncio.gather(initialize, return_exceptions=True)
         await bridge.close()
+
+
+async def test_bridge_rejects_duplicate_in_flight_request_id() -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    @tool("work", "Fixture work", {"type": "object"})
+    async def work(args: dict[str, Any]) -> dict[str, Any]:
+        calls.append(args["label"])
+        started.set()
+        await release.wait()
+        return {"content": [{"type": "text", "text": args["label"]}]}
+
+    def call(label: str) -> dict[str, Any]:
+        return {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "work", "arguments": {"label": label}},
+        }
+
+    bridge = SdkMcpBridge(
+        create_sdk_mcp_server("jobs", tools=[work]), request_timeout=3
+    )
+    original = None
+    try:
+        await bridge.exchange(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": INITIALIZE_PARAMS,
+            }
+        )
+        await bridge.exchange({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        original = asyncio.create_task(bridge.exchange(call("original")))
+        await asyncio.wait_for(started.wait(), 3)
+
+        with pytest.raises(RuntimeError, match="Duplicate SDK MCP request ID"):
+            await bridge.exchange(call("duplicate"))
+
+        release.set()
+        response = await original
+        assert response["id"] == 2
+        assert response["result"]["content"] == [{"type": "text", "text": "original"}]
+        reused = await bridge.exchange(call("reused"))
+        assert reused["id"] == 2
+        assert reused["result"]["content"] == [{"type": "text", "text": "reused"}]
+        assert calls == ["original", "reused"]
+    finally:
+        release.set()
+        if original is not None:
+            original.cancel()
+            await asyncio.gather(original, return_exceptions=True)
+        await bridge.close()

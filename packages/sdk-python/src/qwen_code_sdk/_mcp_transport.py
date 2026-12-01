@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 from typing import Any
 
 from anyio import (
@@ -18,6 +19,8 @@ from mcp.server.lowlevel import Server
 from mcp.shared.message import SessionMessage
 
 from .mcp import McpSdkServer
+
+logger = logging.getLogger(__name__)
 
 
 class SdkMcpBridge:
@@ -40,23 +43,46 @@ class SdkMcpBridge:
             name: str, arguments: dict[str, Any]
         ) -> types.CallToolResult:
             if name not in registered:
-                message = "Unknown SDK MCP tool"
+                return types.CallToolResult(
+                    content=[
+                        types.TextContent(type="text", text="Unknown SDK MCP tool")
+                    ],
+                    isError=True,
+                )
+
+            # Isolate handler-originated cancellation. If the bridge task itself
+            # is cancelled, gather propagates cancellation to the handler and
+            # raises here even with return_exceptions=True.
+            [result] = await asyncio.gather(
+                registered[name].handler(arguments), return_exceptions=True
+            )
+            # Log only static categories: exceptions, arguments and tool output
+            # can contain secrets or other application internals.
+            if isinstance(result, asyncio.CancelledError):
+                logger.warning("SDK MCP tool handler cancelled itself")
+            elif isinstance(result, BaseException):
+                logger.warning("SDK MCP tool handler raised an exception")
             else:
                 try:
-                    result = await registered[name].handler(arguments)
                     parsed = types.CallToolResult.model_validate(result)
-                    # The MCP server encodes the result after this handler returns.
-                    # Check it here so a bad result cannot shut down the server.
-                    json.dumps(
-                        parsed.model_dump(mode="json", exclude_none=True),
-                        allow_nan=False,
-                    )
-                    return parsed
                 except Exception:
-                    # Exceptions may contain tokens or other application internals.
-                    message = "SDK MCP tool handler failed"
+                    logger.warning("SDK MCP tool returned an invalid result")
+                else:
+                    try:
+                        # The server encodes the result after the handler returns.
+                        json.dumps(
+                            parsed.model_dump(mode="json", exclude_none=True),
+                            allow_nan=False,
+                        )
+                    except Exception:
+                        logger.warning("SDK MCP tool returned non-JSON result data")
+                    else:
+                        return parsed
             return types.CallToolResult(
-                content=[types.TextContent(type="text", text=message)], isError=True
+                content=[
+                    types.TextContent(type="text", text="SDK MCP tool handler failed")
+                ],
+                isError=True,
             )
 
         # The MCP SDK's list_tools decorator does not expose its type to mypy.

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -17,6 +19,7 @@ FAKE_CLI = """
 #!/usr/bin/env python3
 import json
 import sys
+from pathlib import Path
 
 
 def read():
@@ -82,17 +85,12 @@ assert init["request"]["mcpServers"] == {"external": {"command": "fixture"}}, in
 
 initialize_mcp("orders", "1.0")
 initialize_mcp("billing", "2.0")
-tools = exchange("list", {"id": 2, "method": "tools/list"})
-assert tools["id"] == 2, tools
-assert tools["result"]["tools"] == [{
-    "name": "lookup",
-    "description": "Look up a fixture order",
-    "inputSchema": {
-        "type": "object",
-        "properties": {"number": {"type": "integer"}},
-        "required": ["number"],
-    },
-}], tools
+contract = json.loads(
+    Path(__file__).with_name("sdk_mcp_envelope.json").read_text(encoding="utf-8")
+)
+send(contract["request"])
+reply = read()
+assert reply == contract["reply"], reply
 
 send({
     "type": "control_response",
@@ -113,17 +111,21 @@ bill = exchange("billing-call", {
     "params": {"name": "total", "arguments": {}},
 }, "billing")
 assert bill["result"]["content"] == [{"type": "text", "text": "total: 42"}], bill
-number = "bad" if prompt["message"]["content"] == "bad-input" else 42
+case = prompt["message"]["content"]
+if case == "unknown-tool":
+    error = exchange("missing-method", {"id": 4, "method": "resources/list"})
+    assert error["id"] == 4 and error["error"]["code"] == -32601, error
+number = "bad" if case == "bad-input" else 42
 result = exchange("call", {
     "id": 3,
     "method": "tools/call",
     "params": {
-        "name": "lookup",
+        "name": "missing" if case == "unknown-tool" else "lookup",
         "arguments": {"number": number},
     },
 })
 assert result["id"] == 3, result
-if prompt["message"]["content"] == "bad-structured-result":
+if case in ("handler-cancelled", "bad-structured-result", "unknown-tool"):
     assert result["result"]["isError"] is True, result
     recovery = exchange("recover", {
         "id": 4,
@@ -146,6 +148,8 @@ def fake_mcp_cli(tmp_path: Path) -> Path:
     script = tmp_path / "qwen-fixture.py"
     script.write_text(textwrap.dedent(FAKE_CLI).lstrip(), encoding="utf-8")
     script.chmod(0o700)
+    fixture = Path(__file__).with_name("sdk_mcp_envelope.json")
+    shutil.copyfile(fixture, tmp_path / fixture.name)
     return script
 
 
@@ -154,13 +158,16 @@ def fake_mcp_cli(tmp_path: Path) -> Path:
     [
         "success",
         "handler-exception",
+        "handler-cancelled",
+        "invalid-handler-result",
+        "unknown-tool",
         "handler-result",
         "bad-input",
         "bad-structured-result",
     ],
 )
 async def test_python_sdk_calls_embedded_tool_over_cli_control_pipe(
-    fake_mcp_cli: Path, case: str
+    fake_mcp_cli: Path, case: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     calls = []
     bills = []
@@ -178,6 +185,10 @@ async def test_python_sdk_calls_embedded_tool_over_cli_control_pipe(
         calls.append(args["number"])
         if case == "handler-exception":
             raise RuntimeError("private fixture failure")
+        if case == "handler-cancelled" and args["number"] == 42:
+            raise asyncio.CancelledError("private fixture failure")
+        if case == "invalid-handler-result":
+            return {"content": "private fixture failure"}
         if case == "handler-result":
             return {
                 "content": [{"type": "text", "text": "order service unavailable"}],
@@ -202,6 +213,7 @@ async def test_python_sdk_calls_embedded_tool_over_cli_control_pipe(
         {
             "path_to_qwen_executable": str(fake_mcp_cli),
             "debug": True,
+            "timeout": {"mcp_request": 3},
             "mcp_servers": {
                 "orders": orders,
                 "billing": billing,
@@ -213,23 +225,42 @@ async def test_python_sdk_calls_embedded_tool_over_cli_control_pipe(
     final = next(message for message in messages if sdk.is_sdk_result_message(message))
     payload = json.loads(final["result"])
     assert bills == [{}]
-    if case == "bad-structured-result":
-        assert calls == [42, 43]
+    expected_calls = {
+        "handler-cancelled": [42, 43],
+        "bad-structured-result": [42, 43],
+        "unknown-tool": [43],
+        "bad-input": [],
+    }
+    assert calls == expected_calls.get(case, [42])
+    diagnostics = {
+        "handler-exception": "SDK MCP tool handler raised an exception",
+        "handler-cancelled": "SDK MCP tool handler cancelled itself",
+        "invalid-handler-result": "SDK MCP tool returned an invalid result",
+        "bad-structured-result": "SDK MCP tool returned non-JSON result data",
+    }
+    if case in diagnostics:
         assert payload["isError"] is True
         assert payload["content"] == [
             {"type": "text", "text": "SDK MCP tool handler failed"}
         ]
-        return
-    assert calls == ([] if case == "bad-input" else [42])
-    if case == "handler-result":
+        logs = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "qwen_code_sdk._mcp_transport"
+        ]
+        assert logs == [diagnostics[case]]
+        assert "private fixture failure" not in caplog.text
+    elif case == "unknown-tool":
+        assert payload["isError"] is True
+        assert payload["content"] == [{"type": "text", "text": "Unknown SDK MCP tool"}]
+    elif case == "handler-result":
         assert payload["isError"] is True
         assert payload["content"] == [
             {"type": "text", "text": "order service unavailable"}
         ]
         assert payload["structuredContent"] == {"reason": "offline"}
-    elif case != "success":
+    elif case == "bad-input":
         assert payload["isError"] is True
-        assert "private fixture failure" not in payload["content"][0]["text"]
     else:
         assert payload.get("isError", False) is False
         assert payload["content"] == [{"type": "text", "text": "order 42: shipped"}]
