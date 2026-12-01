@@ -365,14 +365,21 @@ it('adopts a settled legacy hook registration while fresh writes still reject it
     ),
   };
   expect(() => parseHookRegistration(record)).toThrow();
-  vi.spyOn(session.authority, 'extensionRecordsInDomain').mockReturnValue([
-    { ...saved, record, run },
-  ]);
-  vi.spyOn(session.authority, 'extensionRecord').mockReturnValue({
-    ...saved,
-    record,
-    run,
-  });
+  const stored = { ...saved, record, run };
+  const recordsInDomain = session.authority.extensionRecordsInDomain.bind(
+    session.authority,
+  );
+  const recordById = session.authority.extensionRecord.bind(session.authority);
+  vi.spyOn(session.authority, 'extensionRecordsInDomain').mockImplementation(
+    (domain) =>
+      domain === 'hook_registration' ? [stored] : recordsInDomain(domain),
+  );
+  vi.spyOn(session.authority, 'extensionRecord').mockImplementation(
+    (domain, id) =>
+      domain === 'hook_registration' && id === record.registrationId
+        ? stored
+        : recordById(domain, id),
+  );
   const reopened = new HostedHookSession(options, session, legacy);
   await reopened.ensureReady();
   expect(reopened.selectedPin).toEqual(legacy);
