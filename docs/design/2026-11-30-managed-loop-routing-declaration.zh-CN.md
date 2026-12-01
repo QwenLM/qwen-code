@@ -50,7 +50,7 @@ private static final Map<String, String> PROFILE_KEYS = Map.of(
 | `managed-loop-skill.test.ts`（文档子集）    | 每个 Javadoc 声明了 /loop creator 的常量都在声明里                                                                                                                                  |
 | `managed-loop-skill.test.ts`（core parity） | 声明的 profile→key 映射等于期望映射，其 **value** 集合等于 `MANAGED_LOOP_PROFILES`（四个 profile 共用三份 sidecar），且 `ManagedLoopSkill.java` 在声明之外真实读取了 `PROFILE_KEYS` |
 
-Java 测试把**意图路由**绑到 `forProfile()` 的运行时行为；TypeScript parity 测试把**声明**跨语言绑住，并校验 `ManagedLoopSkill.java` 在声明之外确实读取了 `PROFILE_KEYS`（`hasDeclarationRead`）。检查标识符活性（剥离注释与字符串字面量）而非钉死某一种调用拼写（如 `PROFILE_KEYS.get(profile)`），使仍读取 `PROFILE_KEYS` 的 `forProfile()` 保行为改写保持绿（`Optional::map`、三目、`getOrDefault`、提取 helper），同时抓住绕过 `PROFILE_KEYS` 让声明沦为死数据的内联改写。
+Java 测试把**意图路由**绑到 `forProfile()` 的运行时行为；TypeScript parity 测试把**声明**跨语言绑住，并校验 `ManagedLoopSkill.java` 在声明之外确实读取了 `PROFILE_KEYS`（`hasDeclarationRead`）。在 `ManagedLoopSkill.java` 单文件内检查标识符活性（剥离注释与字符串字面量，并与 `declaredRouting` 共用同一声明正则）而非钉死某一种调用拼写（如 `PROFILE_KEYS.get(profile)`），使仍读取 `PROFILE_KEYS` 的同文件 `forProfile()` 保行为改写保持绿（`Optional::map`、三目、`getOrDefault`、同文件 helper 抽取），同时抓住绕过 `PROFILE_KEYS` 让声明沦为死数据的内联改写。
 
 Java 测试的期望映射**刻意是另一份独立字面量**，不从 `PROFILE_KEYS` 读回。读回会让
 断言变成同义反复——`forProfile` 本就按该表路由，拿表和自己比什么都证明不了。两份
@@ -86,9 +86,12 @@ Java 测试的期望映射**刻意是另一份独立字面量**，不从 `PROFIL
   校验**——拒绝任何不满足 `WorkspaceToolProfiles.<NAME>, "<key>"` 的参数，用一条穷举校验
   取代两条部分计数启发式，一次闭合带连字符或括号的 key、字符串字面量 profile 键、别名
   拼写条目（`SOME_ALIAS, CRON_KEY`）以及空 `Map.of()`。
-- **静态活性边界。** `hasDeclarationRead` 检查声明之外存在 `PROFILE_KEYS` 引用（已剥离
-  注释与字符串字面量）。若有人在硬编码绕过旁边刻意塞入死读诱饵（`if (PROFILE_KEYS.isEmpty())`），
-  不在静态标识符活性检测范围内（与 SpotBugs 的未读字段检查同界）。
+- **静态活性边界。** `hasDeclarationRead` 只扫描 `ManagedLoopSkill.java` 单文件（其中
+  `PROFILE_KEYS` 为 `private`），与 `declaredRouting` 共用 `PROFILE_KEYS_DECLARATION`，
+  在声明缺失或重复（如静态块初始化）时 fail-closed 返回 `false`。因此把查表抽到**另一个
+  文件**的 helper 会打红 core parity，除非声明随查表一起迁移或同步更新读取器；此外，若有人
+  在硬编码绕过旁边刻意塞入死读诱饵（`if (PROFILE_KEYS.isEmpty())`），不在静态标识符活性
+  检测范围内（与 SpotBugs 的未读字段检查同界）。
 - **既有的供给 key 刮取。** `managed-loop-skill.test.ts` 保留既有的 `sidecars()` 供给 key
   检查（`"(\w+)", readSidecar(`）；它读的是 `Map.of` 字面量而非控制流，且 `PROFILE_KEYS`
   选中的每一个 sidecar key 也在运行时由 `ManagedLoopSkillTest` 加载并断言。

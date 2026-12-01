@@ -63,12 +63,13 @@ Four consumers, one declaration:
 The Java test binds the **intended** routing to `forProfile()`'s runtime
 behaviour; the TypeScript parity test binds the **declaration** across languages
 and verifies that `ManagedLoopSkill.java` actually reads `PROFILE_KEYS` outside
-its declaration (`hasDeclarationRead`). Checking identifier liveness (comments
-and string literals stripped) rather than one fixed call spelling keeps
-behaviour-preserving rewrites of `forProfile()` that still consult
-`PROFILE_KEYS` green (`Optional::map`, ternary, `getOrDefault`, helper
-extraction), while catching an inline rewrite that bypasses `PROFILE_KEYS` and
-leaves the declaration dead data.
+its declaration (`hasDeclarationRead`). Checking identifier liveness within
+`ManagedLoopSkill.java` (comments and string literals stripped, sharing the same
+declaration pattern as `declaredRouting`) rather than one fixed call spelling
+keeps same-file behaviour-preserving rewrites of `forProfile()` that still
+consult `PROFILE_KEYS` green (`Optional::map`, ternary, `getOrDefault`,
+same-file helper extraction), while catching an inline rewrite that bypasses
+`PROFILE_KEYS` and leaves the declaration dead data.
 
 The Java test's expected mapping is **deliberately a separate literal**, not read
 back from `PROFILE_KEYS`. Reading it back would make the assertion tautological —
@@ -121,11 +122,14 @@ while a broken classifier still reddens the suite.
   parenthesised keys, string-literal profile keys, alias-spelled entries
   (`SOME_ALIAS, CRON_KEY`), and an empty `Map.of()` in one check instead of
   partial count heuristics.
-- **Static liveness boundary.** `hasDeclarationRead` verifies that
-  `PROFILE_KEYS` is referenced outside its declaration (comments and string
-  literals stripped). A deliberate dead-read decoy (`if (PROFILE_KEYS.isEmpty())`
-  alongside an inline bypass) is outside static identifier liveness, as with
-  SpotBugs' unread-field check.
+- **Static liveness boundary.** `hasDeclarationRead` scans `ManagedLoopSkill.java`
+  only (where `PROFILE_KEYS` is `private`), shares `PROFILE_KEYS_DECLARATION`
+  with `declaredRouting`, and fails closed (`false`) when that declaration is
+  absent or duplicated (such as a static-block initialisation). Moving the
+  lookup into a helper in **another file** therefore reddens core parity unless
+  the declaration moves with it or the reader is updated; and a deliberate
+  dead-read decoy (`if (PROFILE_KEYS.isEmpty())` alongside an inline bypass) is
+  outside static identifier liveness, as with SpotBugs' unread-field check.
 - **Pre-existing supply-key scrape.** `managed-loop-skill.test.ts` keeps its
   pre-existing `sidecars()` supply-key check (`"(\w+)", readSidecar(`); it reads
   a `Map.of` literal rather than control flow, and every sidecar key selected by

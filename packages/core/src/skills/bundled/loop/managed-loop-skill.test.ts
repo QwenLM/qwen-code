@@ -70,17 +70,20 @@ function stripJavaComments(javaCode: string): string {
   return javaCode.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
 }
 
+/** Single declaration pattern shared by both the reader and the liveness guard
+ * so their grammars cannot drift apart. */
+const PROFILE_KEYS_DECLARATION = /PROFILE_KEYS\s*=\s*Map\.of\(([\s\S]*?)\);/g;
+
 /** Read the routing DECLARATION, not the selector's control flow. Java routes
  * by looking a profile up in ManagedLoopSkill.PROFILE_KEYS, so there is no
  * if / else-if chain left to re-derive: any behaviour-preserving rewrite of
- * forProfile that still reads PROFILE_KEYS (Optional::map, ternary, helper
- * extraction, getOrDefault) stays green. Kept a top-level pure declaration so
- * synthetic declarations can witness every fail-closed branch. */
+ * forProfile that still reads PROFILE_KEYS inside ManagedLoopSkill.java
+ * (Optional::map, ternary, same-file helper extraction, getOrDefault) stays
+ * green. Kept a top-level pure declaration so synthetic declarations can
+ * witness every fail-closed branch. */
 function declaredRouting(javaCode: string): Map<string, string> {
   const code = stripJavaComments(javaCode);
-  const declarations = [
-    ...code.matchAll(/PROFILE_KEYS\s*=\s*Map\.of\(([\s\S]*?)\);/g),
-  ];
+  const declarations = [...code.matchAll(PROFILE_KEYS_DECLARATION)];
   if (declarations.length === 0) {
     throw new Error(
       'ManagedLoopSkill no longer declares PROFILE_KEYS as Map.of(...); the parity reader must be updated with it',
@@ -122,14 +125,18 @@ function declaredRouting(javaCode: string): Map<string, string> {
 }
 
 /** Whether ManagedLoopSkill.java actually reads PROFILE_KEYS outside its own
- * declaration (ignoring comments and string literals). Checking identifier
- * liveness rather than pinning one call spelling like
- * `PROFILE_KEYS.get(profile)` keeps behaviour-preserving rewrites of forProfile
- * green while catching an inline rewrite that bypasses the declaration and
- * leaves it dead data. */
+ * declaration (ignoring comments and string literals). Shares
+ * PROFILE_KEYS_DECLARATION with declaredRouting and fails closed when the
+ * declaration is absent or duplicated (for example a static-block
+ * initialisation whose field line would otherwise look like a read). Checking
+ * identifier liveness within ManagedLoopSkill.java rather than pinning one
+ * call spelling keeps same-file behaviour-preserving rewrites of forProfile
+ * green while catching an inline rewrite that leaves PROFILE_KEYS dead data. */
 function hasDeclarationRead(javaCode: string): boolean {
-  const withoutDeclaration = stripJavaComments(javaCode)
-    .replace(/PROFILE_KEYS\s*=\s*Map\.of\([\s\S]*?\);/g, '')
+  const code = stripJavaComments(javaCode);
+  if ([...code.matchAll(PROFILE_KEYS_DECLARATION)].length !== 1) return false;
+  const withoutDeclaration = code
+    .replace(PROFILE_KEYS_DECLARATION, '')
     .replace(/"(?:\\.|[^"\\])*"/g, '""');
   return /\bPROFILE_KEYS\b/.test(withoutDeclaration);
 }
@@ -145,10 +152,11 @@ function hasDeclarationRead(javaCode: string): boolean {
 function documentedLoopProfiles(javaCode: string): string[] {
   return [
     ...javaCode.matchAll(
-      // The doc body is tempered so it cannot run past its own `*/`, and the
-      // gap admits the line comments Java allows between a doc and its
-      // declaration.
-      /(?:\/\*\*((?:[^*]|\*(?!\/))*)\*\/(?:\s|\/\/[^\n]*)*)?public static final String (\w+)\s*=/g,
+      // The doc body is tempered so it cannot run past its own `*/` while
+      // still accepting wrapped multi-line Javadocs with `*` prefixes; the gap
+      // admits line comments and annotations Java allows between a doc and its
+      // declaration; and the modifiers accept any public/static/final order.
+      /(?:\/\*\*((?:[^*]|\*(?!\/))*)\*\/(?:\s|\/\/[^\n]*|@[A-Za-z_][\w.]*(?:\([^)]*\))?)*)?(?:(?:public|static|final)\s+){3}String\s+(\w+)\s*=/g,
     ),
   ]
     .filter((match) => /loop|cron/i.test(match[1] ?? ''))
@@ -668,6 +676,43 @@ describe('managed loop skill parity', () => {
         ]),
       ),
     ).toEqual(['SHELL_V5']);
+    // Real WorkspaceToolProfiles docs wrap across lines with `*` prefixes:
+    // this directly witnesses the `\*(?!\/)` branch of the tempered capture,
+    // which single-line fixtures never reach.
+    expect(
+      documentedLoopProfiles(
+        build([
+          '/**',
+          ' * Fixed-interval /loop revision:',
+          ' * plus the cron trio.',
+          ' */',
+          'public static final String SHELL_V5 = "x/1";',
+        ]),
+      ),
+    ).toEqual(['SHELL_V5']);
+    // Annotations between the Javadoc and the constant, and alternative valid
+    // Java modifier orderings, must still be classified rather than silently
+    // leaving the one-way subset green.
+    expect(
+      documentedLoopProfiles(
+        build([
+          '/** Fixed-interval /loop: plus cron. */',
+          '@Deprecated',
+          '@SuppressWarnings("unused")',
+          'public static final String SHELL_V5 = "x/1";',
+        ]),
+      ),
+    ).toEqual(['SHELL_V5']);
+    expect(
+      documentedLoopProfiles(
+        build([
+          '/** Fixed-interval /loop: plus cron. */',
+          'public final static String SHELL_V5 = "x/1";',
+          '/** Self-paced /loop revision. */',
+          'static public final String SHELL_V6 = "x/2";',
+        ]),
+      ),
+    ).toEqual(['SHELL_V5', 'SHELL_V6']);
   });
 
   it('the declaration reader is comment-blind and fails closed, witnessed synthetically', () => {
@@ -773,9 +818,10 @@ describe('managed loop skill parity', () => {
     expect(() =>
       declaredRouting('String key = switch (profile) { default -> null; };'),
     ).toThrow(/no longer declares PROFILE_KEYS/);
-    // Liveness: any rewrite of forProfile that still reads PROFILE_KEYS stays
-    // live, while an inline bypass (even with a comment or string mentioning
-    // PROFILE_KEYS) fails closed.
+    // Liveness: any same-file rewrite of forProfile that still reads
+    // PROFILE_KEYS stays live, while an inline bypass (even with a comment or
+    // string mentioning PROFILE_KEYS) or a static-block declaration fails
+    // closed.
     expect(
       hasDeclarationRead(
         `${declaration}\nString k = Optional.ofNullable(p).map(PROFILE_KEYS::get).orElse(null);`,
@@ -784,6 +830,16 @@ describe('managed loop skill parity', () => {
     expect(
       hasDeclarationRead(
         `${declaration}\n// PROFILE_KEYS\nString k = "PROFILE_KEYS";`,
+      ),
+    ).toBe(false);
+    expect(
+      hasDeclarationRead(
+        'private static final Map<String, String> PROFILE_KEYS;\nstatic { PROFILE_KEYS = Map.copyOf(m); }',
+      ),
+    ).toBe(false);
+    expect(
+      hasDeclarationRead(
+        `${declaration}\n${declaration}\nPROFILE_KEYS.get(p);`,
       ),
     ).toBe(false);
   });
