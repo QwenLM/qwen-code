@@ -74,12 +74,35 @@ describe('LeadingThinkingBlockDemoter', () => {
     expect(demoter.parse('', true)).toEqual([textPart(content)]);
   });
 
-  it('releases an unclosed block verbatim at the end', () => {
+  it('reports an unclosed leading block when flushed at a clean end', () => {
     const demoter = new LeadingThinkingBlockDemoter();
     const content = '<thinking>reasoning';
 
     expect(demoter.parse(content, false)).toEqual([]);
-    expect(demoter.parse('', true)).toEqual([textPart(content)]);
+    expect(demoter.flush()).toEqual({
+      parts: [textPart(content)],
+      unclosed: true,
+    });
+  });
+
+  it('flushes a balanced block-only response without an unclosed flag', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+    const content = '<thinking>\nreasoning\n</thinking>';
+
+    expect(demoter.parse(content, false)).toEqual([]);
+    expect(demoter.flush()).toEqual({
+      parts: [textPart(content)],
+      unclosed: false,
+    });
+  });
+
+  it('flushes a resolved answer through the demotion rule', () => {
+    const demoter = new LeadingThinkingBlockDemoter();
+
+    expect(
+      demoter.parse('<thinking>hidden</thinking>\n\nAnswer', false),
+    ).toEqual([thoughtPart('hidden'), textPart('\n\nAnswer')]);
+    expect(demoter.flush()).toEqual({ parts: [], unclosed: false });
   });
 
   it.each([

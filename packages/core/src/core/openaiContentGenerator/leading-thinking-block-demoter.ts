@@ -26,6 +26,7 @@ const MAX_TAG_PREFIX_LENGTH = 128;
 type LeadingScan =
   | { kind: 'none' }
   | { kind: 'pending' }
+  | { kind: 'unclosed' }
   | { kind: 'blocks'; thoughts: string[]; answer: string };
 
 function skipWhitespace(text: string, offset: number): number {
@@ -97,7 +98,11 @@ function scanLeadingBlocks(text: string, final: boolean): LeadingScan {
     }
 
     if (depth !== 0) {
-      return final ? { kind: 'none' } : { kind: 'pending' };
+      if (!final) return { kind: 'pending' };
+      // A balanced block later in the sequence keeps the existing
+      // literal-content behavior for the remainder; only a leading block that
+      // never closes is the leak shape the converter rejects.
+      return thoughts.length === 0 ? { kind: 'unclosed' } : { kind: 'none' };
     }
 
     thoughts.push(text.slice(innerStart, closingStart));
@@ -109,6 +114,7 @@ function scanLeadingBlocks(text: string, final: boolean): LeadingScan {
 export class LeadingThinkingBlockDemoter {
   private pending = '';
   private decided = false;
+  private unclosed = false;
 
   /**
    * Demotes a leading balanced block sequence only once a visible answer
@@ -130,6 +136,7 @@ export class LeadingThinkingBlockDemoter {
     }
 
     this.decided = true;
+    this.unclosed = scan.kind === 'unclosed';
     const released = this.pending;
     this.pending = '';
 
@@ -142,6 +149,17 @@ export class LeadingThinkingBlockDemoter {
       .map((thought) => ({ text: thought, thought: true }));
     if (scan.answer) parts.push({ text: scan.answer });
     return parts;
+  }
+
+  /**
+   * Flushes at a clean end. `unclosed` reports a leading block that never
+   * balanced: the caller turns it into the same protocol leak the converter's
+   * final pass raises on a finished stream, rather than releasing the raw tag
+   * as prose.
+   */
+  flush(): { parts: Part[]; unclosed: boolean } {
+    const parts = this.parse('', true);
+    return { parts, unclosed: this.unclosed };
   }
 
   /** Releases buffered text verbatim when the stream ends before a verdict. */

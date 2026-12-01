@@ -3931,6 +3931,37 @@ describe('ContentGenerationPipeline', () => {
         expect(visibleText(items)).toBe(content);
       }));
 
+    it('releases a balanced leading block before the guard states on a clean end', async () =>
+      withRealChunkConverter(async () => {
+        const content = '<thinking>\nsecret\n</thinking>';
+        const { items, error } = await settle(
+          await streamFrom(
+            streamOf(
+              chunkOf({ content }),
+              chunkOf({ reasoning_content: 'Let me check <think>' }),
+            ),
+          ),
+        );
+
+        expect(error).toBeUndefined();
+        expect(visibleText(items)).toBe(content);
+      }));
+
+    it('rejects an unresolved leading block at a clean end after the guard states', async () =>
+      withRealChunkConverter(async () => {
+        const { items, error } = await settle(
+          await streamFrom(
+            streamOf(
+              chunkOf({ content: '<thinking>\nsecret' }),
+              chunkOf({ reasoning_content: 'Let me check <think>' }),
+            ),
+          ),
+        );
+
+        expect(error).toMatchObject({ type: 'PROTOCOL_TAG_LEAK' });
+        expect(visibleText(items)).toBe('');
+      }));
+
     it.each(['leak verdict', 'transport error'] as const)(
       'keeps a stranded filter tail out of a tagged-thinking turn (%s)',
       async (termination) =>

@@ -9,6 +9,7 @@ import {
   FinishReason,
   type GenerateContentParameters,
   GenerateContentResponse,
+  type Part,
 } from '@google/genai';
 import type {
   ContentGeneratorConfig,
@@ -461,11 +462,12 @@ function hasNonThoughtCandidateParts(
  * prose, so withholding it in these states loses no model output.
  *
  * The demoter's buffer is a second, larger hold: up to 64 KiB of leading block
- * body. Outside the guard states above, a clean end releases it, but a
- * truncated stream deliberately withholds it. Releasing it there would show
- * the raw block as answer text and mark the attempt as delivered content,
- * which shuts transport replay; withholding keeps the failed attempt
- * recoverable, as the pre-existing quarantine did.
+ * body. A clean end flushes it before the guard below, because that buffer is
+ * model output where the filter's hold is only a tag fragment. A truncated
+ * stream withholds it instead: releasing it would show the raw block as answer
+ * text and mark the attempt as delivered content, which shuts transport
+ * replay. A buffer that does not resolve into a balanced block is reported as
+ * the same protocol leak the converter's final pass raises on a finished turn.
  *
  * A strip performed here is reported through the returned `sanitizedTagName`:
  * the in-loop path is the only other reader of the filter's own verdict, so
@@ -487,6 +489,32 @@ function flushTrailingThinkingTag(
   response?: GenerateContentResponse;
   sanitizedTagName?: 'think' | 'thinking';
 } {
+  const demoter = context.leadingThinkingBlockDemoter;
+  context.leadingThinkingBlockDemoter = undefined;
+  let leadingParts: Part[] = [];
+  if (completed && abortSignal?.aborted !== true && demoter) {
+    const flushed = demoter.flush();
+    if (flushed.unclosed) {
+      throw new InvalidStreamError(
+        'Model response leaked thinking tags.',
+        'PROTOCOL_TAG_LEAK',
+      );
+    }
+    leadingParts = flushed.parts;
+  }
+
+  const toResponse = (parts: Part[]): GenerateContentResponse | undefined => {
+    if (parts.length === 0) return undefined;
+    const response = new GenerateContentResponse();
+    response.candidates = [
+      {
+        content: { parts, role: 'model' },
+        index: 0,
+      },
+    ];
+    return response;
+  };
+
   if (
     abortSignal?.aborted === true ||
     context.hasThinkingTagInReasoning ||
@@ -494,31 +522,20 @@ function flushTrailingThinkingTag(
     context.pendingUntrustedResponseParts !== undefined ||
     context.taggedThinkingParser !== undefined
   ) {
-    return {};
+    const response = toResponse(leadingParts);
+    return response ? { response } : {};
   }
+
   const filter = context.trailingThinkingTagFilter;
   const trailingText = filter?.parse('', true, completed);
   const sanitizedTagName = filter?.sanitizedTagName;
   if (filter) {
     filter.sanitizedTagName = undefined;
   }
-  const demoter = context.leadingThinkingBlockDemoter;
-  context.leadingThinkingBlockDemoter = undefined;
-  const releasedLeadingText = completed ? (demoter?.release() ?? '') : '';
-  if (!trailingText && !releasedLeadingText) return { sanitizedTagName };
-  const response = new GenerateContentResponse();
-  response.candidates = [
-    {
-      content: {
-        parts: [
-          ...(releasedLeadingText ? [{ text: releasedLeadingText }] : []),
-          ...(trailingText ? [{ text: trailingText }] : []),
-        ],
-        role: 'model',
-      },
-      index: 0,
-    },
-  ];
+  const response = toResponse([
+    ...leadingParts,
+    ...(trailingText ? [{ text: trailingText }] : []),
+  ]);
   return { response, sanitizedTagName };
 }
 
