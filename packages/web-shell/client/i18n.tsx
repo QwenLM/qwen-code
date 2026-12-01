@@ -1237,6 +1237,9 @@ const EN: Messages = {
   'composerMobile.advancedMode': 'Switch to advanced mode',
   'composerMobile.simpleMode': 'Switch to simple mode',
   'composerMobile.hideKeyboard': 'Hide keyboard',
+  'composerMobile.collapseComposer': 'Hide input',
+  'composerMobile.expandComposer': 'Show input',
+  'composerMobile.expandComposerWithDraft': 'Show input (unsent draft)',
   'composerMobile.done': 'Done',
   'composerMobile.photos': 'Photos',
   'composerMobile.camera': 'Take photo',
@@ -2332,7 +2335,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'This pull request already has an active watch.',
   'autofixPr.error.workspaceUnavailable':
     'The selected workspace is unavailable or untrusted.',
-  'autofixPr.menu.start': (v) => `Autofix PR #${v?.number ?? ''}`,
+  'autofixPr.menu.start': (v) =>
+    `Autofix PR #${v?.number ?? ''} in this session`,
   'autofixPr.menu.resume': (v) => `Resume autofix PR #${v?.number ?? ''}`,
   'autofixPr.menu.openWatch': (v) =>
     `PR #${v?.number ?? ''} watch (${v?.status ?? ''})`,
@@ -3171,6 +3175,23 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'No workspace is available yet to show pull requests for.',
   'localCommand.prsUnsupported':
     'This daemon does not support listing pull requests.',
+  'prCommand.usage': 'Usage: /pr <number | url>',
+  'prCommand.noneBound': 'No PRs bound to this session.',
+  'prCommand.boundList': (v) => `Bound PRs: ${v?.list ?? ''}`,
+  'prCommand.invalidRef': 'Invalid PR reference. Usage: /pr <number | url>',
+  'prCommand.resolveFailed': (v) =>
+    `Could not resolve PR #${v?.number ?? ''} via gh. Pass the full PR URL instead.`,
+  'prCommand.ghUnavailable':
+    'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.',
+  'prCommand.bound': (v) =>
+    `Bound PR #${v?.number ?? ''} to this session: ${v?.url ?? ''}`,
+  'prCommand.alreadyBound': (v) =>
+    `PR #${v?.number ?? ''} is already bound to this session: ${v?.url ?? ''}`,
+  'prCommand.bindFailed': (v) => `Failed to bind PR #${v?.number ?? ''}.`,
+  'prCommand.bindFailedWithMessage': (v) =>
+    `Failed to bind PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.readFailed': 'Could not read the PR bindings for this session.',
+  'prCommand.attachmentsUnsupported': 'Remove attachments before /pr.',
   'local.agents': 'Manage subagents',
   'local.bug': 'Submit a bug report',
   'local.compress': 'Compress the context into a summary',

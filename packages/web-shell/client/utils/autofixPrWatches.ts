@@ -379,6 +379,37 @@ export function findWatchForPr(
   return key ? index.get(key) : undefined;
 }
 
+export interface OwnAutofixPrWatch {
+  watch: DaemonAutofixPrWatch;
+  phase: AutofixPrWatchPhase;
+}
+
+/**
+ * The watch a particular session prepared in its own workspace's watch list,
+ * found by canonical PR key. Reading the session's own list rather than the
+ * single representative elected by the index avoids both clone election-order
+ * dependence and offering a watch belonging to another workspace after a
+ * session was moved there.
+ */
+export function findOwnAutofixPrWatch(
+  list: DaemonAutofixPrWatchList | undefined,
+  prUrl: string,
+  sessionId: string,
+): OwnAutofixPrWatch | undefined {
+  if (!list?.available) return undefined;
+  const key = normalizePrUrlKey(prUrl);
+  if (!key || !sessionId) return undefined;
+  let best: OwnAutofixPrWatch | undefined;
+  for (const watch of list.watches) {
+    if (watchPrUrlKey(watch) !== key || watch.session !== sessionId) continue;
+    const phase = watchPhase(watch);
+    if (!best || PHASE_PRIORITY[phase] > PHASE_PRIORITY[best.phase]) {
+      best = { watch, phase };
+    }
+  }
+  return best;
+}
+
 export type AutofixPrActiveStatus =
   | 'needsHuman'
   | 'fixing'

@@ -174,6 +174,7 @@ import {
 import {
   buildAutofixPrRestartCommand,
   buildAutofixPrStartCommand,
+  findOwnAutofixPrWatch,
   findWatchForPr,
   isPrOpenForAutofix,
   isWatchActivePhase,
@@ -6104,9 +6105,23 @@ export function WebShellSidebar({
       ) {
         return [];
       }
+      // An archived session refuses every active-route load, so it can neither
+      // dispatch into itself nor be opened as a watch owner. The read-only
+      // status item pointing at a *different* live owner stays available.
+      const archived = session.isArchived === true;
+      const sessionScope = resolveSessionWorkspaceScope(session);
       const sessionTargetCwd =
-        nonEmptyCwd(getSessionWorkspaceCwd(session)) ??
-        nonEmptyCwd(session.workspaceCwd);
+        nonEmptyCwd(sessionScope.cwd) ?? nonEmptyCwd(session.workspaceCwd);
+      // Read the watch list belonging to this session's own workspace: primary
+      // workspaces are keyed by '' in App's watch map, non-primary by ws.id.
+      // Scanning all workspaces would admit a session that was moved out of the
+      // clone that holds the watch.
+      const sessionWatchList =
+        sessionScope.kind === 'primary'
+          ? autofixPrCtx.lists.get('')
+          : sessionScope.kind === 'restricted' || sessionScope.kind === 'locked'
+            ? autofixPrCtx.lists.get(sessionScope.workspace.id)
+            : undefined;
       return [...openableSessionPrs(session.prs ?? [])]
         .reverse()
         .filter((pr) => isPrOpenForAutofix(pr.state))
@@ -6120,7 +6135,16 @@ export function WebShellSidebar({
           if (!parsedPrUrl || parsedPrUrl.kind !== 'url') return [];
           const canonicalPrUrl = parsedPrUrl.url;
           const entry = findWatchForPr(autofixPrCtx.watchIndex, canonicalPrUrl);
+          // Ownership must come from THIS session's watch in THIS session's
+          // workspace list, not from the clone the index elected.
+          const ownEntry = findOwnAutofixPrWatch(
+            sessionWatchList,
+            canonicalPrUrl,
+            session.sessionId,
+          );
           if (entry && isWatchActivePhase(entry.phase)) {
+            if (archived && entry.watch.session === session.sessionId)
+              return [];
             const statusText =
               entry.needsHumanCount > 0
                 ? t('autofixPr.action.needsHuman', {
@@ -6148,63 +6172,74 @@ export function WebShellSidebar({
           if (entry && (entry.phase === 'merged' || entry.phase === 'closed')) {
             return [];
           }
-          const targetWorkspaceCwd = entry
-            ? (nonEmptyCwd(entry.workspaceCwd) ?? sessionTargetCwd)
-            : sessionTargetCwd;
+          // Everything below dispatches into this session rather than opening a
+          // read-only jump. Actionable items are offered only on the session
+          // that prepared the watch: an in-place prepare refuses any other
+          // checkout, and a worktree prepare puts the worktree under that
+          // session's own directory. A sibling can see the watch through the
+          // status item above, and the PR watches page owns the rest.
+          if (archived) return [];
+          // Somebody else's watch cannot be resumed from this session at all,
+          // whether prepare is in-place or worktree. Do not fall back to the
+          // elected entry: that would reintroduce clone election-order dependence.
+          if (entry && !ownEntry) return [];
           if (
-            !entry &&
-            !isAutofixWatchStateReady(autofixPrCtx, targetWorkspaceCwd)
+            !ownEntry &&
+            !isAutofixWatchStateReady(autofixPrCtx, sessionTargetCwd)
           ) {
             return [];
           }
-          if (!autofixPrCtx.canStartInWorkspace(targetWorkspaceCwd)) {
+          if (!autofixPrCtx.canStartInWorkspace(sessionTargetCwd)) {
             return [];
           }
-          if (entry && entry.phase === 'idle') {
+          if (ownEntry && ownEntry.phase === 'idle') {
             return [
               {
                 key: `${index}:resume:${pr.url}`,
                 label: t('autofixPr.menu.resume', { number: pr.number }),
                 kind: 'resume' as const,
                 run: () => {
-                  void autofixPrCtx.startInNewSession({
-                    prompt: resumeCommand(entry.watch),
-                    workspaceCwd: targetWorkspaceCwd,
-                    sessionTitle: t('autofixPr.sessionTitle', {
-                      number: pr.number,
-                    }),
+                  void autofixPrCtx.startInSession({
+                    prompt: resumeCommand(ownEntry.watch),
+                    sessionId: session.sessionId,
+                    workspaceCwd: sessionTargetCwd,
+                    failureFallback: t('autofixPrWatches.resumeFailed'),
                   });
                 },
               },
             ];
           }
-          const startPrompt = entry
+          // A fresh start fixes this session's own checkout in place. Restarting
+          // an existing watch keeps its recorded mode: an in-place prepare
+          // refuses to convert a worktree watch, so forcing it would dead-end.
+          const startPrompt = ownEntry
             ? buildAutofixPrRestartCommand({
-                pr: entry.watch.pr,
-                url: entry.watch.url || canonicalPrUrl,
-                inPlace: entry.watch.inPlace,
-                watch: entry.watch.watch,
+                pr: ownEntry.watch.pr,
+                url: ownEntry.watch.url || canonicalPrUrl,
+                inPlace: ownEntry.watch.inPlace === true,
+                watch: ownEntry.watch.watch,
               })
-            : buildAutofixPrStartCommand({ pr: canonicalPrUrl });
+            : buildAutofixPrStartCommand({
+                pr: canonicalPrUrl,
+                inPlaceWatch: true,
+              });
           return [
             {
               key: `${index}:start:${pr.url}`,
               label: t('autofixPr.menu.start', { number: pr.number }),
               kind: 'start' as const,
               run: () => {
-                void autofixPrCtx.startInNewSession({
+                void autofixPrCtx.startInSession({
                   prompt: startPrompt,
-                  workspaceCwd: targetWorkspaceCwd,
-                  sessionTitle: t('autofixPr.sessionTitle', {
-                    number: pr.number,
-                  }),
+                  sessionId: session.sessionId,
+                  workspaceCwd: sessionTargetCwd,
                 });
               },
             },
           ];
         });
     },
-    [autofixPrCtx, getSessionWorkspaceCwd, sessionActionItems, t],
+    [autofixPrCtx, resolveSessionWorkspaceScope, sessionActionItems, t],
   );
 
   const renderSessionRow = useCallback(
