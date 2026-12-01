@@ -1237,9 +1237,239 @@ describe('WebShellSidebar bind PR', () => {
     expect(menuItem(menu, 'Resume autofix PR #208')).toBeUndefined();
     expect(startInSession).not.toHaveBeenCalled();
 
-    // Positive control lives in the same-checkout cases above (the ended-watch
-    // restarts and the fresh start), which render the item with the identical
-    // ctx shape; only the representative checkout differs here.
+    // Positive control lives in the owner cases above (the ended-watch restarts
+    // and the fresh start), which render the item with the identical ctx shape;
+    // only the watch owner differs here, not the representative checkout.
+  });
+
+  it('resolves the resume item from this session own watch when the index elected another clone', async () => {
+    const startInSession = vi.fn().mockResolvedValue(undefined);
+    // Election shape: clone-b is enumerated first and owns the entry the index
+    // keeps; this session's own clone-a watch is never elected. Reading the
+    // entry's owner would therefore hide the item on every clone at once.
+    const ownWatch = {
+      pr: 211,
+      repo: 'o/r',
+      host: 'github.com',
+      url: 'https://github.com/o/r/pull/211',
+      headRefName: 'feat/own',
+      headSha: 'a'.repeat(40),
+      pushes: 1,
+      maxPushes: 10,
+      session: 's-own',
+      preparedAt: null,
+      lastCheck: null,
+      checkedRecently: false,
+      lastRound: null,
+      stopped: null,
+      inPlace: true,
+      watch: null,
+      ended: { at: '2026-01-01T00:00:00.000Z', reason: 'stopped' },
+      needsHuman: [],
+      worktreeExists: false,
+      fix: null,
+    };
+    const otherWatch = {
+      ...ownWatch,
+      session: 'other-owner',
+      headRefName: 'feat/other',
+    };
+    workspace.capabilities = {
+      ...metadataCapabilities,
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        { id: 'clone-b', cwd: '/clone-b', primary: false, trusted: true },
+        { id: 'clone-a', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    };
+    const lists = new Map([
+      ['clone-b', { available: true, root: '/clone-b', watches: [otherWatch] }],
+      ['', { available: true, root: '/clone-a', watches: [ownWatch] }],
+    ]);
+    const ctx: AutofixPrContextValue = {
+      watchIndex: indexAutofixPrWatches(lists),
+      lists,
+      error: null,
+      loaded: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+      canStartInWorkspace: () => true,
+      startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession,
+      openWatch: vi.fn().mockResolvedValue(undefined),
+    };
+    // Prove the fixture really elected somebody else's watch, so the assertion
+    // below is a witness about own-watch resolution, not an accident of shape.
+    expect([...ctx.watchIndex.values()][0]?.watch.session).toBe('other-owner');
+
+    active.sessions = [
+      makeSession('s-own', {
+        prs: [
+          {
+            number: 211,
+            url: 'https://github.com/o/r/pull/211',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar({ autofixCtx: ctx });
+    await flushSidebar();
+
+    const menu = await openSessionMenu();
+    const item = menuItem(menu, 'Autofix PR #211 in this session');
+    expect(item).not.toBeUndefined();
+    act(() => click(item!));
+    await flushSidebar();
+    expect(startInSession).toHaveBeenCalledWith({
+      prompt: '/autofix-pr https://github.com/o/r/pull/211 --in-place --watch',
+      sessionId: 's-own',
+      workspaceCwd: '/tmp/project',
+    });
+
+    // Mirror direction: reverse list order so the primary watch wins the index,
+    // and verify the non-primary workspace owner resolves its watch via ws.id.
+    const reversedLists = new Map([
+      ['', { available: true, root: '/clone-a', watches: [ownWatch] }],
+      ['clone-b', { available: true, root: '/clone-b', watches: [otherWatch] }],
+    ]);
+    const reversedCtx: AutofixPrContextValue = {
+      ...ctx,
+      lists: reversedLists,
+      watchIndex: indexAutofixPrWatches(reversedLists),
+    };
+    expect([...reversedCtx.watchIndex.values()][0]?.watch.session).toBe(
+      's-own',
+    );
+    active.sessions = [
+      makeSession('other-owner', {
+        workspaceCwd: '/clone-b',
+        prs: [
+          {
+            number: 211,
+            url: 'https://github.com/o/r/pull/211',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    active.data = active.sessions;
+    await dismissMenu();
+    renderSidebar({ autofixCtx: reversedCtx });
+    await flushSidebar();
+    const secondaryMenu = await openSessionMenu();
+    const secondaryItem = menuItem(
+      secondaryMenu,
+      'Autofix PR #211 in this session',
+    );
+    expect(secondaryItem).not.toBeUndefined();
+    act(() => click(secondaryItem!));
+    await flushSidebar();
+    expect(startInSession).toHaveBeenLastCalledWith({
+      prompt: '/autofix-pr https://github.com/o/r/pull/211 --in-place --watch',
+      sessionId: 'other-owner',
+      workspaceCwd: '/clone-b',
+    });
+  });
+
+  it('withholds both worktree and in-place actions when the owning session sits in another workspace', async () => {
+    const startInSession = vi.fn().mockResolvedValue(undefined);
+    // Moved-session shape (V10/V13): `s-moved` prepared both watches in /repo,
+    // then sits in /tmp/project whose own watch list does not contain them.
+    // The CLI refuses resuming either mode from another workspace.
+    const worktreeWatch = {
+      pr: 212,
+      repo: 'o/r',
+      host: 'github.com',
+      url: 'https://github.com/o/r/pull/212',
+      headRefName: 'feat/moved-wt',
+      headSha: '1'.repeat(40),
+      pushes: 1,
+      maxPushes: 10,
+      session: 's-moved',
+      preparedAt: null,
+      lastCheck: null,
+      checkedRecently: false,
+      lastRound: null,
+      stopped: null,
+      watch: null,
+      ended: { at: '2026-01-01T00:00:00.000Z', reason: 'stopped' },
+      needsHuman: [],
+      worktreeExists: true,
+      fix: null,
+    };
+    const inPlaceWatch = {
+      ...worktreeWatch,
+      pr: 213,
+      url: 'https://github.com/o/r/pull/213',
+      headRefName: 'feat/moved-ip',
+      inPlace: true,
+      worktreeExists: false,
+    };
+    workspace.capabilities = {
+      ...metadataCapabilities,
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+        { id: 'repo', cwd: '/repo', primary: false, trusted: true },
+      ],
+    };
+    const lists = new Map([
+      ['', { available: true, root: '/tmp/project', watches: [] }],
+      [
+        'repo',
+        {
+          available: true,
+          root: '/repo',
+          watches: [worktreeWatch, inPlaceWatch],
+        },
+      ],
+    ]);
+    const ctx: AutofixPrContextValue = {
+      watchIndex: indexAutofixPrWatches(
+        lists,
+        new Map([
+          ['', '/tmp/project'],
+          ['repo', '/repo'],
+        ]),
+      ),
+      lists,
+      error: null,
+      loaded: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+      canStartInWorkspace: () => true,
+      startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession,
+      openWatch: vi.fn().mockResolvedValue(undefined),
+    };
+
+    active.sessions = [
+      makeSession('s-moved', {
+        workspaceCwd: '/tmp/project',
+        prs: [
+          {
+            number: 212,
+            url: 'https://github.com/o/r/pull/212',
+            state: 'open',
+          },
+          {
+            number: 213,
+            url: 'https://github.com/o/r/pull/213',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar({ autofixCtx: ctx });
+    await flushSidebar();
+
+    const menu = await openSessionMenu();
+    expect(menuItem(menu, 'Autofix PR #212 in this session')).toBeUndefined();
+    expect(menuItem(menu, 'Autofix PR #213 in this session')).toBeUndefined();
+    expect(menuItem(menu, 'Resume autofix PR #212')).toBeUndefined();
+    expect(menuItem(menu, 'Resume autofix PR #213')).toBeUndefined();
+    expect(startInSession).not.toHaveBeenCalled();
   });
 
   it('offers no autofix item on an archived session row, whose load the daemon refuses', async () => {
@@ -1287,7 +1517,8 @@ describe('WebShellSidebar bind PR', () => {
     const startInSession = vi.fn().mockResolvedValue(undefined);
     // Same shape as the sibling case: the index keeps the OTHER checkout's cwd,
     // so cwd equality alone would hide the item on the only session that can run
-    // it. Ownership, not the representative cwd, admits it.
+    // it. Ownership is resolved from this session's own watch, never from the
+    // clone the index happened to keep.
     const watch = {
       pr: 210,
       repo: 'o/r',
@@ -1310,16 +1541,29 @@ describe('WebShellSidebar bind PR', () => {
       worktreeExists: false,
       fix: null,
     };
+    workspace.capabilities = {
+      ...metadataCapabilities,
+      workspaceCwd: '/tmp/project',
+      workspaces: [
+        {
+          id: 'main',
+          cwd: '/tmp/other-checkout',
+          primary: false,
+          trusted: true,
+        },
+        { id: 'feature', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    };
     const lists = new Map([
       ['main', { available: true, root: '/repo', watches: [watch] }],
-      ['feature', { available: true, root: '/repo', watches: [watch] }],
+      ['', { available: true, root: '/repo', watches: [watch] }],
     ]);
     const ctx: AutofixPrContextValue = {
       watchIndex: indexAutofixPrWatches(
         lists,
         new Map([
           ['main', '/tmp/other-checkout'],
-          ['feature', '/tmp/project'],
+          ['', '/tmp/project'],
         ]),
       ),
       lists,

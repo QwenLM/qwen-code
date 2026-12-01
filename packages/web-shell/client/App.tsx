@@ -545,6 +545,7 @@ import {
   createScheduledTaskDrop,
   isScheduledTaskCancellation,
   isScheduledTaskDrop,
+  isTaggedAbortError,
 } from './utils/scheduledTaskManualRun';
 import {
   getSendWorkspace,
@@ -14226,15 +14227,14 @@ export function App({
       if (isAbortError(error)) {
         // Both tagged families carry an internal message; show the localized
         // fallback rather than leaking it into the toast.
-        const message =
-          isScheduledTaskCancellation(error) || isScheduledTaskDrop(error)
-            ? fallback
-            : includeErrorContext &&
-                error instanceof Error &&
-                error.message &&
-                !error.message.startsWith(fallback)
-              ? `${fallback}: ${error.message}`
-              : fallback;
+        const message = isTaggedAbortError(error)
+          ? fallback
+          : includeErrorContext &&
+              (error instanceof Error || error instanceof DOMException) &&
+              error.message &&
+              !error.message.startsWith(fallback)
+            ? `${fallback}: ${error.message}`
+            : fallback;
         console.error('[web-shell]', message, error);
         pushToast('error', message);
         return;
@@ -21180,13 +21180,20 @@ export function App({
       try {
         await startAutofixPrInNewSession(request);
       } catch (error) {
+        // Match the in-session rule: only a deliberate drop is silent. An
+        // "already dispatching" refusal is an AbortError too but must surface,
+        // and the generic sink discards AbortErrors, so use the abort-aware sink.
+        if (isScheduledTaskDrop(error)) return;
         if (error instanceof DOMException && error.name === 'AbortError') {
+          if (isScheduledTaskCancellation(error)) {
+            reportScheduledTaskError(error, t('autofixPrWatches.startFailed'));
+          }
           return;
         }
         reportError(error, t('autofixPrWatches.startFailed'));
       }
     },
-    [reportError, startAutofixPrInNewSession, t],
+    [reportError, reportScheduledTaskError, startAutofixPrInNewSession, t],
   );
   const startAutofixPrInSession = useCallback(
     async (request: AutofixPrInSessionRequest): Promise<void> => {
