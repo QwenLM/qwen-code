@@ -106,7 +106,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // slice measures 2,179,533 JS bytes (component CSS 1,930,296 bytes). Re-track
 // to this actual merged build instead of retaining the larger historical value;
 // the established 713 / 1,713 margins become 2,180,246 / 2,181,246.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_179_533;
+// After the Chinese localization changes in #18709, the build with main
+// 0155cf6e14 measures 2,186,081 JS bytes. The structural input guard still
+// passes and the same margins give a warning at 2,186,794 and cap at 2,187,794.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_186_081;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
