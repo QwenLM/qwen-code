@@ -643,7 +643,7 @@ class HostedPublicWorkspaceIT {
                         assertThat(turnStatus(session, turn)).isEqualTo("COMPLETED");
                     });
             // The holder suspends the idle Session and releases it, so no Harness holds it when the operation starts.
-            await().atMost(Duration.ofSeconds(60)).until(() -> !placements.holder(tenant, session).live());
+            await().atMost(Duration.ofSeconds(60)).until(() -> "RELEASED".equals(placements.get(tenant, session).state()));
             long released = placements.get(tenant, session).epoch();
 
             String operation = ("ARCHIVE".equals(kind)
@@ -672,6 +672,9 @@ class HostedPublicWorkspaceIT {
         pullOutOfPool = true;
         firstPlacement = true;
         pullOnly = true;
+        // Both Java instances dispatch Turns, and only a durable local Runtime can be prepared by the Broker that
+        // did not launch it; without it the other Broker's reconciliation stays UNKNOWN until its deadline.
+        durableClose = true;
         boot();
         register("workspace-0", "storage-0");
         int replicaPort = pullReplica.getWebServer().getPort();
