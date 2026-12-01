@@ -165,6 +165,20 @@ describe('serve-ab pre-checkout workspace wipe', () => {
     expect(job['timeout-minutes']).toBeGreaterThanOrEqual(60);
   });
 
+  it('skips install-time prepare before each explicit build', () => {
+    for (const name of [
+      'Build + drive the PR head',
+      'Build + drive the PR base',
+    ]) {
+      const step = steps.find((stepItem) => stepItem.name === name);
+      expect(step?.env?.QWEN_SKIP_PREPARE).toBe('1');
+      const buildAt = step?.run.indexOf('npm run build') ?? -1;
+      const driveAt = step?.run.indexOf('serve-ab-drive.mjs') ?? -1;
+      expect(buildAt).toBeGreaterThanOrEqual(0);
+      expect(driveAt).toBeGreaterThan(buildAt);
+    }
+  });
+
   it('carries the full checkout-heal guard (#9220, #9265)', () => {
     // Before the port this step had NO guard: under a mangled env even
     // `/home` or an empty string reached `find … -exec rm -rf {} +`.
