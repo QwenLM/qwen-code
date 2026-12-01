@@ -162,7 +162,9 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "node_repl_version=$NODE_REPL_VERSION" >> "$GITHUB_OUTPUT"
-      - uses: 'dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09' # 1.97.1
+      - uses: 'dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc' # master
+        with:
+          toolchain: '1.97.1'
       - name: 'Test model payload filtering'
         working-directory: 'packages/cua-driver/rust'
         run: 'cargo test -p cua-driver-core --locked model_payload'
@@ -216,8 +218,9 @@ jobs:
             VERSION="${{ inputs.version }}"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-      - uses: 'dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09' # 1.97.1
+      - uses: 'dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc' # master
         with:
+          toolchain: '1.97.1'
           targets: '${{ matrix.target }}'
       - uses: 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
         with:
@@ -298,8 +301,9 @@ jobs:
             VERSION="${{ inputs.version }}"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-      - uses: 'dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09' # 1.97.1
+      - uses: 'dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc' # master
         with:
+          toolchain: '1.97.1'
           targets: '${{ matrix.target }}'
       - uses: 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
         with:
@@ -433,8 +437,9 @@ jobs:
             VERSION="${{ inputs.version }}"
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-      - uses: 'dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09' # 1.97.1
+      - uses: 'dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc' # master
         with:
+          toolchain: '1.97.1'
           targets: 'aarch64-apple-darwin,x86_64-apple-darwin'
       - uses: 'actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830' # v4.3.0
         with:
