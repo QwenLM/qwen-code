@@ -60,7 +60,7 @@ describe('errors exit non-zero and go to stderr', () => {
 
   pending(
     '[H-EXIT-53][H-ARG-max-session-turns] --max-session-turns is reached',
-    [/model requests: expected 0/, /unknown option '--max-session-turns'/],
+    [/stderr: expected '' to match/, /Reached maximum number of turns \(1\)/],
     async () => {
       const r = await runQwen({
         args: ['--yolo', '--max-session-turns', '1', '-p', 'go'],

@@ -10138,6 +10138,7 @@ class QwenAgent implements Agent {
         success: t.success,
         fail: t.fail,
         durationMs: t.durationMs,
+        ...(t.timing ? { timing: { ...t.timing } } : {}),
         decisions: {
           accept: t.decisions.accept,
           reject: t.decisions.reject,

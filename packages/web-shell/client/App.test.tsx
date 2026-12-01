@@ -22997,7 +22997,7 @@ describe('App session callbacks', () => {
       await Promise.resolve();
     });
     expect(mockSessionActions.getStats).toHaveBeenCalledOnce();
-    expect(container.textContent).toContain('Token Usage');
+    expect(container.textContent).toContain('Usage & Time');
   });
 
   it('exposes context usage to a custom chat header only when opted in', async () => {
@@ -23048,7 +23048,7 @@ describe('App session callbacks', () => {
     await flush();
     for (const label of [
       'Context Usage',
-      'Session token usage',
+      'Session usage and time',
       'Context Usage',
     ]) {
       await act(async () => {
@@ -23089,7 +23089,7 @@ describe('App session callbacks', () => {
       container.querySelector('button[aria-label="Close Context Usage"]'),
     ).toBeNull();
     expect(
-      container.querySelector('button[aria-label="Close Token Usage"]'),
+      container.querySelector('button[aria-label="Close Usage & Time"]'),
     ).toBeNull();
   });
 
@@ -23209,7 +23209,7 @@ describe('App session callbacks', () => {
     await flush();
 
     const entry = container.querySelector<HTMLButtonElement>(
-      '[aria-label="Session token usage"]',
+      '[aria-label="Session usage and time"]',
     );
     expect(entry).not.toBeNull();
     await act(async () => {
@@ -23220,7 +23220,7 @@ describe('App session callbacks', () => {
 
     expect(mockSessionActions.getStats).toHaveBeenCalled();
     // Docked right panel on the main chat view renders in the container.
-    expect(container.textContent).toContain('Token Usage');
+    expect(container.textContent).toContain('Usage & Time');
     expect(container.textContent).toContain('qwen-plus::hybrid');
     expect(
       JSON.parse(
@@ -23230,7 +23230,7 @@ describe('App session callbacks', () => {
     ).toContainEqual({
       id: 'token-usage:session-1',
       kind: 'token_usage',
-      title: 'Token Usage',
+      title: 'Usage & Time',
       sessionId: 'session-1',
     });
 
@@ -27100,7 +27100,7 @@ describe('App session callbacks', () => {
       ),
     ).toBeNull();
     expect(
-      header?.querySelector('button[aria-label="Session token usage"]'),
+      header?.querySelector('button[aria-label="Session usage and time"]'),
     ).toBeNull();
     expect(
       header?.querySelector('button[aria-label="Context Usage"]'),
@@ -49157,7 +49157,7 @@ describe('App session callbacks', () => {
     await flush();
 
     const entry = container.querySelector<HTMLButtonElement>(
-      '[aria-label="Session token usage"]',
+      '[aria-label="Session usage and time"]',
     );
     expect(entry).not.toBeNull();
     await act(async () => {
@@ -49169,7 +49169,7 @@ describe('App session callbacks', () => {
     expect(mockPaneSessionActions.getStats).toHaveBeenCalled();
     // The right panel (floating drawer on split view) opened with the token
     // usage tab and its live data, portaled into document.body.
-    expect(document.body.textContent).toContain('Token Usage');
+    expect(document.body.textContent).toContain('Usage & Time');
     expect(document.body.textContent).toContain('qwen-plus::hybrid');
     expect(document.body.textContent).toContain('600K');
 
@@ -50068,7 +50068,7 @@ describe('App session callbacks', () => {
       actions!.querySelector('[aria-label="Mobile access"]'),
     ).not.toBeNull();
     expect(
-      actions!.querySelector('[aria-label="Session token usage"]'),
+      actions!.querySelector('[aria-label="Session usage and time"]'),
     ).toBeNull();
     expect(actions!.querySelector('[aria-label="Context Usage"]')).toBeNull();
   });

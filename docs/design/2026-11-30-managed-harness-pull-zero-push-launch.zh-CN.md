@@ -2,7 +2,7 @@
 
 [English](2026-11-30-managed-harness-pull-zero-push-launch.md) | [简体中文](2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md)
 
-状态：设计提案，2026-11-30。P5.0 和 P5.1 已实现；§4、§5 和 §12 记录了 P5.1 的实现方式。现状描述对照 `main` 的 `1948bd1f21` 核实。本文是 #18514 拉取调度提案的 P5 阶段，该提案已改为首次上线时零 Push 成员、无 Push 兜底。本文建立在 [Managed Harness Pull for Released Sessions（P1）](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md)、[Managed Harness Pull for Turn Dispatch and Live Signals（P3）](2026-11-30-managed-harness-pull-turn-dispatch-signals.zh-CN.md) 和 [Harness event ingest](2026-11-27-managed-harness-event-ingest.zh-CN.md) 之上。删除 Push 代码属于 P6。
+状态：设计提案，2026-11-30。P5.0、P5.1 和 P5.5 的 gauge 已实现；§4、§5 和 §12 记录了 P5.1 的实现方式，§11 和 §15 记录了 gauge 的实现方式。现状描述对照 `main` 的 `1948bd1f21` 核实。本文是 #18514 拉取调度提案的 P5 阶段，该提案已改为首次上线时零 Push 成员、无 Push 兜底。本文建立在 [Managed Harness Pull for Released Sessions（P1）](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md)、[Managed Harness Pull for Turn Dispatch and Live Signals（P3）](2026-11-30-managed-harness-pull-turn-dispatch-signals.zh-CN.md) 和 [Harness event ingest](2026-11-27-managed-harness-event-ingest.zh-CN.md) 之上。删除 Push 代码属于 P6。
 
 ## 1. 问题与现状
 
@@ -175,7 +175,7 @@ P1 §7 的停顿规则会释放停顿 holder 的 writer lease，之后接替者�
 - `managed.harness.claim.demand`：已记录 demand 且没有有效预留的 Session 数。
 - `managed.harness.claim.oldest_age`：最老的这类 demand 至今的毫秒数（数据库时间），没有时为 0。
 
-两者来自对 demand 索引的同一次查询，每个实例缓存 5 秒，注册在 Spring 的 `MeterRegistry` 上。Micrometer core 已经经 actuator starter 进入 classpath；按模块规则，直接使用的库要在 server POM 中声明。actuator 的 web 暴露默认仍为 `health,info`，部署通过自己的管理端点暴露这两个 gauge。
+两者来自对 demand 索引的同一次查询，每个实例缓存 5 秒，注册在 Spring 的 `MeterRegistry` 上。由于数值是全库视角、每个 Java 实例上报相同的结果，跨实例请使用 `max` 聚合而不要使用 `sum`（`sum` 会将信号按副本数倍增）。Micrometer core 已经经 actuator starter 进入 classpath；按模块规则，直接使用的库要在 server POM 中声明，并与 actuator 一样保持 optional。仅当开启 work pull 且 Micrometer 存在时才注册这两个 gauge。最老需求的时长是 time gauge，各 registry 按自己的基本时间单位上报，例如 Prometheus 用秒。actuator 的 web 暴露默认仍为 `health,info`，部署通过自己的管理端点暴露这两个 gauge。
 
 ### 部署
 
@@ -246,7 +246,7 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 
 - `server/.../config/HarnessConfiguration.java`：纯 Pull 校验，把模式传给连接器，以及仅在存在 actuator 时注册的 `harnessContract` 健康检查项。
 - `server/src/main/resources/application.yml` 和模块根目录的 `configuration-descriptions.json`：`qwen.managed-agent.harness-pull.claim-deadline`。
-- `server/pom.xml`：`micrometer-core`。
+- `server/pom.xml`：`micrometer-core`，optional。
 - `adapters/.../harness/HarnessPoolConnector.java`：模式、来自 poller 和 holder 的合约、gate、生命周期 selection、close 路由、side-query target、client-files selection、`supportsSideQueries`，以及 readiness 检查项。
 - `contracts/.../harness/HarnessConnector.java`、`adapters/.../harness/QwenHostedHarnessConnector.java`、`SdkHarnessBoundary.java` 和 `UnavailableHarnessConnector.java`：`prepareSideQuery(tenant, session)`。
 - `contracts/.../harness/HolderRequestCredentials.java`：新增的三个字段。
@@ -259,7 +259,7 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 - `persistence/.../ManagedSideQueryStore.java`：派生的 claim token。
 - `persistence/.../JdbcHarnessPlacementStore.java` 和 `contracts/.../repository/HarnessPlacementStore.java`：生命周期候选与 `claimForLifecycle`，以及 gauge 查询。
 - `contracts/.../harness/HarnessConnector.java` 和 `SdkHarnessBoundary.java`：`pullOnly()`，work poll 读取它来提供生命周期候选。
-- `control-plane/.../session/` 下新增一个 gauge binder。
+- `server/.../config/HarnessClaimDemandGauges.java`：gauge binder，由 `HarnessConfiguration` 注册，与 `harnessContract` contributor 放在一起。
 
 ### 部署
 

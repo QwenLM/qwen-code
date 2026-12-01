@@ -23,6 +23,9 @@ import java.util.Set;
  * exactly one rule class.
  */
 public enum SurfaceRegistry {
+    PUBLIC_ACP_POST(Method.POST, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
+    PUBLIC_ACP_STREAM(Method.GET, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
+    PUBLIC_ACP_CLOSE(Method.DELETE, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
     PUBLIC_SIDE_QUERY_CREATE(Method.POST, "/v1/agents/sessions/{sessionId}/side-queries",
             Surface.PUBLIC, RuleClass.SIDE_QUERY_OPERATOR, EnumSet.of(Capability.SIDE_QUERY_CREATE)),
     WEBSHELL_SIDE_QUERY_CREATE(Method.POST, "/api/agent/web-shell/v1/session-side-queries/create",
@@ -923,6 +926,7 @@ public enum SurfaceRegistry {
      * carries both {@link #TURN_SUBMIT} and {@link #TURN_CANCEL}.
      */
     public enum Capability {
+        MANAGED_ACP,
         SIDE_QUERY_CREATE, SIDE_QUERY_LIST, SIDE_QUERY_CONTEXT, SIDE_QUERY_GET, SIDE_QUERY_CANCEL, SIDE_QUERY_STREAM,
         STORE_SIDE_QUERY,
         CLIENT_FILES_REGISTER, CLIENT_FILES_UNREGISTER, CLIENT_FILES_STATUS, CLIENT_FILES_STREAM, CLIENT_FILES_RESPOND,
@@ -1067,6 +1071,8 @@ public enum SurfaceRegistry {
      * acceptance suite walks these classes to build its probe matrix.
      */
     public enum RuleClass {
+        /** An authenticated actor whose identity owns the ACP connection. */
+        ACP_ACTOR,
         /** Current execution authority; busy Turns and Runtime placement do not apply. */
         SIDE_QUERY_OPERATOR,
         /** Current Session visibility and exact actor-private query ownership. */

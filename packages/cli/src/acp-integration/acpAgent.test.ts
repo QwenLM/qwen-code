@@ -16737,11 +16737,20 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         },
       },
       tools: {
-        totalCalls: 0,
-        totalSuccess: 0,
+        totalCalls: 2,
+        totalSuccess: 2,
         totalFail: 0,
-        totalDurationMs: 0,
-        byName: {},
+        totalDurationMs: 240_000,
+        byName: {
+          agent: {
+            count: 2,
+            success: 2,
+            fail: 0,
+            durationMs: 240_000,
+            timing: { attributedMs: 120_000, overlapMs: 0 },
+            decisions: { accept: 0, reject: 0, modify: 0, auto_accept: 2 },
+          },
+        },
       },
       files: { totalLinesAdded: 0, totalLinesRemoved: 0 },
     } as never);
@@ -16777,6 +16786,15 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             },
           },
         ],
+        tools: {
+          totalDurationMs: 240_000,
+          byName: {
+            agent: {
+              durationMs: 240_000,
+              timing: { attributedMs: 120_000, overlapMs: 0 },
+            },
+          },
+        },
       });
     } finally {
       mockConnectionState.resolve();
