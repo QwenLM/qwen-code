@@ -6120,6 +6120,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       storage: {
         getProjectRoot: vi.fn().mockReturnValue('/tmp'),
         getProjectDir: vi.fn().mockReturnValue('/tmp'),
+        getProjectTempDir: vi
+          .fn()
+          .mockReturnValue('/tmp/qwen-test-project-tmp'),
         getWorkflowRunsDir: vi.fn().mockReturnValue('/tmp/workflows'),
       },
       getProjectRoot: vi.fn().mockReturnValue('/tmp'),
@@ -6424,25 +6427,28 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       userGeneral.outputLanguage = value as string;
       mergedGeneral.outputLanguage = value as string;
     });
+    const user = {
+      path: '/home/test/.qwen/settings.json',
+      settings: userSettings,
+      originalSettings: userSettings,
+    };
+    const workspace = {
+      path: '/work/.qwen/settings.json',
+      settings: workspaceSettings,
+      originalSettings: workspaceSettings,
+    };
     return {
       merged: mergedSettings,
-      user: {
-        path: '/home/test/.qwen/settings.json',
-        settings: userSettings,
-      },
-      workspace: {
-        path: '/work/.qwen/settings.json',
-        settings: workspaceSettings,
-      },
+      user,
+      workspace,
       isTrusted: true,
       getSystemHooks: vi.fn().mockReturnValue(undefined),
       getUserHooks: vi.fn().mockReturnValue({}),
       getProjectHooks: vi.fn().mockReturnValue({}),
       forScope: vi.fn((scope: string) =>
-        scope === 'Workspace'
-          ? { settings: workspaceSettings }
-          : { settings: userSettings },
+        scope === 'Workspace' ? workspace : user,
       ),
+      reloadScopeFromDisk: vi.fn().mockReturnValue(true),
       setValue,
     } as unknown as LoadedSettings;
   }
@@ -12155,6 +12161,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             config: {
               type: 'command',
               command: './guard.sh',
+              args: ['fixture-token-value', 'check this'],
+              argsForDisplay: ['${HOOK_TOKEN}', 'check this'],
               timeout: 10,
               env: { TOKEN: 'from-settings' },
             },
@@ -12211,6 +12219,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           config: {
             type: 'command',
             command: './guard.sh',
+            commandText: './guard.sh ${HOOK_TOKEN} "check this"',
             timeout: 10,
             env: { TOKEN: 'from-settings' },
           },
@@ -16734,11 +16743,20 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         },
       },
       tools: {
-        totalCalls: 0,
-        totalSuccess: 0,
+        totalCalls: 2,
+        totalSuccess: 2,
         totalFail: 0,
-        totalDurationMs: 0,
-        byName: {},
+        totalDurationMs: 240_000,
+        byName: {
+          agent: {
+            count: 2,
+            success: 2,
+            fail: 0,
+            durationMs: 240_000,
+            timing: { attributedMs: 120_000, overlapMs: 0 },
+            decisions: { accept: 0, reject: 0, modify: 0, auto_accept: 2 },
+          },
+        },
       },
       files: { totalLinesAdded: 0, totalLinesRemoved: 0 },
     } as never);
@@ -16774,6 +16792,15 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             },
           },
         ],
+        tools: {
+          totalDurationMs: 240_000,
+          byName: {
+            agent: {
+              durationMs: 240_000,
+              timing: { attributedMs: 120_000, overlapMs: 0 },
+            },
+          },
+        },
       });
     } finally {
       mockConnectionState.resolve();
@@ -19178,6 +19205,112 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       mockConnectionState.resolve();
       await agentPromise;
       await realFsPromises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('recovers evicted terminal shell tasks and output tails from on-disk sidecars', async () => {
+    const sessionId = '11111111-1111-1111-1111-111111111111';
+    const tempDir = await realFsPromises.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-evicted-shell-'),
+    );
+    const shellsDir = path.join(tempDir, 'background-shells', sessionId);
+    await realFsPromises.mkdir(shellsDir, { recursive: true });
+    const outputFile = path.join(shellsDir, 'shell-bg_evicted1.output');
+    const output = '{"conclusion":"","status":"in_progress"}\n';
+    await realFsPromises.writeFile(outputFile, output, 'utf8');
+    await realFsPromises.writeFile(
+      path.join(shellsDir, 'shell-bg_evicted1.status'),
+      JSON.stringify({
+        id: 'bg_evicted1',
+        status: 'completed',
+        command: 'sleep 590 && gh run view',
+        description: 'Capture review-pr completion (stage 1)',
+        toolUseId: 'call_stage1',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+        endTime: '2026-11-29T05:30:00.000Z',
+        exitCode: 0,
+      }),
+      'utf8',
+    );
+    await realFsPromises.writeFile(
+      path.join(shellsDir, 'shell-bg_orphan.status'),
+      JSON.stringify({
+        id: 'bg_orphan',
+        status: 'running',
+        command: 'sleep 590',
+        cwd: '/repo',
+        startTime: '2026-11-29T05:20:00.000Z',
+      }),
+      'utf8',
+    );
+
+    const innerConfig = await setupSessionMocks(sessionId);
+    Object.assign(innerConfig, {
+      storage: {
+        ...innerConfig.storage,
+        getProjectTempDir: () => tempDir,
+      },
+      getBackgroundShellRegistry: vi.fn().mockReturnValue({
+        get: vi.fn().mockReturnValue(undefined),
+      }),
+    });
+
+    const agentPromise = runAcpAgent(
+      mockConfig,
+      makeSessionSettings(),
+      mockArgv,
+    );
+    try {
+      await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+      const agent = capturedAgentFactory!({
+        get closed() {
+          return mockConnectionState.promise;
+        },
+      }) as AgentLike;
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+
+      const recovered = await agent.extMethod(
+        SERVE_STATUS_EXT_METHODS.sessionTaskRuntime,
+        { sessionId, taskId: 'bg_evicted1' },
+      );
+      expect(recovered).toMatchObject({
+        v: 1,
+        sessionId,
+        taskId: 'bg_evicted1',
+        task: {
+          kind: 'shell',
+          id: 'bg_evicted1',
+          label: 'Capture review-pr completion (stage 1)',
+          description: 'Capture review-pr completion (stage 1)',
+          command: 'sleep 590 && gh run view',
+          toolUseId: 'call_stage1',
+          status: 'completed',
+          exitCode: 0,
+          outputFile,
+        },
+        runtime: {
+          outputBytes: Buffer.byteLength(output),
+          outputTail: output.trimEnd(),
+        },
+      });
+      expect(recovered['runtime']).not.toHaveProperty('memoryBytes');
+
+      // Orphaned `running` sidecars on disk are refused.
+      const orphan = await agent.extMethod(
+        SERVE_STATUS_EXT_METHODS.sessionTaskRuntime,
+        { sessionId, taskId: 'bg_orphan' },
+      );
+      expect(orphan).toEqual({
+        v: 1,
+        sessionId,
+        taskId: 'bg_orphan',
+        runtime: null,
+      });
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+      await realFsPromises.rm(tempDir, { recursive: true, force: true });
     }
   });
 
@@ -24031,6 +24164,176 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
     mockConnectionState.resolve();
     await agentPromise;
+  });
+
+  it('qwen/settings preserves configured exec arguments through a hook edit', async () => {
+    const settings = makeCoreSettings();
+    const args = ['${HOOK_SCRIPT}', ' with spaces ', ''];
+    const command = '${HOOK_INTERPRETER}';
+    const hooks = [
+      { type: 'command', command, args },
+      { type: 'command', command: 'standalone', args: [] },
+    ];
+    const sibling = { type: 'command', command: 'node', args };
+    (settings.user.originalSettings as Record<string, unknown>) = {
+      hooks: { PreToolUse: [{ hooks }, { hooks: [sibling] }] },
+    };
+    (settings.user.settings as Record<string, unknown>)['hooks'] = {
+      PreToolUse: [
+        {
+          hooks: [
+            {
+              type: 'command',
+              command: 'node',
+              args: ['resolved-script.js', ' with spaces ', ''],
+              argsForDisplay: args,
+            },
+            hooks[1],
+          ],
+        },
+        {
+          hooks: [
+            { ...sibling, args: ['resolved-script.js'], argsForDisplay: args },
+          ],
+        },
+      ],
+    };
+    const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
+    try {
+      const result = (await agent.extMethod('qwen/settings/getCore', {})) as {
+        user: {
+          hooks: Array<{ hook: { hooks: Array<Record<string, unknown>> } }>;
+        };
+      };
+      const definition = result.user.hooks[0]!.hook;
+      expect(definition.hooks).toMatchObject(hooks);
+      expect(JSON.stringify(result)).not.toContain('resolved-script.js');
+
+      definition.hooks[0]!['description'] = 'Edited description';
+      await agent.extMethod('qwen/settings/setHook', {
+        scope: 'user',
+        event: 'PreToolUse',
+        index: 0,
+        hook: definition,
+      });
+      expect(settings.setValue).toHaveBeenCalledWith(
+        SettingScope.User,
+        'hooks',
+        {
+          PreToolUse: [
+            {
+              hooks: [
+                { ...hooks[0], description: 'Edited description' },
+                hooks[1],
+              ],
+            },
+            { hooks: [sibling] },
+          ],
+        },
+      );
+      expect(settings.reloadScopeFromDisk).toHaveBeenCalledWith(
+        SettingScope.User,
+      );
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('qwen/settings/setHook rejects a blank exec command', async () => {
+    const settings = makeCoreSettings();
+    const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
+    try {
+      await expect(
+        agent.extMethod('qwen/settings/setHook', {
+          scope: 'user',
+          event: 'PreToolUse',
+          hook: { hooks: [{ type: 'command', command: '   ', args: [] }] },
+        }),
+      ).rejects.toThrow(/Command hooks require a command/);
+      expect(settings.setValue).not.toHaveBeenCalled();
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('qwen/settings/getCore reports invalid args without hiding other hooks in the group', async () => {
+    const settings = makeCoreSettings();
+    const valid = { type: 'command', command: 'node', args: ['check.js'] };
+    (settings.user.settings as Record<string, unknown>)['hooks'] = {
+      PreToolUse: [
+        {
+          hooks: [
+            valid,
+            { type: 'command', command: 'notify', args: 'malformed.js' },
+          ],
+        },
+      ],
+    };
+    const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
+    try {
+      const result = (await agent.extMethod('qwen/settings/getCore', {})) as {
+        user: {
+          hooks: Array<{
+            index: number;
+            hook: { hooks: Array<Record<string, unknown>> };
+          }>;
+        };
+      };
+      expect(result.user.hooks).toMatchObject([
+        {
+          index: 0,
+          hook: {
+            hooks: [
+              valid,
+              {
+                type: 'command',
+                command: 'notify',
+                args: null,
+                invalidReason: 'Command hook args must be a list of strings',
+              },
+            ],
+          },
+        },
+      ]);
+      expect(JSON.stringify(result)).not.toContain('malformed.js');
+      const definition = result.user.hooks[0]!.hook;
+      await expect(
+        agent.extMethod('qwen/settings/setHook', {
+          scope: 'user',
+          event: 'PreToolUse',
+          index: 0,
+          hook: definition,
+        }),
+      ).rejects.toThrow(/Command hook args must be a list of strings/);
+      expect(settings.setValue).not.toHaveBeenCalled();
+
+      definition.hooks[1]!['args'] = ['--once'];
+      await agent.extMethod('qwen/settings/setHook', {
+        scope: 'user',
+        event: 'PreToolUse',
+        index: 0,
+        hook: definition,
+      });
+      expect(settings.setValue).toHaveBeenCalledWith(
+        SettingScope.User,
+        'hooks',
+        {
+          PreToolUse: [
+            {
+              hooks: [
+                valid,
+                { type: 'command', command: 'notify', args: ['--once'] },
+              ],
+            },
+          ],
+        },
+      );
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
   });
 
   it('qwen/settings/setMcpServer rejects a missing name and persists a valid one', async () => {

@@ -90,6 +90,7 @@ describe('assign-pr-owner: pure routing', () => {
         'packages/core/src/tools/',
         'packages/core/src/utils/',
       ],
+      harness: ['packages/harness/', 'packages/qwen/'],
     };
     const mapped = policy.areas.filter((area) => area.paths?.length);
     for (const area of mapped) {

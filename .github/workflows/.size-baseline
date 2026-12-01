@@ -12,6 +12,8 @@
 # Growing a file is allowed — deliberately. Prefer moving prose into the
 # sibling .md and long steps into .github/scripts/ first; if the growth is
 # real, bump the number and say why in the PR.
+946 approval-gate-signal.yml
+3118 approval-gate.yml
 2226 assign-issue-owner.yml
 3555 assign-pr-owner.yml
 8197 audio-capture-prebuilds.yml
@@ -28,6 +30,7 @@
 10005 dsw-swe-verified-release.yml
 49617 e2e.yml
 14321 finalize-release.yml
+1704 harness-ci.yml
 16647 live-host-release.yml
 5950 live-host.yml
 14543 managed-agent-gate.yml
@@ -50,7 +53,7 @@
 3243 qwen-review-runner-schedule.yml
 27648 qwen-triage-finalize.yml
 466381 qwen-triage.yml
-16030 qwen-verify-cancel-on-close.yml
+36383 qwen-verify-cancel-on-close.yml
 18383 release-chrome-extension.yml
 28497 release-managed-agent-reference.yml
 13464 release-managed-runtime.yml
