@@ -597,15 +597,15 @@ export async function runAcpToolBatch(
       chunk.subagentSessionReady === true
     ) {
       state.readySent = true;
-      void host
-        .sendUpdate({
-          sessionUpdate: 'tool_call_update',
-          toolCallId: callId,
-          _meta: { toolName: state.name, subagentSessionReady: true },
-        })
-        .catch((error) =>
-          debugLogger.debug(`Subagent readiness update failed: ${error}`),
-        );
+      emit(
+        () =>
+          host.sendUpdate({
+            sessionUpdate: 'tool_call_update',
+            toolCallId: callId,
+            _meta: { toolName: state.name, subagentSessionReady: true },
+          }),
+        'subagent readiness update',
+      );
     }
     if (!isShellProgressData(chunk)) return;
     void host

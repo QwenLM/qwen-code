@@ -96,6 +96,7 @@ import {
   type WebShellSidebarPrimaryNavItem,
 } from './components/sidebar/WebShellSidebar';
 import type { Message } from './adapters/types';
+import { transcriptBlocksToLocalizedMessages } from './adapters/localizedMessages';
 import type {
   TurnOutputFileChange,
   TurnOutputOpenRequest,
@@ -1067,8 +1068,9 @@ const {
       onChatEditorLayout: null as ((props: ChatEditorTestProps) => void) | null,
       latestToastHostElevated: false,
       toastRequestScopes: [] as Array<{ message: string; scope: unknown }>,
+      renderRealTaskChips: false,
       latestTaskChipsTasks: null as
-        | readonly DaemonSessionTaskWithWorkflowStatus[]
+        | readonly import('./utils/composerTasks').ComposerChipTask[]
         | null,
       latestTaskChipsIncludeAgents: null as boolean | null,
       latestTaskChipsOnSelectTask: null as
@@ -2724,18 +2726,17 @@ function mockComponent(path: string, exportName: string): void {
 
 vi.doMock('./components/ComposerTaskChips', async () => {
   const React = await import('react');
+  const actual = await vi.importActual<
+    typeof import('./components/ComposerTaskChips')
+  >('./components/ComposerTaskChips');
   return {
-    ComposerTaskChips: React.forwardRef(function ComposerTaskChips(props: {
-      tasks: readonly DaemonSessionTaskWithWorkflowStatus[];
-      includeAgents: boolean;
-      onSelectTask: (
-        task: DaemonSessionTaskWithWorkflowStatus,
-        toggle?: boolean,
-      ) => void;
-      isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
-      onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
-      onReturnToInput?: (text?: string) => void;
-    }) {
+    ComposerTaskChips: React.forwardRef<
+      import('./components/ComposerTaskChips').ComposerTaskChipsHandle,
+      React.ComponentProps<typeof actual.ComposerTaskChips>
+    >(function ComposerTaskChips(props, ref) {
+      if (testState.renderRealTaskChips) {
+        return React.createElement(actual.ComposerTaskChips, { ...props, ref });
+      }
       testState.latestTaskChipsTasks = props.tasks;
       testState.latestTaskChipsIncludeAgents = props.includeAgents;
       testState.latestTaskChipsOnSelectTask = props.onSelectTask;
@@ -16491,6 +16492,7 @@ beforeEach(() => {
   testState.onChatEditorLayout = null;
   testState.latestToastHostElevated = false;
   testState.toastRequestScopes = [];
+  testState.renderRealTaskChips = false;
   testState.latestTaskChipsTasks = null;
   testState.latestTaskChipsIncludeAgents = null;
   testState.latestTaskChipsOnSelectTask = null;
@@ -23884,6 +23886,69 @@ describe('App session callbacks', () => {
     });
     expect(event.defaultPrevented).toBe(false);
     expect(document.querySelector('[class*="btwPanel"]')).not.toBeNull();
+  });
+
+  it('gates subagent readiness on the composer chip until the transcript tool is ready', async () => {
+    testState.renderRealTaskChips = true;
+    const agent: DaemonSessionAgentTaskStatus = {
+      kind: 'agent',
+      id: 'agent-with-tool',
+      toolUseId: 'agent-call',
+      label: 'Research',
+      description: 'Research',
+      status: 'running',
+      startTime: 1,
+      runtimeMs: 10,
+      isBackgrounded: true,
+      subagentType: 'general-purpose',
+    };
+    const tool = {
+      id: 'agent-call',
+      kind: 'tool' as const,
+      toolCallId: 'agent-call',
+      toolName: 'agent',
+      title: 'Research',
+      status: 'in_progress',
+      preview: {},
+      rawInput: { description: 'Research', run_in_background: true },
+      createdAt: 1,
+      updatedAt: 1,
+      clientReceivedAt: 1,
+    };
+    testState.backgroundTasks = [agent];
+    const setReadiness = (ready: boolean) => {
+      const blocks = [{ ...tool, subagentSessionReady: ready }];
+      testState.blocks = blocks;
+      testState.messages = transcriptBlocksToLocalizedMessages(
+        blocks,
+        getTranslator('en'),
+      );
+    };
+    setReadiness(false);
+    const { container, rerender } = renderApp();
+    await flush();
+
+    const chip = container.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-chips"] button[data-kind="agent"]',
+    )!;
+    expect(chip.getAttribute('aria-disabled')).toBe('true');
+    expect(chip.title).toBe('Creating…');
+    await act(async () => chip.click());
+    expect(
+      container.querySelector('aside[aria-label="Right panel"]'),
+    ).toBeNull();
+
+    setReadiness(true);
+    rerender();
+    await flush();
+    expect(chip.hasAttribute('aria-disabled')).toBe(false);
+    await act(async () => chip.click());
+    await flush();
+    expect(
+      container
+        .querySelector('aside[aria-label="Right panel"] [role="tab"]')
+        ?.getAttribute('title'),
+    ).toBe('Research');
   });
 
   it('resolves the panel explain task for an agent tab opened without toolUseId', async () => {

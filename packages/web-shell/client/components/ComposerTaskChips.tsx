@@ -45,6 +45,7 @@ export interface ComposerTaskChipsProps {
   includeAgents: boolean;
   /** Select a task; direct single-chip activation also allows collapsing it. */
   onSelectTask: (task: ComposerChipTask, toggle?: boolean) => void;
+  getTaskUnavailableReason?: (task: ComposerChipTask) => string | undefined;
   /** Whether a single-task chip's target panel or dialog is currently open. */
   isTaskOpen?: (task: ComposerChipTask) => boolean;
   /** Ask the model to explain the task as a side question, without opening it. */
@@ -135,6 +136,7 @@ export const ComposerTaskChips = forwardRef<
     tasks,
     includeAgents,
     onSelectTask,
+    getTaskUnavailableReason,
     isTaskOpen,
     onExplainTask,
     onReturnToInput,
@@ -259,6 +261,7 @@ export const ComposerTaskChips = forwardRef<
   if (groups.length === 0 && !showScheduledChip) return null;
 
   const selectTask = (task: ComposerChipTask, toggle = false) => {
+    if (getTaskUnavailableReason?.(task)) return;
     chipRefs.current.get(task.kind)?.focus({ preventScroll: true });
     setOpenKind(null);
     if (toggle) {
@@ -427,44 +430,54 @@ export const ComposerTaskChips = forwardRef<
           data-testid="composer-task-list"
         >
           <div className={styles.listTitle}>{groupLabel(openGroup)}</div>
-          {openGroup.tasks.map((task) => (
-            <div
-              key={task.id}
-              className={styles.listRow}
-              data-testid="composer-task-row"
-            >
-              <button
-                type="button"
-                className={styles.listRowMain}
-                data-testid="composer-task-open"
-                onClick={() => selectTask(task)}
-                onKeyDown={handleListKeyDown}
+          {openGroup.tasks.map((task) => {
+            const unavailableReason = getTaskUnavailableReason?.(task);
+            return (
+              <div
+                key={task.id}
+                className={styles.listRow}
+                data-testid="composer-task-row"
               >
-                {kindIcon(openGroup.kind) && (
-                  <span className={styles.rowIcon}>
-                    {kindIcon(openGroup.kind)}
+                <button
+                  type="button"
+                  className={styles.listRowMain}
+                  data-testid="composer-task-open"
+                  aria-disabled={unavailableReason ? 'true' : undefined}
+                  title={unavailableReason ? t(unavailableReason) : undefined}
+                  onClick={() => {
+                    if (!unavailableReason) selectTask(task);
+                  }}
+                  onKeyDown={handleListKeyDown}
+                >
+                  {kindIcon(openGroup.kind) && (
+                    <span className={styles.rowIcon}>
+                      {kindIcon(openGroup.kind)}
+                    </span>
+                  )}
+                  <span
+                    className={styles.rowLabel}
+                    title={unavailableReason ? undefined : taskLabel(task)}
+                  >
+                    {taskLabel(task)}
                   </span>
-                )}
-                <span className={styles.rowLabel} title={taskLabel(task)}>
-                  {taskLabel(task)}
-                </span>
-                {isWaiting(task) ? (
-                  <span className={styles.waitingTag}>
-                    {t('tasks.waitingForInput')}
-                  </span>
-                ) : (
-                  <TaskElapsed task={task} now={now} />
-                )}
-              </button>
-              {onExplainTask &&
-                isChildTask(task) &&
-                explainButton(
-                  task,
-                  `${styles.explainButton} ${styles.rowExplain}`,
-                  handleListKeyDown,
-                )}
-            </div>
-          ))}
+                  {isWaiting(task) ? (
+                    <span className={styles.waitingTag}>
+                      {t('tasks.waitingForInput')}
+                    </span>
+                  ) : (
+                    <TaskElapsed task={task} now={now} />
+                  )}
+                </button>
+                {onExplainTask &&
+                  isChildTask(task) &&
+                  explainButton(
+                    task,
+                    `${styles.explainButton} ${styles.rowExplain}`,
+                    handleListKeyDown,
+                  )}
+              </div>
+            );
+          })}
         </div>
       )}
       <div
@@ -476,6 +489,9 @@ export const ComposerTaskChips = forwardRef<
           const moving = group.tasks.some(isMoving);
           const waiting = group.tasks.some(isWaiting);
           const multiple = group.tasks.length > 1;
+          const singleUnavailableReason = !multiple
+            ? getTaskUnavailableReason?.(group.tasks[0])
+            : undefined;
           const chip = (
             <button
               ref={(node) => {
@@ -494,13 +510,20 @@ export const ComposerTaskChips = forwardRef<
                     : undefined
               }
               aria-haspopup={multiple ? 'true' : undefined}
+              aria-disabled={singleUnavailableReason ? 'true' : undefined}
               title={
-                multiple ? undefined : taskLabel(group.tasks[0]) || undefined
+                multiple
+                  ? undefined
+                  : singleUnavailableReason
+                    ? t(singleUnavailableReason)
+                    : taskLabel(group.tasks[0]) || undefined
               }
               onMouseDown={(event) => {
                 if (openGroup) event.preventDefault();
               }}
-              onClick={() => activateChip(group)}
+              onClick={() => {
+                if (!singleUnavailableReason) activateChip(group);
+              }}
               onKeyDown={(event) => handleChipKeyDown(event, index)}
             >
               <span className={styles.state} aria-hidden="true">

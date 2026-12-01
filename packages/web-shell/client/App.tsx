@@ -21829,6 +21829,19 @@ export function App({
     ],
   );
 
+  const getComposerTaskUnavailableReason = useCallback(
+    (task: ComposerChipTask): string | undefined => {
+      if (task.kind !== 'agent') return undefined;
+      const tool = task.toolUseId
+        ? findToolCall(messages, task.toolUseId)
+        : undefined;
+      return getSubagentDetailsUnavailableReason(
+        tool ?? agentTaskAsToolCall(task),
+      );
+    },
+    [messages],
+  );
+
   const openComposerTask = useCallback(
     (task: ComposerChipTask, toggle = false) => {
       const isOpen = isComposerTaskOpen(task);
@@ -30182,6 +30195,9 @@ export function App({
                             // their task surfaces.
                             includeAgents={environmentTasksReplacementEnabled}
                             onSelectTask={openComposerTask}
+                            getTaskUnavailableReason={
+                              getComposerTaskUnavailableReason
+                            }
                             isTaskOpen={isComposerTaskOpen}
                             onExplainTask={explainComposerTask}
                             onReturnToInput={handleReturnToEditor}
