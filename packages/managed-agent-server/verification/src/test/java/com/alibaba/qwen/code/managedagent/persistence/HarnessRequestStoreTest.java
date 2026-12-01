@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.ExtensionRecordJournal;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Key;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Outcome;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Reply;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Request;
@@ -64,6 +65,35 @@ public class HarnessRequestStoreTest {
     }
 
     @Test
+    void oneReadFindsTheWaitedItemsStillOpenAndAnotherTheBootsWithPendingItems() throws Exception {
+        session("other");
+        var owner = assign(SESSION, "pod-a", "boot-a");
+        var other = assign("other", "pod-b", "boot-b");
+        tx.execute(status -> requests.enqueue(owner, "delivered", exchange("/session/session/a"), 60_000));
+        assertThat(deliver(requests, "boot-a")).hasSize(1);
+        tx.execute(status -> requests.enqueue(owner, "pending", exchange("/session/session/b"), 60_000));
+        tx.execute(status -> requests.enqueue(owner, "closed", exchange("/session/session/c"), 60_000));
+        close("closed");
+        tx.execute(status -> requests.enqueue(other, "answered", exchange("/session/other/d"), 60_000));
+        assertThat(deliver(requests, "boot-b")).hasSize(1);
+        assertThat(reply(requests, "answered", "boot-b", new Reply(200, Map.of(), null))).isTrue();
+
+        assertThat(requests.findOpen(List.of(new Key(TENANT, "delivered"), new Key(TENANT, "pending"),
+                new Key(TENANT, "closed"), new Key(TENANT, "answered"), new Key(TENANT, "missing"),
+                new Key("other-tenant", "pending"))))
+                .containsExactlyInAnyOrder(new Key(TENANT, "delivered"), new Key(TENANT, "pending"));
+        assertThat(requests.findOpen(List.of())).isEmpty();
+        assertThat(requests.findPendingBoots(List.of("boot-a", "boot-b", "boot-c"))).containsExactly("boot-a");
+        assertThat(requests.findPendingBoots(List.of())).isEmpty();
+
+        assertThat(deliver(requests, "boot-a")).hasSize(1);
+        tx.execute(status -> requests.enqueue(owner, "lapsing", exchange("/session/session/e"), 1));
+        Thread.sleep(20);
+        // Past its deadline, an item is never delivered, so it wakes no poll.
+        assertThat(requests.findPendingBoots(List.of("boot-a"))).isEmpty();
+    }
+
+    @Test
     void anotherReplicaDeliversTheItemOnceAndAcceptsOnlyTheHolderBootsFirstReply() {
         var owner = assign(SESSION, "pod-a", "boot-a");
         var queued = tx.execute(status -> requests.enqueue(owner, "request-1", exchange("/session/session/decision"), 60_000));
@@ -76,6 +106,7 @@ public class HarnessRequestStoreTest {
             assertThat(request.tenantId()).isEqualTo(TENANT);
             assertThat(request.sessionId()).isEqualTo(SESSION);
             assertThat(request.requestId()).isEqualTo("request-1");
+            assertThat(request.placementEpoch()).isEqualTo(owner.epoch());
             assertThat(request.deadline()).isEqualTo(queued.deadline());
             assertThat(request.exchange().method()).isEqualTo("POST");
             assertThat(request.exchange().path()).isEqualTo("/session/session/decision");
@@ -125,6 +156,31 @@ public class HarnessRequestStoreTest {
         assertThat(deliver(requests, "boot-a")).isEmpty();
     }
 
+    @Test
+    void deliveryStaysWithinTheBodyBudgetAndTakesBackWhatAPollCouldNotCarry() {
+        var owner = assign(SESSION, "pod-a", "boot-a");
+        for (String id : List.of("first", "second", "third")) {
+            tx.executeWithoutResult(status -> requests.enqueue(owner, id,
+                    new Exchange("POST", "/relay", Map.of(), new byte[10]), 60_000));
+        }
+        assertThat(deliver(requests, "boot-a", 100, 0)).extracting(Request::requestId).containsExactly("first");
+        var carried = deliver(requests, "boot-a", 100, 15);
+        assertThat(carried).extracting(Request::requestId).containsExactly("second");
+
+        tx.executeWithoutResult(status -> requests.undeliver("boot-other", carried));
+        assertThat(requests.find(TENANT, "second").state()).isEqualTo(State.DELIVERED);
+        tx.executeWithoutResult(status -> requests.undeliver("boot-a", carried));
+        assertThat(requests.find(TENANT, "second")).isEqualTo(new Outcome(State.PENDING, false, null));
+        var again = deliver(requests, "boot-a", 100, 20);
+        assertThat(again).extracting(Request::requestId).containsExactly("second", "third");
+        assertThat(again.getFirst().exchange().body()).hasSize(10);
+
+        assertThat(close("third").state()).isEqualTo(State.EXPIRED);
+        tx.executeWithoutResult(status -> requests.undeliver("boot-a", again));
+        assertThat(requests.find(TENANT, "second")).isEqualTo(new Outcome(State.PENDING, false, null));
+        assertThat(requests.find(TENANT, "third")).isEqualTo(new Outcome(State.EXPIRED, true, null));
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void takeoverExpiresTheOlderHolderItemsAndKeepsTheirDeliveryVisible(boolean claim) {
@@ -134,7 +190,7 @@ public class HarnessRequestStoreTest {
         assertThat(deliver(requests, "boot-a", 1)).extracting(Request::requestId).containsExactly("delivered");
 
         var successor = tx.execute(status -> claim
-                ? placements.claim(TENANT, SESSION, owner, "pod-b", "boot-b").placement()
+                ? placements.claim(TENANT, SESSION, owner, "pod-b", "boot-b", false).placement()
                 : placements.takeover(TENANT, SESSION, owner, "pod-b", "boot-b"));
 
         assertThat(requests.find(TENANT, "delivered")).isEqualTo(new Outcome(State.EXPIRED, true, null));
@@ -276,7 +332,11 @@ public class HarnessRequestStoreTest {
     }
 
     private List<Request> deliver(JdbcHarnessRequestStore store, String boot, int limit) {
-        return tx.execute(status -> store.deliver(boot, limit));
+        return deliver(store, boot, limit, 16L << 20);
+    }
+
+    private List<Request> deliver(JdbcHarnessRequestStore store, String boot, int limit, long maxBodyBytes) {
+        return tx.execute(status -> store.deliver(boot, limit, maxBodyBytes));
     }
 
     private Outcome close(String requestId) {

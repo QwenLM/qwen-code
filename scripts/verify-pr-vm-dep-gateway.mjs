@@ -68,6 +68,7 @@ export const DEFAULT_ALLOWED_MIRRORS = Object.freeze({
     baseUrl: 'https://cdn.playwright.dev',
     allowedHosts: Object.freeze([
       'cdn.playwright.dev',
+      'playwright.download.prss.microsoft.com',
       'playwright.azureedge.net',
       'playwright-akamai.azureedge.net',
       'playwright-verizon.azureedge.net',

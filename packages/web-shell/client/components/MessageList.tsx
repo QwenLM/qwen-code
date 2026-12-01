@@ -92,6 +92,17 @@ import {
 } from './messages/toolFormatting';
 import { McpAppSessionContext } from '../mcpAppHostContext';
 import { getMcpAppDisplay } from './messages/McpApp';
+import {
+  collectCardRevisions,
+  GeneratedUiRevisionsContext,
+  type GeneratedUiRevision,
+  type GeneratedUiRevisions,
+} from '../generated-ui/revisions';
+import {
+  createToolRevealStore,
+  ToolRevealProvider,
+  useToolRevealStore,
+} from '../toolRevealContext';
 import turnCollapseStyles from './TurnCollapseRow.module.css';
 import flashStyles from './MessageLocateFlash.module.css';
 import styles from './MessageList.module.css';
@@ -2678,7 +2689,8 @@ const SESSION_TIMELINE_KIND_LABEL: Record<TurnTimelineNodeKind, string> = {
 type SessionTimelineTooltip = {
   entry: SessionTimelineEntry;
   top: number;
-  left: number;
+  left?: number;
+  right?: number;
   clamped: boolean;
   themeVars: CSSProperties;
 };
@@ -2709,7 +2721,7 @@ const SessionTimeline = memo(function SessionTimeline({
   onSelect: (turnId: string) => void;
 }) {
   const portalRoot = useWebShellPortalRoot();
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const panelRef = useRef<HTMLElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
@@ -2737,11 +2749,16 @@ const SessionTimeline = memo(function SessionTimeline({
       if (!panel) return null;
       const computedStyle = getComputedStyle(panel);
       const rect = el.getBoundingClientRect();
+      // Anchor to the 28px hovered tick, not the full-width button. The tick
+      // sits at the button's inline start: rect.left in LTR, rect.right in RTL,
+      // where the card opens toward the content from the right edge instead.
+      const anchor = isRtl
+        ? { right: window.innerWidth - (rect.right - 28 - 8) }
+        : { left: rect.left + 28 + 8 };
       return {
         entry,
         top: rect.top + rect.height / 2,
-        // Anchor to the 28px hovered tick, not the full-width button.
-        left: rect.left + 28 + 8,
+        ...anchor,
         clamped: false,
         themeVars: Object.fromEntries(
           SESSION_TIMELINE_TOOLTIP_THEME_VARS.map((name) => [
@@ -2751,7 +2768,7 @@ const SessionTimeline = memo(function SessionTimeline({
         ) as CSSProperties,
       };
     },
-    [],
+    [isRtl],
   );
 
   const findTooltipAnchor = useCallback((entry: SessionTimelineEntry) => {
@@ -2991,6 +3008,7 @@ const SessionTimeline = memo(function SessionTimeline({
                 ...tooltip.themeVars,
                 top: tooltip.top,
                 left: tooltip.left,
+                right: tooltip.right,
               }}
             >
               <span className={styles.sessionTimelineDetailsTitle}>
@@ -3056,6 +3074,51 @@ function LoadingTranscriptSkeleton({ label }: { label: string }) {
         </div>
       </div>
     </>
+  );
+}
+
+function GeneratedUiRevisionsProvider({
+  messages,
+  scrollToMessage,
+  children,
+}: {
+  messages: readonly Message[];
+  scrollToMessage: (messageId: string, callId: string) => boolean;
+  children: ReactNode;
+}) {
+  const parentRevealStore = useToolRevealStore();
+  const revealStore = useMemo(
+    () => parentRevealStore ?? createToolRevealStore(),
+    [parentRevealStore],
+  );
+  // Keyed by content so streaming updates elsewhere keep the same value.
+  const revisionKey = useMemo(
+    () => JSON.stringify([...collectCardRevisions(messages)]),
+    [messages],
+  );
+  const revisions = useMemo<GeneratedUiRevisions>(
+    () => ({
+      replacedBy: new Map(
+        JSON.parse(revisionKey) as Array<[string, GeneratedUiRevision]>,
+      ),
+      locate: ({ messageId, callId }) => {
+        const scroll = () => scrollToMessage(messageId, callId);
+        revealStore.request(callId, (target) => {
+          target.focus({ preventScroll: true });
+          scroll();
+        });
+        if (!scroll()) revealStore.cancel(callId);
+      },
+    }),
+    [revisionKey, revealStore, scrollToMessage],
+  );
+
+  return (
+    <ToolRevealProvider store={revealStore}>
+      <GeneratedUiRevisionsContext.Provider value={revisions}>
+        {children}
+      </GeneratedUiRevisionsContext.Provider>
+    </ToolRevealProvider>
   );
 }
 
@@ -5963,7 +6026,7 @@ export const MessageList = memo(
                 workspaceCwd={workspaceCwd}
                 onOpenRequest={onTurnOutputOpen}
                 onReviewChanges={onReviewChanges ?? noopTurnOutputAction}
-                onOpenArtifact={onOpenArtifact ?? noopTurnOutputAction}
+                onOpenArtifact={onOpenArtifact}
                 onOpenScheduledTask={
                   onOpenScheduledTask ?? noopTurnOutputAction
                 }
@@ -6359,7 +6422,7 @@ export const MessageList = memo(
       );
     };
 
-    return (
+    const list = (
       <McpAppSessionContext.Provider value={mcpAppSessionId}>
         <div className={styles.listFrame}>
           <SessionTimeline
@@ -6476,6 +6539,18 @@ export const MessageList = memo(
           </div>
         </div>
       </McpAppSessionContext.Provider>
+    );
+
+    return import.meta.env.MODE !== 'transcript' &&
+      transcriptRenderMode !== 'document' ? (
+      <GeneratedUiRevisionsProvider
+        messages={messages}
+        scrollToMessage={scrollToMessage}
+      >
+        {list}
+      </GeneratedUiRevisionsProvider>
+    ) : (
+      list
     );
   }),
 );

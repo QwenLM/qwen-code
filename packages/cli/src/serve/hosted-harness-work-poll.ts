@@ -16,20 +16,53 @@ import {
 import { isLoopbackBind } from './loopback-binds.js';
 
 const POLL_PATH = '/internal/managed-harness-work/v1/poll';
+const REPLY_PATH = '/internal/managed-harness-work/v1/requests/';
 // The control plane holds a poll at most this long.
 const WAIT_MILLIS = 20_000;
 // Well inside the control plane's 30-second push fallback, so polling
 // resumes in time once the control plane is reachable again.
 const RETRY_CAP_MS = 5_000;
+// More than twice the long-poll wait: past it, requests for the Sessions this
+// process holds can no longer arrive, so their writer leases must lapse.
+const STALL_MS = 45_000;
+// The local request supplies its own credential and framing.
+const LOCAL_HEADERS = new Set([
+  'authorization',
+  'connection',
+  'content-length',
+  'host',
+  'transfer-encoding',
+]);
+// What the control plane's client reads from a reply. fetch has already
+// decoded the body, so its content encoding is not forwarded.
+const REPLY_HEADERS = [
+  'content-type',
+  HOSTED_HARNESS_BOOT_ID_HEADER.toLowerCase(),
+];
 
 interface WorkClaim {
   readonly sessionId: string;
   readonly placementEpoch: number;
-  readonly load: Record<string, unknown>;
+  /** Null for a Session never created: its create arrives as a request. */
+  readonly load: Record<string, unknown> | null;
+}
+
+interface WorkRequest {
+  readonly requestId: string;
+  readonly tenantId: string;
+  readonly sessionId: string;
+  readonly method: string;
+  readonly path: string;
+  readonly headers: Readonly<Record<string, string>>;
+  /** Base64 request body, or null when the exchange has none. */
+  readonly body: string | null;
 }
 
 type PollOutcome =
-  | { readonly claims: readonly WorkClaim[] }
+  | {
+      readonly claims: readonly WorkClaim[];
+      readonly requests: readonly WorkRequest[];
+    }
   | { readonly refused: string }
   | { readonly failed: string };
 
@@ -65,9 +98,26 @@ function isClaim(value: unknown): value is WorkClaim {
   return (
     typeof claim?.sessionId === 'string' &&
     Number.isSafeInteger(claim.placementEpoch) &&
-    typeof claim.load === 'object' &&
-    claim.load !== null &&
-    !Array.isArray(claim.load)
+    (claim.load === null ||
+      (typeof claim.load === 'object' && !Array.isArray(claim.load)))
+  );
+}
+
+function isRequest(value: unknown): value is WorkRequest {
+  const request = value as Partial<WorkRequest> | null;
+  return (
+    typeof request?.requestId === 'string' &&
+    typeof request.tenantId === 'string' &&
+    typeof request.sessionId === 'string' &&
+    typeof request.method === 'string' &&
+    typeof request.path === 'string' &&
+    request.path.startsWith('/') &&
+    !request.path.startsWith('//') &&
+    typeof request.headers === 'object' &&
+    request.headers !== null &&
+    !Array.isArray(request.headers) &&
+    Object.values(request.headers).every((v) => typeof v === 'string') &&
+    (request.body === null || typeof request.body === 'string')
   );
 }
 
@@ -77,9 +127,11 @@ function reason(cause: unknown): string {
 }
 
 /**
- * Claims released Sessions over the control plane's work poll (P1.1) and runs
- * each claim's load through this Harness's own load route, as if the control
- * plane had posted it. Returns a function that stops polling.
+ * Claims released Sessions over the control plane's work poll and runs each
+ * claim's load through this Harness's own load route, as if the control plane
+ * had posted it. Requests for the Sessions it holds arrive in the same poll;
+ * each runs through this Harness's own listener and its answer is posted back.
+ * Returns a function that stops polling.
  */
 export function startHostedHarnessWorkPoll(options: {
   readonly workUrl: URL;
@@ -89,6 +141,11 @@ export function startHostedHarnessWorkPoll(options: {
   readonly contract: HostedHarnessContract & { readonly instanceId: string };
   /** Cold-open slots a claim's load could take now; 0 while draining. */
   readonly freeSlots: () => number;
+  /** Whether a Session is resident here or opening. */
+  readonly owns: (sessionId: string) => boolean;
+  /** Stops a resident Session's writer renewal, so its lease lapses. */
+  readonly stopWriterRenewal: (sessionId: string) => void;
+  readonly stallMs?: number;
   readonly pauseMs?: number;
   readonly retryCapMs?: number;
   readonly refusedMs?: number;
@@ -97,6 +154,7 @@ export function startHostedHarnessWorkPoll(options: {
   const pauseMs = options.pauseMs ?? 1_000;
   const retryCapMs = options.retryCapMs ?? RETRY_CAP_MS;
   const refusedMs = options.refusedMs ?? 60_000;
+  const stallMs = options.stallMs ?? STALL_MS;
   const pollUrl = new URL(POLL_PATH, options.workUrl);
   const stopping = new AbortController();
   // A reply that carries claims lists each live reservation of this process,
@@ -107,7 +165,15 @@ export function startHostedHarnessWorkPoll(options: {
   // proves nothing about the reservations still live.
   let offered = new Set<string>();
   const loading = new Set<string>();
+  // Sessions this process loaded from a claim or received a request for, so
+  // the control plane reaches them only through this poll.
+  const held = new Set<string>();
+  // Whether the last reply with claims carried a placement-only one, whose
+  // create can arrive only through a poll.
+  let awaitingCreate = false;
   let failure: string | undefined;
+  let lastPoll = Date.now();
+  let stalled = false;
 
   const pause = (ms: number): Promise<void> =>
     delay(ms, undefined, { signal: stopping.signal }).catch(() => undefined);
@@ -122,7 +188,11 @@ export function startHostedHarnessWorkPoll(options: {
     failure = next;
   };
 
-  const load = async (claim: WorkClaim, key: string): Promise<void> => {
+  const load = async (
+    claim: WorkClaim,
+    payload: Record<string, unknown>,
+    key: string,
+  ): Promise<void> => {
     loading.add(key);
     try {
       const response = await fetch(
@@ -137,13 +207,14 @@ export function startHostedHarnessWorkPoll(options: {
             ),
             [HOSTED_HARNESS_BOOT_ID_HEADER]: contract.bootId,
           },
-          body: JSON.stringify(claim.load),
+          body: JSON.stringify(payload),
         },
       );
       const body = (await response.json().catch(() => ({}))) as {
         code?: unknown;
       };
-      if (!response.ok)
+      if (response.ok) held.add(claim.sessionId);
+      else
         writeStderrLineSafe(
           `qwen serve: claimed Session ${claim.sessionId} at placement ${claim.placementEpoch} did not load: ${response.status} ${String(body.code ?? '')}`,
         );
@@ -156,8 +227,92 @@ export function startHostedHarnessWorkPoll(options: {
     }
   };
 
+  const execute = async (request: WorkRequest): Promise<void> => {
+    const headers = new Headers();
+    for (const [name, value] of Object.entries(request.headers))
+      if (!LOCAL_HEADERS.has(name.toLowerCase())) headers.set(name, value);
+    headers.set('authorization', `Bearer ${token}`);
+    let reply: Record<string, unknown>;
+    try {
+      const response = await fetch(`${options.selfUrl()}${request.path}`, {
+        method: request.method,
+        headers,
+        ...(request.body === null
+          ? {}
+          : { body: Buffer.from(request.body, 'base64') }),
+        signal: stopping.signal,
+      });
+      const body = Buffer.from(await response.arrayBuffer());
+      reply = {
+        tenantId: request.tenantId,
+        instanceId: contract.instanceId,
+        bootId: contract.bootId,
+        status: response.status,
+        headers: Object.fromEntries(
+          REPLY_HEADERS.flatMap((name) => {
+            const value = response.headers.get(name);
+            return value === null ? [] : [[name, value]];
+          }),
+        ),
+        body: body.length === 0 ? null : body.toString('base64'),
+      };
+    } catch (cause) {
+      // Without a reply the caller times out with an unknown outcome, which
+      // is the answer for a call that may have run.
+      writeStderrLineSafe(
+        `qwen serve: request ${request.requestId} for Session ${request.sessionId} got no local answer: ${reason(cause)}`,
+      );
+      return;
+    }
+    try {
+      const response = await fetch(
+        new URL(
+          `${REPLY_PATH}${encodeURIComponent(request.requestId)}:reply`,
+          options.workUrl,
+        ),
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify(reply),
+          signal: stopping.signal,
+        },
+      );
+      await response.arrayBuffer().catch(() => undefined);
+      if (response.status !== 204)
+        writeStderrLineSafe(
+          `qwen serve: reply to request ${request.requestId} was not accepted: ${response.status}`,
+        );
+    } catch (cause) {
+      writeStderrLineSafe(
+        `qwen serve: reply to request ${request.requestId} failed: ${reason(cause)}`,
+      );
+    }
+  };
+
+  // The control plane answers a channel client's capability negotiation from
+  // this document, so it can build a claim for this Harness before any
+  // request could reach it. Polls go without it until it is read.
+  let capabilities: unknown;
+  const ownCapabilities = async (): Promise<unknown> => {
+    if (capabilities !== undefined) return capabilities;
+    try {
+      const response = await fetch(`${options.selfUrl()}/capabilities`, {
+        headers: { authorization: `Bearer ${token}` },
+        signal: stopping.signal,
+      });
+      if (response.ok) capabilities = await response.json();
+    } catch {
+      // The next poll tries again.
+    }
+    return capabilities;
+  };
+
   const poll = async (freeSlots: number): Promise<PollOutcome> => {
     try {
+      const document = await ownCapabilities();
       const response = await fetch(pollUrl, {
         method: 'POST',
         headers: {
@@ -171,6 +326,7 @@ export function startHostedHarnessWorkPoll(options: {
           features: contract.features,
           freeSlots,
           waitMillis: WAIT_MILLIS,
+          ...(document === undefined ? {} : { capabilities: document }),
         }),
         signal: AbortSignal.any([
           stopping.signal,
@@ -179,14 +335,21 @@ export function startHostedHarnessWorkPoll(options: {
       });
       const body = (await response.json().catch(() => ({}))) as {
         claims?: unknown;
+        requests?: unknown;
         code?: unknown;
       };
       const status = `${response.status} ${String(body.code ?? '')}`.trim();
       if (response.status === 403) return { refused: status };
       if (!response.ok) return { failed: status };
-      if (!Array.isArray(body.claims) || !body.claims.every(isClaim))
+      const requests = body.requests ?? [];
+      if (
+        !Array.isArray(body.claims) ||
+        !body.claims.every(isClaim) ||
+        !Array.isArray(requests) ||
+        !requests.every(isRequest)
+      )
         return { failed: 'invalid reply' };
-      return { claims: body.claims };
+      return { claims: body.claims, requests };
     } catch (cause) {
       return { failed: reason(cause) };
     }
@@ -197,10 +360,14 @@ export function startHostedHarnessWorkPoll(options: {
     while (!stopping.signal.aborted) {
       const freeSlots = options.freeSlots();
       // A claim's load takes a cold-open slot, so without one even a
-      // re-offered claim could not run.
+      // re-offered claim could not run; a held Session still needs its
+      // requests.
       if (freeSlots <= 0) {
-        await pause(pauseMs);
-        continue;
+        for (const id of held) if (!options.owns(id)) held.delete(id);
+        if (held.size === 0 && !awaitingCreate) {
+          await pause(pauseMs);
+          continue;
+        }
       }
       const outcome = await poll(freeSlots);
       if (stopping.signal.aborted) return;
@@ -217,26 +384,56 @@ export function startHostedHarnessWorkPoll(options: {
         continue;
       }
       note(undefined);
+      lastPoll = Date.now();
+      stalled = false;
       retryMs = pauseMs;
+      for (const request of outcome.requests) {
+        held.add(request.sessionId);
+        void execute(request);
+      }
       const keys = new Set<string>();
       let fresh = 0;
       for (const claim of outcome.claims) {
         const key = `${claim.sessionId}:${claim.placementEpoch}`;
         keys.add(key);
-        if (offered.has(key) || loading.has(key)) continue;
+        if (claim.load === null) continue;
+        if (freeSlots <= 0 || offered.has(key) || loading.has(key)) continue;
         fresh += 1;
-        void load(claim, key);
+        void load(claim, claim.load, key);
       }
       if (outcome.claims.length === 0) continue;
-      offered = keys;
-      // A pending reservation is answered at once on every poll, so pace the
-      // polls instead of spinning on it until its load acquires the writer.
-      if (fresh === 0) await pause(pauseMs);
+      awaitingCreate = outcome.claims.some((claim) => claim.load === null);
+      // Re-offers seen without a slot stay unloaded, so they stay new.
+      if (freeSlots > 0) offered = keys;
+      // A pending reservation with a load is answered at once on every poll,
+      // so pace the polls instead of spinning on it until its load acquires
+      // the writer. A placement-only one does not end a poll by itself.
+      if (fresh === 0 && outcome.claims.some((claim) => claim.load !== null))
+        await pause(pauseMs);
     }
   };
 
+  // A 403 backoff counts toward the stall too: a Harness whose polls the
+  // control plane refuses receives no requests either.
+  const stall = setInterval(
+    () => {
+      if (stalled || Date.now() - lastPoll < stallMs) return;
+      stalled = true;
+      const stopped = [...held].filter((id) => options.owns(id));
+      held.clear();
+      for (const id of stopped) options.stopWriterRenewal(id);
+      if (stopped.length > 0)
+        writeStderrLineSafe(
+          `qwen serve: Harness work poll stalled; stopped writer renewal of ${stopped.length} held Session(s)`,
+        );
+    },
+    Math.min(stallMs, 5_000),
+  );
+  stall.unref();
+
   const running = run();
   return async () => {
+    clearInterval(stall);
     stopping.abort();
     await running;
   };

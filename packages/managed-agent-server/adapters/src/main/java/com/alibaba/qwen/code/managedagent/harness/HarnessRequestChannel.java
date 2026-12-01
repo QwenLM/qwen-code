@@ -1,0 +1,383 @@
+package com.alibaba.qwen.code.managedagent.harness;
+
+import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredentials;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Outcome;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSession;
+
+import java.io.IOException;
+import java.net.Authenticator;
+import java.net.CookieHandler;
+import java.net.ProxySelector;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.nio.ByteBuffer;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
+
+/**
+ * The SDK transport for one pull holder process: each exchange becomes a request item in SQL, which the holder
+ * receives in its own work poll and answers on the reply route. An exchange is queued on the Session its path
+ * names; one whose path names none, such as capability negotiation or a create, is queued on the Session of the
+ * call that makes it.
+ */
+final class HarnessRequestChannel extends HttpClient {
+    // A negotiation also ends when a poll records the holder's document, which no tick reads.
+    private static final long NEGOTIATION_RECHECK_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
+    private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
+    private static final Pattern SESSION_PATH = Pattern.compile("^/session/([^/]+)(?:/.*)?$");
+    private static final String CAPABILITIES = "/capabilities";
+    // The headers the Harness routes read; the holder supplies its own credential.
+    private static final Set<String> HEADERS = Set.of("accept", "accept-encoding", "content-type",
+            "x-qwen-harness-protocol-version", "x-qwen-harness-boot-id", "x-qwen-client-id");
+
+    private final String instanceId;
+    private final String bootId;
+    private final HarnessPlacementStore placements;
+    private final HarnessRequestStore requests;
+    private final HolderWaits waits;
+    private final Runnable queued;
+    private final Supplier<byte[]> capabilities;
+    private final ExecutorService waiters = Executors.newCachedThreadPool(runnable -> {
+        Thread thread = new Thread(runnable, "managed-harness-request-channel");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final ThreadLocal<String> session = new ThreadLocal<>();
+
+    HarnessRequestChannel(String instanceId, String bootId, HarnessPlacementStore placements,
+            HarnessRequestStore requests, HolderWaits waits, Runnable queued, Supplier<byte[]> capabilities) {
+        this.instanceId = instanceId;
+        this.bootId = bootId;
+        this.placements = placements;
+        this.requests = requests;
+        this.waits = waits;
+        this.queued = queued;
+        this.capabilities = capabilities;
+    }
+
+    /** Runs an action whose exchanges without a Session in their path are queued on this Session. */
+    <T> T forSession(String sessionId, Supplier<T> action) {
+        String previous = session.get();
+        session.set(sessionId);
+        try {
+            return action.get();
+        } finally {
+            if (previous == null) {
+                session.remove();
+            } else {
+                session.set(previous);
+            }
+        }
+    }
+
+    @Override
+    public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler)
+            throws IOException, InterruptedException {
+        return exchange(request, handler, session.get());
+    }
+
+    @Override
+    public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request,
+            HttpResponse.BodyHandler<T> handler) {
+        String context = session.get();
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return exchange(request, handler, context);
+            } catch (IOException | InterruptedException failure) {
+                throw new CompletionException(failure);
+            }
+        }, waiters);
+    }
+
+    @Override
+    public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request,
+            HttpResponse.BodyHandler<T> handler, HttpResponse.PushPromiseHandler<T> pushPromises) {
+        return sendAsync(request, handler);
+    }
+
+    @Override
+    public void close() {
+        waiters.shutdownNow();
+    }
+
+    private <T> HttpResponse<T> exchange(HttpRequest request, HttpResponse.BodyHandler<T> handler, String context)
+            throws IOException, InterruptedException {
+        if (request.headers().allValues("Accept").stream().anyMatch(value -> value.contains("text/event-stream"))) {
+            throw new IOException("The holder channel carries no streaming exchange");
+        }
+        boolean negotiation = "GET".equals(request.method()) && CAPABILITIES.equals(request.uri().getPath());
+        byte[] polled = negotiation ? capabilities.get() : null;
+        if (polled != null) {
+            // The holder sent this document in a recent poll; no request item has to reach it first.
+            return response(request, new HarnessRequestStore.Reply(200,
+                    Map.of("content-type", "application/json"), polled), handler);
+        }
+        var path = SESSION_PATH.matcher(request.uri().getPath());
+        String sessionId = path.matches() ? path.group(1) : context;
+        if (sessionId == null) {
+            throw new IOException("The holder channel carries only Session exchanges");
+        }
+        Placement placement = placements.placementOf(instanceId, bootId, sessionId);
+        if (placement == null) {
+            throw changed();
+        }
+        Map<String, String> headers = new LinkedHashMap<>();
+        request.headers().map().forEach((name, values) -> {
+            if (HEADERS.contains(name.toLowerCase(Locale.ROOT)) && !values.isEmpty()) {
+                headers.put(name, values.getFirst());
+            }
+        });
+        String query = request.uri().getRawQuery();
+        var exchange = new Exchange(request.method(), request.uri().getRawPath() + (query == null ? "" : "?" + query),
+                headers, HolderRequestCredentials.strip(body(request)));
+        Duration timeout = request.timeout().orElse(DEFAULT_TIMEOUT);
+        String requestId = UUID.randomUUID().toString();
+        requests.enqueue(placement, requestId, exchange, timeout.toMillis());
+        queued.run();
+        Wait wait = await(placement.tenantId(), requestId, timeout, negotiation);
+        if (wait.document() != null) {
+            return response(request, new HarnessRequestStore.Reply(200,
+                    Map.of("content-type", "application/json"), wait.document()), handler);
+        }
+        if (wait.outcome().state() == HarnessRequestStore.State.ANSWERED) {
+            return response(request, wait.outcome().reply(), handler);
+        }
+        if (!wait.timedOut() && !wait.outcome().delivered()) {
+            // A takeover expired it before any poll received it, so it never ran.
+            throw changed();
+        }
+        throw new HttpTimeoutException("The holder answered no reply; its outcome is unknown");
+    }
+
+    /** {@code document}: the holder's polled capabilities, which answered a negotiation instead of the item. */
+    private record Wait(Outcome outcome, boolean timedOut, byte[] document) {
+    }
+
+    private static final Outcome GONE = new Outcome(HarnessRequestStore.State.EXPIRED, true, null);
+
+    /** Waits for the answer; on timeout the item is closed, so no later poll delivers it. */
+    private Wait await(String tenant, String requestId, Duration timeout, boolean negotiation)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        try (var signal = waits.item(tenant, requestId)) {
+            while (true) {
+                Outcome outcome = requests.find(tenant, requestId);
+                if (outcome == null) {
+                    // Session retirement removed the item, so whether the holder ran it is unknown.
+                    return new Wait(GONE, false, null);
+                }
+                if (outcome.state() == HarnessRequestStore.State.ANSWERED
+                        || outcome.state() == HarnessRequestStore.State.EXPIRED) {
+                    return new Wait(outcome, false, null);
+                }
+                byte[] document = negotiation ? capabilities.get() : null;
+                if (document != null) {
+                    // The holder's poll reached this instance after the item was queued. Its poll cannot deliver
+                    // the item while building a claim needs this negotiation, so the document answers instead.
+                    requests.close(tenant, requestId);
+                    return new Wait(null, false, document);
+                }
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    Outcome closed = requests.close(tenant, requestId);
+                    return new Wait(closed == null ? GONE : closed, true, null);
+                }
+                signal.await(negotiation ? Math.min(remaining, NEGOTIATION_RECHECK_NANOS) : remaining);
+            }
+        } catch (InterruptedException interrupted) {
+            requests.close(tenant, requestId);
+            throw interrupted;
+        }
+    }
+
+    private static <T> HttpResponse<T> response(HttpRequest request, HarnessRequestStore.Reply reply,
+            HttpResponse.BodyHandler<T> handler) throws IOException {
+        Map<String, List<String>> headers = new LinkedHashMap<>();
+        reply.headers().forEach((name, value) -> headers.put(name, List.of(value)));
+        var info = new Info(reply.status(), HttpHeaders.of(headers, (name, value) -> true));
+        HttpResponse.BodySubscriber<T> subscriber = handler.apply(info);
+        byte[] body = reply.body() == null ? new byte[0] : reply.body();
+        subscriber.onSubscribe(new Flow.Subscription() {
+            private boolean done;
+
+            @Override
+            public synchronized void request(long n) {
+                if (done || n <= 0) {
+                    return;
+                }
+                done = true;
+                if (body.length > 0) {
+                    subscriber.onNext(List.of(ByteBuffer.wrap(body)));
+                }
+                subscriber.onComplete();
+            }
+
+            @Override
+            public synchronized void cancel() {
+                done = true;
+            }
+        });
+        try {
+            return new Response<>(request, info, subscriber.getBody().toCompletableFuture().get());
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException(interrupted);
+        } catch (ExecutionException failure) {
+            throw failure.getCause() instanceof IOException io ? io : new IOException(failure.getCause());
+        }
+    }
+
+    private static byte[] body(HttpRequest request) throws IOException {
+        var publisher = request.bodyPublisher();
+        if (publisher.isEmpty() || publisher.get().contentLength() == 0) {
+            return null;
+        }
+        HttpResponse.BodySubscriber<byte[]> collector = HttpResponse.BodySubscribers.ofByteArray();
+        publisher.get().subscribe(new Flow.Subscriber<>() {
+            @Override
+            public void onSubscribe(Flow.Subscription subscription) {
+                collector.onSubscribe(subscription);
+            }
+
+            @Override
+            public void onNext(ByteBuffer item) {
+                collector.onNext(List.of(item));
+            }
+
+            @Override
+            public void onError(Throwable failure) {
+                collector.onError(failure);
+            }
+
+            @Override
+            public void onComplete() {
+                collector.onComplete();
+            }
+        });
+        try {
+            return collector.getBody().toCompletableFuture().get();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException(interrupted);
+        } catch (ExecutionException failure) {
+            throw new IOException(failure.getCause());
+        }
+    }
+
+    private static ManagedAgentException changed() {
+        return new ManagedAgentException(409, "harness_placement_changed",
+                "The Harness ownership boundary refused this operation.");
+    }
+
+    private record Info(int statusCode, HttpHeaders headers) implements HttpResponse.ResponseInfo {
+        @Override
+        public HttpClient.Version version() {
+            return HttpClient.Version.HTTP_1_1;
+        }
+    }
+
+    private record Response<T>(HttpRequest request, Info info, T body) implements HttpResponse<T> {
+        @Override
+        public int statusCode() {
+            return info.statusCode();
+        }
+
+        @Override
+        public Optional<HttpResponse<T>> previousResponse() {
+            return Optional.empty();
+        }
+
+        @Override
+        public HttpHeaders headers() {
+            return info.headers();
+        }
+
+        @Override
+        public Optional<SSLSession> sslSession() {
+            return Optional.empty();
+        }
+
+        @Override
+        public URI uri() {
+            return request.uri();
+        }
+
+        @Override
+        public HttpClient.Version version() {
+            return HttpClient.Version.HTTP_1_1;
+        }
+    }
+
+    @Override
+    public Optional<CookieHandler> cookieHandler() {
+        return Optional.empty();
+    }
+
+    @Override
+    public Optional<Duration> connectTimeout() {
+        return Optional.empty();
+    }
+
+    @Override
+    public Redirect followRedirects() {
+        return Redirect.NEVER;
+    }
+
+    @Override
+    public Optional<ProxySelector> proxy() {
+        return Optional.empty();
+    }
+
+    @Override
+    public SSLContext sslContext() {
+        return null;
+    }
+
+    @Override
+    public SSLParameters sslParameters() {
+        return new SSLParameters();
+    }
+
+    @Override
+    public Optional<Authenticator> authenticator() {
+        return Optional.empty();
+    }
+
+    @Override
+    public Version version() {
+        return Version.HTTP_1_1;
+    }
+
+    @Override
+    public Optional<Executor> executor() {
+        return Optional.of(waiters);
+    }
+}

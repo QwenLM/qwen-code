@@ -9,17 +9,22 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Statements that scan a Session's items (takeover expiry, sweep, retirement) first lock its ma_session
- * row, as enqueue does, so they never overlap. Statements that move one item (deliver, reply, close) lock
+ * row, as enqueue does, so they never overlap. Statements that move one item (delivery, reply, close) lock
  * only that item, in ascending id order, and leave its tenant, Session and epoch unchanged; a scan locks a
  * Session's items in the same order, so the two never wait on each other in a cycle.
  */
@@ -28,6 +33,7 @@ import java.util.Objects;
 public class JdbcHarnessRequestStore implements HarnessRequestStore {
     /** Items stay readable this long after their deadline, so a late caller still sees its outcome. */
     static final long RETENTION_MILLIS = 600_000;
+    private static final int BATCH = 500;
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final TypeReference<Map<String, String>> HEADERS = new TypeReference<>() {
     };
@@ -64,31 +70,46 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
                 + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)",
                 expected.tenantId(), expected.sessionId(), requestId, expected.epoch(), expected.bootId(),
                 exchange.method(), exchange.path(), json(exchange.headers()), exchange.body(), deadline, now, now);
-        return new Request(expected.tenantId(), expected.sessionId(), requestId, deadline, exchange);
+        return new Request(expected.tenantId(), expected.sessionId(), requestId, expected.epoch(), deadline, exchange);
     }
 
     @Override
-    public List<Request> deliver(String bootId, int limit) {
+    public List<Request> deliver(String bootId, int limit, long maxBodyBytes) {
         BrokerValues.requireShortId(bootId, "harnessOwnerBootId");
         requireLimit(limit);
         // The read takes no lock; each item is then claimed by its own compare-and-set, so a concurrent
-        // poll of the same boot gets only what this one did not.
-        var due = jdbc.query("SELECT id, tenant_id, session_id, request_id, deadline, method, path, headers_json, body"
-                + " FROM ma_harness_request WHERE holder_boot_id = ? AND state = 'PENDING' AND deadline > " + NOW
-                + " ORDER BY id LIMIT ?",
-                (row, index) -> Map.entry(row.getLong(1), new Request(row.getString(2), row.getString(3),
-                        row.getString(4), row.getLong(5), new Exchange(row.getString(6), row.getString(7),
-                                headers(row.getString(8)), row.getBytes(9)))),
-                bootId, limit);
+        // poll of the same boot gets only what this one did not. Bodies are read only once claimed.
+        var due = jdbc.query("SELECT id, COALESCE(OCTET_LENGTH(body), 0) FROM ma_harness_request"
+                + " WHERE holder_boot_id = ? AND state = 'PENDING' AND deadline > " + NOW + " ORDER BY id LIMIT ?",
+                (row, index) -> new long[] {row.getLong(1), row.getLong(2)}, bootId, limit);
         List<Request> delivered = new ArrayList<>();
-        for (var item : due) {
+        long bytes = 0;
+        for (long[] item : due) {
+            if (!delivered.isEmpty() && bytes + item[1] > maxBodyBytes) {
+                break;
+            }
             if (jdbc.update("UPDATE ma_harness_request SET state = 'DELIVERED', delivered_at = " + NOW
                     + ", gmt_modified = " + NOW + " WHERE id = ? AND state = 'PENDING' AND deadline > " + NOW,
-                    item.getKey()) == 1) {
-                delivered.add(item.getValue());
+                    item[0]) == 1) {
+                delivered.add(jdbc.queryForObject("SELECT tenant_id, session_id, request_id, placement_epoch,"
+                        + " deadline, method, path, headers_json, body FROM ma_harness_request WHERE id = ?",
+                        (row, index) -> new Request(row.getString(1), row.getString(2), row.getString(3),
+                                row.getLong(4), row.getLong(5), new Exchange(row.getString(6), row.getString(7),
+                                        headers(row.getString(8)), row.getBytes(9))),
+                        item[0]));
+                bytes += item[1];
             }
         }
         return List.copyOf(delivered);
+    }
+
+    @Override
+    public void undeliver(String bootId, List<Request> requests) {
+        for (Request request : requests) {
+            jdbc.update("UPDATE ma_harness_request SET state = 'PENDING', delivered_at = NULL, gmt_modified = " + NOW
+                    + " WHERE tenant_id = ? AND request_id = ? AND holder_boot_id = ? AND state = 'DELIVERED'",
+                    request.tenantId(), request.requestId(), bootId);
+        }
     }
 
     @Override
@@ -111,6 +132,36 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
                     return new Outcome(state, row.getObject(2) != null, reply);
                 }, tenant, requestId);
         return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    @Override
+    public Set<Key> findOpen(Collection<Key> keys) {
+        List<Key> all = List.copyOf(keys);
+        Set<Key> open = new HashSet<>();
+        for (int from = 0; from < all.size(); from += BATCH) {
+            List<Key> batch = all.subList(from, Math.min(all.size(), from + BATCH));
+            List<Object> arguments = new ArrayList<>(batch.size() * 2);
+            batch.forEach(key -> {
+                arguments.add(key.tenantId());
+                arguments.add(key.requestId());
+            });
+            // OR equality groups keep the optimizer on the business key; a wide row-constructor IN may not.
+            jdbc.query("SELECT tenant_id, request_id FROM ma_harness_request WHERE (state = 'PENDING' OR state = 'DELIVERED')"
+                    + " AND (" + String.join(" OR ", Collections.nCopies(batch.size(), "(tenant_id = ? AND request_id = ?)"))
+                    + ")", (RowCallbackHandler) row -> open.add(new Key(row.getString(1), row.getString(2))),
+                    arguments.toArray());
+        }
+        return open;
+    }
+
+    @Override
+    public Set<String> findPendingBoots(Collection<String> bootIds) {
+        if (bootIds.isEmpty()) {
+            return Set.of();
+        }
+        return Set.copyOf(jdbc.queryForList("SELECT DISTINCT holder_boot_id FROM ma_harness_request WHERE holder_boot_id IN ("
+                + String.join(", ", Collections.nCopies(bootIds.size(), "?")) + ") AND state = 'PENDING' AND deadline > " + NOW,
+                String.class, bootIds.toArray()));
     }
 
     @Override
@@ -142,10 +193,10 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
         return deleted;
     }
 
-    /** A takeover expires the older holders' items under the placement lock it already holds. */
-    static void expireOlderEpochs(JdbcTemplate jdbc, String tenant, String session, long epoch) {
+    /** Expires revoked holders' items under the placement lock already held by the caller. */
+    static void expireThroughEpoch(JdbcTemplate jdbc, String tenant, String session, long epoch) {
         jdbc.update("UPDATE ma_harness_request SET state = 'EXPIRED', gmt_modified = " + NOW
-                + " WHERE tenant_id = ? AND session_id = ? AND placement_epoch < ?"
+                + " WHERE tenant_id = ? AND session_id = ? AND placement_epoch <= ?"
                 + " AND (state = 'PENDING' OR state = 'DELIVERED')", tenant, session, epoch);
     }
 

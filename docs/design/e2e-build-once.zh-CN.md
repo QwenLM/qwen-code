@@ -49,8 +49,9 @@ self-hosted 契约：checkout 之前的 workspace 属主修复、预装 Node 的
 缓存，以及磁盘水位门禁。在该改动的一次探测 run（40935790797）里，build 在创建后 4 秒就
 被调度到池上，6 分 02 秒完成。
 
-OpenTUI 交互式 leg 仍然钉在托管 runner 上，所以一次 run 仍可能因为等它而结束在托管排队上；
-重新路由它是另一个独立决策。
+OpenTUI 交互式 leg（`e2e-interactive-opentui`）现已与 `build` 和
+`e2e-test-linux` 共享相同的 `ecs-qwen` 池优先路由与自托管卫生契约（仅在池开关关闭
+时回退 `ubuntu-latest`）；目前仅 macOS 与夜间专用 leg 仍依赖托管 runner。
 
 ## 本机实测
 

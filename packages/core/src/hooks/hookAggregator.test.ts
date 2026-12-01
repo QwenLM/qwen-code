@@ -6,6 +6,7 @@
 
 import { describe, it, expect } from 'vitest';
 import { HookAggregator } from './hookAggregator.js';
+import { HookRunner } from './hookRunner.js';
 import {
   HookEventName,
   HookType,
@@ -19,6 +20,7 @@ import type {
   PermissionRequestHookOutput,
   PostToolBatchHookOutput,
   PreToolUseHookOutput,
+  StopHookOutput,
 } from './types.js';
 
 describe('HookAggregator', () => {
@@ -66,8 +68,9 @@ describe('HookAggregator', () => {
       HookEventName.PostToolUse,
       HookEventName.PostToolUseFailure,
       HookEventName.PostToolBatch,
+      HookEventName.PreCompact,
     ])(
-      'ignores turn control from a non-blocking command failure on %s',
+      'ignores control decisions from a non-blocking command failure on %s',
       (event) => {
         const failed = {
           success: false,
@@ -573,6 +576,64 @@ describe('HookAggregator', () => {
     });
   });
 
+  describe.each([HookEventName.Stop, HookEventName.SubagentStop])(
+    '%s command feedback',
+    (event) => {
+      const runner = new HookRunner();
+      const commandResult = (stdout: string, exitCode = 0, stderr = '') =>
+        runner.commandResult(
+          { type: HookType.Command, command: 'check' },
+          event,
+          stdout,
+          stderr,
+          exitCode,
+          0,
+        );
+      const continuationFor = (...results: HookExecutionResult[]) => {
+        const { finalOutput } = aggregator.aggregateResults(results, event);
+        const stopOutput = finalOutput as StopHookOutput | undefined;
+        return stopOutput?.getContinuationReason();
+      };
+      const feedback = (additionalContext: string) =>
+        JSON.stringify({
+          hookSpecificOutput: { hookEventName: event, additionalContext },
+        });
+
+      it('ignores a single malformed hookSpecificOutput', () => {
+        const malformed = commandResult('{"hookSpecificOutput":"diagnostic"}');
+
+        expect(continuationFor(malformed)).toBeUndefined();
+      });
+
+      it('keeps valid feedback when another hook returns a malformed hookSpecificOutput', () => {
+        const malformed = commandResult('{"hookSpecificOutput":"diagnostic"}');
+        const successful = commandResult(feedback('Run <tests>'));
+
+        expect(continuationFor(malformed, successful)).toBe(
+          'Run &lt;tests&gt;',
+        );
+      });
+
+      it('discards feedback from a non-blocking command failure', () => {
+        const failed = commandResult(feedback('Partial result'), 1);
+        const successful = commandResult(feedback('Run tests'));
+
+        expect(continuationFor(failed)).toBeUndefined();
+        expect(continuationFor(failed, successful)).toBe('Run tests');
+      });
+
+      it('continues with stderr on exit code 2', () => {
+        const blocked = commandResult(
+          feedback('Ignored stdout'),
+          2,
+          'Run checks',
+        );
+
+        expect(continuationFor(blocked)).toBe('Run checks');
+      });
+    },
+  );
+
   describe('SubagentStop - mergeWithOrLogic', () => {
     it('should use mergeWithOrLogic for SubagentStop event', () => {
       const result = aggregate(HookEventName.SubagentStop, [
@@ -658,6 +719,51 @@ describe('HookAggregator', () => {
       expect(result.finalOutput?.reason).toBe(
         'already completed elsewhere\ncompletion approved',
       );
+    });
+  });
+
+  describe('PreCompact - mergeWithOrLogic', () => {
+    it('keeps a block when a later hook allows, and joins the instructions', () => {
+      const result = aggregate(HookEventName.PreCompact, [
+        { decision: 'block', reason: 'deploy in progress' },
+        {
+          decision: 'allow',
+          hookSpecificOutput: { additionalContext: 'keep file list' },
+        },
+        { hookSpecificOutput: { additionalContext: 'keep open todos' } },
+      ]);
+      expect(result.finalOutput?.decision).toBe('block');
+      expect(result.finalOutput?.reason).toBe('deploy in progress');
+      expect(
+        result.finalOutput?.hookSpecificOutput?.['additionalContext'],
+      ).toBe('keep file list\nkeep open todos');
+    });
+
+    it('reports only the effective reasons from PreCompact vetoes', () => {
+      const output = accessorsFor(HookEventName.PreCompact, [
+        { decision: 'block', reason: 'archive pending' },
+        { decision: 'deny', continue: false, stopReason: 'deploy pending' },
+        {
+          decision: 'allow',
+          reason: 'preflight allowed',
+          continue: false,
+          stopReason: 'preflight finished',
+        },
+      ]);
+
+      expect(output.isBlockingDecision()).toBe(true);
+      expect(output.getEffectiveReason()).toBe(
+        'archive pending\ndeploy pending',
+      );
+    });
+
+    it('does not report an allowing reason for a reasonless PreCompact veto', () => {
+      const output = accessorsFor(HookEventName.PreCompact, [
+        { decision: 'block' },
+        { decision: 'allow', reason: 'preflight allowed' },
+      ]);
+
+      expect(output.getEffectiveReason()).toBe('No reason provided');
     });
   });
 

@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Admission;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
@@ -749,6 +750,62 @@ class HarnessCoordinatorTest {
         verify(store).failTurn(eq("tenant"), eq("session"), eq("turn"),
                 anyString(), eq("hosted_harness_unavailable"), anyString());
         verify(store, never()).scheduleTurnRetry(anyString(), anyString(), anyString(), anyString(), anyLong(), anyBoolean());
+    }
+
+    // Pull-only mode bounds a Turn's claim wait (120 s by default) from the
+    // later of its acceptance and the Session's current demand.
+    @ParameterizedTest
+    @CsvSource({
+            // Accepted and waiting past the deadline.
+            "130,125,false,true",
+            // Queued behind earlier work: the wait starts at the demand.
+            "130,10,false,false",
+            // An earlier failed Turn's demand does not shorten this Turn's wait.
+            "10,500,false,false",
+            // A submitted Turn is no longer waiting for a claim.
+            "130,125,true,false"})
+    void pullOnlyClaimWaitFailsATurnAtItsDeadline(long acceptedSecondsAgo,
+            long demandSecondsAgo, boolean submitted, boolean fails) {
+        long accepted = System.currentTimeMillis() - acceptedSecondsAgo * 1000;
+        AgentStateStore store = dispatchWithCreateOrLoadFailure(
+                new HarnessClaimWait(demandSecondsAgo * 1000),
+                acceptedTurn(accepted, submitted, 1), unboundSessionRecord());
+        if (fails) {
+            verify(store).failTurn(eq("tenant"), eq("session"), eq("turn"),
+                    anyString(), eq("hosted_harness_capacity_unavailable"),
+                    eq("No Hosted Harness claimed the Session in time."));
+            verify(store, never()).scheduleTurnRetry(anyString(), anyString(),
+                    anyString(), anyString(), anyLong(), anyBoolean());
+        } else {
+            verify(store).scheduleTurnRetry(eq("tenant"), eq("session"),
+                    eq("turn"), anyString(), anyLong(), eq(true));
+            verify(store, never()).failTurn(anyString(), anyString(), anyString(),
+                    anyString(), anyString(), anyString());
+        }
+    }
+
+    @Test
+    void pullOnlyClaimWaitRetriesNoLaterThanItsDeadline() {
+        long before = System.currentTimeMillis();
+        // Six retries in, the backoff has reached its one-minute cap, but
+        // one second is left of the wait.
+        AgentStateStore store = dispatchWithCreateOrLoadFailure(
+                new HarnessClaimWait(119_000),
+                acceptedTurn(before - 119_000, false, 6), unboundSessionRecord());
+        var retryAfter = ArgumentCaptor.forClass(Long.class);
+        verify(store).scheduleTurnRetry(eq("tenant"), eq("session"), eq("turn"),
+                anyString(), retryAfter.capture(), eq(true));
+        assertThat(retryAfter.getValue()).isBetween(before + 1_000,
+                System.currentTimeMillis() + 1_000);
+    }
+
+    private static TurnRecord acceptedTurn(long createdAt, boolean submitted,
+            int retryCount) {
+        return new TurnRecord("tenant", "session", "turn", "prompt",
+                List.of(Map.of("type", "text", "text", "recover")),
+                "sha256:" + "a".repeat(64), "RUNNING", submitted, null, 0L,
+                "previous-owner", Long.MAX_VALUE, retryCount, 1, 0, null, null,
+                null, createdAt, createdAt, null, 1);
     }
 
     // A permanent transport failure meets the pre-admission budget even on
@@ -1571,6 +1628,7 @@ class HarnessCoordinatorTest {
         } finally {
             coordinator.close();
         }
+        verify(harness).pullHolderBoot("tenant", "session");
         verify(harness).observeStream("tenant", "session", "boot", 1, "epoch");
         verifyNoMoreInteractions(harness);
         if ("terminal".equals(mode)) {
