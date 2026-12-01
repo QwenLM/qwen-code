@@ -77,7 +77,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
     private final ManagedRuntimeCoordinator coordinator;
     private final RuntimeProvisioner primaryProvisioner;
     private final RuntimeBindingRepository extensionBindings;
-    private final HttpRuntimeTransport extensionTransport;
+    private final WorkspacePhysicalTransport extensionTransport;
     private final ManagedAgentProperties.RuntimeBroker brokerSettings;
     private final ExternalStorageRegistrationStore externalRegistrations;
     private final ExternalShellPublicationProducer externalShellProducer;
@@ -184,7 +184,6 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         }
         HttpRuntimeTransport http = remote ? new HttpRuntimeTransport(ssh.connections()::resolveEndpoint) : new HttpRuntimeTransport();
         this.extensionBindings = bindingRepository;
-        this.extensionTransport = http;
         this.jdbc = jdbc;
         this.brokerSettings = broker;
         this.externalRegistrations = jdbc == null || manager == null ? null
@@ -268,6 +267,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                 ExternalRuntimeKinds.isExternal(broker.getProvisioner())
                         ? dependencies.externalRuntimeTransport().orElse(http)
                         : http;
+        this.extensionTransport = workerTransport;
         RuntimeTransport transport = workspaces == null ? workerTransport
                 : new WorkspaceRuntimeTransport(workerTransport, workspaces, workspaceExecutionStore,
                         bindingRepository, sessionRepository, workspaceVerifier::verifyAcquisition);
@@ -385,7 +385,9 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
 
     @Override
     public boolean supportsWorkspaceClose(String profile) {
-        return WorkspaceToolProfiles.isExternal(profile)
+        return (WorkspaceToolProfiles.isExternal(profile)
+                || RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(brokerSettings.getProvisioner())
+                        && WorkspaceToolProfiles.isPublicShell(profile))
                 ? RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(brokerSettings.getProvisioner())
                         && externalRegistrations != null
                         && service.supportsDrainedStopKind(RuntimeProviderKinds.EXTERNAL_WORKSPACE)

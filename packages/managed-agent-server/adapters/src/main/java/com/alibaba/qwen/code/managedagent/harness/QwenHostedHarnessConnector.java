@@ -49,6 +49,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 
 import javax.net.ssl.SSLContext;
 
+import java.io.FilterInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.time.Duration;
@@ -59,11 +61,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 public class QwenHostedHarnessConnector implements HarnessConnector {
+    private static final System.Logger LOGGER = System.getLogger(QwenHostedHarnessConnector.class.getName());
     private static final ObjectMapper LIFECYCLE_JSON =
             new ObjectMapper();
     private final ManagedAgentSettings settings;
@@ -1005,12 +1009,50 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             Map<String, Object> descriptor = owner.prepareManagedPackage(metadata, source);
             Map<String, Object> scope = new LinkedHashMap<>(metadata);
             scope.remove("input");
-            return new PreparedPackage(descriptor,
-                    owner.managedPackageArchive((String) descriptor.get("preparationId"), scope));
+            Map<String, Object> preparationScope = Map.copyOf(scope);
+            String preparationId = (String) descriptor.get("preparationId");
+            try {
+                return new PreparedPackage(descriptor, new FilterInputStream(
+                        owner.managedPackageArchive(preparationId, preparationScope)) {
+                    private final AtomicBoolean closed = new AtomicBoolean();
+
+                    @Override
+                    public void close() throws IOException {
+                        if (closed.compareAndSet(false, true)) {
+                            try {
+                                super.close();
+                            } finally {
+                                releasePreparation(owner, preparationId, preparationScope);
+                            }
+                        }
+                    }
+                });
+            } catch (RuntimeException error) {
+                releasePreparation(owner, preparationId, preparationScope);
+                throw error;
+            }
         } catch (HostedHarnessGenerationException error) {
             adoptGeneration(error);
             throw error;
         }
+    }
+
+    private static void releasePreparation(HostedHarnessClient owner, String preparationId,
+            Map<String, Object> scope) {
+        try {
+            // Keep the original pool member and scope; a replacement Harness does not own this artifact.
+            owner.releaseManagedPackageAsync(preparationId, scope).exceptionally(error -> {
+                reportPreparationCleanupFailure(error);
+                return null;
+            });
+        } catch (RuntimeException error) {
+            reportPreparationCleanupFailure(error);
+        }
+    }
+
+    private static void reportPreparationCleanupFailure(Throwable error) {
+        LOGGER.log(System.Logger.Level.WARNING,
+                "Managed package preparation cleanup failed; TTL cleanup remains available", error);
     }
 
     @Override
@@ -1267,7 +1309,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         if (policy != null && policy.revision() > 0) {
             requireExtendedApprovalSupport(policy);
             if (supportsApprovalSelection(session)) {
-                if (policy.planMode() && (WorkspaceToolProfiles.isExternal(session.toolProfile()) || !supportsPlanMode())) {
+                if (policy.planMode() && (WorkspaceToolProfiles.isExternal(session.toolProfile())
+                        || !supportsPlanMode())) {
                     throw new IllegalStateException("Hosted Plan mode is unavailable");
                 }
                 builder.approvalSelection(policy.mode(), policy.revision(), policy.planMode(), policy.permissionRules());
@@ -1420,6 +1463,23 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             throw new IllegalStateException("Original Harness generation is unavailable");
         }
         return source;
+    }
+
+    @Override
+    public void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
+            String eventEpoch, long afterSequence) {
+        requireShellApproval(sessions.requireSession(tenantId, sessionId));
+        // Like an observed stream, a push follows the attachment that admitted the Turn and never loads one.
+        HarnessSessionRef ref = attachments.get(attachmentKey(tenantId, sessionId));
+        if (ref == null) {
+            throw new IllegalStateException("Original Harness attachment is unavailable");
+        }
+        try {
+            client().pushEvents(ref, turnId, promptId, eventEpoch, afterSequence);
+        } catch (HostedHarnessGenerationException error) {
+            adoptGeneration(error);
+            throw error;
+        }
     }
 
     private SourceStream openStream(HostedHarnessClient source, HarnessSessionRef ref,
@@ -2585,7 +2645,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 if (policy.revision() < selected.revision() && !supportsLiveApprovalSelection()) {
                     throw new IllegalStateException("Hosted live approval selection is unavailable");
                 }
-                if (policy.planMode() && (WorkspaceToolProfiles.isExternal(session.toolProfile()) || !supportsPlanMode())) {
+                if (policy.planMode() && (WorkspaceToolProfiles.isExternal(session.toolProfile())
+                        || !supportsPlanMode())) {
                     throw new IllegalStateException("Hosted Plan mode is unavailable");
                 }
             }
@@ -2706,9 +2767,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         // workspace-child-agents-enabled switch: toggling that switch stops new
         // launches (publicChildLaunchAvailable) but must not strand an already
         // admitted Session's attach surface.
-        //
-        // The external foreground-Shell lane has no background surface at all,
-        // so its Sessions stay foreground-only whatever their child version.
+        // The external foreground-Shell profile has no background commands or monitors.
         return WorkspaceToolProfiles.isExternalShell(session.toolProfile())
                 || sshWorkspace(session) && session.publicChildAgentsVersion() != 1;
     }

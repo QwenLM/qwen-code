@@ -18,6 +18,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.net.URLDecoder;
@@ -51,7 +52,10 @@ public class JdbcManagedUserMessageStore
         this.agents = agents;
     }
 
-    @Transactional
+    // Each queue transaction locks its Session row first, which orders it against the Session's other queue
+    // transactions. REPEATABLE READ would also take gap locks on key ranges shared with the tenant's other
+    // Sessions, where their concurrent inserts deadlock (#18793).
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Snapshot queryMessages(String tenant, String actor, String session) {
         // The raw-actor queue path keeps the filter-admitted actor verbatim
         // (R7-1): the Workspace gates compare the raw actor, and a
@@ -60,7 +64,7 @@ public class JdbcManagedUserMessageStore
         return queueSnapshot(tenant, session);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Snapshot queryMessages(SessionPrincipal principal, String session) {
         agents.authorizeUserMessages(principal, session);
         return queueSnapshot(principal.tenantId(), session);
@@ -75,9 +79,8 @@ public class JdbcManagedUserMessageStore
         return snapshot(tenant, session);
     }
 
-    @Transactional
-    public Snapshot command(String tenant, String actor, String session,
-            String key, Command command) {
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public Snapshot command(String tenant, String actor, String session, String key, Command command) {
         agents.authorizeUserMessageActor(tenant, actor, session);
         // A String actor never carries a business-actor subject, so the
         // pre-ownership receipt identity is the exact compatible one.
@@ -89,7 +92,7 @@ public class JdbcManagedUserMessageStore
                 () -> agents.authorizeUserMessages(tenant, actor, session));
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public Snapshot command(SessionPrincipal principal, String session,
             String key, Command command) {
         agents.authorizeUserMessageActor(principal, session);
@@ -199,7 +202,7 @@ public class JdbcManagedUserMessageStore
         return result;
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<Message> claim(String tenant, String session, String promptId, boolean initialOnly) {
         lock(tenant, session);
         reconcile(tenant, session);

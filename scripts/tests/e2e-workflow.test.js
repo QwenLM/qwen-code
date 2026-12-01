@@ -1728,7 +1728,11 @@ describe('e2e workflow', () => {
       const poolJobs = Object.entries(yml.jobs).filter(([, job]) =>
         String(job['runs-on'] ?? '').includes('ecs-qwen'),
       );
-      expect(poolJobs.map(([id]) => id)).toEqual(['build', 'e2e-test-linux']);
+      expect(poolJobs.map(([id]) => id)).toEqual([
+        'build',
+        'e2e-test-linux',
+        'e2e-interactive-opentui',
+      ]);
       // Keep the build aligned with the leg, and pin the workspace fallback
       // chains below so editing both copies cannot silently remove them.
       const pinnedHeal = yml.jobs['e2e-test-linux'].steps.find(

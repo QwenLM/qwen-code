@@ -7,8 +7,13 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessObservationTarget;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayFloorTarget;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
@@ -24,24 +29,28 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * The non-transactional Session, Turn, Workspace, and event read delegates.
- * Each {@code @Transactional} entry must stay declared on the facade, because
- * moving an annotated entry into a superclass makes javac emit an
- * annotation-less bridge on the facade (the contract interfaces declare
- * same-signature defaults) and Spring's AnnotationTransactionAttributeSource
- * then resolves no transaction attribute for it.
+ * Read-only Session, Turn, Workspace, event, message-projection and dispatch-scan delegates.
+ * Transactional entries stay declared on the facade so Spring resolves them directly.
  */
 class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionQueries sessionQueries;
     private final AgentEventJournal eventJournal;
+    private final AgentMessageProjection messageProjection;
+    private final AgentTurnExecution turnExecution;
+    private final AgentTurnHandOff turnHandOff;
 
-    protected ManagedAgentReadEntries(AgentSessionAdmissions sessionAdmissions,
-            AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries, AgentEventJournal eventJournal) {
+    ManagedAgentReadEntries(AgentSessionAdmissions sessionAdmissions,
+            AgentSessionCommands sessionCommands, AgentSessionQueries sessionQueries,
+            AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
+            AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff) {
         super(sessionAdmissions, sessionCommands, sessionQueries);
         this.sessionCommands = sessionCommands;
         this.sessionQueries = sessionQueries;
         this.eventJournal = eventJournal;
+        this.messageProjection = messageProjection;
+        this.turnExecution = turnExecution;
+        this.turnHandOff = turnHandOff;
     }
 
     public Admission replayCommand(String tenantId, String operation,
@@ -196,5 +205,41 @@ class ManagedAgentReadEntries extends ManagedAgentPrincipalEntries {
 
     public EventPage findTranscriptEvents(String tenantId, String sessionId, Long beforeSequence, int limit) {
         return eventJournal.findTranscriptEvents(tenantId, sessionId, beforeSequence, limit);
+    }
+
+    public Map<String, Long> findMessageCoveredSequences(String tenantId, List<String> sessionIds) {
+        return messageProjection.findMessageCoveredSequences(tenantId, sessionIds);
+    }
+
+    public ReplayWindow findReplayWindow(String tenantId, String sessionId) {
+        return messageProjection.findReplayWindow(tenantId, sessionId);
+    }
+
+    public List<ReplayFloorTarget> findReplayFloorTargets(int limit) {
+        return messageProjection.findReplayFloorTargets(limit);
+    }
+
+    public List<MaterializationTarget> findMaterializationTargets(int limit) {
+        return messageProjection.findMaterializationTargets(limit);
+    }
+
+    public List<DispatchTarget> findDispatchable(long now, int limit) {
+        return turnExecution.findDispatchable(now, limit);
+    }
+
+    public boolean hasDueHarnessRecoveryParked(long now) {
+        return turnExecution.hasDueHarnessRecoveryParked(now);
+    }
+
+    public List<HarnessObservationTarget> findHarnessRecoveryParked(long now, List<String> bootIds, int limit) {
+        return turnExecution.findHarnessRecoveryParked(now, bootIds, limit);
+    }
+
+    public List<DispatchTarget> findRuntimeRecoveryParked(long now, int limit) {
+        return turnExecution.findRuntimeRecoveryParked(now, limit);
+    }
+
+    public List<DispatchTarget> findPullHeldCancels(long now, int limit) {
+        return turnHandOff.findPullHeldCancels(now, limit);
     }
 }

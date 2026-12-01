@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.runtimebroker.HarnessOwnership;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeAdmission;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -116,14 +117,33 @@ public final class JdbcExternalWorkspaceOwnership {
     private static void requireBoot(RuntimeBindingRecord binding, RegisteredExternalStorage registration) {
         var seed = binding.getProvisionSeed();
         var handle = binding.getResourceHandle();
+        int expectedHandleVersion = WorkspaceExecutionProfile.isExternalShellRequest(binding.getRequest())
+                ? WorkspaceExecutionProfile.EXTERNAL_SHELL_HANDLE_VERSION : 1;
         if (seed == null || binding.getLease() == null || !seed.matches(binding.getLease()) || handle == null
-                || handle.getVersion() != 1 || !RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(handle.getKind())
+                || handle.getVersion() != expectedHandleVersion || !RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(handle.getKind())
                 || binding.getAttestationGeneration() <= 0
                 || !registration.mountRoot().equals(binding.getRequest().getScope().getCanonicalCwd())) {
             throw unavailable();
         }
-        var boot = new TreeMap<String, Object>(ManagedContextProtocol.boot(binding.getRequest(), seed).toWire());
+        Map<String, Object> extensions = null;
+        if (com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                .equals(binding.getRequest().getScope().getCapabilityDigest())) {
+            if (!(handle.getValue().get("managedExtensions") instanceof Map<?, ?> config)
+                    || !(config.get("cacheDirectory") instanceof String directory)) {
+                throw unavailable();
+            }
+            extensions = com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile.configuration(
+                    binding.getRequest().getScope().getCapabilityDigest(), directory, null);
+            if (!extensions.equals(config)) {
+                throw unavailable();
+            }
+        }
+        var boot = new TreeMap<String, Object>(ManagedContextProtocol.boot(binding.getRequest(), seed, extensions).toWire());
         boot.remove("token");
+        // Match the provisioner's canonical ordering for the nested execution contract.
+        if (extensions != null) {
+            boot.put("managedExtensions", new TreeMap<>(extensions));
+        }
         boot.put("storage", new TreeMap<>(registration.bootStorage(seed)));
         Map<String, Object> identityFields = new TreeMap<>();
         identityFields.put("version", 1);
@@ -133,9 +153,13 @@ public final class JdbcExternalWorkspaceOwnership {
         identityFields.put("boot", boot);
         String identity = DigestUtils.sha256Hex(
                 JsonCodec.encode(identityFields));
-        if (!handle.getValue().equals(Map.of("providerId", registration.providerId(),
+        Map<String, Object> expected = new TreeMap<>(Map.of("providerId", registration.providerId(),
                 "provisionRequestId", seed.getProvisionRequestId(), "identity", identity,
-                "provider", Map.of("requestId", seed.getProvisionRequestId())))) {
+                "provider", Map.of("requestId", seed.getProvisionRequestId())));
+        if (extensions != null) {
+            expected.put("managedExtensions", extensions);
+        }
+        if (!handle.getValue().equals(expected)) {
             throw unavailable();
         }
     }
@@ -198,7 +222,10 @@ public final class JdbcExternalWorkspaceOwnership {
                         || !harness.equals(row.getString("session_id")) || row.getObject("deleted_at") != null
                         || !WorkspaceToolProfiles.hasAgentIdentity(row.getString("agent_id"), row.getString("agent_definition_digest"))
                         || row.getObject("parent_session_id") != null
-                        || !WorkspaceToolProfiles.isExternal(row.getString("tool_profile"))
+                        || !(WorkspaceToolProfiles.isExternal(row.getString("tool_profile"))
+                                || WorkspaceToolProfiles.isPublicShell(row.getString("tool_profile"))
+                                        && "qwen-code".equals(row.getString("agent_id"))
+                                        && ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(scope.getCapabilityDigest()))
                         || !WorkspaceExecutionProfile.CONFIG_REF.equals(row.getString("workspace_config_ref"))
                         || !WorkspaceExecutionProfile.POLICY_REF.equals(row.getString("workspace_policy_ref"))
                         || !WorkspaceExecutionProfile.CONTEXT_CONFIG_REF.equals(row.getString("context_config_ref"))

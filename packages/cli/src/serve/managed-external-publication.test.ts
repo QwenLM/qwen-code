@@ -33,6 +33,9 @@ import {
   WORKSPACE_EXECUTION_PROFILE,
 } from './managed-workspace-activation.js';
 import { computeManagedContextDigest } from './managed-workspace-binding.js';
+import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
+import { MANAGED_MONITOR_WORKER_ROUTE } from './managed-monitor-routes.js';
+import { MANAGED_SHELL_WORKER_ROUTE } from './managed-shell-routes.js';
 
 let root: string;
 let boot: ManagedExternalContextBoot;
@@ -441,6 +444,32 @@ describe.skipIf(process.platform === 'win32')('external boot admission', () => {
       receipts: [],
     });
     expect(await stop()).toEqual(stopped);
+  });
+
+  it('registers Shell and Monitor for the external extension Worker', async () => {
+    boot = {
+      ...boot,
+      capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+      managedExtensions: {
+        enabled: true,
+        mode: 'developer-process-group',
+        cacheDirectory: path.join(root, 'extension-cache'),
+      },
+    };
+    const { worker, headers } = await startWorker();
+
+    for (const [route, code] of [
+      [MANAGED_SHELL_WORKER_ROUTE, 'managed_shell_invalid'],
+      [MANAGED_MONITOR_WORKER_ROUTE, 'managed_monitor_invalid'],
+    ] as const) {
+      const response = await fetch(worker.ready.url + route.path, {
+        method: 'POST',
+        headers,
+        body: '{}',
+      });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ code });
+    }
   });
 
   it('shares publication channels across main and legacy listeners with closed identity checks', async () => {

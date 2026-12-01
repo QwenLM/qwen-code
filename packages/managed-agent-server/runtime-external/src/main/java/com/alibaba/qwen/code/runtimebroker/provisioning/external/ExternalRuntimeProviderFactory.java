@@ -32,14 +32,17 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
         validate(settings, dependencies);
         var broker = settings.getRuntimeBroker();
         boolean workspace = ExternalRuntimeKinds.isWorkspace(broker.getProvisioner());
+        String extensionCache = settings.isExternalWorkspaceExecutionConfigured()
+                ? settings.getManagedExtensions().getCacheDirectory() : null;
         ExternalStorageRegistry storage = workspace ? dependencies.externalStorage() : null;
         ExternalRuntimeClient client = dependencies.externalRuntime().orElseGet(() -> new ExternalHttpRuntimeClient(
                 URI.create(broker.getExternalProviderUrl()), broker.getExternalProviderToken(),
                 broker.getExternalRequestTimeout()));
-        var externalTransport = dependencies.externalRuntimeTransport().orElseGet(HttpRuntimeTransport::new);
+        var externalTransport = dependencies.externalRuntimeTransport()
+                .orElseGet(() -> transport instanceof HttpRuntimeTransport http ? http : new HttpRuntimeTransport());
         return workspace
                 ? new ExternalWorkspaceProvisioner(client, storage, broker.getExternalProviderId(),
-                        broker.getExternalStartupTimeout(), externalTransport)
+                        broker.getExternalStartupTimeout(), externalTransport, extensionCache)
                 : new ExternalRuntimeProvisioner(client, broker.getExternalProviderId(),
                         broker.getExternalStartupTimeout(), externalTransport);
     }
@@ -101,23 +104,23 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
         boolean workspace = ExternalRuntimeKinds.isWorkspace(provisioner);
         // The external foreground-Shell profile (#15512 slice C) is admitted
         // only behind its own switch and on top of eligible external files.
-        // The local Shell switch stays refused either way: it would open
-        // background commands and monitors an external worker cannot serve.
+        // General Shell execution requires the complete extension configuration;
+        // the legacy external foreground-Shell lane keeps its own eligibility gate.
         boolean externalShell = workspace && harness.isExternalWorkspaceShellEnabled();
+        boolean execution = settings.isExternalWorkspaceExecutionConfigured();
         // Only the Shell lane's own extras are checked here. Calling
         // settings.isExternalWorkspaceFilesConfigured() would re-enter this
-        // method through its own factory.validateProfile() and recurse forever; the
+        // method through its own factory.validate() and recurse forever; the
         // rest of this method already is the external-files eligibility rule.
         if (harness.isWorkspaceFilesEnabled() && !workspace
-                || harness.isWorkspaceShellEnabled()
+                || harness.isWorkspaceShellEnabled() && !execution
                 || externalShell && (!settings.getToolPublication().isEnabled()
                         || harness.getApprovalMode() == null
                         || !Set.of("default", "auto-edit")
                                 .contains(harness.getApprovalMode().toLowerCase(java.util.Locale.ROOT)))
-                // Control-plane package management and source import do not execute on the
-                // external Worker, so only worker-side execution is restricted.
-                || workspace && (settings.getManagedExtensions().isEnabled()
-                        && !"content-only".equals(settings.getManagedExtensions().getMode()))
+                // Content-only extension management does not execute on the Worker.
+                || workspace && !execution && settings.getManagedExtensions().isEnabled()
+                        && !"content-only".equals(settings.getManagedExtensions().getMode())
                 || !runtimeBroker.getWorkspaceMounts().isEmpty()
                 || StringUtils.isNotBlank(runtimeBroker.getWorkspaceCreationRoot())
                 || runtimeBroker.isLocalDirectoryImportEnabled()
@@ -126,10 +129,10 @@ public final class ExternalRuntimeProviderFactory implements RuntimeProviderFact
                 || runtimeBroker.isChildWorkspacesEnabled() || runtimeBroker.isChildSnapshotsEnabled()
                 || runtimeBroker.getSsh().isEnabled() || !runtimeBroker.getSsh().getNodes().isEmpty()) {
             throw new IllegalStateException(workspace
-                    ? "External Workspace Runtime supports registered files Sessions, plus foreground Shell"
-                            + " behind qwen.managed-agent.harness.external-workspace-shell-enabled with tool"
-                            + " publication and default or auto-edit approval; local mounts, local Shell,"
-                            + " managed extension execution, children and recovery features must stay disabled"
+                    ? "External Workspace Runtime requires registered storage; foreground Shell needs its"
+                            + " own switch, tool publication and default or auto-edit approval. Extension"
+                            + " execution requires the full developer-process-group configuration with an"
+                            + " absolute cache directory; local mounts, children and recovery features must stay disabled"
                     : "External Runtime supports scratch Sessions only;"
                             + " managed Workspace features must be disabled");
         }

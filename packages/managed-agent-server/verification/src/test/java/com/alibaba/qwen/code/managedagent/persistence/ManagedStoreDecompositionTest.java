@@ -160,7 +160,7 @@ class ManagedStoreDecompositionTest {
                 markTurnRecoveryBlocked/6::REQUIRED:DEFAULT:false markTurnFailureRecovery/5::REQUIRED:DEFAULT:false requestRecoveryRecheck/3::REQUIRED:DEFAULT:false
                 parkTurnForRuntimeRecovery/6::REQUIRED:DEFAULT:false parkTurnForAction/4::REQUIRED:DEFAULT:false deferTurnRetry/5::REQUIRED:DEFAULT:false scheduleTurnRetry/6::REQUIRED:DEFAULT:false
                 bindHarness/5::REQUIRED:DEFAULT:false bindSessionHarness/3::REQUIRED:DEFAULT:false bindRecoveredHarness/6::REQUIRED:DEFAULT:false markSubmissionAttempted/4::REQUIRED:DEFAULT:false
-                withdrawSubmissionAttempted/4::REQUIRED:DEFAULT:false recordAdmission/6::REQUIRED:DEFAULT:false recordAdmissionHandOff/8::REQUIRED:DEFAULT:false recordRecoveryAdmission/8::REQUIRED:DEFAULT:false
+                withdrawSubmissionAttempted/4::REQUIRED:DEFAULT:false recordAdmission/6::REQUIRED:DEFAULT:false recordAdmissionHandOff/8::REQUIRED:DEFAULT:false recordStreamHandOff/7::REQUIRED:DEFAULT:false findPullHeldCancels/2:- paceHeldCancel/4::REQUIRED:DEFAULT:false recordRecoveryAdmission/8::REQUIRED:DEFAULT:false
                 retractContinuationOutput/6::REQUIRED:DEFAULT:false retractHarnessTurnOutput/7::REQUIRED:DEFAULT:false retractHarnessTurnOutput/10::REQUIRED:DEFAULT:false
                 recordHarnessEvents/6::REQUIRED:DEFAULT:false cancelUnadmittedTurn/4::REQUIRED:DEFAULT:false cancelBeforeAdmission/4::REQUIRED:DEFAULT:false
                 failTurn/6::REQUIRED:DEFAULT:false failWorktreeInitialTurns/3::REQUIRED:DEFAULT:false failRecoveryBlockedTurn/5::REQUIRED:DEFAULT:false
@@ -229,7 +229,8 @@ class ManagedStoreDecompositionTest {
             for (var field : arm.getDeclaredFields()) {
                 assertThat(Modifier.isFinal(field.getModifiers())).as(field.toString()).isTrue();
                 assertThat(field.getType()).isIn(AgentSessionAdmissions.class, AgentSessionCommands.class,
-                        AgentSessionQueries.class, AgentEventJournal.class);
+                        AgentSessionQueries.class, AgentEventJournal.class, AgentMessageProjection.class,
+                        AgentTurnExecution.class, AgentTurnHandOff.class);
             }
         }
         assertThat(entryPopulation(readArm)).containsExactlyInAnyOrderElementsOf(List.of(
@@ -244,7 +245,10 @@ class ManagedStoreDecompositionTest {
                 "hasExecutionRegistryFacts/2:-", "sessionsWithExecutionRegistryFacts/2:-", "listTurns/5:-",
                 "findTurnSummary/3:-", "findLastVisibleStatusBeforeDelete/2:-", "requireSession/2:-",
                 "findEvents/4:-", "findEventTails/1:-", "findLatestEnvironmentEvents/2:-",
-                "findControlEvents/3:-", "findTranscriptEvents/4:-"));
+                "findControlEvents/3:-", "findTranscriptEvents/4:-", "findMessageCoveredSequences/2:-",
+                "findReplayWindow/2:-", "findReplayFloorTargets/1:-", "findMaterializationTargets/1:-",
+                "findDispatchable/2:-", "findRuntimeRecoveryParked/2:-", "findPullHeldCancels/2:-",
+                "hasDueHarnessRecoveryParked/1:-", "findHarnessRecoveryParked/3:-"));
         assertThat(entryPopulation(superclass)).containsExactlyInAnyOrderElementsOf(List.of(
                 "insertSessionCommand/10::REQUIRED:DEFAULT:false",
                 "insertSessionCommand/11::REQUIRED:DEFAULT:false",

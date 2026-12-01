@@ -89,11 +89,16 @@ public class JdbcWorkspaceExecutionStore
         }
     }
 
+    boolean externalSession(SessionRecord session) {
+        return (WorkspaceToolProfiles.isExternal(session.toolProfile())
+                || WorkspaceToolProfiles.isPublicShell(session.toolProfile())) && isExternal(session.workspace());
+    }
+
     public void authorize(SessionRecord session) {
         requireExternalExecution(session.workspace());
         authorizePassiveAttachment(session);
         if (storageGuard != null
-                && !(WorkspaceToolProfiles.isExternal(session.toolProfile()) && isExternal(session.workspace()))) {
+                && !externalSession(session)) {
             storageGuard.verify(session.workspace());
         }
     }
@@ -106,7 +111,7 @@ public class JdbcWorkspaceExecutionStore
         }
         authorizePassiveAttachment(session, authority);
         if (storageGuard != null
-                && !(WorkspaceToolProfiles.isExternal(session.toolProfile()) && isExternal(session.workspace()))) {
+                && !externalSession(session)) {
             storageGuard.verify(session.workspace());
         }
     }
@@ -117,7 +122,7 @@ public class JdbcWorkspaceExecutionStore
         }
         authorizePassiveAttachment(session, null, true);
         if (storageGuard != null
-                && !(WorkspaceToolProfiles.isExternal(session.toolProfile()) && isExternal(session.workspace()))) {
+                && !externalSession(session)) {
             storageGuard.verify(session.workspace());
         }
     }
@@ -128,7 +133,7 @@ public class JdbcWorkspaceExecutionStore
     // classify retryable-with-cause, structural refusals keep the terminal
     // verdict, and the shared acquire path (claim/assertHeld) is untouched.
     public void verifyMountForProbe(ContextBinding binding) {
-        if (storageGuard != null) {
+        if (storageGuard != null && !isExternal(binding)) {
             storageGuard.verifyProbe(binding);
         }
     }
@@ -189,7 +194,13 @@ public class JdbcWorkspaceExecutionStore
 
     public void authorizeExternal(SessionRecord session,
             RuntimeLifecycleAuthority authority) {
-        if (!isExternal(session.workspace()) || !WorkspaceToolProfiles.isExternal(session.toolProfile())) {
+        if (!externalSession(session)
+                || !WorkspaceToolProfiles.hasAgentIdentity(session.agentId(), session.agentDefinitionDigest())
+                || WorkspaceToolProfiles.isPublicShell(session.toolProfile()) && !"qwen-code".equals(session.agentId())) {
+            throw unavailable();
+        }
+        if (authority == null && WorkspaceToolProfiles.isPublicShell(session.toolProfile())
+                && (externalAdmission == null || !externalAdmission.externalExtensionsAllowed(session.workspace()))) {
             throw unavailable();
         }
         if (authority != null) {

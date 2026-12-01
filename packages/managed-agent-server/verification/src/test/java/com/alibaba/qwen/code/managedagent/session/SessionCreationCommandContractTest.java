@@ -64,6 +64,7 @@ class SessionCreationCommandContractTest {
         assertThat(command.worktree()).isNull();
         assertThat(command.modelConfig()).isNull();
         assertThat(command.memoryStoreId()).isNull();
+        assertThat(command.requestedToolProfile()).isNull();
         assertThat(SessionCreationCommand.builder().memoryStoreId("memory-store").build().memoryStoreId())
                 .isEqualTo("memory-store");
         assertThat(command.requestedToolProfile()).isNull();

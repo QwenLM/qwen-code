@@ -3684,6 +3684,8 @@ class ManagedAgentServerIntegrationTest {
     }
 
     private void legacyState(String tenant, String sessionId) {
+        jdbc.update("UPDATE ma_session SET owner_only = 0 WHERE tenant_id = ? AND session_id = ?"
+                + " AND memory_store_id IS NULL", tenant, sessionId);
         jdbc.update("DELETE FROM ma_session_principal WHERE tenant_id = ? AND session_id = ?", tenant, sessionId);
         jdbc.update("UPDATE ma_request_receipt SET actor_id = NULL WHERE tenant_id = ? AND session_id = ?"
                 + " AND namespace = 'SESSION_COMMAND' AND operation = 'CREATE_SESSION'", tenant, sessionId);

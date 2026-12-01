@@ -18,8 +18,11 @@ final class AgentTurnDispatch {
             + " AND t.harness_event_epoch IS NOT NULL"
             + " AND (t.dispatch_lease_until IS NULL OR t.dispatch_lease_until < ?)"
             + " AND (t.retry_after IS NULL OR t.retry_after <= ?)";
-    private static final String OBSERVABLE_PLACEMENT = "(s.harness_placement_epoch = 0"
-            + " OR (s.harness_owner_boot_id = s.harness_boot_id AND s.harness_placement_state IN ('ACTIVE', 'QUIESCING')))";
+    private static final String OBSERVABLE_PLACEMENT = "(m.harness_placement_epoch = 0"
+            + " OR (m.harness_owner_boot_id = m.harness_boot_id AND m.harness_placement_state IN ('ACTIVE', 'QUIESCING')))";
+    private static final String OBSERVABLE_PULL_HOLDER = "m.is_harness_pull_held = 1"
+            + " AND m.harness_instance_id IS NOT NULL AND m.harness_owner_boot_id = m.harness_boot_id"
+            + " AND " + JdbcHarnessPlacementStore.HOLDER_LIVE + " = 1";
 
     private final AgentStoreRows storeRows;
     private final JdbcTemplate jdbc;
@@ -55,18 +58,16 @@ final class AgentTurnDispatch {
     }
 
     List<HarnessObservationTarget> findHarnessRecoveryParked(long now, List<String> bootIds, int limit) {
-        if (bootIds.isEmpty()) {
-            return List.of();
-        }
+        String directBoots = bootIds.isEmpty() ? "" : "m.is_harness_pull_held = 0 AND m.harness_boot_id IN ("
+                + String.join(", ", Collections.nCopies(bootIds.size(), "?")) + ") OR ";
         var args = new ArrayList<Object>(List.of(AgentStateStore.HARNESS_RECOVERY_BLOCKED, now, now));
         args.addAll(bootIds);
         args.add(limit);
-        String boots = String.join(", ", Collections.nCopies(bootIds.size(), "?"));
         return jdbc.query("SELECT t.tenant_id, t.session_id, t.turn_id,"
-                        + " s.harness_boot_id, t.harness_event_epoch, s.harness_placement_epoch FROM ma_turn t"
-                        + " JOIN ma_session s ON s.tenant_id = t.tenant_id AND s.session_id = t.session_id"
+                        + " m.harness_boot_id, t.harness_event_epoch, m.harness_placement_epoch FROM ma_turn t"
+                        + " JOIN ma_session m ON m.tenant_id = t.tenant_id AND m.session_id = t.session_id"
                         + " WHERE " + DUE_HARNESS_PARK
-                        + " AND s.harness_boot_id IN (" + boots + ") AND " + OBSERVABLE_PLACEMENT
+                        + " AND (" + directBoots + OBSERVABLE_PULL_HOLDER + ") AND " + OBSERVABLE_PLACEMENT
                         + " AND NOT EXISTS (SELECT 1 FROM ma_session_worktree w WHERE w.tenant_id = t.tenant_id"
                         + " AND w.session_id = t.session_id AND w.state <> 'READY')"
                         + " ORDER BY t.retry_after ASC, t.gmt_modified ASC LIMIT ?",
@@ -94,9 +95,10 @@ final class AgentTurnDispatch {
         String observationFence = " AND (status = 'CANCELLING' OR error_code IS NULL OR error_code <> ?)";
         if (observation != null) {
             // Lock Session before Turn so boot and placement are checked with the lease.
-            if (jdbc.query("SELECT 1 FROM ma_session s WHERE s.tenant_id = ? AND s.session_id = ?"
-                            + " AND s.session_kind = 'PUBLIC' AND s.harness_boot_id = ?"
-                            + " AND s.harness_placement_epoch = ? AND " + OBSERVABLE_PLACEMENT + " FOR UPDATE",
+            if (jdbc.query("SELECT 1 FROM ma_session m WHERE m.tenant_id = ? AND m.session_id = ?"
+                            + " AND m.session_kind = 'PUBLIC' AND m.harness_boot_id = ?"
+                            + " AND m.harness_placement_epoch = ? AND " + OBSERVABLE_PLACEMENT
+                            + " AND (m.is_harness_pull_held = 0 OR " + OBSERVABLE_PULL_HOLDER + ") FOR UPDATE",
                     (row, index) -> 1, tenantId, sessionId,
                     observation.bootId(), observation.placementEpoch()).isEmpty()) {
                 return Optional.empty();

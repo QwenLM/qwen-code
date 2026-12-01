@@ -466,18 +466,17 @@ final class AgentSessionCommands {
         }
         // Cross-Session reuse of a tenant-global key, matching the service
         // pre-read so the answer never depends on receipt visibility.
+        SessionRecord recorded = storeRows.requireSession(tenantId, command.sessionId());
+        ManagedWorkspaceRegistry.requireSessionVisibility(recorded, actorId, workspaces);
+        if (recorded.workspace() == null) {
+            requireWriteAuthority(tenantId, recorded.sessionId(), principal, actorId);
+        }
         if (requested.workspace() == null) {
-            // Unbound Sessions are private: the recorded Session's authority
-            // hides a foreign key (404); the owner's collision falls through.
-            // R3-7: a bound recorded Session must 404, not leak the key.
-            if (storeRows.findSession(tenantId, command.sessionId()).map(recorded -> recorded.workspace() != null).orElse(false)) {
+            // An unbound caller must never learn of a Workspace receipt.
+            if (recorded.workspace() != null) {
                 throw new ManagedAgentException(404, "session_not_found", "The Session was not found.");
             }
-            requireWriteAuthority(tenantId, command.sessionId(), principal, actorId);
-        } else if (!workspaces.createdSession(tenantId, actorId,
-                requested.sessionId())) {
-            // Bound Workspace Sessions gate on the caller's own requested
-            // Session, never the recorded Session's grant.
+        } else if (!workspaces.createdSession(tenantId, actorId, requested.sessionId())) {
             throw new ManagedAgentException(409, "workspace_unavailable",
                     "Hosted Workspace execution is not available.");
         }
@@ -731,8 +730,11 @@ final class AgentSessionCommands {
 
     Admission replayCommand(String tenantId, String operation,
             String idempotencyKey, String requestDigest) {
-        ManagedReceipts.Receipt command = ManagedReceipts.command(jdbc,
-                tenantId, operation, idempotencyKey, false);
+        return replayCommand(ManagedReceipts.command(jdbc, tenantId, operation, idempotencyKey, false),
+                requestDigest);
+    }
+
+    Admission replayCommand(ManagedReceipts.Receipt command, String requestDigest) {
         if (command == null) {
             throw new ManagedAgentException(409,
                     "idempotency_conflict",

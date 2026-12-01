@@ -1833,9 +1833,12 @@ public final class JdbcRuntimeBindingRepository
                         + "AND (storage_id IS NULL "
                         + "OR CAST(storage_id AS BINARY(2048)) = CAST(? AS BINARY(2048)) "
                         + "OR CAST(workspace_id AS BINARY(2048)) = CAST(? AS BINARY(2048)) "
-                        // Independent external storage can have the same mount path inside separate workers.
+                        // Worker-local mount paths may match on independent external storage.
                         + "OR (CAST(canonical_cwd AS BINARY(2048)) = CAST(? AS BINARY(2048)) AND NOT EXISTS ("
-                        + "SELECT 1 FROM ma_storage prior JOIN ma_storage candidate ON candidate.tenant_id = prior.tenant_id "
+                        + "SELECT 1 FROM ma_storage target_storage WHERE target_storage.tenant_id = b.tenant_id "
+                        + "AND target_storage.storage_id = ? "
+                        + "AND target_storage.storage_kind = 'EPHEMERAL' AND target_storage.registration_state = 'REGISTERED') "
+                        + "AND NOT EXISTS (SELECT 1 FROM ma_storage prior JOIN ma_storage candidate ON candidate.tenant_id = prior.tenant_id "
                         + "WHERE CAST(b.provisioner_kind AS BINARY(2048)) = CAST(? AS BINARY(2048)) AND prior.tenant_id = b.tenant_id "
                         + "AND prior.storage_id = b.storage_id AND prior.storage_id = b.workspace_id AND candidate.storage_id = ? "
                         + "AND prior.storage_kind = 'EXTERNAL' AND candidate.storage_kind = 'EXTERNAL' "
@@ -1847,8 +1850,10 @@ public final class JdbcRuntimeBindingRepository
             JdbcRepositorySupport.setIdentity(statement, 4, request.getStorageId());
             JdbcRepositorySupport.setIdentity(statement, 5, scope.getWorkspaceId());
             JdbcRepositorySupport.setIdentity(statement, 6, scope.getCanonicalCwd());
-            JdbcRepositorySupport.setIdentity(statement, 7, RuntimeProviderKinds.EXTERNAL_WORKSPACE);
-            JdbcRepositorySupport.setIdentity(statement, 8, externalAlias);
+            JdbcRepositorySupport.setIdentity(statement, 7,
+                    WorkspaceExecutionProfile.isExternalWorkspaceExecutionRequest(request) ? request.getStorageId() : null);
+            JdbcRepositorySupport.setIdentity(statement, 8, RuntimeProviderKinds.EXTERNAL_WORKSPACE);
+            JdbcRepositorySupport.setIdentity(statement, 9, externalAlias);
             try (ResultSet result = statement.executeQuery()) {
                 if (result.next()) {
                     throw new RuntimeBrokerException(409, "runtime_placement_recovery_required",

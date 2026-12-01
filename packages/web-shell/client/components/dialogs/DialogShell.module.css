@@ -44,22 +44,39 @@
   --dialog-overlay: rgba(10, 10, 11, 0.32);
 }
 
+/* The inset reserves the software keyboard, which on iOS overlays the
+   layout viewport without resizing it; the app root syncs the variable to
+   the portal root. With no occlusion it is 0 and the caps are unchanged. */
 .viewportPanel {
-  max-height: min(80vh, calc(100vh - 48px));
+  max-height: min(
+    80vh,
+    calc(100vh - 48px - var(--web-shell-visual-viewport-inset-bottom, 0px))
+  );
 }
 
 .viewportPanel[data-fullscreen] {
-  height: calc(100vh - 32px);
-  max-height: calc(100vh - 32px);
+  height: calc(
+    100vh - 32px - var(--web-shell-visual-viewport-inset-bottom, 0px)
+  );
+  max-height: calc(
+    100vh - 32px - var(--web-shell-visual-viewport-inset-bottom, 0px)
+  );
 }
 
 @supports (height: 100dvh) {
   .viewportPanel {
-    max-height: min(80dvh, calc(100dvh - 48px));
+    max-height: min(
+      80dvh,
+      calc(100dvh - 48px - var(--web-shell-visual-viewport-inset-bottom, 0px))
+    );
   }
 
   .viewportPanel[data-fullscreen] {
-    height: calc(100dvh - 32px);
-    max-height: calc(100dvh - 32px);
+    height: calc(
+      100dvh - 32px - var(--web-shell-visual-viewport-inset-bottom, 0px)
+    );
+    max-height: calc(
+      100dvh - 32px - var(--web-shell-visual-viewport-inset-bottom, 0px)
+    );
   }
 }

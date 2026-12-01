@@ -1455,7 +1455,7 @@ class ManagedActionsTest {
                 + " WHERE tenant_id = ? AND session_id = ?"
                 + " AND namespace = 'SESSION_COMMAND'"
                 + " AND operation = 'CREATE_SESSION'", tenant, anonymous);
-        jdbc.update("UPDATE ma_session SET creator_actor_key = NULL,"
+        jdbc.update("UPDATE ma_session SET owner_only = 0, creator_actor_key = NULL,"
                 + " owner_actor_key = NULL WHERE tenant_id = ?"
                 + " AND session_id = ?", tenant, anonymous);
         ActionJournal open = action(tenant, anonymous,
@@ -1471,10 +1471,7 @@ class ManagedActionsTest {
         String owned = hostedSession(tenant, "owner");
         ActionJournal journal = action(tenant, owned,
                 System.currentTimeMillis(), 9007199254740991L);
-        // The ownership row is the sole authority, so the action surface
-        // answers a foreign or anonymous caller exactly as the by-id read
-        // does — 404 — while the row-less arm above keeps the store's own
-        // 403 for a genuinely recorded creator.
+        // Action responses inherit the private Session's read boundary.
         mvc.perform(auth(post(path(owned, journal.id) + "/responses"),
                 tenant, "other")
                         .header("Idempotency-Key", "foreign-answer")
@@ -1589,9 +1586,7 @@ class ManagedActionsTest {
                 com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs.receiptScopeRef(tenant, "owner"), "owner", key,
                 com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(key), "sha256:test",
                 "owner", session, System.currentTimeMillis(), System.currentTimeMillis());
-        // 分支补充：该 fixture 建模的是 ownership 特性之前的历史 Session，
-        // 需清掉 create 时写入的 owner_actor_key（列已随 main de-hash 为 VARCHAR，直接用 String）。
-        jdbc.update("UPDATE ma_session SET creator_actor_key=?, owner_actor_key=NULL"
+        jdbc.update("UPDATE ma_session SET owner_only=0, creator_actor_key=?, owner_actor_key=NULL"
                 + " WHERE tenant_id=? AND session_id=?",
                 "owner", tenant, session);
         return session;

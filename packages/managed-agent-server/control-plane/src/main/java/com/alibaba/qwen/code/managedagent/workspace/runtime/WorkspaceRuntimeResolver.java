@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
@@ -42,6 +43,7 @@ public final class WorkspaceRuntimeResolver {
     private final boolean local;
     private final boolean measuredTools;
     private final boolean webTerminal;
+    private final boolean externalExecutionConfigured;
     private final ManagedAgentSettings.ManagedExtensions managedExtensions;
     // Optional: when wired, the capability hint also requires the Session's
     // recorded binding to already carry the terminal digest, so it never
@@ -69,6 +71,7 @@ public final class WorkspaceRuntimeResolver {
         this.ssh = ssh;
         this.externalRegistrations = externalRegistrations;
         this.managedExtensions = properties.getManagedExtensions();
+        this.externalExecutionConfigured = properties.isExternalWorkspaceExecutionConfigured();
         this.measuredTools = properties.getRuntimeBroker().isToolMeasurements();
         this.webTerminal = properties.getRuntimeBroker().isWebTerminal();
         if (managedExtensions.isEnabled() && !properties.getExtensions().isEnabled()) {
@@ -139,9 +142,9 @@ public final class WorkspaceRuntimeResolver {
         SessionRecord session = sessions.findSessionById(sessionId)
                 .orElseThrow(WorkspaceExecutionStore::unavailable);
         if (authority.isExternal(session.workspace())) {
-            if (hook || managedExtensions.isEnabled() || externalRegistrations == null
-                    || !java.util.Set.of("session", "workspace")
-                            .contains(boundSessionIsolationClass)) {
+            boolean executable = WorkspaceToolProfiles.isPublicShell(session.toolProfile());
+            if (executable && !externalExecutionConfigured || hook && !executable
+                    || externalRegistrations == null || !Set.of("session", "workspace").contains(boundSessionIsolationClass)) {
                 throw WorkspaceExecutionStore.unavailable();
             }
             authority.authorizeExternal(session, lifecycle);
@@ -153,7 +156,8 @@ public final class WorkspaceRuntimeResolver {
             }
             return new Resolved(saved, new RuntimeScope(session.tenantId(), saved.getWorkspaceId(),
                     Long.toString(saved.getWorkspaceGeneration()), registered.mountRoot(),
-                    externalDigest(session.toolProfile()),
+                    executable ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                            : externalDigest(session.toolProfile()),
                     externalIsolationClass(registered))
                     .withLifecycleAuthority(lifecycle));
         }
@@ -410,19 +414,18 @@ public final class WorkspaceRuntimeResolver {
     /** 共享 external Workspace 没有 owning Session，只校验原注册和 scope 连续性。 */
     public void requireExternalWorkspaceCurrent(
             RuntimeScope scope, String storageId) {
+        boolean executable = externalExecutionConfigured && ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                .equals(scope.getCapabilityDigest());
         if (externalRegistrations == null
                 || !scope.getWorkspaceId().equals(storageId)
-                // The Shell profile is Session-isolated by construction: a
-                // shared placement has no owning Session to pin its profile,
-                // so it stays on the files capability.
-                || !WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
+                || !executable && !WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
                 || !"workspace".equals(scope.getIsolationClass())) {
             throw WorkspaceExecutionStore.unavailable();
         }
         var registered = externalRegistrations.find(
                         scope.getTenantId(), storageId)
                 .orElseThrow(WorkspaceExecutionStore::unavailable);
-        if (registered.ephemeral()
+        if (registered.ephemeral() && (!executable || !scope.getTenantId().equals(registered.ephemeralTenantId()))
                 || !storageId.equals(registered.tenantWorkspaceId())
                 || !"workspace".equals(externalIsolationClass(registered))
                 || !scope.getCanonicalCwd().equals(registered.mountRoot())) {

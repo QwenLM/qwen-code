@@ -1759,6 +1759,13 @@ class ManagedAgentApiContractTest {
         exchange(drift, "queryWebShellSessionSkills", 401,
                 post(WEB_SHELL + "/session-skills/query").header(TENANT, workspaceTenant),
                 "{\"sessionId\":\"" + webBoundId + "\"}");
+        String sessionSkillsPath = "/v1/agents/sessions/{id}/skills";
+        exchange(drift, "getSessionSkills", 200,
+                get(sessionSkillsPath, publicBoundId).header(TENANT, workspaceTenant).principal(actor), null);
+        exchange(drift, "getSessionSkills", 401,
+                get(sessionSkillsPath, publicBoundId).header(TENANT, workspaceTenant), null);
+        exchange(drift, "getSessionSkills", 404,
+                get(sessionSkillsPath, publicBoundId).header(TENANT, tenant).principal(actor(tenant)), null);
         exchange(drift, "queryWebShellSessionModels", 401,
                 post(WEB_SHELL + "/session-models/query").header(TENANT, workspaceTenant),
                 "{\"sessionId\":\"" + webBoundId + "\"}");
@@ -4297,6 +4304,8 @@ class ManagedAgentApiContractTest {
     // after the create so the anonymous arms keep exercising the legacy
     // tenant-wide authority instead of the new owner-only one.
     private void legacyState(String tenant, String sessionId) {
+        jdbc.update("UPDATE ma_session SET owner_only = 0 WHERE tenant_id = ? AND session_id = ?"
+                + " AND memory_store_id IS NULL", tenant, sessionId);
         jdbc.update("DELETE FROM ma_session_principal WHERE tenant_id = ? AND session_id = ?", tenant, sessionId);
         jdbc.update("UPDATE ma_request_receipt SET actor_id = NULL WHERE tenant_id = ? AND session_id = ?"
                 + " AND namespace = 'SESSION_COMMAND' AND operation = 'CREATE_SESSION'", tenant, sessionId);

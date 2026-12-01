@@ -1578,6 +1578,7 @@ class HarnessCoordinatorTest {
         } finally {
             coordinator.close();
         }
+        verify(harness).pullHolderBoot("tenant", "session");
         verify(harness).observeStream("tenant", "session", "boot", 1, "epoch");
         verify(harness).isAvailable();
         verify(harness).observationBootIds();

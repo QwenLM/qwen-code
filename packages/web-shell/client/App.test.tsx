@@ -89,7 +89,10 @@ import type { ArtifactPanel } from './components/artifacts/ArtifactPanel';
 import type { WebShellSettingsOptions } from './settings';
 import type { WebShellModelManagementOptions } from './modelManagement';
 import type { WebShellModelPickerOptions } from './model-picker';
-import { DEFAULT_SESSION_ACTION_ITEMS } from './components/sidebar/WebShellSidebar';
+import {
+  DEFAULT_SESSION_ACTION_ITEMS,
+  type WebShellSidebarPrimaryNavItem,
+} from './components/sidebar/WebShellSidebar';
 import type { Message } from './adapters/types';
 import type {
   TurnOutputFileChange,
@@ -2236,6 +2239,8 @@ vi.mock('./components/sidebar/WebShellSidebar', async (importOriginal) => {
       onThemeChange?: (theme: 'light' | 'dark') => void;
       showSessionSourceSwitch?: boolean;
       showLive?: boolean;
+      primaryNav?: { items?: readonly string[] };
+      layout?: 'single' | 'rail';
       projectFeaturesEnabled?: boolean;
       canOpenSessionsOverview?: boolean;
       canOpenSplitView?: boolean;
@@ -2258,6 +2263,10 @@ vi.mock('./components/sidebar/WebShellSidebar', async (importOriginal) => {
             props.showSessionSourceSwitch,
           ),
           'data-show-live': String(props.showLive),
+          'data-primary-nav-items': JSON.stringify(
+            props.primaryNav?.items ?? [],
+          ),
+          'data-sidebar-layout': props.layout,
           'data-project-features-enabled': String(props.projectFeaturesEnabled),
           'data-has-open-agents': String(Boolean(props.onOpenAgents)),
           'data-has-git-diff': String(Boolean(props.onOpenGitDiff)),
@@ -54579,9 +54588,117 @@ describe('App session callbacks', () => {
   });
 
   it.each([
-    ['fast-model selection', ['open-fast-model', 'model-select']],
-    ['settings language change', ['change-language-workspace']],
+    [
+      'an active turn',
+      () => {
+        testState.sessionHasActivePrompt = true;
+      },
+    ],
+    [
+      'a streaming turn',
+      () => {
+        testState.streamingState = 'responding';
+      },
+    ],
+    [
+      'a Goal',
+      () => {
+        mockConnection.goalState = activeGoalSnapshot('keep working');
+      },
+    ],
   ])(
+    'applies a settings UI language change during %s',
+    async (_label, setup) => {
+      const onToast = vi.fn();
+      const onLanguageResolved = vi.fn();
+      setup();
+      const { container } = renderApp({ onToast, onLanguageResolved });
+      await flush();
+      testState.prompt = '/settings';
+      await clickSubmit(container);
+      await flush();
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="change-language-workspace"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(mockWorkspaceActions.setUiLanguage).toHaveBeenCalledWith(
+        'en',
+        'workspace',
+        expect.any(String),
+      );
+      // The switch has to reach the interface, not just the write: the
+      // optimistic apply is what the user sees while the turn keeps running.
+      expect(onLanguageResolved).toHaveBeenCalledWith('en');
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(onToast).not.toHaveBeenCalledWith('error', expect.anything());
+    },
+  );
+
+  it.each([
+    [
+      'an active turn',
+      () => {
+        testState.sessionHasActivePrompt = true;
+      },
+      "The output language can't be changed while the session is busy. Try again when it's idle.",
+    ],
+    [
+      'a streaming turn',
+      () => {
+        testState.streamingState = 'responding';
+      },
+      "The output language can't be changed while the session is busy. Try again when it's idle.",
+    ],
+    [
+      'a Goal',
+      () => {
+        mockConnection.goalState = activeGoalSnapshot('keep working');
+      },
+      "The output language can't be changed while a Goal owns this session or its state is still loading.",
+    ],
+    [
+      'a hydrating Goal state',
+      () => {
+        mockConnection.goalState = undefined;
+      },
+      "The output language can't be changed while a Goal owns this session or its state is still loading.",
+    ],
+  ])(
+    'rejects a settings output language change during %s without a slash-command error',
+    async (_label, setup, expectedToast) => {
+      const onToast = vi.fn();
+      setup();
+      const { container } = renderApp({ onToast });
+      await flush();
+      testState.prompt = '/settings';
+      await clickSubmit(container);
+      await flush();
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="change-output-language"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      await flush();
+
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(onToast.mock.calls.filter(([level]) => level === 'error')).toEqual(
+        [['error', expectedToast]],
+      );
+    },
+  );
+
+  it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
     'shows the Goal-specific rejection for a blocked %s',
     async (_label, actions) => {
       const onToast = vi.fn();
@@ -54609,10 +54726,7 @@ describe('App session callbacks', () => {
     },
   );
 
-  it.each([
-    ['fast-model selection', ['open-fast-model', 'model-select']],
-    ['settings language change', ['change-language-workspace']],
-  ])(
+  it.each([['fast-model selection', ['open-fast-model', 'model-select']]])(
     'blocks %s before the first stream event reaches the client',
     async (_label, actions) => {
       const onToast = vi.fn();
@@ -63530,6 +63644,86 @@ describe('settings-derived theme and language (#11955)', () => {
     expect(mockWorkspaceActions.setUiLanguage).toHaveBeenCalledTimes(1);
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
     expect(onLanguageResolved).not.toHaveBeenCalled();
+  });
+});
+
+describe('Web Shell sidebar entry settings', () => {
+  const allEntries: readonly WebShellSidebarPrimaryNavItem[] = [
+    'newTask',
+    'prWatches',
+    'goals',
+    'artifacts',
+    'channels',
+  ];
+
+  const sidebarSetting = (
+    key: string,
+    effective: boolean,
+  ): DaemonSettingDescriptor => ({
+    key,
+    type: 'boolean',
+    label: key,
+    category: 'UI',
+    requiresRestart: false,
+    default: true,
+    values: { effective },
+  });
+
+  const sidebar = (container: HTMLElement) =>
+    container.querySelector('[data-testid="sidebar"]')!;
+
+  const navItems = (container: HTMLElement) =>
+    JSON.parse(sidebar(container).getAttribute('data-primary-nav-items')!);
+
+  const renderWithEntries = async (
+    items: readonly WebShellSidebarPrimaryNavItem[],
+  ) => {
+    const rendered = renderApp({ sidebar: { primaryNav: { items } } });
+    await flush();
+    return rendered;
+  };
+
+  it('keeps every entry while the switches are unset', async () => {
+    const { container } = await renderWithEntries(allEntries);
+    expect(navItems(container)).toEqual(allEntries);
+  });
+
+  it.each([
+    ['ui.sidebar.showPrWatches', 'prWatches'],
+    ['ui.sidebar.showGoals', 'goals'],
+    ['ui.sidebar.showArtifacts', 'artifacts'],
+  ])('hides only the entry that %s turns off', async (key, item) => {
+    testState.settings = [sidebarSetting(key, false)];
+    const { container } = await renderWithEntries(allEntries);
+    expect(navItems(container)).toEqual(
+      allEntries.filter((entry) => entry !== item),
+    );
+  });
+
+  it('keeps every entry when the switches are explicitly on', async () => {
+    testState.settings = [
+      sidebarSetting('ui.sidebar.showPrWatches', true),
+      sidebarSetting('ui.sidebar.showGoals', true),
+      sidebarSetting('ui.sidebar.showArtifacts', true),
+    ];
+    const { container } = await renderWithEntries(allEntries);
+    expect(navItems(container)).toEqual(allEntries);
+  });
+
+  it('drops the rail when the settings hide its only entry', async () => {
+    testState.settings = [sidebarSetting('ui.sidebar.showGoals', false)];
+    const { container } = await renderWithEntries(['goals']);
+    expect(navItems(container)).toEqual([]);
+    expect(sidebar(container).getAttribute('data-sidebar-layout')).toBe(
+      'single',
+    );
+  });
+
+  it('keeps the rail while its only entry is shown', async () => {
+    testState.settings = [sidebarSetting('ui.sidebar.showGoals', true)];
+    const { container } = await renderWithEntries(['goals']);
+    expect(navItems(container)).toEqual(['goals']);
+    expect(sidebar(container).getAttribute('data-sidebar-layout')).toBe('rail');
   });
 });
 

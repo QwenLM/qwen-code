@@ -353,28 +353,23 @@ jobs:
         startsWith(github.event.review.body, '@qwen-code /review')))
     # Runner routing for the write-permission gate. This job loads CI_BOT_PAT
     # but runs no agent, checks out nothing, and processes no untrusted PR
-    # content — it only reads event metadata and calls one read API — so it is
-    # safe on the persistent ECS pool whenever the trigger cannot carry fork
-    # code into it:
-    # - PR-payload events (pull_request_target / pull_request_review /
-    #   pull_request_review_comment) keep the canonical same-repo guard: a fork
-    #   head stays on hosted (ephemeral), an in-repo head uses ECS.
-    # - issue_comment (/review, /resolve) and workflow_dispatch carry no
-    #   github.event.pull_request payload at all, so the same-repo guard alone
-    #   fell through to ubuntu-latest for EVERY command — the gate then sat in
-    #   the hosted queue for hours (PR #15286: 3h10m for a 4-second job) while
-    #   the ECS pool was idle. Route them to ECS like qwen-autofix.yml's
-    #   route/review-scan, which apply the same "no PR payload → no fork code →
-    #   persistent pool" rule to their API-only steps (review-scan there loads
-    #   CI_DEV_BOT_PAT; route only the read-only github.token).
-    # The job IS the write-permission check, so it cannot route on its own
-    # output; downstream jobs already route on the repository guard alone.
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && ((github.event.pull_request && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == ''issue_comment'' || github.event_name == ''workflow_dispatch'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    # content — it only reads event metadata and calls read APIs with GH_HOST +
+    # private GH_CONFIG_DIR pinning — so it is safe on the persistent ECS pool:
+    # - pull_request_target routes same-repo heads and API-verified
+    #   write-access fork heads (needs.precheck-pr.outputs.verified_write_permission
+    #   == 'true') to ECS; unverified fork heads stay on hosted.
+    # - Command/review triggers (issue_comment, pull_request_review,
+    #   pull_request_review_comment, workflow_dispatch) route to ECS like
+    #   qwen-autofix.yml's route/review-scan so `/review` comments never sit in
+    #   the hosted queue; this job itself then computes verified_write_permission
+    #   for the PR author via the collaborators permission API.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && ((github.event.pull_request && (github.event.pull_request.head.repo.full_name == github.repository || needs.precheck-pr.outputs.verified_write_permission == ''true'')) || github.event_name == ''issue_comment'' || github.event_name == ''pull_request_review'' || github.event_name == ''pull_request_review_comment'' || github.event_name == ''workflow_dispatch'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     permissions:
       contents: 'read'
     outputs:
       should_review: '${{ steps.principal_permission.outputs.should_review }}'
+      verified_write_permission: '${{ steps.principal_permission.outputs.verified_write_permission }}'
     steps:
       - name: 'Check principal write permission'
         id: 'principal_permission'
@@ -383,7 +378,7 @@ jobs:
           # permission requires write/maintain/admin access, which the
           # GITHUB_TOKEN with contents:read does not have. Safe here — this job
           # runs no agent, checks out nothing, and processes no untrusted PR
-          # content; it only reads event metadata and calls one read API.
+          # content; it only reads event metadata and calls read APIs.
           GH_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           EVENT_NAME: '${{ github.event_name }}'
           PR_ACTION: '${{ github.event.action }}'
@@ -391,6 +386,8 @@ jobs:
           REVIEW_USER: '${{ github.event.review.user.login }}'
           SENDER: '${{ github.event.sender.login }}'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
+          PRECHECK_VERIFIED_WRITE: '${{ needs.precheck-pr.outputs.verified_write_permission }}'
+          PR_AUTHOR: '${{ github.event.pull_request.user.login || github.event.issue.user.login }}'
         run: |-
           set -euo pipefail
           # Harden gh against the pool's shared, writable HOME config. This
@@ -421,6 +418,11 @@ jobs:
               else
                 echo "Automatic PR review allowed for PR #${PR_NUMBER} after same-repo/precheck gate." >> "$GITHUB_STEP_SUMMARY"
                 echo "should_review=true" >> "$GITHUB_OUTPUT"
+                if [ "${PRECHECK_VERIFIED_WRITE:-}" = "true" ]; then
+                  echo "verified_write_permission=true" >> "$GITHUB_OUTPUT"
+                else
+                  echo "verified_write_permission=false" >> "$GITHUB_OUTPUT"
+                fi
                 exit 0
               fi
               ;;
@@ -440,6 +442,7 @@ jobs:
           if [ -z "$principal" ]; then
             echo "No principal resolved for ${EVENT_NAME}; denying." >> "$GITHUB_STEP_SUMMARY"
             echo "should_review=false" >> "$GITHUB_OUTPUT"
+            echo "verified_write_permission=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # Fail closed: any API error or non-write permission denies the run.
@@ -468,11 +471,14 @@ jobs:
             echo "::error::Permission API call failed for ${principal}: ${api_error}"
             echo "Failed to check permission for ${principal} (API error: ${api_error}); denying." >> "$GITHUB_STEP_SUMMARY"
             echo "should_review=false" >> "$GITHUB_OUTPUT"
+            echo "verified_write_permission=false" >> "$GITHUB_OUTPUT"
             exit 0
           done
           rm -f "$api_error_file"
+          principal_can_write=false
           case "$permission" in
             admin|maintain|write)
+              principal_can_write=true
               echo "should_review=true" >> "$GITHUB_OUTPUT"
               ;;
             *)
@@ -480,6 +486,32 @@ jobs:
               echo "should_review=false" >> "$GITHUB_OUTPUT"
               ;;
           esac
+          # Resolve PR author's API-verified write permission separately from
+          # should_review so review_requested / comment triggers by a maintainer
+          # on an external fork never promote the fork author's trust level.
+          verified_write_permission=false
+          if [ "$EVENT_NAME" = "pull_request_target" ]; then
+            if [ "${PRECHECK_VERIFIED_WRITE:-}" = "true" ]; then
+              verified_write_permission=true
+            fi
+          elif [ "$principal_can_write" = "true" ] && [ -n "${PR_AUTHOR:-}" ]; then
+            case "$EVENT_NAME" in
+              issue_comment|pull_request_review|pull_request_review_comment)
+                if [ "$PR_AUTHOR" = "$principal" ]; then
+                  verified_write_permission=true
+                else
+                  author_perm="$(
+                    gh api "repos/${GITHUB_REPOSITORY}/collaborators/${PR_AUTHOR}/permission" \
+                      --jq '.permission' 2>/dev/null || true
+                  )"
+                  case "$author_perm" in
+                    admin|maintain|write) verified_write_permission=true ;;
+                  esac
+                fi
+                ;;
+            esac
+          fi
+          echo "verified_write_permission=$verified_write_permission" >> "$GITHUB_OUTPUT"
 
   review-pr:
     needs: ['review-config', 'delay-automatic-review', 'authorize']
@@ -535,12 +567,15 @@ jobs:
     timeout-minutes: '${{ fromJSON(vars.QWEN_REVIEW_JOB_TIMEOUT_MINUTES) }}'
     # The schedule switches the managed fleet to `ecs-review` at 17:00
     # Asia/Shanghai and back to CI at 05:00. Reviews queue while the pool
-    # is closed. Fork pull_request_target payloads route to the disposable
-    # hosted runner: `off` containment on the shared pool hands PR-controlled
-    # install/build scripts CI_BOT_PAT + the model key and persists plants
-    # for the next run. Comment/dispatch triggers keep the pool; the sandbox
+    # is closed. Untrusted fork pull_request_target payloads route to the
+    # disposable hosted runner: `off` containment on the shared pool hands
+    # PR-controlled install/build scripts CI_BOT_PAT + the model key and
+    # persists plants for the next run. Fork PRs whose author has API-verified
+    # write+ permission (needs.authorize.outputs.verified_write_permission ==
+    # 'true') carry the same trust level as in-repo branches and stay on
+    # ecs-review. Comment/dispatch triggers keep the pool; the sandbox
     # preflight below is their fail-closed backstop.
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request_target'' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(''["self-hosted", "linux", "x64", "ecs-review"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event_name != ''pull_request_target'' || github.event.pull_request.head.repo.full_name == github.repository || needs.authorize.outputs.verified_write_permission == ''true'')) && fromJSON(''["self-hosted", "linux", "x64", "ecs-review"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     permissions:
       contents: 'read'
       pull-requests: 'write'
@@ -943,7 +978,7 @@ jobs:
 
       - name: 'Setup Node.js for hosted review'
         # KEEP IN SYNC with review-pr.runs-on: every hosted shape needs this.
-        if: "steps.context.outputs.should_run == 'true' && (github.repository != 'QwenLM/qwen-code' || vars.MAINTAINER_ECS_RUNNER_DISABLED == 'true' || (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository))"
+        if: "steps.context.outputs.should_run == 'true' && (github.repository != 'QwenLM/qwen-code' || vars.MAINTAINER_ECS_RUNNER_DISABLED == 'true' || (github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name != github.repository && needs.authorize.outputs.verified_write_permission != 'true'))"
         uses: 'actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e' # v6.4.0
         with:
           node-version: '22.x'
@@ -1163,23 +1198,11 @@ jobs:
           scratch=$(mktemp -d "${RUNNER_TEMP:?}/qwen-review-scratch.XXXXXXXX")
           echo "dir=$scratch" >> "$GITHUB_OUTPUT"
 
-      # Decide the execution-sandbox policy from what this runner can actually
-      # do, and say so. `required` is the point — a review that cannot contain
-      # the PR's own install/build/test reports no evidence rather than running
-      # it with this step's GH_TOKEN and OPENAI_API_KEY — but `required` on a
-      # host that cannot satisfy it is not a security win, it is a review that
-      # fails its own install (a contained command that fails is a
-      # PR-attributed failure, and a refused prebuild leaves the tree bare for
-      # every agent, #10108). Measured on the `ecs-review` pool 2026-11-16: the
-      # daemon answers, and `ghcr.io/qwenlm/qwen-code:<version>` does not pull
-      # (TLS handshake timeout to the blob CDN). So: `required` when both halves
-      # hold, `off` — today's behaviour — with a warning and a summary line
-      # when they do not, and containment turns on by itself once the pool can
-      # pull the image. On the persistent pool that fail-open fallback is for
-      # SAME-REPO heads only: a fork head that still reaches the pool is
-      # refused when containment cannot be `required` (see the guard below).
-      # The image resolves through the repo's resolver first, so an
-      # unpublished tag cannot be charged to the PR under review.
+      # Container readiness probe; CI stays fail-closed on `tiered` and never
+      # falls back to `off`. Tier semantics, the force-hardware handoff on
+      # container outages, and the self-hosted fork refusal are documented in
+      # docs/design/2026-11-24-review-tiered-sandbox.md §3.7; the operator
+      # content-allowlist opt-in (§3.2) is left off in CI.
       - name: 'Resolve review sandbox'
         id: 'review_sandbox'
         if: "steps.context.outputs.should_run == 'true'"
@@ -1190,6 +1213,7 @@ jobs:
         env:
           SANDBOX_COMMAND: '/usr/bin/docker'
           HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}'
+          VERIFIED_WRITE_PERMISSION: '${{ needs.authorize.outputs.verified_write_permission }}'
           PR_NUMBER: '${{ steps.context.outputs.pr_number }}'
           GH_TOKEN: '${{ github.token }}'
           RUNNER_ENVIRONMENT: '${{ runner.environment }}'
@@ -1200,40 +1224,83 @@ jobs:
           if [ -z "${HEAD_REPO:-}" ] && [ -n "${PR_NUMBER:-}" ]; then
             HEAD_REPO="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.head.repo.full_name // ""' 2>/dev/null || true)"
           fi
-          policy='off'
+          policy='tiered'
+          container_ready='false'
+          force_hardware='1'
+          force_hardware_cause='container-unavailable'
           # A daemon round trip, not presence on PATH: a client with no
           # reachable daemon is the shape that then refuses every reviewed
           # command deep inside the prebuild (cli lib/sandboxed-exec.ts).
           if ! "${SANDBOX_COMMAND}" info > /dev/null 2>&1; then
-            echo "::warning::no container daemon answered '${SANDBOX_COMMAND} info' on this review runner; the PR's own install/build/test run unsandboxed for this review."
+            echo "::warning::no container daemon answered '${SANDBOX_COMMAND} info' on this review runner; keeping policy='tiered' with force_hardware=1 (container tier disabled, fail-closed without host fallback)."
           elif ! node .github/scripts/resolve-sandbox-image.mjs \
             "$(node -p "require('./package.json').config.sandboxImageUri")"; then
-            echo "::warning::the review sandbox image is not available on this runner; the PR's own install/build/test run unsandboxed for this review."
+            echo "::warning::the review sandbox image is not available on this runner; keeping policy='tiered' with force_hardware=1 (container tier disabled so unpinned tags are never used, fail-closed without host fallback)."
           else
-            policy='required'
+            container_ready='true'
+            # Respect an operator-set emergency FORCE_HARDWARE on the runner:
+            # the step env below overrides runner env, so clearing it here
+            # would silently disable the operator switch (round-8 deferred #7).
+            # Mirror the CLI's `.trim().toLowerCase()` exactly (R9-1): only
+            # leading/trailing whitespace is stripped, so interior/Unicode
+            # whitespace behaves identically on both sides (round-10 #1).
+            force_value="$(node -e 'process.stdout.write((process.env.QWEN_REVIEW_FORCE_HARDWARE ?? "").trim().toLowerCase())')"
+            case "$force_value" in
+              1|true|yes|on) force_hardware='1' ;;
+              0|false|no|off|'') force_hardware='' ;;
+              *)
+                force_hardware=''
+                # A typo'd emergency switch must not silently no-op
+                # (round-10 #2); literal newlines are flattened so the value
+                # stays on one annotation line.
+                echo "::warning::QWEN_REVIEW_FORCE_HARDWARE='$(printf '%s' "$force_value" | tr '\n\r' '  ')' is not 1/true/yes/on; the emergency switch stays OFF."
+                ;;
+            esac
+            force_hardware_cause=''
           fi
-          # Fail closed for fork heads on the persistent pool (comment/
-          # dispatch shapes the runs-on routing cannot see): `off` there
-          # exposes this step's credentials AND the shared host — disabling
-          # only the prebuild would not contain the yolo agent's own shell
-          # probes. Hosted keeps fail-open: the disposable VM bounds it.
-          # Same-repo heads keep fail-open everywhere (authors hold write).
-          if [ "$policy" != 'required' ] && [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ]; then
-            echo "::error::fork PR review refused: the execution sandbox is '$policy' on this runner, and an uncontained review would expose CI credentials to PR-controlled install/build scripts (the agent's own shell probes included). Re-run with MAINTAINER_ECS_RUNNER_DISABLED=true to review on the hosted lane."
+          # Fail closed for untrusted fork heads on the persistent pool
+          # (non-write fork authors, workflow_dispatch without author context,
+          # or unreadable heads): without container readiness on the shared
+          # pool, abort before the yolo agent starts so neither CI credentials
+          # nor the shared host are exposed to PR-driven shell probes.
+          # API-verified write-access fork authors (VERIFIED_WRITE_PERMISSION=
+          # true, sourced from collaborators/{author}/permission ∈
+          # {admin,maintain,write} via precheck-pr or authorize) hold the same
+          # repo write authority as in-repo branch authors and are admitted
+          # symmetrically; routing and permission-mapping tests pin this
+          # single-source trust signal so neither expression nor lookup drifts.
+          if [ "$container_ready" != 'true' ] && [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ] && [ "${VERIFIED_WRITE_PERMISSION:-}" != 'true' ]; then
+            echo "::error::fork PR review refused: container sandbox unavailable (container_ready='$container_ready', policy='$policy') on this shared pool. tiered refuses PR install/build/test (and the prebuild) without hardware isolation; the residual is the agent's own shell probes running host-side here. Re-run with MAINTAINER_ECS_RUNNER_DISABLED=true for the hosted lane."
             {
               echo "### Review sandbox"
               echo "runtime: ${SANDBOX_COMMAND}"
+              echo "container_ready: $container_ready"
               echo "policy: $policy (fork head ${HEAD_REPO:-unknown}; review refused)"
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           echo "sandbox_policy=$policy"
+          echo "sandbox_container_ready=$container_ready"
           {
             echo "### Review sandbox"
             echo "runtime: ${SANDBOX_COMMAND}"
+            echo "container_ready: $container_ready"
+            echo "force_hardware: ${force_hardware:-0}"
             echo "policy: $policy"
+            echo "note: tiered still escalates external/fork and high-risk PRs to hardware-isolated; without a microVM bridge those phases refuse even when container_ready=true."
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "policy=$policy" >> "$GITHUB_OUTPUT"
+          {
+            echo "policy=$policy"
+            echo "force_hardware=$force_hardware"
+            echo "force_hardware_cause=$force_hardware_cause"
+          } >> "$GITHUB_OUTPUT"
+
+      # Behaviour-probed CLI capability gate; see script header + design §3.7.
+      - name: 'Ensure tiered-capable review CLI'
+        if: "steps.context.outputs.should_run == 'true'"
+        timeout-minutes: 20
+        shell: '/bin/bash --noprofile --norc -e -o pipefail {0}'
+        run: '.github/scripts/ensure-tiered-review-cli.sh'
 
       - name: 'Run review'
         id: 'review'
@@ -1334,28 +1401,39 @@ jobs:
           # through Agent 7's own build-test (issue #10108). Opt-in here only;
           # rationale, budget and fail-open contract: cli lib/prebuild.ts.
           QWEN_REVIEW_PREBUILD: '1'
-          # The #9556 execution sandbox around the PR's own install/build/test.
-          # Without it those commands inherit this step's GH_TOKEN and
-          # OPENAI_API_KEY, and a `postinstall` reads both in one line.
-          # `required` only when the 'Resolve review sandbox' step above found a
-          # runtime AND an image; `off` (today's behaviour) with a warning and a
-          # summary line otherwise — and on the persistent pool that fallback
-          # only ever reaches a SAME-REPO head (fork payloads route hosted,
-          # see runs-on; the preflight refuses the rest). `required` on a host that cannot
-          # satisfy it would fail the PR's own install instead of containing
-          # it, and a silently refused prebuild leaves the tree bare for every
-          # agent (#10108) — so the policy follows what the runner can do,
-          # visibly, within that boundary.
-          # A contained command that fails for environmental reasons (no git in
-          # the mount, image toolchain gaps, egress) is a PR-attributed
-          # failure, not "unavailable". It does NOT contain the agent's own
-          # shell probes, so #9556 stays open. Mechanism: cli
-          # lib/sandboxed-exec.ts; the CI row of the design.
+          # The #9556 / tiered execution sandbox around the PR's own
+          # install/build/test and runtime probes. Without it those commands
+          # inherit this step's GH_TOKEN and OPENAI_API_KEY, and a `postinstall`
+          # reads both in one line.
+          # 'Resolve review sandbox' always sets `tiered` (never `off`):
+          # trusted same-repo, low-risk PRs run inside the hardened
+          # digest-pinned container when ready; external/fork PRs and high-risk
+          # paths require hardware isolation (microVM bridge) and fail closed
+          # cleanly to static review when unavailable. When the container
+          # runtime or digest-pinned image is unavailable, `force_hardware` is
+          # set to `1` so the CLI never falls back to an unpinned default image
+          # tag or blames an image outage on the PR under review (and fork heads
+          # on the self-hosted pool are refused by the preflight before this
+          # step starts). It does NOT contain the agent's own shell probes, so
+          # #9556 stays open. Mechanism: cli lib/sandboxed-exec.ts.
           QWEN_REVIEW_SANDBOX: '${{ steps.review_sandbox.outputs.policy }}'
+          # Step-output bound so $GITHUB_ENV cannot clear it: `'1'` whenever
+          # container readiness failed OR an operator set FORCE_HARDWARE on the
+          # runner (preventing fallback to an unpinned tag / honouring the
+          # emergency switch); empty only when a digest-pinned image resolved
+          # and no operator override is set.
+          QWEN_REVIEW_FORCE_HARDWARE: '${{ steps.review_sandbox.outputs.force_hardware }}'
+          QWEN_REVIEW_FORCE_HARDWARE_CAUSE: '${{ steps.review_sandbox.outputs.force_hardware_cause }}'
+          # Pin the operator content-allowlist opt-in OFF in CI (R3-3): a stale
+          # runner/service environment must not silently grant external PRs the
+          # shared-kernel tier. Operators enable it via their own shell / runner
+          # environment for local runs, never through this workflow.
+          QWEN_REVIEW_ALLOW_EXTERNAL_CONTENT_CONTAINER: ''
           # The digest-bound image the resolver pulled, through its step
           # OUTPUT: later steps can append $GITHUB_ENV, so only the expression
           # context is unsteerable (#9527). Empty when the resolver did not
-          # run; `policy` is `off` then, so it is not read.
+          # succeed; `QWEN_REVIEW_FORCE_HARDWARE=1` disables the container tier
+          # in that case, so an empty image is never handed to `docker run`.
           QWEN_SANDBOX_IMAGE: '${{ steps.review_sandbox.outputs.image }}'
           # Step env outranks an appended value, and the docker CLI skips an
           # empty one; DOCKER_CONTEXT pins the pool-shared context so neither
@@ -1670,6 +1748,15 @@ jobs:
             local real_mv
             real_mv="$(command -v mv || echo mv)"
             export QWEN_CI_REAL_MV="$real_mv"
+            local real_mkdir
+            real_mkdir="$(command -v mkdir || echo mkdir)"
+            export QWEN_CI_REAL_MKDIR="$real_mkdir"
+            local real_chmod
+            real_chmod="$(command -v chmod || echo chmod)"
+            export QWEN_CI_REAL_CHMOD="$real_chmod"
+            local real_bwrap
+            real_bwrap="$(command -v bwrap || true)"
+            export QWEN_CI_REAL_BWRAP="$real_bwrap"
 
             export PATH="$proxy_bin:$PATH"
             unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy
@@ -1686,6 +1773,56 @@ jobs:
           }
 
           configure_qwen_network
+
+          # Bind-mount $TMPDIR over /tmp on self-hosted runners so agents that
+          # hardcode /tmp/* paths write to NVMe scratch instead of exhausting
+          # the host's 1M-inode /tmp tmpfs. Omit --die-with-parent (PDEATHSIG
+          # kills on worker-thread exit) and --new-session. Run an inner
+          # `timeout` inside bwrap (without --foreground) so timeout expiration
+          # group-TERMs qwen and all descendants and escalates to SIGKILL;
+          # supersede_watcher walks up to 4 hops below attempt_pgid to signal
+          # this inner group as well.
+          REVIEW_TMP_ISOLATED=0
+          REVIEW_TMP_DIR=""
+          configure_review_tmp_isolation() {
+            REVIEW_TMP_ISOLATED=0
+            REVIEW_TMP_DIR=""
+            if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]; then
+              return 0
+            fi
+            local normalized_tmpdir="${TMPDIR:-}"
+            while [ -n "$normalized_tmpdir" ] && [ "$normalized_tmpdir" != "/" ] && [ "${normalized_tmpdir%/}" != "$normalized_tmpdir" ]; do
+              normalized_tmpdir="${normalized_tmpdir%/}"
+            done
+            case "$normalized_tmpdir" in
+              # Also reject /tmp/*: binding a child onto /tmp hides $TMPDIR.
+              '' | '/' | '/tmp' | '/tmp/'* | [!/]*)
+                echo "review_tmp_isolation=disabled (invalid_tmpdir)"
+                echo "::warning::review /tmp isolation disabled: TMPDIR='${TMPDIR:-}' is not a dedicated off-/tmp scratch path"
+                return 0
+                ;;
+            esac
+            if [ -L "$normalized_tmpdir" ] || [ ! -d "$normalized_tmpdir" ]; then
+              echo "review_tmp_isolation=disabled (non_directory_tmpdir)"
+              echo "::warning::review /tmp isolation disabled: TMPDIR='${normalized_tmpdir}' is not a plain directory"
+              return 0
+            fi
+            if [ -z "${QWEN_CI_REAL_BWRAP:-}" ] || [ ! -x "${QWEN_CI_REAL_BWRAP}" ]; then
+              echo "review_tmp_isolation=disabled (bwrap_missing)"
+              echo "::warning::review /tmp isolation disabled: bubblewrap ('bwrap') is not available on this self-hosted runner"
+              return 0
+            fi
+            if "${QWEN_CI_REAL_BWRAP}" --dev-bind / / --bind "$normalized_tmpdir" /tmp --chdir "$PWD" --setenv TMPDIR "$normalized_tmpdir" -- true; then
+              REVIEW_TMP_ISOLATED=1
+              REVIEW_TMP_DIR="$normalized_tmpdir"
+              echo "review_tmp_isolation=bwrap (${REVIEW_TMP_DIR} -> /tmp)"
+            else
+              echo "review_tmp_isolation=disabled (bwrap_probe_failed)"
+              echo "::warning::review /tmp isolation disabled: bwrap probe failed on this self-hosted runner"
+            fi
+          }
+
+          configure_review_tmp_isolation
 
           case "$TIMEOUT_MINUTES" in
             ''|*[!0-9]*)
@@ -2172,6 +2309,34 @@ jobs:
             # Turn command parsing off around the agent and nothing else. The
             # token is random per attempt, so no output the agent produces can
             # guess it and re-enable parsing early.
+            local tmp_bwrap=()
+            local outer_timeout="$attempt_timeout"
+            if [ "${REVIEW_TMP_ISOLATED:-0}" -eq 1 ]; then
+              if [ -L "$REVIEW_TMP_DIR" ] || { [ -e "$REVIEW_TMP_DIR" ] && [ ! -d "$REVIEW_TMP_DIR" ]; }; then
+                echo "::warning::review /tmp isolation repairing tampered TMPDIR='${REVIEW_TMP_DIR}' before attempt"
+                "${QWEN_CI_REAL_RM:-rm}" -f -- "$REVIEW_TMP_DIR" 2>/dev/null || true
+              fi
+              if [ ! -L "$REVIEW_TMP_DIR" ] \
+                && { [ -d "$REVIEW_TMP_DIR" ] || "${QWEN_CI_REAL_MKDIR:-mkdir}" -p -m 700 -- "$REVIEW_TMP_DIR"; } \
+                && [ ! -L "$REVIEW_TMP_DIR" ] \
+                && [ -d "$REVIEW_TMP_DIR" ] \
+                && "${QWEN_CI_REAL_CHMOD:-chmod}" 700 "$REVIEW_TMP_DIR"; then
+                # Give the outer timeout 30s headroom past the inner timeout's
+                # 10s SIGKILL grace so the inner timeout (leading its own
+                # process group inside bwrap) group-TERMs qwen and all
+                # descendants and finishes its SIGKILL escalation first;
+                # supersede_watcher walks up to 4 hops below attempt_pgid to
+                # reach this inner group too.
+                outer_timeout=$(( attempt_timeout + 30 ))
+                tmp_bwrap=(
+                  "${QWEN_CI_REAL_BWRAP}" --dev-bind / / --bind "$REVIEW_TMP_DIR" /tmp --chdir "$PWD" --setenv TMPDIR "$REVIEW_TMP_DIR" --
+                  "${QWEN_CI_REAL_TIMEOUT:-timeout}" --kill-after=10s "${attempt_timeout}s"
+                )
+              else
+                set -e
+                fail "review /tmp isolation could not restore plain 0700 scratch directory: ${REVIEW_TMP_DIR}" 1 "infra"
+              fi
+            fi
             local stop_token
             stop_token="qwen-review-stop-$("${QWEN_CI_REAL_DATE:-date}" +%s%N)-${RANDOM}${RANDOM}"
             echo "::stop-commands::${stop_token}"
@@ -2193,7 +2358,9 @@ jobs:
             GITHUB_ENV="$PROXY_BIN/decoy.github-env" \
             GITHUB_OUTPUT="$PROXY_BIN/decoy.github-output" \
             GITHUB_STEP_SUMMARY="$PROXY_BIN/decoy.github-step-summary" \
-            timeout --kill-after=10s "${attempt_timeout}s" qwen \
+            timeout --kill-after=10s "${outer_timeout}s" \
+              ${tmp_bwrap[@]+"${tmp_bwrap[@]}"} \
+              qwen \
               --auth-type openai \
               --approval-mode yolo \
               "${MODEL_ARGS[@]}" \
@@ -2508,8 +2675,43 @@ jobs:
               # (R23-2) — and kill is a builtin, so no plant can shadow it.
               attempt_pgid="$("${QWEN_CI_REAL_PGREP:-pgrep}" -U "$("${QWEN_CI_REAL_ID:-id}" -u)" -P "$$" -f "${REVIEW_URL}($|[^0-9])" 2>/dev/null || true)"
               attempt_pgid="${attempt_pgid%%$'\n'*}"
+              # When /tmp isolation wraps qwen with an inner `timeout` inside
+              # bwrap (without --foreground), that inner timeout (or its child)
+              # leads its own process group below attempt_pgid (outer timeout
+              # -> bwrap -> inner timeout -> qwen). Walk up to 4 hops strictly
+              # inside attempt_pgid's subtree before sending TERM so both TERM
+              # and KILL reach qwen and its descendants while staying scoped to
+              # this shell's own attempt (R25-1 / R23-2).
+              local inner_pgids=()
+              if [ -n "$attempt_pgid" ]; then
+                local _uid _parent _child
+                local _frontier=("$attempt_pgid")
+                local _next=()
+                _uid="$("${QWEN_CI_REAL_ID:-id}" -u)"
+                for _ in 1 2 3 4; do
+                  _next=()
+                  for _parent in ${_frontier[@]+"${_frontier[@]}"}; do
+                    while IFS= read -r _child; do
+                      case "$_child" in ''|*[!0-9]*) continue ;; esac
+                      if kill -0 -- "-${_child}" 2>/dev/null; then
+                        inner_pgids+=("$_child")
+                      fi
+                      _next+=("$_child")
+                    done < <("${QWEN_CI_REAL_PGREP:-pgrep}" -U "$_uid" -P "$_parent" 2>/dev/null || true)
+                  done
+                  [ "${#_next[@]}" -gt 0 ] || break
+                  _frontier=("${_next[@]}")
+                done
+              fi
               "${QWEN_CI_REAL_PKILL:-pkill}" -U "$("${QWEN_CI_REAL_ID:-id}" -u)" -P "$$" -TERM -f "${REVIEW_URL}($|[^0-9])" 2>/dev/null || true
+              local _ipgid
+              for _ipgid in ${inner_pgids[@]+"${inner_pgids[@]}"}; do
+                kill -TERM -- "-${_ipgid}" 2>/dev/null || true
+              done
               "${QWEN_CI_REAL_SLEEP:-sleep}" 15
+              for _ipgid in ${inner_pgids[@]+"${inner_pgids[@]}"}; do
+                kill -KILL -- "-${_ipgid}" 2>/dev/null || true
+              done
               if [ -n "$attempt_pgid" ]; then
                 kill -KILL -- "-${attempt_pgid}" 2>/dev/null || true
               fi
@@ -3334,6 +3536,26 @@ jobs:
           esac
           if rm -rf -- "$REVIEW_SCRATCH"; then
             echo 'Removed job-owned review scratch directory'
+          elif [ ! -L "$REVIEW_SCRATCH" ] && [ -d "$REVIEW_SCRATCH" ]; then
+            if rt_real="$(realpath -- "$RUNNER_TEMP" 2>/dev/null)" \
+              && scratch_real="$(realpath -- "$REVIEW_SCRATCH" 2>/dev/null)" \
+              && [ "$scratch_real" != "${rt_real%/}/qwen-review-scratch.${suffix}" ]; then
+              echo '::warning::Refusing to repair review scratch directory: path resolved outside runner temp'
+            else
+              chmod -R u+rwX "$REVIEW_SCRATCH" 2>/dev/null || true
+              if rm -rf -- "$REVIEW_SCRATCH"; then
+                echo 'Removed job-owned review scratch directory after repairing read-only permissions'
+              elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null \
+                && {
+                  sudo -n find "$REVIEW_SCRATCH" -exec chown -h "$(id -u):$(id -g)" {} + 2>/dev/null || true
+                  sudo -n chmod -R u+rwX "$REVIEW_SCRATCH" 2>/dev/null || true
+                  rm -rf -- "$REVIEW_SCRATCH"
+                }; then
+                echo 'Removed job-owned review scratch directory after sudo ownership/permission repair'
+              else
+                echo '::error::Could not remove job-owned review scratch directory'
+              fi
+            fi
           else
             echo '::error::Could not remove job-owned review scratch directory'
           fi

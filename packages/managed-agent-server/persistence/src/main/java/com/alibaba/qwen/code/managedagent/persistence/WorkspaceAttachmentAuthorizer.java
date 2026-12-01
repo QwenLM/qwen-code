@@ -40,7 +40,10 @@ final class WorkspaceAttachmentAuthorizer {
     void authorizeAttachment(SessionRecord session, boolean cancellation,
             boolean actionResponse, RuntimeLifecycleAuthority authority,
             boolean legacyClose, boolean committedStop) {
-        boolean external = WorkspaceToolProfiles.isExternal(session.toolProfile()) && store.isExternal(session.workspace());
+        boolean external = store.externalSession(session);
+        if (external && WorkspaceToolProfiles.isPublicShell(session.toolProfile()) && !"qwen-code".equals(session.agentId())) {
+            throw unavailable();
+        }
         authorizeAttachment(session, cancellation, actionResponse, authority, legacyClose, committedStop, external);
     }
 
@@ -60,12 +63,7 @@ final class WorkspaceAttachmentAuthorizer {
         if (!cancellation && !committedStop && authority == null && !legacyClose) {
             requireWorktreeAncestorsReady(jdbc, session.tenantId(), session.sessionId());
         }
-        if (external) {
-            if (!store.isExternal(binding) || !WorkspaceToolProfiles.isExternal(session.toolProfile())
-                    || !WorkspaceToolProfiles.hasAgentIdentity(session.agentId(), session.agentDefinitionDigest())) {
-                throw unavailable();
-            }
-        } else {
+        if (!external) {
             WorkspaceStorageKindGuard.requireExecutionAlias(jdbc, binding.getTenantId(), binding.getStorageId());
         }
         // Verdicts per matched row: 0 structural mismatch, 1 refused only by

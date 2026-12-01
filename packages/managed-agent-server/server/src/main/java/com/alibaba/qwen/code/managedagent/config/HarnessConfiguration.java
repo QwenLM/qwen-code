@@ -18,6 +18,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -39,18 +40,6 @@ public class HarnessConfiguration {
         return new SdkHarnessRules();
     }
 
-    public HarnessConnector hostedHarnessConnector(
-            ManagedAgentProperties properties,
-            AgentStateStore sessions,
-            JdbcWorkspaceExecutionStore workspaceExecution,
-            JdbcManagedActionStore actions, JdbcManagedAgentDefinitionStore definitions,
-            JdbcManagedSessionStore resources, JdbcSshWorkspaceStore ssh, JdbcHarnessPlacementStore placements,
-            JdbcManagedSessionSkills skills, ObjectMapper json,
-            JdbcManagedExtensionRecordStore extensionRecords, boolean workPull) {
-        return hostedHarnessConnector(properties, sessions, workspaceExecution, actions, definitions,
-                resources, ssh, placements, skills, json, extensionRecords, workPull, null);
-    }
-
     @Bean(destroyMethod = "close")
     @ConditionalOnProperty(
             prefix = "qwen.managed-agent.harness",
@@ -62,9 +51,12 @@ public class HarnessConfiguration {
             JdbcWorkspaceExecutionStore workspaceExecution,
             JdbcManagedActionStore actions, JdbcManagedAgentDefinitionStore definitions,
             JdbcManagedSessionStore resources, JdbcSshWorkspaceStore ssh, JdbcHarnessPlacementStore placements,
+            HarnessRequestStore requests,
             JdbcManagedSessionSkills skills, @Qualifier("managedAgentObjectMapper") ObjectMapper json,
             JdbcManagedExtensionRecordStore extensionRecords,
             @Value("${qwen.managed-agent.harness-pull.enabled:false}") boolean workPull,
+            @Value("${qwen.managed-agent.harness-pull.first-placement.enabled:false}") boolean firstPlacement,
+            @Value("${qwen.managed-agent.event-ingest.enabled:false}") boolean eventIngest,
             ObjectProvider<HostTurnActionStore> hostActions) {
         BrokerSecurity.checkHarnessTransport(properties);
         var hostActionStore = hostActions == null ? null : hostActions.getIfAvailable();
@@ -100,8 +92,14 @@ public class HarnessConfiguration {
                             return connector;
                         }, skills);
                 if (workPull) {
-                    pooled.enableWorkPull();
+                    // A poller outside the pool claims only with ingest, which serves its Sessions' Turns.
+                    pooled.enableWorkPull(eventIngest);
+                    if (firstPlacement) {
+                        pooled.enableFirstPlacement();
+                    }
                 }
+                // Whatever the flag says now, a Session a poller holds is reached only through its poll.
+                pooled.useHolderChannel(requests);
                 return new SdkHarnessBoundary(pooled);
             } catch (RuntimeException error) {
                 discovery.close();

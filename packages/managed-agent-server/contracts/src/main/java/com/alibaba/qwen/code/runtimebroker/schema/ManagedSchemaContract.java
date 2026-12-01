@@ -55,7 +55,8 @@ public final class ManagedSchemaContract {
                     "ma_schedule_occurrence",
                     "ma_client_files_binding",
                     "ma_client_files_request",
-                    "ma_terminal_ticket");
+                    "ma_terminal_ticket",
+                    "ma_harness_request");
 
     private ManagedSchemaContract() {}
 

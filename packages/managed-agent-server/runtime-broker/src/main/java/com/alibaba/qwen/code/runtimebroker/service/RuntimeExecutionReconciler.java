@@ -291,7 +291,7 @@ final class RuntimeExecutionReconciler {
                 // envelope is the outcome, and it needs no worker: this arm
                 // runs precisely when the original worker may be gone.
                 return CompletableFuture.completedFuture(absorbRuntimeStatus(unknown,
-                        requireRuntimeStatus(Map.of("state", "settled", "result", durable)), takeover, false));
+                        requireRuntimeStatus(Map.of("state", "settled", "result", durable)), takeover));
             }
             bindingRegistry.requireLiveBinding(context.binding());
             return lookupOnce(context, unknown, takeover, cooled, true);
@@ -422,17 +422,6 @@ final class RuntimeExecutionReconciler {
         return absorbRuntimeStatus(unknown, status, takeover, false);
     }
 
-    /**
-     * @param drainProofLane the external foreground-Shell lane with an
-     *     unfinished publication. Only the Broker moves that lane's bytes and
-     *     it does so before settling, so the worker's settled envelope names
-     *     its <em>local</em> manifest: absorbing it would settle a result whose
-     *     bytes never reached the control plane and let the close release
-     *     storage. Recovery of the original worker re-runs the idempotent begin
-     *     and the drain, and is the only exit for a started call. The one
-     *     exception is the worker's proof that no process ever started, which
-     *     owes no drain at all — see {@code externalShellNoStartAnswer}.
-     */
     private ExecutionReconciliation absorbRuntimeStatus(ToolExecutionRecord unknown,
             RuntimeExecutionStatus status, boolean takeover, boolean drainProofLane) {
         String runtimeState = status.state().wireName();
@@ -447,28 +436,23 @@ final class RuntimeExecutionReconciler {
                     : notUnknown(current, runtimeState);
         }
         Map<String, Object> result = status.result();
-        try {
-            if (drainProofLane && !externalShellNoStartAnswer(result)) {
-                if (takeover) {
-                    // The row stays UNKNOWN — exactly what the fence intends —
-                    // without wedging the acquire that recovery depends on.
-                    return new ExecutionReconciliation(unknown,
-                            ExecutionReconciliation.Outcome.UNRESOLVED, null);
-                }
-                throw conflict("workspace_close_identity_unverified",
-                        "External Shell capture has not been drained into its publication");
+        // A worker's settled envelope only identifies local bytes. Only a
+        // durable Broker publication or a no-start receipt can settle this lane.
+        if (drainProofLane && !externalShellNoStartAnswer(result)) {
+            if (takeover) {
+                return new ExecutionReconciliation(unknown,
+                        ExecutionReconciliation.Outcome.UNRESOLVED, null);
             }
+            throw conflict("workspace_close_identity_unverified",
+                    "External Shell capture has not been drained into its publication");
+        }
+        try {
             // Validate before writing, so an invalid result is reported as
             // the Runtime's fault rather than as a repository failure. A
             // not_started status is accepted only as the Runtime's own
             // terminal answer; the Broker never derives it.
             unknown.resolveUnsettled(result, clock.instant());
-        } catch (IllegalArgumentException exception) {
-            throw invalidStatus(exception);
-        } catch (RuntimeBrokerException exception) {
-            if ("workspace_close_identity_unverified".equals(exception.getCode())) {
-                throw exception;
-            }
+        } catch (IllegalArgumentException | RuntimeBrokerException exception) {
             throw invalidStatus(exception);
         }
         ToolExecutionRecord current = unknown;
