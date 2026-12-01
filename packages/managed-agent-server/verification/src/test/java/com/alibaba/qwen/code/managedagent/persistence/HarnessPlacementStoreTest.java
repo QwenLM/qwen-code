@@ -9,7 +9,9 @@ import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPol
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
+import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.DemandMark;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Exchange;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Outcome;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore.Reply;
@@ -133,14 +135,17 @@ public class HarnessPlacementStoreTest {
         assertThat(placements.holder(TENANT, "absent")).isEqualTo(new HarnessPlacementStore.Holder(null, false, false));
         var claim = tx.execute(status -> placements.claim(TENANT, SESSION, owner, "pod-b", "boot-b", false));
         assertThat(placements.holder(TENANT, SESSION).pullHeld()).isFalse();
+        assertThat(livePullHeld()).isEmpty();
         jdbc.update("UPDATE ma_session SET is_harness_pull_held = 1 WHERE tenant_id = ? AND session_id = ?",
                 TENANT, SESSION);
         assertThat(placements.holder(TENANT, SESSION))
                 .isEqualTo(new HarnessPlacementStore.Holder(claim.placement(), true, true));
+        assertThat(livePullHeld()).containsExactly(new SessionKey(TENANT, SESSION));
 
         jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = 1 WHERE tenant_id = ? AND session_id = ?",
                 TENANT, SESSION);
         assertThat(placements.holder(TENANT, SESSION).live()).isFalse();
+        assertThat(livePullHeld()).isEmpty();
         jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = ? WHERE tenant_id = ? AND session_id = ?",
                 JdbcHarnessPlacementStore.now(jdbc) + 30_000, TENANT, SESSION);
         tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(claim.placement()),
@@ -148,9 +153,11 @@ public class HarnessPlacementStoreTest {
         assertThat(jdbc.queryForObject("SELECT harness_claim_reserved_until FROM ma_session WHERE tenant_id = ?"
                 + " AND session_id = ?", Long.class, TENANT, SESSION)).isNull();
         assertThat(placements.holder(TENANT, SESSION).live()).isTrue();
+        assertThat(livePullHeld()).containsExactly(new SessionKey(TENANT, SESSION));
         jdbc.update("UPDATE ma_session_head SET writer_lease_until = 1 WHERE tenant_id = ? AND session_id = ?",
                 TENANT, SESSION);
         assertThat(placements.holder(TENANT, SESSION).live()).isFalse();
+        assertThat(livePullHeld()).isEmpty();
 
         var successor = tx.execute(status -> placements.takeover(TENANT, SESSION, claim.placement(), "pod-c", "boot-c"));
         assertThat(placements.holder(TENANT, SESSION).placement()).isEqualTo(successor);
@@ -591,8 +598,10 @@ public class HarnessPlacementStoreTest {
     void claimIsReservedForItsPollerUntilItsWriterAcquires() {
         var released = released();
         assertThat(placements.findClaimCandidates(10)).isEmpty();
+        assertThat(placements.unreservedDemand()).isEqualTo(new DemandMark(0, 0));
         assertThat(tx.<Long>execute(status -> placements.recordDemand(TENANT, SESSION))).isNotNegative();
         Long requestedAt = jdbc.queryForObject("SELECT harness_claim_requested_at FROM ma_session", Long.class);
+        assertThat(placements.unreservedDemand()).isEqualTo(new DemandMark(1, requestedAt));
         tx.execute(status -> placements.recordDemand(TENANT, SESSION));
         assertThat(jdbc.queryForObject("SELECT harness_claim_requested_at FROM ma_session", Long.class))
                 .isEqualTo(requestedAt);
@@ -602,6 +611,7 @@ public class HarnessPlacementStoreTest {
         assertThat(claim.placement().epoch()).isEqualTo(released.epoch() + 1);
         assertThat(claim.reservedUntil()).isGreaterThan(JdbcHarnessPlacementStore.now(jdbc));
         assertThat(placements.findClaimCandidates(10)).isEmpty();
+        assertThat(placements.unreservedDemand()).isEqualTo(new DemandMark(0, 0));
         assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).containsExactly(claim);
         assertThat(placements.findReservedClaims("pod-c", "boot-c", 10)).isEmpty();
         for (Runnable other : List.<Runnable>of(
@@ -622,12 +632,86 @@ public class HarnessPlacementStoreTest {
     }
 
     @Test
+    void aNeverPlacedSessionIsClaimedPlacementOnlyUntilItsCreateAcquires() {
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+        var unplaced = new JdbcHarnessPlacementStore.Placement(TENANT, SESSION, null, null, null, 0, "UNASSIGNED");
+        assertThat(placements.findClaimCandidates(10)).isEmpty();
+        assertThat(placements.findFirstPlacementCandidates(10))
+                .containsExactly(new HarnessPlacementStore.Candidate(unplaced, false));
+
+        var claim = tx.execute(status -> placements.claim(TENANT, SESSION, unplaced, "pod-b", "boot-b", true));
+        assertThat(claim.placement()).isEqualTo(
+                new JdbcHarnessPlacementStore.Placement(TENANT, SESSION, null, "pod-b", "boot-b", 1, "ACTIVE"));
+        assertThat(claim.hasHead()).isFalse();
+        assertThat(claim.reservedUntil()).isGreaterThan(JdbcHarnessPlacementStore.now(jdbc));
+        assertThat(placements.holder(TENANT, SESSION)).isEqualTo(new HarnessPlacementStore.Holder(claim.placement(), true, true));
+        assertThat(placements.findFirstPlacementCandidates(10)).isEmpty();
+        assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).containsExactly(claim);
+        assertThatThrownBy(() -> tx.execute(status -> placements.claim(TENANT, SESSION, unplaced, "pod-c", "boot-c", true)))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_placement_changed");
+        // A push fallback that loses the race gets the claimer's placement.
+        JdbcHarnessPlacementStore.Placement assigned = tx.execute(status -> placements.assign(TENANT, SESSION, "pod-a", "boot-a"));
+        assertThat(assigned).isEqualTo(claim.placement());
+
+        tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(claim.placement()),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-b", 60_000L)));
+        assertThat(jdbc.queryForMap("SELECT harness_claim_requested_at, harness_claim_reserved_until FROM ma_session"))
+                .containsEntry("harness_claim_requested_at", null)
+                .containsEntry("harness_claim_reserved_until", null);
+        assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).isEmpty();
+    }
+
+    @Test
+    void aLapsedPlacementOnlyClaimIsClaimedAgainAndTheFirstClaimersCreateIsFenced() {
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+        var unplaced = new JdbcHarnessPlacementStore.Placement(TENANT, SESSION, null, null, null, 0, "UNASSIGNED");
+        var first = tx.execute(status -> placements.claim(TENANT, SESSION, unplaced, "pod-b", "boot-b", true));
+        jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = 1 WHERE tenant_id = ? AND session_id = ?",
+                TENANT, SESSION);
+        assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).isEmpty();
+        assertThat(placements.findFirstPlacementCandidates(10))
+                .containsExactly(new HarnessPlacementStore.Candidate(first.placement(), false));
+
+        var second = tx.execute(status -> placements.claim(TENANT, SESSION, first.placement(), "pod-c", "boot-c", true));
+        assertThat(second.placement().epoch()).isEqualTo(2);
+        assertThat(second.hasHead()).isFalse();
+        assertThatThrownBy(() -> tx.execute(status -> store.acquireWriter(TENANT, SESSION, token(first.placement()),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-b", 60_000L))))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("writer_credential_invalid");
+        tx.executeWithoutResult(status -> store.acquireWriter(TENANT, SESSION, token(second.placement()),
+                new ManagedSessionStoreModels.AcquireWriterRequest(WORKSPACE, "boot-c", 60_000L)));
+        assertThat(placements.findReservedClaims("pod-c", "boot-c", 10)).isEmpty();
+    }
+
+    @Test
+    void aPushAssignmentAnswersDemandAndAnAmbiguousIdIsNeverClaimed() {
+        tx.execute(status -> placements.recordDemand(TENANT, SESSION));
+        tx.execute(status -> placements.assign(TENANT, SESSION, "pod-a", "boot-a"));
+        assertThat(jdbc.queryForObject("SELECT harness_claim_requested_at FROM ma_session WHERE session_id = ?",
+                Long.class, SESSION)).isNull();
+
+        for (String tenant : List.of("one", "two")) {
+            jdbc.update("INSERT INTO ma_session (tenant_id, session_id, session_kind, workspace_id, gmt_create, gmt_modified)"
+                    + " VALUES (?, 'control', 'CONTROL', 'workspace', 1, 1)", tenant);
+        }
+        tx.execute(status -> placements.recordDemand("one", "control"));
+        var unplaced = new JdbcHarnessPlacementStore.Placement("one", "control", "workspace", null, null, 0, "UNASSIGNED");
+        assertThat(placements.findFirstPlacementCandidates(10))
+                .containsExactly(new HarnessPlacementStore.Candidate(unplaced, false));
+        assertThatThrownBy(() -> tx.execute(status -> placements.claim("one", "control", unplaced, "pod-b", "boot-b", true)))
+                .isInstanceOf(ManagedAgentException.class).extracting("code").isEqualTo("harness_session_scope_ambiguous");
+    }
+
+    @Test
     void lapsedReservationReopensTheSessionAndFencesTheFirstClaimersGrant() {
         var released = released();
         tx.execute(status -> placements.recordDemand(TENANT, SESSION));
         var first = tx.execute(status -> placements.claim(TENANT, SESSION, released, "pod-b", "boot-b", false));
+        assertThat(placements.unreservedDemand().count()).isZero();
         jdbc.update("UPDATE ma_session SET harness_claim_reserved_until = 1 WHERE tenant_id = ? AND session_id = ?",
                 TENANT, SESSION);
+        // A lapse changes the mark, so work polls on every instance look again.
+        assertThat(placements.unreservedDemand().count()).isEqualTo(1);
         assertThat(placements.findReservedClaims("pod-b", "boot-b", 10)).isEmpty();
         assertThat(placements.findClaimCandidates(10)).containsExactly(first.placement());
 
@@ -757,6 +841,11 @@ public class HarnessPlacementStoreTest {
         var released = placements.get(TENANT, SESSION);
         assertThat(released.state()).isEqualTo("RELEASED");
         return released;
+    }
+
+    /** The batched read of the holder waits, which must agree with {@code holder} for this Session. */
+    private Set<SessionKey> livePullHeld() {
+        return placements.findLivePullHeld(List.of(new SessionKey(TENANT, SESSION), new SessionKey(TENANT, "absent")));
     }
 
     private String token(JdbcHarnessPlacementStore.Placement placement) {

@@ -49,11 +49,13 @@ import {
   assertSessionRestorable,
   deleteDaemonSessionIfOrphan,
   deleteDaemonSessions,
+  moveDaemonSession,
   resolveSessionIdForRestore,
   SessionArchiveCoordinator,
   unarchiveDaemonSessions,
   DaemonDrainingError,
 } from './session-archive.js';
+import { createScheduledTaskWithExistingSession } from '../routes/scheduled-tasks.js';
 import { Session } from '../../acp-integration/session/Session.js';
 import { expectWithinLatencyBudget } from '../../test-utils/latency-budget.js';
 import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
@@ -478,6 +480,199 @@ describe('SessionArchiveCoordinator', () => {
     expect(drained).toBe(true);
   });
 });
+
+it('refuses to move a session when an in-flight task binding commits after close starts', async () => {
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-session-move-task-')),
+  );
+  const runtimeDir = path.join(root, 'runtime');
+  const sourceCwd = path.join(root, 'source');
+  const targetCwd = path.join(root, 'target');
+  const sessionId = '550e8400-e29b-41d4-a716-446655440206';
+  const source = new SessionService(sourceCwd, { runtimeBaseDir: runtimeDir });
+  const target = new SessionService(targetCwd, { runtimeBaseDir: runtimeDir });
+  const rename = fs.promises.rename.bind(fs.promises);
+
+  let startPublish!: () => void;
+  const publishing = new Promise<void>((resolve) => {
+    startPublish = resolve;
+  });
+  let allowPublish!: () => void;
+  const canPublish = new Promise<void>((resolve) => {
+    allowPublish = resolve;
+  });
+  let startClose!: () => void;
+  const closing = new Promise<void>((resolve) => {
+    startClose = resolve;
+  });
+
+  try {
+    fs.mkdirSync(sourceCwd);
+    fs.mkdirSync(targetCwd);
+    writeSessionFile(sourceCwd, sessionId, 'active', sourceCwd, runtimeDir);
+
+    await Storage.runWithResolvedRuntimeBaseDir(runtimeDir, async () => {
+      const cronFile = getCronFilePath(sourceCwd);
+      const renameSpy = vi
+        .spyOn(fs.promises, 'rename')
+        .mockImplementation(async (from, to) => {
+          if (to === cronFile) {
+            startPublish();
+            await canPublish;
+          }
+          await rename(from, to);
+        });
+      syncBuiltinESMExports();
+
+      let live = true;
+      const bridge = {
+        closeSession: vi.fn(async () => {
+          live = false;
+          startClose();
+        }),
+        hasSessionAttachments: vi.fn().mockResolvedValue(false),
+        ensureDefaultSessionPersisted: vi.fn().mockResolvedValue(undefined),
+        getSessionSummary: () => {
+          if (!live) throw new SessionNotFoundError(sessionId);
+          return {
+            sessionId,
+            workspaceCwd: sourceCwd,
+            createdAt: '2024-01-01T00:00:00.000Z',
+            clientCount: 1,
+            hasActivePrompt: false,
+          };
+        },
+        spawnOrAttach: vi.fn(),
+        updateSessionMetadata: vi.fn(),
+      };
+      const binding = createScheduledTaskWithExistingSession(
+        { workspaceCwd: sourceCwd, runtimeBaseDir: runtimeDir, bridge },
+        { sessionId, cron: '0 9 * * *', prompt: 'p', recurring: true },
+        { source: 'rest' },
+      );
+
+      let moving: Promise<void> | undefined;
+      try {
+        await Promise.race([publishing, binding]);
+        expect(await readCronTasks(sourceCwd)).toEqual([]);
+        moving = moveDaemonSession({
+          sessionId,
+          source,
+          target,
+          bridge,
+          assertCanMutate: () => {},
+        });
+        await Promise.race([closing, moving]);
+        allowPublish();
+
+        const task = await binding;
+        await expect(moving).rejects.toMatchObject({
+          reason: 'scheduled_task',
+        });
+        await expect(source.getSessionLocation(sessionId)).resolves.toBe(
+          'active',
+        );
+        await expect(
+          target.getSessionLocation(sessionId),
+        ).resolves.toBeUndefined();
+        expect(await readCronTasks(sourceCwd)).toEqual([task]);
+      } finally {
+        allowPublish();
+        await Promise.allSettled([binding, moving]);
+        renameSpy.mockRestore();
+        syncBuiltinESMExports();
+      }
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.each(['attachments', 'late attachments', 'worktree', 'managed'] as const)(
+  'preserves the source when %s prevent a move',
+  async (blocker) => {
+    const root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-session-move-preflight-')),
+    );
+    try {
+      const runtimeBaseDir = path.join(root, 'runtime');
+      const sourceCwd = path.join(root, 'source');
+      const targetCwd = path.join(root, 'target');
+      const sessionId = '550e8400-e29b-41d4-a716-446655440206';
+      fs.mkdirSync(sourceCwd);
+      fs.mkdirSync(targetCwd);
+      const source = new SessionService(sourceCwd, { runtimeBaseDir });
+      const target = new SessionService(targetCwd, { runtimeBaseDir });
+      writeSessionFile(
+        sourceCwd,
+        sessionId,
+        'active',
+        sourceCwd,
+        runtimeBaseDir,
+      );
+      if (blocker === 'worktree') {
+        fs.writeFileSync(source.getWorktreeSessionPath(sessionId), '{}');
+      }
+      if (blocker === 'managed') {
+        fs.appendFileSync(
+          source.getSessionTranscriptPath(sessionId),
+          `${JSON.stringify({
+            uuid: 'engine-record',
+            parentUuid: null,
+            sessionId,
+            cwd: sourceCwd,
+            type: 'system',
+            subtype: 'session_execution_engine',
+            systemPayload: { engine: 'managed' },
+          })}\n`,
+        );
+      }
+      const hasSessionAttachments = vi
+        .fn()
+        .mockResolvedValue(blocker === 'attachments');
+      const closeSession = vi.fn(async () => {
+        if (blocker === 'late attachments') {
+          hasSessionAttachments.mockResolvedValue(true);
+        }
+      });
+      const reason = blocker === 'late attachments' ? 'attachments' : blocker;
+
+      await expect(
+        Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
+          moveDaemonSession({
+            sessionId,
+            source,
+            target,
+            bridge: {
+              closeSession,
+              hasSessionAttachments,
+              getSessionSummary: () => ({
+                sessionId,
+                workspaceCwd: sourceCwd,
+                createdAt: '2024-01-01T00:00:00.000Z',
+                clientCount: 1,
+                hasActivePrompt: false,
+              }),
+            },
+            assertCanMutate: () => {},
+          }),
+        ),
+      ).rejects.toMatchObject({ reason });
+
+      expect(closeSession).toHaveBeenCalledTimes(
+        blocker === 'late attachments' ? 1 : 0,
+      );
+      await expect(source.getSessionLocation(sessionId)).resolves.toBe(
+        'active',
+      );
+      await expect(
+        target.getSessionLocation(sessionId),
+      ).resolves.toBeUndefined();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 
 describe('archiveDaemonSessions', () => {
   let runtimeDir: string;

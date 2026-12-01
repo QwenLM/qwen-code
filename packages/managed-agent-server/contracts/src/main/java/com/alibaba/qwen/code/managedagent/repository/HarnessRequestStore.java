@@ -2,8 +2,10 @@ package com.alibaba.qwen.code.managedagent.repository;
 
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Placement;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Exchanges for the holder of a pull-held Session, received and answered through its own work poll. */
 public interface HarnessRequestStore {
@@ -19,6 +21,9 @@ public interface HarnessRequestStore {
 
     public record Request(String tenantId, String sessionId, String requestId, long placementEpoch, long deadline,
             Exchange exchange) {
+    }
+
+    public record Key(String tenantId, String requestId) {
     }
 
     /** {@code delivered} is false only when no poll ever received the item, so its holder never ran it. */
@@ -41,6 +46,12 @@ public interface HarnessRequestStore {
     public boolean reply(String tenant, String requestId, String bootId, Reply reply);
 
     public Outcome find(String tenant, String requestId);
+
+    /** Those of the given items still pending or delivered; any other has an outcome to read, or none at all. */
+    public Set<Key> findOpen(Collection<Key> keys);
+
+    /** The boots among {@code bootIds} that have a pending item within its deadline. */
+    public Set<String> findPendingBoots(Collection<String> bootIds);
 
     /** Ends a caller's wait: an open item expires, so no later poll receives it and no reply lands. */
     public Outcome close(String tenant, String requestId);
