@@ -2057,6 +2057,17 @@ describe('ChatRecordingService', () => {
       ).toEqual({ message: 'empty stream', code: 'NO_RESPONSE_TEXT' });
     });
 
+    it.each([400, 429, 500])(
+      'retains a status-only provider failure (%i)',
+      (status) => {
+        const error = Object.assign(new Error('provider failure'), { status });
+        expect(normalizeTurnResultError(error)).toEqual({
+          message: 'provider failure',
+          code: String(status),
+        });
+      },
+    );
+
     it('preserves the RPC code of session writer errors', () => {
       expect(normalizeTurnResultError(new SessionWriterLostError())).toEqual(
         expect.objectContaining({ code: '-32021' }),

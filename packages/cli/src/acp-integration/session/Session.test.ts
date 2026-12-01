@@ -10901,27 +10901,59 @@ describe('Session', () => {
     it.each([
       [
         'provider refused the request',
-        'error',
         { message: 'Bad Request', code: '400' },
         false,
+        false,
       ],
-      ['session limit stopped the turn', 'completed', undefined, false],
+      [
+        'provider failed temporarily',
+        { message: 'Internal error', code: '500' },
+        true,
+        false,
+      ],
+      [
+        'provider rate limited the request',
+        { message: 'Too many requests', code: '429' },
+        true,
+        false,
+      ],
+      [
+        'socket reset',
+        { message: 'Connection reset', code: 'ECONNRESET' },
+        true,
+        false,
+      ],
+      [
+        'stream ended without a finish reason',
+        { message: 'Model stream ended without a finish reason.' },
+        true,
+        false,
+      ],
+      [
+        'provider left an unclassified error',
+        { message: 'Unknown provider failure' },
+        true,
+        false,
+      ],
+      ['session limit stopped the turn', 'max_turn_requests', true, false],
+      ['token limit stopped the turn', 'max_tokens', true, false],
+      ['turn completed', 'end_turn', false, false],
       [
         'model returned an empty stream',
-        'error',
         { message: 'Model stream ended with empty response text.' },
+        true,
         true,
       ],
       [
         'recorder marked an empty stream',
-        'error',
         { message: 'no output', code: 'NO_RESPONSE_TEXT' },
         true,
+        true,
       ],
-      ['worker stopped before a result', undefined, undefined, true],
+      ['worker stopped before a result', undefined, true, true],
     ] as const)(
       'checks the persisted prompt outcome when %s',
-      async (_, state, error, resumable) => {
+      async (_, outcome, manual, automatic) => {
         const input: Content = { role: 'user', parts: [{ text: 'pending' }] };
         markApiHistoryPrompt(input, 'client-turn');
         vi.mocked(mockChat.getHistory).mockReturnValue([input]);
@@ -10934,7 +10966,7 @@ describe('Session', () => {
             message: input,
           }),
         ];
-        if (state) {
+        if (outcome) {
           records.push(
             chatRecord({
               uuid: 'result',
@@ -10944,9 +10976,10 @@ describe('Session', () => {
               promptId: 'client-turn',
               systemPayload: {
                 promptId: 'daemon-turn',
-                state,
                 endedAt: 2500,
-                ...(error ? { error } : { stopReason: 'end_turn' }),
+                ...(typeof outcome === 'string'
+                  ? { state: 'completed', stopReason: outcome }
+                  : { state: 'error', error: outcome }),
               },
             }),
           );
@@ -10957,9 +10990,27 @@ describe('Session', () => {
 
         const status = await session.getRecoveryStatusForClient();
         expect(status.kind).toBe('interrupted_prompt');
-        expect(status.canContinue).toBe(resumable);
-        expect(status.canAutoContinue === true).toBe(resumable);
-        expect((await session.continueLastTurn()).accepted).toBe(resumable);
+        expect(status.canContinue).toBe(manual);
+        expect(status.canAutoContinue === true).toBe(automatic);
+        expect((await session.continueLastTurn()).accepted).toBe(manual);
+
+        vi.mocked(mockChat.stripOrphanedUserEntriesFromHistory).mockReturnValue(
+          [input],
+        );
+        mockChat.sendMessageStream = vi
+          .fn()
+          .mockResolvedValue(createEmptyStream());
+        await session.prompt({
+          sessionId: session.sessionId,
+          prompt: [],
+          _meta: { 'qwen.daemon.continueLastTurn': true },
+        });
+        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(
+          manual ? 1 : 0,
+        );
+        expect(
+          mockChatRecordingService.recordUserMessage,
+        ).not.toHaveBeenCalled();
       },
     );
 

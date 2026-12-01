@@ -1037,7 +1037,14 @@ export interface TurnResultErrorPayload {
 
 function readTurnResultErrorField(
   error: unknown,
-  field: 'message' | 'code' | 'rpcCode' | 'name' | 'type',
+  field:
+    | 'message'
+    | 'code'
+    | 'rpcCode'
+    | 'name'
+    | 'type'
+    | 'status'
+    | 'statusCode',
 ): unknown {
   if (
     (typeof error !== 'object' || error === null) &&
@@ -1082,12 +1089,21 @@ export function normalizeTurnResultError(
     TURN_RESULT_ERROR_MESSAGE_MAX_CHARS,
   );
 
+  const status =
+    readTurnResultErrorField(error, 'status') ??
+    readTurnResultErrorField(error, 'statusCode');
   const rawCode =
     readTurnResultErrorField(error, 'code') ??
     readTurnResultErrorField(error, 'rpcCode') ??
     (readTurnResultErrorField(error, 'name') === 'InvalidStreamError' &&
     readTurnResultErrorField(error, 'type') === 'NO_RESPONSE_TEXT'
       ? 'NO_RESPONSE_TEXT'
+      : undefined) ??
+    (typeof status === 'number' &&
+    Number.isInteger(status) &&
+    status >= 100 &&
+    status <= 599
+      ? status
       : undefined);
   const code =
     typeof rawCode === 'string' && rawCode.length > 0

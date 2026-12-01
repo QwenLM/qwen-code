@@ -5,6 +5,7 @@
  */
 
 import type { Content, Part } from '@google/genai';
+import { classifyRetryError } from '../utils/retryErrorClassification.js';
 import { isTurnResultRecordPayload } from './chatRecordingService.js';
 import type {
   ChatCompressionRecordPayload,
@@ -123,7 +124,7 @@ export function getLastApiPromptCancellation(
   const block = getLastApiPromptRecoveryBlock(history, records, {
     trailingSystemNotifications,
   });
-  return block?.reason === 'settled' ? undefined : block;
+  return block && 'promptId' in block ? block : undefined;
 }
 
 /** Raw outcomes are absent from model history, even when it ends in a user message. */
@@ -136,7 +137,7 @@ export function getLastApiPromptRecoveryBlock(
   },
 ):
   | { reason: 'user' | 'unknown'; promptId: string; confirmationId?: string }
-  | { reason: 'settled'; confirmationId?: never }
+  | { reason: 'settled' | 'manual_retry'; confirmationId?: never }
   | undefined {
   const promptId = getLastApiHistoryPromptId(
     history,
@@ -181,10 +182,29 @@ export function getLastApiPromptRecoveryBlock(
       (result.error?.code === undefined &&
         result.error?.message ===
           'Model stream ended with empty response text.');
-    return result.state === 'completed' ||
-      (result.state === 'error' && !emptyStream)
-      ? { reason: 'settled' as const }
-      : undefined;
+    if (result.state === 'completed') {
+      const limitReached =
+        result.stopReason === 'max_turn_requests' ||
+        result.stopReason === 'max_tokens';
+      return { reason: limitReached ? 'manual_retry' : 'settled' } as const;
+    }
+    if (result.state !== 'error' || emptyStream) return undefined;
+
+    // The transcript stores numeric HTTP codes as strings. Restore the
+    // status for the same provider/transport classifier used at request time.
+    const code = result.error?.code;
+    const error =
+      code && /^[1-5]\d{2}$/.test(code)
+        ? Object.assign(new Error(result.error?.message), {
+            status: Number(code),
+          })
+        : result.error;
+    return {
+      reason:
+        classifyRetryError(error).diagnosis === 'fail-fast'
+          ? 'settled'
+          : 'manual_retry',
+    } as const;
   };
   if (!owner) {
     const unrelated =

@@ -6938,7 +6938,9 @@ export class Session implements SessionContext {
   async #isContinueBlocked(confirmCancellation?: unknown): Promise<boolean> {
     const block = await this.#getTurnRecoveryBlock();
     return (
-      (block !== undefined && block.confirmationId === undefined) ||
+      (block !== undefined &&
+        block.reason !== 'manual_retry' &&
+        block.confirmationId === undefined) ||
       confirmCancellation !== block?.confirmationId
     );
   }
@@ -7017,7 +7019,7 @@ export class Session implements SessionContext {
     try {
       const block = await this.#getTurnRecoveryBlock(initial.kind);
       const status = this.getRecoveryStatus();
-      if (block && !block.confirmationId) {
+      if (block && block.reason !== 'manual_retry' && !block.confirmationId) {
         return { ...status, canContinue: false };
       }
       return {

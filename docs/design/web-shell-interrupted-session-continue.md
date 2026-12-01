@@ -33,8 +33,10 @@ errors; the existing classifier then identifies the pending model response as
 an interrupted prompt.
 
 The daemon checks the active transcript for a settled result before authorizing
-automatic recovery. A completed or refused prompt stays settled. An empty
-provider response remains eligible on the next load. Older daemons that omit
+automatic recovery. Completed turns and permanent provider refusals stay settled.
+For transient or unclassified errors and session limits, the user can explicitly
+continue the unanswered prompt. An empty provider response remains eligible on
+the next load. Older daemons that omit
 `canAutoContinue` require an explicit Continue action.
 
 The context route remains live-session-owner scoped. The existing continue
