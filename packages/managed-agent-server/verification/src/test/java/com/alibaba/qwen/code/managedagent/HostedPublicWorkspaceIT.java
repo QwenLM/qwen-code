@@ -129,6 +129,8 @@ class HostedPublicWorkspaceIT {
     private boolean firstPlacement;
     // P5.1: Java configures no pool member, so both Harnesses reach it only through their polls.
     private boolean pullOnly;
+    // A pull-only claim deadline shorter than the default, for a case that waits it out.
+    private Duration claimDeadline;
     // P3.0 latency baseline: push with streams, push with ingest, or pull, on the same fixture and load.
     private boolean latency;
     private boolean latencyIngest;
@@ -540,6 +542,7 @@ class HostedPublicWorkspaceIT {
         pullOutOfPool = true;
         firstPlacement = true;
         pullOnly = true;
+        claimDeadline = PULL_ONLY_CLAIM_DEADLINE;
         boot();
         register("workspace-0", "storage-0");
         int replicaPort = pullReplica.getWebServer().getPort();
@@ -941,13 +944,18 @@ class HostedPublicWorkspaceIT {
      * Session through the next Turn's demand, as a second puller would. Each checkpoint prints both placements,
      * the writer, the Session's Runtime Sessions and bindings, both Harnesses' own counts and the next Turn.
      * It asserts only the safety controls: B's late commit is refused, and the next Turn ends at most once.
+     * With zero members (P5.4), A is a poller like B and Java has no member to fall back to.
      * Run with -Dqwen.p5.recovery=true.
      */
     @ParameterizedTest
-    @ValueSource(strings = {"stalled", "drained"})
+    @CsvSource({"stalled,false", "drained,false", "stalled,true", "drained,true"})
     @EnabledIfSystemProperty(named = "qwen.p5.recovery", matches = "true")
     @Timeout(900)
-    void recordsWhereRecoveryStopsAfterThePullHolderStallsOrDrainsOnMySql(String arm) throws Exception {
+    void recordsWhereRecoveryStopsAfterThePullHolderStallsOrDrainsOnMySql(String mode, boolean withoutMembers)
+            throws Exception {
+        String arm = withoutMembers ? mode + "/zero-members" : mode;
+        firstPlacement = withoutMembers;
+        pullOnly = withoutMembers;
         poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
         poolSuccessorPort = reservePort();
         latency = true;
@@ -967,7 +975,7 @@ class HostedPublicWorkspaceIT {
             latencyRound(events, session, "_p5", timings);
             String holder = placements.get(tenant, session).bootId();
             recoveryCheckpoint(arm, "held", session, null);
-            if ("stalled".equals(arm)) {
+            if ("stalled".equals(mode)) {
                 latencyPollsBlocked = true;
                 await().atMost(Duration.ofSeconds(240)).pollInterval(Duration.ofMillis(200))
                         .until(() -> !placements.holder(tenant, session).live());
@@ -3604,9 +3612,8 @@ class HostedPublicWorkspaceIT {
                     "--qwen.managed-agent.event-ingest.enabled=" + pullOutOfPool,
                     "--server.shutdown=immediate",
                     "--qwen.managed-agent.event-transport.enabled=false"));
-            if (pullOnly) {
-                arguments.add("--qwen.managed-agent.harness-pull.claim-deadline="
-                        + PULL_ONLY_CLAIM_DEADLINE.toSeconds() + "s");
+            if (claimDeadline != null) {
+                arguments.add("--qwen.managed-agent.harness-pull.claim-deadline=" + claimDeadline.toSeconds() + "s");
             }
         }
         if (latency && !pullQuestion) {
