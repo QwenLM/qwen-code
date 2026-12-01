@@ -315,10 +315,11 @@ public final class JdbcExternalWorkspaceOwnership {
 
     public static void assertOriginalMember(Connection connection, Owner owner, RuntimeBindingRecord binding,
             RuntimeSessionRecord session) throws SQLException {
-        // Non-draining calls keep the exact-holder invariant; during a drain of a
-        // session-isolated binding, an earlier released turn on the same holding
+        // Non-draining calls keep the exact-holder invariant; while a session-isolated
+        // binding is actively DRAINING, an earlier released turn on the same holding
         // binding and generation may still have its persisted tool results acknowledged.
         if (binding.isDrainRequested()
+                && binding.getState() == RuntimeBindingRecord.State.DRAINING
                 && !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
                 && !owner.empty()
                 && binding.getBindingId().equals(owner.bindingId())
@@ -371,6 +372,8 @@ public final class JdbcExternalWorkspaceOwnership {
             if (!hasHolder(connection, owner, binding)) {
                 throw unavailable();
             }
+            // member() only locks and validates the session row (SELECT ... FOR UPDATE, no write),
+            // matching held()'s lock order before scanning active members.
             member(connection, binding, session, owner.registration().ownerKey(), true);
             if (hasMembers(connection, owner)) {
                 throw busy();

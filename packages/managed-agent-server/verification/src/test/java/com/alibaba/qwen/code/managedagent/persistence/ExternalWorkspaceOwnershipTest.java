@@ -434,17 +434,41 @@ class ExternalWorkspaceOwnershipTest {
         // Re-claim nextTurn so it still holds storage when draining begins, matching
         // RuntimeDrainCoordinator's acknowledge-before-release sequence.
         ownership.claim(context, nextTurn, binding, bindings);
+        assertThat(ownership.isHeld(context, nextTurn, binding, bindings)).isTrue();
         binding = bindings.claimOperation(binding.getBindingId(), "drainer", Duration.ofMinutes(1));
-        binding = bindings.compareAndSet(binding, binding.withDrainRequested(true, Instant.now())
-                .withState(RuntimeBindingRecord.State.DRAINING, binding.getLease(), Instant.now()));
+        binding = bindings.compareAndSet(binding, binding.withDrainRequested(true, Instant.now()));
+        // A READY binding with drainRequested set is not yet DRAINING and must still refuse.
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, session, binding, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo("workspace_busy");
+                    assertThat(error.isRetryable()).isTrue();
+                });
+        binding = bindings.compareAndSet(binding, binding.withState(
+                RuntimeBindingRecord.State.DRAINING, binding.getLease(), Instant.now()));
         ownership.assertOriginalExternal(context, session, binding, bindings);
         ownership.assertOriginalExternal(context, nextTurn, binding, bindings);
         ownership.release(context, nextTurn, binding, bindings);
         ownership.assertOriginalExternal(context, session, binding, bindings);
         ownership.assertOriginalExternal(context, nextTurn, binding, bindings);
 
-        // If an earlier turn still erroneously holds membership alongside another owner, fail closed.
+        // If a third session on the same binding erroneously holds storage during drain,
+        // requireDrainMembers must refuse earlier-turn acknowledgement.
         String physicalId = jdbc.queryForObject("SELECT physical_id FROM ma_storage_owner", String.class);
+        var strayTurn = sessions.findOrCreate(new RuntimeSessionRecord(
+                new RuntimeSession("harness", "turn-3", "bootstrap", binding.getRequest().getScope()),
+                binding.getBindingId(), binding.getGeneration(), RuntimeSessionRecord.State.ACQUIRING, 0, Instant.now()));
+        strayTurn = sessions.compareAndSet(strayTurn, strayTurn.withState(RuntimeSessionRecord.State.READY, Instant.now()));
+        jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = ? WHERE runtime_session_id = ?",
+                physicalId, strayTurn.getRuntimeSessionId());
+        assertThatThrownBy(() -> ownership.assertOriginalExternal(context, session, binding, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo("workspace_busy");
+                    assertThat(error.isRetryable()).isTrue();
+                });
+        jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = NULL WHERE runtime_session_id = ?",
+                strayTurn.getRuntimeSessionId());
+
+        // If an earlier turn still erroneously holds membership alongside another owner, fail closed.
         jdbc.update("UPDATE ma_runtime_session SET execution_storage_id = ? WHERE runtime_session_id = ?",
                 physicalId, session.getRuntimeSessionId());
         assertThatThrownBy(() -> ownership.assertOriginalExternal(context, session, binding, bindings))
