@@ -28,25 +28,21 @@ const initialize = `${JSON.stringify({
 })}\n`;
 
 describe('0.x SDKs', () => {
-  pending(
-    '[H-CTL-initialize][H-ARG-channel] the old SDK launch signature names the SDK and the 0.28 fallback',
-    [/to match \/SDK\//, /unknown option '--channel'/],
-    async () => {
-      const r = await runQwen({
-        args: [
-          '--input-format',
-          'stream-json',
-          '--output-format',
-          'stream-json',
-          '--channel=SDK',
-        ],
-        stdin: initialize,
-        model: [reply('hi')],
-      });
-      expectRejected(r, /SDK/);
-      expect(r.stderr).toMatch(/0\.28/);
-    },
-  );
+  it('[H-CTL-initialize][H-ARG-channel] the old SDK launch signature names the SDK and the 0.28 fallback', async () => {
+    const r = await runQwen({
+      args: [
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json',
+        '--channel=SDK',
+      ],
+      stdin: initialize,
+      model: [reply('hi')],
+    });
+    expectRejected(r, /SDK/);
+    expect(r.stderr).toMatch(/0\.28/);
+  });
 
   pending(
     '[H-IN-sj-control] a control_request line in stream-json input is an error',
@@ -68,17 +64,13 @@ describe('0.x SDKs', () => {
 });
 
 describe('removed flags', () => {
-  pending(
-    '[H-ARG-sandbox] -s is rejected instead of joining the prompt',
-    [/exit code: expected \+0 not to be \+0/, /^hi$/m],
-    async () => {
-      const r = await runQwen({
-        args: ['-s', '-p', 'say hi'],
-        model: [reply('hi')],
-      });
-      expectRejected(r, /-s\b/);
-    },
-  );
+  it('[H-ARG-sandbox] -s is rejected instead of joining the prompt', async () => {
+    const r = await runQwen({
+      args: ['-s', '-p', 'say hi'],
+      model: [reply('hi')],
+    });
+    expectRejected(r, /-s\b/);
+  });
 
   it.each([
     ['H-ARG-sandbox', ['--sandbox']],
@@ -100,29 +92,21 @@ describe('removed flags', () => {
 // deny lists and hooks, so naming one must be a startup error that points
 // at the new name.
 describe('0.28 tool names', () => {
-  pending(
-    '[H-ARG-exclude-tools][H-PERM-tool-filters] --exclude-tools run_shell_command is rejected',
-    [/unknown option '--exclude-tools'/],
-    async () => {
-      const r = await runQwen({
-        args: ['--exclude-tools', 'run_shell_command', '-p', 'say hi'],
-        model: [reply('hi')],
-      });
-      expectRejected(r, /run_shell_command[\s\S]*Bash/);
-    },
-  );
+  it('[H-ARG-exclude-tools][H-PERM-tool-filters] --exclude-tools run_shell_command is rejected', async () => {
+    const r = await runQwen({
+      args: ['--exclude-tools', 'run_shell_command', '-p', 'say hi'],
+      model: [reply('hi')],
+    });
+    expectRejected(r, /run_shell_command[\s\S]*Bash/);
+  });
 
-  pending(
-    '[H-ARG-allowed-tools][H-PERM-tool-filters] --allowed-tools run_shell_command is rejected',
-    [/exit code: expected \+0 not to be \+0/, /^done$/m],
-    async () => {
-      const r = await runQwen({
-        args: ['--allowed-tools', 'run_shell_command', '-p', 'go'],
-        model: SHELL_SCRIPT,
-      });
-      expectRejected(r, /run_shell_command[\s\S]*Bash/);
-    },
-  );
+  it('[H-ARG-allowed-tools][H-PERM-tool-filters] --allowed-tools run_shell_command is rejected', async () => {
+    const r = await runQwen({
+      args: ['--allowed-tools', 'run_shell_command', '-p', 'go'],
+      model: SHELL_SCRIPT,
+    });
+    expectRejected(r, /run_shell_command[\s\S]*Bash/);
+  });
 
   pending(
     '[H-PERM-settings-rules] a permissions.deny rule naming run_shell_command is rejected',

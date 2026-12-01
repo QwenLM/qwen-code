@@ -1,0 +1,301 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describeLegacyToolName } from './legacy-tool-names.js';
+
+export const FALLBACK_INSTALL = 'npm i -g @qwen-code/qwen-code@latest';
+
+export type LegacyArgvResult = { argv: string[] } | { error: string };
+
+// Root options of this CLI that take a value, so a value such as
+// `--prompt -y` is never read as a flag.
+const VALUE_OPTIONS = new Set([
+  '-m',
+  '--model',
+  '--proxy',
+  '--reasoning-effort',
+  '--thinking',
+  '--thinking-budget',
+  '--context-window',
+  '--prompt',
+  '-i',
+  '--prompt-interactive',
+  '-w',
+  '--cwd',
+  '--config-dir',
+  '--workspace',
+  '--permission-mode',
+  '--messaging-socket-path',
+  '--allowed-mcp-server-names',
+  '--permission-prompt-tool',
+  '--attachment',
+  '-e',
+  '--extensions',
+  '--plugin-dir',
+  '--resume-session-at',
+  '--resume-drops-turn',
+  '-n',
+  '--name',
+  '--session-id',
+  '--delete-session',
+  '--add-dir',
+  '-o',
+  '--output-format',
+  '-f',
+  '--input-format',
+  '--max-output-tokens',
+  '--fake-responses',
+  '--record-responses',
+  '--agent',
+  '--agents',
+  '--append-system-prompt',
+  '--append-system-prompt-file',
+  '--system-prompt',
+  '--system-prompt-file',
+  '--output-style',
+  '--max-turns',
+  '--max-model-request-retries',
+  '--mcp-config',
+  '--setting-sources',
+  '--enable-builtin-skills',
+  '--settings',
+  '--remote',
+]);
+
+const OPTIONAL_VALUE_OPTIONS = new Set(['-r', '--resume', '--worktree']);
+
+// A first operand naming one of these starts a subcommand, whose own options
+// (`mcp add -s user`, `mcp add --exclude-tools`) must be left alone. Like the
+// kernel, explicit headless argv has no subcommands.
+const SUBCOMMANDS = new Set([
+  'mcp',
+  'plugins',
+  'skills',
+  'hooks',
+  'agents',
+  'install',
+  'update',
+  'rollback',
+  'configure-path',
+  'serve',
+  'channel',
+]);
+
+const APPROVAL_MODES = new Map([
+  ['plan', 'plan'],
+  ['default', 'default'],
+  ['auto-edit', 'accept_edits'],
+  ['auto', 'auto'],
+  ['yolo', 'bypass_permissions'],
+]);
+
+const CHANNELS = ['VSCode', 'ACP', 'SDK', 'CI', 'desktop', 'daemon', 'managed'];
+
+const AUTH_TYPES = [
+  'openai',
+  'openai-responses',
+  'anthropic',
+  'qwen-oauth',
+  'qwen-subscription',
+  'gemini',
+  'vertex-ai',
+];
+
+// Auth comes from the settings provider now; only the OpenAI-compatible
+// types still describe what such a provider does.
+const IGNORED_AUTH_TYPES = new Set(['openai', 'openai-responses']);
+
+function isExplicitHeadless(argv: readonly string[]): boolean {
+  const end = argv.indexOf('--');
+  const args = end === -1 ? argv : argv.slice(0, end);
+  return args.some(
+    (arg, i) =>
+      arg === '-p' ||
+      arg === '--print' ||
+      arg === '--prompt' ||
+      arg.startsWith('--prompt=') ||
+      arg === '--input-format=stream-json' ||
+      (arg === '--input-format' && args[i + 1] === 'stream-json'),
+  );
+}
+
+function invalidChoice(
+  name: string,
+  given: string,
+  choices: Iterable<string>,
+): LegacyArgvResult {
+  return {
+    error: `Invalid values:\n  Argument: ${name}, Given: "${given}", Choices: ${[
+      ...choices,
+    ]
+      .map((choice) => `"${choice}"`)
+      .join(', ')}`,
+  };
+}
+
+function splitToolRules(value: string): string[] {
+  const rules: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (const char of value) {
+    if (char === '(') depth++;
+    else if (char === ')') depth = Math.max(0, depth - 1);
+    if (depth === 0 && (char === ',' || /\s/.test(char))) {
+      if (current) rules.push(current);
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  if (current) rules.push(current);
+  return rules;
+}
+
+function rejectLegacyToolNames(
+  flag: string,
+  values: readonly string[],
+): LegacyArgvResult | undefined {
+  for (const value of values) {
+    for (const rule of splitToolRules(value)) {
+      const reason = describeLegacyToolName(rule);
+      if (reason) return { error: `error: ${flag}: ${reason}` };
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Rewrites 0.28 root flags into their current spelling, drops the ones that
+ * no longer mean anything, and rejects the ones that cannot be honored.
+ */
+export function translateLegacyArgv(argv: readonly string[]): LegacyArgvResult {
+  const out: string[] = [];
+  let subcommandAllowed = !isExplicitHeadless(argv);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '--') {
+      out.push(...argv.slice(i));
+      break;
+    }
+    if (!arg.startsWith('-') || arg === '-') {
+      if (subcommandAllowed && SUBCOMMANDS.has(arg)) {
+        out.push(...argv.slice(i));
+        break;
+      }
+      subcommandAllowed = false;
+      out.push(arg);
+      continue;
+    }
+
+    const eq = arg.startsWith('--') ? arg.indexOf('=') : -1;
+    const flag = eq > 0 ? arg.slice(0, eq) : arg;
+    const inline = eq > 0 ? arg.slice(eq + 1) : undefined;
+    const takeValue = (): string | undefined =>
+      inline ?? (i + 1 < argv.length ? argv[++i] : undefined);
+    const missing = (placeholder: string): LegacyArgvResult => ({
+      error: `error: option '${flag} <${placeholder}>' argument missing`,
+    });
+
+    switch (flag) {
+      case '-y':
+        out.push('--yolo');
+        continue;
+      case '-s':
+        return { error: "error: unknown option '-s'" };
+      case '--approval-mode': {
+        const value = takeValue();
+        if (value === undefined) return missing('mode');
+        const mode = APPROVAL_MODES.get(value);
+        if (!mode) {
+          return invalidChoice('approval-mode', value, APPROVAL_MODES.keys());
+        }
+        out.push(`--permission-mode=${mode}`);
+        continue;
+      }
+      case '--channel': {
+        const value = takeValue();
+        if (value === undefined) return missing('channel');
+        if (!CHANNELS.includes(value)) {
+          return invalidChoice('channel', value, CHANNELS);
+        }
+        if (value === 'SDK') {
+          return {
+            error: `The 0.x SDK (--channel=SDK) is not supported by this version. To keep using it, install the 0.28 release: ${FALLBACK_INSTALL}`,
+          };
+        }
+        continue;
+      }
+      case '--auth-type': {
+        const value = takeValue();
+        if (value === undefined) return missing('type');
+        if (!AUTH_TYPES.includes(value)) {
+          return invalidChoice('auth-type', value, AUTH_TYPES);
+        }
+        if (!IGNORED_AUTH_TYPES.has(value)) {
+          return {
+            error: `--auth-type ${value} is not supported in this version; authentication comes from the providers in settings. To keep using it, install the 0.28 release: ${FALLBACK_INSTALL}`,
+          };
+        }
+        continue;
+      }
+      case '--include-directories': {
+        const value = takeValue();
+        if (value === undefined) return missing('dir');
+        out.push(`--add-dir=${value}`);
+        continue;
+      }
+      case '--max-session-turns': {
+        const value = takeValue();
+        if (value === undefined) return missing('count');
+        out.push(`--max-turns=${value}`);
+        continue;
+      }
+      case '--exclude-tools':
+      case '--core-tools': {
+        const value = takeValue();
+        if (value === undefined) return missing('tool');
+        const rejected = rejectLegacyToolNames(flag, [value]);
+        if (rejected) return rejected;
+        const target =
+          flag === '--core-tools' ? '--tools' : '--disallowed-tools';
+        // `=` keeps the variadic --tools from swallowing the prompt. An empty
+        // value stays one flag so `--core-tools ""` still means no tools.
+        const rules = splitToolRules(value);
+        for (const rule of rules.length > 0 ? rules : [value]) {
+          out.push(`${target}=${rule}`);
+        }
+        continue;
+      }
+      case '--allowed-tools':
+      case '--disallowed-tools':
+      case '--tools': {
+        const start = i;
+        const values: string[] = [];
+        const value = takeValue();
+        if (value !== undefined) values.push(value);
+        if (flag === '--tools' && inline === undefined) {
+          while (i + 1 < argv.length && !argv[i + 1]!.startsWith('-')) {
+            values.push(argv[++i]!);
+          }
+        }
+        const rejected = rejectLegacyToolNames(flag, values);
+        if (rejected) return rejected;
+        out.push(...argv.slice(start, i + 1));
+        continue;
+      }
+      default:
+        out.push(arg);
+        if (inline !== undefined || i + 1 >= argv.length) continue;
+        if (
+          VALUE_OPTIONS.has(flag) ||
+          (OPTIONAL_VALUE_OPTIONS.has(flag) && !argv[i + 1]!.startsWith('-'))
+        ) {
+          out.push(argv[++i]!);
+        }
+    }
+  }
+  return { argv: out };
+}

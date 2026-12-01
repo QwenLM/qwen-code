@@ -6,10 +6,9 @@
 
 import { Command } from '@commander-js/extra-typings';
 import type { AppPlugin } from '@qwen-code/cli';
+import { FALLBACK_INSTALL } from './legacy-argv.js';
 
 type CommandDeclaration = Pick<AppPlugin, 'getTerminalCommands'>;
-
-const FALLBACK_INSTALL = 'npm i -g @qwen-code/qwen-code@latest';
 
 // 0.28 subcommands that scripts and hosted apps call directly. They are not
 // on the new kernel yet, so they explain that instead of failing as unknown.
