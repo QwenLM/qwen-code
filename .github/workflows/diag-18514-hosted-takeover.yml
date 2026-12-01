@@ -30,7 +30,7 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
       - name: 'Record experiment and main revisions'
-        run: git log -2 --format='%H %s'
+        run: git log -3 --format='%H %P %s'
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
           node-version: '22'

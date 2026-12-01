@@ -724,9 +724,9 @@ class HostedPublicWorkspaceIT {
     void comparesStalledAndDrainedHolderTakeoverOnMySql(String mode) throws Exception {
         takeoverExperiment = true;
         latency = true;
-        approvals = true;
         pullQuestion = true;
         pullOutOfPool = true;
+        firstPlacement = true;
         poolDatabase = new IsolatedManagedSchemaMySqlTestDatabase();
         poolSuccessorPort = reservePort();
         boot();
@@ -734,7 +734,7 @@ class HostedPublicWorkspaceIT {
         var placements = spring.getBean(HarnessPlacementStore.class);
         int replicaPort = pullReplica.getWebServer().getPort();
         await().atMost(Duration.ofSeconds(60)).untilAsserted(() ->
-                assertThat(successorPollTargets).contains(replicaPort));
+                assertThat(successorPollTargets).containsExactlyInAnyOrder(port, replicaPort));
         try (var old = HostedHarnessClient.builder().baseUri(URI.create("http://127.0.0.1:" + poolSuccessorPort))
                 .bearerToken(TOKEN).capabilityDigest(DIGEST).heartbeatInterval(Duration.ZERO).build()) {
             takeoverOldBoot = old.capabilities().getBootId();
@@ -744,7 +744,6 @@ class HostedPublicWorkspaceIT {
 
     private void compareTakeover(String mode, HostedHarnessClient old, HarnessPlacementStore placements) throws Exception {
         String session = latencySession("takeover");
-        holdByClaim(session, new ConcurrentHashMap<>());
         String initialTurn = latencyTurn(session, "P3_TEXT_before_takeover");
         await().atMost(Duration.ofSeconds(90)).failFast(() -> "FAILED".equals(turnStatus(session, initialTurn)))
                 .untilAsserted(() -> assertThat(turnStatus(session, initialTurn)).isEqualTo("COMPLETED"));
