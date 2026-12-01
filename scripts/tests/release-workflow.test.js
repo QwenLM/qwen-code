@@ -192,8 +192,8 @@ describe('CUA release workflow', () => {
     const installIndex = index(
       'Clean-install Windows SDK from packaged payload',
     );
-    const uploadIndex = steps.findIndex(
-      (step) => step.uses === 'actions/upload-artifact@v4',
+    const uploadIndex = steps.findIndex((step) =>
+      /^actions\/upload-artifact@[0-9a-f]{40}$/.test(step.uses ?? ''),
     );
 
     expect(job.permissions).toEqual({ contents: 'read' });
