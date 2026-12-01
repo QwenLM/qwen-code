@@ -442,9 +442,13 @@ describe('McpTransportPool', () => {
     }
   });
 
-  it.each(discoveryModes)(
-    'restores the session catalog without reconnecting or false eager warnings (%s)',
-    async (mode) => {
+  it.each(
+    discoveryModes.flatMap((mode) =>
+      (['stdio', 'http'] as const).map((transport) => ({ mode, transport })),
+    ),
+  )(
+    'restores the session catalog without reconnecting or false eager warnings ($transport, $mode)',
+    async ({ mode, transport }) => {
       vi.useRealTimers();
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const client = mockMcpSuccess({
@@ -452,7 +456,10 @@ describe('McpTransportPool', () => {
         promptNames: ['alpha', 'beta'],
         resourceNames: ['file:///rediscovery'],
       });
-      let cfg = new MCPServerConfig('node');
+      let cfg =
+        transport === 'http'
+          ? httpCfg('https://mcp.example.test/mcp', 'Bearer fixture')
+          : new MCPServerConfig('node');
       const pool = mkPool({ drainDelayMs: 0 });
       const extra = {
         getMcpServers: () => ({ srv: cfg, sibling: argCfg('sibling') }),
@@ -475,10 +482,16 @@ describe('McpTransportPool', () => {
         const resources = first.resources.getResourcesByServer('srv');
         const secondTools = second.registry.getToolsByServer('srv');
         const siblingTools = first.registry.getToolsByServer('sibling');
+        const serverEntries = pool.getSnapshot().byName['srv'].entrySummary;
         expect(tools).toHaveLength(2);
         expect(prompts).toHaveLength(2);
         expect(resources).toHaveLength(1);
+        expect(secondTools).toHaveLength(2);
         expect(siblingTools).toHaveLength(2);
+        // HTTP is unpooled by default, so each session has its own entry.
+        expect(serverEntries.map(({ refs }) => refs)).toEqual(
+          transport === 'http' ? [1, 1] : [2],
+        );
         expect(warnSpy).not.toHaveBeenCalled();
 
         for (let attempt = 0; attempt < 3; attempt++) {
@@ -494,9 +507,10 @@ describe('McpTransportPool', () => {
           expect(
             first.registry.getMcpClientManager().getServerStatus('srv'),
           ).toBe(MCPServerStatus.CONNECTED);
-          expect(client.connect).toHaveBeenCalledTimes(2);
+          expect(client.connect).toHaveBeenCalledTimes(
+            serverEntries.length + 1,
+          );
           expect(client.close).not.toHaveBeenCalled();
-          expect(warnSpy).not.toHaveBeenCalled();
           expect(
             first.registry.getToolsByServer('srv').map((tool) => tool.name),
           ).toEqual(tools.map((tool) => tool.name));
@@ -504,6 +518,7 @@ describe('McpTransportPool', () => {
           expect(first.resources.getResourcesByServer('srv')).toEqual(
             resources,
           );
+          expect(warnSpy).not.toHaveBeenCalled();
           for (const tool of secondTools) {
             expect(second.registry.getTool(tool.name)).toBe(tool);
           }
@@ -515,7 +530,9 @@ describe('McpTransportPool', () => {
               expect(first.registry.getTool(tool.name)).toBe(tool);
             }
           }
-          expect(pool.getSnapshot().byName['srv'].entrySummary[0].refs).toBe(2);
+          expect(pool.getSnapshot().byName['srv'].entrySummary).toEqual(
+            serverEntries,
+          );
         }
 
         cfg = { ...cfg, includeTools: ['beta'] };
