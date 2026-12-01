@@ -18,7 +18,7 @@ import * as path from 'node:path';
 import { Storage } from '../../config/storage.js';
 import { isNodeError } from '../../utils/errors.js';
 import { atomicWriteJSON } from '../../utils/atomicFileWrite.js';
-import { isPidAlive } from '../../utils/process-liveness.js';
+import { isSameProcess } from '../../utils/process-liveness.js';
 import { readInbox } from './mailbox.js';
 import type { TeamFile, TeamMember } from './types.js';
 import {
@@ -364,7 +364,15 @@ export async function tryReclaimStaleTeam(
   if (typeof existing.leadPid !== 'number' || existing.leadPid <= 0) {
     return 'unverifiable';
   }
-  if (existing.leadPid !== process.pid && isPidAlive(existing.leadPid)) {
+  const leadProcStart =
+    typeof existing.leadProcStart === 'string' &&
+    existing.leadProcStart.length > 0
+      ? existing.leadProcStart
+      : null;
+  if (
+    existing.leadPid !== process.pid &&
+    isSameProcess(existing.leadPid, leadProcStart)
+  ) {
     return 'live-owner';
   }
   // Checked before the byte-identity re-read below so no I/O sits between

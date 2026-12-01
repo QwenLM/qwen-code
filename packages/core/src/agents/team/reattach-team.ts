@@ -10,7 +10,10 @@ import type { Config } from '../../config/config.js';
 import { InProcessBackend } from '../backends/InProcessBackend.js';
 import { atomicWriteJSON } from '../../utils/atomicFileWrite.js';
 import { isNodeError } from '../../utils/errors.js';
-import { isPidAlive } from '../../utils/process-liveness.js';
+import {
+  isSameProcess,
+  readProcStartToken,
+} from '../../utils/process-liveness.js';
 import { getTeamFilePath, listTeamNames, sanitizeName } from './teamHelpers.js';
 import { unassignTeammateTasks } from './tasks.js';
 import { clearInbox } from './mailbox.js';
@@ -86,7 +89,15 @@ export async function reattachTeamForSession(
   if (!teamFile) return null;
 
   const teamName = teamFile.name;
-  if (teamFile.leadPid !== process.pid && isPidAlive(teamFile.leadPid)) {
+  const leadProcStart =
+    typeof teamFile.leadProcStart === 'string' &&
+    teamFile.leadProcStart.length > 0
+      ? teamFile.leadProcStart
+      : null;
+  if (
+    teamFile.leadPid !== process.pid &&
+    isSameProcess(teamFile.leadPid, leadProcStart)
+  ) {
     return { status: 'owned_elsewhere', teamName };
   }
 
@@ -95,6 +106,7 @@ export async function reattachTeamForSession(
   const reattached: TeamFile = {
     ...teamFile,
     leadPid: process.pid,
+    leadProcStart: readProcStartToken(process.pid),
     members: [],
   };
   // Same generation safety as tryReclaimStaleTeam, reinforced with an

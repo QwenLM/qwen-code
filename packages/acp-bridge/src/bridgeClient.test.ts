@@ -5660,6 +5660,78 @@ describe('background execution ownership', () => {
     });
     expect(entry.pendingPermissionIds.size).toBe(0);
   });
+
+  it('keeps detached teammate and workflow approvals alive across finishBackgroundTurn', async () => {
+    const backgroundTurn = {
+      turnId: 'notification-1',
+      taskId: 'task',
+      kind: 'agent' as const,
+      startedAt: 1000,
+    };
+    const publish = vi.fn().mockReturnValue(true);
+    const entry = {
+      sessionId: 'session',
+      promptActive: false,
+      backgroundTurn,
+      events: { publish },
+      pendingPermissionIds: new Set<string>(),
+      pendingInteractions: new Map<string, unknown>(),
+    };
+    const mediator = new MultiClientPermissionMediator('first-responder', {
+      emit: () => {},
+      audit: {
+        recordRequested: () => {},
+        recordVoted: () => {},
+        recordForbidden: () => {},
+        recordResolved: () => {},
+        recordTimeout: () => {},
+      },
+      now: () => Date.now(),
+      votersForSession: () => new Set<string>(),
+    });
+    const client = new BridgeClient(
+      (() => entry) as never,
+      () => undefined,
+      mediator,
+      0,
+      Infinity,
+    );
+
+    const teammateApproval = client.requestPermission({
+      sessionId: 'session',
+      toolCall: {
+        toolCallId: 'teammate:session:crew:worker:1',
+        title: '[worker] Run shell',
+        kind: 'execute',
+        _meta: { teammateApproval: true },
+      },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+    });
+    const workflowApproval = client.requestPermission({
+      sessionId: 'session',
+      toolCall: {
+        toolCallId: 'workflow:session:run:1',
+        title: 'Workflow tool',
+        kind: 'execute',
+        _meta: { workflowApproval: true },
+      },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+    });
+    expect(entry.pendingPermissionIds.size).toBe(2);
+
+    client.finishBackgroundTurn('session', 'notification-1', 'end_turn');
+    await Promise.resolve();
+    expect(entry.pendingPermissionIds.size).toBe(2);
+
+    mediator.forgetSession('session');
+    await expect(teammateApproval).resolves.toMatchObject({
+      outcome: { outcome: 'cancelled' },
+    });
+    await expect(workflowApproval).resolves.toMatchObject({
+      outcome: { outcome: 'cancelled' },
+    });
+    expect(entry.pendingPermissionIds.size).toBe(0);
+  });
 });
 
 describe('MCP reload capability invalidation', () => {

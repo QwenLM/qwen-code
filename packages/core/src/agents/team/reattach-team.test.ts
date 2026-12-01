@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { Config } from '../../config/config.js';
 import { Storage } from '../../config/storage.js';
+import * as processLiveness from '../../utils/process-liveness.js';
 import type { TeamFile } from './types.js';
 import { TeamManager } from './TeamManager.js';
 import {
@@ -121,6 +122,7 @@ describe('reattachTeamForSession', () => {
   afterEach(async () => {
     fsHooks.readdir = undefined;
     fsHooks.readFile = undefined;
+    vi.restoreAllMocks();
     await fs.rm(tmp, { recursive: true, force: true });
   });
 
@@ -405,5 +407,102 @@ describe('reattachTeamForSession', () => {
     expect(await fs.readFile(sentinel, 'utf-8')).toBe('{"safe":true}');
     expect(await fs.readFile(dotJsonSentinel, 'utf-8')).toBe('{"dot":true}');
     await expect(fs.access(workerInbox)).rejects.toThrow();
+  });
+
+  it('reattaches when leadPid is live on disk but leadProcStart proves PID reuse', async () => {
+    vi.spyOn(processLiveness, 'isSameProcess').mockReturnValue(false);
+    vi.spyOn(processLiveness, 'readProcStartToken').mockReturnValue(
+      'local-boot:200',
+    );
+    await writeTeamFile(
+      'crew',
+      makeTeam({
+        leadPid: process.ppid,
+        leadProcStart: 'foreign-boot:100',
+      }),
+    );
+    const { config } = makeConfig();
+
+    const result = await reattachTeamForSession(config);
+
+    expect(processLiveness.isSameProcess).toHaveBeenCalledWith(
+      process.ppid,
+      'foreign-boot:100',
+    );
+    expect(result).toMatchObject({ status: 'reattached', teamName: 'crew' });
+    expect((await readTeamFile('crew'))?.leadProcStart).toBe('local-boot:200');
+  });
+
+  it.each([undefined, null, '', 12345])(
+    'treats missing or invalid leadProcStart (%p) conservatively on a live PID',
+    async (leadProcStart) => {
+      const spy = vi.spyOn(processLiveness, 'isSameProcess');
+      await writeTeamFile(
+        'crew',
+        makeTeam({
+          leadPid: process.ppid,
+          leadProcStart: leadProcStart as string | null | undefined,
+        }),
+      );
+      const { config } = makeConfig();
+
+      const result = await reattachTeamForSession(config);
+
+      expect(spy).toHaveBeenCalledWith(process.ppid, null);
+      expect(result).toEqual({ status: 'owned_elsewhere', teamName: 'crew' });
+    },
+  );
+
+  it('reattaches under the rotated sessionId after TeamManager.updateLeadSessionId', async () => {
+    const initial = makeTeam({
+      leadSessionId: 'session-before-clear',
+      leadPid: process.pid,
+      members: [],
+    });
+    await writeTeamFile('crew', initial);
+    const fakeBackend = {
+      type: 'in-process',
+      init: vi.fn(),
+      cleanup: vi.fn(),
+    } as never;
+    const manager = new TeamManager(fakeBackend, structuredClone(initial));
+
+    await manager.updateLeadSessionId('session-after-clear');
+    expect((await readTeamFile('crew'))?.leadSessionId).toBe(
+      'session-after-clear',
+    );
+
+    // Dead previous leader after restart can reattach under the rotated id.
+    await writeTeamFile(
+      'crew',
+      makeTeam({
+        leadSessionId: 'session-after-clear',
+        leadPid: deadPid(),
+      }),
+    );
+    const { config } = makeConfig({
+      getSessionId: vi.fn(() => 'session-after-clear'),
+    });
+
+    expect(await reattachTeamForSession(config)).toMatchObject({
+      status: 'reattached',
+      teamName: 'crew',
+    });
+  });
+
+  it('does not recreate config.json in updateLeadSessionId when the team was deleted', async () => {
+    const initial = makeTeam({
+      leadSessionId: 'session-before-clear',
+      leadPid: process.pid,
+      members: [],
+    });
+    const manager = new TeamManager(
+      { type: 'in-process' } as never,
+      structuredClone(initial),
+    );
+
+    await manager.updateLeadSessionId('session-after-clear');
+
+    await expect(readTeamFile('crew')).resolves.toBeUndefined();
   });
 });

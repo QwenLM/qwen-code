@@ -6842,6 +6842,14 @@ export class Config {
           'session registry record still names the previous session id; peers addressing this session by its new id will be refused until it is re-asserted',
         );
       }
+      if (
+        !sessionData &&
+        this.teamManager?.getTeamFile?.()?.leadSessionId === previousSessionId
+      ) {
+        void this.teamManager
+          .updateLeadSessionId?.(nextSessionId)
+          ?.catch(() => {});
+      }
     }
 
     return this.sessionId;

@@ -18,6 +18,7 @@
 import { randomBytes } from 'node:crypto';
 import * as fsPromises from 'node:fs/promises';
 import { createDebugLogger } from '../../utils/debugLogger.js';
+import { atomicWriteJSON } from '../../utils/atomicFileWrite.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { escapeJsonTagCharacters } from '../../utils/formatters.js';
 import { escapeXml } from '../../utils/xml.js';
@@ -62,6 +63,7 @@ import {
   findMemberByName,
   classifyShutdownResponse,
   sanitizeName,
+  getTeamFilePath,
 } from './teamHelpers.js';
 import {
   consumeUnread,
@@ -69,6 +71,7 @@ import {
   writeMessage,
   readInbox,
   getInboxPath,
+  restoreUnreadMessages,
 } from './mailbox.js';
 import type { MailboxMessage } from './mailbox.js';
 import {
@@ -286,7 +289,7 @@ export class TeamManager {
    * model still gets the whole report.
    */
   private leaderMessageCallback:
-    | ((message: string, display: string) => void)
+    | ((message: string, display: string) => unknown)
     | null = null;
 
   /**
@@ -393,6 +396,46 @@ export class TeamManager {
         // is serial), so the watermark stays monotonic.
         this.teamFileWritesCommitted = writeSeq;
       });
+    });
+    this.teamFileWriteQueue = write.catch(() => {});
+    return write;
+  }
+
+  /**
+   * Update and persist `leadSessionId` when the leader session rotates
+   * (e.g. `/clear`) without creating a config file if none exists on disk.
+   */
+  updateLeadSessionId(sessionId: string): Promise<void> {
+    if (this.teamFile.leadSessionId === sessionId) {
+      return Promise.resolve();
+    }
+    this.teamFile.leadSessionId = sessionId;
+    const write = this.teamFileWriteQueue.then(async () => {
+      const filePath = getTeamFilePath(this.teamFile.name);
+      let raw: string;
+      try {
+        raw = await fsPromises.readFile(filePath, 'utf-8');
+      } catch {
+        return;
+      }
+      let existing: Partial<TeamFile>;
+      try {
+        existing = JSON.parse(raw) as Partial<TeamFile>;
+      } catch {
+        return;
+      }
+      if (
+        !existing ||
+        typeof existing !== 'object' ||
+        existing.leadAgentId !== this.teamFile.leadAgentId ||
+        existing.leadPid !== process.pid
+      ) {
+        return;
+      }
+      const writeSeq = ++this.teamFileWritesStarted;
+      const snapshot = structuredClone(this.teamFile);
+      await atomicWriteJSON(filePath, snapshot);
+      this.teamFileWritesCommitted = writeSeq;
     });
     this.teamFileWriteQueue = write.catch(() => {});
     return write;
@@ -1067,9 +1110,11 @@ export class TeamManager {
    * Register the callback that delivers teammate messages
    * to the leader's conversation. Called by the CLI layer.
    * Pass `null` to detach a previously-installed callback.
+   * Returning `false` rejects the delivery so `pollLeaderInbox` restores
+   * the consumed messages as unread.
    */
   setLeaderMessageCallback(
-    cb: ((message: string, display: string) => void) | null,
+    cb: ((message: string, display: string) => unknown) | null,
   ): void {
     this.leaderMessageCallback = cb
       ? (message, display) => runOutsideAgentContext(() => cb(message, display))
@@ -1244,10 +1289,16 @@ export class TeamManager {
       return;
     }
 
-    callback(
-      this.formatLeaderEnvelope(newMessages).join('\n\n'),
-      this.formatLeaderDisplay(newMessages),
-    );
+    const activeCallback = this.leaderMessageCallback;
+    if (
+      !activeCallback ||
+      activeCallback(
+        this.formatLeaderEnvelope(newMessages).join('\n\n'),
+        this.formatLeaderDisplay(newMessages),
+      ) === false
+    ) {
+      await restoreUnreadMessages(this.teamFile.name, LEADER_NAME, newMessages);
+    }
   }
 
   /**
@@ -1444,8 +1495,9 @@ export class TeamManager {
           if (this.leaderMessageCallback === wrappedCallback) {
             this.leaderMessageCallback = origCb;
           }
-          origCb?.(msg, display);
+          const result = origCb?.(msg, display);
           finish('message');
+          return result;
         };
         this.leaderMessageCallback = wrappedCallback;
 

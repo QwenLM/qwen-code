@@ -262,6 +262,60 @@ export async function consumeUnread(
 }
 
 /**
+ * Restore messages consumed from an inbox back to unread state when the
+ * caller could not enqueue or accept them (for example, an ACP session
+ * closing during an inbox poll). Never creates a missing inbox file so a
+ * concurrently deleted team directory is not resurrected.
+ */
+export async function restoreUnreadMessages(
+  teamName: string,
+  agentName: string,
+  restored: readonly MailboxMessage[],
+): Promise<void> {
+  if (restored.length === 0) return;
+  const inboxPath = getInboxPath(teamName, agentName);
+  try {
+    await fs.access(inboxPath);
+  } catch (err) {
+    if (isNodeError(err) && err.code === 'ENOENT') return;
+    throw err;
+  }
+
+  try {
+    await withInboxLock(inboxPath, async () => {
+      const messages = await readInboxRaw(inboxPath);
+      const matchedIndices = new Set<number>();
+      const unmatched: MailboxMessage[] = [];
+      for (const item of restored) {
+        const idx = messages.findIndex(
+          (m, index) =>
+            !matchedIndices.has(index) &&
+            m.read &&
+            m.from === item.from &&
+            m.timestamp === item.timestamp &&
+            m.text === item.text,
+        );
+        if (idx !== -1) {
+          matchedIndices.add(idx);
+        } else {
+          unmatched.push({ ...item, read: false });
+        }
+      }
+      const updated = [
+        ...unmatched,
+        ...messages.map((m, index) =>
+          matchedIndices.has(index) ? { ...m, read: false } : m,
+        ),
+      ];
+      await atomicWriteJSON(inboxPath, updated);
+    });
+  } catch (err) {
+    if (isNodeError(err) && err.code === 'ENOENT') return;
+    throw err;
+  }
+}
+
+/**
  * Clear an agent's entire inbox (delete the file).
  */
 export async function clearInbox(

@@ -1061,16 +1061,23 @@ export class BridgeClient implements Client {
     ) {
       return { outcome: { outcome: 'cancelled' } };
     }
-    const backgroundTurn = appClientId
-      ? undefined
-      : (explicitBackgroundTurn ??
-        (entry.promptActive ? undefined : entry.backgroundTurn));
-    const permissionPromptId = appClientId
-      ? undefined
-      : (backgroundTurn?.turnId ?? entry.activePromptId);
+    const detachedApproval =
+      params.toolCall?._meta?.['teammateApproval'] === true ||
+      params.toolCall?._meta?.['workflowApproval'] === true;
+    const backgroundTurn =
+      appClientId || detachedApproval
+        ? undefined
+        : (explicitBackgroundTurn ??
+          (entry.promptActive ? undefined : entry.backgroundTurn));
+    const permissionPromptId =
+      appClientId || detachedApproval
+        ? undefined
+        : (backgroundTurn?.turnId ?? entry.activePromptId);
     const permissionOriginator =
       appClientId ??
-      (backgroundTurn ? undefined : entry.activePromptOriginatorClientId);
+      (backgroundTurn || detachedApproval
+        ? undefined
+        : entry.activePromptOriginatorClientId);
     // Reserve model permission capacity within the existing session cap.
     if (
       appClientId &&

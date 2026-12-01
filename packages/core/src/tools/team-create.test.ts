@@ -260,6 +260,10 @@ describe('TeamCreateTool', () => {
     expect(result.error).toBeDefined();
     expect(result.llmContent).toContain('unread teammate reports');
     expect(result.llmContent).toContain('old-session-id');
+    expect(result.llmContent).toContain(
+      path.join(teamDir, 'inboxes', 'leader.json'),
+    );
+    expect(result.llmContent).toContain('rm -rf');
     await expect(fs.access(teamDir)).resolves.toBeUndefined();
   });
 
@@ -321,7 +325,7 @@ describe('TeamCreateTool', () => {
     expect(result.llmContent).not.toContain('unread teammate reports');
   });
 
-  it('refuses a dead session with a corrupt leader inbox without suggesting rm -rf', async () => {
+  it('refuses a dead session with a corrupt leader inbox while offering inbox inspection and rm -rf', async () => {
     const child = spawnSync(process.execPath, ['-e', '']);
     const teamDir = path.join(tmpDir, 'teams', 'badbox');
     await fs.mkdir(path.join(teamDir, 'inboxes'), { recursive: true });
@@ -348,7 +352,10 @@ describe('TeamCreateTool', () => {
       .execute(new AbortController().signal);
 
     expect(result.error).toBeDefined();
-    expect(result.llmContent).not.toContain('rm -rf');
+    expect(result.llmContent).toContain(
+      path.join(teamDir, 'inboxes', 'leader.json'),
+    );
+    expect(result.llmContent).toContain('rm -rf');
     await expect(fs.access(teamDir)).resolves.toBeUndefined();
   });
 

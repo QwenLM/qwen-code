@@ -142,6 +142,7 @@ import {
   type AdmissibleNotification,
   type TeamManager,
   type TeammateApprovalRequestEvent,
+  type TeammateExitedEvent,
   TeamEventType,
   AuthType,
   getGptReasoningCapabilities,
@@ -469,10 +470,6 @@ import {
   parseAcpModelOption,
   resolveAcpModelOption,
 } from '../../utils/acpModelUtils.js';
-import {
-  decideTeammateApprovalFallback,
-  type TeammateApprovalHostCopy,
-} from '../../utils/teammate-approval-fallback.js';
 import { classifyApiError } from '../../utils/classify-api-error.js';
 import {
   getPersistScopeForModelSelection,
@@ -2091,13 +2088,6 @@ class BackgroundTurnAdmissionTimeoutError extends Error {
   }
 }
 
-const ACP_TEAMMATE_APPROVAL_COPY: TeammateApprovalHostCopy = {
-  surface: 'an ACP session',
-  explicitApprovalHint:
-    'This session does not provide a teammate approval route.',
-  allowHint: 'Switch the session to YOLO mode to allow teammate tool calls.',
-};
-
 export interface BackgroundNotificationQueueItem {
   sourceTurnId?: string;
   displayText: string;
@@ -2858,6 +2848,10 @@ export class Session implements SessionContext {
     | ((event: TeammateApprovalRequestEvent) => void)
     | undefined;
   #teamActiveWorkListener: (() => void) | undefined;
+  #teamExitedListener: ((event?: TeammateExitedEvent) => void) | undefined;
+  #teamApprovalAbortController: AbortController | undefined;
+  #teammateApprovalAborts = new Map<string, Set<AbortController>>();
+  #teammateApprovalSeq = 0;
   #workflowStatusChangeCallback: ((entry?: WorkflowTask) => void) | undefined;
   private workflowHistory: WorkflowSnapshot[];
   /**
@@ -13683,9 +13677,15 @@ export class Session implements SessionContext {
     if (previous) this.#unbindTeamManager(previous);
     if (previous && previous !== manager) {
       const staleId = `team:${previous.getTeamFile().name}`;
-      this.notificationQueue = this.notificationQueue.filter(
-        (item) => !(item.kind === 'teammate' && item.taskId === staleId),
-      );
+      const kept: QueuedBackgroundNotification[] = [];
+      for (const item of this.notificationQueue) {
+        if (item.kind === 'teammate' && item.taskId === staleId && !item.turn) {
+          this.droppedNotifications.record(toAdmissibleNotification(item));
+          continue;
+        }
+        kept.push(item);
+      }
+      this.notificationQueue = kept;
     }
     this.#teamBoundManager = manager;
     if (previous || manager) this.#activeWorkChanged();
@@ -13693,6 +13693,7 @@ export class Session implements SessionContext {
 
     const teamName = manager.getTeamFile().name;
     const emitter = manager.getEventEmitter();
+    this.#teamApprovalAbortController = new AbortController();
     manager.setLeaderMessageCallback((modelText, displayText) =>
       this.#enqueueTeammateReport(teamName, modelText, displayText),
     );
@@ -13703,8 +13704,14 @@ export class Session implements SessionContext {
       this.#teamApprovalListener,
     );
     this.#teamActiveWorkListener = () => this.#activeWorkChanged();
+    this.#teamExitedListener = (event) => {
+      this.#activeWorkChanged();
+      if (event?.name) {
+        this.#abortTeammateApprovals(event.name);
+      }
+    };
     emitter.on(TeamEventType.TEAMMATE_JOINED, this.#teamActiveWorkListener);
-    emitter.on(TeamEventType.TEAMMATE_EXITED, this.#teamActiveWorkListener);
+    emitter.on(TeamEventType.TEAMMATE_EXITED, this.#teamExitedListener);
     emitter.on(
       TeamEventType.ALL_TEAMMATES_TERMINATED,
       this.#teamActiveWorkListener,
@@ -13720,6 +13727,14 @@ export class Session implements SessionContext {
 
   #unbindTeamManager(manager: TeamManager): void {
     manager.setLeaderMessageCallback(null);
+    this.#teamApprovalAbortController?.abort(SESSION_DISPOSE_ABORT_REASON);
+    this.#teamApprovalAbortController = undefined;
+    for (const controllers of this.#teammateApprovalAborts.values()) {
+      for (const controller of controllers) {
+        controller.abort(SESSION_DISPOSE_ABORT_REASON);
+      }
+    }
+    this.#teammateApprovalAborts.clear();
     const emitter = manager.getEventEmitter();
     if (this.#teamApprovalListener) {
       emitter.off(
@@ -13730,12 +13745,28 @@ export class Session implements SessionContext {
     }
     if (this.#teamActiveWorkListener) {
       emitter.off(TeamEventType.TEAMMATE_JOINED, this.#teamActiveWorkListener);
-      emitter.off(TeamEventType.TEAMMATE_EXITED, this.#teamActiveWorkListener);
       emitter.off(
         TeamEventType.ALL_TEAMMATES_TERMINATED,
         this.#teamActiveWorkListener,
       );
       this.#teamActiveWorkListener = undefined;
+    }
+    if (this.#teamExitedListener) {
+      emitter.off(TeamEventType.TEAMMATE_EXITED, this.#teamExitedListener);
+      this.#teamExitedListener = undefined;
+    }
+  }
+
+  #abortTeammateApprovals(teammateName: string): void {
+    const controllers = this.#teammateApprovalAborts.get(teammateName);
+    if (!controllers) return;
+    this.#teammateApprovalAborts.delete(teammateName);
+    for (const controller of controllers) {
+      controller.abort(
+        new Error(
+          `Teammate "${teammateName}" exited before tool approval completed.`,
+        ),
+      );
     }
   }
 
@@ -13748,9 +13779,12 @@ export class Session implements SessionContext {
     teamName: string,
     modelText: string,
     displayText: string,
-  ): void {
-    if (this.disposed) return;
+  ): boolean {
     const taskId = `team:${teamName}`;
+    if (this.disposed) {
+      this.droppedNotifications.record({ kind: 'teammate', taskId });
+      return false;
+    }
     const toPlainLabel = (text: string) =>
       truncateNotificationLabel(text.replace(/\*\*/g, ''));
     const pending = this.notificationQueue.find(
@@ -13761,7 +13795,7 @@ export class Session implements SessionContext {
       pending.modelText += `\n\n${modelText}`;
       pending.displayText += `; ${displayText}`;
       pending.label = toPlainLabel(pending.displayText);
-      return;
+      return true;
     }
     this.#enqueueBackgroundNotification({
       displayText,
@@ -13772,6 +13806,7 @@ export class Session implements SessionContext {
       label: toPlainLabel(displayText),
       continuesTodoStopGuardWorkChain: false,
     });
+    return true;
   }
 
   #resolveTeammateApproval(
@@ -13779,30 +13814,201 @@ export class Session implements SessionContext {
     event: TeammateApprovalRequestEvent,
   ): void {
     if (this.disposed) return;
-    const decision = decideTeammateApprovalFallback(
-      event,
-      this.config.getApprovalMode(),
-      ACP_TEAMMATE_APPROVAL_COPY,
-    );
-    if (decision.action === 'proceed') {
+    const confirmationDetails = event.confirmationDetails;
+    const requiresExplicitHostApproval =
+      confirmationDetails !== undefined &&
+      (confirmationDetails.type === 'ask_user_question' ||
+        (confirmationDetails.type !== 'plan' &&
+          'hideAlwaysAllow' in confirmationDetails &&
+          confirmationDetails.hideAlwaysAllow === true));
+    if (
+      this.config.getApprovalMode() === ApprovalMode.YOLO &&
+      !requiresExplicitHostApproval
+    ) {
       // respond() rejects when the teammate ended between request and answer.
       event.respond(ToolConfirmationOutcome.ProceedOnce).catch((error) => {
         debugLogger.warn('Teammate approval ProceedOnce failed:', error);
       });
       return;
     }
-    this.#enqueueTeammateReport(
-      teamName,
-      `<team_notice>\n${decision.reason}\n</team_notice>`,
-      decision.reason,
+    if (this.config.getSessionSourceType?.() === 'agent-host') {
+      const reason = `Auto-cancelling tool ${event.toolName} requested by teammate "${event.teammateName}": this tool requires approval, which is unavailable on this read-only Agent Host.`;
+      this.#enqueueTeammateReport(
+        teamName,
+        `<team_notice>\n${reason}\n</team_notice>`,
+        reason,
+      );
+      event
+        .respond(ToolConfirmationOutcome.Cancel, { cancelMessage: reason })
+        .catch((error) => {
+          debugLogger.warn('Teammate approval Cancel failed:', error);
+        });
+      return;
+    }
+    void this.#requestTeammateApproval(teamName, event);
+  }
+
+  async #requestTeammateApproval(
+    teamName: string,
+    event: TeammateApprovalRequestEvent,
+  ): Promise<void> {
+    const perApprovalController = new AbortController();
+    let controllers = this.#teammateApprovalAborts.get(event.teammateName);
+    if (!controllers) {
+      controllers = new Set();
+      this.#teammateApprovalAborts.set(event.teammateName, controllers);
+    }
+    controllers.add(perApprovalController);
+
+    const managerSignal = this.#teamApprovalAbortController?.signal;
+    const signal = managerSignal
+      ? AbortSignal.any([managerSignal, perApprovalController.signal])
+      : perApprovalController.signal;
+
+    const seq = ++this.#teammateApprovalSeq;
+    const externalToolCallId = `teammate:${this.sessionId}:${teamName}:${event.teammateName}:${seq}`;
+
+    const baseDetails: ToolCallConfirmationDetails = event.confirmationDetails
+      ? ({
+          ...event.confirmationDetails,
+          onConfirm: async () => {},
+        } as unknown as ToolCallConfirmationDetails)
+      : {
+          type: 'info',
+          title: `Confirm ${event.toolName}`,
+          prompt: `Confirm ${event.toolName}`,
+          onConfirm: async () => {},
+        };
+
+    const permissionOptions = toPermissionOptions(
+      baseDetails,
+      false,
+      this.requiresManagedConversationBinding
+        ? STANDALONE_PERMISSION_PERSISTENCE_POLICY
+        : undefined,
     );
-    event
-      .respond(ToolConfirmationOutcome.Cancel, {
-        cancelMessage: decision.reason,
-      })
-      .catch((error) => {
-        debugLogger.warn('Teammate approval Cancel failed:', error);
+    const offeredPermissionOptions = permissionOptions.map((option) => ({
+      ...option,
+    }));
+    const content = buildPermissionRequestContent(baseDetails);
+    const { title, locations, kind } = this.toolCallEmitter.resolveToolMetadata(
+      event.toolName,
+      event.toolInput,
+    );
+    const params: RequestPermissionRequest = {
+      sessionId: this.sessionId,
+      options: permissionOptions,
+      toolCall: {
+        toolCallId: externalToolCallId,
+        status: 'pending',
+        title: `[${event.teammateName}] ${title}`,
+        content,
+        locations,
+        kind,
+        rawInput: event.toolInput,
+        _meta: {
+          toolName: event.toolName,
+          ...interactionMetaFields(baseDetails),
+          teammateApproval: true,
+          teammateName: event.teammateName,
+        },
+      },
+    };
+
+    try {
+      const response = (await this.#requestPermissionQueued(
+        params,
+        signal,
+      )) as RequestPermissionResponse & {
+        answers?: Record<string, string>;
+        expectedPlanExecutionMode?: string;
+      };
+      const outcome = resolvePermissionOutcome(
+        response,
+        offeredPermissionOptions,
+      );
+      const payload: ToolConfirmationPayload | undefined =
+        response.answers !== undefined ||
+        response.expectedPlanExecutionMode !== undefined
+          ? {
+              ...(response.answers !== undefined
+                ? { answers: response.answers }
+                : {}),
+              ...(response.expectedPlanExecutionMode !== undefined
+                ? {
+                    expectedPlanExecutionMode:
+                      response.expectedPlanExecutionMode,
+                  }
+                : {}),
+            }
+          : undefined;
+      await event.respond(outcome, payload).catch((error) => {
+        debugLogger.warn('Teammate approval respond failed:', error);
       });
+      await this.#finishTeammateApprovalToolCall(
+        event,
+        externalToolCallId,
+        outcome !== ToolConfirmationOutcome.Cancel,
+      );
+    } catch (error) {
+      debugLogger.error(
+        `Teammate approval request failed for ${event.teammateName}/${event.toolName}:`,
+        error,
+      );
+      const reason = `Auto-cancelling tool ${event.toolName} requested by teammate "${event.teammateName}": host permission request failed (${this.#formatError(error)}).`;
+      if (!signal.aborted && !this.disposed) {
+        this.#enqueueTeammateReport(
+          teamName,
+          `<team_notice>\n${reason}\n</team_notice>`,
+          reason,
+        );
+      }
+      await event
+        .respond(ToolConfirmationOutcome.Cancel, { cancelMessage: reason })
+        .catch((respondError) => {
+          debugLogger.warn('Teammate approval Cancel failed:', respondError);
+        });
+      await this.#finishTeammateApprovalToolCall(
+        event,
+        externalToolCallId,
+        false,
+      );
+    } finally {
+      controllers.delete(perApprovalController);
+      if (
+        controllers.size === 0 &&
+        this.#teammateApprovalAborts.get(event.teammateName) === controllers
+      ) {
+        this.#teammateApprovalAborts.delete(event.teammateName);
+      }
+    }
+  }
+
+  async #finishTeammateApprovalToolCall(
+    event: TeammateApprovalRequestEvent,
+    externalToolCallId: string,
+    approved: boolean,
+  ): Promise<void> {
+    if (this.disposed) return;
+    try {
+      await this.sendUpdate({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: externalToolCallId,
+        status: approved ? 'completed' : 'failed',
+        content: [],
+        _meta: {
+          toolName: event.toolName,
+          teammateApproval: true,
+          teammateName: event.teammateName,
+          approvalOutcome: approved ? 'approved' : 'denied',
+        },
+      });
+    } catch (error) {
+      debugLogger.warn(
+        'Failed to finalize teammate approval tool call:',
+        error,
+      );
+    }
   }
 
   #enqueueBackgroundNotification(item: QueuedBackgroundNotification): void {
@@ -15190,6 +15396,12 @@ export class Session implements SessionContext {
   #withBackgroundPermission(
     params: RequestPermissionRequest,
   ): RequestPermissionRequest {
+    if (
+      params.toolCall._meta?.['teammateApproval'] === true ||
+      params.toolCall._meta?.['workflowApproval'] === true
+    ) {
+      return params;
+    }
     const execution = backgroundTurnContext.getStore();
     return execution?.active && execution.sessionId === this.sessionId
       ? {

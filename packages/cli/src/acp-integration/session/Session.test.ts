@@ -6433,7 +6433,7 @@ describe('Session', () => {
         ) {
           const listeners = new Map<string, Set<Listener>>();
           let leaderCallback:
-            | ((model: string, display: string) => void)
+            | ((model: string, display: string) => boolean | void)
             | null = null;
           const unread: Array<{
             from: string;
@@ -6457,7 +6457,9 @@ describe('Session', () => {
               },
             }),
             setLeaderMessageCallback: vi.fn(
-              (cb: ((model: string, display: string) => void) | null) => {
+              (
+                cb: ((model: string, display: string) => boolean | void) | null,
+              ) => {
                 leaderCallback = cb;
               },
             ),
@@ -6801,7 +6803,8 @@ describe('Session', () => {
           installTeamManager(manager);
           expect(holds('notification')).toContain('team:crew');
 
-          // Removing or swapping the manager (e.g. team_delete) drops them.
+          // Removing or swapping the manager (e.g. team_delete) drops them
+          // and records the loss in droppedNotifications.
           installTeamManager(null);
           expect(holds('notification')).not.toContain('team:crew');
 
@@ -6810,6 +6813,20 @@ describe('Session', () => {
             expect(session.collectActiveWorkHolds()).toEqual([]),
           );
           expect(sends).toHaveLength(1);
+
+          // A subsequent notification turn surfaces the dropped summary.
+          agentCallback('after', 'AFTER', {
+            agentId: 'after',
+            status: 'completed',
+          });
+          await vi.waitFor(() => expect(sends).toHaveLength(2));
+          expect(sends[1][0]).toEqual(
+            expect.arrayContaining([
+              {
+                text: expect.stringContaining('teammate report (team:crew)'),
+              },
+            ]),
+          );
         });
 
         it('unsubscribes from the config and detaches the manager on dispose', () => {
@@ -6822,7 +6839,7 @@ describe('Session', () => {
 
           session.dispose();
           vi.mocked(mockClient.sessionUpdate).mockClear();
-          capturedBeforeDispose('LATE', 'late');
+          expect(capturedBeforeDispose('LATE', 'late')).toBe(false);
 
           expect(mockConfig.onTeamManagerChange).toHaveBeenLastCalledWith(
             null,
@@ -6836,12 +6853,22 @@ describe('Session', () => {
         });
 
         describe('teammate tool approval', () => {
-          const approvalEvent = (respond: ReturnType<typeof vi.fn>) => ({
+          const approvalEvent = (
+            respond: ReturnType<typeof vi.fn>,
+            overrides: Record<string, unknown> = {},
+          ) => ({
             teammateName: 'worker',
             toolName: 'run_shell_command',
-            toolInput: {},
+            toolInput: { command: 'echo hi' },
+            confirmationDetails: {
+              type: 'exec' as const,
+              title: 'Run shell command',
+              command: 'echo hi',
+              rootCommand: 'echo',
+            },
             respond,
             timestamp: 0,
+            ...overrides,
           });
 
           it('lets a teammate tool through in YOLO mode', () => {
@@ -6861,10 +6888,134 @@ describe('Session', () => {
             expect(respond).toHaveBeenCalledWith(
               core.ToolConfirmationOutcome.ProceedOnce,
             );
+            expect(mockClient.requestPermission).not.toHaveBeenCalled();
             expect(startTurns()).toHaveLength(0);
           });
 
-          it('cancels outside YOLO and tells the leader why', async () => {
+          it('routes teammate tool approval through requestPermission outside YOLO', async () => {
+            const manager = createFakeTeamManager();
+            installTeamManager(manager);
+            const respond = vi.fn().mockResolvedValue(undefined);
+            vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
+              outcome: {
+                outcome: 'selected',
+                optionId: core.ToolConfirmationOutcome.ProceedOnce,
+              },
+            });
+
+            manager.emit(
+              core.TeamEventType.TEAMMATE_APPROVAL_REQUEST,
+              approvalEvent(respond),
+            );
+
+            await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1));
+            expect(mockClient.requestPermission).toHaveBeenCalledWith(
+              expect.objectContaining({
+                sessionId: 'test-session-id',
+                toolCall: expect.objectContaining({
+                  title: expect.stringContaining('[worker]'),
+                  _meta: expect.objectContaining({
+                    toolName: 'run_shell_command',
+                    teammateApproval: true,
+                    teammateName: 'worker',
+                  }),
+                }),
+              }),
+            );
+            expect(respond).toHaveBeenCalledWith(
+              core.ToolConfirmationOutcome.ProceedOnce,
+              undefined,
+            );
+            expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
+              expect.objectContaining({
+                update: expect.objectContaining({
+                  sessionUpdate: 'tool_call_update',
+                  status: 'completed',
+                  _meta: expect.objectContaining({
+                    teammateApproval: true,
+                    teammateName: 'worker',
+                    approvalOutcome: 'approved',
+                  }),
+                }),
+              }),
+            );
+            expect(startTurns()).toHaveLength(0);
+          });
+
+          it('routes ask_user_question even in YOLO mode and forwards user answers', async () => {
+            mockConfig.getApprovalMode = vi
+              .fn()
+              .mockReturnValue(core.ApprovalMode.YOLO);
+            const manager = createFakeTeamManager();
+            installTeamManager(manager);
+            const respond = vi.fn().mockResolvedValue(undefined);
+            vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
+              outcome: {
+                outcome: 'selected',
+                optionId: core.ToolConfirmationOutcome.ProceedOnce,
+              },
+              answers: { q1: 'yes' },
+            } as never);
+
+            manager.emit(
+              core.TeamEventType.TEAMMATE_APPROVAL_REQUEST,
+              approvalEvent(respond, {
+                toolName: 'ask_user_question',
+                toolInput: { questions: [] },
+                confirmationDetails: {
+                  type: 'ask_user_question',
+                  title: 'Question',
+                  questions: [
+                    { question: 'Proceed?', header: 'Q', options: [] },
+                  ],
+                },
+              }),
+            );
+
+            await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1));
+            expect(mockClient.requestPermission).toHaveBeenCalledOnce();
+            expect(respond).toHaveBeenCalledWith(
+              core.ToolConfirmationOutcome.ProceedOnce,
+              { answers: { q1: 'yes' } },
+            );
+          });
+
+          it('forwards host cancellation without emitting a fallback notice', async () => {
+            const manager = createFakeTeamManager();
+            installTeamManager(manager);
+            const respond = vi.fn().mockResolvedValue(undefined);
+            vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
+              outcome: { outcome: 'cancelled' },
+            });
+
+            manager.emit(
+              core.TeamEventType.TEAMMATE_APPROVAL_REQUEST,
+              approvalEvent(respond),
+            );
+
+            await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1));
+            expect(respond).toHaveBeenCalledWith(
+              core.ToolConfirmationOutcome.Cancel,
+              undefined,
+            );
+            expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
+              expect.objectContaining({
+                update: expect.objectContaining({
+                  sessionUpdate: 'tool_call_update',
+                  status: 'failed',
+                  _meta: expect.objectContaining({
+                    approvalOutcome: 'denied',
+                  }),
+                }),
+              }),
+            );
+            expect(startTurns()).toHaveLength(0);
+          });
+
+          it('cancels outside YOLO on agent-host with a diagnostic notice', async () => {
+            mockConfig.getSessionSourceType = vi
+              .fn()
+              .mockReturnValue('agent-host');
             const manager = createFakeTeamManager();
             const sends = automaticRounds(() => [text('noted'), finished()]);
             installTeamManager(manager);
@@ -6875,9 +7026,10 @@ describe('Session', () => {
               approvalEvent(respond),
             );
 
+            expect(mockClient.requestPermission).not.toHaveBeenCalled();
             expect(respond).toHaveBeenCalledWith(
               core.ToolConfirmationOutcome.Cancel,
-              { cancelMessage: expect.stringContaining('run_shell_command') },
+              { cancelMessage: expect.stringContaining('Agent Host') },
             );
             await vi.waitFor(() => expect(sends).toHaveLength(1));
             expect(sends[0][3]).toMatchObject({
@@ -6885,9 +7037,69 @@ describe('Session', () => {
             });
             expect(sends[0][0]).toContainEqual({
               text: expect.stringMatching(
-                /^<team_notice>\nAuto-cancelling tool run_shell_command requested by teammate "worker"/,
+                /^<team_notice>\nAuto-cancelling tool run_shell_command requested by teammate "worker".*Agent Host/,
               ),
             });
+          });
+
+          it('cancels and notifies the leader when requestPermission rejects', async () => {
+            const manager = createFakeTeamManager();
+            const sends = automaticRounds(() => [text('noted'), finished()]);
+            installTeamManager(manager);
+            const respond = vi.fn().mockResolvedValue(undefined);
+            vi.mocked(mockClient.requestPermission).mockRejectedValueOnce(
+              new Error('permission transport offline'),
+            );
+
+            manager.emit(
+              core.TeamEventType.TEAMMATE_APPROVAL_REQUEST,
+              approvalEvent(respond),
+            );
+
+            await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1));
+            expect(respond).toHaveBeenCalledWith(
+              core.ToolConfirmationOutcome.Cancel,
+              {
+                cancelMessage: expect.stringContaining(
+                  'permission transport offline',
+                ),
+              },
+            );
+            await vi.waitFor(() => expect(sends).toHaveLength(1));
+            expect(sends[0][0]).toContainEqual({
+              text: expect.stringContaining('permission transport offline'),
+            });
+          });
+
+          it('aborts pending teammate approval when the teammate exits', async () => {
+            const manager = createFakeTeamManager();
+            installTeamManager(manager);
+            const respond = vi.fn().mockResolvedValue(undefined);
+            vi.mocked(mockClient.requestPermission).mockReturnValueOnce(
+              new Promise(() => {}),
+            );
+
+            manager.emit(
+              core.TeamEventType.TEAMMATE_APPROVAL_REQUEST,
+              approvalEvent(respond),
+            );
+            await vi.waitFor(() =>
+              expect(mockClient.requestPermission).toHaveBeenCalledOnce(),
+            );
+
+            manager.emit(core.TeamEventType.TEAMMATE_EXITED, {
+              agentId: 'worker@crew',
+              name: 'worker',
+              status: core.AgentStatus.COMPLETED,
+              timestamp: 1,
+            });
+
+            await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1));
+            expect(respond).toHaveBeenCalledWith(
+              core.ToolConfirmationOutcome.Cancel,
+              { cancelMessage: expect.any(String) },
+            );
+            expect(startTurns()).toHaveLength(0);
           });
 
           it('survives a respond() that rejects because the teammate ended', async () => {

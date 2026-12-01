@@ -26,6 +26,7 @@ import { clearAllInboxes, getInboxPath } from '../agents/team/mailbox.js';
 import { TeamManager } from '../agents/team/TeamManager.js';
 import { InProcessBackend } from '../agents/backends/InProcessBackend.js';
 import { isNodeError } from '../utils/errors.js';
+import { readProcStartToken } from '../utils/process-liveness.js';
 import type { TeamFile, TeamContext } from '../agents/team/types.js';
 import { LEADER_NAME, MAX_TEAMMATES } from '../agents/team/types.js';
 
@@ -104,6 +105,7 @@ class TeamCreateInvocation extends BaseToolInvocation<
       leadAgentId,
       leadSessionId: this.config.getSessionId(),
       leadPid: process.pid,
+      leadProcStart: readProcStartToken(process.pid),
       members: [],
     };
 
@@ -132,7 +134,9 @@ class TeamCreateInvocation extends BaseToolInvocation<
                 `inbox (or an unreadable inbox at "${getInboxPath(teamName, LEADER_NAME)}"), ` +
                 `so it was not reclaimed. Load the owning session` +
                 (oldSessionId ? ` (${oldSessionId})` : '') +
-                ` to receive them, inspect the inbox file first, or pick a different name.`
+                ` to receive them, pick a different name, or — after inspecting ` +
+                `"${getInboxPath(teamName, LEADER_NAME)}" — remove the on-disk artifacts manually:\n` +
+                `  rm -rf "${getTeamDir(teamName)}" "${getTasksDir(teamName)}"`
               : reclaim === 'live-owner'
                 ? `Team "${teamName}" already exists and appears to be ` +
                   `owned by a live qwen-code session. Pick a different ` +

@@ -31,6 +31,7 @@ import {
 } from './teamHelpers.js';
 import { TEAMMATE_COLORS } from './types.js';
 import { writeMessage } from './mailbox.js';
+import * as processLiveness from '../../utils/process-liveness.js';
 import { Storage } from '../../config/storage.js';
 
 vi.mock('../../config/storage.js', async (importOriginal) => {
@@ -674,6 +675,25 @@ describe('file I/O', () => {
         __setReadFileHook(undefined);
       }
       expect((await readTeamFile('race'))?.description).toBe('newer');
+    });
+
+    it('reclaims a stale team when leadPid is live on disk but leadProcStart indicates PID reuse', async () => {
+      const spy = vi
+        .spyOn(processLiveness, 'isSameProcess')
+        .mockReturnValue(false);
+      await writeTeamFile(
+        'reused-pid',
+        makeTeamFile({
+          leadPid: process.ppid,
+          leadProcStart: 'foreign-boot:10',
+        }),
+      );
+
+      await expect(tryReclaimStaleTeam('reused-pid')).resolves.toBe(
+        'reclaimed',
+      );
+      expect(spy).toHaveBeenCalledWith(process.ppid, 'foreign-boot:10');
+      expect(await readTeamFile('reused-pid')).toBeUndefined();
     });
   });
 });
