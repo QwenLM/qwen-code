@@ -8,6 +8,7 @@ import type {
   DaemonSessionArtifact,
   DaemonSessionMonitorTaskStatus,
   DaemonSessionShellTaskStatus,
+  DaemonSessionSubSessionTaskStatus,
 } from '@qwen-code/sdk/daemon';
 import type {
   DaemonScheduledTask,
@@ -108,6 +109,7 @@ const {
       client: {
         workspaceByCwd: vi.fn(() => mockSecondaryWorkspaceActions),
         readSessionArtifactContent: vi.fn(),
+        cancel: vi.fn(),
       },
     },
   };
@@ -207,6 +209,12 @@ vi.mock('./SideTaskPanel', () => ({
   },
 }));
 
+vi.mock('./SessionPanel', () => ({
+  SessionPanel: ({ tabId }: { tabId: string }) => (
+    <div data-testid="session-panel">Transcript for {tabId}</div>
+  ),
+}));
+
 const changeOverviewHook = vi.hoisted(() => ({
   args: undefined as unknown[] | undefined,
 }));
@@ -271,6 +279,58 @@ function monitorPanel(
         onSelectTab={() => {}}
         onCloseTab={() => {}}
         onOpenFilePreview={() => {}}
+        onClose={() => {}}
+      />
+    </I18nProvider>
+  );
+}
+
+function subSessionTask(
+  sessionId: string,
+  status: DaemonSessionSubSessionTaskStatus['status'] = 'running',
+  waitingForInput = false,
+): DaemonSessionSubSessionTaskStatus {
+  return {
+    kind: 'session',
+    id: `task:${sessionId}`,
+    sessionId,
+    workspaceCwd: `/workspaces/${sessionId}`,
+    label: `Child ${sessionId}`,
+    status,
+    startTime: 1,
+    runtimeMs: 10,
+    byPerson: false,
+    waitingForInput,
+  };
+}
+
+function subSessionPanel(
+  tasks: readonly DaemonSessionSubSessionTaskStatus[],
+  activeSessionId = 'child-1',
+  onError?: Parameters<typeof ArtifactPanel>[0]['onError'],
+) {
+  const sessionIds = [
+    ...new Set([activeSessionId, ...tasks.map((task) => task.sessionId)]),
+  ];
+  return (
+    <I18nProvider language="en">
+      <ArtifactPanel
+        artifacts={[]}
+        tabs={sessionIds.map((sessionId) => ({
+          id: `session:${sessionId}`,
+          kind: 'session',
+          title: `Child ${sessionId}`,
+          sessionId,
+          workspaceCwd: `/workspaces/${sessionId}`,
+        }))}
+        activeTabId={`session:${activeSessionId}`}
+        subSessionTasks={tasks}
+        reviewChanges={[]}
+        selectedReviewPath={null}
+        onSelectTab={() => {}}
+        onCloseTab={() => {}}
+        onOpenFilePreview={() => {}}
+        onError={onError}
         onClose={() => {}}
       />
     </I18nProvider>
@@ -553,6 +613,7 @@ afterEach(() => {
   mockSecondaryWorkspaceActions.createWorkspaceDirectory.mockReset();
   mockSecondaryWorkspaceActions.deleteWorkspaceDirectory.mockReset();
   mockWorkspace.client.workspaceByCwd.mockClear();
+  mockWorkspace.client.cancel.mockReset();
   mockWorkspace.capabilities.features = [];
   latestArtifactWorkspaceTarget = undefined;
   mockWorkspace.capabilities = {
@@ -5783,6 +5844,181 @@ describe('ArtifactPanel monitor tab', () => {
     ).find((button) => button.textContent === 'Stop');
     expect(stopButtonAfter).toBeDefined();
     expect(stopButtonAfter?.disabled).toBe(false);
+  });
+});
+
+describe('ArtifactPanel sub-session tab', () => {
+  it('cancels only the active child and keeps its transcript open', async () => {
+    mockWorkspace.client.cancel.mockResolvedValue(undefined);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    act(() => {
+      root.render(
+        subSessionPanel([subSessionTask('child-1'), subSessionTask('child-2')]),
+      );
+    });
+    const stopButton = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Stop',
+    );
+    expect(stopButton).toBeDefined();
+    await act(async () => {
+      stopButton?.click();
+      await Promise.resolve();
+    });
+
+    expect(mockWorkspace.client.cancel).toHaveBeenCalledTimes(1);
+    expect(mockWorkspace.client.cancel).toHaveBeenCalledWith('child-1');
+    expect(
+      container.querySelector('[data-testid="session-panel"]')?.textContent,
+    ).toContain('session:child-1');
+
+    act(() => {
+      root.render(
+        subSessionPanel([
+          subSessionTask('child-1', 'cancelled'),
+          subSessionTask('child-2'),
+        ]),
+      );
+    });
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        (button) => button.textContent === 'Stop',
+      ),
+    ).toBe(false);
+    expect(
+      container.querySelector('[data-testid="session-panel"]')?.textContent,
+    ).toContain('session:child-1');
+  });
+
+  it('offers Stop while waiting for input and deduplicates an in-flight cancel', async () => {
+    let resolveCancel: (() => void) | undefined;
+    mockWorkspace.client.cancel.mockReturnValue(
+      new Promise<void>((resolve) => {
+        resolveCancel = resolve;
+      }),
+    );
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    act(() => {
+      root.render(
+        subSessionPanel([subSessionTask('child-1', 'running', true)]),
+      );
+    });
+    const stopButton = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Stop',
+    );
+    expect(stopButton).toBeDefined();
+    act(() => stopButton?.click());
+    expect(stopButton?.disabled).toBe(true);
+    act(() => stopButton?.click());
+    expect(mockWorkspace.client.cancel).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveCancel?.();
+      await Promise.resolve();
+    });
+    expect(stopButton?.disabled).toBe(false);
+  });
+
+  it('does not offer Stop for a settled or unknown sub-session task', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    for (const status of ['completed', 'failed', 'cancelled'] as const) {
+      act(() => {
+        root.render(subSessionPanel([subSessionTask('child-1', status)]));
+      });
+      expect(
+        Array.from(container.querySelectorAll('button')).some(
+          (button) => button.textContent === 'Stop',
+        ),
+      ).toBe(false);
+    }
+    act(() => {
+      root.render(subSessionPanel([subSessionTask('child-2')], 'child-1'));
+    });
+    expect(container.textContent).not.toContain('Stop');
+  });
+
+  it('keeps in-flight cancels independent when switching child tabs', async () => {
+    let resolveFirst: (() => void) | undefined;
+    mockWorkspace.client.cancel.mockImplementation((sessionId: string) => {
+      if (sessionId !== 'child-1') return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        resolveFirst = resolve;
+      });
+    });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const tasks = [subSessionTask('child-1'), subSessionTask('child-2')];
+
+    act(() => {
+      root.render(subSessionPanel(tasks, 'child-1'));
+    });
+    const firstStop = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Stop',
+    );
+    act(() => {
+      firstStop?.click();
+      root.render(subSessionPanel(tasks, 'child-2'));
+    });
+    const secondStop = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Stop',
+    );
+    expect(secondStop?.disabled).toBe(false);
+    await act(async () => {
+      secondStop?.click();
+      await Promise.resolve();
+    });
+    expect(mockWorkspace.client.cancel).toHaveBeenNthCalledWith(1, 'child-1');
+    expect(mockWorkspace.client.cancel).toHaveBeenNthCalledWith(2, 'child-2');
+
+    await act(async () => {
+      resolveFirst?.();
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-testid="session-panel"]')?.textContent,
+    ).toContain('session:child-2');
+  });
+
+  it('reports a cancel failure without closing the transcript and allows retry', async () => {
+    const failure = new Error('synthetic cancel failure');
+    const onError = vi.fn();
+    mockWorkspace.client.cancel.mockRejectedValueOnce(failure);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    act(() => {
+      root.render(
+        subSessionPanel([subSessionTask('child-1')], 'child-1', onError),
+      );
+    });
+    const stopButton = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Stop',
+    );
+    await act(async () => {
+      stopButton?.click();
+      await Promise.resolve();
+    });
+
+    expect(onError).toHaveBeenCalledWith(failure, 'Failed to cancel task');
+    expect(stopButton?.disabled).toBe(false);
+    expect(
+      container.querySelector('[data-testid="session-panel"]')?.textContent,
+    ).toContain('session:child-1');
   });
 });
 

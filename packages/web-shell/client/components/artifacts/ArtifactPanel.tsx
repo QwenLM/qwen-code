@@ -6,6 +6,7 @@ import type {
   SessionSource,
   DaemonSessionMonitorTaskStatus,
   DaemonSessionShellTaskStatus,
+  DaemonSessionSubSessionTaskStatus,
   DaemonSessionTaskStatus,
   DaemonSessionTaskWithWorkflowStatus,
 } from '@qwen-code/sdk/daemon';
@@ -587,6 +588,7 @@ interface ArtifactPanelProps {
     workspaceCwd?: string,
   ) => void;
   agentTasks?: readonly EnvironmentAgentTask[];
+  subSessionTasks?: readonly DaemonSessionSubSessionTaskStatus[];
   /** The background task shown in the active tab, when it can be explained. */
   explainTask?: DaemonSessionTaskWithWorkflowStatus | null;
   onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
@@ -816,6 +818,7 @@ export function ArtifactPanel({
   onNestedArtifactsChange,
   onOpenNestedSubagent,
   agentTasks = [],
+  subSessionTasks = [],
   explainTask,
   onExplainTask,
   taskExplanation,
@@ -854,6 +857,9 @@ export function ArtifactPanel({
     workspaceCwd,
   );
   const [sideTaskMenuOpen, setSideTaskMenuOpen] = useState(false);
+  const [cancelingSubSessionId, setCancelingSubSessionId] = useState<
+    string | null
+  >(null);
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string>();
   const sideTaskMenuCloseTimerRef = useRef<ReturnType<
     typeof setTimeout
@@ -886,6 +892,34 @@ export function ArtifactPanel({
     [],
   );
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
+  const activeSubSessionId =
+    activeTab?.kind === 'session' ? activeTab.sessionId : undefined;
+  const activeSubSessionRunning =
+    activeSubSessionId !== undefined &&
+    subSessionTasks.some(
+      (task) =>
+        task.sessionId === activeSubSessionId && task.status === 'running',
+    );
+  const cancelActiveSubSession = async () => {
+    if (
+      activeTab?.kind !== 'session' ||
+      !activeSubSessionRunning ||
+      cancelingSubSessionId === activeTab.sessionId
+    ) {
+      return;
+    }
+    const sessionId = activeTab.sessionId;
+    setCancelingSubSessionId(sessionId);
+    try {
+      await workspace.client.cancel(sessionId);
+    } catch (error) {
+      onError?.(error, t('tasks.cancelFailed'));
+    } finally {
+      setCancelingSubSessionId((current) =>
+        current === sessionId ? null : current,
+      );
+    }
+  };
   const liveSnapshotBelongsToActiveTask =
     activeTab?.kind !== 'scheduled_task' ||
     !activeTab.sourceSessionId ||
@@ -1133,6 +1167,17 @@ export function ArtifactPanel({
           </div>
         )}
         <div className={styles.headerActions}>
+          {activeSubSessionRunning && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={cancelingSubSessionId === activeSubSessionId}
+              onClick={() => void cancelActiveSubSession()}
+            >
+              {t('tasks.action.stop')}
+            </Button>
+          )}
           {explainTask && onExplainTask && (
             <button
               type="button"

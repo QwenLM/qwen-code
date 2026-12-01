@@ -26486,6 +26486,7 @@ export function App({
     onNestedArtifactsChange: handlePaneArtifactsChange,
     onOpenNestedSubagent: openSubagentPanelForSession,
     agentTasks: tracedEnvironmentAgentTasks,
+    subSessionTasks,
     explainTask: activeExplainTask,
     onExplainTask: explainComposerTask,
     taskExplanation,
