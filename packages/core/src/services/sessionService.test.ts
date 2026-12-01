@@ -95,6 +95,12 @@ vi.mock('./session-archive-write-fence.js', () => ({
     release: vi.fn(async () => {}),
   })),
   advanceSessionArchiveGeneration: vi.fn(),
+  assertSessionArchiveReadIdentity: vi.fn(),
+  readSessionArchiveReadIdentity: vi.fn(() => ({
+    generation: undefined,
+    dev: 0,
+    ino: 0,
+  })),
 }));
 // The archive-transition move runs real filesystem locks this mocked-fs suite
 // cannot host; its semantics (rename, split-pair merge, lock coverage) are
