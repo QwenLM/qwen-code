@@ -7968,6 +7968,7 @@ class QwenAgent implements Agent {
     sessionsFailed: string[];
   }> {
     const settingByWorkspace = new Map<string, boolean | undefined>();
+    const settledSettingByWorkspace = new Map<string, boolean | undefined>();
     let restartRequired = false;
     const sessions = [...this.sessions.entries()];
     const results = await Promise.allSettled(
@@ -7976,13 +7977,23 @@ class QwenAgent implements Agent {
         const workspace = this.sessionWorkspaceRoot(config);
         const workspaceTrusted = config.isTrustedFolder();
         const settingKey = `${workspace}\0${workspaceTrusted}`;
-        if (!settingByWorkspace.has(settingKey)) {
-          settingByWorkspace.set(
-            settingKey,
-            this.readGeneratedUiSetting(workspace, workspaceTrusted),
-          );
+        const readSetting = (cache: Map<string, boolean | undefined>) => {
+          if (!cache.has(settingKey)) {
+            cache.set(
+              settingKey,
+              this.readGeneratedUiSetting(workspace, workspaceTrusted),
+            );
+          }
+          return cache.get(settingKey);
+        };
+        let enabled = readSetting(settingByWorkspace);
+        if (enabled === true && settingsRefresh) {
+          // Enabling depends on the reloaded tool policy. Re-read the owning
+          // workspace after waiting so a later OFF cannot be undone.
+          await settingsRefresh;
+          if (this.sessions.get(id) !== session) return true;
+          enabled = readSetting(settledSettingByWorkspace);
         }
-        const enabled = settingByWorkspace.get(settingKey);
         if (enabled === undefined) return false;
         const wasDisabled =
           !enabled &&
@@ -15569,6 +15580,9 @@ class QwenAgent implements Agent {
           );
         }
         const session = this.sessionOrThrow(sessionId);
+        if (session.isClosing()) {
+          throw RequestError.invalidParams(undefined, 'Session is closing');
+        }
         return addRuntimeMcpServer(
           getRuntimeMcpManager(session.getConfig()),
           readRuntimeMcpAddRequest(params),

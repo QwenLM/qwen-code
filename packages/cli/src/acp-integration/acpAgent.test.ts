@@ -2539,6 +2539,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         hardSuspendTodoStopGuard: ReturnType<typeof vi.fn>;
         beginClose: ReturnType<typeof vi.fn>;
         beginCloseIfAvailable: ReturnType<typeof vi.fn>;
+        isClosing: ReturnType<typeof vi.fn>;
         releaseAutomaticWorkAfterCwdRestore: ReturnType<typeof vi.fn>;
         waitForActiveTurnsToSettle: ReturnType<typeof vi.fn>;
         cancelMcpAppCalls: ReturnType<typeof vi.fn>;
@@ -6490,6 +6491,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           startCronScheduler: vi.fn(),
           beginClose: vi.fn().mockReturnValue(vi.fn()),
           beginCloseIfAvailable: vi.fn().mockReturnValue(vi.fn()),
+          isClosing: vi.fn().mockReturnValue(false),
           releaseAutomaticWorkAfterCwdRestore: vi.fn(),
           waitForCloseGateToRelease: vi.fn().mockResolvedValue(undefined),
           waitForActiveTurnsToSettle: vi.fn().mockResolvedValue(undefined),
@@ -8111,9 +8113,12 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       expect(innerConfig.applyGeneratedUiSetting).toHaveBeenLastCalledWith(
         true,
       );
-      vi.mocked(readSettingsSnapshot).mockReturnValueOnce(
-        makeSessionSettings({ experimental: { generatedUi: true } }),
-      );
+      const enabledSettings = makeSessionSettings({
+        experimental: { generatedUi: true },
+      });
+      vi.mocked(readSettingsSnapshot)
+        .mockReturnValueOnce(enabledSettings)
+        .mockReturnValueOnce(enabledSettings);
       await expect(
         agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
           cwd: '/tmp',
@@ -8207,6 +8212,104 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await agentPromise;
     }
   });
+
+  it.each([false, true])(
+    'waits for tool policy before enabling Generated UI in a full reload (newer OFF: %s)',
+    async (newerOff) => {
+      const tool = 'mcp__generated-ui__generated_ui_show';
+      let disabled = new Set([tool]);
+      let finishImageRefresh!: () => void;
+      const imageRefresh = new Promise<void>((resolve) => {
+        finishImageRefresh = resolve;
+      });
+      const enabledSettings = makeSessionSettings({
+        experimental: { generatedUi: true },
+        tools: { disabled: [] },
+      });
+      const disabledSettings = makeSessionSettings({
+        experimental: { generatedUi: false },
+        tools: { disabled: [tool] },
+      });
+      const settings = makeSessionSettings({ ...disabledSettings.merged });
+      vi.mocked(settings.reloadScopeFromDisk).mockImplementation(() => {
+        Object.assign(settings.merged, enabledSettings.merged);
+        return true;
+      });
+      const config = Object.assign(
+        await setupSessionMocks('generated-ui-full-enable'),
+        {
+          setDisabledTools: vi.fn((tools: Set<string>) => {
+            disabled = tools;
+          }),
+          applyGeneratedUiSetting: vi.fn(async (enabled: boolean) => {
+            if (enabled) expect(disabled.has(tool)).toBe(false);
+            return { changed: enabled, restartRequired: false };
+          }),
+        },
+      );
+      vi.mocked(loadSettings).mockReturnValue(settings);
+      const agentPromise = runAcpAgent(mockConfig, settings, mockArgv);
+      await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+      const agent = capturedAgentFactory!({
+        extNotification: vi.fn().mockResolvedValue(undefined),
+        get closed() {
+          return mockConnectionState.promise;
+        },
+      }) as AgentLike;
+      let fullReload: Promise<unknown> | undefined;
+      let targetedOff: Promise<unknown> | undefined;
+      try {
+        await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+        const session = lastSessionMock as unknown as {
+          refreshSkillsFromSettings: ReturnType<typeof vi.fn>;
+        };
+        session.refreshSkillsFromSettings = vi
+          .fn()
+          .mockResolvedValue(undefined);
+        config.setImageModel.mockImplementation(() => imageRefresh);
+        vi.mocked(readSettingsSnapshot).mockReturnValueOnce(enabledSettings);
+        fullReload = agent.extMethod(
+          SERVE_CONTROL_EXT_METHODS.workspaceReload,
+          {
+            cwd: '/tmp',
+          },
+        );
+        await vi.waitFor(() => expect(config.setImageModel).toHaveBeenCalled());
+        expect(config.applyGeneratedUiSetting).not.toHaveBeenCalled();
+        expect(config.setDisabledTools).not.toHaveBeenCalled();
+        if (newerOff) {
+          vi.mocked(readSettingsSnapshot).mockReturnValueOnce(disabledSettings);
+          targetedOff = agent.extMethod(
+            SERVE_CONTROL_EXT_METHODS.workspaceReload,
+            {
+              cwd: '/tmp',
+              generatedUiOnly: true,
+            },
+          );
+          expect(
+            config.applyGeneratedUiSetting,
+          ).toHaveBeenCalledExactlyOnceWith(false);
+        }
+        vi.mocked(readSettingsSnapshot).mockReturnValueOnce(
+          newerOff ? disabledSettings : enabledSettings,
+        );
+        finishImageRefresh();
+        await expect(fullReload).resolves.toMatchObject({
+          sessionsRefreshed: ['generated-ui-full-enable'],
+          sessionsSkipped: [],
+        });
+        await targetedOff;
+        expect(config.applyGeneratedUiSetting.mock.calls).toEqual(
+          newerOff ? [[false], [false]] : [[true]],
+        );
+      } finally {
+        finishImageRefresh();
+        await Promise.allSettled([fullReload, targetedOff]);
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
 
   it.each([true, false])(
     'applies Generated UI policy immediately and retries a failed refresh (latest enabled: %s)',
@@ -28145,7 +28248,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
     await agent.newSession({ cwd: '/tmp', mcpServers: [] });
 
-    await expect(
+    const add = () =>
       agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd, {
         sessionId: 'session-mcp-b',
         name: 'channel-loop',
@@ -28156,8 +28259,15 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           cwd: '/untrusted',
         },
         originatorClientId: 'daemon-channel',
-      }),
-    ).resolves.toMatchObject({ name: 'channel-loop', transport: 'sdk' });
+      });
+    await expect(add()).resolves.toMatchObject({
+      name: 'channel-loop',
+      transport: 'sdk',
+    });
+    lastSessionMock!.isClosing.mockReturnValue(true);
+    await expect(add()).rejects.toThrow('Session is closing');
+    expect(secondManager.addRuntimeMcpServer).toHaveBeenCalledOnce();
+    lastSessionMock!.isClosing.mockReturnValue(false);
     await expect(
       agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove, {
         sessionId: 'session-mcp-b',

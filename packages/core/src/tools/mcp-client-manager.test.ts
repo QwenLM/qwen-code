@@ -3111,6 +3111,75 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     await manager.stop();
   });
 
+  it('rejects SDK registration during stop and permits a fresh discovery and SDK registration afterward', async () => {
+    const name = 'generated-ui';
+    const config = preparedGeneratedUiConfig({
+      mcpServers: { sibling: { command: 'node' } },
+    });
+    await config.applyGeneratedUiSetting(false);
+    const siblingStarted = deferred();
+    const finishSibling = deferred();
+    const budget = new WorkspaceMcpBudget({ mode: 'enforce', clientBudget: 2 });
+    const pool = new McpTransportPool(config, {
+      workspaceContext: config.getWorkspaceContext(),
+      debugMode: false,
+      budget,
+    });
+    stubClients((serverName) =>
+      asyncClient({
+        connect: vi.fn(async () => {
+          if (serverName === 'sibling') {
+            siblingStarted.resolve();
+            await finishSibling.promise;
+          }
+        }),
+        getStatus: () => MCPServerStatus.CONNECTED,
+        discoverAndReturn: vi
+          .fn()
+          .mockResolvedValue({ tools: [], prompts: [], resources: [] }),
+      }),
+    );
+    const manager = mkManager({
+      config,
+      toolRegistry: new ToolRegistry(config),
+      options: { pool },
+    });
+    const sdk = { type: 'sdk' as const };
+    try {
+      await expect(
+        manager.addRuntimeMcpServer(name, sdk, 'client'),
+      ).resolves.toMatchObject({ name, transport: 'sdk' });
+      await manager.removeRuntimeMcpServer(name, 'client');
+
+      const pendingDiscovery = manager.discoverAllMcpToolsIncremental(config);
+      await siblingStarted.promise;
+      const stopping = manager.stop();
+      expect(manager.stop()).toBe(stopping);
+      await Promise.all([
+        expect(
+          manager.addRuntimeMcpServer(name, sdk, 'client'),
+        ).rejects.toThrow('MCP manager is stopping'),
+        Promise.resolve().then(() => finishSibling.resolve()),
+      ]);
+      await Promise.all([pendingDiscovery, stopping]);
+      expect(manager.getServerStatus(name)).toBe(MCPServerStatus.DISCONNECTED);
+      expect(budget.getReservedSlots()).not.toContain(name);
+
+      await manager.discoverAllMcpToolsIncremental(config);
+      expect(manager.getServerStatus('sibling')).toBe(
+        MCPServerStatus.CONNECTED,
+      );
+      await expect(
+        manager.addRuntimeMcpServer(name, sdk, 'client'),
+      ).resolves.toMatchObject({ name, transport: 'sdk' });
+      expect(budget.getReservedSlots()).toContain(name);
+    } finally {
+      finishSibling.resolve();
+      await manager.stop();
+      await pool.drainAll();
+    }
+  });
+
   it('releases a session-local SDK budget owner only when that session removes or stops it', async () => {
     const name = 'generated-ui';
     const first = preparedGeneratedUiConfig();

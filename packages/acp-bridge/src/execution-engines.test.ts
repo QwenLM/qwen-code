@@ -4547,6 +4547,70 @@ describe('workspace change propagation', () => {
     }
   });
 
+  it('refuses an SDK MCP registration on a closing session while a healthy peer can register', async () => {
+    const closeStarted = deferred<void>();
+    const closeReply = deferred<Record<string, unknown>>();
+    const method = SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd;
+    const p = paired(
+      {},
+      engineChannel('legacy'),
+      engineChannel('managed', {
+        newSessionImpl: (_request, agent) => ({
+          sessionId: `managed-${agent.newSessionCalls.length}`,
+          ...receipt('managed'),
+        }),
+        extMethodImpl: (called) => {
+          if (called === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+            closeStarted.resolve();
+            return closeReply.promise;
+          }
+          return called === method
+            ? { name: 'generated-ui', toolCount: 1 }
+            : {};
+        },
+      }),
+    );
+    const closing = await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const peer = await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const close = p.bridge.closeSession(closing.sessionId);
+    await closeStarted.promise;
+    const sdk = { type: 'sdk' };
+    try {
+      await expect(
+        p.bridge.addSessionRuntimeMcpServer(
+          closing.sessionId,
+          'generated-ui',
+          sdk,
+          'client',
+        ),
+      ).rejects.toMatchObject({ code: 'session_closing' });
+      await expect(
+        p.bridge.addSessionRuntimeMcpServer(
+          peer.sessionId,
+          'generated-ui',
+          sdk,
+          'peer',
+        ),
+      ).resolves.toMatchObject({ name: 'generated-ui', toolCount: 1 });
+      expect(
+        p.managed.agent.extMethodCalls.filter((call) => call.method === method),
+      ).toEqual([
+        {
+          method,
+          params: {
+            name: 'generated-ui',
+            config: sdk,
+            originatorClientId: 'peer',
+            sessionId: peer.sessionId,
+          },
+        },
+      ]);
+    } finally {
+      closeReply.resolve({ closed: true });
+      await close;
+    }
+  });
+
   it('routes selected skill refreshes only to their owner channels and merges counts', async () => {
     const refresh = (method: string, params: Record<string, unknown>) =>
       method === SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh

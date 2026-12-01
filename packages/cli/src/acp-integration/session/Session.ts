@@ -5323,6 +5323,10 @@ export class Session implements SessionContext {
     return this.closeGateCompletion ?? Promise.resolve();
   }
 
+  isClosing(): boolean {
+    return this.closing;
+  }
+
   async waitForActiveTurnsToSettle(): Promise<void> {
     while (this.#hasActiveTurn()) {
       const pending = [

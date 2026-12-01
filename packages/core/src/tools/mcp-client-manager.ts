@@ -559,6 +559,7 @@ export class McpClientManager {
   private discoveryGeneration?: number;
   private generatedUiRuntimeMutation?: Promise<unknown>;
   private pooledGeneration = 0;
+  private stopInFlight?: Promise<void>;
 
   /**
    * set true by
@@ -1275,6 +1276,7 @@ export class McpClientManager {
     cliConfig: Config,
     reconnect = false,
   ): Promise<void> {
+    if (this.stopInFlight) return;
     const servers = this.getEffectiveMcpServers();
     const serverConfig = servers[serverName];
     if (!serverConfig) {
@@ -1608,7 +1610,8 @@ export class McpClientManager {
     cliConfig: Config,
     generation = this.pooledGeneration,
   ): Promise<void> {
-    if (generation !== this.pooledGeneration) return Promise.resolve();
+    if (this.stopInFlight || generation !== this.pooledGeneration)
+      return Promise.resolve();
     // Runtime acquires publish tools and handles by server name too. A pass
     // that starts during a mutation must read its config after it settles.
     const runtimeMutation = this.generatedUiRuntimeMutation;
@@ -1624,7 +1627,8 @@ export class McpClientManager {
     cliConfig: Config,
     generation: number,
   ): Promise<void> {
-    if (generation !== this.pooledGeneration) return Promise.resolve();
+    if (this.stopInFlight || generation !== this.pooledGeneration)
+      return Promise.resolve();
     // Re-entrancy guard : if a pass is in flight, return the
     // same promise so the caller awaits the in-flight resolution
     // instead of triggering a parallel pass that races on
@@ -1914,8 +1918,18 @@ export class McpClientManager {
    * Stops all running local MCP servers and closes all client connections.
    * This is the cleanup method to be called on application exit.
    */
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    if (this.stopInFlight) return this.stopInFlight;
     this.pooledGeneration++;
+    this.stopInFlight = Promise.resolve()
+      .then(() => this.stopInternal())
+      .finally(() => {
+        this.stopInFlight = undefined;
+      });
+    return this.stopInFlight;
+  }
+
+  private async stopInternal(): Promise<void> {
     const sdkBudgetOwners = [...this.sdkBudgetOwners];
     // Stop all health checks first
     this.stopAllHealthChecks();
@@ -2790,6 +2804,7 @@ export class McpClientManager {
     uri: string,
     options?: { signal?: AbortSignal },
   ): Promise<ReadResourceResult> {
+    if (this.stopInFlight) throw new Error('MCP manager is stopping.');
     const servers = this.getEffectiveMcpServers();
     const serverConfig = servers[serverName];
     if (this.cliConfig.isMcpServerDisabled(serverName)) {
@@ -3148,6 +3163,7 @@ export class McpClientManager {
     config: MCPServerConfig,
     originatorClientId: string,
   ): Promise<AddRuntimeMcpServerResult> {
+    if (this.stopInFlight) throw new Error('MCP manager is stopping.');
     const generation = this.pooledGeneration;
     return this.runRuntimeMcpMutation(name, generation, () =>
       this.addRuntimeMcpServerInternal(
@@ -3195,7 +3211,7 @@ export class McpClientManager {
     if (
       this.pool &&
       (sdk || name === BUNDLED_GENERATED_UI_SERVER) &&
-      generation !== this.pooledGeneration
+      (this.stopInFlight || generation !== this.pooledGeneration)
     ) {
       throw new Error('MCP mutation was cancelled by stop.');
     }

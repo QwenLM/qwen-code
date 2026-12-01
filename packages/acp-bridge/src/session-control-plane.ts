@@ -17934,12 +17934,19 @@ export function createSessionControlPlane(
       config,
       originatorClientId,
     ) {
-      return requestSessionStatus<RuntimeMcpServerAddResult>(
-        sessionId,
-        SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
-        { name, config, originatorClientId },
-        MCP_RESTART_SERVER_DEADLINE_MS,
-      );
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      const end = beginSideRequest(entry);
+      try {
+        return await requestSessionStatus<RuntimeMcpServerAddResult>(
+          sessionId,
+          SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
+          { name, config, originatorClientId },
+          MCP_RESTART_SERVER_DEADLINE_MS,
+        );
+      } finally {
+        end();
+      }
     },
 
     async removeSessionRuntimeMcpServer(sessionId, name, originatorClientId) {
