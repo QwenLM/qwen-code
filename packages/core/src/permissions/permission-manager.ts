@@ -24,8 +24,8 @@ import {
   isShellCommandReadOnlyASTInDirectory,
 } from '../utils/shellAstParser.js';
 import {
-  detectCommandSubstitution,
   getShellConfiguration,
+  hasShellSubstitution,
   normalizeMonitorCommand,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
@@ -523,12 +523,16 @@ export class PermissionManager {
     // limitations). Splitting the body out is statically unsound, so instead
     // any allow match on a command that executes substitution is downgraded
     // to 'ask' below. Quoted spellings (`echo '$(curl …)'`) execute nothing
-    // — `detectCommandSubstitution` follows bash quoting rules — and stay
-    // allowable.
+    // — the detector follows bash quoting rules — and stay allowable.
+    // Here-string operands (`cat <<< "$(curl …)"`) and substitution inside
+    // a quoted wrapper body (`bash -c 'echo $(curl …)'`) are covered too:
+    // `hasShellSubstitution` checks the raw command and the wrapper-stripped
+    // form, and `parseHeredocOperator` no longer consumes `<<<` operands as
+    // heredoc delimiters.
     const hasCommandSubstitution =
       command !== undefined &&
       SHELL_TOOL_NAMES.has(toolName) &&
-      detectCommandSubstitution(command);
+      hasShellSubstitution(command);
 
     // Compute the base decision from explicit Bash/file/domain rules.
     // Using an IIFE to keep the priority-cascade logic clean.
