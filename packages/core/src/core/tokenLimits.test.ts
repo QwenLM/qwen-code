@@ -511,6 +511,11 @@ describe('tokenLimit with output type', () => {
       expect(tokenLimit('gemini-2.5-flash-lite', 'output')).toBe(65536);
       expect(tokenLimit('models/gemini-2.5-pro', 'output')).toBe(65536);
       expect(tokenLimit('gemini-2-5-pro', 'output')).toBe(65536);
+      expect(tokenLimit('gemini-2.5-flash-lite-preview-06-17', 'output')).toBe(
+        65536,
+      );
+      expect(tokenLimit('gemini-flash-latest', 'output')).toBe(65536);
+      expect(tokenLimit('gemini-flash-lite-latest', 'output')).toBe(65536);
       expect(defaultOutputCeiling('gemini-2.5-pro')).toBe(64000);
     });
 
@@ -530,9 +535,6 @@ describe('tokenLimit with output type', () => {
           'output',
         ),
       ).toBe(8192);
-      expect(tokenLimit('gemini-2.5-flash-lite-preview-06-17', 'output')).toBe(
-        65536,
-      );
     });
 
     it('should keep Gemini 2.5 Computer Use at its 64,000 output limit', () => {

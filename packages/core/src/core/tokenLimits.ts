@@ -358,6 +358,9 @@ const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
     /^(?!.*-(?:image|tts|live|native-audio))gemini-2[.-]5-(?:pro|flash(?:-lite)?)(?:-|$)/,
     LIMITS['64k'],
   ],
+  // `gemini-flash-latest` and `gemini-flash-lite-latest` (normalized without
+  // `-latest`) point at the 2.5 generation.
+  [/^gemini-flash(?:-lite)?$/, LIMITS['64k']],
   [/^gemini-/, LIMITS['8k']], // Gemini fallback (1.5, 2.0): 8K
 
   // OpenAI
