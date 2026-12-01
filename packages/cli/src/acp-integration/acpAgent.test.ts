@@ -30374,7 +30374,6 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
 
   it('accepts a 200-code-point title with astral characters on both ACP gates', async () => {
     const recording = makeRecordingService();
-    recording.recordCustomTitle.mockResolvedValue(false);
     const innerConfig = makeLiveSessionInnerConfig(recording);
     const { agent, agentPromise } = await bootAgent(innerConfig);
 
