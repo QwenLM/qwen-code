@@ -8092,6 +8092,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         }),
       ).resolves.toMatchObject({
         changedKeys: expect.arrayContaining(['tools']),
+        generatedUiReloadFailed: true,
+        sessionsRefreshed: [],
+        sessionsSkipped: ['session-generated-ui-reload'],
       });
       expect(innerConfig.applyWorkflowsEnabledSetting).toHaveBeenCalledWith(
         true,
@@ -8114,6 +8117,41 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         }),
       ).resolves.toMatchObject({ restartRequired: true });
       expect(extNotification).not.toHaveBeenCalled();
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('applies the effective workspace Fast Model to live sessions without a full reload', async () => {
+    const setFastModel = vi.fn();
+    const innerConfig = Object.assign(
+      await setupSessionMocks('session-fast-model-reload'),
+      { setFastModel },
+    );
+    const { agent, agentPromise } = await bootAcpAgent();
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      const pin = 'openai:fast\0https://fast.example/v1';
+      vi.mocked(readSettingsSnapshot)
+        .mockReturnValueOnce(makeSessionSettings({ fastModel: pin }))
+        .mockReturnValueOnce(makeSessionSettings({ fastModel: '' }))
+        .mockImplementationOnce(() => {
+          throw new Error('Invalid workspace settings');
+        });
+      const reload = () =>
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+          cwd: '/tmp',
+          fastModelOnly: true,
+        });
+      await expect(reload()).resolves.toEqual({});
+      await expect(reload()).resolves.toEqual({});
+      await expect(reload()).resolves.toEqual({ failed: true });
+      expect(innerConfig.setFastModel.mock.calls).toEqual([[pin], ['']]);
+      expect(readSettingsSnapshot).toHaveBeenLastCalledWith('/tmp', {
+        environment: process.env,
+        workspaceTrusted: true,
+      });
     } finally {
       mockConnectionState.resolve();
       await agentPromise;

@@ -382,6 +382,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     private readonly retryCount: number = 0,
     private readonly appResourceLimits?: McpAppResourceLimits,
     private readonly onAppResult?: (result: McpAppToolResult) => void,
+    private readonly bundledGeneratedUi = false,
   ) {
     super(params);
   }
@@ -449,7 +450,10 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       );
 
       const newTool = await toolRegistry.ensureTool(this.registeredToolName);
-      if (newTool instanceof DiscoveredMCPTool) {
+      if (
+        newTool instanceof DiscoveredMCPTool &&
+        newTool.bundledGeneratedUi === this.bundledGeneratedUi
+      ) {
         debugLogger.info(
           `Successfully reconnected to MCP server '${this.serverName}'`,
         );
@@ -523,6 +527,8 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
           newTool.appResourceUi,
           this.retryCount + 1,
           newTool.appResourceLimits,
+          undefined,
+          this.bundledGeneratedUi,
         );
         if (!newInvocation.canSafelyReplay()) {
           throw new Error(
@@ -602,8 +608,8 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     updateOutput?: (output: ToolResultDisplay) => void,
   ): Promise<ToolResult> {
     if (
-      this.cliConfig?.isBundledGeneratedUiServer?.(this.serverName) &&
-      !this.cliConfig.getBundledGeneratedUiStatus().enabled
+      this.bundledGeneratedUi &&
+      !this.cliConfig?.getBundledGeneratedUiStatus().enabled
     ) {
       throw new Error('Bundled Generated UI is unavailable for this session.');
     }
@@ -937,7 +943,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       return {
         type: 'mcp_app',
         ...(this.appResourceUri === BUNDLED_GENERATED_UI_URI &&
-        this.cliConfig?.isBundledGeneratedUiServer?.(this.serverName)
+        this.bundledGeneratedUi
           ? { requiredFeature: 'generated-ui' as const }
           : {}),
         serverName: this.serverName,
@@ -1001,7 +1007,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       return {
         type: 'mcp_app',
         ...(this.appResourceUri === BUNDLED_GENERATED_UI_URI &&
-        this.cliConfig?.isBundledGeneratedUiServer?.(this.serverName)
+        this.bundledGeneratedUi
           ? { requiredFeature: 'generated-ui' as const }
           : {}),
         serverName: this.serverName,
@@ -1253,6 +1259,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
     readonly appResourceUi?: Record<string, unknown>,
     readonly appResourceLimits?: McpAppResourceLimits,
     readonly appVisibility?: readonly string[],
+    readonly bundledGeneratedUi = false,
   ) {
     super(
       nameOverride ??
@@ -1327,6 +1334,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       this.appResourceUi,
       this.appResourceLimits,
       this.appVisibility,
+      this.bundledGeneratedUi,
     );
   }
 
@@ -1353,6 +1361,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       appResourceUi,
       this.appResourceLimits,
       this.appVisibility,
+      this.bundledGeneratedUi,
     );
   }
 
@@ -1408,6 +1417,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       this.appResourceUi,
       this.appResourceLimits,
       this.appVisibility,
+      this.bundledGeneratedUi,
     );
   }
 
@@ -1458,6 +1468,7 @@ export class DiscoveredMCPTool extends BaseDeclarativeTool<
       0,
       this.appResourceLimits,
       onAppResult,
+      this.bundledGeneratedUi,
     );
   }
 }

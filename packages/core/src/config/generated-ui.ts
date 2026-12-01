@@ -11,6 +11,19 @@ export const BUNDLED_GENERATED_UI_TOOL = 'generated_ui_show';
 export const BUNDLED_GENERATED_UI_URI =
   'ui://qwen-code-generated-ui/view-v1.html';
 
+// Transport and tool discovery preserve this provenance through config copies.
+export const BUNDLED_GENERATED_UI_BINDING = Symbol('bundled-generated-ui');
+
+type GeneratedUiServerConfig = MCPServerConfig & {
+  [BUNDLED_GENERATED_UI_BINDING]?: true;
+};
+
+export function isBundledGeneratedUiBinding(
+  server?: GeneratedUiServerConfig,
+): boolean {
+  return server?.[BUNDLED_GENERATED_UI_BINDING] === true;
+}
+
 export interface BundledGeneratedUiStatus {
   version: 1;
   enabled: boolean;

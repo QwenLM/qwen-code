@@ -6,6 +6,10 @@
 
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { isSdkMcpServerConfig } from '../config/config.js';
+import {
+  BUNDLED_GENERATED_UI_SERVER,
+  isBundledGeneratedUiBinding,
+} from '../config/generated-ui.js';
 import type { ToolRegistry } from './tool-registry.js';
 import {
   McpClient,
@@ -3327,6 +3331,21 @@ export class McpClientManager {
       budget.release(name);
     } else if (this.budgetMode !== 'off') {
       this.releaseSlotName(name);
+    }
+
+    if (name === BUNDLED_GENERATED_UI_SERVER) {
+      const fallback = this.getEffectiveMcpServers()[name];
+      if (fallback && isBundledGeneratedUiBinding(fallback)) {
+        try {
+          await this.runWithDiscoveryTimeout(name, fallback, () =>
+            this.discoverMcpToolsForServer(name, this.cliConfig),
+          );
+        } catch (error) {
+          debugLogger.warn(
+            'Generated UI MCP reconcile failed: ' + getErrorMessage(error),
+          );
+        }
+      }
     }
 
     return {

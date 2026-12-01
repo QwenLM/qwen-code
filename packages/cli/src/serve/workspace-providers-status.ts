@@ -27,7 +27,7 @@ import type {
   ServeWorkspaceProvidersStatus,
 } from '@qwen-code/acp-bridge/status';
 import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-bridge/status';
-import { loadSettings } from '../config/settings.js';
+import { loadSettings, readSettingsSnapshot } from '../config/settings.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
 import type { LoadedSettings, Settings } from '../config/settings.js';
 import {
@@ -47,8 +47,11 @@ import type { CliGenerationConfigInputs } from '../utils/modelConfigUtils.js';
 import {
   ACP_ROUTE_ID_PREFIX,
   buildAcpModelOptions,
+  formatAcpVisionModelSelector,
   getCurrentAcpModelId,
+  isAcpFastModelOption,
   parseAcpBaseModelId,
+  publicProviderBaseUrl,
   sanitizeProviderBaseUrl,
 } from '../utils/acpModelUtils.js';
 import { publicAuxModelSelectorValue } from '../utils/aux-model-selector.js';
@@ -64,6 +67,7 @@ const debugLogger = createDebugLogger('WORKSPACE_PROVIDERS_STATUS');
 export type WorkspaceProvidersStatusProvider = (
   workspaceCwd: string,
   acpChannelLive: boolean,
+  runtimeSettings?: boolean,
 ) => Promise<ServeWorkspaceProvidersStatus>;
 
 export interface WorkspaceProvidersStatusProviderOptions {
@@ -75,8 +79,11 @@ export interface WorkspaceProvidersStatusProviderOptions {
 export function createWorkspaceProvidersStatusProvider(
   options: WorkspaceProvidersStatusProviderOptions = {},
 ): WorkspaceProvidersStatusProvider {
-  return async (workspaceCwd, acpChannelLive) =>
-    buildWorkspaceProvidersStatus(workspaceCwd, acpChannelLive, options);
+  return async (workspaceCwd, acpChannelLive, runtimeSettings) =>
+    buildWorkspaceProvidersStatus(workspaceCwd, acpChannelLive, {
+      ...options,
+      runtimeSettings,
+    });
 }
 
 export interface WorkspacePreferenceModel {
@@ -236,7 +243,9 @@ export function listWorkspacePreferenceModels(
 function buildWorkspaceProvidersStatus(
   workspaceCwd: string,
   acpChannelLive: boolean,
-  options: WorkspaceProvidersStatusProviderOptions,
+  options: WorkspaceProvidersStatusProviderOptions & {
+    runtimeSettings?: boolean;
+  },
   loadedSettings?: LoadedSettings,
   collectPreferenceModel?: (
     generation: ContentGeneratorConfig,
@@ -248,21 +257,19 @@ function buildWorkspaceProvidersStatus(
   try {
     const loaded =
       loadedSettings ??
-      loadSettings(
-        workspaceCwd,
-        options.env
-          ? {
-              skipLoadEnvironment: true,
-              skipWorkspaceSettings: options.workspaceTrusted === false,
-              workspaceTrusted: options.workspaceTrusted,
-            }
-          : {
-              consumeCorruptionEnvVars: true,
-              skipLoadEnvironment: options.workspaceTrusted === false,
-              skipWorkspaceSettings: options.workspaceTrusted === false,
-              workspaceTrusted: options.workspaceTrusted,
-            },
-      );
+      (options.runtimeSettings
+        ? readSettingsSnapshot(workspaceCwd, {
+            environment: options.env ?? snapshotProcessEnv(),
+            workspaceTrusted: options.workspaceTrusted !== false,
+            processCwd: workspaceCwd,
+          })
+        : loadSettings(workspaceCwd, {
+            consumeCorruptionEnvVars: !options.env,
+            skipLoadEnvironment:
+              Boolean(options.env) || options.workspaceTrusted === false,
+            skipWorkspaceSettings: options.workspaceTrusted === false,
+            workspaceTrusted: options.workspaceTrusted,
+          }));
     const settings = loaded.merged;
     const env = options.env ?? snapshotProcessEnv();
     const selectedAuthType =
@@ -346,6 +353,9 @@ function buildWorkspaceProvidersStatus(
         ? settings.visionModel
         : undefined;
     const approvalMode = resolveApprovalMode(settings);
+    const publishBaseUrl = options.runtimeSettings
+      ? publicProviderBaseUrl
+      : sanitizeProviderBaseUrl;
     const providers = new Map<string, ServeWorkspaceProviderStatus>();
     for (const option of filterModelEntriesForDisplay(modelOptions)) {
       const { model, effectiveModelId, modelId } = option;
@@ -413,8 +423,15 @@ function buildWorkspaceProvidersStatus(
         model.id,
         model.registryBaseUrl,
       );
+      const baseUrl = model.baseUrl && publishBaseUrl(model.baseUrl);
       const providerModel: ServeWorkspaceProviderModel = {
         ...(configurationKey ? { configurationKey } : {}),
+        ...(options.runtimeSettings && {
+          ...(isAcpFastModelOption(option) ? { fastModel: modelId } : {}),
+          visionModel: publicAuxModelSelectorValue(
+            formatAcpVisionModelSelector(model),
+          ),
+        }),
         modelId,
         baseModelId: parseAcpBaseModelId(effectiveModelId),
         name: model.label,
@@ -430,9 +447,7 @@ function buildWorkspaceProvidersStatus(
         ...(model.modalities !== undefined
           ? { modalities: model.modalities }
           : {}),
-        ...(model.baseUrl !== undefined
-          ? { baseUrl: sanitizeProviderBaseUrl(model.baseUrl) }
-          : {}),
+        ...(baseUrl !== undefined ? { baseUrl } : {}),
         ...(model.envKey !== undefined ? { envKey: model.envKey } : {}),
         isCurrent,
         isRuntime: false,
@@ -465,7 +480,7 @@ function buildWorkspaceProvidersStatus(
     const current = buildCurrent(
       currentAuth,
       currentAcpModelId,
-      currentBaseUrl,
+      currentBaseUrl && publishBaseUrl(currentBaseUrl),
       fastModelId,
       visionModelId,
     );
@@ -616,7 +631,7 @@ function buildCurrent(
   return {
     ...(authType ? { authType: String(authType) } : {}),
     ...(modelId ? { modelId } : {}),
-    ...(baseUrl ? { baseUrl: sanitizeProviderBaseUrl(baseUrl) } : {}),
+    ...(baseUrl ? { baseUrl } : {}),
     // The aux selectors persist as `authType:id\0baseUrl`; publish the
     // credential-stripped form like the neighbouring baseUrl field.
     ...(fastModelId

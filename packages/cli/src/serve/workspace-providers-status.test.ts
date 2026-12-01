@@ -11,8 +11,12 @@ import * as path from 'node:path';
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import {
   loadSettings,
+  readSettingsSnapshot,
   resetHomeEnvBootstrapForTesting,
 } from '../config/settings.js';
+import { buildRuntimeEnvironment } from '../config/environment.js';
+import { resolveAcpVisionModelSelector } from '../utils/acpModelUtils.js';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import {
   createWorkspaceProvidersStatusProvider,
   listWorkspacePreferenceModels,
@@ -283,6 +287,107 @@ describe('createWorkspaceProvidersStatusProvider', () => {
         baseUrl: endpoint,
       });
     }
+  });
+
+  it('uses the same selected runtime routes as the qualified model configurations', async () => {
+    const workspaceSettingsDir = path.join(workspace, '.qwen');
+    const privateEndpoint =
+      'https://user:private@vision.example/v1?key=fixture';
+    const chatEndpoint = 'https://chat.example/v1';
+    await fs.mkdir(workspaceSettingsDir);
+    await fs.writeFile(
+      path.join(workspaceSettingsDir, '.env'),
+      `SCOPED_CATALOG_URL=${privateEndpoint}\nSCOPED_CHAT_URL=${chatEndpoint}\nSCOPED_CATALOG_KEY=fixture\n`,
+    );
+    await fs.writeFile(
+      path.join(workspaceSettingsDir, 'settings.json'),
+      JSON.stringify({
+        $version: 4,
+        security: { auth: { selectedType: 'openai' } },
+        model: { name: 'main' },
+        modelProviders: {
+          openai: [
+            { id: 'main' },
+            {
+              id: 'shared-model',
+              name: 'Vision route',
+              baseUrl: '${SCOPED_CATALOG_URL}',
+              envKey: 'SCOPED_CATALOG_KEY',
+              visionOnly: true,
+            },
+            {
+              id: 'shared-model',
+              name: 'Conversation route',
+              baseUrl: '${SCOPED_CHAT_URL}',
+              envKey: 'SCOPED_CATALOG_KEY',
+            },
+          ],
+        },
+      }),
+    );
+    const daemonSettings = loadSettings(workspace, {
+      skipLoadEnvironment: true,
+    });
+    const environment = buildRuntimeEnvironment(
+      daemonSettings.merged,
+      workspace,
+      {
+        ...process.env,
+        SCOPED_CATALOG_URL: '',
+        SCOPED_CHAT_URL: '',
+        SCOPED_CATALOG_KEY: '',
+      },
+      true,
+    ).effectiveEnv;
+    const runtimeSettings = readSettingsSnapshot(workspace, {
+      environment,
+      workspaceTrusted: true,
+      processCwd: workspace,
+    });
+    const provider = createWorkspaceProvidersStatusProvider({
+      env: environment,
+      workspaceTrusted: true,
+    });
+    const status = await provider(workspace, false, true);
+    const models = status.providers.flatMap((item) => item.models);
+    const vision = models.find((item) => item.name === 'Vision route');
+    const chat = models.find((item) => item.name === 'Conversation route');
+    const configurations = listModelConfigurations(runtimeSettings);
+    const advisor = configurations.find(
+      (item) => item.name === 'Conversation route',
+    );
+    expect(advisor?.advisorModel).toBe(`openai:shared-model\0${chatEndpoint}`);
+    expect(vision).toMatchObject({
+      configurationKey: configurations.find(
+        (item) => item.name === 'Vision route',
+      )?.key,
+      modelId: expect.stringMatching(/^qwen-route:v1:/),
+      visionModel: 'openai:shared-model\0https://vision.example/v1',
+      baseUrl: 'https://vision.example/v1',
+    });
+    expect(vision?.fastModel).toBeUndefined();
+    expect(chat).toMatchObject({
+      configurationKey: advisor?.key,
+      fastModel: chat?.modelId,
+    });
+    const available = new ModelsConfig({
+      modelProvidersConfig: runtimeSettings.merged.modelProviders,
+    }).getAllConfiguredModels();
+    expect(resolveAcpVisionModelSelector(vision!.modelId, available)).toBe(
+      `openai:shared-model\0${privateEndpoint}`,
+    );
+    expect(JSON.stringify(status)).not.toContain('user:private');
+    expect(JSON.stringify(status)).not.toContain('key=fixture');
+    const legacy = await provider(workspace, false);
+    expect(
+      legacy.providers
+        .flatMap((item) => item.models)
+        .find((item) => item.name === 'Vision route')?.configurationKey,
+    ).toBe(
+      listModelConfigurations(daemonSettings).find(
+        (item) => item.name === 'Vision route',
+      )?.key,
+    );
   });
 
   it('previews partial defaults and exact alias routes without losing invalid rows', async () => {

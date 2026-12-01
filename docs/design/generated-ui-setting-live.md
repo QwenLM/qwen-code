@@ -67,7 +67,12 @@ A reload flag, `generatedUiOnly`, limits the reload to this setting, following
 the `modelPreferencesOnly` precedent. A full reload also applies it and
 reports when any compatible session needs to be recreated. The live reader
 uses a read-only settings snapshot. If parsing fails, the session keeps its
-last applied value and the settings file stays intact.
+last applied value and the settings file stays intact. A full reload lists
+that session as skipped and reports the partial failure.
+
+While the setting is off, a session can configure a manual MCP server named
+`generated-ui`. The manual server keeps the name if the setting is turned
+back on. Removing it lets an already prepared bundled server resume.
 
 ### Daemon
 
@@ -90,8 +95,9 @@ from the selected runtime's startup directory. A disabled response releases
 only the instances that stayed parked since the request began. History shows
 their summaries and retains saved state. The Settings panel reads and writes
 its selected workspace. Model dialogs opened from that panel use the selected
-workspace's model catalog and save there. Both the panel and the full reload
-action show a notice when a session needs to be recreated.
+workspace's model catalog and save there. The runtime applies Fast Model
+changes to that workspace's live sessions. Both the panel and the full
+reload action show a notice when a session needs to be recreated.
 
 ## Non-goals
 

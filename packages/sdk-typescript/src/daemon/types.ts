@@ -3055,6 +3055,10 @@ export interface DaemonWorkspaceProviderCurrent {
 
 export interface DaemonWorkspaceProviderModel {
   configurationKey?: string;
+  /** ACP route ID accepted by the qualified Fast setting. */
+  fastModel?: string;
+  /** Public Vision selector. Save the modelId to pin the exact route. */
+  visionModel?: string;
   modelId: string;
   baseModelId: string;
   name: string;

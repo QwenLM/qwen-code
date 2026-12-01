@@ -30,6 +30,7 @@ import {
 import { parse } from 'shell-quote';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { AuthProviderType, isSdkMcpServerConfig } from '../config/config.js';
+import { isBundledGeneratedUiBinding } from '../config/generated-ui.js';
 import { validateAgentPluginStdioRuntimePaths } from '../extension/agent-plugins-v1/mcp.js';
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import type { McpToolAnnotations } from './mcp-tool.js';
@@ -1859,6 +1860,7 @@ async function discoverToolsWithMetadata(
               scope: mcpServerConfig.scope,
             },
             appVisibility,
+            isBundledGeneratedUiBinding(mcpServerConfig),
           ),
         );
       } catch (error) {

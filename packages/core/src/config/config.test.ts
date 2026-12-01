@@ -17,6 +17,7 @@ import type {
   SandboxConfig,
   SkillSettingsLists,
 } from './config.js';
+import { isBundledGeneratedUiBinding } from './generated-ui.js';
 import {
   bareDisablementBlocksQualifiedGrantWarnings,
   bareEnabledGrantWarnings,
@@ -4058,7 +4059,9 @@ describe('Server Config (config.ts)', () => {
         version: 1,
         enabled: true,
       });
-      expect(config.getMcpServers()?.['generated-ui']).toBe(server);
+      const binding = config.getMcpServers()?.['generated-ui'];
+      expect(binding).toMatchObject(server);
+      expect(isBundledGeneratedUiBinding(binding)).toBe(true);
       expect(config.getSettingsMcpServers()?.['generated-ui']).toBeUndefined();
       expect(config.getPreparedBundledGeneratedUiSkillsDir()).toBe(
         candidate.skillsDir,
@@ -4066,7 +4069,7 @@ describe('Server Config (config.ts)', () => {
       await config.reinitializeMcpServers({
         ordinary: { command: 'ordinary' },
       });
-      expect(config.getMcpServers()?.['generated-ui']).toBe(server);
+      expect(config.getMcpServers()?.['generated-ui']).toBe(binding);
       expect(config.getBundledGeneratedUiStatus().enabled).toBe(true);
       const snapshot = config.getBundledGeneratedUiStatus();
       snapshot.enabled = false;
@@ -4118,7 +4121,7 @@ describe('Server Config (config.ts)', () => {
         version: 1,
         enabled: true,
       });
-      expect(config.getMcpServers()?.['generated-ui']).toBe(server);
+      expect(config.getMcpServers()?.['generated-ui']).toMatchObject(server);
       expect(refresh).toHaveBeenCalledTimes(2);
     });
 
@@ -4297,7 +4300,7 @@ describe('Server Config (config.ts)', () => {
         version: 1,
         enabled: true,
       });
-      expect(config.getMcpServers()?.['generated-ui']).toBe(server);
+      expect(config.getMcpServers()?.['generated-ui']).toMatchObject(server);
     });
 
     it('withholds untrusted workspaces and incomplete assets', async () => {
@@ -4379,22 +4382,75 @@ describe('Server Config (config.ts)', () => {
         .mockReturnValue([extension]);
       expectUnavailable(config, 'provider-conflict');
       expect(config.getMcpServers()).not.toHaveProperty('generated-ui');
-      expect(config.isBundledGeneratedUiServer('generated-ui')).toBe(true);
       await config.reinitializeMcpServers({});
       expect(config.getMcpServers()).not.toHaveProperty('generated-ui');
       active.mockReturnValue([]);
-      expect(config.getMcpServers()?.['generated-ui']).toBe(server);
+      expect(config.getMcpServers()?.['generated-ui']).toMatchObject(server);
     });
 
     it('rejects hot shadowing without changing the active binding', async () => {
       const config = await ready();
       expect(() =>
         config.addRuntimeMcpServer('generated-ui', { command: 'manual' }),
-      ).toThrow('Restart the owning session');
+      ).toThrow('Turn it off before configuring a manual');
       expect(() =>
         config.setMcpServers({ 'generated-ui': { command: 'manual' } }),
-      ).toThrow('Restart the owning session');
-      expect(config.getMcpServers()?.['generated-ui']).toBe(server);
+      ).toThrow('Turn it off before configuring a manual');
+      expect(config.getMcpServers()?.['generated-ui']).toMatchObject(server);
+    });
+
+    it.each(['settings', 'runtime'])(
+      'keeps a manual %s binding installed after a live off when re-enabled',
+      async (source) => {
+        const config = await ready();
+        const binding = config.getMcpServers()?.['generated-ui'];
+        // A user can explicitly configure the same transport and tool names.
+        const manual = { ...server };
+        const skill = { name: 'generated-ui', level: 'bundled' as const };
+        await config.applyGeneratedUiSetting(false);
+        if (source === 'settings') {
+          await config.reinitializeMcpServers({ 'generated-ui': manual });
+        } else {
+          config.addRuntimeMcpServer('generated-ui', manual);
+        }
+        expectUnavailable(config, 'setting-disabled');
+        expect(config.getMcpServers()?.['generated-ui']).toBe(manual);
+        expect(isBundledGeneratedUiBinding(manual)).toBe(false);
+        expect(config.isSkillEnabled(skill)).toBe(false);
+        await expect(config.applyGeneratedUiSetting(true)).resolves.toEqual({
+          changed: false,
+          restartRequired: false,
+        });
+        expect(config.getBundledGeneratedUiStatus()).toEqual({
+          version: 1,
+          enabled: false,
+          reason: 'provider-conflict',
+        });
+        expect(config.getMcpServers()?.['generated-ui']).toBe(manual);
+        expect(config.isSkillEnabled(skill)).toBe(false);
+
+        if (source === 'settings') {
+          await config.reinitializeMcpServers({});
+        } else {
+          expect(config.removeRuntimeMcpServer('generated-ui')).toBe(true);
+        }
+        expect(config.getBundledGeneratedUiStatus().enabled).toBe(true);
+        expect(config.getMcpServers()?.['generated-ui']).toBe(binding);
+        expect(config.isSkillEnabled(skill)).toBe(true);
+      },
+    );
+
+    it('keeps the manual provider on ordinary settings reconciles after re-enabling', async () => {
+      const config = await ready();
+      const manual = { command: 'manual' };
+      await config.applyGeneratedUiSetting(false);
+      await config.reinitializeMcpServers({ 'generated-ui': manual });
+      await config.applyGeneratedUiSetting(true);
+      await config.reinitializeMcpServers({
+        'generated-ui': manual,
+        other: { command: 'other' },
+      });
+      expect(config.getMcpServers()?.['generated-ui']).toBe(manual);
     });
 
     it('cannot grant a disabled bundled writer through skills.enabled', async () => {

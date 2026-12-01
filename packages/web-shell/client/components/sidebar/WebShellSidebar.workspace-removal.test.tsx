@@ -3767,14 +3767,22 @@ describe('WebShellSidebar workspace removal', () => {
     expect(document.querySelector('#workspace-display-name')).toBeNull();
   });
 
-  it.each([undefined, true] as const)(
-    'reloads the qualified workspace and shows its requested restart guidance (%s)',
-    async (restartRequired) => {
+  it.each([
+    { restartRequired: undefined, childError: undefined },
+    { restartRequired: true, childError: undefined },
+    {
+      restartRequired: true,
+      childError: 'Generated UI setting failed to update live sessions',
+    },
+  ] as const)(
+    'shows the qualified reload result with restart=$restartRequired and error=$childError',
+    async ({ restartRequired, childError }) => {
       const reload = vi.fn().mockResolvedValue({
         env: { updatedKeys: [], removedKeys: [] },
         changedKeys: [],
         childReloaded: true,
         restartRequired,
+        childError,
       });
       const previous = workspace.client.workspaceByCwd.getMockImplementation();
       // Only the clicked workspace's handle carries `reload`, so a call routed
@@ -3801,7 +3809,14 @@ describe('WebShellSidebar workspace removal', () => {
         await Promise.resolve();
       });
       expect(reload).toHaveBeenCalledTimes(1);
-      expect(onError).not.toHaveBeenCalled();
+      if (childError) {
+        expect(onError).toHaveBeenCalledWith(
+          new Error(childError),
+          'Failed to reload workspace runtime',
+        );
+      } else {
+        expect(onError).not.toHaveBeenCalled();
+      }
       expect(onWorkspaceReloadNotice).toHaveBeenCalledTimes(
         restartRequired ? 1 : 0,
       );

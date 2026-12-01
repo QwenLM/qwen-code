@@ -2121,7 +2121,9 @@ vi.mock('./components/dialogs/ModelDialog', async () => {
             : {}),
           onClick: () => {
             const id =
-              props.mode === 'voice' || (props.mode === 'fast' && props.models)
+              props.mode === 'voice' ||
+              ((props.mode === 'fast' || props.mode === 'vision') &&
+                props.models)
                 ? props.models?.[0]?.id
                 : 'fast-model-x';
             if (id !== undefined) props.onSelect?.(id);
@@ -55381,7 +55383,7 @@ describe('App session callbacks', () => {
     },
   );
 
-  it('uses configured routes from the selected workspace for an off-session Fast model picker', async () => {
+  it('uses only eligible Fast routes from the selected off-session workspace', async () => {
     mockWorkspace.workspaceCwd = '/work/primary';
     mockConnection.workspaceCwd = '/work/primary';
     mockConnection.sessionContext = { kind: 'workspace', cwd: '/work/primary' };
@@ -55419,10 +55421,18 @@ describe('App session callbacks', () => {
           authType: 'openai',
           models: [
             {
+              modelId: 'vision-only(openai)',
+              baseModelId: 'vision-only',
+              name: 'Vision Only',
+              isRuntime: false,
+              visionModel: 'openai:vision-only',
+            },
+            {
               modelId: fromSecondary,
               baseModelId: 'new-fast',
               name: 'New Fast',
               isRuntime: false,
+              fastModel: fromSecondary,
             },
           ],
         },
@@ -55452,6 +55462,7 @@ describe('App session callbacks', () => {
       '[data-testid="model-select"]',
     );
     expect(save?.getAttribute('data-current-model-id')).toBe('old-fast');
+    expect(save?.getAttribute('data-model-options')).toBe(fromSecondary);
     expect(mockWorkspaceActions.loadProviders).toHaveBeenCalledWith(
       '/work/secondary',
     );
@@ -55470,7 +55481,11 @@ describe('App session callbacks', () => {
     ['advisorModel', true, ',openai:secondary-chat'],
     ['imageModel', false, ',openai:secondary-image'],
     ['imageModel', true, ',openai:secondary-image'],
-    ['visionModel', false, 'secondary-chat(openai)'],
+    [
+      'visionModel',
+      false,
+      'qwen-route:v1:secondary-b,qwen-route:v1:secondary-a',
+    ],
     ['modelFallbacks', false, 'secondary-chat'],
     ['voiceModel', false, 'qwen3-asr-flash'],
     ['voiceModel', true, 'qwen3-asr-flash'],
@@ -55497,6 +55512,17 @@ describe('App session callbacks', () => {
         ],
       };
       const secondarySettings = [voiceSetting('secondary-current')];
+      const currentVisionSelector =
+        'openai:secondary-vision\0https://vision-a.example/v1';
+      const nextVisionSelector =
+        'openai:secondary-vision\0https://vision-b.example/v1';
+      if (setting === 'visionModel') {
+        secondarySettings.push({
+          ...voiceSetting(currentVisionSelector),
+          key: 'visionModel',
+          label: 'Vision model',
+        });
+      }
       testState.settingsByWorkspace.set(secondary, secondarySettings);
       qualifiedWorkspaceSettings.mockResolvedValue({
         v: 1,
@@ -55547,6 +55573,24 @@ describe('App session callbacks', () => {
                         name: 'Secondary chat',
                         isRuntime: false,
                       },
+                      ...(setting === 'visionModel'
+                        ? [
+                            {
+                              modelId: 'qwen-route:v1:secondary-b',
+                              baseModelId: 'secondary-vision',
+                              name: 'Secondary Vision B',
+                              isRuntime: false,
+                              visionModel: nextVisionSelector,
+                            },
+                            {
+                              modelId: 'qwen-route:v1:secondary-a',
+                              baseModelId: 'secondary-vision',
+                              name: 'Secondary Vision A',
+                              isRuntime: false,
+                              visionModel: currentVisionSelector,
+                            },
+                          ]
+                        : []),
                     ]
                   : [],
             },
@@ -55591,6 +55635,18 @@ describe('App session callbacks', () => {
           secondary,
         );
         expect(modelConfigurations).toHaveBeenCalled();
+      }
+      if (setting === 'visionModel') {
+        expect(picker?.getAttribute('data-current-model-id')).toBe(
+          'qwen-route:v1:secondary-a',
+        );
+        await act(async () => picker!.click());
+        expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledExactlyOnceWith(
+          'workspace',
+          'visionModel',
+          'qwen-route:v1:secondary-b',
+        );
+        expect(settingsSetValue).not.toHaveBeenCalled();
       }
       if (setting === 'voiceModel') {
         expect(picker?.getAttribute('data-current-model-id')).toBe(

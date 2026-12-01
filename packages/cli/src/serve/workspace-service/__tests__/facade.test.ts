@@ -2105,6 +2105,15 @@ describe('createDaemonWorkspaceService', () => {
       expect(workspaceProvidersStatusProvider).toHaveBeenCalledWith(
         '/workspace',
         false,
+        undefined,
+      );
+      await svc.getWorkspaceProvidersStatus(makeCtx(), {
+        runtimeSettings: true,
+      });
+      expect(workspaceProvidersStatusProvider).toHaveBeenLastCalledWith(
+        '/workspace',
+        false,
+        true,
       );
       expect(queryWorkspaceStatus).not.toHaveBeenCalled();
     });
@@ -4530,6 +4539,32 @@ describe('createDaemonWorkspaceService', () => {
   });
 
   describe('reload', () => {
+    it('returns and broadcasts a partial Generated UI reload failure', async () => {
+      const publishWorkspaceEvent = vi.fn();
+      const invokeWorkspaceCommand = vi.fn().mockResolvedValue({
+        env: { updatedKeys: [], removedKeys: [] },
+        changedKeys: ['experimental'],
+        sessionsRefreshed: ['session-ok'],
+        sessionsSkipped: ['session-failed'],
+        generatedUiReloadFailed: true,
+      });
+      const svc = createDaemonWorkspaceService(
+        makeDeps({
+          invokeWorkspaceCommand,
+          publishWorkspaceEvent,
+        }),
+      );
+      const result = await svc.reload(makeCtx());
+      expect(result).toMatchObject({
+        childReloaded: true,
+        childError: 'Generated UI setting failed to update live sessions',
+        sessionsRefreshed: ['session-ok'],
+        sessionsSkipped: ['session-failed'],
+      });
+      expect(publishWorkspaceEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'settings_reloaded', data: result }),
+      );
+    });
     it.each([false, true])(
       'returns and broadcasts Generated UI restart guidance after reload (partially applied: %s)',
       async (partial) => {

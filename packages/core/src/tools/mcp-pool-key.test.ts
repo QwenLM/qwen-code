@@ -6,6 +6,8 @@
 
 import { describe, expect, it } from 'vitest';
 import { MCPServerConfig } from '../config/config.js';
+import { BUNDLED_GENERATED_UI_BINDING } from '../config/generated-ui.js';
+import { populateMcpServerCommand } from './mcp-client.js';
 import {
   canonicalOAuth,
   connectionIdOf,
@@ -24,6 +26,22 @@ const transports = (...kinds: Array<ReturnType<typeof mcpTransportOf>>) =>
 
 describe('mcp-pool-key', () => {
   describe('fingerprint', () => {
+    it('isolates bundled and manual Generated UI after normalizing the same transport', () => {
+      const name = 'generated-ui';
+      const manual = {
+        command: 'node',
+        args: ['/bundle/generated-ui/main.js'],
+      };
+      const bundled = { ...manual, [BUNDLED_GENERATED_UI_BINDING]: true };
+      const normalize = (config: MCPServerConfig) =>
+        populateMcpServerCommand({ [name]: config }, undefined, '/workspace')[
+          name
+        ];
+      expect(connectionIdOf(name, normalize(bundled))).not.toBe(
+        connectionIdOf(name, normalize(manual)),
+      );
+    });
+
     it('shares the same installed artifact but reconnects after a managed package swap at the same path', () => {
       const base = { command: 'node', args: ['/extensions/probe/mcp.js'] };
       const first = { ...base, extensionArtifactRevision: 'package:1' };

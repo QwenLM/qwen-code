@@ -9,6 +9,7 @@ import {
   isSdkMcpServerConfig,
   type MCPServerConfig,
 } from '../config/config.js';
+import { isBundledGeneratedUiBinding } from '../config/generated-ui.js';
 import type { MCPOAuthConfig } from '../mcp/oauth-provider.js';
 import { type McpTransportKind, mcpTransportOf } from './mcp-client-manager.js';
 import {
@@ -144,6 +145,7 @@ export function fingerprint(cfg: MCPServerConfig): PoolKey {
     ...(cfg.extensionArtifactRevision
       ? { extensionArtifactRevision: cfg.extensionArtifactRevision }
       : {}),
+    ...(isBundledGeneratedUiBinding(cfg) ? { bundledGeneratedUi: true } : {}),
     command: cfg.command ?? null,
     args: cfg.args ?? [],
     cwd: cfg.cwd ?? null,

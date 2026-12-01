@@ -57,6 +57,7 @@ import {
   ACP_ROUTE_ID_PREFIX,
   parseAcpModelOption,
   resolveAcpFastModelSelector,
+  resolveAcpVisionModelSelector,
 } from '../../utils/acpModelUtils.js';
 
 const TUI_ONLY_SETTINGS = new Set([
@@ -341,30 +342,38 @@ export function prepareSettingWrite(
   value: unknown,
   mcpServerMutation?: McpServerSettingMutation,
   workspaceTrusted = true,
+  runtimeEnvironment?: Readonly<NodeJS.ProcessEnv>,
 ): { persistedValue: unknown; publicValue: unknown } {
   if (key !== 'mcpServers') {
     let persistedValue = value;
     if (
-      key === 'fastModel' &&
+      (key === 'fastModel' || (key === 'visionModel' && runtimeEnvironment)) &&
       typeof value === 'string' &&
       (value.startsWith(ACP_ROUTE_ID_PREFIX) ||
         parseAcpModelOption(value).authType)
     ) {
-      const { merged } = loadSettings(workspace, {
-        skipLoadEnvironment: true,
-        skipWorkspaceSettings: !workspaceTrusted,
-        workspaceTrusted,
-      });
+      const { merged } = runtimeEnvironment
+        ? readSettingsSnapshot(workspace, {
+            environment: runtimeEnvironment,
+            processCwd: workspace,
+            workspaceTrusted,
+          })
+        : loadSettings(workspace, {
+            skipLoadEnvironment: true,
+            skipWorkspaceSettings: !workspaceTrusted,
+            workspaceTrusted,
+          });
       const models = new ModelsConfig({
         modelProvidersConfig: merged.modelProviders,
         providerProtocolConfig: merged.providerProtocol,
       });
-      persistedValue = resolveAcpFastModelSelector(
-        value,
-        models.getAllConfiguredModels(),
-      );
+      const resolveSelector =
+        key === 'fastModel'
+          ? resolveAcpFastModelSelector
+          : resolveAcpVisionModelSelector;
+      persistedValue = resolveSelector(value, models.getAllConfiguredModels());
       if (persistedValue === null) {
-        throw new Error('Fast model ACP route is unavailable');
+        throw new Error(`${key} ACP route is unavailable`);
       }
     }
     return {
@@ -486,16 +495,21 @@ interface GeneratedUiRuntime {
 }
 
 /**
- * Applies a written `experimental.generatedUi` to the live sessions of each
- * runtime before observers hear of the change, so their re-read sees the new
- * status. Sibling runtimes are best-effort.
+ * Applies a saved setting before observers re-read the live sessions.
+ * Sibling runtimes are best-effort.
  */
-async function reloadLiveGeneratedUi(
+async function reloadLiveSetting(
+  key: typeof GENERATED_UI_SETTING_KEY | 'fastModel',
   runtimes: readonly GeneratedUiRuntime[],
   targetWorkspace: string,
   assertGenerationOpen: () => void,
   res: Response,
 ): Promise<{ outcome: SettingsWriteOutcome; restartRequired?: boolean }> {
+  const generatedUi = key === GENERATED_UI_SETTING_KEY;
+  const label = generatedUi ? 'Generated UI' : 'Fast Model';
+  const reloadOnly = generatedUi
+    ? { generatedUiOnly: true }
+    : { fastModelOnly: true };
   const results = await Promise.all(
     runtimes.map(async ({ bridge, workspaceCwd }) => {
       try {
@@ -504,7 +518,7 @@ async function reloadLiveGeneratedUi(
           failed?: unknown;
         }>(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
           cwd: workspaceCwd,
-          generatedUiOnly: true,
+          ...reloadOnly,
         });
         if (result?.failed === true) {
           throw new Error(
@@ -515,7 +529,7 @@ async function reloadLiveGeneratedUi(
       } catch (err) {
         if (err instanceof SessionNotFoundError) return 'ok';
         writeStderrLine(
-          `qwen serve: Generated UI setting push to ${workspaceCwd} failed: ${err instanceof Error ? err.message : String(err)}`,
+          `qwen serve: ${label} setting push to ${workspaceCwd} failed: ${err instanceof Error ? err.message : String(err)}`,
         );
         return workspaceCwd === targetWorkspace ? 'target_failed' : 'ok';
       }
@@ -531,7 +545,7 @@ async function reloadLiveGeneratedUi(
   }
   if (results.includes('target_failed')) {
     res.status(500).json({
-      error: 'Generated UI setting saved but failed to update live sessions',
+      error: `${label} setting saved but failed to update live sessions`,
       code: 'runtime_update_error',
     });
     return { outcome: 'disk_changed_push_failed' };
@@ -888,7 +902,8 @@ export function registerWorkspaceSettingsRoutes(
             }
           }
           if (key === GENERATED_UI_SETTING_KEY && deps.generatedUiRuntimes) {
-            const result = await reloadLiveGeneratedUi(
+            const result = await reloadLiveSetting(
+              key,
               deps.generatedUiRuntimes(settingScope === SettingScope.User),
               boundWorkspace,
               assertGenerationOpen,
@@ -969,7 +984,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
   > & {
     workspaceRegistry: WorkspaceRegistry;
     invalidateServeFeaturesCache: () => void;
-    generatedUiEnvironment?: (
+    runtimeEnvironment?: (
       runtime: WorkspaceRuntime,
     ) => Readonly<NodeJS.ProcessEnv>;
     persistSettings?: (
@@ -1000,7 +1015,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
           readableKeys,
           true,
           generatedUiOnly
-            ? (deps.generatedUiEnvironment?.(runtime) ?? process.env)
+            ? (deps.runtimeEnvironment?.(runtime) ?? process.env)
             : undefined,
         );
         res.status(200).json(response);
@@ -1130,6 +1145,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
                 value,
                 mcpServerMutation,
                 true,
+                key === 'fastModel' || key === 'visionModel'
+                  ? deps.runtimeEnvironment?.(runtime)
+                  : undefined,
               );
               publicValue = prepared.publicValue;
               await deps.persistSetting(
@@ -1202,8 +1220,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
               throw err;
             }
           }
-          if (key === GENERATED_UI_SETTING_KEY) {
-            const result = await reloadLiveGeneratedUi(
+          if (key === GENERATED_UI_SETTING_KEY || key === 'fastModel') {
+            const result = await reloadLiveSetting(
+              key,
               [runtime],
               runtime.workspaceCwd,
               assertGenerationOpen,

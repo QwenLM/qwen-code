@@ -151,6 +151,7 @@ export interface DaemonWorkspaceService {
   /** Model-provider status for the bound workspace. */
   getWorkspaceProvidersStatus(
     ctx: WorkspaceRequestContext,
+    options?: { runtimeSettings?: boolean },
   ): Promise<ServeWorkspaceProvidersStatus>;
 
   /** Environment snapshot for the bound workspace. */

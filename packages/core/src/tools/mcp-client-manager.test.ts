@@ -28,6 +28,7 @@ import {
 import type { McpTransportPool } from './mcp-transport-pool.js';
 import { ToolRegistry } from './tool-registry.js';
 import { MCPServerConfig, type Config } from '../config/config.js';
+import { isBundledGeneratedUiBinding } from '../config/generated-ui.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import { PromptRegistry } from '../prompts/prompt-registry.js';
@@ -2748,6 +2749,8 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
         new ResourceRegistry(),
       );
+      const binding = config.getMcpServers()![name];
+      expect(isBundledGeneratedUiBinding(binding)).toBe(true);
       const registry = new ToolRegistry(config);
       const callTool = vi.fn().mockResolvedValue({
         content: [{ type: 'text', text: 'Still callable' }],
@@ -2780,7 +2783,7 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       const updateConfig = vi.fn(() => registry.removeMcpToolsByServer(name));
       const conn = mkConn(name, {
         client,
-        transportId: connectionIdOf(name, original),
+        transportId: connectionIdOf(name, binding),
         updateConfig,
       });
       const manager = mkManager({ config, toolRegistry: registry });
@@ -2798,19 +2801,61 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
             : { command: 'replacement' },
           'test-client',
         ),
-      ).rejects.toThrow('Restart the owning session');
+      ).rejects.toThrow('Turn it off before configuring a manual');
       expect(conn.release).not.toHaveBeenCalled();
       expect(updateConfig).not.toHaveBeenCalled();
       expect(client.disconnect).not.toHaveBeenCalled();
       expect(manager.getServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
       expect(config.getRuntimeMcpServers()).toEqual({});
-      expect(config.getMcpServers()?.[name]).toBe(original);
+      expect(config.getMcpServers()?.[name]).toBe(binding);
       await expect(invoke()).resolves.toMatchObject({
         returnDisplay: 'Still callable',
       });
       expect(callTool).toHaveBeenCalledTimes(2);
     },
   );
+
+  it('rediscovers the bundled provider when removing the manual runtime conflict', async () => {
+    const name = 'generated-ui';
+    const manual = { command: 'node', args: ['generated-ui.js'] };
+    const config = makeFakeConfig({
+      folderTrust: true,
+      trustedFolder: true,
+      bundledGeneratedUi: {
+        enabled: true,
+        server: manual,
+        skillsDir: '/bundle/generated-ui/skills',
+      },
+    });
+    config.setMcpAppHostSupported(true);
+    (
+      config as unknown as { initializeBundledGeneratedUi(): void }
+    ).initializeBundledGeneratedUi();
+    vi.spyOn(config, 'getPromptRegistry').mockReturnValue(new PromptRegistry());
+    vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+      new ResourceRegistry(),
+    );
+    await config.applyGeneratedUiSetting(false);
+    config.addRuntimeMcpServer(name, manual);
+    await config.applyGeneratedUiSetting(true);
+    expect(config.getMcpServers()?.[name]).toBe(manual);
+    const manager = mkManager({
+      config,
+      toolRegistry: new ToolRegistry(config),
+    });
+    const discover = vi
+      .spyOn(manager, 'discoverMcpToolsForServer')
+      .mockImplementation(async () => {
+        expect(
+          isBundledGeneratedUiBinding(config.getMcpServers()?.[name]),
+        ).toBe(true);
+      });
+
+    await expect(
+      manager.removeRuntimeMcpServer(name, 'test-client'),
+    ).resolves.toMatchObject({ name, removed: true });
+    expect(discover).toHaveBeenCalledExactlyOnceWith(name, config);
+  });
 
   it('case 1: happy fresh add → replaced=false, correct transport and toolCount', async () => {
     const acquireSpy = vi.fn().mockResolvedValue(

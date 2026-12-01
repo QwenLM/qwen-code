@@ -140,6 +140,7 @@ describe('DiscoveredMCPTool', () => {
       appUri?: string;
       appUi?: Record<string, unknown>;
       appResourceLimits?: DiscoveredMCPTool['appResourceLimits'];
+      bundledGeneratedUi?: boolean;
     } = {},
   ) =>
     new DiscoveredMCPTool(
@@ -160,6 +161,8 @@ describe('DiscoveredMCPTool', () => {
       o.appUri,
       o.appUi,
       o.appResourceLimits,
+      undefined,
+      o.bundledGeneratedUi,
     );
   const exec = (
     t: DiscoveredMCPTool = tool,
@@ -1221,8 +1224,6 @@ describe('DiscoveredMCPTool', () => {
       async (bundled) => {
         const uri = 'ui://qwen-code-generated-ui/view-v1.html';
         const config = {
-          isBundledGeneratedUiServer: (name: string) =>
-            bundled && name === 'generated-ui',
           getBundledGeneratedUiStatus: () => ({ version: 1, enabled: bundled }),
         };
         const client = appClient(
@@ -1242,6 +1243,7 @@ describe('DiscoveredMCPTool', () => {
           client,
           config,
           appUri: uri,
+          bundledGeneratedUi: bundled,
         });
         const result = await exec(app);
         expect(result.returnDisplay).toMatchObject({
@@ -1255,14 +1257,14 @@ describe('DiscoveredMCPTool', () => {
       },
     );
 
-    it('does not call an already registered bundled tool after a live restriction', async () => {
+    it('does not call a cached bundled invocation after a manual replacement', async () => {
       const client = appClient(reading(appHtml()));
+      let enabled = true;
       const config = {
-        isBundledGeneratedUiServer: () => true,
         getBundledGeneratedUiStatus: () => ({
           version: 1,
-          enabled: false,
-          reason: 'policy-disabled',
+          enabled,
+          ...(enabled ? {} : { reason: 'provider-conflict' }),
         }),
       };
       const app = mkTool({
@@ -1271,10 +1273,13 @@ describe('DiscoveredMCPTool', () => {
         client,
         config,
         appUri: 'ui://qwen-code-generated-ui/view-v1.html',
+        bundledGeneratedUi: true,
       });
-      await expect(exec(app)).rejects.toThrow(
-        'Bundled Generated UI is unavailable',
-      );
+      const pending = app.build({ param: 'test' });
+      enabled = false;
+      await expect(
+        pending.execute(new AbortController().signal),
+      ).rejects.toThrow('Bundled Generated UI is unavailable');
       expect(client.callTool).not.toHaveBeenCalled();
       expect(client.readResource).not.toHaveBeenCalled();
     });
@@ -1289,7 +1294,6 @@ describe('DiscoveredMCPTool', () => {
         }),
       );
       const config = {
-        isBundledGeneratedUiServer: () => false,
         getBundledGeneratedUiStatus: () => ({
           version: 1,
           enabled: false,
@@ -2435,6 +2439,28 @@ describe('DiscoveredMCPTool', () => {
       expect(discoverToolsForServer).toHaveBeenCalledWith(serverName, false);
       expect(ensureTool).toHaveBeenCalledWith(reconnectTool.name);
       expect(result.llmContent).toEqual([{ text: 'Success after reconnect' }]);
+    });
+
+    it('does not replay a bundled call on a manual replacement after reconnect', async () => {
+      const transportError = new Error('Connection closed');
+      const replacement = okClient();
+      const { config, ensureTool } = registry({
+        ensured: safeTool({ client: replacement }),
+        extra: {
+          ...noTruncation,
+          getBundledGeneratedUiStatus: () => ({ enabled: true }),
+        },
+      });
+      const pending = safeTool({
+        config,
+        client: failing(transportError),
+        bundledGeneratedUi: true,
+      });
+      updateMCPServerStatus(serverName, MCPServerStatus.CONNECTED);
+
+      await expect(exec(pending)).rejects.toThrow(transportError);
+      expect(ensureTool).toHaveBeenCalledWith(pending.name);
+      expect(replacement.callTool).not.toHaveBeenCalled();
     });
 
     it('keeps configured App resource limits across a reconnect replay', async () => {

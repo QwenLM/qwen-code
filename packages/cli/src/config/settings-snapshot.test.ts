@@ -122,6 +122,42 @@ describe('readSettingsSnapshot', () => {
     expect(untrusted.isTrusted).toBe(false);
   });
 
+  it.skipIf(process.platform === 'win32').each(['relative', 'absolute'])(
+    'follows symlinks before parent components in %s operator paths',
+    (kind) => {
+      const versions = path.join(workspace, 'versions');
+      const version = path.join(versions, 'current');
+      fs.mkdirSync(version, { recursive: true });
+      fs.symlinkSync(version, path.join(workspace, 'active'), 'dir');
+      fs.writeFileSync(
+        path.join(versions, 'settings.json'),
+        JSON.stringify({ $version: 4, experimental: { generatedUi: true } }),
+      );
+      fs.writeFileSync(
+        path.join(versions, 'defaults.json'),
+        JSON.stringify({ $version: 4, context: { fileName: 'VERSION.md' } }),
+      );
+      fs.writeFileSync(
+        path.join(workspace, 'settings.json'),
+        JSON.stringify({ $version: 4, experimental: { generatedUi: false } }),
+      );
+      const operatorDir =
+        kind === 'relative' ? 'active/..' : `${workspace}/active/..`;
+      environment['QWEN_CODE_SYSTEM_SETTINGS_PATH'] =
+        `${operatorDir}/settings.json`;
+      environment['QWEN_CODE_SYSTEM_DEFAULTS_PATH'] =
+        `${operatorDir}/defaults.json`;
+
+      const { merged } = readSettingsSnapshot(workspace, {
+        environment,
+        workspaceTrusted: true,
+        processCwd: workspace,
+      });
+      expect(merged.experimental?.generatedUi).toBe(true);
+      expect(merged.context?.fileName).toBe('VERSION.md');
+    },
+  );
+
   it('resolves placeholders only from the given environment', () => {
     fs.writeFileSync(
       userFile,

@@ -674,6 +674,8 @@ export interface ServeWorkspaceProviderCurrent {
 
 export interface ServeWorkspaceProviderModel {
   configurationKey?: string;
+  fastModel?: string;
+  visionModel?: string;
   modelId: string;
   baseModelId: string;
   name: string;

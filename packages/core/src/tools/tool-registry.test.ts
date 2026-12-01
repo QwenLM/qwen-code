@@ -445,9 +445,6 @@ describe('ToolRegistry', () => {
       const uri = 'ui://qwen-code-generated-ui/view-v1.html';
       const bootstrap = new Config(baseConfigParams);
       let enabled = true;
-      vi.spyOn(config, 'isBundledGeneratedUiServer').mockImplementation(
-        (name) => name === 'generated-ui',
-      );
       vi.spyOn(config, 'getBundledGeneratedUiStatus').mockImplementation(
         () => ({
           version: 1,
@@ -484,6 +481,10 @@ describe('ToolRegistry', () => {
         false,
         false,
         uri,
+        undefined,
+        undefined,
+        undefined,
+        true,
       );
       toolRegistry.registerTool(snapshot);
       const registered = toolRegistry.getTool(snapshot.name)!;
@@ -500,8 +501,9 @@ describe('ToolRegistry', () => {
         'Bundled Generated UI is unavailable',
       );
       expect(client.callTool).toHaveBeenCalledOnce();
-      const unchanged = await snapshot.build({}).execute(signal);
-      expect(unchanged.returnDisplay).not.toHaveProperty('requiredFeature');
+      await expect(snapshot.build({}).execute(signal)).rejects.toThrow(
+        'Bundled Generated UI is unavailable',
+      );
     });
 
     it('should register a new tool', () => {

@@ -323,8 +323,10 @@ import {
 
 // Local config modules
 import {
+  BUNDLED_GENERATED_UI_BINDING,
   BUNDLED_GENERATED_UI_SERVER,
   BUNDLED_GENERATED_UI_TOOL,
+  isBundledGeneratedUiBinding,
   type BundledGeneratedUiConfig,
   type BundledGeneratedUiStatus,
 } from './generated-ui.js';
@@ -3671,9 +3673,13 @@ export class Config {
     this.mcpServerCommand = params.mcpServerCommand;
     this.mcpServers = params.mcpServers;
     this.topTierMcpServers = params.topTierMcpServers;
+    const generatedUiServer = params.bundledGeneratedUi?.server;
     this.bundledGeneratedUi = Object.freeze({
       ...params.bundledGeneratedUi,
       enabled: params.bundledGeneratedUi?.enabled === true,
+      server: generatedUiServer
+        ? { ...generatedUiServer, [BUNDLED_GENERATED_UI_BINDING]: true }
+        : undefined,
     });
     this.bundledGeneratedUiSetting = this.bundledGeneratedUi.enabled;
     this.lspEnabled = params.lsp?.enabled ?? false;
@@ -9441,7 +9447,7 @@ export class Config {
 
     if (
       includeBundledGeneratedUi &&
-      this.bundledGeneratedUiActive &&
+      this.usesPreparedGeneratedUiBinding() &&
       this.bundledGeneratedUi.server
     ) {
       mcpServers[BUNDLED_GENERATED_UI_SERVER] = this.bundledGeneratedUi.server;
@@ -9589,11 +9595,11 @@ export class Config {
       : undefined;
   }
 
-  isBundledGeneratedUiServer(serverName: string): boolean {
+  private usesPreparedGeneratedUiBinding(): boolean {
     return (
-      serverName === BUNDLED_GENERATED_UI_SERVER &&
       this.bundledGeneratedUiActive &&
-      this.getMergedMcpServers()[serverName] === this.bundledGeneratedUi.server
+      !this.mcpServers?.[BUNDLED_GENERATED_UI_SERVER] &&
+      !this.runtimeMcpServers.has(BUNDLED_GENERATED_UI_SERVER)
     );
   }
 
@@ -9601,11 +9607,12 @@ export class Config {
     servers: Record<string, MCPServerConfig> | undefined,
   ): void {
     if (
-      this.bundledGeneratedUiActive &&
+      this.bundledGeneratedUiSetting &&
+      this.usesPreparedGeneratedUiBinding() &&
       servers?.[BUNDLED_GENERATED_UI_SERVER]
     ) {
       throw new Error(
-        'Generated UI is already active as a bundled provider. Restart the owning session to configure a manual generated-ui server.',
+        'Generated UI is already active as a bundled provider. Turn it off before configuring a manual generated-ui server.',
       );
     }
   }
@@ -9631,7 +9638,7 @@ export class Config {
       : this.getMergedMcpServers();
 
     if (
-      this.bundledGeneratedUiActive &&
+      isBundledGeneratedUiBinding(mcpServers[BUNDLED_GENERATED_UI_SERVER]) &&
       !this.getBundledGeneratedUiStatus().enabled
     ) {
       delete mcpServers[BUNDLED_GENERATED_UI_SERVER];

@@ -7940,7 +7940,7 @@ class QwenAgent implements Agent {
    */
   private async reloadGeneratedUiSetting(): Promise<{
     restartRequired: boolean;
-    failed?: true;
+    sessionsFailed: string[];
   }> {
     const settingByWorkspace = new Map<string, boolean | undefined>();
     let restartRequired = false;
@@ -7958,10 +7958,10 @@ class QwenAgent implements Agent {
           );
         }
         const enabled = settingByWorkspace.get(settingKey);
-        if (enabled === undefined) return;
+        if (enabled === undefined) return false;
         const result = await config.applyGeneratedUiSetting(enabled);
         restartRequired ||= result.restartRequired;
-        if (!result.changed) return;
+        if (!result.changed) return true;
         try {
           await config.getLlmClient?.()?.setTools?.();
           await session.refreshSkillsFromSettings({ reloadSettings: false });
@@ -7972,18 +7972,43 @@ class QwenAgent implements Agent {
             { sessionId: id },
           );
         }
+        return true;
       }),
     );
-    let failed = [...settingByWorkspace.values()].includes(undefined);
+    const sessionsFailed: string[] = [];
     results.forEach((result, index) => {
+      const id = sessions[index]![0];
       if (result.status === 'rejected') {
-        failed = true;
         debugLogger.warn(
-          `Generated UI setting reload failed for session ${sessions[index]![0]}: ${result.reason}`,
+          `Generated UI setting reload failed for session ${id}: ${result.reason}`,
         );
       }
+      if (result.status === 'rejected' || !result.value)
+        sessionsFailed.push(id);
     });
-    return { restartRequired, ...(failed ? { failed: true } : {}) };
+    return { restartRequired, sessionsFailed };
+  }
+
+  private reloadWorkspaceFastModel(): { failed?: true } {
+    const configs = new Set([
+      ...this.initializingConfigs,
+      ...Array.from(this.sessions.values(), (session) => session.getConfig()),
+    ]);
+    let failed = false;
+    for (const config of configs) {
+      const workspace = this.sessionWorkspaceRoot(config);
+      try {
+        const { merged } = readSettingsSnapshot(workspace, {
+          environment: process.env,
+          workspaceTrusted: config.isTrustedFolder(),
+        });
+        config.setFastModel(merged.fastModel);
+      } catch (error) {
+        failed = true;
+        debugLogger.warn(`Fast Model reload failed for ${workspace}: ${error}`);
+      }
+    }
+    return failed ? { failed: true } : {};
   }
 
   /**
@@ -11924,10 +11949,16 @@ class QwenAgent implements Agent {
               break;
             }
             case 'settings': {
+              const fastModelOnly = params['fastModelOnly'] === true;
               const reloaded = await this.extMethodInternal(
                 SERVE_CONTROL_EXT_METHODS.workspaceReload,
-                { cwd: changeCwd },
+                { cwd: changeCwd, ...(fastModelOnly ? { fastModelOnly } : {}) },
               );
+              if (fastModelOnly && reloaded['failed'] === true) {
+                throw new Error(
+                  'The Fast Model setting could not be reloaded.',
+                );
+              }
               // A tightening change that skipped a live session has not
               // reached it: acknowledge nothing, so the Bridge keeps the
               // channel quarantined instead of lifting the fence.
@@ -16660,7 +16691,15 @@ class QwenAgent implements Agent {
           return this.reloadWorkspaceModelPreferences();
         }
         if (params['generatedUiOnly'] === true) {
-          return this.reloadGeneratedUiSetting();
+          const { restartRequired, sessionsFailed } =
+            await this.reloadGeneratedUiSetting();
+          return {
+            restartRequired,
+            ...(sessionsFailed.length ? { failed: true } : {}),
+          };
+        }
+        if (params['fastModelOnly'] === true) {
+          return this.reloadWorkspaceFastModel();
         }
         const oldMerged = structuredClone(this.settings.merged);
 
@@ -16940,14 +16979,19 @@ class QwenAgent implements Agent {
           }
         }
 
-        const { restartRequired } = await this.reloadGeneratedUiSetting();
+        const { restartRequired, sessionsFailed } =
+          await this.reloadGeneratedUiSetting();
+        const failedGeneratedUi = new Set(sessionsFailed);
 
         return {
           env: envResult,
           changedKeys: [...changed],
-          sessionsRefreshed: refreshed,
-          sessionsSkipped: skipped,
+          sessionsRefreshed: refreshed.filter(
+            (id) => !failedGeneratedUi.has(id),
+          ),
+          sessionsSkipped: [...new Set([...skipped, ...failedGeneratedUi])],
           ...(restartRequired ? { restartRequired: true } : {}),
+          ...(failedGeneratedUi.size ? { generatedUiReloadFailed: true } : {}),
         };
       }
       case SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh: {

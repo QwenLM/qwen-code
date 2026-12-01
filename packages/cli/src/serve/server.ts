@@ -3637,7 +3637,7 @@ export function createServeApp(
     });
     registerWorkspaceQualifiedSettingsRoutes(app, {
       workspaceRegistry,
-      generatedUiEnvironment: (runtime) =>
+      runtimeEnvironment: (runtime) =>
         getRuntimeEffectiveEnv(runtime.env) ?? daemonEnv,
       mutate,
       safeBody,

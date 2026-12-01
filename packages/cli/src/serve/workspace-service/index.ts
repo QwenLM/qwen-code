@@ -603,11 +603,12 @@ export function createDaemonWorkspaceService(
       return getWorkspaceSkillsConfigStatus();
     },
 
-    async getWorkspaceProvidersStatus(_ctx: WorkspaceRequestContext) {
+    async getWorkspaceProvidersStatus(_ctx, options) {
       if (workspaceProvidersStatusProvider) {
         return workspaceProvidersStatusProvider(
           boundWorkspace,
           isChannelLive?.() ?? false,
+          options?.runtimeSettings,
         );
       }
       return queryWorkspaceStatus(
@@ -1706,6 +1707,7 @@ export function createDaemonWorkspaceService(
         sessionsRefreshed: string[];
         sessionsSkipped: string[];
         restartRequired?: true;
+        generatedUiReloadFailed?: true;
       };
       const applyChildResult = (childResult: ChildReloadResult) => {
         childReloaded = true;
@@ -1715,6 +1717,9 @@ export function createDaemonWorkspaceService(
         sessionsSkipped = childResult.sessionsSkipped;
         restartRequired =
           childResult.restartRequired === true ? true : undefined;
+        if (childResult.generatedUiReloadFailed === true) {
+          childError = 'Generated UI setting failed to update live sessions';
+        }
       };
       try {
         applyChildResult(
@@ -1734,7 +1739,8 @@ export function createDaemonWorkspaceService(
         if (err instanceof SessionNotFoundError) {
           childError = 'ACP child not running';
         } else {
-          childError = err instanceof Error ? err.message : String(err);
+          const detail = err instanceof Error ? err.message : String(err);
+          childError = childError ? `${childError}. ${detail}` : detail;
           writeStderrLine(`qwen serve: reload failed: ${childError}`);
         }
       }

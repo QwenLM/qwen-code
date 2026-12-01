@@ -27,6 +27,7 @@ import {
   MCPServerConfig,
   type Config,
 } from '../config/config.js';
+import { BUNDLED_GENERATED_UI_BINDING } from '../config/generated-ui.js';
 import { GoogleCredentialProvider } from '../mcp/google-auth-provider.js';
 import { ServiceAccountImpersonationProvider } from '../mcp/sa-impersonation-provider.js';
 import { MCPOAuthProvider } from '../mcp/oauth-provider.js';
@@ -1690,6 +1691,36 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
         expect.stringContaining("'create' (2 conflicting declarations)"),
       );
     });
+
+    it.each([true, false])(
+      'carries Generated UI provenance from the connection config: %s',
+      async (bundled) => {
+        const name = 'generated_ui_show';
+        const client = {
+          listTools: vi.fn().mockResolvedValue({ tools: [{ name }] }),
+        } as unknown as ClientLib.Client;
+        mockToolDecls(name);
+        const servers = populateMcpServerCommand(
+          {
+            'generated-ui': {
+              command: 'node',
+              ...(bundled ? { [BUNDLED_GENERATED_UI_BINDING]: true } : {}),
+            },
+          },
+          undefined,
+          '/workspace',
+        );
+        const tools = await discoverTools(
+          'generated-ui',
+          servers['generated-ui'],
+          client,
+          cfgWithResources(),
+          { applyConfigFilters: false },
+        );
+        expect(tools).toHaveLength(1);
+        expect(tools[0].bundledGeneratedUi).toBe(bundled);
+      },
+    );
 
     it('preserves App-only tools for the separate App registry', async () => {
       const appTool = (

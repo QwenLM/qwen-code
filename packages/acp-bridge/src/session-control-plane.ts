@@ -4266,9 +4266,10 @@ export function createSessionControlPlane(
         if (params?.['generatedUiOnly'] === true) return undefined;
         return {
           kind: 'settings',
-          tightening: true,
+          tightening: params?.['fastModelOnly'] !== true,
           persistedByControl: false,
-          payload: {},
+          payload:
+            params?.['fastModelOnly'] === true ? { fastModelOnly: true } : {},
         };
       case SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow:
         return {
@@ -4370,7 +4371,8 @@ export function createSessionControlPlane(
         try {
           const pending = raceLongLived(request, getChannelClosedReject(ci));
           const response = await withTimeout(
-            change.kind === 'settings'
+            change.kind === 'settings' &&
+              change.payload['fastModelOnly'] !== true
               ? trackApprovalModeReload(ci, pending)
               : pending,
             timeoutMs,
@@ -14784,7 +14786,8 @@ export function createSessionControlPlane(
         );
         const response = await withTimeout(
           method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-            params?.['generatedUiOnly'] !== true
+            params?.['generatedUiOnly'] !== true &&
+            params?.['fastModelOnly'] !== true
             ? trackApprovalModeReload(info, pending)
             : pending,
           timeout,

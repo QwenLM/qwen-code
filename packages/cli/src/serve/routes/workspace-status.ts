@@ -419,18 +419,19 @@ export function registerWorkspaceQualifiedStatusRoutes(
   });
 
   app.get('/workspaces/:workspace/providers', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
     const runtime = resolveTrustedRuntime(workspaceRegistry, req, res);
     if (!runtime) return;
     const route = 'GET /workspaces/:workspace/providers';
     const ctx = createBuildWorkspaceCtx(runtime.workspaceCwd)(route);
     try {
-      res
-        .status(200)
-        .json(
-          await runInRuntimeGeneration(runtime, () =>
-            runtime.workspaceService.getWorkspaceProvidersStatus(ctx),
-          ),
-        );
+      res.status(200).json(
+        await runInRuntimeGeneration(runtime, () =>
+          runtime.workspaceService.getWorkspaceProvidersStatus(ctx, {
+            runtimeSettings: true,
+          }),
+        ),
+      );
     } catch (err) {
       sendBridgeError(res, err, { route });
     }

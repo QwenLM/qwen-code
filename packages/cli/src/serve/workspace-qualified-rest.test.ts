@@ -835,6 +835,12 @@ describe('workspace-qualified core REST', () => {
         expect(res.status).toBe(200);
         expect(res.body.workspaceCwd).toBe(h.secondaryCwd);
       }
+      expect(
+        h.secondaryWorkspaceService.getWorkspaceProvidersStatus,
+      ).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceCwd: h.secondaryCwd }),
+        { runtimeSettings: true },
+      );
 
       const tools = await request(h.app)
         .get(`/workspaces/${encodeURIComponent(h.secondaryId)}/tools`)

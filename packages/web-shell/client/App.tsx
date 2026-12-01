@@ -16841,9 +16841,19 @@ export function App({
             contextWindow: model.contextLimit,
             modalities: model.modalities,
             isRuntime: model.isRuntime,
+            fastModel: model.fastModel,
+            visionModel: model.visionModel,
           })),
       ) ?? [],
     [selectedProviders],
+  );
+  const alternateFastModels = useMemo(
+    () => alternateModels.filter((model) => model.fastModel !== undefined),
+    [alternateModels],
+  );
+  const alternateVisionModels = useMemo(
+    () => alternateModels.filter((model) => model.visionModel !== undefined),
+    [alternateModels],
   );
   const loadAlternateModelConfigurations = useCallback(
     () =>
@@ -16880,6 +16890,12 @@ export function App({
     );
     if (typeof value !== 'string' || !value.trim())
       return alternateModelWorkspaceCwd ? '' : undefined;
+    if (alternateModelWorkspaceCwd) {
+      const match = alternateVisionModels.find(
+        (model) => model.visionModel === value.trim(),
+      );
+      if (match) return match.id;
+    }
     return decodeVisionModelForPicker(value.trim());
   })();
   const currentFastModel = (() => {
@@ -16891,7 +16907,7 @@ export function App({
     if (typeof value !== 'string' || !value.trim())
       return alternateModelWorkspaceCwd ? '' : undefined;
     if (alternateModelWorkspaceCwd)
-      return resolveFastModelForPicker(value.trim(), alternateModels);
+      return resolveFastModelForPicker(value.trim(), alternateFastModels);
     if (settingsModelTarget)
       return resolveFastModelForPicker(value.trim(), connection.models ?? []);
     const models = providersState.providers.flatMap((provider) =>
@@ -25239,7 +25255,11 @@ export function App({
     (modelId: string) => {
       if (!projectFeaturesAvailable) return;
       if (!workspaceContextActive || alternateModelWorkspaceCwd) {
-        void saveModelDialogSetting(modelSettingScope, 'fastModel', modelId)
+        const value = alternateModelWorkspaceCwd
+          ? alternateFastModels.find((model) => model.id === modelId)?.fastModel
+          : modelId;
+        if (value === undefined) return;
+        void saveModelDialogSetting(modelSettingScope, 'fastModel', value)
           .then(() => {
             void reloadModelDialogSettings().catch((error: unknown) => {
               console.warn(
@@ -25314,6 +25334,7 @@ export function App({
       isGoalGateBlocked,
       projectFeaturesAvailable,
       saveModelDialogSetting,
+      alternateFastModels,
       alternateModelWorkspaceCwd,
       workspaceContextActive,
     ],
@@ -25353,9 +25374,14 @@ export function App({
   const handleVisionModelSelect = useCallback(
     (modelId: string) => {
       if (!projectFeaturesAvailable) return;
-      // Model IDs from the picker arrive in ACP format: `modelId(authType)`.
-      // Core's resolveVisionModelSelection() expects `authType:modelId`.
-      const encoded = encodeVisionModelForSetting(modelId);
+      if (
+        alternateModelWorkspaceCwd &&
+        !alternateVisionModels.some((model) => model.id === modelId)
+      )
+        return;
+      const encoded = alternateModelWorkspaceCwd
+        ? modelId
+        : encodeVisionModelForSetting(modelId);
       (settingsModelTarget?.setValue ?? writeVisionSetting)(
         modelSettingScope,
         'visionModel',
@@ -25376,6 +25402,8 @@ export function App({
     [
       modelSettingScope,
       settingsModelTarget,
+      alternateModelWorkspaceCwd,
+      alternateVisionModels,
       reportError,
       writeVisionSetting,
       reloadTargetedWorkspaceSettings,
@@ -25443,8 +25471,8 @@ export function App({
   const modelDialogModels: Partial<
     Record<ModelDialogMode, ModelDialogModel[]>
   > = {
-    fast: alternateModelWorkspaceCwd ? alternateModels : undefined,
-    vision: alternateModelWorkspaceCwd ? alternateModels : undefined,
+    fast: alternateModelWorkspaceCwd ? alternateFastModels : undefined,
+    vision: alternateModelWorkspaceCwd ? alternateVisionModels : undefined,
     voice: voiceModels,
     advisor: advisorModels,
     image: roleModelsReady

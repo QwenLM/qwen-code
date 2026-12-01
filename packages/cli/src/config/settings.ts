@@ -1260,8 +1260,14 @@ function readSettingsLayers(
   let userSettings: Settings = {};
   let workspaceSettings: Settings = {};
   const settingsErrors: SettingsError[] = [];
-  const resolveSettingsPath = (file: string) =>
-    snapshotCwd === undefined ? file : path.resolve(snapshotCwd, file);
+  const resolveSettingsPath = (file: string) => {
+    if (snapshotCwd === undefined) return file;
+    if (process.platform === 'win32') return path.resolve(snapshotCwd, file);
+    if (path.isAbsolute(file)) return file;
+    // POSIX resolves a symlink before any following ".." component.
+    const prefix = snapshotCwd.endsWith('/') ? snapshotCwd : `${snapshotCwd}/`;
+    return `${prefix}${file}`;
+  };
   const systemSettingsPath = resolveSettingsPath(
     getSystemSettingsPath(snapshotEnvironment),
   );

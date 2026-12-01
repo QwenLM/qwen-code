@@ -171,7 +171,7 @@ export function resolveAcpFastModelSelector(
   const option = buildAcpModelOptions(models).find(
     (candidate) => candidate.modelId === input.trim(),
   );
-  if (!option || option.model.isRuntimeModel || option.model.visionOnly) {
+  if (!option || !isAcpFastModelOption(option)) {
     return null;
   }
   const { model } = option;
@@ -179,6 +179,27 @@ export function resolveAcpFastModelSelector(
   return model.authType === AuthType.QWEN_OAUTH
     ? selector
     : `${selector}\0${model.registryBaseUrl ?? ''}`;
+}
+
+export function isAcpFastModelOption({ model }: AcpModelOption): boolean {
+  return !model.isRuntimeModel && !model.visionOnly;
+}
+
+export function formatAcpVisionModelSelector(model: AvailableModel): string {
+  const selector = `${model.authType}:${model.id}`;
+  return model.baseUrl ? `${selector}\0${model.baseUrl}` : selector;
+}
+
+export function resolveAcpVisionModelSelector(
+  input: string,
+  models: readonly AvailableModel[],
+): string | null {
+  const option = buildAcpModelOptions(models).find(
+    (candidate) => candidate.modelId === input.trim(),
+  );
+  return option && !option.model.isRuntimeModel
+    ? formatAcpVisionModelSelector(option.model)
+    : null;
 }
 
 export function getCurrentAcpModelId(

@@ -5915,6 +5915,33 @@ describe('workspace change propagation', () => {
     }
   });
 
+  it('forwards a Fast Model reload to the paired runtime without a settings fence', async () => {
+    const legacy = engineChannel('legacy');
+    const managed = engineChannel('managed', { extMethodImpl: acknowledge });
+    const p = paired({}, legacy, managed);
+    await p.bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await p.bridge.preheat();
+
+    await expect(
+      p.bridge.invokeWorkspaceCommand(
+        SERVE_CONTROL_EXT_METHODS.workspaceReload,
+        { cwd: WS_A, fastModelOnly: true },
+      ),
+    ).resolves.toEqual({});
+    expect(legacy.agent.extMethodCalls).toContainEqual({
+      method: SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      params: { cwd: WS_A, fastModelOnly: true },
+    });
+    expect(managed.agent.extMethodCalls).toContainEqual({
+      method: SERVE_CONTROL_EXT_METHODS.workspaceChange,
+      params: expect.objectContaining({
+        kind: 'settings',
+        tightening: false,
+        fastModelOnly: true,
+      }),
+    });
+  });
+
   it('never sends the change to a Legacy channel that replaced workspace control', async () => {
     const hung = deferred<void>();
     const exiting = deferred<void>();

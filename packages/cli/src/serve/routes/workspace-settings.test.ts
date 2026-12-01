@@ -104,8 +104,10 @@ describe('fast-model ACP settings writes', () => {
   );
 
   it('uses the selected workspace registry without loading primary environment', async () => {
-    const { app, persistSetting } = makeQualifiedApp({
+    const invokeWorkspaceCommand = vi.fn().mockResolvedValue({});
+    const { app, persistSetting, publishWorkspaceEvent } = makeQualifiedApp({
       workspaceCwd: '/selected-workspace',
+      invokeWorkspaceCommand,
     });
     vi.mocked(loadSettings).mockImplementation(
       (workspace) =>
@@ -136,7 +138,88 @@ describe('fast-model ACP settings writes', () => {
       skipWorkspaceSettings: false,
       workspaceTrusted: true,
     });
+    expect(invokeWorkspaceCommand).toHaveBeenCalledExactlyOnceWith(
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      { cwd: '/selected-workspace', fastModelOnly: true },
+    );
+    expect(persistSetting).toHaveBeenCalledBefore(invokeWorkspaceCommand);
+    expect(invokeWorkspaceCommand).toHaveBeenCalledBefore(
+      publishWorkspaceEvent,
+    );
   });
+
+  it('reports a failed Fast Model live apply after persisting and broadcasting', async () => {
+    const invokeWorkspaceCommand = vi.fn().mockResolvedValue({ failed: true });
+    const { app, persistSetting, publishWorkspaceEvent } = makeQualifiedApp({
+      invokeWorkspaceCommand,
+    });
+    const response = await request(app)
+      .post('/workspaces/secondary/settings')
+      .send({
+        key: 'fastModel',
+        scope: 'workspace',
+        value: '',
+      });
+    expect(response.status).toBe(500);
+    expect(response.body).toMatchObject({ code: 'runtime_update_error' });
+    expect(persistSetting).toHaveBeenCalledBefore(invokeWorkspaceCommand);
+    expect(invokeWorkspaceCommand).toHaveBeenCalledBefore(
+      publishWorkspaceEvent,
+    );
+  });
+
+  it.each(['fastModel', 'visionModel'])(
+    'resolves an ACP %s row from the selected runtime snapshot',
+    async (key) => {
+      const root = mkdtempSync(join(tmpdir(), 'qwen-qualified-model-write-'));
+      try {
+        const settingsDir = join(root, '.qwen');
+        mkdirSync(settingsDir);
+        writeFileSync(
+          join(settingsDir, 'settings.json'),
+          JSON.stringify({
+            $version: SETTINGS_VERSION,
+            modelProviders: {
+              openai: [
+                modelProviders.openai[0],
+                {
+                  ...modelProviders.openai[1],
+                  baseUrl: '${SELECTED_RUNTIME_ENDPOINT}',
+                },
+              ],
+            },
+          }),
+        );
+        const { app, persistSetting } = makeQualifiedApp({
+          secondaryWorkspaceCwd: root,
+          runtimeEnvironment: () => ({
+            QWEN_HOME: 'unused-home',
+            QWEN_CODE_SYSTEM_SETTINGS_PATH: 'absent-system.json',
+            QWEN_CODE_SYSTEM_DEFAULTS_PATH: 'absent-defaults.json',
+            SELECTED_RUNTIME_ENDPOINT: privateUrl,
+          }),
+        });
+        const response = await request(app)
+          .post('/workspaces/secondary/settings')
+          .send({
+            key,
+            scope: 'workspace',
+            value: route,
+          });
+        expect(response.status).toBe(200);
+        expect(persistSetting).toHaveBeenCalledExactlyOnceWith(
+          root,
+          SettingScope.Workspace,
+          key,
+          pinned,
+          expect.any(Function),
+        );
+        expect(response.body.value).toBe(publicPin);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('does not persist an unavailable ACP route', async () => {
     const { app, persistSetting, broadcastSettingsChanged } = makeApp();
@@ -255,9 +338,9 @@ function makeQualifiedApp(
     trusted?: boolean;
     workspaceCwd?: string;
     secondaryWorkspaceCwd?: string;
-    generatedUiEnvironment?: Parameters<
+    runtimeEnvironment?: Parameters<
       typeof registerWorkspaceQualifiedSettingsRoutes
-    >[1]['generatedUiEnvironment'];
+    >[1]['runtimeEnvironment'];
     generationGuard?: { assertOpen(): void };
     invokeWorkspaceCommand?: (
       method: string,
@@ -313,7 +396,7 @@ function makeQualifiedApp(
       typeof registerWorkspaceQualifiedSettingsRoutes
     >[1]['workspaceRegistry'],
     invalidateServeFeaturesCache,
-    generatedUiEnvironment: overrides.generatedUiEnvironment,
+    runtimeEnvironment: overrides.runtimeEnvironment,
   });
 
   return {
@@ -359,7 +442,7 @@ describe('GET workspace Generated UI setting snapshot', () => {
           ? makeQualifiedApp({
               workspaceCwd: join(root, 'primary'),
               secondaryWorkspaceCwd: workspaceCwd,
-              generatedUiEnvironment,
+              runtimeEnvironment: generatedUiEnvironment,
             })
           : makeApp({ boundWorkspace: workspaceCwd, generatedUiEnvironment });
         vi.mocked(loadSettings).mockClear();
