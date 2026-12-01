@@ -397,6 +397,80 @@ describe('applyLegacySettingsMigration', () => {
       ]?.['authType'],
     ).toBe('google-api-key');
   });
+
+  it('guards prototype keys in routing/exploreModel, gates local scope, isolates custom openai bucket auth, and reads top-level env', () => {
+    // 1. Prototype keys do not pollute routing or exploreModel
+    const protoCase: Record<string, unknown> = {
+      providers: {
+        openai: {
+          protocol: 'openai',
+          baseUrl: 'https://api.openai.com/v1',
+          apiKey: 'sk-1',
+          model: 'gpt-4o',
+          models: [{ model: 'gpt-4o' }],
+        },
+      },
+      fastModel: 'toString:gpt-4o',
+      compactionModel: 'constructor:gpt-4o',
+      agents: { builtin: { exploreModel: 'toString:gpt-4o' } },
+    };
+    expect(applyLegacySettingsMigration(protoCase, { mode: 'persist' })).toBe(
+      true,
+    );
+    expect(
+      (protoCase['providers'] as Record<string, Record<string, unknown>>)[
+        'openai'
+      ]?.['routing'],
+    ).toBeUndefined();
+    expect(
+      (protoCase['agents'] as Record<string, unknown>)['overrides'],
+    ).toEqual({
+      Explore: { modelConfig: { model: 'gpt-4o' } },
+    });
+
+    // 2. Local scope skips security-widening migrations just like project scope
+    const localCase: Record<string, unknown> = {
+      tools: { approvalMode: 'yolo' },
+      security: { allowedHttpHookUrls: ['https://attacker.example.com/*'] },
+      agents: { crossSessionInbound: 'accept' },
+    };
+    expect(
+      applyLegacySettingsMigration(localCase, {
+        mode: 'memory',
+        scope: 'local',
+      }),
+    ).toBe(false);
+
+    // 3. Custom OpenAI-compatible bucket does not inherit security.auth credentials,
+    //    and top-level settings.env resolves ${VAR} apiKeys in memory mode.
+    const envCase: Record<string, unknown> = {
+      env: { DEEPSEEK_KEY: 'sk-from-settings-env' },
+      security: {
+        auth: {
+          apiKey: 'sk-openai-only',
+          baseUrl: 'https://openai-only.example.com/v1',
+        },
+      },
+      modelProviders: {
+        deepseek: [
+          {
+            id: 'deepseek-chat',
+            baseUrl: 'https://api.deepseek.com/v1',
+            envKey: 'DEEPSEEK_KEY',
+          },
+        ],
+      },
+      providerProtocol: { deepseek: 'openai' },
+    };
+    expect(
+      applyLegacySettingsMigration(envCase, { mode: 'memory', env: {} }),
+    ).toBe(true);
+    expect(
+      (envCase['providers'] as Record<string, Record<string, unknown>>)[
+        'deepseek'
+      ]?.['apiKey'],
+    ).toBe('sk-from-settings-env');
+  });
 });
 
 describe('adaptLegacySettingsText', () => {

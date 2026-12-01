@@ -145,6 +145,20 @@ function extractConfiguredModelName(
   return undefined;
 }
 
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function providerHasModel(
+  provider: Record<string | symbol, unknown>,
+  modelId: string,
+): boolean {
+  if (provider['model'] === modelId) return true;
+  const models = provider['models'];
+  if (!Array.isArray(models)) return false;
+  return models.some((m) => isRecord(m) && m['model'] === modelId);
+}
+
 /**
  * Normalizes legacy 0.28 model selectors (e.g., `openai:qwen-turbo`) into
  * Harness-compatible model identifiers (`openai/qwen-turbo` or bare model id).
@@ -163,8 +177,11 @@ function normalizeLegacyModelSelector(
   if (!prefix || !modelId) {
     return trimmed;
   }
-  if (providers && prefix in providers) {
-    return `${prefix}/${modelId}`;
+  if (providers && hasOwn(providers, prefix)) {
+    const provider = providers[prefix];
+    if (isRecord(provider) && providerHasModel(provider, modelId)) {
+      return `${prefix}/${modelId}`;
+    }
   }
   return modelId;
 }
@@ -327,12 +344,12 @@ function migrateModelProviders(
 
         const baseUrl =
           entry.baseUrl ??
-          (bucketProtocol === 'openai' ? legacyAuthBaseUrl : undefined) ??
+          (bucketId === 'openai' ? legacyAuthBaseUrl : undefined) ??
           DEFAULT_BASE_URL_BY_PROTOCOL[effectiveProtocol];
 
         const apiKey = entry.envKey
           ? `\${${entry.envKey}}`
-          : bucketProtocol === 'openai' && legacyAuthApiKey
+          : bucketId === 'openai' && legacyAuthApiKey
             ? legacyAuthApiKey
             : DEFAULT_API_KEY_ENV_BY_PROTOCOL[effectiveProtocol];
 
@@ -419,7 +436,7 @@ function findUniqueRoutingProvider(
     return undefined;
   }
 
-  // Handle explicit `provider:model` or `provider/model` selectors
+  // Handle explicit `provider:model` or `provider/model` selectors safely
   const sepIndex =
     rawModelSelector.indexOf(':') > 0
       ? rawModelSelector.indexOf(':')
@@ -427,18 +444,17 @@ function findUniqueRoutingProvider(
   if (sepIndex > 0 && sepIndex < rawModelSelector.length - 1) {
     const providerKey = rawModelSelector.slice(0, sepIndex).trim();
     const modelId = rawModelSelector.slice(sepIndex + 1).trim();
-    const direct = providers[providerKey];
-    if (isRecord(direct) && modelId) {
-      return { provider: direct, modelId };
+    if (hasOwn(providers, providerKey)) {
+      const direct = providers[providerKey];
+      if (isRecord(direct) && modelId && providerHasModel(direct, modelId)) {
+        return { provider: direct, modelId };
+      }
     }
   }
 
-  const matched = providerEntries.filter(([, provider]) => {
-    if (provider['model'] === rawModelSelector) return true;
-    const models = provider['models'];
-    if (!Array.isArray(models)) return false;
-    return models.some((m) => isRecord(m) && m['model'] === rawModelSelector);
-  });
+  const matched = providerEntries.filter(([, provider]) =>
+    providerHasModel(provider, rawModelSelector),
+  );
 
   if (matched.length === 1) {
     return { provider: matched[0]![1], modelId: rawModelSelector };
@@ -499,6 +515,7 @@ function resolveProviderEnvApiKeysInMemory(
   if (!isRecord(providers)) {
     return false;
   }
+  const settingsEnv = isRecord(target['env']) ? target['env'] : undefined;
   let changed = false;
   for (const provider of Object.values(providers)) {
     if (!isRecord(provider) || typeof provider['apiKey'] !== 'string') {
@@ -506,9 +523,20 @@ function resolveProviderEnvApiKeysInMemory(
     }
     const match = ENV_PLACEHOLDER_PATTERN.exec(provider['apiKey'].trim());
     if (!match) continue;
-    const envValue = env[match[1]!];
-    if (typeof envValue === 'string' && envValue.length > 0) {
-      provider['apiKey'] = envValue;
+    const varName = match[1]!;
+    const processEnvVal = env[varName];
+    const settingsEnvVal =
+      settingsEnv && hasOwn(settingsEnv, varName)
+        ? settingsEnv[varName]
+        : undefined;
+    const resolved =
+      typeof processEnvVal === 'string' && processEnvVal.length > 0
+        ? processEnvVal
+        : typeof settingsEnvVal === 'string' && settingsEnvVal.length > 0
+          ? settingsEnvVal
+          : undefined;
+    if (resolved !== undefined) {
+      provider['apiKey'] = resolved;
       changed = true;
     }
   }
@@ -521,7 +549,7 @@ function resolveProviderEnvApiKeysInMemory(
  * - Never overwrites an already-defined Harness key (new key always wins).
  * - Never deletes legacy 0.28 keys when `mode === 'persist'` so coexisting
  *   0.28 hosts (`qwen serve`, Web Shell, VS Code) continue to work.
- * - Skips security-widening migrations when `scope === 'project'`.
+ * - Skips security-widening migrations when `scope !== 'user'`.
  * - Sanitizes hard-conflict fields and resolves `${ENV}` provider apiKeys only
  *   when `mode === 'memory'`.
  */
@@ -530,7 +558,7 @@ export function applyLegacySettingsMigration(
   options: LegacyMigrationOptions,
 ): boolean {
   const scope = options.scope ?? 'user';
-  const allowSecurityMigrations = scope !== 'project';
+  const allowSecurityMigrations = scope === 'user';
   let changed = false;
 
   // 1. Providers (modelProviders + providerProtocol + security.auth.apiKey/baseUrl)
