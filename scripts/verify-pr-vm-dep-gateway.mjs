@@ -473,6 +473,15 @@ function normalizeMirrorsConfig(
       );
     }
     allowedHosts.add(host);
+    for (const builtin of Object.values(DEFAULT_ALLOWED_MIRRORS)) {
+      const builtinHost = normalizeHostname(new URL(builtin.baseUrl).hostname);
+      if (builtinHost === host) {
+        for (const companion of builtin.allowedHosts) {
+          const normCompanion = normalizeHostname(companion);
+          if (normCompanion) allowedHosts.add(normCompanion);
+        }
+      }
+    }
     const extra = Array.isArray(rawEntry?.allowedHosts)
       ? rawEntry.allowedHosts
       : [];

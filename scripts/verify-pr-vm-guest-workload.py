@@ -1116,6 +1116,23 @@ def write_fallback_inconclusive(
     (art / "comment.md").write_text(comment, encoding="utf-8")
 
 
+def read_workspace_shallow_boundaries(workspace_dir):
+    """Returns sorted 40-hex commit OIDs recorded in `<workspace>/.git/shallow`, if present."""
+    shallow_path = Path(workspace_dir) / ".git" / "shallow"
+    try:
+        st = os.lstat(shallow_path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 4 * 1024 * 1024:
+            return []
+        boundaries = []
+        for line in shallow_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            trimmed = line.strip()
+            if OID_RE.fullmatch(trimmed):
+                boundaries.append(trimmed)
+        return sorted(set(boundaries))
+    except OSError:
+        return []
+
+
 def build_agent_prompts(
     *,
     manifest,
@@ -1124,6 +1141,7 @@ def build_agent_prompts(
     output_dir,
     prev_report_path,
     dep_gateway_routes=None,
+    shallow_boundaries=None,
 ):
     pr_number = manifest.get("prNumber")
     repo = manifest.get("repo") or ""
@@ -1150,6 +1168,11 @@ def build_agent_prompts(
         "Keep report.md, verdict.txt, assertions.json, comment.md, and logs free of ANSI escape sequences and control characters.",
         "In report.md under ## Methodology, document **Boundary.** as a hardware-isolated microVM with host-mediated vsock model proxy and no host credentials.",
     ]
+    if shallow_boundaries:
+        shown = ", ".join(b[:12] for b in shallow_boundaries[:8])
+        guidance_parts.append(
+            f"The materialized git workspace is shallow (truncated at {shown}); pre-boundary commit history is omitted, so history-dependent queries such as git blame or git log -S stop at the shallow boundary and must be qualified accordingly."
+        )
     if dep_gateway_routes:
         guidance_parts.append(
             f"A host-mediated read-only allowlist dependency gateway is active at $QWEN_VERIFY_DEP_GATEWAY_URL (routes: {', '.join(dep_gateway_routes)}); approved package mirrors are pre-configured via npm_config_registry / $HOME/.m2/settings.xml / PLAYWRIGHT_DOWNLOAD_HOST, and any unapproved external host is blocked outside the VM and must be reported under Not covered."
@@ -1450,6 +1473,10 @@ def run_workload():
         cli_bin, agent_env, popen_user_kwargs=popen_user_kwargs
     )
 
+    shallow_boundaries = read_workspace_shallow_boundaries(workspace_dir)
+    if shallow_boundaries:
+        summary["shallowBoundaries"] = shallow_boundaries
+
     # 5. Launch released qwen CLI in its own session under bounded timeout
     prompt, system_prompt = build_agent_prompts(
         manifest=manifest,
@@ -1458,6 +1485,7 @@ def run_workload():
         output_dir=output_dir,
         prev_report_path=prev_report_path,
         dep_gateway_routes=dep_gw_routes if dep_gw_active else None,
+        shallow_boundaries=shallow_boundaries,
     )
     cmd = [
         cli_bin,

@@ -1345,6 +1345,78 @@ head = os.environ["QWEN_VERIFY_HEAD_OID"]
         gw.close();
         ipv4Only.close();
       }
+
+      // R1-2: npm-only mirror map pointing at registry.npmmirror.com (WITHOUT npmmirror route)
+      // automatically allows 302 redirect to companion cdn.npmmirror.com, while unknown origins do not
+      const cdnServer = http.createServer((req, res) => {
+        if (req.url === '/yaml-1.0.0.tgz') {
+          res.writeHead(200, { 'content-type': 'application/octet-stream' });
+          res.end('tarball-bytes');
+          return;
+        }
+        res.writeHead(404);
+        res.end('missing');
+      });
+      const cdnPort = await listenServer(cdnServer);
+      const redirServer = http.createServer((req, res) => {
+        res.writeHead(302, {
+          location: `http://cdn.npmmirror.com:${cdnPort}/yaml-1.0.0.tgz`,
+        });
+        res.end();
+      });
+      const redirPort = await listenServer(redirServer);
+      const allowedPorts = new Set([redirPort, cdnPort]);
+      const resolveLocal = async () => [{ address: '127.0.0.1', family: 4 }];
+      const tokBuiltin = 'tok-builtin-cdn-1234567890abcdef';
+      const gwBuiltin = createDependencyGateway({
+        token: tokBuiltin,
+        nonce: 'nonce-builtin-cdn',
+        allowInsecureHttp: true,
+        unsafeDisableIpGuardForTest: true,
+        allowedPorts,
+        mirrors: {
+          npm: {
+            baseUrl: `http://registry.npmmirror.com:${redirPort}`,
+            allowedHosts: ['registry.npmmirror.com'],
+          },
+        },
+        resolveHost: resolveLocal,
+      });
+      const gwCustom = createDependencyGateway({
+        token: tokBuiltin,
+        nonce: 'nonce-custom-cdn',
+        allowInsecureHttp: true,
+        unsafeDisableIpGuardForTest: true,
+        allowedPorts,
+        mirrors: {
+          npm: {
+            baseUrl: `http://private.corp.example:${redirPort}`,
+            allowedHosts: ['private.corp.example'],
+          },
+        },
+        resolveHost: resolveLocal,
+      });
+      try {
+        const pBuiltin = await listenServer(gwBuiltin);
+        const pCustom = await listenServer(gwCustom);
+        const okRes = await fetch(
+          `http://127.0.0.1:${pBuiltin}/t/${tokBuiltin}/npm/yaml-1.0.0.tgz`,
+        );
+        expect(okRes.status).toBe(200);
+        expect(await okRes.text()).toBe('tarball-bytes');
+        expect(gwBuiltin.getStats().rejectedHost).toBe(0);
+
+        const blockedRes = await fetch(
+          `http://127.0.0.1:${pCustom}/t/${tokBuiltin}/npm/yaml-1.0.0.tgz`,
+        );
+        expect(blockedRes.status).toBe(403);
+        expect(gwCustom.getStats().rejectedHost).toBe(1);
+      } finally {
+        gwBuiltin.close();
+        gwCustom.close();
+        redirServer.close();
+        cdnServer.close();
+      }
     },
     15_000,
   );
