@@ -707,6 +707,48 @@ describe('McpTransportPool', () => {
       // session's registry.
       expect(r.spies.removeMcpToolsByServer).toHaveBeenCalledWith('srv');
     });
+
+    it('reports a stopped unpooled acquire as cancelled when the pending connect later rejects (W77)', async () => {
+      // The W77 case above resolves the gate, so the post-await guard inside
+      // the `try` classifies it. Here the cancellation lands in the catch
+      // instead: `releaseSession` tears the session down while `connect()` is
+      // pending, and `connect()` then rejects rather than completing into
+      // CONNECTED. The caller-visible error must still be the cancellation,
+      // with the original failure kept as `cause`, and the entry must be gone.
+      let rejectConnect!: (e: Error) => void;
+      const connectGate = new Promise<void>((_res, rej) => {
+        rejectConnect = rej;
+      });
+      const mocked = mockMcpSuccess();
+      mocked.connect.mockImplementation(() => connectGate);
+      const pool = mkPool({ pooledTransports: pooled() });
+      const r = mkSessionRegistries();
+      const cfg = new MCPServerConfig('node');
+      const acquirePromise = acquire(pool, 'srv', cfg, 's1', r);
+
+      await Promise.resolve();
+      await Promise.resolve();
+
+      pool.releaseSession('s1');
+
+      const failure = new Error('connect refused after teardown');
+      connectGate.catch(() => {});
+      rejectConnect(failure);
+
+      const err = await acquirePromise.catch((e: Error) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toMatch(
+        /draining or unpooled.*was cancelled/,
+      );
+      // `connect()` returns silently once the owner stopped, so the failure
+      // that reaches the catch is discovery's status guard. Keeping it as
+      // `cause` is what lets a triager tell this apart from a real timeout.
+      expect(((err as Error & { cause?: Error }).cause as Error).message).toBe(
+        'Client is not connected.',
+      );
+      expect(pool.getSnapshot().total).toBe(0);
+      expect(pool.getSnapshot().byName['srv']).toBeUndefined();
+    });
   });
 
   describe('pooled in-flight acquire (W90)', () => {

@@ -1360,6 +1360,7 @@ export class McpTransportPool {
         }
         throw new Error(
           `McpTransportPool is draining or unpooled ${id} was cancelled`,
+          { cause: err },
         );
       }
       throw err;

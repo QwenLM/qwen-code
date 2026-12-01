@@ -47,8 +47,6 @@ export {
   getAllMCPServerStatuses,
   getMCPServerLastError,
   getMCPServerStatus,
-  markMCPServerTeardownIntent,
-  markMCPConnectionTeardownIntent,
   MCPServerStatus,
   recordMCPServerLastError,
   removeMCPServerStatus,
