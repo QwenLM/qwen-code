@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.129.0",
-    "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. Turn submission and cancellation always return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
+    "version": "1.130.0",
+    "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
     {
@@ -33,6 +33,110 @@
     }
   ],
   "paths": {
+    "/acp": {
+      "post": {
+        "tags": ["Public Sessions"],
+        "operationId": "postAcpMessage",
+        "description": "Receives one ACP v1 JSON-RPC message. Initialize creates an actor-bound connection. Subsequent messages require Acp-Connection-Id and an open return stream. Prompt, cancel and approval replies also require Acp-Session-Id. Session new and load use an authorized virtual cwd of /workspaces/{workspaceId} optionally followed by a relative directory.",
+        "x-qwen-implementation-status": "implemented",
+        "parameters": [
+          {
+            "name": "Acp-Connection-Id",
+            "in": "header",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "Acp-Session-Id",
+            "in": "header",
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "type": "object", "required": ["jsonrpc"] }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "ACP v1 initialization result.",
+            "headers": {
+              "Acp-Connection-Id": { "schema": { "type": "string" } }
+            },
+            "content": {
+              "application/json": { "schema": { "type": "object" } }
+            }
+          },
+          "202": {
+            "description": "Message accepted. RPC replies arrive over SSE."
+          },
+          "400": { "description": "Invalid JSON-RPC envelope or parameters." },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "The return stream is absent or already has a request in progress."
+          },
+          "413": { "description": "The ACP message exceeds the body limit." },
+          "503": { "description": "ACP connection capacity reached." }
+        }
+      },
+      "get": {
+        "tags": ["Public Sessions"],
+        "operationId": "streamAcpMessages",
+        "description": "Streams ACP JSON-RPC messages for an actor-bound connection. Acp-Session-Id selects a bound Session stream. Session load replays history and then replies on the connection stream.",
+        "x-qwen-implementation-status": "implemented",
+        "parameters": [
+          {
+            "name": "Acp-Connection-Id",
+            "in": "header",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "Acp-Session-Id",
+            "in": "header",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "ACP message stream.",
+            "content": {
+              "text/event-stream": { "schema": { "type": "string" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "description": "The return stream is already open." }
+        }
+      },
+      "delete": {
+        "tags": ["Public Sessions"],
+        "operationId": "deleteAcpConnection",
+        "description": "Releases the actor's ACP connection and streams. Admitted Turns and Actions follow the Managed Agent lifecycle.",
+        "x-qwen-implementation-status": "implemented",
+        "parameters": [
+          {
+            "name": "Acp-Connection-Id",
+            "in": "header",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "202": { "description": "Connection released." },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" }
+        }
+      }
+    },
     "/v1/agents": {
       "post": {
         "tags": ["Public Resources"],

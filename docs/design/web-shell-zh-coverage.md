@@ -208,22 +208,35 @@ Reused existing keys:
 ### B2. Export renderer size budget
 
 The export renderer bundles the whole i18n table, so the new keys grow it.
-Merged with `origin/main` through `a1903ea1e4f`, adding all **71** catalog
-keys across EN, zh-CN, and zh-TW (42 UI-string keys — 40 in the main tables
-including `spinner.label` plus 2 `files.*` keys — and **29**
-`artifact.value.*` protocol-value keys: 19 kind + 4 storage + 3 source + 3
-status) plus the 11 zh-CN and 7 zh-TW value fixes measures **2,228,352
-injected JS bytes**. Two same-environment full builds (separate worktrees,
-each with its own install) put the base `a1903ea1e4f` at **2,222,432**
-bytes, so this change adds **+5,920**; component CSS is **1,928,350** on
-both sides, i.e. the sweep adds no CSS. Main's own recorded constant is
-`2,222,055`, measured earlier at `deed9f31837` and therefore 377 bytes
-below main's tip — against that recorded figure the delta reads +6,297.
-Following the single-source convention in
-`packages/web-templates/src/export-html/build.mjs`,
-`MEASURED_DOCUMENT_RUNTIME_BYTES` moves to `2_228_352` with the cause
-commented; the derived warning/ceiling are `2,229,065` / `2,230,065`
-(+713 / +1,713 house margins).
+The sweep adds **71** catalog keys across EN, zh-CN, and zh-TW (42 UI-string
+keys — 40 in the main tables including `spinner.label` plus 2 `files.*`
+keys — and **29** `artifact.value.*` protocol-value keys: 19 kind + 4
+storage + 3 source + 3 status) plus 11 zh-CN and 7 zh-TW value fixes. None
+of its component code reaches the document entry beyond the inlined
+catalog, and it adds no CSS.
+
+Measured with full `npm run build` runs (a `web-templates`-only build
+consumes a stale `packages/web-shell/dist/transcript.js` and under-reports):
+
+| main merged   | base build | this PR merged | delta  | component CSS        |
+| ------------- | ---------- | -------------- | ------ | -------------------- |
+| `a1903ea1e4f` | 2,222,432  | 2,228,352      | +5,920 | 1,928,350 both sides |
+| `e0c2dafde0a` | —          | **2,185,419**  | —      | 1,930,296            |
+
+The base figure comes from a separate worktree checked out at that commit
+with its own install, so the +5,920 is a same-environment A/B rather than a
+difference against a recorded constant. Main's recorded `2,222,055` at the
+time was measured earlier at `deed9f31837`, 377 bytes below its own tip.
+
+The second row is lower because main landed a `__QWEN_HTML_EXPORT__`
+compile-time define that lets the document bundle drop enhanced tables
+(`Markdown.tsx`), shrinking it by roughly 43 KB — more than this sweep
+adds. **This PR therefore does not touch
+`packages/web-templates/src/export-html/build.mjs` at all**: main's
+`MEASURED_DOCUMENT_RUNTIME_BYTES = 2_234_476` (derived warning/ceiling
+`2,235,189` / `2,236,189`, +713 / +1,713 house margins) already covers the
+merged tree, and the gate passes unchanged. Lowering main's ratchet to this
+PR's measurement would be an unrelated budget change, so it is left alone.
 
 ### B3. Local-time display for artifact timestamps
 
@@ -291,8 +304,6 @@ different translation.
 - `packages/web-shell/client/e2e/web-shell.artifact-detail-i18n.spec.ts` (new
   real-browser guard: artifact detail panel copy in `en` and `zh-CN` against
   the mock daemon).
-- `packages/web-templates/src/export-html/build.mjs` (measured constant +
-  comment).
 
 ## Design decisions and rationale
 

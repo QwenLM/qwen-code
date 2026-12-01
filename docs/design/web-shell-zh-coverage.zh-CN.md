@@ -181,19 +181,32 @@ PR 评论监视、语音聊天文案在 zh-TW 已翻译，不动。
 
 ### B2. 导出渲染器体积预算
 
-导出渲染器打包整张 i18n 表，因此新键使其增大。合入 `origin/main` 至
-`a1903ea1e4f` 后，计入 EN / zh-CN / zh-TW 三语言全部 **71** 个新目录键
-（42 个 UI 字符串键——主表 40 个含 `spinner.label` 加 2 个 `files.*` 键
-——与 **29** 个 `artifact.value.*` 协议取值键：19 kind + 4 storage +
-3 source + 3 status）以及 11 处 zh-CN 与 7 处 zh-TW 值修复，本树实测为
-**2,228,352 注入 JS 字节**。两次同环境全量构建（各自独立 worktree 与独立
-安装）测得 base `a1903ea1e4f` 为 **2,222,432** 字节，故本变更净增
-**+5,920**；组件 CSS 两侧同为 **1,928,350** 字节，即本次补全不增 CSS。
-main 自己记录的常量是 `2,222,055`，那是更早在 `deed9f31837` 测的，比它
-自身 tip 低 377 字节——相对该记录值差额读作 +6,297。按
-`packages/web-templates/src/export-html/build.mjs` 的单源派生惯例，
-`MEASURED_DOCUMENT_RUNTIME_BYTES` 移至 `2_228_352` 并注释原因；派生警告/
-上限为 `2,229,065` / `2,230,065`（沿用 `+713` / `+1,713` 既有余量）。
+导出渲染器打包整张 i18n 表，因此新键使其增大。本次补全新增 EN / zh-CN /
+zh-TW 三语言共 **71** 个目录键（42 个 UI 字符串键——主表 40 个含
+`spinner.label` 加 2 个 `files.*` 键——与 **29** 个 `artifact.value.*`
+协议取值键：19 kind + 4 storage + 3 source + 3 status），另有 11 处 zh-CN
+与 7 处 zh-TW 值修复。除内联目录外，本变更的组件代码不进入文档入口，也不
+增加 CSS。
+
+均以全量 `npm run build` 实测（只建 web-templates 会消费陈旧的
+`packages/web-shell/dist/transcript.js` 而少报）：
+
+| 合入的 main   | base 构建 | 本 PR 合并树  | 差额   | 组件 CSS           |
+| ------------- | --------- | ------------- | ------ | ------------------ |
+| `a1903ea1e4f` | 2,222,432 | 2,228,352     | +5,920 | 两侧同为 1,928,350 |
+| `e0c2dafde0a` | —         | **2,185,419** | —      | 1,930,296          |
+
+base 数字来自检出该提交的独立 worktree（独立安装依赖），故 +5,920 是同
+环境 A/B，而非与某个记录常量相减。当时 main 记录的 `2,222,055` 是更早在
+`deed9f31837` 测的，比它自身 tip 低 377 字节。
+
+第二行更低，是因为 main 落地了编译期 define `__QWEN_HTML_EXPORT__`，使
+文档 bundle 得以丢弃增强表格（`Markdown.tsx`），缩小约 43 KB——超过本次
+补全的增量。因此**本 PR 完全不修改
+`packages/web-templates/src/export-html/build.mjs`**：main 现有的
+`MEASURED_DOCUMENT_RUNTIME_BYTES = 2_234_476`（派生警告/上限
+`2,235,189` / `2,236,189`，沿用 `+713` / `+1,713` 余量）已覆盖合并树，
+门禁原样通过。把 main 的棘轮降到本 PR 的实测值属于无关的预算变更，故不动。
 
 ### B3. 产物时间戳按本地时间显示
 
@@ -251,7 +264,6 @@ PowerPoint、CSV）显式断言不变性，而不是要求必须不同译。
 - 与改动源码同目录的组件测试。
 - `packages/web-shell/client/e2e/web-shell.artifact-detail-i18n.spec.ts`
   （新增真实浏览器守卫：mock daemon 下 `en` 与 `zh-CN` 的产物详情面板文案）。
-- `packages/web-templates/src/export-html/build.mjs`（实测常量 + 注释）。
 
 ## 设计决策与理由
 

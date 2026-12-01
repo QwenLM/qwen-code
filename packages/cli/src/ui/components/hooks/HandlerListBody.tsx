@@ -7,8 +7,9 @@
 import { Box, Text } from 'ink';
 import { theme } from '../../semantic-colors.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
-import { hasUnsupportedCommandHookArgs } from '@qwen-code/qwen-code-core/hooks/hookRegistry.js';
+import { hasInvalidCommandHookArgs } from '@qwen-code/qwen-code-core/hooks/hookRegistry.js';
 import {
+  formatCommandHook,
   HooksConfigSource,
   HookType,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
@@ -45,8 +46,8 @@ export function HandlerListBody({
         const skippedLabel =
           config.enabled &&
           config.source !== HooksConfigSource.Session &&
-          hasUnsupportedCommandHookArgs({ ...config.config })
-            ? `${t('skipped (unsupported args)')} · `
+          hasInvalidCommandHookArgs({ ...config.config })
+            ? `${t('skipped (invalid args)')} · `
             : '';
 
         return (
@@ -89,7 +90,7 @@ function describeHook(info: HookConfigDisplayInfo): string {
   const { config } = info;
   switch (config.type) {
     case HookType.Command:
-      return config.command || '';
+      return config.command ? formatCommandHook(config) : '';
     case HookType.Http:
       return config.name || config.url || '';
     case HookType.Function:

@@ -96,19 +96,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // direct Web Shell /pr command EN/ZH-CN catalog entries (12 keys; AR is
 // interactive-stubbed) on top of origin/main (deed9f31837) measures 2,222,055
 // JS bytes (CSS unchanged at 1,925,140); none of the new command module
-// reaches the document entry and the forbidden-input guard passes.
-// The Web Shell zh coverage sweep (docs/design/web-shell-zh-coverage.md) adds
-// 71 catalog keys across EN, ZH-CN, and ZH-TW (42 UI-string keys — 40 in the
-// main tables including spinner.label plus 2 files.* keys — and 29 localized
-// artifact.value.* protocol-value keys: 19 kind + 4 storage + 3 source + 3
-// status) plus 11 zh-CN and 7 zh-TW value fixes; none of its component code
-// reaches the document entry beyond the inlined catalog. Same-environment
-// full builds measure main a1903ea1e4f at 2,222,432 JS bytes and this merged
-// tree at 2,228,352 (+5,920; component CSS is 1,928,350 on both sides). The
-// 2,222,055 recorded above was measured at deed9f31837 and sits 377 bytes
-// below main's own tip, so the delta against that recorded figure is +6,297.
-// House margins stay 713 / 1,713 (2,229,065 / 2,230,065).
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_228_352;
+// reaches the document entry and the forbidden-input guard passes. Adding
+// consecutive background wakeup round folding, shell task identity/timing cues,
+// and their EN/ZH-CN/AR catalog entries on merged origin/main (56a5c36cb29)
+// measures 2,234,476 JS bytes (component CSS 1,929,608 bytes; third-party
+// input mix unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). House margins
+// stay 713 / 1,713 (2,235,189 / 2,236,189).
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_234_476;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
@@ -544,6 +538,7 @@ const documentBuildResult = await build({
   loader: { '.css': 'css' },
   define: {
     'process.env.NODE_ENV': '"production"',
+    __QWEN_HTML_EXPORT__: 'true',
     __EXPORT_TRANSCRIPT_RENDERER_VERSION__: JSON.stringify(
       rendererVersionPlaceholder,
     ),

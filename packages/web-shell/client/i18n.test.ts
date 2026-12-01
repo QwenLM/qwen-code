@@ -1702,3 +1702,34 @@ describe('zh coverage sweep catalog parity', () => {
     expect(en('at.nextTab')).toBe('Next tab');
   });
 });
+
+const BACKGROUND_ROUND_KEYS = [
+  'background.rounds.shell',
+  'background.rounds.monitor',
+  'background.rounds.agent',
+  'background.rounds.workflow',
+  'background.rounds.generic',
+  'background.rounds.expand',
+  'background.rounds.collapse',
+] as const;
+
+describe('background rounds catalog parity', () => {
+  it('carries all background-round collapse keys in every shipped catalog without simplified-only glyphs in zh-TW', () => {
+    for (const key of BACKGROUND_ROUND_KEYS) {
+      const vars =
+        key.endsWith('expand') || key.endsWith('collapse')
+          ? undefined
+          : { count: 20 };
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
