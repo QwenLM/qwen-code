@@ -2,7 +2,8 @@
 // Posts the `Approval gate` commit status on a PR's head commit. The `main`
 // ruleset requires one approval; this status raises that to two for every
 // PR except harness_only ones (packages/harness, packages/qwen and their
-// dependency sync, as classified by ci/classify-profile.mjs).
+// dependency sync, as classified by ci/classify-profile.mjs), which need one
+// human approval.
 //
 // Usage: approval-gate.mjs <owner/repo> <pr-number>
 // GH_TOKEN posts the status; PERMISSION_TOKEN reads collaborator
@@ -18,8 +19,17 @@ const WRITE_PERMISSIONS = new Set(['admin', 'maintain', 'write']);
 // dismissal needs.
 export const SIGNAL_WORKFLOW = '.github/workflows/approval-gate-signal.yml';
 
-export function requiredApprovals(profile) {
-  return profile === 'harness_only' ? 1 : 2;
+// The review bot approves on green with write access, so a single approval
+// on a harness_only PR must come from a person; elsewhere the bot may be one
+// of the two, as the ruleset allowed before this gate.
+const BOT_LOGIN = /(-bot|\[bot\])$/;
+
+export function evaluate(profile, logins) {
+  if (profile === 'harness_only') {
+    const humans = logins.filter((login) => !BOT_LOGIN.test(login)).length;
+    return { ok: humans >= 1, summary: `${humans}/1 human approvals` };
+  }
+  return { ok: logins.length >= 2, summary: `${logins.length}/2 approvals` };
 }
 
 // A reviewer's latest approve, request-changes or dismissal decides their
@@ -88,6 +98,20 @@ function main() {
     return;
   }
   const headSha = pull.head.sha;
+  const post = (state, description) =>
+    gh([
+      'api',
+      `repos/${repo}/statuses/${headSha}`,
+      '-f',
+      `state=${state}`,
+      '-f',
+      `context=${CONTEXT}`,
+      '-f',
+      `description=${description}`,
+    ]);
+  // Replace any earlier success before a lookup that can fail, so a failed
+  // run leaves pending rather than a verdict that predates a dismissal.
+  post('pending', 'Evaluating approvals');
 
   // Any classifier failure keeps the two-approval default.
   let profile = 'full';
@@ -103,8 +127,6 @@ function main() {
   } catch (err) {
     console.log(`::warning::Classifier failed (${err.message}); requiring 2.`);
   }
-  const required = requiredApprovals(profile);
-
   const files = JSON.parse(
     gh(['api', '--paginate', '--slurp', `repos/${repo}/pulls/${pr}/files`]),
   ).flat();
@@ -118,20 +140,12 @@ function main() {
     WRITE_PERMISSIONS.has(permission(repo, login)),
   );
 
-  const state = !blocked && counted.length >= required ? 'success' : 'pending';
+  const { ok, summary } = evaluate(profile, counted);
+  const state = !blocked && ok ? 'success' : 'pending';
   const description = blocked
     ? 'PR changes the approval-gate signal; needs an admin merge'
-    : `${counted.length}/${required} approvals (${profile} profile)`;
-  gh([
-    'api',
-    `repos/${repo}/statuses/${headSha}`,
-    '-f',
-    `state=${state}`,
-    '-f',
-    `context=${CONTEXT}`,
-    '-f',
-    `description=${description}`,
-  ]);
+    : `${summary} (${profile} profile)`;
+  post(state, description);
   console.log(`${CONTEXT}: ${state} — ${description} on ${headSha}`);
 }
 
