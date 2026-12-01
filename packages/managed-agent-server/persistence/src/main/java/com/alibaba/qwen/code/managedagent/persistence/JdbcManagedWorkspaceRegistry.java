@@ -47,6 +47,7 @@ public class JdbcManagedWorkspaceRegistry
     private SshSettings ssh;
     private BooleanSupplier externalFilesActivation = () -> false;
     private BooleanSupplier externalShellActivation = () -> false;
+    private BooleanSupplier externalExecutionActivation = () -> false;
     private ExternalStorageRegistrationStore externalRegistrations;
     private ManagedAgentSettings properties;
 
@@ -57,6 +58,14 @@ public class JdbcManagedWorkspaceRegistry
             ObjectProvider<RuntimeWarmer> warmers) {
         this.properties = settings;
         this.externalRegistrations = registrations;
+        this.externalExecutionActivation = () -> {
+            var harness = harnesses.getIfAvailable();
+            var warmer = warmers.getIfAvailable();
+            String profile = com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles.SHELL;
+            return settings.isExternalWorkspaceExecutionConfigured() && harness != null && warmer != null
+                    && harness.supportsLifecycle(profile) && harness.supportsSessionExtensions()
+                    && warmer.supportsWorkspaceClose(profile);
+        };
         this.externalFilesActivation = () -> {
             if (!settings.isExternalWorkspaceFilesConfigured()) {
                 return false;
@@ -90,6 +99,14 @@ public class JdbcManagedWorkspaceRegistry
         return externalShellActivation.getAsBoolean();
     }
 
+    public boolean externalExtensionsAvailable() {
+        return externalExecutionActivation.getAsBoolean();
+    }
+
+    public boolean externalExtensionsAllowed(ContextBinding binding) {
+        return externalExtensionsAvailable() && externalBindingCurrent(binding, false);
+    }
+
     public boolean isExternal(ContextBinding binding) {
         return JdbcExternalWorkspaceOwnership.externalStorage(jdbc, binding);
     }
@@ -109,7 +126,8 @@ public class JdbcManagedWorkspaceRegistry
      * Shell still requires its own flag and negotiation.
      */
     public boolean externalExecutionAllowed(ContextBinding binding) {
-        return externalFilesAllowed(binding) || externalShellAllowed(binding);
+        return externalFilesAllowed(binding) || externalShellAllowed(binding)
+                || externalExtensionsAllowed(binding);
     }
 
     private boolean externalBindingCurrent(ContextBinding binding, boolean requireDurableStorage) {
