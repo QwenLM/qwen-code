@@ -12,6 +12,7 @@ import { AgentStatus } from '../../runtime/agent-types.js';
 import { TeamCoordinationHarness } from './coordination-harness.js';
 import type { FakeAgent, FakeAgentScript } from './fake-agent.js';
 import { createTask, listTasks, updateTask, getTask } from '../tasks.js';
+import * as mailbox from '../mailbox.js';
 import { sendStructuredMessage, readInbox, getInboxPath } from '../mailbox.js';
 import { formatAgentId } from '../teamHelpers.js';
 import { runWithTeammateIdentity } from '../identity.js';
@@ -1689,6 +1690,76 @@ describe('TeamCoordinationHarness', () => {
       await h.teamManager.drainLeaderInbox();
       expect(callback).toHaveBeenCalledOnce();
       expect((await readInbox(h.teamName, 'leader'))[0]?.read).toBe(true);
+    });
+
+    it('leaves a second report unread when concurrent drains have one slot', async () => {
+      const h = await createHarness();
+      await h.spawnTeammate('worker');
+      h.teamManager.stopLeaderInboxPolling();
+      await h.teamManager.sendMessage('leader', 'first report', 'worker');
+
+      let hasCapacity = true;
+      const callback = vi.fn();
+      h.teamManager.setLeaderMessageCallback(
+        (model, display, onExpired) => {
+          callback(model, display);
+          if (!hasCapacity) onExpired?.();
+          hasCapacity = false;
+        },
+        () => hasCapacity,
+      );
+
+      let markFirstConsumed!: () => void;
+      const firstConsumed = new Promise<void>((resolve) => {
+        markFirstConsumed = resolve;
+      });
+      let releaseFirst!: () => void;
+      const firstCanDeliver = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      const consumeUnread = mailbox.consumeUnread;
+      const consume = vi.spyOn(mailbox, 'consumeUnread');
+      const read = vi.spyOn(mailbox, 'readInbox');
+      try {
+        consume.mockImplementationOnce(async (...args) => {
+          const messages = await consumeUnread(...args);
+          markFirstConsumed();
+          await firstCanDeliver;
+          return messages;
+        });
+        const first = h.teamManager.drainLeaderInbox();
+        await firstConsumed;
+
+        // A distinct batch arrives while the first is read but not yet queued.
+        await h.teamManager.sendMessage('leader', 'second report', 'worker');
+        read.mockResolvedValueOnce(await readInbox(h.teamName, 'leader'));
+        consume.mockImplementationOnce(async (...args) => {
+          await first;
+          return consumeUnread(...args);
+        });
+        const second = h.teamManager.drainLeaderInbox();
+        // An unguarded drain can pass the capacity check after the snapshot.
+        await Promise.resolve();
+        releaseFirst();
+        await Promise.all([first, second]);
+
+        expect(callback).toHaveBeenCalledOnce();
+        expect(
+          (await readInbox(h.teamName, 'leader')).map((m) => m.read),
+        ).toEqual([true, false]);
+
+        hasCapacity = true;
+        await h.teamManager.drainLeaderInbox();
+        expect(callback).toHaveBeenCalledTimes(2);
+        expect(callback.mock.calls[1]?.[0]).toContain('second report');
+        expect(
+          (await readInbox(h.teamName, 'leader')).map((m) => m.read),
+        ).toEqual([true, true]);
+      } finally {
+        releaseFirst();
+        read.mockRestore();
+        consume.mockRestore();
+      }
     });
 
     // 'worker' reports `text` (+ optional summary) to the leader; returns

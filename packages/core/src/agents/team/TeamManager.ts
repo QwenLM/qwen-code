@@ -17,6 +17,7 @@
 
 import { randomBytes } from 'node:crypto';
 import * as fsPromises from 'node:fs/promises';
+import { Mutex } from 'async-mutex';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { escapeJsonTagCharacters } from '../../utils/formatters.js';
@@ -277,6 +278,7 @@ export class TeamManager {
 
   /** Leader inbox polling interval. */
   private pollingInterval: ReturnType<typeof setInterval> | null = null;
+  private readonly leaderInboxPollLock = new Mutex();
 
   /**
    * Callback to inject teammate messages into the leader. Receives the
@@ -1199,10 +1201,10 @@ export class TeamManager {
    */
   private ensureLeaderInboxPolling(): void {
     if (this.pollingInterval) return;
-    this.pollingInterval = setInterval(
-      () => this.fireAndForget('pollLeaderInbox', this.pollLeaderInbox()),
-      500,
-    );
+    this.pollingInterval = setInterval(() => {
+      if (this.leaderInboxPollLock.isLocked()) return;
+      this.fireAndForget('pollLeaderInbox', this.drainLeaderInbox());
+    }, 500);
   }
 
   /**
@@ -1223,7 +1225,9 @@ export class TeamManager {
    * to disk and immediately goes IDLE).
    */
   async drainLeaderInbox(): Promise<void> {
-    await this.pollLeaderInbox();
+    // Keep the capacity check, read and enqueue together. A concurrent poll
+    // must see the first batch occupy its slot before it marks another read.
+    await this.leaderInboxPollLock.runExclusive(() => this.pollLeaderInbox());
   }
 
   /**
