@@ -181,7 +181,7 @@
 
 .viewToggle {
   display: inline-flex;
-  margin-left: auto;
+  margin-inline-start: auto;
   padding: 2px;
   border-radius: 8px;
   background: var(--muted);
@@ -346,7 +346,7 @@ details.row > .rowHead {
   font-family: ui-monospace, monospace;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
-  text-align: right;
+  text-align: end;
   white-space: nowrap;
 }
 
@@ -354,7 +354,7 @@ details.row > .rowHead {
   color: var(--usage-secondary);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  text-align: right;
+  text-align: end;
 }
 
 .rowBar {
@@ -447,6 +447,10 @@ details.row > .rowHead {
 
 details[open] > .sectionHeader > .collapseIcon {
   transform: rotate(90deg);
+}
+
+:global([dir='rtl']) details:not([open]) > .sectionHeader > .collapseIcon {
+  transform: scaleX(-1);
 }
 
 /*
@@ -601,7 +605,7 @@ details[open] > .sectionHeader > .collapseIcon {
 }
 
 .modelCard > :not(.modelHeader):not(.modelStats) {
-  margin-left: 16px;
+  margin-inline-start: 16px;
 }
 
 .failureKinds {
