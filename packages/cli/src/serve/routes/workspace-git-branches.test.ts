@@ -212,6 +212,20 @@ describe('workspace Git branch routes', () => {
     expect(response.body.error).toBe('paths_conflict_with_all');
   });
 
+  it('rejects overlapping deleted and recreated path states', async () => {
+    const response = await request(app())
+      .post('/workspace/git/commit')
+      .send({
+        message: 'x',
+        paths: ['a.txt'],
+        deletedPaths: ['a.txt'],
+        recreatedPaths: ['a.txt'],
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error).toBe('invalid_path_states');
+  });
+
   it('rejects commit path states for files outside the selection', async () => {
     const response = await request(app())
       .post('/workspace/git/commit')
@@ -346,7 +360,8 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       .post('/workspace/git/commit')
       .send({ message: 'feat: nothing', paths: ['a.txt'] });
 
-    expect(response.status).not.toBe(200);
+    expect(response.status).toBe(400);
+    expect(response.body.error).toBe('nothing_to_commit');
     expect(JSON.stringify(response.body)).toContain(
       'none of the selected paths have changes',
     );

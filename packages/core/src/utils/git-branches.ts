@@ -2380,13 +2380,14 @@ export async function gitCommit(
           env,
         );
       }
-      // `commit -- <path>` takes the working-tree content of every path it
-      // names, so none of these may be named: a rename's pre-image and a
-      // staged deletion are already in the index and `commit` records them
-      // from there — naming them would also fetch whatever now sits at that
-      // path. Only paths that still exist in the worktree are named, and a
-      // path that exists nowhere is dropped, since the commit would have
-      // nothing to read.
+      // `commit -- <path>` records only the paths it names, so a staged
+      // deletion and a staged rename's pre-image must stay in the list even
+      // though neither exists in the worktree: their content is already in
+      // the index, and dropping them would silently leave the removal out of
+      // the commit. Naming a path the worktree no longer has is safe — the
+      // occupancy guards below (`refuseOccupiedPreImage`,
+      // `assertRecreatedPath`) refuse the commit when something new sits at
+      // that name, rather than letting `commit` read it as content.
       const root = (
         await runGit(cwd, ['rev-parse', '--show-toplevel'], env)
       ).trim();
