@@ -5508,12 +5508,22 @@ export function useComposerCore(
       };
       // During history browse/search the document is a recalled entry, not the
       // user's draft. Keep the flags set — they suppress both draft-save paths
-      // — while moving the attachments and the assignment bookkeeping to the
-      // new session and clearing the pre-session draft record.
+      // — while moving the stored draft to the new session. The recalled entry
+      // is never persisted.
       if (wasBrowsingHistory || wasSearchingHistory) {
         if (composerDraftStorageKey)
           enqueueDraftAttachments(composerDraftStorageKey, previousAttachments);
         if (assignment.storageKey !== composerDraftStorageKey) {
+          const pendingDraft = loadComposerDraftData(assignment.storageKey);
+          if (composerDraftStorageKey)
+            saveComposerDraft(
+              composerDraftStorageKey,
+              pendingDraft?.text ?? '',
+              {
+                inlineTags: pendingDraft?.inlineTags ?? [],
+                tags: pendingDraft?.tags ?? [],
+              },
+            );
           saveComposerDraft(assignment.storageKey, '');
           forgetDraftAttachments(assignment.storageKey);
         }

@@ -4220,50 +4220,66 @@ it('retains the guarded retry draft across its initial session allocation and cl
 
 it('retains the draft when a menu prepares an initial session', async () => {
   const onSubmit = vi.fn(() => false);
-  const mounted = await mount({ onSubmit });
+  const mounted = await mount({ onSubmit, atWorkspaceCwd: '/work/a' });
   act(() => latest!.setText('menu draft'));
+  act(() => window.dispatchEvent(new Event('pagehide')));
+  expect(localStorage.getItem(getPendingTaskDraftKey('/work/a'))).toBe(
+    'menu draft',
+  );
   await latest!.handle.retainDraftDuringSessionCreation(
     async (onSessionAllocated) => {
       onSessionAllocated('created-session');
-      mounted.switchSession('created-session', '/work/b');
+      mounted.switchSession('created-session', '/work/a');
       await act(async () => {});
       expect(latest!.getText()).toBe('menu draft');
       expect(localStorage.getItem(getSessionDraftKey('created-session'))).toBe(
         'menu draft',
       );
+      // The pre-session record moves into the session instead of lingering as a
+      // pending-task draft.
+      expect(
+        localStorage.getItem(getPendingTaskDraftKey('/work/a')),
+      ).toBeNull();
     },
   );
 });
 
 it('does not store a recalled history entry as the prepared session draft', async () => {
   localStorage.setItem(
-    getPromptHistoryStorageKey(),
+    getPromptHistoryStorageKey('/work/a'),
     JSON.stringify(['recalled prompt']),
   );
   const onSubmit = vi.fn(() => false);
-  const mounted = await mount({ onSubmit });
+  const mounted = await mount({ onSubmit, atWorkspaceCwd: '/work/a' });
   act(() => latest!.setText('menu draft'));
   act(() => pressHistoryKey('ArrowUp'));
   expect(latest!.getText()).toBe('recalled prompt');
+  expect(localStorage.getItem(getPendingTaskDraftKey('/work/a'))).toBe(
+    'menu draft',
+  );
   await latest!.handle.retainDraftDuringSessionCreation(
     async (onSessionAllocated) => {
       onSessionAllocated('created-session');
-      mounted.switchSession('created-session', '/work/b');
+      mounted.switchSession('created-session', '/work/a');
       await act(async () => {});
     },
   );
   // The editor keeps the recalled entry, and the recalled entry never becomes
   // the session's draft — not on allocation, and not on the next switch.
   expect(latest!.getText()).toBe('recalled prompt');
-  expect(localStorage.getItem(getSessionDraftKey('created-session'))).not.toBe(
-    'recalled prompt',
+  const sessionDraft = localStorage.getItem(
+    getSessionDraftKey('created-session'),
   );
+  expect(sessionDraft).not.toBe('recalled prompt');
+  // The typed pre-session draft moves to the session instead of being deleted.
+  expect(sessionDraft).toBe('menu draft');
+  expect(localStorage.getItem(getPendingTaskDraftKey('/work/a'))).toBeNull();
   // Ending browse/search on allocation would lift the only guard that keeps
   // the recalled entry out of the session's draft on the next switch.
-  mounted.switchSession('other-session', '/work/b');
+  mounted.switchSession('other-session', '/work/a');
   await act(async () => {});
-  expect(localStorage.getItem(getSessionDraftKey('created-session'))).not.toBe(
-    'recalled prompt',
+  expect(localStorage.getItem(getSessionDraftKey('created-session'))).toBe(
+    'menu draft',
   );
 });
 

@@ -10552,9 +10552,11 @@ export function App({
         // notify once per handle so a host storing the API in state converges.
         const notifiedHandles = (notifiedComposerReadyRef.current ??=
           new WeakSet<EditorHandle>());
-        if (!notifiedHandles.has(handle)) {
+        // Latch only a real notification, so a host that supplies the callback
+        // after mount is notified on the next attach.
+        if (onComposerReady && !notifiedHandles.has(handle)) {
           notifiedHandles.add(handle);
-          onComposerReady?.(publicHandle);
+          onComposerReady(publicHandle);
         }
       }
       assignComposerRef(composerRef, publicComposerApiRef.current);
@@ -25034,7 +25036,8 @@ export function App({
       }
       return sessionActions
         .setReasoningEffort(value, {
-          persist: connectionRef.current.sessionContext?.kind !== 'standalone',
+          persistIfUnset:
+            connectionRef.current.sessionContext?.kind !== 'standalone',
         })
         .catch((error: unknown) =>
           reportError(error, t('reasoning.updateFailed')),

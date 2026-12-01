@@ -18229,6 +18229,18 @@ describe('App composer ready callback', () => {
     await flush();
     expect(onComposerReady).toHaveBeenCalledTimes(1);
   });
+
+  it('notifies a callback supplied after the editor is already mounted', async () => {
+    const { rerender } = renderApp();
+    await flush();
+    const onComposerReady = vi.fn();
+    rerender({ onComposerReady });
+    await flush();
+    expect(onComposerReady).toHaveBeenCalledTimes(1);
+    expect(onComposerReady.mock.calls[0]?.[0]).toMatchObject({
+      ensureSession: expect.any(Function),
+    });
+  });
 });
 
 describe('App composer footer renderer', () => {
@@ -39901,7 +39913,7 @@ describe('App session callbacks', () => {
     });
     expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
       'default',
-      { persist: true },
+      { persistIfUnset: true },
     );
   });
 
@@ -39926,7 +39938,7 @@ describe('App session callbacks', () => {
       });
       expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
         'medium',
-        { persist: !standalone },
+        { persistIfUnset: !standalone },
       );
     },
   );
@@ -40049,7 +40061,7 @@ describe('App session callbacks', () => {
       expect(mockSessionActions.setModel).toHaveBeenCalledWith(targetModel);
       expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
         selection,
-        { persist: true },
+        { persistIfUnset: true },
       );
       expect(
         mockSessionActions.setReasoningEffort.mock.invocationCallOrder[0],
@@ -40169,7 +40181,7 @@ describe('App session callbacks', () => {
       } else {
         expect(mockSessionActions.setReasoningEffort).toHaveBeenCalledWith(
           'xhigh',
-          { persist: true },
+          { persistIfUnset: true },
         );
       }
     },
