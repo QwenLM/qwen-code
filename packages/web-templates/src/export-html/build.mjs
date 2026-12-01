@@ -102,13 +102,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,234,476 JS bytes (component CSS 1,929,608 bytes; third-party
 // input mix unchanged and FORBIDDEN_DOCUMENT_INPUTS passes). House margins
 // stay 713 / 1,713 (2,235,189 / 2,236,189).
-// The final merged tree on origin/main (7998dc088ed) with this streaming-status
-// slice measures 2,179,533 JS bytes (component CSS 1,930,296 bytes). Re-track
-// to this actual merged build instead of retaining the larger historical value;
-// the established 713 / 1,713 margins become 2,180,246 / 2,181,246.
-// After the Chinese localization changes in #18709, the build with main
-// 0155cf6e14 measures 2,186,081 JS bytes. The structural input guard still
-// passes and the same margins give a warning at 2,186,794 and cap at 2,187,794.
+// Main at 0155cf6e (run 46684028451) and PR #18765's merged tree (run
+// 46689967545) both measure 2,186,081 injected JS bytes with 1,930,296 CSS
+// bytes. The merged streaming-status and Chinese-coverage changes (#18703 and
+// #18709) make this the shared-tree baseline; retain the derived 713 / 1,713
+// byte warning and ceiling margins below.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_186_081;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
