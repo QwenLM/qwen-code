@@ -1379,10 +1379,29 @@ describe('credential-free jobs on the disposable pool', () => {
     );
     assert.ok(staging?.run, 'the base-scenario staging step must remain');
     assert.equal(staging['continue-on-error'], true);
+    const invocationPattern =
+      /^bash --noprofile --norc -eo pipefail "\$(?:\{GITHUB_WORKSPACE\}|GITHUB_WORKSPACE)\/\.github\/scripts\/stage-web-shell-visuals\.sh"$/;
+    for (const workspaceVariable of [
+      '$GITHUB_WORKSPACE',
+      '${GITHUB_WORKSPACE}',
+    ]) {
+      const invocation = `bash --noprofile --norc -eo pipefail "${workspaceVariable}/.github/scripts/stage-web-shell-visuals.sh"`;
+      assert.match(invocation, invocationPattern);
+      assert.doesNotMatch(`printf '%s\\n' "${invocation}"`, invocationPattern);
+      assert.doesNotMatch(invocation.replaceAll('"', "'"), invocationPattern);
+      assert.doesNotMatch(
+        invocation.replace('${GITHUB_WORKSPACE}', '${GITHUB_WORKSPACE'),
+        invocationPattern,
+      );
+      assert.doesNotMatch(
+        invocation.replace('/.github/scripts/', '/base/.github/scripts/'),
+        invocationPattern,
+      );
+    }
     assert.match(
       staging.run,
-      /["']\$\{?GITHUB_WORKSPACE\}?\/\.github\/scripts\/stage-web-shell-visuals\.sh["']/,
-      'staging must execute the head helper, not a file in the older base',
+      invocationPattern,
+      'staging must execute the head helper from the head checkout',
     );
     for (const relative of [
       '.github/scripts/stage-web-shell-visuals.sh',
