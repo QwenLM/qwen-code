@@ -248,7 +248,8 @@ class SessionControlRequestTest {
                     blockingContentConsumers(entered, release, new Timeout(20L, TimeUnit.MILLISECONDS)));
             new Session(transport).sendPrompt("test", consumers);
 
-            assertTrue(entered.await(1, TimeUnit.SECONDS));
+            // The inner timeout may cancel the callback before it starts.
+            // Both queued and running callbacks must produce the same fallback.
             JSONObject payload = assertSuccessResponse(transport).getJSONObject("response");
             if ("can_use_tool".equals(subtype)) {
                 assertEquals("deny", payload.getString("behavior"));

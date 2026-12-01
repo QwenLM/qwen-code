@@ -3766,8 +3766,9 @@ class HarnessCoordinatorTest {
             current.set(turn("tenant", "session", "turn", "prompt", "epoch", 1,
                     "completed".equals(mode) ? "COMPLETED" : "CANCELLING"));
             streaming.countDown();
-            // With the direct executor, the third renewal starts only after the
-            // first two cancellation checks (including any retry) have returned.
+            // The direct executor runs cancellation inline on the single renewal
+            // thread, so renewal three proves the first two checks returned.
+            // Keep the stream open until then; ten seconds is only a hang guard.
             assertTrue(renewals.await(10, TimeUnit.SECONDS));
             return new SourceEvent(2L, "turn_complete",
                     Map.of("stopReason", "cancelled"), "prompt", Map.of());
