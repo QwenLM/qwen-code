@@ -385,6 +385,10 @@ design_).
 | `receipt-commit-refused`  | Refuse the insert of the lead's inbound receipt                                 | The execute probed bob's position and minted it before its receipt, so the Harness logs the execute `failed in its store` (503 `session_command_failed`) with one `msgc_` and no receipt; alice's entry stays `accepting`, unanswered. After the lead's cold load the relay's retry re-executes: the probe finds the minted position — one `sendSessionMessage` commit on the lead across the whole case — and the one receipt answers `Message sent to bob.\n- bob: sent.`, which alice holds; one delivery to bob                                                                                       |
 | `answered-commit-refused` | Refuse the `accepted` write on alice's entry — the relay's `answered` copy-back | The lead's half is durable (its receipt and bob's `msgc_`) while alice's entry stays `accepting`, unanswered. After her cold load the relay's retry re-executes into the stored receipt — no second receipt commit, no second mint — and copies it back once: her entry walks planned → accepting → accepted → consumed (revision 4), holding the receipt's reply byte for byte, and her call is answered once                                                                                                                                                                                            |
 
+Recovery can commit Alice's answer before the relay retries. If the sender's
+ledger row is still `relaying`, the relay reads her settled command and marks
+that row `done`, even if her Session has already closed.
+
 Mechanics notes recorded at landing:
 
 - A refused journal commit latches the whole Session's authority, not

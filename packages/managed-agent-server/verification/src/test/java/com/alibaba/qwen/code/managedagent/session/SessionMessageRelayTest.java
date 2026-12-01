@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 
 import java.nio.charset.StandardCharsets;
@@ -924,17 +925,16 @@ class SessionMessageRelayTest {
                 .isEqualTo("command is already unknown");
     }
 
-    @Test
-    void classifiesAnAlreadyCancelledCommandWithoutExecutingIt() {
-        pending.set(commandPending("cancelled"));
-        commandBody("board_write", CHILD);
-        when(records.readResourceBytes(TENANT, PARENT, "resource-args"))
-                .thenReturn(CONTENT);
+    @ParameterizedTest
+    @ValueSource(strings = {"accepted", "consumed", "cancelled", "rejected"})
+    void classifiesASettledCommandEvenAfterItsSenderClosed(String state) {
+        pending.set(commandPending(state));
+        when(records.sessionStatus(TENANT, PARENT)).thenReturn("CLOSED");
         relay.scan();
         assertThat(harness.calls).isEmpty();
         assertThat(row.get().state()).isEqualTo("done");
         assertThat(row.get().lastError())
-                .isEqualTo("command is already cancelled");
+                .isEqualTo("command is already " + state);
     }
 
     @Test

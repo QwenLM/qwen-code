@@ -320,6 +320,10 @@ carol 在整个窗口内都停在模型闩锁上（见「夹具设计」）。
 | `receipt-commit-refused`  | 拒绝 lead 入站回执的插入                                        | execute 在回执之前已探测并铸出 bob 的位置，于是 Harness 记下 execute `failed in its store`（503 `session_command_failed`），一条 `msgc_`、没有回执；alice 的条目停在 `accepting`、未应答。lead 冷加载之后 relay 的重试重新 execute：探测找到已铸位置 —— 整个用例里 lead 上只有一次 `sendSessionMessage` 提交 —— 唯一的回执应答 `Message sent to bob.\n- bob: sent.`，alice 持有它；bob 恰好一次投递                                                                                          |
 | `answered-commit-refused` | 拒绝 alice 条目上 `accepted` 的写入 —— relay 的 `answered` 回写 | lead 这一半已持久（它的回执与 bob 的 `msgc_`），alice 的条目停在 `accepting`、未应答。她冷加载之后 relay 的重试重新 execute，落到已存的回执上 —— 没有第二次回执提交、没有第二次铸造 —— 并回写一次：她的条目走 planned → accepting → accepted → consumed（revision 4），逐字节持有回执的 reply，她的调用恰好应答一次                                                                                                                                                                          |
 
+恢复时，Alice 的应答可能在 relay 重试前就已提交。若发送方的账本行仍为
+`relaying`，relay 会读取她已结算的命令，将该行标记为 `done`，即使她的
+Session 已经关闭。
+
 落地时记录的机制说明：
 
 - 一次被拒的 journal 提交锁存的是整个 Session 的 authority，不只是这次调用
