@@ -2184,6 +2184,83 @@ describe('refreshWorkspaceSessionPrStates', () => {
       });
     });
 
+    it('propagates merged watch state and drops activity for unlisted PRs (R1-3)', async () => {
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          state: 'merged',
+          observedAt: '2026-11-09T00:00:00.000Z',
+          detailObservedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'c'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / unit'],
+          mergeableObserved: 'conflicting',
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [],
+        });
+        const prPath = sessionService.getPrSessionPathForArchiveState(
+          SESSION_A,
+          'active',
+        );
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+            now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+          },
+        );
+        expect(result.updated).toBe(1);
+        const saved = (await readSessionPrs(prPath))?.[0];
+        expect(saved?.state).toBe('merged');
+        expect(saved?.activity).toBeUndefined();
+      });
+    });
+
+    it('never inherits a same-numbered workspace PR state onto a foreign binding (R1-1)', async () => {
+      const foreignUrl = 'https://github.com/other/fork/pull/42';
+      const foreignIdentity = {
+        host: 'github.com',
+        repo: 'other/fork',
+        number: 42,
+      };
+      const prPath = sessionService.getPrSessionPathForArchiveState(
+        SESSION_A,
+        'active',
+      );
+      await upsertSessionPr(prPath, {
+        number: 42,
+        url: foreignUrl,
+        state: 'open',
+      });
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, foreignIdentity, {
+          pr: foreignIdentity,
+          state: 'open',
+          observedAt: '2026-11-09T00:00:00.000Z',
+          detailObservedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'd'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / unit'],
+        });
+        // Workspace repo's own PR #42 is merged, while the session bound other/fork#42 (open).
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'merged')],
+        });
+        await refreshWorkspaceSessionPrStates(runtime, undefined, {
+          prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+          now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+        });
+        const saved = (await readSessionPrs(prPath))?.[0];
+        expect(saved?.url).toBe(foreignUrl);
+        expect(saved?.state).toBe('open');
+      });
+    });
+
     it('preserves an existing watch file rather than replacing it', async () => {
       await seedBinding();
       const watchDir = await fsp.mkdtemp(

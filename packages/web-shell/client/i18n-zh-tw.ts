@@ -2783,7 +2783,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrChangesRequested': '需要修改',
   'sidebar.sessionPrReviewRequired': '待審核',
   'sidebar.sessionPrNewComment': '有新留言',
+  'sidebar.sessionPrNewCommentAt': (v) => `有新留言 · ${v?.time ?? ''}`,
   'sidebar.sessionPrNewCommentBy': (v) => `新留言（@${v?.author ?? ''}）`,
+  'sidebar.sessionPrNewCommentByAt': (v) =>
+    `新留言（@${v?.author ?? ''} · ${v?.time ?? ''}）`,
+  'sidebar.sessionPrCommentsUnavailable': '留言狀態暫不可用',
+  'sidebar.sessionPrCommentsSyncedAt': (v) => `留言同步於 ${v?.time ?? ''}`,
   'sidebar.sessionPrRemoteUpdate': '遠端有新提交',
   'sidebar.sessionPrRemoteUpdateSha': (v) => `遠端提交 ${v?.sha ?? ''}`,
   'sidebar.sessionPrUpdatedAt': (v) => `同步於 ${v?.time ?? ''}`,

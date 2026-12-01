@@ -1436,6 +1436,7 @@ export type SessionPrReviewDecisionInfo =
 
 export interface SessionPrActivityInfo {
   observedAt: string;
+  commentsObservedAt?: string;
   headSha?: string;
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   checks?: 'none' | 'passing' | 'failing' | 'pending';

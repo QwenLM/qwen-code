@@ -17,6 +17,7 @@ import {
 import { useI18n } from '../i18n';
 import { useExternalLinkOpener } from '../hooks/useExternalLinkOpener';
 import { isExternalOpenUrl } from '../utils/externalOpen';
+import { formatRelativeTime } from '../utils/formatRelativeTime';
 import {
   isPrOpenForAutofix,
   summarizeSessionPrWatchStatus,
@@ -27,6 +28,7 @@ import {
   ensurePrAttentionBaseline,
   getPrAttentionAckVersion,
   subscribePrAttentionAck,
+  type PrAttentionState,
 } from '../utils/prAttention';
 import { useAutofixPrOptional } from './autofixPr/AutofixPrContext';
 import { SessionPrStateIcon, sessionPrStateLabel } from './SessionPrStateIcon';
@@ -44,6 +46,186 @@ interface SessionPrBadgeProps {
   tabIndex?: number;
   /** Uses less spacing and no pill background in sidebar session rows. */
   compact?: boolean;
+}
+
+type Translate = ReturnType<typeof useI18n>['t'];
+
+export interface DescribedPrAttention {
+  hasVisibleSignal: boolean;
+  ariaLabels: string[];
+  detailLines: string[];
+}
+
+export function describePrAttention(
+  attention: PrAttentionState,
+  t: Translate,
+): DescribedPrAttention {
+  const reviewLabel =
+    attention.reviewDecision === 'approved'
+      ? t('sidebar.sessionPrApproved')
+      : attention.reviewDecision === 'changes_requested'
+        ? t('sidebar.sessionPrChangesRequested')
+        : attention.reviewDecision === 'review_required'
+          ? t('sidebar.sessionPrReviewRequired')
+          : undefined;
+  const ariaLabels: string[] = [];
+  const detailLines: string[] = [];
+  if (attention.hasConflict) {
+    const label = t('sidebar.sessionPrConflict');
+    ariaLabels.push(label);
+    detailLines.push(label);
+  }
+  if (attention.hasFailingCi) {
+    const ciTitle =
+      attention.failingChecksCount > 0
+        ? t('sidebar.sessionPrCiFailedCount', {
+            count: attention.failingChecksCount,
+          })
+        : t('sidebar.sessionPrCiFailed');
+    ariaLabels.push(ciTitle);
+    const omittedChecks =
+      attention.failingChecksCount - attention.failingChecks.length;
+    const checksSummary =
+      attention.failingChecks.length > 0
+        ? omittedChecks > 0
+          ? `${attention.failingChecks.join(', ')} (${t('sidebar.sessionPrCiFailedMore', { count: omittedChecks })})`
+          : attention.failingChecks.join(', ')
+        : '';
+    detailLines.push(checksSummary ? `${ciTitle}: ${checksSummary}` : ciTitle);
+  }
+  if (
+    attention.reviewDecision === 'approved' ||
+    attention.reviewDecision === 'changes_requested'
+  ) {
+    ariaLabels.push(reviewLabel!);
+  }
+  if (reviewLabel) {
+    detailLines.push(reviewLabel);
+  }
+  if (attention.hasNewComment) {
+    const commentTime = attention.latestComment?.createdAt
+      ? formatRelativeTime(attention.latestComment.createdAt, t)
+      : '';
+    const commentLine = attention.latestComment?.author
+      ? commentTime
+        ? t('sidebar.sessionPrNewCommentByAt', {
+            author: attention.latestComment.author,
+            time: commentTime,
+          })
+        : t('sidebar.sessionPrNewCommentBy', {
+            author: attention.latestComment.author,
+          })
+      : commentTime
+        ? t('sidebar.sessionPrNewCommentAt', { time: commentTime })
+        : t('sidebar.sessionPrNewComment');
+    ariaLabels.push(commentLine);
+    detailLines.push(commentLine);
+  }
+  if (attention.hasRemoteUpdate) {
+    const remoteLine = attention.headSha
+      ? t('sidebar.sessionPrRemoteUpdateSha', {
+          sha: attention.headSha.slice(0, 7),
+        })
+      : t('sidebar.sessionPrRemoteUpdate');
+    ariaLabels.push(remoteLine);
+    detailLines.push(remoteLine);
+  }
+  if (attention.observedAt) {
+    const syncedTime =
+      formatRelativeTime(attention.observedAt, t) || attention.observedAt;
+    detailLines.push(t('sidebar.sessionPrUpdatedAt', { time: syncedTime }));
+    if (attention.commentsStale) {
+      if (attention.commentsObservedAt) {
+        const commentsTime =
+          formatRelativeTime(attention.commentsObservedAt, t) ||
+          attention.commentsObservedAt;
+        detailLines.push(
+          t('sidebar.sessionPrCommentsSyncedAt', { time: commentsTime }),
+        );
+      } else {
+        detailLines.push(t('sidebar.sessionPrCommentsUnavailable'));
+      }
+    }
+  }
+  return {
+    hasVisibleSignal: ariaLabels.length > 0,
+    ariaLabels,
+    detailLines,
+  };
+}
+
+export function PrAttentionSignals({
+  attention,
+}: {
+  attention: PrAttentionState;
+}) {
+  const hasVisible =
+    attention.hasConflict ||
+    attention.hasFailingCi ||
+    attention.reviewDecision === 'changes_requested' ||
+    attention.reviewDecision === 'approved' ||
+    attention.hasNewComment ||
+    attention.hasRemoteUpdate;
+  if (!hasVisible) return null;
+  return (
+    <span
+      className={styles.attentionGroup}
+      data-web-shell-pr-attention=""
+      aria-hidden="true"
+    >
+      {attention.hasConflict ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionDanger}`}
+          data-pr-signal="conflict"
+        >
+          <GitCompareArrowsIcon />
+        </span>
+      ) : null}
+      {attention.hasFailingCi ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionDanger}`}
+          data-pr-signal="ci"
+        >
+          <CircleXIcon />
+          {attention.failingChecksCount > 0
+            ? attention.failingChecksCount
+            : null}
+        </span>
+      ) : null}
+      {attention.reviewDecision === 'changes_requested' ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionWarning}`}
+          data-pr-signal="changes_requested"
+        >
+          <FileWarningIcon />
+        </span>
+      ) : null}
+      {attention.reviewDecision === 'approved' ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionSuccess}`}
+          data-pr-signal="approved"
+        >
+          <CheckCircle2Icon />
+        </span>
+      ) : null}
+      {attention.hasNewComment ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionInfo}`}
+          data-pr-signal="comment"
+        >
+          <MessageSquareIcon />
+        </span>
+      ) : null}
+      {attention.hasRemoteUpdate ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionInfo}`}
+          data-pr-signal="remote"
+        >
+          <GitCommitHorizontalIcon />
+        </span>
+      ) : null}
+    </span>
+  );
 }
 
 /**
@@ -117,103 +299,18 @@ export function SessionPrBadge({
         : styles.watchDotAttention
     : undefined;
   const attention = derivePrAttention(sessionId, latest);
-  const reviewLabel =
-    attention.reviewDecision === 'approved'
-      ? t('sidebar.sessionPrApproved')
-      : attention.reviewDecision === 'changes_requested'
-        ? t('sidebar.sessionPrChangesRequested')
-        : attention.reviewDecision === 'review_required'
-          ? t('sidebar.sessionPrReviewRequired')
-          : undefined;
-  const attentionLabels: string[] = [];
-  if (attention.hasConflict) {
-    attentionLabels.push(t('sidebar.sessionPrConflict'));
-  }
-  if (attention.hasFailingCi) {
-    attentionLabels.push(
-      attention.failingChecksCount > 0
-        ? t('sidebar.sessionPrCiFailedCount', {
-            count: attention.failingChecksCount,
-          })
-        : t('sidebar.sessionPrCiFailed'),
-    );
-  }
-  if (
-    attention.reviewDecision === 'approved' ||
-    attention.reviewDecision === 'changes_requested'
-  ) {
-    attentionLabels.push(reviewLabel!);
-  }
-  if (attention.hasNewComment) {
-    attentionLabels.push(
-      attention.latestComment?.author
-        ? t('sidebar.sessionPrNewCommentBy', {
-            author: attention.latestComment.author,
-          })
-        : t('sidebar.sessionPrNewComment'),
-    );
-  }
-  if (attention.hasRemoteUpdate) {
-    attentionLabels.push(
-      attention.headSha
-        ? t('sidebar.sessionPrRemoteUpdateSha', {
-            sha: attention.headSha.slice(0, 7),
-          })
-        : t('sidebar.sessionPrRemoteUpdate'),
-    );
-  }
-  const hasAttention = attentionLabels.length > 0;
-  const ariaParts = [label, stateSuffix, watchLabel, ...attentionLabels].filter(
-    Boolean,
-  );
+  const described = describePrAttention(attention, t);
+  const ariaParts = [
+    label,
+    stateSuffix,
+    watchLabel,
+    ...described.ariaLabels,
+  ].filter(Boolean);
   const baseTitle = multiple ? label : latest.url;
-  const titleLines = [watchLabel ? `${baseTitle} · ${watchLabel}` : baseTitle];
-  if (attention.hasConflict) {
-    titleLines.push(t('sidebar.sessionPrConflict'));
-  }
-  if (attention.hasFailingCi) {
-    const ciTitle =
-      attention.failingChecksCount > 0
-        ? t('sidebar.sessionPrCiFailedCount', {
-            count: attention.failingChecksCount,
-          })
-        : t('sidebar.sessionPrCiFailed');
-    const omittedChecks =
-      attention.failingChecksCount - attention.failingChecks.length;
-    const checksSummary =
-      attention.failingChecks.length > 0
-        ? omittedChecks > 0
-          ? `${attention.failingChecks.join(', ')} (${t('sidebar.sessionPrCiFailedMore', { count: omittedChecks })})`
-          : attention.failingChecks.join(', ')
-        : '';
-    titleLines.push(checksSummary ? `${ciTitle}: ${checksSummary}` : ciTitle);
-  }
-  if (reviewLabel) {
-    titleLines.push(reviewLabel);
-  }
-  if (attention.hasNewComment) {
-    titleLines.push(
-      attention.latestComment?.author
-        ? t('sidebar.sessionPrNewCommentBy', {
-            author: attention.latestComment.author,
-          })
-        : t('sidebar.sessionPrNewComment'),
-    );
-  }
-  if (attention.hasRemoteUpdate) {
-    titleLines.push(
-      attention.headSha
-        ? t('sidebar.sessionPrRemoteUpdateSha', {
-            sha: attention.headSha.slice(0, 7),
-          })
-        : t('sidebar.sessionPrRemoteUpdate'),
-    );
-  }
-  if (attention.observedAt) {
-    titleLines.push(
-      t('sidebar.sessionPrUpdatedAt', { time: attention.observedAt }),
-    );
-  }
+  const titleLines = [
+    watchLabel ? `${baseTitle} · ${watchLabel}` : baseTitle,
+    ...described.detailLines,
+  ];
   return (
     <a
       className={
@@ -250,65 +347,7 @@ export function SessionPrBadge({
           aria-hidden="true"
         />
       )}
-      {hasAttention ? (
-        <span
-          className={styles.attentionGroup}
-          data-web-shell-pr-attention=""
-          aria-hidden="true"
-        >
-          {attention.hasConflict ? (
-            <span
-              className={`${styles.attentionItem} ${styles.attentionDanger}`}
-              data-pr-signal="conflict"
-            >
-              <GitCompareArrowsIcon />
-            </span>
-          ) : null}
-          {attention.hasFailingCi ? (
-            <span
-              className={`${styles.attentionItem} ${styles.attentionDanger}`}
-              data-pr-signal="ci"
-            >
-              <CircleXIcon />
-              {attention.failingChecksCount > 0
-                ? attention.failingChecksCount
-                : null}
-            </span>
-          ) : null}
-          {attention.reviewDecision === 'changes_requested' ? (
-            <span
-              className={`${styles.attentionItem} ${styles.attentionWarning}`}
-              data-pr-signal="changes_requested"
-            >
-              <FileWarningIcon />
-            </span>
-          ) : null}
-          {attention.reviewDecision === 'approved' ? (
-            <span
-              className={`${styles.attentionItem} ${styles.attentionSuccess}`}
-              data-pr-signal="approved"
-            >
-              <CheckCircle2Icon />
-            </span>
-          ) : null}
-          {attention.hasNewComment ? (
-            <span
-              className={`${styles.attentionItem} ${styles.attentionInfo}`}
-              data-pr-signal="comment"
-            >
-              <MessageSquareIcon />
-            </span>
-          ) : null}
-          {attention.hasRemoteUpdate ? (
-            <span
-              className={`${styles.attentionItem} ${styles.attentionInfo}`}
-              data-pr-signal="remote"
-            >
-              <GitCommitHorizontalIcon />
-            </span>
-          ) : null}
-        </span>
-      ) : null}
+      <PrAttentionSignals attention={attention} />
     </a>
   );
 }

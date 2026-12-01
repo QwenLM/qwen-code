@@ -336,6 +336,68 @@ describe('SessionDetailsTooltip', () => {
     },
   );
 
+  it('renders shared PR attention signals in session details rows (R1-8)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:07:00Z'));
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'pr-details-attention',
+                workspaceCwd: '/workspace',
+                prs: [
+                  {
+                    number: 17417,
+                    url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-01T10:05:00Z',
+                      commentsObservedAt: '2026-12-01T10:05:00Z',
+                      headSha: 'a'.repeat(40),
+                      mergeable: 'conflicting',
+                      checks: 'failing',
+                      failingChecks: ['CI / unit'],
+                      failingChecksTotal: 6,
+                      reviewDecision: 'changes_requested',
+                    },
+                  },
+                ],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      await openDetails(container);
+      const details = document.querySelector('[role="dialog"]')!;
+      expect(
+        details.querySelector('[data-pr-signal="conflict"]'),
+      ).not.toBeNull();
+      expect(details.querySelector('[data-pr-signal="ci"]')?.textContent).toBe(
+        '6',
+      );
+      expect(
+        details.querySelector('[data-pr-signal="changes_requested"]'),
+      ).not.toBeNull();
+      const link = details.querySelector(
+        'a[href="https://github.com/QwenLM/qwen-code/pull/17417"]',
+      );
+      expect(link?.getAttribute('title')).toContain('Synced 2 min ago');
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
   it('names the background-only arm exactly once', async () => {
     vi.useFakeTimers();
     const container = document.createElement('div');

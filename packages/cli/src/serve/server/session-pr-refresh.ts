@@ -140,6 +140,8 @@ export interface SessionPrRefreshOptions {
     events?: ReadonlySet<PrTransitionType>;
     /** Per-host subscription when the deprecated channel alias is in effect. */
     eventsForHost?: (host: string) => ReadonlySet<PrTransitionType>;
+    /** Whether this daemon also runs prompt drain (passed to ownership claim). */
+    drainEnabled?: boolean;
     /** The language the listing write persists its summaries in. */
     language?: BoundPromptLanguage;
     log?: (message: string) => void;
@@ -250,7 +252,11 @@ async function recordListedPrStates(
   }
   if (rows.length === 0) return keys;
   const log = prWatch.log ?? (() => {});
-  if (claimPrWatchOwnershipSync(prWatch.watchDir, log).kind === 'blocked') {
+  if (
+    claimPrWatchOwnershipSync(prWatch.watchDir, log, {
+      drainEnabled: prWatch.drainEnabled,
+    }).kind === 'blocked'
+  ) {
     return keys;
   }
   // This advances the same baseline the observation's slow-view guard reads.
@@ -347,8 +353,14 @@ function activityFromWatchState(
   state: PrWatchState,
 ): SessionPrActivity | undefined {
   if (state.detailObservedAt === undefined) return undefined;
+  // Never project historical attention snapshots once the watch itself has
+  // observed the PR merged or closed.
+  if (state.state !== undefined && state.state !== 'open') return undefined;
   return {
     observedAt: state.detailObservedAt,
+    ...(state.commentsObservedAt !== undefined
+      ? { commentsObservedAt: state.commentsObservedAt }
+      : {}),
     ...(state.headSha !== undefined ? { headSha: state.headSha } : {}),
     ...(state.mergeableObserved !== undefined
       ? { mergeable: state.mergeableObserved }
@@ -369,10 +381,15 @@ function activityFromWatchState(
   };
 }
 
-async function activityForBinding(
+interface WatchBindingProjection {
+  state?: SessionPrState;
+  activity?: SessionPrActivity;
+}
+
+async function watchProjectionForBinding(
   url: string,
-  prWatch: PrWatchObservationTickDeps | undefined,
-): Promise<SessionPrActivity | undefined> {
+  prWatch: SessionPrRefreshOptions['prWatch'] | undefined,
+): Promise<WatchBindingProjection | undefined> {
   if (!prWatch) return undefined;
   const identity = prWatchIdentityFromUrl(url);
   if (!identity) return undefined;
@@ -380,9 +397,12 @@ async function activityForBinding(
     prWatchFilePath(prWatch.watchDir, identity),
     async () => {
       const read = readPrWatchStateSync(prWatch.watchDir, identity);
-      return read.kind === 'state'
-        ? activityFromWatchState(read.state)
-        : undefined;
+      if (read.kind !== 'state') return undefined;
+      const activity = activityFromWatchState(read.state);
+      return {
+        ...(read.state.state !== undefined ? { state: read.state.state } : {}),
+        ...(activity ? { activity } : {}),
+      };
     },
   );
 }
@@ -691,30 +711,46 @@ export async function refreshWorkspaceSessionPrStates(
         // would drop a `/files`-spelled binding's state or snapshot
         // otherwise — the state too, so a lookup outage never leaves such
         // a binding's badge stale.
-        const activity = !aoneRepo
-          ? await activityForBinding(entry.url, options.prWatch)
-          : undefined;
+        const watchProjection =
+          !aoneRepo && fetched.state === 'open'
+            ? await watchProjectionForBinding(entry.url, options.prWatch)
+            : undefined;
         states.set(entry.number, {
           ...fetched,
           url: entry.url,
-          ...(activity ? { activity } : {}),
+          ...(watchProjection?.activity
+            ? { activity: watchProjection.activity }
+            : {}),
         });
       } else if (entry.merged && (convergeMerged || isForeign(entry.url))) {
         // No lookup will ever snapshot this merged binding; an empty
         // snapshot (renders as none) retires it from the sweep. Open ones
         // stay pending for their state anyway.
         states.set(entry.number, { url: entry.url, issues: [] });
-      } else if (!entry.merged && !aoneRepo) {
+      } else if (fetched === undefined && !entry.merged && !aoneRepo) {
         // Foreign-repo or beyond-limit GitHub PRs can still be observed by
         // `gh pr view` in the watch tick even when absent from `gh pr list`.
-        const activity = await activityForBinding(entry.url, options.prWatch);
-        if (activity) {
-          const existing = states.get(entry.number);
-          states.set(entry.number, {
-            ...(existing ?? { url: entry.url }),
-            url: entry.url,
-            activity,
-          });
+        // Guarded by `fetched === undefined` so a same-numbered PR from this
+        // workspace's repo is never overwritten or inherited onto a foreign
+        // binding.
+        const watchProjection = await watchProjectionForBinding(
+          entry.url,
+          options.prWatch,
+        );
+        if (watchProjection) {
+          if (watchProjection.state && watchProjection.state !== 'open') {
+            // Propagate merged/closed from the watch snapshot so foreign or
+            // beyond-limit PRs retire instead of projecting frozen activity.
+            states.set(entry.number, {
+              url: entry.url,
+              state: watchProjection.state,
+            });
+          } else if (watchProjection.activity) {
+            states.set(entry.number, {
+              url: entry.url,
+              activity: watchProjection.activity,
+            });
+          }
         }
       }
     }
@@ -886,13 +922,14 @@ export function startSessionPrRefreshTimer(deps: {
       // the state refresh so the observation gets the tick-start deadline
       // window even when the refresh is slow: a refresh that outruns half the
       // interval would otherwise leave the observation no time and starve
-      // every workspace's views. Enablement is deps presence: the daemon
-      // builds no deps when the operator subscribes no event, so this block
-      // is then inert — no gh pr view, no watch-file write, no ownership
-      // claim — and the refresh below is unchanged. The workspace order
-      // rotates per tick so a persistent deadline overrun starves no
-      // workspace; the untrusted primary is included for views only (its env
-      // resolver runs no gh in the checkout).
+      // every workspace's views. UI observation runs whenever `getPrWatchDeps`
+      // provides deps (including when no prompt transition events are
+      // subscribed, in which case `drainEnabled` is false so a drain-enabled
+      // daemon sharing HOME can preempt ownership and no transitions are
+      // recorded or delivered). The workspace order rotates per tick so a
+      // persistent deadline overrun starves no workspace; the untrusted
+      // primary is included for views only (its env resolver runs no gh in
+      // the checkout).
       if (deps.observationEnabled !== false) {
         const watchDeps = deps.getPrWatchDeps?.();
         if (watchDeps) {
@@ -901,6 +938,9 @@ export function startSessionPrRefreshTimer(deps: {
             watchDir: watchDeps.watchDir,
             locks: watchDeps.locks,
             allowedHosts: watchDeps.allowedHosts,
+            ...(watchDeps.drainEnabled !== undefined
+              ? { drainEnabled: watchDeps.drainEnabled }
+              : {}),
             eventsForHost: watchDeps.eventsForHost,
             ...(watchDeps.language ? { language: watchDeps.language } : {}),
             // Without this the seam's `log` is a declared-and-read field with
@@ -1065,9 +1105,10 @@ export function startSessionPrRefreshTimer(deps: {
      * fire for a workspace the tick still sees.
      */
     async drainNow(workspaceCwd: string, sessionId?: string): Promise<void> {
-      // Same gate as the tick: enablement is deps presence, so with no
-      // subscription the watch is inert and a resume must not deliver from
-      // watch files a previous owner left behind.
+      // Prompt drain stays gated by explicit subscription (`getPrDrainDeps`
+      // returns undefined when `drainEnabled` is false), so with no
+      // subscription a resume never delivers from watch files a previous
+      // owner left behind.
       if (deps.observationEnabled === false) return;
       const drainDeps = deps.getPrDrainDeps?.();
       if (!drainDeps) return;

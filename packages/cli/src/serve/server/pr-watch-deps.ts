@@ -239,6 +239,7 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     watchDir,
     locks,
     allowedHosts,
+    drainEnabled: sources.subscription.anyEvents,
     eventsForHost: sources.subscription.eventsForHost,
     viewCommentActivity: fetchGitHubPullRequestCommentActivity,
     ...(sources.language ? { language: sources.language } : {}),

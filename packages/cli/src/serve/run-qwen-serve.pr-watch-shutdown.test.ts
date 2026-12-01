@@ -196,11 +196,62 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
       () => {
         const watchDeps = timerOptions?.getPrWatchDeps?.();
         expect(watchDeps).toBeDefined();
+        expect(watchDeps?.drainEnabled).toBe(false);
         expect(watchDeps?.eventsForHost?.('github.com')?.size ?? 0).toBe(0);
         expect(timerOptions?.getPrDrainDeps?.()).toBeUndefined();
       },
       { timeout: 15_000 },
     );
+  });
+
+  it('does not log a missing-timer warning when refresh is disabled and nothing is subscribed (R1-4)', async () => {
+    vi.unstubAllEnvs();
+    vi.stubEnv('QWEN_SESSION_PR_REFRESH_MINUTES', '0');
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-pr-watch-zero-')),
+    );
+    const workspace = path.join(tmpDir, 'project');
+    fs.mkdirSync(workspace);
+    const warnLines: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk) => {
+        warnLines.push(String(chunk));
+        return true;
+      });
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(
+      () => bridge() as ReturnType<typeof acpBridge.createAcpSessionBridge>,
+    );
+    try {
+      handle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace,
+          maxSessions: 1,
+          token: 'secret-token',
+          serveWebShell: false,
+        },
+        {
+          resolveOnListen: true,
+          deferRuntimeUntilFirstHealth: true,
+          runtimeStartupTimeoutMs: 0,
+        },
+      );
+      await fetch(`${handle.url}/health`, {
+        headers: { authorization: 'Bearer secret-token' },
+      });
+      await expect(handle.runtimeReady).resolves.toBeUndefined();
+      await new Promise((r) => setTimeout(r, 150));
+      expect(
+        warnLines.some((line) =>
+          line.includes('an effective subscription exists'),
+        ),
+      ).toBe(false);
+    } finally {
+      stderrSpy.mockRestore();
+    }
   });
 
   it('carries the boot language into both watch seams', async () => {

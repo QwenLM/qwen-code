@@ -1068,6 +1068,7 @@ describe('observeWorkspacePrBindings', () => {
     if (first.kind === 'state') {
       expect(first.state).toMatchObject({
         detailObservedAt: T0,
+        commentsObservedAt: T0,
         checks: 'failing',
         failingChecks: ['CI / unit'],
         reviewDecision: 'changes_requested',
@@ -1089,6 +1090,7 @@ describe('observeWorkspacePrBindings', () => {
     if (failedRead.kind === 'state') {
       expect(failedRead.state.latestComment?.id).toBe('PRRC_1');
       expect(failedRead.state.detailObservedAt).toBe(T1);
+      expect(failedRead.state.commentsObservedAt).toBe(T0);
     }
 
     await observeWorkspacePrBindings(
@@ -1102,6 +1104,7 @@ describe('observeWorkspacePrBindings', () => {
     expect(emptyRead.kind).toBe('state');
     if (emptyRead.kind === 'state') {
       expect(emptyRead.state.latestComment).toBeUndefined();
+      expect(emptyRead.state.commentsObservedAt).toBe(T2);
     }
     expect(comments).toHaveBeenCalledTimes(3);
   });

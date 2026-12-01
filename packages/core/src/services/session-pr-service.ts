@@ -35,6 +35,8 @@ export type SessionPrReviewDecision =
 
 export interface SessionPrActivity {
   observedAt: string;
+  /** Last successful comment-activity query; absent when never read or failing. */
+  commentsObservedAt?: string;
   headSha?: string;
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   checks?: 'none' | 'passing' | 'failing' | 'pending';
@@ -196,6 +198,8 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
   const v = value as Record<string, unknown>;
   return (
     isValidTimestamp(v['observedAt']) &&
+    (v['commentsObservedAt'] === undefined ||
+      isValidTimestamp(v['commentsObservedAt'])) &&
     (v['headSha'] === undefined ||
       (typeof v['headSha'] === 'string' &&
         /^[0-9a-f]{7,64}$/i.test(v['headSha']))) &&
@@ -963,6 +967,7 @@ function sameActivity(
     left.latestComment?.author === right.latestComment?.author;
   return (
     left.observedAt === right.observedAt &&
+    left.commentsObservedAt === right.commentsObservedAt &&
     left.headSha === right.headSha &&
     left.mergeable === right.mergeable &&
     left.checks === right.checks &&

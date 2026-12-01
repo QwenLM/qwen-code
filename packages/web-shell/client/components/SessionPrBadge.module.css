@@ -87,6 +87,8 @@
 .attentionGroup {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+  overflow: visible;
   gap: 3px;
   margin-inline-start: 2px;
   padding-inline-start: 4px;
@@ -97,10 +99,19 @@
 .attentionItem {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
+  overflow: visible;
   gap: 1px;
   font-size: 10px;
   font-weight: 600;
   line-height: 1;
+}
+
+.attentionGroup .attentionItem svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  color: currentColor;
 }
 
 .sessionPrBadgeCompact .attentionGroup {
@@ -109,9 +120,10 @@
   padding-inline-start: 3px;
 }
 
-.sessionPrBadgeCompact svg {
+.sessionPrBadgeCompact .attentionGroup .attentionItem svg {
   width: 11px;
   height: 11px;
+  flex: 0 0 11px;
 }
 
 .attentionDanger {

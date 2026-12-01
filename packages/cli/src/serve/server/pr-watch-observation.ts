@@ -163,10 +163,9 @@ export function detectPrTransitions(
   observation: PrWatchObservation,
   detectedAt: string,
   /**
-   * The subscribed transition types. Absent means every type, which is what
-   * the direct unit tests and any caller without a subscription want;
-   * production always passes a non-empty set, because an empty one means the
-   * watch is off and no observation runs at all.
+   * The subscribed transition types. Absent means every type (used by direct
+   * unit tests); production passes the operator's effective set (which may be
+   * empty when only UI badge observation is running and prompt delivery is off).
    *
    * The filter lives here rather than at the two call sites (the view path
    * and the listing write) so the two producers cannot drift apart.
@@ -336,6 +335,11 @@ export function detectPrTransitions(
       : {}),
     observedAt: detectedAt,
     detailObservedAt: detectedAt,
+    ...(observation.latestComment !== undefined
+      ? { commentsObservedAt: detectedAt }
+      : previous?.commentsObservedAt !== undefined
+        ? { commentsObservedAt: previous.commentsObservedAt }
+        : {}),
     state: observation.state,
     ...(observation.title !== undefined ? { title: observation.title } : {}),
     headSha: observation.headSha,
@@ -412,15 +416,16 @@ export interface PrWatchObservationDeps {
   /** Normalised allowed hosts (see {@link normalizeWatchHost}). */
   allowedHosts: ReadonlySet<string>;
   /**
-   * The subscribed transition types (master §6). Absent records every type,
-   * which is what the direct sweep tests want; the daemon always passes the
-   * operator's non-empty set, since an empty one means no observation runs.
+   * The subscribed transition types (master §6). Absent records every type
+   * (direct sweep tests); production passes the operator's effective set,
+   * including an empty set when only UI badge observation runs without prompt
+   * delivery.
    */
   events?: ReadonlySet<PrTransitionType>;
   /**
    * The operator's subscription per watch host, when the deprecated channel
-   * alias is in effect. Takes precedence over {@link events}; a host it does
-   * not cover subscribes nothing, so its PRs cost no view at all.
+   * alias is in effect. Takes precedence over {@link events}; a host with an
+   * empty set is still observed for UI badges while recording no transitions.
    */
   eventsForHost?: (host: string) => ReadonlySet<PrTransitionType>;
   /**
@@ -726,6 +731,12 @@ export interface PrWatchObservationTickDeps {
   watchDir: string;
   locks: PathMutexRegistry;
   allowedHosts: ReadonlySet<string>;
+  /**
+   * Whether this daemon also runs prompt drain (default `true`). Passed to
+   * ownership claim so an observation-only daemon (`false`) can be preempted
+   * by a drain-enabled daemon sharing the same HOME.
+   */
+  drainEnabled?: boolean;
   /** Per-host subscription; see {@link PrWatchObservationDeps.eventsForHost}. */
   eventsForHost?: (host: string) => ReadonlySet<PrTransitionType>;
   viewPullRequest?: typeof fetchGitHubPullRequestView;
@@ -776,7 +787,9 @@ export async function runPrWatchObservationTick(
 ): Promise<{ claimed: boolean; observed: number }> {
   const log = deps.log ?? (() => {});
   const now = deps.now ?? Date.now;
-  const claim = claimPrWatchOwnershipSync(deps.watchDir, log);
+  const claim = claimPrWatchOwnershipSync(deps.watchDir, log, {
+    drainEnabled: deps.drainEnabled,
+  });
   if (claim.kind === 'blocked') {
     // A non-owner views, writes, drains and deletes nothing.
     return { claimed: false, observed: 0 };

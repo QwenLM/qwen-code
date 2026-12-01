@@ -2400,8 +2400,14 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrChangesRequested': 'مطلوب تعديلات',
   'sidebar.sessionPrReviewRequired': 'مطلوب مراجعة',
   'sidebar.sessionPrNewComment': 'تعليق جديد',
+  'sidebar.sessionPrNewCommentAt': (v) => `تعليق جديد · ${v?.['time'] ?? ''}`,
   'sidebar.sessionPrNewCommentBy': (v) =>
     `تعليق جديد من @${v?.['author'] ?? ''}`,
+  'sidebar.sessionPrNewCommentByAt': (v) =>
+    `تعليق جديد من @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrCommentsUnavailable': 'التعليقات غير متاحة',
+  'sidebar.sessionPrCommentsSyncedAt': (v) =>
+    `مزامنة التعليقات ${v?.['time'] ?? ''}`,
   'sidebar.sessionPrRemoteUpdate': 'تم تحديث الإيداعات البعيدة',
   'sidebar.sessionPrRemoteUpdateSha': (v) =>
     `الإيداع البعيد ${v?.['sha'] ?? ''}`,

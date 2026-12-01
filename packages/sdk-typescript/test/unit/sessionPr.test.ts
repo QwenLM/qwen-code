@@ -79,11 +79,13 @@ describe('isDaemonSessionPrInfo', () => {
   it('accepts activity snapshots and rejects malformed activity', () => {
     const activity = {
       observedAt: '2026-12-01T10:00:00Z',
+      commentsObservedAt: '2026-12-01T10:00:00Z',
       headSha: 'a'.repeat(40),
       mergeable: 'conflicting' as const,
       checks: 'failing' as const,
       reviewDecision: 'changes_requested' as const,
       failingChecks: ['CI / unit'],
+      failingChecksTotal: 8,
       latestComment: {
         id: 'PRRC_1',
         createdAt: '2026-12-01T09:59:00Z',
@@ -91,6 +93,12 @@ describe('isDaemonSessionPrInfo', () => {
       },
     };
     expect(isDaemonSessionPrInfo({ ...valid, activity })).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, commentsObservedAt: 'not-a-date' },
+      }),
+    ).toBe(false);
     expect(
       isDaemonSessionPrInfo({
         ...valid,

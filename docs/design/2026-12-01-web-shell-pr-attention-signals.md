@@ -33,35 +33,40 @@ Two existing data paths partially overlap this need. The session PR refresh pers
 
 ### 1. Separate current observation from transition delivery
 
-Observation runs whenever the session PR refresh timer runs and bound GitHub PRs exist. The existing host allowlist, per-workspace view cap, rotating window, cross-workspace deduplication, watch ownership claim, deadline, and failure isolation still apply. `QWEN_SESSION_PR_REFRESH_MINUTES=0` disables both observation and lifecycle refresh as before.
+Observation runs whenever the session PR refresh timer runs and bound GitHub PRs exist. The existing host allowlist, per-workspace view cap, rotating window, cross-workspace deduplication, deadline, and failure isolation still apply. `QWEN_SESSION_PR_REFRESH_MINUTES=0` disables both observation and lifecycle refresh as before.
 
-Prompt delivery remains independently gated by `serve.sessionPrWatch.events` or the deprecated channel alias. Building observation dependencies with no subscribed events must not enable drain, deliver legacy pending entries, wake sessions, or synthesize transitions. The former `events.size === 0` shortcuts in view selection and listing records are removed for observation; the empty event set is still passed to transition detection so it records no prompt transitions.
+Prompt delivery remains independently gated by `serve.sessionPrWatch.events` or the deprecated channel alias. Building observation dependencies with no subscribed events must not enable drain, deliver legacy pending entries, wake sessions, or synthesize transitions. To prevent an unconfigured daemon sharing `HOME` from blocking a configured daemon, the user-global `owner.pid` record carries `drainEnabled?: boolean` (default `true` for legacy records): a live `drainEnabled: false` observation-only owner can be preempted by a `drainEnabled: true` daemon, while `drainEnabled: true` owners remain mutually exclusive. The former `events.size === 0` shortcuts in view selection and listing records are removed for observation; the empty event set is still passed to transition detection so it records no prompt transitions.
 
 ### 2. Extend the per-PR observation snapshot
 
 The existing PR watch state keeps its transition fields and gains UI-safe observation data:
 
 - `detailObservedAt`: the last successful full-detail view, distinct from the slim lifecycle listing's `observedAt`.
+- `commentsObservedAt`: the last successful comment-activity query, preserved on comment-read failure so "no comments", "never read", and "read failing" stay distinct.
 - `mergeableObserved`: the latest raw interpretation, including `unknown`. The existing preserved `mergeable` remains the edge-detection baseline and is not used to present a fresh value for a new head whose mergeability is still `UNKNOWN`.
-- `latestComment`: a bounded latest-activity summary or an explicit empty result. A failed comment read preserves the previous summary; a successful read with no visible comments clears it.
+- `failingChecks` (capped at 5 sanitized names) and `failingChecksTotal` (total distinct failures when greater than the capped list).
+- `reviewDecision`: `approved`, `changes_requested`, or `review_required`.
+- `latestComment`: the latest visible comment summary (`id`, `createdAt`, optional `author`). A failed comment read preserves the previous summary and its `commentsObservedAt`; a successful read advances `commentsObservedAt` and clears `latestComment` when no visible comment exists.
 
-The existing full-detail view supplies head SHA, CI state, failing-check names, and mergeability. A GitHub GraphQL comment query covers conversation comments, submitted review bodies, and inline comments belonging to submitted reviews. It selects GraphQL node ID, creation time, and optional author only. Pending reviews, empty review-only approvals, edits, and deleted-comment timestamps do not create new-comment activity. Among visible items, `(createdAt, nodeId)` chooses the current latest item deterministically.
+The existing full-detail view supplies head SHA, CI state, failing-check names/total, review decision, and mergeability. A bounded GitHub GraphQL comment query (`comments(last: 1)`, `reviews(last: 20)`, nested `comments(last: 10)` — at most ~221 nodes) covers conversation comments, submitted review bodies, and inline comments belonging to submitted reviews. Review `body` is checked in memory solely to ignore empty review-only approvals and is never returned or persisted. Pending reviews, empty approvals, edits, and deleted-comment timestamps do not create new-comment activity. Among visible items, `(createdAt, nodeId)` chooses the current latest item deterministically.
 
-Comment-query failure does not discard a successful CI/conflict/head observation. It preserves the previous comment summary with its own creation time and logs the failure; the badge never interprets missing or unsupported data as zero activity.
+Comment-query failure does not discard a successful CI/conflict/review/head observation. It preserves the previous comment summary and `commentsObservedAt` and logs the failure; the client surfaces stale/unavailable comment status instead of treating missing data as zero activity.
 
 ### 3. Project a read-only activity snapshot into each binding
 
 Invalid or rehydrated session PR sidecars continue to accept legacy entries unchanged. A valid entry may gain an optional `activity` object containing:
 
 - `observedAt`
+- optional `commentsObservedAt`
 - `headSha`
 - `mergeable` (`mergeable`, `conflicting`, or `unknown`)
 - `checks` (`none`, `passing`, `failing`, or `pending`)
-- bounded `failingChecks` (at most 5 names)
+- bounded `failingChecks` (at most 5 sanitized names)
+- optional `failingChecksTotal` (distinct total when exceeding the 5-name list)
 - optional `reviewDecision` (`approved`, `changes_requested`, or `review_required`)
 - optional `latestComment { id, createdAt, author? }`
 
-The existing session refresh copies a successfully stored full-detail watch snapshot into matching session bindings. Binding URL validation remains mandatory; a watch entry never changes a binding URL or targets a different repository. Slim-only refreshes preserve prior activity and never advance `activity.observedAt`. Merged and closed badges do not display attention signals from historical activity.
+The existing session refresh copies a successfully stored full-detail watch snapshot into matching open session bindings (and propagates `merged`/`closed` observed by the watch for foreign or beyond-limit PRs while omitting `activity`). Binding URL validation remains mandatory; a watch entry never changes a binding URL or targets a different repository, and a foreign PR never inherits a same-numbered workspace PR's lifecycle state. Slim-only refreshes preserve prior activity and never advance `activity.observedAt`. Merged and closed badges do not display attention signals from historical activity.
 
 `updateSessionPrStates` preserves activity when no new snapshot is supplied and updates it only for the same canonical PR. A failed provider read therefore retains the last known observation and its original timestamp instead of turning it green. Existing cache invalidation and `markSessionCatalogChanged()` cover activity changes too.
 
@@ -69,25 +74,25 @@ SDK, ACP bridge, host, session-list merge, and runtime guards mirror the optiona
 
 ### 4. Keep acknowledgement client-local
 
-The Web Shell stores an acknowledgement baseline in local storage, keyed by daemon identity when available, session ID, and canonical binding URL. The value contains the last acknowledged head SHA and latest-comment identity/time. It never contains CI or mergeability facts.
+The Web Shell stores an acknowledgement baseline in local storage, keyed by `sessionId` and canonical binding URL (with PR subpaths such as `/files`, `.diff`, and `.patch` stripped), cached in memory per ack version so renders do not re-parse storage. The value contains the last acknowledged head SHA, latest-comment identity/time, and whether a comment baseline has succeeded. It never contains CI or mergeability facts.
 
-On first sight of an activity snapshot, the current head and latest comment initialize the baseline silently; historical head states and comment backlog do not produce alerts. A later different head produces `remote update`. A later `(createdAt, id)` comment produces `new comment`; deleting a newer comment cannot move the baseline backwards. Opening the PR acknowledges the currently displayed head and latest comment. A new push does not implicitly mark the head as synchronized: the badge means “unacknowledged remote change,” not “pull required.”
+On first sight of an activity snapshot, the current head and latest comment initialize the baseline silently; historical head states and comment backlog do not produce alerts. If the first observation had no successful comment read (`commentsObservedAt` absent), a subsequent recovery back-fills any pre-existing comment (`createdAt <= baseline time`) silently while alerting on genuinely newer comments. A later different head produces `remote update`. A later `(createdAt, id)` comment produces `new comment`; deleting a newer comment cannot move the baseline backwards. Opening the PR acknowledges the currently displayed head and latest comment. A new push does not implicitly mark the head as synchronized: the badge means “unacknowledged remote change,” not “pull required.”
 
 Storage read/write failures (including `QuotaExceededError` where `getItem` still returns `null`) switch that browser tab to an in-memory fallback so acknowledgements stay functional and never block rendering. Because the initial baseline is recorded in a post-paint effect on the first `activity` snapshot observed for a session/PR, if a session initially renders with no `activity` and the daemon's first full observation arrives while the page is open, any comment present in that first observation is intentionally absorbed into the initial baseline rather than triggering a first-load backlog alert. Acknowledgement is intentionally local to the Web Shell browser profile and does not synchronize across devices. No metadata write API is added, so clients cannot spoof daemon-derived observations.
 
 ### 5. Render compact attention signals
 
-`SessionPrBadge` receives the session ID and renders the existing PR number/lifecycle icon plus only actionable signals:
+`SessionPrBadge` receives the session ID and renders the existing PR number/lifecycle icon plus shared `<PrAttentionSignals>` indicators for actionable states only:
 
 - conflict: visible danger icon and accessible label;
-- CI failure: visible danger icon, failure count, and failing-check names in the native details;
+- CI failure: visible danger icon, exact failure count (`failingChecksTotal` when truncated), and failing-check names (+ omitted count) in the native details;
 - review decision: visible green check for `approved` and warning icon for `changes_requested` (`review_required` stays in the native details rather than adding badge clutter);
-- new comment: visible message icon and latest author/time in the details;
+- new comment: visible message icon and latest author plus localized relative comment time in the details;
 - remote update: visible commit/update icon and short head SHA in the details.
 
-The anchor details also include the last full observation time. No signal is rendered for `unknown` mergeability, passing/pending CI, a missing activity snapshot, or merged/closed PRs. PR number and lifecycle icon remain visible on touch layouts; attention is not tooltip-only. Native `title` details avoid introducing a new portal or popover primitive into dense rows.
+The anchor details also include the localized relative full observation time, and surface comment staleness/unavailability when `commentsObservedAt` is absent or older than `observedAt`. No signal is rendered for `unknown` mergeability, passing/pending CI, a missing activity snapshot, or merged/closed PRs. PR number and lifecycle icon remain visible on touch layouts; compact mode shrinks only `.attentionItem svg` while keeping the lifecycle icon at 12px. Native `title` details avoid introducing a new portal or popover primitive into dense rows.
 
-Component tests cover legacy badges, every signal, first-sight baselining, acknowledgement, subsequent activity, comment deletion ordering, merged/closed suppression, and malicious URLs. Session Details reuses the same badge rather than maintaining a second projection.
+Component tests cover legacy badges, every signal, first-sight baselining, acknowledgement, subsequent activity, comment deletion ordering, merged and closed suppression, and malicious URLs. `SessionDetailsTooltip` renders the shared `<PrAttentionSignals>` and `describePrAttention` summary on each bound PR row and acknowledges on open.
 
 ## Implementation Order
 

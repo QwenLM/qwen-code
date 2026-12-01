@@ -18,6 +18,8 @@ interface PrAttentionAck {
   headSha?: string;
   commentId?: string;
   commentCreatedAt?: string;
+  /** False when the initial baseline saw an activity whose comment query failed. */
+  commentBaselined?: boolean;
   updatedAt: number;
 }
 
@@ -32,21 +34,43 @@ export interface PrAttentionState {
   hasRemoteUpdate: boolean;
   headSha?: string;
   observedAt?: string;
+  commentsObservedAt?: string;
+  /** True when comment activity has never succeeded or is older than `observedAt`. */
+  commentsStale: boolean;
 }
 
 const listeners = new Set<() => void>();
 let ackVersion = 0;
 let memoryFallbackStore: Record<string, PrAttentionAck> = {};
 let storageBroken = false;
+let cachedStore: Record<string, PrAttentionAck> | null = null;
+let cachedVersion = -1;
 
 function notify(): void {
   ackVersion += 1;
+  if (cachedStore !== null) cachedVersion = ackVersion;
   for (const listener of listeners) listener();
+}
+
+function invalidateCache(): void {
+  cachedStore = null;
+  cachedVersion = -1;
+}
+
+if (typeof globalThis.addEventListener === 'function') {
+  globalThis.addEventListener('storage', (event: Event) => {
+    const key = (event as { key?: string | null }).key;
+    if (key === null || key === undefined || key === STORAGE_KEY) {
+      invalidateCache();
+      notify();
+    }
+  });
 }
 
 export function resetPrAttentionAckForTests(): void {
   memoryFallbackStore = {};
   storageBroken = false;
+  invalidateCache();
   try {
     const storage = globalThis.localStorage;
     if (storage && typeof storage.removeItem === 'function') {
@@ -70,11 +94,7 @@ export function getPrAttentionAckVersion(): number {
 const GITHUB_PR_SUBPATH =
   /^(\/[^/]+\/[^/]+\/pull\/\d+)(?:\/.*|\.(?:diff|patch))?$/i;
 
-export function canonicalPrAckKey(
-  sessionId: string,
-  url: string,
-  scope = '',
-): string {
+export function canonicalPrAckKey(sessionId: string, url: string): string {
   let normalizedUrl = url.trim();
   try {
     const parsed = new URL(normalizedUrl);
@@ -86,25 +106,40 @@ export function canonicalPrAckKey(
   } catch {
     normalizedUrl = normalizedUrl.toLowerCase();
   }
-  return `${scope}|${sessionId}|${normalizedUrl}`;
+  return `${sessionId}|${normalizedUrl}`;
 }
 
 function readStore(): Record<string, PrAttentionAck> {
-  if (storageBroken) return { ...memoryFallbackStore };
+  if (cachedStore !== null && cachedVersion === ackVersion) {
+    return cachedStore;
+  }
+  if (storageBroken) {
+    cachedStore = { ...memoryFallbackStore };
+    cachedVersion = ackVersion;
+    return cachedStore;
+  }
   try {
     const storage = globalThis.localStorage;
     if (!storage || typeof storage.getItem !== 'function') {
-      return { ...memoryFallbackStore };
+      cachedStore = { ...memoryFallbackStore };
+      cachedVersion = ackVersion;
+      return cachedStore;
     }
     const raw = storage.getItem(STORAGE_KEY);
-    if (!raw) return {};
+    if (!raw) {
+      cachedStore = {};
+      cachedVersion = ackVersion;
+      return cachedStore;
+    }
     const parsed = JSON.parse(raw) as unknown;
     if (
       parsed === null ||
       typeof parsed !== 'object' ||
       Array.isArray(parsed)
     ) {
-      return {};
+      cachedStore = {};
+      cachedVersion = ackVersion;
+      return cachedStore;
     }
     const result: Record<string, PrAttentionAck> = {};
     for (const [key, value] of Object.entries(parsed)) {
@@ -124,12 +159,19 @@ function readStore(): Record<string, PrAttentionAck> {
         validCommentAt
           ? { commentId: v['commentId'], commentCreatedAt: validCommentAt }
           : {}),
+        ...(typeof v['commentBaselined'] === 'boolean'
+          ? { commentBaselined: v['commentBaselined'] }
+          : {}),
         updatedAt: typeof v['updatedAt'] === 'number' ? v['updatedAt'] : 0,
       };
     }
-    return result;
+    cachedStore = result;
+    cachedVersion = ackVersion;
+    return cachedStore;
   } catch {
-    return { ...memoryFallbackStore };
+    cachedStore = { ...memoryFallbackStore };
+    cachedVersion = ackVersion;
+    return cachedStore;
   }
 }
 
@@ -144,6 +186,8 @@ function writeStore(store: Record<string, PrAttentionAck>): void {
         )
       : store;
   memoryFallbackStore = { ...bounded };
+  cachedStore = { ...bounded };
+  cachedVersion = ackVersion;
   if (storageBroken) return;
   try {
     const storage = globalThis.localStorage;
@@ -153,6 +197,8 @@ function writeStore(store: Record<string, PrAttentionAck>): void {
     // QuotaExceededError / privacy restrictions may still allow getItem() to
     // return null; switch this tab to the in-memory store so acks persist.
     storageBroken = true;
+    cachedStore = { ...memoryFallbackStore };
+    cachedVersion = ackVersion;
   }
 }
 
@@ -168,28 +214,60 @@ function commentOrder(
   );
 }
 
+function hasCommentObservation(activity: DaemonSessionPrActivity): boolean {
+  return (
+    activity.commentsObservedAt !== undefined ||
+    activity.latestComment !== undefined
+  );
+}
+
 /**
  * First sight of a session/PR activity establishes the acknowledgement baseline
  * silently so historical heads and comment backlogs do not alert on load.
+ * If the first observation lacked `headSha` or a successful comment query,
+ * later snapshots back-fill the missing half silently for pre-existing items.
  */
 export function ensurePrAttentionBaseline(
   sessionId: string | undefined,
   pr: DaemonSessionPrInfo,
-  scope = '',
 ): void {
   if (!sessionId || !pr.activity) return;
   if (pr.state === 'merged' || pr.state === 'closed') return;
-  const key = canonicalPrAckKey(sessionId, pr.url, scope);
-  const store = readStore();
+  const key = canonicalPrAckKey(sessionId, pr.url);
+  const store = { ...readStore() };
   const existing = store[key];
   if (existing) {
+    let next: PrAttentionAck = existing;
+    let changed = false;
     if (existing.headSha === undefined && pr.activity.headSha !== undefined) {
-      store[key] = {
-        ...existing,
+      next = {
+        ...next,
         headSha: pr.activity.headSha,
         updatedAt: Date.now(),
       };
+      changed = true;
+    }
+    if (
+      existing.commentBaselined === false &&
+      hasCommentObservation(pr.activity)
+    ) {
+      const latest = pr.activity.latestComment;
+      const isBacklog =
+        latest !== undefined &&
+        Date.parse(latest.createdAt) <= existing.updatedAt;
+      next = {
+        ...next,
+        ...(isBacklog && latest
+          ? { commentId: latest.id, commentCreatedAt: latest.createdAt }
+          : {}),
+        commentBaselined: true,
+      };
+      changed = true;
+    }
+    if (changed) {
+      store[key] = next;
       writeStore(store);
+      notify();
     }
     return;
   }
@@ -218,6 +296,8 @@ function buildAck(
       commentCreatedAt = activity.latestComment.createdAt;
     }
   }
+  const commentBaselined =
+    previous?.commentBaselined === true || hasCommentObservation(activity);
   return {
     ...(activity.headSha
       ? { headSha: activity.headSha }
@@ -226,6 +306,7 @@ function buildAck(
         : {}),
     ...(commentId ? { commentId } : {}),
     ...(commentCreatedAt ? { commentCreatedAt } : {}),
+    commentBaselined,
     updatedAt: Date.now(),
   };
 }
@@ -233,11 +314,10 @@ function buildAck(
 export function acknowledgePrAttention(
   sessionId: string | undefined,
   pr: DaemonSessionPrInfo,
-  scope = '',
 ): void {
   if (!sessionId || !pr.activity) return;
-  const key = canonicalPrAckKey(sessionId, pr.url, scope);
-  const store = readStore();
+  const key = canonicalPrAckKey(sessionId, pr.url);
+  const store = { ...readStore() };
   store[key] = buildAck(pr.activity, store[key]);
   writeStore(store);
   notify();
@@ -246,7 +326,6 @@ export function acknowledgePrAttention(
 export function derivePrAttention(
   sessionId: string | undefined,
   pr: DaemonSessionPrInfo,
-  scope = '',
 ): PrAttentionState {
   const activity = pr.activity;
   if (!activity || pr.state === 'merged' || pr.state === 'closed') {
@@ -257,10 +336,11 @@ export function derivePrAttention(
       failingChecks: [],
       hasNewComment: false,
       hasRemoteUpdate: false,
+      commentsStale: false,
     };
   }
   const ack = sessionId
-    ? readStore()[canonicalPrAckKey(sessionId, pr.url, scope)]
+    ? readStore()[canonicalPrAckKey(sessionId, pr.url)]
     : undefined;
   const hasRemoteUpdate = Boolean(
     sessionId &&
@@ -270,24 +350,32 @@ export function derivePrAttention(
       ack.headSha !== activity.headSha,
   );
   const latestComment = activity.latestComment;
-  const hasNewComment = Boolean(
+  // When the first observation's comment query failed (`commentBaselined === false`),
+  // only comments created strictly after the user's first view alert; older
+  // comments are backlog and are absorbed when ensurePrAttentionBaseline runs.
+  const commentIsNew = Boolean(
     sessionId &&
       ack &&
       latestComment &&
-      (!ack.commentCreatedAt ||
-        !ack.commentId ||
-        commentOrder(
-          latestComment.createdAt,
-          latestComment.id,
-          ack.commentCreatedAt,
-          ack.commentId,
-        ) > 0),
+      (ack.commentBaselined === false
+        ? Date.parse(latestComment.createdAt) > ack.updatedAt
+        : !ack.commentCreatedAt ||
+          !ack.commentId ||
+          commentOrder(
+            latestComment.createdAt,
+            latestComment.id,
+            ack.commentCreatedAt,
+            ack.commentId,
+          ) > 0),
   );
   const failingChecks = activity.failingChecks ?? [];
   const failingChecksCount = Math.max(
     activity.failingChecksTotal ?? 0,
     failingChecks.length,
   );
+  const commentsStale =
+    activity.commentsObservedAt === undefined ||
+    Date.parse(activity.commentsObservedAt) < Date.parse(activity.observedAt);
   return {
     hasConflict: activity.mergeable === 'conflicting',
     hasFailingCi: activity.checks === 'failing',
@@ -296,10 +384,14 @@ export function derivePrAttention(
     ...(activity.reviewDecision
       ? { reviewDecision: activity.reviewDecision }
       : {}),
-    hasNewComment,
+    hasNewComment: commentIsNew,
     ...(latestComment ? { latestComment } : {}),
     hasRemoteUpdate,
     ...(activity.headSha ? { headSha: activity.headSha } : {}),
     observedAt: activity.observedAt,
+    ...(activity.commentsObservedAt
+      ? { commentsObservedAt: activity.commentsObservedAt }
+      : {}),
+    commentsStale,
   };
 }

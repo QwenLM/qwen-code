@@ -1002,16 +1002,20 @@ export async function fetchGitHubPullRequestFiles(
 
 // ── Latest PR comment activity ─────────────────────────────
 
+// Bounded window: `comments(last: 1)` is the latest conversation comment, and
+// `reviews(last: 20)` with `comments(last: 10)` covers recent submitted reviews
+// and inline comments (~221 max GraphQL nodes instead of 10,100). `body` is
+// checked for emptiness in memory only and is never returned or persisted.
 const GH_PR_COMMENT_ACTIVITY_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      comments(last: 100) {
+      comments(last: 1) {
         nodes { id createdAt author { login } }
       }
-      reviews(last: 100) {
+      reviews(last: 20) {
         nodes {
           id body state createdAt submittedAt author { login }
-          comments(last: 100) {
+          comments(last: 10) {
             nodes { id createdAt author { login } }
           }
         }
@@ -1131,7 +1135,11 @@ export function parseGhPrCommentActivity(
   return latestComment ? { latestComment } : {};
 }
 
-/** Reads the latest visible PR comment activity without loading comment text. */
+/**
+ * Reads the latest visible PR comment metadata (conversation comment, non-empty
+ * submitted review, or inline review comment). Review `body` is checked for
+ * emptiness in memory only and never returned or persisted.
+ */
 export async function fetchGitHubPullRequestCommentActivity(
   url: string,
   cwd: string,

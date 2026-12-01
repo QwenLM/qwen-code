@@ -17,8 +17,14 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionPrChangesRequested': 'Changes requested',
   'sidebar.sessionPrReviewRequired': 'Review required',
   'sidebar.sessionPrNewComment': 'New comment',
+  'sidebar.sessionPrNewCommentAt': (v) => `New comment · ${v?.['time'] ?? ''}`,
   'sidebar.sessionPrNewCommentBy': (v) =>
     `New comment by @${v?.['author'] ?? ''}`,
+  'sidebar.sessionPrNewCommentByAt': (v) =>
+    `New comment by @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrCommentsUnavailable': 'Comments unavailable',
+  'sidebar.sessionPrCommentsSyncedAt': (v) =>
+    `Comments synced ${v?.['time'] ?? ''}`,
   'sidebar.sessionPrRemoteUpdate': 'Remote commits updated',
   'sidebar.sessionPrRemoteUpdateSha': (v) => `Remote head ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrUpdatedAt': (v) => `Synced ${v?.['time'] ?? ''}`,
@@ -33,7 +39,12 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrChangesRequested': '需要修改',
   'sidebar.sessionPrReviewRequired': '待评审',
   'sidebar.sessionPrNewComment': '有新评论',
+  'sidebar.sessionPrNewCommentAt': (v) => `有新评论 · ${v?.['time'] ?? ''}`,
   'sidebar.sessionPrNewCommentBy': (v) => `新评论（@${v?.['author'] ?? ''}）`,
+  'sidebar.sessionPrNewCommentByAt': (v) =>
+    `新评论（@${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}）`,
+  'sidebar.sessionPrCommentsUnavailable': '评论状态暂不可用',
+  'sidebar.sessionPrCommentsSyncedAt': (v) => `评论同步于 ${v?.['time'] ?? ''}`,
   'sidebar.sessionPrRemoteUpdate': '远端有新提交',
   'sidebar.sessionPrRemoteUpdateSha': (v) => `远端提交 ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrUpdatedAt': (v) => `同步于 ${v?.['time'] ?? ''}`,
@@ -48,8 +59,15 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.sessionPrChangesRequested': 'Требуются правки',
   'sidebar.sessionPrReviewRequired': 'Требуется ревью',
   'sidebar.sessionPrNewComment': 'Новый комментарий',
+  'sidebar.sessionPrNewCommentAt': (v) =>
+    `Новый комментарий · ${v?.['time'] ?? ''}`,
   'sidebar.sessionPrNewCommentBy': (v) =>
     `Новый комментарий от @${v?.['author'] ?? ''}`,
+  'sidebar.sessionPrNewCommentByAt': (v) =>
+    `Новый комментарий от @${v?.['author'] ?? ''} · ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrCommentsUnavailable': 'Комментарии недоступны',
+  'sidebar.sessionPrCommentsSyncedAt': (v) =>
+    `Комментарии обновлены ${v?.['time'] ?? ''}`,
   'sidebar.sessionPrRemoteUpdate': 'Удалённые коммиты обновлены',
   'sidebar.sessionPrRemoteUpdateSha': (v) =>
     `Удалённый head ${v?.['sha'] ?? ''}`,

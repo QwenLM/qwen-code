@@ -156,6 +156,7 @@ describe('prAttention', () => {
       const base = pr({
         activity: {
           observedAt: '2026-12-01T10:00:00Z',
+          commentsObservedAt: '2026-12-01T10:00:00Z',
           headSha: 'a'.repeat(40),
           checks: 'passing',
         },
@@ -165,6 +166,7 @@ describe('prAttention', () => {
       const updated = pr({
         activity: {
           observedAt: '2026-12-01T10:05:00Z',
+          commentsObservedAt: '2026-12-01T10:05:00Z',
           headSha: 'b'.repeat(40),
           checks: 'passing',
           latestComment: {
@@ -180,6 +182,114 @@ describe('prAttention', () => {
       acknowledgePrAttention('s1', updated);
       expect(derivePrAttention('s1', updated).hasRemoteUpdate).toBe(false);
       expect(derivePrAttention('s1', updated).hasNewComment).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('back-fills pre-existing comments silently after an initial comment-read failure while alerting on genuinely newer comments (R1-6 & R1-16)', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+    try {
+      const initialFailedComments = pr({
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      ensurePrAttentionBaseline('s1', initialFailedComments);
+      expect(derivePrAttention('s1', initialFailedComments).commentsStale).toBe(
+        true,
+      );
+
+      // Recovery returns an older comment from last week -> must NOT alert.
+      const recoveredBacklog = pr({
+        activity: {
+          observedAt: '2026-12-01T10:05:00Z',
+          commentsObservedAt: '2026-12-01T10:05:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+          latestComment: {
+            id: 'IC_old',
+            createdAt: '2026-11-25T08:00:00Z',
+            author: 'alice',
+          },
+        },
+      });
+      expect(derivePrAttention('s1', recoveredBacklog).hasNewComment).toBe(
+        false,
+      );
+      expect(derivePrAttention('s1', recoveredBacklog).commentsStale).toBe(
+        false,
+      );
+      ensurePrAttentionBaseline('s1', recoveredBacklog);
+      expect(derivePrAttention('s1', recoveredBacklog).hasNewComment).toBe(
+        false,
+      );
+
+      // A genuinely newer comment after the first view MUST alert.
+      const genuinelyNew = pr({
+        activity: {
+          observedAt: '2026-12-01T10:10:00Z',
+          commentsObservedAt: '2026-12-01T10:10:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+          latestComment: {
+            id: 'IC_new',
+            createdAt: '2026-12-01T10:09:00Z',
+            author: 'bob',
+          },
+        },
+      });
+      expect(derivePrAttention('s1', genuinelyNew).hasNewComment).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caches parsed localStorage across renders of the same ack version (R1-15)', () => {
+    const backing = new Map<string, string>();
+    const fakeStorage = {
+      getItem: vi.fn((k: string) => backing.get(k) ?? null),
+      setItem: vi.fn((k: string, v: string) => {
+        backing.set(k, v);
+      }),
+      removeItem: vi.fn((k: string) => {
+        backing.delete(k);
+      }),
+    };
+    vi.stubGlobal('localStorage', fakeStorage);
+    try {
+      resetPrAttentionAckForTests();
+      fakeStorage.getItem.mockClear();
+      const base = pr({
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          commentsObservedAt: '2026-12-01T10:00:00Z',
+          headSha: 'a'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      ensurePrAttentionBaseline('s1', base);
+      const updated = pr({
+        activity: {
+          observedAt: '2026-12-01T10:05:00Z',
+          commentsObservedAt: '2026-12-01T10:05:00Z',
+          headSha: 'b'.repeat(40),
+          checks: 'passing',
+        },
+      });
+      fakeStorage.getItem.mockClear();
+      for (let i = 0; i < 50; i++) {
+        expect(derivePrAttention('s1', updated).hasRemoteUpdate).toBe(true);
+      }
+      expect(fakeStorage.getItem).toHaveBeenCalledTimes(0);
+
+      acknowledgePrAttention('s1', updated);
+      expect(derivePrAttention('s1', updated).hasRemoteUpdate).toBe(false);
+      // Writing locally keeps the in-memory cache hot across ackVersion bumps.
+      expect(fakeStorage.getItem).toHaveBeenCalledTimes(0);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -207,23 +317,28 @@ describe('prAttention', () => {
     expect(state.failingChecksCount).toBe(8);
   });
 
-  it('suppresses attention on merged and closed PRs', () => {
-    const merged = pr({
-      state: 'merged',
-      activity: {
-        observedAt: '2026-12-01T10:00:00Z',
-        mergeable: 'conflicting',
-        checks: 'failing',
-        reviewDecision: 'changes_requested',
-      },
-    });
-    expect(derivePrAttention('s1', merged)).toEqual({
-      hasConflict: false,
-      hasFailingCi: false,
-      failingChecksCount: 0,
-      failingChecks: [],
-      hasNewComment: false,
-      hasRemoteUpdate: false,
-    });
-  });
+  it.each(['merged', 'closed'] as const)(
+    'suppresses attention on %s PRs (R1-10)',
+    (terminalState) => {
+      const terminal = pr({
+        state: terminalState,
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          commentsObservedAt: '2026-12-01T10:00:00Z',
+          mergeable: 'conflicting',
+          checks: 'failing',
+          reviewDecision: 'changes_requested',
+        },
+      });
+      expect(derivePrAttention('s1', terminal)).toEqual({
+        hasConflict: false,
+        hasFailingCi: false,
+        failingChecksCount: 0,
+        failingChecks: [],
+        hasNewComment: false,
+        hasRemoteUpdate: false,
+        commentsStale: false,
+      });
+    },
+  );
 });

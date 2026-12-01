@@ -33,35 +33,40 @@ Web Shell 会话列表目前展示绑定 PR 的编号和生命周期状态（`op
 
 ### 1. 分离当前观察与变迁投递
 
-只要会话 PR 刷新计时器运行且存在绑定 GitHub PR，就执行观察。现有 host 白名单、每 workspace view 上限、轮转窗口、跨 workspace 去重、watch 所有权 claim、截止时间和失败隔离保持不变。`QWEN_SESSION_PR_REFRESH_MINUTES=0` 仍同时关闭观察和生命周期刷新。
+只要会话 PR 刷新计时器运行且存在绑定 GitHub PR，就执行观察。现有 host 白名单、每 workspace view 上限、轮转窗口、跨 workspace 去重、截止时间和失败隔离保持不变。`QWEN_SESSION_PR_REFRESH_MINUTES=0` 仍同时关闭观察和生命周期刷新。
 
-提示词投递继续由 `serve.sessionPrWatch.events` 或废弃的 channel 别名独立门控。无订阅事件时构建观察依赖不得启用 drain、投递旧 pending、唤醒会话或生成变迁。移除 view 选择和 listing 记录中原先的 `events.size === 0` 快捷跳过以支持观察；空事件集合仍传给变迁检测，因此不记录提示词事件。
+提示词投递继续由 `serve.sessionPrWatch.events` 或废弃的 channel 别名独立门控。无订阅事件时构建观察依赖不得启用 drain、投递旧 pending、唤醒会话或生成变迁。为防止共享同一 `HOME` 的未配置 daemon 抢占并阻塞已配置订阅的 daemon，用户级 `owner.pid` 记录携带 `drainEnabled?: boolean`（旧记录缺省视同 `true`）：存活的 `drainEnabled: false` 纯观察持有者可被 `drainEnabled: true` 的 daemon 抢占，而 `drainEnabled: true` 之间仍严格互斥。移除 view 选择和 listing 记录中原先的 `events.size === 0` 快捷跳过以支持观察；空事件集合仍传给变迁检测，因此不记录提示词事件。
 
 ### 2. 扩展按 PR 观察快照
 
 现有 PR watch state 保留全部变迁字段，并增加可供 UI 使用的观察数据：
 
 - `detailObservedAt`：最近一次成功的完整详情观察，区别于 slim 生命周期 listing 的 `observedAt`。
+- `commentsObservedAt`：最近一次成功的评论活动查询时间；评论读取失败时不推进，从而明确区分「没有评论」「从未读取」与「读取失败」。
 - `mergeableObserved`：最新原始解释，包含 `unknown`。现有保留型 `mergeable` 仍是边沿检测基线；新 head 的 mergeability 还是 `UNKNOWN` 时，不把旧值展示成新值。
-- `latestComment`：有界的最新评论摘要，或明确的空结果。评论读取失败保留旧摘要；成功读取但没有可见评论则清空。
+- `failingChecks`（最多 5 条经控制字符清洗的检查名）与 `failingChecksTotal`（超过上限时的去重总失败数）。
+- `reviewDecision`：`approved`、`changes_requested` 或 `review_required`。
+- `latestComment`：最新可见评论摘要（`id`、`createdAt`、可选 `author`）。评论读取失败保留旧摘要与旧 `commentsObservedAt`；成功读取推进 `commentsObservedAt` 并在无可见评论时清空 `latestComment`。
 
-现有完整详情 view 提供 head SHA、CI 状态、失败检查名和 mergeability。一个 GitHub GraphQL 评论查询覆盖 conversation 评论、已提交 review 正文和属于已提交 review 的行内评论，只选择 GraphQL node ID、创建时间和可选作者。pending review、无正文的 approval、编辑和删除评论造成的时间变化不产生新评论活动。在可见条目中按 `(createdAt, nodeId)` 确定性地选出最新项。
+现有完整详情 view 提供 head SHA、CI 状态、失败检查名/总数、评审结论和 mergeability。有界 GitHub GraphQL 评论查询（`comments(last: 1)`、`reviews(last: 20)`、嵌套 `comments(last: 10)`，最多约 221 节点）覆盖 conversation 评论、已提交 review 正文和属于已提交 review 的行内评论。review 的 `body` 仅在内存中用于忽略空正文 approval，从不返回或持久化。pending review、空 approval、编辑和删除评论造成的时间变化不产生新评论活动。在可见条目中按 `(createdAt, nodeId)` 确定性地选出最新项。
 
-评论查询失败不丢弃本次成功的 CI/冲突/head 观察；保留之前的评论摘要及其创建时间并记录日志。Badge 不把缺失或不支持的数据解释为零活动。
+评论查询失败不丢弃本次成功的 CI/冲突/评审/head 观察；保留之前的评论摘要与 `commentsObservedAt` 并记录日志，前端据此展示评论滞后/不可用提示，而不把缺失数据当成零活动。
 
 ### 3. 向每个绑定投影只读活动快照
 
 非法恢复或 rehydrate 的会话 PR sidecar 仍原样接受旧条目；有效条目可新增可选 `activity`：
 
 - `observedAt`
+- 可选 `commentsObservedAt`
 - `headSha`
 - `mergeable`（`mergeable`、`conflicting` 或 `unknown`）
 - `checks`（`none`、`passing`、`failing` 或 `pending`）
-- 有界 `failingChecks`（最多 5 条）
+- 有界 `failingChecks`（最多 5 条经清洗检查名）
+- 可选 `failingChecksTotal`（超过 5 条上限时的去重总失败数）
 - 可选 `reviewDecision`（`approved`、`changes_requested` 或 `review_required`）
 - 可选 `latestComment { id, createdAt, author? }`
 
-现有会话刷新把成功落盘的完整 watch 快照复制到匹配的会话绑定。绑定 URL 校验仍是必要条件；watch 条目不得改变绑定 URL 或写入另一个仓库。只有 slim 的刷新保留旧 activity，且绝不推进 `activity.observedAt`。merged/closed Badge 不显示历史 activity 的关注信号。
+现有会话刷新把成功落盘的完整 watch 快照复制到匹配的开放会话绑定（对外部仓库或超列表窗口 PR，若 watch 已观测到 `merged`/`closed`，推进其生命周期并省略 `activity`）。绑定 URL 校验仍是必要条件；watch 条目不得改变绑定 URL 或写入另一个仓库，外部仓库 PR 也不得继承同编号本仓 PR 的生命周期状态。只有 slim 的刷新保留旧 activity，且绝不推进 `activity.observedAt`。merged/closed 徽章不显示历史 activity 的关注信号。
 
 `updateSessionPrStates` 在未提供新快照时保留 activity，仅在同一个规范化 PR 上更新。Provider 读取失败因此保留最后已知观察和原时间戳，而不是变绿。现有缓存失效与 `markSessionCatalogChanged()` 同时覆盖 activity 变化。
 
@@ -69,25 +74,25 @@ SDK、ACP bridge、host、会话列表合并及运行时校验同步镜像可选
 
 ### 4. 确认基线保存在客户端本地
 
-Web Shell 按 daemon 身份（可获得时）、session ID 与规范化绑定 URL 在 local storage 保存确认基线。值只含最近确认的 head SHA 与最新评论身份/时间，不含 CI 或 mergeability 事实。
+Web Shell 按 `sessionId` 与规范化绑定 URL（自动剥离 `/files`、`.diff`、`.patch` 等子路径）在 local storage 保存确认基线，并在模块级按 ack 版本缓存解析结果以避免每次渲染重复解析。值只含最近确认的 head SHA、最新评论身份/时间以及评论基线建立标记，不含 CI 或 mergeability 事实。
 
-首次看到 activity 快照时，以当前 head 和最新评论静默建立基线；历史 head 和评论积压不产生提醒。后续不同 head 产生「远端更新」；更新的 `(createdAt, id)` 评论产生「新评论」；删除更新的评论不会使基线倒退。打开 PR 即确认当前展示的 head 和最新评论。新的 push 不隐式表示 head 已同步：Badge 含义是「尚未确认的远端变化」，不是「必须 pull」。
+首次看到 activity 快照时，以当前 head 和最新评论静默建立基线；历史 head 和评论积压不产生提醒。若首次观察时评论查询失败（`commentsObservedAt` 缺失），后续恢复后会对创建时间不晚于首次基线的历史评论静默回填基线，对真正晚于首次基线的新评论正常告警。后续不同 head 产生「远端更新」；更新的 `(createdAt, id)` 评论产生「新评论」；删除更新的评论不会使基线倒退。打开 PR 即确认当前展示的 head 和最新评论。新的 push 不隐式表示 head 已同步：Badge 含义是「尚未确认的远端变化」，不是「必须 pull」。
 
 存储读写失败（含 `getItem` 仍返回 `null` 而 `setItem` 抛出 `QuotaExceededError` 的场景）会将当前标签页切换到内存后备存储，使确认继续可用且不阻塞渲染。由于初始基线在会话/PR 首次看到 `activity` 快照后的 post-paint effect 中写入，如果会话首屏渲染时尚无 `activity`、随后在页面打开期间 daemon 完成了首次完整观察，该首次快照中已存在的评论会被刻意吸收进初始基线，而不触发首次加载积压提醒。确认刻意限定在当前 Web Shell 浏览器 profile，不跨设备同步。不新增元数据写 API，因此客户端不能伪造 daemon 派生观察。
 
 ### 5. 渲染紧凑关注信号
 
-`SessionPrBadge` 接收 session ID，在现有 PR 编号和生命周期图标旁只显示需要处理的信号：
+`SessionPrBadge` 接收 session ID，在现有 PR 编号和生命周期图标旁通过共享的 `<PrAttentionSignals>` 只显示需要处理的信号：
 
 - 冲突：可见的危险图标与无障碍标签；
-- CI 失败：可见危险图标、失败数，详情中列出失败检查；
+- CI 失败：可见危险图标、准确失败总数（超过 5 项使用 `failingChecksTotal`），详情中列出前 5 项失败检查及省略条数；
 - 评审结论：`approved` 显示绿色勾选、`changes_requested` 显示修改提示图标（`review_required` 仅出现在详情中，避免所有新建 PR 长期占位）；
-- 新评论：可见消息图标，详情中给出最近作者与时间；
+- 新评论：可见消息图标，详情中给出最近作者与本地化相对评论时间；
 - 远端更新：可见提交/更新图标，详情中给出短 head SHA。
 
-链接详情同时给出最近完整观察时间。mergeability 为 `unknown`、CI passing/pending、缺少 activity 或 PR merged/closed 时不显示信号。触屏布局继续展示 PR 编号和生命周期图标；关注状态不只存在于 tooltip。密集行使用原生 `title` 详情，不引入新的 portal 或 popover 原语。
+链接详情同时给出本地化相对完整观察时间；当 `commentsObservedAt` 缺失或早于 `observedAt` 时如实提示评论暂不可用或评论同步时间。mergeability 为 `unknown`、CI passing/pending、缺少 activity 或 PR merged/closed 时不显示信号。触屏布局继续展示 PR 编号和生命周期图标；紧凑模式仅缩小 `.attentionItem svg`，保持生命周期图标为 12px。密集行使用原生 `title` 详情，不引入新的 portal 或 popover 原语。
 
-组件测试覆盖旧 Badge、每种信号、首次基线、确认、后续活动、评论删除顺序、merged/closed 抑制和恶意 URL。会话详情复用同一个 Badge，不维护第二套投影。
+组件测试覆盖旧 Badge、每种信号、首次基线、确认、后续活动、评论删除顺序、`merged`/`closed` 抑制和恶意 URL。`SessionDetailsTooltip` 在每条绑定 PR 行渲染共享的 `<PrAttentionSignals>` 与 `describePrAttention` 详情摘要，并在打开时同步确认。
 
 ## 实施顺序
 

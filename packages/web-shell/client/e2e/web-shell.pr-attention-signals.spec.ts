@@ -8,16 +8,19 @@ import {
 const workspaceCwd = '/tmp/pr-attention-e2e/project';
 const prUrl = 'https://github.com/QwenLM/qwen-code/pull/17417';
 
-test('shows PR attention signals, acknowledges remote/comment alerts across reload, and keeps icons visible', async ({
+test('shows PR attention signals, acknowledges remote/comment alerts across reload, and keeps icons visible @smoke', async ({
   page,
 }, testInfo) => {
+  const nowIso = new Date().toISOString();
+  const fiveMinAgoIso = new Date(Date.now() - 5 * 60_000).toISOString();
   const prs: DaemonSessionPrInfo[] = [
     {
       number: 17417,
       url: prUrl,
       state: 'open',
       activity: {
-        observedAt: '2026-12-01T10:00:00Z',
+        observedAt: nowIso,
+        commentsObservedAt: nowIso,
         headSha: 'a'.repeat(40),
         mergeable: 'mergeable',
         checks: 'passing',
@@ -69,7 +72,8 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
       url: prUrl,
       state: 'open',
       activity: {
-        observedAt: '2026-12-01T10:05:00Z',
+        observedAt: nowIso,
+        commentsObservedAt: nowIso,
         headSha: 'b'.repeat(40),
         mergeable: 'conflicting',
         checks: 'failing',
@@ -77,7 +81,7 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
         reviewDecision: 'changes_requested',
         latestComment: {
           id: 'PRRC_1',
-          createdAt: '2026-12-01T10:04:00Z',
+          createdAt: fiveMinAgoIso,
           author: 'octocat',
         },
       },
@@ -94,7 +98,11 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   await expect(badge.locator('[data-pr-signal="comment"]')).toBeVisible();
   await expect(badge.locator('[data-pr-signal="remote"]')).toBeVisible();
   await expect(badge).toHaveAttribute('title', /CI \/ unit, CI \/ lint/);
-  await expect(badge).toHaveAttribute('title', /2026-12-01T10:05:00Z/);
+  await expect(badge).toHaveAttribute(
+    'title',
+    /New comment by @octocat · \d+ min ago/,
+  );
+  await expect(badge).toHaveAttribute('title', /Synced /);
 
   // Clicking the badge acknowledges the displayed head and comment (block popup navigation).
   await page.evaluate(() => {
@@ -118,14 +126,15 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
       url: prUrl,
       state: 'open',
       activity: {
-        observedAt: '2026-12-01T10:10:00Z',
+        observedAt: nowIso,
+        commentsObservedAt: nowIso,
         headSha: 'b'.repeat(40),
         mergeable: 'mergeable',
         checks: 'passing',
         reviewDecision: 'approved',
         latestComment: {
           id: 'PRRC_1',
-          createdAt: '2026-12-01T10:04:00Z',
+          createdAt: fiveMinAgoIso,
           author: 'octocat',
         },
       },
@@ -139,7 +148,7 @@ test('shows PR attention signals, acknowledges remote/comment alerts across relo
   await expect(badge.locator('[data-pr-signal="remote"]')).toHaveCount(0);
 });
 
-test('keeps PR number, lifecycle icon, and attention signals visible on a narrow viewport', async ({
+test('keeps PR number, lifecycle icon, and attention signals visible on a narrow viewport @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });

@@ -1419,6 +1419,51 @@ describe('archived conversations catalog parity', () => {
   });
 });
 
+const PR_ATTENTION_KEYS = [
+  'sidebar.sessionPrConflict',
+  'sidebar.sessionPrCiFailed',
+  'sidebar.sessionPrCiFailedCount',
+  'sidebar.sessionPrCiFailedMore',
+  'sidebar.sessionPrApproved',
+  'sidebar.sessionPrChangesRequested',
+  'sidebar.sessionPrReviewRequired',
+  'sidebar.sessionPrNewComment',
+  'sidebar.sessionPrNewCommentAt',
+  'sidebar.sessionPrNewCommentBy',
+  'sidebar.sessionPrNewCommentByAt',
+  'sidebar.sessionPrCommentsUnavailable',
+  'sidebar.sessionPrCommentsSyncedAt',
+  'sidebar.sessionPrRemoteUpdate',
+  'sidebar.sessionPrRemoteUpdateSha',
+  'sidebar.sessionPrUpdatedAt',
+] as const;
+
+describe('PR attention catalog parity', () => {
+  it('carries every PR attention key in zh-CN, zh-TW, ru, and ar and keeps transcript stub empty (R1-9)', () => {
+    expect(prAttentionStub.PR_ATTENTION_MESSAGES_EN).toEqual({});
+    expect(prAttentionStub.PR_ATTENTION_MESSAGES_ZH).toEqual({});
+    expect(prAttentionStub.PR_ATTENTION_MESSAGES_RU).toEqual({});
+    const vars = {
+      count: 2,
+      author: 'octocat',
+      sha: 'abc1234',
+      time: '5m ago',
+    };
+    for (const key of PR_ATTENTION_KEYS) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
 const AUTOFIX_PR_ENTRY_KEYS = [
   'autofixPrWatches.addWatch',
   'autofixPrWatches.resume',

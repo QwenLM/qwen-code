@@ -93,6 +93,8 @@ function isDaemonSessionPrActivity(
   const v = value as Record<string, unknown>;
   return (
     isTimestamp(v['observedAt']) &&
+    (v['commentsObservedAt'] === undefined ||
+      isTimestamp(v['commentsObservedAt'])) &&
     (v['headSha'] === undefined ||
       (typeof v['headSha'] === 'string' &&
         /^[0-9a-f]{7,64}$/i.test(v['headSha']))) &&

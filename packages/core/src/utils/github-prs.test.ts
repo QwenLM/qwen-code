@@ -2184,6 +2184,12 @@ describe('GitHub PR comment activity', () => {
     expect(args[repoIdx - 1]).toBe('-f');
     expect(numberIdx).toBeGreaterThan(0);
     expect(args[numberIdx - 1]).toBe('-F');
+    // Pin bounded GraphQL page sizes so the query cannot regress to 100x100.
+    const queryArg = args.find((a) => a.startsWith('query=')) ?? '';
+    expect(queryArg).toContain('comments(last: 1)');
+    expect(queryArg).toContain('reviews(last: 20)');
+    expect(queryArg).toContain('comments(last: 10)');
+    expect(queryArg).not.toContain('last: 100');
     expect(
       parseGhPrCommentActivity(
         JSON.stringify(

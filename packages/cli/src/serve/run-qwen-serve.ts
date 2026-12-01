@@ -8166,8 +8166,8 @@ async function runQwenServeImpl(
                   warnPrWatchWithoutTimer = undefined;
                   return;
                 }
-                if (!deps) {
-                  // No subscription yet. The alias needs the worker's
+                if (!deps?.drainEnabled) {
+                  // No prompt subscription yet. The alias needs the worker's
                   // committed groups, which land after listen; keep the check
                   // armed for that callback instead of consuming it here.
                   if ((channelWorkspaceGroups?.length ?? 0) > 0) {

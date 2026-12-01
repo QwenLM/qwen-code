@@ -279,6 +279,65 @@ describe('pr-watch-store', () => {
     expect(third.kind).toBe('claimed');
   });
 
+  it('lets a drain-enabled daemon preempt a live observation-only owner while keeping drain-enabled owners mutually exclusive', async () => {
+    const sleeper = spawn(
+      process.execPath,
+      ['-e', 'setTimeout(() => {}, 30000)'],
+      {
+        stdio: 'ignore',
+      },
+    );
+    try {
+      const childPid = sleeper.pid!;
+      const childToken = readPidfileProcessToken(childPid);
+      const localRecord = buildPrWatchOwnerRecord(false);
+      // 1. Live observation-only (drainEnabled: false) owner held by another PID:
+      writeFileSync(
+        prWatchOwnerPath(dir),
+        JSON.stringify({
+          ...localRecord,
+          pid: childPid,
+          procStart: childToken,
+          drainEnabled: false,
+        }),
+      );
+      // Another observation-only daemon is blocked:
+      expect(
+        claimPrWatchOwnershipSync(dir, () => {}, { drainEnabled: false }).kind,
+      ).toBe('blocked');
+      // A drain-enabled daemon preempts the observation-only holder:
+      const log = vi.fn();
+      const preempted = claimPrWatchOwnershipSync(dir, log, {
+        drainEnabled: true,
+      });
+      expect(preempted.kind).toBe('claimed');
+      if (preempted.kind === 'claimed') {
+        expect(preempted.record.pid).toBe(process.pid);
+        expect(preempted.record.drainEnabled).toBe(true);
+      }
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('preempting'));
+
+      // 2. Live drain-enabled owner (and legacy record without drainEnabled) remain mutually exclusive:
+      const { drainEnabled: _omit, ...legacyBase } = localRecord;
+      for (const existingField of [{ drainEnabled: true }, {}]) {
+        writeFileSync(
+          prWatchOwnerPath(dir),
+          JSON.stringify({
+            ...legacyBase,
+            pid: childPid,
+            procStart: childToken,
+            ...existingField,
+          }),
+        );
+        expect(
+          claimPrWatchOwnershipSync(dir, () => {}, { drainEnabled: true }).kind,
+        ).toBe('blocked');
+      }
+    } finally {
+      sleeper.kill('SIGTERM');
+    }
+  });
+
   it('keeps an unverifiable owner record and names it on every attempt', () => {
     const ownerPath = prWatchOwnerPath(dir);
     const record = {

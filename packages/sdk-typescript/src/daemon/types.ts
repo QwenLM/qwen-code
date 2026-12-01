@@ -1576,6 +1576,7 @@ export type DaemonSessionPrReviewDecision =
 
 export interface DaemonSessionPrActivity {
   observedAt: string;
+  commentsObservedAt?: string;
   headSha?: string;
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   checks?: 'none' | 'passing' | 'failing' | 'pending';
