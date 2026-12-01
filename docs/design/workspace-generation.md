@@ -41,9 +41,11 @@ An explicit reasoning override applies to the resolved model for this request
 only. The daemon uses the model's declared or built-in reasoning capabilities
 and the provider's existing request mapping. A known unsupported effort or an
 attempt to turn off mandatory thinking produces `reasoning_not_supported`.
-Requests with `fast-only` or an explicit reasoning effort use one isolated
-provider attempt. Provider request overrides cannot substitute another model
-or add tools.
+Requests with `fast-only` or an explicit reasoning effort isolate the
+provider call. Provider overrides cannot substitute another model or add
+tools. When a `fast-only` request omits the effort, an OpenAI Chat
+Completions provider that rejects disabled thinking can be retried once on
+the same model with thinking enabled.
 
 Workspace generation uses the v1 SSE envelope with these events.
 
@@ -73,6 +75,9 @@ text, but this does not change the old route or SDK helper.
   with a generation bridge. `workspace_generation_options` is available when
   any public, active, trusted runtime has a generation bridge. If that
   runtime is secondary, callers select it explicitly with `workspaceId`.
+  During single-workspace startup, the capabilities and daemon status
+  responses advertise the options feature based on the primary workspace's
+  boot trust decision.
 - The TypeScript SDK requires the `workspace_generation_options` feature before
   sending any new field. Prompt-only calls can still use an older daemon.
 - Session generation and Agent-specific ACP and SDK methods keep their existing
@@ -86,3 +91,6 @@ reasoning fields on the wire, including a second call after each override.
 Check omitted options, unsupported daemons, unknown or unavailable workspaces,
 missing fast models, and mandatory thinking. Compare session inventories
 before and after the requests and verify that closing a stream cancels it.
+Check the capability during trusted and untrusted single-workspace startup.
+Use a mock provider that rejects disabled thinking to verify that omitted
+effort can recover on the pinned model and explicit `none` stays disabled.

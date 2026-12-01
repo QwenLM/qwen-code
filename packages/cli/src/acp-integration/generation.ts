@@ -126,6 +126,12 @@ export function executeGeneration(
         retryTotalDelayMs: 0,
         requestSetupMs: 0,
         singleAttempt: true,
+        ...(options.reasoningEffort === undefined && {
+          requiredThinking: 'retry',
+        }),
+        ...(options.reasoningEffort === 'none' && {
+          requiredThinking: 'preserve-disable',
+        }),
       },
       generate,
     );

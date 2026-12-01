@@ -25,7 +25,7 @@
 
 显式思考设置仅作用于本次请求解析出的模型。daemon 依据模型声明或内置的思考能力识别支持项，并沿用 provider 的请求映射。请求已知不支持的档位，或试图关闭强制思考时，返回 `reasoning_not_supported`。
 
-带 `fast-only` 或显式思考等级的请求只发起一次隔离的 provider 调用。provider 的请求配置不能换成其他模型或添加工具。
+带 `fast-only` 或显式思考等级的请求使用隔离的 provider 调用。provider 的请求配置不能换成其他模型或添加工具。当 `fast-only` 请求省略思考档位，且 OpenAI Chat Completions provider 拒绝关闭思考时，可以在同一模型上启用思考并重试一次。
 
 工作区生成使用 v1 SSE 消息格式，包含以下事件。
 
@@ -44,10 +44,12 @@
 ## 兼容性
 
 - 仅发送 `prompt` 的调用沿用原有主工作区行为。
-- `workspace_generation` 表示已激活的主工作区 runtime 提供生成 bridge。`workspace_generation_options` 表示至少一个公开、已激活且可信的 runtime 提供生成 bridge。如果支持该能力的是次工作区，调用方传入其 `workspaceId`。
+- `workspace_generation` 表示已激活的主工作区 runtime 提供生成 bridge。`workspace_generation_options` 表示至少一个公开、已激活且可信的 runtime 提供生成 bridge。如果支持该能力的是次工作区，调用方传入其 `workspaceId`。单工作区启动时，能力和 daemon 状态响应依据主工作区的启动信任判定声明该选项能力。
 - TypeScript SDK 仅在 daemon 声明 `workspace_generation_options` 后发送新字段。只传 `prompt` 的调用仍可使用旧 daemon。
 - 会话生成以及 Agent 专用的 ACP 和 SDK 方法沿用现有约定。建议界面、缓存和 DataAgent 调度属于后续工作。
 
 ## 验证
 
 先用全局 CLI 跑基线，再用构建后的 CLI 启动两个配置了不同回环 fast provider 的工作区。检查实际请求的 provider、模型和思考字段，并在每次覆盖后用下一次请求验证设置隔离。覆盖省略选项、旧 daemon、未知或不可用工作区、缺少 fast 模型以及强制思考。比较请求前后的会话列表，并确认关闭流会取消生成。
+
+检查可信和不可信的单工作区启动时是否声明能力。使用拒绝关闭思考的 mock provider，验证省略档位时可在已绑定模型上恢复，显式 `none` 时保持关闭思考。
