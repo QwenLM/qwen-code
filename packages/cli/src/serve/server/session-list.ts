@@ -1087,6 +1087,7 @@ function mergeSummaryPrs(
         ? {
             ...liveEntry,
             ...(p.state ? { state: p.state } : {}),
+            ...(p.activity ? { activity: p.activity } : {}),
             ...(p.issues ? { issues: p.issues } : {}),
           }
         : p,

@@ -50,7 +50,7 @@
 .watchDot {
   width: 6px;
   height: 6px;
-  margin-left: 2px;
+  margin-inline-start: 2px;
   border-radius: 999px;
   flex-shrink: 0;
 }
@@ -82,4 +82,50 @@
   .watchDotFixing {
     animation: none;
   }
+}
+
+.attentionGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-inline-start: 2px;
+  padding-inline-start: 4px;
+  border-inline-start: 1px solid
+    color-mix(in srgb, var(--muted-foreground, #6b7280) 24%, transparent);
+}
+
+.attentionItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.sessionPrBadgeCompact .attentionGroup {
+  gap: 2px;
+  margin-inline-start: 1px;
+  padding-inline-start: 3px;
+}
+
+.sessionPrBadgeCompact svg {
+  width: 11px;
+  height: 11px;
+}
+
+.attentionDanger {
+  color: var(--destructive, #ef4444);
+}
+
+.attentionSuccess {
+  color: var(--success-color, #22c55e);
+}
+
+.attentionWarning {
+  color: var(--warning-color, #f59e0b);
+}
+
+.attentionInfo {
+  color: var(--color-accent-fg, #3b82f6);
 }

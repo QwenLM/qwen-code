@@ -7980,10 +7980,8 @@ async function runQwenServeImpl(
             }
             prWatchBuildResolved = true;
             prWatchHostsSignature = signature;
-            // createPrWatchDeps returns undefined when the subscription has
-            // no event; deps presence is the single gate both the tick and
-            // the on-demand drain read, so an operator who configures nothing
-            // gets no view, no watch file and no ownership claim.
+            // Observation backs the Web Shell badge even with no prompt
+            // subscription; drainEnabled independently gates prompt delivery.
             const subscription = resolvePrWatchSubscription(
               sessionPrWatchConfig,
               channels,
@@ -8207,7 +8205,10 @@ async function runQwenServeImpl(
                 }
               ).sessionArchiveCoordinator,
             getPrWatchDeps: () => resolvePrWatchDeps()?.watch,
-            getPrDrainDeps: () => resolvePrWatchDeps()?.drain,
+            getPrDrainDeps: () => {
+              const watchDeps = resolvePrWatchDeps();
+              return watchDeps?.drainEnabled ? watchDeps.drain : undefined;
+            },
           });
           const handle = sessionPrRefreshTimer;
           stopPrWatchOnShutdown = handle ? () => handle.stopWatch() : undefined;

@@ -1,0 +1,133 @@
+# Web Shell PR 关注信号
+
+**状态：** 实施中
+**日期：** 2026-12-01
+
+**English version / 英文版本：** [2026-12-01-web-shell-pr-attention-signals.md](2026-12-01-web-shell-pr-attention-signals.md)
+
+## 背景
+
+Web Shell 会话列表目前展示绑定 PR 的编号和生命周期状态（`open`、`merged`、`closed`）。daemon 默认每五分钟刷新这些状态，但开发者仍须打开 GitHub 才能回答四个常见问题：PR 是否冲突、CI 是否失败、是否有人评论、远端 head 是否变化。
+
+现有两条数据路径已经覆盖部分需求。会话 PR 刷新把绑定侧生命周期状态持久化并投影到会话列表；daemon PR watch 保存按 PR 的观察值（`headSha`、CI 聚合、可合并性、失败检查），再把变化转换为可选的提示词投递。watch 是变迁检测器而不是 UI 读模型：首次观察刻意静默，`pending`、`delivered`、`served` 描述提示词投递而非当前健康状态或用户已读状态。GitHub 评论监视是另一条独立路径，其游标同样表示投递而不是 Web Shell 确认。
+
+## 目标
+
+1. 在 Web Shell 会话列表的 GitHub PR Badge 上显示当前冲突和 CI 失败信号。
+2. 相对每个会话的确认基线显示远端 head 与新评论信号，不把它们与 PR 绝对状态混淆。
+3. 复用 daemon 现有的按 PR 观察、所有权、轮转、去重和失败隔离机制，不让浏览器或每个会话各自轮询 GitHub。
+4. 通过既有会话列表缓存失效和 catalog revision 路径发布观察变化。
+5. 保持旧 sidecar、旧 watch 文件、Aone 行为、评论投递行为以及默认无提示词订阅的行为。
+6. 在触屏、键盘和窄视口下保持 Badge 可用，并提供新鲜度与失败检查详情。
+
+## 非目标
+
+- 不改 GitLab 或 Aone 观察。它们的现有会话 PR 刷新路径保持不变，在各自适配器设计之前不暴露关注快照。
+- 不引入 webhook、实时送达保证，也不改变现有五分钟默认刷新间隔。
+- 不提供精确未读评论数或跨设备已读同步。
+- 不新增提示词动作模板、自动 PR 验证或自动冲突解决。
+- 不在没有第二个 provider 消费者时提前搭建通用多 provider 抽象。
+- 不把远端 head 信号当成本地 checkout 落后的证明；它表示尚未确认的远端变化，也可能来自用户自己的 push。
+
+## 变更方案
+
+### 1. 分离当前观察与变迁投递
+
+只要会话 PR 刷新计时器运行且存在绑定 GitHub PR，就执行观察。现有 host 白名单、每 workspace view 上限、轮转窗口、跨 workspace 去重、watch 所有权 claim、截止时间和失败隔离保持不变。`QWEN_SESSION_PR_REFRESH_MINUTES=0` 仍同时关闭观察和生命周期刷新。
+
+提示词投递继续由 `serve.sessionPrWatch.events` 或废弃的 channel 别名独立门控。无订阅事件时构建观察依赖不得启用 drain、投递旧 pending、唤醒会话或生成变迁。移除 view 选择和 listing 记录中原先的 `events.size === 0` 快捷跳过以支持观察；空事件集合仍传给变迁检测，因此不记录提示词事件。
+
+### 2. 扩展按 PR 观察快照
+
+现有 PR watch state 保留全部变迁字段，并增加可供 UI 使用的观察数据：
+
+- `detailObservedAt`：最近一次成功的完整详情观察，区别于 slim 生命周期 listing 的 `observedAt`。
+- `mergeableObserved`：最新原始解释，包含 `unknown`。现有保留型 `mergeable` 仍是边沿检测基线；新 head 的 mergeability 还是 `UNKNOWN` 时，不把旧值展示成新值。
+- `latestComment`：有界的最新评论摘要，或明确的空结果。评论读取失败保留旧摘要；成功读取但没有可见评论则清空。
+
+现有完整详情 view 提供 head SHA、CI 状态、失败检查名和 mergeability。一个 GitHub GraphQL 评论查询覆盖 conversation 评论、已提交 review 正文和属于已提交 review 的行内评论，只选择 GraphQL node ID、创建时间和可选作者。pending review、无正文的 approval、编辑和删除评论造成的时间变化不产生新评论活动。在可见条目中按 `(createdAt, nodeId)` 确定性地选出最新项。
+
+评论查询失败不丢弃本次成功的 CI/冲突/head 观察；保留之前的评论摘要及其创建时间并记录日志。Badge 不把缺失或不支持的数据解释为零活动。
+
+### 3. 向每个绑定投影只读活动快照
+
+非法恢复或 rehydrate 的会话 PR sidecar 仍原样接受旧条目；有效条目可新增可选 `activity`：
+
+- `observedAt`
+- `headSha`
+- `mergeable`（`mergeable`、`conflicting` 或 `unknown`）
+- `checks`（`none`、`passing`、`failing` 或 `pending`）
+- 有界 `failingChecks`（最多 5 条）
+- 可选 `reviewDecision`（`approved`、`changes_requested` 或 `review_required`）
+- 可选 `latestComment { id, createdAt, author? }`
+
+现有会话刷新把成功落盘的完整 watch 快照复制到匹配的会话绑定。绑定 URL 校验仍是必要条件；watch 条目不得改变绑定 URL 或写入另一个仓库。只有 slim 的刷新保留旧 activity，且绝不推进 `activity.observedAt`。merged/closed Badge 不显示历史 activity 的关注信号。
+
+`updateSessionPrStates` 在未提供新快照时保留 activity，仅在同一个规范化 PR 上更新。Provider 读取失败因此保留最后已知观察和原时间戳，而不是变绿。现有缓存失效与 `markSessionCatalogChanged()` 同时覆盖 activity 变化。
+
+SDK、ACP bridge、host、会话列表合并及运行时校验同步镜像可选字段。bridge 判断 PR 元数据是否变化时比较 activity 内容，否则生命周期状态相同的 live 更新会被静默丢弃。
+
+### 4. 确认基线保存在客户端本地
+
+Web Shell 按 daemon 身份（可获得时）、session ID 与规范化绑定 URL 在 local storage 保存确认基线。值只含最近确认的 head SHA 与最新评论身份/时间，不含 CI 或 mergeability 事实。
+
+首次看到 activity 快照时，以当前 head 和最新评论静默建立基线；历史 head 和评论积压不产生提醒。后续不同 head 产生「远端更新」；更新的 `(createdAt, id)` 评论产生「新评论」；删除更新的评论不会使基线倒退。打开 PR 即确认当前展示的 head 和最新评论。新的 push 不隐式表示 head 已同步：Badge 含义是「尚未确认的远端变化」，不是「必须 pull」。
+
+存储读写失败不阻塞 UI。确认刻意限定在当前 Web Shell 浏览器 profile，不跨设备同步。不新增元数据写 API，因此客户端不能伪造 daemon 派生观察。
+
+### 5. 渲染紧凑关注信号
+
+`SessionPrBadge` 接收 session ID，在现有 PR 编号和生命周期图标旁只显示需要处理的信号：
+
+- 冲突：可见的危险图标与无障碍标签；
+- CI 失败：可见危险图标、失败数，详情中列出失败检查；
+- 评审结论：`approved` 显示绿色勾选、`changes_requested` 显示修改提示图标（`review_required` 仅出现在详情中，避免所有新建 PR 长期占位）；
+- 新评论：可见消息图标，详情中给出最近作者与时间；
+- 远端更新：可见提交/更新图标，详情中给出短 head SHA。
+
+链接详情同时给出最近完整观察时间。mergeability 为 `unknown`、CI passing/pending、缺少 activity 或 PR merged/closed 时不显示信号。触屏布局继续展示 PR 编号和生命周期图标；关注状态不只存在于 tooltip。密集行使用原生 `title` 详情，不引入新的 portal 或 popover 原语。
+
+组件测试覆盖旧 Badge、每种信号、首次基线、确认、后续活动、评论删除顺序、merged/closed 抑制和恶意 URL。会话详情复用同一个 Badge，不维护第二套投影。
+
+## 实施顺序
+
+1. Core activity 类型/解析及 GitHub 最新评论查询。
+2. Observation/store/refresh 修改与会话 sidecar 投影，补齐 catalog diff/merge 接线。
+3. SDK 与 UI 字段传播。
+4. Badge 确认与渲染，再接 mock-daemon E2E 与截图。
+
+每一步都保持现有 Aone、GitLab 行为不变，并在进入下一步前跑完聚焦测试。
+
+## 测试与验证
+
+### 单元测试
+
+- Core sidecar 校验、往返、保留、同 URL 更新和 catalog 投影。
+- GitHub GraphQL 的 conversation、review 正文、行内、空、pending review、非法节点和删除顺序场景；显式 host 转发与 CLI 错误映射。
+- Watch schema 向后兼容、详情时间、`UNKNOWN` mergeability、评论读取失败保留、成功空结果清空，以及无事件观察但不 drain。
+- 会话刷新投影与无变化时的 catalog 行为。
+- SDK/ACP/live-list 运行时解析和 activity 变化识别。
+- Badge 渲染、本地确认、键盘/触屏无障碍和无 activity 场景。
+
+### E2E 测试
+
+mock daemon 提供绑定 GitHub PR 的会话和可变 activity。桌面场景验证首次静默基线、更新后的冲突/CI/评论/head 信号、详情、确认及再次变化。触屏场景验证窄视口下 PR 编号、生命周期和关注图标仍可见可操作。daemon 侧测试使用真实 sidecar 文件与注入的 GitHub CLI 夹具，不依赖真实 GitHub 流量。
+
+### 构建与静态门禁
+
+运行聚焦 package 测试、Web Shell Playwright 场景、`npm run build && npm run typecheck`、格式检查、改动文件 lint 和 diff-format 检查。实现演进时检查两份设计文档结构同步。
+
+## 约束
+
+- 浏览器不接触 GitHub 凭据，也不直接调用 GitHub。
+- serve pre-listen 快路径不静态导入新的 provider 代码。
+- 评论查询保持有界，并留在现有按 PR 轮转/去重预算内；测试显式记录新增请求，确保成本可见。
+- 不把 pending/delivered/served 变迁字段复用为 UI 已读标记。
+- 未知、不可用和不支持的观察不能展示成健康状态。
+- 最后已知快照保留原观察时间；后续读取失败不得制造新鲜度假象。
+- 不回退或格式化本功能文件之外的用户现有改动。
+
+## 演进记录
+
+- **2026-12-01：** 初版设计；用户决定将 GitLab/Aone 适配后置，本轮仅限 GitHub。
+- **2026-12-01：** 复用既有 `gh pr view` 请求零额外配额地补充 `reviewDecision`（`approved`、`changes_requested`、`review_required`），并加入 `localStorage` 受限时的内存确认后备。

@@ -52,12 +52,14 @@ import {
   fetchGitHubPullRequests,
   fetchGitHubPullRequestView,
   fetchGitHubPullRequestFiles,
+  fetchGitHubPullRequestCommentActivity,
   fetchPullRequestByReference,
   fetchRemoteWebUrl,
   normalizeRemoteToWebUrl,
   parseGhPrList,
   parseGhPrView,
   parseGhPrFiles,
+  parseGhPrCommentActivity,
   pullRequestViewUrl,
   repoKeyFromWebUrl,
   resolveGhBinary,
@@ -725,7 +727,7 @@ describe('fetchGitHubPullRequestView', () => {
         'view',
         url,
         '--json',
-        'url,title,headRefOid,mergeable,state,statusCheckRollup',
+        'url,title,headRefOid,mergeable,reviewDecision,state,statusCheckRollup',
       ],
       expect.objectContaining({
         cwd: tmp.dir,
@@ -764,7 +766,7 @@ describe('fetchGitHubPullRequestView', () => {
       'view',
       expected,
       '--json',
-      'url,title,headRefOid,mergeable,state,statusCheckRollup',
+      'url,title,headRefOid,mergeable,reviewDecision,state,statusCheckRollup',
     ]);
   });
 
@@ -2021,5 +2023,173 @@ describe('fetchAttributionRepoKeys', () => {
 
     mockStdout('not json');
     expect(await fetchAttributionRepoKeys(dir)).toEqual({});
+  });
+});
+
+describe('GitHub PR comment activity', () => {
+  const tmp = useTmpDir('qwen-gh-comment-');
+  const comment = (id: string, createdAt: string, login = 'octocat') => ({
+    id,
+    createdAt,
+    author: { login },
+  });
+  const envelope = (
+    comments: unknown[],
+    reviews: unknown[],
+  ): Record<string, unknown> => ({
+    data: {
+      repository: {
+        pullRequest: {
+          comments: { nodes: comments },
+          reviews: { nodes: reviews },
+        },
+      },
+    },
+  });
+
+  it('selects the latest conversation, review-body, or inline comment', () => {
+    const result = parseGhPrCommentActivity(
+      JSON.stringify(
+        envelope(
+          [comment('conversation', '2026-12-01T08:00:00Z')],
+          [
+            {
+              ...comment('review-body', '2026-12-01T09:00:00Z'),
+              submittedAt: '2026-12-01T09:30:00Z',
+              body: 'Please change this',
+              state: 'COMMENTED',
+              comments: {
+                nodes: [comment('inline', '2026-12-01T10:00:00Z', 'reviewer')],
+              },
+            },
+          ],
+        ),
+      ),
+    );
+    expect(result.latestComment).toEqual({
+      id: 'inline',
+      createdAt: '2026-12-01T10:00:00Z',
+      author: 'reviewer',
+    });
+  });
+
+  it('ignores pending reviews, empty approvals, and malformed nodes', () => {
+    const result = parseGhPrCommentActivity(
+      JSON.stringify(
+        envelope(
+          [null, { id: 'missing-time' }],
+          [
+            {
+              id: 'pending',
+              state: 'PENDING',
+              body: 'not public',
+              createdAt: '2026-12-01T12:00:00Z',
+              comments: {
+                nodes: [comment('draft-inline', '2026-12-01T12:00:00Z')],
+              },
+            },
+            {
+              id: 'approval',
+              state: 'APPROVED',
+              body: '',
+              submittedAt: '2026-12-01T11:00:00Z',
+              comments: { nodes: [] },
+            },
+          ],
+        ),
+      ),
+    );
+    expect(result).toEqual({});
+  });
+
+  it('uses node id as the deterministic tie-breaker and parses empty pages', () => {
+    const at = '2026-12-01T10:00:00Z';
+    expect(
+      parseGhPrCommentActivity(
+        JSON.stringify(envelope([comment('b', at), comment('a', at)], [])),
+      ).latestComment?.id,
+    ).toBe('b');
+    expect(parseGhPrCommentActivity(JSON.stringify(envelope([], [])))).toEqual(
+      {},
+    );
+  });
+
+  it('rejects GraphQL errors and missing pull request data', () => {
+    expect(() =>
+      parseGhPrCommentActivity(JSON.stringify({ errors: [{ message: 'x' }] })),
+    ).toThrow('returned errors');
+    expect(() => parseGhPrCommentActivity('{}')).toThrow(
+      'no pull request data',
+    );
+  });
+
+  it('maps mergeable and reviewDecision on gh pr view', () => {
+    const view = parseGhPrView(
+      JSON.stringify({
+        url: 'https://github.com/o/r/pull/1',
+        title: 't',
+        headRefOid: 'a'.repeat(40),
+        state: 'OPEN',
+        mergeable: 'CONFLICTING',
+        reviewDecision: 'CHANGES_REQUESTED',
+        statusCheckRollup: [],
+      }),
+    );
+    expect(view.mergeable).toBe('conflicting');
+    expect(view.reviewDecision).toBe('changes_requested');
+    const approved = parseGhPrView(
+      JSON.stringify({
+        url: 'https://github.com/o/r/pull/1',
+        title: 't',
+        headRefOid: 'a'.repeat(40),
+        state: 'OPEN',
+        reviewDecision: 'APPROVED',
+        statusCheckRollup: [],
+      }),
+    );
+    expect(approved.reviewDecision).toBe('approved');
+  });
+
+  it('forwards the enterprise host and works from a non-git directory', async () => {
+    mockGhSuccess(
+      envelope([comment('conversation', '2026-12-01T08:00:00Z')], []),
+    );
+    const result = await fetchGitHubPullRequestCommentActivity(
+      'https://ghe.example.com:8443/Owner/Repo/pull/42/files',
+      tmp.dir,
+    );
+    expect(result).toEqual({
+      kind: 'ok',
+      latestComment: {
+        id: 'conversation',
+        createdAt: '2026-12-01T08:00:00Z',
+        author: 'octocat',
+      },
+    });
+    const args = mockExecFile.mock.calls[0]?.[1] as string[];
+    expect(args.slice(0, 4)).toEqual([
+      'api',
+      'graphql',
+      '--hostname',
+      'ghe.example.com:8443',
+    ]);
+    expect(args).toContain('owner=Owner');
+    expect(args).toContain('repo=Repo');
+    expect(args).toContain('number=42');
+    expect(
+      parseGhPrCommentActivity(
+        JSON.stringify(
+          envelope(
+            [
+              comment('bad\u0007id', '2026-12-01T12:00:00Z'),
+              comment('good', '2026-12-01T09:00:00Z', 'bad\nuser'),
+            ],
+            [],
+          ),
+        ),
+      ),
+    ).toEqual({
+      latestComment: { id: 'good', createdAt: '2026-12-01T09:00:00Z' },
+    });
   });
 });

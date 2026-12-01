@@ -6455,7 +6455,13 @@ export function WebShellSidebar({
           <CalendarClockIcon aria-label={t('sidebar.scheduledTasks')} />
         </span>
       ) : null;
-      const prBadge = <SessionPrBadge prs={session.prs ?? []} compact />;
+      const prBadge = (
+        <SessionPrBadge
+          prs={session.prs ?? []}
+          sessionId={session.sessionId}
+          compact
+        />
+      );
       // Completed goals render no marker, matching the Goals listings' filter.
       const hasGoalMarker = hasVisibleGoal(session.goal);
       // Archived rows do not open on click, so their marker is a pure

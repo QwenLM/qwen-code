@@ -2077,6 +2077,113 @@ describe('refreshWorkspaceSessionPrStates', () => {
       }
     });
 
+    it('projects full-detail activity without confusing listing and detail freshness', async () => {
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          state: 'open',
+          observedAt: '2026-11-09T00:00:00.000Z',
+          detailObservedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'a'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / unit'],
+          mergeableObserved: 'unknown',
+          latestComment: {
+            id: 'PRRC_1',
+            createdAt: '2026-11-08T00:00:00.000Z',
+            author: 'octocat',
+          },
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [pr(42, 'open')],
+        });
+        const prPath = sessionService.getPrSessionPathForArchiveState(
+          SESSION_A,
+          'active',
+        );
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+            now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+          },
+        );
+        expect(result.updated).toBe(1);
+        expect((await readSessionPrs(prPath))?.[0]?.activity).toEqual({
+          observedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'a'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / unit'],
+          mergeable: 'unknown',
+          latestComment: {
+            id: 'PRRC_1',
+            createdAt: '2026-11-08T00:00:00.000Z',
+            author: 'octocat',
+          },
+        });
+        const listed = readPrWatchStateSync(watchDir, identity42);
+        expect(listed.kind).toBe('state');
+        if (listed.kind === 'state') {
+          expect(listed.state.observedAt).toBe('2026-11-10T00:00:00.000Z');
+          expect(listed.state.detailObservedAt).toBe(
+            '2026-11-09T00:00:00.000Z',
+          );
+        }
+        const unchanged = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+            now: () => Date.parse('2026-11-11T00:00:00.000Z'),
+          },
+        );
+        expect(unchanged.updated).toBe(0);
+      });
+    });
+
+    it('projects watch activity even when the open PR is absent from gh pr list', async () => {
+      await seedBinding();
+      await withWatchDir(async (watchDir) => {
+        writePrWatchStateSync(watchDir, identity42, {
+          pr: identity42,
+          state: 'open',
+          observedAt: '2026-11-09T00:00:00.000Z',
+          detailObservedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'c'.repeat(40),
+          checks: 'passing',
+          mergeableObserved: 'conflicting',
+          reviewDecision: 'approved',
+        });
+        fetchGitHubPullRequestsMock.mockResolvedValue({
+          kind: 'ok',
+          pullRequests: [],
+        });
+        const prPath = sessionService.getPrSessionPathForArchiveState(
+          SESSION_A,
+          'active',
+        );
+        const result = await refreshWorkspaceSessionPrStates(
+          runtime,
+          undefined,
+          {
+            prWatch: { watchDir, locks: new PathMutexRegistry(), allowedHosts },
+            now: () => Date.parse('2026-11-10T00:00:00.000Z'),
+          },
+        );
+        expect(result.updated).toBe(1);
+        expect((await readSessionPrs(prPath))?.[0]?.activity).toEqual({
+          observedAt: '2026-11-09T00:00:00.000Z',
+          headSha: 'c'.repeat(40),
+          checks: 'passing',
+          mergeable: 'conflicting',
+          reviewDecision: 'approved',
+        });
+      });
+    });
+
     it('preserves an existing watch file rather than replacing it', async () => {
       await seedBinding();
       const watchDir = await fsp.mkdtemp(
@@ -2452,9 +2559,7 @@ describe('refreshWorkspaceSessionPrStates', () => {
       });
     });
 
-    it('writes no baseline for a host the per-host subscription does not cover', async () => {
-      // Advancing a baseline for an unwatched PR would hide the first
-      // transition after the operator subscribes that host.
+    it('writes a UI baseline without recording an unsubscribed transition', async () => {
       await seedBinding();
       await withWatchDir(async (watchDir) => {
         fetchGitHubPullRequestsMock.mockResolvedValue({
@@ -2470,7 +2575,12 @@ describe('refreshWorkspaceSessionPrStates', () => {
           },
           now: () => Date.parse('2026-11-10T00:00:00.000Z'),
         });
-        expect(readPrWatchStateSync(watchDir, identity42).kind).toBe('absent');
+        const stored = readPrWatchStateSync(watchDir, identity42);
+        expect(stored.kind).toBe('state');
+        if (stored.kind === 'state') {
+          expect(stored.state.state).toBe('merged');
+          expect(stored.state.pending).toBeUndefined();
+        }
       });
     });
 

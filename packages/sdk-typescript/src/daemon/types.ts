@@ -1563,12 +1563,35 @@ export interface DaemonBranchInfo {
   baseCommit?: string;
 }
 
+export interface DaemonSessionPrCommentActivity {
+  id: string;
+  createdAt: string;
+  author?: string;
+}
+
+export type DaemonSessionPrReviewDecision =
+  | 'approved'
+  | 'changes_requested'
+  | 'review_required';
+
+export interface DaemonSessionPrActivity {
+  observedAt: string;
+  headSha?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  checks?: 'none' | 'passing' | 'failing' | 'pending';
+  failingChecks?: string[];
+  reviewDecision?: DaemonSessionPrReviewDecision;
+  latestComment?: DaemonSessionPrCommentActivity;
+}
+
 /** GitHub pull request bound to a session (e.g. created from the Web Shell Git dialog). */
 export interface DaemonSessionPrInfo {
   number: number;
   url: string;
   /** Snapshot of the PR's state at last bind/refresh; optional. */
   state?: 'open' | 'merged' | 'closed';
+  /** Daemon-derived activity; absent until a full GitHub view succeeds. */
+  activity?: DaemonSessionPrActivity;
   /**
    * Binding provenance: `create`/`worktree` are the session's own delivery
    * units; `review` is a PR merely mentioned in a review/verify command and is

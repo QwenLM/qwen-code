@@ -1,0 +1,204 @@
+import { expect, test } from '@playwright/test';
+import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
+import {
+  createWebShellDaemonScenario,
+  installMockDaemon,
+} from './utils/mockDaemon';
+
+const workspaceCwd = '/tmp/pr-attention-e2e/project';
+const prUrl = 'https://github.com/QwenLM/qwen-code/pull/17417';
+
+test('shows PR attention signals, acknowledges remote/comment alerts across reload, and keeps icons visible', async ({
+  page,
+}, testInfo) => {
+  const prs: DaemonSessionPrInfo[] = [
+    {
+      number: 17417,
+      url: prUrl,
+      state: 'open',
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'passing',
+        reviewDecision: 'review_required',
+      },
+    },
+  ];
+  const sessions = [
+    {
+      sessionId: 'pr-attention-session',
+      displayName: 'PR attention fixture',
+      workspaceCwd,
+      clientCount: 1,
+      hasActivePrompt: false,
+      updatedAt: '2026-12-01T10:00:00Z',
+      prs,
+    },
+  ];
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: 'pr-attention-session',
+    displayName: 'PR attention fixture',
+    sessions,
+    capabilities: {
+      features: [
+        'session_events',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+      ],
+    },
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+
+  await page.goto('/');
+  const badge = page.locator('a[href="' + prUrl + '"]').first();
+  await expect(badge).toBeVisible();
+  await expect(badge).toContainText('#17417');
+  await expect(badge.locator('[data-web-shell-pr-attention]')).toHaveCount(0);
+  await expect(badge).toHaveAttribute('title', /Review required/);
+
+  // Publish new observation: conflict, failing CI, changes_requested, comment, and remote head change.
+  scenario.sessions[0]!.prs = [
+    {
+      number: 17417,
+      url: prUrl,
+      state: 'open',
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        headSha: 'b'.repeat(40),
+        mergeable: 'conflicting',
+        checks: 'failing',
+        failingChecks: ['CI / unit', 'CI / lint'],
+        reviewDecision: 'changes_requested',
+        latestComment: {
+          id: 'PRRC_1',
+          createdAt: '2026-12-01T10:04:00Z',
+          author: 'octocat',
+        },
+      },
+    },
+  ];
+
+  await page.reload();
+  await expect(badge).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="conflict"]')).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="ci"]')).toHaveText('2');
+  await expect(
+    badge.locator('[data-pr-signal="changes_requested"]'),
+  ).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="comment"]')).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="remote"]')).toBeVisible();
+  await expect(badge).toHaveAttribute('title', /CI \/ unit, CI \/ lint/);
+  await expect(badge).toHaveAttribute('title', /2026-12-01T10:05:00Z/);
+
+  // Clicking the badge acknowledges the displayed head and comment (block popup navigation).
+  await page.evaluate(() => {
+    window.open = () => null;
+  });
+  await badge.evaluate((el) => {
+    el.addEventListener('click', (event) => event.preventDefault());
+  });
+  await badge.click();
+  await expect(badge.locator('[data-pr-signal="comment"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="remote"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="conflict"]')).toBeVisible();
+  await expect(
+    badge.locator('[data-pr-signal="changes_requested"]'),
+  ).toBeVisible();
+
+  // Acknowledgement persists across page reload; approved state shows green check.
+  scenario.sessions[0]!.prs = [
+    {
+      number: 17417,
+      url: prUrl,
+      state: 'open',
+      activity: {
+        observedAt: '2026-12-01T10:10:00Z',
+        headSha: 'b'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'passing',
+        reviewDecision: 'approved',
+        latestComment: {
+          id: 'PRRC_1',
+          createdAt: '2026-12-01T10:04:00Z',
+          author: 'octocat',
+        },
+      },
+    },
+  ];
+  await page.reload();
+  await expect(badge.locator('[data-pr-signal="approved"]')).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="conflict"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="ci"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="comment"]')).toHaveCount(0);
+  await expect(badge.locator('[data-pr-signal="remote"]')).toHaveCount(0);
+});
+
+test('keeps PR number, lifecycle icon, and attention signals visible on a narrow viewport', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const sessions = [
+    {
+      sessionId: 'pr-attention-narrow',
+      displayName: 'Narrow PR fixture',
+      workspaceCwd,
+      clientCount: 1,
+      hasActivePrompt: false,
+      updatedAt: '2026-12-01T10:05:00Z',
+      prs: [
+        {
+          number: 17417,
+          url: prUrl,
+          state: 'open' as const,
+          activity: {
+            observedAt: '2026-12-01T10:05:00Z',
+            headSha: 'b'.repeat(40),
+            mergeable: 'conflicting' as const,
+            checks: 'failing' as const,
+            failingChecks: ['CI / unit'],
+            reviewDecision: 'changes_requested' as const,
+          },
+        },
+      ],
+    },
+  ];
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: 'pr-attention-narrow',
+    displayName: 'Narrow PR fixture',
+    sessions,
+    capabilities: {
+      features: [
+        'session_events',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+      ],
+    },
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto('/');
+  const toggleMenu = page.getByRole('button', {
+    name: 'Toggle menu',
+    exact: true,
+  });
+  await expect(toggleMenu).toBeVisible();
+  await toggleMenu.click();
+  const badge = page.locator('a[href="' + prUrl + '"]').first();
+  await expect(badge).toBeVisible();
+  await expect(badge).toContainText('#17417');
+  await expect(badge.locator('[data-pr-signal="conflict"]')).toBeVisible();
+  await expect(badge.locator('[data-pr-signal="ci"]')).toHaveText('1');
+  await expect(
+    badge.locator('[data-pr-signal="changes_requested"]'),
+  ).toBeVisible();
+});

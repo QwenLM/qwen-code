@@ -7,12 +7,13 @@
  */
 
 import { act } from 'react';
-import { createRoot } from 'react-dom/client';
+import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import type { DaemonAutofixPrWatch } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../i18n';
 import { indexAutofixPrWatches } from '../utils/autofixPrWatches';
+import { resetPrAttentionAckForTests } from '../utils/prAttention';
 import {
   AutofixPrContext,
   type AutofixPrContextValue,
@@ -23,23 +24,32 @@ import styles from './SessionPrStateIcon.module.css';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
+const mountedRoots: Root[] = [];
+
+function mountRoot(): { container: HTMLElement; root: Root } {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mountedRoots.push(root);
+  return { container, root };
+}
+
 function renderBadge(
   prs: DaemonSessionPrInfo[],
   compact = false,
   autofixCtx?: AutofixPrContextValue,
+  sessionId?: string,
 ): HTMLElement {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
+  const { container, root } = mountRoot();
   act(() => {
     root.render(
       <I18nProvider language="en">
         {autofixCtx ? (
           <AutofixPrContext.Provider value={autofixCtx}>
-            <SessionPrBadge prs={prs} compact={compact} />
+            <SessionPrBadge prs={prs} compact={compact} sessionId={sessionId} />
           </AutofixPrContext.Provider>
         ) : (
-          <SessionPrBadge prs={prs} compact={compact} />
+          <SessionPrBadge prs={prs} compact={compact} sessionId={sessionId} />
         )}
       </I18nProvider>,
     );
@@ -99,7 +109,13 @@ const pr = (
 });
 
 afterEach(() => {
+  act(() => {
+    while (mountedRoots.length > 0) {
+      mountedRoots.pop()?.unmount();
+    }
+  });
   document.body.replaceChildren();
+  resetPrAttentionAckForTests();
 });
 
 describe('SessionPrBadge', () => {
@@ -271,6 +287,124 @@ describe('SessionPrBadge', () => {
     expect(
       mixedBadge.querySelector('a')?.getAttribute('aria-label'),
     ).not.toContain('Watching');
+  });
+
+  it('shows conflict, CI failure, review decision, new comment, and remote update signals and acknowledges on click', () => {
+    const { container, root } = mountRoot();
+    const renderWith = (entry: DaemonSessionPrInfo) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge prs={[entry]} sessionId="session-1" />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    const baseline: DaemonSessionPrInfo = {
+      ...pr(17417, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'passing',
+        reviewDecision: 'review_required',
+      },
+    };
+    renderWith(baseline);
+    expect(container.querySelector('[data-web-shell-pr-attention]')).toBeNull();
+    expect(container.querySelector('a')?.getAttribute('title')).toContain(
+      'Review required',
+    );
+
+    const active: DaemonSessionPrInfo = {
+      ...pr(17417, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        headSha: 'b'.repeat(40),
+        mergeable: 'conflicting',
+        checks: 'failing',
+        failingChecks: ['CI / unit', 'CI / lint'],
+        reviewDecision: 'changes_requested',
+        latestComment: {
+          id: 'PRRC_1',
+          createdAt: '2026-12-01T10:04:00Z',
+          author: 'octocat',
+        },
+      },
+    };
+    renderWith(active);
+    const anchor = container.querySelector('a')!;
+    expect(
+      container.querySelector('[data-pr-signal="conflict"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-pr-signal="ci"]')?.textContent).toBe(
+      '2',
+    );
+    expect(
+      container.querySelector('[data-pr-signal="changes_requested"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="comment"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-pr-signal="remote"]')).not.toBeNull();
+    expect(anchor.getAttribute('aria-label')).toContain('Merge conflict');
+    expect(anchor.getAttribute('aria-label')).toContain('CI failing (2)');
+    expect(anchor.getAttribute('aria-label')).toContain('Changes requested');
+    expect(anchor.getAttribute('aria-label')).toContain(
+      'New comment by @octocat',
+    );
+    expect(anchor.getAttribute('title')).toContain('CI / unit, CI / lint');
+    expect(anchor.getAttribute('title')).toContain('2026-12-01T10:05:00Z');
+
+    act(() => {
+      anchor.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(container.querySelector('[data-pr-signal="comment"]')).toBeNull();
+    expect(container.querySelector('[data-pr-signal="remote"]')).toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="conflict"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="changes_requested"]'),
+    ).not.toBeNull();
+
+    renderWith({
+      ...pr(17417, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:10:00Z',
+        headSha: 'b'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'passing',
+        reviewDecision: 'approved',
+      },
+    });
+    expect(
+      container.querySelector('[data-pr-signal="approved"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-pr-signal="conflict"]')).toBeNull();
+  });
+
+  it('suppresses attention signals for merged and closed PRs', () => {
+    const badge = renderBadge(
+      [
+        {
+          ...pr(17417, 'merged'),
+          activity: {
+            observedAt: '2026-12-01T10:00:00Z',
+            mergeable: 'conflicting',
+            checks: 'failing',
+            reviewDecision: 'approved',
+          },
+        },
+      ],
+      false,
+      undefined,
+      'session-1',
+    );
+    expect(badge.querySelector('[data-web-shell-pr-attention]')).toBeNull();
   });
 });
 

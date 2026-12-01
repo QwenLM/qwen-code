@@ -22,12 +22,35 @@ import { SESSION_PR_ISSUE_LIST_LIMIT } from '../utils/github-pr-issues.js';
  * Stored as a sidecar JSON file alongside the session's JSONL transcript at
  * `<chatsDir>/<sessionId>.pr.json`.
  */
+export interface SessionPrCommentActivity {
+  id: string;
+  createdAt: string;
+  author?: string;
+}
+
+export type SessionPrReviewDecision =
+  | 'approved'
+  | 'changes_requested'
+  | 'review_required';
+
+export interface SessionPrActivity {
+  observedAt: string;
+  headSha?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  checks?: 'none' | 'passing' | 'failing' | 'pending';
+  failingChecks?: string[];
+  reviewDecision?: SessionPrReviewDecision;
+  latestComment?: SessionPrCommentActivity;
+}
+
 export interface SessionPr {
   number: number;
   url: string;
   createdAt: string;
   /** Snapshot at last write/refresh; refreshed by the daemon timer. */
   state?: SessionPrState;
+  /** Daemon-derived GitHub observation; absent until a full view succeeds. */
+  activity?: SessionPrActivity;
   /**
    * Binding provenance, ranked by the tail cap's eviction: the session's
    * convention and created PRs outrank PRs it merely reviewed. Absent on
@@ -90,6 +113,7 @@ export const SESSION_PR_LIST_LIMIT = 10;
 
 /** Upper bound for a bound PR URL; generous for enterprise hosts + long paths. */
 export const SESSION_PR_URL_MAX_LENGTH = 2048;
+const SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT = 5;
 
 interface SessionPrList {
   prs: SessionPr[];
@@ -139,6 +163,69 @@ function isValidSessionPrIssue(value: unknown): value is SessionPrIssue {
   );
 }
 
+function isValidTimestamp(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= 64 &&
+    Number.isFinite(Date.parse(value))
+  );
+}
+
+function isValidCommentActivity(
+  value: unknown,
+): value is SessionPrCommentActivity {
+  if (value === null || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v['id'] === 'string' &&
+    v['id'].length > 0 &&
+    v['id'].length <= 256 &&
+    !hasControlCharacter(v['id']) &&
+    isValidTimestamp(v['createdAt']) &&
+    (v['author'] === undefined ||
+      (typeof v['author'] === 'string' &&
+        v['author'].length > 0 &&
+        v['author'].length <= 100 &&
+        !hasControlCharacter(v['author'])))
+  );
+}
+
+function isValidActivity(value: unknown): value is SessionPrActivity {
+  if (value === null || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return (
+    isValidTimestamp(v['observedAt']) &&
+    (v['headSha'] === undefined ||
+      (typeof v['headSha'] === 'string' &&
+        /^[0-9a-f]{7,64}$/i.test(v['headSha']))) &&
+    (v['mergeable'] === undefined ||
+      v['mergeable'] === 'mergeable' ||
+      v['mergeable'] === 'conflicting' ||
+      v['mergeable'] === 'unknown') &&
+    (v['checks'] === undefined ||
+      v['checks'] === 'none' ||
+      v['checks'] === 'passing' ||
+      v['checks'] === 'failing' ||
+      v['checks'] === 'pending') &&
+    (v['reviewDecision'] === undefined ||
+      v['reviewDecision'] === 'approved' ||
+      v['reviewDecision'] === 'changes_requested' ||
+      v['reviewDecision'] === 'review_required') &&
+    (v['failingChecks'] === undefined ||
+      (Array.isArray(v['failingChecks']) &&
+        v['failingChecks'].length <= SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT &&
+        v['failingChecks'].every(
+          (name) =>
+            typeof name === 'string' &&
+            name.length > 0 &&
+            name.length <= 512 &&
+            !hasControlCharacter(name),
+        ))) &&
+    (v['latestComment'] === undefined ||
+      isValidCommentActivity(v['latestComment']))
+  );
+}
+
 /** Runtime shape check for one entry. */
 function isValidSessionPr(value: unknown): value is SessionPr {
   if (value === null || typeof value !== 'object') return false;
@@ -153,6 +240,7 @@ function isValidSessionPr(value: unknown): value is SessionPr {
       v['state'] === 'open' ||
       v['state'] === 'merged' ||
       v['state'] === 'closed') &&
+    (v['activity'] === undefined || isValidActivity(v['activity'])) &&
     (v['source'] === undefined ||
       v['source'] === 'create' ||
       v['source'] === 'worktree' ||
@@ -425,6 +513,7 @@ export function toSessionPrInfo({
   url,
   state,
   source,
+  activity,
   role,
   issues,
 }: Omit<SessionPr, 'createdAt'>): Omit<SessionPr, 'createdAt'> {
@@ -433,6 +522,7 @@ export function toSessionPrInfo({
     url,
     ...(state ? { state } : {}),
     ...(source ? { source } : {}),
+    ...(activity ? { activity } : {}),
     ...(role ? { role } : {}),
     ...(issues ? { issues } : {}),
   };
@@ -695,6 +785,7 @@ export function upsertSessionPr(
       ...(state ? { state } : {}),
       ...(source ? { source } : {}),
       ...(role ? { role } : {}),
+      ...(known?.activity ? { activity: known.activity } : {}),
       ...(known?.issues ? { issues: known.issues } : {}),
     };
     if (!isValidSessionPr(entry)) return existing;
@@ -855,6 +946,29 @@ function sameIssues(
   );
 }
 
+function sameActivity(
+  left: SessionPrActivity | undefined,
+  right: SessionPrActivity | undefined,
+): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  const sameComment =
+    left.latestComment?.id === right.latestComment?.id &&
+    left.latestComment?.createdAt === right.latestComment?.createdAt &&
+    left.latestComment?.author === right.latestComment?.author;
+  return (
+    left.observedAt === right.observedAt &&
+    left.headSha === right.headSha &&
+    left.mergeable === right.mergeable &&
+    left.checks === right.checks &&
+    left.reviewDecision === right.reviewDecision &&
+    sameComment &&
+    (left.failingChecks ?? []).length === (right.failingChecks ?? []).length &&
+    (left.failingChecks ?? []).every(
+      (name, index) => name === right.failingChecks?.[index],
+    )
+  );
+}
+
 /**
  * Rewrites bound PR snapshots (`state`, `issues`) in place — order and
  * createdAt are preserved, so a refresh sweep never reshuffles the badge's
@@ -871,7 +985,12 @@ export function updateSessionPrStates(
   filePath: string,
   states: ReadonlyMap<
     number,
-    { state?: SessionPrState; url: string; issues?: SessionPrIssue[] }
+    {
+      state?: SessionPrState;
+      url: string;
+      issues?: SessionPrIssue[];
+      activity?: SessionPrActivity;
+    }
   >,
   options: { assertCanCommit?: () => void } = {},
 ): Promise<number> {
@@ -889,7 +1008,12 @@ export function updateSessionPrStates(
       }
       const state = fetched.state ?? entry.state;
       const issues = fetched.issues ?? entry.issues;
-      if (state === entry.state && sameIssues(issues, entry.issues)) {
+      const activity = fetched.activity ?? entry.activity;
+      if (
+        state === entry.state &&
+        sameIssues(issues, entry.issues) &&
+        sameActivity(activity, entry.activity)
+      ) {
         return entry;
       }
       changed += 1;
@@ -897,6 +1021,7 @@ export function updateSessionPrStates(
         ...entry,
         ...(state ? { state } : {}),
         ...(issues ? { issues } : {}),
+        ...(activity ? { activity } : {}),
       };
     });
     if (changed === 0) return 0;

@@ -874,9 +874,7 @@ describe('observeWorkspacePrBindings', () => {
     }
   });
 
-  it('skips a host the per-host subscription does not cover, without a view', async () => {
-    // Under the alias, an allowed host no channel covers subscribes nothing.
-    // Spending a view there would be a request nobody can receive.
+  it('observes a host with no prompt subscription without recording transitions', async () => {
     const view = vi.fn(async (url: string) => okResult(url));
     const result = await observeWorkspacePrBindings(
       [binding(42, undefined, 'owner/repo', 'ghe.example.com')],
@@ -886,8 +884,16 @@ describe('observeWorkspacePrBindings', () => {
           host === 'github.com' ? new Set(['head_change']) : new Set(),
       }),
     );
-    expect(result).toEqual({ consumed: 0, observed: 0, failed: 0 });
-    expect(view).not.toHaveBeenCalled();
+    expect(result).toEqual({ consumed: 1, observed: 1, failed: 0 });
+    expect(view).toHaveBeenCalledTimes(1);
+    const stored = readPrWatchStateSync(
+      dir,
+      prWatchIdentityFromUrl(prUrl(42, 'owner/repo', 'ghe.example.com'))!,
+    );
+    expect(stored.kind).toBe('state');
+    if (stored.kind === 'state') {
+      expect(stored.state.pending).toBeUndefined();
+    }
   });
 
   it('prefers the per-host subscription over the global set', async () => {
@@ -948,6 +954,78 @@ describe('observeWorkspacePrBindings', () => {
         'merge_conflict',
       ]);
     }
+  });
+
+  it('records UI activity and isolates comment-read failures', async () => {
+    const view = vi.fn(async (url: string) =>
+      okResult(url, {
+        checks: 'failing',
+        failingChecks: ['CI / unit'],
+        mergeable: undefined,
+        reviewDecision: 'changes_requested',
+      }),
+    );
+    const comments = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        latestComment: {
+          id: 'PRRC_1',
+          createdAt: '2026-12-01T09:00:00Z',
+          author: 'octocat',
+        },
+      })
+      .mockResolvedValueOnce({ kind: 'failed', message: 'rate limited' })
+      .mockResolvedValueOnce({ kind: 'ok' });
+    const id = prWatchIdentityFromUrl(prUrl(42))!;
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, {
+        viewCommentActivity: comments,
+        now: () => Date.parse(T0),
+      }),
+    );
+    const first = readPrWatchStateSync(dir, id);
+    expect(first.kind).toBe('state');
+    if (first.kind === 'state') {
+      expect(first.state).toMatchObject({
+        detailObservedAt: T0,
+        checks: 'failing',
+        failingChecks: ['CI / unit'],
+        reviewDecision: 'changes_requested',
+        mergeableObserved: 'unknown',
+        latestComment: { id: 'PRRC_1' },
+      });
+      expect(first.state.mergeable).toBeUndefined();
+    }
+
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, {
+        viewCommentActivity: comments,
+        now: () => Date.parse(T1),
+      }),
+    );
+    const failedRead = readPrWatchStateSync(dir, id);
+    expect(failedRead.kind).toBe('state');
+    if (failedRead.kind === 'state') {
+      expect(failedRead.state.latestComment?.id).toBe('PRRC_1');
+      expect(failedRead.state.detailObservedAt).toBe(T1);
+    }
+
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, {
+        viewCommentActivity: comments,
+        now: () => Date.parse(T2),
+      }),
+    );
+    const emptyRead = readPrWatchStateSync(dir, id);
+    expect(emptyRead.kind).toBe('state');
+    if (emptyRead.kind === 'state') {
+      expect(emptyRead.state.latestComment).toBeUndefined();
+    }
+    expect(comments).toHaveBeenCalledTimes(3);
   });
 
   it('skips a binding on a non-allowed host without any view call', async () => {

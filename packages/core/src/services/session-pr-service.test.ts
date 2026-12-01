@@ -196,6 +196,17 @@ describe('readSessionPrs', () => {
       { prs: [{ ...entry(1), url: `https://github.com/${'a'.repeat(2048)}` }] },
     ],
     ['entry missing createdAt', { prs: [{ number: 1, url: entry(1).url }] }],
+    [
+      'malformed activity',
+      {
+        prs: [
+          {
+            ...entry(1),
+            activity: { observedAt: 'not-a-time', checks: 'failing' },
+          },
+        ],
+      },
+    ],
   ])('returns null for a malformed sidecar: %s', async (_label, value) => {
     await fs.writeFile(filePath, JSON.stringify(value), 'utf-8');
     expect(await read()).toBeNull();
@@ -858,6 +869,58 @@ describe('updateSessionPrStates', () => {
     await expectUntouched(async () => {
       expect(await update(stamp(100, 'merged'))).toBe(0);
     });
+  });
+
+  it('round-trips activity and treats an identical snapshot as unchanged', async () => {
+    const activity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      headSha: 'a'.repeat(40),
+      mergeable: 'conflicting' as const,
+      checks: 'failing' as const,
+      failingChecks: ['CI / unit'],
+      latestComment: {
+        id: 'IC_abc',
+        createdAt: '2026-12-01T09:55:00Z',
+        author: 'octocat',
+      },
+    };
+    await seed({ ...entry(100), state: 'open' });
+    expect(
+      await update([100, { url: entry(100).url, state: 'open', activity }]),
+    ).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(activity);
+    await expectUntouched(async () => {
+      expect(
+        await update([
+          100,
+          { url: entry(100).url, state: 'open', activity: { ...activity } },
+        ]),
+      ).toBe(0);
+    });
+  });
+
+  it('preserves activity when a lifecycle-only refresh omits it', async () => {
+    const activity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      checks: 'passing' as const,
+    };
+    await seed({ ...entry(100), state: 'open', activity });
+    expect(await update(stamp(100, 'merged'))).toBe(1);
+    expect((await read())?.[0]?.activity).toEqual(activity);
+  });
+
+  it('preserves activity on same-URL re-bind and drops it across a URL change', async () => {
+    const activity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      checks: 'failing' as const,
+    };
+    await seed({ ...entry(100), state: 'open', activity });
+    await bind(100, { url: entry(100).url });
+    expect((await read())?.[0]?.activity).toEqual(activity);
+    await bind(100, {
+      url: 'https://github.com/other/repo/pull/100',
+    });
+    expect((await read())?.[0]?.activity).toBeUndefined();
   });
 
   it('returns 0 when the sidecar is absent', async () => {

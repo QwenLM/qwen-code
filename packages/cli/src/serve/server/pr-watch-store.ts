@@ -31,6 +31,10 @@ import {
   readPidfileProcessToken,
 } from '../../commands/channel/pidfile.js';
 import { withChannelPidfileLock } from '../../commands/channel/pidfile-lock.js';
+import type {
+  SessionPrCommentActivity,
+  SessionPrReviewDecision,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 
 export type PrTransitionType =
   | 'ci_failure'
@@ -69,11 +73,16 @@ export interface PrWatchState {
   pr: PrWatchIdentity;
   lastBoundAt?: string;
   observedAt?: string;
+  detailObservedAt?: string;
   state?: 'open' | 'merged' | 'closed';
   title?: string;
   headSha?: string;
   checks?: 'passing' | 'failing' | 'pending' | 'none';
+  failingChecks?: string[];
+  reviewDecision?: SessionPrReviewDecision;
   mergeable?: 'mergeable' | 'conflicting';
+  mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
+  latestComment?: SessionPrCommentActivity;
   ciFired?: string[];
   delivered?: string[];
   pending?: PrWatchPendingEntry[];
@@ -148,6 +157,29 @@ function isStringArray(value: unknown, cap: number): value is string[] {
     Array.isArray(value) &&
     value.length <= cap &&
     value.every((entry) => isNonEmptyString(entry))
+  );
+}
+
+function isSafeText(value: unknown, maxLength: number): value is string {
+  return (
+    isNonEmptyString(value) &&
+    value.length <= maxLength &&
+    !Array.from(value).some((character) => {
+      const code = character.charCodeAt(0);
+      return code <= 31 || code === 127;
+    })
+  );
+}
+
+function isCommentActivity(value: unknown): value is SessionPrCommentActivity {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const comment = value as Partial<SessionPrCommentActivity>;
+  return (
+    isSafeText(comment.id, 256) &&
+    isTimestamp(comment.createdAt) &&
+    (comment.author === undefined || isSafeText(comment.author, 100))
   );
 }
 
@@ -227,6 +259,12 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.detailObservedAt !== undefined &&
+    !isTimestamp(state.detailObservedAt)
+  ) {
+    return null;
+  }
+  if (
     state.state !== undefined &&
     state.state !== 'open' &&
     state.state !== 'merged' &&
@@ -251,6 +289,36 @@ export function parsePrWatchState(
     state.mergeable !== undefined &&
     state.mergeable !== 'mergeable' &&
     state.mergeable !== 'conflicting'
+  ) {
+    return null;
+  }
+  if (
+    state.mergeableObserved !== undefined &&
+    state.mergeableObserved !== 'mergeable' &&
+    state.mergeableObserved !== 'conflicting' &&
+    state.mergeableObserved !== 'unknown'
+  ) {
+    return null;
+  }
+  if (
+    state.failingChecks !== undefined &&
+    (!Array.isArray(state.failingChecks) ||
+      state.failingChecks.length > 5 ||
+      !state.failingChecks.every((name) => isSafeText(name, 512)))
+  ) {
+    return null;
+  }
+  if (
+    state.reviewDecision !== undefined &&
+    state.reviewDecision !== 'approved' &&
+    state.reviewDecision !== 'changes_requested' &&
+    state.reviewDecision !== 'review_required'
+  ) {
+    return null;
+  }
+  if (
+    state.latestComment !== undefined &&
+    !isCommentActivity(state.latestComment)
   ) {
     return null;
   }
@@ -291,11 +359,26 @@ export function parsePrWatchState(
       ? { lastBoundAt: state.lastBoundAt }
       : {}),
     ...(state.observedAt !== undefined ? { observedAt: state.observedAt } : {}),
+    ...(state.detailObservedAt !== undefined
+      ? { detailObservedAt: state.detailObservedAt }
+      : {}),
     ...(state.state !== undefined ? { state: state.state } : {}),
     ...(state.title !== undefined ? { title: state.title } : {}),
     ...(state.headSha !== undefined ? { headSha: state.headSha } : {}),
     ...(state.checks !== undefined ? { checks: state.checks } : {}),
+    ...(state.failingChecks !== undefined
+      ? { failingChecks: [...state.failingChecks] }
+      : {}),
+    ...(state.reviewDecision !== undefined
+      ? { reviewDecision: state.reviewDecision }
+      : {}),
     ...(state.mergeable !== undefined ? { mergeable: state.mergeable } : {}),
+    ...(state.mergeableObserved !== undefined
+      ? { mergeableObserved: state.mergeableObserved }
+      : {}),
+    ...(state.latestComment !== undefined
+      ? { latestComment: { ...state.latestComment } }
+      : {}),
     ...(state.ciFired !== undefined ? { ciFired: [...state.ciFired] } : {}),
     ...(state.delivered !== undefined
       ? { delivered: [...state.delivered] }

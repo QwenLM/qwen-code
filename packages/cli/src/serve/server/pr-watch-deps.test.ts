@@ -182,9 +182,7 @@ describe('createPrWatchDeps', () => {
     return deps;
   }
 
-  it('returns undefined when the subscription subscribes nothing', () => {
-    // The single enablement gate: no event means no deps, so neither the tick
-    // nor the drain can claim the watch directory or spend gh.
+  it('keeps UI observation available while disabling drain with no subscription', () => {
     const deps = createPrWatchDeps({
       workspaceRegistry: { listAll: () => [runtime()] } as never,
       subscription: resolvePrWatchSubscription(
@@ -201,7 +199,8 @@ describe('createPrWatchDeps', () => {
       restore: restore as never,
       hostedGithubChannels: () => [],
     });
-    expect(deps).toBeUndefined();
+    expect(deps.drainEnabled).toBe(false);
+    expect(deps.watch.viewCommentActivity).toBeDefined();
   });
 
   it('maps a channel base URL to the bare web host', () => {

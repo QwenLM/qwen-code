@@ -4,7 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useEffect, useSyncExternalStore } from 'react';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
+import {
+  CheckCircle2Icon,
+  CircleXIcon,
+  FileWarningIcon,
+  GitCommitHorizontalIcon,
+  GitCompareArrowsIcon,
+  MessageSquareIcon,
+} from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useExternalLinkOpener } from '../hooks/useExternalLinkOpener';
 import { isExternalOpenUrl } from '../utils/externalOpen';
@@ -12,6 +21,13 @@ import {
   isPrOpenForAutofix,
   summarizeSessionPrWatchStatus,
 } from '../utils/autofixPrWatches';
+import {
+  acknowledgePrAttention,
+  derivePrAttention,
+  ensurePrAttentionBaseline,
+  getPrAttentionAckVersion,
+  subscribePrAttentionAck,
+} from '../utils/prAttention';
 import { useAutofixPrOptional } from './autofixPr/AutofixPrContext';
 import { SessionPrStateIcon, sessionPrStateLabel } from './SessionPrStateIcon';
 import styles from './SessionPrBadge.module.css';
@@ -19,6 +35,8 @@ import styles from './SessionPrBadge.module.css';
 interface SessionPrBadgeProps {
   /** Bound PRs in binding order (last = latest). */
   prs: DaemonSessionPrInfo[];
+  /** Session identifier scoping local attention acknowledgements. */
+  sessionId?: string;
   /**
    * Override when the badge sits inside a listbox `role="option"` row that
    * owns roving-tabindex keyboard navigation (e.g. picker dialogs).
@@ -49,15 +67,25 @@ export function openableSessionPrs(
  */
 export function SessionPrBadge({
   prs,
+  sessionId,
   tabIndex,
   compact = false,
 }: SessionPrBadgeProps) {
   const { t } = useI18n();
   const openExternalLink = useExternalLinkOpener();
   const autofixPr = useAutofixPrOptional();
+  useSyncExternalStore(
+    subscribePrAttentionAck,
+    getPrAttentionAckVersion,
+    getPrAttentionAckVersion,
+  );
   const openable = openableSessionPrs(prs);
-  if (openable.length === 0) return null;
-  const latest = openable[openable.length - 1];
+  const latest =
+    openable.length > 0 ? openable[openable.length - 1] : undefined;
+  useEffect(() => {
+    if (latest) ensurePrAttentionBaseline(sessionId, latest);
+  }, [sessionId, latest]);
+  if (!latest) return null;
   const multiple = openable.length > 1;
   const label = multiple
     ? t('sidebar.sessionPrMultiple', {
@@ -81,9 +109,6 @@ export function SessionPrBadge({
           ? t('autofixPr.action.retrying')
           : t('autofixPr.action.watching')
     : null;
-  const ariaParts = [label, stateSuffix, watchLabel].filter(Boolean);
-  const baseTitle = multiple ? label : latest.url;
-  const title = watchLabel ? `${baseTitle} · ${watchLabel}` : baseTitle;
   const dotClass = watchStatus
     ? watchStatus.status === 'watching'
       ? styles.watchDotWatching
@@ -91,6 +116,100 @@ export function SessionPrBadge({
         ? styles.watchDotFixing
         : styles.watchDotAttention
     : undefined;
+  const attention = derivePrAttention(sessionId, latest);
+  const reviewLabel =
+    attention.reviewDecision === 'approved'
+      ? t('sidebar.sessionPrApproved')
+      : attention.reviewDecision === 'changes_requested'
+        ? t('sidebar.sessionPrChangesRequested')
+        : attention.reviewDecision === 'review_required'
+          ? t('sidebar.sessionPrReviewRequired')
+          : undefined;
+  const attentionLabels: string[] = [];
+  if (attention.hasConflict) {
+    attentionLabels.push(t('sidebar.sessionPrConflict'));
+  }
+  if (attention.hasFailingCi) {
+    attentionLabels.push(
+      attention.failingChecksCount > 0
+        ? t('sidebar.sessionPrCiFailedCount', {
+            count: attention.failingChecksCount,
+          })
+        : t('sidebar.sessionPrCiFailed'),
+    );
+  }
+  if (
+    attention.reviewDecision === 'approved' ||
+    attention.reviewDecision === 'changes_requested'
+  ) {
+    attentionLabels.push(reviewLabel!);
+  }
+  if (attention.hasNewComment) {
+    attentionLabels.push(
+      attention.latestComment?.author
+        ? t('sidebar.sessionPrNewCommentBy', {
+            author: attention.latestComment.author,
+          })
+        : t('sidebar.sessionPrNewComment'),
+    );
+  }
+  if (attention.hasRemoteUpdate) {
+    attentionLabels.push(
+      attention.headSha
+        ? t('sidebar.sessionPrRemoteUpdateSha', {
+            sha: attention.headSha.slice(0, 7),
+          })
+        : t('sidebar.sessionPrRemoteUpdate'),
+    );
+  }
+  const hasAttention = attentionLabels.length > 0;
+  const ariaParts = [label, stateSuffix, watchLabel, ...attentionLabels].filter(
+    Boolean,
+  );
+  const baseTitle = multiple ? label : latest.url;
+  const titleLines = [watchLabel ? `${baseTitle} · ${watchLabel}` : baseTitle];
+  if (attention.hasConflict) {
+    titleLines.push(t('sidebar.sessionPrConflict'));
+  }
+  if (attention.hasFailingCi) {
+    const ciTitle =
+      attention.failingChecksCount > 0
+        ? t('sidebar.sessionPrCiFailedCount', {
+            count: attention.failingChecksCount,
+          })
+        : t('sidebar.sessionPrCiFailed');
+    titleLines.push(
+      attention.failingChecks.length > 0
+        ? `${ciTitle}: ${attention.failingChecks.join(', ')}`
+        : ciTitle,
+    );
+  }
+  if (reviewLabel) {
+    titleLines.push(reviewLabel);
+  }
+  if (attention.hasNewComment) {
+    titleLines.push(
+      attention.latestComment?.author
+        ? t('sidebar.sessionPrNewCommentBy', {
+            author: attention.latestComment.author,
+          })
+        : t('sidebar.sessionPrNewComment'),
+    );
+  }
+  if (attention.hasRemoteUpdate) {
+    titleLines.push(
+      attention.headSha
+        ? t('sidebar.sessionPrRemoteUpdateSha', {
+            sha: attention.headSha.slice(0, 7),
+          })
+        : t('sidebar.sessionPrRemoteUpdate'),
+    );
+  }
+  if (attention.observedAt) {
+    titleLines.push(
+      t('sidebar.sessionPrUpdatedAt', { time: attention.observedAt }),
+    );
+  }
   return (
     <a
       className={
@@ -102,10 +221,11 @@ export function SessionPrBadge({
       target="_blank"
       rel="noreferrer"
       aria-label={ariaParts.join(' · ')}
-      title={title}
+      title={titleLines.join('\n')}
       {...(tabIndex !== undefined ? { tabIndex } : {})}
       onClick={(event) => {
         event.stopPropagation();
+        acknowledgePrAttention(sessionId, latest);
         openExternalLink(event, latest.url);
       }}
       onDoubleClick={(event) => event.stopPropagation()}
@@ -126,6 +246,65 @@ export function SessionPrBadge({
           aria-hidden="true"
         />
       )}
+      {hasAttention ? (
+        <span
+          className={styles.attentionGroup}
+          data-web-shell-pr-attention=""
+          aria-hidden="true"
+        >
+          {attention.hasConflict ? (
+            <span
+              className={`${styles.attentionItem} ${styles.attentionDanger}`}
+              data-pr-signal="conflict"
+            >
+              <GitCompareArrowsIcon />
+            </span>
+          ) : null}
+          {attention.hasFailingCi ? (
+            <span
+              className={`${styles.attentionItem} ${styles.attentionDanger}`}
+              data-pr-signal="ci"
+            >
+              <CircleXIcon />
+              {attention.failingChecksCount > 0
+                ? attention.failingChecksCount
+                : null}
+            </span>
+          ) : null}
+          {attention.reviewDecision === 'changes_requested' ? (
+            <span
+              className={`${styles.attentionItem} ${styles.attentionWarning}`}
+              data-pr-signal="changes_requested"
+            >
+              <FileWarningIcon />
+            </span>
+          ) : null}
+          {attention.reviewDecision === 'approved' ? (
+            <span
+              className={`${styles.attentionItem} ${styles.attentionSuccess}`}
+              data-pr-signal="approved"
+            >
+              <CheckCircle2Icon />
+            </span>
+          ) : null}
+          {attention.hasNewComment ? (
+            <span
+              className={`${styles.attentionItem} ${styles.attentionInfo}`}
+              data-pr-signal="comment"
+            >
+              <MessageSquareIcon />
+            </span>
+          ) : null}
+          {attention.hasRemoteUpdate ? (
+            <span
+              className={`${styles.attentionItem} ${styles.attentionInfo}`}
+              data-pr-signal="remote"
+            >
+              <GitCommitHorizontalIcon />
+            </span>
+          ) : null}
+        </span>
+      ) : null}
     </a>
   );
 }

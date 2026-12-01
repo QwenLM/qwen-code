@@ -35,6 +35,7 @@ import {
   sessionIssueStateLabel,
   sessionPrStateLabel,
 } from '../SessionPrStateIcon';
+import { acknowledgePrAttention } from '../../utils/prAttention';
 import { openableSessionPrs } from '../SessionPrBadge';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
 import styles from './WebShellSidebar.module.css';
@@ -206,6 +207,7 @@ export function SessionDetailsContent({
               title={pr.url}
               onClick={(event) => {
                 event.stopPropagation();
+                acknowledgePrAttention(session.sessionId, pr);
                 openExternalLink(event, pr.url);
               }}
             >

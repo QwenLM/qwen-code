@@ -86,6 +86,30 @@ describe('pr-watch-store', () => {
     expect(parsePrWatchState({ pr: { ...identity, number: 0 } })).toBeNull();
   });
 
+  it('round-trips the UI activity snapshot fields', () => {
+    const rich = minimalState({
+      observedAt: '2026-12-01T10:01:00Z',
+      detailObservedAt: '2026-12-01T10:00:00Z',
+      state: 'open',
+      headSha: 'a'.repeat(40),
+      checks: 'failing',
+      failingChecks: ['CI / unit', 'CI / integration'],
+      mergeable: 'conflicting',
+      mergeableObserved: 'unknown',
+      latestComment: {
+        id: 'PRRC_abc',
+        createdAt: '2026-12-01T09:59:00Z',
+        author: 'octocat',
+      },
+    });
+    expect(parsePrWatchState(rich, identity)).toEqual(rich);
+    expect(
+      parsePrWatchState(
+        minimalState({ latestComment: { id: 'x', createdAt: 'invalid' } }),
+      ),
+    ).toBeNull();
+  });
+
   it('enforces the durable caps and pending shape', () => {
     expect(
       parsePrWatchState(

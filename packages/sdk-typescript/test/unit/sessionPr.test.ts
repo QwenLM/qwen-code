@@ -76,6 +76,59 @@ describe('isDaemonSessionPrInfo', () => {
     expect(isDaemonSessionPrInfo({ ...valid, issues: {} })).toBe(false);
   });
 
+  it('accepts activity snapshots and rejects malformed activity', () => {
+    const activity = {
+      observedAt: '2026-12-01T10:00:00Z',
+      headSha: 'a'.repeat(40),
+      mergeable: 'conflicting' as const,
+      checks: 'failing' as const,
+      reviewDecision: 'changes_requested' as const,
+      failingChecks: ['CI / unit'],
+      latestComment: {
+        id: 'PRRC_1',
+        createdAt: '2026-12-01T09:59:00Z',
+        author: 'octocat',
+      },
+    };
+    expect(isDaemonSessionPrInfo({ ...valid, activity })).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { observedAt: 'invalid' },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, mergeable: 'dirty' },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: { ...activity, reviewDecision: 'commented' },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          failingChecks: ['1', '2', '3', '4', '5', '6'],
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          latestComment: { id: 'x\u0007', createdAt: '2026-12-01T09:59:00Z' },
+        },
+      }),
+    ).toBe(false);
+  });
+
   it('rejects malformed numbers and urls', () => {
     expect(isDaemonSessionPrInfo({ ...valid, number: 0 })).toBe(false);
     expect(isDaemonSessionPrInfo({ ...valid, number: 1.5 })).toBe(false);

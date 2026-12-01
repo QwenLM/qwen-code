@@ -18,6 +18,7 @@ import {
   fetchGitHubPullRequests,
   readSessionPrs,
   updateSessionPrStates,
+  type SessionPrActivity,
   type SessionPrIssue,
   type SessionPrState,
 } from '@qwen-code/qwen-code-core';
@@ -48,6 +49,7 @@ import {
   PR_WATCH_PENDING_CAP,
   type PrTransitionType,
   type PrWatchIdentity,
+  type PrWatchState,
 } from './pr-watch-store.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
@@ -242,9 +244,6 @@ async function recordListedPrStates(
     const events =
       prWatch.eventsForHost?.(normalizeWatchHost(identity.host)) ??
       prWatch.events;
-    // Under the alias, a host no channel covers subscribes nothing: record
-    // no baseline at all rather than advancing one for an unwatched PR.
-    if (events !== undefined && events.size === 0) continue;
     // The watch snapshot has no 'draft' variant — a draft is still open.
     const state = pr.state === 'draft' ? 'open' : pr.state;
     rows.push({ identity, state, events });
@@ -342,6 +341,47 @@ async function recordListedPrStates(
     }
   }
   return keys;
+}
+
+function activityFromWatchState(
+  state: PrWatchState,
+): SessionPrActivity | undefined {
+  if (state.detailObservedAt === undefined) return undefined;
+  return {
+    observedAt: state.detailObservedAt,
+    ...(state.headSha !== undefined ? { headSha: state.headSha } : {}),
+    ...(state.mergeableObserved !== undefined
+      ? { mergeable: state.mergeableObserved }
+      : {}),
+    ...(state.checks !== undefined ? { checks: state.checks } : {}),
+    ...(state.failingChecks !== undefined
+      ? { failingChecks: [...state.failingChecks] }
+      : {}),
+    ...(state.reviewDecision !== undefined
+      ? { reviewDecision: state.reviewDecision }
+      : {}),
+    ...(state.latestComment !== undefined
+      ? { latestComment: { ...state.latestComment } }
+      : {}),
+  };
+}
+
+async function activityForBinding(
+  url: string,
+  prWatch: PrWatchObservationTickDeps | undefined,
+): Promise<SessionPrActivity | undefined> {
+  if (!prWatch) return undefined;
+  const identity = prWatchIdentityFromUrl(url);
+  if (!identity) return undefined;
+  return prWatch.locks.runExclusive(
+    prWatchFilePath(prWatch.watchDir, identity),
+    async () => {
+      const read = readPrWatchStateSync(prWatch.watchDir, identity);
+      return read.kind === 'state'
+        ? activityFromWatchState(read.state)
+        : undefined;
+    },
+  );
 }
 
 /**
@@ -626,7 +666,12 @@ export async function refreshWorkspaceSessionPrStates(
   for (const target of pendingNumbers) {
     const states = new Map<
       number,
-      { state?: SessionPrState; url: string; issues?: SessionPrIssue[] }
+      {
+        state?: SessionPrState;
+        url: string;
+        issues?: SessionPrIssue[];
+        activity?: SessionPrActivity;
+      }
     >();
     for (const number of target.numbers) {
       const fetched = numberToFetch.get(number);
@@ -643,12 +688,31 @@ export async function refreshWorkspaceSessionPrStates(
         // would drop a `/files`-spelled binding's state or snapshot
         // otherwise — the state too, so a lookup outage never leaves such
         // a binding's badge stale.
-        states.set(entry.number, { ...fetched, url: entry.url });
+        const activity = !aoneRepo
+          ? await activityForBinding(entry.url, options.prWatch)
+          : undefined;
+        states.set(entry.number, {
+          ...fetched,
+          url: entry.url,
+          ...(activity ? { activity } : {}),
+        });
       } else if (entry.merged && (convergeMerged || isForeign(entry.url))) {
         // No lookup will ever snapshot this merged binding; an empty
         // snapshot (renders as none) retires it from the sweep. Open ones
         // stay pending for their state anyway.
         states.set(entry.number, { url: entry.url, issues: [] });
+      } else if (!entry.merged && !aoneRepo) {
+        // Foreign-repo or beyond-limit GitHub PRs can still be observed by
+        // `gh pr view` in the watch tick even when absent from `gh pr list`.
+        const activity = await activityForBinding(entry.url, options.prWatch);
+        if (activity) {
+          const existing = states.get(entry.number);
+          states.set(entry.number, {
+            ...(existing ?? { url: entry.url }),
+            url: entry.url,
+            activity,
+          });
+        }
       }
     }
     if (states.size === 0) continue;

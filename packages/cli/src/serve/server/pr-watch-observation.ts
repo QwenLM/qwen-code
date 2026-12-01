@@ -7,8 +7,13 @@
 import { createHash } from 'node:crypto';
 import {
   fetchGitHubPullRequestView,
+  type fetchGitHubPullRequestCommentActivity,
   type GitHubPullRequestView,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import type {
+  SessionPrCommentActivity,
+  SessionPrReviewDecision,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import { scanWorkspaceBindings } from '../routes/session-pr-bindings.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
@@ -39,6 +44,11 @@ export interface PrWatchObservation {
   headSha: string;
   checks: 'passing' | 'failing' | 'pending' | 'none';
   mergeable?: 'mergeable' | 'conflicting';
+  mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
+  /** Undefined means no view field; null means GitHub returned no decision. */
+  reviewDecision?: SessionPrReviewDecision | null;
+  /** Undefined means the comment query did not run or failed; null means none. */
+  latestComment?: SessionPrCommentActivity | null;
   /** Untrusted failing rollup names, in rollup order. */
   failingChecks?: string[];
 }
@@ -287,11 +297,38 @@ export function detectPrTransitions(
       ? { lastBoundAt: previous.lastBoundAt }
       : {}),
     observedAt: detectedAt,
+    detailObservedAt: detectedAt,
     state: observation.state,
     ...(observation.title !== undefined ? { title: observation.title } : {}),
     headSha: observation.headSha,
     checks: observation.checks,
+    ...(observation.failingChecks !== undefined
+      ? { failingChecks: observation.failingChecks.slice(0, 5) }
+      : previous?.failingChecks !== undefined
+        ? { failingChecks: previous.failingChecks.slice(0, 5) }
+        : {}),
+    ...(observation.reviewDecision === null
+      ? {}
+      : observation.reviewDecision !== undefined
+        ? { reviewDecision: observation.reviewDecision }
+        : previous?.reviewDecision !== undefined
+          ? { reviewDecision: previous.reviewDecision }
+          : {}),
     ...(mergeable !== undefined ? { mergeable } : {}),
+    ...((observation.mergeableObserved ?? previous?.mergeableObserved) !==
+    undefined
+      ? {
+          mergeableObserved:
+            observation.mergeableObserved ?? previous?.mergeableObserved,
+        }
+      : {}),
+    ...(observation.latestComment === null
+      ? {}
+      : observation.latestComment !== undefined
+        ? { latestComment: { ...observation.latestComment } }
+        : previous?.latestComment !== undefined
+          ? { latestComment: { ...previous.latestComment } }
+          : {}),
     ...(ciFired.length > 0 ? { ciFired } : {}),
     ...(previous?.delivered !== undefined
       ? { delivered: [...previous.delivered] }
@@ -358,6 +395,8 @@ export interface PrWatchObservationDeps {
   env?: Readonly<Record<string, string | undefined>>;
   /** Test seam; defaults to {@link fetchGitHubPullRequestView}. */
   viewPullRequest?: typeof fetchGitHubPullRequestView;
+  /** Optional comment seam; absent preserves any previous comment snapshot. */
+  viewCommentActivity?: typeof fetchGitHubPullRequestCommentActivity;
   /** The language the detected summaries are persisted in. Absent is English. */
   language?: BoundPromptLanguage;
   /**
@@ -398,13 +437,19 @@ interface ViewTarget {
   events?: ReadonlySet<PrTransitionType>;
 }
 
-function observationFromView(view: GitHubPullRequestView): PrWatchObservation {
+function observationFromView(
+  view: GitHubPullRequestView,
+  latestComment?: SessionPrCommentActivity | null,
+): PrWatchObservation {
   return {
     state: view.state,
     title: view.title,
     headSha: view.headSha,
     checks: view.checks,
     ...(view.mergeable !== undefined ? { mergeable: view.mergeable } : {}),
+    mergeableObserved: view.mergeable ?? 'unknown',
+    reviewDecision: view.reviewDecision ?? null,
+    ...(latestComment !== undefined ? { latestComment } : {}),
     failingChecks: view.failingChecks,
   };
 }
@@ -464,11 +509,6 @@ export async function observeWorkspacePrBindings(
       }
       const events =
         deps.eventsForHost?.(normalizeWatchHost(identity.host)) ?? deps.events;
-      if (events !== undefined && events.size === 0) {
-        // Under the alias, a host no channel covers subscribes nothing. Skip
-        // the view instead of spending one for a transition nobody receives.
-        continue;
-      }
       const existing = readPrWatchStateSync(deps.watchDir, identity);
       if (existing.kind === 'error') {
         // Fail closed before spending a view: master §2 skips a PR whose
@@ -553,6 +593,27 @@ export async function observeWorkspacePrBindings(
         `PR watch: ${target.identity.repo}#${target.identity.number} resolved to renamed repository ${viewIdentity.repo}; keeping the binding's own watch file`,
       );
     }
+    let latestComment: SessionPrCommentActivity | null | undefined;
+    if (deps.viewCommentActivity) {
+      try {
+        const commentResult = await deps.viewCommentActivity(
+          target.url,
+          deps.watchDir,
+          deps.env,
+        );
+        if (commentResult.kind === 'ok') {
+          latestComment = commentResult.latestComment ?? null;
+        } else {
+          log(
+            `PR watch: comment read unavailable for ${target.identity.repo}#${target.identity.number}: ${commentResult.kind}`,
+          );
+        }
+      } catch (error) {
+        log(
+          `PR watch: comment read failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+        );
+      }
+    }
     // A successful view ends the streak here, not after the state write: the
     // warning is about the view, and a read-only or slow-view tick that cannot
     // persist must not leave a warned streak permanently dark.
@@ -587,7 +648,7 @@ export async function observeWorkspacePrBindings(
         const detection = detectPrTransitions(
           target.identity,
           previous,
-          observationFromView(result.view),
+          observationFromView(result.view, latestComment),
           detectedAt,
           target.events,
           deps.language,
@@ -621,6 +682,7 @@ export interface PrWatchObservationTickDeps {
   /** Per-host subscription; see {@link PrWatchObservationDeps.eventsForHost}. */
   eventsForHost?: (host: string) => ReadonlySet<PrTransitionType>;
   viewPullRequest?: typeof fetchGitHubPullRequestView;
+  viewCommentActivity?: typeof fetchGitHubPullRequestCommentActivity;
   /** The language the detected summaries are persisted in. Absent is English. */
   language?: BoundPromptLanguage;
   now?: () => number;
@@ -710,6 +772,9 @@ export async function runPrWatchObservationTick(
             ? undefined
             : runtime.env.effectiveEnv,
         viewPullRequest: deps.viewPullRequest,
+        ...(deps.viewCommentActivity
+          ? { viewCommentActivity: deps.viewCommentActivity }
+          : {}),
         ...(deps.language ? { language: deps.language } : {}),
         assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
         now,
