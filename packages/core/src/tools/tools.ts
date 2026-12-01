@@ -886,7 +886,8 @@ export interface McpAppToolResult {
 /** A completed MCP tool call with an interactive MCP Apps resource. */
 export interface McpAppResultDisplay {
   type: 'mcp_app';
-  requiredFeature?: 'generated-ui';
+  /** Explicitly false for a manual provider using the legacy bundled URI. */
+  requiredFeature?: 'generated-ui' | false;
   serverName: string;
   resourceUri: string;
   html: string;

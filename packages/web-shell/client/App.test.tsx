@@ -2109,12 +2109,14 @@ vi.mock('./components/dialogs/ModelDialog', async () => {
       models?: Array<{ id: string }>;
       onSelect?: (id: string) => void;
       currentModelId?: string;
+      selectFirstWithoutMatch?: boolean;
     }) =>
       React.createElement(
         'button',
         {
           'data-testid': 'model-select',
           'data-model-options': props.models?.map(({ id }) => id).join(','),
+          'data-select-first-without-match': props.selectFirstWithoutMatch,
           type: 'button',
           ...(props.currentModelId !== undefined
             ? { 'data-current-model-id': props.currentModelId }
@@ -55383,10 +55385,13 @@ describe('App session callbacks', () => {
     },
   );
 
-  it('uses only eligible Fast routes from the selected off-session workspace', async () => {
+  it.each([
+    ['/work/primary', '/work/secondary'],
+    ['/work/secondary', '/work/primary'],
+  ])('loads the selected Fast catalog (%s → %s)', async (active, selected) => {
     mockWorkspace.workspaceCwd = '/work/primary';
-    mockConnection.workspaceCwd = '/work/primary';
-    mockConnection.sessionContext = { kind: 'workspace', cwd: '/work/primary' };
+    mockConnection.workspaceCwd = active;
+    mockConnection.sessionContext = { kind: 'workspace', cwd: active };
     mockWorkspace.capabilities = {
       workspaceCwd: '/work/primary',
       features: ['workspace_qualified_rest_core', 'workspace_settings'],
@@ -55400,7 +55405,7 @@ describe('App session callbacks', () => {
         },
       ],
     };
-    testState.settingsByWorkspace.set('/work/secondary', [
+    testState.settingsByWorkspace.set(selected, [
       {
         key: 'fastModel',
         type: 'string',
@@ -55411,10 +55416,10 @@ describe('App session callbacks', () => {
         values: { effective: 'old-fast', workspace: 'old-fast' },
       },
     ]);
-    const fromSecondary = 'new-fast(openai)';
-    mockWorkspaceActions.loadProviders.mockResolvedValue({
+    const fastModel = 'new-fast(openai)';
+    const workspaceProviders = vi.fn().mockResolvedValue({
       v: 1,
-      workspaceCwd: '/work/secondary',
+      workspaceCwd: selected,
       initialized: true,
       providers: [
         {
@@ -55428,16 +55433,21 @@ describe('App session callbacks', () => {
               visionModel: 'openai:vision-only',
             },
             {
-              modelId: fromSecondary,
+              modelId: fastModel,
               baseModelId: 'new-fast',
               name: 'New Fast',
               isRuntime: false,
-              fastModel: fromSecondary,
+              fastModel,
             },
           ],
         },
       ],
     });
+    const scopedClient = {
+      ...mockWorkspace.client.workspaceByCwd(),
+      workspaceProviders,
+    };
+    mockWorkspace.client.workspaceByCwd.mockReturnValue(scopedClient);
     const { container } = renderApp();
     await flush();
     testState.prompt = '/settings';
@@ -55447,10 +55457,10 @@ describe('App session callbacks', () => {
       testState.latestSettingsWorkspaceControl as React.ReactElement<{
         onValueChange: (cwd: string) => void;
       }>;
-    act(() => selector.props.onValueChange('/work/secondary'));
+    act(() => selector.props.onValueChange(selected));
     await flush();
     expect(testState.latestSettingsWorkspaceControl).toMatchObject({
-      props: { value: '/work/secondary' },
+      props: { value: selected },
     });
     await act(async () =>
       container
@@ -55462,15 +55472,17 @@ describe('App session callbacks', () => {
       '[data-testid="model-select"]',
     );
     expect(save?.getAttribute('data-current-model-id')).toBe('old-fast');
-    expect(save?.getAttribute('data-model-options')).toBe(fromSecondary);
-    expect(mockWorkspaceActions.loadProviders).toHaveBeenCalledWith(
-      '/work/secondary',
+    expect(save?.getAttribute('data-model-options')).toBe(fastModel);
+    expect(mockWorkspace.client.workspaceByCwd).toHaveBeenCalledWith(selected);
+    expect(workspaceProviders).toHaveBeenCalledOnce();
+    expect(mockWorkspaceActions.loadProviders).not.toHaveBeenCalledWith(
+      selected,
     );
     await act(async () => save!.click());
     expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledExactlyOnceWith(
       'workspace',
       'fastModel',
-      fromSecondary,
+      fastModel,
     );
     expect(settingsSetValue).not.toHaveBeenCalled();
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
@@ -55513,9 +55525,7 @@ describe('App session callbacks', () => {
       };
       const secondarySettings = [voiceSetting('secondary-current')];
       const currentVisionSelector =
-        'openai:secondary-vision\0https://vision-a.example/v1';
-      const nextVisionSelector =
-        'openai:secondary-vision\0https://vision-b.example/v1';
+        'openai:secondary-vision\0https://vision.example/v1';
       if (setting === 'visionModel') {
         secondarySettings.push({
           ...voiceSetting(currentVisionSelector),
@@ -55550,53 +55560,50 @@ describe('App session callbacks', () => {
           },
         ],
       });
+      const workspaceProviders = vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: secondary,
+        workspaceVisionModelId: 'qwen-route:v1:secondary-a',
+        initialized: true,
+        providers: [
+          {
+            authType: 'openai',
+            models: [
+              {
+                configurationKey: 'secondary-chat',
+                modelId: 'secondary-chat(openai)',
+                baseModelId: 'secondary-chat',
+                name: 'Secondary chat',
+                isRuntime: false,
+              },
+              ...(setting === 'visionModel'
+                ? [
+                    {
+                      modelId: 'qwen-route:v1:secondary-b',
+                      baseModelId: 'secondary-vision',
+                      name: 'Secondary Vision B',
+                      isRuntime: false,
+                      visionModel: currentVisionSelector,
+                    },
+                    {
+                      modelId: 'qwen-route:v1:secondary-a',
+                      baseModelId: 'secondary-vision',
+                      name: 'Secondary Vision A',
+                      isRuntime: false,
+                      visionModel: currentVisionSelector,
+                    },
+                  ]
+                : []),
+            ],
+          },
+        ],
+      });
       const scopedClient = {
         ...mockWorkspace.client.workspaceByCwd(),
         modelConfigurations,
+        workspaceProviders,
       };
       mockWorkspace.client.workspaceByCwd.mockReturnValue(scopedClient);
-      mockWorkspaceActions.loadProviders.mockImplementation(
-        async (cwd?: string) => ({
-          v: 1,
-          workspaceCwd: cwd ?? primary,
-          initialized: true,
-          providers: [
-            {
-              authType: 'openai',
-              models:
-                cwd === secondary
-                  ? [
-                      {
-                        configurationKey: 'secondary-chat',
-                        modelId: 'secondary-chat(openai)',
-                        baseModelId: 'secondary-chat',
-                        name: 'Secondary chat',
-                        isRuntime: false,
-                      },
-                      ...(setting === 'visionModel'
-                        ? [
-                            {
-                              modelId: 'qwen-route:v1:secondary-b',
-                              baseModelId: 'secondary-vision',
-                              name: 'Secondary Vision B',
-                              isRuntime: false,
-                              visionModel: nextVisionSelector,
-                            },
-                            {
-                              modelId: 'qwen-route:v1:secondary-a',
-                              baseModelId: 'secondary-vision',
-                              name: 'Secondary Vision A',
-                              isRuntime: false,
-                              visionModel: currentVisionSelector,
-                            },
-                          ]
-                        : []),
-                    ]
-                  : [],
-            },
-          ],
-        }),
-      );
       const { container } = renderApp();
       await flush();
       testState.prompt = '/settings';
@@ -55640,11 +55647,14 @@ describe('App session callbacks', () => {
         expect(picker?.getAttribute('data-current-model-id')).toBe(
           'qwen-route:v1:secondary-a',
         );
+        expect(picker?.getAttribute('data-select-first-without-match')).toBe(
+          'false',
+        );
         await act(async () => picker!.click());
         expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledExactlyOnceWith(
           'workspace',
           'visionModel',
-          'qwen-route:v1:secondary-b',
+          { acpModelId: 'qwen-route:v1:secondary-b' },
         );
         expect(settingsSetValue).not.toHaveBeenCalled();
       }

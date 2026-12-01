@@ -553,6 +553,7 @@ export class McpClientManager {
    * caller awaits the same promise and sees the resolved state.
    */
   private discoveryInFlight?: Promise<void>;
+  private generatedUiRuntimeMutation?: Promise<unknown>;
 
   /**
    * set true by
@@ -3012,6 +3013,42 @@ export class McpClientManager {
     config: MCPServerConfig,
     originatorClientId: string,
   ): Promise<AddRuntimeMcpServerResult> {
+    return this.runRuntimeMcpMutation(name, () =>
+      this.addRuntimeMcpServerInternal(name, config, originatorClientId),
+    );
+  }
+
+  private async runRuntimeMcpMutation<T>(
+    name: string,
+    mutate: () => Promise<T>,
+  ): Promise<T> {
+    if (!this.pool || name !== BUNDLED_GENERATED_UI_SERVER) return mutate();
+
+    // A pending pool acquire registers its tools before returning its handle.
+    // Finish it before a removal can restore a different provider by name.
+    const run = async () => {
+      if (this.discoveryInFlight) {
+        await this.discoveryInFlight.catch(() => {});
+      }
+      return mutate();
+    };
+    const previous = this.generatedUiRuntimeMutation;
+    const pending = previous ? previous.then(run, run) : run();
+    this.generatedUiRuntimeMutation = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.generatedUiRuntimeMutation === pending) {
+        this.generatedUiRuntimeMutation = undefined;
+      }
+    }
+  }
+
+  private async addRuntimeMcpServerInternal(
+    name: string,
+    config: MCPServerConfig,
+    originatorClientId: string,
+  ): Promise<AddRuntimeMcpServerResult> {
     this.cliConfig.assertGeneratedUiServerNotReplaced({ [name]: config });
 
     // Reject explicitly excluded servers
@@ -3241,6 +3278,7 @@ export class McpClientManager {
       this.connectedConfigKeys.delete(name);
       this.stopHealthCheck(name);
       this.eventEmitter?.emit('mcp-client-update', this.clients);
+      await this.restoreBundledGeneratedUi(name);
 
       const message = err instanceof Error ? err.message : String(err);
       const isTimeout = message.includes('timed out');
@@ -3275,6 +3313,15 @@ export class McpClientManager {
    * no runtime entry exists for `name`.
    */
   async removeRuntimeMcpServer(
+    name: string,
+    originatorClientId: string,
+  ): Promise<RemoveRuntimeMcpServerResult> {
+    return this.runRuntimeMcpMutation(name, () =>
+      this.removeRuntimeMcpServerInternal(name, originatorClientId),
+    );
+  }
+
+  private async removeRuntimeMcpServerInternal(
     name: string,
     originatorClientId: string,
   ): Promise<RemoveRuntimeMcpServerResult> {
@@ -3333,20 +3380,7 @@ export class McpClientManager {
       this.releaseSlotName(name);
     }
 
-    if (name === BUNDLED_GENERATED_UI_SERVER) {
-      const fallback = this.getEffectiveMcpServers()[name];
-      if (fallback && isBundledGeneratedUiBinding(fallback)) {
-        try {
-          await this.runWithDiscoveryTimeout(name, fallback, () =>
-            this.discoverMcpToolsForServer(name, this.cliConfig),
-          );
-        } catch (error) {
-          debugLogger.warn(
-            'Generated UI MCP reconcile failed: ' + getErrorMessage(error),
-          );
-        }
-      }
-    }
+    await this.restoreBundledGeneratedUi(name);
 
     return {
       name,
@@ -3354,6 +3388,24 @@ export class McpClientManager {
       wasShadowingSettings,
       originatorClientId,
     };
+  }
+
+  private async restoreBundledGeneratedUi(name: string): Promise<void> {
+    if (name !== BUNDLED_GENERATED_UI_SERVER) return;
+    const fallback = this.getEffectiveMcpServers()[name];
+    if (!fallback || !isBundledGeneratedUiBinding(fallback)) return;
+    try {
+      if (this.discoveryInFlight) {
+        await this.discoveryInFlight;
+      }
+      await this.runWithDiscoveryTimeout(name, fallback, () =>
+        this.discoverMcpToolsForServer(name, this.cliConfig),
+      );
+    } catch (error) {
+      debugLogger.warn(
+        'Generated UI MCP reconcile failed: ' + getErrorMessage(error),
+      );
+    }
   }
 }
 

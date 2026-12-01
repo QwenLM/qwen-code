@@ -239,7 +239,7 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
   async function withWorkspaceControl<T>(
     ci: HarnessChannel,
     fn: () => Promise<T>,
-    recordUse = true,
+    { recordUse = true, retireOnTimeout = true } = {},
   ): Promise<T> {
     if (options.isRuntimeStopping())
       throw new WorkspaceDrainingError(options.boundWorkspace ?? '');
@@ -249,7 +249,9 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     try {
       return await fn();
     } catch (error) {
-      await retireChannelOnTimeout(ci, error, 'workspace control timeout');
+      if (retireOnTimeout) {
+        await retireChannelOnTimeout(ci, error, 'workspace control timeout');
+      }
       throw error;
     } finally {
       if (recordUse) ci.lastUsedAt = Date.now();

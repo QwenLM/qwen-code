@@ -48,6 +48,7 @@ import {
   ACP_ROUTE_ID_PREFIX,
   buildAcpModelOptions,
   formatAcpVisionModelSelector,
+  getAcpPinnedVisionModelId,
   getCurrentAcpModelId,
   isAcpFastModelOption,
   parseAcpBaseModelId,
@@ -356,8 +357,15 @@ function buildWorkspaceProvidersStatus(
     const publishBaseUrl = options.runtimeSettings
       ? publicProviderBaseUrl
       : sanitizeProviderBaseUrl;
+    const visibleOptions = filterModelEntriesForDisplay(modelOptions);
+    const workspaceVisionModelId = options.runtimeSettings
+      ? getAcpPinnedVisionModelId(
+          loaded.workspace.settings.visionModel,
+          modelOptions,
+        )
+      : undefined;
     const providers = new Map<string, ServeWorkspaceProviderStatus>();
-    for (const option of filterModelEntriesForDisplay(modelOptions)) {
+    for (const option of visibleOptions) {
       const { model, effectiveModelId, modelId } = option;
       if (model.isRuntimeModel) continue;
       const authType = String(model.authType);
@@ -491,6 +499,10 @@ function buildWorkspaceProvidersStatus(
       initialized: true,
       acpChannelLive,
       ...(current ? { current } : {}),
+      ...(workspaceVisionModelId &&
+      visibleOptions.some(({ modelId }) => modelId === workspaceVisionModelId)
+        ? { workspaceVisionModelId }
+        : {}),
       approvalMode,
       providers: [...providers.values()],
       ...(resolvedCliConfig.warnings.length > 0

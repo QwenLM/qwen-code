@@ -26,6 +26,7 @@ interface ModelDialogProps {
   onSelect: (modelId: string) => void;
   models?: ModelDialogModel[];
   currentModelId?: string;
+  selectFirstWithoutMatch?: boolean;
   filterModel?: (model: ModelDialogModel) => boolean;
 }
 
@@ -106,6 +107,7 @@ export function ModelDialog({
   onSelect,
   models,
   currentModelId,
+  selectFirstWithoutMatch = true,
   filterModel,
 }: ModelDialogProps) {
   const connection = useConnection();
@@ -124,7 +126,9 @@ export function ModelDialog({
   const initialIndex =
     currentIdx >= 0
       ? currentIdx
-      : (isFastMode || mode === 'advisor' || mode === 'image') && currentModel
+      : !selectFirstWithoutMatch ||
+          ((isFastMode || mode === 'advisor' || mode === 'image') &&
+            currentModel)
         ? -1
         : 0;
   const [activeIndex, setActiveIndex] = useState(initialIndex);

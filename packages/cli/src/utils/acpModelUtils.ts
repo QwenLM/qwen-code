@@ -5,6 +5,8 @@
  */
 
 import { createHash } from 'node:crypto';
+import { parseVisionModelSetting } from '@qwen-code/qwen-code-core/config/config.js';
+import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
   AuthType,
   type AvailableModel,
@@ -200,6 +202,30 @@ export function resolveAcpVisionModelSelector(
   return option && !option.model.isRuntimeModel
     ? formatAcpVisionModelSelector(option.model)
     : null;
+}
+
+export function getAcpPinnedVisionModelId(
+  setting: unknown,
+  options: readonly AcpModelOption[],
+): string | undefined {
+  if (typeof setting !== 'string') return undefined;
+  const pin = parseVisionModelSetting(setting);
+  if (!pin) return undefined;
+  let selector;
+  try {
+    selector = resolveModelId(pin.selector);
+  } catch {
+    return undefined;
+  }
+  if (!selector) return undefined;
+  const matches = options.filter(
+    ({ model }) =>
+      !model.isRuntimeModel &&
+      model.id === selector.modelId &&
+      (!selector.authType || model.authType === selector.authType) &&
+      (!pin.baseUrl || model.baseUrl === pin.baseUrl),
+  );
+  return matches.length === 1 ? matches[0]?.modelId : undefined;
 }
 
 export function getCurrentAcpModelId(

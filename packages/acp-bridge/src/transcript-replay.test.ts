@@ -2056,6 +2056,32 @@ describe('createTranscriptReplayMachine', () => {
     },
   );
 
+  it('replays a saved manual MCP App with explicit feature admission', () => {
+    const display = {
+      type: 'mcp_app',
+      requiredFeature: false,
+      serverName: 'generated-ui',
+      resourceUri: 'ui://qwen-code-generated-ui/view-v1.html',
+      html: '<main>Manual app</main>',
+      fallbackText: 'Manual app',
+      toolResult: {},
+      toolArguments: {},
+    };
+    const result = updates(
+      createTranscriptReplayMachine(),
+      record('manual-app', 'tool_result', {
+        toolCallResult: {
+          callId: 'manual-app',
+          toolName: 'mcp__generated-ui__generated_ui_show',
+          status: 'success',
+          resultDisplay: JSON.parse(JSON.stringify(display)),
+        },
+      }),
+    );
+    expect(result).toHaveLength(1);
+    expect(result[0]).toHaveProperty('rawOutput', display);
+  });
+
   it('rebuilds agent identity on a replayed Agent result', () => {
     const machine = createTranscriptReplayMachine();
     const result = updates(

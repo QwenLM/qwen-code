@@ -5942,6 +5942,69 @@ describe('workspace change propagation', () => {
     });
   });
 
+  it.each(['legacy timeout', 'managed timeout', 'managed rejection'])(
+    'reports a Fast Model %s without closing or fencing either engine',
+    async (failure) => {
+      const stalled = deferred<void>();
+      const quarantine = recordQuarantineEvents();
+      const legacy = engineChannel('legacy', {
+        extMethodImpl: async (method) => {
+          if (
+            method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+            failure === 'legacy timeout'
+          ) {
+            await stalled.promise;
+          }
+          return {};
+        },
+      });
+      const managed = engineChannel('managed', {
+        extMethodImpl: async (method, params) => {
+          if (method === SERVE_CONTROL_EXT_METHODS.workspaceChange) {
+            if (failure === 'managed rejection')
+              throw new Error('reload failed');
+            if (failure === 'managed timeout') await stalled.promise;
+          }
+          return acknowledge(method, params);
+        },
+      });
+      const p = paired({ telemetry: quarantine.telemetry }, legacy, managed);
+      const managedSession = await p.bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+      });
+      p.choose('legacy');
+      const legacySession = await p.bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+      });
+      try {
+        await expect(
+          p.bridge.invokeWorkspaceCommand(
+            SERVE_CONTROL_EXT_METHODS.workspaceReload,
+            { cwd: WS_A, fastModelOnly: true },
+            { timeoutMs: 30 },
+          ),
+        ).rejects.toBeInstanceOf(
+          failure === 'legacy timeout'
+            ? BridgeTimeoutError
+            : WorkspaceChangePartiallyAppliedError,
+        );
+        expect(quarantine.named('started')).toEqual([]);
+        expect(legacy.killed).toBe(false);
+        expect(managed.killed).toBe(false);
+        await p.bridge.sendPrompt(
+          legacySession.sessionId,
+          prompt(legacySession.sessionId, 'legacy still usable'),
+        );
+        await p.bridge.sendPrompt(
+          managedSession.sessionId,
+          prompt(managedSession.sessionId, 'managed still usable'),
+        );
+      } finally {
+        stalled.resolve();
+      }
+    },
+  );
+
   it('never sends the change to a Legacy channel that replaced workspace control', async () => {
     const hung = deferred<void>();
     const exiting = deferred<void>();

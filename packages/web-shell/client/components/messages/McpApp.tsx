@@ -53,7 +53,7 @@ type HostRequestResult = Awaited<
 
 export interface McpAppDisplay {
   type: 'mcp_app';
-  requiredFeature?: 'generated-ui';
+  requiredFeature?: 'generated-ui' | false;
   serverName: string;
   resourceUri: string;
   html: string;

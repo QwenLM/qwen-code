@@ -153,6 +153,30 @@ describe('ModelDialog keyboard confirmation', () => {
     expect(onSelect).not.toHaveBeenCalled();
   });
 
+  it('requires navigation before replacing an unresolved Vision pin', () => {
+    const onSelect = vi.fn();
+    mount(
+      <ModelDialog
+        mode="vision"
+        onSelect={onSelect}
+        models={[{ id: 'qwen-route:v1:a' }, { id: 'qwen-route:v1:b' }]}
+        currentModelId=""
+        selectFirstWithoutMatch={false}
+      />,
+    );
+    const list = container!.querySelector('[role="listbox"]');
+    expect(list?.getAttribute('aria-activedescendant')).toBeNull();
+    expect(list?.querySelector('[aria-selected="true"]')).toBeNull();
+
+    const keydown = (key: string) =>
+      act(() => window.dispatchEvent(new KeyboardEvent('keydown', { key })));
+    keydown('Enter');
+    expect(onSelect).not.toHaveBeenCalled();
+    keydown('ArrowDown');
+    keydown('Enter');
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('qwen-route:v1:a');
+  });
+
   it.each([
     { currentModelId: 'removed', models: [{ id: '', name: 'Use main model' }] },
     { currentModelId: 'current', models: [], loading: true },

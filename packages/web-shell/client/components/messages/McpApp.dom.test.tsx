@@ -1340,6 +1340,22 @@ describe('built-in Generated UI admission', () => {
     },
   );
 
+  it('admits a current manual provider at the bundled URI with the feature off', () => {
+    const manual = { ...display, requiredFeature: false as const };
+    const { container, rerender } = renderApp(manual);
+    rerender(
+      <McpAppGeneratedUiContext.Provider
+        value={{ sessionId: 'owner', status: { version: 1, enabled: false } }}
+      >
+        <McpAppSessionContext.Provider value="owner">
+          <McpApp display={manual} />
+        </McpAppSessionContext.Provider>
+      </McpAppGeneratedUiContext.Provider>,
+    );
+    expect(container.querySelector('iframe')).not.toBeNull();
+    expect(appBridgeMocks.lastCapabilities).toEqual({ sandbox: {} });
+  });
+
   it('shows the saved title and summary instead of the structured result text', () => {
     const { container } = renderApp({
       ...display,

@@ -2857,6 +2857,73 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     expect(discover).toHaveBeenCalledExactlyOnceWith(name, config);
   });
 
+  it.each([true, false])(
+    'settles a pending manual acquisition before restoring the bundled provider (manual connects: %s)',
+    async (connects) => {
+      const name = 'generated-ui';
+      const manual = { command: 'node', args: ['generated-ui.js'] };
+      const config = makeFakeConfig({
+        folderTrust: true,
+        trustedFolder: true,
+        bundledGeneratedUi: {
+          enabled: true,
+          server: manual,
+          skillsDir: '/bundle/generated-ui/skills',
+        },
+      });
+      config.setMcpAppHostSupported(true);
+      (
+        config as unknown as { initializeBundledGeneratedUi(): void }
+      ).initializeBundledGeneratedUi();
+      vi.spyOn(config, 'getPromptRegistry').mockReturnValue(
+        new PromptRegistry(),
+      );
+      vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+        new ResourceRegistry(),
+      );
+      await config.applyGeneratedUiSetting(false);
+      const manualStarted = deferred();
+      const finishManual = deferred();
+      const manualHandle = mkConn(name, { toolsSnapshot: [] });
+      const bundledHandle = mkConn(name, { toolsSnapshot: [] });
+      const acquire = vi.fn(async (_name: string, server: MCPServerConfig) => {
+        if (isBundledGeneratedUiBinding(server)) {
+          expect(manualHandle.release).toHaveBeenCalledTimes(connects ? 1 : 0);
+          return bundledHandle;
+        }
+        manualStarted.resolve();
+        await finishManual.promise;
+        if (!connects) throw new Error('manual spawn failed');
+        return manualHandle;
+      });
+      const manager = mkManager({
+        config,
+        toolRegistry: new ToolRegistry(config),
+        options: { pool: mkPool(acquire) },
+      });
+      const add = manager.addRuntimeMcpServer(name, manual, 'test-client');
+      await manualStarted.promise;
+      await config.applyGeneratedUiSetting(true);
+      const remove = manager.removeRuntimeMcpServer(name, 'test-client');
+      expect(config.getMcpServers()?.[name]).toBe(manual);
+      expect(acquire).toHaveBeenCalledOnce();
+
+      finishManual.resolve();
+      if (connects) {
+        await expect(add).resolves.toMatchObject({ name });
+      } else {
+        await expect(add).rejects.toThrow('manual spawn failed');
+      }
+      await expect(remove).resolves.toMatchObject(
+        connects ? { name, removed: true } : { name, skipped: true },
+      );
+      expect(config.getBundledGeneratedUiStatus().enabled).toBe(true);
+      expect(acquire).toHaveBeenCalledTimes(2);
+      expect(priv(manager, 'pooledConnections').get(name)).toBe(bundledHandle);
+      expect(bundledHandle.release).not.toHaveBeenCalled();
+    },
+  );
+
   it('case 1: happy fresh add → replaced=false, correct transport and toolCount', async () => {
     const acquireSpy = vi.fn().mockResolvedValue(
       mkConn('my-server', {

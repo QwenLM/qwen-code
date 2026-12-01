@@ -8123,6 +8123,76 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('retries a failed Generated UI refresh even after the setting has converged', async () => {
+    const innerConfig = Object.assign(
+      await setupSessionMocks('generated-ui-refresh-retry'),
+      {
+        applyGeneratedUiSetting: vi
+          .fn()
+          .mockResolvedValueOnce({ changed: true, restartRequired: false })
+          .mockResolvedValue({ changed: false, restartRequired: false }),
+      },
+    );
+    const agentPromise = runAcpAgent(
+      mockConfig,
+      makeSessionSettings(),
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      extNotification: vi.fn().mockResolvedValue(undefined),
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    let finishFirstRefresh!: () => void;
+    const firstRefresh = new Promise<void>((resolve) => {
+      finishFirstRefresh = resolve;
+    });
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      innerConfig.getLlmClient().setTools.mockClear();
+      vi.mocked(readSettingsSnapshot).mockReturnValue(
+        makeSessionSettings({ experimental: { generatedUi: false } }),
+      );
+      const session = lastSessionMock as unknown as {
+        refreshSkillsFromSettings: ReturnType<typeof vi.fn>;
+      };
+      session.refreshSkillsFromSettings = vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          await firstRefresh;
+          throw new Error('Transient skill refresh failure');
+        })
+        .mockResolvedValue(undefined);
+      const reload = () =>
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+          cwd: '/tmp',
+          generatedUiOnly: true,
+        });
+      const initial = reload();
+      await vi.waitFor(() =>
+        expect(session.refreshSkillsFromSettings).toHaveBeenCalledOnce(),
+      );
+      const retry = reload();
+      await Promise.resolve();
+      expect(innerConfig.applyGeneratedUiSetting).toHaveBeenCalledOnce();
+      finishFirstRefresh();
+      await expect(initial).resolves.toEqual({
+        restartRequired: false,
+        failed: true,
+      });
+      await expect(retry).resolves.toEqual({ restartRequired: false });
+      await expect(reload()).resolves.toEqual({ restartRequired: false });
+      expect(session.refreshSkillsFromSettings).toHaveBeenCalledTimes(2);
+      expect(innerConfig.getLlmClient().setTools).toHaveBeenCalledTimes(2);
+    } finally {
+      finishFirstRefresh();
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('applies the effective workspace Fast Model to live sessions without a full reload', async () => {
     const setFastModel = vi.fn();
     const innerConfig = Object.assign(

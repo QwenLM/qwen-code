@@ -335,6 +335,19 @@ const SCOPE_MAP: Record<string, SettingScope> = {
   workspace: SettingScope.Workspace,
 };
 
+function readVisionPickerModelId(value: unknown): string | undefined {
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'acpModelId' in value &&
+    Object.keys(value).length === 1 &&
+    typeof value.acpModelId === 'string'
+  ) {
+    return value.acpModelId.trim() || undefined;
+  }
+  return undefined;
+}
+
 export function prepareSettingWrite(
   workspace: string,
   scope: SettingScope,
@@ -346,12 +359,16 @@ export function prepareSettingWrite(
 ): { persistedValue: unknown; publicValue: unknown } {
   if (key !== 'mcpServers') {
     let persistedValue = value;
-    if (
-      (key === 'fastModel' || (key === 'visionModel' && runtimeEnvironment)) &&
-      typeof value === 'string' &&
-      (value.startsWith(ACP_ROUTE_ID_PREFIX) ||
-        parseAcpModelOption(value).authType)
-    ) {
+    const acpModelId =
+      key === 'visionModel'
+        ? readVisionPickerModelId(value)
+        : key === 'fastModel' &&
+            typeof value === 'string' &&
+            (value.startsWith(ACP_ROUTE_ID_PREFIX) ||
+              parseAcpModelOption(value).authType)
+          ? value
+          : undefined;
+    if (acpModelId !== undefined) {
       const { merged } = runtimeEnvironment
         ? readSettingsSnapshot(workspace, {
             environment: runtimeEnvironment,
@@ -371,7 +388,10 @@ export function prepareSettingWrite(
         key === 'fastModel'
           ? resolveAcpFastModelSelector
           : resolveAcpVisionModelSelector;
-      persistedValue = resolveSelector(value, models.getAllConfiguredModels());
+      persistedValue = resolveSelector(
+        acpModelId,
+        models.getAllConfiguredModels(),
+      );
       if (persistedValue === null) {
         throw new Error(`${key} ACP route is unavailable`);
       }
@@ -1107,7 +1127,12 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         });
         return;
       }
-      const validationError = validateSettingValue(def, value);
+      const visionPickerModelId =
+        key === 'visionModel' ? readVisionPickerModelId(value) : undefined;
+      const validationError = validateSettingValue(
+        def,
+        visionPickerModelId ?? value,
+      );
       if (validationError) {
         res.status(400).json({
           error: validationError,
@@ -1145,9 +1170,11 @@ export function registerWorkspaceQualifiedSettingsRoutes(
                 value,
                 mcpServerMutation,
                 true,
-                key === 'fastModel' || key === 'visionModel'
-                  ? deps.runtimeEnvironment?.(runtime)
-                  : undefined,
+                visionPickerModelId
+                  ? (deps.runtimeEnvironment?.(runtime) ?? process.env)
+                  : key === 'fastModel'
+                    ? deps.runtimeEnvironment?.(runtime)
+                    : undefined,
               );
               publicValue = prepared.publicValue;
               await deps.persistSetting(

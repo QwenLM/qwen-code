@@ -4232,7 +4232,7 @@ export function createSessionControlPlane(
     ci: ChannelInfo,
     fn: () => Promise<T>,
   ): Promise<T> {
-    return harness.withWorkspaceControl(ci.harness, fn, false);
+    return harness.withWorkspaceControl(ci.harness, fn, { recordUse: false });
   }
 
   interface WorkspaceChange {
@@ -4359,6 +4359,7 @@ export function createSessionControlPlane(
       response['acknowledged'] === true;
     const unacknowledged: string[] = [];
     let skillsRefreshFailed = false;
+    const fastModelOnly = change.payload['fastModelOnly'] === true;
     await Promise.all(
       targets.map(async (ci) => {
         // Sent outside workspace control, like a Managed resource read: a slow
@@ -4371,8 +4372,7 @@ export function createSessionControlPlane(
         try {
           const pending = raceLongLived(request, getChannelClosedReject(ci));
           const response = await withTimeout(
-            change.kind === 'settings' &&
-              change.payload['fastModelOnly'] !== true
+            change.kind === 'settings' && !fastModelOnly
               ? trackApprovalModeReload(ci, pending)
               : pending,
             timeoutMs,
@@ -4394,7 +4394,7 @@ export function createSessionControlPlane(
           // An exited channel's sessions are gone, and a fresh session starts
           // a new channel that reads current settings.
           if (error instanceof BridgeChannelClosedError) return;
-          if (error instanceof BridgeTimeoutError) {
+          if (!fastModelOnly && error instanceof BridgeTimeoutError) {
             void request.then(
               (response) => {
                 if (acknowledges(response)) {
@@ -4406,7 +4406,9 @@ export function createSessionControlPlane(
           }
         }
         unacknowledged.push(ci.id);
-        refuseUnacknowledgedChannel(ci, revision, change.tightening);
+        if (!fastModelOnly) {
+          refuseUnacknowledgedChannel(ci, revision, change.tightening);
+        }
       }),
     );
     return { revision, unacknowledged, skillsRefreshFailed };
@@ -14814,6 +14816,14 @@ export function createSessionControlPlane(
       if (startsWorkspaceChannel) {
         return await withEnsuredWorkspaceControl(invoke);
       }
+      const fastModelOnly =
+        method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+        params?.['fastModelOnly'] === true &&
+        params['generatedUiOnly'] !== true;
+      const invokeWorkspaceControl = (channel: ChannelInfo) =>
+        harness.withWorkspaceControl(channel.harness, () => invoke(channel), {
+          retireOnTimeout: !fastModelOnly,
+        });
       const info = liveChannelInfo();
       // A stopping runtime refuses workspace control as before, so nothing is
       // propagated and no engine is treated as unacknowledged.
@@ -14825,9 +14835,7 @@ export function createSessionControlPlane(
         if (!info) {
           throw new SessionNotFoundError(`workspace-command:${method}`);
         }
-        return await harness.withWorkspaceControl(info.harness, () =>
-          invoke(info),
-        );
+        return await invokeWorkspaceControl(info);
       }
       // Other engines still need a change already on disk when workspace
       // control failed or is not live.
@@ -14835,9 +14843,7 @@ export function createSessionControlPlane(
       let controlError: unknown;
       if (info) {
         try {
-          result = await harness.withWorkspaceControl(info.harness, () =>
-            invoke(info),
-          );
+          result = await invokeWorkspaceControl(info);
         } catch (error) {
           controlError = error;
         }

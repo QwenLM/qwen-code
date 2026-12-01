@@ -152,19 +152,20 @@ const BUNDLED_GENERATED_UI_RESOURCE =
  * this instead.
  */
 export function isBundledGeneratedUi(display?: {
-  requiredFeature?: 'generated-ui';
+  requiredFeature?: 'generated-ui' | false;
 }): boolean {
   return display?.requiredFeature === 'generated-ui';
 }
 
-// Admission errs toward the feature gate, so a claimed URI also counts.
+// Older descriptors omit the feature marker, so their bundled URI still gates.
 export function isBuiltInGeneratedUi(display?: {
   resourceUri: string;
-  requiredFeature?: 'generated-ui';
+  requiredFeature?: 'generated-ui' | false;
 }): boolean {
   return (
     display?.requiredFeature === 'generated-ui' ||
-    display?.resourceUri === BUNDLED_GENERATED_UI_RESOURCE
+    (display?.requiredFeature !== false &&
+      display?.resourceUri === BUNDLED_GENERATED_UI_RESOURCE)
   );
 }
 

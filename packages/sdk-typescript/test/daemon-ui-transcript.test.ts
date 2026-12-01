@@ -10,6 +10,37 @@ import type { DaemonUiEvent } from '../src/daemon/ui/types.js';
 import { matchTurnEvent } from '../src/daemon/DaemonClient.js';
 import { normalizeDaemonEvent } from '../src/daemon/ui/normalizer.js';
 
+it('preserves explicit manual MCP App admission in the tool block', () => {
+  const display = {
+    type: 'mcp_app',
+    requiredFeature: false,
+    serverName: 'generated-ui',
+    resourceUri: 'ui://qwen-code-generated-ui/view-v1.html',
+    html: '<main>Manual app</main>',
+    fallbackText: 'Manual app',
+    toolResult: {},
+    toolArguments: {},
+  };
+  const events = normalizeDaemonEvent({
+    v: 1,
+    type: 'session_update',
+    data: {
+      sessionId: 'session',
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'manual-app',
+        status: 'completed',
+        rawOutput: display,
+      },
+    },
+  });
+  const state = reduceDaemonTranscriptEvents(
+    createDaemonTranscriptState(),
+    events,
+  );
+  expect(state.blocks).toMatchObject([{ kind: 'tool', rawOutput: display }]);
+});
+
 describe('daemon transcript rewind', () => {
   it('projects a Stop hook notice outside the assistant answer and its branch anchor', () => {
     const promptId = 'prompt';

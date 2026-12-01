@@ -204,7 +204,7 @@ describe('fast-model ACP settings writes', () => {
           .send({
             key,
             scope: 'workspace',
-            value: route,
+            value: key === 'visionModel' ? { acpModelId: route } : route,
           });
         expect(response.status).toBe(200);
         expect(persistSetting).toHaveBeenCalledExactlyOnceWith(
@@ -231,6 +231,69 @@ describe('fast-model ACP settings writes', () => {
     expect(response.status).toBe(500);
     expect(persistSetting).not.toHaveBeenCalled();
     expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+  });
+});
+
+describe('qualified Vision Model settings writes', () => {
+  it.each([
+    'openai:vision(openai)',
+    'openai:plain\0https://vision.example/path(openai)',
+    '',
+  ])('persists the existing string format exactly (%j)', async (value) => {
+    const runtimeEnvironment = vi.fn(() => ({}));
+    const { app, persistSetting } = makeQualifiedApp({ runtimeEnvironment });
+    const response = await request(app)
+      .post('/workspaces/secondary/settings')
+      .send({
+        key: 'visionModel',
+        scope: 'workspace',
+        value,
+      });
+    expect(response.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledExactlyOnceWith(
+      '/selected-workspace',
+      SettingScope.Workspace,
+      'visionModel',
+      value,
+      expect.any(Function),
+    );
+    expect(runtimeEnvironment).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { key: 'fastModel', value: { acpModelId: 'vision(openai)' } },
+    { key: 'visionModel', value: { acpModelId: '  ' } },
+    {
+      key: 'visionModel',
+      value: { acpModelId: 'vision(openai)', extra: true },
+    },
+  ])(
+    'rejects a picker payload outside the supported shape ($key)',
+    async (body) => {
+      const { app, persistSetting } = makeQualifiedApp();
+      const response = await request(app)
+        .post('/workspaces/secondary/settings')
+        .send({
+          scope: 'workspace',
+          ...body,
+        });
+      expect(response.status).toBe(400);
+      expect(response.body.code).toBe('invalid_value');
+      expect(persistSetting).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the picker payload unauthorized on the legacy settings route', async () => {
+    const { app, persistSetting } = makeApp();
+    const response = await request(app)
+      .post('/workspace/settings')
+      .send({
+        key: 'visionModel',
+        scope: 'workspace',
+        value: { acpModelId: 'vision(openai)' },
+      });
+    expect(response.status).toBe(400);
+    expect(persistSetting).not.toHaveBeenCalled();
   });
 });
 

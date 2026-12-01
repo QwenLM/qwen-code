@@ -3057,7 +3057,7 @@ export interface DaemonWorkspaceProviderModel {
   configurationKey?: string;
   /** ACP route ID accepted by the qualified Fast setting. */
   fastModel?: string;
-  /** Public Vision selector. Save the modelId to pin the exact route. */
+  /** Public Vision selector. Send `{ acpModelId: modelId }` to pin its route. */
   visionModel?: string;
   modelId: string;
   baseModelId: string;
@@ -3090,6 +3090,8 @@ export interface DaemonWorkspaceProvidersStatus {
   initialized: boolean;
   acpChannelLive?: boolean;
   current?: DaemonWorkspaceProviderCurrent;
+  /** Provider row ID for the pinned workspace-scope Vision model. */
+  workspaceVisionModelId?: string;
   approvalMode?: DaemonApprovalMode;
   providers: DaemonWorkspaceProviderStatus[];
   errors?: DaemonStatusCell[];

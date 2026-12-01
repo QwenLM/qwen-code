@@ -4094,6 +4094,8 @@ class QwenAgent implements Agent {
   >();
   private readonly pendingConfigCleanup = new Map<string, Set<Config>>();
   private readonly initializingConfigs = new Set<Config>();
+  private readonly pendingGeneratedUiRefresh = new WeakSet<Session>();
+  private generatedUiReloadTail: Promise<void> = Promise.resolve();
   private sessionWorkflowEnabledOverride: boolean | undefined;
   /**
    * The last file-derived approval mode each live session actually
@@ -7931,6 +7933,17 @@ class QwenAgent implements Agent {
     }
   }
 
+  private reloadGeneratedUiSetting() {
+    const reload = this.generatedUiReloadTail.then(() =>
+      this.applyLiveGeneratedUiSetting(),
+    );
+    this.generatedUiReloadTail = reload.then(
+      () => undefined,
+      () => undefined,
+    );
+    return reload;
+  }
+
   /**
    * Applies each live session's `experimental.generatedUi` from the settings
    * of its own workspace, busy sessions included: the bundled tool refuses
@@ -7938,7 +7951,7 @@ class QwenAgent implements Agent {
    * A session whose status changes gets fresh tool declarations, skills and
    * an MCP change notice.
    */
-  private async reloadGeneratedUiSetting(): Promise<{
+  private async applyLiveGeneratedUiSetting(): Promise<{
     restartRequired: boolean;
     sessionsFailed: string[];
   }> {
@@ -7961,7 +7974,8 @@ class QwenAgent implements Agent {
         if (enabled === undefined) return false;
         const result = await config.applyGeneratedUiSetting(enabled);
         restartRequired ||= result.restartRequired;
-        if (!result.changed) return true;
+        if (result.changed) this.pendingGeneratedUiRefresh.add(session);
+        if (!this.pendingGeneratedUiRefresh.has(session)) return true;
         try {
           await config.getLlmClient?.()?.setTools?.();
           await session.refreshSkillsFromSettings({ reloadSettings: false });
@@ -7972,6 +7986,7 @@ class QwenAgent implements Agent {
             { sessionId: id },
           );
         }
+        this.pendingGeneratedUiRefresh.delete(session);
         return true;
       }),
     );

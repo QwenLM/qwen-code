@@ -1249,13 +1249,26 @@ describe('DiscoveredMCPTool', () => {
         expect(result.returnDisplay).toMatchObject({
           type: 'mcp_app',
           resourceUri: uri,
+          requiredFeature: bundled ? 'generated-ui' : false,
         });
-        expect(
-          (result.returnDisplay as { requiredFeature?: string })
-            .requiredFeature,
-        ).toBe(bundled ? 'generated-ui' : undefined);
       },
     );
+
+    it('preserves explicit manual provenance when the resource read fails', async () => {
+      const uri = 'ui://qwen-code-generated-ui/view-v1.html';
+      const client = appClient(
+        vi.fn().mockRejectedValue(new Error('unavailable')),
+      );
+      const result = await exec(
+        mkTool({ server: 'generated-ui', client, appUri: uri }),
+      );
+      expect(result.returnDisplay).toMatchObject({
+        type: 'mcp_app',
+        requiredFeature: false,
+        resourceUri: uri,
+        html: '',
+      });
+    });
 
     it('does not call a cached bundled invocation after a manual replacement', async () => {
       const client = appClient(reading(appHtml()));

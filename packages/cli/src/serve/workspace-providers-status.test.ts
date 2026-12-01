@@ -390,6 +390,66 @@ describe('createWorkspaceProvidersStatusProvider', () => {
     );
   });
 
+  it('publishes the exact Vision row for the workspace pin while hiding endpoint secrets', async () => {
+    const endpoint = 'https://vision.example/v1';
+    const first = `${endpoint}?account=first`;
+    const second = `${endpoint}?account=second`;
+    const settingsDir = path.join(workspace, '.qwen');
+    await fs.mkdir(settingsDir);
+    const writeWorkspacePin = async (visionModel?: string) =>
+      fs.writeFile(
+        path.join(settingsDir, 'settings.json'),
+        JSON.stringify({
+          $version: 4,
+          security: { auth: { selectedType: 'openai' } },
+          model: { name: 'main' },
+          visionModel,
+          modelProviders: {
+            openai: [
+              { id: 'main' },
+              { id: 'caption', name: 'First', baseUrl: first },
+              { id: 'caption', name: 'Second', baseUrl: second },
+              { id: 'unique-caption' },
+            ],
+          },
+        }),
+      );
+    await fs.writeFile(
+      process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH']!,
+      JSON.stringify({ $version: 4, visionModel: `openai:caption\0${first}` }),
+    );
+    const provider = createWorkspaceProvidersStatusProvider({
+      env: { ...process.env },
+      workspaceTrusted: true,
+    });
+    await writeWorkspacePin(`openai:caption\0${second}`);
+    const status = await provider(workspace, false, true);
+    const rows = status.providers
+      .flatMap(({ models }) => models)
+      .filter(({ baseModelId }) => baseModelId === 'caption');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.visionModel).toBe(rows[1]?.visionModel);
+    expect(status.workspaceVisionModelId).toMatch(/^qwen-route:v1:/);
+    expect(status.workspaceVisionModelId).toBe(
+      rows.find(({ name }) => name === 'Second')?.modelId,
+    );
+    expect(JSON.stringify(status)).not.toContain('account=');
+    expect(
+      (await provider(workspace, false)).workspaceVisionModelId,
+    ).toBeUndefined();
+
+    for (const pin of ['unique-caption', 'openai:unique-caption']) {
+      await writeWorkspacePin(pin);
+      const current = await provider(workspace, false, true);
+      expect(current.workspaceVisionModelId).toBe('unique-caption(openai)');
+    }
+    for (const pin of ['openai:caption', 'unavailable', undefined]) {
+      await writeWorkspacePin(pin);
+      const current = await provider(workspace, false, true);
+      expect(current.workspaceVisionModelId).toBeUndefined();
+    }
+  });
+
   it('previews partial defaults and exact alias routes without losing invalid rows', async () => {
     const reasoning = {
       profile: 'openai-effort',

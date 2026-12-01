@@ -68,7 +68,8 @@ the `modelPreferencesOnly` precedent. A full reload also applies it and
 reports when any compatible session needs to be recreated. The live reader
 uses a read-only settings snapshot. If parsing fails, the session keeps its
 last applied value and the settings file stays intact. A full reload lists
-that session as skipped and reports the partial failure.
+that session as skipped and reports the partial failure. If refresh or
+notification fails after applying the setting, the next reload retries it.
 
 While the setting is off, a session can configure a manual MCP server named
 `generated-ui`. The manual server keeps the name if the setting is turned

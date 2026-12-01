@@ -857,6 +857,12 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
   ): Promise<McpAppResultDisplay | undefined> {
     if (!this.appResourceUri || !this.mcpClient?.readResource) return undefined;
 
+    const requiredFeature =
+      this.appResourceUri === BUNDLED_GENERATED_UI_URI
+        ? this.bundledGeneratedUi
+          ? 'generated-ui'
+          : false
+        : undefined;
     const configuredMaxBytes = this.appResourceLimits?.appResourceMaxBytes;
     const configuredTimeoutMs = this.appResourceLimits?.appResourceTimeoutMs;
     const maxBytes = this.appResourceLimit(
@@ -942,10 +948,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       );
       return {
         type: 'mcp_app',
-        ...(this.appResourceUri === BUNDLED_GENERATED_UI_URI &&
-        this.bundledGeneratedUi
-          ? { requiredFeature: 'generated-ui' as const }
-          : {}),
+        ...(requiredFeature !== undefined ? { requiredFeature } : {}),
         serverName: this.serverName,
         resourceUri: this.appResourceUri,
         html,
@@ -1006,10 +1009,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       );
       return {
         type: 'mcp_app',
-        ...(this.appResourceUri === BUNDLED_GENERATED_UI_URI &&
-        this.bundledGeneratedUi
-          ? { requiredFeature: 'generated-ui' as const }
-          : {}),
+        ...(requiredFeature !== undefined ? { requiredFeature } : {}),
         serverName: this.serverName,
         resourceUri: this.appResourceUri,
         html: '',

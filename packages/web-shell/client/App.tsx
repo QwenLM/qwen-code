@@ -593,6 +593,7 @@ import {
   SLASH_COMMAND_PATTERN,
 } from './utils/slash-command-action';
 import { getModelDisplayName } from './utils/modelDisplay';
+import { withActionTimeout } from './utils/action-timeout';
 import {
   isStandaloneModelPickerUnavailable,
   isVisibleComposerModel,
@@ -16815,8 +16816,14 @@ export function App({
         ? alternateModelWorkspaceCwd
         : undefined;
   const loadAlternateProviders = useCallback(
-    () => workspaceActions.loadProviders(pickerProviderWorkspaceCwd),
-    [workspaceActions, pickerProviderWorkspaceCwd],
+    () =>
+      withActionTimeout(
+        workspace.client
+          .workspaceByCwd(pickerProviderWorkspaceCwd!)
+          .workspaceProviders(),
+        'Load providers timed out',
+      ),
+    [workspace.client, pickerProviderWorkspaceCwd],
   );
   const alternateProviders = useDaemonResource(loadAlternateProviders, {
     enabled: pickerProviderWorkspaceCwd !== undefined,
@@ -16879,25 +16886,21 @@ export function App({
     );
     return typeof value === 'string' && value.trim() ? value.trim() : undefined;
   })();
-  const currentVisionModel = (() => {
-    const value = readScopedModelSetting(
-      settingsModelTarget?.settings ??
-        (modelSettingScope === 'user'
-          ? workspaceSettings
-          : targetedWorkspaceSettings),
-      modelSettingScope,
-      'visionModel',
-    );
-    if (typeof value !== 'string' || !value.trim())
-      return alternateModelWorkspaceCwd ? '' : undefined;
-    if (alternateModelWorkspaceCwd) {
-      const match = alternateVisionModels.find(
-        (model) => model.visionModel === value.trim(),
-      );
-      if (match) return match.id;
-    }
-    return decodeVisionModelForPicker(value.trim());
-  })();
+  const visionModelSetting = readScopedModelSetting(
+    settingsModelTarget?.settings ??
+      (modelSettingScope === 'user'
+        ? workspaceSettings
+        : targetedWorkspaceSettings),
+    modelSettingScope,
+    'visionModel',
+  );
+  const savedVisionModel =
+    typeof visionModelSetting === 'string' ? visionModelSetting.trim() : '';
+  const currentVisionModel = alternateModelWorkspaceCwd
+    ? (selectedProviders?.workspaceVisionModelId ?? '')
+    : savedVisionModel
+      ? decodeVisionModelForPicker(savedVisionModel)
+      : undefined;
   const currentFastModel = (() => {
     const value = readScopedModelSetting(
       modelDialogSettings,
@@ -25379,13 +25382,13 @@ export function App({
         !alternateVisionModels.some((model) => model.id === modelId)
       )
         return;
-      const encoded = alternateModelWorkspaceCwd
-        ? modelId
+      const value = alternateModelWorkspaceCwd
+        ? { acpModelId: modelId }
         : encodeVisionModelForSetting(modelId);
       (settingsModelTarget?.setValue ?? writeVisionSetting)(
         modelSettingScope,
         'visionModel',
-        encoded,
+        value,
       )
         .then(() => {
           const reload =
@@ -26895,6 +26898,11 @@ export function App({
                   modelDialogMode === 'main' ? mainModelFilter : undefined
                 }
                 currentModelId={modelDialogCurrent[modelDialogMode]}
+                selectFirstWithoutMatch={
+                  modelDialogMode !== 'vision' ||
+                  !alternateModelWorkspaceCwd ||
+                  !savedVisionModel
+                }
                 onSelect={(modelId) => {
                   if (modelDialogMode) {
                     modelHandlers[modelDialogMode](modelId);
