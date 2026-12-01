@@ -14,7 +14,7 @@ import { FAKE_MODEL, frames, runQwen } from './helpers/run-qwen.js';
 describe('consumers', () => {
   pending(
     '[H-USE-action-qwen-ci-flaky-rerun][H-USE-action-qwen-issue-followup-bot] qwen-code-action: .[-1].result of the json output',
-    [/unknown option '--channel'/],
+    [/exit code: expected 1 to be \+0/, /A session ModelProvider is required/],
     async () => {
       const r = await runQwen({
         args: [
@@ -37,7 +37,7 @@ describe('consumers', () => {
 
   pending(
     '[H-USE-workflow-qwen-triage] qwen-triage: .result of the last result frame',
-    [/unknown option '--auth-type'/],
+    [/exit code: expected 1 to be \+0/, /A session ModelProvider is required/],
     async () => {
       const r = await runQwen({
         args: [
@@ -63,7 +63,7 @@ describe('consumers', () => {
 
   pending(
     '[H-USE-workflow-qwen-code-pr-review] qwen-code-pr-review: subtype and is_error of the last result frame',
-    [/unknown option '--auth-type'/],
+    [/exit code: expected 1 to be \+0/, /A session ModelProvider is required/],
     async () => {
       const r = await runQwen({
         args: [
