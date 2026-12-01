@@ -38,6 +38,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Flow;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -48,7 +49,8 @@ import java.util.regex.Pattern;
  * call that makes it.
  */
 final class HarnessRequestChannel extends HttpClient {
-    private static final long RECHECK_MILLIS = 100;
+    // A negotiation also ends when a poll records the holder's document, which no tick reads.
+    private static final long NEGOTIATION_RECHECK_NANOS = TimeUnit.MILLISECONDS.toNanos(100);
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
     private static final Pattern SESSION_PATH = Pattern.compile("^/session/([^/]+)(?:/.*)?$");
     private static final String CAPABILITIES = "/capabilities";
@@ -60,6 +62,7 @@ final class HarnessRequestChannel extends HttpClient {
     private final String bootId;
     private final HarnessPlacementStore placements;
     private final HarnessRequestStore requests;
+    private final HolderWaits waits;
     private final Runnable queued;
     private final Supplier<byte[]> capabilities;
     private final ExecutorService waiters = Executors.newCachedThreadPool(runnable -> {
@@ -70,11 +73,12 @@ final class HarnessRequestChannel extends HttpClient {
     private final ThreadLocal<String> session = new ThreadLocal<>();
 
     HarnessRequestChannel(String instanceId, String bootId, HarnessPlacementStore placements,
-            HarnessRequestStore requests, Runnable queued, Supplier<byte[]> capabilities) {
+            HarnessRequestStore requests, HolderWaits waits, Runnable queued, Supplier<byte[]> capabilities) {
         this.instanceId = instanceId;
         this.bootId = bootId;
         this.placements = placements;
         this.requests = requests;
+        this.waits = waits;
         this.queued = queued;
         this.capabilities = capabilities;
     }
@@ -183,7 +187,7 @@ final class HarnessRequestChannel extends HttpClient {
     private Wait await(String tenant, String requestId, Duration timeout, boolean negotiation)
             throws InterruptedException {
         long deadline = System.nanoTime() + timeout.toNanos();
-        try {
+        try (var signal = waits.item(tenant, requestId)) {
             while (true) {
                 Outcome outcome = requests.find(tenant, requestId);
                 if (outcome == null) {
@@ -201,11 +205,12 @@ final class HarnessRequestChannel extends HttpClient {
                     requests.close(tenant, requestId);
                     return new Wait(null, false, document);
                 }
-                if (System.nanoTime() >= deadline) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
                     Outcome closed = requests.close(tenant, requestId);
                     return new Wait(closed == null ? GONE : closed, true, null);
                 }
-                Thread.sleep(RECHECK_MILLIS);
+                signal.await(negotiation ? Math.min(remaining, NEGOTIATION_RECHECK_NANOS) : remaining);
             }
         } catch (InterruptedException interrupted) {
             requests.close(tenant, requestId);

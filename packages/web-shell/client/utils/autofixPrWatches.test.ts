@@ -9,6 +9,7 @@ import type { DaemonAutofixPrWatch } from '../daemon/workspace/types';
 import {
   buildAutofixPrRestartCommand,
   buildAutofixPrStartCommand,
+  findOwnAutofixPrWatch,
   findWatchForPr,
   getWatchActiveStatus,
   indexAutofixPrWatches,
@@ -295,12 +296,14 @@ describe('normalizePrUrlKey and parseAutofixPrInput', () => {
 describe('indexAutofixPrWatches and helpers', () => {
   it('deduplicates linked checkouts of the same clone and aggregates needsHuman across independent clones', () => {
     const idleWithNeedsHuman = watch({
+      session: 'sA-own-session',
       checkedRecently: false,
       needsHuman: [
         { sha: 'a'.repeat(40), at: '2026-11-28T00:00:00Z', text: 'Clone A' },
       ],
     });
     const fixingCloneB = watch({
+      session: 'sB-index-owner',
       fix: { attempt: '0123456789ab', startedAt: null, fresh: true },
       needsHuman: [],
     });
@@ -349,6 +352,60 @@ describe('indexAutofixPrWatches and helpers', () => {
     expect(
       findWatchForPr(index, 'https://github.com/other/repo/pull/12'),
     ).toBeUndefined();
+  });
+
+  it('resolves ownership from the session workspace list even when the index elected another clone', () => {
+    const ownWatch = watch({
+      session: 'sA-own-session',
+      ended: { at: '2026-01-01T00:00:00.000Z', reason: 'stopped' },
+    });
+    const elected = watch({
+      session: 'sB-index-owner',
+      fix: { attempt: '0123456789ab', startedAt: null, fresh: true },
+    });
+    const cloneAList = {
+      available: true,
+      root: '/clones/a',
+      watches: [ownWatch],
+    };
+    const cloneBList = {
+      available: true,
+      root: '/clones/b',
+      watches: [elected],
+    };
+    const lists = new Map([
+      ['clone-a', cloneAList],
+      ['clone-b', cloneBList],
+    ]);
+    const url = 'https://github.com/o/r/pull/12';
+
+    // The elected clone's owner is somebody else, which is precisely why a gate
+    // reading that watch cannot decide what this session may restart.
+    expect(
+      findWatchForPr(indexAutofixPrWatches(lists), url)?.watch.session,
+    ).toBe('sB-index-owner');
+    const own = findOwnAutofixPrWatch(cloneAList, url, 'sA-own-session');
+    expect(own?.watch.session).toBe('sA-own-session');
+    expect(own?.phase).toBe('ended');
+
+    // A session moved into another workspace sees only that workspace's list,
+    // so a watch prepared in clone A is not offered when sitting in clone B.
+    expect(
+      findOwnAutofixPrWatch(cloneBList, url, 'sA-own-session'),
+    ).toBeUndefined();
+    expect(
+      findOwnAutofixPrWatch(cloneAList, url, 'somebody-else'),
+    ).toBeUndefined();
+    expect(
+      findOwnAutofixPrWatch(undefined, url, 'sA-own-session'),
+    ).toBeUndefined();
+    // An empty session id must never match a malformed watch with session: ''.
+    const emptyOwner = {
+      available: true,
+      root: '/broken',
+      watches: [watch({ session: '' })],
+    };
+    expect(findOwnAutofixPrWatch(emptyOwner, url, '')).toBeUndefined();
   });
 
   it('ranks PR terminal states (merged/closed) above per-clone live watches across clones', () => {

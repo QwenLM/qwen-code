@@ -338,7 +338,7 @@ export const RU_PART4: Record<
   'slash.category.system': 'Системные команды',
   'language.changed': (v) => `Язык UI изменён на ${v?.language ?? ''}`,
   'language.current': (v) => `Текущий язык UI: ${v?.language ?? ''}`,
-  'language.invalid': 'Недопустимый язык. Доступно: en, zh-CN, zh-TW, ru',
+  'language.invalid': 'Недопустимый язык. Доступно: en, zh-CN, zh-TW, ru, ar',
   'language.options': 'Доступные варианты:',
   'language.set': 'Задать язык UI',
   'language.outputBusy':
@@ -348,7 +348,7 @@ export const RU_PART4: Record<
   'language.refreshFailed':
     'Язык UI сохранён, но не удалось применить его полностью.',
   'language.usage':
-    'Использование: /language ui [en|zh-CN|zh-TW|ru] [--project|--global] | output <language>',
+    'Использование: /language ui [en|zh-CN|zh-TW|ru|ar] [--project|--global] | output <language>',
   'localCommand.noSession':
     'Пока нет активной сессии. Отправьте первое сообщение, прежде чем использовать эту команду.',
   'localCommand.diffNoWorkspace':
@@ -359,6 +359,24 @@ export const RU_PART4: Record<
     'Пока нет рабочей области, для которой можно показать запросы на слияние.',
   'localCommand.prsUnsupported':
     'Этот демон не поддерживает список запросов на слияние.',
+  'prCommand.usage': 'Использование: /pr <номер | url>',
+  'prCommand.noneBound': 'К этой сессии не привязан ни один PR.',
+  'prCommand.boundList': (v) => `Привязанные PR: ${v?.list ?? ''}`,
+  'prCommand.invalidRef':
+    'Недопустимая ссылка на PR. Использование: /pr <номер | url>',
+  'prCommand.resolveFailed': (v) =>
+    `Не удалось определить PR #${v?.number ?? ''} через gh. Укажите полный URL PR.`,
+  'prCommand.ghUnavailable':
+    'GitHub CLI (gh) недоступен или превысил время ожидания. Укажите полный URL PR для привязки без него.',
+  'prCommand.bound': (v) =>
+    `PR #${v?.number ?? ''} привязан к этой сессии: ${v?.url ?? ''}`,
+  'prCommand.alreadyBound': (v) =>
+    `PR #${v?.number ?? ''} уже привязан к этой сессии: ${v?.url ?? ''}`,
+  'prCommand.bindFailed': (v) => `Не удалось привязать PR #${v?.number ?? ''}.`,
+  'prCommand.bindFailedWithMessage': (v) =>
+    `Не удалось привязать PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  'prCommand.readFailed': 'Не удалось прочитать привязки PR этой сессии.',
+  'prCommand.attachmentsUnsupported': 'Уберите вложения перед /pr.',
   'local.agents': 'Управлять субагентами',
   'local.bug': 'Отправить отчёт об ошибке',
   'local.compress': 'Сжать контекст в сводку',
