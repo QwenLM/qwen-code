@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.daemon.CreateHarnessSession;
 import com.alibaba.qwen.code.daemon.HarnessSessionRef;
 import com.alibaba.qwen.code.daemon.HostedHarnessCapabilities;
 import com.alibaba.qwen.code.daemon.HostedHarnessClient;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
@@ -22,12 +23,15 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -218,5 +222,57 @@ class HarnessConfigurationTest {
                 new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class), false, false, false))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Harness pool discovery must be static");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true,true,true,true", "false,true,true,false", "true,false,true,false", "true,true,false,false"})
+    void aPoolWithoutInstancesStartsPullOnlyOnlyWithEveryPullFlag(boolean workPull, boolean firstPlacement,
+            boolean eventIngest, boolean starts) {
+        var properties = pullOnlyProperties();
+        Supplier<HarnessConnector> start = () -> new HarnessConfiguration().hostedHarnessConnector(properties,
+                mock(AgentStateStore.class), mock(JdbcWorkspaceExecutionStore.class),
+                mock(JdbcManagedActionStore.class), mock(JdbcManagedAgentDefinitionStore.class),
+                mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
+                mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class),
+                mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class),
+                workPull, firstPlacement, eventIngest);
+        if (!starts) {
+            assertThatThrownBy(start::get).isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("pool without instances");
+            return;
+        }
+        try (var connector = start.get()) {
+            // No poller has reached this instance yet, so readiness waits for the feature contract.
+            assertThat(connector.awaitsContract()).isTrue();
+        }
+    }
+
+    @Test
+    void aPullOnlyPoolStillRequiresTheSessionStoreBindingKey() {
+        var properties = pullOnlyProperties();
+        properties.getSessionStore().setBindingKey("");
+        assertThatThrownBy(() -> new HarnessConfiguration().hostedHarnessConnector(properties,
+                mock(AgentStateStore.class), mock(JdbcWorkspaceExecutionStore.class),
+                mock(JdbcManagedActionStore.class), mock(JdbcManagedAgentDefinitionStore.class),
+                mock(JdbcManagedSessionStore.class), mock(JdbcSshWorkspaceStore.class),
+                mock(JdbcHarnessPlacementStore.class), mock(HarnessRequestStore.class),
+                mock(JdbcManagedSessionSkills.class), new ObjectMapper(), mock(JdbcManagedExtensionRecordStore.class),
+                true, true, true))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Harness pool requires an enabled Session Store and binding key");
+    }
+
+    private static ManagedAgentProperties pullOnlyProperties() {
+        var properties = new ManagedAgentProperties();
+        var harness = properties.getHarness();
+        harness.setEnabled(true);
+        harness.setToken("test-harness-token");
+        harness.setCapabilityDigest("sha256:" + "a".repeat(64));
+        harness.getPool().setEnabled(true);
+        properties.getSessionStore().setEnabled(true);
+        properties.getSessionStore().setBaseUrl("https://store.example");
+        properties.getSessionStore().setWorkspaceId("workspace");
+        properties.getSessionStore().setBindingKey("b".repeat(64));
+        return properties;
     }
 }

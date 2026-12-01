@@ -10,9 +10,10 @@ to `zh-TW`.
 
 ## Problem statement
 
-The Web Shell UI ships four languages (`en`, `zh-CN`, `zh-TW`, `ru`). An
-audit found user-visible surfaces that still render English when the UI
-language is `zh-CN` (and, for the same keys, `zh-TW`):
+The Web Shell UI ships five languages (`en`, `zh-CN`, `zh-TW`, `ru`, `ar` —
+Arabic and RTL support landed on main through #17437 while this change was
+in review). An audit found user-visible surfaces that still render English
+when the UI language is `zh-CN` (and, for the same keys, `zh-TW`):
 
 1. Components with hardcoded English JSX text, `aria-label`, `title`, or
    template-literal attributes that never call `t()`.
@@ -94,7 +95,10 @@ Independent copy tables (`StandaloneAuth`, `RootErrorFallback`,
   the exported document is a separate feature (export language policy
   undecided); recorded as a follow-up.
 - **`ru` partial-catalog policy (#13391) unchanged**: new keys fall back to
-  EN for `ru`, pinned by a test.
+  EN for `ru`, pinned by a test. The `ar` catalog added by #17437 follows the
+  same rule for this change's new keys: no Arabic translations are added, and
+  main's Arabic parity guards are scoped to their own key lists, so they do
+  not cover these keys.
 
 ## Proposed changes
 
@@ -197,16 +201,17 @@ Reused existing keys:
 ### B2. Export renderer size budget
 
 The export renderer bundles the whole i18n table, so the new keys grow it.
-Merged with `origin/main` through `2d52a618f92` (whose `#18756` baseline is
-`2,168,029` bytes), adding all **71** catalog keys across EN, zh-CN, and
+Merged with `origin/main` through `a1903ea1e4f` (whose baseline is
+`2,222,055` bytes after #17437's Arabic catalog and #18702's direct `/pr`
+command entries), adding all **71** catalog keys across EN, zh-CN, and
 zh-TW (42 UI-string keys — 40 in the main tables including `spinner.label`
 plus 2 `files.*` keys — and **29** `artifact.value.*` protocol-value keys:
 19 kind + 4 storage + 3 source + 3 status) plus the 11 zh-CN and 7 zh-TW
-value fixes measures **2,173,949 injected JS bytes** (+5,920 over main's
-2,168,029; component CSS 1,916,065 bytes). Following the single-source
+value fixes measures **2,228,352 injected JS bytes** (+6,297 over main's
+2,222,055; component CSS 1,928,350 bytes). Following the single-source
 convention in `packages/web-templates/src/export-html/build.mjs`,
-`MEASURED_DOCUMENT_RUNTIME_BYTES` moves to `2_173_949` with the cause
-commented; the derived warning/ceiling are `2,174,662` / `2,175,662`
+`MEASURED_DOCUMENT_RUNTIME_BYTES` moves to `2_228_352` with the cause
+commented; the derived warning/ceiling are `2,229,065` / `2,230,065`
 (+713 / +1,713 house margins).
 
 ### B3. Local-time display for artifact timestamps
@@ -295,7 +300,8 @@ different translation.
 
 ## Constraints
 
-- `ru` keeps the partial-catalog fallback; no ru translations are added.
+- `ru` and `ar` keep the partial-catalog fallback for this change's new keys;
+  no ru or Arabic translations are added.
 - No new dependencies; no changes to the language resolution chain.
 
 ## Validation plan

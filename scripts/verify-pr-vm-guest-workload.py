@@ -14,7 +14,9 @@ Responsibilities (all fail-closed):
   3. Base-pin `.qwen/` inside the workspace from `baseRefOid` via hardened
      `git archive` (removing any PR-branch `.qwen/` even when base has none).
   4. Prepare fresh `agent-home/.qwen/settings.json` + `scratch/` and drop guest
-     root privileges to `node` when running as UID 0 (keeping `inputs/`,
+     root privileges when running as UID 0 (honoring explicit
+     `QWEN_VERIFY_AGENT_USER` fail-closed, or falling back `node` -> `nobody`
+     fail-closed unless `QWEN_VERIFY_KEEP_ROOT=1`, keeping `inputs/`,
      `artifacts/`, `verify-context/`, and `.qwen/` protected from PR code).
   5. Run the released `qwen` CLI against the loopback model proxy in a stripped
      credential-free environment under a bounded process-group timeout.
@@ -452,21 +454,47 @@ def ensure_traverse_ancestors(target_dir):
 
 
 def resolve_drop_user():
-    """Returns `(pw_name, uid, gid)` when running as guest root with a non-root user."""
+    """Returns `(pw_name, uid, gid)` when running as guest root with a non-root user.
+
+    When `QWEN_VERIFY_AGENT_USER` is explicitly set, fails closed with
+    RuntimeError if empty, missing, or UID 0 so an explicit privilege-drop
+    request can never silently run as guest root. When unset, prefers `node`
+    (Debian Bookworm Node images), falls back to `nobody` (Alpine/minimal
+    images), and fails closed if neither non-root account exists. Set
+    `QWEN_VERIFY_KEEP_ROOT=1` to opt out explicitly.
+    """
     if os.geteuid() != 0:
         return None
     if os.environ.get("QWEN_VERIFY_KEEP_ROOT") == "1":
         return None
-    username = os.environ.get("QWEN_VERIFY_AGENT_USER", "node").strip()
-    if not username:
-        return None
-    try:
-        pw = pwd.getpwnam(username)
-    except KeyError:
-        return None
-    if pw.pw_uid == 0:
-        return None
-    return (pw.pw_name, pw.pw_uid, pw.pw_gid)
+    explicit = os.environ.get("QWEN_VERIFY_AGENT_USER")
+    if explicit is not None:
+        username = explicit.strip()
+        if not username:
+            raise RuntimeError(
+                "QWEN_VERIFY_AGENT_USER is empty; set a non-root username or QWEN_VERIFY_KEEP_ROOT=1"
+            )
+        try:
+            pw = pwd.getpwnam(username)
+        except KeyError as exc:
+            raise RuntimeError(
+                f"QWEN_VERIFY_AGENT_USER={username!r} does not exist in guest image; refusing to run as guest root"
+            ) from exc
+        if pw.pw_uid == 0:
+            raise RuntimeError(
+                f"QWEN_VERIFY_AGENT_USER={username!r} resolves to uid 0; refusing to run as guest root"
+            )
+        return (pw.pw_name, pw.pw_uid, pw.pw_gid)
+    for username in ("node", "nobody"):
+        try:
+            pw = pwd.getpwnam(username)
+        except KeyError:
+            continue
+        if pw.pw_uid != 0:
+            return (pw.pw_name, pw.pw_uid, pw.pw_gid)
+    raise RuntimeError(
+        "no non-root guest agent user ('node' or 'nobody') exists; refusing to run as guest root (set QWEN_VERIFY_KEEP_ROOT=1 to opt out)"
+    )
 
 
 def _is_regular_file_nofollow(path):
@@ -1375,7 +1403,10 @@ def run_workload():
         )
         summary["mavenMirrorConfigured"] = True
     playwright_cache_dir = prepare_playwright_cache(agent_home)
-    drop_user = resolve_drop_user()
+    try:
+        drop_user = resolve_drop_user()
+    except Exception as exc:
+        return fail_closed(f"failed to resolve non-root agent user: {exc}")
     popen_user_kwargs = {}
     agent_user_name = os.environ.get("USER", "root")
     if drop_user is not None:
