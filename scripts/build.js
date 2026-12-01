@@ -18,7 +18,7 @@
 // limitations under the License.
 
 import { execSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -44,13 +44,30 @@ const preflight = () => {
     root,
     'node_modules/ink/build/frame-controller.d.ts',
   );
-  if (!existsSync(inkFrameController)) {
+  const hasChokidarPatch = () =>
+    ['handler.js', 'esm/handler.js'].every((file) => {
+      const handler = join(root, 'node_modules/chokidar', file);
+      return (
+        existsSync(handler) &&
+        readFileSync(handler, 'utf8').includes(
+          'if (closer && !initialAdd && !target && !tracked)',
+        )
+      );
+    });
+  if (!existsSync(inkFrameController) || !hasChokidarPatch()) {
     execSync('npm run postinstall', { stdio: 'inherit', cwd: root });
     if (!existsSync(inkFrameController)) {
       console.error(
         'build: patches/ink+7.0.3.patch is not applied to node_modules/ink, so\n' +
           'packages/cli cannot typecheck against it. Run "npm run postinstall"\n' +
           'and resolve what patch-package reports.',
+      );
+      process.exit(1);
+    }
+    if (!hasChokidarPatch()) {
+      console.error(
+        'build: patches/chokidar+4.0.3.patch is not applied to both module formats.\n' +
+          'Run "npm run postinstall" and resolve what patch-package reports.',
       );
       process.exit(1);
     }

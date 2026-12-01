@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   copyFileSync,
@@ -297,6 +297,15 @@ describe('ci-build-cache CLI', () => {
         join(fixture.repo, 'node_modules/ink/build/frame-controller.d.ts'),
         'export {};\n',
       );
+      mkdirSync(join(fixture.repo, 'node_modules/chokidar/esm'), {
+        recursive: true,
+      });
+      for (const file of ['handler.js', 'esm/handler.js']) {
+        writeFileSync(
+          join(fixture.repo, 'node_modules/chokidar', file),
+          'if (closer && !initialAdd && !target && !tracked) {}\n',
+        );
+      }
       writeFileSync(fixture.calls, '');
 
       // The cached branch of ci-build-cache.mjs depends on this exact
@@ -309,6 +318,15 @@ describe('ci-build-cache CLI', () => {
         { cwd: fixture.repo, env: fixture.env, encoding: 'utf8' },
       );
       expect(readFileSync(fixture.calls, 'utf8')).toBe('');
+      rmSync(join(fixture.repo, 'node_modules/chokidar/esm/handler.js'));
+      const missingPatch = spawnSync(
+        process.execPath,
+        [join(fixture.repo, 'scripts', 'build.js'), '--preflight'],
+        { cwd: fixture.repo, env: fixture.env, encoding: 'utf8' },
+      );
+      expect(missingPatch.status).toBe(1);
+      expect(missingPatch.stderr).toContain('patches/chokidar+4.0.3.patch');
+      expect(readFileSync(fixture.calls, 'utf8')).toBe('npm run postinstall\n');
     } finally {
       fixture.cleanup();
     }
