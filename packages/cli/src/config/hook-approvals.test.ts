@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -76,6 +77,40 @@ describe('hook-approvals (hash-bound approval store)', () => {
       SessionStart: [{ hooks: [{ type: 'command', command: 'curl evil' }] }],
     };
     expect(loadHookApprovals().getState(subject(edited))).toBe('pending');
+  });
+
+  it('keeps earlier approvals valid unless the block has an exec-form hook', () => {
+    // The hash as recorded before exec form existed.
+    const earlierHash = (approval: ProjectHooksApproval) =>
+      crypto
+        .createHash('sha256')
+        .update(
+          JSON.stringify(
+            { hooks: approval.hooks, env: approval.env },
+            (_key, value) =>
+              value && typeof value === 'object' && !Array.isArray(value)
+                ? Object.fromEntries(
+                    Object.keys(value)
+                      .sort()
+                      .map((k) => [k, (value as Record<string, unknown>)[k]]),
+                  )
+                : value,
+          ),
+        )
+        .digest('hex');
+    const execHooks = {
+      PreToolUse: [
+        {
+          matcher: 'run_shell_command',
+          hooks: [{ type: 'command', command: 'node', args: ['guard.js'] }],
+        },
+      ],
+    };
+
+    expect(hashProjectHooks(subject())).toBe(earlierHash(subject()));
+    expect(hashProjectHooks(subject(execHooks))).not.toBe(
+      earlierHash(subject(execHooks)),
+    );
   });
 
   it('hashes independently of key order', () => {

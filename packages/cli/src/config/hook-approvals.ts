@@ -178,7 +178,14 @@ export function hashProjectHooks(
   approval: Pick<ProjectHooksApproval, 'hooks' | 'env'>,
 ): string {
   const stable = JSON.stringify(
-    { hooks: approval.hooks, env: approval.env },
+    {
+      hooks: approval.hooks,
+      env: approval.env,
+      // Before exec form, a command hook with `args` was skipped and left out
+      // of the approval prompt, or run through the shell. Binding exec form
+      // into the hash asks again for a block approved under either reading.
+      ...(hasExecFormHook(approval.hooks) && { execForm: true }),
+    },
     (_key, value) => {
       if (value && typeof value === 'object' && !Array.isArray(value)) {
         const obj = value as Record<string, unknown>;
@@ -192,6 +199,24 @@ export function hashProjectHooks(
     },
   );
   return crypto.createHash('sha256').update(stable).digest('hex');
+}
+
+function hasExecFormHook(hooks: Record<string, unknown>): boolean {
+  return Object.values(hooks).some(
+    (definitions) =>
+      Array.isArray(definitions) &&
+      definitions.some(
+        (definition) =>
+          isRecord(definition) &&
+          Array.isArray(definition['hooks']) &&
+          definition['hooks'].some(
+            (hook) =>
+              isRecord(hook) &&
+              hook['type'] === 'command' &&
+              hook['args'] !== undefined,
+          ),
+      ),
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

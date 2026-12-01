@@ -429,7 +429,7 @@ describe('/hooks reload with real settings files', () => {
         hooks: {
           PreToolUse: [
             {
-              hooks: [{ type: 'command', command: 'node', args: ['check.js'] }],
+              hooks: [{ type: 'command', command: 'node', args: 'check.js' }],
             },
           ],
         },
@@ -441,7 +441,7 @@ describe('/hooks reload with real settings files', () => {
       type: 'message',
       messageType: 'warning',
       content:
-        'No hooks were loaded.\nHook #1 in entry #1 for PreToolUse from user config uses "args", which Qwen Code does not support yet, and was skipped.',
+        'No hooks were loaded.\nHook #1 in entry #1 for PreToolUse from user config has an "args" that is not a list of strings and was skipped.',
     });
   });
 
