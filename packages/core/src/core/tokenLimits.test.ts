@@ -493,10 +493,12 @@ describe('tokenLimit with output type', () => {
       expect(tokenLimit('gpt-5-mini', 'output')).toBe(131072);
     });
 
-    it('should return 128K output for the o-series', () => {
-      expect(tokenLimit('o3', 'output')).toBe(131072);
-      expect(tokenLimit('o3-mini', 'output')).toBe(131072);
-      expect(tokenLimit('o4-mini', 'output')).toBe(131072);
+    it('should return 100,000 output for the o-series', () => {
+      expect(tokenLimit('o1', 'output')).toBe(100000);
+      expect(tokenLimit('o3', 'output')).toBe(100000);
+      expect(tokenLimit('o3-mini', 'output')).toBe(100000);
+      expect(tokenLimit('o3-pro', 'output')).toBe(100000);
+      expect(tokenLimit('o4-mini', 'output')).toBe(100000);
     });
 
     it('should return 64K output for Gemini 4.x and its aliases', () => {
