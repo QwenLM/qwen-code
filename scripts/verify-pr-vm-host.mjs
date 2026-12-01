@@ -68,7 +68,12 @@ const DEFAULT_ENV_BIN = '/usr/bin/env';
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const LINUX_STANDARD_BIN_DIRS = ['/usr/local/bin', '/opt/qwen-verify/bin'];
 const DARWIN_STANDARD_BIN_DIRS = ['/opt/homebrew/bin', '/usr/local/bin'];
-const DEFAULT_KERNEL_FILENAMES = ['golden-vmlinuz', 'golden-vmlinuz-virt'];
+const DARWIN_HOMEBREW_PREFIXES = ['/opt/homebrew', '/usr/local'];
+const DEFAULT_KERNEL_FILENAMES = [
+  'golden-vmlinuz',
+  'golden-vmlinuz-virt',
+  'golden-Image',
+];
 const DEFAULT_ROOTFS_FILENAMES = ['golden-node22.ext4', 'golden-rootfs.ext4'];
 export const PROFILE_ROOTFS_FILENAMES = Object.freeze({
   standard: Object.freeze(DEFAULT_ROOTFS_FILENAMES),
@@ -682,6 +687,8 @@ function probeMacVfkit({
   codesignBin = DEFAULT_CODESIGN,
   envBin = DEFAULT_ENV_BIN,
   probeParentDir = tmpdir(),
+  envPath = process.env.PATH ?? '',
+  homebrewPrefixes = DARWIN_HOMEBREW_PREFIXES,
 }) {
   const reasons = [];
   if (platform !== 'darwin' || arch !== 'arm64') {
@@ -703,7 +710,16 @@ function probeMacVfkit({
     reasons.push(`sandbox-exec:${sbCheck.reason}`);
   }
 
-  const resolvedVfkit = vfkitBin ?? findInPath('vfkit');
+  const pathVfkit = vfkitBin ?? findInPath('vfkit', envPath);
+  // Keep explicit --vfkit-bin verbatim (fail-closed on symlinks); only
+  // auto-resolve standard Homebrew wrapper links discovered via PATH.
+  const homebrewResolution = vfkitBin
+    ? { path: null, errorCode: null }
+    : resolveTrustedHomebrewCellarBinary(pathVfkit, 'vfkit', homebrewPrefixes);
+  if (homebrewResolution.errorCode) {
+    reasons.push(`vfkit-homebrew:${homebrewResolution.errorCode}`);
+  }
+  const resolvedVfkit = vfkitBin ?? homebrewResolution.path ?? pathVfkit;
   let vfkitVersion = null;
   let hasVirtualizationEntitlement = false;
 
@@ -794,7 +810,45 @@ function parsePositiveEnvInt(label, rawValue) {
   return num;
 }
 
-function findLocalBinary(binaryName, { explicitPath, envPath, fallbackDirs }) {
+function resolveTrustedHomebrewCellarBinary(
+  candidate,
+  binaryName,
+  homebrewPrefixes = DARWIN_HOMEBREW_PREFIXES,
+) {
+  if (!candidate) return { path: null, errorCode: null };
+  for (const prefix of homebrewPrefixes) {
+    if (!prefix) continue;
+    if (candidate !== join(prefix, 'bin', binaryName)) continue;
+    try {
+      const st = lstatSync(candidate);
+      if (!st.isSymbolicLink()) return { path: null, errorCode: null };
+      const real = realpathSync(candidate);
+      const cellarRoot = realpathSync(join(prefix, 'Cellar', binaryName));
+      if (
+        withinDir(cellarRoot, real) &&
+        basename(real) === binaryName &&
+        isRegularExecutable(real).ok
+      ) {
+        return { path: real, errorCode: null };
+      }
+      return { path: null, errorCode: null };
+    } catch (error) {
+      return { path: null, errorCode: error?.code ?? 'UNAVAILABLE' };
+    }
+  }
+  return { path: null, errorCode: null };
+}
+
+function findLocalBinary(
+  binaryName,
+  {
+    explicitPath,
+    envPath,
+    fallbackDirs,
+    platform = process.platform,
+    homebrewPrefixes = DARWIN_HOMEBREW_PREFIXES,
+  },
+) {
   if (typeof explicitPath === 'string' && explicitPath.trim() !== '') {
     return explicitPath.trim();
   }
@@ -807,6 +861,21 @@ function findLocalBinary(binaryName, { explicitPath, envPath, fallbackDirs }) {
     const candidate = join(dir, binaryName);
     if (isRegularExecutable(candidate).ok) {
       return candidate;
+    }
+  }
+  if (platform === 'darwin') {
+    for (const candidate of [
+      fromPath,
+      ...fallbackDirs.map((dir) => (dir ? join(dir, binaryName) : null)),
+    ]) {
+      const cellarReal = resolveTrustedHomebrewCellarBinary(
+        candidate,
+        binaryName,
+        homebrewPrefixes,
+      ).path;
+      if (cellarReal) {
+        return cellarReal;
+      }
     }
   }
   return fromPath;
@@ -834,7 +903,11 @@ function findSingleLinkRegularAsset(searchDirs, fileNames) {
  * Discovers local microVM binaries, Linux non-root VMM UID/GID (auto-matching
  * `/dev/kvm`'s non-zero group when group-rw), and golden kernel/rootfs/manifest
  * assets from explicit overrides, environment variables, `PATH`, and standard
- * host locations without relaxing the non-symlink regular-file policy.
+ * host locations without relaxing the non-symlink regular-file policy — except
+ * for auto-discovered standard macOS Homebrew wrappers (`/opt/homebrew/bin/<name>`,
+ * `/usr/local/bin/<name>`), which are resolved to the regular executable inside
+ * the matching `Cellar/<name>/` directory when the target stays within it, keeps
+ * the same basename, and is executable (explicit symlink overrides stay refused).
  */
 export function discoverLocalVmDefaults({
   platform = process.platform,
@@ -854,6 +927,7 @@ export function discoverLocalVmDefaults({
   vmmGid = null,
   standardBinDirs = null,
   assetSearchDirs = null,
+  homebrewPrefixes = DARWIN_HOMEBREW_PREFIXES,
 } = {}) {
   if (
     typeof profile !== 'string' ||
@@ -901,6 +975,8 @@ export function discoverLocalVmDefaults({
           explicitPath: vfkitBin ?? env.QWEN_VERIFY_VFKIT_BIN,
           envPath,
           fallbackDirs: binDirs,
+          platform,
+          homebrewPrefixes,
         })
       : null;
 
@@ -1083,6 +1159,8 @@ export function probeHostCapabilities({
   envBin = DEFAULT_ENV_BIN,
   providerConfigured = false,
   probeParentDir = tmpdir(),
+  envPath = process.env.PATH ?? '',
+  homebrewPrefixes = DARWIN_HOMEBREW_PREFIXES,
 } = {}) {
   const firecracker = probeLinuxKvm({
     platform,
@@ -1102,6 +1180,8 @@ export function probeHostCapabilities({
     codesignBin,
     envBin,
     probeParentDir,
+    envPath,
+    homebrewPrefixes,
   });
 
   return {
