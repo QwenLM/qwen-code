@@ -3998,7 +3998,7 @@ export function App({
   composerTagIcons,
   fileUploadEnabled,
   fileUploadDirectory,
-  artifact,
+  artifact: artifactProp,
   fileDropAction,
   renderToolHeaderExtra,
   alignManagedChatWithHost,
@@ -4405,6 +4405,7 @@ export function App({
   );
 
   const allowedApprovalModes = useShallowMemo(allowedApprovalModesProp);
+  const artifact = useShallowMemo(artifactProp);
   const hostOwnsArtifactPreview = Boolean(onRightPanelOpen);
   const connection = useConnection();
   const standalone = useContext(StandaloneContext);

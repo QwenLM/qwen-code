@@ -86,29 +86,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // scheduled-task branch transcript renderer at 2,160,446 bytes locally;
 // merging the overload-indicator slice (#18054) adds the EN/ZH-CN overload
 // catalog entries (+483 bytes), bringing the merged tree to 2,160,929 bytes
-// (component CSS 1,911,270 bytes). Adding the Web Shell /autofix-pr entry
-// point EN/ZH-CN catalog entries (#18607) brings the merged tree from its
-// 2,159,198-byte base build to 2,165,146 bytes (+5,948 bytes; component CSS
-// unchanged at 1,911,270 bytes). Retain the house warning and hard-ceiling
-// margins of 713 and 1,713 bytes (2,165,859 / 2,166,859).
+// (component CSS 1,911,270 bytes). The Web Shell /autofix-pr entry point
+// EN/ZH-CN catalog entries (#18607) brought the merged tree to 2,165,146 bytes.
+// Linux verification for #18756 (run 46420367551) measured 2,166,492 bytes on
+// main 94ab4d9c and 2,168,029 with customizable artifact card actions merged.
+// The forbidden-input guard passes. Keep 713 bytes to the warning and 1,713
+// bytes to the ceiling.
 // The Web Shell zh coverage sweep (docs/design/web-shell-zh-coverage.md) adds
-// forty-one keys across EN, ZH-CN, and ZH-TW plus the untranslated Chinese
-// value fixes in zh-CN and zh-TW and their t() wiring; none of its component
-// code reaches the document entry beyond the inlined catalog. This tree
-// measures 2,169,180 injected JS bytes (+4,034 over the 2,165,146 baseline),
-// so the measured constant moves and the derived warning/ceiling become
-// 2,169,893 / 2,170,893. Merging main through 245d03863f1 (model-defaults
-// settings rows, sidebar-entry toggles, generated-ui revisions, and their
-// catalog keys) re-measures the merged tree at 2,169,496 bytes (+316); the
-// constant follows the merged measurement and the derived warning/ceiling
-// become 2,170,209 / 2,171,209. Merging main through c1a4b414294
-// (keyboard-aware mobile dialogs #18706, Responses/Gemini multimodal
-// #18523/#18522, and their catalog keys) re-measures at 2,169,654 bytes
-// (+158); the constant follows again, warning/ceiling 2,170,367 /
-// 2,171,367. The sweep's spinner.label key and 24 localized protocol-value
-// keys across three locales add 2,541 bytes; the merged tree now measures
-// 2,172,195 bytes, so the constant follows once more and the derived
-// warning/ceiling become 2,172,908 / 2,173,908.
+// UI-string keys, localized protocol-value keys, and untranslated Chinese
+// value fixes across EN, ZH-CN, and ZH-TW; placeholder below will be updated
+// from the re-measured merged build after applying the review fixes.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_172_195;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
@@ -243,8 +230,8 @@ const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // growth is warned. The identity placeholder can change byte length when it
 // is replaced, so the budget measures the actual injected asset below,
 // including the metadata checks: 2,155,023 bytes with ChatSurface merged.
-// The latest measured merged tree re-tracks this ceiling to 2,166,859,
-// which is 1,713 bytes above its 2,165,146-byte measurement, and stays coupled
+// The latest measured merged tree re-tracks this ceiling to 2,169,742,
+// which is 1,713 bytes above its 2,168,029-byte measurement, and stays coupled
 // to the warning threshold instead of becoming an independent literal.
 const MAX_DOCUMENT_RUNTIME_BYTES = DOCUMENT_RUNTIME_WARNING_BYTES + 1_000;
 

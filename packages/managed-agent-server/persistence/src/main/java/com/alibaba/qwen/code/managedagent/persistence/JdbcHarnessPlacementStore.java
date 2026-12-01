@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
@@ -13,11 +14,15 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +39,14 @@ public class JdbcHarnessPlacementStore
     private static final String JOIN_COLUMNS = "m.tenant_id, m.session_id, m.workspace_id, m.harness_instance_id, "
             + "m.harness_owner_boot_id, m.harness_placement_epoch, m.harness_placement_state";
     private static final long CLAIM_RESERVATION_MILLIS = 30_000;
+    private static final int BATCH = 500;
+    // A pull holder counts as live inside its claim reservation, or once it acquired, while its writer lease lasts.
+    private static final String LIVE = "CASE"
+            + " WHEN m.harness_claim_reserved_until IS NOT NULL THEN CASE WHEN m.harness_claim_reserved_until > "
+            + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END"
+            + " WHEN EXISTS (SELECT 1 FROM ma_session_head h WHERE h.tenant_id = m.tenant_id"
+            + " AND h.harness_session_id = m.session_id AND h.head_kind = 'MANAGED_SESSION'"
+            + " AND h.writer_lease_until > " + ManagedSchemaTime.SQL_NOW + ") THEN 1 ELSE 0 END";
     private final JdbcTemplate jdbc;
 
     public JdbcHarnessPlacementStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
@@ -46,12 +59,7 @@ public class JdbcHarnessPlacementStore
     }
 
     public Holder holder(String tenant, String session) {
-        var rows = jdbc.query("SELECT " + JOIN_COLUMNS + ", m.is_harness_pull_held, CASE"
-                + " WHEN m.harness_claim_reserved_until IS NOT NULL THEN CASE WHEN m.harness_claim_reserved_until > "
-                + ManagedSchemaTime.SQL_NOW + " THEN 1 ELSE 0 END"
-                + " WHEN EXISTS (SELECT 1 FROM ma_session_head h WHERE h.tenant_id = m.tenant_id"
-                + " AND h.harness_session_id = m.session_id AND h.head_kind = 'MANAGED_SESSION'"
-                + " AND h.writer_lease_until > " + ManagedSchemaTime.SQL_NOW + ") THEN 1 ELSE 0 END"
+        var rows = jdbc.query("SELECT " + JOIN_COLUMNS + ", m.is_harness_pull_held, " + LIVE
                 + " FROM ma_session m WHERE m.tenant_id = ? AND m.session_id = ?",
                 (row, index) -> new Holder(row.getString(4) == null ? null : new Placement(row.getString(1),
                         row.getString(2), row.getString(3), row.getString(4), row.getString(5), row.getLong(6),
@@ -266,6 +274,33 @@ public class JdbcHarnessPlacementStore
                         row.getString(4), row.getString(5), row.getLong(6), row.getString(7)), row.getLong(8),
                         row.getInt(9) == 1),
                 instance, boot, limit);
+    }
+
+    public Set<SessionKey> findLivePullHeld(Collection<SessionKey> sessions) {
+        List<SessionKey> all = List.copyOf(sessions);
+        Set<SessionKey> held = new HashSet<>();
+        for (int from = 0; from < all.size(); from += BATCH) {
+            List<SessionKey> batch = all.subList(from, Math.min(all.size(), from + BATCH));
+            List<Object> arguments = new ArrayList<>(batch.size() * 2);
+            batch.forEach(session -> {
+                arguments.add(session.tenantId());
+                arguments.add(session.sessionId());
+            });
+            // OR equality groups keep the optimizer on the primary key; a wide row-constructor IN may not.
+            jdbc.query("SELECT m.tenant_id, m.session_id FROM ma_session m WHERE m.is_harness_pull_held = 1"
+                    + " AND m.harness_placement_state <> 'RELEASED' AND " + LIVE + " = 1 AND ("
+                    + String.join(" OR ", Collections.nCopies(batch.size(), "(m.tenant_id = ? AND m.session_id = ?)")) + ")",
+                    (RowCallbackHandler) row -> held.add(new SessionKey(row.getString(1), row.getString(2))),
+                    arguments.toArray());
+        }
+        return held;
+    }
+
+    public DemandMark unreservedDemand() {
+        return jdbc.queryForObject("SELECT COUNT(*), COALESCE(MAX(harness_claim_requested_at), 0) FROM ma_session"
+                + " WHERE harness_claim_requested_at IS NOT NULL AND (harness_claim_reserved_until IS NULL"
+                + " OR harness_claim_reserved_until <= " + ManagedSchemaTime.SQL_NOW + ")",
+                (row, index) -> new DemandMark(row.getLong(1), row.getLong(2)));
     }
 
     /** Writer acquisition consumes the claim; the caller already holds the placement row lock. */
