@@ -8,6 +8,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import {
+  createScheduledTaskCancellation,
+  createScheduledTaskDrop,
+} from '../../utils/scheduledTaskManualRun';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -99,6 +103,7 @@ async function mount(
   props: {
     onRunPrompt?: (prompt: string, sessionId: string) => Promise<void>;
     onOpenSession?: (sessionId: string) => void;
+    onError?: (error: unknown, fallback: string) => void;
     onStartWatch?: (request: {
       prompt: string;
       workspaceCwd?: string;
@@ -134,7 +139,7 @@ async function mount(
           defaultWorkspaceCwd={props.defaultWorkspaceCwd}
           workspaces={props.workspaces as never}
           lockedWorkspace={props.lockedWorkspace as never}
-          onError={vi.fn()}
+          onError={props.onError ?? vi.fn()}
         />
       </I18nProvider>,
     );
@@ -184,6 +189,53 @@ describe('AutofixPrWatchesDialog', () => {
     expect(onOpenSession).toHaveBeenCalledWith(SESSION);
     await act(async () => button('Stop watch')!.click());
     expect(onRunPrompt).toHaveBeenCalledWith('/autofix-pr stop 12', SESSION);
+  });
+
+  it.each([
+    {
+      label: 'a dropped stop reports, since it never reached the daemon',
+      error: createScheduledTaskDrop('superseded by another run'),
+      expectError: true,
+    },
+    {
+      label: 'a refused stop reports, since it never reached the daemon either',
+      error: createScheduledTaskCancellation(
+        'Another scheduled run is already dispatching',
+      ),
+      expectError: true,
+    },
+    {
+      label: 'an untagged abort stays silent (a cleared session)',
+      error: new DOMException('Session cleared', 'AbortError'),
+      expectError: false,
+    },
+  ])('$label', async ({ error, expectError }) => {
+    actions.listAutofixPrWatches.mockResolvedValue({
+      available: true,
+      watches: [
+        watch({
+          fix: {
+            attempt: '0123456789ab',
+            startedAt: new Date(Date.now() - 6 * 60_000).toISOString(),
+            fresh: true,
+          },
+        }),
+      ],
+    });
+    actions.listScheduledTasks.mockResolvedValue([task()]);
+    const onRunPrompt = vi.fn().mockRejectedValue(error);
+    const onError = vi.fn();
+    await mount({ onRunPrompt, onError });
+
+    await act(async () => button('Stop watch')!.click());
+
+    // This drives runRowAction itself, not just the onError prop: restoring the
+    // old swallow-every-abort catch must turn the first two cases red.
+    if (expectError) {
+      expect(onError).toHaveBeenCalledWith(error, 'Could not stop the watch');
+    } else {
+      expect(onError).not.toHaveBeenCalled();
+    }
   });
 
   it('says where to stop a watch no session of this Web Shell runs', async () => {
@@ -572,6 +624,7 @@ describe('AutofixPrWatchesDialog', () => {
       reload,
       canStartInWorkspace: () => true,
       startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession: vi.fn().mockResolvedValue(undefined),
       openWatch: vi.fn().mockResolvedValue(undefined),
     };
     actions.listScheduledTasks.mockResolvedValue([]);
