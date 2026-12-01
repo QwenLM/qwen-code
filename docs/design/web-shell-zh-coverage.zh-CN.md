@@ -29,8 +29,9 @@ RTL 支持在本变更评审期间经 #17437 合入 main）。审计发现仍有
     `channels.editor.field.github.prCommentWatch` 及其 `.description`），
     74 个键 EN/ZH 值相同，86 个 ZH 字符串值不含中文（可抓仅大小写差异的
     回退，如 `workflow.metric.tokens` EN "tokens" / ZH "Tokens"）。
-  - 在合并后的 `2d52a618f92` 树上用 EN 完整键集对照 `zh-TW`，实测
-    `i18n-zh-tw.ts` 存在 **130** 个既有的 EN 键缺失（主要在 `hooks.*` 38、
+  - 在合并后的 `a1903ea1e4f` 树上用 EN 完整键集对照 `zh-TW`，实测
+    `i18n-zh-tw.ts` 存在 **130** 个既有的 EN 键缺失（与早前 `2d52a618f92`
+    的实测一致；同一树上 `zh-CN` 缺失为 0；主要在 `hooks.*` 38、
     `changeOverview.*` 15、`mcpApp.*` 12、`sidebar.*` 11、`branchPicker.*`
     10、`tasks.*` 8、`channels.*` 8、`send.*` 7、`pdf.*` 7）。因此
     `zh-TW` 是存在既有缺口的大体完整独立目录，而非 100% 完整。本 PR 为

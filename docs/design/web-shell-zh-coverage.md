@@ -34,17 +34,18 @@ The audit ran against `baf5cefce09` with three probes:
     had 74 keys with identical EN/ZH values, and 86 ZH string values
     containing no CJK characters (catching case-only fall-throughs such as
     `workflow.metric.tokens` EN "tokens" / ZH "Tokens").
-  - Diffing EN's full key set against `zh-TW` on the merged `2d52a618f92`
+  - Diffing EN's full key set against `zh-TW` on the merged `a1903ea1e4f`
     tree measures **130** pre-existing EN keys absent from `i18n-zh-tw.ts`
-    (primarily `hooks.*` 38, `changeOverview.*` 15, `mcpApp.*` 12,
-    `sidebar.*` 11, `branchPicker.*` 10, `tasks.*` 8, `channels.*` 8,
-    `send.*` 7, `pdf.*` 7). `zh-TW` is therefore a mostly-complete
-    standalone catalog with a standing backlog, not a 100%-complete one. This
-    PR ships complete `zh-TW` parity for every new key it introduces and
-    fixes the 7 matching value gaps from the zh-CN sweep (it already
-    translated the clone-job, PR-comment-watch, and voice-chat copy);
-    completing the 130 pre-existing `zh-TW` backlog keys is queued as a
-    follow-up alongside `ru`.
+    (unchanged from the earlier `2d52a618f92` measurement; primarily
+    `hooks.*` 38, `changeOverview.*` 15, `mcpApp.*` 12, `sidebar.*` 11,
+    `branchPicker.*` 10, `tasks.*` 8, `channels.*` 8, `send.*` 7, `pdf.*` 7).
+    `zh-CN` has zero missing keys on the same tree. `zh-TW` is therefore a
+    mostly-complete standalone catalog with a standing backlog, not a
+    100%-complete one. This PR ships complete `zh-TW` parity for every new
+    key it introduces and fixes the 7 matching value gaps from the zh-CN
+    sweep (it already translated the clone-job, PR-comment-watch, and
+    voice-chat copy); completing the 130 pre-existing `zh-TW` backlog keys
+    is queued as a follow-up alongside `ru`.
   - Going forward, the audit method diffs EN's key set against **each**
     shipped catalog (not only `zh-CN`) before triaging candidates.
 - **Settings coverage**: the settings rows served by `GET /workspace/settings`
