@@ -4399,6 +4399,21 @@ jobs:
           chown -R node:node "$RUNNER_TEMP/pnpm-store"
           prepare_log="$RUNNER_TEMP/verify-results/prepare.log"
 
+          # Explicit env -i allowlist for PR-controlled install/build scripts
+          # so leaked runner, Actions, or bot tokens never reach lifecycle hooks.
+          BUILD_ENV=(
+            "HOME=/home/node"
+            "USER=node"
+            "PATH=$PATH"
+            "LANG=${LANG:-C.UTF-8}"
+            "CI=${CI:-true}"
+          )
+          for proxy_var in HTTP_PROXY http_proxy HTTPS_PROXY https_proxy NO_PROXY no_proxy COREPACK_HOME; do
+            if [ -n "${!proxy_var:-}" ]; then
+              BUILD_ENV+=("${proxy_var}=${!proxy_var}")
+            fi
+          done
+
           set +e
           {
             # The install can die on a race that has nothing to do with the
@@ -4421,7 +4436,7 @@ jobs:
             install_attempt=1
             while :; do
               printf '%s\n' '$ corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only --store-dir "$RUNNER_TEMP/pnpm-store"'
-              QWEN_SKIP_PREPARE=1 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+              runuser -u node -- env -i "${BUILD_ENV[@]}" QWEN_SKIP_PREPARE=1 \
                 corepack pnpm install --frozen-lockfile --prefer-offline --reporter=append-only \
                 --store-dir "$RUNNER_TEMP/pnpm-store"
               install_status=$?
@@ -4438,7 +4453,7 @@ jobs:
               printf '\n%s\n' "pnpm install failed with exit code ${install_status} after ${install_attempt} attempts."
             else
               printf '\n%s\n' '$ npm run build'
-              runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
+              runuser -u node -- env -i "${BUILD_ENV[@]}" \
                 npm run build
               build_status=$?
               if [ "$build_status" -ne 0 ]; then
@@ -5227,18 +5242,24 @@ jobs:
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
           JAVA_HOME=/opt/verify-java/jdk
           PATH="/opt/verify-java/jdk/bin:/opt/verify-java/maven/bin:${PATH}"
+          MVN_ENV=(
+            "HOME=/home/node"
+            "USER=node"
+            "JAVA_HOME=$JAVA_HOME"
+            "PATH=$PATH"
+            "LANG=${LANG:-C.UTF-8}"
+            "CI=${CI:-true}"
+          )
+          for proxy_var in HTTP_PROXY http_proxy HTTPS_PROXY https_proxy NO_PROXY no_proxy; do
+            if [ -n "${!proxy_var:-}" ]; then
+              MVN_ENV+=("${proxy_var}=${!proxy_var}")
+            fi
+          done
           run_mvn() {
             local pom="$1"
             shift
             printf '\n$ mvn -f %s %s\n' "$pom" "$*"
-            timeout -k 30 300 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
-              -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL \
-              -u GITHUB_TOKEN -u GH_TOKEN \
-              HOME=/home/node \
-              USER=node \
-              JAVA_HOME="$JAVA_HOME" \
-              PATH="$PATH" \
-              LANG="${LANG:-C.UTF-8}" \
+            timeout -k 30 300 runuser -u node -- env -i "${MVN_ENV[@]}" \
               mvn --batch-mode --no-transfer-progress \
                 -Dmaven.repo.local="$repo" \
                 -f "$pom" "$@"
@@ -5258,6 +5279,19 @@ jobs:
           WEB_SHELL: '${{ steps.pr.outputs.web_shell }}'
         run: |-
           set -uo pipefail
+          unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
+          PW_ENV=(
+            "HOME=/home/node"
+            "USER=node"
+            "PATH=$PATH"
+            "LANG=${LANG:-C.UTF-8}"
+            "CI=${CI:-true}"
+          )
+          for proxy_var in HTTP_PROXY http_proxy HTTPS_PROXY https_proxy NO_PROXY no_proxy; do
+            if [ -n "${!proxy_var:-}" ]; then
+              PW_ENV+=("${proxy_var}=${!proxy_var}")
+            fi
+          done
           # Download the browser binary for the Playwright package the
           # capture harness actually imports. Root `playwright` and Web
           # Shell's `@playwright/test` carry the same exact pin, and
@@ -5279,15 +5313,14 @@ jobs:
           PW_PATH="${RUNNER_TEMP:?}/pw-browsers"
           mkdir -p "$PW_PATH"
           chown node:node "$PW_PATH"
-          PW_CLI="$(runuser -u node -- node -p "require('path').join(require('path').dirname(require.resolve('playwright/package.json', { paths: ['./integration-tests/terminal-capture'] })), 'cli.js')")"
+          PW_CLI="$(runuser -u node -- env -i "${PW_ENV[@]}" node -p "require('path').join(require('path').dirname(require.resolve('playwright/package.json', { paths: ['./integration-tests/terminal-capture'] })), 'cli.js')")"
           # The marker gates QWEN_VERIFY_CHROMIUM in the agent step, so it
           # requires BOTH halves: the system deps installed as root in the
           # tools step (which writes verify-chromium-deps-ok) AND the binary
           # download below. A binary-only success would tell the agent
           # chromium is ready when every launch still dies on a missing .so.
           if [ -f "${RUNNER_TEMP:?}/verify-chromium-deps-ok" ] &&
-            runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
-              -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL \
+            runuser -u node -- env -i "${PW_ENV[@]}" \
               PLAYWRIGHT_BROWSERS_PATH="$PW_PATH" \
               node "$PW_CLI" install chromium; then
             printf '%s' "$PW_PATH" > "${RUNNER_TEMP:?}/verify-chromium-path"
@@ -5302,15 +5335,11 @@ jobs:
             if [ ! -f /opt/verify-webkit/deps-ok ]; then
               echo "::warning::WebKit unavailable (system deps install did not succeed); WebKit checks will be reported as not covered."
             else
-              PW_WEBKIT_CLI="$(runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
-                -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL \
-                -u GITHUB_TOKEN -u GH_TOKEN \
+              PW_WEBKIT_CLI="$(runuser -u node -- env -i "${PW_ENV[@]}" \
                 node -p "require('path').join(require('path').dirname(require.resolve('playwright/package.json', { paths: [require('path').dirname(require.resolve('@playwright/test/package.json', { paths: ['./packages/web-shell'] }))] })), 'cli.js')" || true)"
               if [ -z "$PW_WEBKIT_CLI" ] || [ ! -f "$PW_WEBKIT_CLI" ]; then
                 echo "::warning::WebKit unavailable (could not resolve playwright through packages/web-shell's @playwright/test); WebKit checks will be reported as not covered."
-              elif timeout -k 30 300 runuser -u node -- env -u GITHUB_OUTPUT -u GITHUB_STATE -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
-                -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL \
-                -u GITHUB_TOKEN -u GH_TOKEN \
+              elif timeout -k 30 300 runuser -u node -- env -i "${PW_ENV[@]}" \
                 PLAYWRIGHT_BROWSERS_PATH="$PW_PATH" \
                 node "$PW_WEBKIT_CLI" install webkit; then
                 printf '%s' "$PW_PATH" > /opt/verify-webkit/browser-path
@@ -5393,6 +5422,9 @@ jobs:
             done
             exit 1
           fi
+          # Drop node-owned files planted in /tmp during install/build (e.g.
+          # probe drops or decoy temp entries) before the agent starts.
+          find /tmp -mindepth 1 -maxdepth 1 -user node -exec rm -rf -- {} + 2>/dev/null || true
 
           # 2. Re-pin the verifier itself. The prepare step chowned the
           #    workspace to node, so a lifecycle script could have rewritten
@@ -5453,15 +5485,19 @@ jobs:
           # 5. Same for the upload staging dir: it is flushed before pnpm install,
           #    but the lifecycle scripts that ran since could have planted
           #    files there too, and everything in it is uploaded verbatim.
-          #    Recreate it empty (prepare.log is re-copied below if present).
-          if [ -f "$RUNNER_TEMP/verify-results/prepare.log" ]; then
-            cp "$RUNNER_TEMP/verify-results/prepare.log" "$RUNNER_TEMP/prepare.log.keep"
+          #    Recreate it empty (prepare.log is re-copied below only if it is
+          #    a non-symlink regular file, staged in a root-only 0700 dir).
+          prepare_keep_dir="$(mktemp -d /tmp/qwen-prepare-keep.XXXXXX)"
+          chmod 700 "$prepare_keep_dir"
+          if [ ! -L "$RUNNER_TEMP/verify-results/prepare.log" ] && [ -f "$RUNNER_TEMP/verify-results/prepare.log" ]; then
+            cp -- "$RUNNER_TEMP/verify-results/prepare.log" "$prepare_keep_dir/prepare.log.keep"
           fi
           rm -rf "$RUNNER_TEMP/verify-results"
           mkdir -p "$RUNNER_TEMP/verify-results"
-          if [ -f "$RUNNER_TEMP/prepare.log.keep" ]; then
-            mv "$RUNNER_TEMP/prepare.log.keep" "$RUNNER_TEMP/verify-results/prepare.log"
+          if [ -f "$prepare_keep_dir/prepare.log.keep" ]; then
+            mv -- "$prepare_keep_dir/prepare.log.keep" "$RUNNER_TEMP/verify-results/prepare.log"
           fi
+          rm -rf "$prepare_keep_dir"
 
           # Bypass the runner proxy before launching qwen: the proxy cuts the
           # SSE stream to the model host, and qwen reads HTTP(S)_PROXY directly
@@ -5539,17 +5575,21 @@ jobs:
           unset ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_CACHE_URL
 
           start_openai_proxy() {
-            local proxy_port proxy_script proxy_nonce port_file
+            local proxy_port proxy_dir proxy_script proxy_nonce port_file
             # PR lifecycle code ran before this step and could have left a
             # server listening on a fixed port: the real proxy would then die
             # with EADDRINUSE while the health probe succeeded against the
             # squatter, and qwen would take ITS chat completions — the
             # attacker would author the "verification". Defences: an
-            # EPHEMERAL port reported back through a root-owned file, a
-            # per-run nonce the health endpoint must echo, and a liveness
-            # check on the PID we started.
-            proxy_script="${RUNNER_TEMP:-/tmp}/qwen-openai-proxy.js"
-            port_file="${RUNNER_TEMP:-/tmp}/qwen-openai-proxy.port"
+            # EPHEMERAL port reported back through a root-only 0700 directory
+            # outside uid-1000-writable $RUNNER_TEMP, a per-run nonce the
+            # health endpoint must echo, and a liveness check on the PID we
+            # started.
+            proxy_dir="$(mktemp -d /tmp/qwen-openai-proxy.XXXXXX)"
+            chmod 700 "$proxy_dir"
+            OPENAI_PROXY_DIR="$proxy_dir"
+            proxy_script="${proxy_dir}/qwen-openai-proxy.js"
+            port_file="${proxy_dir}/qwen-openai-proxy.port"
             proxy_nonce="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             # Bearer the agent must present. Without it the loopback relay is
             # an unauthenticated signer for the REAL model credential: any
@@ -5709,7 +5749,7 @@ jobs:
               QWEN_PROXY_NONCE="$proxy_nonce" \
               node "$proxy_script" "$port_file" &
             OPENAI_PROXY_PID=$!
-            trap 'kill "$OPENAI_PROXY_PID" 2>/dev/null || true' EXIT
+            trap 'kill "$OPENAI_PROXY_PID" 2>/dev/null || true; rm -rf "${OPENAI_PROXY_DIR:-}" 2>/dev/null || true' EXIT
 
             proxy_port=''
             for _ in 1 2 3 4 5 6 7 8 9 10; do
