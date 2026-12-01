@@ -10013,8 +10013,9 @@ child.on("exit", (c) => process.exit(c ?? 1));
           // Launch 4-hop tree as a direct child of $$ leading its own PGID.
           `"${outerWrapper}" --prompt "/review ${url}" >/dev/null 2>&1 &`,
           'outer_pid=$!',
-          // Wait until hop-4 TERM-immune qwen and grandchild have written PIDs.
-          'for _ in $(seq 1 60); do [ -s "$INNER_PID_FILE" ] && [ -s "$INNER_GRANDCHILD_FILE" ] && break; /bin/sleep 0.05; done',
+          // Wait for the actual PIDs with a wall-clock budget so scheduler
+          // delays cannot consume the old fixed 3-second iteration budget.
+          'hop4_deadline=$((SECONDS + 10)); while { [ ! -s "$INNER_PID_FILE" ] || [ ! -s "$INNER_GRANDCHILD_FILE" ]; } && [ "$SECONDS" -lt "$hop4_deadline" ]; do /bin/sleep 0.05; done',
           '[ -s "$INNER_PID_FILE" ] && [ -s "$INNER_GRANDCHILD_FILE" ] || { echo "timed out waiting for hop-4 PIDs" >&2; exit 1; }',
           'supersede_watcher',
           'wait "$outer_pid" 2>/dev/null || true',
