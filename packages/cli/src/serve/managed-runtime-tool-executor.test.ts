@@ -2826,14 +2826,17 @@ describe('readWorkspaceContext', () => {
   it('keeps own files when a sibling estate holds only directories', async () => {
     // A broad pattern collects the sibling estate's subdirectory. Its parent
     // is the estate, which the ownership arm owns — refusing on that hit
-    // discarded the caller's own files too. The directory is judged by its
-    // own name, so the set survives while a hit inside the estate does not.
+    // discarded the caller's own files too. The directory is withheld from
+    // the answer instead, so the set survives without naming anything inside
+    // the estate.
     const mount = await fs.promises.realpath(
       await mkdtemp(path.join(os.tmpdir(), 'ctx-estate-dirs-')),
     );
     try {
       await writeFile(path.join(mount, 'AGENTS.md'), 'own instructions');
-      await mkdir(path.join(mount, 'b', 'scaffold'), { recursive: true });
+      await mkdir(path.join(mount, 'b', 'scaffold', 'patient-records'), {
+        recursive: true,
+      });
 
       const siblingReal = await fs.promises.realpath(path.join(mount, 'b'));
       const config = new Config({
@@ -2893,7 +2896,14 @@ describe('readWorkspaceContext', () => {
           { pattern: '**/*' },
         );
         expect(result.executionStatus).toBe('success');
-        expect(JSON.stringify(result.responseParts)).toContain('AGENTS.md');
+        const parts = JSON.stringify(result.responseParts);
+        expect(parts).toContain('AGENTS.md');
+        // The estate's own name is admitted, but nothing inside it is: the
+        // same answer a pre-image `glob '**/*'` gives — the directory is
+        // withheld, not the whole set.
+        expect(parts).toContain('b\\nAGENTS.md');
+        expect(parts).not.toContain('scaffold');
+        expect(parts).not.toContain('patient-records');
       } finally {
         await executor.close();
       }

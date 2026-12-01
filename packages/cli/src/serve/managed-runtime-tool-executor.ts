@@ -2711,25 +2711,30 @@ export class ManagedToolExecutor {
           (result as { resultFilePaths?: unknown }).resultFilePaths;
         if (Array.isArray(resultPaths)) {
           const realRoot = await realpathDeepestExisting(root);
+          const withheld: string[] = [];
+          let withheldCount = 0;
           for (const hit of resultPaths) {
             if (typeof hit !== 'string') continue;
             const realParent = await realpathDeepestExisting(path.dirname(hit));
             const effective = path.join(realParent, path.basename(hit));
             const relative = path.relative(realRoot, effective);
-            // A directory hit is judged by its own name, not its parent: a
-            // sibling estate that holds only directories contributes just
-            // that name, and refusing the set would hide the caller's own
-            // files. Everything inside the estate has an owned parent and is
-            // still refused, so nothing is revealed either way.
-            const owned =
+            const ownedParent =
               relative !== '' &&
-              !(await isDirectoryHit(hit)) &&
               (await this.ownsAnotherSessionDir?.(
                 tools.sessionId,
                 realParent,
                 realRoot,
               ));
-            if (escapesSession(relative) || owned) {
+            // A directory hit is admitted only as a sibling estate's own
+            // name — a direct child of the caller's root. Deeper in-estate
+            // directories have an owned parent and are withheld, not thrown
+            // on: refusing the set would hide the caller's own files, which
+            // this change set out to fix. Withholding keeps the count
+            // certifying what is actually returned.
+            if (
+              escapesSession(relative) ||
+              (ownedParent && !(await isDirectoryHit(effective)))
+            ) {
               // The sibling-ownership arm carries the same message: it names
               // no hit, and a root-bound caller's effective boundary excludes
               // sibling estates even though they sit inside its own root.
@@ -2741,6 +2746,13 @@ export class ManagedToolExecutor {
                 'Glob results must stay within the Session working directory.',
               );
             }
+            if (ownedParent) {
+              withheld.push(hit);
+              withheldCount++;
+            }
+          }
+          if (withheldCount > 0) {
+            result = withdrawGlobHits(result, withheld, withheldCount);
           }
         }
         result = relativizeGlobResult(result, root);
@@ -3178,6 +3190,72 @@ async function isDirectoryHit(hit: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/**
+ * Drop withheld paths from a glob result's content and from the paths it
+ * reports, so the "Found N" count certifies only what is returned.
+ */
+function withdrawGlobHits(
+  result: ToolResult,
+  withheld: readonly string[],
+  count: number,
+): ToolResult {
+  const next: ToolResult = { ...result };
+  const dropped = new Set(withheld);
+  // A withheld directory leaves no hit of its own and its own listing
+  // collapses into a single-line "No files found" answer, which only
+  // discloses that the estate is empty rather than what it holds.
+  for (const directory of withheld) {
+    for (const key of ['llmContent', 'returnDisplay'] as const) {
+      if (typeof next[key] === 'string') {
+        next[key] = withdrawDirectoryHit(next[key], directory);
+      }
+    }
+  }
+  const strip = (value: readonly string[] | undefined) =>
+    Array.isArray(value)
+      ? value.filter((hit) => typeof hit !== 'string' || !dropped.has(hit))
+      : value;
+  const record = next as {
+    resultFilePaths?: string[];
+    collectedFilePaths?: string[];
+  };
+  record.resultFilePaths = strip(record.resultFilePaths);
+  record.collectedFilePaths = strip(record.collectedFilePaths);
+  if (typeof next.llmContent === 'string') {
+    next.llmContent = recountGlobText(next.llmContent, count);
+  }
+  if (typeof next.returnDisplay === 'string') {
+    next.returnDisplay = recountGlobText(next.returnDisplay, count);
+  }
+  return next;
+}
+
+/** Remove a withheld directory's own hit from a model-facing glob text. */
+function withdrawDirectoryHit(text: string, directory: string): string {
+  const lines = text.split('\n');
+  const kept = lines.filter((line) => line.trim() !== directory);
+  if (kept.length === lines.length) return text;
+  const separator = kept.indexOf('---');
+  if (separator < 0) return kept.join('\n');
+  const listing = kept.slice(separator + 1);
+  const nextSeparator = listing.indexOf('---');
+  const entries = nextSeparator < 0 ? listing : listing.slice(0, nextSeparator);
+  return entries.some((line) => line.trim() !== '')
+    ? kept.join('\n')
+    : 'No files found';
+}
+
+/** Rebuild the counted "Found N" figure after hits were withheld. */
+function recountGlobText(text: string, withheldCount: number): string {
+  const match = /Found (at least )?(\d+)/.exec(text);
+  if (!match) return text;
+  const found = Number(match[2]);
+  return text.replace(
+    match[0],
+    `Found ${match[1] ?? ''}${Math.max(0, found - withheldCount)}`,
+  );
 }
 
 /** The relative-shape test every containment check shares. */
