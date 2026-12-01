@@ -1,0 +1,33 @@
+name: 'Approval gate signal'
+
+# Fork pull_request_review runs receive no repository secrets and a read-only
+# GITHUB_TOKEN, so this workflow only records which PR was reviewed in its
+# run-name. approval-gate.yml picks that up through workflow_run on main with
+# repository secrets and statuses: write.
+on:
+  pull_request_review:
+    types:
+      - 'submitted'
+      - 'dismissed'
+
+run-name: 'Approval gate #${{ github.event.pull_request.number }}'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: 'bash'
+
+jobs:
+  signal:
+    name: 'Record reviewed PR'
+    # Only decisive review actions can change the approval gate; skipping plain
+    # COMMENTED reviews avoids waking two runners on every inline thread reply.
+    if: "${{ github.event.action == 'dismissed' || github.event.review.state == 'approved' || github.event.review.state == 'changes_requested' }}"
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 5
+    steps:
+      - name: 'Signal reviewed PR'
+        env:
+          PR_NUMBER: '${{ github.event.pull_request.number }}'
+        run: 'echo "Signaled PR #${PR_NUMBER}"'
