@@ -795,9 +795,29 @@ class ExternalWorkspaceOwnershipTest {
         ownership.claim(context, lifecycleSession, extBinding, bindings);
         assertThat(ownership.isHeld(context, lifecycleSession, extBinding, bindings)).isTrue();
 
-        var drainingBinding = bindings.claimOperation(extBinding.getBindingId(), "drainer", Duration.ofMinutes(1));
-        drainingBinding = bindings.compareAndSet(drainingBinding, drainingBinding.withDrainRequested(true, Instant.now())
-                .withState(RuntimeBindingRecord.State.DRAINING, drainingBinding.getLease(), Instant.now()));
+        // A RELEASING Runtime Session that still holds storage must pass isHeld() during close.
+        var releasingSession = bindings.beginSessionRelease(sessions, executions, extSession);
+        var releasingLifecycleSession = new RuntimeSessionRecord(
+                new RuntimeSession("harness", "mcp-owner", "bootstrap", scope.withLifecycleAuthority(authority)),
+                releasingSession.getBindingId(), releasingSession.getRuntimeGeneration(), releasingSession.getState(),
+                releasingSession.getVersion(), releasingSession.getLastActiveAt());
+        assertThat(releasingLifecycleSession.getState()).isEqualTo(RuntimeSessionRecord.State.RELEASING);
+        assertThat(ownership.isHeld(context, releasingLifecycleSession, extBinding, bindings)).isTrue();
+        jdbc.update("UPDATE ma_runtime_session SET session_state = 'READY' WHERE runtime_session_id = 'mcp-owner'");
+
+        // A READY binding with drainRequested set must refuse lifecycle-recovery claim.
+        var drainRequestedBinding = bindings.claimOperation(extBinding.getBindingId(), "drainer", Duration.ofMinutes(1));
+        drainRequestedBinding = bindings.compareAndSet(drainRequestedBinding,
+                drainRequestedBinding.withDrainRequested(true, Instant.now()));
+        var drainRequested = drainRequestedBinding;
+        assertThat(drainRequested.getState()).isEqualTo(RuntimeBindingRecord.State.READY);
+        assertThatThrownBy(() -> ownership.claim(context, lifecycleSession, drainRequested, bindings))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("workspace_close_identity_unverified"));
+
+        var drainingBinding = bindings.compareAndSet(drainRequestedBinding,
+                drainRequestedBinding.withState(RuntimeBindingRecord.State.DRAINING,
+                        drainRequestedBinding.getLease(), Instant.now()));
         var draining = drainingBinding;
         assertThatThrownBy(() -> ownership.claim(context, lifecycleSession, draining, bindings))
                 .isInstanceOfSatisfying(RuntimeBrokerException.class,

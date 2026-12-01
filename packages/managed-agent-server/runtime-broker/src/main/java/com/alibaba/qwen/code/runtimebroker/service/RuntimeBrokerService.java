@@ -791,6 +791,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     // rival took answers the retryable busy refusal.
     private CompletionStage<RuntimeSessionRecord> reclaimMount(SessionContext context,
             RuntimeSessionRecord record, RuntimeLifecycleAuthority authority) {
+        // Always derive lifecycle authority from the caller's admitted request (clearing any
+        // cached context authority when authority is null) so ordinary work never enters recovery.
         RuntimeSession session = authority == null && context.session().getScope().getLifecycleAuthority() == null
                 ? context.session()
                 : new RuntimeSession(context.session().getHarnessSessionId(), context.session().getRuntimeSessionId(),

@@ -720,6 +720,13 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
         }
         Context context = context(lease, session, false);
         if (external(context)) {
+            // Ownership invariant for lifecycle-recovery reclaim (CLOSING/DELETING MCP/extension drain):
+            // 1. context(..., false) + verifyExternalAcquisition verify the exact worker and live
+            //    cleanup lifecycle claim fence (requireExternalHarnessAdmission(..., cleanup=true));
+            // 2. isHeld(refreshed) checks exact holder membership (accepting ACQUIRING/READY/RELEASING/RELEASED);
+            // 3. ownership.claim(...) runs only when handed back, and still locks ma_storage_owner FOR UPDATE,
+            //    requires binding READY && !isDrainRequested(), and enforces held()/member(..., acquiring=true).
+            // Thus this path can never admit an owner or binding state the strict path would refuse.
             if (session.getScope().getLifecycleAuthority() != null) {
                 return verifyExternalAcquisition.apply(context.runtime()).thenRun(() -> {
                     Context refreshed = context(lease, session, false);

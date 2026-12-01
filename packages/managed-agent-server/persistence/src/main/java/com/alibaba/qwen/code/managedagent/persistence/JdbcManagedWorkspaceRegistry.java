@@ -427,6 +427,9 @@ public class JdbcManagedWorkspaceRegistry
                     && WorkspaceExecutionProfile.CONTEXT_CONFIG_REF
                             .equals(descriptorRef(row.configRef(), row.policyRef()))
                     && state != null && state.current()
+                    // managedExternal() already restricted rows to EXTERNAL/EPHEMERAL;
+                    // extensions (like files) support both session and workspace isolation,
+                    // while external foreground-Shell stays session-isolated EXTERNAL only.
                     && (files || extensions
                             || !"workspace".equals(state.isolationClass())
                                     && shell && "EXTERNAL".equals(row.storageKind()))

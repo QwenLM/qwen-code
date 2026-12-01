@@ -349,7 +349,9 @@ public final class JdbcExternalWorkspaceOwnership {
 
     public static void claim(Connection connection, Owner owner, RuntimeBindingRecord binding,
             RuntimeSessionRecord session) throws SQLException {
-        if (binding.getState() != RuntimeBindingRecord.State.READY) {
+        // Never acquire or retake storage membership once a binding has been marked
+        // for drain or left READY, including under a live lifecycle recovery authority.
+        if (binding.getState() != RuntimeBindingRecord.State.READY || binding.isDrainRequested()) {
             throw unavailable();
         }
         boolean retakeIdleSameBinding = !owner.empty()
