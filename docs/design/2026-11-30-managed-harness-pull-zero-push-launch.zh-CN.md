@@ -2,7 +2,7 @@
 
 [English](2026-11-30-managed-harness-pull-zero-push-launch.md) | [简体中文](2026-11-30-managed-harness-pull-zero-push-launch.zh-CN.md)
 
-状态：设计提案，2026-11-30，2026-12-01 修订。P5.0、P5.1、P5.4 和 P5.5 的 gauge 已实现。§4、§5 和 §12 记录了 P5.1 的实现方式，§10 记录了 P5.4 的实现方式，§11 和 §15 记录了 gauge 的实现方式。现状描述对照 `main` 的 `1948bd1f21` 核实，§10 的描述对照 `b686d0837a` 核实。本文是 #18514 拉取调度提案的 P5 阶段，该提案已改为首次上线时零 Push 成员、无 Push 兜底。本文建立在 [Managed Harness Pull for Released Sessions（P1）](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md)、[Managed Harness Pull for Turn Dispatch and Live Signals（P3）](2026-11-30-managed-harness-pull-turn-dispatch-signals.zh-CN.md) 和 [Harness event ingest](2026-11-27-managed-harness-event-ingest.zh-CN.md) 之上。删除 Push 代码属于 P6。
+状态：设计提案，2026-11-30，2026-12-01 修订。P5.0、P5.1、P5.2、P5.3、P5.4 和 P5.5 的 gauge 已实现。§4、§5 和 §12 记录了 P5.1 的实现方式，§6 记录了 P5.2 的实现方式，§7 和 §8 记录了 P5.3 的实现方式，§10 记录了 P5.4 的实现方式，§11 和 §15 记录了 gauge 的实现方式。现状描述对照 `main` 的 `1948bd1f21` 核实，§7 和 §8 中的现状对照 `56a5c36cb2` 核实，§10 的描述对照 `b686d0837a` 核实。本文是 #18514 拉取调度提案的 P5 阶段，该提案已改为首次上线时零 Push 成员、无 Push 兜底。本文建立在 [Managed Harness Pull for Released Sessions（P1）](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md)、[Managed Harness Pull for Turn Dispatch and Live Signals（P3）](2026-11-30-managed-harness-pull-turn-dispatch-signals.zh-CN.md) 和 [Harness event ingest](2026-11-27-managed-harness-event-ingest.zh-CN.md) 之上。删除 Push 代码属于 P6。
 
 ## 1. 问题与现状
 
@@ -65,7 +65,7 @@ P5.1、P5.2、P5.3 和 P5.5 现在即可实现。
 | 认领截止时间        | `qwen.managed-agent.harness-pull.claim-deadline`，默认自开始等待起 120 秒。超过后仍在等待的 Turn 以 `hosted_harness_capacity_unavailable` 失败                                       | 调用方可据以处理的上限和错误码。Turn 以外的持久工作继续等待                                       |
 | 生命周期            | 生命周期 selection 记录 demand。poll 认领在操作的 claim 之下接受待 close、archive 或 delete 的 Session，且只做 placement-only 认领。close 只联系活跃 holder                          | 在认领中执行 `takeoverForLifecycle` 的同一组校验。协调器自己的生命周期 load 经 channel 到达认领者 |
 | Side query          | 经 holder channel 在 Session 的 holder 上执行。没有活跃 holder 的 Session 先被认领                                                                                                   | 跨 Java 实例可用，不需要进程注册表                                                                |
-| 请求体中的凭据      | Client-files token 和 side-query claim token 改为其绑定关系的 HMAC。channel 在入库前剥离它们和共享的 store token，由投递的 poll 重新签发                                             | 沿用 writer token 的做法。`ma_harness_request` 不存储任何秘密                                     |
+| 请求体中的凭据      | Side-query claim token 改为其 claim 的 HMAC，client-files token 改为其 Session 与请求体所带 nonce 的 HMAC。channel 在入库前剥离它们和共享的 store token，由投递的 poll 重新签发      | 沿用 writer token 的做法。`ma_harness_request` 不存储任何秘密                                     |
 | Package preparation | 纯 Pull 模式下不可用                                                                                                                                                                 | 包最大 100 MiB，超出 channel 的 16 MiB 限制                                                       |
 | 兜底分支            | 纯 Pull 模式下跳过，在 P6 随其余 Push 代码一起删除                                                                                                                                   | 现在删除会改变 P1.1 和混合配置及其测试的行为，而这些到 P6 本来就会删除                            |
 | 容量信号            | 两个 Micrometer gauge：等待认领的 Session 数，以及其中最老 demand 的等待时长                                                                                                         | 数据库全局值，在每个 Java 实例上都相同                                                            |
@@ -124,7 +124,9 @@ P5.1、P5.2、P5.3 和 P5.5 现在即可实现。
 
 ## 7. Side query
 
+- **现状。** 包装所有生产连接器的 `SdkHarnessBoundary` 既不转发 `supportsSideQueries`，也不转发 `prepareSideQuery`，二者因此返回接口默认值。于是无论接入哪种 Harness，side query 都不受支持，准入时以 503 `side_query_unavailable` 拒绝。进程测试（`HostedSideQueryProcessIT`）直接经 SDK 驱动 Harness，覆盖不到这一点。P5.3 转发这两个方法，并像对待 context compression 的 submission 一样转换 target 各调用的失败。
 - `HarnessConnector.prepareSideQuery()` 改为 `prepareSideQuery(tenant, session)`，`ManagedSideQueryService` 传入该 query 所属的 Session。单 Harness 连接器忽略 Session 参数。
+- 有成员时，pool 连接器仍按轮询选择一个接受新工作的成员。
 - 纯 Pull 模式下，pool 连接器带获取地 select 该 Session（§4），并返回绑定到这次 selection 的 target。其 `instanceId` 和 `bootId` 是 holder 的。其 `submit`、`status` 和 `cancel` 经 `call(selected, …)` 执行，每次交换都经 holder 的 channel 排在该 Session 上。没有活跃 holder 的 Session 先被认领。
 - `ManagedSideQueryService.dispatch` 目前在请求线程上准备 target。改为把准备工作放进它本来就交给 `managedAgentExecutor` 的任务中，该执行器的虚拟线程会执行 claim wait。query 的 claim 仍在准备之后获取，因此它指向的是 holder。
 - claim wait 结束仍没有认领时，query 以 `side_query_dispatch_interrupted` 结束，与现在任何派发失败一样。
@@ -136,15 +138,18 @@ P5.1、P5.2、P5.3 和 P5.5 现在即可实现。
 
 目前 `HolderRequestCredentials` 只在入库前移除 `managedSessionStore.writerToken`，由投递的 poll 按 placement 重新签发。Side-query 和 client-files 的请求体还带着另外三个凭据：
 
-| 请求体                                 | 字段          | 现状                                      | P5                                                                        |
-| -------------------------------------- | ------------- | ----------------------------------------- | ------------------------------------------------------------------------- |
-| Side-query 的 submit、status 和 cancel | `claim.token` | 两个随机 UUID；`ma_side_query` 存储其 key | 租户、query、claim 的实例、boot 和 generation 的 HMAC。表中仍只存储其 key |
-| Side-query 的 submit                   | `store.token` | 共享的 Harness bearer token               | 剥离，并从配置中恢复                                                      |
-| Client-files 的 `register`             | `token`       | 32 个随机字节；relay 存储其 SHA-256       | 租户、Session、server ID 和 generation 的 HMAC。relay 仍只存储其 SHA-256  |
+| 请求体                                 | 字段          | 现状                                      | P5                                                                                 |
+| -------------------------------------- | ------------- | ----------------------------------------- | ---------------------------------------------------------------------------------- |
+| Side-query 的 submit、status 和 cancel | `claim.token` | 两个随机 UUID；`ma_side_query` 存储其 key | 租户、query、claim 的实例、boot 和 generation 的 HMAC。表中仍只存储其 key          |
+| Side-query 的 submit                   | `store.token` | 共享的 Harness bearer token               | 剥离，并从配置中恢复                                                               |
+| Client-files 的 `register`             | `token`       | 32 个随机字节；relay 存储其 SHA-256       | 租户、Session、server ID 和本次注册 `tokenNonce` 的 HMAC。relay 仍只存储其 SHA-256 |
 
-- 两个 HMAC 都使用 Session Store 的 binding key，并各自带不同的用途前缀，因此都不会与 writer token 混淆。
-- channel 在存储请求体之前剥离全部四个字段。投递的 poll 恢复它们：writer token 与现在一样；store token 取自配置；两个派生 token 则由留在请求体中的字段（query ID、claim 的实例、boot 和 generation；server ID 和 generation）加上请求项的租户和 Session 重新计算。
-- 于是 client-files 注册在 holder 上执行：pool 连接器去掉 `isChannel` 拒绝；纯 Pull 模式下 `clientFilesOperation` 带获取地 select，没有活跃 holder 的 Session 在注册前先被认领。
+- **client-files token 不由 generation 派生。** 注册被拒绝后的补偿会把 binding 回退到上一个 generation，于是下一次注册会复用被拒绝那次的 generation（`ClientFilesRelayStore.restore`）。该 token 是 relay MCP 通道唯一的准入凭据，若由 generation 派生，装上了被拒绝那次注册的 Runtime 就能访问下一次注册的浏览器。因此每个注册请求体在 `tokenNonce` 中携带 16 个随机字节；Harness 忽略该字段，没有 binding key 时它也不构成秘密。
+- 两个 HMAC 都使用 Session Store 的 binding key，并各自带不同的用途前缀，因此都不会与 writer token 混淆。没有 binding key 时（例如 loopback 上的单个 Harness），两个 token 都保持随机。这样的部署没有 holder channel，因为 pool 要求配置该 key。
+- channel 按路径识别这些请求体：`POST /side-queries`、`POST /side-queries/{id}/status` 和 `POST /side-queries/{id}/cancel`（后两者的 query ID 只在路径中），以及 `POST /session/{id}/client-files` 的 `register` 动作。它在存储请求体之前剥离全部四个字段。投递的 poll 恢复它们：writer token 与现在一样；store token 取自配置；两个派生 token 则由留在请求体或路径中的字段（query ID、claim 的实例、boot 和 generation；server ID 和 nonce）加上请求项的租户和 Session 重新计算。
+- 于是 client-files 注册在 holder 上执行：pool 连接器去掉 `isChannel` 拒绝；纯 Pull 模式下注册带获取地 select，没有活跃 holder 的 Session 在注册前先被认领。注销则不带获取地 select，因为没有活跃 holder 的 Session 上没有已注册的客户端需要移除。
+- gate 的 claim wait 只在虚拟线程上执行（§4），而注册请求到达的是请求线程。因此 `ClientFilesRelayService` 把注册的派发放到 `managedAgentExecutor` 的虚拟线程上执行并等待其结果。否则在已释放 Session 上的第一次注册总会失败，而 Web Shell 不会重试失败的注册。
+- **按 Session 判断的能力。** `supportsClientFiles(session)` 询问一个可达成员该 Session 的 profile 是否允许 client files：foreground-only 或没有 profile 的 Session 会被 Harness 以 409 `hosted_client_files_profile_unsupported` 拒绝。没有可达成员时它目前直接返回 true，因此纯 Pull 模式下会对每个 Session 都宣称支持 client files。这个答案只取决于 Session 及其 Workspace 存储，每个 leaf 连接器读到的都一样，因此没有可达成员时，pool 询问一个专为此创建一次、从不联系 Harness 的 leaf 连接器。
 
 ## 9. 其他路由
 
@@ -230,7 +235,7 @@ P5.0（#18822，以及 #18828 的持久化 Runtime 测试环境）用两个 Java
 1. **P5.0：停顿实验（仅测试）。** §10。现在即可在现有测试环境上运行。
 2. **P5.1：纯 Pull 模式。** §4 和 §5：配置、合约与 readiness、gate 和认领截止时间。不改 SQL。生命周期选择在 P5.2 之前保持现有路径；P5.2 让这些 Session 可被认领，并让它们经过 gate（§6）。
 3. **P5.2：生命周期认领。** §6：候选与认领的 SQL、close 路由和协调器的等待。需要 MySQL 证据验证加锁顺序。
-4. **P5.3：channel 凭据、client files 和 side query。** §7 和 §8。
+4. **P5.3：channel 凭据、client files 和 side query。** §7 和 §8，包含 `HostedPublicWorkspaceIT` 中的纯 Pull 真实进程测试（§16）。
 5. **P5.4：认领等待与被拒绝的认领。** §10：Turn 在一次 drive 内等待认领，排空中的 Harness 放弃它拒绝了的认领。
 6. **P5.5：gauge 与参考 chart。** §11。
 7. **P5.6：上线门槛。** §16 中的负载、无 poller、恢复和回滚运行，在 P3.3、#18807 的修复以及 P5.1 到 P5.5 之后进行。
@@ -262,6 +267,8 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 | 没有活跃 holder 时 close                                | 不联系任何 Harness；由活跃 writer 检查决定                                                 |
 | side query 执行期间其 holder 释放了 Session             | query 通过其 claim 写入结果；status 探测在入队时失败并记录日志                             |
 | 没有 poller 认领 side query 所属的 Session              | query 以 `side_query_dispatch_interrupted` 结束                                            |
+| client-files 注册在其 binding 前进之后被拒绝            | binding 回退；下一次注册以新的 nonce 复用该 generation，被拒绝那次的 token 仍然无效        |
+| 没有 poller 认领 client-files 注册所属的 Session        | 注册以 503 `client_files_relay_unavailable` 失败，并恢复之前的 binding                     |
 | 有人读取了 `ma_harness_request` 中存储的请求体          | 其中不含任何 token：writer、store、claim 和 client-files token 都只在投递时恢复            |
 | 一个不是 pull-held、属主也不是成员的 `ACTIVE` placement | 其 Session 记录 demand；writer lease 允许后由 poller 认领                                  |
 | 所有 Harness 进程同时重启                               | lease 失效，demand 保留，新的 poller 认领；每个运行中的 Turn 经 lease 失效路径恰好结束一次 |
@@ -276,11 +283,14 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 
 ### 控制面
 
+- `server/.../api/ManagedSessionStoreController.java`：在 `/model-config:query` 上改用 `HttpServletResponse.setHeader` 设置 `Cache-Control: no-store`，覆盖 `TenantContextFilter` 的预设值，避免发送重复响应头。
 - `server/.../config/HarnessConfiguration.java`：纯 Pull 校验，把模式传给连接器，以及仅在存在 actuator 时注册的 `harnessContract` 健康检查项。
 - `server/src/main/resources/application.yml` 和模块根目录的 `configuration-descriptions.json`：`qwen.managed-agent.harness-pull.claim-deadline`。
 - `server/pom.xml`：`micrometer-core`，optional。
-- `adapters/.../harness/HarnessPoolConnector.java`：模式、来自 poller 和 holder 的合约、gate、生命周期 selection、close 路由、side-query target、client-files selection、`supportsSideQueries`，以及 readiness 检查项。
-- `contracts/.../harness/HarnessConnector.java`、`adapters/.../harness/QwenHostedHarnessConnector.java`、`SdkHarnessBoundary.java` 和 `UnavailableHarnessConnector.java`：`prepareSideQuery(tenant, session)`。
+- `adapters/.../harness/HarnessPoolConnector.java`：模式、来自 poller 和 holder 的合约、gate、生命周期 selection、close 路由、side-query target、client-files 的 selection 与能力判断、`supportsSideQueries`，以及 readiness 检查项。
+- `contracts/.../harness/HarnessConnector.java` 和 `adapters/.../harness/QwenHostedHarnessConnector.java`：`prepareSideQuery(tenant, session)`，以及 leaf 对 client files 的 Session profile 检查。
+- `adapters/.../harness/SdkHarnessBoundary.java`：转发 `supportsSideQueries` 和 `prepareSideQuery`。
+- `adapters/.../harness/HarnessRequestChannel.java`：按路径剥离请求体。
 - `contracts/.../harness/HolderRequestCredentials.java`：新增的三个字段。
 - `contracts/.../security/WriterCredentialPolicy.java`：两个按用途区分的 HMAC。
 - `control-plane/.../session/HarnessWorkPoll.java`：投递时恢复新增字段，向 `first-placement/1` poller 提供生命周期候选，跳过的错误码，以及放弃被拒绝的认领（P5.4）。
@@ -288,7 +298,7 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 - `server/.../api/HarnessWorkController.java`：`claims:abandon` 路由（P5.4）。
 - `control-plane/.../session/SessionLifecycleCoordinator.java`：只在 close 确有应答时设置标记。
 - `control-plane/.../session/ManagedSideQueryService.java`：在执行器任务中、带 Session 准备 target。
-- `control-plane/.../session/ClientFilesRelayService.java`：派生的注册 token。
+- `control-plane/.../session/ClientFilesRelayService.java`：注册 nonce 与派生的注册 token，以及在执行器上派发注册。
 - `persistence/.../ManagedSideQueryStore.java`：派生的 claim token。
 - `persistence/.../JdbcHarnessPlacementStore.java` 和 `contracts/.../repository/HarnessPlacementStore.java`：生命周期候选与 `claimForLifecycle`，gauge 查询，以及放弃认领（P5.4）。
 - `persistence/.../JdbcHarnessRequestStore.java`：预留过期或被放弃后拒绝入队（P5.4）。
@@ -301,12 +311,13 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
 
 ### Harness
 
+- `packages/cli/src/serve/hosted-harness-session/session-open.ts`：在 `mcpManagementOnly` 常驻重附着白名单中放行 `hosted-workspace-files/1` 与 `hosted-workspace-files/3`，使拉取认领后（或冷控制面上）的 client-files 注册不会触发 `hosted_tool_profile_conflict`，同时 `/mcp/management` 仍各自校验 shell/MCP profile 白名单（P5.3）。
 - `packages/cli/src/serve/hosted-harness-work-poll.ts`：在执行同一 Session 的 channel 请求前等待在途本地认领加载完成，以及上报被自身加载拒绝的认领（P5.4）。
 
 ### 测试
 
-- Java、H2 和 MySQL 8.4：`HarnessPoolConnectorTest`、`HarnessWorkPollTest`、`HarnessPlacementStoreTest`、`HarnessPlacementMySqlIT`、`HarnessRequestStoreTest`、`HarnessRequestStoreMySqlIT`、`HarnessCoordinator` 测试、`SessionLifecycleCoordinator` 测试、side-query 和 client-files 测试，以及 `HolderRequestCredentials` 测试。
-- Harness：`hosted-harness-work-poll.test.ts`。
+- Java、H2 和 MySQL 8.4：`HarnessPoolConnectorTest`、`HarnessWorkPollTest`、`HarnessPlacementStoreTest`、`HarnessPlacementMySqlIT`、`HarnessRequestStoreTest`、`HarnessRequestStoreMySqlIT`、`HarnessCoordinator` 测试、`SessionLifecycleCoordinator` 测试、side-query 和 client-files 测试，以及 `HolderRequestCredentials` 测试。CLI 路由测试也会发送的注册 fixture `clientfiles/dispatch-register.json` 增加 `tokenNonce`。
+- Harness：`hosted-harness-work-poll.test.ts` 和 `hosted-harness-session.client-files.test.ts`。
 - 真实进程：`HostedPublicWorkspaceIT` 中的纯 Pull 测试环境。
 - Chart：`deploy/kubernetes/chart.test.mjs`。
 
@@ -319,7 +330,9 @@ P5.0 到 P5.3 以及 P5.5 可以并行推进。§17 全部满足时 P5 结束。
   - 认领截止时间在接近截止时以其错误码让等待中的 Turn 失败；排在之前工作后面的 Turn 从其 demand 开始计时；忽略之前失败的 Turn 留下的 demand；非 Turn 调用方继续等待。
   - 生命周期候选与认领；没有活跃 holder 时 close 不联系任何 Harness。
   - 四个字段的凭据剥离与恢复往返一致；派生 token 能通过已存储 key 的校验。
+  - 同一 generation 上的两次 client-files 注册得到不同的 token。
   - side-query target 经 channel 路由 submit、status 和 cancel；gauge 的取值。
+  - 生产边界报告支持 side query；在已释放 Session 上的注册会等待其认领；没有可达成员时，client-files 能力跟随 Session 的 profile。
   - P5.4：等待认领的 Turn 在一次 drive 内等到认领或截止时间，Turn 状态改变时结束，且只有它这样等待。放弃只匹配那份确切的有效预留，保留 demand 时间戳，让该 epoch 的请求过期，并且在 writer 获取或接替者认领之后不改变任何状态。`JdbcHarnessRequestStore.enqueue` 在预留过期或被放弃后拒绝入队，同时继续放行有效预留和已消费认领。poll 客户端只在加载被 409 `hosted_harness_quiescing` 拒绝时上报，并在执行同一 Session 的 channel 请求前等待在途本地认领加载完成，不阻塞其他 Session。
 - **MySQL 8.4。**
   - 生命周期认领与生命周期协调器自己的 selection 及另一个 poller 竞争：只有一个 placement epoch 获取 writer。

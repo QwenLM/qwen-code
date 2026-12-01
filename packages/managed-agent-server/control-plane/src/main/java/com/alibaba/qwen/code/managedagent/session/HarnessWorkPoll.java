@@ -72,6 +72,7 @@ public class HarnessWorkPoll {
     private final HarnessConnector harness;
     private final ManagedAgentSettings settings;
     private final WriterCredentialPolicy credentials;
+    private final HolderRequestCredentials bodyCredentials;
     private final boolean pullEnabled;
     private final boolean ingestEnabled;
     private final ConcurrentMap<ProcessKey, Waiter> waiters = new ConcurrentHashMap<>();
@@ -147,6 +148,7 @@ public class HarnessWorkPoll {
         this.pullEnabled = pullEnabled;
         this.ingestEnabled = ingestEnabled;
         this.credentials = new WriterCredentialPolicy(settings);
+        this.bodyCredentials = new HolderRequestCredentials(credentials, settings.getHarness().getToken());
         harness.onClaimDemand(this::wake);
         poller.scheduleWithFixedDelay(this::tick, TICK_MILLIS, TICK_MILLIS, TimeUnit.MILLISECONDS);
     }
@@ -456,13 +458,13 @@ public class HarnessWorkPoll {
         }
     }
 
-    /** The channel stored each body without its writer token; it is issued again for the delivering placement. */
+    /** The channel stored each body without its credentials; the writer token is issued for the delivering placement. */
     private List<RequestItem> items(Poll poll, List<Request> delivered) {
         List<RequestItem> items = new ArrayList<>();
         for (Request request : delivered) {
-            byte[] body = HolderRequestCredentials.restore(request.exchange().body(), () -> credentials.issue(
-                    request.tenantId(), workspace(request), request.sessionId(), poll.instanceId(), poll.bootId(),
-                    request.placementEpoch()));
+            byte[] body = bodyCredentials.restore(request.tenantId(), request.sessionId(), request.exchange().path(),
+                    request.exchange().body(), () -> credentials.issue(request.tenantId(), workspace(request),
+                            request.sessionId(), poll.instanceId(), poll.bootId(), request.placementEpoch()));
             items.add(new RequestItem(request.requestId(), request.tenantId(), request.sessionId(),
                     request.placementEpoch(), request.exchange().method(), request.exchange().path(),
                     request.exchange().headers(), body, request.deadline()));
