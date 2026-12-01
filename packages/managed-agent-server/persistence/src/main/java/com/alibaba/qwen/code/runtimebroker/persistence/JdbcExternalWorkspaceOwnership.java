@@ -315,13 +315,25 @@ public final class JdbcExternalWorkspaceOwnership {
 
     public static void assertOriginalMember(Connection connection, Owner owner, RuntimeBindingRecord binding,
             RuntimeSessionRecord session) throws SQLException {
-        boolean isMember = member(connection, binding, session, owner.registration().ownerKey(), false);
-        if (!owner.empty()
-                && (!binding.getBindingId().equals(owner.bindingId())
-                        || !Long.valueOf(binding.getGeneration()).equals(owner.generation())
-                        || isMember && !owner.matches(binding, session))) {
-            throw busy();
+        // Non-draining calls keep the exact-holder invariant; during a drain of a
+        // session-isolated binding, an earlier released turn on the same holding
+        // binding and generation may still have its persisted tool results acknowledged.
+        if (binding.isDrainRequested()
+                && !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
+                && !owner.empty()
+                && binding.getBindingId().equals(owner.bindingId())
+                && Long.valueOf(binding.getGeneration()).equals(owner.generation())
+                && !owner.matches(binding, session)) {
+            if (!hasHolder(connection, owner, binding)) {
+                throw unavailable();
+            }
+            requireDrainMembers(connection, owner, binding);
+            if (member(connection, binding, session, owner.registration().ownerKey(), false)) {
+                throw busy();
+            }
+            return;
         }
+        held(connection, owner, binding, session, false);
         if (!hasHolder(connection, owner, binding)) {
             throw unavailable();
         }
@@ -354,13 +366,15 @@ public final class JdbcExternalWorkspaceOwnership {
                 && !HarnessOwnership.sharesRuntimeSessions(binding.getRequest())
                 && binding.getBindingId().equals(owner.bindingId())
                 && Long.valueOf(binding.getGeneration()).equals(owner.generation())
-                && !owner.matches(binding, session)
-                && !hasMembers(connection, owner);
+                && !owner.matches(binding, session);
         if (retakeIdleSameBinding) {
             if (!hasHolder(connection, owner, binding)) {
                 throw unavailable();
             }
             member(connection, binding, session, owner.registration().ownerKey(), true);
+            if (hasMembers(connection, owner)) {
+                throw busy();
+            }
         } else {
             held(connection, owner, binding, session, true);
         }
