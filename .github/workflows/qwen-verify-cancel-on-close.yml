@@ -318,6 +318,7 @@ jobs:
               # land. Poll to a bounded deadline; an unreadable status is a
               # retry, never a verdict.
               force_ok=true
+              force_throttled=false
               saw_readable=false
               ever_readable=false
               st=''
@@ -343,9 +344,11 @@ jobs:
                       break
                     fi
                     if grep -qiE 'secondary rate limit|rate limit|HTTP 429' "$err_file"; then
-                      # Throttled, not refused: keep the bounded retries like
-                      # the 500/502 class instead of burning attempt 1 only.
-                      :
+                      # Throttled, not refused. Give the throttle a
+                      # throttle-sized backoff and its own outcome: two 2 s
+                      # sleeps cannot outlast a throttle window.
+                      force_throttled=true
+                      [ "$fattempt" -lt 3 ] && sleep 20 && continue
                     elif grep -qE 'HTTP 403' "$err_file"; then
                       force_ok=false
                       echo "::warning::force-cancel was REFUSED for run ${rid}: $(head -n 1 "$err_file")"
@@ -354,8 +357,13 @@ jobs:
                     fi
                     if [ "$fattempt" = 3 ]; then
                       force_ok=false
-                      echo "::warning::force-cancel failed after retries for run ${rid}: $(head -n 1 "$err_file")"
-                      echo "force-cancel failed after retries for run ${rid}: $(head -n 1 "$err_file")" >> "$GITHUB_STEP_SUMMARY"
+                      if [ "$force_throttled" = true ]; then
+                        echo "::warning::force-cancel was THROTTLED for run ${rid} on every attempt: $(head -n 1 "$err_file")"
+                        echo "Run ${rid}: force-cancel throttled on every attempt (secondary rate limit)." >> "$GITHUB_STEP_SUMMARY"
+                      else
+                        echo "::warning::force-cancel failed after retries for run ${rid}: $(head -n 1 "$err_file")"
+                        echo "force-cancel failed after retries for run ${rid}: $(head -n 1 "$err_file")" >> "$GITHUB_STEP_SUMMARY"
+                      fi
                     fi
                     [ "$fattempt" -lt 3 ] && sleep 2
                   done
@@ -367,6 +375,8 @@ jobs:
               # was accepted.
               if [ "$st" = 'completed' ]; then
                 :
+              elif [ "$force_ok" != true ] && [ "$force_throttled" = true ]; then
+                cancel_outcome='throttled'
               elif [ "$force_ok" != true ]; then
                 cancel_outcome='refused'
               elif [ "$ever_readable" != true ]; then
@@ -393,6 +403,9 @@ jobs:
               refused)
                 failed=$((failed + 1))
                 ;;
+              throttled)
+                failed=$((failed + 1))
+                ;;
               unreadable)
                 echo "::warning::Could not confirm whether run ${rid} terminated; no readable status before the poll deadline."
                 echo "Run ${rid}: status unreadable throughout the poll; termination unconfirmed." >> "$GITHUB_STEP_SUMMARY"
@@ -406,12 +419,19 @@ jobs:
               gone)
                 # 409 can also mean "has not been queued yet", not finished.
                 # Confirm completed before granting this arm to the finalizer.
-                gone_st="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" --jq '.status' 2>/dev/null || true)"
+                gone_st=''
+                for gattempt in 1 2 3; do
+                  gone_st="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" --jq '.status' 2>/dev/null || true)"
+                  [ -n "$gone_st" ] && break
+                  [ "$gattempt" -lt 3 ] && sleep 2
+                done
                 if [ "$gone_st" = 'completed' ]; then
                   echo "Run ${rid} already finished or cancelled (HTTP 409)."
                   printf '%s\n' "$rid" >> "$FINALIZE_IDS"
                 else
-                  echo "::warning::Cancel returned HTTP 409 for run ${rid}, but read-back is '${gone_st:-unreadable}'; not recording it as ended."
+                  echo "::warning::Cancel returned HTTP 409 for run ${rid}, but read-back is '${gone_st:-unreadable}' after retries; not recording it as ended."
+                  echo "Run ${rid}: cancel returned HTTP 409 but termination could not be confirmed." >> "$GITHUB_STEP_SUMMARY"
+                  failed=$((failed + 1))
                 fi
                 ;;
               *)
@@ -442,9 +462,22 @@ jobs:
           [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]] || exit 0
           [ -s "${FINALIZE_IDS:-/nonexistent}" ] || exit 0
           [ -n "${VERIFY_BOT_LOGIN:-}" ] || exit 0
+          # Reads are 3-attempt too: one 502 or secondary-limit must not end
+          # the whole sweep. Unreadable-after-retries stays fail-closed.
+          read_with_retry() {
+            local out=''
+            for attempt in 1 2 3; do
+              if out="$(gh api "$@" 2>/dev/null)"; then
+                printf '%s' "$out"
+                return 0
+              fi
+              [ "$attempt" -lt 3 ] && sleep 2
+            done
+            return 1
+          }
           # A completed run is handed off before the sweep's reopen break can
           # run. Re-read the PR here so we never write "closed" onto an open PR.
-          if ! final_pr_state="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.state' 2>/dev/null)"; then
+          if ! final_pr_state="$(read_with_retry "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.state')"; then
             echo "::warning::Could not confirm PR state before finalizing receipts."
             echo "Could not confirm PR state; no receipts finalized." >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -455,7 +488,7 @@ jobs:
           fi
           # ONE listing for the whole sweep, not one per cancelled run.
           if ! comments_json="$(
-            gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            read_with_retry "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
               --method GET --paginate -F per_page=100
           )"; then
             echo "::warning::Could not list comments to finalize running receipts."
@@ -491,7 +524,7 @@ jobs:
             # The listing is a snapshot. If the publisher turned this receipt
             # into a real report in between, re-reading it here shows the
             # running marker gone and we leave the report alone.
-            if ! live="$(gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${cid}" --jq '.body' 2>/dev/null)"; then
+            if ! live="$(read_with_retry "repos/${GITHUB_REPOSITORY}/issues/comments/${cid}" --jq '.body')"; then
               echo "::warning::Could not re-read receipt ${cid} for run ${rid}; leaving it untouched."
               echo "Could not re-read receipt ${cid} (run ${rid}); not finalized." >> "$GITHUB_STEP_SUMMARY"
               continue
@@ -500,6 +533,18 @@ jobs:
               *'<!-- qwen-triage:verify-state=running -->'*) ;;
               *) continue ;;
             esac
+            # Re-check immediately before the irreversible write too: the
+            # entry read cannot cover a reopen that lands mid-sweep.
+            if ! pr_now="$(read_with_retry "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.state')"; then
+              echo "::warning::Could not re-confirm PR state before finalizing receipt ${cid}; skipping it."
+              echo "Could not re-confirm PR state for receipt ${cid}; not finalized." >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            if [ "$pr_now" != 'closed' ]; then
+              echo "PR #${PR_NUMBER} reopened (${pr_now}) during receipt finalization; stopping."
+              echo "PR #${PR_NUMBER} reopened during finalization; no more receipts rewritten." >> "$GITHUB_STEP_SUMMARY"
+              break
+            fi
             body_file="$(mktemp)"
             {
               printf '%s\n' '<!-- qwen-triage:verify -->'

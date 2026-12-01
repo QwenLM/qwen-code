@@ -139,6 +139,8 @@ describe('qwen-verify-cancel-on-close workflow', () => {
       const patchLog = join(dir, 'patch.jsonl');
       const comments = join(dir, 'comments.json');
       const patchBlip = join(dir, 'patch-blip.log');
+      const prStateCalls = join(dir, 'pr-state-calls.log');
+      const listCalls = join(dir, 'list-calls.log');
       const M = '<!-- qwen-triage:verify -->';
       const R = (n) => `<!-- qwen-triage:verify-run=${n} -->`;
       const S = '<!-- qwen-triage:verify-state=running -->';
@@ -202,6 +204,18 @@ if (all.includes('/comments') && all.includes('PATCH')) {
   process.exit(0);
 }
 if (all.includes('pulls/') && !all.includes('/comments')) {
+  fs.appendFileSync(process.env.PR_STATE_CALLS, 'x\\n');
+  if (process.env.STUB_FINAL_PR_STATE === 'fail_once') {
+    const n = fs.readFileSync(process.env.PR_STATE_CALLS, 'utf8').trim().split('\\n').length;
+    if (n === 1) process.exit(1);
+    console.log('closed');
+    process.exit(0);
+  }
+  if (process.env.STUB_FINAL_PR_STATE === 'closed_then_open') {
+    const n = fs.readFileSync(process.env.PR_STATE_CALLS, 'utf8').trim().split('\\n').length;
+    console.log(n === 1 ? 'closed' : 'open');
+    process.exit(0);
+  }
   if (process.env.STUB_FINAL_PR_STATE === 'fail') process.exit(1);
   if (process.env.STUB_FINAL_PR_STATE) {
     console.log(process.env.STUB_FINAL_PR_STATE);
@@ -224,6 +238,10 @@ if (all.includes('/comments/') && !all.includes('PATCH')) {
   process.exit(0);
 }
 if (all.includes('/comments')) {
+  if (process.env.STUB_LIST_BLIP) {
+    fs.appendFileSync(process.env.LIST_CALLS, 'x\\n');
+    if (fs.readFileSync(process.env.LIST_CALLS, 'utf8').trim().split('\\n').length === 1) process.exit(1);
+  }
   if (process.env.STUB_LIST_FAIL) process.exit(1);
   console.log(fs.readFileSync(process.env.COMMENTS_JSON, 'utf8'));
   process.exit(0);
@@ -239,6 +257,8 @@ process.exit(0);
         writeFileSync(ids, runIds.join('\n') + '\n');
         writeFileSync(comments, JSON.stringify(fixture));
         writeFileSync(patchBlip, '');
+        writeFileSync(prStateCalls, '');
+        writeFileSync(listCalls, '');
         const res = spawnSync('bash', ['-c', script], {
           cwd: dir,
           encoding: 'utf8',
@@ -254,6 +274,8 @@ process.exit(0);
             PATCH_LOG: patchLog,
             COMMENTS_JSON: comments,
             PATCH_BLIP: patchBlip,
+            PR_STATE_CALLS: prStateCalls,
+            LIST_CALLS: listCalls,
             RUN_URL_BASE: 'https://github.com/QwenLM/qwen-code/actions/runs',
             ...extraEnv,
           },
@@ -357,6 +379,21 @@ process.exit(0);
         '::warning::Could not re-read receipt 1 for run 3001',
       );
       expect(reReadFail.summary).toContain('not finalized');
+
+      // A first-read failure of the PR/listing/receipt is retried, not fatal.
+      const prBlip = run(['3001'], { STUB_FINAL_PR_STATE: 'fail_once' });
+      expect(prBlip.patches.map((p) => p.id)).toEqual(['1', '7']);
+      const listBlip = run(['3001'], { STUB_LIST_BLIP: '1' });
+      expect(listBlip.patches.map((p) => p.id)).toEqual(['1', '7']);
+      // R5-1: entry read closed, reopen on the very next read BEFORE PATCH:
+      // no receipt is rewritten onto an open PR.
+      const midReopen = run(['3001'], {
+        STUB_FINAL_PR_STATE: 'closed_then_open',
+      });
+      expect(midReopen.patches).toEqual([]);
+      expect(midReopen.summary).toContain(
+        'reopened during finalization; no more receipts rewritten',
+      );
 
       // R4-1: a PR reopened before the finalize step must not get a notice
       // asserting it is closed, even for an already-completed run.
@@ -579,6 +616,14 @@ if [[ "$all" == *"actions/runs/"*"/force-cancel"* ]]; then
       exit 1
     fi
   fi
+  if [ -n "\${STUB_FORCE_LIMIT_ALWAYS:-}" ]; then
+    if [ "$rid" = "2001" ]; then
+      echo "gh: You have exceeded a secondary rate limit. Please wait a few minutes. (HTTP 403)" >&2
+    else
+      echo "gh: Resource not accessible by integration (HTTP 403)" >&2
+    fi
+    exit 1
+  fi
   if [ -n "\${STUB_FORCE_REFUSE:-}" ]; then
     echo "gh: Resource not accessible by integration (HTTP 403)" >&2
     exit 1
@@ -597,6 +642,12 @@ if [[ "$all" == *"actions/runs/"*"/force-cancel"* ]]; then
 fi
 if [[ "$all" == *"actions/runs/"* ]]; then
   rid="$(printf '%s' "$all" | sed -E 's#.*actions/runs/([0-9]+).*#\\1#')"
+  if [ "$rid" = "1006" ] && [ "\${STUB_RUN_STATUS_MODE:-}" = "gone_blip" ] && [[ "$all" == *"--jq .status"* ]]; then
+    printf 'x\\n' >> "$STATUS_READS"
+    if [ "$(wc -l < "$STATUS_READS" | tr -d ' ')" = "1" ]; then exit 1; fi
+    echo completed
+    exit 0
+  fi
   if [ "$rid" = "1013" ]; then exit 1; fi
   if [ "$rid" = "1020" ]; then
     echo '{"id":1020,"event":"pull_request_target","created_at":"2026-11-29T10:53:05Z","path":".github/workflows/qwen-triage.yml","status":"completed"}'
@@ -641,9 +692,11 @@ exit 0
       // The escalation waits between read-backs; a no-op sleep keeps the
       // harness fast without shortening the production waits. Retry COUNTS
       // are unaffected, which is what the arms assert.
-      writeFileSync(join(dir, 'sleep'), '#!/usr/bin/env bash\nexit 0\n', {
-        mode: 0o755,
-      });
+      writeFileSync(
+        join(dir, 'sleep'),
+        '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$SLEEP_LOG"\nexit 0\n',
+        { mode: 0o755 },
+      );
       const work = join(dir, 'work');
       mkdirSync(work, { recursive: true });
       const stateCalls = join(dir, 'state-calls.log');
@@ -652,8 +705,11 @@ exit 0
       const patchLog = join(dir, 'comment-patch.log');
       const finalizeIds = join(dir, 'finalize-ids.txt');
       const forceBlip = join(dir, 'force-blip.log');
+      const sleepLog = join(dir, 'sleep.log');
       const statusReads = join(dir, 'status-reads.log');
       const patchBlip = join(dir, 'patch-blip.log');
+      const prStateCalls = join(dir, 'pr-state-calls.log');
+      const listCalls = join(dir, 'list-calls.log');
       const invoke = (extraEnv = {}) => {
         writeFileSync(cancels, '');
         writeFileSync(runListCalls, '');
@@ -664,8 +720,11 @@ exit 0
         writeFileSync(patchLog, '');
         writeFileSync(finalizeIds, '');
         writeFileSync(forceBlip, '');
+        writeFileSync(sleepLog, '');
         writeFileSync(statusReads, '');
         writeFileSync(patchBlip, '');
+        writeFileSync(prStateCalls, '');
+        writeFileSync(listCalls, '');
         const res = spawnSync('bash', ['-c', script], {
           cwd: work,
           encoding: 'utf8',
@@ -680,8 +739,11 @@ exit 0
             PATCH_LOG: patchLog,
             FINALIZE_IDS: finalizeIds,
             FORCE_BLIP: forceBlip,
+            SLEEP_LOG: sleepLog,
             STATUS_READS: statusReads,
             PATCH_BLIP: patchBlip,
+            PR_STATE_CALLS: prStateCalls,
+            LIST_CALLS: listCalls,
             GH_TOKEN: 'x',
             GITHUB_REPOSITORY: 'QwenLM/qwen-code',
             GITHUB_STEP_SUMMARY: summary,
@@ -713,6 +775,7 @@ exit 0
             .trim()
             .split('\n')
             .filter(Boolean),
+          sleepArgs: readFileSync(sleepLog, 'utf8').trim().split('\n'),
           stateCalls: readFileSync(stateCalls, 'utf8').trim()
             ? readFileSync(stateCalls, 'utf8').trim().split('\n').length
             : 0,
@@ -885,9 +948,10 @@ exit 0
         '::warning::Run 1001 accepted cancel and force-cancel but is still not completed after the poll deadline',
       );
       // R1-4: the stuck arm must actually count the failure, not just warn.
-      // Seven stuck + the always-500 candidate + the transport-error one
-      // = nine counted failures.
-      expect(never.summary).toContain('failed 9');
+      // Seven stuck + the always-500 + transport-error candidates + the
+      // 409 whose termination could not be confirmed (previously under-counted)
+      // = ten counted failures.
+      expect(never.summary).toContain('failed 10');
       // R2-1: one transient 502 on the escalation must not abandon it.
       const forceBlipArm = invoke({
         STUB_RUN_STATUS_MODE: 'needs_force',
@@ -975,6 +1039,30 @@ exit 0
       expect(lateUnreadable2.summary).not.toContain(
         'Run 1001: status unreadable throughout the poll',
       );
+
+      // R4-4: the gone read-back retries; one transient 502 must not erase
+      // a hand-cancelled round's receipt.
+      const goneBlip = invoke({ STUB_RUN_STATUS_MODE: 'gone_blip' });
+      expect(goneBlip.finalizeIds).toContain('1006');
+      expect(goneBlip.stdout).not.toContain('not recording it as ended');
+      expect(unreadableAll.summary).toContain(
+        'termination could not be confirmed',
+      );
+
+      // R4-2: a throttle on EVERY attempt gets its own outcome and a
+      // One live run throttled (2001), the rest on primary 403. Only 2001 may be
+      // classified as throttled — collapsing that outcome to generic 'refused' must fail here.
+      const throttledAll = invoke({
+        STUB_RUN_STATUS_MODE: 'never',
+        STUB_FORCE_LIMIT_ALWAYS: '1',
+      });
+      expect(throttledAll.stdout).toContain(
+        'force-cancel was THROTTLED for run 2001',
+      );
+      expect(throttledAll.summary).toContain(
+        'Run 2001: force-cancel throttled on every attempt (secondary rate limit).',
+      );
+      expect(throttledAll.sleepArgs).toContain('20');
 
       // R1-1: a REFUSED force-cancel is reported as refused, with its
       // stderr, and must not claim the POST was accepted.
