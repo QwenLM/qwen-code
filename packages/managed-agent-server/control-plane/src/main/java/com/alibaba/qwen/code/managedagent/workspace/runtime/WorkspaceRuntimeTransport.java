@@ -316,10 +316,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     @Override
     public CompletionStage<Void> acknowledgeV2(RuntimeLease lease, RuntimeSession session,
             Map<String, Object> reference) {
-        if (!managed(session)) {
-            throw WorkspaceExecutionStore.unavailable();
-        }
-        Context context = context(lease, session, false);
+        Context context = requireOriginalRuntime(lease, session);
         if (external(context)) {
             ownership.assertOriginalExternal(context.binding(), context.session(), context.runtime(), bindings);
         }
@@ -379,7 +376,10 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             Map<String, Object> reference,
             Map<String, Object> result,
             Map<String, Object> receipt) {
-        requireOriginalRuntime(lease, session);
+        Context context = requireOriginalRuntime(lease, session);
+        if (external(context)) {
+            ownership.assertOriginalExternal(context.binding(), context.session(), context.runtime(), bindings);
+        }
         return delegate.acknowledgeV4(lease, session, reference, result, receipt);
     }
 
@@ -412,11 +412,11 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
         return context;
     }
 
-    private void requireOriginalRuntime(RuntimeLease lease, RuntimeSession session) {
+    private Context requireOriginalRuntime(RuntimeLease lease, RuntimeSession session) {
         if (!managed(session)) {
             throw WorkspaceExecutionStore.unavailable();
         }
-        context(lease, session, false);
+        return context(lease, session, false);
     }
 
     @Override

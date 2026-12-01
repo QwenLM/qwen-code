@@ -299,7 +299,7 @@ public class JdbcWorkspaceExecutionStore
     public void assertOriginalExternal(ContextBinding context, RuntimeSessionRecord session, RuntimeBindingRecord binding,
             RuntimeBindingRepository repository) {
         external(context, binding, repository, session.getSession().getScope(),
-                session.getSession().getHarnessSessionId(), false,
+                session.getSession().getHarnessSessionId(), false, false, true,
                 (connection, owner, current) -> {
                 JdbcExternalWorkspaceOwnership.assertOriginalMember(connection, owner, current, session);
                 return null;
@@ -309,7 +309,7 @@ public class JdbcWorkspaceExecutionStore
     public void releaseStopped(ContextBinding context, RuntimeSessionRecord session, RuntimeBindingRecord binding,
             RuntimeBindingRepository repository) {
         external(context, binding, repository, session.getSession().getScope(),
-                session.getSession().getHarnessSessionId(), false, true,
+                session.getSession().getHarnessSessionId(), false, true, true,
                 (connection, owner, current) -> {
                     JdbcExternalWorkspaceOwnership.releaseStopped(connection, owner, current, binding, session);
                     return null;
@@ -318,12 +318,12 @@ public class JdbcWorkspaceExecutionStore
 
     private <T> T external(ContextBinding context, RuntimeBindingRecord binding, RuntimeBindingRepository repository,
             RuntimeScope scope, String harnessSessionId, boolean acquiring, ExternalWork<T> work) {
-        return external(context, binding, repository, scope, harnessSessionId, acquiring, false, work);
+        return external(context, binding, repository, scope, harnessSessionId, acquiring, false, false, work);
     }
 
     private <T> T external(ContextBinding context, RuntimeBindingRecord binding, RuntimeBindingRepository repository,
             RuntimeScope scope, String harnessSessionId, boolean acquiring, boolean claimDriftRetryable,
-            ExternalWork<T> work) {
+            boolean allowDeletedSharedRetirement, ExternalWork<T> work) {
         if (!(repository instanceof JdbcRuntimeBindingRepository original) || !original.usesDataSource(jdbc.getDataSource())) {
             throw unavailable();
         }
@@ -334,7 +334,8 @@ public class JdbcWorkspaceExecutionStore
                     && HarnessOwnership.sharesRuntimeSessions(binding.getRequest());
             if (!storageRetirement) {
                 var saved = JdbcExternalWorkspaceOwnership.savedContext(
-                        connection, binding, harnessSessionId, acquiring);
+                        connection, binding, harnessSessionId, acquiring,
+                        allowDeletedSharedRetirement && scope.getLifecycleAuthority() == null);
                 if (context != null && !context.equals(saved)) {
                     throw unavailable();
                 }

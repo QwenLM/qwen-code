@@ -66,7 +66,7 @@ type PollOutcome =
   | { readonly refused: string }
   | { readonly failed: string };
 
-/** The poll carries the Harness token, so plain HTTP is allowed only on loopback. */
+/** The poll carries the Harness token, so remote HTTP requires an explicit opt-in. */
 export function resolveHostedHarnessWorkUrl(raw: string): URL {
   let url: URL | undefined;
   try {
@@ -86,7 +86,11 @@ export function resolveHostedHarnessWorkUrl(raw: string): URL {
     throw new Error(
       `${HOSTED_HARNESS_WORK_URL_ENV} must be an HTTP(S) origin.`,
     );
-  if (url.protocol === 'http:' && !isLoopbackBind(url.hostname))
+  if (
+    url.protocol === 'http:' &&
+    !isLoopbackBind(url.hostname) &&
+    process.env['QWEN_MANAGED_HARNESS_WORK_ALLOW_INSECURE_HTTP'] !== 'true'
+  )
     throw new Error(
       `${HOSTED_HARNESS_WORK_URL_ENV} must use HTTPS outside the loopback interface.`,
     );
