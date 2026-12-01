@@ -92,6 +92,7 @@ class ExternalBindingSettlementMySqlIT {
             assertEquals(receipt, fixture.service.cancelUnallocated(request, identity -> {
                 throw new AssertionError("Replay must use the stored proof");
             }));
+            assertEquals(receipt.proofDigest(), fixture.service.inspect(request).proofDigest());
         });
     }
 

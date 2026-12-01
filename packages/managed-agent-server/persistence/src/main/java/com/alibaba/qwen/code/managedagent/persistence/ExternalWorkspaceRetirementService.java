@@ -117,7 +117,7 @@ public final class ExternalWorkspaceRetirementService {
                     "state", "RELEASED", "binding_id", current.getBindingId(),
                     "runtime_generation", current.getGeneration(), "storage_id", current.getRequest().getStorageId(),
                     "request_json", encode(new Plan(2, request, identity)), "proof_json", encode(proof),
-                    "proof_digest", cancellationDigest(request, proof), "fenced_version", released.getVersion(), "resumed", true));
+                    "proof_digest", cancellationDigest(request, proof), "fenced_version", released.getVersion(), "resumed", false));
             return cancellationReceipt(request, operations.find(KIND, request.retirementId(), true));
         });
     }
@@ -445,6 +445,19 @@ public final class ExternalWorkspaceRetirementService {
     }
     private Receipt receipt(Request request, Map<String, Object> saved) {
         Plan plan = decode((String) saved.get("request_json"), Plan.class);
+        if (plan.version() == 2) {
+            // A committed cancellation stays readable through the same exact-identity gate as a
+            // termination receipt; the digest is recomputed from the stored proof, not trusted.
+            UnallocatedProof proof = decode((String) saved.get("proof_json"), UnallocatedProof.class);
+            require(request.equals(plan.request()) && "RELEASED".equals(saved.get("state"))
+                    && plan.identity() != null && plan.identity().equals(proof.identity())
+                    && "NEVER_ALLOCATED_AND_CANCELLED".equals(proof.state())
+                    && cancellationDigest(request, proof).equals(saved.get("proof_digest")));
+            return new Receipt(request.retirementId(), plan.identity(), "RELEASED",
+                    ((Number) saved.get("fenced_version")).longValue(), (String) saved.get("proof_digest"),
+                    null, proof.auditId(), proof.observedAt(), proof.evidenceSha256(),
+                    Boolean.TRUE.equals(saved.get("resumed")));
+        }
         TerminationProof proof = decode((String) saved.get("proof_json"), TerminationProof.class);
         require(plan.version() == 1 && request.equals(plan.request()) && "RELEASED".equals(saved.get("state"))
                 && plan.identity().equals(proof.identity()) && "Terminated".equals(proof.state())

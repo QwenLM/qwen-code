@@ -18,7 +18,7 @@
 
 MAS 接受可信取消验证器，不接受客户端证据。检查 OWNER、已注册 EPHEMERAL 存储、精确工作区及绑定代次与版本、PROVISIONING 或 RECOVERY_BLOCKED 状态、无 lease、无 attestation、无存活绑定操作、无 runtime-session/tool 历史，且该绑定未占用存储。只释放原绑定及其精确 slot。较新绑定与 slot、其他绑定的 holder、工作区状态及业务会话保持不变。
 
-取消时工作区保持 ACTIVE，回执记录原绑定被围栏的版本。终态退役先暂停工作区，可信宿主记录原分配已退役后再恢复。
+取消时工作区保持 ACTIVE，回执记录原绑定被围栏的版本。终态退役先暂停工作区，可信宿主记录原分配已退役后再恢复。两种已提交的结清都通过同一条精确请求的 `inspect()`/`resume()` 路径读回：version 2 的取消记录会被解码，并根据存储的证明重算摘要，因此丢失取消响应的宿主无需重新调用 `cancelUnallocated()` 即可确认该请求已结清。
 
 两条路径在既有 WORKSPACE_RETIREMENT 审计中保存不可变且独立的证明类型。取消使用 version 2 plan 和 NEVER_ALLOCATED_AND_CANCELLED 证明，不伪造 Sandbox 或 Terminated 观察。不新增 DDL。宿主墓碑先提交，MAS 再释放。若两次提交之间失败，重试时宿主重新读取同一墓碑，更新观察时间并保留原审计身份。
 

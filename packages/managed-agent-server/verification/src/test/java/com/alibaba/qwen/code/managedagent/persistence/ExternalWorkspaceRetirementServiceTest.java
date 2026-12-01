@@ -125,7 +125,30 @@ class ExternalWorkspaceRetirementServiceTest {
 
     private ExternalWorkspaceRetirementService.UnallocatedProof cancelled(ExternalWorkspaceRetirementService.Identity identity) {
         return new ExternalWorkspaceRetirementService.UnallocatedProof(identity, "NEVER_ALLOCATED_AND_CANCELLED", Instant.now(),
-                "cancel-" + UUID.randomUUID(), "b".repeat(64));
+                VALID_CANCELLATION_AUDIT, "b".repeat(64));
+    }
+
+    @Test
+    void committedCancellationIsReadableThroughInspectAndResume() {
+        var receipt = service.cancelUnallocated(request, this::cancelled);
+
+        // A host that lost the cancellation response reads the same committed receipt back.
+        var inspected = service.inspect(request);
+        assertThat(inspected).isNotNull();
+        assertThat(inspected.retirementId()).isEqualTo(receipt.retirementId());
+        assertThat(inspected.state()).isEqualTo("RELEASED");
+        assertThat(inspected.fencedVersion()).isEqualTo(receipt.fencedVersion());
+        assertThat(inspected.proofDigest()).isEqualTo(receipt.proofDigest());
+        assertThat(inspected.auditId()).isEqualTo(VALID_CANCELLATION_AUDIT);
+        assertThat(inspected.evidenceSha256()).isEqualTo("b".repeat(64));
+
+        var resumed = service.resume(request, inspected.proofDigest());
+        assertThat(resumed.resumed()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT state FROM ma_workspace", String.class)).isEqualTo("ACTIVE");
+        // The cancelled original never blocks the successor generation, even after resume.
+        var next = bindings.findOrCreate(placement);
+        assertThat(bindings.findActive(placement).getBindingId()).isEqualTo(next.getBindingId());
+        assertThat(service.resume(request, inspected.proofDigest())).isEqualTo(resumed);
     }
 
     @Test
@@ -141,7 +164,8 @@ class ExternalWorkspaceRetirementServiceTest {
         assertBlocked(() -> service.cancelUnallocated(requestAtVersion(request.expectedVersion() + 1), ignored -> {
             throw new AssertionError("Changed cancellation request must not reach the host");
         }));
-        assertThatThrownBy(() -> service.inspect(request)).isInstanceOf(RuntimeBrokerException.class);
+        // A committed cancellation is readable: inspect answers it instead of 409.
+        assertThat(service.inspect(request).proofDigest()).isEqualTo(receipt.proofDigest());
         var next = bindings.findOrCreate(placement);
         assertThat(service.cancelUnallocated(request, ignored -> { throw new AssertionError("Keep replacement"); })).isEqualTo(receipt);
         assertThat(bindings.findActive(placement).getBindingId()).isEqualTo(next.getBindingId());
@@ -171,6 +195,19 @@ class ExternalWorkspaceRetirementServiceTest {
                 plan.toString(), kind.name(), request.retirementId())).isEqualTo(1);
 
         assertCancellationReplayBlocked();
+    }
+
+    @Test
+    void cancellationInspectRefusesAStoredPlanForAnotherRequest() throws Exception {
+        service.cancelUnallocated(request, this::cancelled);
+        var operations = new WorkspaceOperations(jdbc, request.tenantId());
+        var kind = WorkspaceOperations.Kind.WORKSPACE_RETIREMENT;
+        var plan = new ObjectMapper().readTree((String) operations.find(kind, request.retirementId(), false).get("request_json"));
+        // The version 2 read path must still bind the receipt to the exact request it was committed for.
+        ((ObjectNode) plan.required("request")).put("bindingId", "another-binding");
+        operations.update(kind, request.retirementId(), Map.of("request_json", plan.toString()));
+
+        assertBlocked(() -> service.inspect(request));
     }
 
     private void assertCancellationReplayBlocked() {
@@ -414,17 +451,20 @@ class ExternalWorkspaceRetirementServiceTest {
         assertThat(durableState()).isEqualTo(before);
     }
 
-    @Test
-    void retiresHistoricalExtensionWorkerWhilePreservingItsIdleShellSession() {
+    @ParameterizedTest
+    @ValueSource(strings = {WorkspaceToolProfiles.SHELL, WorkspaceToolProfiles.SHELL_V3, WorkspaceToolProfiles.SHELL_V4})
+    void retiresHistoricalExtensionWorkerWhilePreservingItsIdleShellSession(String profile) {
+        // The fence admits every public Shell revision, so each one must stay retirable.
+        assertThat(WorkspaceToolProfiles.isPublicShell(profile)).isTrue();
         seedHistoricalExtensionOriginal();
-        jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE session_id = 'user-session'", WorkspaceToolProfiles.SHELL);
+        jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE session_id = 'user-session'", profile);
 
         var receipt = service.retire(request, this::terminated);
 
         assertThat(bindings.findById(original.getBindingId()).getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
         assertThat(service.resume(request, receipt.proofDigest()).resumed()).isTrue();
         assertThat(jdbc.queryForMap("SELECT status, tool_profile FROM ma_session WHERE session_id = 'user-session'"))
-                .containsEntry("status", "ACTIVE").containsEntry("tool_profile", WorkspaceToolProfiles.SHELL);
+                .containsEntry("status", "ACTIVE").containsEntry("tool_profile", profile);
     }
 
     @Test
