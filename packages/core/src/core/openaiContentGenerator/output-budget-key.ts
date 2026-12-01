@@ -65,7 +65,10 @@ export function outputBudgetWireKey(
   // (the same `:batch` pre-strip reasoning-effort.ts applies). The dotted
   // publisher prefix is dropped after, since `normalize()` keeps it.
   const bare = normalize(
-    (model ?? '').replace(/:batch(?=:|$)/gi, '').replace(/:\d+$/, ''),
+    (model ?? '')
+      .trim()
+      .replace(/:batch(?=:|$)/gi, '')
+      .replace(/:\d+$/, ''),
   ).replace(/^(?:[a-z][a-z-]*\.)+/, '');
   return MAX_COMPLETION_TOKENS_FAMILIES.test(bare)
     ? 'max_completion_tokens'

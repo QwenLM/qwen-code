@@ -72,6 +72,7 @@ describe('output-budget-key', () => {
       'openai.gpt-5-1:0',
       'openai/gpt-5.5-pro:batch',
       'openai:gpt-5.5',
+      ' gpt-5.5 ',
     ])('picks max_completion_tokens for %s', (model) => {
       expect(outputBudgetWireKey(model)).toBe('max_completion_tokens');
     });

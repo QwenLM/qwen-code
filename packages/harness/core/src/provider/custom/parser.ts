@@ -15,6 +15,7 @@ import {
   DEFAULT_CUSTOM_PROVIDER_MAX_OUTPUT_TOKENS,
   DEFAULT_IMPLICIT_CUSTOM_PROVIDER_CONTEXT_WINDOW,
 } from './builtins.js';
+import { outputBudgetWireKey } from '../utils/outputBudgetWireKey.js';
 import {
   ALIBABA_PROVIDER,
   ALIYUN_BAILIAN_PROVIDER_ALIAS,
@@ -542,7 +543,7 @@ function parseModels(
           'max_completion_tokens',
         ]) ??
         builtin?.maxTokensField ??
-        'max_tokens',
+        outputBudgetWireKey(modelId),
     });
   }
   return models;

@@ -497,6 +497,27 @@ describe('buildChatCompletionsStreamReq', () => {
     );
   });
 
+  it.each([
+    ['gpt-5.5', 'max_tokens'],
+    ['qwen3-coder-plus', 'max_completion_tokens'],
+  ])('%s 声明了 maxTokensField=%s 时以声明为准', (key, declared) => {
+    const body = buildChatCompletionsStreamReq(
+      req(
+        {},
+        { context: { maxOutputTokens: 2048 } },
+        {
+          ...model,
+          key,
+          maxTokensField: declared as 'max_tokens' | 'max_completion_tokens',
+        },
+      ),
+    );
+    expect(body).toMatchObject({ [declared]: 2048 });
+    expect(body).not.toHaveProperty(
+      declared === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens',
+    );
+  });
+
   it('显式关闭思考；无工具时不落 tool_choice；不支持思考的模型不落思考键', () => {
     const disabled = buildChatCompletionsStreamReq(
       req(

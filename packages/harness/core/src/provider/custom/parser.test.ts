@@ -135,6 +135,37 @@ describe('parseCustomProviderSettings', () => {
     expect(provider).not.toHaveProperty('image');
   });
 
+  it('keys the output budget by model family when maxTokensField is not declared, and lets a declaration win', () => {
+    const result = parseCustomProviderSettings({
+      gateway: {
+        baseUrl: 'https://gateway.example/v1',
+        apiKey: 'secret-value',
+        model: 'gpt-5.5',
+        models: [
+          { model: 'gpt-5.5' },
+          { model: 'openai/o3-mini' },
+          { model: 'gpt-4.1' },
+          { model: 'gpt-5-legacy-gateway', maxTokensField: 'max_tokens' },
+          { model: 'qwen-plus', maxTokensField: 'max_completion_tokens' },
+        ],
+      },
+    });
+
+    expect(result.issues).toEqual([]);
+    const models = result.providers[0]!.models;
+    expect(models.get('gpt-5.5')?.maxTokensField).toBe('max_completion_tokens');
+    expect(models.get('openai/o3-mini')?.maxTokensField).toBe(
+      'max_completion_tokens',
+    );
+    expect(models.get('gpt-4.1')?.maxTokensField).toBe('max_tokens');
+    expect(models.get('gpt-5-legacy-gateway')?.maxTokensField).toBe(
+      'max_tokens',
+    );
+    expect(models.get('qwen-plus')?.maxTokensField).toBe(
+      'max_completion_tokens',
+    );
+  });
+
   it('accepts an Alibaba default model without a models metadata entry', () => {
     const result = parseCustomProviderSettings({
       alibaba: {

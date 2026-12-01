@@ -39,7 +39,10 @@ import {
   QWEN4_NON_THINKING_OUTPUT_CAP,
   reconcileMaxTokens,
 } from '../tokenLimits.js';
-import { outputBudgetWireKey } from './output-budget-key.js';
+import {
+  OUTPUT_BUDGET_KEYS,
+  outputBudgetWireKey,
+} from './output-budget-key.js';
 import { markToolCallArgumentsIncomplete } from '../incomplete-tool-call-args.js';
 import {
   clampReasoningEffort,
@@ -542,7 +545,9 @@ export class NonSSEResponseError extends Error {
  * inject `max_tokens`: sending the pair double-specifies the output budget and
  * some endpoints reject it.
  */
-const PROVIDER_OUTPUT_BUDGET_KEYS = ['max_completion_tokens', 'max_new_tokens'];
+const PROVIDER_OUTPUT_BUDGET_KEYS = OUTPUT_BUDGET_KEYS.filter(
+  (key) => key !== 'max_tokens',
+);
 
 function hasProviderOutputBudgetKey(samplingParams: {
   [key: string]: unknown;
