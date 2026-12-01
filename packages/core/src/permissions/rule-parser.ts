@@ -52,9 +52,28 @@ function isWindowsAbsolutePath(p: string): boolean {
  * matches every path. Each character goes in a one-character class, because
  * `resolvePathPattern` turns backslashes into separators and a backslash
  * escape would not survive.
+ *
+ * `!` and `@` only start an extglob before `(`, which is escaped, so they are
+ * left alone: picomatch reads `[!]` and `[@]` as matching the bracketed
+ * spelling too. A leading `!` would negate the whole pattern, so that one is
+ * still escaped.
  */
 function escapeGlobLiteral(p: string): string {
-  return p.replace(/[[\]?*{}()!+@|"]/g, (c) => `[${c}]`);
+  return p.replace(/[[\]?*{}()+|"]/g, (c) => `[${c}]`).replace(/^!/, '[!]');
+}
+
+/**
+ * Whether a UNC body (its leading separators removed) names a root above a
+ * single share or directory: a server (`server`), or in the `\\?\` and `\\.\`
+ * namespaces a server, drive, volume or device (`?/UNC/server`, `?/C:`,
+ * `?/Volume{…}`, `./PhysicalDrive0`, `?/GLOBALROOT/Device/HarddiskVolume1`).
+ */
+function isUncRootAboveShare(body: string): boolean {
+  const segments = body.split('/');
+  if (segments[0] !== '?' && segments[0] !== '.') return segments.length < 2;
+  const kind = segments[1]?.toUpperCase();
+  const firstScoped = kind === 'UNC' ? 4 : kind === 'GLOBALROOT' ? 5 : 3;
+  return segments.length < firstScoped;
 }
 
 /**
@@ -780,8 +799,10 @@ export function buildPermissionRules(ctx: PermissionCheckContext): string[] {
         // matches the paths the tools produce and doesn't end in `//**`.
         // Glob metacharacters in the directory name are escaped so the rule
         // covers only that directory.
-        // A backslash is only a separator in a Windows path. In a POSIX name
-        // (`/d/a\`) it stays literal, so the rule stays scoped to that name.
+        // A backslash is only a separator in a Windows path. A POSIX name
+        // with one (`/d/a\b`) can't be matched exactly, since candidate paths
+        // are compared with backslashes turned into separators, so it gets a
+        // rule that covers nothing (below) instead of one for `/d/a/b`.
         const isWindowsDir =
           isWindowsAbsolutePath(dirPath) ||
           dirPath.startsWith('\\\\') ||
@@ -801,13 +822,13 @@ export function buildPermissionRules(ctx: PermissionCheckContext): string[] {
           body !== '' &&
           (dirPath.startsWith('\\\\') || process.platform === 'win32');
         // A UNC root above the share (`\\server`, `\\?\UNC\server`) or a
-        // verbatim drive root (`\\?\C:\`, `\\.\C:\`) would cover every share
-        // or the whole drive. Like a drive root, it keeps its separator so
-        // the rule covers nothing instead.
+        // verbatim drive, volume or device root (`\\?\C:\`, `\\?\Volume{…}\`,
+        // `\\.\PhysicalDrive0`) would cover every share or the whole volume.
+        // Like a drive root, it keeps its separator so the rule covers nothing
+        // instead, and so does a POSIX name with a backslash in it.
         if (
-          isUnc &&
-          (!body.includes('/') ||
-            /^[?.]\/(?:[A-Za-z]:|UNC(?:\/[^/]+)?)$/i.test(body))
+          (isUnc && isUncRootAboveShare(body)) ||
+          (!isWindowsDir && body.includes('\\'))
         ) {
           body = `${body}/`;
         }

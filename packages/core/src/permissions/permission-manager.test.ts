@@ -3144,6 +3144,43 @@ describe('buildPermissionRules', () => {
         expect(reads('\\\\?\\UNC\\server\\share\\a.txt')).toBe(false);
       });
 
+      it.each([
+        [
+          '\\\\?\\Volume{0b1c2d3e-0000-0000-0000-100000000000}\\',
+          '\\\\?\\Volume{0b1c2d3e-0000-0000-0000-100000000000}\\Windows\\SAM',
+        ],
+        [
+          '\\\\.\\Volume{0b1c2d3e-0000-0000-0000-100000000000}\\',
+          '\\\\.\\Volume{0b1c2d3e-0000-0000-0000-100000000000}\\Windows\\SAM',
+        ],
+        [
+          '\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\',
+          '\\\\?\\GLOBALROOT\\Device\\HarddiskVolume1\\Windows\\SAM',
+        ],
+        ['\\\\.\\PhysicalDrive0', '\\\\.\\PhysicalDrive0\\x'],
+      ] as const)(
+        'does not widen a volume or device root (%s) to the whole volume',
+        async (root, inside) => {
+          setPlatform('win32');
+          expect(readsUnder(root)(inside)).toBe(false);
+        },
+      );
+
+      it('a verbatim UNC share directory stays a live, scoped rule', async () => {
+        setPlatform('win32');
+        const reads = readsUnder('\\\\?\\UNC\\server\\share\\proj');
+        expect(reads('\\\\?\\UNC\\server\\share\\proj\\a.txt')).toBe(true);
+        expect(reads('\\\\?\\UNC\\server\\share\\other\\a.txt')).toBe(false);
+      });
+
+      it('a verbatim volume directory still matches files in it', async () => {
+        setPlatform('win32');
+        const vol = '\\\\?\\Volume{0b1c2d3e-0000-0000-0000-100000000000}';
+        const reads = readsUnder(`${vol}\\proj`);
+        expect(reads(`${vol}\\proj\\a.txt`)).toBe(true);
+        expect(reads(`${vol}\\other\\a.txt`)).toBe(false);
+      });
+
       it('a verbatim drive directory still matches files in it', async () => {
         setPlatform('win32');
         const reads = readsUnder('\\\\?\\C:\\proj');
@@ -3151,12 +3188,16 @@ describe('buildPermissionRules', () => {
         expect(reads('\\\\?\\C:\\other\\a.txt')).toBe(false);
       });
 
-      it('keeps a trailing backslash literal in a POSIX directory name', async () => {
-        setPlatform('linux');
-        const reads = readsUnder('/d/a\\');
-        expect(reads('/d/a/x')).toBe(false);
-        expect(reads('/d/a/nested/y.txt')).toBe(false);
-      });
+      it.each(['/d/a\\', '/d/a\\b'])(
+        'does not turn a backslash in a POSIX directory name (%s) into a separator',
+        async (dir) => {
+          setPlatform('linux');
+          const reads = readsUnder(dir);
+          expect(reads('/d/a/x')).toBe(false);
+          expect(reads('/d/a/b/x')).toBe(false);
+          expect(reads('/d/a/nested/y.txt')).toBe(false);
+        },
+      );
 
       it('a drive directory with a trailing separator matches files in it', async () => {
         setPlatform('win32');
@@ -3247,6 +3288,10 @@ describe('buildPermissionRules', () => {
         ['/d/a|b', '/d/a|b/f.txt', '/d/a/f.txt'],
         ['/d/|x', '/d/|x/f.txt', '/d/x/f.txt'],
         ['/d/"x"', '/d/"x"/f.txt', '/d/x/f.txt'],
+        ['/d/!x', '/d/!x/f.txt', '/d/[!]x/f.txt'],
+        ['/d/@x', '/d/@x/f.txt', '/d/[@]x/f.txt'],
+        ['/d/a!(b)', '/d/a!(b)/f.txt', '/d/ac/f.txt'],
+        ['/d/a@(b)', '/d/a@(b)/f.txt', '/d/ab/f.txt'],
       ] as const)(
         'treats glob characters in %s as literal',
         async (dir, inside, sibling) => {
