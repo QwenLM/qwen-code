@@ -420,21 +420,20 @@ function applyDaemonTranscriptEvent(
       );
       break;
     case 'assistant.done':
-      if (
-        event.branchRecordId &&
-        event.promptId &&
-        event.reason === 'end_turn'
-      ) {
+      if (event.promptId && event.reason) {
         const assistant = getWritableBlockById(
           next,
           findFinalVisibleAssistantForPrompt(next, event.promptId),
         );
         if (assistant?.kind === 'assistant') {
-          assistant.branchRecordId = event.branchRecordId;
-          assistant.sourceRecordIds = unionStrings(
-            assistant.sourceRecordIds,
-            event.sourceRecordIds,
-          );
+          assistant.assistantDoneReason = event.reason;
+          if (event.branchRecordId && event.reason === 'end_turn') {
+            assistant.branchRecordId = event.branchRecordId;
+            assistant.sourceRecordIds = unionStrings(
+              assistant.sourceRecordIds,
+              event.sourceRecordIds,
+            );
+          }
         }
       }
       finishAssistant(next, event);
@@ -556,7 +555,13 @@ function applyDaemonTranscriptEvent(
       // (no wire round-trip).
       next.lastFollowupSuggestion = {
         suggestion: event.suggestion,
+        ...(event.suggestions && event.suggestions.length > 0
+          ? { suggestions: event.suggestions }
+          : {}),
         promptId: event.promptId,
+        ...(event.daemonPromptId
+          ? { daemonPromptId: event.daemonPromptId }
+          : {}),
       };
       break;
     case 'session.replay_complete':

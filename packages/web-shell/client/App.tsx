@@ -9943,8 +9943,10 @@ export function App({
     followupState,
     onAcceptFollowup,
     onDismissFollowup,
+    followupSuggestions,
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
+    messages,
     onAccept: (suggestion) => {
       editorRef.current?.insertText(suggestion);
     },
@@ -23741,15 +23743,16 @@ export function App({
   const submitComposerInput = useCallback(
     (...args: Parameters<typeof handleEditorSubmit>) => {
       if (sessionWriteBlockedRef.current) return false;
-      if (
+      const accepted =
         !collaborationAvailable ||
         (sendCommandAvailable && /^\/send(?:\s|$)/i.test(args[0]))
-      ) {
-        return handleEditorSubmit(...args);
-      }
-      return submitAgentChat(...args);
+          ? handleEditorSubmit(...args)
+          : submitAgentChat(...args);
+      if (accepted) clearFollowup();
+      return accepted;
     },
     [
+      clearFollowup,
       collaborationAvailable,
       handleEditorSubmit,
       sendCommandAvailable,
@@ -27858,6 +27861,7 @@ export function App({
                           followupState={followupState}
                           onAcceptFollowup={onAcceptFollowup}
                           onDismissFollowup={onDismissFollowup}
+                          followupSuggestions={followupSuggestions}
                           composerInput={composerInput}
                           composerInputVersion={composerInputVersion}
                           placeholderText={composerPlaceholderText}

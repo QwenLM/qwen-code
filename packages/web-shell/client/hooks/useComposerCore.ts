@@ -1032,6 +1032,11 @@ export interface EditorHandle extends WebShellComposerApi {
   hasAttachments(): boolean;
   hasInput(): boolean;
   retryLast(): void;
+  /**
+   * Submit a follow-up chip's text with no attachments. `commitAccepted` runs
+   * once the host admits the prompt, unless the draft changed since the click.
+   */
+  selectFollowupChip(text: string, commitAccepted: () => void): boolean;
   restoreImages(images: readonly PromptImage[]): void;
   restoreFiles(files: readonly PromptFile[]): void;
   restoreInputAnnotations?(
@@ -1670,6 +1675,13 @@ export interface UseComposerCoreReturn {
   setComposing: (active: boolean) => void;
   setText: (text: string) => void;
   submit: (input?: WebShellComposerInput) => void;
+  /**
+   * Submit a follow-up chip's text through the host, with no attachments.
+   * `commitAccepted` runs once the host admits the prompt, and only when the
+   * user has not edited the draft since the click; the draft itself survives.
+   * Returns the host's acceptance (`false` means it kept the draft untouched).
+   */
+  selectFollowupChip: (text: string, commitAccepted: () => void) => boolean;
   clear: (options?: { text?: boolean; tags?: boolean }) => void;
   retryLast: () => void;
   replaceEditorText: (text: string) => void;
@@ -5460,6 +5472,27 @@ export function useComposerCore(
     [isTouchComposer],
   );
 
+  const selectFollowupChip = useCallback(
+    (text: string, commitAccepted: () => void) => {
+      const view = viewRef.current;
+      if (submitGuardsBlock()) return false;
+      const draftTextAtSubmit = view ? view.state.doc.toString() : mobileText;
+      const accepted = onSubmitRef.current(
+        text,
+        undefined,
+        undefined,
+        () => {
+          const currentDraft = viewRef.current?.state.doc.toString();
+          if (currentDraft !== undefined && currentDraft !== draftTextAtSubmit)
+            return;
+          commitAccepted();
+        },
+      );
+      return accepted !== false;
+    },
+    [isTouchComposer, mobileText, submitGuardsBlock],
+  );
+
   const retryLast = useCallback(() => {
     if (
       disabledRef.current ||
@@ -5910,6 +5943,7 @@ export function useComposerCore(
       restoreFiles,
       restoreInputAnnotations,
       submit,
+      selectFollowupChip,
     };
   }, [
     addTags,
@@ -5925,6 +5959,7 @@ export function useComposerCore(
     restoreFiles,
     restoreInputAnnotations,
     retryLast,
+    selectFollowupChip,
     setText,
     submit,
   ]);
@@ -6003,6 +6038,7 @@ export function useComposerCore(
     setComposing,
     setText,
     submit,
+    selectFollowupChip,
     clear,
     retryLast,
     replaceEditorText,

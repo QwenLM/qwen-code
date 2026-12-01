@@ -7012,7 +7012,11 @@ export class Session implements SessionContext {
       if (completedResult.stopReason === 'end_turn') {
         this.config.getLlmClient().captureCacheSafeParams();
       }
-      this.#maybeEmitFollowupSuggestion(completedResult, channelPromptTurn);
+      this.#maybeEmitFollowupSuggestion(
+        completedResult,
+        channelPromptTurn,
+        invocationContext?.promptId,
+      );
       if (channelDelivery && completedResult.stopReason === 'end_turn') {
         this.#scheduleChannelDelivery({
           sessionId: this.sessionId,
@@ -7307,6 +7311,7 @@ export class Session implements SessionContext {
   #maybeEmitFollowupSuggestion(
     result: PromptResponse,
     channelTurn: boolean,
+    daemonPromptId?: string,
   ): void {
     if (result.stopReason !== 'end_turn') return;
     // The turn answered a relayed message, not the person's prompt: a
@@ -7343,29 +7348,46 @@ export class Session implements SessionContext {
           return;
         }
 
+        // Only an explicit false opts out. Merged settings omit schema defaults.
+        const enableCacheSharing =
+          this.settings.merged.ui?.enableCacheSharing !== false;
         const r = await generatePromptSuggestion(
           this.config,
           conversationHistory,
           ac.signal,
-          {
-            // On by default: the schema declares `default: true`, but
-            // `mergeSettings` doesn't apply schema defaults, so an unset value
-            // is `undefined` and a `=== true` gate left the cache-aware fork
-            // as dead code unless the flag was explicitly set (#9230). Mirrors
-            // AppContainer — only an explicit `false` opts out.
-            enableCacheSharing:
-              this.settings.merged.ui?.enableCacheSharing !== false,
-          },
+          { enableCacheSharing },
         );
         if (ac.signal.aborted) return;
-        if (r.suggestion) {
+        // The follow-up chip list is a second, independent hint: when the
+        // client opts in (`ui.followupSuggestionCount > 1`) it renders these as
+        // clickable prompts after the answer. It is best-effort — a failed or
+        // empty list simply leaves the ghost-text suggestion as the only hint.
+        const suggestionCount =
+          this.settings.merged.ui?.followupSuggestionCount;
+        const ranked =
+          typeof suggestionCount === 'number' && suggestionCount > 1
+            ? await generatePromptSuggestion(
+                this.config,
+                conversationHistory,
+                ac.signal,
+                {
+                  count: suggestionCount,
+                  enableCacheSharing,
+                },
+              )
+            : undefined;
+        if (ac.signal.aborted) return;
+        const followupSuggestions = ranked?.suggestions ?? [];
+        if (r.suggestion || followupSuggestions.length > 0) {
           await this.client.extNotification(
             'qwen/notify/session/prompt-suggestion',
             {
               v: 1,
               sessionId: this.sessionId,
-              suggestion: r.suggestion,
+              suggestion: r.suggestion ?? '',
+              suggestions: followupSuggestions,
               promptId,
+              ...(daemonPromptId ? { daemonPromptId } : {}),
             },
           );
         } else if (r.filterReason) {

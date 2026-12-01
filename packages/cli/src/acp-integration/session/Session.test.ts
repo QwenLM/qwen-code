@@ -71132,6 +71132,7 @@ describe('Session', () => {
             v: 1,
             sessionId: 'test-session-id',
             suggestion: 'Run the tests next?',
+            suggestions: [],
             promptId: 'test-session-id########1',
           },
         );
@@ -71198,6 +71199,107 @@ describe('Session', () => {
           ([method]) => method === 'qwen/notify/session/prompt-suggestion',
         ),
       ).toBeUndefined();
+    });
+
+    it('omits the chip list and skips generating it at the default count', async () => {
+      generateMock.mockResolvedValue({ suggestion: 'Run the tests next?' });
+
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'hello' }],
+      });
+
+      await vi.waitFor(() =>
+        expect(mockClient.extNotification).toHaveBeenCalledWith(
+          'qwen/notify/session/prompt-suggestion',
+          expect.objectContaining({ suggestions: [] }),
+        ),
+      );
+      expect(generateMock).toHaveBeenCalledOnce();
+    });
+
+    it('pushes a clickable chip list when followupSuggestionCount > 1', async () => {
+      (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
+        enableFollowupSuggestions: true,
+        followupSuggestionCount: 3,
+      };
+      generateMock.mockResolvedValueOnce({ suggestion: 'run the tests' });
+      generateMock.mockResolvedValueOnce({
+        suggestion: null,
+        suggestions: [
+          'which policies are still unpaid',
+          'group premiums by due date',
+          'list the policyholders to contact',
+        ],
+      });
+
+      await session.prompt(
+        {
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'hello' }],
+        },
+        {
+          version: 1,
+          sessionId: 'test-session-id',
+          promptId: 'admitted-turn-1',
+        },
+      );
+
+      await vi.waitFor(() =>
+        expect(mockClient.extNotification).toHaveBeenCalledWith(
+          'qwen/notify/session/prompt-suggestion',
+          {
+            v: 1,
+            sessionId: 'test-session-id',
+            suggestion: 'run the tests',
+            suggestions: [
+              'which policies are still unpaid',
+              'group premiums by due date',
+              'list the policyholders to contact',
+            ],
+            promptId: 'test-session-id########1',
+            daemonPromptId: 'admitted-turn-1',
+          },
+        ),
+      );
+      expect(generateMock).toHaveBeenNthCalledWith(
+        2,
+        mockConfig,
+        expect.any(Array),
+        expect.any(AbortSignal),
+        expect.objectContaining({ count: 3, enableCacheSharing: true }),
+      );
+    });
+
+    it('emits a chips-only event when the ghost-text suggestion is filtered', async () => {
+      (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
+        enableFollowupSuggestions: true,
+        followupSuggestionCount: 2,
+      };
+      generateMock.mockResolvedValueOnce({
+        suggestion: null,
+        filterReason: 'empty',
+      });
+      generateMock.mockResolvedValueOnce({
+        suggestion: null,
+        suggestions: ['show unpaid policies'],
+      });
+
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'hello' }],
+      });
+
+      await vi.waitFor(() =>
+        expect(mockClient.extNotification).toHaveBeenCalledWith(
+          'qwen/notify/session/prompt-suggestion',
+          expect.objectContaining({
+            suggestion: '',
+            suggestions: ['show unpaid policies'],
+          }),
+        ),
+      );
+      expect(logMock).not.toHaveBeenCalled();
     });
 
     it("does not generate a suggestion after a channel's turn", async () => {

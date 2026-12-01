@@ -304,6 +304,7 @@ function assistantDoneFromTurnEvent(
   reason: string,
 ): DaemonUiEvent {
   const serverTimestamp = extractServerTimestamp(event);
+  const promptId = eventPromptId(event);
   const data = isRecord(event.data) ? event.data : undefined;
   const rawBranchPoint =
     event.type === 'turn_complete' &&
@@ -328,7 +329,7 @@ function assistantDoneFromTurnEvent(
     type: 'assistant.done',
     reason,
     eventId: event.id,
-    ...(event.promptId ? { promptId: event.promptId } : {}),
+    ...(promptId ? { promptId } : {}),
     ...(serverTimestamp !== undefined ? { serverTimestamp } : {}),
     ...(branchPointValid
       ? {
@@ -3278,7 +3279,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   const followupSuggestion =
                     parseSidechannelFollowupSuggestion(replayEvent);
                   if (followupSuggestion) {
-                    publishSidechannelFollowupSuggestion(followupSuggestion);
+                    publishSidechannelFollowupSuggestion(
+                      followupSuggestion,
+                      true,
+                    );
                   }
                   const midTurnInjected =
                     parseSidechannelMidTurnInjected(replayEvent);
@@ -3542,7 +3546,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   .get(replaySettlement.sessionId)
                   ?.has(replaySettlement.promptId)
               ) {
-                publishPromptSettlement(replaySettlement);
+                publishPromptSettlement({ ...replaySettlement, replay: true });
               }
             }
             if (sessionRef.current === activeSession) {
@@ -4051,7 +4055,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             eventStreamRef.current === eventStream &&
             sessionConfigGenerationRef.current.get(activeSession) ===
               configState;
-          let acceptingConfig = activeSession.lastEventId === undefined;
+          let replayingEvents = activeSession.lastEventId !== undefined;
           let initialConfigReadRequested = false;
           const refreshConfig = () => {
             if (!isConfigOwner()) return;
@@ -4092,7 +4096,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           const requestInitialConfigRead = () => {
             if (
               initialConfigReadRequested ||
-              !acceptingConfig ||
+              replayingEvents ||
               !isConfigOwner()
             )
               return;
@@ -4122,10 +4126,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             if (sessionRef.current !== activeSession) {
               break;
             }
-            if (event.type === 'replay_complete') acceptingConfig = true;
+            if (event.type === 'replay_complete') replayingEvents = false;
             requestInitialConfigRead();
             const configUpdate = getConfigOptionsUpdate(event);
-            if (configUpdate && acceptingConfig && isConfigOwner()) {
+            if (configUpdate && !replayingEvents && isConfigOwner()) {
               observeSessionConfig(
                 sessionConfigGenerationRef.current,
                 activeSession,
@@ -4205,7 +4209,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               const followupSuggestion =
                 parseSidechannelFollowupSuggestion(event);
               if (followupSuggestion) {
-                publishSidechannelFollowupSuggestion(followupSuggestion);
+                publishSidechannelFollowupSuggestion(
+                  followupSuggestion,
+                  replayingEvents,
+                );
                 continue;
               }
               const midTurnInjected = parseSidechannelMidTurnInjected(event);
@@ -4668,7 +4675,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   event,
                 );
                 if (settlement && !repairTargetsTerminal) {
-                  publishPromptSettlement(settlement);
+                  publishPromptSettlement(
+                    replayingEvents
+                      ? { ...settlement, replay: true }
+                      : settlement,
+                  );
                 }
               }
               if (repairTargetsTerminal && pendingRepair) {

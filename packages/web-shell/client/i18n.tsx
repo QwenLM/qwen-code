@@ -1424,6 +1424,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'chat.promptNotConfirmed': 'Prompt not confirmed',
   'chat.promptNotAdmitted': 'Prompt not accepted',
   'chat.failedToSend': 'Failed to send message',
+  'chat.followupSuggestions': 'You might also ask',
   'chat.approvalNotAccepted': 'Approval was not accepted',
   'chat.acknowledgeUnknown': 'I have checked the session',
   'chat.stopNotConfirmed': 'Stop request not confirmed',

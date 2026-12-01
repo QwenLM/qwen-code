@@ -23,6 +23,18 @@ import { stripSystemReminderBlocks } from '../core/environmentContext.js';
 
 const debugLogger = createDebugLogger('FOLLOWUP');
 
+/** Upper bound on how many suggestions one generation asks for. */
+export const MAX_SUGGESTION_COUNT = 3;
+
+/**
+ * Builds the generation prompt. `count === 1` is the classic single ghost-text
+ * hint; `count > 1` asks for a short list of alternative next questions.
+ */
+function buildSuggestionPrompt(count: number): string {
+  if (count <= 1) return SUGGESTION_PROMPT;
+  return SUGGESTION_MULTI_PROMPT.replaceAll('{count}', String(count));
+}
+
 /**
  * Prompt for suggestion generation.
  * Instructs the model to predict the user's next input.
@@ -65,6 +77,30 @@ Format: 2-12 words, match the user's style. Or nothing.
 
 Reply with ONLY the suggestion, no quotes or explanation.`;
 
+/** Multi-suggestion variant of {@link SUGGESTION_PROMPT} for `count > 1`. */
+export const SUGGESTION_MULTI_PROMPT = `[SUGGESTION MODE: Offer {count} follow-up questions the user is most likely to ask next.]
+
+FIRST: Read the assistant's most recent message -- its conclusion, the data it
+presented, and any caveats or explicit next-step hints. Then check the user's
+recent messages and original request.
+
+Your job is to predict {count} questions or requests THEY would naturally type
+next -- not what you think they should do.
+
+Write each one as the user's own input: a question (e.g. "哪些保单的交费状态不是交费有效？")
+or an imperative request (e.g. "run the tests"). Match the user's language and tone.
+
+Requirements:
+- Exactly {count} options, most likely first.
+- Each option must be actionable on its own and grounded in the conversation: the
+  data already shown, a condition the answer mentioned, or another dimension the
+  user is likely to explore next.
+- Keep each option to a single short sentence.
+- No duplicates, no generic filler ("tell me more", "继续").
+- Do not number them, add markdown, quotes, or explanations.
+
+Reply with ONLY a JSON object: {"suggestions": ["...", "...", "..."]}`;
+
 /**
  * JSON schema for the suggestion response.
  */
@@ -78,6 +114,20 @@ const SUGGESTION_SCHEMA: Record<string, unknown> = {
     },
   },
   required: ['suggestion'],
+};
+
+/** JSON schema for the multi-suggestion response (`count > 1`). */
+const SUGGESTIONS_SCHEMA: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    suggestions: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        'Up to {count} distinct follow-up questions the user is likely to type next, most likely first.',
+    },
+  },
+  required: ['suggestions'],
 };
 
 /** Minimum assistant turns before generating suggestions */
@@ -181,19 +231,42 @@ function compactConversation(history: readonly Content[]): string {
 }
 
 /**
+ * Result of a suggestion generation. `suggestion` carries the single hint and
+ * is set only when `options.count` is 1 (its default); multi-suggestion calls
+ * populate `suggestions` instead and leave `suggestion` null.
+ */
+export interface PromptSuggestionResult {
+  suggestion: string | null;
+  suggestions?: string[];
+  filterReason?: string;
+}
+
+/** `count` clamped to the supported range, with non-finite values defaulting to 1. */
+export function clampSuggestionCount(count: number | undefined): number {
+  if (count === undefined || !Number.isFinite(count)) return 1;
+  return Math.min(MAX_SUGGESTION_COUNT, Math.max(1, Math.floor(count)));
+}
+
+/**
  * Generate a prompt suggestion using an LLM call.
  *
  * @param config - App config (provides BaseLlmClient and model)
  * @param conversationHistory - Full conversation history as Content[]
  * @param abortSignal - Signal to cancel the LLM call (e.g., when user types)
+ * @param options - `count` (1-{@link MAX_SUGGESTION_COUNT}) asks for that many
+ *   alternatives instead of the classic single hint
  * @returns Object with suggestion text and optional filter reason, or null on error/early skip
  */
 export async function generatePromptSuggestion(
   config: Config,
   conversationHistory: Content[],
   abortSignal: AbortSignal,
-  options?: { enableCacheSharing?: boolean; model?: string },
-): Promise<{ suggestion: string | null; filterReason?: string }> {
+  options?: {
+    enableCacheSharing?: boolean;
+    model?: string;
+    count?: number;
+  },
+): Promise<PromptSuggestionResult> {
   if (abortSignal.aborted) return { suggestion: null };
   // Don't suggest in very early conversations
   const modelTurns = conversationHistory.filter(
@@ -202,6 +275,9 @@ export async function generatePromptSuggestion(
   if (modelTurns < MIN_ASSISTANT_TURNS) {
     return { suggestion: null, filterReason: 'early_conversation' };
   }
+
+  const count = clampSuggestionCount(options?.count);
+  const multi = count > 1;
 
   try {
     // Try cache-aware forked query if enabled and params available
@@ -226,21 +302,44 @@ export async function generatePromptSuggestion(
           ? 'session_mismatch'
           : 'false';
     debugLogger.debug(
-      `Generating suggestion: cacheSharing=${cacheSharingState}, model=${model}`,
+      `Generating suggestion: cacheSharing=${cacheSharingState}, model=${model}, count=${count}`,
     );
+    const prompt = buildSuggestionPrompt(count);
     const raw =
       cacheSafe && useCache
-        ? await generateViaForkedQuery(config, cacheSafe, abortSignal, model)
+        ? await generateViaForkedQuery(
+            config,
+            cacheSafe,
+            abortSignal,
+            model,
+            prompt,
+            count,
+          )
         : await generateViaBaseLlm(
             config,
             conversationHistory,
             abortSignal,
             model,
+            prompt,
+            count,
           );
 
     if (abortSignal.aborted) return { suggestion: null };
 
-    const suggestion = typeof raw === 'string' ? raw.trim() : null;
+    if (multi) {
+      const suggestions = filterSuggestions(raw, count);
+      if (suggestions.length === 0) {
+        debugLogger.debug('Suggestion generation returned no usable options');
+        return {
+          suggestion: null,
+          filterReason: raw.length ? 'filtered' : 'empty',
+        };
+      }
+      debugLogger.debug(`Suggestions accepted: ${JSON.stringify(suggestions)}`);
+      return { suggestion: null, suggestions };
+    }
+
+    const suggestion = typeof raw[0] === 'string' ? raw[0].trim() : null;
 
     if (!suggestion) {
       debugLogger.debug('Suggestion generation returned empty result');
@@ -272,35 +371,35 @@ async function generateViaForkedQuery(
   cacheSafeParams: CacheSafeParams,
   abortSignal: AbortSignal,
   model: string,
-): Promise<string | null> {
+  prompt: string,
+  count: number,
+): Promise<string[]> {
   const result = await runForkedAgent({
     config,
-    userMessage: SUGGESTION_PROMPT,
+    userMessage: prompt,
     cacheSafeParams,
-    jsonSchema: SUGGESTION_SCHEMA,
+    jsonSchema: count > 1 ? SUGGESTIONS_SCHEMA : SUGGESTION_SCHEMA,
     model,
     preserveTools: model === cacheSafeParams.model,
     abortSignal,
   });
 
   if (result.jsonResult) {
-    const raw = result.jsonResult['suggestion'];
-    return typeof raw === 'string' ? raw : null;
+    return extractSuggestionStrings(result.jsonResult);
   }
 
   // Fallback: try parsing text as JSON
   if (result.text) {
     try {
       const parsed = JSON.parse(result.text) as Record<string, unknown>;
-      const raw = parsed['suggestion'];
-      return typeof raw === 'string' ? raw : null;
+      return extractSuggestionStrings(parsed);
     } catch {
       // Model returned plain text — use it directly
-      return result.text;
+      return [result.text];
     }
   }
 
-  return null;
+  return [];
 }
 
 /** Generate via runSideQuery (always reports usage) */
@@ -309,39 +408,86 @@ async function generateViaBaseLlm(
   conversationHistory: Content[],
   abortSignal: AbortSignal,
   model: string,
-): Promise<string | null> {
+  prompt: string,
+  count: number,
+): Promise<string[]> {
   const context = compactConversation(conversationHistory);
-  if (!context) return null;
+  if (!context) return [];
   const contents: Content[] = [
     { role: 'user', parts: [{ text: context }] },
-    { role: 'user', parts: [{ text: SUGGESTION_PROMPT }] },
+    { role: 'user', parts: [{ text: prompt }] },
   ];
 
-  const result = await runSideQuery(config, {
-    purpose: 'prompt-suggestion',
+  const options = {
+    purpose: 'prompt-suggestion' as const,
     contents,
     abortSignal,
     model,
     // Suggestions are best-effort UI hints; if the model is unavailable,
     // the user shouldn't pay 7× the latency for a hint they may ignore.
     maxAttempts: 1,
-  });
-
-  const text = result.text;
-  if (text) {
-    // Try to parse as JSON first (model might return {"suggestion": "..."})
-    try {
-      const parsed = JSON.parse(text) as Record<string, unknown>;
-      const s = parsed['suggestion'];
-      if (typeof s === 'string') return s;
-    } catch {
-      // Not JSON — use raw text as the suggestion
-    }
-    return text;
+  };
+  if (count > 1) {
+    const result = await runSideQuery<Record<string, unknown>>(config, {
+      ...options,
+      schema: SUGGESTIONS_SCHEMA,
+    });
+    return extractSuggestionStrings(result);
   }
-
-  return null;
+  const { text } = await runSideQuery(config, options);
+  if (!text) return [];
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && 'suggestion' in parsed) {
+      if (typeof parsed.suggestion === 'string') return [parsed.suggestion];
+    }
+  } catch {
+    // The single-suggestion prompt allows plain text.
+  }
+  return [text];
 }
+
+/**
+ * Reads either `{suggestion}` or `{suggestions: [...]}` from a parsed model
+ * result. Non-JSON multi responses arrive as one raw string.
+ */
+function extractSuggestionStrings(parsed: Record<string, unknown>): string[] {
+  const list = parsed['suggestions'];
+  if (Array.isArray(list)) {
+    return list.filter((item): item is string => typeof item === 'string');
+  }
+  const single = parsed['suggestion'];
+  if (typeof single === 'string') return [single];
+  return [];
+}
+
+/**
+ * De-duplicates and filters generated options for a multi-suggestion request.
+ * Each option becomes a clickable chip and may be sent verbatim, so the strict
+ * single-line ghost-text filter is relaxed to what breaks a chip or a prompt:
+ * nothing meaningful, unsafe control characters, or obvious model meta text.
+ */
+function filterSuggestions(raw: readonly string[], count: number): string[] {
+  const seen = new Set<string>();
+  const accepted: string[] = [];
+  for (const item of raw) {
+    const text = item.trim();
+    if (text.length < 2 || text.length > MAX_MULTI_SUGGESTION_LENGTH) continue;
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(text)) continue;
+    const lower = text.toLowerCase();
+    if (/nothing to suggest|no suggestion|stay silent/.test(lower)) continue;
+    const key = text.normalize('NFC').replace(/\s+/g, ' ');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    accepted.push(text);
+    if (accepted.length >= count) break;
+  }
+  return accepted;
+}
+
+/** Cap per option in multi mode — a chip, not a paragraph. */
+const MAX_MULTI_SUGGESTION_LENGTH = 80;
 
 /** Single-word suggestions allowed through the too_few_words filter */
 const ALLOWED_SINGLE_WORDS = new Set([

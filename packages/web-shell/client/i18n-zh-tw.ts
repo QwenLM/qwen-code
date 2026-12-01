@@ -1319,6 +1319,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'chat.promptNotConfirmed': '提示詞未確認',
   'chat.promptNotAdmitted': '提示詞未被接受',
   'chat.failedToSend': '傳送訊息失敗',
+  'chat.followupSuggestions': '您還可以繼續問',
   'chat.approvalNotAccepted': '審批未被接受',
   'chat.acknowledgeUnknown': '我已檢查會話',
   'chat.stopNotConfirmed': '停止請求未確認',

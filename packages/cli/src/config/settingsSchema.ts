@@ -1316,6 +1316,18 @@ const SETTINGS_SCHEMA = {
           'Show context-aware follow-up suggestions after task completion. Press Tab, Right Arrow, or Enter to accept into the input buffer.',
         showInDialog: true,
       },
+      followupSuggestionCount: {
+        type: 'number',
+        label: 'Follow-up Suggestion Count',
+        category: 'UI',
+        requiresRestart: false,
+        default: 1,
+        minimum: 1,
+        maximum: 3,
+        description:
+          'Number of follow-up prompts generated after each answer and pushed to clients that render them as clickable chips (Web Shell). 1 keeps only the single ghost-text suggestion; 2-3 additionally emits a clickable list.',
+        showInDialog: false,
+      },
       enableCacheSharing: {
         type: 'boolean',
         label: 'Enable Cache Sharing for Suggestions',

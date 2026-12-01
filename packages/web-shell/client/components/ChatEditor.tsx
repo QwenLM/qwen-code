@@ -31,6 +31,9 @@ import type { CommandInfo } from '../adapters/types';
 import type { AtMentionWorkspaceActions } from '../hooks/useAtMentionSources';
 import { EXECUTION_APPROVAL_MODES } from '../utils/planMode';
 import type { AttachmentPreviewRequest } from '../adapters/messageTypes';
+function followupKey(text: string): string {
+  return text.normalize('NFC').trim().replace(/\s+/g, ' ');
+}
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
   DaemonSessionGroupPresetColor,
@@ -253,6 +256,7 @@ const ACTIVE_TOOLBAR_ACTIONS = [
 const ACTIVE_TOOLBAR_ACTION_SET = new Set<ComposerToolbarAction>(
   ACTIVE_TOOLBAR_ACTIONS,
 );
+const EMPTY_FOLLOWUP_SUGGESTIONS: string[] = [];
 
 interface ChatEditorProps {
   onSubmit: (
@@ -411,6 +415,9 @@ interface ChatEditorProps {
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
   onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
+  /** Ranked prompts displayed as chips above the composer. Clicking one
+   * submits its text through this composer's own submit route. */
+  followupSuggestions?: string[];
   sessionId?: string;
   sessionName?: string;
   composerInput?: WebShellComposerInput;
@@ -2083,6 +2090,7 @@ export const ChatEditor = memo(
       followupState,
       onAcceptFollowup,
       onDismissFollowup,
+      followupSuggestions = EMPTY_FOLLOWUP_SUGGESTIONS,
       sessionId,
       sessionName,
       composerInput,
@@ -2097,6 +2105,11 @@ export const ChatEditor = memo(
       onAttachmentPreview,
       compactOverlays = false,
     } = props;
+
+    const followupChipFiringRef = useRef(false);
+    useEffect(() => {
+      followupChipFiringRef.current = false;
+    }, [followupSuggestions]);
 
     const {
       renderComposerToolbarStart: ToolbarStart,
@@ -4381,6 +4394,36 @@ export const ChatEditor = memo(
 
     const primaryInput = (
       <>
+        {followupSuggestions.length > 0 && (
+          <div
+            className={styles.followupChips}
+            data-web-shell-followup-chips
+            role="group"
+            aria-label={t('chat.followupSuggestions')}
+          >
+            <div className={styles.followupChipList}>
+              {followupSuggestions.map((text) => (
+                <button
+                  key={followupKey(text)}
+                  type="button"
+                  className={styles.followupChip}
+                  data-web-shell-followup-chip
+                  disabled={disabled || submitDisabled}
+                  title={text}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    if (followupChipFiringRef.current) return;
+                    followupChipFiringRef.current = true;
+                    const commit = onDismissFollowup ?? (() => {});
+                    core.selectFollowupChip(text, commit);
+                  }}
+                >
+                  <span className={styles.followupChipText}>{text}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         <div className={styles.editorArea}>
           {core.shellMode && (
             <span className={styles.shellPrefix} aria-hidden="true">

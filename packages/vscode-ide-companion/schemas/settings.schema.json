@@ -511,6 +511,13 @@
           "type": "boolean",
           "default": true
         },
+        "followupSuggestionCount": {
+          "description": "Number of follow-up prompts generated after each answer and pushed to clients that render them as clickable chips (Web Shell). 1 keeps only the single ghost-text suggestion; 2-3 additionally emits a clickable list.",
+          "type": "number",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 3
+        },
         "enableCacheSharing": {
           "description": "Use cache-aware forked queries for suggestion generation. Reduces cost on providers that support prefix caching (experimental).",
           "type": "boolean",

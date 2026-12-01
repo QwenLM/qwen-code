@@ -699,8 +699,10 @@ export function ChatPane({
     followupState,
     onAcceptFollowup,
     onDismissFollowup,
+    followupSuggestions,
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
+    messages,
     onAccept: (suggestion) => {
       editorRef.current?.insertText(suggestion);
     },
@@ -1415,8 +1417,11 @@ export function ChatPane({
               notifyFirstPromptAdmitted,
               text,
             );
-      if (queued !== false && catalogOwnerCwd) {
-        sessionCatalogController.invalidateWorkspace(catalogOwnerCwd);
+      if (queued !== false) {
+        clearFollowup();
+        if (catalogOwnerCwd) {
+          sessionCatalogController.invalidateWorkspace(catalogOwnerCwd);
+        }
       }
       return queued;
     },
@@ -2396,6 +2401,7 @@ export function ChatPane({
               followupState={followupState}
               onAcceptFollowup={onAcceptFollowup}
               onDismissFollowup={onDismissFollowup}
+              followupSuggestions={followupSuggestions}
               onImageIngestionNotice={onImageIngestionNotice}
               sessionId={connection.sessionId}
               onImagePreview={handleImagePreview}

@@ -835,11 +835,20 @@ export interface DaemonModLogData {
  * rejected suggestions. `promptId` correlates with the just-completed
  * turn (`<sessionId>########<turn>` shape) so clients can suppress
  * stale events that race a fresh user prompt.
+ *
+ * `suggestions` is an additive, optional ranked list of clickable
+ * follow-up prompts the client may render under the answer. It is only
+ * populated when the session opted in via `ui.followupSuggestionCount > 1`;
+ * when present, `suggestion` may be empty (no ghost-text hint) while the
+ * list still carries chips. Older clients ignore this field.
  */
 export interface DaemonFollowupSuggestionData {
   sessionId: string;
   suggestion: string;
   promptId: string;
+  /** Admitted daemon turn ID for clients that display the ranked list. */
+  daemonPromptId?: string;
+  suggestions?: string[];
   [key: string]: unknown;
 }
 
@@ -3318,17 +3327,29 @@ export function isModLogData(value: unknown): value is DaemonModLogData {
 function isFollowupSuggestionData(
   value: unknown,
 ): value is DaemonFollowupSuggestionData {
-  // `suggestion` must be a non-empty string — the daemon filters
-  // rejected suggestions server-side and only emits when accepted,
-  // so an empty suggestion on the wire is protocol garbage. Reject
-  // it via the unrecognized counter rather than overwriting view
-  // state with an empty suggestion.
-  return (
-    isRecord(value) &&
-    isNonEmptyString(value['sessionId']) &&
-    isNonEmptyString(value['suggestion']) &&
-    isNonEmptyString(value['promptId'])
-  );
+  // `suggestion` may be empty only when the additive `suggestions` chip list
+  // is non-empty; an event with neither carries no hint and is protocol
+  // garbage. `suggestions`, when present, must be an array of non-empty
+  // strings; it is validated separately so a malformed chip list does not
+  // discard an otherwise valid ghost-text suggestion.
+  if (
+    !isRecord(value) ||
+    !isNonEmptyString(value['sessionId']) ||
+    typeof value['suggestion'] !== 'string' ||
+    !isNonEmptyString(value['promptId']) ||
+    (value['daemonPromptId'] !== undefined &&
+      !isNonEmptyString(value['daemonPromptId']))
+  ) {
+    return false;
+  }
+  const list = value['suggestions'];
+  if (list === undefined) {
+    return value['suggestion'].length > 0;
+  }
+  if (!Array.isArray(list) || !list.every((item) => isNonEmptyString(item))) {
+    return false;
+  }
+  return value['suggestion'].length > 0 || list.length > 0;
 }
 
 // Independent copy of the canonical set in acp-bridge bridgeOptions.ts;
