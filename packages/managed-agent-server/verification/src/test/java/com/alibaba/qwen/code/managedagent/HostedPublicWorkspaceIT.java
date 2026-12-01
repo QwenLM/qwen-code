@@ -833,6 +833,9 @@ class HostedPublicWorkspaceIT {
         approvals = true;
         pullQuestion = true;
         pullOutOfPool = true;
+        // Both Java instances dispatch Turns, and only a durable local Runtime can be prepared by the Broker that
+        // did not launch it; without it the other Broker's reconciliation stays UNKNOWN until its deadline.
+        durableClose = true;
         boot();
         register("workspace-0", "storage-0");
         var placements = spring.getBean(HarnessPlacementStore.class);
