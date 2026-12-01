@@ -60,7 +60,7 @@ const MAX_SESSIONS_PER_REFRESH = 100;
 // tool instructs the model to read); trimming accumulated history is a
 // lifecycle concern outside this scan.
 const MAX_STATUS_FILE_READS = 256;
-const MAX_DIRECTORY_ENTRIES = 128;
+const MAX_PROCESS_PROBES = 128;
 const MAX_STATUS_BYTES = 16 * 1024;
 
 const defaultInspector: ProcessInspector = (pid, procStart, pidNs) => {
@@ -280,7 +280,7 @@ async function probeSession(
       // the read cap (charged earlier, per sidecar opened) bounds them.
       // Cancelled records and failed records carrying a procStart still
       // probe: they can predate exit.
-      if (++probes > MAX_DIRECTORY_ENTRIES) {
+      if (++probes > MAX_PROCESS_PROBES) {
         return 'unknown';
       }
       const pidNs = sidecar?.['pidNs'];
