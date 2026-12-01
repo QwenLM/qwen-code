@@ -496,7 +496,7 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
   expect(daemon.configOptionRequests()[0]!.body).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persist: true,
+    persistIfUnset: true,
   });
 
   const done = sheet.locator('[data-web-shell-model-sheet-done]');
