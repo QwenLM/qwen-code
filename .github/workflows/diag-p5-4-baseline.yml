@@ -1,0 +1,57 @@
+name: diag-p5-4-baseline
+on:
+  push:
+    branches: [diag/p5-4-baseline]
+permissions:
+  contents: read
+jobs:
+  hosted:
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: [1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Start MySQL
+        run: |
+          docker run -d --name mysql --mount type=tmpfs,destination=/var/lib/mysql \
+            -e MYSQL_DATABASE=hosted_harness_test -e MYSQL_ROOT_PASSWORD=hosted-fixture -p 3306:3306 \
+            mysql:8.4.6 --innodb-use-native-aio=0 --skip-log-bin
+          for i in $(seq 1 90); do
+            docker exec mysql mysql -uroot -phosted-fixture -h127.0.0.1 -e 'SELECT VERSION()' 2>/dev/null && break
+            sleep 2
+          done
+      - name: Install, build and bundle CLI
+        run: |
+          corepack enable
+          corepack pnpm install --frozen-lockfile
+          test -f dist/cli.js
+      - name: Install SDK
+        run: mvn -B -ntp -f packages/sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true install
+      - name: Stalled and drained recovery on the P5.4 base
+        run: >-
+          mvn -B -ntp -f packages/managed-agent-server/pom.xml -Phosted-harness-mysql
+          -Dtest=NoUnitTests -Dsurefire.failIfNoSpecifiedTests=false
+          '-Dit.test=HostedPublicWorkspaceIT#recordsWhereRecoveryStops*'
+          -Dfailsafe.failIfNoSpecifiedTests=false -Dspotbugs.skip=true -Dcheckstyle.skip=true -Dqwen.p5.recovery=true
+          -Djunit.jupiter.tempdir.cleanup.mode.default=NEVER
+          -Dnode.executable="$(command -v node)" -Dqwen.cli.entry="${GITHUB_WORKSPACE}/dist/cli.js"
+          '-Dmysql.url=jdbc:mysql://127.0.0.1:3306/hosted_harness_test?allowPublicKeyRetrieval=true&useSSL=false'
+          -Dmysql.user=root -Dmysql.password=hosted-fixture verify
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p5-4-baseline-${{ matrix.attempt }}
+          path: |
+            packages/managed-agent-server/verification/target/failsafe-reports/
+            /tmp/junit*/*.log

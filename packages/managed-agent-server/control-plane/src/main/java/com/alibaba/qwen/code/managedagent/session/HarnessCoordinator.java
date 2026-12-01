@@ -1856,7 +1856,7 @@ public class HarnessCoordinator {
         LOG.warn("Managed Turn coordination will retry tenant={} session={}"
                         + " turn={} retry={} delayMs={} failure={}",
                 turn.tenantId(), turn.sessionId(), turn.turnId(),
-                current.retryCount() + 1, delay, failureLabel(error));
+                current.retryCount() + 1, delay, diagLabel(error));
         return true;
     }
 
@@ -1954,6 +1954,17 @@ public class HarnessCoordinator {
             }
         }
         return false;
+    }
+
+    // Throwaway P5.4 diagnostics: the status and code of each retried failure.
+    private static String diagLabel(RuntimeException error) {
+        if (error instanceof ManagedAgentException managed) {
+            return failureLabel(error) + " status=" + managed.getStatus() + " code=" + managed.getCode();
+        }
+        if (error instanceof HarnessHttpFailure http) {
+            return failureLabel(error) + " status=" + http.getStatusCode() + " code=" + http.getErrorCode();
+        }
+        return failureLabel(error) + " message=" + error.getMessage();
     }
 
     private static String failureLabel(RuntimeException error) {
