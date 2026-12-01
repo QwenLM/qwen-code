@@ -114,11 +114,12 @@ export const useThemeCommand = (
           keepOpen = true;
           return;
         }
-        const { effective, applied, pinnedBySystem } = applyThemeSetting(
-          loadedSettings,
-          scope,
-          themeName,
-        );
+        const {
+          effective,
+          applied,
+          pinnedBySystem,
+          scope: writtenScope,
+        } = applyThemeSetting(loadedSettings, scope, themeName);
         if (pinnedBySystem) {
           setThemeError(
             t(
@@ -137,11 +138,24 @@ export const useThemeCommand = (
           return;
         }
         setThemeError(null);
+        // An untrusted workspace can't hold the theme, so it went to User
+        // settings. Say so, since the picker showed the scope that was chosen.
+        if (writtenScope !== scope) {
+          addItem(
+            {
+              type: MessageType.INFO,
+              text: t('Theme set to {{themeName}} (user settings).', {
+                themeName,
+              }),
+            },
+            Date.now(),
+          );
+        }
       } finally {
         setIsThemeDialogOpen(keepOpen);
       }
     },
-    [applyTheme, loadedSettings, setThemeError, themeBeforeDialogOpen],
+    [addItem, applyTheme, loadedSettings, setThemeError, themeBeforeDialogOpen],
   );
 
   return {

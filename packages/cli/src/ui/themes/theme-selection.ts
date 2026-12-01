@@ -28,9 +28,11 @@ import { AUTO_THEME_NAME, themeManager } from './theme-manager.js';
  * scope's previous value is put back (or the key removed again if the scope
  * had none). A write that another scope overrides is kept as is.
  *
- * Returns the theme in effect, whether it could be activated, and the scope
- * that was written. The selection took effect only when `applied` is true
- * and `effective` equals `themeName`.
+ * Returns the theme in effect, whether the selection could be activated, and
+ * the scope that was written, which callers compare with the one they asked
+ * for to tell the user about a redirect. After a rollback `effective` is the
+ * theme in effect again and `applied` is false. The selection took effect
+ * only when `applied` is true and `effective` equals `themeName`.
  */
 export function applyThemeSetting(
   settings: LoadedSettings,
@@ -60,15 +62,21 @@ export function applyThemeSetting(
     return { effective: current, applied: false, scope: target };
   }
   const effective = activateMergedTheme(settings);
-  if (!effective.applied && effective.name === themeName) {
-    writeThemeSetting(settings, target, previous);
-    activateMergedTheme(settings);
+  if (effective.applied || effective.name !== themeName) {
+    return {
+      effective: effective.name,
+      applied: effective.applied,
+      scope: target,
+    };
   }
-  return {
-    effective: effective.name,
-    applied: effective.applied,
-    scope: target,
-  };
+  // The new value is in effect but can't be activated. If the previous value
+  // can't be written back either, the unusable value stays saved (startup
+  // reports it as a missing theme) and the active theme is left alone.
+  if (!writeThemeSetting(settings, target, previous)) {
+    return { effective: themeName, applied: false, scope: target };
+  }
+  const restored = activateMergedTheme(settings);
+  return { effective: restored.name, applied: false, scope: target };
 }
 
 /** System settings merge last, so a theme set there can't be overridden. */

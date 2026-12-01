@@ -11,6 +11,11 @@
  * unchanged across locales.
  */
 export const MUST_TRANSLATE_KEYS = [
+  'Unknown theme "{{value}}". Choose one of: {{themes}}.',
+  'The theme is set in system settings, so /theme cannot change it.',
+  'Theme "{{themeName}}" could not be applied.',
+  'Theme set to {{themeName}} (project settings).',
+  'Theme set to {{themeName}} (user settings).',
   'Instruction files',
   'Auto memory',
   'View or change the language setting',

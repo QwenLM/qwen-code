@@ -703,6 +703,8 @@ function persistScopeToSettingScope(
 /** Parity of useThemeCommand's handleThemeSelect (cancel = undefined). */
 export interface ThemeSelectionResult {
   applied?: string;
+  /** Set when the theme was saved somewhere other than the chosen scope. */
+  notice?: string;
   error?: string;
 }
 
@@ -728,11 +730,12 @@ export function applyThemeSelection(
       }),
     };
   }
-  const { effective, applied, pinnedBySystem } = applyThemeSetting(
-    settings,
-    scope,
-    themeName,
-  );
+  const {
+    effective,
+    applied,
+    pinnedBySystem,
+    scope: writtenScope,
+  } = applyThemeSetting(settings, scope, themeName);
   applyOpenTuiTheme(getActiveOpenTuiTheme());
   if (pinnedBySystem) {
     return {
@@ -744,6 +747,13 @@ export function applyThemeSelection(
   if (!applied || effective !== themeName) {
     return {
       error: t('Theme "{{themeName}}" could not be applied.', { themeName }),
+    };
+  }
+  // An untrusted workspace can't hold the theme, so it went to User settings.
+  if (writtenScope !== scope) {
+    return {
+      applied: themeName,
+      notice: t('Theme set to {{themeName}} (user settings).', { themeName }),
     };
   }
   return { applied: themeName };

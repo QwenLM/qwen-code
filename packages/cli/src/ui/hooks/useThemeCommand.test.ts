@@ -153,25 +153,56 @@ describe('useThemeCommand', () => {
       user: Settings = {},
       workspace: Settings = {},
       system: Settings = {},
+      isTrusted = true,
     ) {
       return new LoadedSettings(
         file('system', system),
         file('system-defaults'),
         file('user', user),
         file('workspace', workspace),
-        true,
+        isTrusted,
         new Set(),
       );
     }
 
     function openPicker(settings: LoadedSettings) {
       const setThemeError = vi.fn<(error: string | null) => void>();
+      const addItem = vi.fn();
       const hook = renderHook(() =>
-        useThemeCommand(settings, setThemeError, vi.fn(), null),
+        useThemeCommand(settings, setThemeError, addItem, null),
       );
       act(() => hook.result.current.openThemeDialog());
-      return { result: hook.result, setThemeError };
+      return { result: hook.result, setThemeError, addItem };
     }
+
+    it('says so when an untrusted workspace pick is saved to user settings', () => {
+      const settings = makeSettings({}, {}, {}, false);
+      const { result, addItem } = openPicker(settings);
+
+      act(() =>
+        result.current.handleThemeSelect('Dracula', SettingScope.Workspace),
+      );
+
+      expect(result.current.isThemeDialogOpen).toBe(false);
+      expect(settings.user.settings.ui?.theme).toBe('Dracula');
+      expect(addItem).toHaveBeenCalledWith(
+        {
+          type: MessageType.INFO,
+          text: 'Theme set to Dracula (user settings).',
+        },
+        expect.any(Number),
+      );
+    });
+
+    it('adds no notice when the pick is saved where it was asked', () => {
+      const settings = makeSettings();
+      const { result, addItem } = openPicker(settings);
+
+      act(() => result.current.handleThemeSelect('Dracula', SettingScope.User));
+
+      expect(result.current.isThemeDialogOpen).toBe(false);
+      expect(addItem).not.toHaveBeenCalled();
+    });
 
     it('treats a pick that another scope overrides as a failed selection', () => {
       const settings = makeSettings({}, { ui: { theme: 'Dracula' } });
