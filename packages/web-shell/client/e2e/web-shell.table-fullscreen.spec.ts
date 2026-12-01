@@ -1,4 +1,10 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type TestInfo,
+} from '@playwright/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -31,6 +37,23 @@ const fixture = [
       `| Item ${String(index + 1).padStart(2, '0')} | ${index % 2 ? 'Beta' : 'Alpha'} | ${80 - index} | A detailed description for item ${index + 1} that is longer than sixty characters to exercise the cell detail dialog. | Owner ${index % 4} | Region ${index % 5} | Active | Notes ${index} | 2026-10-07 | REF-${index} |`,
   ),
 ].join('\n');
+
+const tooltipFixture = [
+  '## Fullscreen table acceptance',
+  '',
+  '| Team | Detailed project label with an intentionally wide header |',
+  '| --- | --- |',
+  ...Array.from(
+    { length: 8 },
+    (_, index) =>
+      `| Team ${index + 1} ${'Additional project ownership and deployment details. '.repeat(3)} | Project ${index + 1} |`,
+  ),
+].join('\n');
+
+async function clickAtCenter(page: Page, control: Locator) {
+  const box = (await control.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
 
 async function openFixture(
   page: Page,
@@ -117,10 +140,40 @@ test.describe('enhanced table fullscreen', () => {
 
     const sort = page.getByRole('button', { name: /^Sort by Description/ });
     await expect(sort).toHaveAttribute('data-sort-direction', 'none');
-    const box = (await sort.boundingBox())!;
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await clickAtCenter(page, sort);
     await expect(sort).toHaveAttribute('data-sort-direction', 'asc');
   });
+
+  for (const { action, target, control } of [
+    {
+      action: 'the density menu',
+      target: '[data-overflow-tooltip="header"][data-column-index="1"]',
+      control: /^Table density$/,
+    },
+    {
+      action: 'row details',
+      target: '[data-row-index="2"] [data-overflow-tooltip="cell"]',
+      control: /details for row 2$/,
+    },
+  ]) {
+    test(`keeps ${action} clickable while a nearby tooltip is open @smoke`, async ({
+      page,
+    }, testInfo) => {
+      await openFixture(page, testInfo, {
+        width: 1000,
+        markdown: tooltipFixture,
+      });
+      const button = page.getByRole('button', { name: control });
+      await expect(button).toHaveAttribute('aria-expanded', 'false');
+      await page.locator(target).hover();
+      await expect(
+        page.locator('[data-overflow-tooltip-content]'),
+      ).toBeInViewport();
+
+      await clickAtCenter(page, button);
+      await expect(button).toHaveAttribute('aria-expanded', 'true');
+    });
+  }
 
   test('fills the viewport, scrolls both axes, and restores inline focus and position', async ({
     page,

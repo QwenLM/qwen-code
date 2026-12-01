@@ -3854,6 +3854,48 @@ describe('EnhancedMarkdownTable', () => {
     expect(writeText).toHaveBeenCalledWith(['Alpha\t10', 'Beta\t2'].join('\n'));
   });
 
+  it('ignores collapsed row details during touch selection', () => {
+    const writeText = mockClipboard();
+    const container = renderTableContent([
+      <thead key="head">
+        <tr>
+          <th>Note</th>
+        </tr>
+      </thead>,
+      <tbody key="body">
+        <tr>
+          <td>Alpha</td>
+        </tr>
+        <tr>
+          <td>
+            This detail text is long enough to show a collapsed row value with a
+            tooltip.
+          </td>
+        </tr>
+      </tbody>,
+    ]);
+    click(button(container, 'View details for row 2'));
+    const detail = container.querySelector(
+      '[data-overflow-tooltip="detail-value"]',
+    );
+    expect(detail).not.toBeNull();
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: vi.fn(() => detail),
+    });
+
+    const from = dataCell(container, 0, 0);
+    act(() => {
+      from.dispatchEvent(
+        touchEvent('touchstart', [{ clientX: 1, clientY: 1 }]),
+      );
+      from.dispatchEvent(touchEvent('touchmove', [{ clientX: 2, clientY: 2 }]));
+      from.dispatchEvent(touchEvent('touchend', []));
+    });
+    click(textButton(container, 'Copy text'));
+    expect(writeText).toHaveBeenCalledWith('Alpha');
+  });
+
   it('resets filter menu draft state when switching columns', async () => {
     const container = renderWideTable();
 
@@ -4249,6 +4291,86 @@ describe('EnhancedMarkdownTable', () => {
         );
       });
     }
+
+    function renderOverflowingCell() {
+      const container = renderTableContent([
+        <thead key="head">
+          <tr>
+            <th>Note</th>
+          </tr>
+        </thead>,
+        <tbody key="body">
+          <tr>
+            <td>
+              Zulu is long enough to wrap beyond the visible text area of a
+              collapsed table cell.
+            </td>
+          </tr>
+          <tr>
+            <td>Alpha</td>
+          </tr>
+        </tbody>,
+      ]);
+      const cell = container.querySelector<HTMLElement>(
+        '[data-overflow-tooltip="cell"]',
+      )!;
+      setVerticalOverflow(cell, true);
+      return { container, cell };
+    }
+
+    it('waits for a sustained hover and closes on ordinary pointer leave', () => {
+      vi.useFakeTimers();
+      const { container, cell } = renderOverflowingCell();
+      const tooltip = () =>
+        container.querySelector('[data-overflow-tooltip-content]');
+
+      hoverTarget(cell, 299);
+      expect(tooltip()).toBeNull();
+      leaveTarget(cell);
+      act(() => vi.advanceTimersByTime(1));
+      expect(tooltip()).toBeNull();
+
+      hoverTarget(cell);
+      expect(tooltip()).not.toBeNull();
+      leaveTarget(cell);
+      act(() => vi.advanceTimersByTime(150));
+      expect(tooltip()).toBeNull();
+    });
+
+    it('closes the tooltip when sorting without moving the pointer', () => {
+      vi.useFakeTimers();
+      const { container, cell } = renderOverflowingCell();
+      const tooltip = () =>
+        container.querySelector('[data-overflow-tooltip-content]');
+
+      hoverTarget(cell);
+      expect(tooltip()).not.toBeNull();
+      click(button(container, 'Sort by Note'));
+      expect(dataCell(container, 0, 0).textContent).toBe('Alpha');
+      expect(tooltip()).toBeNull();
+    });
+
+    it.each(['pointercancel', 'blur'])(
+      'closes after %s interrupts a tooltip press',
+      (eventType) => {
+        vi.useFakeTimers();
+        const { container, cell } = renderOverflowingCell();
+        hoverTarget(cell);
+        const body = container.querySelector<HTMLElement>(
+          '[data-overflow-tooltip-content]',
+        )!;
+        leaveTarget(cell, body);
+        act(() => {
+          body.dispatchEvent(new MouseEvent('pointerover', { bubbles: true }));
+          body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+          window.dispatchEvent(new Event(eventType));
+          vi.advanceTimersByTime(150);
+        });
+        expect(
+          container.querySelector('[data-overflow-tooltip-content]'),
+        ).toBeNull();
+      },
+    );
 
     it('renders zero tooltip DOM nodes or native titles while idle', () => {
       const longText =

@@ -22,6 +22,7 @@ import {
   type RefObject,
   type TouchEvent as ReactTouchEvent,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { useI18n } from '../../i18n';
 import { useInteractionBlocker } from '../../interactionBlockContext';
 import { useWebShellPortalRoot } from '../../portalRoot';
@@ -220,6 +221,7 @@ const OVERFLOW_TOOLTIP_OPEN_DELAY_MS = 300;
 const OVERFLOW_TOOLTIP_CLOSE_DELAY_MS = 150;
 const OVERFLOW_TOOLTIP_TOLERANCE_PX = 1;
 const OVERFLOW_TOOLTIP_COLLISION_PADDING_PX = 12;
+const TABLE_DATA_CELL_SELECTOR = 'td[data-row-index][data-column-index]';
 
 function autoScrollStep(distanceIntoEdge: number): number {
   const ratio = Math.min(
@@ -1651,15 +1653,16 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
             ? Math.min(targetRect.bottom, scrollerRect.bottom)
             : targetRect.bottom;
 
-          let collisionPaddingTop = OVERFLOW_TOOLTIP_COLLISION_PADDING_PX;
-          if (targetElement.dataset.overflowTooltip !== 'header') {
-            // The header cells stay sticky while the thead scrolls away.
-            const headerBottom =
-              scroller?.querySelector('thead th')?.getBoundingClientRect()
-                .bottom ?? 0;
-            const viewportTop = window.visualViewport?.offsetTop ?? 0;
-            collisionPaddingTop += Math.max(0, headerBottom - viewportTop);
-          }
+          // The scroller starts below the toolbar. Its header cells are sticky.
+          const boundaryTop =
+            targetElement.dataset.overflowTooltip === 'header'
+              ? scrollerRect?.top
+              : scroller?.querySelector('thead th')?.getBoundingClientRect()
+                  .bottom;
+          const viewportTop = window.visualViewport?.offsetTop ?? 0;
+          const collisionPaddingTop =
+            OVERFLOW_TOOLTIP_COLLISION_PADDING_PX +
+            Math.max(0, (boundaryTop ?? 0) - viewportTop);
 
           clearCloseTimer();
           pointerInTooltipRef.current = false;
@@ -1800,18 +1803,36 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
           pointerInTooltipRef.current = false;
           scheduleClose();
         };
+        const handleInterruptedPress = () => {
+          if (!pointerDownInTooltipRef.current) return;
+          pointerDownInTooltipRef.current = false;
+          pointerInTooltipRef.current = false;
+          scheduleClose();
+        };
+        const handleVisibilityChange = () => {
+          if (document.hidden) handleInterruptedPress();
+        };
         scroller?.addEventListener('scroll', handleScroll, { passive: true });
         document.addEventListener('selectionchange', handleSelectionChange);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
         window.addEventListener('resize', handleResize);
         window.addEventListener('pointerup', handleWindowPointerUp);
+        window.addEventListener('pointercancel', handleInterruptedPress);
+        window.addEventListener('blur', handleInterruptedPress);
         return () => {
           scroller?.removeEventListener('scroll', handleScroll);
           document.removeEventListener(
             'selectionchange',
             handleSelectionChange,
           );
+          document.removeEventListener(
+            'visibilitychange',
+            handleVisibilityChange,
+          );
           window.removeEventListener('resize', handleResize);
           window.removeEventListener('pointerup', handleWindowPointerUp);
+          window.removeEventListener('pointercancel', handleInterruptedPress);
+          window.removeEventListener('blur', handleInterruptedPress);
         };
       }, [active, closeImmediately, scheduleClose, scrollerRef]);
 
@@ -1849,6 +1870,26 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
               onPointerEnter={() => {
                 pointerInTooltipRef.current = true;
                 clearCloseTimer();
+              }}
+              onPointerMove={(event) => {
+                const shell = shellRef.current;
+                if (
+                  !shell ||
+                  pointerDownInTooltipRef.current ||
+                  isInteractiveSelectionTarget(event.target)
+                ) {
+                  return;
+                }
+                const root = shell.getRootNode();
+                const hitTestRoot =
+                  root instanceof ShadowRoot ? root : shell.ownerDocument;
+                const tableTarget = hitTestRoot
+                  .elementsFromPoint?.(event.clientX, event.clientY)
+                  .find((element) => shell.contains(element));
+                if (tableTarget && isInteractiveSelectionTarget(tableTarget)) {
+                  // Let the browser hit the control on the next pointerdown.
+                  flushSync(closeImmediately);
+                }
               }}
               onPointerLeave={() => {
                 pointerInTooltipRef.current = false;
@@ -2259,7 +2300,7 @@ export function EnhancedTable({
       const headerHeight =
         scroller.querySelector('thead')?.getBoundingClientRect().height ?? 0;
       const firstCell = scroller.querySelector<HTMLTableCellElement>(
-        'tbody [data-row-index][data-column-index]',
+        `tbody ${TABLE_DATA_CELL_SELECTOR}`,
       );
       if (!firstCell) return null;
       const cells =
@@ -2290,7 +2331,7 @@ export function EnhancedTable({
       const hitTestRoot = root instanceof ShadowRoot ? root : document;
       const cell = hitTestRoot
         .elementFromPoint?.(x, y)
-        ?.closest<HTMLTableCellElement>('[data-row-index][data-column-index]');
+        ?.closest<HTMLTableCellElement>(TABLE_DATA_CELL_SELECTOR);
       if (!cell || !scroller.contains(cell)) return null;
       return {
         rowIndex: Number(cell.dataset.rowIndex),
@@ -3145,7 +3186,7 @@ export function EnhancedTable({
     const hitTestRoot = root instanceof ShadowRoot ? root : document;
     const element = hitTestRoot.elementFromPoint(touch.clientX, touch.clientY);
     const cell = element?.closest<HTMLTableCellElement>(
-      '[data-row-index][data-column-index]',
+      TABLE_DATA_CELL_SELECTOR,
     );
     if (!cell || !shell?.contains(cell)) return null;
     const rowIndex = Number(cell.dataset.rowIndex);
@@ -3975,7 +4016,7 @@ export function EnhancedTable({
           columnContextMenu !== null ||
           cellDialog !== null
         }
-        resetKey={`${longTextExpanded ? 1 : 0}:${fullscreen ? 1 : 0}:${detailRowKey ?? ''}:${visibleRows.length}`}
+        resetKey={`${longTextExpanded ? 1 : 0}:${fullscreen ? 1 : 0}:${detailRowKey ?? ''}:${visibleRows.length}:${sort?.columnIndex ?? ''}:${sort?.direction ?? ''}`}
       />
       {freezeFirstColumn && frozenColumnShadowLeft !== null && (
         <div
