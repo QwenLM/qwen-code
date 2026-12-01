@@ -43,12 +43,12 @@ Phase 3B 将上述既有组件接成一条 fail-closed 的本地一键工作流�
 ### 3.2 `scripts/verify-pr-vm-host.mjs` 中的 `discoverLocalVmDefaults()`
 
 - 按严格优先级探测本地 VM 二进制：
-  - 环境变量覆盖（`QWEN_VERIFY_FIRECRACKER_BIN`、`QWEN_VERIFY_JAILER_BIN`、`QWEN_VERIFY_VFKIT_BIN`）→ `PATH` → 标准常规文件安装目录（Linux：`/usr/local/bin`、`/opt/qwen-verify/bin`；macOS：`/opt/homebrew/bin`、`/usr/local/bin`）。
+  - 环境变量覆盖（`QWEN_VERIFY_FIRECRACKER_BIN`、`QWEN_VERIFY_JAILER_BIN`、`QWEN_VERIFY_VFKIT_BIN`）→ `PATH` → 标准常规文件安装目录（Linux：`/usr/local/bin`、`/opt/qwen-verify/bin`；macOS：`/opt/homebrew/bin`、`/usr/local/bin`）。在 macOS 上，`discoverLocalVmDefaults()` 与 `probeHostCapabilities()` 会将自动发现的标准 Homebrew 包装符号链接（`/opt/homebrew/bin/vfkit` 或 `/usr/local/bin/vfkit`）安全解析到对应 `Cellar/vfkit/` 内的同名常规可执行文件；所有显式符号链接参数及其他符号链接仍继续 fail-closed 拒绝。
 - 推导 Linux 非 root VMM UID/GID：
   - 优先读取 `QWEN_VERIFY_VMM_UID` / `QWEN_VERIFY_VMM_GID`（正整数校验）。
   - `vmmUid` 默认 `65534`；`vmmGid` 在未显式指定时用 `lstatSync` 检查 `/dev/kvm`，当属组 ID 非 0 且具备组读写权限（`0o060`，如 Debian/Ubuntu 的 `kvm` 组 `104`）时自动采用该属组 ID，否则回退 `65534`。
 - 依次在 `QWEN_VERIFY_VM_ASSETS_DIR`、`~/.local/share/qwen-verify/vm`、`/var/lib/qwen-verify/vm` 中查找 golden 资产（可通过 `QWEN_VERIFY_VM_KERNEL`、`QWEN_VERIFY_VM_ROOTFS`、`QWEN_VERIFY_VM_INITRAMFS`、`QWEN_VERIFY_VM_MANIFEST` 单独覆盖）：
-  - Kernel 文件名：`golden-vmlinuz`、`golden-vmlinuz-virt`。
+  - Kernel 文件名：`golden-vmlinuz`、`golden-vmlinuz-virt`、`golden-Image`。
   - Rootfs 文件名：`golden-node22.ext4`、`golden-rootfs.ext4`。
   - 可选清单 JSON（`<rootfs-stem>.manifest.json` 或 `golden-manifest.json`）：若可读且包含合法 64 位十六进制 `imageSha256`，自动填充 `expectedRootfsSha256`。
 

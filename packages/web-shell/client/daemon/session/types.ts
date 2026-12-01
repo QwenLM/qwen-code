@@ -69,6 +69,7 @@ import type {
   PromptContentBlock,
   PromptResult,
   ReasoningSelection,
+  ReasoningSelectionOptions,
   SessionMetadataResult,
   SetModelResult,
 } from '@qwen-code/sdk/daemon';
@@ -641,7 +642,7 @@ export interface DaemonSessionActions {
   setWorkflowMode(requested: boolean): Promise<void>;
   setReasoningEffort(
     value: ReasoningSelection,
-    opts?: { persist?: boolean },
+    opts?: ReasoningSelectionOptions,
   ): Promise<void>;
   setApprovalMode(
     mode: DaemonApprovalMode,
