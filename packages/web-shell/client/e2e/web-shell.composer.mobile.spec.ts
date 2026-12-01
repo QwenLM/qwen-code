@@ -20,8 +20,11 @@ import {
   assistantTextEvent,
   createWebShellDaemonScenario,
   installMockDaemon,
+  permissionRequestEvent,
   replayCompleteEvent,
+  toolCallEvent,
   turnCompleteEvent,
+  userTextEvent,
   type DaemonRequestRecord,
   type MockDaemonController,
   type WebShellDaemonScenario,
@@ -496,7 +499,7 @@ test('model sheet rows and search field stay touch-sized, including on a tablet 
   expect(daemon.configOptionRequests()[0]!.body).toEqual({
     configId: 'reasoning_effort',
     value: 'none',
-    persist: true,
+    persistIfUnset: true,
   });
 
   const done = sheet.locator('[data-web-shell-model-sheet-done]');
@@ -1334,9 +1337,8 @@ test('keeps the textarea scrollable once content exceeds the height cap', async 
 test('slash commands typed as text still execute as commands', async ({
   page,
 }, testInfo) => {
-  // The textarea backend has no slash completion menu, but commands are
-  // interpreted from the submitted text at the App layer, so typing them
-  // out still works.
+  // Typing out a slash command and tapping send executes it at the App layer
+  // and dismisses the completion menu.
   const scenario = createWebShellDaemonScenario();
   const daemon = await installScenario(page, scenario, testInfo);
 
@@ -1344,11 +1346,94 @@ test('slash commands typed as text still execute as commands', async ({
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await textarea.tap();
   await page.keyboard.type('/help');
+  await expect(page.locator('[data-web-shell-slash-menu]')).toBeVisible();
   await page.locator('[data-web-shell-composer-submit]').tap();
 
+  await expect(page.locator('[data-web-shell-slash-menu]')).toBeHidden();
   await expect(page.getByRole('dialog', { name: 'Help' })).toBeVisible();
   expect(daemon.promptRequests()).toHaveLength(0);
   await expect(textarea).toHaveValue('');
+});
+
+test('typing / in the touch composer opens the slash menu and selects a skill @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    supportedCommands: {
+      availableCommands: [
+        {
+          name: 'verify-pr',
+          description: 'Verify a pull request end to end',
+          input: { hint: '<pr>' },
+          _meta: { source: 'skill' },
+        },
+        {
+          name: 'review',
+          description: 'Review changed code',
+          _meta: { source: 'skill' },
+        },
+      ],
+      availableSkills: ['verify-pr', 'review'],
+    },
+    skills: {
+      skills: [
+        {
+          kind: 'skill',
+          name: 'verify-pr',
+          description: 'Verify a pull request end to end',
+          argumentHint: '<pr>',
+          level: 'project',
+          status: 'ok',
+          modelInvocable: true,
+        },
+        {
+          kind: 'skill',
+          name: 'review',
+          description: 'Review changed code',
+          level: 'bundled',
+          status: 'ok',
+          modelInvocable: true,
+        },
+      ],
+    },
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+
+  await gotoSession(page, scenario, daemon);
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await textarea.tap();
+  await page.keyboard.type('/');
+
+  const menu = page.locator(
+    '[data-web-shell-slash-menu][data-web-shell-mobile-slash-menu]',
+  );
+  await expect(menu).toBeVisible();
+  const verifyOption = menu.getByRole('option', { name: /\/verify-pr/ });
+  const reviewOption = menu.getByRole('option', { name: /\/review/ });
+  await expect(verifyOption).toBeVisible();
+  await expect(reviewOption).toBeVisible();
+
+  const composerBox = await page
+    .locator('[data-composer]')
+    .first()
+    .boundingBox();
+  const menuBox = await menu.boundingBox();
+  expect(composerBox).not.toBeNull();
+  expect(menuBox).not.toBeNull();
+  const viewportWidth = page.viewportSize()!.width;
+  expect(menuBox!.x).toBeGreaterThanOrEqual(0);
+  expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(viewportWidth + 1);
+  expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(composerBox!.y + 2);
+
+  await page.keyboard.type('ver');
+  await expect(verifyOption).toBeVisible();
+  await expect(reviewOption).toHaveCount(0);
+
+  await verifyOption.tap();
+  await expect(menu).toBeHidden();
+  await expect(textarea).toHaveValue('/verify-pr ');
+  await expect(textarea).toBeFocused();
+  expect(daemon.promptRequests()).toHaveLength(0);
 });
 
 test('?composer=codemirror escape hatch forces the CodeMirror path', async ({
@@ -1369,8 +1454,15 @@ test('?composer=codemirror escape hatch forces the CodeMirror path', async ({
   await expect(page.locator(COMPOSER_TEXTAREA)).toHaveCount(0);
 });
 
-for (const width of [390, 240]) {
-  test(`editing row keeps 44px touch targets and fits the viewport at ${width}px @smoke`, async ({
+// The compact tier flex-shares the row down to a 24px floor at 240px and
+// grows past 34px from 320px up; the regular tier keeps 34px keys.
+function minEditingKeyWidth(viewportWidth: number): number {
+  if (viewportWidth <= 240) return 24;
+  return viewportWidth >= 320 ? 34 : 26;
+}
+
+for (const width of [390, 320, 310, 240]) {
+  test(`editing row keeps all 7 editing keys on one row at ${width}px @smoke`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -1382,30 +1474,46 @@ for (const width of [390, 240]) {
     const buttons = page
       .locator('[data-web-shell-mobile-editing-actions]')
       .getByRole('button');
-    // Pin the controls this scenario must render before measuring them, so a
-    // dropped button fails the test instead of shrinking the iterated set.
-    // (Hide keyboard is visible only while focused, while its reserved slot is
-    // always present; fill does focus it. The standalone dev host always opts
-    // into the Add entry, so the no-Add contextual buttons — Input history and
-    // the Shell toggle — never render here and this loop does not measure them.)
     await expect(
       page.getByRole('button', { name: 'Expand editor', exact: true }),
     ).toHaveCount(1);
     await expect(
       page.getByRole('button', { name: 'Hide keyboard', exact: true }),
     ).toHaveCount(1);
-    expect(await buttons.count()).toBeGreaterThan(0);
-    for (const button of await buttons.all()) {
-      const bounds = await button.boundingBox();
+    expect(await buttons.count()).toBe(7);
+    const row = page.locator('[data-web-shell-mobile-editing-actions]');
+    const rowBox = (await row.boundingBox())!;
+    const boxes = await Promise.all(
+      (await buttons.all()).map((button) => button.boundingBox()),
+    );
+    const firstY = boxes[0]!.y;
+    for (const bounds of boxes) {
       expect(bounds).not.toBeNull();
-      expect(bounds!.width).toBeGreaterThanOrEqual(44);
-      expect(bounds!.height).toBeGreaterThanOrEqual(44);
-      expect(bounds!.x).toBeGreaterThanOrEqual(0);
-      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
+      expect(bounds!.width).toBeGreaterThanOrEqual(minEditingKeyWidth(width));
+      expect(bounds!.height).toBeGreaterThanOrEqual(34);
+      expect(Math.abs(bounds!.y - firstY)).toBeLessThanOrEqual(1);
+      expect(bounds!.x).toBeGreaterThanOrEqual(rowBox.x - 1);
+      // Containment in the row, not just the viewport: a key that spills past
+      // the composer box is still inside a 240px page.
+      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(
+        rowBox.x + rowBox.width + 1,
+      );
     }
+    expect(
+      await row.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(1);
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBe(width);
+
+    // Input history is one tap from the editing row, without the Add drawer.
+    await page.locator('[data-web-shell-mobile-history]').tap();
+    await expect(
+      page.locator('[data-web-shell-composer-history-search]'),
+    ).toBeVisible();
+    await expect(page.locator('[data-web-shell-mobile-add-menu]')).toHaveCount(
+      0,
+    );
   });
 }
 
@@ -1448,6 +1556,101 @@ test('mobile editing preserves draft, selection and keyboard dismissal @smoke', 
   await expect(textarea).not.toBeFocused();
   await expect(textarea).toHaveValue('edited 😀\nsecond line');
   expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+test('expanded editor dialog stays above the software keyboard @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const daemon = await installScenario(page, scenario, testInfo);
+  await installTestSoftwareKeyboard(page);
+  await gotoSession(page, scenario, daemon);
+  await page.locator(COMPOSER_TEXTAREA).fill('keyboard clearance draft');
+  await page.getByRole('button', { name: 'Expand editor' }).tap();
+  const dialog = page.locator('[data-web-shell-expanded-editor]');
+  await expect(dialog).toBeVisible();
+  // Opening the dialog blurs the composer textarea, which the harness treats
+  // as keyboard dismissal; raise the keyboard only once the dialog is up.
+  await setTestSoftwareKeyboard(page, true);
+  // The portal variable sync is rAF-debounced and the dialog animates open,
+  // so poll the geometry rather than sampling once.
+  await expect
+    .poll(async () => {
+      const box = await dialog.boundingBox();
+      return box ? box.y + box.height : Number.POSITIVE_INFINITY;
+    })
+    .toBeLessThanOrEqual(TEST_KEYBOARD_TOP);
+  const box = (await dialog.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  const expanded = dialog.getByRole('textbox');
+  const textBox = (await expanded.boundingBox())!;
+  const center = {
+    x: textBox.x + textBox.width / 2,
+    y: textBox.y + textBox.height / 2,
+  };
+  expect(
+    await page.evaluate(({ x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      const target = document.querySelector(
+        '[data-web-shell-expanded-editor] textarea',
+      );
+      return hit instanceof Node && target?.contains(hit);
+    }, center),
+  ).toBe(true);
+  await page.touchscreen.tap(center.x, center.y);
+  await expect(expanded).toBeFocused();
+  // The state the fix exists for: the expanded textarea itself holds focus
+  // while the keyboard is up. Measure both boxes, not just the container.
+  const focusedDialogBox = (await dialog.boundingBox())!;
+  const focusedTextBox = (await expanded.boundingBox())!;
+  console.log(
+    `[focused-keyboard-geometry] ${JSON.stringify({
+      viewport: await page.evaluate(() => window.innerHeight),
+      keyboardTop: TEST_KEYBOARD_TOP,
+      dialog: focusedDialogBox,
+      textarea: focusedTextBox,
+    })}`,
+  );
+  expect(focusedDialogBox.y).toBeGreaterThanOrEqual(0);
+  expect(focusedDialogBox.y + focusedDialogBox.height).toBeLessThanOrEqual(
+    TEST_KEYBOARD_TOP,
+  );
+  expect(focusedTextBox.y).toBeGreaterThanOrEqual(focusedDialogBox.y);
+  expect(focusedTextBox.y + focusedTextBox.height).toBeLessThanOrEqual(
+    TEST_KEYBOARD_TOP,
+  );
+});
+
+test('expanded editor dialog re-centers when the keyboard closes @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const daemon = await installScenario(page, scenario, testInfo);
+  await installTestSoftwareKeyboard(page);
+  await gotoSession(page, scenario, daemon);
+  await page.getByRole('button', { name: 'Expand editor' }).tap();
+  const dialog = page.locator('[data-web-shell-expanded-editor]');
+  await expect(dialog).toBeVisible();
+  await setTestSoftwareKeyboard(page, true);
+  await expect
+    .poll(async () => {
+      const box = await dialog.boundingBox();
+      return box ? box.y + box.height : Number.POSITIVE_INFINITY;
+    })
+    .toBeLessThanOrEqual(TEST_KEYBOARD_TOP);
+  const occludedBox = (await dialog.boundingBox())!;
+  await setTestSoftwareKeyboard(page, false);
+  const viewportHeight = await page.evaluate(() => window.innerHeight);
+  await expect
+    .poll(async () => {
+      const box = await dialog.boundingBox();
+      return box
+        ? Math.abs(box.y + box.height / 2 - viewportHeight / 2)
+        : Number.POSITIVE_INFINITY;
+    })
+    .toBeLessThanOrEqual(2);
+  const box = (await dialog.boundingBox())!;
+  expect(box.height).toBeGreaterThan(occludedBox.height);
 });
 
 test('expanded mobile editing retains attachment paste and selection exemptions @smoke', async ({
@@ -1528,7 +1731,10 @@ test('mobile drawer inserts commands without replacing or submitting the draft @
   await expect(textarea).toHaveValue('/goal keep my instructions');
   expect(daemon.promptRequests()).toHaveLength(0);
   await page.getByRole('button', { name: 'Add to message' }).tap();
-  await page.getByRole('button', { name: 'Input history', exact: true }).tap();
+  await page
+    .locator('[data-web-shell-mobile-add-menu]')
+    .getByRole('button', { name: 'Input history', exact: true })
+    .tap();
   await expect(
     page.locator('[data-web-shell-composer-history-search]'),
   ).toBeVisible();
@@ -1585,7 +1791,10 @@ test('mobile history search stays reachable above a soft keyboard @smoke', async
   await pasteFiles(textarea, ['first.png', 'notes-one.txt', 'notes-two.txt']);
   await textarea.fill('working draft');
   await page.getByRole('button', { name: 'Add to message' }).tap();
-  await page.getByRole('button', { name: 'Input history', exact: true }).tap();
+  await page
+    .locator('[data-web-shell-mobile-add-menu]')
+    .getByRole('button', { name: 'Input history', exact: true })
+    .tap();
   const search = page.locator('[data-web-shell-composer-history-search]');
   await expect(search).toBeFocused();
   const close = page
@@ -1643,6 +1852,14 @@ test('mobile context icon is centered in a compact toolbar target @smoke', async
   const icon = (await context.locator('svg').boundingBox())!;
   expect(button.width).toBe(44);
   expect(button.height).toBe(44);
+  for (const selector of [
+    '[data-web-shell-model-button]',
+    '[data-web-shell-mode-button]',
+  ]) {
+    const target = (await page.locator(selector).boundingBox())!;
+    expect(target.width).toBeGreaterThanOrEqual(44);
+    expect(target.height).toBeGreaterThanOrEqual(44);
+  }
   expect(
     Math.abs(icon.x + icon.width / 2 - button.x - button.width / 2),
   ).toBeLessThanOrEqual(1);
@@ -1678,32 +1895,144 @@ test('mobile context icon is centered in a compact toolbar target @smoke', async
     .toBe(true);
 });
 
-test('mobile workspace controls share the editing row without overlapping @smoke', async ({
+async function expectInlineEditingKeysUsable(
+  actions: Locator,
+  editingKeys: Locator,
+  viewportWidth: number,
+) {
+  const buttons = await editingKeys.locator('button').all();
+  expect(buttons).toHaveLength(7);
+  const actionsBox = (await actions.boundingBox())!;
+  const minKeyWidth = minEditingKeyWidth(viewportWidth);
+  const boxes = await Promise.all(
+    buttons.map((button) => button.boundingBox()),
+  );
+  const firstKeyY = boxes[0]!.y;
+  for (let index = 0; index < buttons.length; index++) {
+    const box = boxes[index]!;
+    expect(box).not.toBeNull();
+    expect(Math.abs(box.y - firstKeyY)).toBeLessThanOrEqual(1);
+    expect(box.width).toBeGreaterThanOrEqual(minKeyWidth);
+    expect(box.height).toBeGreaterThanOrEqual(34);
+    expect(box.x).toBeGreaterThanOrEqual(actionsBox.x - 1);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewportWidth);
+    if (index > 0) {
+      const previous = boxes[index - 1]!;
+      expect(box.x).toBeGreaterThanOrEqual(previous.x + previous.width - 0.5);
+    }
+    const visible = await buttons[index]!.evaluate(
+      (element) => getComputedStyle(element).visibility !== 'hidden',
+    );
+    if (!visible) continue;
+    const hitCheck = await buttons[index]!.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const cx = rect.x + rect.width / 2;
+      const points = [
+        [cx, rect.y + rect.height / 2],
+        [cx, rect.y - 3.5],
+        [cx, rect.y + rect.height + 3.5],
+      ] as const;
+      return points.every(([x, y]) => {
+        const hit = document.elementFromPoint(x, y);
+        return hit !== null && (hit === element || element.contains(hit));
+      });
+    });
+    expect(hitCheck).toBe(true);
+  }
+}
+
+test('iPad touch composer shares the single editing row with workspace and git without wrapping @smoke', async ({
   page,
 }, testInfo) => {
-  await installScenario(page, createGitWorkspaceScenario(), testInfo);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const scenario = createGitWorkspaceScenario();
+  scenario.capabilities.workspaces![0]!.cwd = `/tmp/${'long-workspace-name-'.repeat(4)}`;
+  scenario.capabilities.workspaces!.push({
+    id: 'secondary',
+    cwd: '/tmp/another-project',
+    primary: false,
+    trusted: true,
+  });
+  await installScenario(page, scenario, testInfo);
   await page.goto('/');
-  const branch = page.locator('[data-web-shell-git-branch]');
-  await expect(branch).toBeVisible({ timeout: 10_000 });
+  const actions = page.locator('[data-web-shell-mobile-editing-actions]');
+  const workspace = actions.getByRole('button', {
+    name: 'Workspace',
+    exact: true,
+  });
+  const branch = actions.locator('[data-web-shell-git-branch]');
+  const caretUp = actions.locator('[data-web-shell-mobile-caret-up]');
+  const expand = actions.getByRole('button', {
+    name: 'Expand editor',
+    exact: true,
+  });
+  await expect(workspace).toBeVisible({ timeout: 10_000 });
+  await expect(branch).toBeVisible();
   const chevron = branch.locator(':scope > svg');
   await expect(chevron).toHaveCSS('width', '9px');
   await expect(chevron).toHaveCSS('height', '9px');
-  await expect(
-    page
-      .getByRole('button', { name: 'Expand editor', exact: true })
-      .locator('svg'),
-  ).toHaveCSS('width', '18px');
+  await expect(expand.locator('svg')).toHaveCSS('width', '18px');
+  const workspaceBox = (await workspace.boundingBox())!;
   const branchBox = (await branch.boundingBox())!;
-  const actions = page.locator('[data-web-shell-mobile-editing-actions]');
-  await expect(actions.locator('[data-web-shell-git-branch]')).toBeVisible();
-  const expandBox = (await page
-    .getByRole('button', { name: 'Expand editor', exact: true })
-    .boundingBox())!;
-  expect(branchBox.x + branchBox.width).toBeLessThanOrEqual(expandBox.x);
+  const caretUpBox = (await caretUp.boundingBox())!;
+  const expandBox = (await expand.boundingBox())!;
+  const workspaceCenterY = workspaceBox.y + workspaceBox.height / 2;
+  const branchCenterY = branchBox.y + branchBox.height / 2;
+  const expandCenterY = expandBox.y + expandBox.height / 2;
+  expect(Math.abs(workspaceCenterY - expandCenterY)).toBeLessThanOrEqual(1);
+  expect(Math.abs(branchCenterY - expandCenterY)).toBeLessThanOrEqual(1);
+  expect(branchBox.x + branchBox.width).toBeLessThanOrEqual(caretUpBox.x);
+  await expectInlineEditingKeysUsable(
+    actions,
+    actions.locator('[data-web-shell-mobile-editing-keys]'),
+    1024,
+  );
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    1024,
+  );
 });
 
-for (const width of [240, 310, 320, 345, 390]) {
-  test(`mobile workspace opens on the first tap and keeps editing controls accessible at ${width}px @smoke`, async ({
+test('ordinary branch picker preserves an unconfirmed New Branch draft across mobile placement changes @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const workspaceCwd = `/tmp/${'long-workspace-name-'.repeat(4)}`;
+  const scenario = createGitWorkspaceScenario({
+    gitStatus: { v: 2, workspaceCwd, branch: 'main' },
+  });
+  scenario.capabilities.workspaces![0]!.cwd = workspaceCwd;
+  // An untrusted primary workspace disables GitModePopover and falls back to
+  // the ordinary BranchPickerPopover on the composer chip.
+  scenario.capabilities.workspaces![0]!.trusted = false;
+  await installScenario(page, scenario, testInfo);
+  await page.goto('/');
+  const branchChip = page.locator('[data-web-shell-git-branch]');
+  await expect(branchChip).toBeVisible({ timeout: 10_000 });
+  await branchChip.tap();
+  const newBranchAction = page.getByRole('button', { name: 'New Branch…' });
+  await expect(newBranchAction).toBeVisible({ timeout: 10_000 });
+  await newBranchAction.tap();
+  const newBranchInput = page.getByPlaceholder('Branch name');
+  await expect(newBranchInput).toBeVisible();
+  await newBranchInput.fill('feature/preserved-across-tier');
+
+  for (const width of [528, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(newBranchInput).toBeVisible();
+    await expect(newBranchInput).toHaveValue('feature/preserved-across-tier');
+  }
+
+  // Explicitly closing and reopening the popover resets the form draft.
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(newBranchInput).toHaveCount(0);
+  await branchChip.tap();
+  await expect(page.getByRole('button', { name: 'New Branch…' })).toBeVisible();
+  await expect(newBranchInput).toHaveCount(0);
+});
+
+for (const width of [240, 310, 320, 345, 390, 480]) {
+  test(`mobile workspace opens on the first tap and keeps editing controls on one row at ${width}px @smoke`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -1722,6 +2051,7 @@ for (const width of [240, 310, 320, 345, 390]) {
     await page.goto('/');
     const textarea = page.locator(COMPOSER_TEXTAREA);
     const composer = page.locator('[data-web-shell-composer]');
+    const actions = composer.locator('[data-web-shell-mobile-editing-actions]');
     const editingKeys = composer.locator(
       '[data-web-shell-mobile-editing-keys]',
     );
@@ -1730,21 +2060,21 @@ for (const width of [240, 310, 320, 345, 390]) {
       name: 'Hide keyboard',
       exact: true,
     });
-    await textarea.tap();
-    await expect(keyboard).toBeVisible();
-    await textarea.evaluate((element) => element.blur());
-    await expect(keyboard).toBeHidden();
-    await expect(
-      composer.locator('button[aria-label="Hide keyboard"]'),
-    ).toHaveCSS('visibility', 'hidden');
+
+    await expect(workspace).toBeVisible({ timeout: 10_000 });
     const idleEditingHeight = (await editingKeys.boundingBox())!.height;
-    await textarea.tap();
-    await expect(keyboard).toBeVisible();
-    const focusedEditingHeight = (await editingKeys.boundingBox())!.height;
-    expect(
-      Math.abs(focusedEditingHeight - idleEditingHeight),
-    ).toBeLessThanOrEqual(1);
+
     const workspaceBeforeTap = (await workspace.boundingBox())!;
+    expect(workspaceBeforeTap.height).toBeGreaterThanOrEqual(44);
+    expect(workspaceBeforeTap.width).toBeGreaterThanOrEqual(44);
+    const gitHeight = await composer
+      .locator('[data-web-shell-git-branch]')
+      .evaluate((element) => element.getBoundingClientRect().height);
+    const gitWidth = await composer
+      .locator('[data-web-shell-git-branch]')
+      .evaluate((element) => element.getBoundingClientRect().width);
+    expect(gitHeight).toBeGreaterThanOrEqual(44);
+    expect(gitWidth).toBeGreaterThanOrEqual(44);
     const value = workspace.locator('[data-slot="select-value"]');
     const initialWorkspaceLabel = await value.innerText();
     if (await value.isVisible()) {
@@ -1762,10 +2092,6 @@ for (const width of [240, 310, 320, 345, 390]) {
     await expect(workspaceMenu).toBeVisible();
     const workspaceAfterTap = (await workspace.boundingBox())!;
     expect(workspaceAfterTap.y).toBeCloseTo(workspaceBeforeTap.y, 0);
-    expect((await editingKeys.boundingBox())!.height).toBeCloseTo(
-      focusedEditingHeight,
-      0,
-    );
     await expect(workspaceOptions).toHaveCount(2);
     await expect(workspaceOptions.first()).toBeVisible();
     await expect.poll(() => isUncovered(workspaceOptions.first())).toBe(true);
@@ -1773,54 +2099,79 @@ for (const width of [240, 310, 320, 345, 390]) {
     await expect(workspaceMenu).toHaveCount(0);
     await expect(value).toHaveText('another-project');
     await expect(value).not.toHaveText(initialWorkspaceLabel);
-    await textarea.tap();
-    await expect(keyboard).toBeVisible();
-    const workspaceBox = (await workspace.boundingBox())!;
-    const keyboardBox = (await keyboard.boundingBox())!;
-    await expect(workspace.locator(':scope > svg')).toHaveCSS('width', '16px');
-    expect(keyboardBox.y).toBeGreaterThanOrEqual(
-      workspaceBox.y + workspaceBox.height,
-    );
-    const expandBox = (await composer
-      .getByRole('button', { name: 'Expand editor', exact: true })
-      .boundingBox())!;
-    expect(Math.abs(keyboardBox.y - expandBox.y)).toBeLessThanOrEqual(1);
-    expect(expandBox.x).toBeGreaterThanOrEqual(
-      keyboardBox.x + keyboardBox.width,
-    );
-    expect(
-      Math.abs(expandBox.x - keyboardBox.x - keyboardBox.width - 4),
-    ).toBeLessThanOrEqual(1);
-    expect(keyboardBox.width).toBeGreaterThanOrEqual(44);
-    expect(keyboardBox.height).toBeGreaterThanOrEqual(44);
-    expect(expandBox.width).toBeGreaterThanOrEqual(44);
-    expect(expandBox.height).toBeGreaterThanOrEqual(44);
-    expect(expandBox.x + expandBox.width).toBeLessThanOrEqual(width);
+
     const branchLabel = composer.locator('[data-web-shell-git-branch-label]');
-    await expect(branchLabel).toHaveCount(1);
-    if (width === 240) {
-      await expect(value).toBeHidden();
-      await expect(branchLabel).toBeHidden();
+    if (width >= 480) {
+      // Medium iPad split: workspace and compact git share the single editing row.
+      await expect(
+        actions.locator('button[aria-label="Workspace"]'),
+      ).toHaveCount(1);
+      await expect(
+        actions.locator('[data-web-shell-git-branch]'),
+      ).toBeVisible();
+      await expect(
+        composer.locator('[data-web-shell-composer-context-row]'),
+      ).toHaveCount(0);
+    } else {
+      // Narrow phone (scheme 3A): workspace and git live in the single-row strip
+      // below the composer while blurred, and hide on focus.
+      const belowRow = composer.locator(
+        '[data-web-shell-composer-context-row]',
+      );
+      await expect(belowRow).toHaveCount(1);
+      await expect(
+        actions.locator('button[aria-label="Workspace"]'),
+      ).toHaveCount(0);
+      const composerWidth = await composer.evaluate(
+        (element) =>
+          element
+            .querySelector('[data-web-shell-composer-surface]')!
+            .getBoundingClientRect().width,
+      );
+      if (width <= 320 || composerWidth <= 320) {
+        await expect(value).toBeHidden();
+        await expect(branchLabel).toBeHidden();
+      } else {
+        await expect(branchLabel).toBeVisible();
+      }
       await expect(workspace).toBeVisible();
       await expect(
-        composer.locator('[data-web-shell-git-branch]'),
+        belowRow.locator('[data-web-shell-git-branch]'),
       ).toBeVisible();
-    } else {
-      if (await value.isVisible()) {
-        expect(
-          await value.evaluate(
-            (element) => element.scrollWidth <= element.clientWidth + 1,
-          ),
-        ).toBe(true);
-      }
-      if (await branchLabel.isVisible()) {
-        expect(
-          await branchLabel.evaluate(
-            (element) => element.scrollWidth <= element.clientWidth + 1,
-          ),
-        ).toBe(true);
-      }
     }
+
+    await textarea.tap();
+    await expect(keyboard).toBeVisible();
+    const focusedEditingHeight = (await editingKeys.boundingBox())!.height;
+    expect(
+      Math.abs(focusedEditingHeight - idleEditingHeight),
+    ).toBeLessThanOrEqual(1);
+
+    await expectInlineEditingKeysUsable(actions, editingKeys, width);
+
+    if (width >= 480) {
+      const workspaceBox = (await workspace.boundingBox())!;
+      const caretUpBox = (await editingKeys
+        .locator('[data-web-shell-mobile-caret-up]')
+        .boundingBox())!;
+      const workspaceCenterY = workspaceBox.y + workspaceBox.height / 2;
+      const caretCenterY = caretUpBox.y + caretUpBox.height / 2;
+      expect(Math.abs(workspaceCenterY - caretCenterY)).toBeLessThanOrEqual(1);
+      expect(workspaceBox.x + workspaceBox.width).toBeLessThanOrEqual(
+        caretUpBox.x,
+      );
+    } else {
+      await expect(
+        composer.locator('[data-web-shell-composer-context-row]'),
+      ).toHaveCount(0);
+    }
+
+    await textarea.evaluate((element) => element.blur());
+    await expect(keyboard).toBeHidden();
+    await expect(
+      composer.locator('button[aria-label="Hide keyboard"]'),
+    ).toHaveCSS('visibility', 'hidden');
+
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
     ).toBe(width);
@@ -1850,8 +2201,8 @@ test('mobile compact branch keeps a visible conflict indicator and usable menu @
   });
   await installScenario(page, scenario, testInfo);
   await page.goto('/');
-  await page.locator(COMPOSER_TEXTAREA).tap();
   const branch = page.getByTestId('git-mode-chip');
+  await expect(branch).toBeVisible({ timeout: 10_000 });
   await expect(branch).toHaveAttribute(
     'aria-label',
     'Git mode: main — 1 conflicted',
@@ -1873,8 +2224,9 @@ test('mobile compact branch keeps a visible conflict indicator and usable menu @
   await expect(page.getByRole('radio', { name: /Worktree/ })).toBeVisible();
 });
 
-// 412x450 is a Pixel 7 once the soft keyboard has resized the viewport. A
-// second workspace and a long branch wrap the workspace row onto two lines.
+// 412x450 is a Pixel 7 once the soft keyboard has resized the viewport. Under
+// scheme 3A, workspace and branch sit on a single row below the composer while
+// blurred and hide once the textarea focuses so attachments stay reachable.
 test('mobile attachments stay reachable above a soft keyboard @smoke', async ({
   page,
 }, testInfo) => {
@@ -1894,16 +2246,21 @@ test('mobile attachments stay reachable above a soft keyboard @smoke', async ({
   });
   await installScenario(page, scenario, testInfo);
   await page.goto('/');
-  const branch = page.locator('[data-web-shell-git-branch]');
+  const belowRow = page.locator('[data-web-shell-composer-context-row]');
+  const branch = belowRow.locator('[data-web-shell-git-branch]');
+  const workspace = belowRow.getByRole('button', {
+    name: 'Workspace',
+    exact: true,
+  });
   await expect(branch).toBeVisible({ timeout: 10_000 });
-  const workspace = page
-    .locator('[data-web-shell-composer-surface]')
-    .getByRole('button', { name: 'Workspace', exact: true });
-  expect((await branch.boundingBox())!.y).toBeGreaterThan(
-    (await workspace.boundingBox())!.y,
-  );
+  expect(
+    Math.abs(
+      (await branch.boundingBox())!.y - (await workspace.boundingBox())!.y,
+    ),
+  ).toBeLessThanOrEqual(1);
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await textarea.tap();
+  await expect(belowRow).toHaveCount(0);
   await pasteFiles(textarea, ['first.png', 'notes-one.txt', 'notes-two.txt']);
   const remove = page.getByRole('button', { name: 'Remove notes-two.txt' });
   await expect(remove).toBeAttached();
@@ -1919,9 +2276,10 @@ test('mobile attachments stay reachable above a soft keyboard @smoke', async ({
     .toBe(true);
 });
 
-// 412x360 is below the height at which the strip stays readable (see the
-// design doc), so the strip is a sliver either way; what the height-cap rule
-// must hold even there is that showing the workspace row never shrinks it.
+// 480x360 keeps the medium inline context row mounted while staying below the
+// height at which the strip stays readable (see the design doc), so the strip
+// is a sliver either way; what the height-cap rule must hold even there is
+// that showing the workspace row never shrinks it.
 test('mobile workspace row does not shrink the attachments strip @smoke', async ({
   page,
 }, testInfo) => {
@@ -1929,8 +2287,12 @@ test('mobile workspace row does not shrink the attachments strip @smoke', async 
     target: Page,
     scenario: WebShellDaemonScenario,
     withRow: boolean,
-  ): Promise<number> => {
-    await target.setViewportSize({ width: 412, height: 360 });
+  ): Promise<{
+    height: number;
+    inlineContextCount: number;
+    inlineContextHeight: string;
+  }> => {
+    await target.setViewportSize({ width: 480, height: 360 });
     await installScenario(target, scenario, testInfo);
     await target.goto('/');
     const textarea = target.locator(COMPOSER_TEXTAREA);
@@ -1946,7 +2308,20 @@ test('mobile workspace row does not shrink the attachments strip @smoke', async 
     // Attached, not visible: when the cap rule is broken the strip collapses
     // to 0px, and the comparison below — not the wait — should be what fails.
     await expect(strip).toBeAttached();
-    return strip.evaluate((element) => element.getBoundingClientRect().height);
+    return {
+      height: await strip.evaluate(
+        (element) => element.getBoundingClientRect().height,
+      ),
+      inlineContextCount: await target
+        .locator('[data-web-shell-mobile-editing-actions]')
+        .locator('[class*="mobileContextRow"]')
+        .count(),
+      inlineContextHeight: await target.evaluate(() =>
+        getComputedStyle(
+          document.querySelector('[data-web-shell-mobile-editing-actions]')!,
+        ).getPropertyValue('--chat-editor-context-row-height'),
+      ),
+    };
   };
   const withRow = await stripHeight(page, createGitWorkspaceScenario(), true);
   const secondPage = await page.context().newPage();
@@ -1956,7 +2331,11 @@ test('mobile workspace row does not shrink the attachments strip @smoke', async 
       createWebShellDaemonScenario(),
       false,
     );
-    expect(withRow).toBeGreaterThanOrEqual(withoutRow);
+    expect(withRow.inlineContextCount).toBe(1);
+    expect(withRow.inlineContextHeight).toBe('44px');
+    expect(withoutRow.inlineContextCount).toBe(0);
+    expect(withoutRow.inlineContextHeight).toBe('');
+    expect(withRow.height).toBeGreaterThanOrEqual(withoutRow.height);
   } finally {
     await secondPage.close();
   }
@@ -2092,6 +2471,7 @@ test('mobile history search restores results and draft focus @smoke', async ({
   const open = async () => {
     await page.getByRole('button', { name: 'Add to message' }).tap();
     await page
+      .locator('[data-web-shell-mobile-add-menu]')
       .getByRole('button', { name: 'Input history', exact: true })
       .tap();
   };
@@ -2128,8 +2508,10 @@ test('mobile Shell entry closes the drawer and returns editor focus @smoke', asy
   await expect(textarea).toBeFocused();
   await expect(textarea).toHaveValue('keep draft');
   await expect(
-    page.getByRole('button', { name: 'Exit Shell', exact: true }),
-  ).toBeVisible();
+    page
+      .locator('[data-web-shell-mobile-editing-actions]')
+      .getByRole('button', { name: 'Exit Shell', exact: true }),
+  ).toHaveCount(0);
   await page.getByRole('button', { name: 'Add to message', exact: true }).tap();
   const drawer = page.locator('[data-web-shell-mobile-add-menu]');
   await expect(
@@ -2142,4 +2524,666 @@ test('mobile Shell entry closes the drawer and returns editor focus @smoke', asy
   await expect(textarea).toBeFocused();
   await expect(textarea).toHaveValue('keep draft');
   expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+for (const width of [240, 360]) {
+  test(`mobile Shell mode keeps every editing key on one visible row at ${width}px @smoke`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width, height: 844 });
+    const scenario = createWebShellDaemonScenario();
+    const daemon = await installScenario(page, scenario, testInfo);
+    await gotoSession(page, scenario, daemon);
+    const textarea = page.locator(COMPOSER_TEXTAREA);
+    await textarea.fill('!pwd');
+    await page
+      .getByRole('button', { name: 'Add to message', exact: true })
+      .tap();
+    await page.getByRole('button', { name: 'Shell mode', exact: true }).tap();
+    const actions = page.locator('[data-web-shell-mobile-editing-actions]');
+    await expect(page.locator('[data-web-shell-mobile-add-menu]')).toHaveCount(
+      0,
+    );
+    await expect(
+      actions.getByRole('button', { name: 'Exit Shell', exact: true }),
+    ).toHaveCount(0);
+
+    const buttons = actions.getByRole('button');
+    await expect(buttons).toHaveCount(7);
+    const actionBox = (await actions.boundingBox())!;
+    for (const button of await buttons.all()) {
+      const box = (await button.boundingBox())!;
+      expect(box.width).toBeGreaterThanOrEqual(minEditingKeyWidth(width));
+      expect(box.height).toBe(36);
+      expect(Math.abs(box.y - actionBox.y)).toBeLessThanOrEqual(5);
+      expect(box.x).toBeGreaterThanOrEqual(actionBox.x - 1);
+      expect(box.x + box.width).toBeLessThanOrEqual(
+        actionBox.x + actionBox.width + 1,
+      );
+      const hitAreas = await button.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const x = rect.x + rect.width / 2;
+        return [rect.y - 3.5, rect.y + rect.height + 3.5].every((y) => {
+          const hit = document.elementFromPoint(x, y);
+          return hit === element || element.contains(hit);
+        });
+      });
+      expect(hitAreas).toBe(true);
+    }
+    expect(
+      await actions.evaluate((el) => el.scrollWidth - el.clientWidth <= 1),
+    ).toBe(true);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBe(width);
+
+    // The shell exit stays available in the Add drawer, outside the 7-key row.
+    await page
+      .getByRole('button', { name: 'Add to message', exact: true })
+      .tap();
+    const drawer = page.getByRole('dialog', { name: 'Add to message' });
+    await drawer.getByRole('button', { name: 'Exit Shell', exact: true }).tap();
+    await expect(textarea).toBeFocused();
+    await expect(textarea).toHaveValue('!pwd');
+
+    // The trailing Expand editor action is directly tappable without scrolling
+    // the editing row horizontally on a 240px viewport.
+    await actions
+      .getByRole('button', { name: 'Expand editor', exact: true })
+      .tap();
+    await expect(
+      page.locator('[data-web-shell-expanded-editor]'),
+    ).toBeVisible();
+    await page.screenshot({
+      path: testInfo.outputPath(`shell-expanded-${width}.png`),
+    });
+  });
+}
+
+function boxesOverlap(
+  a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number },
+): boolean {
+  return (
+    a.x < b.x + b.width - 1 &&
+    a.x + a.width > b.x + 1 &&
+    a.y < b.y + b.height - 1 &&
+    a.y + a.height > b.y + 1
+  );
+}
+
+test('mobile composer collapses to reclaim reading height, preserves draft, and expands without opening the keyboard @smoke', async ({
+  page,
+}, testInfo) => {
+  const historyEvents = Array.from({ length: 12 }, (_, index) => [
+    userTextEvent(`User question ${index + 1}`, {
+      id: index * 3 + 1,
+    }),
+    assistantTextEvent(
+      `Detailed answer ${index + 1} with enough vertical prose to fill the mobile reading viewport cleanly.`,
+      { id: index * 3 + 2 },
+    ),
+    turnCompleteEvent(`prompt-history-${index + 1}`, { id: index * 3 + 3 }),
+  ]).flat();
+  const scenario = createWebShellDaemonScenario({ events: historyEvents });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+
+  const messageList = page.locator('[data-web-shell-message-list]');
+  const composer = page.locator('[data-web-shell-composer]');
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await expect(messageList).toContainText('Detailed answer 12');
+
+  const expandedListHeight = (await messageList.boundingBox())!.height;
+
+  // Focus textarea -> slot 6 shows Hide keyboard.
+  await textarea.fill('unsent reading draft');
+  const hideKeyboard = page.getByRole('button', {
+    name: 'Hide keyboard',
+    exact: true,
+  });
+  await expect(hideKeyboard).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-mobile-collapse-composer]'),
+  ).toHaveCount(0);
+  const slot6FocusedBox = (await hideKeyboard.boundingBox())!;
+
+  // First tap dismisses the keyboard; slot 6 switches in place to Hide input.
+  await hideKeyboard.tap();
+  await expect(textarea).not.toBeFocused();
+  const collapseButton = page.locator(
+    '[data-web-shell-mobile-collapse-composer]',
+  );
+  await expect(collapseButton).toBeVisible();
+  await expect(collapseButton).toHaveAttribute('aria-label', 'Hide input');
+  const slot6BlurredBox = (await collapseButton.boundingBox())!;
+  expect(Math.abs(slot6BlurredBox.x - slot6FocusedBox.x)).toBeLessThanOrEqual(
+    1.5,
+  );
+  expect(Math.abs(slot6BlurredBox.y - slot6FocusedBox.y)).toBeLessThanOrEqual(
+    1.5,
+  );
+
+  await page.screenshot({
+    path: testInfo.outputPath('mobile-composer-before-collapse.png'),
+  });
+
+  // Second tap collapses the composer to reclaim reading height.
+  await collapseButton.tap();
+  await expect(composer).toBeHidden();
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+  await expect(expandButton).toBeVisible();
+  await expect(expandButton).toHaveAttribute(
+    'aria-label',
+    'Show input (unsent draft)',
+  );
+  const draftDot = page.locator(
+    '[data-web-shell-collapsed-composer-draft-dot]',
+  );
+  await expect(draftDot).toBeVisible();
+  const dotGeometry = await draftDot.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return {
+      width: rect.width,
+      height: rect.height,
+      opacity: cs.opacity,
+      borderRadius: cs.borderRadius,
+      backgroundColor: cs.backgroundColor,
+    };
+  });
+  expect(dotGeometry.width).toBeGreaterThanOrEqual(8);
+  expect(dotGeometry.height).toBeGreaterThanOrEqual(8);
+  expect(dotGeometry.opacity).toBe('1');
+  expect(dotGeometry.borderRadius).toBe('50%');
+  expect(dotGeometry.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
+
+  await expect
+    .poll(async () => (await messageList.boundingBox())!.height)
+    .toBeGreaterThanOrEqual(expandedListHeight + 150);
+
+  // Immediately after collapse (without a manual post-collapse scroll), the
+  // last assistant message clears above the floating expand button.
+  const lastAnswer = messageList.getByText('Detailed answer 12').last();
+  await expect(lastAnswer).toBeVisible();
+  const lastAnswerBox = (await lastAnswer.boundingBox())!;
+  const expandBox = (await expandButton.boundingBox())!;
+  expect(expandBox.width).toBeGreaterThanOrEqual(44);
+  expect(expandBox.height).toBeGreaterThanOrEqual(44);
+  expect(lastAnswerBox.y + lastAnswerBox.height).toBeLessThanOrEqual(
+    expandBox.y + 1,
+  );
+
+  await page.screenshot({
+    path: testInfo.outputPath('mobile-composer-collapsed.png'),
+  });
+
+  // Expanding brings back the composer without auto-focusing the textarea and
+  // keeps the unsent draft intact for submission.
+  await expandButton.tap();
+  await expect(composer).toBeVisible();
+  await expect(expandButton).toHaveCount(0);
+  await expect(textarea).not.toBeFocused();
+  await expect(textarea).toHaveValue('unsent reading draft');
+
+  await page.locator('[data-web-shell-composer-submit]').tap();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expectPromptBodyToContainText(
+    firstRequestBody(daemon.promptRequests()),
+    'unsent reading draft',
+  );
+});
+
+test('collapsed mobile composer exposes a direct Stop button while running and clears cleanly on 320px viewports @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  const historyEvents = Array.from({ length: 14 }, (_, index) => [
+    userTextEvent(`Prompt ${index + 1}`, { id: index * 3 + 1 }),
+    assistantTextEvent(
+      `Response ${index + 1} with multiline content to ensure scrolling is active on 320px.`,
+      { id: index * 3 + 2 },
+    ),
+    turnCompleteEvent(`prompt-320-${index + 1}`, { id: index * 3 + 3 }),
+  ]).flat();
+  const scenario = createWebShellDaemonScenario({ events: historyEvents });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+
+  // Start a streaming turn and emit an active todo_write so both the running
+  // Stop button and floating TodoPanel are active on the 320px viewport.
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await textarea.fill('run long analysis');
+  await page.locator('[data-web-shell-composer-submit]').tap();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  await daemon.sendEvent(
+    toolCallEvent(
+      'todo-call-mobile-collapse',
+      'todo_write',
+      {
+        todos: [
+          {
+            id: 't1',
+            content: 'Inspect long diff output',
+            status: 'in_progress',
+          },
+          { id: 't2', content: 'Verify narrow layout', status: 'pending' },
+        ],
+      },
+      {
+        id: 100,
+        rawOutput: {
+          todos: [
+            {
+              id: 't1',
+              content: 'Inspect long diff output',
+              status: 'in_progress',
+            },
+            { id: 't2', content: 'Verify narrow layout', status: 'pending' },
+          ],
+        },
+      },
+    ),
+  );
+  await textarea.evaluate((el) => el.blur());
+
+  // 7-key editing row still stays within bounds at 320px.
+  const actions = page.locator('[data-web-shell-mobile-editing-actions]');
+  await expect(actions.getByRole('button')).toHaveCount(7);
+  expect(
+    await actions.evaluate((el) => el.scrollWidth - el.clientWidth <= 1),
+  ).toBe(true);
+
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  const stopButton = page.locator('[data-web-shell-collapsed-composer-stop]');
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+  await expect(stopButton).toBeVisible();
+  await expect(expandButton).toBeVisible();
+
+  // Scroll up with an explicit user-scroll intent event so MessageList leaves
+  // follow-bottom mode even during the post-collapse bottomOverlayInset
+  // scroll cooldown (notably on WebKit).
+  const messageList = page.locator('[data-web-shell-message-list]');
+  const scrollToBottom = page.getByRole('button', {
+    name: 'Scroll to bottom',
+    exact: true,
+  });
+  await expect
+    .poll(async () => {
+      await messageList.evaluate((el) => {
+        el.dispatchEvent(new Event('touchstart', { bubbles: true }));
+        el.scrollTop = 0;
+        el.dispatchEvent(new Event('scroll'));
+      });
+      return scrollToBottom.isVisible();
+    })
+    .toBe(true);
+
+  const stopBox = (await stopButton.boundingBox())!;
+  const expandBox = (await expandButton.boundingBox())!;
+  const scrollBox = (await scrollToBottom.boundingBox())!;
+  expect(stopBox.width).toBeGreaterThanOrEqual(44);
+  expect(stopBox.height).toBeGreaterThanOrEqual(44);
+  expect(expandBox.width).toBeGreaterThanOrEqual(44);
+  expect(expandBox.height).toBeGreaterThanOrEqual(44);
+  expect(expandBox.x - (stopBox.x + stopBox.width)).toBeGreaterThanOrEqual(6);
+  expect(boxesOverlap(stopBox, expandBox)).toBe(false);
+  expect(boxesOverlap(stopBox, scrollBox)).toBe(false);
+  expect(boxesOverlap(expandBox, scrollBox)).toBe(false);
+
+  const todoPanel = page.getByRole('region', {
+    name: 'Current tasks',
+    exact: true,
+  });
+  await expect(todoPanel).toBeVisible();
+  const todoBox = (await todoPanel.boundingBox())!;
+  expect(boxesOverlap(stopBox, todoBox)).toBe(false);
+  expect(boxesOverlap(expandBox, todoBox)).toBe(false);
+  expect(boxesOverlap(scrollBox, todoBox)).toBe(false);
+  expect(todoBox.y + todoBox.height).toBeLessThanOrEqual(
+    Math.min(stopBox.y, expandBox.y) + 1,
+  );
+  expect(scrollBox.y + scrollBox.height).toBeLessThanOrEqual(todoBox.y + 1);
+
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    320,
+  );
+
+  // Scroll back to the bottom and verify the bottom-most transcript block
+  // (after status rows and the emitted todo_write card) clears above the
+  // floating TodoPanel + collapsed bar.
+  await messageList.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  const bottomMostBlock = messageList.locator(':scope > *').last();
+  await expect(bottomMostBlock).toBeVisible();
+  const bottomMostBox = (await bottomMostBlock.boundingBox())!;
+  expect(bottomMostBox.y + bottomMostBox.height).toBeLessThanOrEqual(
+    todoBox.y + 1,
+  );
+
+  await page.screenshot({
+    path: testInfo.outputPath('mobile-composer-collapsed-320-running.png'),
+  });
+
+  // Tapping Stop cancels the turn directly while still collapsed, and once the
+  // daemon settles the turn as cancelled the Stop button disappears.
+  await stopButton.tap();
+  await expect
+    .poll(() =>
+      daemon.requests.some((request) => request.path.endsWith('/cancel')),
+    )
+    .toBe(true);
+  await daemon.sendEvent(
+    turnCompleteEvent('prompt-cancel-320', {
+      id: 101,
+    }),
+  );
+  await expect(stopButton).toHaveCount(0);
+});
+
+test('collapsed mobile composer stacks scroll-to-bottom above the running Stop cluster at 240px so taps never cancel @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 240, height: 844 });
+  const historyEvents = Array.from({ length: 14 }, (_, index) => [
+    userTextEvent(`Narrow prompt ${index + 1}`, { id: index * 3 + 1 }),
+    assistantTextEvent(
+      `Narrow reply ${index + 1} with enough vertical prose to make the 240px transcript scrollable.`,
+      { id: index * 3 + 2 },
+    ),
+    turnCompleteEvent(`prompt-240-${index + 1}`, { id: index * 3 + 3 }),
+  ]).flat();
+  const scenario = createWebShellDaemonScenario({
+    events: historyEvents,
+    btwAnswer:
+      'Side answer line one\nSide answer line two for 240px clearance.',
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  // Open an active /btw card first so we verify the stacked scroll-to-bottom
+  // button at <=280px clears both the running Stop cluster below and the
+  // /btw card above.
+  await textarea.fill('/btw Quick side check');
+  await page.locator('[data-web-shell-composer-submit]').tap();
+  const btwContent = page.locator('[data-web-shell-btw-content]');
+  await expect(btwContent).toBeVisible();
+
+  await textarea.fill('long task at 240px');
+  await page.locator('[data-web-shell-composer-submit]').tap();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  await textarea.evaluate((el) => el.blur());
+
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  const stopButton = page.locator('[data-web-shell-collapsed-composer-stop]');
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+  await expect(stopButton).toBeVisible();
+  await expect(expandButton).toBeVisible();
+
+  const messageList = page.locator('[data-web-shell-message-list]');
+  const scrollToBottom = page.getByRole('button', {
+    name: 'Scroll to bottom',
+    exact: true,
+  });
+  await expect
+    .poll(async () => {
+      await messageList.evaluate((el) => {
+        el.dispatchEvent(new Event('touchstart', { bubbles: true }));
+        el.scrollTop = 0;
+        el.dispatchEvent(new Event('scroll'));
+      });
+      return scrollToBottom.isVisible();
+    })
+    .toBe(true);
+
+  const stopBox = (await stopButton.boundingBox())!;
+  const expandBox = (await expandButton.boundingBox())!;
+  const scrollBox = (await scrollToBottom.boundingBox())!;
+  const btwCard = page.locator('[class*="btwPanel"] > *').first();
+  await expect(btwCard).toBeVisible();
+  const btwCardBox = (await btwCard.boundingBox())!;
+  expect(boxesOverlap(stopBox, scrollBox)).toBe(false);
+  expect(boxesOverlap(expandBox, scrollBox)).toBe(false);
+  expect(boxesOverlap(btwCardBox, scrollBox)).toBe(false);
+  expect(scrollBox.y + scrollBox.height).toBeLessThanOrEqual(
+    Math.min(stopBox.y, expandBox.y) + 1,
+  );
+  expect(btwCardBox.y + btwCardBox.height).toBeLessThanOrEqual(scrollBox.y + 1);
+
+  // Hit-testing and tapping the center of Scroll to bottom must resolve to the
+  // scroll button itself and must never fire /cancel on the Stop button.
+  const centerHitLabel = await page.evaluate(
+    ({ x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      return hit?.closest('button')?.getAttribute('aria-label') ?? null;
+    },
+    {
+      x: scrollBox.x + scrollBox.width / 2,
+      y: scrollBox.y + scrollBox.height / 2,
+    },
+  );
+  expect(centerHitLabel).toBe('Scroll to bottom');
+
+  await scrollToBottom.tap();
+  expect(
+    daemon.requests.some((request) => request.path.endsWith('/cancel')),
+  ).toBe(false);
+});
+
+test('collapsed mobile composer auto-expands on SPA session switch and omits Hide input when empty @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    sessionId: 'sess-collapse-1',
+    events: [
+      userTextEvent('Earlier message', { id: 1 }),
+      assistantTextEvent('Earlier reply', { id: 2 }),
+      turnCompleteEvent('prompt-1', { id: 3 }),
+    ],
+    sessions: [
+      {
+        sessionId: 'sess-collapse-1',
+        workspaceCwd: '/tmp/qwen-web-shell-e2e',
+        displayName: 'First populated session',
+        updatedAt: '2026-11-30T10:00:00Z',
+        clientCount: 1,
+      },
+      {
+        sessionId: 'sess-collapse-2',
+        workspaceCwd: '/tmp/qwen-web-shell-e2e',
+        displayName: 'Second populated session',
+        updatedAt: '2026-11-30T09:00:00Z',
+        clientCount: 0,
+      },
+    ],
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__spaMarker = 'same-doc';
+  });
+
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-expand]'),
+  ).toBeVisible();
+
+  // First switch to another populated session in-app (non-empty -> non-empty):
+  // the sessionId reset effect must auto-expand the composer and re-expose
+  // Hide input (proving we are not in the empty-session guard).
+  await page.getByRole('button', { name: 'Toggle menu' }).tap();
+  const sidebar = page.getByRole('complementary', {
+    name: 'Workspace sidebar',
+  });
+  await expect(sidebar).toBeVisible();
+  await sidebar.getByText('Second populated session').first().tap();
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+  await page.locator(COMPOSER_TEXTAREA).evaluate((el) => el.blur());
+  await expect(
+    page.locator('[data-web-shell-mobile-collapse-composer]'),
+  ).toBeVisible();
+
+  // Next collapse again and switch to a fresh empty session: composer must
+  // auto-expand and Hide input must stay omitted while empty.
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-expand]'),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Toggle menu' }).tap();
+  await expect(sidebar).toBeVisible();
+  await sidebar.getByRole('button', { name: 'New session' }).first().tap();
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+  await page.locator(COMPOSER_TEXTAREA).evaluate((el) => el.blur());
+  await expect(
+    page.locator('[data-web-shell-mobile-collapse-composer]'),
+  ).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as Record<string, unknown>).__spaMarker,
+    ),
+  ).toBe('same-doc');
+
+  // Also verify F1 shape: a session WITH a sessionId but zero messages omits
+  // Hide input and keeps the blurred slot-6 placeholder hidden.
+  const emptyWithIdScenario = createWebShellDaemonScenario({
+    sessionId: 'sess-empty-with-id',
+    events: [],
+  });
+  const emptyDaemon = await installScenario(
+    page,
+    emptyWithIdScenario,
+    testInfo,
+  );
+  await gotoSession(page, emptyWithIdScenario, emptyDaemon);
+  await page.locator(COMPOSER_TEXTAREA).evaluate((el) => el.blur());
+  await expect(
+    page.locator('[data-web-shell-mobile-collapse-composer]'),
+  ).toHaveCount(0);
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+  await expect(
+    page.locator(
+      '[data-web-shell-composer] button[aria-label="Hide keyboard"]',
+    ),
+  ).toHaveCSS('visibility', 'hidden');
+});
+
+test('collapsed mobile composer shows attachment draft dot, suspends during approval cards, and stays absent on desktop @smoke', async ({
+  page,
+  browser,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    events: [
+      userTextEvent('Inspect attachment handling', { id: 1 }),
+      assistantTextEvent('Ready for attachments and approvals.', { id: 2 }),
+      turnCompleteEvent('prompt-attach-1', { id: 3 }),
+    ],
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+
+  // Paste an image attachment with no text -> collapsing shows the draft dot
+  // and unsent-draft label, and expanding preserves the image preview.
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await textarea.tap();
+  await pasteFiles(textarea, ['draft-image.png']);
+  await expect(
+    page.locator('[data-web-shell-composer-images] img'),
+  ).toHaveCount(1);
+  await expect(textarea).toHaveValue('');
+  await textarea.evaluate((el) => el.blur());
+
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+  await expect(expandButton).toBeVisible();
+  await expect(expandButton).toHaveAttribute(
+    'aria-label',
+    'Show input (unsent draft)',
+  );
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-draft-dot]'),
+  ).toBeVisible();
+
+  // Incoming approval card suspends the floating cluster without losing the
+  // collapsed preference; resolving the approval restores collapsed mode.
+  await daemon.sendEvent(
+    permissionRequestEvent('perm-mobile-collapse-1', {
+      id: 20,
+      sessionId: scenario.sessionId,
+    }),
+  );
+  const allowOption = page.getByRole('radio', {
+    name: 'Yes, allow once',
+    exact: true,
+  });
+  await expect(allowOption).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+
+  await allowOption.tap();
+  await daemon.sendEvent({
+    id: 21,
+    v: 1,
+    type: 'permission_resolved',
+    data: {
+      requestId: 'perm-mobile-collapse-1',
+      outcome: { outcome: 'selected', optionId: 'allow_once' },
+    },
+  });
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+
+  // Expanding restores the composer with the pasted image visible and intact.
+  await expandButton.tap();
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-composer-images] img'),
+  ).toBeVisible();
+
+  // Desktop non-touch context must never show the collapse button or FAB.
+  const desktopContext = await browser.newContext({
+    baseURL: String(testInfo.project.use.baseURL),
+    viewport: { width: 1280, height: 900 },
+    hasTouch: false,
+    isMobile: false,
+  });
+  try {
+    const desktopPage = await desktopContext.newPage();
+    const desktopDaemon = await installScenario(
+      desktopPage,
+      scenario,
+      testInfo,
+    );
+    await gotoSession(desktopPage, scenario, desktopDaemon);
+    await expect(
+      desktopPage.locator('[data-web-shell-composer]'),
+    ).toBeVisible();
+    await expect(
+      desktopPage.locator('[data-web-shell-mobile-collapse-composer]'),
+    ).toHaveCount(0);
+    await expect(
+      desktopPage.locator('[data-web-shell-collapsed-composer-fab]'),
+    ).toHaveCount(0);
+  } finally {
+    await desktopContext.close();
+  }
 });

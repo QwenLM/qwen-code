@@ -26,6 +26,7 @@ import * as os from 'node:os';
 
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { getErrorMessage } from '../utils/errors.js';
+import { getExtensionContextFileNames } from './context-files.js';
 import {
   EXTENSIONS_CONFIG_FILENAME,
   EXTENSION_SETTINGS_FILENAME,
@@ -35,7 +36,10 @@ import {
   performVariableReplacement,
   replacePluginRootInMarkdown,
 } from './variables.js';
-import { resolveEnvVarsInObject } from '../utils/envVarResolver.js';
+import {
+  resolveEnvVarsInObject,
+  resolveEnvVarsInObjectWithHooks,
+} from '../utils/envVarResolver.js';
 import { normalizeProxyUrl } from '../utils/proxyUtils.js';
 import {
   checkForExtensionUpdate,
@@ -112,6 +116,7 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { refreshExtensionRuntime } from './extension-runtime-refresh.js';
 import {
   ExtensionStore,
+  ExtensionStoreInUseError,
   type ExtensionActivation,
   type ExtensionActivationResult,
   type ExtensionIdentity,
@@ -169,6 +174,8 @@ export interface ExtensionChannelConfig {
 }
 
 export interface Extension {
+  /** Revision of this installed artifact, independent of activation in other workspaces. */
+  artifactGeneration?: number;
   id: string;
   name: string;
   displayName?: string;
@@ -391,6 +398,13 @@ export interface ExtensionStoreMutationResult extends ExtensionStoreSnapshot {
 
 export type ExtensionCommitCallback = (generation: number) => void;
 
+export class UnsupportedTurnExtensionComponentError extends Error {
+  constructor() {
+    super('The active extension has no managed immutable artifact');
+    this.name = 'UnsupportedTurnExtensionComponentError';
+  }
+}
+
 export class PreparedExtensionConsumedError extends Error {
   readonly code = 'prepared_extension_consumed';
 
@@ -451,15 +465,6 @@ function filterMcpConfig(original: MCPServerConfig): MCPServerConfig {
   return Object.freeze(rest);
 }
 
-function getContextFileNames(config: ExtensionConfig): string[] {
-  if (!config.contextFileName || config.contextFileName.length === 0) {
-    return ['QWEN.md'];
-  } else if (!Array.isArray(config.contextFileName)) {
-    return [config.contextFileName];
-  }
-  return config.contextFileName;
-}
-
 async function loadCommandsFromDir(dir: string): Promise<string[]> {
   const globOptions = {
     nodir: true,
@@ -502,6 +507,10 @@ async function loadCommandsFromDir(dir: string): Promise<string[]> {
 export class ExtensionManager {
   private extensionCache: Map<string, Extension> | null = null;
   private storeSnapshot: ExtensionStoreSnapshot | undefined;
+  private runtimeGeneration: number | undefined;
+  private cacheInitialized = false;
+  private turnReaders = 0;
+  private refreshing = 0;
   private readonly mutationListeners = new Set<ExtensionMutationListener>();
   private nextMutationId = 0;
 
@@ -829,6 +838,46 @@ export class ExtensionManager {
       return warning ? { ...snapshot, warnings: [warning] } : snapshot;
     } finally {
       endMutation();
+    }
+  }
+
+  /** Keep installed artifacts and this session's tool graph on the verified generation. */
+  async acquireTurnExtensionLease(
+    generation: number,
+  ): Promise<() => Promise<void>> {
+    if (
+      this.refreshing ||
+      !this.extensionCache ||
+      this.runtimeGeneration !== generation ||
+      this.storeSnapshot?.generation !== generation
+    ) {
+      throw new Error('Extension runtime generation unavailable');
+    }
+    if (
+      this.getLoadedExtensions().some(
+        (ext) =>
+          ext.isActive &&
+          (!ext.installMetadata ||
+            ext.installMetadata.type === 'link' ||
+            this.storeSnapshot?.extensions[ext.id]?.artifactGeneration ===
+              undefined),
+      )
+    ) {
+      throw new UnsupportedTurnExtensionComponentError();
+    }
+    this.turnReaders++;
+    try {
+      const release = await this.extensionStore.acquireTurnReader(generation);
+      let held = true;
+      return async () => {
+        if (!held) return;
+        await release();
+        if (held) this.turnReaders--;
+        held = false;
+      };
+    } catch (error) {
+      this.turnReaders--;
+      throw error;
     }
   }
 
@@ -1185,6 +1234,8 @@ export class ExtensionManager {
   private applyStoreActivation(snapshot: ExtensionStoreSnapshot): void {
     this.storeSnapshot = snapshot;
     for (const extension of this.getLoadedExtensions()) {
+      extension.artifactGeneration =
+        snapshot.extensions[extension.id]?.artifactGeneration;
       if (this.enabledExtensionNamesOverride.length > 0) {
         extension.isActive = this.isEnabled(extension.name);
         continue;
@@ -1479,6 +1530,20 @@ export class ExtensionManager {
   async refreshCacheWithSnapshot(options?: {
     names?: string[];
   }): Promise<ExtensionStoreSnapshot> {
+    // A read-only refresh can reuse the cache while the Store is pinned.
+    // Replacing the Extension objects here would change an executing tool graph.
+    if (this.turnReaders && this.storeSnapshot) return this.storeSnapshot;
+    this.refreshing++;
+    try {
+      return await this.loadExtensionCache(options);
+    } finally {
+      this.refreshing--;
+    }
+  }
+
+  private async loadExtensionCache(options?: {
+    names?: string[];
+  }): Promise<ExtensionStoreSnapshot> {
     const requestedNames = options?.names?.filter(Boolean) ?? [];
     // Captured before the load, not after: an install landing mid-refresh must
     // leave the committed fingerprint stale so the next check still sees it.
@@ -1513,6 +1578,11 @@ export class ExtensionManager {
     extensions.forEach((extension) => {
       nextCache.set(extension.name, extension);
     });
+    if (!this.cacheInitialized) {
+      this.runtimeGeneration =
+        requestedNames.length === 0 ? snapshot.generation : undefined;
+      this.cacheInitialized = true;
+    }
     this.extensionCache = nextCache;
     this.applyStoreActivation(snapshot);
     // Only a full refresh establishes a baseline. A name-filtered refresh leaves
@@ -1893,7 +1963,7 @@ export class ExtensionManager {
     });
     let config = loadedManifest.config;
     if (loadedManifest.format === 'qwen') {
-      config = resolveEnvVarsInObject(config);
+      config = resolveEnvVarsInObjectWithHooks(config);
     }
     const extensionId = getExtensionId(config, installMetadata);
     if (loadedManifest.format === 'agent-plugins-v1') {
@@ -2004,7 +2074,9 @@ export class ExtensionManager {
           loadCommandsFromDir(`${effectiveExtensionPath}/commands`).then(
             (commands) => {
               head.extension.commands = commands;
-              head.extension.contextFiles = getContextFileNames(config)
+              head.extension.contextFiles = getExtensionContextFileNames(
+                head.extension,
+              )
                 .map((contextFileName) =>
                   path.join(effectiveExtensionPath, contextFileName),
                 )
@@ -3608,7 +3680,22 @@ export class ExtensionManager {
   }
 
   async refreshTools(): Promise<void> {
-    await refreshExtensionRuntime(this.config);
+    if (this.turnReaders) throw new ExtensionStoreInUseError();
+    this.refreshing++;
+    this.runtimeGeneration = undefined;
+    const generation = this.storeSnapshot?.generation;
+    let complete = true;
+    try {
+      await refreshExtensionRuntime(this.config, () => {
+        complete = false;
+      });
+      this.runtimeGeneration =
+        complete && generation === this.storeSnapshot?.generation
+          ? generation
+          : undefined;
+    } finally {
+      this.refreshing--;
+    }
   }
 }
 

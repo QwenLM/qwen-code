@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker;
 
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+
 /** Immutable, preapproved private tool profile; not a Hosted model profile. */
 public final class WorkspaceExecutionProfile {
     public static final String CONFIG_REF = "managed-runtime-tools/1";
@@ -59,7 +61,8 @@ public final class WorkspaceExecutionProfile {
 
     /** The capability digests a registered external Workspace placement admits. */
     public static boolean admitsExternalWorkspaceDigest(String digest) {
-        return CAPABILITY_DIGEST.equals(digest) || isExternalShell(digest);
+        return CAPABILITY_DIGEST.equals(digest) || isExternalShell(digest)
+                || ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST.equals(digest);
     }
 
     /** Whether Workspace execution may run under this Runtime isolation class. */
@@ -89,13 +92,35 @@ public final class WorkspaceExecutionProfile {
      */
     public static boolean isExternalWorkspaceRequest(RuntimeProvisionRequest request) {
         return request != null
-                && com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE
+                && RuntimeProviderKinds.EXTERNAL_WORKSPACE
                         .equals(request.getProvisionerKind())
                 && request.isManagedContext()
                 && admitsExternalWorkspaceDigest(request.getScope().getCapabilityDigest())
-                && admitsIsolationClass(request.getScope().getIsolationClass())
-                && request.getIsolationKey() != null && !request.getIsolationKey().trim().isEmpty()
+                && (("session".equals(request.getScope().getIsolationClass())
+                        && request.getIsolationKey() != null
+                        && !request.getIsolationKey().trim().isEmpty())
+                        || ("workspace".equals(request.getScope().getIsolationClass())
+                                && request.getIsolationKey() == null
+                                && !isExternalShell(request.getScope().getCapabilityDigest())))
                 && request.getScope().getWorkspaceId().equals(request.getStorageId());
+    }
+
+    /** Saved identity only; this predicate never admits execution or replacement provisioning. */
+    public static boolean isExternalWorkspaceRetirementRequest(RuntimeProvisionRequest request) {
+        return request != null
+                && RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(request.getProvisionerKind())
+                && request.isManagedContext()
+                && "workspace".equals(request.getScope().getIsolationClass())
+                && request.getIsolationKey() == null
+                && request.getScope().getWorkspaceId().equals(request.getStorageId())
+                && request.getScope().getCapabilityDigest().matches("sha256:[0-9a-f]{64}");
+    }
+
+    /** Full extension execution on registered external storage; not execution authority. */
+    public static boolean isExternalWorkspaceExecutionRequest(RuntimeProvisionRequest request) {
+        return isExternalWorkspaceRequest(request)
+                && ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                        .equals(request.getScope().getCapabilityDigest());
     }
 
     /**
