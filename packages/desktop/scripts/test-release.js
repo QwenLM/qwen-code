@@ -206,19 +206,27 @@ async function testBootstrapWorkspaceVisibility() {
 
   // When an Intel (x64) build runs under Rosetta 2 on Apple Silicon and the
   // bundled runtime fails to start, the bootstrap screen guides the user to
-  // download the native Apple Silicon build — both when failure arrives before
-  // bootstrap_state resolves and when it arrives via the initial snapshot.
+  // download the native Apple Silicon build — both when failure arrives via an
+  // event before bootstrap_state resolves and when it arrives via the initial
+  // snapshot.
   const rosettaEarlyFailure = await createBootstrapHarness();
   rosettaEarlyFailure.listeners['runtime-failed']({
-    payload: 'Check failed: 12 == (*__error()).',
+    payload: {
+      message: 'Check failed: 12 == (*__error()).',
+      kind: 'rosetta-mismatch',
+    },
   });
-  assert.equal(rosettaEarlyFailure.element('#download').hidden, true);
+  assert.equal(
+    rosettaEarlyFailure.element('#title').textContent,
+    'Intel version installed on Apple Silicon',
+  );
+  assert.equal(rosettaEarlyFailure.element('#download').hidden, false);
   rosettaEarlyFailure.resolveBootstrapState({
     desktopVersion: '0.2.0',
     status: 'idle',
     workspace: '/Users/example/Documents/Qwen',
     error: 'Check failed: 12 == (*__error()).',
-    isRosetta: true,
+    errorKind: 'rosetta-mismatch',
   });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(
@@ -245,8 +253,7 @@ async function testBootstrapWorkspaceVisibility() {
     status: 'idle',
     workspace: '/Users/example/Documents/Qwen',
     error: 'runtime failed',
-    isRosetta: true,
-    errorIsRuntime: true,
+    errorKind: 'rosetta-mismatch',
   });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(
@@ -257,75 +264,63 @@ async function testBootstrapWorkspaceVisibility() {
   assert.equal(rosettaSnapshotFailure.element('#choose').hidden, true);
   assert.equal(rosettaSnapshotFailure.element('#retry').hidden, true);
 
-  const nonRosettaFailure = await createBootstrapHarness();
-  nonRosettaFailure.resolveBootstrapState({
+  const genericSnapshotFailure = await createBootstrapHarness();
+  genericSnapshotFailure.resolveBootstrapState({
     desktopVersion: '0.2.0',
     status: 'idle',
     workspace: '/Users/example/Documents/Qwen',
     error: 'runtime failed',
-    isRosetta: false,
+    errorKind: 'generic',
   });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(
-    nonRosettaFailure.element('#title').textContent,
+    genericSnapshotFailure.element('#title').textContent,
     'Qwen Code could not start',
   );
-  assert.equal(nonRosettaFailure.element('#download').hidden, true);
-  assert.equal(nonRosettaFailure.element('#choose').hidden, false);
-  assert.equal(nonRosettaFailure.element('#retry').hidden, false);
+  assert.equal(genericSnapshotFailure.element('#download').hidden, true);
+  assert.equal(genericSnapshotFailure.element('#choose').hidden, false);
+  assert.equal(genericSnapshotFailure.element('#retry').hidden, false);
 
-  // A workspace-stage failure on a Rosetta host is not an architecture
-  // mismatch: keep the generic card and the recovery buttons (R1-1).
-  const rosettaWorkspaceFailure = await createBootstrapHarness();
-  rosettaWorkspaceFailure.listeners['workspace-failed']({
-    payload: 'EACCES: permission denied, mkdir ~/Documents/Qwen',
+  // A generic (e.g. workspace) failure keeps the generic card and the recovery
+  // buttons (R1-1).
+  const genericEventFailure = await createBootstrapHarness();
+  genericEventFailure.listeners['runtime-failed']({
+    payload: {
+      message: 'EACCES: permission denied, mkdir ~/Documents/Qwen',
+      kind: 'generic',
+    },
   });
-  rosettaWorkspaceFailure.resolveBootstrapState({
+  genericEventFailure.resolveBootstrapState({
     desktopVersion: '0.2.0',
     status: 'idle',
     workspace: '/Users/example/Documents/Qwen',
     error: 'EACCES: permission denied, mkdir ~/Documents/Qwen',
-    isRosetta: true,
-    errorIsRuntime: false,
+    errorKind: 'generic',
   });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(
-    rosettaWorkspaceFailure.element('#title').textContent,
+    genericEventFailure.element('#title').textContent,
     'Qwen Code could not start',
   );
-  assert.equal(rosettaWorkspaceFailure.element('#download').hidden, true);
-  assert.equal(rosettaWorkspaceFailure.element('#choose').hidden, false);
-  assert.equal(rosettaWorkspaceFailure.element('#retry').hidden, false);
-
-  const rosettaWorkspaceSnapshot = await createBootstrapHarness();
-  rosettaWorkspaceSnapshot.resolveBootstrapState({
-    desktopVersion: '0.2.0',
-    status: 'idle',
-    workspace: '/Users/example/Documents/Qwen',
-    error: 'EACCES: permission denied, mkdir ~/Documents/Qwen',
-    isRosetta: true,
-    errorIsRuntime: false,
-  });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(
-    rosettaWorkspaceSnapshot.element('#title').textContent,
-    'Qwen Code could not start',
-  );
-  assert.equal(rosettaWorkspaceSnapshot.element('#download').hidden, true);
+  assert.equal(genericEventFailure.element('#download').hidden, true);
+  assert.equal(genericEventFailure.element('#choose').hidden, false);
+  assert.equal(genericEventFailure.element('#retry').hidden, false);
 
   // A failed "Open logs" click must not drop the download button or bring
   // back the unusable recovery buttons on the Rosetta card (R1-2).
   const rosettaLogsFailure = await createBootstrapHarness();
   rosettaLogsFailure.listeners['runtime-failed']({
-    payload: 'Check failed: 12 == (*__error()).',
+    payload: {
+      message: 'Check failed: 12 == (*__error()).',
+      kind: 'rosetta-mismatch',
+    },
   });
   rosettaLogsFailure.resolveBootstrapState({
     desktopVersion: '0.2.0',
     status: 'idle',
     workspace: '/Users/example/Documents/Qwen',
     error: 'Check failed: 12 == (*__error()).',
-    isRosetta: true,
-    errorIsRuntime: true,
+    errorKind: 'rosetta-mismatch',
   });
   await new Promise((resolve) => setImmediate(resolve));
   await rosettaLogsFailure.element('#logs').listeners.click();
@@ -337,30 +332,32 @@ async function testBootstrapWorkspaceVisibility() {
   assert.equal(rosettaLogsFailure.element('#retry').hidden, true);
   assert.equal(rosettaLogsFailure.element('#choose').hidden, true);
 
-  // Conversely, on a Rosetta host showing a non-runtime (workspace) failure,
-  // a failed "Open logs" click must NOT switch the card to the download
-  // guidance or hide Retry/Choose (R3-1).
-  const rosettaWorkspaceLogsFailure = await createBootstrapHarness();
-  rosettaWorkspaceLogsFailure.listeners['workspace-failed']({
-    payload: 'EACCES: permission denied, mkdir ~/Documents/Qwen',
+  // Conversely, when showing a generic failure, a failed "Open logs" click
+  // must NOT switch the card to the download guidance or hide Retry/Choose
+  // (R3-1).
+  const genericLogsFailure = await createBootstrapHarness();
+  genericLogsFailure.listeners['runtime-failed']({
+    payload: {
+      message: 'EACCES: permission denied, mkdir ~/Documents/Qwen',
+      kind: 'generic',
+    },
   });
-  rosettaWorkspaceLogsFailure.resolveBootstrapState({
+  genericLogsFailure.resolveBootstrapState({
     desktopVersion: '0.2.0',
     status: 'idle',
     workspace: '/Users/example/Documents/Qwen',
     error: 'EACCES: permission denied, mkdir ~/Documents/Qwen',
-    isRosetta: true,
-    errorIsRuntime: false,
+    errorKind: 'generic',
   });
   await new Promise((resolve) => setImmediate(resolve));
-  await rosettaWorkspaceLogsFailure.element('#logs').listeners.click();
+  await genericLogsFailure.element('#logs').listeners.click();
   assert.equal(
-    rosettaWorkspaceLogsFailure.element('#title').textContent,
+    genericLogsFailure.element('#title').textContent,
     'Logs could not open',
   );
-  assert.equal(rosettaWorkspaceLogsFailure.element('#download').hidden, true);
-  assert.equal(rosettaWorkspaceLogsFailure.element('#retry').hidden, false);
-  assert.equal(rosettaWorkspaceLogsFailure.element('#choose').hidden, false);
+  assert.equal(genericLogsFailure.element('#download').hidden, true);
+  assert.equal(genericLogsFailure.element('#retry').hidden, false);
+  assert.equal(genericLogsFailure.element('#choose').hidden, false);
 
   // A failed download keeps the crash output and shows the release address
   // instead of repainting them away (R1-4).
@@ -368,15 +365,17 @@ async function testBootstrapWorkspaceVisibility() {
     rejectDownload: true,
   });
   rosettaDownloadFailure.listeners['runtime-failed']({
-    payload: 'Check failed: 12 == (*__error()).',
+    payload: {
+      message: 'Check failed: 12 == (*__error()).',
+      kind: 'rosetta-mismatch',
+    },
   });
   rosettaDownloadFailure.resolveBootstrapState({
     desktopVersion: '0.2.0',
     status: 'idle',
     workspace: '/Users/example/Documents/Qwen',
     error: 'Check failed: 12 == (*__error()).',
-    isRosetta: true,
-    errorIsRuntime: true,
+    errorKind: 'rosetta-mismatch',
   });
   await new Promise((resolve) => setImmediate(resolve));
   await rosettaDownloadFailure.element('#download').listeners.click();
@@ -394,15 +393,17 @@ async function testBootstrapWorkspaceVisibility() {
   // Rosetta card, but stays available elsewhere (R1-5).
   const rosettaUpdate = await createBootstrapHarness();
   rosettaUpdate.listeners['runtime-failed']({
-    payload: 'Check failed: 12 == (*__error()).',
+    payload: {
+      message: 'Check failed: 12 == (*__error()).',
+      kind: 'rosetta-mismatch',
+    },
   });
   rosettaUpdate.resolveBootstrapState({
     desktopVersion: '0.2.0',
     status: 'idle',
     workspace: '/Users/example/Documents/Qwen',
     error: 'Check failed: 12 == (*__error()).',
-    isRosetta: true,
-    errorIsRuntime: true,
+    errorKind: 'rosetta-mismatch',
   });
   await new Promise((resolve) => setImmediate(resolve));
   rosettaUpdate.listeners['update-available']({ payload: '0.28.4' });
@@ -413,7 +414,7 @@ async function testBootstrapWorkspaceVisibility() {
     status: 'idle',
     workspace: '/Users/example/Documents/Qwen',
     error: null,
-    isRosetta: false,
+    errorKind: null,
   });
   await new Promise((resolve) => setImmediate(resolve));
   plainUpdate.listeners['update-available']({ payload: '0.28.4' });

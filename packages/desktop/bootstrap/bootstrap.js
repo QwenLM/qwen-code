@@ -19,8 +19,7 @@ macosTitlebar.hidden = window.__QWEN_CODE_MACOS_TITLEBAR__ !== true;
 
 let currentWorkspace = '';
 let currentError = '';
-let currentErrorIsRuntime = true;
-let isRosetta = false;
+let currentErrorKind = null;
 let snapshotOverrideStatus;
 let updateVersion;
 
@@ -50,14 +49,14 @@ function setStatus(
   setWorkspace(kind === 'starting' ? '' : currentWorkspace);
 }
 
-function shouldShowRosettaDownload() {
-  return isRosetta && currentErrorIsRuntime;
+function isRosettaMismatch() {
+  return currentErrorKind === 'rosetta-mismatch';
 }
 
-function showRuntimeFailure(message, isRuntimeFailure = true) {
+function showFailure(message, kind = 'generic') {
   currentError = message;
-  currentErrorIsRuntime = isRuntimeFailure;
-  if (shouldShowRosettaDownload()) {
+  currentErrorKind = kind;
+  if (isRosettaMismatch()) {
     setStatus(
       'error',
       'Intel version installed on Apple Silicon',
@@ -89,7 +88,7 @@ async function chooseWorkspace() {
     else
       setStatus('idle', 'Choose another workspace', 'No folder was selected.');
   } catch (failure) {
-    currentErrorIsRuntime = false;
+    currentErrorKind = null;
     setStatus(
       'error',
       'Workspace could not start',
@@ -102,7 +101,7 @@ async function chooseWorkspace() {
 async function retryRuntime() {
   if (!invoke) return;
   snapshotOverrideStatus = 'starting';
-  currentErrorIsRuntime = false;
+  currentErrorKind = null;
   setStatus(
     'starting',
     'Restarting Qwen Code',
@@ -111,7 +110,7 @@ async function retryRuntime() {
   try {
     await invoke('restart_runtime');
   } catch (failure) {
-    currentErrorIsRuntime = false;
+    currentErrorKind = null;
     setStatus(
       'error',
       'Qwen Code could not restart',
@@ -128,7 +127,7 @@ async function installUpdate() {
   try {
     await invoke('install_update');
   } catch (failure) {
-    currentErrorIsRuntime = false;
+    currentErrorKind = null;
     setStatus(
       'error',
       'Update failed',
@@ -152,7 +151,7 @@ async function openDownloadPage() {
       'Download page could not open',
       'The release address is included in the details below.',
       currentError ? `${currentError}\n\n${failureText}` : failureText,
-      { showDownload: shouldShowRosettaDownload() },
+      { showDownload: isRosettaMismatch() },
     );
   }
 }
@@ -167,7 +166,7 @@ async function openLogs() {
       'Logs could not open',
       'Review the details or try again.',
       String(failure),
-      { showDownload: shouldShowRosettaDownload() },
+      { showDownload: isRosettaMismatch() },
     );
   }
 }
@@ -193,7 +192,7 @@ async function initialize() {
     listen('runtime-starting', ({ payload }) => {
       snapshotOverrideStatus = 'starting';
       currentError = '';
-      currentErrorIsRuntime = false;
+      currentErrorKind = null;
       currentWorkspace = String(payload || '');
       setStatus(
         'starting',
@@ -203,11 +202,11 @@ async function initialize() {
     }),
     listen('runtime-failed', ({ payload }) => {
       snapshotOverrideStatus = 'failed';
-      showRuntimeFailure(String(payload), true);
-    }),
-    listen('workspace-failed', ({ payload }) => {
-      snapshotOverrideStatus = 'failed';
-      showRuntimeFailure(String(payload), false);
+      if (payload && typeof payload === 'object') {
+        showFailure(String(payload.message ?? ''), payload.kind || 'generic');
+      } else {
+        showFailure(String(payload), 'generic');
+      }
     }),
     listen('update-available', ({ payload }) => {
       updateVersion = String(payload);
@@ -218,13 +217,9 @@ async function initialize() {
 
   const state = await invoke('bootstrap_state');
   version.textContent = `Desktop ${state.desktopVersion}`;
-  isRosetta = Boolean(state.isRosetta);
   currentWorkspace ||= String(state.workspace || '');
   if (snapshotOverrideStatus) {
-    if (snapshotOverrideStatus === 'failed') {
-      if (isRosetta) showRuntimeFailure(currentError, currentErrorIsRuntime);
-      else setWorkspace(currentWorkspace);
-    }
+    if (snapshotOverrideStatus === 'failed') setWorkspace(currentWorkspace);
     return;
   }
   if (state.status === 'starting') {
@@ -240,7 +235,7 @@ async function initialize() {
       'Connecting to the local Web Shell…',
     );
   } else if (state.error) {
-    showRuntimeFailure(state.error, Boolean(state.errorIsRuntime));
+    showFailure(state.error, state.errorKind || 'generic');
   } else {
     setStatus(
       'idle',
