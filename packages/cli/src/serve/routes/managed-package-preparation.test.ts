@@ -7,6 +7,7 @@
 import express from 'express';
 import { EventEmitter, once } from 'node:events';
 import { promises as fs } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
@@ -19,6 +20,10 @@ vi.mock('@qwen-code/qwen-code-core/extension/managed-package.js', () => ({
   prepareManagedExtensionPackage: prepare,
   ManagedPackageCompatibilityError: class extends Error {},
 }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof fs>();
+  return { ...actual, rm: vi.fn(actual.rm) };
+});
 
 let server: Server;
 let stopPreparation: () => Promise<void>;
@@ -143,5 +148,24 @@ it('drains in-flight preparations and deletes prepared archives on shutdown', as
   expect((await publish()).status).toBe(503);
   for (const directory of [preparedDirectory, directories.at(-1)!]) {
     await expect(fs.stat(directory)).rejects.toMatchObject({ code: 'ENOENT' });
+  }
+});
+
+it('releases the other prepared archives when one directory and stderr are unavailable', async () => {
+  expect((await publish()).status).toBe(201);
+  const held = directories.at(-1)!;
+  expect((await publish()).status).toBe(201);
+  const next = directories.at(-1)!;
+  vi.mocked(rm).mockRejectedValueOnce(new Error('directory busy'));
+  const stderr = vi.spyOn(process.stderr, 'write');
+  stderr.mockImplementationOnce(() => {
+    throw new Error('closed stderr');
+  });
+  try {
+    await stopPreparation();
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining(held));
+    await expect(fs.stat(next)).rejects.toMatchObject({ code: 'ENOENT' });
+  } finally {
+    stderr.mockRestore();
   }
 });

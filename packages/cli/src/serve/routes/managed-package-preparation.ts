@@ -18,7 +18,7 @@ import {
 import { parseInstallSource } from '@qwen-code/qwen-code-core/extension/marketplace.js';
 import type { ExtensionsController } from './workspace-extensions-controller.js';
 import { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
 
 export function registerManagedPackagePreparation(
   app: Application,
@@ -48,11 +48,20 @@ export function registerManagedPackagePreparation(
     string,
     { directory: string; expiresAt: number; owner: ExtensionsController }
   >();
+  async function removeDirectory(directory: string) {
+    try {
+      await fs.rm(directory, { recursive: true, force: true, maxRetries: 3 });
+    } catch (error) {
+      writeStderrLineSafe(
+        `Failed to remove prepared extension package ${directory}: ${String(error)}`,
+      );
+    }
+  }
   const removeExpired = async (now: number) => {
     for (const [id, entry] of prepared) {
       if (entry.expiresAt <= now) {
-        await fs.rm(entry.directory, { recursive: true, force: true });
         prepared.delete(id);
+        await removeDirectory(entry.directory);
       }
     }
   };
@@ -60,7 +69,7 @@ export function registerManagedPackagePreparation(
     void activity
       .run(() => removeExpired(Date.now()))
       .catch((error: unknown) => {
-        writeStderrLine(
+        writeStderrLineSafe(
           `Failed to clean up prepared extension packages: ${String(error)}`,
         );
       });
@@ -172,7 +181,7 @@ export function registerManagedPackagePreparation(
       } finally {
         clearTimeout(timer);
         preparing--;
-        if (directory) await fs.rm(directory, { recursive: true, force: true });
+        if (directory) await removeDirectory(directory);
       }
       return;
     }),
