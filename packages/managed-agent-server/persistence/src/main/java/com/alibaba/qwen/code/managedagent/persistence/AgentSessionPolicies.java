@@ -698,6 +698,9 @@ final class AgentSessionPolicies {
 
     void requireExternalTurnAllowed(String tenantId, String actorId, String sessionId,
             SessionRecord session, List<Map<String, Object>> input) {
+        if (ExternalWorkspaceSessionPolicies.admitsExtensionTurn(workspaces, sessionQueries, actorId, session)) {
+            return;
+        }
         if (!WorkspaceToolProfiles.isExternal(session.toolProfile())
                 || !ExternalWorkspaceSessionPolicies.externalProfileAllowedOrRefuse(workspaces,
                         session.workspace(), session.toolProfile())

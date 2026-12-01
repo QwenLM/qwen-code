@@ -37,6 +37,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /** Sticky routing over independently fenced Hosted process incarnations. */
 public class HarnessPoolConnector implements HarnessConnector {
@@ -595,7 +596,13 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     private <T> T call(Selected selected, Function<QwenHostedHarnessConnector, T> action) {
         try {
-            return selected.member().connector.withPlacement(selected.call(), () -> action.apply(selected.member().connector));
+            Supplier<T> invoke = () -> selected.member().connector.withPlacement(selected.call(),
+                    () -> action.apply(selected.member().connector));
+            Placement placement = selected.placement();
+            Channel channel = placement == null ? null : channels.get(new Owner(placement.instanceId(), placement.bootId()));
+            // A holder's exchange whose path names no Session, such as a create, queues on the Session of this call.
+            return channel != null && channel.member() == selected.member()
+                    ? channel.transport().forSession(selected.call().sessionId(), invoke) : invoke.get();
         } catch (DaemonTransportException | HostedHarnessGenerationException | MutationOutcomeUnknownException error) {
             // The SDK reports a channel refusal, such as a placement that moved before delivery, as a transport
             // failure; the caller selects again on the refusal itself.
