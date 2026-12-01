@@ -461,4 +461,28 @@ describe('StreamingStatus cancel affordance', () => {
     });
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
+
+  it('suppresses the compatibility mousedown only for touch presses', () => {
+    const container = render({}, { onCancel: vi.fn() });
+    const button = cancelButton(container);
+    const touchPointer = new Event('pointerdown', { bubbles: true });
+    Object.defineProperty(touchPointer, 'pointerType', { value: 'touch' });
+    button.dispatchEvent(touchPointer);
+    const touchMouse = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    button.dispatchEvent(touchMouse);
+    expect(touchMouse.defaultPrevented).toBe(true);
+
+    const mousePointer = new Event('pointerdown', { bubbles: true });
+    Object.defineProperty(mousePointer, 'pointerType', { value: 'mouse' });
+    button.dispatchEvent(mousePointer);
+    const realMouse = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    button.dispatchEvent(realMouse);
+    expect(realMouse.defaultPrevented).toBe(false);
+  });
 });
