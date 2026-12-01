@@ -50,7 +50,8 @@ final class WorkspaceAttachmentAuthorizer {
         String expectedStatus = authority == null && !legacyClose ? "ACTIVE" : session.status();
         if (binding == null || !(legacyClose ? "CLOSING".equals(session.status()) : authority == null ? "ACTIVE".equals(session.status())
                 : List.of("CLOSING", "DELETING").contains(session.status()))
-                || session.deletedAt() != null || !executableAgent(session.agentId(), session.agentDefinitionDigest())
+                || session.deletedAt() != null
+                || !WorkspaceToolProfiles.hasAgentIdentity(session.agentId(), session.agentDefinitionDigest())
                 || !session.tenantId().equals(binding.getTenantId())
                 || !WorkspaceExecutionProfile.CONTEXT_CONFIG_REF.equals(
                         binding.getContextConfigRef())) {
@@ -243,9 +244,4 @@ final class WorkspaceAttachmentAuthorizer {
         return actors.getFirst();
     }
 
-    // qwen-code, or a Session that pinned a compiled definition (D8c-1).
-    private static boolean executableAgent(String agentId,
-            String agentDefinitionDigest) {
-        return "qwen-code".equals(agentId) || agentDefinitionDigest != null;
-    }
 }

@@ -23,6 +23,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.actuate.health.Health;
+import org.springframework.boot.actuate.health.HealthIndicator;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -68,7 +71,13 @@ public class HarnessConfiguration {
         if (pool.isEnabled()) {
             HarnessDiscovery discovery;
             if ("static".equals(pool.getDiscovery())) {
-                if (pool.getInstances().isEmpty() || pool.getInstances().size() > 256) {
+                // Without instances the pool is pull-only: pollers claim every Session, so nothing may assign one.
+                if (pool.getInstances().isEmpty() && !(workPull && eventIngest && firstPlacement)) {
+                    throw new IllegalStateException("A Harness pool without instances requires"
+                            + " qwen.managed-agent.harness-pull.enabled, qwen.managed-agent.event-ingest.enabled"
+                            + " and qwen.managed-agent.harness-pull.first-placement.enabled");
+                }
+                if (pool.getInstances().size() > 256) {
                     throw new IllegalStateException("Static Harness pool requires 1..256 instances");
                 }
                 var identities = new HashSet<String>();
@@ -98,6 +107,9 @@ public class HarnessConfiguration {
                         pooled.enableFirstPlacement();
                     }
                 }
+                if (pool.getInstances().isEmpty()) {
+                    pooled.enablePullOnly();
+                }
                 // Whatever the flag says now, a Session a poller holds is reached only through its poll.
                 pooled.useHolderChannel(requests);
                 return new SdkHarnessBoundary(pooled);
@@ -118,6 +130,16 @@ public class HarnessConfiguration {
             return new HarnessDiscovery.Endpoint(instance.getInstanceId(), new URI(Objects.toString(instance.getBaseUrl(), "")), true);
         } catch (URISyntaxException malformed) {
             throw new IllegalStateException("Invalid Harness pool endpoint URL");
+        }
+    }
+
+    /** {@code harnessContract}: a pull-only deployment includes it in its readiness group. Actuator is optional. */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.boot.actuate.health.HealthIndicator")
+    static class ContractHealth {
+        @Bean
+        HealthIndicator harnessContractHealthIndicator(HarnessConnector harness) {
+            return () -> harness.awaitsContract() ? Health.down().build() : Health.up().build();
         }
     }
 

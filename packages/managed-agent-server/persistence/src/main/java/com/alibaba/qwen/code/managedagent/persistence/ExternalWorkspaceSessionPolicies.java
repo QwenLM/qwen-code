@@ -67,9 +67,9 @@ final class ExternalWorkspaceSessionPolicies {
         AgentSessionPolicies.AgentPin effective = resolvedPin;
         String requested = command.requestedToolProfile();
         boolean builtIn = "qwen-code".equals(command.agentId()) && resolvedPin.digest() == null;
-        if (external && (requested == null && WorkspaceToolProfiles.hasAgentIdentity(command.agentId(), resolvedPin.digest())
-                || WorkspaceToolProfiles.SHELL.equals(requested))) {
-            if ((builtIn || requested == null)
+        if (external && (requested == null || WorkspaceToolProfiles.SHELL.equals(requested))) {
+            if ((requested == null || builtIn)
+                    && WorkspaceToolProfiles.hasAgentIdentity(command.agentId(), resolvedPin.digest())
                     && WorkspaceToolProfiles.isPublicShell(resolvedPin.toolProfile())
                     && externalProfileAllowedOrRefuse(workspaces, binding, resolvedPin.toolProfile())) {
                 return selectApprovalMode(resolvedPin, command.requestedApprovalMode(), command.approvalSelectionSupported());
