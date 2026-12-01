@@ -7995,9 +7995,24 @@ export function App({
           if (snapshot.sessionId !== tab.sourceSessionId) {
             throw new Error(t('rightPanel.savedContentUnavailable'));
           }
-          const task = snapshot.tasks.find(
+          let task = snapshot.tasks.find(
             (item) => item.kind === tab.targetKind && item.id === tab.taskId,
           );
+          if (!task && tab.targetKind === 'shell' && tab.taskId) {
+            // Terminal shells older than the 32-entry in-memory cap are
+            // evicted from /tasks, but /tasks/:taskId/runtime still recovers
+            // them from the session's on-disk status sidecar.
+            const runtimeStatus = await workspace.client.sessionTaskRuntime(
+              tab.sourceSessionId,
+              tab.taskId,
+            );
+            if (
+              runtimeStatus.task?.kind === 'shell' &&
+              runtimeStatus.task.id === tab.taskId
+            ) {
+              task = runtimeStatus.task;
+            }
+          }
           if (task?.kind === 'monitor' || task?.kind === 'shell') {
             const crossSessionActions: DaemonSessionActions = {
               ...sessionActions,
@@ -8028,7 +8043,7 @@ export function App({
                 : {
                     id: tab.id,
                     kind: 'shell',
-                    title: shellTaskPanelTitle(task.command),
+                    title: shellTaskPanelTitle(task.command, task.description),
                     task,
                     sessionId: tab.sourceSessionId,
                     sessionActions: crossSessionActions,
@@ -8805,7 +8820,10 @@ export function App({
                   const task = taskSnapshot?.tasks.find(
                     (item) => item.kind === tab.kind && item.id === tab.taskId,
                   );
-                  if (taskSnapshot === null) {
+                  if (
+                    taskSnapshot === null ||
+                    (!task && tab.kind === 'shell' && tab.taskId)
+                  ) {
                     return {
                       id: tab.id,
                       kind: 'pending',
@@ -8821,7 +8839,7 @@ export function App({
                     ...rest,
                     title:
                       task.kind === 'shell'
-                        ? shellTaskPanelTitle(task.command)
+                        ? shellTaskPanelTitle(task.command, task.description)
                         : tab.title,
                     task,
                     sessionActions,
@@ -9079,7 +9097,7 @@ export function App({
           ? `shell:${sourceSessionId}:${task.id}`
           : `shell:${task.id}`,
         kind: 'shell',
-        title: shellTaskPanelTitle(task.command),
+        title: shellTaskPanelTitle(task.command, task.description),
         task,
         ...(sourceSessionId ? { sessionId: sourceSessionId } : {}),
         ...(sourceSessionActions
@@ -9093,7 +9111,10 @@ export function App({
               const mergedTask = mergeShellTaskSnapshot(item.task, task);
               return {
                 ...tab,
-                title: shellTaskPanelTitle(mergedTask.command),
+                title: shellTaskPanelTitle(
+                  mergedTask.command,
+                  mergedTask.description,
+                ),
                 task: mergedTask,
               };
             })
@@ -10430,7 +10451,10 @@ export function App({
         changed = true;
         return {
           ...tab,
-          title: shellTaskPanelTitle(mergedTask.command),
+          title: shellTaskPanelTitle(
+            mergedTask.command,
+            mergedTask.description,
+          ),
           task: mergedTask,
         };
       });

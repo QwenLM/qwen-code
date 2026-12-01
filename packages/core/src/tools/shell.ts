@@ -2917,12 +2917,17 @@ export class ShellToolInvocation extends BaseToolInvocation<
   private preparedSedEdit: PreparedSedEdit | undefined;
   private confirmedSedNewContent: string | undefined;
   private sedEditPreviewFailed = false;
+  private callId?: string;
 
   constructor(
     private readonly config: Config,
     params: ShellToolParams,
   ) {
     super(params);
+  }
+
+  setCallId(callId: string): void {
+    this.callId = callId;
   }
 
   private getSedEditInfo(): SedEditInfo | null {
@@ -5089,6 +5094,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
       // form and would diverge for git-commit invocations that
       // `addCoAuthorToGitCommit()` rewrote (#3894 review).
       command: commandToExecute,
+      ...(this.params.description?.trim()
+        ? { description: this.params.description.trim() }
+        : {}),
+      ...(this.callId ? { toolUseId: this.callId } : {}),
       cwd,
       pid: result.pid,
       status: 'running',
@@ -5514,6 +5523,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
     const registration: ShellTaskRegistration = {
       shellId,
       command: processedCommand,
+      ...(this.params.description?.trim()
+        ? { description: this.params.description.trim() }
+        : {}),
+      ...(this.callId ? { toolUseId: this.callId } : {}),
       cwd,
       status: 'running',
       startTime,

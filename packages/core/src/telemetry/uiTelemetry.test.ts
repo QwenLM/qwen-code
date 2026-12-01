@@ -1473,6 +1473,50 @@ describe('UiTelemetryService', () => {
       expect(metricsB.tools.byName['Read']?.count).toBe(1);
     });
 
+    it('keeps unknown wrapper time separate from classified tool durations', () => {
+      const exec = fakeToolEvent('exec', true, 5_000);
+      service.addReplayedEvent(toolEvent(exec), SESSION_A);
+      service.addReplayedEvent(
+        toolEvent(exec, { duration_overlap_ms: 4_000 }),
+        SESSION_A,
+      );
+      service.addEvent(toolEvent(exec, { duration_overlap_ms: 0 }), SESSION_A);
+      service.addEvent(
+        toolEvent(exec, { duration_overlap_ms: 6_000 }),
+        SESSION_A,
+      );
+      service.addEvent(
+        toolEvent(exec, { duration_attributed_ms: 2_000 }),
+        SESSION_A,
+      );
+      service.addReplayedEvent(
+        toolEvent(exec, {
+          duration_attributed_ms: 1_000,
+          duration_overlap_ms: 3_000,
+        }),
+        SESSION_A,
+      );
+      service.addEvent(
+        toolEvent(exec, {
+          duration_attributed_ms: 3_000,
+          duration_overlap_ms: 3_000,
+        }),
+        SESSION_A,
+      );
+
+      expect(service.getMetricsForSession(SESSION_A).tools).toMatchObject({
+        totalCalls: 7,
+        totalDurationMs: 35_000,
+        byName: {
+          exec: {
+            count: 7,
+            durationMs: 35_000,
+            timing: { attributedMs: 9_000, overlapMs: 7_000 },
+          },
+        },
+      });
+    });
+
     it('should isolate skill invocation metrics by session', () => {
       service.recordSkillInvocation('review', true, SESSION_A);
       service.recordSkillInvocation('review', false, SESSION_B);
@@ -1542,6 +1586,52 @@ describe('UiTelemetryService', () => {
       expect(
         service.getMetricsForSession('session-0').models['m']?.tokens.prompt,
       ).toBe(99);
+    });
+  });
+
+  it('replays the overlap correction together with late API timing', () => {
+    const sessionId = 'late-api-session';
+    service.addReplayedEvent(
+      toolEvent(fakeToolEvent('shell', true, 1_000)),
+      sessionId,
+    );
+    service.addReplayedEvent(
+      toolEvent(fakeToolEvent('read_file', true, 500)),
+      sessionId,
+    );
+    const tool = () =>
+      service.getMetricsForSession(sessionId).tools.byName['shell'];
+    expect(tool()?.timing).toBeUndefined();
+    service.addReplayedEvent(
+      apiResponse('model', 400, [100, 0, 100, 0, 0], {
+        tool_api_overlap_adjustment: {
+          functionName: 'shell',
+          promptId: 'turn',
+          callId: 'call',
+          overlapMs: 250,
+          attributedDeltaMs: 750,
+          additional: [
+            {
+              functionName: 'read_file',
+              overlapMs: 200,
+              attributedDeltaMs: 300,
+            },
+          ],
+        },
+      }),
+      sessionId,
+    );
+    expect(tool()).toMatchObject({
+      count: 1,
+      durationMs: 1_000,
+      timing: { attributedMs: 750, overlapMs: 250 },
+    });
+    expect(
+      service.getMetricsForSession(sessionId).tools.byName['read_file'],
+    ).toMatchObject({
+      count: 1,
+      durationMs: 500,
+      timing: { attributedMs: 300, overlapMs: 200 },
     });
   });
 
