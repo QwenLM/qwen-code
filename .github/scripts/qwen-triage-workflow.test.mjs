@@ -3343,18 +3343,198 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
   });
 
   it('the verify job timeout still covers agent + prepare + gate', () => {
-    // agent 120m + install/build 15m + gate ~40m (the 15m round budget is
-    // checked BEFORE each reset, so the last invocation drags its reset
-    // plus its -k 30 600 cap; add the OID pin and the post-gate reset)
-    // + misc ~5m + deepen history ≤ 3m + java toolchain/repo/modules
-    // ≤ ~20m (Java diffs only, each download and mvn install capped)
-    // + webkit deps/binary ≤ ~10m (packages/web-shell/ diffs only, both
-    // capped at 300s) ≈ 213m — the job limit must stay comfortably above
-    // the sum or the container is killed mid-run and the ship-what-ran
-    // path is bypassed (see the budget comment).
+    // Derive both halves from the workflow rather than hand-summed literals:
+    // AGENT_BUDGET_M is the knob the workflow calls authoritative, and the
+    // install cap and documented overhead rows are read from their own lines.
+    // A future edit of any one of them must not leave this guard behind.
+    const runStep = verifyJob.steps.find((s) =>
+      /AGENT_BUDGET_M=\d+/.test(s.run ?? ''),
+    );
+    assert.ok(runStep, 'verify job must declare AGENT_BUDGET_M');
+    const agentMinutes = Number(runStep.run.match(/AGENT_BUDGET_M=(\d+)/)[1]);
+    const workflowText = readFileSync(workflowPath, 'utf8');
+    const budgetBlockMatch = workflowText.match(
+      /(^ {4}# {3}agent budget[\s\S]*?)\n {4}# {3}-+\n( {4}# {3}worst case[^\n]*)/m,
+    );
     assert.ok(
-      verifyJob['timeout-minutes'] >= 223,
-      `timeout-minutes must cover the gate budget (got ${verifyJob['timeout-minutes']})`,
+      budgetBlockMatch,
+      'verify job must document a complete budget table above the worst-case row',
+    );
+    const budgetEntries = new Map();
+    let pendingLabel = null;
+    for (const line of budgetBlockMatch[1].split('\n')) {
+      const parsed = line.match(/^ {4}#( +)(\S.*)$/);
+      assert.ok(parsed, `unexpected line inside verify budget table: ${line}`);
+      const indent = parsed[1].length;
+      const content = parsed[2];
+      // Classify any two-column `label  <figure>` row first regardless of
+      // indent so a row added at 4+ spaces is never silently skipped as prose.
+      // At the exact 32-space prose column, ignore incidental double spaces
+      // inside ordinary prose sentences unless the right column starts with a
+      // minute figure.
+      const splitMatch = content.match(/^(.+?)\s{2,}(.+)$/);
+      const isBudgetRowAtProseColumn =
+        splitMatch && /^(?:≤\s*)?~?\d+(?:\.\d+)?m\b/.test(splitMatch[2]);
+      if (splitMatch && (indent !== 32 || isBudgetRowAtProseColumn)) {
+        const label = pendingLabel
+          ? `${pendingLabel} ${splitMatch[1]}`
+          : splitMatch[1];
+        pendingLabel = null;
+        assert.ok(
+          !budgetEntries.has(label),
+          `duplicate verify budget row: ${label}`,
+        );
+        const figureMatch = splitMatch[2].match(
+          /^(?:≤\s*)?~?(\d+(?:\.\d+)?)m\b/,
+        );
+        assert.ok(
+          figureMatch,
+          `missing declared minute figure at start of budget column for row: ${label}`,
+        );
+        budgetEntries.set(label, Number(figureMatch[1]));
+        continue;
+      }
+      // Wrapped right-column prose sits at the exact value column (32 spaces
+      // after `#`) and never carries a leading `~Nm` / `≤ Nm` budget figure.
+      if (indent === 32) {
+        assert.equal(
+          pendingLabel,
+          null,
+          `budget row label "${pendingLabel}" is missing its figure before continuation line: ${line}`,
+        );
+        assert.doesNotMatch(
+          content,
+          /^(?:≤\s*~?|~)\s*\d+(?:\.\d+)?m\b/,
+          `budget figure must be declared as a labelled row, not a bare continuation: ${line}`,
+        );
+        continue;
+      }
+      assert.equal(
+        indent,
+        3,
+        `budget row at unexpected indent (${indent} spaces) must declare \`label  <Nm>\`: ${line}`,
+      );
+      assert.doesNotMatch(
+        content,
+        /(?:^|\s)(?:≤\s*)?~?\d+(?:\.\d+)?m\b/,
+        `budget row must align its minute column with at least two spaces: ${line}`,
+      );
+      pendingLabel = pendingLabel ? `${pendingLabel} ${content}` : content;
+    }
+    assert.equal(
+      pendingLabel,
+      null,
+      `unterminated budget row label at end of table: ${pendingLabel}`,
+    );
+    assert.equal(
+      budgetEntries.get('agent budget'),
+      agentMinutes,
+      'the documented agent budget row must match AGENT_BUDGET_M',
+    );
+    const installMinutes = verifyJob.steps.find((s) => s.id === 'prepare')[
+      'timeout-minutes'
+    ];
+    assert.equal(installMinutes, 30);
+    assert.ok(
+      budgetEntries.has('install + build'),
+      'budget table must include the install + build row',
+    );
+    assert.ok(
+      installMinutes >= budgetEntries.get('install + build'),
+      'prepare cap must cover the documented install + build baseline',
+    );
+    const resolverInstall = verifyJob.steps.find(
+      (step) => step.name === 'Install PR resolver tools',
+    );
+    assert.equal(
+      resolverInstall?.['timeout-minutes'],
+      10,
+      'the PR resolver network installs must have a bounded step deadline',
+    );
+    for (const requiredRow of [
+      'flakiness gate',
+      'resolver/tools, checkout, pin, upload, cleanup',
+      'deepen history',
+      'java toolchain + Maven repo + sibling modules',
+      'webkit deps + binary',
+      'chromium deps + binary',
+    ]) {
+      assert.ok(
+        budgetEntries.has(requiredRow),
+        `missing required verify budget row: ${requiredRow}`,
+      );
+    }
+    assert.equal(
+      budgetEntries.get('resolver/tools, checkout, pin, upload, cleanup'),
+      26,
+    );
+    let FIXED_OVERHEAD_M = installMinutes;
+    for (const [label, minutes] of budgetEntries) {
+      if (label === 'agent budget' || label === 'install + build') continue;
+      FIXED_OVERHEAD_M += minutes;
+    }
+    // Every step in `verify` that declares a step-level `timeout-minutes` must
+    // map to a budget table row whose accounted minutes cover its cap, so
+    // adding a new bounded step without updating the budget fails closed.
+    const boundedStepRows = new Map([
+      [
+        'Install PR resolver tools',
+        'resolver/tools, checkout, pin, upload, cleanup',
+      ],
+      ['Install and build PR app', 'install + build'],
+    ]);
+    const stepCapTotalsByRow = new Map();
+    for (const step of verifyJob.steps) {
+      if (step['timeout-minutes'] === undefined) continue;
+      const stepLabel = step.name ?? step.id ?? '<unnamed>';
+      assert.ok(
+        typeof step['timeout-minutes'] === 'number' &&
+          Number.isFinite(step['timeout-minutes']) &&
+          step['timeout-minutes'] > 0,
+        `bounded verify step "${stepLabel}" must declare a positive numeric timeout-minutes`,
+      );
+      const rowName = boundedStepRows.get(step.name);
+      assert.ok(
+        rowName,
+        `bounded verify step "${stepLabel}" (timeout-minutes: ${step['timeout-minutes']}) has no matching row in the verify budget table`,
+      );
+      stepCapTotalsByRow.set(
+        rowName,
+        (stepCapTotalsByRow.get(rowName) ?? 0) + step['timeout-minutes'],
+      );
+    }
+    for (const [rowName, stepCapSum] of stepCapTotalsByRow) {
+      const accountedMinutes =
+        rowName === 'install + build'
+          ? installMinutes
+          : budgetEntries.get(rowName);
+      assert.ok(
+        accountedMinutes >= stepCapSum,
+        `budget row "${rowName}" (${accountedMinutes}m) must cover summed step caps (${stepCapSum}m)`,
+      );
+    }
+    const worstCase = budgetBlockMatch[2].match(
+      /^ {4}# {3}worst case\s+~(\d+(?:\.\d+)?)m\s+⇒\s+(\d+(?:\.\d+)?) leaves (\d+(?:\.\d+)?)m of headroom/,
+    );
+    assert.ok(worstCase, 'the workflow must publish a complete worst-case row');
+    assert.equal(
+      Number(worstCase[1]),
+      agentMinutes + FIXED_OVERHEAD_M,
+      'the published worst case must equal the parsed agent and overhead rows',
+    );
+    assert.equal(
+      Number(worstCase[2]),
+      verifyJob['timeout-minutes'],
+      'the published job cap must be its actual timeout-minutes',
+    );
+    assert.equal(
+      Number(worstCase[2]) - Number(worstCase[1]),
+      Number(worstCase[3]),
+      'the published headroom must be the cap minus the worst case',
+    );
+    assert.ok(
+      verifyJob['timeout-minutes'] > agentMinutes + FIXED_OVERHEAD_M,
+      `the job limit (${verifyJob['timeout-minutes']}m) must stay strictly above the published worst case (${agentMinutes + FIXED_OVERHEAD_M}m)`,
     );
   });
 });
