@@ -131,6 +131,50 @@ describe('approvers', () => {
     assert.deepEqual(approvers(reviews, HEAD, 'author'), ['bob']);
   });
 
+  it('orders decisive reviews by submitted_at when a pending draft finishes after a quick review', () => {
+    const crAfterApprove = [
+      {
+        ...review('alice', 'CHANGES_REQUESTED', HEAD),
+        id: 10,
+        submitted_at: '2026-12-01T10:02:00Z',
+      },
+      {
+        ...review('alice', 'APPROVED', HEAD),
+        id: 20,
+        submitted_at: '2026-12-01T10:01:00Z',
+      },
+    ];
+    assert.deepEqual(approvers(crAfterApprove, HEAD, 'author'), []);
+
+    const approveAfterCr = [
+      {
+        ...review('bob', 'APPROVED', HEAD),
+        id: 10,
+        submitted_at: '2026-12-01T10:02:00Z',
+      },
+      {
+        ...review('bob', 'CHANGES_REQUESTED', HEAD),
+        id: 20,
+        submitted_at: '2026-12-01T10:01:00Z',
+      },
+    ];
+    assert.deepEqual(approvers(approveAfterCr, HEAD, 'author'), ['bob']);
+
+    const dismissedAfterApprove = [
+      {
+        ...review('carol', 'DISMISSED', HEAD),
+        id: 10,
+        submitted_at: '2026-12-01T10:02:00Z',
+      },
+      {
+        ...review('carol', 'APPROVED', HEAD),
+        id: 20,
+        submitted_at: '2026-12-01T10:01:00Z',
+      },
+    ];
+    assert.deepEqual(approvers(dismissedAfterApprove, HEAD, 'author'), []);
+  });
+
   it('excludes PR author and bots while keeping non-qwen User accounts', () => {
     const reviews = [
       review('author', 'APPROVED', HEAD),
@@ -283,10 +327,12 @@ describe('runGate', () => {
         statusTokens.push(token);
         return '{}';
       }
-      if (endpoint === 'repos/QwenLM/qwen-code/pulls/123/files') {
+      if (endpoint === 'repos/QwenLM/qwen-code/pulls/123/files?per_page=100') {
         return JSON.stringify([files]);
       }
-      if (endpoint === 'repos/QwenLM/qwen-code/pulls/123/reviews') {
+      if (
+        endpoint === 'repos/QwenLM/qwen-code/pulls/123/reviews?per_page=100'
+      ) {
         return JSON.stringify([reviews]);
       }
       const permMatch =
@@ -308,6 +354,39 @@ describe('runGate', () => {
     };
     return { gh, statuses, permissionCalls, statusTokens };
   }
+
+  it('rejects malformed repo arguments and invalid head SHAs', () => {
+    assert.throws(
+      () =>
+        runGate({
+          repo: 'not-a-repo',
+          pr: '123',
+          permissionToken: 'pat',
+          gh: () => {
+            throw new Error('should not call gh');
+          },
+          log: () => {},
+        }),
+      /usage:/,
+    );
+    assert.throws(
+      () =>
+        runGate({
+          repo: 'QwenLM/qwen-code',
+          pr: '123',
+          permissionToken: 'pat',
+          gh: () =>
+            JSON.stringify({
+              state: 'open',
+              head: { sha: 'not-a-sha' },
+              user: { login: 'author' },
+              changed_files: 1,
+            }),
+          log: () => {},
+        }),
+      /Invalid PR head SHA/,
+    );
+  });
 
   it('skips closed PRs without posting a status', () => {
     const { gh, statuses } = makeFixture({ pullState: 'closed' });
@@ -488,6 +567,10 @@ describe('workflow wiring', () => {
       signalYml,
       /github\.event\.review\.state == 'changes_requested'/,
     );
+    assert.match(
+      signalYml,
+      /github\.event\.action == 'dismissed'\s*\|\|\s*\(\(github\.event\.review\.state == 'approved'\s*\|\|\s*github\.event\.review\.state == 'changes_requested'\)\s*&&\s*contains\(fromJSON\('\["OWNER", "MEMBER", "COLLABORATOR"\]'\), github\.event\.review\.author_association\)\)/,
+    );
   });
 
   it('wires approval-gate.yml to trusted main scripts, unified concurrency, and hosted runners', () => {
@@ -508,6 +591,10 @@ describe('workflow wiring', () => {
       gateYml,
       /format\('Approval gate #\{0\}', github\.event\.inputs\.pr\)/,
     );
+    const nonSkippedChecks = gateYml.match(
+      /github\.event\.workflow_run\.conclusion != 'skipped'/g,
+    );
+    assert.equal(nonSkippedChecks?.length, 2);
     assert.match(gateYml, /github\.event\.workflow_run\.display_title/);
     assert.match(gateYml, /approval-gate-ignored-\{0\}/);
     assert.match(gateYml, /GH_TOKEN: '\$\{\{ github\.token \}\}'/);

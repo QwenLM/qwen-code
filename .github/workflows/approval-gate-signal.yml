@@ -21,9 +21,16 @@ defaults:
 jobs:
   signal:
     name: 'Record reviewed PR'
-    # Only decisive review actions can change the approval gate; skipping plain
-    # COMMENTED reviews avoids waking two runners on every inline thread reply.
-    if: "${{ github.event.action == 'dismissed' || github.event.review.state == 'approved' || github.event.review.state == 'changes_requested' }}"
+    # Only decisive review actions can change the approval gate. Dismissals
+    # always signal (only maintainers can dismiss, and a removed collaborator's
+    # dismissed review must still re-evaluate); submitted approvals/change
+    # requests require OWNER/MEMBER/COLLABORATOR so external accounts on public
+    # PRs cannot wake runners or flicker pending.
+    if: >-
+      ${{ github.event.action == 'dismissed'
+        || ((github.event.review.state == 'approved'
+            || github.event.review.state == 'changes_requested')
+          && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)) }}
     runs-on: 'ubuntu-latest'
     timeout-minutes: 5
     steps:

@@ -18,7 +18,9 @@ export const SIGNAL_WORKFLOW = '.github/workflows/approval-gate-signal.yml';
 
 const WRITE_PERMISSIONS = new Set(['admin', 'maintain', 'write']);
 const EXCLUDED_BOT_LOGIN = /^(?:qwen-(?:.*-)?bot|.*\[bot\])$/i;
+const REPO_RE = /^[^/\s]+\/[^/\s]+$/;
 const PR_NUMBER_RE = /^[1-9]\d*$/;
+const HEAD_SHA_RE = /^[0-9a-f]{40}$/i;
 const SIGNAL_TITLE_RE = /^Approval gate #([1-9]\d*)$/;
 
 export function isExcludedBot(user) {
@@ -64,9 +66,18 @@ export function resolvePrNumber({
   return String(pr);
 }
 
+function reviewTimestamp(review) {
+  if (!review?.submitted_at) return null;
+  const ts = Date.parse(review.submitted_at);
+  return Number.isFinite(ts) ? ts : null;
+}
+
 // A reviewer's latest decisive review (APPROVED, CHANGES_REQUESTED, DISMISSED)
-// decides their stance; COMMENTED and PENDING reviews do not. Only approvals
-// on the current head commit from non-author, non-bot reviewers count.
+// decides their stance; COMMENTED and PENDING reviews do not. Compare
+// submitted_at when present because GitHub lists reviews by creation id, so a
+// pending draft submitted after a quick review appears earlier in the array.
+// Only approvals on the current head commit from non-author, non-bot reviewers
+// count.
 export function approvers(reviews, headSha, authorLogin = '') {
   const authorKey = authorLogin.toLowerCase();
   const latest = new Map();
@@ -78,7 +89,16 @@ export function approvers(reviews, headSha, authorLogin = '') {
     ) {
       continue;
     }
-    latest.set(login.toLowerCase(), review);
+    const key = login.toLowerCase();
+    const prev = latest.get(key);
+    if (prev) {
+      const prevTime = reviewTimestamp(prev);
+      const nextTime = reviewTimestamp(review);
+      if (prevTime !== null && nextTime !== null && nextTime < prevTime) {
+        continue;
+      }
+    }
+    latest.set(key, review);
   }
   const result = [];
   for (const [key, review] of latest.entries()) {
@@ -162,7 +182,10 @@ export function runGate({
   sleep = defaultSleep,
   log = console.log,
 }) {
-  if (!repo || !PR_NUMBER_RE.test(String(pr ?? ''))) {
+  if (
+    !REPO_RE.test(String(repo ?? '')) ||
+    !PR_NUMBER_RE.test(String(pr ?? ''))
+  ) {
     throw new Error('usage: approval-gate.mjs <owner/repo> [pr-number]');
   }
   const pull = JSON.parse(gh(['api', `repos/${repo}/pulls/${pr}`]));
@@ -170,7 +193,10 @@ export function runGate({
     log(`PR #${pr} is ${pull.state}; nothing to gate.`);
     return { skipped: true, state: pull.state };
   }
-  const headSha = pull.head.sha;
+  const headSha = pull.head?.sha;
+  if (!HEAD_SHA_RE.test(String(headSha ?? ''))) {
+    throw new Error(`Invalid PR head SHA '${headSha ?? ''}'`);
+  }
   const post = (state, description) =>
     gh([
       'api',
@@ -193,13 +219,23 @@ export function runGate({
   }
 
   const files = JSON.parse(
-    gh(['api', '--paginate', '--slurp', `repos/${repo}/pulls/${pr}/files`]),
+    gh([
+      'api',
+      '--paginate',
+      '--slurp',
+      `repos/${repo}/pulls/${pr}/files?per_page=100`,
+    ]),
   ).flat();
   // An incomplete listing (the API caps at 3,000) cannot rule the change out.
   const blocked = files.length !== pull.changed_files || changesSignal(files);
 
   const reviews = JSON.parse(
-    gh(['api', '--paginate', '--slurp', `repos/${repo}/pulls/${pr}/reviews`]),
+    gh([
+      'api',
+      '--paginate',
+      '--slurp',
+      `repos/${repo}/pulls/${pr}/reviews?per_page=100`,
+    ]),
   ).flat();
   const candidates = approvers(reviews, headSha, pull.user?.login ?? '');
   const counted = candidates.filter((login) =>

@@ -35,16 +35,19 @@ defaults:
     shell: 'bash'
 
 # Serialize every real trigger for the same PR into one queue so the status
-# posted last always reflects the latest read of the reviews. Ignored signal
-# runs (e.g. skipped COMMENTED reviews) get a per-run group so entering
-# concurrency before job `if:` never evicts a queued real re-evaluation.
+# posted last always reflects the latest read of the reviews. Intentionally
+# skipped signal runs (e.g. COMMENTED or untrusted reviews) get a per-run group
+# so entering concurrency before job `if:` never evicts a queued real
+# re-evaluation, while non-skipped runs (including a signal runner failure on a
+# real dismissal) still wake the gate because display_title already carries the
+# PR number.
 concurrency:
   group: >-
     ${{ github.event_name == 'pull_request_target'
       && format('Approval gate #{0}', github.event.pull_request.number)
       || (github.event_name == 'workflow_dispatch'
         && format('Approval gate #{0}', github.event.inputs.pr)
-        || (github.event.workflow_run.conclusion == 'success'
+        || (github.event.workflow_run.conclusion != 'skipped'
           && github.event.workflow_run.display_title
           || format('approval-gate-ignored-{0}', github.run_id))) }}
   cancel-in-progress: false
@@ -52,7 +55,7 @@ concurrency:
 jobs:
   gate:
     name: 'Evaluate approvals'
-    if: "${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}"
+    if: "${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'skipped' }}"
     runs-on: 'ubuntu-latest'
     timeout-minutes: 5
     steps:
