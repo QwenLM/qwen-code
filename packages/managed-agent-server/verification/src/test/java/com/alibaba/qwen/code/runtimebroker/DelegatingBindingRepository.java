@@ -120,6 +120,11 @@ public abstract class DelegatingBindingRepository implements RuntimeBindingRepos
     }
 
     @Override
+    public RuntimeBindingRecord findLatestForRequest(RuntimeProvisionRequest request) {
+        return delegate.findLatestForRequest(request);
+    }
+
+    @Override
     public RuntimeBindingRecord findActive(RuntimeProvisionRequest request) {
         return delegate.findActive(request);
     }

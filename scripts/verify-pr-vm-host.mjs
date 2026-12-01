@@ -75,6 +75,41 @@ const DEFAULT_KERNEL_FILENAMES = [
   'golden-Image',
 ];
 const DEFAULT_ROOTFS_FILENAMES = ['golden-node22.ext4', 'golden-rootfs.ext4'];
+export const PROFILE_ROOTFS_FILENAMES = Object.freeze({
+  standard: Object.freeze(DEFAULT_ROOTFS_FILENAMES),
+  java: Object.freeze([
+    'golden-java21.ext4',
+    'golden-java.ext4',
+    'golden-full.ext4',
+  ]),
+  browser: Object.freeze([
+    'golden-browser.ext4',
+    'golden-chromium.ext4',
+    'golden-full.ext4',
+  ]),
+  full: Object.freeze(['golden-full.ext4']),
+  minimal: Object.freeze(['golden-minimal.ext4', 'golden-rootfs.ext4']),
+});
+const PROFILE_CAPABILITIES = Object.freeze({
+  minimal: new Set(['minimal']),
+  standard: new Set(['minimal', 'standard']),
+  java: new Set(['minimal', 'standard', 'java']),
+  browser: new Set(['minimal', 'standard', 'browser']),
+  full: new Set(['minimal', 'standard', 'java', 'browser', 'full']),
+});
+
+export function profileSatisfies(actualProfile, requiredProfile = 'standard') {
+  if (
+    typeof actualProfile !== 'string' ||
+    typeof requiredProfile !== 'string'
+  ) {
+    return false;
+  }
+  if (!Object.hasOwn(PROFILE_CAPABILITIES, actualProfile)) {
+    return false;
+  }
+  return PROFILE_CAPABILITIES[actualProfile].has(requiredProfile);
+}
 const DEFAULT_INITRAMFS_FILENAMES = [
   'golden-initramfs.cpio.gz',
   'golden-initramfs.img',
@@ -883,12 +918,22 @@ export function discoverLocalVmDefaults({
   rootfsPath = null,
   initramfsPath = null,
   manifestPath = null,
+  profile = 'standard',
   vmmUid = null,
   vmmGid = null,
   standardBinDirs = null,
   assetSearchDirs = null,
   homebrewPrefixes = DARWIN_HOMEBREW_PREFIXES,
 } = {}) {
+  if (
+    typeof profile !== 'string' ||
+    !Object.hasOwn(PROFILE_ROOTFS_FILENAMES, profile)
+  ) {
+    throw new Error(
+      `unknown golden rootfs profile ${JSON.stringify(profile)} (expected ${Object.keys(PROFILE_ROOTFS_FILENAMES).join(' | ')})`,
+    );
+  }
+  const rootfsCandidates = PROFILE_ROOTFS_FILENAMES[profile];
   let resolvedHome = homeDir;
   if (resolvedHome === null) {
     try {
@@ -993,15 +1038,23 @@ export function discoverLocalVmDefaults({
       : null) ??
     findSingleLinkRegularAsset(dirs, DEFAULT_KERNEL_FILENAMES);
 
+  const profileRootfsEnvKey = `QWEN_VERIFY_VM_ROOTFS_${profile.toUpperCase()}`;
+  const profileRootfsEnvVal =
+    typeof env[profileRootfsEnvKey] === 'string' &&
+    env[profileRootfsEnvKey].trim() !== ''
+      ? resolve(env[profileRootfsEnvKey].trim())
+      : null;
+
   const resolvedRootfs =
     (typeof rootfsPath === 'string' && rootfsPath.trim() !== ''
       ? resolve(rootfsPath.trim())
       : null) ??
+    profileRootfsEnvVal ??
     (typeof env.QWEN_VERIFY_VM_ROOTFS === 'string' &&
     env.QWEN_VERIFY_VM_ROOTFS.trim() !== ''
       ? resolve(env.QWEN_VERIFY_VM_ROOTFS.trim())
       : null) ??
-    findSingleLinkRegularAsset(dirs, DEFAULT_ROOTFS_FILENAMES);
+    findSingleLinkRegularAsset(dirs, rootfsCandidates);
 
   const resolvedInitramfs =
     (typeof initramfsPath === 'string' && initramfsPath.trim() !== ''
@@ -1030,6 +1083,7 @@ export function discoverLocalVmDefaults({
   }
 
   let expectedRootfsSha256 = null;
+  let manifestProfile = null;
   let manifestError = null;
   if (resolvedManifest) {
     const read = readSingleLinkFile(resolvedManifest);
@@ -1045,6 +1099,12 @@ export function discoverLocalVmDefaults({
           SHA256_RE.test(parsed.imageSha256)
         ) {
           expectedRootfsSha256 = parsed.imageSha256;
+          if (
+            typeof parsed.profile === 'string' &&
+            parsed.profile.trim() !== ''
+          ) {
+            manifestProfile = parsed.profile.trim();
+          }
         } else {
           manifestError = 'golden manifest missing valid 64-hex imageSha256';
         }
@@ -1057,6 +1117,7 @@ export function discoverLocalVmDefaults({
   return {
     platform,
     arch,
+    profile,
     firecrackerBin: resolvedFirecracker,
     jailerBin: resolvedJailer,
     vfkitBin: resolvedVfkit,
@@ -1068,6 +1129,7 @@ export function discoverLocalVmDefaults({
     rootfsPath: resolvedRootfs,
     initramfsPath: resolvedInitramfs,
     manifestPath: resolvedManifest,
+    manifestProfile,
     expectedRootfsSha256,
     manifestError,
   };

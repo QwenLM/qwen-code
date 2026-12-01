@@ -12,12 +12,14 @@ import { ChevronDown } from 'lucide-react';
 import { isAgentTool } from '../../constants/toolNames.js';
 import type { PermissionRequest, TodoItem } from '../../adapters/types';
 import { useI18n } from '../../i18n';
+import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context';
 import { GoalApprovalContent } from './GoalApprovalContent';
 import { PlanExecutionView } from './PlanExecutionView';
 import { isExitPlanApprovalRequest } from '../../utils/todos';
 import { getShadowAwareActiveElement, isEditableTarget } from '../../utils/dom';
 import {
   getEmptyMcpToolTitleDescription,
+  isMachineToolDescription,
   localizeToolDisplayName,
   sanitizeControlChars,
 } from './toolFormatting';
@@ -36,6 +38,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
+import { MachineText } from '../ui/machine-text';
 
 interface ToolApprovalProps {
   request: PermissionRequest;
@@ -74,6 +77,8 @@ interface ToolApprovalProps {
   planTodos?: readonly TodoItem[];
   planExecutionMode?: string;
   generateContent?: SessionContentGenerator;
+  /** Workspace the tool ran in, so a cwd-relative daemon title can match. */
+  workspaceCwd?: string;
 }
 
 export function parseTitle(title?: string): {
@@ -276,8 +281,11 @@ export function ToolApproval({
   planTodos = [],
   planExecutionMode,
   generateContent,
+  workspaceCwd: workspaceCwdProp,
 }: ToolApprovalProps) {
   const { t } = useI18n();
+  const runtimeWorkspaceCwd = useOptionalWorkspaceRuntime()?.workspaceCwd;
+  const workspaceCwd = workspaceCwdProp ?? runtimeWorkspaceCwd;
   const isAgent = isAgentTool(request.toolName);
   const isGoal = request.toolName === 'propose_goal';
   const isProjectHooks = request.toolName === 'project_hooks';
@@ -446,6 +454,24 @@ export function ToolApproval({
         : localizeToolDisplayName(rawToolName, t);
   const descriptionText =
     showsPlanWorkflow || isGoal ? undefined : getDescriptionText(request);
+  // The provenance flag describes the daemon title, not `rawInput.description`
+  // prose, so it applies only when the title is the text the card shows.
+  // Without provenance, reuse the transcript's machine-text heuristic.
+  const descriptionIsMachine =
+    descriptionText !== undefined &&
+    descriptionText === request.title &&
+    (request.titleIsMachine ??
+      isMachineToolDescription(
+        {
+          callId: request.toolCallId ?? request.id,
+          toolName: request.toolName ?? '',
+          status: 'pending',
+          title: request.title,
+          args: request.rawInput,
+        },
+        descriptionText,
+        workspaceCwd,
+      ));
   const contentText = extractContentText(request);
   const goalObjective =
     typeof request.rawInput?.objective === 'string'
@@ -779,7 +805,11 @@ export function ToolApproval({
 
       {descriptionText && (
         <div className={styles.desc} id={descId} title={descriptionDisplay}>
-          {descriptionDisplay}
+          {descriptionIsMachine ? (
+            <MachineText>{descriptionDisplay}</MachineText>
+          ) : (
+            descriptionDisplay
+          )}
         </div>
       )}
 
@@ -804,6 +834,7 @@ export function ToolApproval({
           {execWarningsText && (
             <pre
               className={styles.content}
+              dir="ltr"
               id={contentId}
               title={execWarningsDisplay}
             >
