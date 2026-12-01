@@ -66,7 +66,11 @@ import type {
 import { partToString } from '../../utils/partUtils.js';
 import { AuthType } from '../../core/contentGenerator.js';
 import type { HookSystem } from '../../hooks/hookSystem.js';
-import { PermissionMode } from '../../hooks/types.js';
+import {
+  PermissionMode,
+  StopHookOutput,
+  type HookOutput,
+} from '../../hooks/types.js';
 import {
   runWithAgentConfiguredToolAllowlist,
   runWithAgentContext,
@@ -218,6 +222,7 @@ const baseRegistry = () => ({
   queueExternalInput: vi.fn(),
   wakeExternalInputWaiters: vi.fn(),
   appendActivity: vi.fn(),
+  clearPendingToolActivity: vi.fn(),
   registerResidentAgent: vi.fn(),
   // Boolean; the GOAL completion path calls it right before complete().
   unregisterResidentAgent: vi.fn().mockReturnValue(true),
@@ -371,6 +376,10 @@ describe('AgentTool', () => {
     };
     config = {
       getProjectRoot: vi.fn().mockReturnValue('/test/project'),
+      getProjectMemoryOwner: () => ({
+        cwd: '/test/project',
+        memoryBaseDir: '/test/runtime',
+      }),
       getTargetDir: vi.fn().mockReturnValue('/test/project'),
       getCwd: vi.fn().mockReturnValue('/test/project'),
       getWorkingDir: vi.fn().mockReturnValue('/test/project'),
@@ -699,6 +708,15 @@ describe('AgentTool', () => {
       expect(config.getExecutionEnvironmentFactory()).not.toHaveBeenCalled();
       expect(childConfig().getExecutionEnvironment?.()).toBeUndefined();
     });
+
+    it.each([false, true])(
+      'inherits tool settlement=%s when rebasing an ordinary workspace',
+      async (required) => {
+        config.requiresAgentToolSettlement = () => required;
+        expect((await run()).error).toBeUndefined();
+        expect(childConfig().requiresAgentToolSettlement()).toBe(required);
+      },
+    );
 
     it('bounds the composition when a cleanup failure reports a long message', async () => {
       // `formatExecutionCleanupFailure` interpolates the child-process message
@@ -1031,6 +1049,7 @@ describe('AgentTool', () => {
               expect(text).toContain(`[worktree preserved: ${childPath}`);
             }
             if (mode === 'normal') {
+              expect(childConfig().requiresAgentToolSettlement()).toBe(true);
               expect(
                 fs.readFileSync(path.join(childPath, 'result.txt'), 'utf8'),
               ).toBe('last container write');
@@ -4466,14 +4485,8 @@ describe('AgentTool', () => {
 
     const stopOutput = (
       reason: string,
-      isBlockingDecision = vi.fn().mockReturnValue(true),
-      shouldStopExecution = vi.fn().mockReturnValue(false),
-    ) =>
-      ({
-        isBlockingDecision,
-        shouldStopExecution,
-        getEffectiveReason: vi.fn().mockReturnValue(reason),
-      }) as never;
+      data: Partial<HookOutput> = { decision: 'block' },
+    ) => new StopHookOutput({ reason, ...data }) as never;
     /** fireSubagentStopEvent args; foreground runs pass a composed signal. */
     const stopArgs = (stopHookActive: boolean) => [
       expect.stringContaining('file-search-'),
@@ -4496,11 +4509,9 @@ describe('AgentTool', () => {
       Object.assign(mockAgent, {
         continuationBlockedReason: 'Codex agents are one-shot.',
       });
-      vi.mocked(mockHookSystem.fireSubagentStopEvent).mockResolvedValue({
-        isBlockingDecision: () => true,
-        shouldStopExecution: () => false,
-        getEffectiveReason: () => 'Continue working',
-      } as never);
+      vi.mocked(mockHookSystem.fireSubagentStopEvent).mockResolvedValue(
+        stopOutput('Continue working'),
+      );
       const result = await invoke(
         fg({ description: 'Inspect files', prompt: 'Inspect' }),
       ).execute();
@@ -4511,12 +4522,7 @@ describe('AgentTool', () => {
     it('should re-execute subagent when stop hook returns blocking decision', async () => {
       // First call blocks, second allows (no output).
       vi.mocked(mockHookSystem.fireSubagentStopEvent)
-        .mockResolvedValueOnce(
-          stopOutput(
-            'Continue working on the task',
-            vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false),
-          ),
-        )
+        .mockResolvedValueOnce(stopOutput('Continue working on the task'))
         .mockResolvedValueOnce(undefined as never);
       await runFg();
       // Run + re-run, each followed by the hook (the second stopHookActive).
@@ -4528,18 +4534,58 @@ describe('AgentTool', () => {
       );
     });
 
-    it('should re-execute subagent when stop hook returns shouldStopExecution', async () => {
+    it('lets the subagent stop when the stop hook returns continue: false without a block', async () => {
+      vi.mocked(mockHookSystem.fireSubagentStopEvent).mockResolvedValueOnce(
+        stopOutput('Output is incomplete', { continue: false }),
+      );
+      await runFg();
+      expect(mockAgent.execute).toHaveBeenCalledTimes(1);
+      expect(mockHookSystem.fireSubagentStopEvent).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-executes the subagent with a stop hook additionalContext', async () => {
       vi.mocked(mockHookSystem.fireSubagentStopEvent)
         .mockResolvedValueOnce(
-          stopOutput(
-            'Output is incomplete',
-            vi.fn().mockReturnValue(false),
-            vi.fn().mockReturnValueOnce(true),
-          ),
+          stopOutput('', {
+            hookSpecificOutput: {
+              hookEventName: 'SubagentStop',
+              additionalContext: 'Also list the test files.',
+            },
+          }),
         )
         .mockResolvedValueOnce(undefined as never);
+      const state = newContextState();
       await runFg();
       expect(mockAgent.execute).toHaveBeenCalledTimes(2);
+      expect(state.set).toHaveBeenCalledWith(
+        'task_prompt',
+        'Also list the test files.',
+      );
+    });
+
+    it('does not restart a subagent stopped by a tool hook', async () => {
+      vi.mocked(mockAgent.getTerminateMode).mockImplementation(() =>
+        vi.mocked(mockAgent.execute).mock.calls.length === 1
+          ? AgentTerminateMode.HOOK_STOPPED
+          : AgentTerminateMode.GOAL,
+      );
+      vi.mocked(mockAgent.getFinalText).mockImplementation(() =>
+        vi.mocked(mockAgent.execute).mock.calls.length === 1
+          ? 'A hook stopped the agent: budget spent'
+          : 'Task completed after continuation',
+      );
+      vi.mocked(mockHookSystem.fireSubagentStopEvent)
+        .mockResolvedValueOnce(stopOutput('Keep going'))
+        .mockResolvedValueOnce(undefined as never);
+
+      const result = await runFg();
+
+      expect(mockHookSystem.fireSubagentStopEvent).toHaveBeenCalledTimes(1);
+      expect(mockAgent.execute).toHaveBeenCalledTimes(1);
+      expect(textOf(result)).toContain('terminate mode: HOOK_STOPPED');
+      expect(textOf(result)).toContain(
+        'A hook stopped the agent: budget spent',
+      );
     });
 
     it('uses the configured SubagentStop blocking cap', async () => {
@@ -4672,7 +4718,7 @@ describe('AgentTool', () => {
     });
   });
 
-  describe('IDE diff-tab confirmation clears pendingConfirmation', () => {
+  describe('foreground subagent tool events', () => {
     let mockAgent: AgentHeadless;
 
     // Captured so execute() can emit on the invocation's eventEmitter.
@@ -4701,6 +4747,35 @@ describe('AgentTool', () => {
 
       return capturedInvocation;
     }
+
+    it('clears task timeout activity when its tool settles', async () => {
+      const message = 'Tool write_file timed out. Waiting for it to stop.';
+      const invocation = createInvocationWithEventDrivenAgent((emitter) => {
+        emitter.emit(AgentEventType.TOOL_OUTPUT_UPDATE, {
+          subagentId: 'sub-1',
+          round: 1,
+          callId: 'pending-write',
+          outputChunk: message,
+          pendingTimeout: { toolName: 'write_file', message },
+          timestamp: 42,
+        });
+        emitResult(emitter, 'pending-write', 'write_file', { success: false });
+      });
+
+      await invocation.execute(new AbortController().signal);
+
+      expect(
+        config.getBackgroundTaskRegistry().appendActivity,
+      ).toHaveBeenCalledWith(expect.any(String), {
+        name: 'write_file',
+        description: message,
+        at: 42,
+        pendingToolCallId: 'pending-write',
+      });
+      expect(
+        config.getBackgroundTaskRegistry().clearPendingToolActivity,
+      ).toHaveBeenCalledWith(expect.any(String), 'pending-write');
+    });
 
     // Emitters for one tool lifecycle of subagent 'sub-1', round 1.
     const emitCall = (

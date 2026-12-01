@@ -79,6 +79,12 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     }
 
     @Override
+    public RuntimeProvisioner drainProvisioner(RuntimeBindingRecord binding) {
+        var request = binding.getRequest();
+        return supportsKind(request.getProvisionerKind()) && provider(request).drainProvisioner(binding) != null ? this : null;
+    }
+
+    @Override
     public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request) {
         return provider(request).provision(request).thenApply(lease -> remember(request, lease));
     }
@@ -120,6 +126,11 @@ public final class RoutingRuntimeProvisioner implements RuntimeProvisioner {
     @Override
     public boolean supportsDrainedStop() {
         return delegates.values().stream().allMatch(RuntimeProvisioner::supportsDrainedStop);
+    }
+
+    @Override
+    public boolean supportsDrainedStopKind(String kind) {
+        return kind != null && supportsKind(kind) && provider(kind).supportsDrainedStopKind(kind);
     }
 
     @Override

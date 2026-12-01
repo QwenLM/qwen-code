@@ -70,14 +70,28 @@ export class ConversationHandler {
         return;
       }
       case 'loop.cancelled': {
-        // The handlers stop at the cancelled signal; a run they have not
-        // settled within the cap ends here, and its late work is dropped.
+        // End an unsettled run at the cap unless the host needs its active
+        // tool batch to finish before it can safely reuse the workspace.
         state.settleTimer ??= setTimeout(() => {
-          this.finish(state, {
-            reason: 'cancelled',
-            rounds: (state.round ?? 0) + 1,
-            ...(state.model?.turn ? { turn: state.model.turn } : {}),
-          });
+          if (state.input.waitForCancelledToolBatch && state.batch) return;
+          const finish = () =>
+            this.finish(state, {
+              reason: 'cancelled',
+              rounds: (state.round ?? 0) + 1,
+              ...(state.model?.turn ? { turn: state.model.turn } : {}),
+            });
+          try {
+            const pending = state.input.getPendingToolSettlement?.();
+            if (pending) {
+              void pending.then(finish, (error: unknown) =>
+                this.bus.reportFailure('conversation', event, error),
+              );
+            } else {
+              finish();
+            }
+          } catch (error) {
+            this.bus.reportFailure('conversation', event, error);
+          }
         }, CANCEL_SETTLEMENT_CAP_MS);
         return;
       }
@@ -112,10 +126,10 @@ export class ConversationHandler {
       case 'tool.settled': {
         const round = currentRound(state, event.round);
         const batch = state.batch;
-        if (round === undefined || !batch) return;
+        if (round === undefined || !batch || batch === 'running') return;
         const rounds = round + 1;
         const turn = state.model?.turn;
-        const { parts, responses } = batch;
+        const { parts, responses, hookStopReason } = batch;
         if (batch.stop) {
           this.finish(state, {
             reason: batch.stop,
@@ -123,6 +137,7 @@ export class ConversationHandler {
             turn,
             parts,
             responses,
+            ...(hookStopReason !== undefined ? { hookStopReason } : {}),
           });
           return;
         }

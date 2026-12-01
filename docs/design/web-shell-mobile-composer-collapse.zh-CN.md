@@ -1,0 +1,132 @@
+# Web Shell 移动端输入框收起功能设计
+
+[English](web-shell-mobile-composer-collapse.md) | [简体中文](web-shell-mobile-composer-collapse.zh-CN.md)
+
+状态：已实现（2026-11-30）
+
+## 问题陈述与现状
+
+在独立版 Web Shell（`packages/web-shell/client/main.tsx`）中，触控设备默认使用 `composerVariant = 'default'`。在粗指针手机浏览器（`(hover: none) and (pointer: coarse)`）中，即使输入框为空，也会垂直堆叠三层触控尺寸行以及内边距、边框和可选的用量统计条（`ComposerUsageStats`）：
+
+1. 移动端编辑栏（`.mobileEditingActions`，36px 按钮配合 44px 触控热区，以及可选的行内或框下工作区/Git 上下文行）。
+2. 文本输入区（`.editorArea` / `.mobileTextarea`，最小高度 44px，多行时最高可扩展到 `min(480px, 60dvh)`）。
+3. 工具栏行（`.toolbar`，44px 按钮，在极窄屏上可能折成两行）。
+4. 框下可选的 `ComposerUsageStats` 统计条，以及框上堆叠的状态条（`StreamingStatus`、`ComposerStatusStack`）。
+
+合计下来，在常见手机浏览器可用视口高度约 640px–710px（横屏或小屏手机更低）的环境下，空输入框静态就要占用约 165px–220px 的垂直高度。手机端使用 Web Shell 的高频场景是阅读长回复、代码块、diff 与工具输出，长期展开完整输入框会吃掉四分之一到一半的阅读空间。
+
+当前触控输入框已经提供了向上扩展的全屏编辑弹窗（`Expand editor`）和收起软键盘按钮（`Hide keyboard`），但缺少将输入框本身收起以释放消息阅读空间的能力。
+
+## 目标
+
+- 允许触控输入框用户将聊天输入框收起为右下角紧凑悬浮按钮组，把完整的底部文档流高度还给消息列表。
+- 在收起与展开的全过程中 100% 保留未发送状态（草稿文本、光标选区、粘贴图片、文件附件、标签、排队消息与上传进度）。
+- 收起态下保留关键可达信息与操作：可见的未发送草稿角标，以及回合运行中的一键停止按钮。
+- 保证 320px 紧凑屏 7 键编辑栏零宽度回归，并与居中回到底部按钮、底部悬浮 `TodoPanel` 以及最末一条消息零几何重叠。
+
+## 范围边界
+
+包含范围：
+
+- 触控输入框模式（`useIsTouchComposer() === true`）下，由 `App.tsx` 与 `ChatSurface` 渲染的主聊天视图（`mainView === 'chat'`）。
+- 默认输入框样式（`composerVariant !== 'simple'`）且会话已有消息内容时（`!isChatEmptyState`）。
+- Web Shell 全部四种内置语言目录（`en`、`zh-CN`、`zh-TW`、`ru`）及对应一致性测试。
+
+不包含范围：
+
+- 桌面端 / 细指针浏览器（不显示收起按钮和悬浮入口）。
+- `composerVariant="simple"` 模式（本身已是 54px 单行胶囊，且不渲染 `.mobileEditingActions`）。
+- 分屏 `ChatPane`、嵌入式侧任务编辑器以及 `ManagedSessionsPage`（本次改动均不传入 `onCollapseComposer`）。
+- 将收起状态持久化到 `localStorage` 跨刷新保留。
+- 基于滚动方向的自动隐藏（仅显式手动切换，避免布局跳动与 iOS 惯性滚动抖动）。
+- 隐藏宿主传入的 `renderFooter`（`CustomFooter`）；当宿主渲染自定义底栏时，悬浮入口自动定位在其上方。
+
+## 设计方案
+
+### 1. `ChatEditor` 收起触发入口（复用第 6 槽位）
+
+在 `origin/main` 上，`.mobileEditingKeys` 恰好包含 7 个按键（`↑`、`↓`、`→`、`/`、`History`，以及 `.mobileEditingTail` 中的 `Hide keyboard` 和 `Expand editor`）。在 320px 视口（280px 容器）下，7 个按键在零间隙时已达到 Chromium 与 WebKit 单行不溢出的宽度极限。
+
+第 6 槽（`.mobileEditingTail` 的第一颗按钮）目前在文本框失焦（`!mobileFocused`）时仅作为不可见占位符存在（`visibility: hidden`、`disabled`、`aria-hidden="true"`）。我们按状态动态复用该槽位：
+
+| 文本框聚焦状态                    | 是否传入 `onCollapseComposer` | 第 6 槽控件                                                                                            | 交互行为                                                                                                                                                                 |
+| --------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 聚焦（`mobileFocused === true`）  | 任意                          | `KeyboardIcon`（`composerMobile.hideKeyboard`）                                                        | 失焦文本框并收起软键盘（行为不变）。                                                                                                                                     |
+| 失焦（`mobileFocused === false`） | 已传入                        | `PanelBottomCloseIcon`（`composerMobile.collapseComposer`，`data-web-shell-mobile-collapse-composer`） | 关闭已打开的输入框弹层/菜单（`slash`、`@`、不重新聚焦地关闭历史搜索、模式/模型/分支下拉框），并调用 `onCollapseComposer()`。即使输入框 `disabled` 为 true 仍保持可点击。 |
+| 失焦（`mobileFocused === false`） | 未传入                        | 不可见的 `Hide keyboard` 占位符（`.mobileKeyboardPlaceholder`）                                        | 保持空白会话、`ChatPane` 及独立编辑器测试夹具的既有行为不变。                                                                                                            |
+
+这样在同一拇指位置形成自然的两段式节奏：输入时点一次收起软键盘，再点同一位置即可收起输入框进入沉浸阅读。两颗按钮使用不同的 React `key`（`mobile-hide-keyboard` 与 `mobile-collapse-composer`），避免某些触控 WebView 在合成 `click` 前提前触发文本框失焦而导致单次轻点穿透到新切换的收起按钮。
+
+### 2. `App.tsx` 与 `ChatSurface` 的收起态呈现
+
+当 `effectiveComposerCollapsed` 为 `true` 时：
+
+- **仅隐藏不卸载**：`App.tsx` 通过向 `ChatSurface` 的 `composerClassName` 附加 `styles.composerHidden`（`display: none`）隐藏输入框，保持 `ChatEditor` 及其内部 `useComposerCore` / `useFileUpload` 挂载，确保草稿、选区、标签、附件和上传状态完整留存。
+- **隐藏内置 `ComposerUsageStats`**：收起态下暂停渲染 `footerTrailing` 中的 `ComposerUsageStats`，使 `.footer` 真正归零文档流占位高度（存在宿主 `CustomFooter` 时除外）。
+- **渲染右下角悬浮按钮组**（`data-web-shell-collapsed-composer-fab`）：挂载在 `.footer` 内、定位在 `bottom: calc(100% + 12px); right: max(16px, env(safe-area-inset-right))`，外层 `pointer-events: none`、按钮 `pointer-events: auto`：
+  - **展开按钮**（`data-web-shell-collapsed-composer-expand`）：44×44px 圆形按钮，图标使用 `PanelBottomOpenIcon`，沿用与 `.scrollToBottomButton` 一致的半透明毛玻璃浮层风格。
+  - **草稿/排队角标**（`data-web-shell-collapsed-composer-draft-dot`）：当 `hasComposerText || Boolean(hasComposerAttachments) || queuedPrompts.length > 0` 时，在展开按钮右上角显示 8px 强调色圆点，并将 `aria-label` 切换为 `composerMobile.expandComposerWithDraft`。
+  - **运行态停止按钮**（`data-web-shell-collapsed-composer-stop`）：当 `streamingState !== 'idle' || sessionHasActivePrompt` 时，在展开按钮左侧间距 8px 处渲染一颗独立的 44×44px 圆形停止按钮，直接触发 `handleCancel`（在 `isPreparingPrompt || isStartingNewSessionSuggestion` 期间禁用）。
+
+### 3. 与悬浮面板及消息列表的布局协同
+
+- **与 `scrollToBottomButton` 避让**：34px 回到底部按钮继续水平居中；44px 展开按钮（加可选 44px 停止按钮与 8px 间距共 96px）靠右对齐（`right: max(16px, env(safe-area-inset-right))`）。在宽度大于 `280px` 时（例如 320px 下居中按钮占 143px–177px、双按钮组占 208px–304px，水平净距 31px），无 `showBottomPanels` 时 `scrollToBottomLayer` 与悬浮按钮垂直中线对齐；在 `max-width: 280px`（覆盖 240px 等 `<= 258px` 原本会重叠的超窄视口）下，`.scrollToBottomLayerCollapsed` 自动垂直堆叠到悬浮按钮组上方（`bottom: calc(100% + var(--web-shell-collapsed-composer-inset, 0px) + 8px)`），确保点击回到底部绝不会误触停止键。
+- **与 `TodoPanel`（`bottomPanels`）垂直避让**：收起态时 `contentStyle` 下发 `--web-shell-collapsed-composer-inset: 56px`（未收起为 `0px`）。`.bottomPanels` 将该变量计入 `bottom` 偏移，`.scrollToBottomLayerWithTodos` 随之继续位于 `bottomPanels` 上方。
+- **`MessageList` 与 `.btwPanel` 底部阅读留白**：`MessageList.module.css` 消费 `--web-shell-bottom-panel-inset` 控制 `padding-bottom` 和 `scroll-padding-bottom`，`.btwPanel` 则将 `--web-shell-collapsed-composer-inset` 计入底部内边距（并在 `max-width: 280px` 且无 `TodoPanel`、出现回到底部按钮时额外叠加 `--web-shell-collapsed-scroll-clearance: 42px`，确保堆叠后的回到底部按钮不会压住 `/btw` 文字）。无 `TodoPanel` 的收起态下，仅由紧邻底栏的最末元素独自承担这 `56px` 留白：存在活动 `/btw` 卡片时，`bottomPanelInset` 保持 `0`，由 `.btwPanel` 独自让出 `56px`，不在消息列表与卡片之间产生多余空白带；否则由 `App.tsx` 向 `MessageList` 提供 `56px` inset（底部总留白 64px）。有 `TodoPanel` 时，将 `effectiveComposerCollapsed` 加入现有 `useLayoutEffect` 依赖，重新测量 `footerRect.top - panelRect.top`，自动包含上移后的 `TodoPanel` 高度。
+- **展开时多行文本框高度重同步**：在不支持 CSS `field-sizing: content` 的浏览器（如 Safari/WebKit 回退路径）上，`useComposerCore` 通过 `ResizeObserver` 监听触控文本框宽度变化，使收起态（`display: none`，`scrollHeight === 0`）期间写入的多行草稿在重新展开时自动恢复到完整内容高度。
+- **底部安全区**：`.app` 已应用 `padding-bottom: env(safe-area-inset-bottom)`，悬浮按钮组天然避开 iOS Home Indicator。
+
+### 4. 状态生命周期与自动展开规则
+
+由 `App.tsx` 维护内存布尔态 `mobileComposerCollapsed`（默认 `false`）。
+
+- **可收起条件（`canCollapseMobileComposer`）**：`isTouchComposer && mainView === 'chat' && !isChatEmptyState && hasCollapsibleChatContent && composerVariant !== 'simple'`，其中 `hasCollapsibleChatContent` 为 `displayMessages.length > 0 || showFloatingTodos || Boolean(btwMessage)`。要求存在实际可阅读内容可确保「仅有 `sessionId` 但零消息」的空会话与全新空白会话行为一致，不显示 `Hide input`。
+- **实际生效态（`effectiveComposerCollapsed`）**：`canCollapseMobileComposer && mobileComposerCollapsed && !approvalOverlayActive && !projectHooksApprovalActive`。
+- **审批 / 问答 / Hooks 卡片**：这些卡片渲染在 `.composer` 之外的 `ChatSurface` `decisionCards` / `panels` 槽位。激活期间 `effectiveComposerCollapsed` 临时为 `false`，干净隐藏悬浮按钮而不覆盖用户的收起偏好；审批完成后恢复先前的阅读态。
+- **点击展开行为**：点击悬浮展开按钮将 `mobileComposerCollapsed` 置为 `false`，不主动调用文本框 `focus()`，避免用户在只想点工具栏按钮（语音、附件、模型选择）时于 iOS/Android 上误弹软键盘。
+- **自动恢复展开（重置 `mobileComposerCollapsed = false`）**：
+  1. 切换会话（`connection.sessionId` 变化）、进入空白新会话（`isChatEmptyState` 变为 `true`），或清空全部可阅读内容（`hasCollapsibleChatContent` 变为 `false`，例如 `/clear`）。
+  2. 位于 `composerStatus` 内的阻断型恢复/告警条出现**上升沿（`false -> true`）**时（`runtimeStopped`、`standaloneWriterBlocked`、`standaloneCreationRecovery`、`working_directory_missing`、`working_directory_compromised`、`sessionLimitReached && workspaceContextActive`，或可操作的 `SessionRecoveryBanner` 恢复状态）。按上升沿自动展开既能确保新告警立即可见，也允许用户在阅读完提示后主动再次收起查看历史。
+  3. 显式向输入框写入或回填内容的用户动作：点击“使用技能”（`handleUseSkill`）、点击“在对话中提及”（`onMentionAgent`）、从 `ComposerTaskChips` 返回输入（`handleReturnToEditor`）、从 `ArtifactPanel` 插入文件标签、编辑排队消息（`editQueuedPrompt` / `editLastQueuedPrompt`）、应用跨宿主切换带入的草稿、取消无产出回合退回原提示词（`takeBackCancelledPrompt`），以及当后续建议采纳回调（`onAccept`）被程序性调用时的防御性展开（后续建议芯片本身在收起态随输入框隐藏）。Generated UI 卡片在后台静默同步上下文标签（`mcpAppModelContext.attach`）**不会**触发自动展开。
+
+## 关键设计决策与权衡
+
+| 决策点         | 选定方案                                                               | 备选方案及弃用原因                                                                                          |
+| -------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| 收起入口位置   | 失焦时复用 `.mobileEditingTail` 第 6 槽（`PanelBottomCloseIcon`）      | 在 `.mobileEditingKeys` 新增第 8 颗键会在 320px WebKit 下溢出；新增独立一行则与释放垂直空间的目标背道而驰。 |
+| 隐藏实现方式   | CSS `display: none`（`styles.composerHidden`），保持 `ChatEditor` 挂载 | 卸载 `ChatEditor` 会销毁 `useComposerCore`、`useFileUpload`、选区和语音状态引用。                           |
+| 展开聚焦策略   | 展开输入框但不自动聚焦文本框                                           | 非直接点击输入框的程序性聚焦在 iOS Safari 不可靠，且在用户只想点工具栏按钮时会弹出软键盘遮挡半屏。          |
+| 切换会话策略   | 切换会话时自动恢复展开                                                 | 跨会话保持收起容易让用户在切到目标会话准备输入时产生困惑。                                                  |
+| 阻断告警处理   | 上升沿（`false -> true`）自动展开一次                                  | 在告警期间永久禁止收起会剥夺用户在停机或降级会话中收起阅读历史的权利。                                      |
+| 运行态停止按钮 | 在展开按钮左侧间距 8px 放一颗独立 44px 停止按钮                        | 将停止与展开合并在同一胶囊内容易在粗指针触控下误触停止。                                                    |
+
+## 受影响文件
+
+- `packages/web-shell/client/components/ChatEditor.tsx` — 新增可选 `onCollapseComposer` prop，并在失焦时复用 `.mobileEditingTail` 第 6 槽。
+- `packages/web-shell/client/App.tsx` — 接入 `useIsTouchComposer()`、`mobileComposerCollapsed` 状态、草稿文本状态（`hasComposerText`）、自动展开触发器、`ComposerUsageStats` 收起隐藏、`--web-shell-collapsed-composer-inset` / 底部留白联动以及右下角悬浮展开与停止按钮。
+- `packages/web-shell/client/App.module.css` — 新增悬浮按钮组、草稿圆点角标、运行态停止按钮样式、`.btwPanel` 收起态底部留白，以及 `.bottomPanels` / `.scrollToBottomLayer` 的收起态偏移规则。
+- `packages/web-shell/client/hooks/useComposerCore.ts` — 在不支持 CSS `field-sizing: content` 的浏览器上通过按元素复用的 `ResizeObserver` 在从 `display: none` 展开时重同步多行触控文本框高度。
+- `packages/web-shell/client/i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、`i18n-ru-part2.ts`、`i18n.test.ts` — 补齐 3 个新 `composerMobile.*` 文案键的四语言翻译与一致性测试。
+- `packages/web-shell/client/components/ChatEditor.test.tsx`、`packages/web-shell/client/App.test.tsx`、`packages/web-shell/client/hooks/useComposerCore.mobile.dom.test.tsx`、`packages/web-shell/client/e2e/web-shell.composer.mobile.spec.ts` — 单元测试与移动端 Playwright E2E 覆盖。
+- `docs/design/web-shell-mobile-composer-collapse.md` 与 `docs/design/web-shell-mobile-composer-collapse.zh-CN.md` — 中英双语设计文档。
+
+## 约束与风险
+
+- **本机 WebKit 运行限制**：本机 Linux 宿主缺少系统依赖库（如 `libx264`）无法直接运行 Playwright WebKit。本地 E2E 在 `mobile-chromium`（Pixel 7 与 320px 窄屏）下实测，WebKit 校验依赖 CI smoke 分片。由于第 6 槽复用严格保持 7 键数量且不改动 `.mobileEditingKeys` 的宽度布局，WebKit 溢出风险已降至最低。
+- **草稿状态同步**：`hasComposerText` 在点击收起时从 `composerTextRef` 同步，且仅在收起期间（`mobileComposerCollapsedRef.current === true`）于 `handleComposerTextChange` 中更新，确保桌面端与移动端展开输入热路径零 `App` 级状态更新与重渲染。已在 `useComposerCore.ts` 核实全路径（编辑、会话加载、清空、提交）均回调 `onInputTextChange`。
+
+## 验证计划与验收标准
+
+1. **第 6 槽状态切换（`ChatEditor.test.tsx`）**：失焦且传入 `onCollapseComposer` 时渲染可用的 `Hide input` 按钮（即使 `disabled=true` 也可用），点击时关闭已打开的 slash/`@`/历史搜索面板且不重新聚焦，并调用 `onCollapseComposer`；聚焦时显示 `Hide keyboard`；失焦且未传回调时保持不可见占位符。
+2. **状态生命周期与数据保留（`App.test.tsx`）**：收起后隐藏输入框与 `ComposerUsageStats`，显示右下角悬浮展开按钮；保留草稿文本与附件并展示草稿圆点角标；运行态展示独立停止按钮并可直接取消；审批卡片激活时临时隐藏悬浮按钮并在审批结束后恢复；切会话、进入空态、阻断告警上升沿以及显式写入输入框的动作均自动展开。
+3. **移动端浏览器 E2E（`web-shell.composer.mobile.spec.ts`）**：
+   - 有消息的移动端会话收起输入框后，消息列表可视高度至少增加 150px。
+   - 320px 视口下编辑栏 7 键仍严格单行且无水平溢出。
+   - 悬浮展开/停止按钮与 `scrollToBottomButton`、`TodoPanel` 以及滚到底部后的最末一条消息均无几何重叠。
+   - 草稿文本与附件在“收起 → 滚动阅读 → 展开”后完整保留并可正常提交。
+   - 桌面端 / 细指针会话既不显示收起按钮，也不显示悬浮入口。
+4. **构建与静态门禁**：`npm run build`、`npm run typecheck`、`npm run lint` 以及目标 vitest 与 Playwright 套件全部通过。
+
+## 未决问题
+
+无。所有交互细节（切换会话自动展开、`PanelBottomCloseIcon` / `PanelBottomOpenIcon` 图标配对、展开不自动拉起软键盘）均已确认。

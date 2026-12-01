@@ -1,0 +1,312 @@
+# Cancels active `/verify-pr` runs in `qwen-triage.yml` when their PR is
+# merged or closed — covering BOTH push-triggered (`pull_request_target`)
+# rounds AND comment-triggered (`@qwen-code /verify` / `@qwen-code /triage`)
+# rounds, including maintainer-sponsored rounds on fork PRs.
+#
+# Why a separate workflow instead of adding `closed` to `qwen-triage.yml`:
+# - `qwen-triage.yml` runs three lanes (triage, tmux, verify) with job-level
+#   concurrency and `cancel-in-progress: false` so pushes queue rather than
+#   discarding an in-flight report.
+# - Separating close-time cancellation keeps `qwen-triage.yml` out of the
+#   470 KB ceiling, avoids spawning `authorize` / `triage` on every PR close,
+#   and verifies each candidate run before cancelling so triage-only runs and
+#   other PRs' runs are never touched.
+#
+# How both trigger shapes are attributed without cross-PR false cancels or
+# races against PR close / reopen:
+# 1. `pull_request_target` runs (same-repo PRs only): the primary key is the
+#    PR number pinned into the run's `display_title` by qwen-triage.yml's
+#    `run-name` (`Qwen Triage — PR/Issue #N`), which survives merge/close.
+#    GitHub clears `pull_requests` to `[]` on merge (observed on merged PR
+#    #18643 run 46254483868) and REDIRECTS it to another open PR sharing the
+#    head branch, so `pull_requests[].number == PR` alone misses the run.
+#    Runs created before `run-name` landed still match via that field, or via
+#    `head_repository.full_name == GITHUB_REPOSITORY && head_branch == PR_HEAD_BRANCH`
+#    when `pull_requests` is empty — but ONLY when the run carries no pin.
+#    `pull_requests` is computed from the PRs open at read time, so two PRs on
+#    one head branch each list both numbers; letting a pinned run match through
+#    the legacy arms would cancel the OTHER (still open) PR's round.
+# 2. `issue_comment` runs (both same-repo and fork PRs): GitHub's Runs API
+#    populates `pull_requests` on `issue_comment` runs with unrelated PRs on
+#    `main` (e.g. `[84, 8, 2]`) and exposes no `concurrency.group` field, so
+#    matching `event=issue_comment` globally would cancel OTHER PRs' active
+#    `/verify` runs. Instead, every started `verify` round posts a bot-owned
+#    status comment on THIS PR carrying `verify-state=running` and
+#    `verify-run=<RUN_ID>` in its header block — and `Resolve PR` immediately
+#    re-reads live PR state AFTER posting that comment (Dekker interlock), so
+#    even a close landing during the pre-comment window (or when posting the
+#    comment fails) never enters build/agent.
+# 3. Reopen safety: every candidate run must have `created_at <= PR_CLOSED_AT`,
+#    and live PR state is verified to be `closed` both before scanning and
+#    immediately before each `/cancel` call (fail-closed if unreadable), so a
+#    delayed close job can never cancel a new run started after `reopened`.
+name: 'Cancel verify-pr on PR close'
+
+on:
+  pull_request_target:
+    types: ['closed']
+
+permissions: {}
+
+concurrency:
+  group: 'qwen-verify-cancel-on-close-${{ github.event.pull_request.number }}'
+  cancel-in-progress: false
+
+jobs:
+  cancel-verify:
+    name: 'Cancel in-flight verify runs'
+    if: "github.repository == 'QwenLM/qwen-code'"
+    runs-on: 'ubuntu-latest'
+    timeout-minutes: 5
+    permissions:
+      actions: 'write'
+      issues: 'read'
+      pull-requests: 'read'
+    steps:
+      - name: 'Cancel active verify runs for this PR'
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          PR_NUMBER: '${{ github.event.pull_request.number }}'
+          PR_HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}'
+          PR_HEAD_BRANCH: '${{ github.event.pull_request.head.ref }}'
+          PR_CLOSED_AT: '${{ github.event.pull_request.closed_at || github.event.pull_request.merged_at || github.event.pull_request.updated_at }}'
+          VERIFY_BOT_LOGIN: "${{ vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot' }}"
+        run: |-
+          set -euo pipefail
+          if ! [[ "${PR_NUMBER:-}" =~ ^[0-9]+$ ]]; then
+            echo "::warning::Unexpected PR_NUMBER='${PR_NUMBER:-}'; refusing to cancel."
+            exit 0
+          fi
+
+          # Fail-closed live state check, with three distinct answers:
+          #   0 = confirmed closed, 1 = confirmed NOT closed, 2 = unreadable.
+          # A single 5xx / secondary rate limit must not be reported as "the PR
+          # was reopened", so the read is retried like the producer's, and an
+          # unreadable answer is annotated rather than passed off as a fact.
+          # No retry may let a cancel proceed without a confirmed `closed`.
+          check_pr_still_closed() {
+            local st attempt
+            for attempt in 1 2 3; do
+              st="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.state' 2>/dev/null || true)"
+              if [ -n "$st" ]; then
+                [ "$st" = "closed" ] && return 0
+                return 1
+              fi
+              [ "$attempt" -lt 3 ] && sleep 2
+            done
+            return 2
+          }
+          pr_state_rc=0
+          check_pr_still_closed || pr_state_rc=$?
+          if [ "$pr_state_rc" -ne 0 ]; then
+            if [ "$pr_state_rc" -eq 2 ]; then
+              echo "::warning::Could not confirm PR #${PR_NUMBER} state; refusing to cancel."
+              echo "Could not confirm PR #${PR_NUMBER} state after retries; no runs cancelled." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "PR #${PR_NUMBER} is no longer closed; skipping cancellation." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
+
+          candidate_ids=()
+          seen=' '
+          source1_read_ok=false
+          source2_read_ok=false
+          add_candidate() {
+            local rid="$1"
+            [[ "$rid" =~ ^[0-9]+$ ]] || return 0
+            case "$seen" in *" $rid "*) return 0 ;; esac
+            seen="${seen}${rid} "
+            candidate_ids+=("$rid")
+          }
+
+          # Source 1: active `pull_request_target` runs for same-repo PRs.
+          # Primary key is the exact PR number pinned into `display_title` by
+          # qwen-triage.yml's `run-name` (`Qwen Triage — PR/Issue #N`), which
+          # survives merge/close even when GitHub clears or redirects
+          # `pull_requests` to another open PR sharing the same head branch.
+          # Anchored to the WHOLE run-name shape, start and end: runs created
+          # before `run-name` landed carry the COMMIT SUBJECT as their
+          # display_title, so a prefix-only match would let a crafted subject
+          # ("Qwen Triage — PR/Issue #42 run-name: …") impersonate a pin, and
+          # `#42` would also match `#423`.
+          # Legacy fallback, ONLY for runs with no pin: `pull_requests[].number
+          # == PR`, or empty `pull_requests` matching same-repo `head_branch`.
+          # A pinned run must never be reachable through those arms — GitHub
+          # builds `pull_requests` from the PRs OPEN AT READ TIME whose head
+          # matches, so two same-repo PRs on one head branch (a backport to a
+          # release branch is the ordinary case) each list both numbers, and
+          # closing B would otherwise cancel A's in-flight round.
+          # "Pinned" means the WHOLE title is the run-name shape and nothing
+          # else: a pre-run-name run whose commit subject merely STARTS with
+          # that prefix is still a legacy run, and treating it as pinned would
+          # both mis-attribute it and drop the closing PR's own legacy run.
+          if [ "${PR_HEAD_REPO:-}" = "$GITHUB_REPOSITORY" ]; then
+            source1_read_ok=true
+            for status in in_progress queued waiting pending; do
+              if ! page_ids="$(
+                gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/qwen-triage.yml/runs?event=pull_request_target&status=${status}&per_page=100" \
+                  --paginate \
+                  | jq -sr \
+                    --argjson pr "$PR_NUMBER" \
+                    --arg repo "$GITHUB_REPOSITORY" \
+                    --arg branch "${PR_HEAD_BRANCH:-}" \
+                    --arg closed_at "${PR_CLOSED_AT:-}" \
+                    '[.[].workflow_runs[]?
+                      | select(.event == "pull_request_target")
+                      | select(
+                          ((.display_title // "") | test("^Qwen Triage — PR/Issue #" + ($pr | tostring) + "$"))
+                          or (
+                            ((.display_title // "") | test("^Qwen Triage — PR/Issue #[0-9]+$") | not)
+                            and (
+                              any(.pull_requests[]?; .number == $pr)
+                              or (
+                                ((.pull_requests // []) | length == 0)
+                                and ($branch != "")
+                                and .head_repository.full_name == $repo
+                                and .head_branch == $branch
+                              )
+                            )
+                          )
+                        )
+                      | select($closed_at == "" or ((.created_at // "") <= $closed_at))
+                      | .id]
+                    | unique | .[]' \
+                  2>/dev/null
+              )"; then
+                echo "::warning::Could not list ${status} qwen-triage runs; Source 1 may be incomplete."
+                echo "Warning: failed to list ${status} qwen-triage runs." >> "$GITHUB_STEP_SUMMARY"
+                source1_read_ok=false
+                page_ids=''
+              fi
+              while IFS= read -r rid; do
+                add_candidate "$rid"
+              done <<< "$page_ids"
+            done
+          else
+            # Not applicable: a fork PR has no same-repo `pull_request_target`
+            # verify run to look for, so nothing was left unread.
+            source1_read_ok=true
+          fi
+
+          # Source 2: bot-owned `verify-state=running` status comments on THIS
+          # PR (covers in-flight `@qwen-code /verify` and `/triage` comment runs
+          # on both same-repo and fork PRs without risking cross-PR cancels).
+          # Only trust the header block of comments authored by VERIFY_BOT_LOGIN
+          # so third-party comments cannot forge another PR's run ID.
+          if [ -n "${VERIFY_BOT_LOGIN:-}" ]; then
+            if comment_ids="$(
+              gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+                --method GET \
+                --paginate \
+                -F per_page=100 \
+                | jq -sr --arg bot "$VERIFY_BOT_LOGIN" \
+                  'def header: split("\n\n")[0] | split("\n");
+                   [.[][] | select(((.body // "") | startswith("<!-- qwen-triage:verify -->")) and .user.login == $bot)
+                      | (.body | header) as $h
+                      | select(any($h[]; . == "<!-- qwen-triage:verify-state=running -->"))
+                      | $h[]
+                      | capture("^<!-- qwen-triage:verify-run=(?<id>[0-9]+) -->$").id]
+                   | unique | .[]' \
+                2>/dev/null
+            )"; then
+              source2_read_ok=true
+            else
+              echo "::warning::Could not list comments for PR #${PR_NUMBER}; Source 2 may be incomplete."
+              echo "Warning: failed to list comments for PR #${PR_NUMBER}." >> "$GITHUB_STEP_SUMMARY"
+              comment_ids=''
+            fi
+            while IFS= read -r rid; do
+              add_candidate "$rid"
+            done <<< "$comment_ids"
+          else
+            # No bot login means comment attribution was never attempted, so
+            # the lookup is genuinely incomplete — never claim a clean sweep.
+            source2_read_ok=false
+          fi
+
+          if [ "${#candidate_ids[@]}" -eq 0 ]; then
+            if [ "$source1_read_ok" = true ] && [ "$source2_read_ok" = true ]; then
+              echo "No active verify runs found for closed PR #${PR_NUMBER}." >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "No candidates cancelled for closed PR #${PR_NUMBER} (lookup incomplete; see warnings above)." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 0
+          fi
+
+          cancelled=0
+          skipped=0
+          failed=0
+          for rid in "${candidate_ids[@]}"; do
+            # Defence in depth: confirm the run belongs to qwen-triage.yml, is
+            # not already completed, and predates this close event.
+            if ! run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}" 2>/dev/null)"; then
+              echo "::warning::Could not inspect run ${rid}; skipping cancel."
+              skipped=$((skipped + 1))
+              continue
+            fi
+            if ! jq -e --arg closed_at "${PR_CLOSED_AT:-}" \
+              '.path == ".github/workflows/qwen-triage.yml" and .status != "completed" and ($closed_at == "" or ((.created_at // "") <= $closed_at))' \
+              <<< "$run_json" >/dev/null 2>&1; then
+              skipped=$((skipped + 1))
+              continue
+            fi
+            # Only cancel runs that actually have an unfinished `verify` job;
+            # never interrupt a run whose verify job was skipped or already done.
+            if ! jobs_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs?per_page=30" --paginate 2>/dev/null)"; then
+              echo "::warning::Could not inspect jobs for run ${rid}; skipping cancel."
+              skipped=$((skipped + 1))
+              continue
+            fi
+            if ! jq -se '[.[].jobs[]? | select(.name == "verify" and .status != "completed")] | length > 0' <<< "$jobs_json" >/dev/null 2>&1; then
+              skipped=$((skipped + 1))
+              continue
+            fi
+            # Re-verify PR is still closed right before sending `/cancel` so a
+            # reopen occurring mid-loop cannot have its new run cancelled.
+            # An unreadable read skips THIS candidate, not the whole sweep.
+            loop_rc=0
+            check_pr_still_closed || loop_rc=$?
+            if [ "$loop_rc" -eq 1 ]; then
+              echo "PR #${PR_NUMBER} reopened while cancelling; stopping." >> "$GITHUB_STEP_SUMMARY"
+              break
+            fi
+            if [ "$loop_rc" -eq 2 ]; then
+              echo "::warning::Could not confirm PR #${PR_NUMBER} state before cancelling run ${rid}; skipping it."
+              skipped=$((skipped + 1))
+              continue
+            fi
+            err_file="$(mktemp)"
+            # The cancel is the one action this workflow exists to perform, and
+            # `closed` fires once — a single transient 500 would leak the round
+            # for good. Retry bounded (job timeout is 5 min); 409 stays terminal.
+            cancel_outcome='failed'
+            for attempt in 1 2 3; do
+              if gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/cancel" >/dev/null 2>"$err_file"; then
+                cancel_outcome='cancelled'
+                break
+              fi
+              if grep -q '409' "$err_file"; then
+                cancel_outcome='gone'
+                break
+              fi
+              [ "$attempt" -lt 3 ] && sleep 2
+            done
+            case "$cancel_outcome" in
+              cancelled)
+                echo "Cancelled verify run ${rid} for closed PR #${PR_NUMBER}."
+                cancelled=$((cancelled + 1))
+                ;;
+              gone)
+                echo "Run ${rid} already finished or cancelled (HTTP 409)."
+                ;;
+              *)
+                echo "::warning::Failed to cancel run ${rid}: $(head -n 1 "$err_file")"
+                echo "Failed to cancel run ${rid}: $(head -n 1 "$err_file")" >> "$GITHUB_STEP_SUMMARY"
+                failed=$((failed + 1))
+                ;;
+            esac
+            rm -f "$err_file"
+          done
+
+          echo "PR #${PR_NUMBER} closed: cancelled ${cancelled} active verify run(s) (checked ${#candidate_ids[@]}, skipped ${skipped}, failed ${failed})." >> "$GITHUB_STEP_SUMMARY"
