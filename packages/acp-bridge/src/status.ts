@@ -1613,6 +1613,8 @@ export interface ServeHookEventMeta {
 export interface ServeCommandHookConfig {
   type: 'command';
   command: string;
+  /** Display text for an exec-form hook, with settings placeholders intact. */
+  commandText?: string;
   name?: string;
   description?: string;
   timeout?: number;

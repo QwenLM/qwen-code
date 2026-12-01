@@ -7695,7 +7695,7 @@ export function App({
             if (!owner.isCurrent()) return;
             pushToast(
               'error',
-              formatError(error, 'Failed to preview attachment'),
+              formatError(error, t('files.previewAttachmentFailed')),
             );
           });
         return;
@@ -7717,7 +7717,7 @@ export function App({
           .catch((error: unknown) => {
             if (!owner.isCurrent()) return;
             if (!silentUnavailable)
-              pushToast('error', formatError(error, 'Failed to preview file'));
+              pushToast('error', formatError(error, t('files.previewFailed')));
           });
         return;
       }
@@ -7731,6 +7731,7 @@ export function App({
       pushToast,
       sessionActions,
       sessionOwnerGuard,
+      t,
     ],
   );
   const hydrateRestoredAttachmentTab = useCallback(
@@ -19919,6 +19920,7 @@ export function App({
       sessionContext?: DaemonProductSessionContext,
       artifactCountHint?: number,
       restoredSession?: DaemonSessionClient,
+      historyMode?: 'replace',
     ) => {
       // Suppress the generation bump for the jump's own load so a rejection
       // from `loadSidebarSession` stays current in `runArtifactLibrarySessionJump`'s
@@ -19971,6 +19973,7 @@ export function App({
           ? selectedWorkspace.id
           : undefined,
         targetContext,
+        historyMode,
       );
       const previousSelectedWorkspaceCwd = selectedWorkspaceCwdRef.current;
       if (targetContext?.kind !== 'workspace') {
@@ -27736,13 +27739,20 @@ export function App({
                     createNewSession({ kind: 'global' })
                   }
                   standaloneSessionsReloadToken={standaloneSessionsReloadToken}
-                  onLoadSession={(sessionId, workspaceCwd, artifactCount) => {
+                  onLoadSession={(
+                    sessionId,
+                    workspaceCwd,
+                    artifactCount,
+                    historyMode,
+                  ) => {
                     showChat();
                     return loadSidebarSession(
                       sessionId,
                       workspaceCwd,
                       undefined,
                       artifactCount,
+                      undefined,
+                      historyMode,
                     );
                   }}
                   onOpenHostSession={handleOpenHostSession}
@@ -30089,6 +30099,18 @@ export function App({
                                 activeTurnStartedAt
                               }
                               hasActivePrompt={sessionHasActivePrompt}
+                              onCancel={() => {
+                                handleCancel();
+                                // The status line unmounts when the turn
+                                // settles; hand focus back to the editor so
+                                // keyboard users do not drop to <body>. Skip
+                                // coarse pointers: focusing would pop the soft
+                                // keyboard the user just dismissed by tapping.
+                                if (!isCoarsePointerDevice()) {
+                                  editorRef.current?.focus();
+                                }
+                              }}
+                              cancelArmed={cancelArmed}
                               backgroundLabel={
                                 connection.backgroundTurn?.label ??
                                 connection.backgroundTurn?.kind
@@ -30834,7 +30856,9 @@ export function App({
                     setArtifactPanelFullscreen(false);
                   }}
                 >
-                  <DrawerTitle className="sr-only">Right panel</DrawerTitle>
+                  <DrawerTitle className="sr-only">
+                    {t('common.rightPanel')}
+                  </DrawerTitle>
                   <div
                     className="flex min-h-0 flex-1"
                     onKeyDown={handleArtifactPanelSurfaceKeyDown}
@@ -30880,7 +30904,10 @@ export function App({
                     }
                   }}
                   {...(artifactPanelFullscreen
-                    ? { role: 'dialog' as const, 'aria-label': 'Right panel' }
+                    ? {
+                        role: 'dialog' as const,
+                        'aria-label': t('common.rightPanel'),
+                      }
                     : {})}
                   className={
                     artifactPanelFullscreen

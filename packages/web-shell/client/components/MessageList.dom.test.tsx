@@ -4655,8 +4655,8 @@ describe('MessageList — turn collapse (DOM)', () => {
 
   it.each([
     [7069, '8s'],
-    [59999, '1m 0s'],
-    [60000, '1m 0s'],
+    [59999, '1m'],
+    [60000, '1m'],
     [60001, '1m 1s'],
     [397000, '6m 37s'],
     [0, '0s'],
@@ -4679,6 +4679,9 @@ describe('MessageList — turn collapse (DOM)', () => {
         { ...systemMsg('c1'), timestamp: 15_000, data: { elapsedMs } },
       ]);
       expect(c.textContent).toContain(`Processed ${expected}`);
+      // toContain alone cannot distinguish "1m" from "1m 0s"; pin the
+      // zero-omission policy with a negative guard.
+      expect(c.textContent).not.toContain(`Processed ${expected} 0s`);
     },
   );
 

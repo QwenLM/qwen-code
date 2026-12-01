@@ -157,7 +157,7 @@ final class HarnessRequestChannel extends HttpClient {
         });
         String query = request.uri().getRawQuery();
         var exchange = new Exchange(request.method(), request.uri().getRawPath() + (query == null ? "" : "?" + query),
-                headers, HolderRequestCredentials.strip(body(request)));
+                headers, HolderRequestCredentials.strip(request.uri().getRawPath(), body(request)));
         Duration timeout = request.timeout().orElse(DEFAULT_TIMEOUT);
         String requestId = UUID.randomUUID().toString();
         requests.enqueue(placement, requestId, exchange, timeout.toMillis());
