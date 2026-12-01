@@ -255,6 +255,26 @@ describe('buildTaskExplainQuestion', () => {
     expect(question).toContain('Working directory: /workspace');
   });
 
+  it('does not repeat a described shell label alongside Description', () => {
+    const question = buildTaskExplainQuestion(
+      {
+        ...shellTask,
+        label: 'Capture review-pr completion (stage 20)',
+        description: 'Capture review-pr completion (stage 20)',
+        command: 'sleep 590 && gh run view',
+      },
+      en,
+    );
+    expect(question).not.toContain('Label:');
+    const matches =
+      question.match(/Capture review-pr completion \(stage 20\)/g) ?? [];
+    expect(matches).toHaveLength(1);
+    expect(question).toContain(
+      'Description: Capture review-pr completion (stage 20)',
+    );
+    expect(question).toContain('Command: sleep 590 && gh run view');
+  });
+
   it('carries the agent prompt and only the last five activities', () => {
     const question = buildTaskExplainQuestion(
       {
@@ -414,7 +434,7 @@ describe('buildTaskExplainQuestion', () => {
     // budget after every per-field excerpt has been applied.
     const overhead = en('tasks.explain.question', { facts: '' }).length;
     const scaffold =
-      'Kind: shell\nLabel: task\nStatus: running\nElapsed: 1m 5s\n' +
+      'Kind: shell\nStatus: running\nElapsed: 1m 5s\n' +
       'Description: task\nCommand: npm run dev\nWorking directory: ';
     const budget = 4096 - overhead;
     const question = buildTaskExplainQuestion(
